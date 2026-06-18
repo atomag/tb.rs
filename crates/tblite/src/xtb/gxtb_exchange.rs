@@ -3,7 +3,7 @@
 
 //! g-xTB dense exchange helpers.
 //!
-//! References: g-xTB SI Sec. 1.15, especially Eqs. 150-156.
+//! References: g-xTB SI Secs. 1.15-1.16, especially Eqs. 150-159.
 //!
 //! When the paper/SI defines an exchange term that is not yet enabled by the
 //! recovered binary control flow, keep the full equation-shaped Rust branch at
@@ -20,8 +20,8 @@ use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{
-    s, Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView4, ArrayViewMut1,
-    ArrayViewMut2, ShapeBuilder,
+    s, Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView3, ArrayView4,
+    ArrayViewMut1, ArrayViewMut2, ShapeBuilder,
 };
 
 /// Recovered g-xTB base Fock exchange fraction `alpha`.
@@ -57,7 +57,7 @@ const GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR: Real = 0.25;
 /// not wired into the default SCC runtime yet, so binary-compatible production
 /// carries the term with an explicit zero multiplier instead of silently
 /// omitting it.
-pub const GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE: Real = 0.0;
+pub const GXTB_KFOCK_HADAMARD_GATE: Real = 0.0;
 /// Environment flag used by the parity probe to emit MFX/OFX scalar splits.
 pub const GXTB_EXCHANGE_TRACE_ENV: &str = "TB_DEBUG_GXTB_EXCHANGE";
 
@@ -163,6 +163,76 @@ pub struct GxtbKfockAoFockCacheFixtureGate {
     pub after: GxtbAoFockCacheDeltaSummary,
 }
 
+/// Reviewed intermediate AO-Fock descriptor owner from finite `get_kfock`.
+///
+/// This contract names the changed working AO-Fock descriptor family separately
+/// from the final AO-cache descriptor family. The ARM64 water call-2 LLDB
+/// fixture pins the concrete aliases and stack owner, while the x64
+/// `get_kfock` decompile shows post-cluster3 target arithmetic based on
+/// descriptor field `0x3b0`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockWorkingAoFockDeltaContract {
+    pub fixture_name: &'static str,
+    pub binary_family: &'static str,
+    pub get_kfock_symbol: &'static str,
+    pub x64_get_kfock_entry_address_hex: &'static str,
+    pub source_descriptor_name: &'static str,
+    pub source_descriptor_offset: usize,
+    pub cache_scan_aliases: &'static [&'static str],
+    pub final_ao_cache_aliases: &'static [&'static str],
+    pub stack_owner_descriptor_name: &'static str,
+    pub stack_owner_value_offset_doubles: usize,
+    pub stack_owner_base_address_hex: &'static str,
+    pub working_base_address_hex: &'static str,
+    pub stack_layout_signed_offset: isize,
+    pub stack_layout_element_length: usize,
+    pub stack_layout_rank: usize,
+    pub stack_layout_type_code: usize,
+    pub stack_layout_dimension_triplets: &'static [[u64; 3]],
+    pub observed_delta_entries: &'static [(usize, usize, Real)],
+    pub x64_target_arithmetic_summary: &'static str,
+    pub si_context: &'static str,
+}
+
+const GXTB_KFOCK_WORKING_AO_FOCK_DELTA_CONTRACT: GxtbKfockWorkingAoFockDeltaContract =
+    GxtbKfockWorkingAoFockDeltaContract {
+        fixture_name: "water mfx get_kfock call 2",
+        binary_family: "ARM64 LLDB capture with x64 get_kfock descriptor arithmetic",
+        get_kfock_symbol: "tblite_exchange_fock_mp_get_kfock_.a",
+        x64_get_kfock_entry_address_hex: "0x1bc0570",
+        source_descriptor_name: "cache_ao_fock_0x3b0",
+        source_descriptor_offset: 0x3b0,
+        cache_scan_aliases: &[
+            "cache_plus_0x388",
+            "cache_plus_0x398",
+            "cache_plus_0x3b0",
+            "cache_plus_0x3d8",
+        ],
+        final_ao_cache_aliases: &[
+            "cache_plus_0x318",
+            "cache_plus_0x328",
+            "cache_plus_0x340",
+            "cache_plus_0x368",
+        ],
+        stack_owner_descriptor_name: "sp_plus_0x68",
+        stack_owner_value_offset_doubles: 4,
+        stack_owner_base_address_hex: "0x8c4c00d60",
+        working_base_address_hex: "0x8c4c00d80",
+        stack_layout_signed_offset: -1,
+        stack_layout_element_length: 8,
+        stack_layout_rank: 1,
+        stack_layout_type_code: 3,
+        stack_layout_dimension_triplets: &[[8, 1, 1]],
+        observed_delta_entries: &[
+            (0, 0, 2.361_044_686_018_306_7e-2),
+            (0, 1, 2.416_402_484_127_731_8e-2),
+        ],
+        x64_target_arithmetic_summary:
+            "post-cluster3 x64 slices form targets from descriptor[0x3b0] plus row/column byte strides",
+        si_context:
+            "working AO-Fock delta is binary descriptor ownership below SI Eq. 153/159 and is not the final AO-cache correction",
+    };
+
 /// Validate that a binary cache fixture addresses the reviewed `get_kfock` AO-cache boundary.
 pub fn gxtb_validate_get_kfock_ao_fock_cache_fixture_metadata(
     symbol: &str,
@@ -220,6 +290,12 @@ pub fn gxtb_apply_get_kfock_ao_fock_cache_fixture_gate(
         before,
         after,
     })
+}
+
+/// Reviewed descriptor owner for the intermediate working AO-Fock delta.
+pub fn gxtb_get_kfock_working_ao_fock_delta_contract(
+) -> &'static GxtbKfockWorkingAoFockDeltaContract {
+    &GXTB_KFOCK_WORKING_AO_FOCK_DELTA_CONTRACT
 }
 
 /// Global parameters for the g-xTB range-separated Mulliken Fock kernel.
@@ -460,8 +536,7 @@ pub fn gxtb_fock_onsite_fx_scaling_tensor_from_tables(
     structure: &Structure,
     basis: &BasisSet,
 ) -> Result<Array4<Real>> {
-    let (shell_hardness, average_exponent) =
-        gxtb_fock_shell_hardness_and_average_exponents_by_atom_shell(structure, basis)?;
+    let (shell_hardness, average_exponent) = gxtb_fock_shell_hardness_tables(structure, basis)?;
     gxtb_fock_onsite_fx_scaling_tensor(basis, shell_hardness.view(), average_exponent.view())
 }
 
@@ -594,40 +669,50 @@ pub fn gxtb_bocorr_pair_strength_from_atom_parameters(
     Ok(pair_strength)
 }
 
-/// Build the BO-correction pair-width matrix from recovered constructor tables.
+/// Build the BO-correction pair-radius matrix from recovered constructor tables.
 ///
 /// The x86_64 `add_exchange` constructor copies atom-ordered `pa_fock_crad`
 /// into the `arg_68h` descriptor and passes an average selector created from
 /// `__NLITPACK_41 = 1`. `tblite_utils_average::new_average` maps selector `1`
 /// to the geometric average, and `new_exchange_fock` stores the nat x nat matrix
-/// in slot `0x458`, the divisor in the `get_gbocorr_0d` erf argument.
-pub fn gxtb_bocorr_pair_width_from_atom_parameters(
+/// in slot `0x458`. The optimized finite BO worker uses this matrix as the
+/// reference radius in `crad_AB - R_AB`; the D3/MFX `R0_AB` matrix is the
+/// damping divisor.
+pub fn gxtb_bocorr_pair_radius_from_atom_parameters(
     atom_parameters: &GxtbMfxAtomParameters,
 ) -> Result<Array2<Real>> {
     validate_bocorr_atom_parameters(atom_parameters)?;
 
     let nat = atom_parameters.len();
-    let mut pair_width = Array2::zeros((nat, nat));
+    let mut pair_radius = Array2::zeros((nat, nat));
     for iat in 0..nat {
         let ri = atom_parameters.coefficient_radius[iat];
         for jat in 0..=iat {
             let rj = atom_parameters.coefficient_radius[jat];
             let value = geometric_average(ri, rj);
-            pair_width[[iat, jat]] = value;
-            pair_width[[jat, iat]] = value;
+            pair_radius[[iat, jat]] = value;
+            pair_radius[[jat, iat]] = value;
         }
     }
 
-    Ok(pair_width)
+    Ok(pair_radius)
+}
+
+/// Compatibility alias for earlier recovery code that called `pa_fock_crad` a width.
+pub fn gxtb_bocorr_pair_width_from_atom_parameters(
+    atom_parameters: &GxtbMfxAtomParameters,
+) -> Result<Array2<Real>> {
+    gxtb_bocorr_pair_radius_from_atom_parameters(atom_parameters)
 }
 
 /// Build the finite-system g-xTB BO-correction damping matrix from recovered tables.
 ///
 /// This is the table-backed wrapper around the decompiled `get_gbocorr_0d`
-/// branch: `R0_AB` comes from the x64 `add_exchange` vdW-radius construction,
-/// `strength_AB` is arithmetic-averaged `pa_fock_cscale`, `width_AB` is
-/// geometric-averaged `pa_fock_crad`, and the erf damping factor is the
-/// constructor scalar stored in `new_exchange_fock` slot `0x450`.
+/// branch: `strength_AB` is arithmetic-averaged `pa_fock_cscale`, `crad_AB` is
+/// geometric-averaged `pa_fock_crad`, `R0_AB` comes from the SI Eq. 149 D3/MFX
+/// reference-distance construction, and the erf scalar is the constructor
+/// payload stored in `new_exchange_fock` slot `0x450` on x64 (`+0x3e0` in the
+/// ARM64 fixture).
 pub fn gxtb_bocorr_damping_matrix_from_tables(structure: &Structure) -> Result<Array2<Real>> {
     if structure.positions.len() != structure.natoms {
         return Err(Error::InvalidInput(format!(
@@ -644,26 +729,28 @@ pub fn gxtb_bocorr_damping_matrix_from_tables(structure: &Structure) -> Result<A
         positions[[iat, 2]] = position.z;
     }
 
-    let reference_distances = gxtb_mfx_reference_distances_from_tables(structure)?;
+    let damping_widths = gxtb_mfx_reference_distances_from_tables(structure)?;
     let atom_parameters = gxtb_mfx_atom_parameters_from_tables(structure)?;
     let pair_strength = gxtb_bocorr_pair_strength_from_atom_parameters(&atom_parameters)?;
-    let pair_width = gxtb_bocorr_pair_width_from_atom_parameters(&atom_parameters)?;
+    let pair_radius = gxtb_bocorr_pair_radius_from_atom_parameters(&atom_parameters)?;
 
     gxtb_bocorr_damping_matrix(
         positions.view(),
-        reference_distances.view(),
+        pair_radius.view(),
         pair_strength.view(),
-        pair_width.view(),
+        damping_widths.view(),
         GXTB_BOCORR_DAMPING_STEEPNESS,
     )
 }
 
 /// Build the periodic-image g-xTB BO-correction damping matrix from recovered tables.
 ///
-/// Translation vectors are explicit because the x64 `get_gbocorr_3d` image
-/// enumeration/cutoff policy is not fully recovered yet. The pair tables and
-/// damping scalar are the same recovered constructor data as the finite
-/// `get_gbocorr_0d` wrapper.
+/// This is an explicit-image pair-kernel building block, not the current x64
+/// periodic branch. The reviewed x64 `get_bocorr_kmatrix_.a` dispatches to
+/// `get_gbocorr_3d_` for periodic flags, but the optimized callee currently
+/// zeroes the output descriptor. See
+/// [`gxtb_get_bocorr_kmatrix_periodic_dispatch_contract`] for that binary
+/// parity boundary.
 pub fn gxtb_bocorr_damping_matrix_periodic_images_from_tables(
     structure: &Structure,
     translations: ArrayView2<'_, Real>,
@@ -683,35 +770,69 @@ pub fn gxtb_bocorr_damping_matrix_periodic_images_from_tables(
         positions[[iat, 2]] = position.z;
     }
 
-    let reference_distances = gxtb_mfx_reference_distances_from_tables(structure)?;
+    let damping_widths = gxtb_mfx_reference_distances_from_tables(structure)?;
     let atom_parameters = gxtb_mfx_atom_parameters_from_tables(structure)?;
     let pair_strength = gxtb_bocorr_pair_strength_from_atom_parameters(&atom_parameters)?;
-    let pair_width = gxtb_bocorr_pair_width_from_atom_parameters(&atom_parameters)?;
+    let pair_radius = gxtb_bocorr_pair_radius_from_atom_parameters(&atom_parameters)?;
 
     gxtb_bocorr_damping_matrix_periodic_images(
         positions.view(),
         translations,
-        reference_distances.view(),
+        pair_radius.view(),
         pair_strength.view(),
-        pair_width.view(),
+        damping_widths.view(),
         GXTB_BOCORR_DAMPING_STEEPNESS,
     )
+}
+
+/// Current-binary periodic g-xTB BO-correction scale matrix.
+///
+/// The reviewed x64 periodic branch of `get_bocorr_kmatrix` dispatches to
+/// `get_gbocorr_3d_`, and that optimized callee zeroes the result descriptor
+/// instead of evaluating the finite `get_gbocorr_0d` damping formula. Keep the
+/// decompile addresses in [`gxtb_get_bocorr_kmatrix_periodic_dispatch_contract`]
+/// and expose only the paper-level BO-correction matrix shape here.
+pub fn gxtb_bocorr_periodic_kmatrix_binary(structure: &Structure) -> Result<Array2<Real>> {
+    if structure.positions.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB periodic BO correction binary branch needs {} positions, got {}",
+            structure.natoms,
+            structure.positions.len()
+        )));
+    }
+
+    let contract = gxtb_get_bocorr_kmatrix_periodic_dispatch_contract();
+    if contract.periodic_callee_body_call_count != 0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB periodic BO correction binary contract expected zero arithmetic calls, got {}",
+            contract.periodic_callee_body_call_count
+        )));
+    }
+    if contract.zeroed_descriptor_expression.is_empty() {
+        return Err(Error::InvalidInput(
+            "g-xTB periodic BO correction binary contract is missing the zeroed descriptor"
+                .to_string(),
+        ));
+    }
+
+    Ok(Array2::zeros((structure.natoms, structure.natoms)))
 }
 
 /// Build the decompiled g-xTB BO-correction damping matrix.
 ///
 /// The x64 `get_bocorr_kmatrix` path dispatches to `get_gbocorr_0d` for finite
-/// systems. The outlined loop at `0x8054fe9` computes, for each off-diagonal
-/// atom pair, `0.5 * strength_AB * (1 + erf(-kq * (R_AB - R0_AB) / width_AB))`
-/// and writes both symmetric atom-pair slots. This branch is not printed as a
-/// separate equation in SI Secs. 1.15-1.16, so this helper keeps all pair
-/// matrices explicit until the `new_exchange_fock` constructor pair-combining
-/// descriptors are fully named.
+/// systems. The outlined loop computes, for each off-diagonal atom pair,
+/// `0.5 * strength_AB * (1 + erf(-kq * (R_AB - radius_AB) / damping_width_AB))`
+/// and writes both symmetric atom-pair slots. In the g-xTB constructor-backed
+/// call, `radius_AB` is the geometric `pa_fock_crad` pair matrix and
+/// `damping_width_AB` is the SI Eq. 149 D3/MFX `R0_AB` matrix. This branch is
+/// not printed as a separate equation in SI Secs. 1.15-1.16, so this helper
+/// keeps all pair matrices explicit.
 pub fn gxtb_bocorr_damping_matrix(
     positions: ArrayView2<'_, Real>,
-    reference_distances: ArrayView2<'_, Real>,
+    reference_radii: ArrayView2<'_, Real>,
     pair_strength: ArrayView2<'_, Real>,
-    pair_width: ArrayView2<'_, Real>,
+    damping_widths: ArrayView2<'_, Real>,
     kq: Real,
 ) -> Result<Array2<Real>> {
     let nat = positions.nrows();
@@ -721,9 +842,9 @@ pub fn gxtb_bocorr_damping_matrix(
             positions.dim()
         )));
     }
-    validate_bocorr_pair_matrix("reference distances", reference_distances, nat)?;
+    validate_bocorr_pair_matrix("reference radii", reference_radii, nat)?;
     validate_bocorr_pair_matrix("pair strength", pair_strength, nat)?;
-    validate_bocorr_pair_matrix("pair width", pair_width, nat)?;
+    validate_bocorr_pair_matrix("damping widths", damping_widths, nat)?;
     if !kq.is_finite() {
         return Err(Error::InvalidInput(format!(
             "g-xTB BO correction kq must be finite, got {kq}"
@@ -747,15 +868,15 @@ pub fn gxtb_bocorr_damping_matrix(
                 + (positions[[iat, 1]] - positions[[jat, 1]]).powi(2)
                 + (positions[[iat, 2]] - positions[[jat, 2]]).powi(2))
             .sqrt();
-            let reference_distance = reference_distances[[iat, jat]];
+            let reference_radius = reference_radii[[iat, jat]];
             let strength = pair_strength[[iat, jat]];
-            let width = pair_width[[iat, jat]];
-            if width <= 0.0 {
+            let damping_width = damping_widths[[iat, jat]];
+            if damping_width <= 0.0 {
                 return Err(Error::InvalidInput(format!(
-                    "g-xTB BO correction width ({iat},{jat}) must be positive, got {width}"
+                    "g-xTB BO correction damping width ({iat},{jat}) must be positive, got {damping_width}"
                 )));
             }
-            let argument = -kq * (distance - reference_distance) / width;
+            let argument = -kq * (distance - reference_radius) / damping_width;
             let value = 0.5 * strength * (1.0 + libm::erf(argument));
             damping[[iat, jat]] = value;
             damping[[jat, iat]] = value;
@@ -767,18 +888,18 @@ pub fn gxtb_bocorr_damping_matrix(
 
 /// Build the periodic-image g-xTB BO-correction damping matrix.
 ///
-/// The closed x64 dispatcher calls a separate `get_gbocorr_3d` branch when
-/// periodic-image flags are set. The clean arithmetic body still needs better
-/// slicing, but the pair kernel follows the recovered `get_gbocorr_0d` damping
-/// form over explicit lattice translations. The central self image
-/// (`iat == jat`, translation zero) is skipped; all other atom/image pairs are
-/// accumulated into the atom-pair damping matrix.
+/// This explicit-image helper follows the recovered `get_gbocorr_0d` damping
+/// form over caller-provided lattice translations and skips only the central
+/// self image (`iat == jat`, translation zero). It deliberately remains a
+/// candidate building block: the current x64 `get_gbocorr_3d_` callee is a
+/// zero-output stub, pinned by
+/// [`gxtb_get_bocorr_kmatrix_periodic_dispatch_contract`].
 pub fn gxtb_bocorr_damping_matrix_periodic_images(
     positions: ArrayView2<'_, Real>,
     translations: ArrayView2<'_, Real>,
-    reference_distances: ArrayView2<'_, Real>,
+    reference_radii: ArrayView2<'_, Real>,
     pair_strength: ArrayView2<'_, Real>,
-    pair_width: ArrayView2<'_, Real>,
+    damping_widths: ArrayView2<'_, Real>,
     kq: Real,
 ) -> Result<Array2<Real>> {
     let nat = positions.nrows();
@@ -794,9 +915,9 @@ pub fn gxtb_bocorr_damping_matrix_periodic_images(
             translations.dim()
         )));
     }
-    validate_bocorr_pair_matrix("reference distances", reference_distances, nat)?;
+    validate_bocorr_pair_matrix("reference radii", reference_radii, nat)?;
     validate_bocorr_pair_matrix("pair strength", pair_strength, nat)?;
-    validate_bocorr_pair_matrix("pair width", pair_width, nat)?;
+    validate_bocorr_pair_matrix("damping widths", damping_widths, nat)?;
     if !kq.is_finite() {
         return Err(Error::InvalidInput(format!(
             "g-xTB periodic BO correction kq must be finite, got {kq}"
@@ -826,12 +947,12 @@ pub fn gxtb_bocorr_damping_matrix_periodic_images(
     let mut damping = Array2::zeros((nat, nat));
     for iat in 0..nat {
         for jat in 0..nat {
-            let reference_distance = reference_distances[[iat, jat]];
+            let reference_radius = reference_radii[[iat, jat]];
             let strength = pair_strength[[iat, jat]];
-            let width = pair_width[[iat, jat]];
-            if width <= 0.0 {
+            let damping_width = damping_widths[[iat, jat]];
+            if damping_width <= 0.0 {
                 return Err(Error::InvalidInput(format!(
-                    "g-xTB periodic BO correction width ({iat},{jat}) must be positive, got {width}"
+                    "g-xTB periodic BO correction damping width ({iat},{jat}) must be positive, got {damping_width}"
                 )));
             }
 
@@ -847,7 +968,7 @@ pub fn gxtb_bocorr_damping_matrix_periodic_images(
                 let dy = positions[[iat, 1]] - positions[[jat, 1]] + ty;
                 let dz = positions[[iat, 2]] - positions[[jat, 2]] + tz;
                 let distance = (dx * dx + dy * dy + dz * dz).sqrt();
-                let argument = -kq * (distance - reference_distance) / width;
+                let argument = -kq * (distance - reference_radius) / damping_width;
                 value += 0.5 * strength * (1.0 + libm::erf(argument));
             }
             if !value.is_finite() {
@@ -1119,11 +1240,11 @@ pub fn gxtb_source_field_elementwise_product(
 /// between optimized branches, so callers keep that source explicit; this
 /// helper names the recovered destination and ports only the reviewed
 /// `iStack_920[row,col] = var_760[row,col] * source[row,col]` semantics.
-pub fn gxtb_get_kfock_istack920_product_source(
-    var_760: ArrayView2<'_, Real>,
+pub fn gxtb_get_kfock_density_overlap_product_source(
+    density_overlap_source_matrix: ArrayView2<'_, Real>,
     source_factor: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
-    gxtb_source_field_elementwise_product(var_760, source_factor)
+    gxtb_source_field_elementwise_product(density_overlap_source_matrix, source_factor)
 }
 
 /// Descriptor for the x64 `get_kfock` RHS source-factor view used by the
@@ -1148,9 +1269,9 @@ pub struct GxtbKfockSourceFactorDescriptorInput {
 /// This ports the descriptor-selection part of the x64 line-2084/2254 product
 /// blocks while keeping the final BO/onsite-RI meaning explicit. The returned
 /// view may be strided; callers that consume it through
-/// [`gxtb_get_kfock_istack920_product_source`] get the finite-value checks at
+/// [`gxtb_get_kfock_density_overlap_product_source`] get the finite-value checks at
 /// the multiplication boundary.
-pub fn gxtb_get_kfock_istack920_source_factor_view<'a>(
+pub fn gxtb_get_kfock_density_overlap_product_factor_view<'a>(
     data: &'a [Real],
     input: GxtbKfockSourceFactorDescriptorInput,
 ) -> Result<ArrayView2<'a, Real>> {
@@ -1170,14 +1291,14 @@ pub fn gxtb_get_kfock_istack920_source_factor_view<'a>(
 /// This removes one more caller-side ambiguity from the decompile-to-Rust path:
 /// the caller still provides the backing source data, but the x64 descriptor
 /// offsets/strides now decide which AO block is multiplied into `iStack_920`.
-pub fn gxtb_get_kfock_istack920_product_source_from_factor_descriptor(
-    var_760: ArrayView2<'_, Real>,
+pub fn gxtb_get_kfock_density_overlap_product_source_from_factor_descriptor(
+    density_overlap_source_matrix: ArrayView2<'_, Real>,
     source_factor_data: &[Real],
     source_factor: GxtbKfockSourceFactorDescriptorInput,
 ) -> Result<Array2<Real>> {
     let source_factor =
-        gxtb_get_kfock_istack920_source_factor_view(source_factor_data, source_factor)?;
-    gxtb_get_kfock_istack920_product_source(var_760, source_factor)
+        gxtb_get_kfock_density_overlap_product_factor_view(source_factor_data, source_factor)?;
+    gxtb_get_kfock_density_overlap_product_source(density_overlap_source_matrix, source_factor)
 }
 
 /// Recovered source products from the closed finite `get_gons` worker.
@@ -1934,6 +2055,47 @@ pub fn gxtb_source_field_scaled_column_daxpy(
     Ok(())
 }
 
+fn gxtb_get_kfock_apply_post_cluster3_ao_cache_row_daxpy_update(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    row_scales: ArrayView1<'_, Real>,
+    prefactor: Real,
+) -> Result<()> {
+    if target.dim() != source.dim() || row_scales.len() != source.nrows() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock AO-cache row-scaled daxpy needs matching source/target matrices and one scale per row, got target={:?} source={:?} scales={}",
+            target.dim(),
+            source.dim(),
+            row_scales.len()
+        )));
+    }
+    if !prefactor.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock AO-cache row-scaled daxpy needs finite prefactor, got {prefactor}"
+        )));
+    }
+
+    for row in 0..source.nrows() {
+        let scale = row_scales[row];
+        if !scale.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock AO-cache row-scaled daxpy scale({row}) must be finite, got {scale}"
+            )));
+        }
+        let alpha = prefactor * scale;
+        if !alpha.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB get_kfock AO-cache row-scaled daxpy alpha({row}) is invalid: {alpha}"
+            )));
+        }
+        let current = target.row(row).to_owned();
+        let updated = gxtb_source_field_daxpy(source.row(row), current.view(), alpha)?;
+        target.row_mut(row).assign(&updated);
+    }
+
+    Ok(())
+}
+
 /// Apply the two reviewed finite `get_kfock` DAXPY setup updates.
 ///
 /// Line 3211 uses the `0.25` literal with scales loaded from `iStack_520`.
@@ -1943,13 +2105,23 @@ pub fn gxtb_source_field_scaled_column_daxpy(
 pub fn gxtb_get_kfock_apply_recovered_daxpy_updates(
     target_025: &mut Array2<Real>,
     source_025: ArrayView2<'_, Real>,
-    i_stack_520_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
     target_05: &mut Array2<Real>,
     source_05: ArrayView2<'_, Real>,
-    i_stack_580_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
 ) -> Result<()> {
-    gxtb_source_field_scaled_column_daxpy(target_025, source_025, i_stack_520_scales, 0.25)?;
-    gxtb_source_field_scaled_column_daxpy(target_05, source_05, i_stack_580_scales, 0.5)?;
+    gxtb_source_field_scaled_column_daxpy(
+        target_025,
+        source_025,
+        onsite_fx_density_column_scales,
+        0.25,
+    )?;
+    gxtb_source_field_scaled_column_daxpy(
+        target_05,
+        source_05,
+        onsite_fx_density_overlap_diagonal_scales,
+        0.5,
+    )?;
 
     Ok(())
 }
@@ -1961,12 +2133,17 @@ pub fn gxtb_get_kfock_apply_recovered_daxpy_updates(
 /// with a `var_4a0h` source descriptor and `var_760h` destination column. This
 /// wrapper names that exact recovered source-field update while leaving the
 /// final BO/onsite-RI chemistry label explicit.
-pub fn gxtb_get_kfock_apply_var4a0_line3211_daxpy_update(
-    var_760: &mut Array2<Real>,
-    var_4a0: ArrayView2<'_, Real>,
-    i_stack_520_scales: ArrayView1<'_, Real>,
+pub fn gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+    density_overlap_source_matrix: &mut Array2<Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
 ) -> Result<()> {
-    gxtb_source_field_scaled_column_daxpy(var_760, var_4a0, i_stack_520_scales, 0.25)
+    gxtb_source_field_scaled_column_daxpy(
+        density_overlap_source_matrix,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+        0.25,
+    )
 }
 
 /// Apply the recovered x64 line-3283 DAXPY update from `var_4a0h`.
@@ -1976,12 +2153,17 @@ pub fn gxtb_get_kfock_apply_var4a0_line3211_daxpy_update(
 /// `iStack_580`, multiplies it by the literal `0.5`, and calls `wrap_daxpy`
 /// with an `iStack_670` descriptor rooted at `var_4a0h`. The following
 /// `iStack_5e0` scalar scatter remains a separate recovered operation.
-pub fn gxtb_get_kfock_apply_var4a0_line3283_daxpy_update(
-    i_stack_628: &mut Array2<Real>,
-    var_4a0: ArrayView2<'_, Real>,
-    i_stack_580_scales: ArrayView1<'_, Real>,
+pub fn gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_update(
+    half_daxpy_workspace: &mut Array2<Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
 ) -> Result<()> {
-    gxtb_source_field_scaled_column_daxpy(i_stack_628, var_4a0, i_stack_580_scales, 0.5)
+    gxtb_source_field_scaled_column_daxpy(
+        half_daxpy_workspace,
+        symmetric_source_matrix,
+        onsite_fx_density_overlap_diagonal_scales,
+        0.5,
+    )
 }
 
 /// Apply the recovered line-3283 DAXPY and scalar scatter sequence.
@@ -1991,16 +2173,24 @@ pub fn gxtb_get_kfock_apply_var4a0_line3283_daxpy_update(
 /// immediately performs the explicit-index `0.25 * iStack_5e0` scalar scatter
 /// into the caller's target descriptor. Descriptor-index arithmetic remains
 /// caller-owned until the surrounding `iStack_d0` layout is fully labeled.
-pub fn gxtb_get_kfock_apply_var4a0_line3283_daxpy_and_scatter(
-    i_stack_628: &mut Array2<Real>,
-    var_4a0: ArrayView2<'_, Real>,
-    i_stack_580_scales: ArrayView1<'_, Real>,
+pub fn gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_and_scatter(
+    half_daxpy_workspace: &mut Array2<Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
     scatter_target: ArrayViewMut1<'_, Real>,
-    i_stack_5e0: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
     target_indices: &[usize],
 ) -> Result<()> {
-    gxtb_get_kfock_apply_var4a0_line3283_daxpy_update(i_stack_628, var_4a0, i_stack_580_scales)?;
-    gxtb_get_kfock_apply_recovered_quarter_scatter_add(scatter_target, i_stack_5e0, target_indices)
+    gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_update(
+        half_daxpy_workspace,
+        symmetric_source_matrix,
+        onsite_fx_density_overlap_diagonal_scales,
+    )?;
+    gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+        scatter_target,
+        onsite_fx_product_row_sum,
+        target_indices,
+    )
 }
 
 /// Build the recovered `iStack_800` source vector from the current `var_4a8` column.
@@ -2013,21 +2203,21 @@ pub fn gxtb_get_kfock_apply_var4a0_line3283_daxpy_and_scatter(
 /// helper ports only that clear producer. The later `iStack_860` and
 /// `iStack_8c0` scratch producers remain explicit until their descriptor
 /// lower-bound arithmetic is fully assigned.
-pub fn gxtb_get_kfock_var4a8_current_column_source(
-    var_4a8: ArrayView2<'_, Real>,
+pub fn gxtb_get_kfock_density_current_column_source(
+    density_source_matrix: ArrayView2<'_, Real>,
     one_based_column: usize,
 ) -> Result<Array1<Real>> {
-    if one_based_column == 0 || one_based_column > var_4a8.ncols() {
+    if one_based_column == 0 || one_based_column > density_source_matrix.ncols() {
         return Err(Error::InvalidInput(format!(
             "g-xTB get_kfock var_4a8 current column index must be in 1..={}, got {one_based_column}",
-            var_4a8.ncols()
+            density_source_matrix.ncols()
         )));
     }
 
     let column = one_based_column - 1;
-    let mut source = Array1::zeros(var_4a8.nrows());
-    for row in 0..var_4a8.nrows() {
-        let value = var_4a8[[row, column]];
+    let mut source = Array1::zeros(density_source_matrix.nrows());
+    for row in 0..density_source_matrix.nrows() {
+        let value = density_source_matrix[[row, column]];
         if !value.is_finite() {
             return Err(Error::InvalidInput(format!(
                 "g-xTB get_kfock var_4a8 current-column source ({row},{column}) must be finite, got {value}"
@@ -2048,19 +2238,19 @@ pub fn gxtb_get_kfock_var4a8_current_column_source(
 /// stride is `var_710`. Substituting those bounds into the recovered address
 /// formula selects `var_760[k,k]`. This helper ports only that diagonal
 /// producer; it does not assign the later BO/onsite-RI chemistry labels.
-pub fn gxtb_get_kfock_var760_diagonal_source(
-    var_760: ArrayView2<'_, Real>,
+pub fn gxtb_get_kfock_density_overlap_diagonal_source(
+    density_overlap_source_matrix: ArrayView2<'_, Real>,
 ) -> Result<Array1<Real>> {
-    if var_760.nrows() != var_760.ncols() {
+    if density_overlap_source_matrix.nrows() != density_overlap_source_matrix.ncols() {
         return Err(Error::InvalidInput(format!(
             "g-xTB get_kfock var_760 diagonal source needs a square matrix, got {:?}",
-            var_760.dim()
+            density_overlap_source_matrix.dim()
         )));
     }
 
-    let mut source = Array1::zeros(var_760.nrows());
-    for index in 0..var_760.nrows() {
-        let value = var_760[[index, index]];
+    let mut source = Array1::zeros(density_overlap_source_matrix.nrows());
+    for index in 0..density_overlap_source_matrix.nrows() {
+        let value = density_overlap_source_matrix[[index, index]];
         if !value.is_finite() {
             return Err(Error::InvalidInput(format!(
                 "g-xTB get_kfock var_760 diagonal source ({index},{index}) must be finite, got {value}"
@@ -2082,13 +2272,13 @@ pub fn gxtb_get_kfock_var760_diagonal_source(
 /// reduction, so this safe Rust helper exposes the semantic source as
 /// `source[col] = sum_row iStack_920[row,col]`. The upstream construction of
 /// `iStack_920` and final BO/onsite-RI labels remain caller-owned.
-pub fn gxtb_get_kfock_istack920_row_sum_source(
-    i_stack_920: ArrayView2<'_, Real>,
+pub fn gxtb_get_kfock_product_row_sum_source(
+    density_overlap_product: ArrayView2<'_, Real>,
 ) -> Result<Array1<Real>> {
-    let mut source: Array1<Real> = Array1::zeros(i_stack_920.ncols());
-    for row in 0..i_stack_920.nrows() {
-        for column in 0..i_stack_920.ncols() {
-            let value = i_stack_920[[row, column]];
+    let mut source: Array1<Real> = Array1::zeros(density_overlap_product.ncols());
+    for row in 0..density_overlap_product.nrows() {
+        for column in 0..density_overlap_product.ncols() {
+            let value = density_overlap_product[[row, column]];
             if !value.is_finite() {
                 return Err(Error::InvalidInput(format!(
                     "g-xTB get_kfock iStack_920 row-sum source ({row},{column}) must be finite, got {value}"
@@ -2117,19 +2307,21 @@ pub fn gxtb_get_kfock_istack920_row_sum_source(
 /// scatter-add and keeps the recovered `0.25` literal named.
 pub fn gxtb_get_kfock_apply_recovered_quarter_scatter_add(
     mut target: ArrayViewMut1<'_, Real>,
-    i_stack_5e0: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
     target_indices: &[usize],
 ) -> Result<()> {
-    if i_stack_5e0.len() != target_indices.len() {
+    if onsite_fx_product_row_sum.len() != target_indices.len() {
         return Err(Error::InvalidInput(format!(
             "g-xTB get_kfock line-3283 scatter add needs one target index per iStack_5e0 scalar, got {} values and {} indices",
-            i_stack_5e0.len(),
+            onsite_fx_product_row_sum.len(),
             target_indices.len()
         )));
     }
 
-    for (slot, (&source_value, &target_index)) in
-        i_stack_5e0.iter().zip(target_indices.iter()).enumerate()
+    for (slot, (&source_value, &target_index)) in onsite_fx_product_row_sum
+        .iter()
+        .zip(target_indices.iter())
+        .enumerate()
     {
         if target_index >= target.len() {
             return Err(Error::InvalidInput(format!(
@@ -2314,21 +2506,21 @@ pub fn gxtb_source_field_onsite_fx_symv_columns(
 ///
 /// The x64 setup calls `onsite_fx_symv` three times, with descriptor pairs
 /// `iStack_800 -> iStack_520`, `iStack_860 -> iStack_580`, and
-/// `iStack_8c0 -> iStack_5e0`. These names deliberately remain recovered stack
-/// labels until the surrounding source formulas are fully mapped.
+/// `iStack_8c0 -> iStack_5e0`. The Rust field names use the recovered
+/// source roles; the raw stack labels stay here as binary provenance.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockOnsiteFxSourceFields {
-    pub i_stack_520: Array2<Real>,
-    pub i_stack_580: Array2<Real>,
-    pub i_stack_5e0: Array2<Real>,
+    pub onsite_fx_density_column: Array2<Real>,
+    pub onsite_fx_density_overlap_diagonal: Array2<Real>,
+    pub onsite_fx_product_row_sum: Array2<Real>,
 }
 
 /// Recovered single-column onsite-FX source vectors before the finite clusters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockOnsiteFxSourceVectors {
-    pub i_stack_520: Array1<Real>,
-    pub i_stack_580: Array1<Real>,
-    pub i_stack_5e0: Array1<Real>,
+    pub onsite_fx_density_column: Array1<Real>,
+    pub onsite_fx_density_overlap_diagonal: Array1<Real>,
+    pub onsite_fx_product_row_sum: Array1<Real>,
 }
 
 /// Recovered single-column inputs to the three onsite-FX source-vector calls.
@@ -2339,9 +2531,9 @@ pub struct GxtbKfockOnsiteFxSourceVectors {
 /// when the worker body is wired.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockOnsiteFxInputVectors {
-    pub i_stack_800: Array1<Real>,
-    pub i_stack_860: Array1<Real>,
-    pub i_stack_8c0: Array1<Real>,
+    pub density_column_source: Array1<Real>,
+    pub density_overlap_diagonal_source: Array1<Real>,
+    pub product_row_sum_source: Array1<Real>,
 }
 
 /// Recovered finite `get_kfock` source stage up to the onsite-FX vectors.
@@ -2354,8 +2546,8 @@ pub struct GxtbKfockOnsiteFxInputVectors {
 pub struct GxtbKfockRecoveredSourceStage {
     pub source_column_count: usize,
     pub one_based_column: usize,
-    pub var_760_after_line1468: Array2<Real>,
-    pub i_stack_920: Array2<Real>,
+    pub density_overlap_after_line1468: Array2<Real>,
+    pub density_overlap_product: Array2<Real>,
     pub onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors,
     pub onsite_fx_vectors: GxtbKfockOnsiteFxSourceVectors,
 }
@@ -2368,8 +2560,29 @@ pub struct GxtbKfockRecoveredSourceStage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockRecoveredPreWorkerStage {
     pub source_stage: GxtbKfockRecoveredSourceStage,
-    pub i_stack_c20_after_line2524: Array2<Real>,
+    pub zero_dgemm_workspace_after_line2524: Array2<Real>,
 }
+
+/// Binary-observed source matrices passed as visible arg5 to the shell helper.
+///
+/// ARM64 callsite snapshots for the finite `get_kfock` shell helper show the
+/// three visible source operands below. This struct intentionally covers only
+/// the shell-helper `arg5` sources; the onsite-FX and onsite-RI late sources
+/// remain separate producer targets until their callsites are captured.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockShellCallsiteSourceArg5Matrices {
+    pub cluster1_density_overlap: Array2<Real>,
+    pub cluster2_overlap_density_overlap: Array2<Real>,
+    pub cluster3_density: Array2<Real>,
+}
+
+/// Binary-observed source matrices shared by shell, atom, onsite-FX, and onsite-RI helpers.
+///
+/// The field names use the source-family formulas. The raw shell-helper
+/// descriptor labels that first exposed them stay in the callsite comments;
+/// later ARM64 captures show the atom and onsite helpers read the same payload
+/// families via visible `x7` source descriptors.
+pub type GxtbKfockHadamardCallsiteSourceMatrices = GxtbKfockShellCallsiteSourceArg5Matrices;
 
 /// Borrowed hidden-stack fan-in passed to the x64 line-2541 outlined worker.
 ///
@@ -2380,10 +2593,10 @@ pub struct GxtbKfockRecoveredPreWorkerStage {
 /// the output descriptors and paper-level chemistry labels are complete.
 #[derive(Debug, Clone, Copy)]
 pub struct GxtbKfockOutlinedWorkerFanIn<'a> {
-    pub var_760: ArrayView2<'a, Real>,
-    pub i_stack_800: ArrayView1<'a, Real>,
-    pub i_stack_860: ArrayView1<'a, Real>,
-    pub i_stack_8c0: ArrayView1<'a, Real>,
+    pub density_overlap_source_matrix: ArrayView2<'a, Real>,
+    pub density_column_source: ArrayView1<'a, Real>,
+    pub density_overlap_diagonal_source: ArrayView1<'a, Real>,
+    pub product_row_sum_source: ArrayView1<'a, Real>,
 }
 
 /// Scalar descriptors passed beside the line-2541 outlined-worker fan-in.
@@ -2395,9 +2608,9 @@ pub struct GxtbKfockOutlinedWorkerFanIn<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbKfockOutlinedWorkerCallScalars {
     pub one_based_column: usize,
-    pub var_878_scale: Real,
-    pub var_720_unit_stride: usize,
-    pub var_728_byte_stride: usize,
+    pub source_symmetry_scale: Real,
+    pub unit_stride: usize,
+    pub real_byte_stride: usize,
 }
 
 /// Borrowed line-2541 outlined-worker call boundary.
@@ -2426,34 +2639,85 @@ pub struct GxtbKfockOutlinedWorkerFanInSourceViewCache<'a> {
     pub row_offset_index: usize,
     pub outer_source_index: usize,
     pub source_count: usize,
-    pub left_source_i_stack_8c0: ArrayView1<'a, Real>,
-    pub right_source_i_stack_800: ArrayView1<'a, Real>,
-    pub quadratic_source_i_stack_860: ArrayView1<'a, Real>,
-    pub left_column_scale_i_stack_800: Real,
-    pub right_column_scale_i_stack_8c0: Real,
-    pub quadratic_column_scale_i_stack_860: Real,
+    pub left_product_row_sum_source: ArrayView1<'a, Real>,
+    pub right_density_column_source: ArrayView1<'a, Real>,
+    pub quadratic_density_overlap_diagonal_source: ArrayView1<'a, Real>,
+    pub left_density_column_scale: Real,
+    pub right_product_row_sum_scale: Real,
+    pub quadratic_density_overlap_diagonal_scale: Real,
+}
+
+/// Current-descriptor source views for the `fcn.08016cf2` scalar source loops.
+///
+/// These are the non-fan-in bases recovered for the line-2541 worker:
+/// `var_4a8`, `iStack_d0`, and the hidden `var_760`/`var_720` pair. The
+/// caller still owns the source-window selection; this cache only names which
+/// selected windows feed same-index and off-diagonal source fields.
+#[derive(Debug, Clone)]
+pub struct GxtbKfockOutlinedWorkerCurrentSourceViewCache<'a> {
+    pub source_count: usize,
+    pub primary_density_source: ArrayView1<'a, Real>,
+    pub primary_exchange_weight: ArrayView1<'a, Real>,
+    pub mixed_exchange_source: ArrayView1<'a, Real>,
+    pub mixed_density_weight: ArrayView1<'a, Real>,
+    pub diagonal_density_overlap_source: ArrayView1<'a, Real>,
+    pub secondary_density_overlap_source: ArrayView1<'a, Real>,
+    pub curvature_scale: Real,
+}
+
+/// Matrix-backed current descriptors for the `fcn.08016cf2` source loops.
+///
+/// This is the current-source counterpart to the fan-in cache: the caller
+/// supplies the already-selected current descriptor matrices, while this input
+/// records the recovered row and outer-source offsets used to build the
+/// `-0x930`, `-0x920`, `-0x928`, and `-0x900` source windows.
+#[derive(Debug, Clone)]
+pub struct GxtbKfockOutlinedWorkerCurrentSourceMatrixInput<'a> {
+    pub current_density_source: ArrayView2<'a, Real>,
+    pub current_exchange_source: ArrayView2<'a, Real>,
+    pub current_density_overlap_source: ArrayView2<'a, Real>,
+    pub row_offset_index: usize,
+    pub outer_source_index: usize,
+    pub source_count: usize,
+    pub curvature_scale: Real,
 }
 
 /// Build the three recovered onsite-FX source fields from x64 `get_kfock`.
 pub fn gxtb_get_kfock_onsite_fx_source_fields(
-    i_stack_800: ArrayView2<'_, Real>,
-    i_stack_860: ArrayView2<'_, Real>,
-    i_stack_8c0: ArrayView2<'_, Real>,
+    density_column_source: ArrayView2<'_, Real>,
+    density_overlap_diagonal_source: ArrayView2<'_, Real>,
+    product_row_sum_source: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
 ) -> Result<GxtbKfockOnsiteFxSourceFields> {
-    let mut i_stack_520 = Array2::zeros(i_stack_800.dim());
-    let mut i_stack_580 = Array2::zeros(i_stack_860.dim());
-    let mut i_stack_5e0 = Array2::zeros(i_stack_8c0.dim());
+    let mut onsite_fx_density_column = Array2::zeros(density_column_source.dim());
+    let mut onsite_fx_density_overlap_diagonal =
+        Array2::zeros(density_overlap_diagonal_source.dim());
+    let mut onsite_fx_product_row_sum = Array2::zeros(product_row_sum_source.dim());
 
-    gxtb_source_field_onsite_fx_symv_columns(&mut i_stack_520, i_stack_800, basis, tensor)?;
-    gxtb_source_field_onsite_fx_symv_columns(&mut i_stack_580, i_stack_860, basis, tensor)?;
-    gxtb_source_field_onsite_fx_symv_columns(&mut i_stack_5e0, i_stack_8c0, basis, tensor)?;
+    gxtb_source_field_onsite_fx_symv_columns(
+        &mut onsite_fx_density_column,
+        density_column_source,
+        basis,
+        tensor,
+    )?;
+    gxtb_source_field_onsite_fx_symv_columns(
+        &mut onsite_fx_density_overlap_diagonal,
+        density_overlap_diagonal_source,
+        basis,
+        tensor,
+    )?;
+    gxtb_source_field_onsite_fx_symv_columns(
+        &mut onsite_fx_product_row_sum,
+        product_row_sum_source,
+        basis,
+        tensor,
+    )?;
 
     Ok(GxtbKfockOnsiteFxSourceFields {
-        i_stack_520,
-        i_stack_580,
-        i_stack_5e0,
+        onsite_fx_density_column,
+        onsite_fx_density_overlap_diagonal,
+        onsite_fx_product_row_sum,
     })
 }
 
@@ -2463,15 +2727,20 @@ pub fn gxtb_get_kfock_onsite_fx_source_fields(
 /// 2505 without applying the onsite-FX tensor. These vectors are the explicit
 /// descriptor sources that later feed the outlined worker fan-in.
 pub fn gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
-    var_4a8: ArrayView2<'_, Real>,
+    density_source_matrix: ArrayView2<'_, Real>,
     one_based_column: usize,
-    var_760: ArrayView2<'_, Real>,
-    i_stack_920: ArrayView2<'_, Real>,
+    density_overlap_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_product: ArrayView2<'_, Real>,
 ) -> Result<GxtbKfockOnsiteFxInputVectors> {
     Ok(GxtbKfockOnsiteFxInputVectors {
-        i_stack_800: gxtb_get_kfock_var4a8_current_column_source(var_4a8, one_based_column)?,
-        i_stack_860: gxtb_get_kfock_var760_diagonal_source(var_760)?,
-        i_stack_8c0: gxtb_get_kfock_istack920_row_sum_source(i_stack_920)?,
+        density_column_source: gxtb_get_kfock_density_current_column_source(
+            density_source_matrix,
+            one_based_column,
+        )?,
+        density_overlap_diagonal_source: gxtb_get_kfock_density_overlap_diagonal_source(
+            density_overlap_source_matrix,
+        )?,
+        product_row_sum_source: gxtb_get_kfock_product_row_sum_source(density_overlap_product)?,
     })
 }
 
@@ -2487,51 +2756,51 @@ pub fn gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
 /// BO/onsite-RI Hadamard chemistry branch stays zero-gated until the remaining
 /// source tensors and scalar selectors are assigned.
 pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
-    var_4a8: ArrayView2<'_, Real>,
+    density_source_matrix: ArrayView2<'_, Real>,
     one_based_column: usize,
-    var_760: ArrayView2<'_, Real>,
-    i_stack_920: ArrayView2<'_, Real>,
+    density_overlap_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_product: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
 ) -> Result<GxtbKfockOnsiteFxSourceVectors> {
     let inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
-        var_4a8,
+        density_source_matrix,
         one_based_column,
-        var_760,
-        i_stack_920,
+        density_overlap_source_matrix,
+        density_overlap_product,
     )?;
 
-    let mut i_stack_520 = Array1::zeros(basis.nao);
-    let mut i_stack_580 = Array1::zeros(basis.nao);
-    let mut i_stack_5e0 = Array1::zeros(basis.nao);
+    let mut onsite_fx_density_column = Array1::zeros(basis.nao);
+    let mut onsite_fx_density_overlap_diagonal = Array1::zeros(basis.nao);
+    let mut onsite_fx_product_row_sum = Array1::zeros(basis.nao);
     gxtb_onsite_fx_tensor_symv(
-        i_stack_520
+        onsite_fx_density_column
             .as_slice_mut()
             .expect("owned ndarray vector is contiguous"),
         inputs
-            .i_stack_800
+            .density_column_source
             .as_slice()
             .expect("owned ndarray vector is contiguous"),
         basis,
         tensor,
     )?;
     gxtb_onsite_fx_tensor_symv(
-        i_stack_580
+        onsite_fx_density_overlap_diagonal
             .as_slice_mut()
             .expect("owned ndarray vector is contiguous"),
         inputs
-            .i_stack_860
+            .density_overlap_diagonal_source
             .as_slice()
             .expect("owned ndarray vector is contiguous"),
         basis,
         tensor,
     )?;
     gxtb_onsite_fx_tensor_symv(
-        i_stack_5e0
+        onsite_fx_product_row_sum
             .as_slice_mut()
             .expect("owned ndarray vector is contiguous"),
         inputs
-            .i_stack_8c0
+            .product_row_sum_source
             .as_slice()
             .expect("owned ndarray vector is contiguous"),
         basis,
@@ -2539,9 +2808,96 @@ pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
     )?;
 
     Ok(GxtbKfockOnsiteFxSourceVectors {
-        i_stack_520,
-        i_stack_580,
-        i_stack_5e0,
+        onsite_fx_density_column,
+        onsite_fx_density_overlap_diagonal,
+        onsite_fx_product_row_sum,
+    })
+}
+
+/// Build the recovered source-setup vectors with an atom-local one-center shell tensor.
+///
+/// The SI Sec. 1.16 onsite correction is parameterized by same-atom
+/// one-center exchange scales. In the finite `get_kfock` source setup, the
+/// binary applies that shell descriptor only for the atom that owns the current
+/// one-based AO column.
+pub fn gxtb_kfock_onsite_fx_vectors_onecenter(
+    density_source_matrix: ArrayView2<'_, Real>,
+    one_based_column: usize,
+    density_overlap_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_product: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    onecenter_shell_tensor: ArrayView3<'_, Real>,
+) -> Result<GxtbKfockOnsiteFxSourceVectors> {
+    let inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+        density_source_matrix,
+        one_based_column,
+        density_overlap_source_matrix,
+        density_overlap_product,
+    )?;
+    let current_atom = gxtb_current_atom_from_one_based_ao_column(
+        basis,
+        one_based_column,
+        "onsite-FX source setup",
+    )?;
+
+    gxtb_kfock_onsite_fx_vectors_from_inputs_onecenter(
+        &inputs,
+        basis,
+        onecenter_shell_tensor,
+        current_atom,
+    )
+}
+
+fn gxtb_kfock_onsite_fx_vectors_from_inputs_onecenter(
+    inputs: &GxtbKfockOnsiteFxInputVectors,
+    basis: &BasisSet,
+    onecenter_shell_tensor: ArrayView3<'_, Real>,
+    current_atom: usize,
+) -> Result<GxtbKfockOnsiteFxSourceVectors> {
+    let mut onsite_fx_density_column = Array1::zeros(basis.nao);
+    let mut onsite_fx_density_overlap_diagonal = Array1::zeros(basis.nao);
+    let mut onsite_fx_product_row_sum = Array1::zeros(basis.nao);
+    gxtb_onsite_fx_onecenter_shell_tensor_symv_current_atom(
+        onsite_fx_density_column
+            .as_slice_mut()
+            .expect("owned ndarray vector is contiguous"),
+        inputs
+            .density_column_source
+            .as_slice()
+            .expect("owned ndarray vector is contiguous"),
+        basis,
+        onecenter_shell_tensor,
+        current_atom,
+    )?;
+    gxtb_onsite_fx_onecenter_shell_tensor_symv_current_atom(
+        onsite_fx_density_overlap_diagonal
+            .as_slice_mut()
+            .expect("owned ndarray vector is contiguous"),
+        inputs
+            .density_overlap_diagonal_source
+            .as_slice()
+            .expect("owned ndarray vector is contiguous"),
+        basis,
+        onecenter_shell_tensor,
+        current_atom,
+    )?;
+    gxtb_onsite_fx_onecenter_shell_tensor_symv_current_atom(
+        onsite_fx_product_row_sum
+            .as_slice_mut()
+            .expect("owned ndarray vector is contiguous"),
+        inputs
+            .product_row_sum_source
+            .as_slice()
+            .expect("owned ndarray vector is contiguous"),
+        basis,
+        onecenter_shell_tensor,
+        current_atom,
+    )?;
+
+    Ok(GxtbKfockOnsiteFxSourceVectors {
+        onsite_fx_density_column,
+        onsite_fx_density_overlap_diagonal,
+        onsite_fx_product_row_sum,
     })
 }
 
@@ -2555,76 +2911,127 @@ pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
 /// The companion product descriptor is still not assigned a final BO/onsite-RI
 /// chemistry label, so callers pass it explicitly as `i_stack_920_source_factor`.
 /// This helper only fixes the recovered ordering and safe shape validation.
-pub fn gxtb_get_kfock_recovered_source_stage_from_var4a0(
-    var_4a0: ArrayView2<'_, Real>,
-    var_c80: ArrayView2<'_, Real>,
-    var_760_scratch: ArrayView2<'_, Real>,
-    var_4a8: ArrayView2<'_, Real>,
+pub fn gxtb_kfock_stage_matrices(
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    right_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    density_source_matrix: ArrayView2<'_, Real>,
     one_based_column: usize,
-    i_stack_920_source_factor: ArrayView2<'_, Real>,
+    density_overlap_product_factor: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
 ) -> Result<GxtbKfockRecoveredSourceStage> {
-    let var_760_after_line1468 =
-        gxtb_get_kfock_apply_var4a0_line1468_dsymm_update(var_4a0, var_c80, var_760_scratch)?;
-    let i_stack_920 = gxtb_get_kfock_istack920_product_source(
-        var_760_after_line1468.view(),
-        i_stack_920_source_factor,
+    let density_overlap_after_line1468 = gxtb_get_kfock_apply_density_overlap_dsymm_update(
+        symmetric_source_matrix,
+        right_source_matrix,
+        density_overlap_scratch,
+    )?;
+    let density_overlap_product = gxtb_get_kfock_density_overlap_product_source(
+        density_overlap_after_line1468.view(),
+        density_overlap_product_factor,
     )?;
     let onsite_fx_inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
-        var_4a8,
+        density_source_matrix,
         one_based_column,
-        var_760_after_line1468.view(),
-        i_stack_920.view(),
+        density_overlap_after_line1468.view(),
+        density_overlap_product.view(),
     )?;
 
-    let mut i_stack_520 = Array1::zeros(basis.nao);
-    let mut i_stack_580 = Array1::zeros(basis.nao);
-    let mut i_stack_5e0 = Array1::zeros(basis.nao);
+    let mut onsite_fx_density_column = Array1::zeros(basis.nao);
+    let mut onsite_fx_density_overlap_diagonal = Array1::zeros(basis.nao);
+    let mut onsite_fx_product_row_sum = Array1::zeros(basis.nao);
     gxtb_onsite_fx_tensor_symv(
-        i_stack_520
+        onsite_fx_density_column
             .as_slice_mut()
             .expect("owned ndarray vector is contiguous"),
         onsite_fx_inputs
-            .i_stack_800
+            .density_column_source
             .as_slice()
             .expect("owned ndarray vector is contiguous"),
         basis,
         tensor,
     )?;
     gxtb_onsite_fx_tensor_symv(
-        i_stack_580
+        onsite_fx_density_overlap_diagonal
             .as_slice_mut()
             .expect("owned ndarray vector is contiguous"),
         onsite_fx_inputs
-            .i_stack_860
+            .density_overlap_diagonal_source
             .as_slice()
             .expect("owned ndarray vector is contiguous"),
         basis,
         tensor,
     )?;
     gxtb_onsite_fx_tensor_symv(
-        i_stack_5e0
+        onsite_fx_product_row_sum
             .as_slice_mut()
             .expect("owned ndarray vector is contiguous"),
         onsite_fx_inputs
-            .i_stack_8c0
+            .product_row_sum_source
             .as_slice()
             .expect("owned ndarray vector is contiguous"),
         basis,
         tensor,
     )?;
     let onsite_fx_vectors = GxtbKfockOnsiteFxSourceVectors {
-        i_stack_520,
-        i_stack_580,
-        i_stack_5e0,
+        onsite_fx_density_column,
+        onsite_fx_density_overlap_diagonal,
+        onsite_fx_product_row_sum,
     };
 
     Ok(GxtbKfockRecoveredSourceStage {
-        source_column_count: var_4a8.ncols(),
+        source_column_count: density_source_matrix.ncols(),
         one_based_column,
-        var_760_after_line1468,
-        i_stack_920,
+        density_overlap_after_line1468,
+        density_overlap_product,
+        onsite_fx_inputs,
+        onsite_fx_vectors,
+    })
+}
+
+/// Compose the recovered finite `get_kfock` source stage with one-center shell scales.
+pub fn gxtb_kfock_stage_matrices_onecenter(
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    right_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    density_source_matrix: ArrayView2<'_, Real>,
+    one_based_column: usize,
+    density_overlap_product_factor: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    onecenter_shell_tensor: ArrayView3<'_, Real>,
+) -> Result<GxtbKfockRecoveredSourceStage> {
+    let density_overlap_after_line1468 = gxtb_get_kfock_apply_density_overlap_dsymm_update(
+        symmetric_source_matrix,
+        right_source_matrix,
+        density_overlap_scratch,
+    )?;
+    let density_overlap_product = gxtb_get_kfock_density_overlap_product_source(
+        density_overlap_after_line1468.view(),
+        density_overlap_product_factor,
+    )?;
+    let onsite_fx_inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+        density_source_matrix,
+        one_based_column,
+        density_overlap_after_line1468.view(),
+        density_overlap_product.view(),
+    )?;
+    let current_atom = gxtb_current_atom_from_one_based_ao_column(
+        basis,
+        one_based_column,
+        "one-center onsite-FX source stage",
+    )?;
+    let onsite_fx_vectors = gxtb_kfock_onsite_fx_vectors_from_inputs_onecenter(
+        &onsite_fx_inputs,
+        basis,
+        onecenter_shell_tensor,
+        current_atom,
+    )?;
+
+    Ok(GxtbKfockRecoveredSourceStage {
+        source_column_count: density_source_matrix.ncols(),
+        one_based_column,
+        density_overlap_after_line1468,
+        density_overlap_product,
         onsite_fx_inputs,
         onsite_fx_vectors,
     })
@@ -2638,22 +3045,22 @@ pub fn gxtb_get_kfock_recovered_source_stage_from_var4a0(
 /// `iStack_920 = var_760 * var_4a0`. This helper names that recovered backing
 /// source while still leaving the final BO/onsite-RI chemistry label and branch
 /// activation to the caller.
-pub fn gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor(
-    var_4a0: ArrayView2<'_, Real>,
-    var_c80: ArrayView2<'_, Real>,
-    var_760_scratch: ArrayView2<'_, Real>,
-    var_4a8: ArrayView2<'_, Real>,
+pub fn gxtb_kfock_stage_symmetric_factor(
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    right_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    density_source_matrix: ArrayView2<'_, Real>,
     one_based_column: usize,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
 ) -> Result<GxtbKfockRecoveredSourceStage> {
-    gxtb_get_kfock_recovered_source_stage_from_var4a0(
-        var_4a0,
-        var_c80,
-        var_760_scratch,
-        var_4a8,
+    gxtb_kfock_stage_matrices(
+        symmetric_source_matrix,
+        right_source_matrix,
+        density_overlap_scratch,
+        density_source_matrix,
         one_based_column,
-        var_4a0,
+        symmetric_source_matrix,
         basis,
         tensor,
     )
@@ -2666,36 +3073,36 @@ pub fn gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor(
 /// zero-scaled source update: `0.0 * (var_760 * var_4a0) + 0.0 * iStack_c20`.
 /// Keeping the workspace present avoids erasing a binary-observed setup event
 /// while still preserving the default zero multiplier.
-pub fn gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
-    var_4a0: ArrayView2<'_, Real>,
-    var_c80: ArrayView2<'_, Real>,
-    var_760_scratch: ArrayView2<'_, Real>,
-    var_4a8: ArrayView2<'_, Real>,
+pub fn gxtb_kfock_pre_stage_matrices(
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    right_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    density_source_matrix: ArrayView2<'_, Real>,
     one_based_column: usize,
-    i_stack_920_source_factor: ArrayView2<'_, Real>,
-    i_stack_c20_scratch: ArrayView2<'_, Real>,
+    density_overlap_product_factor: ArrayView2<'_, Real>,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
 ) -> Result<GxtbKfockRecoveredPreWorkerStage> {
-    let source_stage = gxtb_get_kfock_recovered_source_stage_from_var4a0(
-        var_4a0,
-        var_c80,
-        var_760_scratch,
-        var_4a8,
+    let source_stage = gxtb_kfock_stage_matrices(
+        symmetric_source_matrix,
+        right_source_matrix,
+        density_overlap_scratch,
+        density_source_matrix,
         one_based_column,
-        i_stack_920_source_factor,
+        density_overlap_product_factor,
         basis,
         tensor,
     )?;
-    let i_stack_c20_after_line2524 = gxtb_get_kfock_apply_line2524_zero_dgemm_update(
-        source_stage.var_760_after_line1468.view(),
-        var_4a0,
-        i_stack_c20_scratch,
+    let zero_dgemm_workspace_after_line2524 = gxtb_get_kfock_apply_line2524_zero_dgemm_update(
+        source_stage.density_overlap_after_line1468.view(),
+        symmetric_source_matrix,
+        zero_dgemm_workspace_scratch,
     )?;
 
     Ok(GxtbKfockRecoveredPreWorkerStage {
         source_stage,
-        i_stack_c20_after_line2524,
+        zero_dgemm_workspace_after_line2524,
     })
 }
 
@@ -2703,37 +3110,37 @@ pub fn gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
 /// product RHS.
 ///
 /// This extends
-/// [`gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor`] with the
+/// [`gxtb_kfock_stage_symmetric_factor`] with the
 /// reviewed line-2524 zero-DGEMM workspace, preserving binary setup order
 /// without enabling the unresolved exchange contribution.
-pub fn gxtb_get_kfock_recovered_pre_worker_stage_with_var4a0_source_factor(
-    var_4a0: ArrayView2<'_, Real>,
-    var_c80: ArrayView2<'_, Real>,
-    var_760_scratch: ArrayView2<'_, Real>,
-    var_4a8: ArrayView2<'_, Real>,
+pub fn gxtb_kfock_pre_stage_symmetric_factor(
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    right_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    density_source_matrix: ArrayView2<'_, Real>,
     one_based_column: usize,
-    i_stack_c20_scratch: ArrayView2<'_, Real>,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
 ) -> Result<GxtbKfockRecoveredPreWorkerStage> {
-    let source_stage = gxtb_get_kfock_recovered_source_stage_with_var4a0_source_factor(
-        var_4a0,
-        var_c80,
-        var_760_scratch,
-        var_4a8,
+    let source_stage = gxtb_kfock_stage_symmetric_factor(
+        symmetric_source_matrix,
+        right_source_matrix,
+        density_overlap_scratch,
+        density_source_matrix,
         one_based_column,
         basis,
         tensor,
     )?;
-    let i_stack_c20_after_line2524 = gxtb_get_kfock_apply_line2524_zero_dgemm_update(
-        source_stage.var_760_after_line1468.view(),
-        var_4a0,
-        i_stack_c20_scratch,
+    let zero_dgemm_workspace_after_line2524 = gxtb_get_kfock_apply_line2524_zero_dgemm_update(
+        source_stage.density_overlap_after_line1468.view(),
+        symmetric_source_matrix,
+        zero_dgemm_workspace_scratch,
     )?;
 
     Ok(GxtbKfockRecoveredPreWorkerStage {
         source_stage,
-        i_stack_c20_after_line2524,
+        zero_dgemm_workspace_after_line2524,
     })
 }
 
@@ -2743,15 +3150,17 @@ pub fn gxtb_get_kfock_recovered_pre_worker_stage_with_var4a0_source_factor(
 /// `x3 = density` and `x4 = overlap`. The matching x64 decompile lowers those
 /// arguments to `arg4 -> var_4a8h` and `arg5 -> var_4a0h`; line 1468 then
 /// computes `var_760 = wrap_dsymm(var_4a0h, var_c80h, ...)`, where `var_c80h`
-/// is the current rank-lowered density spin slice selected from `var_4a8h`.
-/// This helper locks that descriptor-role mapping into one safe Rust boundary
-/// while keeping the still-unassigned `iStack_920` source factor explicit.
-pub fn gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice(
+/// is selected from `var_4a8h`. In logical row-major fixture matrices, the
+/// source setup and shell callsites expose this stage as the SI Eq. 153
+/// `P * S` producer matrix, so this bridge preserves that public matrix
+/// orientation while keeping the still-unassigned `iStack_920` source factor
+/// explicit.
+pub fn gxtb_kfock_stage_density_overlap(
     density_spin_slice: ArrayView2<'_, Real>,
     overlap: ArrayView2<'_, Real>,
-    var_760_scratch: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
     one_based_density_column: usize,
-    i_stack_920_source_factor: ArrayView2<'_, Real>,
+    density_overlap_product_factor: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
 ) -> Result<GxtbKfockRecoveredSourceStage> {
@@ -2762,13 +3171,13 @@ pub fn gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice(
         "source stage",
     )?;
 
-    gxtb_get_kfock_recovered_source_stage_from_var4a0(
-        overlap,
+    gxtb_kfock_stage_matrices(
         density_spin_slice,
-        var_760_scratch,
+        overlap,
+        density_overlap_scratch,
         density_spin_slice,
         one_based_density_column,
-        i_stack_920_source_factor,
+        density_overlap_product_factor,
         basis,
         tensor,
     )
@@ -2778,14 +3187,14 @@ pub fn gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice(
 /// and a descriptor-selected `iStack_920` source factor.
 ///
 /// This is the same runtime/decompile role mapping as
-/// [`gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice`],
+/// [`gxtb_kfock_stage_density_overlap`],
 /// but the second operand of the line-2084/2254 product is selected with the
 /// recovered x64 descriptor arithmetic instead of being supplied as a
 /// pre-shaped matrix.
-pub fn gxtb_get_kfock_recovered_source_stage_from_density_overlap_and_source_factor_descriptor(
+pub fn gxtb_kfock_stage_density_overlap_factor(
     density_spin_slice: ArrayView2<'_, Real>,
     overlap: ArrayView2<'_, Real>,
-    var_760_scratch: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
     one_based_density_column: usize,
     source_factor_data: &[Real],
     source_factor: GxtbKfockSourceFactorDescriptorInput,
@@ -2793,11 +3202,11 @@ pub fn gxtb_get_kfock_recovered_source_stage_from_density_overlap_and_source_fac
     tensor: ArrayView4<'_, Real>,
 ) -> Result<GxtbKfockRecoveredSourceStage> {
     let source_factor =
-        gxtb_get_kfock_istack920_source_factor_view(source_factor_data, source_factor)?;
-    gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice(
+        gxtb_get_kfock_density_overlap_product_factor_view(source_factor_data, source_factor)?;
+    gxtb_kfock_stage_density_overlap(
         density_spin_slice,
         overlap,
-        var_760_scratch,
+        density_overlap_scratch,
         one_based_density_column,
         source_factor,
         basis,
@@ -2805,20 +3214,75 @@ pub fn gxtb_get_kfock_recovered_source_stage_from_density_overlap_and_source_fac
     )
 }
 
+/// Compose the recovered source stage from density/overlap with overlap as source factor.
+///
+/// This is the descriptor-free counterpart to
+/// [`gxtb_kfock_stage_density_overlap_factor`]
+/// for the binary-observed `overlap -> var_4a0` product-source path. It binds
+/// `iStack_920 = var_760_after_line1468 * overlap` at the earliest
+/// density/overlap source boundary while leaving final chemistry labels and SCF
+/// activation unresolved.
+pub fn gxtb_kfock_stage_density_overlap_s(
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<GxtbKfockRecoveredSourceStage> {
+    gxtb_kfock_stage_density_overlap(
+        density_spin_slice,
+        overlap,
+        density_overlap_scratch,
+        one_based_density_column,
+        overlap,
+        basis,
+        tensor,
+    )
+}
+
+/// Compose the density/overlap source stage with the one-center shell source setup.
+pub fn gxtb_kfock_stage_density_overlap_s_onecenter(
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    basis: &BasisSet,
+    onecenter_shell_tensor: ArrayView3<'_, Real>,
+) -> Result<GxtbKfockRecoveredSourceStage> {
+    validate_gxtb_get_kfock_density_overlap_spin_slice(
+        density_spin_slice,
+        overlap,
+        basis,
+        "one-center source stage",
+    )?;
+
+    gxtb_kfock_stage_matrices_onecenter(
+        density_spin_slice,
+        overlap,
+        density_overlap_scratch,
+        density_spin_slice,
+        one_based_density_column,
+        overlap,
+        basis,
+        onecenter_shell_tensor,
+    )
+}
+
 /// Compose recovered finite `get_kfock` pre-worker setup from density and overlap.
 ///
 /// This is the pre-worker counterpart of
-/// [`gxtb_get_kfock_recovered_source_stage_from_density_overlap_spin_slice`]:
+/// [`gxtb_kfock_stage_density_overlap`]:
 /// it preserves the binary register mapping `density -> var_4a8/var_c80` and
-/// `overlap -> var_4a0`, then keeps the decompiled line-2524 zero-DGEMM
-/// workspace visible in the returned stage.
-pub fn gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_spin_slice(
+/// the logical `P * S` source orientation, then keeps the decompiled line-2524
+/// zero-DGEMM workspace visible in the returned stage.
+pub fn gxtb_kfock_pre_stage_density_overlap(
     density_spin_slice: ArrayView2<'_, Real>,
     overlap: ArrayView2<'_, Real>,
-    var_760_scratch: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
     one_based_density_column: usize,
-    i_stack_920_source_factor: ArrayView2<'_, Real>,
-    i_stack_c20_scratch: ArrayView2<'_, Real>,
+    density_overlap_product_factor: ArrayView2<'_, Real>,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
 ) -> Result<GxtbKfockRecoveredPreWorkerStage> {
@@ -2829,14 +3293,14 @@ pub fn gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_spin_slice
         "pre-worker stage",
     )?;
 
-    gxtb_get_kfock_recovered_pre_worker_stage_from_var4a0(
-        overlap,
+    gxtb_kfock_pre_stage_matrices(
         density_spin_slice,
-        var_760_scratch,
+        overlap,
+        density_overlap_scratch,
         density_spin_slice,
         one_based_density_column,
-        i_stack_920_source_factor,
-        i_stack_c20_scratch,
+        density_overlap_product_factor,
+        zero_dgemm_workspace_scratch,
         basis,
         tensor,
     )
@@ -2845,33 +3309,324 @@ pub fn gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_spin_slice
 /// Compose recovered finite `get_kfock` pre-worker setup from density/overlap
 /// and a descriptor-selected `iStack_920` source factor.
 ///
-/// This keeps the binary `density -> var_4a8/var_c80` and
-/// `overlap -> var_4a0` mapping, lowers the source-factor descriptor through
-/// [`gxtb_get_kfock_istack920_source_factor_view`], and then preserves the
-/// explicit line-2524 zero-DGEMM workspace.
-pub fn gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_and_source_factor_descriptor(
+/// This keeps the binary `density -> var_4a8/var_c80` entry role while exposing
+/// the logical SI Eq. 153 `P * S` source orientation, lowers the source-factor
+/// descriptor through [`gxtb_get_kfock_density_overlap_product_factor_view`], and then
+/// preserves the explicit line-2524 zero-DGEMM workspace.
+pub fn gxtb_kfock_pre_stage_density_overlap_factor(
     density_spin_slice: ArrayView2<'_, Real>,
     overlap: ArrayView2<'_, Real>,
-    var_760_scratch: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
     one_based_density_column: usize,
     source_factor_data: &[Real],
     source_factor: GxtbKfockSourceFactorDescriptorInput,
-    i_stack_c20_scratch: ArrayView2<'_, Real>,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
 ) -> Result<GxtbKfockRecoveredPreWorkerStage> {
     let source_factor =
-        gxtb_get_kfock_istack920_source_factor_view(source_factor_data, source_factor)?;
-    gxtb_get_kfock_recovered_pre_worker_stage_from_density_overlap_spin_slice(
+        gxtb_get_kfock_density_overlap_product_factor_view(source_factor_data, source_factor)?;
+    gxtb_kfock_pre_stage_density_overlap(
         density_spin_slice,
         overlap,
-        var_760_scratch,
+        density_overlap_scratch,
         one_based_density_column,
         source_factor,
-        i_stack_c20_scratch,
+        zero_dgemm_workspace_scratch,
         basis,
         tensor,
     )
+}
+
+/// Compose recovered pre-worker setup from density/overlap with overlap as source factor.
+///
+/// This extends
+/// [`gxtb_kfock_stage_density_overlap_s`]
+/// through the reviewed line-2524 zero-DGEMM event. Line 1468 exposes the
+/// logical `P * S` producer, while the `iStack_920` product RHS remains the
+/// binary-observed overlap matrix. Callers no longer need to pass a hand-built
+/// source-factor view before constructing line-2541 worker inputs.
+pub fn gxtb_kfock_pre_stage_density_overlap_s(
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<GxtbKfockRecoveredPreWorkerStage> {
+    gxtb_kfock_pre_stage_density_overlap(
+        density_spin_slice,
+        overlap,
+        density_overlap_scratch,
+        one_based_density_column,
+        overlap,
+        zero_dgemm_workspace_scratch,
+        basis,
+        tensor,
+    )
+}
+
+/// Build the shell-helper visible arg5 source matrices from density and overlap.
+///
+/// The ARM64 water call-2 shell callsite snapshots identify the three source
+/// matrices passed in visible register `x4`:
+/// - cluster 1 (`var_760`): `density * overlap`;
+/// - cluster 2 (`iStack_b00`): `0.5 * overlap * density * overlap`;
+/// - cluster 3 (`iStack_aa0`): `density`.
+///
+/// This boundary names only those directly-observed shell sources. It does not
+/// assign cluster-2/3 onsite-FX or onsite-RI source producers and does not
+/// enable the recovered branch in default SCF exchange.
+pub fn gxtb_kfock_shell_sources_from_density_overlap(
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockShellCallsiteSourceArg5Matrices> {
+    validate_gxtb_get_kfock_shell_callsite_source_inputs(density_spin_slice, overlap)?;
+
+    let cluster1_density_overlap = density_spin_slice.dot(&overlap);
+    let overlap_density = overlap.dot(&density_spin_slice);
+    let cluster2_overlap_density_overlap = overlap_density.dot(&overlap) * 0.5;
+    let cluster3_density = density_spin_slice.to_owned();
+
+    validate_gxtb_get_kfock_shell_callsite_source_output(
+        "cluster1 var_760",
+        cluster1_density_overlap.view(),
+    )?;
+    validate_gxtb_get_kfock_shell_callsite_source_output(
+        "cluster2 iStack_b00",
+        cluster2_overlap_density_overlap.view(),
+    )?;
+    validate_gxtb_get_kfock_shell_callsite_source_output(
+        "cluster3 iStack_aa0",
+        cluster3_density.view(),
+    )?;
+
+    Ok(GxtbKfockShellCallsiteSourceArg5Matrices {
+        cluster1_density_overlap,
+        cluster2_overlap_density_overlap,
+        cluster3_density,
+    })
+}
+
+/// Build the binary-observed Hadamard-helper source matrices from density and overlap.
+///
+/// This is the generalized source-family boundary for the finite `get_kfock`
+/// helper clusters. Shell callsites expose these matrices as visible arg5, and
+/// the atom/onsite callsites expose the same cluster families as visible `x7`.
+pub fn gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockHadamardCallsiteSourceMatrices> {
+    gxtb_kfock_shell_sources_from_density_overlap(density_spin_slice, overlap)
+}
+
+/// Apply the cluster-1 atom BO-correction Hadamard update from density/overlap.
+///
+/// This wires the paper/source-level pieces already recovered for finite
+/// `get_kfock`: the cluster-1 atom source is `P * S`, and the atom-pair scale
+/// is the finite BO-correction matrix from the decompiled `get_gbocorr_0d`
+/// branch. Decompile provenance: the ARM64 helper call passes those payloads in
+/// `x7` and `x6`; the x64 literal prefactor is `__NLITPACK_2.0.3.a = -4.0`.
+pub fn gxtb_kfock_cluster1_bo_from_density_overlap(
+    target: &mut Array2<Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    structure: &Structure,
+    basis: &BasisSet,
+) -> Result<()> {
+    let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+        density_spin_slice,
+        overlap,
+    )?;
+    let atom_bond_order_scale = gxtb_bocorr_damping_matrix_from_tables(structure)?;
+    let prefactor = gxtb_get_kfock_hadamard_recovered_literal_prefactors()
+        .cluster1
+        .atom_prefactor
+        .ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB get_kfock cluster-1 atom BO Hadamard prefactor is missing".to_string(),
+            )
+        })?;
+
+    gxtb_atom_hadamard_add(
+        target,
+        sources.cluster1_density_overlap.view(),
+        basis,
+        atom_bond_order_scale.view(),
+        prefactor,
+    )
+}
+
+/// Apply the cluster-1 onsite-FX Hadamard update from density/overlap.
+///
+/// SI Sec. 1.16 defines the onsite correction for Mulliken-approximated Fock
+/// exchange. This bridge composes the recovered finite `get_kfock` helper
+/// boundary without collapsing it into the table-backed rank-4 tensor path: the
+/// cluster-1 source is `P * S`, and the caller supplies the one-center scale
+/// matrix observed at the helper boundary. Decompile provenance: ARM64 passes
+/// the source in `x7`, the scale matrix in `x6`, and the helper uses the
+/// recovered `0.5` onsite-FX literal.
+pub fn gxtb_kfock_cluster1_onsite_fx_from_density_overlap(
+    target: &mut Array2<Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    onecenter_scale_matrix: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    current_atom: usize,
+) -> Result<()> {
+    let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+        density_spin_slice,
+        overlap,
+    )?;
+    gxtb_get_kfock_apply_onsite_fx_observed_sp_target_update(
+        target,
+        sources.cluster1_density_overlap.view(),
+        onecenter_scale_matrix,
+        basis,
+        current_atom,
+    )
+}
+
+/// Apply the cluster-1 onsite rotational-invariance Hadamard update.
+///
+/// SI Sec. 1.16 uses the rotational-invariance correction in the onsite Fock
+/// exchange term. This bridge composes only the recovered finite `get_kfock`
+/// helper boundary: the cluster-1 source is `P * S`, and the caller supplies the
+/// one-center shell-scale matrix observed at the helper boundary. Decompile
+/// provenance: ARM64 passes the source in `x7`, the small shell-scale matrix in
+/// `x6`, and the helper uses the recovered `-2.0` onsite-RI literal.
+pub fn gxtb_kfock_cluster1_onsite_ri_from_density_overlap(
+    target: &mut Array2<Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    shell_scale_matrix: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    current_atom: usize,
+) -> Result<()> {
+    let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+        density_spin_slice,
+        overlap,
+    )?;
+    gxtb_get_kfock_apply_onsite_ri_observed_p_diagonal_target_update(
+        target,
+        sources.cluster1_density_overlap.view(),
+        shell_scale_matrix,
+        basis,
+        current_atom,
+    )
+}
+
+/// Apply the cluster-1 onsite exchange-correction Hadamard update.
+///
+/// SI Sec. 1.16 combines the onsite Fock-exchange correction with the
+/// rotational-invariance correction. The recovered finite `get_kfock` cluster-1
+/// sequence applies the onsite-FX helper first and the onsite-RI helper second
+/// to the same `P * S` source family. The two scale matrices remain explicit
+/// because the observed helper operands are still separate from the
+/// table-backed rank-4 tensor paths.
+pub fn gxtb_kfock_cluster1_onsite_from_density_overlap(
+    target: &mut Array2<Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    onecenter_scale_matrix: ArrayView2<'_, Real>,
+    shell_scale_matrix: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    current_atom: usize,
+) -> Result<()> {
+    let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+        density_spin_slice,
+        overlap,
+    )?;
+    gxtb_kfock_observed_onsite_target_update(
+        target,
+        sources.cluster1_density_overlap.view(),
+        onecenter_scale_matrix,
+        shell_scale_matrix,
+        basis,
+        current_atom,
+    )
+}
+
+/// Apply the cluster-1 finite local BO and onsite exchange-correction sequence.
+///
+/// The recovered finite `get_kfock` cluster-1 local correction sequence first
+/// applies the atom-pair bond-order correction and then the SI Sec. 1.16 onsite
+/// exchange-correction helpers. This wrapper keeps that order explicit while
+/// reusing the same density/overlap-derived `P * S` source family. The BO scale
+/// comes from the table-backed finite `get_gbocorr_0d` wrapper; the onsite-FX
+/// and onsite-RI scale matrices remain caller-supplied observed operands until
+/// the broader source-producer branch is fully recovered.
+pub fn gxtb_kfock_cluster1_bo_then_onsite_from_density_overlap(
+    target: &mut Array2<Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    structure: &Structure,
+    onecenter_scale_matrix: ArrayView2<'_, Real>,
+    shell_scale_matrix: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    current_atom: usize,
+) -> Result<()> {
+    gxtb_kfock_cluster1_bo_from_density_overlap(
+        target,
+        density_spin_slice.clone(),
+        overlap.clone(),
+        structure,
+        basis,
+    )?;
+    gxtb_kfock_cluster1_onsite_from_density_overlap(
+        target,
+        density_spin_slice,
+        overlap,
+        onecenter_scale_matrix,
+        shell_scale_matrix,
+        basis,
+        current_atom,
+    )
+}
+
+fn validate_gxtb_get_kfock_shell_callsite_source_inputs(
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+) -> Result<()> {
+    let shape = density_spin_slice.dim();
+    if shape.0 == 0 || shape.0 != shape.1 || overlap.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock shell callsite source producers need square density/overlap matrices with the same nonzero shape, got density={shape:?}, overlap={:?}",
+            overlap.dim()
+        )));
+    }
+    for ((row, col), &value) in density_spin_slice.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock shell callsite density({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+    for ((row, col), &value) in overlap.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock shell callsite overlap({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_gxtb_get_kfock_shell_callsite_source_output(
+    label: &str,
+    source: ArrayView2<'_, Real>,
+) -> Result<()> {
+    for ((row, col), &value) in source.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB get_kfock shell callsite source {label}({row},{col}) is invalid: {value}"
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 fn validate_gxtb_get_kfock_density_overlap_spin_slice(
@@ -2913,10 +3668,22 @@ pub fn gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage<'a>(
     stage: &'a GxtbKfockRecoveredPreWorkerStage,
 ) -> GxtbKfockOutlinedWorkerFanIn<'a> {
     GxtbKfockOutlinedWorkerFanIn {
-        var_760: stage.source_stage.var_760_after_line1468.view(),
-        i_stack_800: stage.source_stage.onsite_fx_inputs.i_stack_800.view(),
-        i_stack_860: stage.source_stage.onsite_fx_inputs.i_stack_860.view(),
-        i_stack_8c0: stage.source_stage.onsite_fx_inputs.i_stack_8c0.view(),
+        density_overlap_source_matrix: stage.source_stage.density_overlap_after_line1468.view(),
+        density_column_source: stage
+            .source_stage
+            .onsite_fx_inputs
+            .density_column_source
+            .view(),
+        density_overlap_diagonal_source: stage
+            .source_stage
+            .onsite_fx_inputs
+            .density_overlap_diagonal_source
+            .view(),
+        product_row_sum_source: stage
+            .source_stage
+            .onsite_fx_inputs
+            .product_row_sum_source
+            .view(),
     }
 }
 
@@ -2926,25 +3693,29 @@ pub fn gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage<'a>(
 /// at one (`var_798h._4_4_ = 1`) and runs over the source column count, so a
 /// zero or out-of-range column has no corresponding binary worker call.
 pub fn gxtb_get_kfock_outlined_worker_call_scalars(
-    var_4a8_column_count: usize,
+    density_source_column_count: usize,
     one_based_column: usize,
 ) -> Result<GxtbKfockOutlinedWorkerCallScalars> {
-    if var_4a8_column_count == 0 {
+    if density_source_column_count == 0 {
         return Err(Error::InvalidInput(
             "g-xTB get_kfock outlined worker needs at least one var_4a8 source column".into(),
         ));
     }
-    if one_based_column == 0 || one_based_column > var_4a8_column_count {
+    if one_based_column == 0 || one_based_column > density_source_column_count {
         return Err(Error::InvalidInput(format!(
-            "g-xTB get_kfock outlined worker one-based column {one_based_column} is outside 1..={var_4a8_column_count}"
+            "g-xTB get_kfock outlined worker one-based column {one_based_column} is outside 1..={density_source_column_count}"
         )));
     }
 
     Ok(GxtbKfockOutlinedWorkerCallScalars {
         one_based_column,
-        var_878_scale: if var_4a8_column_count < 2 { 0.5 } else { 1.0 },
-        var_720_unit_stride: 1,
-        var_728_byte_stride: 8,
+        source_symmetry_scale: if density_source_column_count < 2 {
+            0.5
+        } else {
+            1.0
+        },
+        unit_stride: 1,
+        real_byte_stride: 8,
     })
 }
 
@@ -2969,14 +3740,14 @@ pub fn gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage<'a>(
 /// multiplied by the recovered `var_878` scale, while `-0x908` is not. This is
 /// value plumbing for the SI Eqs. 150-156 dense exchange worker, not final
 /// BO/onsite-RI/onsite-FX/MFX labeling.
-pub fn gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_pre_worker_stage<'a>(
+pub fn gxtb_kfock_worker_fanin_cache_from_pre_stage<'a>(
     stage: &'a GxtbKfockRecoveredPreWorkerStage,
     row_offset_index: usize,
     outer_source_index: usize,
     source_count: usize,
 ) -> Result<GxtbKfockOutlinedWorkerFanInSourceViewCache<'a>> {
     let call_state = gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage(stage)?;
-    gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_call_state(
+    gxtb_kfock_worker_fanin_cache_from_call(
         call_state,
         row_offset_index,
         outer_source_index,
@@ -2984,60 +3755,60 @@ pub fn gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_pre_worker_s
     )
 }
 
-fn gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_call_state<'a>(
+fn gxtb_kfock_worker_fanin_cache_from_call<'a>(
     call_state: GxtbKfockOutlinedWorkerCallState<'a>,
     row_offset_index: usize,
     outer_source_index: usize,
     source_count: usize,
 ) -> Result<GxtbKfockOutlinedWorkerFanInSourceViewCache<'a>> {
-    let left_source_i_stack_8c0 = gxtb_get_kfock_outlined_worker_fan_in_window(
+    let left_product_row_sum_source = gxtb_get_kfock_outlined_worker_fan_in_window(
         "-0x9c8 iStack_8c0 row-offset source",
-        call_state.fan_in.i_stack_8c0,
+        call_state.fan_in.product_row_sum_source,
         row_offset_index,
         source_count,
     )?;
-    let right_source_i_stack_800 = gxtb_get_kfock_outlined_worker_fan_in_window(
+    let right_density_column_source = gxtb_get_kfock_outlined_worker_fan_in_window(
         "-0x9b0 iStack_800 row-offset source",
-        call_state.fan_in.i_stack_800,
+        call_state.fan_in.density_column_source,
         row_offset_index,
         source_count,
     )?;
-    let quadratic_source_i_stack_860 = gxtb_get_kfock_outlined_worker_fan_in_window(
+    let quadratic_density_overlap_diagonal_source = gxtb_get_kfock_outlined_worker_fan_in_window(
         "-0x9d0 iStack_860 row-offset source",
-        call_state.fan_in.i_stack_860,
+        call_state.fan_in.density_overlap_diagonal_source,
         row_offset_index,
         source_count,
     )?;
-    let left_column_scale_i_stack_800 = call_state.scalars.var_878_scale
+    let left_density_column_scale = call_state.scalars.source_symmetry_scale
         * gxtb_get_kfock_outlined_worker_fan_in_scalar(
             "-0x910 iStack_800 outer-source scale",
-            call_state.fan_in.i_stack_800,
+            call_state.fan_in.density_column_source,
             outer_source_index,
         )?;
-    let right_column_scale_i_stack_8c0 = call_state.scalars.var_878_scale
+    let right_product_row_sum_scale = call_state.scalars.source_symmetry_scale
         * gxtb_get_kfock_outlined_worker_fan_in_scalar(
             "-0x968 iStack_8c0 outer-source scale",
-            call_state.fan_in.i_stack_8c0,
+            call_state.fan_in.product_row_sum_source,
             outer_source_index,
         )?;
-    let quadratic_column_scale_i_stack_860 = gxtb_get_kfock_outlined_worker_fan_in_scalar(
+    let quadratic_density_overlap_diagonal_scale = gxtb_get_kfock_outlined_worker_fan_in_scalar(
         "-0x908 iStack_860 outer-source scale",
-        call_state.fan_in.i_stack_860,
+        call_state.fan_in.density_overlap_diagonal_source,
         outer_source_index,
     )?;
 
     for (label, value) in [
         (
             "-0x910 iStack_800 outer-source scale * var_878",
-            left_column_scale_i_stack_800,
+            left_density_column_scale,
         ),
         (
             "-0x968 iStack_8c0 outer-source scale * var_878",
-            right_column_scale_i_stack_8c0,
+            right_product_row_sum_scale,
         ),
         (
             "-0x908 iStack_860 outer-source scale",
-            quadratic_column_scale_i_stack_860,
+            quadratic_density_overlap_diagonal_scale,
         ),
     ] {
         validate_kfock_outlined_worker_scalar(label, value)?;
@@ -3047,12 +3818,12 @@ fn gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_call_state<'a>(
         row_offset_index,
         outer_source_index,
         source_count,
-        left_source_i_stack_8c0,
-        right_source_i_stack_800,
-        quadratic_source_i_stack_860,
-        left_column_scale_i_stack_800,
-        right_column_scale_i_stack_8c0,
-        quadratic_column_scale_i_stack_860,
+        left_product_row_sum_source,
+        right_density_column_source,
+        quadratic_density_overlap_diagonal_source,
+        left_density_column_scale,
+        right_product_row_sum_scale,
+        quadratic_density_overlap_diagonal_scale,
     })
 }
 
@@ -3095,6 +3866,223 @@ fn gxtb_get_kfock_outlined_worker_fan_in_scalar(
     Ok(value)
 }
 
+/// Select current-source windows from recovered descriptor matrices.
+///
+/// The x64 seed block prepares `-0x930` from current `var_4a8`, `-0x920`
+/// from current `iStack_d0`, and the hidden `-0x928`/`-0x900` pair from
+/// `var_760` plus unit `var_720` stride. This helper lowers only that matrix
+/// window selection; it does not assign BO, onsite-RI, onsite-FX, or final MFX
+/// chemistry labels.
+pub fn gxtb_kfock_worker_current_cache_from_matrices<'a>(
+    input: GxtbKfockOutlinedWorkerCurrentSourceMatrixInput<'a>,
+) -> Result<GxtbKfockOutlinedWorkerCurrentSourceViewCache<'a>> {
+    if input.source_count == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB fcn.08016cf2 current source cache needs at least one source".into(),
+        ));
+    }
+    validate_kfock_outlined_worker_scalar(
+        "current source cache curvature_scale",
+        input.curvature_scale,
+    )?;
+    let offset_source_count = input.source_count.checked_add(1).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 current source cache source_count {} cannot apply recovered +1 operand headroom",
+            input.source_count
+        ))
+    })?;
+
+    let density_source_window = gxtb_get_kfock_outlined_worker_current_matrix_column_window(
+        "-0x930 var_4a8 current source",
+        input.current_density_source,
+        input.outer_source_index,
+        input.row_offset_index,
+        input.source_count,
+    )?;
+    let exchange_source_window = gxtb_get_kfock_outlined_worker_current_matrix_column_window(
+        "-0x920 iStack_d0 current source",
+        input.current_exchange_source,
+        input.outer_source_index,
+        input.row_offset_index,
+        offset_source_count,
+    )?;
+    let secondary_density_overlap_window =
+        gxtb_get_kfock_outlined_worker_current_matrix_column_window(
+            "-0x928 var_760 current secondary source",
+            input.current_density_overlap_source,
+            input.outer_source_index,
+            input.row_offset_index,
+            offset_source_count,
+        )?;
+    let diagonal_density_overlap_window = gxtb_get_kfock_outlined_worker_current_matrix_row_window(
+        "-0x900 var_760 current diagonal source",
+        input.current_density_overlap_source,
+        input.outer_source_index,
+        input.row_offset_index,
+        offset_source_count,
+    )?;
+
+    Ok(GxtbKfockOutlinedWorkerCurrentSourceViewCache {
+        source_count: input.source_count,
+        primary_density_source: density_source_window.clone(),
+        primary_exchange_weight: exchange_source_window.clone(),
+        mixed_exchange_source: exchange_source_window,
+        mixed_density_weight: density_source_window,
+        diagonal_density_overlap_source: diagonal_density_overlap_window,
+        secondary_density_overlap_source: secondary_density_overlap_window,
+        curvature_scale: input.curvature_scale,
+    })
+}
+
+fn gxtb_get_kfock_outlined_worker_current_matrix_column_window<'a>(
+    label: &str,
+    source: ArrayView2<'a, Real>,
+    outer_source_index: usize,
+    row_offset_index: usize,
+    count: usize,
+) -> Result<ArrayView1<'a, Real>> {
+    if outer_source_index >= source.ncols() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 {label} outer-source column {outer_source_index} exceeds matrix column count {}",
+            source.ncols()
+        )));
+    }
+    let row_end = row_offset_index.checked_add(count).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 {label} row window overflows: {row_offset_index} + {count}"
+        ))
+    })?;
+    if row_end > source.nrows() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 {label} row window {row_offset_index}..{row_end} exceeds matrix row count {}",
+            source.nrows()
+        )));
+    }
+    let view = source.slice_move(s![row_offset_index..row_end, outer_source_index]);
+    for (offset, value) in view.iter().enumerate() {
+        validate_kfock_outlined_worker_scalar(
+            &format!(
+                "{label}[{},{}]",
+                row_offset_index + offset,
+                outer_source_index
+            ),
+            *value,
+        )?;
+    }
+    Ok(view)
+}
+
+fn gxtb_get_kfock_outlined_worker_current_matrix_row_window<'a>(
+    label: &str,
+    source: ArrayView2<'a, Real>,
+    outer_source_index: usize,
+    row_offset_index: usize,
+    count: usize,
+) -> Result<ArrayView1<'a, Real>> {
+    if outer_source_index >= source.nrows() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 {label} outer-source row {outer_source_index} exceeds matrix row count {}",
+            source.nrows()
+        )));
+    }
+    let column_end = row_offset_index.checked_add(count).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 {label} row window overflows: {row_offset_index} + {count}"
+        ))
+    })?;
+    if column_end > source.ncols() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 {label} row window {row_offset_index}..{column_end} exceeds matrix column count {}",
+            source.ncols()
+        )));
+    }
+    let view = source.slice_move(s![outer_source_index, row_offset_index..column_end]);
+    for (offset, value) in view.iter().enumerate() {
+        validate_kfock_outlined_worker_scalar(
+            &format!(
+                "{label}[{},{}]",
+                outer_source_index,
+                row_offset_index + offset
+            ),
+            *value,
+        )?;
+    }
+    Ok(view)
+}
+
+/// Compose same-index source views from recovered fan-in and current descriptors.
+///
+/// This bridges the descriptor provenance recorded in
+/// [`gxtb_get_kfock_outlined_worker_source_view_descriptor_roles`] to the
+/// already-reviewed same-index source-view expander. It does not execute the
+/// worker or enable an SCF contribution.
+pub fn gxtb_kfock_worker_same_views_from_caches<'a>(
+    fan_in: &GxtbKfockOutlinedWorkerFanInSourceViewCache<'a>,
+    current: &GxtbKfockOutlinedWorkerCurrentSourceViewCache<'a>,
+) -> Result<GxtbKfockOutlinedWorkerSameIndexSourceViews<'a>> {
+    validate_kfock_outlined_worker_source_cache_pair("same-index", fan_in, current)?;
+    let views = GxtbKfockOutlinedWorkerSameIndexSourceViews {
+        source_count: current.source_count,
+        primary_source: current.primary_density_source.clone(),
+        primary_weight: current.primary_exchange_weight.clone(),
+        left_column_scale: fan_in.left_density_column_scale,
+        left_source: fan_in.left_product_row_sum_source.clone(),
+        right_column_scale: fan_in.right_product_row_sum_scale,
+        right_source: fan_in.right_density_column_source.clone(),
+        quadratic_column_scale: fan_in.quadratic_density_overlap_diagonal_scale,
+        quadratic_source: fan_in.quadratic_density_overlap_diagonal_source.clone(),
+        diagonal_source: current.diagonal_density_overlap_source.clone(),
+        secondary_source: current.secondary_density_overlap_source.clone(),
+        curvature_scale: current.curvature_scale,
+    };
+    gxtb_get_kfock_outlined_worker_same_index_source_inputs_from_views(views.clone())?;
+    Ok(views)
+}
+
+/// Compose off-diagonal source views from recovered fan-in and current descriptors.
+///
+/// This keeps the mixed `iStack_d0`/`var_4a8` source windows explicit while
+/// tying them to the recovered off-diagonal operand roles before the worker is
+/// allowed to consume them.
+pub fn gxtb_kfock_worker_offdiag_views_from_caches<'a>(
+    fan_in: &GxtbKfockOutlinedWorkerFanInSourceViewCache<'a>,
+    current: &GxtbKfockOutlinedWorkerCurrentSourceViewCache<'a>,
+) -> Result<GxtbKfockOutlinedWorkerOffdiagonalSourceViews<'a>> {
+    validate_kfock_outlined_worker_source_cache_pair("off-diagonal", fan_in, current)?;
+    let views = GxtbKfockOutlinedWorkerOffdiagonalSourceViews {
+        source_count: current.source_count,
+        left_column_scale: fan_in.left_density_column_scale,
+        left_source: fan_in.left_product_row_sum_source.clone(),
+        right_column_scale: fan_in.right_product_row_sum_scale,
+        right_source: fan_in.right_density_column_source.clone(),
+        mixed_source: current.mixed_exchange_source.clone(),
+        mixed_weight: current.mixed_density_weight.clone(),
+        quadratic_column_scale: fan_in.quadratic_density_overlap_diagonal_scale,
+        quadratic_source: fan_in.quadratic_density_overlap_diagonal_source.clone(),
+        diagonal_source: current.diagonal_density_overlap_source.clone(),
+        curvature_scale: current.curvature_scale,
+    };
+    gxtb_get_kfock_outlined_worker_offdiagonal_source_inputs_from_views(views.clone())?;
+    Ok(views)
+}
+
+fn validate_kfock_outlined_worker_source_cache_pair(
+    label: &str,
+    fan_in: &GxtbKfockOutlinedWorkerFanInSourceViewCache<'_>,
+    current: &GxtbKfockOutlinedWorkerCurrentSourceViewCache<'_>,
+) -> Result<()> {
+    if fan_in.source_count != current.source_count {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 {label} source cache source_count mismatch: fan-in={} current={}",
+            fan_in.source_count, current.source_count
+        )));
+    }
+    validate_kfock_outlined_worker_scalar(
+        "current source cache curvature_scale",
+        current.curvature_scale,
+    )
+}
+
 /// Build Hadamard alias inputs from the recovered pre-worker source stage.
 ///
 /// Cluster 1 consumes `var_760` from the recovered line-1468 source state.
@@ -3103,28 +4091,30 @@ fn gxtb_get_kfock_outlined_worker_fan_in_scalar(
 /// decompile-gated and must not be guessed from the pre-worker stage.
 pub fn gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage<'a>(
     stage: &'a GxtbKfockRecoveredPreWorkerStage,
-    cluster2_current_i_stack_d0: ArrayView2<'a, Real>,
-    cluster3_current_var_4a8: ArrayView2<'a, Real>,
+    cluster2_current_exchange_source: ArrayView2<'a, Real>,
+    cluster3_current_density_source: ArrayView2<'a, Real>,
 ) -> Result<GxtbKfockHadamardAliasInputs<'a>> {
-    let expected_shape = stage.source_stage.var_760_after_line1468.raw_dim();
-    if cluster2_current_i_stack_d0.raw_dim() != expected_shape {
+    let expected_shape = stage.source_stage.density_overlap_after_line1468.raw_dim();
+    if cluster2_current_exchange_source.raw_dim() != expected_shape {
         return Err(Error::InvalidInput(format!(
             "g-xTB get_kfock cluster-2 current iStack_d0 source shape {:?} does not match recovered var_760 shape {:?}",
-            cluster2_current_i_stack_d0.raw_dim(),
+            cluster2_current_exchange_source.raw_dim(),
             expected_shape
         )));
     }
-    if cluster3_current_var_4a8.raw_dim() != expected_shape {
+    if cluster3_current_density_source.raw_dim() != expected_shape {
         return Err(Error::InvalidInput(format!(
             "g-xTB get_kfock cluster-3 current var_4a8 source shape {:?} does not match recovered var_760 shape {:?}",
-            cluster3_current_var_4a8.raw_dim(),
+            cluster3_current_density_source.raw_dim(),
             expected_shape
         )));
     }
     Ok(GxtbKfockHadamardAliasInputs {
-        var_760: Some(stage.source_stage.var_760_after_line1468.view()),
-        cluster2_current_i_stack_d0: Some(cluster2_current_i_stack_d0),
-        cluster3_current_var_4a8: Some(cluster3_current_var_4a8),
+        density_overlap_source_matrix: Some(
+            stage.source_stage.density_overlap_after_line1468.view(),
+        ),
+        cluster2_current_exchange_source: Some(cluster2_current_exchange_source),
+        cluster3_current_density_source: Some(cluster3_current_density_source),
     })
 }
 
@@ -3332,15 +4322,15 @@ pub fn gxtb_source_field_dsymm(
 /// alpha=absent, beta=absent)`. The Fortran wrapper defaults that to
 /// left-side, upper-triangle, `alpha=1.0`, `beta=0.0`, so the scratch `var_760h`
 /// is overwritten by the symmetric `var_4a0h * var_c80h` product.
-pub fn gxtb_get_kfock_apply_var4a0_line1468_dsymm_update(
-    var_4a0: ArrayView2<'_, Real>,
-    var_c80: ArrayView2<'_, Real>,
-    var_760_scratch: ArrayView2<'_, Real>,
+pub fn gxtb_get_kfock_apply_density_overlap_dsymm_update(
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    right_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
     gxtb_source_field_dsymm(
-        var_4a0,
-        var_c80,
-        var_760_scratch,
+        symmetric_source_matrix,
+        right_source_matrix,
+        density_overlap_scratch,
         GxtbSourceFieldSymmSide::Left,
         GxtbSourceFieldTriangle::Upper,
         1.0,
@@ -3359,14 +4349,14 @@ pub fn gxtb_get_kfock_apply_var4a0_line1468_dsymm_update(
 /// binary-inactive or zero-scaled terms: validate and preserve the equation
 /// shape instead of replacing it with an unlabeled zero fill.
 pub fn gxtb_get_kfock_apply_line2524_zero_dgemm_update(
-    var_760: ArrayView2<'_, Real>,
-    var_4a0: ArrayView2<'_, Real>,
-    i_stack_c20: ArrayView2<'_, Real>,
+    density_overlap_source_matrix: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    zero_dgemm_workspace: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
     gxtb_source_field_dgemm(
-        var_760,
-        var_4a0,
-        i_stack_c20,
+        density_overlap_source_matrix,
+        symmetric_source_matrix,
+        zero_dgemm_workspace,
         GxtbSourceFieldTranspose::None,
         GxtbSourceFieldTranspose::None,
         0.0,
@@ -3377,18 +4367,154 @@ pub fn gxtb_get_kfock_apply_line2524_zero_dgemm_update(
 /// Source fields produced by the recovered late `get_kfock` DSYMM/DGEMM segment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockDsymmDgemmSourceFields {
-    pub var_760_after_line_3220: Array2<Real>,
-    pub i_stack_980_after_line_3244: Array2<Real>,
+    pub source_accumulator_after_line_3220: Array2<Real>,
+    pub dense_exchange_product_after_line_3244: Array2<Real>,
 }
 
 /// Source fields produced by the recovered post-cluster3 `var_4a0h` sequence.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbKfockPostCluster3Var4A0SourceFields {
-    pub var_760_after_line_3211: Array2<Real>,
-    pub var_760_after_line_3220: Array2<Real>,
-    pub i_stack_980_after_line_3244: Array2<Real>,
-    pub i_stack_628_after_line_3283: Array2<Real>,
+pub struct GxtbKfockPostCluster3SymmetricSourceFields {
+    pub source_accumulator_after_line_3211: Array2<Real>,
+    pub source_accumulator_after_line_3220: Array2<Real>,
+    pub dense_exchange_product_after_line_3244: Array2<Real>,
+    pub half_daxpy_workspace_after_line_3283: Array2<Real>,
     pub scatter_target_after_line_3297: Array1<Real>,
+}
+
+/// AO-cache states from the recovered post-cluster3 target mutation.
+///
+/// This is still a non-SCF artifact boundary. It replays the binary-observed
+/// line-3283 DAXPY, line-3297 scatter, and final `fcn.0801667b`
+/// symmetrization against an explicitly supplied AO target, but it does not
+/// recover or activate the upstream late source owners.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockPostCluster3AoCacheMutation {
+    pub before_final_symmetrization: Array2<Real>,
+    pub final_cache: Array2<Real>,
+}
+
+/// Late scale vectors consumed by the post-cluster3 AO-cache update.
+///
+/// The source-setup callsites produce these as `iStack_580` and `iStack_5e0`
+/// before the line-3283 DAXPY/scatter loop. Keeping them in a distinct type
+/// prevents relabeling the still-unmapped table-backed onsite-FX vector path as
+/// the binary late-scale owner.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockPostCluster3LateScaleVectors {
+    pub onsite_fx_density_overlap_diagonal: Array1<Real>,
+    pub onsite_fx_product_row_sum: Array1<Real>,
+}
+
+/// Reviewed x64 target arithmetic for the post-cluster3 AO-cache update.
+///
+/// The dense MFX/OFX equations stop at the SI Eq. 153/159 Fock boundary.  The
+/// following binary block mutates the AO-cache descriptor owned by `iStack_d0`
+/// before the final `fcn.0801667b` symmetrization.  This contract records the
+/// line-3283 DAXPY and line-3297 scatter descriptor arithmetic without claiming
+/// that the upstream loop-entry AO cache producer is fully recovered.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockPostCluster3AoCacheUpdateContract {
+    pub daxpy_line: usize,
+    pub scatter_line: usize,
+    pub target_owner_descriptor: GxtbKfockRecoveredDescriptor,
+    pub daxpy_target_descriptor: GxtbKfockRecoveredDescriptor,
+    pub daxpy_source_descriptor: GxtbKfockRecoveredDescriptor,
+    pub source_matrix_descriptor: GxtbKfockRecoveredDescriptor,
+    pub loop_extent_descriptor: GxtbKfockRecoveredDescriptor,
+    pub daxpy_scale_descriptor: GxtbKfockRecoveredDescriptor,
+    pub scatter_scale_descriptor: GxtbKfockRecoveredDescriptor,
+    pub target_base_field_offset: usize,
+    pub element_length_field_offset: usize,
+    pub column_stride_field_offset: usize,
+    pub column_lower_bound_field_offset: usize,
+    pub fixed_stride_field_offset: usize,
+    pub fixed_lower_bound_field_offset: usize,
+    pub daxpy_literal_hex: &'static str,
+    pub scatter_literal_hex: &'static str,
+    pub daxpy_prefactor: Real,
+    pub scatter_prefactor: Real,
+    pub target_pointer_expression: &'static str,
+    pub si_context: &'static str,
+}
+
+/// Build post-cluster3 late scales from reviewed source-setup output vectors.
+///
+/// The ARM64 callsite capture pins line 1582 as the producer of `iStack_580`
+/// and line 2505 as the producer of `iStack_5e0`. This helper makes that binary
+/// output bridge explicit without assigning these vectors to the older
+/// table-backed onsite-FX source-vector path.
+pub fn gxtb_kfock_post3_late_scales(
+    onsite_fx_density_overlap_diagonal: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+) -> Result<GxtbKfockPostCluster3LateScaleVectors> {
+    if onsite_fx_density_overlap_diagonal.len() != onsite_fx_product_row_sum.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock post-cluster3 late scales need matching AO lengths, got iStack_580={} and iStack_5e0={}",
+            onsite_fx_density_overlap_diagonal.len(),
+            onsite_fx_product_row_sum.len()
+        )));
+    }
+    for (slot, &value) in onsite_fx_density_overlap_diagonal.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-setup iStack_580 output {slot} must be finite, got {value}"
+            )));
+        }
+    }
+    for (slot, &value) in onsite_fx_product_row_sum.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-setup iStack_5e0 output {slot} must be finite, got {value}"
+            )));
+        }
+    }
+
+    Ok(GxtbKfockPostCluster3LateScaleVectors {
+        onsite_fx_density_overlap_diagonal: onsite_fx_density_overlap_diagonal.to_owned(),
+        onsite_fx_product_row_sum: onsite_fx_product_row_sum.to_owned(),
+    })
+}
+
+/// Output from replaying the recovered finite `get_kfock` three-cluster fold.
+///
+/// This remains a descriptor-level artifact boundary. It preserves the x64
+/// order from the line-2541 outlined worker through the three Hadamard clusters
+/// and the post-cluster3 `var_4a0h` source sequence, without promoting the
+/// unresolved branch into an enabled SCF exchange correction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockThreeClusterDescriptorFoldOutput {
+    pub working_ao_fock_after_line2541_worker: Array2<Real>,
+    pub dense_exchange_product_after_cluster1_hadamard: Array2<Real>,
+    pub working_ao_fock_after_cluster1_copyback: Array2<Real>,
+    pub exchange_source_after_cluster2_copy: Vec<Real>,
+    pub dense_exchange_product_after_cluster2_zero: Array2<Real>,
+    pub dense_exchange_product_after_cluster3_hadamard: Array2<Real>,
+    pub cluster3_post: GxtbKfockPostCluster3SymmetricSourceFields,
+}
+
+/// Output from the recovered post-cluster3 `fcn.0801667b` worker fold.
+///
+/// The worker is launched after the three-cluster descriptor fold. It selects a
+/// fixed-index square slice from the descriptor passed as `arg4`, applies the
+/// recovered symmetric diagonal/off-diagonal rewrite, and writes the result
+/// back into that same descriptor-owned storage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockThreeClusterPostWorkerFoldOutput {
+    pub descriptor_fold: GxtbKfockThreeClusterDescriptorFoldOutput,
+    pub post_cluster3_worker_descriptor: GxtbKfockPostCluster3WorkerSliceDescriptorInput,
+    pub post_cluster3_worker_data_after_update: Vec<Real>,
+}
+
+/// Output from routing callsite source families into the dense-exchange handoff.
+///
+/// The post-worker fold preserves the recovered selected-slice provenance,
+/// while `ao_cache_handoff` is the reviewed line-3220/3244 dense-exchange
+/// storage handoff plus final AO-cache mutation. Keeping both fields explicit
+/// avoids treating the post-worker slice as a new SI Eq. 153/159 source term.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput {
+    pub post_worker_fold: GxtbKfockThreeClusterPostWorkerFoldOutput,
+    pub ao_cache_handoff: GxtbKfockPostCluster3AoCacheMutation,
 }
 
 /// Apply x64 `get_kfock` source setup lines 3220 and 3244.
@@ -3405,24 +4531,24 @@ pub struct GxtbKfockPostCluster3Var4A0SourceFields {
 /// smaller primitive tests.
 pub fn gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment(
     line_3220_symmetric: ArrayView2<'_, Real>,
-    i_stack_920: ArrayView2<'_, Real>,
-    var_760_scratch: ArrayView2<'_, Real>,
+    density_overlap_product: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
     line_3244_rhs: ArrayView2<'_, Real>,
-    i_stack_980_scratch: ArrayView2<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
 ) -> Result<GxtbKfockDsymmDgemmSourceFields> {
-    let var_760_after_line_3220 = gxtb_source_field_dsymm(
+    let source_accumulator_after_line_3220 = gxtb_source_field_dsymm(
         line_3220_symmetric,
-        i_stack_920,
-        var_760_scratch,
+        density_overlap_product,
+        density_overlap_scratch,
         GxtbSourceFieldSymmSide::Left,
         GxtbSourceFieldTriangle::Upper,
         1.0,
         0.0,
     )?;
-    let i_stack_980_after_line_3244 = gxtb_source_field_dgemm(
-        var_760_after_line_3220.view(),
+    let dense_exchange_product_after_line_3244 = gxtb_source_field_dgemm(
+        source_accumulator_after_line_3220.view(),
         line_3244_rhs,
-        i_stack_980_scratch,
+        dense_exchange_product_scratch,
         GxtbSourceFieldTranspose::None,
         GxtbSourceFieldTranspose::None,
         1.0,
@@ -3430,8 +4556,8 @@ pub fn gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment(
     )?;
 
     Ok(GxtbKfockDsymmDgemmSourceFields {
-        var_760_after_line_3220,
-        i_stack_980_after_line_3244,
+        source_accumulator_after_line_3220,
+        dense_exchange_product_after_line_3244,
     })
 }
 
@@ -3441,18 +4567,18 @@ pub fn gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment(
 /// symmetric descriptor and again to the line-3244 `wrap_dgemm` as the RHS
 /// descriptor. This wrapper names that shared recovered source without
 /// assigning the final BO/onsite-RI chemistry label.
-pub fn gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment(
-    var_4a0: ArrayView2<'_, Real>,
-    i_stack_920: ArrayView2<'_, Real>,
-    var_760_scratch: ArrayView2<'_, Real>,
-    i_stack_980_scratch: ArrayView2<'_, Real>,
+pub fn gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment(
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_product: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
 ) -> Result<GxtbKfockDsymmDgemmSourceFields> {
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment(
-        var_4a0,
-        i_stack_920,
-        var_760_scratch,
-        var_4a0,
-        i_stack_980_scratch,
+        symmetric_source_matrix,
+        density_overlap_product,
+        density_overlap_scratch,
+        symmetric_source_matrix,
+        dense_exchange_product_scratch,
     )
 }
 
@@ -3468,50 +4594,806 @@ pub fn gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment(
 /// The line-3220 DSYMM has `beta=0`, so it overwrites the line-3211
 /// `var_760` matrix. This wrapper returns both states to keep the recovered
 /// order auditable while avoiding another caller-side orchestration layer.
-pub fn gxtb_get_kfock_apply_cluster3_post_hadamard_var4a0_sequence(
-    var_760: ArrayView2<'_, Real>,
-    var_4a0: ArrayView2<'_, Real>,
-    i_stack_920: ArrayView2<'_, Real>,
-    i_stack_520_scales: ArrayView1<'_, Real>,
-    i_stack_580_scales: ArrayView1<'_, Real>,
-    i_stack_5e0: ArrayView1<'_, Real>,
-    i_stack_980_scratch: ArrayView2<'_, Real>,
-    i_stack_628_scratch: ArrayView2<'_, Real>,
+pub fn gxtb_get_kfock_apply_cluster3_post_hadamard_symmetric_source_sequence(
+    density_overlap_source_matrix: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_product: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
     scatter_target: ArrayView1<'_, Real>,
     scatter_target_indices: &[usize],
-) -> Result<GxtbKfockPostCluster3Var4A0SourceFields> {
-    let mut var_760_after_line_3211 = var_760.to_owned();
-    gxtb_get_kfock_apply_var4a0_line3211_daxpy_update(
-        &mut var_760_after_line_3211,
-        var_4a0,
-        i_stack_520_scales,
+) -> Result<GxtbKfockPostCluster3SymmetricSourceFields> {
+    let mut source_accumulator_after_line_3211 = density_overlap_source_matrix.to_owned();
+    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+        &mut source_accumulator_after_line_3211,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
     )?;
 
-    let dsymm_dgemm = gxtb_get_kfock_apply_var4a0_dsymm_dgemm_segment(
-        var_4a0,
-        i_stack_920,
-        var_760_after_line_3211.view(),
-        i_stack_980_scratch,
+    let dsymm_dgemm = gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment(
+        symmetric_source_matrix,
+        density_overlap_product,
+        source_accumulator_after_line_3211.view(),
+        dense_exchange_product_scratch,
     )?;
 
-    let mut i_stack_628_after_line_3283 = i_stack_628_scratch.to_owned();
+    let mut half_daxpy_workspace_after_line_3283 = half_daxpy_workspace_scratch.to_owned();
     let mut scatter_target_after_line_3297 = scatter_target.to_owned();
-    gxtb_get_kfock_apply_var4a0_line3283_daxpy_and_scatter(
-        &mut i_stack_628_after_line_3283,
-        var_4a0,
-        i_stack_580_scales,
+    gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_and_scatter(
+        &mut half_daxpy_workspace_after_line_3283,
+        symmetric_source_matrix,
+        onsite_fx_density_overlap_diagonal_scales,
         scatter_target_after_line_3297.view_mut(),
-        i_stack_5e0,
+        onsite_fx_product_row_sum,
         scatter_target_indices,
     )?;
 
-    Ok(GxtbKfockPostCluster3Var4A0SourceFields {
-        var_760_after_line_3211,
-        var_760_after_line_3220: dsymm_dgemm.var_760_after_line_3220,
-        i_stack_980_after_line_3244: dsymm_dgemm.i_stack_980_after_line_3244,
-        i_stack_628_after_line_3283,
+    Ok(GxtbKfockPostCluster3SymmetricSourceFields {
+        source_accumulator_after_line_3211,
+        source_accumulator_after_line_3220: dsymm_dgemm.source_accumulator_after_line_3220,
+        dense_exchange_product_after_line_3244: dsymm_dgemm.dense_exchange_product_after_line_3244,
+        half_daxpy_workspace_after_line_3283,
         scatter_target_after_line_3297,
     })
+}
+
+/// Replay the SI dense-exchange source sequence into the AO-cache target.
+///
+/// SI Eq. 153/159 provide the dense exchange matrices; this bridge covers only
+/// the recovered binary storage handoff after those matrices exist. The x64
+/// finite branch writes line-3244 `iStack_980` into the same `iStack_d0+0x3b0`
+/// descriptor family that line 3283/3297 update, so the line-3244 result is
+/// the AO-cache loop-entry consumed by the final target mutation. In the
+/// reviewed binary mapping, `overlap` is `var_4a0h`, `density_overlap_source`
+/// is `iStack_920`, and the three scale/source vectors are `iStack_520`,
+/// `iStack_580`, and `iStack_5e0`.
+pub fn gxtb_kfock_dense_handoff_sym(
+    dense_exchange_workspace: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_source: ArrayView2<'_, Real>,
+    source_setup_column_scales: ArrayView1<'_, Real>,
+    late_ao_cache_row_scales: ArrayView1<'_, Real>,
+    late_ao_cache_scatter_source: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    let mut dense_exchange_workspace_after_source_add = dense_exchange_workspace.to_owned();
+    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+        &mut dense_exchange_workspace_after_source_add,
+        overlap,
+        source_setup_column_scales,
+    )?;
+
+    let dsymm_dgemm = gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment(
+        overlap,
+        density_overlap_source,
+        dense_exchange_workspace_after_source_add.view(),
+        dense_exchange_product_scratch,
+    )?;
+
+    gxtb_kfock_post3_cache_update_sym(
+        dsymm_dgemm.dense_exchange_product_after_line_3244.view(),
+        overlap,
+        late_ao_cache_row_scales,
+        late_ao_cache_scatter_source,
+        scatter_target_indices,
+        final_worker_scale,
+    )
+}
+
+/// Build the dense-exchange AO-cache loop-entry candidate from a recovered source stage.
+///
+/// SI Eq. 153/159 provide the dense exchange source matrices. The reviewed
+/// finite `get_kfock` storage sequence then applies the line-3211 source add
+/// and the line-3220/3244 DSYMM/DGEMM segment; line 3244 produces the
+/// AO-cache loop-entry consumed by the later post-cluster3 target mutation.
+pub fn gxtb_kfock_dense_loop_entry_stage(
+    overlap: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    let mut dense_exchange_workspace_after_source_add =
+        source_stage.density_overlap_after_line1468.clone();
+    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+        &mut dense_exchange_workspace_after_source_add,
+        overlap,
+        source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+    )?;
+
+    let dsymm_dgemm = gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment(
+        overlap,
+        source_stage.density_overlap_product.view(),
+        dense_exchange_workspace_after_source_add.view(),
+        dense_exchange_product_scratch,
+    )?;
+    Ok(dsymm_dgemm.dense_exchange_product_after_line_3244)
+}
+
+/// Reviewed x64 consumption boundary for the SI dense-exchange product source.
+///
+/// SI Eq. 153/159 define the dense exchange source terms. These fields pin
+/// where the finite x64 binary consumes the current product source and writes
+/// the AO-cache owner, leaving the upstream producer recovery as a separate
+/// paper-oriented task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockDenseExchangeProductSourceHandoffContract {
+    pub fixture_name: &'static str,
+    pub binary_family: &'static str,
+    pub get_kfock_symbol: &'static str,
+    pub x64_get_kfock_entry_address_hex: &'static str,
+    pub dsymm_product_source_setup_address_hex: &'static str,
+    pub dsymm_exchange_kernel_setup_address_hex: &'static str,
+    pub dsymm_call_address_hex: &'static str,
+    pub dgemm_exchange_kernel_setup_address_hex: &'static str,
+    pub dgemm_workspace_setup_address_hex: &'static str,
+    pub dgemm_target_base_setup_address_hex: &'static str,
+    pub dgemm_target_descriptor_store_address_hex: &'static str,
+    pub dgemm_call_address_hex: &'static str,
+    pub product_source_descriptor_name: &'static str,
+    pub product_source_frame_descriptor: &'static str,
+    pub exchange_kernel_descriptor_name: &'static str,
+    pub exchange_kernel_frame_descriptor: &'static str,
+    pub workspace_descriptor_frame_slot: &'static str,
+    pub line3244_target_descriptor_frame: &'static str,
+    pub ao_cache_owner_descriptor_offset: usize,
+    pub dsymm_alpha_literal: &'static str,
+    pub dsymm_beta_literal: &'static str,
+    pub dgemm_alpha_literal: &'static str,
+    pub dgemm_beta_literal: &'static str,
+    pub si_context: &'static str,
+}
+
+const GXTB_KFOCK_DENSE_EXCHANGE_PRODUCT_SOURCE_HANDOFF_CONTRACT:
+    GxtbKfockDenseExchangeProductSourceHandoffContract =
+    GxtbKfockDenseExchangeProductSourceHandoffContract {
+        fixture_name: "water mfx get_kfock call 2",
+        binary_family: "gxtb_x64",
+        get_kfock_symbol: "tblite_exchange_fock_mp_get_kfock_.a",
+        x64_get_kfock_entry_address_hex: "0x1bc0570",
+        dsymm_product_source_setup_address_hex: "0x1bc4174",
+        dsymm_exchange_kernel_setup_address_hex: "0x1bc417d",
+        dsymm_call_address_hex: "0x1bc41a3",
+        dgemm_exchange_kernel_setup_address_hex: "0x1bc4213",
+        dgemm_workspace_setup_address_hex: "0x1bc4233",
+        dgemm_target_base_setup_address_hex: "0x1bc4228",
+        dgemm_target_descriptor_store_address_hex: "0x1bc4252",
+        dgemm_call_address_hex: "0x1bc4255",
+        product_source_descriptor_name: "iStack_920",
+        product_source_frame_descriptor: "rbp-0x8d0",
+        exchange_kernel_descriptor_name: "var_4a0",
+        exchange_kernel_frame_descriptor: "rbp-0x710",
+        workspace_descriptor_frame_slot: "rbp-0x450",
+        line3244_target_descriptor_frame: "rbp-0x930",
+        ao_cache_owner_descriptor_offset: 0x3b0,
+        dsymm_alpha_literal: "__NLITPACK_1.0.3.a",
+        dsymm_beta_literal: "__NLITPACK_0.0.3.a",
+        dgemm_alpha_literal: "__NLITPACK_1.0.3.a",
+        dgemm_beta_literal: "__NLITPACK_0.0.3.a",
+        si_context:
+            "SI Eq. 153/159 dense exchange source handoff; product-source producer remains upstream of line 3220",
+    };
+
+/// Reviewed x64 handoff for the SI dense-exchange product-source boundary.
+///
+/// SI Eq. 153/159 describe the dense MFX/OFX source matrices. The x64 Docker
+/// inspection only pins where the finite binary consumes that paper-level
+/// product source: line 3220 reads the `iStack_920` descriptor, and line 3244
+/// writes the AO-cache owner family before the downstream line-3283 mutation.
+pub fn gxtb_get_kfock_dense_exchange_product_source_handoff_contract(
+) -> &'static GxtbKfockDenseExchangeProductSourceHandoffContract {
+    &GXTB_KFOCK_DENSE_EXCHANGE_PRODUCT_SOURCE_HANDOFF_CONTRACT
+}
+
+/// Diagnostic summary for the current dense-exchange product-source boundary.
+///
+/// SI Eq. 153/159 define the dense exchange source terms, while the recovered
+/// finite `get_kfock` sequence consumes a current product source at the
+/// line-3220/3244 handoff. This contract keeps the binary-required source and a
+/// paper-shaped candidate separate so producer recovery can target the missing
+/// Hadamard source contribution directly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockDenseExchangeProductSourceResidual {
+    pub required_product_source: Array2<Real>,
+    pub candidate_product_source: Array2<Real>,
+    pub residual: Array2<Real>,
+    pub max_abs_residual: Real,
+    pub max_abs_residual_row: usize,
+    pub max_abs_residual_col: usize,
+    pub required_at_max: Real,
+    pub candidate_at_max: Real,
+}
+
+/// Recover the dense-exchange product source required by a loop-entry cache.
+///
+/// This is a diagnostic inverse of the reviewed line-3220/3244 storage
+/// relation, not a new exchange formula. The recovered finite sequence forms
+/// `loop_entry = S_sym * X * S`, where `S_sym` is the upper-triangle symmetric
+/// interpretation of the overlap passed to line 3220 and `S` is the full
+/// overlap descriptor passed to line 3244. Solving for `X` exposes the current
+/// product source that the binary loop-entry requires while keeping the SI
+/// Eq. 153/159 source construction separate.
+pub fn gxtb_get_kfock_recover_dense_exchange_product_source_from_loop_entry(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    if overlap.nrows() != overlap.ncols() || dense_exchange_loop_entry.dim() != overlap.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock dense-exchange loop-entry recovery needs square matching matrices, got overlap={:?} loop_entry={:?}",
+            overlap.dim(),
+            dense_exchange_loop_entry.dim()
+        )));
+    }
+    for ((row, col), &value) in overlap.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock dense-exchange overlap ({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+    for ((row, col), &value) in dense_exchange_loop_entry.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock dense-exchange loop-entry ({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    let mut line_3220_symmetric_overlap = overlap.to_owned();
+    for row in 0..overlap.nrows() {
+        for col in 0..row {
+            line_3220_symmetric_overlap[[row, col]] = overlap[[col, row]];
+        }
+    }
+    let left_inverse = crate::lapack::invert(&line_3220_symmetric_overlap)?;
+    let right_inverse = crate::lapack::invert(&overlap.to_owned())?;
+    Ok(left_inverse
+        .dot(&dense_exchange_loop_entry.to_owned())
+        .dot(&right_inverse))
+}
+
+/// Compare a candidate dense-exchange product source with the loop-entry owner.
+///
+/// The returned residual is `required_product_source - candidate_product_source`.
+/// This keeps the next recovery step anchored on the missing producer feeding
+/// line 3220, instead of retuning the SI Eq. 153/159 source construction.
+pub fn gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    candidate_product_source: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidual> {
+    if candidate_product_source.dim() != dense_exchange_loop_entry.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock dense-exchange product-source residual needs matching candidate and loop-entry shapes, got candidate={:?} loop_entry={:?}",
+            candidate_product_source.dim(),
+            dense_exchange_loop_entry.dim()
+        )));
+    }
+    for ((row, col), &value) in candidate_product_source.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock dense-exchange product-source candidate ({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    let required_product_source =
+        gxtb_get_kfock_recover_dense_exchange_product_source_from_loop_entry(
+            overlap,
+            dense_exchange_loop_entry,
+        )?;
+    let candidate_product_source = candidate_product_source.to_owned();
+    let residual = &required_product_source - &candidate_product_source;
+
+    let mut max_abs_residual = 0.0;
+    let mut max_abs_residual_row = 0usize;
+    let mut max_abs_residual_col = 0usize;
+    for ((row, col), &value) in residual.indexed_iter() {
+        let abs_value = value.abs();
+        if abs_value > max_abs_residual {
+            max_abs_residual = abs_value;
+            max_abs_residual_row = row;
+            max_abs_residual_col = col;
+        }
+    }
+
+    Ok(GxtbKfockDenseExchangeProductSourceResidual {
+        required_at_max: required_product_source[[max_abs_residual_row, max_abs_residual_col]],
+        candidate_at_max: candidate_product_source[[max_abs_residual_row, max_abs_residual_col]],
+        required_product_source,
+        candidate_product_source,
+        residual,
+        max_abs_residual,
+        max_abs_residual_row,
+        max_abs_residual_col,
+    })
+}
+
+/// Borrow the source-stage dense-exchange product-source candidate.
+///
+/// This is the baseline product source produced before the recovered
+/// BO/onsite-FX/onsite-RI three-cluster chain. Naming it separately keeps the
+/// line-3220 product-source residual diagnostics consistent across the source
+/// stage, three-cluster fold, post-worker fold, and final handoff output.
+pub fn gxtb_kfock_product_candidate_from_stage(
+    source_stage: &GxtbKfockRecoveredSourceStage,
+) -> ArrayView2<'_, Real> {
+    source_stage.density_overlap_product.view()
+}
+
+/// Compare a recovered source-stage product source with the loop-entry owner.
+///
+/// The returned residual is still `binary-required - source-stage candidate`.
+/// It names the source-stage baseline below SI Eq. 153/159 before the
+/// BO/onsite-FX/onsite-RI producer chain mutates the dense-exchange product
+/// source for the reviewed line-3220/3244 handoff.
+pub fn gxtb_kfock_product_residual_from_stage(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidual> {
+    gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry(
+        overlap,
+        dense_exchange_loop_entry,
+        gxtb_kfock_product_candidate_from_stage(source_stage),
+    )
+}
+
+/// Source-stage baseline versus current dense-exchange product-source residuals.
+///
+/// The delta is `current.max_abs_residual - source_stage.max_abs_residual`, so
+/// negative values mean the current candidate moved closer to the line-3220
+/// loop-entry owner than the source-stage baseline did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockDenseExchangeProductSourceResidualComparison {
+    pub source_stage: GxtbKfockDenseExchangeProductSourceResidual,
+    pub current: GxtbKfockDenseExchangeProductSourceResidual,
+    pub max_abs_residual_delta: Real,
+}
+
+/// Compare source-stage and current dense-exchange product-source candidates.
+///
+/// Both residuals use the same diagnostic inverse of the reviewed line-3220/3244
+/// storage relation. This keeps product-source producer recovery measurable
+/// without retuning the SI Eq. 153/159 dense MFX/OFX source equations.
+pub fn gxtb_kfock_product_residual_vs_candidate(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    current_product_source_candidate: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidualComparison> {
+    let source_stage =
+        gxtb_kfock_product_residual_from_stage(overlap, dense_exchange_loop_entry, source_stage)?;
+    let current = gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry(
+        overlap,
+        dense_exchange_loop_entry,
+        current_product_source_candidate,
+    )?;
+    let max_abs_residual_delta = current.max_abs_residual - source_stage.max_abs_residual;
+
+    Ok(GxtbKfockDenseExchangeProductSourceResidualComparison {
+        source_stage,
+        current,
+        max_abs_residual_delta,
+    })
+}
+
+/// Compare a source-stage product source with an observed local-correction target.
+///
+/// SI Sec. 1.16 local BO/onsite correction targets are useful recovery evidence,
+/// but they are not automatically the dense-exchange product source consumed at
+/// line 3220. This diagnostic intentionally reuses the line-3220/3244 inverse
+/// so fixture-backed recovery can reject or accept such targets by residual.
+pub fn gxtb_kfock_product_residual_vs_local_target(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    observed_local_correction_target: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidualComparison> {
+    gxtb_kfock_product_residual_vs_candidate(
+        overlap,
+        dense_exchange_loop_entry,
+        source_stage,
+        observed_local_correction_target,
+    )
+}
+
+/// Compare the density/overlap BO/onsite local-correction target as a product-source candidate.
+///
+/// This applies the observed finite-call BO plus SI Sec. 1.16 onsite-FX/onsite-RI
+/// local-correction sequence from the recovered density/overlap source family,
+/// then checks that resulting target against the reviewed line-3220/3244 dense
+/// product-source owner. The helper is diagnostic: it names the paper-level
+/// correction sequence while keeping the stack-slot line-3220 role separate.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_product_residual_vs_bo_onsite_target(
+    dense_exchange_overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    observed_local_correction_target_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    source_family_overlap: ArrayView2<'_, Real>,
+    source_family: GxtbKfockHadamardClusterKind,
+    structure: &Structure,
+    onsite_fx_secondary: ArrayView2<'_, Real>,
+    onsite_ri_secondary: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    atom: usize,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidualComparison> {
+    let mut observed_local_correction_target = observed_local_correction_target_before.to_owned();
+    gxtb_kfock_observed_bo_onsite_from_sources(
+        &mut observed_local_correction_target,
+        density_spin_slice,
+        source_family_overlap,
+        source_family,
+        structure,
+        onsite_fx_secondary,
+        onsite_ri_secondary,
+        basis,
+        atom,
+    )?;
+
+    gxtb_kfock_product_residual_vs_local_target(
+        dense_exchange_overlap,
+        dense_exchange_loop_entry,
+        source_stage,
+        observed_local_correction_target.view(),
+    )
+}
+
+/// Borrow the current dense-exchange product-source candidate from a three-cluster fold.
+///
+/// The candidate is the product source consumed by the recovered line-3220/3244
+/// dense-exchange storage handoff. This names the paper-facing diagnostic role
+/// while keeping the recovered stack-field provenance inside the fold output.
+pub fn gxtb_kfock_product_candidate_from_fold3(
+    three_cluster_fold: &GxtbKfockThreeClusterDescriptorFoldOutput,
+) -> ArrayView2<'_, Real> {
+    three_cluster_fold
+        .dense_exchange_product_after_cluster3_hadamard
+        .view()
+}
+
+/// Compare the three-cluster Hadamard product source with the loop-entry owner.
+///
+/// This is the fold-backed counterpart to
+/// [`gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry`].
+/// The post-cluster product source is still a recovered storage boundary below
+/// SI Eq. 153/159: the raw stack slot provenance remains inside the fold output,
+/// while this helper names only its paper-facing role as the current dense
+/// exchange product-source candidate.
+pub fn gxtb_kfock_product_residual_from_fold3(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    three_cluster_fold: &GxtbKfockThreeClusterDescriptorFoldOutput,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidual> {
+    gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry(
+        overlap,
+        dense_exchange_loop_entry,
+        gxtb_kfock_product_candidate_from_fold3(three_cluster_fold),
+    )
+}
+
+/// Borrow the current dense-exchange product-source candidate from a post-worker fold.
+///
+/// The post-cluster3 worker mutates a later selected descriptor slice. The
+/// dense-exchange product-source candidate remains the embedded three-cluster
+/// fold output that feeds the line-3220/3244 handoff.
+pub fn gxtb_kfock_product_candidate_from_fold3_post(
+    post_worker_fold: &GxtbKfockThreeClusterPostWorkerFoldOutput,
+) -> ArrayView2<'_, Real> {
+    gxtb_kfock_product_candidate_from_fold3(&post_worker_fold.descriptor_fold)
+}
+
+/// Compare a post-worker three-cluster product source with the loop-entry owner.
+///
+/// The post-cluster3 `fcn.0801667b` worker mutates a selected descriptor slice
+/// after the Hadamard product source has been formed. This bridge keeps callers
+/// on the recovered post-worker output while delegating the line-3220 product
+/// source candidate to the descriptor fold embedded in that output.
+pub fn gxtb_kfock_product_residual_from_fold3_post(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    post_worker_fold: &GxtbKfockThreeClusterPostWorkerFoldOutput,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidual> {
+    gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry(
+        overlap,
+        dense_exchange_loop_entry,
+        gxtb_kfock_product_candidate_from_fold3_post(post_worker_fold),
+    )
+}
+
+/// Borrow the current dense-exchange product-source candidate from a handoff output.
+///
+/// The callsite-source-family wrapper preserves the post-worker fold and the
+/// AO-cache mutation together. Diagnostics that need the line-3220 product
+/// source should use this paper-facing accessor instead of reaching through the
+/// recovered stack-field name stored inside the embedded descriptor fold.
+pub fn gxtb_kfock_product_candidate_from_callsite_handoff(
+    handoff_output: &GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput,
+) -> ArrayView2<'_, Real> {
+    gxtb_kfock_product_candidate_from_fold3_post(&handoff_output.post_worker_fold)
+}
+
+/// Compare a callsite-source-family handoff product source with the loop-entry owner.
+///
+/// The callsite-source-family handoff output keeps the recovered post-worker
+/// fold next to the final AO-cache handoff result. The product-source residual
+/// still belongs to the embedded fold feeding line 3220, so this helper borrows
+/// that paper/source-facing owner and reuses the loop-entry residual diagnostic.
+pub fn gxtb_kfock_product_residual_from_callsite_handoff(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    handoff_output: &GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidual> {
+    gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry(
+        overlap,
+        dense_exchange_loop_entry,
+        gxtb_kfock_product_candidate_from_callsite_handoff(handoff_output),
+    )
+}
+
+/// Compare source-stage and callsite-source-family product-source residuals.
+///
+/// The current candidate is the named line-3220 product source embedded in the
+/// callsite-source-family handoff output. The comparison remains a diagnostic
+/// for the BO/onsite-FX/onsite-RI producer gap below SI Eq. 153/159.
+pub fn gxtb_kfock_product_residual_vs_callsite_handoff(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    handoff_output: &GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidualComparison> {
+    gxtb_kfock_product_residual_vs_candidate(
+        overlap,
+        dense_exchange_loop_entry,
+        source_stage,
+        gxtb_kfock_product_candidate_from_callsite_handoff(handoff_output),
+    )
+}
+
+/// Replay the dense-exchange AO-cache handoff from a recovered source stage.
+///
+/// This is the source-stage counterpart to
+/// [`gxtb_kfock_dense_handoff_sym`].
+/// SI Eq. 153/159 define the dense exchange sources; this bridge only threads
+/// the reviewed source-stage fields into the binary storage handoff:
+/// `var_760_after_line1468` as the current dense-exchange workspace,
+/// `i_stack_920` as the density-overlap source, and the three onsite-FX source
+/// vectors as the line-3211/3283/3297 scale carriers.
+pub fn gxtb_kfock_dense_handoff_stage_sym(
+    overlap: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    let loop_entry =
+        gxtb_kfock_dense_loop_entry_stage(overlap, source_stage, dense_exchange_product_scratch)?;
+    gxtb_kfock_post3_cache_update_from_stage_sym(
+        loop_entry.view(),
+        overlap,
+        source_stage,
+        scatter_target_indices,
+        final_worker_scale,
+    )
+}
+
+/// Replay the dense-exchange AO-cache handoff with an explicit product source.
+///
+/// This is the insertion point for the producer upstream of the reviewed
+/// line-3220/3244 handoff. The source stage still owns the SI Eq. 153/159
+/// workspace and the late line-3211/3283/3297 source vectors, while the caller
+/// supplies the product source consumed by the dense-exchange handoff.
+pub fn gxtb_kfock_dense_handoff_stage_product_sym(
+    overlap: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    dense_exchange_product_source: ArrayView2<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    if dense_exchange_product_source.dim() != source_stage.density_overlap_product.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock dense-exchange recovered product source shape {:?} does not match source-stage product source shape {:?}",
+            dense_exchange_product_source.dim(),
+            source_stage.density_overlap_product.dim()
+        )));
+    }
+    gxtb_kfock_dense_handoff_sym(
+        source_stage.density_overlap_after_line1468.view(),
+        overlap,
+        dense_exchange_product_source,
+        source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+        source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+        dense_exchange_product_scratch,
+        scatter_target_indices,
+        final_worker_scale,
+    )
+}
+
+/// Replay the dense-exchange AO-cache handoff from the three-cluster product source.
+///
+/// SI Eq. 153/159 provide the dense exchange equations; the recovered x64 path
+/// mutates the product source through the three Hadamard clusters before the
+/// line-3220/3244 storage handoff consumes it. The recovered stack field kept
+/// inside `three_cluster_fold` is provenance for that post-cluster source, not
+/// a separate paper-level exchange term.
+pub fn gxtb_kfock_dense_handoff_fold3_product_sym(
+    overlap: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    three_cluster_fold: &GxtbKfockThreeClusterDescriptorFoldOutput,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    gxtb_kfock_dense_handoff_stage_product_sym(
+        overlap,
+        source_stage,
+        three_cluster_fold
+            .dense_exchange_product_after_cluster3_hadamard
+            .view(),
+        dense_exchange_product_scratch,
+        scatter_target_indices,
+        final_worker_scale,
+    )
+}
+
+/// Replay the dense-exchange AO-cache handoff from a post-worker fold.
+///
+/// The post-cluster3 `fcn.0801667b` worker records the selected-slice mutation
+/// separately from the dense-exchange product source consumed by line 3220.
+/// This bridge keeps callers on the recovered post-worker output while using
+/// the embedded three-cluster descriptor fold as the current product-source
+/// owner for the SI Eq. 153/159 AO-cache handoff.
+pub fn gxtb_kfock_dense_handoff_fold3_post_sym(
+    overlap: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    post_worker_fold: &GxtbKfockThreeClusterPostWorkerFoldOutput,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    gxtb_kfock_dense_handoff_fold3_product_sym(
+        overlap,
+        source_stage,
+        &post_worker_fold.descriptor_fold,
+        dense_exchange_product_scratch,
+        scatter_target_indices,
+        final_worker_scale,
+    )
+}
+
+/// Replay the recovered post-cluster3 AO-cache update and final symmetrization.
+///
+/// The ARM64 water call-2 snapshots show the line-3283 DAXPY target and the
+/// line-3297 scalar scatter target are the final AO-cache descriptor family.
+/// This helper names that mutation boundary directly: `ao_cache_entry` is
+/// updated by the row-slice `0.5 * iStack_580[row] * var_4a0` DAXPY, then by the
+/// explicit-index `0.25 * iStack_5e0` scatter, and finally by the recovered
+/// symmetric `fcn.0801667b` worker. The caller must still provide the decoded
+/// late scales and scatter indices.
+pub fn gxtb_kfock_post3_cache_update_sym(
+    ao_cache_entry: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    let mut before_final_symmetrization = ao_cache_entry.to_owned();
+    gxtb_get_kfock_apply_post_cluster3_ao_cache_row_daxpy_update(
+        &mut before_final_symmetrization,
+        symmetric_source_matrix,
+        onsite_fx_density_overlap_diagonal_scales,
+        0.5,
+    )?;
+
+    {
+        let target_len = before_final_symmetrization.len();
+        let target_slice = before_final_symmetrization
+            .as_slice_memory_order_mut()
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB post-cluster3 AO-cache target must be contiguous in memory order"
+                        .to_string(),
+                )
+            })?;
+        let scatter_target =
+            ArrayViewMut1::from_shape((target_len,), target_slice).map_err(|err| {
+                Error::InvalidInput(format!(
+                    "g-xTB post-cluster3 AO-cache scatter target view failed: {err}"
+                ))
+            })?;
+        gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+            scatter_target,
+            onsite_fx_product_row_sum,
+            scatter_target_indices,
+        )?;
+    }
+
+    let mut final_cache = before_final_symmetrization.clone();
+    gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(
+        final_cache.view_mut(),
+        final_worker_scale,
+    )?;
+
+    Ok(GxtbKfockPostCluster3AoCacheMutation {
+        before_final_symmetrization,
+        final_cache,
+    })
+}
+
+/// Replay the post-cluster3 AO-cache update from recovered late scale vectors.
+///
+/// This is the same binary-observed mutation as
+/// [`gxtb_kfock_post3_cache_update_sym`],
+/// but the scale inputs are grouped under the source-setup names that the
+/// ARM64 callsite capture pins to line 1582 (`iStack_580`) and line 2505
+/// (`iStack_5e0`).
+pub fn gxtb_kfock_post3_cache_update_from_late_scales_sym(
+    ao_cache_entry: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    late_scales: &GxtbKfockPostCluster3LateScaleVectors,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    gxtb_kfock_post3_cache_update_sym(
+        ao_cache_entry,
+        symmetric_source_matrix,
+        late_scales.onsite_fx_density_overlap_diagonal.view(),
+        late_scales.onsite_fx_product_row_sum.view(),
+        scatter_target_indices,
+        final_worker_scale,
+    )
+}
+
+/// Replay post-cluster3 AO-cache mutation from a recovered source stage.
+///
+/// This composes the SI Sec. 1.15/1.16 source setup boundary with the binary
+/// post-cluster3 mutation without reintroducing raw stack labels at the call
+/// site. The stage owns the late source-setup vectors; this helper lowers them
+/// through the same typed late-scale bridge used by direct fixture captures.
+pub fn gxtb_kfock_post3_cache_update_from_stage_sym(
+    ao_cache_entry: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    let late_scales = gxtb_kfock_post3_late_scales(
+        source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+    )?;
+    gxtb_kfock_post3_cache_update_from_late_scales_sym(
+        ao_cache_entry,
+        symmetric_source_matrix,
+        &late_scales,
+        scatter_target_indices,
+        final_worker_scale,
+    )
 }
 
 fn source_field_op_shape(
@@ -3627,15 +5509,26 @@ pub enum GxtbKfockRecoveredDescriptor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GxtbKfockRecoveredObjectSlot {
     /// Shell-helper extent descriptor, passed as visible arg1 `object + 0x4c`.
-    ShellExtent0x4c,
+    ShellExtentDescriptor,
     /// Shell-pair scale descriptor, passed as visible arg4 `object + 0x140`.
-    ShellScale0x140,
-    /// BO-correction atom-pair scale slot, passed as `object + 0x350`.
-    AtomBocorr0x350,
-    /// Onsite-FX rank-4 tensor slot, passed as `object + 0x1a0`.
-    OnsiteFx0x1a0,
-    /// Onsite-RI rank-4 tensor slot, passed as `object + 0x290`.
-    OnsiteRi0x290,
+    ShellPairScaleDescriptor,
+    /// Table-backed finite `get_gbocorr_0d` matrix used by Rust helper tests.
+    ///
+    /// The binary object field that receives this source-level role is tracked
+    /// separately as `AtomBondOrderCorrectionScaleDescriptor`, because x64 and
+    /// ARM64 use different optimized object offsets for the same descriptor.
+    AtomBondOrderDampingMatrix,
+    /// BO correction scale descriptor consumed by atom-helper Hadamard updates.
+    ///
+    /// x64 `get_kfock` materializes this field as `object + 0x350`; the ARM64
+    /// parity-test build materializes it as `object + 0x310`. The ARM64
+    /// `get_bocorr_kmatrix` output descriptor also uses `arg3 + 0x310`, tying
+    /// the live atom-helper field back to the BO correction scale writer.
+    AtomBondOrderCorrectionScaleDescriptor,
+    /// Onsite Fock-exchange rank-4 tensor, passed as `object + 0x1a0`.
+    OnsiteFockExchangeTensor,
+    /// Onsite rotational-invariance rank-4 tensor, passed as `object + 0x290`.
+    OnsiteRotationalInvarianceTensor,
 }
 
 /// Recovered source-setup operation kind before the Hadamard clusters run.
@@ -3662,8 +5555,233 @@ pub struct GxtbKfockSourceSetupEvent {
     pub line: usize,
     pub kind: GxtbKfockSourceSetupKind,
     pub descriptors: &'static [GxtbKfockRecoveredDescriptor],
+    /// SI Eq. 153 dense-exchange product factor for direct product-source
+    /// stores. Decompile provenance: extractor `source_factor_descriptor`.
+    pub dense_exchange_product_source_factor: Option<GxtbKfockRecoveredDescriptor>,
     pub hidden_stack_args: &'static [GxtbKfockRecoveredStackArg],
     pub literal_selectors: &'static [&'static str],
+}
+
+/// Typed source/target contract for source-setup `onsite_fx_symv` calls.
+///
+/// SI Eq. 153 defines the dense MFX producer matrices and SI Sec. 1.16 defines
+/// the onsite-FX correction. These records only pin the binary boundary between
+/// those stages: x64 `get_kfock` passes the onsite-FX tensor from
+/// a recovered tensor descriptor plus one source vector descriptor and one
+/// output descriptor. The first two callsites use the decompiler alias `iVar47`,
+/// so both the raw hidden-stack write and the normalized object-slot candidate
+/// are retained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbKfockOnsiteFxSymvTensorDescriptorKind {
+    /// The raw x64 hidden stack argument is a caller alias such as `iVar47`.
+    CallerAlias,
+    /// The raw x64 hidden stack argument is already the normalized object slot.
+    NormalizedObjectSlot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockOnsiteFxSymvSourceSetupContract {
+    pub line: usize,
+    pub tensor_slot: GxtbKfockRecoveredObjectSlot,
+    pub normalized_tensor_expression: &'static str,
+    pub hidden_tensor_stack_value: &'static str,
+    pub hidden_tensor_descriptor_kind: GxtbKfockOnsiteFxSymvTensorDescriptorKind,
+    pub source_descriptor: GxtbKfockRecoveredDescriptor,
+    pub target_descriptor: GxtbKfockRecoveredDescriptor,
+    pub hidden_source_stack_value: &'static str,
+    pub hidden_target_stack_value: &'static str,
+    pub decompile_return_address: &'static str,
+}
+
+/// Live producer boundary for the cluster-1 atom BO scale descriptor.
+///
+/// This contract pins the argument ownership observed in ARM64 `get_kfock`: the
+/// atom-helper scale descriptor is materialized from `x28 + 0x310`, stored on
+/// the frame, and later reloaded into helper argument `x6`. The x64 optimized
+/// body uses `object + 0x350` for the same source-level BO correction scale
+/// descriptor. The contract deliberately does not infer a new paper equation;
+/// the finite `get_gbocorr_0d` damping formula remains the table-backed helper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockAtomBondOrderScaleDescriptorContract {
+    pub cluster: GxtbKfockHadamardClusterKind,
+    pub op: GxtbKfockHadamardOp,
+    pub label: &'static str,
+    pub live_object_slot: GxtbKfockRecoveredObjectSlot,
+    pub x64_object_slot: GxtbKfockRecoveredObjectSlot,
+    pub object_base_register: &'static str,
+    pub descriptor_register: &'static str,
+    pub descriptor_offset: usize,
+    pub descriptor_expression: &'static str,
+    pub x64_descriptor_offset: usize,
+    pub x64_descriptor_expression: &'static str,
+    pub x64_get_kfock_materialize_address_hex: &'static str,
+    pub x64_get_bocorr_result_descriptor_expression: &'static str,
+    pub materialize_address_hex: &'static str,
+    pub frame_store_address_hex: &'static str,
+    pub frame_store_slot: &'static str,
+    pub post_store_address_hex: &'static str,
+    pub callsite_scale_load_address_hex: &'static str,
+    pub callsite_address_hex: &'static str,
+    pub callsite_scale_register: &'static str,
+    pub callsite_source_register: &'static str,
+    pub callsite_source_expression: &'static str,
+}
+
+/// BO-correction atom-pair descriptor filled by x64 `new_exchange_fock`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbNewExchangeFockAtomPairFieldRole {
+    /// Arithmetic average of atom `pa_fock_cscale` values, stored at object `+0x3f0`.
+    BocorrStrengthCscale,
+    /// Geometric average of atom `pa_fock_crad` values, stored at object `+0x458`.
+    BocorrRadiusCrad,
+}
+
+/// Reviewed x64 constructor fill boundary for BO-correction atom-pair fields.
+///
+/// SI Eq. 153 and Eq. 159 describe the dense MFX/OFX Fock matrix terms. These
+/// constructor records sit below those equations: `new_exchange_fock` populates
+/// two atom-pair descriptors later consumed by the BO correction path. They are
+/// distinct from the result scale descriptor itself: x64 consumes the result at
+/// `+0x350`, while the ARM64 parity-test build consumes the same source-level
+/// role at `+0x310`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbNewExchangeFockAtomPairFieldFillContract {
+    pub role: GxtbNewExchangeFockAtomPairFieldRole,
+    pub descriptor_offset: usize,
+    pub descriptor_expression: &'static str,
+    pub payload_base_expression: &'static str,
+    pub callback_pointer_expression: &'static str,
+    pub callback_raw_alias: &'static str,
+    pub callback_args: &'static [&'static str],
+    pub row_index_expression: &'static str,
+    pub row_lower_bound_field_offset: usize,
+    pub row_stride_bytes: usize,
+    pub column_index_expression: &'static str,
+    pub column_lower_bound_field_offset: usize,
+    pub column_stride_field_offset: usize,
+    pub linked_write_address_hex: &'static str,
+    pub decompile_line_range: &'static str,
+    pub store_formula: &'static str,
+    pub si_context: &'static str,
+}
+
+/// Source routine names for the x64 `tblite/exchange/fock.f90` recovery map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbExchangeFockSourceRoutine {
+    GetKfock,
+    GetGons,
+    GetGbocorr0d,
+    ShellHadamardAdd,
+    AtomHadamardAdd,
+    OnsiteFockExchangeHadamardAdd,
+    OnsiteRotationalInvarianceHadamardAdd,
+    OnsiteFockExchangeSymv,
+}
+
+/// Source-line span recovered from x64 binary metadata for one `fock.f90` routine.
+///
+/// The embedded x64 strings provide the source path and line spans without the
+/// source text itself. The addresses and spans are provenance for orienting
+/// future binary dumps; paper/SI equation names remain the semantic source for
+/// algorithm names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbExchangeFockSourceSpanContract {
+    pub routine: GxtbExchangeFockSourceRoutine,
+    pub symbol: &'static str,
+    pub optimized_entry_address_hex: &'static str,
+    pub source_path: &'static str,
+    pub source_line_spans: &'static [(usize, usize)],
+    pub si_context: &'static str,
+}
+
+/// Reviewed x64 `get_bocorr_kmatrix` periodic dispatch boundary.
+///
+/// The x64 dispatcher passes the usual finite BO inputs into
+/// `get_gbocorr_3d_` when the periodic flag bit is present, but the current
+/// optimized 3D callee only zeroes the output descriptor. This keeps the binary
+/// parity boundary separate from the explicit-image Rust helper, which remains
+/// a candidate pair-kernel building block rather than the current x64 behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbBocorrKmatrixPeriodicDispatchContract {
+    pub dispatcher_symbol: &'static str,
+    pub dispatcher_address_hex: &'static str,
+    pub periodic_flag_extent_field_offset: usize,
+    pub periodic_flag_base_field_offset: usize,
+    pub periodic_flag_bit_mask: u32,
+    pub branch_test_address_hex: &'static str,
+    pub periodic_branch_address_hex: &'static str,
+    pub periodic_call_address_hex: &'static str,
+    pub finite_branch_jump_address_hex: &'static str,
+    pub finite_callee_symbol: &'static str,
+    pub periodic_callee_symbol: &'static str,
+    pub periodic_public_entry_address_hex: &'static str,
+    pub periodic_optimized_entry_address_hex: &'static str,
+    pub register_arg_expressions: &'static [&'static str],
+    pub hidden_stack_arg_expressions: &'static [&'static str],
+    pub zeroed_descriptor_expression: &'static str,
+    pub zeroed_descriptor_callee_stack_slot: &'static str,
+    pub zeroed_descriptor_base_field_offset: usize,
+    pub zeroed_descriptor_inner_extent_field_offset: usize,
+    pub zeroed_descriptor_inner_stride_field_offset: usize,
+    pub zeroed_descriptor_outer_extent_field_offset: usize,
+    pub zeroed_descriptor_outer_stride_field_offset: usize,
+    pub fast_contiguous_stride_bytes: usize,
+    pub zero_body_address_range_hex: &'static str,
+    pub periodic_callee_body_call_count: usize,
+    pub si_context: &'static str,
+}
+
+/// Reviewed x64 `get_bocorr_kmatrix` finite dispatch boundary.
+///
+/// The finite branch passes the constructor-populated BO atom-pair descriptors
+/// into `get_gbocorr_0d_` and writes the BO correction scale descriptor at
+/// `arg3 + 0x350`. The ARM64 parity-test build uses `arg3 + 0x310` for the same
+/// source-level result descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbBocorrKmatrixFiniteDispatchContract {
+    pub dispatcher_symbol: &'static str,
+    pub dispatcher_address_hex: &'static str,
+    pub exchange_object_pointer_arg: &'static str,
+    pub exchange_object_load_address_hex: &'static str,
+    pub exchange_object_expression: &'static str,
+    pub periodic_flag_bit_mask: u32,
+    pub finite_branch_address_hex: &'static str,
+    pub finite_jump_address_hex: &'static str,
+    pub finite_callee_symbol: &'static str,
+    pub finite_public_entry_address_hex: &'static str,
+    pub finite_optimized_entry_address_hex: &'static str,
+    pub result_object_slot: GxtbKfockRecoveredObjectSlot,
+    pub result_descriptor_expression: &'static str,
+    pub register_arg_expressions: &'static [&'static str],
+    pub hidden_stack_arg_expressions: &'static [&'static str],
+    pub strength_descriptor_expression: &'static str,
+    pub steepness_scalar_expression: &'static str,
+    pub width_descriptor_expression: &'static str,
+    pub reference_distance_descriptor_expression: &'static str,
+    pub si_context: &'static str,
+}
+
+/// Architecture-specific object offsets for the same BO correction scale descriptor.
+///
+/// x64 keeps richer source metadata and uses `+0x350`; the ARM64 parity-test
+/// build uses `+0x310`. Both are the `get_bocorr_kmatrix` result descriptor and
+/// the cluster-1 atom-helper scale descriptor for their respective binaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbBocorrKmatrixArchitectureScaleDescriptorContract {
+    pub semantic_object_slot: GxtbKfockRecoveredObjectSlot,
+    pub x64_result_descriptor_offset: usize,
+    pub x64_result_descriptor_expression: &'static str,
+    pub x64_get_kfock_descriptor_expression: &'static str,
+    pub x64_get_kfock_materialize_address_hex: &'static str,
+    pub x64_get_bocorr_dispatcher_address_hex: &'static str,
+    pub x64_get_bocorr_finite_jump_address_hex: &'static str,
+    pub arm64_result_descriptor_offset: usize,
+    pub arm64_result_descriptor_expression: &'static str,
+    pub arm64_get_kfock_descriptor_expression: &'static str,
+    pub arm64_get_kfock_materialize_address_hex: &'static str,
+    pub arm64_get_bocorr_dispatcher_address_hex: &'static str,
+    pub arm64_get_bocorr_finite_branch_address_hex: &'static str,
+    pub si_context: &'static str,
 }
 
 /// Role class for one hidden serial argument passed to `fcn.08016cf2`.
@@ -4094,6 +6212,62 @@ pub enum GxtbKfockOutlinedWorkerSourceViewSlot<'a> {
     OffDiagonal(GxtbKfockOutlinedWorkerOffdiagonalSourceViewSlot<'a>),
 }
 
+/// Cache-backed data for one `fcn.08016cf2` source-view slot.
+///
+/// The variant must match the recovered `%rcx/%rdi` branch for the same slot in
+/// [`gxtb_get_kfock_outlined_worker_tail_index_sequence`]. The scalar weights
+/// remain explicit because their final chemistry/output cursor ownership is
+/// still below the active exchange boundary.
+#[derive(Debug, Clone)]
+pub enum GxtbKfockOutlinedWorkerSourceViewSlotCacheInput<'a> {
+    SameIndex {
+        fan_in: GxtbKfockOutlinedWorkerFanInSourceViewCache<'a>,
+        current: GxtbKfockOutlinedWorkerCurrentSourceViewCache<'a>,
+        tail_weight_indices: GxtbKfockOutlinedWorkerTailWeightIndexInput,
+        main_accumulator: Real,
+        secondary_accumulator: Real,
+        main_weight: Real,
+        secondary_weight: Real,
+    },
+    OffDiagonal {
+        fan_in: GxtbKfockOutlinedWorkerFanInSourceViewCache<'a>,
+        current: GxtbKfockOutlinedWorkerCurrentSourceViewCache<'a>,
+        tail_weight_indices: GxtbKfockOutlinedWorkerTailWeightIndexInput,
+        main_accumulator: Real,
+        main_weight: Real,
+    },
+}
+
+/// Matrix-backed data for one `fcn.08016cf2` source-view slot.
+///
+/// The matrices and pre-worker fan-in are common inputs to
+/// [`gxtb_kfock_worker_slots_from_matrices`];
+/// each slot records only the recovered row/outer-source cursor selection and
+/// the branch-specific accumulator/tail-weight scalars.
+#[derive(Debug, Clone, Copy)]
+pub enum GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput {
+    SameIndex {
+        row_offset_index: usize,
+        outer_source_index: usize,
+        source_count: usize,
+        curvature_scale: Real,
+        tail_weight_indices: GxtbKfockOutlinedWorkerTailWeightIndexInput,
+        main_accumulator: Real,
+        secondary_accumulator: Real,
+        main_weight: Real,
+        secondary_weight: Real,
+    },
+    OffDiagonal {
+        row_offset_index: usize,
+        outer_source_index: usize,
+        source_count: usize,
+        curvature_scale: Real,
+        tail_weight_indices: GxtbKfockOutlinedWorkerTailWeightIndexInput,
+        main_accumulator: Real,
+        main_weight: Real,
+    },
+}
+
 /// Result from one expanded source slot in recovered tail-loop order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbKfockOutlinedWorkerExpandedSlotResult {
@@ -4336,6 +6510,33 @@ const GXTB_KFOCK_POST_CLUSTER3_WORKER_CALL: GxtbKfockPostCluster3WorkerCallContr
             value: "(int64_t)&var_798h + 4",
         }],
     };
+
+const GXTB_KFOCK_POST_CLUSTER3_AO_CACHE_UPDATE_CONTRACT:
+    GxtbKfockPostCluster3AoCacheUpdateContract = GxtbKfockPostCluster3AoCacheUpdateContract {
+    daxpy_line: 3283,
+    scatter_line: 3297,
+    target_owner_descriptor: GxtbKfockRecoveredDescriptor::IStackD0,
+    daxpy_target_descriptor: GxtbKfockRecoveredDescriptor::IStack628,
+    daxpy_source_descriptor: GxtbKfockRecoveredDescriptor::IStack670,
+    source_matrix_descriptor: GxtbKfockRecoveredDescriptor::Var4A0,
+    loop_extent_descriptor: GxtbKfockRecoveredDescriptor::Var4B8,
+    daxpy_scale_descriptor: GxtbKfockRecoveredDescriptor::IStack580,
+    scatter_scale_descriptor: GxtbKfockRecoveredDescriptor::IStack5e0,
+    target_base_field_offset: 0x3b0,
+    element_length_field_offset: 0x3e0,
+    column_stride_field_offset: 0x400,
+    column_lower_bound_field_offset: 0x408,
+    fixed_stride_field_offset: 0x418,
+    fixed_lower_bound_field_offset: 0x420,
+    daxpy_literal_hex: "0x3fe0000000000000",
+    scatter_literal_hex: "0x3fd0000000000000",
+    daxpy_prefactor: 0.5,
+    scatter_prefactor: 0.25,
+    target_pointer_expression:
+        "iVar43 * ((uVar44 + 1) - iVar53) + *(int64_t *)(iStack_d0 + 0x3b0) + iVar23 * (iVar47 - iVar49)",
+    si_context:
+        "post-cluster3 AO-cache mutation is x64 binary descriptor arithmetic below SI Eq. 153/159; the loop-entry AO-cache producer remains separate",
+};
 
 const GXTB_KFOCK_OUTLINED_WORKER_SEMANTIC_OPERATIONS:
     [GxtbKfockOutlinedWorkerSemanticOperation; 4] =
@@ -5092,6 +7293,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::Var760,
             GxtbKfockRecoveredDescriptor::VarC80,
         ],
+        dense_exchange_product_source_factor: None,
         hidden_stack_args: &[GxtbKfockRecoveredStackArg {
             offset: "-0x10",
             value: "0",
@@ -5105,6 +7307,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::IStack520,
             GxtbKfockRecoveredDescriptor::IStack800,
         ],
+        dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
             GxtbKfockRecoveredStackArg {
                 offset: "-0x20",
@@ -5128,6 +7331,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::IStack580,
             GxtbKfockRecoveredDescriptor::IStack860,
         ],
+        dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
             GxtbKfockRecoveredStackArg {
                 offset: "-0x20",
@@ -5152,6 +7356,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::Var760,
             GxtbKfockRecoveredDescriptor::Var4A0,
         ],
+        dense_exchange_product_source_factor: Some(GxtbKfockRecoveredDescriptor::Var4A0),
         hidden_stack_args: &[],
         literal_selectors: &[],
     },
@@ -5163,6 +7368,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::Var760,
             GxtbKfockRecoveredDescriptor::Var4A0,
         ],
+        dense_exchange_product_source_factor: Some(GxtbKfockRecoveredDescriptor::Var4A0),
         hidden_stack_args: &[],
         literal_selectors: &[],
     },
@@ -5173,6 +7379,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::IStack5e0,
             GxtbKfockRecoveredDescriptor::IStack8c0,
         ],
+        dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
             GxtbKfockRecoveredStackArg {
                 offset: "-0x20",
@@ -5196,6 +7403,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::IStackC20,
             GxtbKfockRecoveredDescriptor::Var760,
         ],
+        dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
             GxtbKfockRecoveredStackArg {
                 offset: "-0x18",
@@ -5225,6 +7433,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::Var798,
             GxtbKfockRecoveredDescriptor::Var878,
         ],
+        dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
             GxtbKfockRecoveredStackArg {
                 offset: "-0x50",
@@ -5282,6 +7491,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::Var760,
             GxtbKfockRecoveredDescriptor::Var4A0,
         ],
+        dense_exchange_product_source_factor: None,
         hidden_stack_args: &[],
         literal_selectors: &["0x3fd0000000000000"],
     },
@@ -5293,6 +7503,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::Var760,
             GxtbKfockRecoveredDescriptor::Var4A0,
         ],
+        dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
             GxtbKfockRecoveredStackArg {
                 offset: "-0x20",
@@ -5317,6 +7528,7 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::Var760,
             GxtbKfockRecoveredDescriptor::Var4A0,
         ],
+        dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
             GxtbKfockRecoveredStackArg {
                 offset: "-0x20",
@@ -5344,14 +7556,322 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
             GxtbKfockRecoveredDescriptor::Var4A0,
             GxtbKfockRecoveredDescriptor::Var4B8,
         ],
+        dense_exchange_product_source_factor: None,
         hidden_stack_args: &[],
         literal_selectors: &["0x3fe0000000000000"],
     },
 ];
 
+const GXTB_KFOCK_ONSITE_FX_SYMV_SOURCE_SETUP_CONTRACTS: [GxtbKfockOnsiteFxSymvSourceSetupContract;
+    3] = [
+    GxtbKfockOnsiteFxSymvSourceSetupContract {
+        line: 1529,
+        tensor_slot: GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor,
+        normalized_tensor_expression: "iStack_d0 + 0x1a0",
+        hidden_tensor_stack_value: "iVar47",
+        hidden_tensor_descriptor_kind: GxtbKfockOnsiteFxSymvTensorDescriptorKind::CallerAlias,
+        source_descriptor: GxtbKfockRecoveredDescriptor::IStack800,
+        target_descriptor: GxtbKfockRecoveredDescriptor::IStack520,
+        hidden_source_stack_value: "&iStack_800",
+        hidden_target_stack_value: "&iStack_520",
+        decompile_return_address: "0x8013a66",
+    },
+    GxtbKfockOnsiteFxSymvSourceSetupContract {
+        line: 1582,
+        tensor_slot: GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor,
+        normalized_tensor_expression: "iStack_d0 + 0x1a0",
+        hidden_tensor_stack_value: "iVar47",
+        hidden_tensor_descriptor_kind: GxtbKfockOnsiteFxSymvTensorDescriptorKind::CallerAlias,
+        source_descriptor: GxtbKfockRecoveredDescriptor::IStack860,
+        target_descriptor: GxtbKfockRecoveredDescriptor::IStack580,
+        hidden_source_stack_value: "&iStack_860",
+        hidden_target_stack_value: "&iStack_580",
+        decompile_return_address: "0x8013bb4",
+    },
+    GxtbKfockOnsiteFxSymvSourceSetupContract {
+        line: 2505,
+        tensor_slot: GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor,
+        normalized_tensor_expression: "iStack_d0 + 0x1a0",
+        hidden_tensor_stack_value: "iStack_d0 + 0x1a0",
+        hidden_tensor_descriptor_kind:
+            GxtbKfockOnsiteFxSymvTensorDescriptorKind::NormalizedObjectSlot,
+        source_descriptor: GxtbKfockRecoveredDescriptor::IStack8c0,
+        target_descriptor: GxtbKfockRecoveredDescriptor::IStack5e0,
+        hidden_source_stack_value: "&iStack_8c0",
+        hidden_target_stack_value: "&iStack_5e0",
+        decompile_return_address: "0x801501a",
+    },
+];
+
+const GXTB_KFOCK_ATOM_BOND_ORDER_SCALE_DESCRIPTOR_CONTRACT:
+    GxtbKfockAtomBondOrderScaleDescriptorContract = GxtbKfockAtomBondOrderScaleDescriptorContract {
+    cluster: GxtbKfockHadamardClusterKind::Cluster1,
+    op: GxtbKfockHadamardOp::Atom,
+    label: "atom_x6",
+    live_object_slot: GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
+    x64_object_slot: GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
+    object_base_register: "x28",
+    descriptor_register: "x0",
+    descriptor_offset: 0x310,
+    descriptor_expression: "x28 + 0x310",
+    x64_descriptor_offset: 0x350,
+    x64_descriptor_expression: "object + 0x350",
+    x64_get_kfock_materialize_address_hex: "0x1bc32e6",
+    x64_get_bocorr_result_descriptor_expression: "arg3 + 0x350",
+    materialize_address_hex: "0x1000cb2d0",
+    frame_store_address_hex: "0x1000cb2dc",
+    frame_store_slot: "x29 + 0xd8",
+    post_store_address_hex: "0x1000cb2e0",
+    callsite_scale_load_address_hex: "0x1000cb8b8",
+    callsite_address_hex: "0x1000cb8d8",
+    callsite_scale_register: "x6",
+    callsite_source_register: "x7",
+    callsite_source_expression: "x28",
+};
+
+const GXTB_BOCORR_KMATRIX_ARCHITECTURE_SCALE_DESCRIPTOR_CONTRACT:
+    GxtbBocorrKmatrixArchitectureScaleDescriptorContract =
+    GxtbBocorrKmatrixArchitectureScaleDescriptorContract {
+        semantic_object_slot: GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
+        x64_result_descriptor_offset: 0x350,
+        x64_result_descriptor_expression: "arg3 + 0x350",
+        x64_get_kfock_descriptor_expression: "object + 0x350",
+        x64_get_kfock_materialize_address_hex: "0x1bc32e6",
+        x64_get_bocorr_dispatcher_address_hex: "0x1c02140",
+        x64_get_bocorr_finite_jump_address_hex: "0x1c0228f",
+        arm64_result_descriptor_offset: 0x310,
+        arm64_result_descriptor_expression: "arg3 + 0x310",
+        arm64_get_kfock_descriptor_expression: "object + 0x310",
+        arm64_get_kfock_materialize_address_hex: "0x1000cb2d0",
+        arm64_get_bocorr_dispatcher_address_hex: "0x1000cd520",
+        arm64_get_bocorr_finite_branch_address_hex: "0x1000cd5d0",
+        si_context:
+            "BO correction scale descriptor below SI Eq. 153/159; x64 +0x350 and ARM64 +0x310 are architecture-specific offsets for the same source-level role",
+    };
+
+const GXTB_NEW_EXCHANGE_FOCK_ATOM_PAIR_FIELD_FILL_CONTRACTS:
+    [GxtbNewExchangeFockAtomPairFieldFillContract; 2] = [
+    GxtbNewExchangeFockAtomPairFieldFillContract {
+        role: GxtbNewExchangeFockAtomPairFieldRole::BocorrStrengthCscale,
+        descriptor_offset: 0x3f0,
+        descriptor_expression: "arg1 + 0x3f0",
+        payload_base_expression: "*(arg1 + 0x3f0)",
+        callback_pointer_expression: "*(code *)arg_58h",
+        callback_raw_alias: "iVar27",
+        callback_args: &["var_b8h", "iVar35", "0"],
+        row_index_expression: "var_a8h",
+        row_lower_bound_field_offset: 0x430,
+        row_stride_bytes: 8,
+        column_index_expression: "iVar32",
+        column_lower_bound_field_offset: 0x448,
+        column_stride_field_offset: 0x440,
+        linked_write_address_hex: "0x1bb97bb",
+        decompile_line_range: "1737-1740",
+        store_formula: "*(arg1 + 0x3f0) - 8 * *(arg1 + 0x430) + 8 * var_a8h + (iVar32 - *(arg1 + 0x448)) * *(arg1 + 0x440)",
+        si_context: "BO correction constructor input below SI Eq. 153/159 dense exchange formulas",
+    },
+    GxtbNewExchangeFockAtomPairFieldFillContract {
+        role: GxtbNewExchangeFockAtomPairFieldRole::BocorrRadiusCrad,
+        descriptor_offset: 0x458,
+        descriptor_expression: "arg1 + 0x458",
+        payload_base_expression: "*(arg1 + 0x458)",
+        callback_pointer_expression: "*(code *)arg_70h",
+        callback_raw_alias: "var_a0h",
+        callback_args: &["var_c8h", "iVar31", "0"],
+        row_index_expression: "var_a8h",
+        row_lower_bound_field_offset: 0x498,
+        row_stride_bytes: 8,
+        column_index_expression: "iVar32",
+        column_lower_bound_field_offset: 0x4b0,
+        column_stride_field_offset: 0x4a8,
+        linked_write_address_hex: "0x1bb9813",
+        decompile_line_range: "1741-1748",
+        store_formula: "*(arg1 + 0x458) - 8 * *(arg1 + 0x498) + 8 * var_a8h + (iVar32 - *(arg1 + 0x4b0)) * *(arg1 + 0x4a8)",
+        si_context: "BO correction constructor input below SI Eq. 153/159 dense exchange formulas",
+    },
+];
+
+const GXTB_EXCHANGE_FOCK_SOURCE_SPANS: [GxtbExchangeFockSourceSpanContract; 8] = [
+    GxtbExchangeFockSourceSpanContract {
+        routine: GxtbExchangeFockSourceRoutine::GetKfock,
+        symbol: "tblite_exchange_fock_mp_get_kfock_.a",
+        optimized_entry_address_hex: "0x1bc0570",
+        source_path: "../subprojects/tblite/src/tblite/exchange/fock.f90",
+        source_line_spans: &[(214, 214), (285, 327), (387, 399)],
+        si_context: "SI Eq. 153/159 dense exchange Fock assembly boundary",
+    },
+    GxtbExchangeFockSourceSpanContract {
+        routine: GxtbExchangeFockSourceRoutine::GetGons,
+        symbol: "tblite_exchange_fock_mp_get_gons_.a",
+        optimized_entry_address_hex: "0x1bfad30",
+        source_path: "../subprojects/tblite/src/tblite/exchange/fock.f90",
+        source_line_spans: &[(942, 942), (942, 975)],
+        si_context: "SI Eq. 155/159 onsite Fock-exchange correction input",
+    },
+    GxtbExchangeFockSourceSpanContract {
+        routine: GxtbExchangeFockSourceRoutine::GetGbocorr0d,
+        symbol: "tblite_exchange_fock_mp_get_gbocorr_0d_.a",
+        optimized_entry_address_hex: "0x1c02c40",
+        source_path: "../subprojects/tblite/src/tblite/exchange/fock.f90",
+        source_line_spans: &[(1021, 1021), (1021, 1037)],
+        si_context: "bond-order correction damping below SI Eq. 153/159 dense exchange formulas",
+    },
+    GxtbExchangeFockSourceSpanContract {
+        routine: GxtbExchangeFockSourceRoutine::ShellHadamardAdd,
+        symbol: "tblite_exchange_fock_mp_shell_hadamard_add_.a",
+        optimized_entry_address_hex: "0x1bdf5e0",
+        source_path: "../subprojects/tblite/src/tblite/exchange/fock.f90",
+        source_line_spans: &[(1241, 1241), (1241, 1267)],
+        si_context: "shell-resolved Hadamard update used by SI Eq. 153/159 Fock assembly",
+    },
+    GxtbExchangeFockSourceSpanContract {
+        routine: GxtbExchangeFockSourceRoutine::AtomHadamardAdd,
+        symbol: "tblite_exchange_fock_mp_atom_hadamard_add_.a",
+        optimized_entry_address_hex: "0x1bdb990",
+        source_path: "../subprojects/tblite/src/tblite/exchange/fock.f90",
+        source_line_spans: &[(1304, 1304), (1304, 1340)],
+        si_context: "atom-pair Hadamard update below SI Eq. 153/159 where the live BO scale descriptor is consumed",
+    },
+    GxtbExchangeFockSourceSpanContract {
+        routine: GxtbExchangeFockSourceRoutine::OnsiteFockExchangeHadamardAdd,
+        symbol: "tblite_exchange_fock_mp_onsite_fx_hadamard_add_.a",
+        optimized_entry_address_hex: "0x1bd8170",
+        source_path: "../subprojects/tblite/src/tblite/exchange/fock.f90",
+        source_line_spans: &[(1377, 1377), (1377, 1408)],
+        si_context: "SI Eq. 155/159 onsite Fock-exchange Hadamard update",
+    },
+    GxtbExchangeFockSourceSpanContract {
+        routine: GxtbExchangeFockSourceRoutine::OnsiteRotationalInvarianceHadamardAdd,
+        symbol: "tblite_exchange_fock_mp_onsite_ri_hadamard_add_.a",
+        optimized_entry_address_hex: "0x1bd61b0",
+        source_path: "../subprojects/tblite/src/tblite/exchange/fock.f90",
+        source_line_spans: &[(1491, 1491), (1491, 1508)],
+        si_context: "onsite rotational-invariance Hadamard update adjacent to SI Eq. 155/159",
+    },
+    GxtbExchangeFockSourceSpanContract {
+        routine: GxtbExchangeFockSourceRoutine::OnsiteFockExchangeSymv,
+        symbol: "tblite_exchange_fock_mp_onsite_fx_symv_.a",
+        optimized_entry_address_hex: "0x1bd4270",
+        source_path: "../subprojects/tblite/src/tblite/exchange/fock.f90",
+        source_line_spans: &[(1439, 1439), (1439, 1460)],
+        si_context: "SI Eq. 155/159 onsite Fock-exchange tensor-vector source setup",
+    },
+];
+
+const GXTB_BOCORR_KMATRIX_PERIODIC_DISPATCH_CONTRACT:
+    GxtbBocorrKmatrixPeriodicDispatchContract = GxtbBocorrKmatrixPeriodicDispatchContract {
+    dispatcher_symbol: "tblite_exchange_fock_mp_get_bocorr_kmatrix_.a",
+    dispatcher_address_hex: "0x1c02140",
+    periodic_flag_extent_field_offset: 0x1e8,
+    periodic_flag_base_field_offset: 0x1b8,
+    periodic_flag_bit_mask: 0x1,
+    branch_test_address_hex: "0x1c02242",
+    periodic_branch_address_hex: "0x1c0224a",
+    periodic_call_address_hex: "0x1c02275",
+    finite_branch_jump_address_hex: "0x1c0228f",
+    finite_callee_symbol: "tblite_exchange_fock_mp_get_gbocorr_0d_",
+    periodic_callee_symbol: "tblite_exchange_fock_mp_get_gbocorr_3d_",
+    periodic_public_entry_address_hex: "0x1c02550",
+    periodic_optimized_entry_address_hex: "0x1c025c0",
+    register_arg_expressions: &[
+        "arg2",
+        "object + 0x3f0",
+        "object + 0x450",
+        "object + 0x458",
+        "object + 0x330",
+        "object + 0x4b8",
+    ],
+    hidden_stack_arg_expressions: &["arg3 + 0x8", "arg3", "arg3 + 0x350"],
+    zeroed_descriptor_expression: "arg3 + 0x350",
+    zeroed_descriptor_callee_stack_slot: "rbp + 0x20",
+    zeroed_descriptor_base_field_offset: 0x0,
+    zeroed_descriptor_inner_extent_field_offset: 0x30,
+    zeroed_descriptor_inner_stride_field_offset: 0x38,
+    zeroed_descriptor_outer_extent_field_offset: 0x48,
+    zeroed_descriptor_outer_stride_field_offset: 0x50,
+    fast_contiguous_stride_bytes: 8,
+    zero_body_address_range_hex: "0x1c025c8..0x1c0279f",
+    periodic_callee_body_call_count: 0,
+    si_context:
+        "periodic BO correction is binary control flow below SI Eq. 153/159; no paper equation overrides the x64 zero stub",
+};
+
+const GXTB_BOCORR_KMATRIX_FINITE_DISPATCH_CONTRACT: GxtbBocorrKmatrixFiniteDispatchContract =
+    GxtbBocorrKmatrixFiniteDispatchContract {
+        dispatcher_symbol: "tblite_exchange_fock_mp_get_bocorr_kmatrix_.a",
+        dispatcher_address_hex: "0x1c02140",
+        exchange_object_pointer_arg: "arg1",
+        exchange_object_load_address_hex: "0x1c0221c",
+        exchange_object_expression: "*(arg1)",
+        periodic_flag_bit_mask: 0x1,
+        finite_branch_address_hex: "0x1c0227f",
+        finite_jump_address_hex: "0x1c0228f",
+        finite_callee_symbol: "tblite_exchange_fock_mp_get_gbocorr_0d_",
+        finite_public_entry_address_hex: "0x1c02bd0",
+        finite_optimized_entry_address_hex: "0x1c02c40",
+        result_object_slot: GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
+        result_descriptor_expression: "arg3 + 0x350",
+        register_arg_expressions: &[
+            "arg2",
+            "object + 0x3f0",
+            "object + 0x450",
+            "object + 0x458",
+            "object + 0x330",
+            "arg3 + 0x350",
+        ],
+        hidden_stack_arg_expressions: &[],
+        strength_descriptor_expression: "object + 0x3f0",
+        steepness_scalar_expression: "object + 0x450",
+        width_descriptor_expression: "object + 0x458",
+        reference_distance_descriptor_expression: "object + 0x330",
+        si_context:
+            "finite BO correction is binary control flow below SI Eq. 153/159 and writes the BO correction scale descriptor",
+    };
+
 /// Reviewed finite-branch source-setup events from x64 `get_kfock`.
 pub fn gxtb_get_kfock_source_setup_events() -> &'static [GxtbKfockSourceSetupEvent] {
     &GXTB_KFOCK_SOURCE_SETUP_EVENTS
+}
+
+/// Reviewed source/target/tensor boundary for source-setup `onsite_fx_symv`.
+pub fn gxtb_get_kfock_onsite_fx_symv_source_setup_contracts(
+) -> &'static [GxtbKfockOnsiteFxSymvSourceSetupContract] {
+    &GXTB_KFOCK_ONSITE_FX_SYMV_SOURCE_SETUP_CONTRACTS
+}
+
+/// Reviewed ARM64 producer boundary for the live cluster-1 atom BO scale.
+pub fn gxtb_get_kfock_atom_bond_order_scale_descriptor_contract(
+) -> &'static GxtbKfockAtomBondOrderScaleDescriptorContract {
+    &GXTB_KFOCK_ATOM_BOND_ORDER_SCALE_DESCRIPTOR_CONTRACT
+}
+
+/// Reviewed x64 `new_exchange_fock` BO atom-pair descriptor fill contracts.
+pub fn gxtb_new_exchange_fock_atom_pair_field_fill_contracts(
+) -> &'static [GxtbNewExchangeFockAtomPairFieldFillContract] {
+    &GXTB_NEW_EXCHANGE_FOCK_ATOM_PAIR_FIELD_FILL_CONTRACTS
+}
+
+/// Source-level `fock.f90` spans recovered from x64 binary metadata.
+pub fn gxtb_exchange_fock_source_spans() -> &'static [GxtbExchangeFockSourceSpanContract] {
+    &GXTB_EXCHANGE_FOCK_SOURCE_SPANS
+}
+
+/// Reviewed x64 periodic BO dispatcher and `get_gbocorr_3d` zero-stub contract.
+pub fn gxtb_get_bocorr_kmatrix_periodic_dispatch_contract(
+) -> &'static GxtbBocorrKmatrixPeriodicDispatchContract {
+    &GXTB_BOCORR_KMATRIX_PERIODIC_DISPATCH_CONTRACT
+}
+
+/// Reviewed x64 finite BO dispatcher and `get_gbocorr_0d` call contract.
+pub fn gxtb_get_bocorr_kmatrix_finite_dispatch_contract(
+) -> &'static GxtbBocorrKmatrixFiniteDispatchContract {
+    &GXTB_BOCORR_KMATRIX_FINITE_DISPATCH_CONTRACT
+}
+
+/// Reviewed x64/ARM64 offsets for the same BO correction scale descriptor.
+pub fn gxtb_get_bocorr_kmatrix_architecture_scale_descriptor_contract(
+) -> &'static GxtbBocorrKmatrixArchitectureScaleDescriptorContract {
+    &GXTB_BOCORR_KMATRIX_ARCHITECTURE_SCALE_DESCRIPTOR_CONTRACT
 }
 
 pub fn gxtb_get_kfock_outlined_worker_flow() -> &'static GxtbKfockOutlinedWorkerFlow {
@@ -5374,6 +7894,12 @@ pub fn gxtb_get_kfock_outlined_worker_entry_load_roles(
 pub fn gxtb_get_kfock_post_cluster3_worker_call_contract(
 ) -> &'static GxtbKfockPostCluster3WorkerCallContract {
     &GXTB_KFOCK_POST_CLUSTER3_WORKER_CALL
+}
+
+/// Caller contract for x64 `get_kfock` line 3283/3297 AO-cache mutation.
+pub fn gxtb_get_kfock_post_cluster3_ao_cache_update_contract(
+) -> &'static GxtbKfockPostCluster3AoCacheUpdateContract {
+    &GXTB_KFOCK_POST_CLUSTER3_AO_CACHE_UPDATE_CONTRACT
 }
 
 /// Recover x64 `fcn.0801667b` scale setup from `0x1bc4632..0x1bc4646`.
@@ -5774,8 +8300,7 @@ pub fn gxtb_get_kfock_outlined_worker_tail_weights_from_views(
         primary_weight: gxtb_get_kfock_outlined_worker_tail_primary_weight_from_views(
             &views, input,
         )?,
-        diagonal_secondary_weight:
-            gxtb_get_kfock_outlined_worker_tail_diagonal_secondary_weight_from_views(&views, input)?,
+        diagonal_secondary_weight: gxtb_kfock_worker_tail_diag_secondary_weight(&views, input)?,
         mirror_weight: gxtb_get_kfock_outlined_worker_tail_mirror_weight_from_views(&views, input)?,
     })
 }
@@ -5791,7 +8316,7 @@ fn gxtb_get_kfock_outlined_worker_tail_primary_weight_from_views(
     )
 }
 
-fn gxtb_get_kfock_outlined_worker_tail_diagonal_secondary_weight_from_views(
+fn gxtb_kfock_worker_tail_diag_secondary_weight(
     views: &GxtbKfockOutlinedWorkerTailWeightViews<'_>,
     input: GxtbKfockOutlinedWorkerTailWeightIndexInput,
 ) -> Result<Real> {
@@ -6455,7 +8980,7 @@ pub fn gxtb_get_kfock_outlined_worker_accumulate_offdiagonal_source_slice(
 }
 
 /// Apply one recovered same-index source slice and its translated tail store.
-pub fn gxtb_get_kfock_outlined_worker_store_same_index_source_slice_from_recovered_indices(
+pub fn gxtb_kfock_worker_store_same_source_slice(
     primary_output: ArrayViewMut1<'_, Real>,
     indices: GxtbKfockOutlinedWorkerTailIndexInput,
     primary_weight: Real,
@@ -6500,7 +9025,7 @@ pub fn gxtb_get_kfock_outlined_worker_store_same_index_source_slice_from_recover
 }
 
 /// Apply one recovered off-diagonal source slice and its translated tail store.
-pub fn gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices(
+pub fn gxtb_kfock_worker_store_offdiag_source_slice(
     primary_output: ArrayViewMut1<'_, Real>,
     mirror_output: ArrayViewMut1<'_, Real>,
     indices: GxtbKfockOutlinedWorkerTailIndexInput,
@@ -6593,18 +9118,17 @@ pub fn gxtb_get_kfock_outlined_worker_apply_expanded_source_slots(
     for (expanded_slot, tail_slot) in expanded_slots.iter().zip(tail_sequence.iter()) {
         match *expanded_slot {
             GxtbKfockOutlinedWorkerExpandedSlot::SameIndex(slot) => {
-                let result =
-                    gxtb_get_kfock_outlined_worker_store_same_index_source_slice_from_recovered_indices(
-                        primary_output.view_mut(),
-                        tail_slot.raw,
-                        slot.primary_weight,
-                        slot.diagonal_secondary_weight,
-                        slot.main_accumulator,
-                        slot.secondary_accumulator,
-                        slot.source_inputs,
-                        slot.main_weight,
-                        slot.secondary_weight,
-                    )?;
+                let result = gxtb_kfock_worker_store_same_source_slice(
+                    primary_output.view_mut(),
+                    tail_slot.raw,
+                    slot.primary_weight,
+                    slot.diagonal_secondary_weight,
+                    slot.main_accumulator,
+                    slot.secondary_accumulator,
+                    slot.source_inputs,
+                    slot.main_weight,
+                    slot.secondary_weight,
+                )?;
                 results.push(GxtbKfockOutlinedWorkerExpandedSlotResult {
                     tail_indices: result.tail_indices,
                     main_accumulator: result.accumulators.main,
@@ -6612,17 +9136,16 @@ pub fn gxtb_get_kfock_outlined_worker_apply_expanded_source_slots(
                 });
             }
             GxtbKfockOutlinedWorkerExpandedSlot::OffDiagonal(slot) => {
-                let result =
-                    gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices(
-                        primary_output.view_mut(),
-                        mirror_output.view_mut(),
-                        tail_slot.raw,
-                        slot.primary_weight,
-                        slot.mirror_weight,
-                        slot.main_accumulator,
-                        slot.source_inputs,
-                        slot.main_weight,
-                    )?;
+                let result = gxtb_kfock_worker_store_offdiag_source_slice(
+                    primary_output.view_mut(),
+                    mirror_output.view_mut(),
+                    tail_slot.raw,
+                    slot.primary_weight,
+                    slot.mirror_weight,
+                    slot.main_accumulator,
+                    slot.source_inputs,
+                    slot.main_weight,
+                )?;
                 results.push(GxtbKfockOutlinedWorkerExpandedSlotResult {
                     tail_indices: result.tail_indices,
                     main_accumulator: result.main_accumulator,
@@ -6633,6 +9156,215 @@ pub fn gxtb_get_kfock_outlined_worker_apply_expanded_source_slots(
     }
 
     Ok(results)
+}
+
+/// Build source slots from recovered pre-worker fan-in and current matrices.
+///
+/// This is the value-producing bridge above
+/// [`gxtb_kfock_worker_slots_from_caches`]:
+/// fan-in windows are selected from the pre-worker stage, current windows are
+/// selected from explicit current descriptor matrices, and the final branch
+/// order is still validated by the cache-backed slot builder.
+pub fn gxtb_kfock_worker_slots_from_matrices<'a>(
+    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    current_density_source: ArrayView2<'a, Real>,
+    current_exchange_source: ArrayView2<'a, Real>,
+    current_density_overlap_source: ArrayView2<'a, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+) -> Result<Vec<GxtbKfockOutlinedWorkerSourceViewSlot<'a>>> {
+    let tail_sequence = gxtb_get_kfock_outlined_worker_tail_index_sequence(loop_input)?;
+    if slot_inputs.len() != tail_sequence.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 matrix-backed source-view slot count {} does not match recovered tail sequence length {}",
+            slot_inputs.len(),
+            tail_sequence.len()
+        )));
+    }
+
+    let mut cache_inputs = Vec::with_capacity(slot_inputs.len());
+    for slot_input in slot_inputs {
+        match *slot_input {
+            GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput::SameIndex {
+                row_offset_index,
+                outer_source_index,
+                source_count,
+                curvature_scale,
+                tail_weight_indices,
+                main_accumulator,
+                secondary_accumulator,
+                main_weight,
+                secondary_weight,
+            } => {
+                let fan_in = gxtb_kfock_worker_fanin_cache_from_pre_stage(
+                    stage,
+                    row_offset_index,
+                    outer_source_index,
+                    source_count,
+                )?;
+                let current = gxtb_kfock_worker_current_cache_from_matrices(
+                    GxtbKfockOutlinedWorkerCurrentSourceMatrixInput {
+                        current_density_source: current_density_source.clone(),
+                        current_exchange_source: current_exchange_source.clone(),
+                        current_density_overlap_source: current_density_overlap_source.clone(),
+                        row_offset_index,
+                        outer_source_index,
+                        source_count,
+                        curvature_scale,
+                    },
+                )?;
+                cache_inputs.push(GxtbKfockOutlinedWorkerSourceViewSlotCacheInput::SameIndex {
+                    fan_in,
+                    current,
+                    tail_weight_indices,
+                    main_accumulator,
+                    secondary_accumulator,
+                    main_weight,
+                    secondary_weight,
+                });
+            }
+            GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput::OffDiagonal {
+                row_offset_index,
+                outer_source_index,
+                source_count,
+                curvature_scale,
+                tail_weight_indices,
+                main_accumulator,
+                main_weight,
+            } => {
+                let fan_in = gxtb_kfock_worker_fanin_cache_from_pre_stage(
+                    stage,
+                    row_offset_index,
+                    outer_source_index,
+                    source_count,
+                )?;
+                let current = gxtb_kfock_worker_current_cache_from_matrices(
+                    GxtbKfockOutlinedWorkerCurrentSourceMatrixInput {
+                        current_density_source: current_density_source.clone(),
+                        current_exchange_source: current_exchange_source.clone(),
+                        current_density_overlap_source: current_density_overlap_source.clone(),
+                        row_offset_index,
+                        outer_source_index,
+                        source_count,
+                        curvature_scale,
+                    },
+                )?;
+                cache_inputs.push(
+                    GxtbKfockOutlinedWorkerSourceViewSlotCacheInput::OffDiagonal {
+                        fan_in,
+                        current,
+                        tail_weight_indices,
+                        main_accumulator,
+                        main_weight,
+                    },
+                );
+            }
+        }
+    }
+
+    gxtb_kfock_worker_slots_from_caches(loop_input, &cache_inputs)
+}
+
+/// Build view-backed source slots from recovered fan-in/current source caches.
+///
+/// This is the descriptor-to-worker bridge for the line-2541 source loop. It
+/// replays only the recovered branch order and source-window selection; actual
+/// accumulator math and tail writeback stay in
+/// [`gxtb_get_kfock_outlined_worker_apply_source_view_slots`].
+pub fn gxtb_kfock_worker_slots_from_caches<'a>(
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    cache_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotCacheInput<'a>],
+) -> Result<Vec<GxtbKfockOutlinedWorkerSourceViewSlot<'a>>> {
+    let tail_sequence = gxtb_get_kfock_outlined_worker_tail_index_sequence(loop_input)?;
+    if cache_inputs.len() != tail_sequence.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 cache-backed source-view slot count {} does not match recovered tail sequence length {}",
+            cache_inputs.len(),
+            tail_sequence.len()
+        )));
+    }
+
+    let mut slots = Vec::with_capacity(cache_inputs.len());
+    for (slot_index, (cache_input, tail_slot)) in
+        cache_inputs.iter().zip(tail_sequence.iter()).enumerate()
+    {
+        match cache_input {
+            GxtbKfockOutlinedWorkerSourceViewSlotCacheInput::SameIndex {
+                fan_in,
+                current,
+                tail_weight_indices,
+                main_accumulator,
+                secondary_accumulator,
+                main_weight,
+                secondary_weight,
+            } => {
+                validate_kfock_outlined_worker_cache_slot_branch(
+                    slot_index,
+                    GxtbKfockOutlinedWorkerTailBranch::SameIndex,
+                    tail_slot,
+                    *tail_weight_indices,
+                )?;
+                let source_views = gxtb_kfock_worker_same_views_from_caches(fan_in, current)?;
+                slots.push(GxtbKfockOutlinedWorkerSourceViewSlot::SameIndex(
+                    GxtbKfockOutlinedWorkerSameIndexSourceViewSlot {
+                        source_views,
+                        tail_weight_indices: *tail_weight_indices,
+                        main_accumulator: *main_accumulator,
+                        secondary_accumulator: *secondary_accumulator,
+                        main_weight: *main_weight,
+                        secondary_weight: *secondary_weight,
+                    },
+                ));
+            }
+            GxtbKfockOutlinedWorkerSourceViewSlotCacheInput::OffDiagonal {
+                fan_in,
+                current,
+                tail_weight_indices,
+                main_accumulator,
+                main_weight,
+            } => {
+                validate_kfock_outlined_worker_cache_slot_branch(
+                    slot_index,
+                    GxtbKfockOutlinedWorkerTailBranch::OffDiagonal,
+                    tail_slot,
+                    *tail_weight_indices,
+                )?;
+                let source_views = gxtb_kfock_worker_offdiag_views_from_caches(fan_in, current)?;
+                slots.push(GxtbKfockOutlinedWorkerSourceViewSlot::OffDiagonal(
+                    GxtbKfockOutlinedWorkerOffdiagonalSourceViewSlot {
+                        source_views,
+                        tail_weight_indices: *tail_weight_indices,
+                        main_accumulator: *main_accumulator,
+                        main_weight: *main_weight,
+                    },
+                ));
+            }
+        }
+    }
+
+    Ok(slots)
+}
+
+fn validate_kfock_outlined_worker_cache_slot_branch(
+    slot_index: usize,
+    input_branch: GxtbKfockOutlinedWorkerTailBranch,
+    tail_slot: &GxtbKfockOutlinedWorkerTailLoopSlot,
+    tail_weight_indices: GxtbKfockOutlinedWorkerTailWeightIndexInput,
+) -> Result<()> {
+    if input_branch != tail_slot.indices.branch {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 cache-backed source-view slot {slot_index} has branch {:?}, expected {:?} from recovered tail sequence",
+            input_branch, tail_slot.indices.branch
+        )));
+    }
+    if tail_weight_indices.primary_register_index != tail_slot.raw.primary_register_index {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fcn.08016cf2 cache-backed source-view slot {slot_index} primary_register_index {} does not match recovered tail rcx {}",
+            tail_weight_indices.primary_register_index,
+            tail_slot.raw.primary_register_index
+        )));
+    }
+    Ok(())
 }
 
 /// Apply view-backed source slots in the recovered `fcn.08016cf2` loop order.
@@ -6701,27 +9433,25 @@ pub fn gxtb_get_kfock_outlined_worker_apply_source_view_slots(
                     &tail_weight_views,
                     slot.tail_weight_indices,
                 )?;
-                let diagonal_secondary_weight =
-                    gxtb_get_kfock_outlined_worker_tail_diagonal_secondary_weight_from_views(
-                        &tail_weight_views,
-                        slot.tail_weight_indices,
-                    )?;
+                let diagonal_secondary_weight = gxtb_kfock_worker_tail_diag_secondary_weight(
+                    &tail_weight_views,
+                    slot.tail_weight_indices,
+                )?;
                 let source_inputs =
                     gxtb_get_kfock_outlined_worker_same_index_source_inputs_from_views(
                         slot.source_views.clone(),
                     )?;
-                let result =
-                    gxtb_get_kfock_outlined_worker_store_same_index_source_slice_from_recovered_indices(
-                        primary_output.view_mut(),
-                        tail_slot.raw,
-                        primary_weight,
-                        diagonal_secondary_weight,
-                        slot.main_accumulator,
-                        slot.secondary_accumulator,
-                        &source_inputs,
-                        slot.main_weight,
-                        slot.secondary_weight,
-                    )?;
+                let result = gxtb_kfock_worker_store_same_source_slice(
+                    primary_output.view_mut(),
+                    tail_slot.raw,
+                    primary_weight,
+                    diagonal_secondary_weight,
+                    slot.main_accumulator,
+                    slot.secondary_accumulator,
+                    &source_inputs,
+                    slot.main_weight,
+                    slot.secondary_weight,
+                )?;
                 results.push(GxtbKfockOutlinedWorkerExpandedSlotResult {
                     tail_indices: result.tail_indices,
                     main_accumulator: result.accumulators.main,
@@ -6741,17 +9471,16 @@ pub fn gxtb_get_kfock_outlined_worker_apply_source_view_slots(
                     gxtb_get_kfock_outlined_worker_offdiagonal_source_inputs_from_views(
                         slot.source_views.clone(),
                     )?;
-                let result =
-                    gxtb_get_kfock_outlined_worker_store_offdiagonal_source_slice_from_recovered_indices(
-                        primary_output.view_mut(),
-                        mirror_output.view_mut(),
-                        tail_slot.raw,
-                        primary_weight,
-                        mirror_weight,
-                        slot.main_accumulator,
-                        &source_inputs,
-                        slot.main_weight,
-                    )?;
+                let result = gxtb_kfock_worker_store_offdiag_source_slice(
+                    primary_output.view_mut(),
+                    mirror_output.view_mut(),
+                    tail_slot.raw,
+                    primary_weight,
+                    mirror_weight,
+                    slot.main_accumulator,
+                    &source_inputs,
+                    slot.main_weight,
+                )?;
                 results.push(GxtbKfockOutlinedWorkerExpandedSlotResult {
                     tail_indices: result.tail_indices,
                     main_accumulator: result.main_accumulator,
@@ -6847,7 +9576,7 @@ const GXTB_KFOCK_CLUSTER1_CONTRACT: [GxtbKfockRecoveredCallContract; 4] = [
         op: GxtbKfockHadamardOp::Shell,
         source: Some(GxtbKfockRecoveredDescriptor::Var760),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellExtent0x4c),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellExtentDescriptor),
         object_expression: Some("iVar47 + 0x4c"),
         literal_selectors: &[],
     },
@@ -6856,7 +9585,7 @@ const GXTB_KFOCK_CLUSTER1_CONTRACT: [GxtbKfockRecoveredCallContract; 4] = [
         op: GxtbKfockHadamardOp::Atom,
         source: Some(GxtbKfockRecoveredDescriptor::Var760),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::AtomBocorr0x350),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor),
         object_expression: Some("iVar43 + 0x350"),
         literal_selectors: &["obj.__NLITPACK_2.0.3.a"],
     },
@@ -6865,7 +9594,7 @@ const GXTB_KFOCK_CLUSTER1_CONTRACT: [GxtbKfockRecoveredCallContract; 4] = [
         op: GxtbKfockHadamardOp::OnsiteFx,
         source: Some(GxtbKfockRecoveredDescriptor::Var760),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFx0x1a0),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor),
         object_expression: Some("iVar43 + 0x1a0"),
         literal_selectors: &["obj.__NLITPACK_0.0.3.a", "obj.__NLITPACK_3.0.3.a"],
     },
@@ -6874,7 +9603,7 @@ const GXTB_KFOCK_CLUSTER1_CONTRACT: [GxtbKfockRecoveredCallContract; 4] = [
         op: GxtbKfockHadamardOp::OnsiteRi,
         source: Some(GxtbKfockRecoveredDescriptor::Var760),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRi0x290),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRotationalInvarianceTensor),
         object_expression: Some("iVar43 + 0x290"),
         literal_selectors: &["obj.__NLITPACK_4.0.3.a"],
     },
@@ -6886,7 +9615,7 @@ const GXTB_KFOCK_CLUSTER2_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
         op: GxtbKfockHadamardOp::OnsiteFx,
         source: Some(GxtbKfockRecoveredDescriptor::IStackBc0),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFx0x1a0),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor),
         object_expression: Some("iStack_d0 + 0x1a0"),
         literal_selectors: &["obj.__NLITPACK_0.0.3.a"],
     },
@@ -6895,7 +9624,7 @@ const GXTB_KFOCK_CLUSTER2_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
         op: GxtbKfockHadamardOp::OnsiteRi,
         source: Some(GxtbKfockRecoveredDescriptor::IStackB60),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRi0x290),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRotationalInvarianceTensor),
         object_expression: Some("iVar55 + 0x290"),
         literal_selectors: &["obj.__NLITPACK_4.0.3.a"],
     },
@@ -6904,7 +9633,7 @@ const GXTB_KFOCK_CLUSTER2_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
         op: GxtbKfockHadamardOp::Shell,
         source: Some(GxtbKfockRecoveredDescriptor::IStackB00),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellExtent0x4c),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellExtentDescriptor),
         object_expression: Some("iVar23 + 0x4c"),
         literal_selectors: &[],
     },
@@ -6916,7 +9645,7 @@ const GXTB_KFOCK_CLUSTER3_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
         op: GxtbKfockHadamardOp::Shell,
         source: Some(GxtbKfockRecoveredDescriptor::IStackAa0),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellExtent0x4c),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellExtentDescriptor),
         object_expression: Some("iVar53 + 0x4c"),
         literal_selectors: &[],
     },
@@ -6925,7 +9654,7 @@ const GXTB_KFOCK_CLUSTER3_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
         op: GxtbKfockHadamardOp::OnsiteFx,
         source: Some(GxtbKfockRecoveredDescriptor::IStackA40),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFx0x1a0),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor),
         object_expression: Some("iStack_3c0 + 0x1a0"),
         literal_selectors: &["obj.__NLITPACK_0.0.3.a"],
     },
@@ -6934,7 +9663,7 @@ const GXTB_KFOCK_CLUSTER3_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
         op: GxtbKfockHadamardOp::OnsiteRi,
         source: Some(GxtbKfockRecoveredDescriptor::IStack9e0),
         target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRi0x290),
+        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRotationalInvarianceTensor),
         object_expression: Some("iVar28"),
         literal_selectors: &["obj.__NLITPACK_4.0.3.a"],
     },
@@ -6966,6 +9695,21 @@ pub struct GxtbKfockShellHadamardWorkerArgumentContractSet {
     pub cluster1: GxtbKfockShellHadamardWorkerArgumentContract,
     pub cluster2: GxtbKfockShellHadamardWorkerArgumentContract,
     pub cluster3: GxtbKfockShellHadamardWorkerArgumentContract,
+}
+
+/// Role of the real shell-scale descriptor passed as visible arg4 to `fcn.08031839`.
+///
+/// The shell helper's visible arg1 is an extent descriptor. The real
+/// shell-pair scale matrix is arg4, represented here by the recovered object
+/// expression and the source descriptor that the same helper call multiplies
+/// into `iStack_920`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockShellScaleArg4Role {
+    pub cluster: GxtbKfockHadamardClusterKind,
+    pub source_expression: &'static str,
+    pub object_slot: GxtbKfockRecoveredObjectSlot,
+    pub source_arg5: GxtbKfockRecoveredDescriptor,
+    pub evidence_line: usize,
 }
 
 /// Descriptor fields for the shell-helper visible arg4 real scale matrix.
@@ -7079,6 +9823,36 @@ pub fn gxtb_get_kfock_shell_hadamard_worker_argument_contracts(
     }
 }
 
+pub fn gxtb_get_kfock_shell_scale_arg4_roles() -> [GxtbKfockShellScaleArg4Role; 3] {
+    [
+        gxtb_get_kfock_shell_scale_arg4_role(
+            GxtbKfockHadamardClusterKind::Cluster1,
+            &GXTB_KFOCK_SHELL_WORKER_CLUSTER1,
+        ),
+        gxtb_get_kfock_shell_scale_arg4_role(
+            GxtbKfockHadamardClusterKind::Cluster2,
+            &GXTB_KFOCK_SHELL_WORKER_CLUSTER2,
+        ),
+        gxtb_get_kfock_shell_scale_arg4_role(
+            GxtbKfockHadamardClusterKind::Cluster3,
+            &GXTB_KFOCK_SHELL_WORKER_CLUSTER3,
+        ),
+    ]
+}
+
+fn gxtb_get_kfock_shell_scale_arg4_role(
+    cluster: GxtbKfockHadamardClusterKind,
+    contract: &GxtbKfockShellHadamardWorkerArgumentContract,
+) -> GxtbKfockShellScaleArg4Role {
+    GxtbKfockShellScaleArg4Role {
+        cluster,
+        source_expression: contract.shell_scale_arg4,
+        object_slot: GxtbKfockRecoveredObjectSlot::ShellPairScaleDescriptor,
+        source_arg5: contract.source_arg5,
+        evidence_line: contract.evidence_line,
+    }
+}
+
 /// Select the recovered shell-helper arg4 scale matrix view.
 pub fn gxtb_get_kfock_shell_scale_arg4_view<'a>(
     data: &'a [Real],
@@ -7093,6 +9867,88 @@ pub fn gxtb_get_kfock_shell_scale_arg4_view<'a>(
         input.outer_stride,
         input.inner_stride,
     )
+}
+
+/// Lower a decoded real*8 square-prefix descriptor into the shell-helper arg4 selector.
+///
+/// This is narrower than a generic Fortran descriptor parser. It only accepts
+/// the stable descriptor-start layout captured by the `get_kfock` cache scan:
+/// a real payload whose second decoded triplet is a contiguous `nsh x nsh`
+/// square prefix. The returned selector keeps the descriptor storage
+/// caller-owned and only defines how `fcn.08031839` should index it.
+pub fn gxtb_get_kfock_shell_scale_arg4_descriptor_from_square_prefix_layout(
+    shells: usize,
+    element_length: u64,
+    rank: usize,
+    type_code: usize,
+    dimension_triplets: &[[u64; 3]],
+) -> Result<GxtbKfockShellScaleArg4DescriptorInput> {
+    if shells == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB get_kfock shell scale arg4 descriptor needs a nonzero shell count".to_string(),
+        ));
+    }
+    let real_size = u64::try_from(std::mem::size_of::<Real>())
+        .map_err(|_| Error::InvalidInput("Real byte size exceeds u64 range".to_string()))?;
+    if element_length != real_size || type_code != 3 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock shell scale arg4 descriptor supports only real*8 payloads, got element_length={element_length}, type_code={type_code}"
+        )));
+    }
+    if !(2..=3).contains(&rank) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock shell scale arg4 descriptor supports rank-2/rank-3 descriptor starts, got rank={rank}"
+        )));
+    }
+    if dimension_triplets.len() < 2 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock shell scale arg4 descriptor needs at least two decoded dimension triplets, got {}",
+            dimension_triplets.len()
+        )));
+    }
+    if dimension_triplets[0][0] != element_length {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock shell scale arg4 descriptor first triplet should preserve element length {element_length}, got {}",
+            dimension_triplets[0][0]
+        )));
+    }
+
+    let square_triplet = dimension_triplets[1];
+    if square_triplet[0] == 0 || square_triplet[0] != square_triplet[1] {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock shell scale arg4 descriptor needs a square second triplet, got {:?}",
+            square_triplet
+        )));
+    }
+    if square_triplet[2] != 1 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock shell scale arg4 descriptor needs contiguous second-triplet stride 1, got {}",
+            square_triplet[2]
+        )));
+    }
+    let dimension = usize::try_from(square_triplet[0]).map_err(|_| {
+        Error::InvalidInput(format!(
+            "g-xTB get_kfock shell scale arg4 descriptor dimension exceeds usize: {}",
+            square_triplet[0]
+        ))
+    })?;
+    if dimension != shells {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock shell scale arg4 descriptor shell count {shells} does not match decoded square dimension {dimension}"
+        )));
+    }
+    let outer_stride = isize::try_from(shells).map_err(|_| {
+        Error::InvalidInput(format!(
+            "g-xTB get_kfock shell scale arg4 descriptor shell count exceeds isize: {shells}"
+        ))
+    })?;
+
+    Ok(GxtbKfockShellScaleArg4DescriptorInput {
+        base_offset: 0,
+        shells,
+        outer_stride,
+        inner_stride: 1,
+    })
 }
 
 fn gxtb_get_kfock_shell_hadamard_worker_argument_contract(
@@ -7113,25 +9969,25 @@ fn gxtb_get_kfock_shell_hadamard_worker_argument_contract(
 /// upstream source-field producers, including `get_gons`, remain explicit.
 #[derive(Debug, Clone, Default)]
 pub struct GxtbKfockHadamardDescriptorSources<'a> {
-    pub var_760: Option<ArrayView2<'a, Real>>,
-    pub i_stack_bc0: Option<ArrayView2<'a, Real>>,
-    pub i_stack_b60: Option<ArrayView2<'a, Real>>,
-    pub i_stack_b00: Option<ArrayView2<'a, Real>>,
-    pub i_stack_aa0: Option<ArrayView2<'a, Real>>,
-    pub i_stack_a40: Option<ArrayView2<'a, Real>>,
-    pub i_stack_9e0: Option<ArrayView2<'a, Real>>,
+    pub density_overlap_source_matrix: Option<ArrayView2<'a, Real>>,
+    pub cluster2_shell_source: Option<ArrayView2<'a, Real>>,
+    pub cluster2_atom_source: Option<ArrayView2<'a, Real>>,
+    pub cluster2_onsite_source: Option<ArrayView2<'a, Real>>,
+    pub cluster3_shell_source: Option<ArrayView2<'a, Real>>,
+    pub cluster3_atom_source: Option<ArrayView2<'a, Real>>,
+    pub cluster3_onsite_source: Option<ArrayView2<'a, Real>>,
 }
 
 impl<'a> GxtbKfockHadamardDescriptorSources<'a> {
     fn get(&self, descriptor: GxtbKfockRecoveredDescriptor) -> Option<ArrayView2<'a, Real>> {
         match descriptor {
-            GxtbKfockRecoveredDescriptor::Var760 => self.var_760,
-            GxtbKfockRecoveredDescriptor::IStackBc0 => self.i_stack_bc0,
-            GxtbKfockRecoveredDescriptor::IStackB60 => self.i_stack_b60,
-            GxtbKfockRecoveredDescriptor::IStackB00 => self.i_stack_b00,
-            GxtbKfockRecoveredDescriptor::IStackAa0 => self.i_stack_aa0,
-            GxtbKfockRecoveredDescriptor::IStackA40 => self.i_stack_a40,
-            GxtbKfockRecoveredDescriptor::IStack9e0 => self.i_stack_9e0,
+            GxtbKfockRecoveredDescriptor::Var760 => self.density_overlap_source_matrix,
+            GxtbKfockRecoveredDescriptor::IStackBc0 => self.cluster2_shell_source,
+            GxtbKfockRecoveredDescriptor::IStackB60 => self.cluster2_atom_source,
+            GxtbKfockRecoveredDescriptor::IStackB00 => self.cluster2_onsite_source,
+            GxtbKfockRecoveredDescriptor::IStackAa0 => self.cluster3_shell_source,
+            GxtbKfockRecoveredDescriptor::IStackA40 => self.cluster3_atom_source,
+            GxtbKfockRecoveredDescriptor::IStack9e0 => self.cluster3_onsite_source,
             _ => None,
         }
     }
@@ -7154,11 +10010,26 @@ pub struct GxtbKfockHadamardSourceAlias {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GxtbKfockHadamardAliasInputs<'a> {
     /// Source descriptor used directly by cluster 1.
-    pub var_760: Option<ArrayView2<'a, Real>>,
+    pub density_overlap_source_matrix: Option<ArrayView2<'a, Real>>,
     /// Current `iStack_d0` slice selected by x64 lines 2863, 2907, and 2921.
-    pub cluster2_current_i_stack_d0: Option<ArrayView2<'a, Real>>,
+    pub cluster2_current_exchange_source: Option<ArrayView2<'a, Real>>,
     /// Current `var_4a8` slice selected by x64 lines 3102, 3112, 3144, and 3152.
-    pub cluster3_current_var_4a8: Option<ArrayView2<'a, Real>>,
+    pub cluster3_current_density_source: Option<ArrayView2<'a, Real>>,
+}
+
+/// Descriptor-complete late source views for recovered Hadamard clusters 2 and 3.
+///
+/// Unlike [`GxtbKfockHadamardAliasInputs`], this keeps every recovered source
+/// descriptor independent. It is the checked boundary for source-producer
+/// wiring that should eventually replace the lossy current-matrix aliasing.
+#[derive(Debug, Clone, Copy)]
+pub struct GxtbKfockHadamardCompleteSourceInputs<'a> {
+    pub cluster2_shell_source: ArrayView2<'a, Real>,
+    pub cluster2_atom_source: ArrayView2<'a, Real>,
+    pub cluster2_onsite_source: ArrayView2<'a, Real>,
+    pub cluster3_shell_source: ArrayView2<'a, Real>,
+    pub cluster3_atom_source: ArrayView2<'a, Real>,
+    pub cluster3_onsite_source: ArrayView2<'a, Real>,
 }
 
 /// Recovered descriptor fields for the cluster-2 current `iStack_d0` source.
@@ -7206,6 +10077,7 @@ pub struct GxtbKfockPostCluster3WorkerSliceDescriptorInput {
     pub fixed_index: isize,
     pub fixed_lower_bound: isize,
     pub fixed_stride: isize,
+    pub base_offset_adjustment: isize,
     pub dimension: usize,
     pub row_stride: isize,
     pub col_stride: isize,
@@ -7226,12 +10098,28 @@ pub struct GxtbKfockPostCluster3WorkerX64DescriptorFields {
     pub fixed_dim_stride_bytes: isize,
 }
 
+/// Full recovered x64 descriptor fields for the `fcn.0801667b` current slice.
+///
+/// This extends [`GxtbKfockPostCluster3WorkerX64DescriptorFields`] with the
+/// lower bounds at `arg4 + 0x408` and `arg4 + 0x3f0`, which the optimized body
+/// uses to shift the selected square slice base before applying the symmetric
+/// rewrite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockPostCluster3WorkerX64FullDescriptorFields {
+    pub extent: usize,
+    pub second_dim_stride_bytes: isize,
+    pub second_dim_lower_bound: isize,
+    pub fixed_dim_lower_bound: isize,
+    pub fixed_dim_stride_bytes: isize,
+    pub diagonal_lower_bound: isize,
+}
+
 /// Select the current cluster-2 `iStack_d0` matrix view using recovered x64 arithmetic.
-pub fn gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view<'a>(
+pub fn gxtb_get_kfock_hadamard_cluster2_current_exchange_source_view<'a>(
     data: &'a [Real],
     input: GxtbKfockHadamardCluster2SourceDescriptorInput,
 ) -> Result<ArrayView2<'a, Real>> {
-    let base_offset = gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_base_offset(input)?;
+    let base_offset = gxtb_get_kfock_hadamard_cluster2_current_exchange_source_base_offset(input)?;
 
     gxtb_get_kfock_hadamard_current_source_view(
         data,
@@ -7244,11 +10132,11 @@ pub fn gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view<'a>(
     )
 }
 
-fn gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view_mut<'a>(
+fn gxtb_get_kfock_hadamard_cluster2_current_exchange_source_view_mut<'a>(
     data: &'a mut [Real],
     input: GxtbKfockHadamardCluster2SourceDescriptorInput,
 ) -> Result<ArrayViewMut2<'a, Real>> {
-    let base_offset = gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_base_offset(input)?;
+    let base_offset = gxtb_get_kfock_hadamard_cluster2_current_exchange_source_base_offset(input)?;
     gxtb_get_kfock_hadamard_current_source_view_mut(
         data,
         "g-xTB get_kfock cluster-2 iStack_d0 current source",
@@ -7260,7 +10148,7 @@ fn gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view_mut<'a>(
     )
 }
 
-fn gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_base_offset(
+fn gxtb_get_kfock_hadamard_cluster2_current_exchange_source_base_offset(
     input: GxtbKfockHadamardCluster2SourceDescriptorInput,
 ) -> Result<usize> {
     if input.outer_stride <= 0 {
@@ -7297,7 +10185,7 @@ fn gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_base_offset(
 }
 
 /// Select the current cluster-3 `var_4a8` matrix view using recovered x64 arithmetic.
-pub fn gxtb_get_kfock_hadamard_cluster3_current_var4a8_view<'a>(
+pub fn gxtb_get_kfock_hadamard_cluster3_current_density_source_view<'a>(
     data: &'a [Real],
     input: GxtbKfockHadamardCluster3SourceDescriptorInput,
 ) -> Result<ArrayView2<'a, Real>> {
@@ -7343,6 +10231,82 @@ pub fn gxtb_get_kfock_hadamard_cluster3_current_var4a8_view<'a>(
     )
 }
 
+/// Lower a decoded get_kfock descriptor-start layout to its contiguous square prefix.
+///
+/// The LLDB cache-scan fixture preserves descriptor headers next to raw backing
+/// prefixes.  This helper intentionally handles only the conservative case used
+/// by those source groups: real*8 payloads whose decoded layout exposes a
+/// square matrix prefix in the second triplet. It does not attempt to interpret
+/// arbitrary Fortran descriptors or record-valued descriptor groups.
+pub fn gxtb_get_kfock_descriptor_square_prefix_view<'a>(
+    data: &'a [Real],
+    element_length: u64,
+    rank: usize,
+    type_code: usize,
+    dimension_triplets: &[[u64; 3]],
+) -> Result<ArrayView2<'a, Real>> {
+    let real_size = u64::try_from(std::mem::size_of::<Real>())
+        .map_err(|_| Error::InvalidInput("Real byte size exceeds u64 range".to_string()))?;
+    if element_length != real_size || type_code != 3 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock descriptor square-prefix view supports only real*8 descriptor payloads, got element_length={element_length}, type_code={type_code}"
+        )));
+    }
+    if !(2..=3).contains(&rank) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock descriptor square-prefix view supports rank-2/rank-3 descriptor starts, got rank={rank}"
+        )));
+    }
+    if dimension_triplets.len() < 2 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock descriptor square-prefix view needs at least two decoded dimension triplets, got {}",
+            dimension_triplets.len()
+        )));
+    }
+    if dimension_triplets[0][0] != element_length {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock descriptor square-prefix first triplet should preserve element length {element_length}, got {}",
+            dimension_triplets[0][0]
+        )));
+    }
+    let square_triplet = dimension_triplets[1];
+    if square_triplet[0] == 0 || square_triplet[0] != square_triplet[1] {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock descriptor square-prefix needs a square second triplet, got {:?}",
+            square_triplet
+        )));
+    }
+    if square_triplet[2] != 1 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock descriptor square-prefix needs contiguous second-triplet stride 1, got {}",
+            square_triplet[2]
+        )));
+    }
+    let dimension = usize::try_from(square_triplet[0]).map_err(|_| {
+        Error::InvalidInput(format!(
+            "g-xTB get_kfock descriptor square-prefix dimension exceeds usize: {}",
+            square_triplet[0]
+        ))
+    })?;
+    let needed = dimension.checked_mul(dimension).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB get_kfock descriptor square-prefix dimension {dimension} overflows"
+        ))
+    })?;
+    if data.len() < needed {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock descriptor square-prefix needs {needed} real values for {dimension}x{dimension}, got {}",
+            data.len()
+        )));
+    }
+
+    ArrayView2::from_shape((dimension, dimension), &data[..needed]).map_err(|err| {
+        Error::InvalidInput(format!(
+            "g-xTB get_kfock descriptor square-prefix shape is invalid: {err}"
+        ))
+    })
+}
+
 /// Select the mutable current `arg4` matrix slice consumed by `fcn.0801667b`.
 pub fn gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut<'a>(
     data: &'a mut [Real],
@@ -7361,7 +10325,7 @@ pub fn gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut<'a>(
 }
 
 /// Lower recovered x64 byte-stride descriptor fields into the explicit slice selector.
-pub fn gxtb_get_kfock_post_cluster3_worker_current_slice_descriptor_from_x64_fields(
+pub fn gxtb_kfock_post3_slice_desc_x64(
     fixed_index: isize,
     fields: GxtbKfockPostCluster3WorkerX64DescriptorFields,
 ) -> Result<GxtbKfockPostCluster3WorkerSliceDescriptorInput> {
@@ -7383,10 +10347,71 @@ pub fn gxtb_get_kfock_post_cluster3_worker_current_slice_descriptor_from_x64_fie
         fixed_index,
         fixed_lower_bound: fields.fixed_dim_lower_bound,
         fixed_stride,
+        base_offset_adjustment: 0,
         dimension: fields.extent,
         row_stride: 1,
         col_stride,
     })
+}
+
+/// Lower all reviewed x64 descriptor fields into the explicit slice selector.
+pub fn gxtb_kfock_post3_slice_desc_x64_full(
+    fixed_index: isize,
+    fields: GxtbKfockPostCluster3WorkerX64FullDescriptorFields,
+) -> Result<GxtbKfockPostCluster3WorkerSliceDescriptorInput> {
+    if fields.extent == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB fcn.0801667b full x64 descriptor extent must be nonzero".to_string(),
+        ));
+    }
+    let col_stride = checked_real_byte_stride_to_element_stride(
+        "g-xTB fcn.0801667b full x64 descriptor 0x400 second-dimension stride",
+        fields.second_dim_stride_bytes,
+    )?;
+    let fixed_stride = checked_real_byte_stride_to_element_stride(
+        "g-xTB fcn.0801667b full x64 descriptor 0x418 fixed-dimension stride",
+        fields.fixed_dim_stride_bytes,
+    )?;
+    let column_delta = 1isize
+        .checked_sub(fields.second_dim_lower_bound)
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB fcn.0801667b full x64 descriptor 0x408 lower-bound adjustment overflows: 1 - {}",
+                fields.second_dim_lower_bound
+            ))
+        })?;
+    let column_adjustment = column_delta.checked_mul(col_stride).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB fcn.0801667b full x64 descriptor 0x408 adjustment overflow: {column_delta} * {col_stride}"
+        ))
+    })?;
+    let diagonal_adjustment = 1isize
+        .checked_sub(fields.diagonal_lower_bound)
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB fcn.0801667b full x64 descriptor 0x3f0 lower-bound adjustment overflows: 1 - {}",
+                fields.diagonal_lower_bound
+            ))
+        })?;
+    let base_offset_adjustment = column_adjustment
+        .checked_add(diagonal_adjustment)
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB fcn.0801667b full x64 descriptor base adjustment overflow: {column_adjustment} + {diagonal_adjustment}"
+            ))
+        })?;
+
+    let descriptor = GxtbKfockPostCluster3WorkerSliceDescriptorInput {
+        fixed_index,
+        fixed_lower_bound: fields.fixed_dim_lower_bound,
+        fixed_stride,
+        base_offset_adjustment,
+        dimension: fields.extent,
+        row_stride: 1,
+        col_stride,
+    };
+    gxtb_get_kfock_post_cluster3_worker_current_slice_base_offset(descriptor)?;
+    Ok(descriptor)
 }
 
 /// Apply the recovered `fcn.0801667b` update from x64 descriptor fields.
@@ -7396,10 +10421,20 @@ pub fn gxtb_get_kfock_post_cluster3_worker_update_from_x64_descriptor_fields(
     fields: GxtbKfockPostCluster3WorkerX64DescriptorFields,
     worker_scale: Real,
 ) -> Result<()> {
-    let descriptor = gxtb_get_kfock_post_cluster3_worker_current_slice_descriptor_from_x64_fields(
-        fixed_index,
-        fields,
-    )?;
+    let descriptor = gxtb_kfock_post3_slice_desc_x64(fixed_index, fields)?;
+    let current_slice =
+        gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut(data, descriptor)?;
+    gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(current_slice, worker_scale)
+}
+
+/// Apply the recovered `fcn.0801667b` update from the full x64 descriptor fields.
+pub fn gxtb_kfock_post3_update_x64_full(
+    data: &mut [Real],
+    fixed_index: isize,
+    fields: GxtbKfockPostCluster3WorkerX64FullDescriptorFields,
+    worker_scale: Real,
+) -> Result<()> {
+    let descriptor = gxtb_kfock_post3_slice_desc_x64_full(fixed_index, fields)?;
     let current_slice =
         gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut(data, descriptor)?;
     gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(current_slice, worker_scale)
@@ -7429,12 +10464,20 @@ fn gxtb_get_kfock_post_cluster3_worker_current_slice_base_offset(
             input.fixed_index, input.fixed_lower_bound
         )));
     }
-    let base_offset = fixed_delta.checked_mul(input.fixed_stride).ok_or_else(|| {
+    let fixed_base = fixed_delta.checked_mul(input.fixed_stride).ok_or_else(|| {
         Error::InvalidInput(format!(
             "g-xTB fcn.0801667b current slice offset overflow: {fixed_delta} * {}",
             input.fixed_stride
         ))
     })?;
+    let base_offset = fixed_base
+        .checked_add(input.base_offset_adjustment)
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB fcn.0801667b current slice base offset adjustment overflow: {fixed_base} + {}",
+                input.base_offset_adjustment
+            ))
+        })?;
     checked_nonnegative_descriptor_value("g-xTB fcn.0801667b current slice offset", base_offset)
 }
 
@@ -7447,18 +10490,18 @@ fn gxtb_get_kfock_post_cluster3_worker_current_slice_base_offset(
 /// only; the chemistry labels for the copied matrix remain owned by the
 /// surrounding recovered source chain.
 pub fn gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero(
-    i_stack_d0_data: &mut [Real],
+    exchange_source_data: &mut [Real],
     descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
-    i_stack_920: &mut Array2<Real>,
+    density_overlap_product: &mut Array2<Real>,
 ) -> Result<()> {
-    if i_stack_920.dim() != (descriptor.rows, descriptor.cols) {
+    if density_overlap_product.dim() != (descriptor.rows, descriptor.cols) {
         return Err(Error::InvalidInput(format!(
             "g-xTB get_kfock post-cluster2 copy needs iStack_920 shape {:?}, got {:?}",
             (descriptor.rows, descriptor.cols),
-            i_stack_920.dim()
+            density_overlap_product.dim()
         )));
     }
-    for ((row, col), &value) in i_stack_920.indexed_iter() {
+    for ((row, col), &value) in density_overlap_product.indexed_iter() {
         if !value.is_finite() {
             return Err(Error::InvalidInput(format!(
                 "g-xTB get_kfock post-cluster2 iStack_920 source ({row},{col}) must be finite, got {value}"
@@ -7466,13 +10509,2285 @@ pub fn gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero(
         }
     }
 
-    let mut target =
-        gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view_mut(i_stack_d0_data, descriptor)?;
-    for ((row, col), &value) in i_stack_920.indexed_iter() {
+    let mut target = gxtb_get_kfock_hadamard_cluster2_current_exchange_source_view_mut(
+        exchange_source_data,
+        descriptor,
+    )?;
+    for ((row, col), &value) in density_overlap_product.indexed_iter() {
         target[[row, col]] = value;
     }
-    i_stack_920.fill(0.0);
+    density_overlap_product.fill(0.0);
     Ok(())
+}
+
+fn gxtb_get_kfock_apply_hadamard_cluster_from_current_source(
+    target: &mut Array2<Real>,
+    basis: &BasisSet,
+    kind: GxtbKfockHadamardClusterKind,
+    source: ArrayView2<'_, Real>,
+    scales: &GxtbKfockHadamardScaleInputs<'_>,
+) -> Result<()> {
+    for &helper in kind.helper_order() {
+        match helper {
+            GxtbKfockHadamardOp::Shell => {
+                gxtb_shell_hadamard_add(
+                    target,
+                    source,
+                    basis,
+                    scales.shell_scale,
+                    scales.shell_prefactor,
+                )?;
+            }
+            GxtbKfockHadamardOp::Atom => {
+                gxtb_atom_hadamard_add(
+                    target,
+                    source,
+                    basis,
+                    scales.atom_scale,
+                    scales.atom_prefactor,
+                )?;
+            }
+            GxtbKfockHadamardOp::OnsiteFx => {
+                gxtb_onsite_fx_tensor_hadamard_add(
+                    target,
+                    source,
+                    basis,
+                    scales.onsite_fx_tensor,
+                    scales.onsite_fx_prefactor,
+                )?;
+            }
+            GxtbKfockHadamardOp::OnsiteRi => {
+                gxtb_onsite_ri_tensor_hadamard_add(
+                    target,
+                    source,
+                    basis,
+                    scales.onsite_ri_tensor,
+                    scales.onsite_ri_prefactor,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Replay the recovered three-cluster finite `get_kfock` descriptor fold.
+///
+/// This is a non-SCF orchestration boundary: it executes the reviewed
+/// descriptor plumbing in the same order as the x64 finite branch while keeping
+/// the still-unresolved AO-cache ownership and chemistry labels outside the
+/// enabled SCC exchange path.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    source_view_slots: &[GxtbKfockOutlinedWorkerSourceViewSlot<'_>],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    mut exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    cluster3_current_density_source: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
+    validate_ofx_matrix_inputs(
+        basis,
+        "g-xTB get_kfock three-cluster var_710",
+        working_ao_fock_before,
+        symmetric_source_matrix,
+    )?;
+
+    let working_ao_fock_after_line2541_worker = gxtb_kfock_rewrite_ao_fock(
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        source_view_slots,
+    )?;
+
+    let mut density_overlap_product = Array2::zeros(working_ao_fock_after_line2541_worker.dim());
+    gxtb_get_kfock_apply_hadamard_cluster_from_current_source(
+        &mut density_overlap_product,
+        basis,
+        GxtbKfockHadamardClusterKind::Cluster1,
+        working_ao_fock_after_line2541_worker.view(),
+        scales.get(GxtbKfockHadamardClusterKind::Cluster1),
+    )?;
+    let dense_exchange_product_after_cluster1_hadamard = density_overlap_product.clone();
+    let working_ao_fock_after_cluster1_copyback =
+        dense_exchange_product_after_cluster1_hadamard.clone();
+
+    {
+        let cluster2_current_exchange_source =
+            gxtb_get_kfock_hadamard_cluster2_current_exchange_source_view(
+                &exchange_source_data,
+                cluster2_descriptor,
+            )?;
+        gxtb_get_kfock_apply_hadamard_cluster_from_current_source(
+            &mut density_overlap_product,
+            basis,
+            GxtbKfockHadamardClusterKind::Cluster2,
+            cluster2_current_exchange_source,
+            scales.get(GxtbKfockHadamardClusterKind::Cluster2),
+        )?;
+    }
+
+    gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero(
+        &mut exchange_source_data,
+        cluster2_descriptor,
+        &mut density_overlap_product,
+    )?;
+    let exchange_source_after_cluster2_copy = exchange_source_data;
+    let dense_exchange_product_after_cluster2_zero = density_overlap_product.clone();
+
+    gxtb_get_kfock_apply_hadamard_cluster_from_current_source(
+        &mut density_overlap_product,
+        basis,
+        GxtbKfockHadamardClusterKind::Cluster3,
+        cluster3_current_density_source,
+        scales.get(GxtbKfockHadamardClusterKind::Cluster3),
+    )?;
+    let dense_exchange_product_after_cluster3_hadamard = density_overlap_product.clone();
+
+    let cluster3_post = gxtb_get_kfock_apply_cluster3_post_hadamard_symmetric_source_sequence(
+        working_ao_fock_after_cluster1_copyback.view(),
+        symmetric_source_matrix,
+        density_overlap_product.view(),
+        onsite_fx_density_column_scales,
+        onsite_fx_density_overlap_diagonal_scales,
+        onsite_fx_product_row_sum,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+    )?;
+
+    Ok(GxtbKfockThreeClusterDescriptorFoldOutput {
+        working_ao_fock_after_line2541_worker,
+        dense_exchange_product_after_cluster1_hadamard,
+        working_ao_fock_after_cluster1_copyback,
+        exchange_source_after_cluster2_copy,
+        dense_exchange_product_after_cluster2_zero,
+        dense_exchange_product_after_cluster3_hadamard,
+        cluster3_post,
+    })
+}
+
+/// Replay the recovered three-cluster fold with independent late Hadamard sources.
+///
+/// Cluster 1 still consumes the `var_760` matrix produced by the line-2541
+/// rewrite. Clusters 2 and 3 consume descriptor-complete caller sources, so the
+/// fold no longer collapses `iStack_bc0/iStack_b60/iStack_b00` or
+/// `iStack_aa0/iStack_a40/iStack_9e0` into a single current source view.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_complete<'scales, 'sources>(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    source_view_slots: &[GxtbKfockOutlinedWorkerSourceViewSlot<'_>],
+    scales: &GxtbKfockHadamardClusterScaleSet<'scales>,
+    mut exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    complete_sources: GxtbKfockHadamardCompleteSourceInputs<'sources>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
+    validate_ofx_matrix_inputs(
+        basis,
+        "g-xTB get_kfock three-cluster var_710",
+        working_ao_fock_before,
+        symmetric_source_matrix,
+    )?;
+
+    let working_ao_fock_after_line2541_worker = gxtb_kfock_rewrite_ao_fock(
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        source_view_slots,
+    )?;
+
+    let source_shape = working_ao_fock_after_line2541_worker.dim();
+    validate_gxtb_kfock_complete_hadamard_source(
+        "iStack_bc0",
+        complete_sources.cluster2_shell_source,
+        source_shape,
+    )?;
+    validate_gxtb_kfock_complete_hadamard_source(
+        "iStack_b60",
+        complete_sources.cluster2_atom_source,
+        source_shape,
+    )?;
+    validate_gxtb_kfock_complete_hadamard_source(
+        "iStack_b00",
+        complete_sources.cluster2_onsite_source,
+        source_shape,
+    )?;
+    validate_gxtb_kfock_complete_hadamard_source(
+        "iStack_aa0",
+        complete_sources.cluster3_shell_source,
+        source_shape,
+    )?;
+    validate_gxtb_kfock_complete_hadamard_source(
+        "iStack_a40",
+        complete_sources.cluster3_atom_source,
+        source_shape,
+    )?;
+    validate_gxtb_kfock_complete_hadamard_source(
+        "iStack_9e0",
+        complete_sources.cluster3_onsite_source,
+        source_shape,
+    )?;
+
+    let late_sources = GxtbKfockHadamardDescriptorSources {
+        density_overlap_source_matrix: None,
+        cluster2_shell_source: Some(complete_sources.cluster2_shell_source),
+        cluster2_atom_source: Some(complete_sources.cluster2_atom_source),
+        cluster2_onsite_source: Some(complete_sources.cluster2_onsite_source),
+        cluster3_shell_source: Some(complete_sources.cluster3_shell_source),
+        cluster3_atom_source: Some(complete_sources.cluster3_atom_source),
+        cluster3_onsite_source: Some(complete_sources.cluster3_onsite_source),
+    };
+
+    let mut density_overlap_product = Array2::zeros(working_ao_fock_after_line2541_worker.dim());
+    gxtb_get_kfock_apply_hadamard_cluster_from_current_source(
+        &mut density_overlap_product,
+        basis,
+        GxtbKfockHadamardClusterKind::Cluster1,
+        working_ao_fock_after_line2541_worker.view(),
+        scales.get(GxtbKfockHadamardClusterKind::Cluster1),
+    )?;
+    let dense_exchange_product_after_cluster1_hadamard = density_overlap_product.clone();
+    let working_ao_fock_after_cluster1_copyback =
+        dense_exchange_product_after_cluster1_hadamard.clone();
+
+    gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors(
+        &mut density_overlap_product,
+        basis,
+        GxtbKfockHadamardClusterKind::Cluster2,
+        &late_sources,
+        scales.get(GxtbKfockHadamardClusterKind::Cluster2),
+    )?;
+    gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero(
+        &mut exchange_source_data,
+        cluster2_descriptor,
+        &mut density_overlap_product,
+    )?;
+    let exchange_source_after_cluster2_copy = exchange_source_data;
+    let dense_exchange_product_after_cluster2_zero = density_overlap_product.clone();
+
+    gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors(
+        &mut density_overlap_product,
+        basis,
+        GxtbKfockHadamardClusterKind::Cluster3,
+        &late_sources,
+        scales.get(GxtbKfockHadamardClusterKind::Cluster3),
+    )?;
+    let dense_exchange_product_after_cluster3_hadamard = density_overlap_product.clone();
+
+    let cluster3_post = gxtb_get_kfock_apply_cluster3_post_hadamard_symmetric_source_sequence(
+        working_ao_fock_after_cluster1_copyback.view(),
+        symmetric_source_matrix,
+        density_overlap_product.view(),
+        onsite_fx_density_column_scales,
+        onsite_fx_density_overlap_diagonal_scales,
+        onsite_fx_product_row_sum,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+    )?;
+
+    Ok(GxtbKfockThreeClusterDescriptorFoldOutput {
+        working_ao_fock_after_line2541_worker,
+        dense_exchange_product_after_cluster1_hadamard,
+        working_ao_fock_after_cluster1_copyback,
+        exchange_source_after_cluster2_copy,
+        dense_exchange_product_after_cluster2_zero,
+        dense_exchange_product_after_cluster3_hadamard,
+        cluster3_post,
+    })
+}
+
+/// Replay the complete-late-source fold from recovered current matrices.
+///
+/// This is the matrix-backed counterpart to
+/// [`gxtb_kfock_fold3_complete`]:
+/// it replaces hand-built line-2541 source slots with recovered pre-worker and
+/// current-matrix cursor metadata, then keeps clusters 2 and 3 on independent
+/// descriptor-complete late sources.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_matrices_complete<'slots, 'scales, 'sources>(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    stage: &'slots GxtbKfockRecoveredPreWorkerStage,
+    current_density_source: ArrayView2<'slots, Real>,
+    current_exchange_source: ArrayView2<'slots, Real>,
+    current_density_overlap_source: ArrayView2<'slots, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'scales>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    complete_sources: GxtbKfockHadamardCompleteSourceInputs<'sources>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
+    let source_view_slots = gxtb_kfock_worker_slots_from_matrices(
+        stage,
+        current_density_source,
+        current_exchange_source,
+        current_density_overlap_source,
+        loop_input,
+        slot_inputs,
+    )?;
+    gxtb_kfock_fold3_complete(
+        basis,
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        &source_view_slots,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        complete_sources,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+        onsite_fx_density_overlap_diagonal_scales,
+        onsite_fx_product_row_sum,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+    )
+}
+
+/// Replay the recovered three-cluster fold from recovered current matrices.
+///
+/// This composes the matrix-backed line-2541 source-slot bridge with the
+/// reviewed three-cluster fold. It still returns a descriptor-level artifact:
+/// the recovered Hadamard branch remains outside default SCF exchange until the
+/// AO-cache ownership mapping is closed.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_matrices<'a>(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    current_density_source: ArrayView2<'a, Real>,
+    current_exchange_source: ArrayView2<'a, Real>,
+    current_density_overlap_source: ArrayView2<'a, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
+    let source_view_slots = gxtb_kfock_worker_slots_from_matrices(
+        stage,
+        current_density_source,
+        current_exchange_source,
+        current_density_overlap_source,
+        loop_input,
+        slot_inputs,
+    )?;
+    gxtb_kfock_fold3(
+        basis,
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        &source_view_slots,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        current_density_source,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+        onsite_fx_density_overlap_diagonal_scales,
+        onsite_fx_product_row_sum,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+    )
+}
+
+/// Replay the recovered three-cluster fold from recovered source-view caches.
+///
+/// This is the cache-source counterpart to
+/// [`gxtb_kfock_fold3_matrices`].
+/// It binds already-recovered fan-in/current source caches to the reviewed
+/// `%rcx/%rdi` tail sequence, then delegates the line-2541 rewrite and
+/// three-cluster Hadamard order to the explicit-slot fold.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_caches<'a>(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    cache_inputs: &'a [GxtbKfockOutlinedWorkerSourceViewSlotCacheInput<'a>],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    cluster3_current_density_source: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
+    let source_view_slots = gxtb_kfock_worker_slots_from_caches(loop_input, cache_inputs)?;
+    gxtb_kfock_fold3(
+        basis,
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        &source_view_slots,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        cluster3_current_density_source,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+        onsite_fx_density_overlap_diagonal_scales,
+        onsite_fx_product_row_sum,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+    )
+}
+
+/// Replay the recovered three-cluster fold and the following `fcn.0801667b` worker.
+///
+/// The x64 caller invokes `fcn.0801667b` immediately after the post-cluster3
+/// `Var4A0`/scatter segment. The worker's `arg4` descriptor is intentionally an
+/// explicit caller-owned buffer here: the three-cluster fold tells us when the
+/// worker runs, while this boundary keeps the descriptor source separate until
+/// the final AO-cache ownership mapping is recovered.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    source_view_slots: &[GxtbKfockOutlinedWorkerSourceViewSlot<'_>],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    cluster3_current_density_source: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    mut post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64DescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let descriptor_fold = gxtb_kfock_fold3(
+        basis,
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        source_view_slots,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        cluster3_current_density_source,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+        onsite_fx_density_overlap_diagonal_scales,
+        onsite_fx_product_row_sum,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+    )?;
+
+    let post_cluster3_worker_descriptor = gxtb_kfock_post3_slice_desc_x64(
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+    )?;
+    {
+        let current_slice = gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut(
+            &mut post_cluster3_worker_data,
+            post_cluster3_worker_descriptor,
+        )?;
+        gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(
+            current_slice,
+            post_cluster3_worker_scale,
+        )?;
+    }
+
+    Ok(GxtbKfockThreeClusterPostWorkerFoldOutput {
+        descriptor_fold,
+        post_cluster3_worker_descriptor,
+        post_cluster3_worker_data_after_update: post_cluster3_worker_data,
+    })
+}
+
+/// Replay the recovered three-cluster fold with full x64 `fcn.0801667b` descriptor fields.
+///
+/// This is the lower-bound-aware counterpart to
+/// [`gxtb_kfock_fold3_post`].
+/// It threads the recovered `arg4+0x408` and `arg4+0x3f0` lower bounds through
+/// the fold-level selected-slice update while keeping the post-worker storage
+/// caller-owned and outside default SCF exchange.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_x64(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    source_view_slots: &[GxtbKfockOutlinedWorkerSourceViewSlot<'_>],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    cluster3_current_density_source: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    mut post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64FullDescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let descriptor_fold = gxtb_kfock_fold3(
+        basis,
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        source_view_slots,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        cluster3_current_density_source,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+        onsite_fx_density_overlap_diagonal_scales,
+        onsite_fx_product_row_sum,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+    )?;
+
+    let post_cluster3_worker_descriptor = gxtb_kfock_post3_slice_desc_x64_full(
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+    )?;
+    {
+        let current_slice = gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut(
+            &mut post_cluster3_worker_data,
+            post_cluster3_worker_descriptor,
+        )?;
+        gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(
+            current_slice,
+            post_cluster3_worker_scale,
+        )?;
+    }
+
+    Ok(GxtbKfockThreeClusterPostWorkerFoldOutput {
+        descriptor_fold,
+        post_cluster3_worker_descriptor,
+        post_cluster3_worker_data_after_update: post_cluster3_worker_data,
+    })
+}
+
+/// Replay the cache-backed three-cluster fold and following `fcn.0801667b` worker.
+///
+/// This is the cache-source counterpart to
+/// [`gxtb_kfock_fold3_post`]:
+/// it lowers already-recovered fan-in/current source caches into branch-checked
+/// line-2541 source slots, then delegates the three-cluster and selected-slice
+/// post-worker behavior to the reviewed explicit-slot boundary.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_caches<'a>(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    cache_inputs: &'a [GxtbKfockOutlinedWorkerSourceViewSlotCacheInput<'a>],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    cluster3_current_density_source: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64DescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let source_view_slots = gxtb_kfock_worker_slots_from_caches(loop_input, cache_inputs)?;
+    gxtb_kfock_fold3_post(
+        basis,
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        &source_view_slots,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        cluster3_current_density_source,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+        onsite_fx_density_overlap_diagonal_scales,
+        onsite_fx_product_row_sum,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+        post_cluster3_worker_data,
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+        post_cluster3_worker_scale,
+    )
+}
+
+/// Replay the cache-backed post-cluster3 fold with full x64 descriptor fields.
+///
+/// This is the lower-bound-aware counterpart to
+/// [`gxtb_kfock_fold3_post_caches`].
+/// It preserves recovered `%rcx/%rdi` line-2541 cache-slot ordering, then
+/// delegates the selected-slice update to the full `fcn.0801667b` descriptor
+/// field bridge.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_caches_x64<'a>(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    cache_inputs: &'a [GxtbKfockOutlinedWorkerSourceViewSlotCacheInput<'a>],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    cluster3_current_density_source: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64FullDescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let source_view_slots = gxtb_kfock_worker_slots_from_caches(loop_input, cache_inputs)?;
+    gxtb_kfock_fold3_post_x64(
+        basis,
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        &source_view_slots,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        cluster3_current_density_source,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+        onsite_fx_density_overlap_diagonal_scales,
+        onsite_fx_product_row_sum,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+        post_cluster3_worker_data,
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+        post_cluster3_worker_scale,
+    )
+}
+
+/// Replay the matrix-backed three-cluster fold and following `fcn.0801667b` worker.
+///
+/// This is the post-worker counterpart to
+/// [`gxtb_kfock_fold3_matrices`].
+/// It replaces hand-built line-2541 slots with recovered matrix cursor metadata
+/// while leaving post-worker storage ownership explicit and caller-provided.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_matrices<'a>(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    current_density_source: ArrayView2<'a, Real>,
+    current_exchange_source: ArrayView2<'a, Real>,
+    current_density_overlap_source: ArrayView2<'a, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64DescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let source_view_slots = gxtb_kfock_worker_slots_from_matrices(
+        stage,
+        current_density_source,
+        current_exchange_source,
+        current_density_overlap_source,
+        loop_input,
+        slot_inputs,
+    )?;
+    gxtb_kfock_fold3_post(
+        basis,
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        &source_view_slots,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        current_density_source,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+        onsite_fx_density_overlap_diagonal_scales,
+        onsite_fx_product_row_sum,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+        post_cluster3_worker_data,
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+        post_cluster3_worker_scale,
+    )
+}
+
+/// Replay the matrix-backed complete-late-source fold and following `fcn.0801667b`.
+///
+/// This is the post-worker counterpart to
+/// [`gxtb_kfock_fold3_matrices_complete`].
+/// It preserves recovered matrix cursor metadata for the line-2541 worker,
+/// keeps clusters 2 and 3 on descriptor-complete late Hadamard sources, and
+/// then applies the caller-owned selected-slice `fcn.0801667b` update.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_matrices_complete<'slots, 'scales, 'sources>(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    stage: &'slots GxtbKfockRecoveredPreWorkerStage,
+    current_density_source: ArrayView2<'slots, Real>,
+    current_exchange_source: ArrayView2<'slots, Real>,
+    current_density_overlap_source: ArrayView2<'slots, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'scales>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    complete_sources: GxtbKfockHadamardCompleteSourceInputs<'sources>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    mut post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64DescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let descriptor_fold = gxtb_kfock_fold3_matrices_complete(
+        basis,
+        working_ao_fock_before,
+        stage,
+        current_density_source,
+        current_exchange_source,
+        current_density_overlap_source,
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        complete_sources,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+        onsite_fx_density_overlap_diagonal_scales,
+        onsite_fx_product_row_sum,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+    )?;
+
+    let post_cluster3_worker_descriptor = gxtb_kfock_post3_slice_desc_x64(
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+    )?;
+    {
+        let current_slice = gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut(
+            &mut post_cluster3_worker_data,
+            post_cluster3_worker_descriptor,
+        )?;
+        gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(
+            current_slice,
+            post_cluster3_worker_scale,
+        )?;
+    }
+
+    Ok(GxtbKfockThreeClusterPostWorkerFoldOutput {
+        descriptor_fold,
+        post_cluster3_worker_descriptor,
+        post_cluster3_worker_data_after_update: post_cluster3_worker_data,
+    })
+}
+
+/// Replay the matrix-backed complete-late-source fold with full x64 post-worker fields.
+///
+/// This is the lower-bound-aware counterpart to
+/// [`gxtb_kfock_fold3_post_matrices_complete`].
+/// It preserves the descriptor-complete late Hadamard sources and applies the
+/// recovered `arg4+0x408`/`arg4+0x3f0` selected-slice adjustment in the
+/// following `fcn.0801667b` worker.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_matrices_complete_x64<'slots, 'scales, 'sources>(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    stage: &'slots GxtbKfockRecoveredPreWorkerStage,
+    current_density_source: ArrayView2<'slots, Real>,
+    current_exchange_source: ArrayView2<'slots, Real>,
+    current_density_overlap_source: ArrayView2<'slots, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'scales>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    complete_sources: GxtbKfockHadamardCompleteSourceInputs<'sources>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    mut post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64FullDescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let descriptor_fold = gxtb_kfock_fold3_matrices_complete(
+        basis,
+        working_ao_fock_before,
+        stage,
+        current_density_source,
+        current_exchange_source,
+        current_density_overlap_source,
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        complete_sources,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+        onsite_fx_density_overlap_diagonal_scales,
+        onsite_fx_product_row_sum,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+    )?;
+
+    let post_cluster3_worker_descriptor = gxtb_kfock_post3_slice_desc_x64_full(
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+    )?;
+    {
+        let current_slice = gxtb_get_kfock_post_cluster3_worker_current_slice_view_mut(
+            &mut post_cluster3_worker_data,
+            post_cluster3_worker_descriptor,
+        )?;
+        gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(
+            current_slice,
+            post_cluster3_worker_scale,
+        )?;
+    }
+
+    Ok(GxtbKfockThreeClusterPostWorkerFoldOutput {
+        descriptor_fold,
+        post_cluster3_worker_descriptor,
+        post_cluster3_worker_data_after_update: post_cluster3_worker_data,
+    })
+}
+
+/// Replay the matrix-backed post-cluster3 fold with full x64 `fcn.0801667b` fields.
+///
+/// This is the lower-bound-aware counterpart to
+/// [`gxtb_kfock_fold3_post_matrices`].
+/// It replaces hand-built line-2541 slots with recovered matrix cursor metadata,
+/// then delegates the selected-slice update to the full descriptor-field fold.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_matrices_x64<'a>(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    current_density_source: ArrayView2<'a, Real>,
+    current_exchange_source: ArrayView2<'a, Real>,
+    current_density_overlap_source: ArrayView2<'a, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64FullDescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let source_view_slots = gxtb_kfock_worker_slots_from_matrices(
+        stage,
+        current_density_source,
+        current_exchange_source,
+        current_density_overlap_source,
+        loop_input,
+        slot_inputs,
+    )?;
+    gxtb_kfock_fold3_post_x64(
+        basis,
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        &source_view_slots,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        current_density_source,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+        onsite_fx_density_overlap_diagonal_scales,
+        onsite_fx_product_row_sum,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+        post_cluster3_worker_data,
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+        post_cluster3_worker_scale,
+    )
+}
+
+/// Replay the three-cluster fold from binary-observed density/overlap roles.
+///
+/// This is the density/overlap counterpart to
+/// [`gxtb_kfock_fold3_matrices`].
+/// It lowers `density -> var_4a8/var_c80` and `overlap -> var_4a0` into a
+/// recovered pre-worker stage, then keeps the late current `iStack_d0` and
+/// cluster-2 backing storage explicit.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_density_overlap_factor(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    source_factor_data: &[Real],
+    source_factor: GxtbKfockSourceFactorDescriptorInput,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
+    let stage = gxtb_kfock_pre_stage_density_overlap_factor(
+        density_spin_slice.clone(),
+        overlap.clone(),
+        density_overlap_scratch,
+        one_based_density_column,
+        source_factor_data,
+        source_factor,
+        zero_dgemm_workspace_scratch,
+        basis,
+        tensor,
+    )?;
+    let current_density_source = density_spin_slice.to_owned();
+    let current_exchange_source = current_exchange_source.to_owned();
+    gxtb_kfock_fold3_matrices(
+        basis,
+        working_ao_fock_before,
+        &stage,
+        current_density_source.view(),
+        current_exchange_source.view(),
+        stage.source_stage.density_overlap_after_line1468.view(),
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        overlap,
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+    )
+}
+
+/// Replay the three-cluster fold from density/overlap with `overlap` as source factor.
+///
+/// This folds the reviewed x64 product-source rule into the binary-observed
+/// register mapping: `density -> var_4a8/var_c80`, `overlap -> var_4a0`, and
+/// `var_4a0` also backs the `iStack_920 = var_760 * source_factor` product.
+/// The late current `iStack_d0`, cluster-2 storage, and scale descriptors
+/// remain caller-owned.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_density_overlap_s(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
+    let stage = gxtb_kfock_pre_stage_density_overlap_s(
+        density_spin_slice.clone(),
+        overlap.clone(),
+        density_overlap_scratch,
+        one_based_density_column,
+        zero_dgemm_workspace_scratch,
+        basis,
+        tensor,
+    )?;
+    let current_density_source = density_spin_slice.to_owned();
+    let current_exchange_source = current_exchange_source.to_owned();
+    gxtb_kfock_fold3_matrices(
+        basis,
+        working_ao_fock_before,
+        &stage,
+        current_density_source.view(),
+        current_exchange_source.view(),
+        stage.source_stage.density_overlap_after_line1468.view(),
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        overlap,
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+    )
+}
+
+/// Replay the overlap-backed density/overlap fold with complete late sources.
+///
+/// This is the density/overlap counterpart to
+/// [`gxtb_kfock_fold3_matrices_complete`].
+/// It builds the recovered pre-worker stage from `density -> var_4a8/var_c80`
+/// and `overlap -> var_4a0`, uses `overlap` as the reviewed source-factor
+/// product operand, and then enters the descriptor-complete late-source
+/// Hadamard path for clusters 2 and 3.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_density_overlap_s_complete<'scales, 'sources>(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'scales>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    complete_sources: GxtbKfockHadamardCompleteSourceInputs<'sources>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
+    let stage = gxtb_kfock_pre_stage_density_overlap_s(
+        density_spin_slice.clone(),
+        overlap.clone(),
+        density_overlap_scratch,
+        one_based_density_column,
+        zero_dgemm_workspace_scratch,
+        basis,
+        tensor,
+    )?;
+    let current_density_source = density_spin_slice.to_owned();
+    let current_exchange_source = current_exchange_source.to_owned();
+    let source_view_slots = gxtb_kfock_worker_slots_from_matrices(
+        &stage,
+        current_density_source.view(),
+        current_exchange_source.view(),
+        stage.source_stage.density_overlap_after_line1468.view(),
+        loop_input,
+        slot_inputs,
+    )?;
+
+    gxtb_kfock_fold3_complete(
+        basis,
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        &source_view_slots,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        complete_sources,
+        overlap,
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+    )
+}
+
+/// Replay the overlap-backed fold with binary-observed callsite source families.
+///
+/// This is the paper/source-family wrapper for the complete-late Hadamard path:
+/// it derives the cluster-2 `0.5 * S * P * S` source family and cluster-3 `P`
+/// source family from the density/overlap inputs, maps those families to the
+/// recovered complete late-source descriptors, and then reuses the reviewed
+/// descriptor-complete three-cluster fold.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_density_overlap_s_callsite(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
+    let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+        density_spin_slice.clone(),
+        overlap.clone(),
+    )?;
+    let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources)?;
+
+    gxtb_kfock_fold3_density_overlap_s_complete(
+        basis,
+        working_ao_fock_before,
+        density_spin_slice,
+        overlap,
+        density_overlap_scratch,
+        one_based_density_column,
+        zero_dgemm_workspace_scratch,
+        current_exchange_source,
+        tensor,
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        complete_sources,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+    )
+}
+
+/// Replay the overlap-backed complete-late fold and following `fcn.0801667b`.
+///
+/// This composes the density/overlap source recovery with the matrix-backed
+/// complete-late post-worker boundary: `density -> var_4a8/var_c80`,
+/// `overlap -> var_4a0`, and `overlap` also supplies the recovered
+/// source-factor product operand before the descriptor-complete late-source
+/// Hadamard clusters and selected-slice post-worker update run.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_density_overlap_s_complete<'scales, 'sources>(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'scales>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    complete_sources: GxtbKfockHadamardCompleteSourceInputs<'sources>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64DescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let stage = gxtb_kfock_pre_stage_density_overlap_s(
+        density_spin_slice.clone(),
+        overlap.clone(),
+        density_overlap_scratch,
+        one_based_density_column,
+        zero_dgemm_workspace_scratch,
+        basis,
+        tensor,
+    )?;
+    let current_density_source = density_spin_slice.to_owned();
+    let current_exchange_source = current_exchange_source.to_owned();
+    gxtb_kfock_fold3_post_matrices_complete(
+        basis,
+        working_ao_fock_before,
+        &stage,
+        current_density_source.view(),
+        current_exchange_source.view(),
+        stage.source_stage.density_overlap_after_line1468.view(),
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        complete_sources,
+        overlap,
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+        post_cluster3_worker_data,
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+        post_cluster3_worker_scale,
+    )
+}
+
+/// Replay the overlap-backed post-worker fold with binary-observed source families.
+///
+/// This extends the callsite-source-family fold through the following
+/// `fcn.0801667b` selected-slice update. Cluster-2 and cluster-3 late sources
+/// are derived from the same `P`/`S` families as the shell/atom/onsite callsite
+/// captures, then routed through the reviewed descriptor-complete post-worker
+/// path without changing the SI Eq. 153/159 operation order.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_density_overlap_s_callsite(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64DescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+        density_spin_slice.clone(),
+        overlap.clone(),
+    )?;
+    let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources)?;
+
+    gxtb_kfock_fold3_post_density_overlap_s_complete(
+        basis,
+        working_ao_fock_before,
+        density_spin_slice,
+        overlap,
+        density_overlap_scratch,
+        one_based_density_column,
+        zero_dgemm_workspace_scratch,
+        current_exchange_source,
+        tensor,
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        complete_sources,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+        post_cluster3_worker_data,
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+        post_cluster3_worker_scale,
+    )
+}
+
+/// Replay the overlap-backed complete-late fold with full x64 `fcn.0801667b` fields.
+///
+/// This is the lower-bound-aware counterpart to
+/// [`gxtb_kfock_fold3_post_density_overlap_s_complete`].
+/// It preserves the recovered `arg4+0x408`/`arg4+0x3f0` post-worker
+/// adjustment while keeping `overlap` as both `var_4a0` and the
+/// source-factor product operand before the descriptor-complete late-source
+/// Hadamard clusters run.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_density_overlap_s_complete_x64<'scales, 'sources>(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'scales>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    complete_sources: GxtbKfockHadamardCompleteSourceInputs<'sources>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64FullDescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let stage = gxtb_kfock_pre_stage_density_overlap_s(
+        density_spin_slice.clone(),
+        overlap.clone(),
+        density_overlap_scratch,
+        one_based_density_column,
+        zero_dgemm_workspace_scratch,
+        basis,
+        tensor,
+    )?;
+    let current_density_source = density_spin_slice.to_owned();
+    let current_exchange_source = current_exchange_source.to_owned();
+    gxtb_kfock_fold3_post_matrices_complete_x64(
+        basis,
+        working_ao_fock_before,
+        &stage,
+        current_density_source.view(),
+        current_exchange_source.view(),
+        stage.source_stage.density_overlap_after_line1468.view(),
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        complete_sources,
+        overlap,
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+        post_cluster3_worker_data,
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+        post_cluster3_worker_scale,
+    )
+}
+
+/// Replay the callsite-source-family post-worker fold with full x64 fields.
+///
+/// This is the lower-bound-aware counterpart to
+/// [`gxtb_kfock_fold3_post_density_overlap_s_callsite`].
+/// It derives the binary-observed cluster-2/3 source families from `P` and
+/// `S`, maps them to descriptor-complete late sources, then delegates to the
+/// full-x64 post-worker bridge.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_density_overlap_s_callsite_x64(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64FullDescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+        density_spin_slice.clone(),
+        overlap.clone(),
+    )?;
+    let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources)?;
+
+    gxtb_kfock_fold3_post_density_overlap_s_complete_x64(
+        basis,
+        working_ao_fock_before,
+        density_spin_slice,
+        overlap,
+        density_overlap_scratch,
+        one_based_density_column,
+        zero_dgemm_workspace_scratch,
+        current_exchange_source,
+        tensor,
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        complete_sources,
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+        post_cluster3_worker_data,
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+        post_cluster3_worker_scale,
+    )
+}
+
+/// Replay the callsite-source-family post-worker fold into the AO-cache handoff.
+///
+/// This is the source-stage bridge from the binary-observed `P`/`S` Hadamard
+/// source families through the full-x64 selected-slice worker into the reviewed
+/// line-3220/3244 dense-exchange AO-cache handoff. SI Eq. 153/159 still define
+/// the dense MFX/OFX equations; this helper only composes recovered storage
+/// stages so the product-source producer can feed the same final handoff.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_dense_handoff_density_overlap_s_callsite_x64_sym(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    post_cluster3_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64FullDescriptorFields,
+    post_cluster3_worker_scale: Real,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    final_worker_scale: Real,
+) -> Result<GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput> {
+    let stage = gxtb_kfock_pre_stage_density_overlap_s(
+        density_spin_slice.clone(),
+        overlap.clone(),
+        density_overlap_scratch,
+        one_based_density_column,
+        zero_dgemm_workspace_scratch,
+        basis,
+        tensor,
+    )?;
+    let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+        density_spin_slice.clone(),
+        overlap.clone(),
+    )?;
+    let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources)?;
+    let current_density_source = density_spin_slice.to_owned();
+    let current_exchange_source = current_exchange_source.to_owned();
+
+    let post_worker_fold = gxtb_kfock_fold3_post_matrices_complete_x64(
+        basis,
+        working_ao_fock_before,
+        &stage,
+        current_density_source.view(),
+        current_exchange_source.view(),
+        stage.source_stage.density_overlap_after_line1468.view(),
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        complete_sources,
+        overlap,
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+        post_cluster3_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+        post_cluster3_worker_data,
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+        post_cluster3_worker_scale,
+    )?;
+    let ao_cache_handoff = gxtb_kfock_dense_handoff_fold3_post_sym(
+        overlap,
+        &stage.source_stage,
+        &post_worker_fold,
+        dense_exchange_product_scratch,
+        scatter_target_indices,
+        final_worker_scale,
+    )?;
+
+    Ok(
+        GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput {
+            post_worker_fold,
+            ao_cache_handoff,
+        },
+    )
+}
+
+/// Replay the overlap-backed density/overlap fold and following `fcn.0801667b`.
+///
+/// This is the post-worker counterpart to
+/// [`gxtb_kfock_fold3_density_overlap_s`]:
+/// it keeps `overlap` as the recovered `var_4a0` source factor, then applies
+/// the selected post-cluster3 worker slice with caller-owned descriptor data.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_density_overlap_s(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64DescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let stage = gxtb_kfock_pre_stage_density_overlap_s(
+        density_spin_slice.clone(),
+        overlap.clone(),
+        density_overlap_scratch,
+        one_based_density_column,
+        zero_dgemm_workspace_scratch,
+        basis,
+        tensor,
+    )?;
+    let current_density_source = density_spin_slice.to_owned();
+    let current_exchange_source = current_exchange_source.to_owned();
+    gxtb_kfock_fold3_post_matrices(
+        basis,
+        working_ao_fock_before,
+        &stage,
+        current_density_source.view(),
+        current_exchange_source.view(),
+        stage.source_stage.density_overlap_after_line1468.view(),
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        overlap,
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+        post_cluster3_worker_data,
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+        post_cluster3_worker_scale,
+    )
+}
+
+/// Replay the overlap-backed density/overlap fold with full x64 `fcn.0801667b` fields.
+///
+/// This preserves the recovered `arg4+0x408`/`arg4+0x3f0` lower-bound
+/// adjustment while using `overlap`/`var_4a0` as the line-2084/2254 source
+/// factor for `iStack_920`.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_density_overlap_s_x64(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64FullDescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let stage = gxtb_kfock_pre_stage_density_overlap_s(
+        density_spin_slice.clone(),
+        overlap.clone(),
+        density_overlap_scratch,
+        one_based_density_column,
+        zero_dgemm_workspace_scratch,
+        basis,
+        tensor,
+    )?;
+    let current_density_source = density_spin_slice.to_owned();
+    let current_exchange_source = current_exchange_source.to_owned();
+    gxtb_kfock_fold3_post_matrices_x64(
+        basis,
+        working_ao_fock_before,
+        &stage,
+        current_density_source.view(),
+        current_exchange_source.view(),
+        stage.source_stage.density_overlap_after_line1468.view(),
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        overlap,
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+        post_cluster3_worker_data,
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+        post_cluster3_worker_scale,
+    )
+}
+
+/// Replay the post-cluster3 fold from binary-observed density/overlap roles.
+///
+/// This is the density/overlap counterpart to
+/// [`gxtb_kfock_fold3_post_matrices`].
+/// It lowers the reviewed `density -> var_4a8/var_c80` and
+/// `overlap -> var_4a0` source-producer boundary into a recovered pre-worker
+/// stage, then keeps the late current `iStack_d0`, cluster-2 backing storage,
+/// and post-worker descriptor storage explicit.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_density_overlap_factor(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    source_factor_data: &[Real],
+    source_factor: GxtbKfockSourceFactorDescriptorInput,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64DescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let stage = gxtb_kfock_pre_stage_density_overlap_factor(
+        density_spin_slice.clone(),
+        overlap.clone(),
+        density_overlap_scratch,
+        one_based_density_column,
+        source_factor_data,
+        source_factor,
+        zero_dgemm_workspace_scratch,
+        basis,
+        tensor,
+    )?;
+    let current_density_source = density_spin_slice.to_owned();
+    let current_exchange_source = current_exchange_source.to_owned();
+    gxtb_kfock_fold3_post_matrices(
+        basis,
+        working_ao_fock_before,
+        &stage,
+        current_density_source.view(),
+        current_exchange_source.view(),
+        stage.source_stage.density_overlap_after_line1468.view(),
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        overlap,
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+        post_cluster3_worker_data,
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+        post_cluster3_worker_scale,
+    )
+}
+
+/// Replay the density/overlap post-cluster3 fold with full x64 descriptor fields.
+///
+/// This is the lower-bound-aware counterpart to
+/// [`gxtb_kfock_fold3_post_density_overlap_factor`].
+/// It preserves the binary-observed `density -> var_4a8/var_c80` and
+/// `overlap -> var_4a0` source-producer boundary, then delegates the selected
+/// post-worker slice to the full `fcn.0801667b` descriptor-field bridge.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_fold3_post_density_overlap_factor_x64(
+    basis: &BasisSet,
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    source_factor_data: &[Real],
+    source_factor: GxtbKfockSourceFactorDescriptorInput,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+    scales: &GxtbKfockHadamardClusterScaleSet<'_>,
+    exchange_source_data: Vec<Real>,
+    cluster2_descriptor: GxtbKfockHadamardCluster2SourceDescriptorInput,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    post_cluster3_worker_data: Vec<Real>,
+    post_cluster3_worker_fixed_index: isize,
+    post_cluster3_worker_fields: GxtbKfockPostCluster3WorkerX64FullDescriptorFields,
+    post_cluster3_worker_scale: Real,
+) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
+    let stage = gxtb_kfock_pre_stage_density_overlap_factor(
+        density_spin_slice.clone(),
+        overlap.clone(),
+        density_overlap_scratch,
+        one_based_density_column,
+        source_factor_data,
+        source_factor,
+        zero_dgemm_workspace_scratch,
+        basis,
+        tensor,
+    )?;
+    let current_density_source = density_spin_slice.to_owned();
+    let current_exchange_source = current_exchange_source.to_owned();
+    gxtb_kfock_fold3_post_matrices_x64(
+        basis,
+        working_ao_fock_before,
+        &stage,
+        current_density_source.view(),
+        current_exchange_source.view(),
+        stage.source_stage.density_overlap_after_line1468.view(),
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+        scales,
+        exchange_source_data,
+        cluster2_descriptor,
+        overlap,
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        stage
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+        dense_exchange_product_scratch,
+        half_daxpy_workspace_scratch,
+        scatter_target,
+        scatter_target_indices,
+        post_cluster3_worker_data,
+        post_cluster3_worker_fixed_index,
+        post_cluster3_worker_fields,
+        post_cluster3_worker_scale,
+    )
+}
+
+/// Replay the line-2541 outlined worker against the caller-provided var_710 matrix.
+///
+/// The worker API exposes primary and mirror one-dimensional descriptor tails.
+/// At this boundary both are backed by the same descriptor-shaped matrix image;
+/// mirror writes are merged back by changed index after the worker validates and
+/// applies the recovered slot order.
+pub fn gxtb_kfock_rewrite_ao_fock(
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    source_view_slots: &[GxtbKfockOutlinedWorkerSourceViewSlot<'_>],
+) -> Result<Array2<Real>> {
+    let shape = working_ao_fock_before.dim();
+    let initial = working_ao_fock_before.iter().copied().collect::<Vec<_>>();
+    for (index, value) in initial.iter().copied().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock line-2541 var_710 element {index} must be finite, got {value}"
+            )));
+        }
+    }
+
+    let mut primary_output = initial.clone();
+    let mut mirror_output = initial.clone();
+    gxtb_get_kfock_outlined_worker_apply_source_view_slots(
+        ArrayViewMut1::from(&mut primary_output[..]),
+        ArrayViewMut1::from(&mut mirror_output[..]),
+        loop_input,
+        tail_weight_views,
+        source_view_slots,
+    )?;
+
+    let mut merged = primary_output;
+    for (index, (&before, &mirror)) in initial.iter().zip(mirror_output.iter()).enumerate() {
+        if mirror != before {
+            merged[index] = mirror;
+        }
+    }
+
+    Array2::from_shape_vec(shape, merged).map_err(|err| {
+        Error::InvalidInput(format!(
+            "g-xTB get_kfock line-2541 var_710 rewrite shape is invalid: {err}"
+        ))
+    })
+}
+
+/// Replay the line-2541 `var_710` rewrite from recovered source-view caches.
+///
+/// This is only the cache-to-worker orchestration boundary: it binds recovered
+/// fan-in/current source caches to branch-checked source slots, then delegates
+/// all accumulator and mirror-merge behavior to
+/// [`gxtb_kfock_rewrite_ao_fock`].
+pub fn gxtb_kfock_rewrite_ao_fock_caches<'a>(
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    cache_inputs: &'a [GxtbKfockOutlinedWorkerSourceViewSlotCacheInput<'a>],
+) -> Result<Array2<Real>> {
+    let source_view_slots = gxtb_kfock_worker_slots_from_caches(loop_input, cache_inputs)?;
+    gxtb_kfock_rewrite_ao_fock(
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        &source_view_slots,
+    )
+}
+
+/// Replay the line-2541 `var_710` rewrite from recovered current matrices.
+///
+/// This composes the matrix-backed source-slot bridge with the reviewed
+/// line-2541 worker rewrite. It remains a descriptor-level parity boundary:
+/// source-window selection and branch order are checked, but the recovered
+/// Hadamard branch is still not promoted into the default SCF exchange path.
+pub fn gxtb_kfock_rewrite_ao_fock_matrices<'a>(
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    current_density_source: ArrayView2<'a, Real>,
+    current_exchange_source: ArrayView2<'a, Real>,
+    current_density_overlap_source: ArrayView2<'a, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+) -> Result<Array2<Real>> {
+    let source_view_slots = gxtb_kfock_worker_slots_from_matrices(
+        stage,
+        current_density_source,
+        current_exchange_source,
+        current_density_overlap_source,
+        loop_input,
+        slot_inputs,
+    )?;
+    gxtb_kfock_rewrite_ao_fock(
+        working_ao_fock_before,
+        loop_input,
+        tail_weight_views,
+        &source_view_slots,
+    )
+}
+
+/// Replay the line-2541 `var_710` rewrite from binary-observed density/overlap roles.
+///
+/// ARM64 `mfx-get_kfock` fixtures identify `x3 = density` and `x4 = overlap`;
+/// the x64 decompile lowers those to `var_4a8/var_c80` and `var_4a0`. This
+/// bridge builds the recovered pre-worker stage from that mapping, keeps the
+/// current `iStack_d0` matrix explicit, and then delegates to the matrix-backed
+/// line-2541 worker rewrite. It still does not assign final BO/onsite-RI
+/// chemistry labels or enable the recovered Hadamard branch in default SCF.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_rewrite_ao_fock_density_overlap_factor(
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    source_factor_data: &[Real],
+    source_factor: GxtbKfockSourceFactorDescriptorInput,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+) -> Result<Array2<Real>> {
+    let stage = gxtb_kfock_pre_stage_density_overlap_factor(
+        density_spin_slice,
+        overlap,
+        density_overlap_scratch,
+        one_based_density_column,
+        source_factor_data,
+        source_factor,
+        zero_dgemm_workspace_scratch,
+        basis,
+        tensor,
+    )?;
+    let current_density_source = density_spin_slice.to_owned();
+    let current_exchange_source = current_exchange_source.to_owned();
+    gxtb_kfock_rewrite_ao_fock_matrices(
+        working_ao_fock_before,
+        &stage,
+        current_density_source.view(),
+        current_exchange_source.view(),
+        stage.source_stage.density_overlap_after_line1468.view(),
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+    )
+}
+
+/// Replay the line-2541 `var_710` rewrite from density/overlap with overlap as source factor.
+///
+/// This removes the hand-built source-factor descriptor from the line-2541
+/// boundary by using the reviewed `var_4a0` product-source path:
+/// `iStack_920 = var_760_after_line1468 * overlap`. The worker stage remains a
+/// non-SCF bridge and keeps current `iStack_d0` plus slot descriptors explicit.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_rewrite_ao_fock_density_overlap_s(
+    working_ao_fock_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    one_based_density_column: usize,
+    zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
+    current_exchange_source: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+    loop_input: GxtbKfockOutlinedWorkerTailLoopInput,
+    tail_weight_views: GxtbKfockOutlinedWorkerTailWeightViews<'_>,
+    slot_inputs: &[GxtbKfockOutlinedWorkerSourceViewSlotMatrixInput],
+) -> Result<Array2<Real>> {
+    let stage = gxtb_kfock_pre_stage_density_overlap_s(
+        density_spin_slice,
+        overlap,
+        density_overlap_scratch,
+        one_based_density_column,
+        zero_dgemm_workspace_scratch,
+        basis,
+        tensor,
+    )?;
+    let current_density_source = density_spin_slice.to_owned();
+    let current_exchange_source = current_exchange_source.to_owned();
+    gxtb_kfock_rewrite_ao_fock_matrices(
+        working_ao_fock_before,
+        &stage,
+        current_density_source.view(),
+        current_exchange_source.view(),
+        stage.source_stage.density_overlap_after_line1468.view(),
+        loop_input,
+        tail_weight_views,
+        slot_inputs,
+    )
 }
 
 /// Build Hadamard alias inputs from recovered pre-worker and current-source descriptors.
@@ -7482,27 +12797,27 @@ pub fn gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero(
 /// [`gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage`], so the
 /// recovered `var_760` shape remains the single contract for the three source
 /// matrices before any Hadamard AO writeback can happen.
-pub fn gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage_and_current_source_descriptors<
-    'a,
->(
+pub fn gxtb_kfock_alias_inputs_from_descriptors<'a>(
     stage: &'a GxtbKfockRecoveredPreWorkerStage,
-    cluster2_i_stack_d0_data: &'a [Real],
+    cluster2_exchange_source_data: &'a [Real],
     cluster2_input: GxtbKfockHadamardCluster2SourceDescriptorInput,
-    cluster3_var_4a8_data: &'a [Real],
+    cluster3_density_source_data: &'a [Real],
     cluster3_input: GxtbKfockHadamardCluster3SourceDescriptorInput,
 ) -> Result<GxtbKfockHadamardAliasInputs<'a>> {
-    let cluster2_current_i_stack_d0 = gxtb_get_kfock_hadamard_cluster2_current_i_stack_d0_view(
-        cluster2_i_stack_d0_data,
-        cluster2_input,
-    )?;
-    let cluster3_current_var_4a8 = gxtb_get_kfock_hadamard_cluster3_current_var4a8_view(
-        cluster3_var_4a8_data,
-        cluster3_input,
-    )?;
+    let cluster2_current_exchange_source =
+        gxtb_get_kfock_hadamard_cluster2_current_exchange_source_view(
+            cluster2_exchange_source_data,
+            cluster2_input,
+        )?;
+    let cluster3_current_density_source =
+        gxtb_get_kfock_hadamard_cluster3_current_density_source_view(
+            cluster3_density_source_data,
+            cluster3_input,
+        )?;
     gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage(
         stage,
-        cluster2_current_i_stack_d0,
-        cluster3_current_var_4a8,
+        cluster2_current_exchange_source,
+        cluster3_current_density_source,
     )
 }
 
@@ -7669,6 +12984,167 @@ pub fn gxtb_get_kfock_hadamard_source_aliases() -> &'static [GxtbKfockHadamardSo
     &GXTB_KFOCK_HADAMARD_SOURCE_ALIASES
 }
 
+/// Populate descriptor-named Hadamard sources from a pre-worker stage and complete sources.
+///
+/// Cluster 1 owns `var_760` from the recovered pre-worker source stage. The
+/// later cluster-2/3 descriptors stay independent here, so source-producer
+/// wiring can supply BO/onsite-RI/onsite-FX fields without passing through the
+/// older current-matrix alias collapse.
+pub fn gxtb_kfock_hadamard_sources_complete<'a>(
+    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    inputs: GxtbKfockHadamardCompleteSourceInputs<'a>,
+) -> Result<GxtbKfockHadamardDescriptorSources<'a>> {
+    let shape = stage.source_stage.density_overlap_after_line1468.dim();
+    validate_gxtb_kfock_complete_hadamard_source(
+        "iStack_bc0",
+        inputs.cluster2_shell_source,
+        shape,
+    )?;
+    validate_gxtb_kfock_complete_hadamard_source("iStack_b60", inputs.cluster2_atom_source, shape)?;
+    validate_gxtb_kfock_complete_hadamard_source(
+        "iStack_b00",
+        inputs.cluster2_onsite_source,
+        shape,
+    )?;
+    validate_gxtb_kfock_complete_hadamard_source(
+        "iStack_aa0",
+        inputs.cluster3_shell_source,
+        shape,
+    )?;
+    validate_gxtb_kfock_complete_hadamard_source("iStack_a40", inputs.cluster3_atom_source, shape)?;
+    validate_gxtb_kfock_complete_hadamard_source(
+        "iStack_9e0",
+        inputs.cluster3_onsite_source,
+        shape,
+    )?;
+
+    Ok(GxtbKfockHadamardDescriptorSources {
+        density_overlap_source_matrix: Some(
+            stage.source_stage.density_overlap_after_line1468.view(),
+        ),
+        cluster2_shell_source: Some(inputs.cluster2_shell_source),
+        cluster2_atom_source: Some(inputs.cluster2_atom_source),
+        cluster2_onsite_source: Some(inputs.cluster2_onsite_source),
+        cluster3_shell_source: Some(inputs.cluster3_shell_source),
+        cluster3_atom_source: Some(inputs.cluster3_atom_source),
+        cluster3_onsite_source: Some(inputs.cluster3_onsite_source),
+    })
+}
+
+fn validate_gxtb_kfock_complete_hadamard_source(
+    label: &str,
+    source: ArrayView2<'_, Real>,
+    expected_shape: (usize, usize),
+) -> Result<()> {
+    if source.dim() != expected_shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock complete Hadamard source {label} shape {:?} does not match recovered var_760 shape {:?}",
+            source.dim(),
+            expected_shape
+        )));
+    }
+    for ((row, col), &value) in source.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock complete Hadamard source {label}({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Convert binary-observed Hadamard source families into descriptor-complete late inputs.
+///
+/// Shell/atom/onsite callsite captures expose three source families: cluster 1
+/// supplies the pre-worker source, cluster 2 uses `0.5 * S * P * S`, and
+/// cluster 3 uses `P`. This helper maps the cluster-2/3 source families onto
+/// the recovered descriptor-complete late-source slots without assigning new
+/// chemistry beyond SI Eq. 153/159.
+pub fn gxtb_kfock_complete_sources_from_callsite<'a>(
+    sources: &'a GxtbKfockHadamardCallsiteSourceMatrices,
+) -> Result<GxtbKfockHadamardCompleteSourceInputs<'a>> {
+    let shape = sources.cluster1_density_overlap.dim();
+    validate_gxtb_kfock_complete_hadamard_source(
+        "cluster-1 callsite var_760",
+        sources.cluster1_density_overlap.view(),
+        shape,
+    )?;
+    validate_gxtb_kfock_complete_hadamard_source(
+        "cluster-2 callsite source",
+        sources.cluster2_overlap_density_overlap.view(),
+        shape,
+    )?;
+    validate_gxtb_kfock_complete_hadamard_source(
+        "cluster-3 callsite source",
+        sources.cluster3_density.view(),
+        shape,
+    )?;
+
+    Ok(GxtbKfockHadamardCompleteSourceInputs {
+        cluster2_shell_source: sources.cluster2_overlap_density_overlap.view(),
+        cluster2_atom_source: sources.cluster2_overlap_density_overlap.view(),
+        cluster2_onsite_source: sources.cluster2_overlap_density_overlap.view(),
+        cluster3_shell_source: sources.cluster3_density.view(),
+        cluster3_atom_source: sources.cluster3_density.view(),
+        cluster3_onsite_source: sources.cluster3_density.view(),
+    })
+}
+
+/// Convert recovered current-matrix aliases into descriptor-complete late inputs.
+///
+/// This is a compatibility bridge for callers that have only the reviewed x64
+/// alias evidence: cluster 2 maps `iStack_bc0`, `iStack_b60`, and
+/// `iStack_b00` to the selected current `iStack_d0` view, while cluster 3 maps
+/// `iStack_aa0`, `iStack_a40`, and `iStack_9e0` to the selected current
+/// `var_4a8` view. It does not assign final BO/onsite-RI/onsite-FX producer
+/// labels; descriptor-complete producer wiring should call
+/// [`gxtb_kfock_hadamard_sources_complete`]
+/// with independent source views.
+pub fn gxtb_get_kfock_hadamard_complete_sources_from_recovered_aliases<'a>(
+    stage: &GxtbKfockRecoveredPreWorkerStage,
+    inputs: GxtbKfockHadamardAliasInputs<'a>,
+) -> Result<GxtbKfockHadamardCompleteSourceInputs<'a>> {
+    let shape = stage.source_stage.density_overlap_after_line1468.dim();
+    if let Some(density_overlap_source_matrix) = inputs.density_overlap_source_matrix {
+        validate_gxtb_kfock_complete_hadamard_source(
+            "var_760 alias",
+            density_overlap_source_matrix,
+            shape,
+        )?;
+    }
+    let cluster2_current_exchange_source =
+        inputs.cluster2_current_exchange_source.ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB get_kfock cluster-2 current iStack_d0 alias source is missing".to_string(),
+            )
+        })?;
+    let cluster3_current_density_source =
+        inputs.cluster3_current_density_source.ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB get_kfock cluster-3 current var_4a8 alias source is missing".to_string(),
+            )
+        })?;
+    validate_gxtb_kfock_complete_hadamard_source(
+        "cluster-2 current iStack_d0 alias",
+        cluster2_current_exchange_source,
+        shape,
+    )?;
+    validate_gxtb_kfock_complete_hadamard_source(
+        "cluster-3 current var_4a8 alias",
+        cluster3_current_density_source,
+        shape,
+    )?;
+
+    Ok(GxtbKfockHadamardCompleteSourceInputs {
+        cluster2_shell_source: cluster2_current_exchange_source,
+        cluster2_atom_source: cluster2_current_exchange_source,
+        cluster2_onsite_source: cluster2_current_exchange_source,
+        cluster3_shell_source: cluster3_current_density_source,
+        cluster3_atom_source: cluster3_current_density_source,
+        cluster3_onsite_source: cluster3_current_density_source,
+    })
+}
+
 /// Populate descriptor-named Hadamard sources from recovered alias groups.
 ///
 /// The decompiled finite branch computes cluster-2 descriptors `iStack_bc0`,
@@ -7681,13 +13157,13 @@ pub fn gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases<'a>(
     inputs: GxtbKfockHadamardAliasInputs<'a>,
 ) -> GxtbKfockHadamardDescriptorSources<'a> {
     GxtbKfockHadamardDescriptorSources {
-        var_760: inputs.var_760,
-        i_stack_bc0: inputs.cluster2_current_i_stack_d0,
-        i_stack_b60: inputs.cluster2_current_i_stack_d0,
-        i_stack_b00: inputs.cluster2_current_i_stack_d0,
-        i_stack_aa0: inputs.cluster3_current_var_4a8,
-        i_stack_a40: inputs.cluster3_current_var_4a8,
-        i_stack_9e0: inputs.cluster3_current_var_4a8,
+        density_overlap_source_matrix: inputs.density_overlap_source_matrix,
+        cluster2_shell_source: inputs.cluster2_current_exchange_source,
+        cluster2_atom_source: inputs.cluster2_current_exchange_source,
+        cluster2_onsite_source: inputs.cluster2_current_exchange_source,
+        cluster3_shell_source: inputs.cluster3_current_density_source,
+        cluster3_atom_source: inputs.cluster3_current_density_source,
+        cluster3_onsite_source: inputs.cluster3_current_density_source,
     }
 }
 
@@ -7718,54 +13194,61 @@ pub struct GxtbKfockHadamardScaleViews<'a> {
     pub onsite_ri_tensor: ArrayView4<'a, Real>,
 }
 
-/// Table-backed cluster-1 scale fields with unresolved shell-scale input.
+/// Table-backed cluster-1 scale fields with unresolved shell-pair scale input.
 ///
 /// The reviewed `get_kfock` cluster-1 calls read BO, onsite-FX, and onsite-RI
 /// scales from the primary exchange object as `iVar43 + 0x350`,
-/// `iVar43 + 0x1a0`, and `iVar43 + 0x290`. Those slots have existing
-/// table-backed Rust builders. The shell scale is passed as visible arg4
-/// `iStack_d0 + 0x140` and remains explicit because that descriptor is current
-/// workspace state, while visible arg1 `iVar47 + 0x4c` is only the shell
-/// extent descriptor for `fcn.08031839`.
+/// `iVar43 + 0x1a0`, and `iVar43 + 0x290`. The onsite slots have table-backed
+/// Rust builders. The BO matrix is the current finite `get_gbocorr_0d` table
+/// wrapper for the BO correction scale descriptor; x64 stores that descriptor
+/// at `+0x350`, while ARM64 stores the same source-level role at `+0x310`.
+/// The shell-pair scale is passed as visible arg4 `iStack_d0 + 0x140` and
+/// remains explicit because that descriptor is current workspace state, while
+/// visible arg1 `iVar47 + 0x4c` is only the shell extent descriptor for
+/// `fcn.08031839`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockCluster1ScaleFields {
-    pub atom_bocorr_0x350: Array2<Real>,
-    pub onsite_fx_0x1a0: Array4<Real>,
-    pub onsite_ri_0x290: Array4<Real>,
+    pub atom_bond_order_damping_matrix: Array2<Real>,
+    pub onsite_fock_exchange_tensor: Array4<Real>,
+    pub onsite_rotational_invariance_tensor: Array4<Real>,
 }
 
 impl GxtbKfockCluster1ScaleFields {
     /// Build known cluster-1 scale slots from recovered g-xTB tables.
     pub fn from_gxtb_tables(structure: &Structure, basis: &BasisSet) -> Result<Self> {
         let fields = Self {
-            atom_bocorr_0x350: gxtb_bocorr_damping_matrix_from_tables(structure)?,
-            onsite_fx_0x1a0: gxtb_fock_onsite_fx_scaling_tensor_from_tables(structure, basis)?,
-            onsite_ri_0x290: gxtb_fock_onsite_ri_scaling_tensor_from_tables(basis)?,
+            atom_bond_order_damping_matrix: gxtb_bocorr_damping_matrix_from_tables(structure)?,
+            onsite_fock_exchange_tensor: gxtb_fock_onsite_fx_scaling_tensor_from_tables(
+                structure, basis,
+            )?,
+            onsite_rotational_invariance_tensor: gxtb_fock_onsite_ri_scaling_tensor_from_tables(
+                basis,
+            )?,
         };
         fields.validate_against_basis(basis)?;
         Ok(fields)
     }
 
-    /// Return cluster-1 scale views, keeping shell-scale arg4 `0x140` explicit.
+    /// Return cluster-1 scale views, keeping shell-pair scale arg4 `0x140` explicit.
     pub fn cluster1_scale_views<'a>(
         &'a self,
         basis: &BasisSet,
-        shell_scale_0x140: ArrayView2<'a, Real>,
+        shell_pair_scale: ArrayView2<'a, Real>,
     ) -> Result<GxtbKfockHadamardScaleViews<'a>> {
         self.validate_against_basis(basis)?;
-        if shell_scale_0x140.dim() != (basis.nsh, basis.nsh) {
+        if shell_pair_scale.dim() != (basis.nsh, basis.nsh) {
             return Err(Error::InvalidInput(format!(
                 "g-xTB cluster-1 shell scale arg4 slot 0x140 must have shape ({}, {}), got {:?}",
                 basis.nsh,
                 basis.nsh,
-                shell_scale_0x140.dim()
+                shell_pair_scale.dim()
             )));
         }
         Ok(GxtbKfockHadamardScaleViews {
-            shell_scale: shell_scale_0x140,
-            atom_scale: self.atom_bocorr_0x350.view(),
-            onsite_fx_tensor: self.onsite_fx_0x1a0.view(),
-            onsite_ri_tensor: self.onsite_ri_0x290.view(),
+            shell_scale: shell_pair_scale,
+            atom_scale: self.atom_bond_order_damping_matrix.view(),
+            onsite_fx_tensor: self.onsite_fock_exchange_tensor.view(),
+            onsite_ri_tensor: self.onsite_rotational_invariance_tensor.view(),
         })
     }
 
@@ -7773,9 +13256,9 @@ impl GxtbKfockCluster1ScaleFields {
     pub fn cluster1_scale_inputs_from_recovered_literals<'a>(
         &'a self,
         basis: &BasisSet,
-        shell_scale_0x140: ArrayView2<'a, Real>,
+        shell_pair_scale: ArrayView2<'a, Real>,
     ) -> Result<GxtbKfockHadamardScaleInputs<'a>> {
-        let views = self.cluster1_scale_views(basis, shell_scale_0x140)?;
+        let views = self.cluster1_scale_views(basis, shell_pair_scale)?;
         Ok(gxtb_get_kfock_hadamard_recovered_literal_prefactors()
             .cluster1
             .with_scale_views(views))
@@ -7784,25 +13267,25 @@ impl GxtbKfockCluster1ScaleFields {
     fn validate_against_basis(&self, basis: &BasisSet) -> Result<()> {
         let (max_shells, nat) =
             validate_gxtb_fock_atom_shell_basis(basis, "cluster-1 scale fields")?;
-        if self.atom_bocorr_0x350.dim() != (nat, nat) {
+        if self.atom_bond_order_damping_matrix.dim() != (nat, nat) {
             return Err(Error::InvalidInput(format!(
                 "g-xTB cluster-1 BO scale slot 0x350 must have shape ({nat}, {nat}), got {:?}",
-                self.atom_bocorr_0x350.dim()
+                self.atom_bond_order_damping_matrix.dim()
             )));
         }
         let expected_tensor_shape = (max_shells, max_shells, nat, nat);
-        if self.onsite_fx_0x1a0.dim() != expected_tensor_shape {
+        if self.onsite_fock_exchange_tensor.dim() != expected_tensor_shape {
             return Err(Error::InvalidInput(format!(
                 "g-xTB cluster-1 onsite-FX tensor slot 0x1a0 must have shape {:?}, got {:?}",
                 expected_tensor_shape,
-                self.onsite_fx_0x1a0.dim()
+                self.onsite_fock_exchange_tensor.dim()
             )));
         }
-        if self.onsite_ri_0x290.dim() != expected_tensor_shape {
+        if self.onsite_rotational_invariance_tensor.dim() != expected_tensor_shape {
             return Err(Error::InvalidInput(format!(
                 "g-xTB cluster-1 onsite-RI tensor slot 0x290 must have shape {:?}, got {:?}",
                 expected_tensor_shape,
-                self.onsite_ri_0x290.dim()
+                self.onsite_rotational_invariance_tensor.dim()
             )));
         }
         Ok(())
@@ -8056,33 +13539,33 @@ fn validate_kfock_hadamard_scale_source_label(
 }
 
 #[derive(Debug, Clone)]
-pub struct GxtbKfockShellHadamardTerm<'a> {
-    pub source: ArrayView2<'a, Real>,
-    pub scale: ArrayView2<'a, Real>,
+pub struct GxtbKfockShellHadamardTerm<'source, 'scale> {
+    pub source: ArrayView2<'source, Real>,
+    pub scale: ArrayView2<'scale, Real>,
     pub prefactor: Real,
 }
 
 #[derive(Debug, Clone)]
-pub struct GxtbKfockAtomHadamardTerm<'a> {
-    pub source: ArrayView2<'a, Real>,
-    pub scale: ArrayView2<'a, Real>,
+pub struct GxtbKfockAtomHadamardTerm<'source, 'scale> {
+    pub source: ArrayView2<'source, Real>,
+    pub scale: ArrayView2<'scale, Real>,
     pub prefactor: Real,
 }
 
 #[derive(Debug, Clone)]
-pub struct GxtbKfockTensorHadamardTerm<'a> {
-    pub source: ArrayView2<'a, Real>,
-    pub tensor: ArrayView4<'a, Real>,
+pub struct GxtbKfockTensorHadamardTerm<'source, 'scale> {
+    pub source: ArrayView2<'source, Real>,
+    pub tensor: ArrayView4<'scale, Real>,
     pub prefactor: Real,
 }
 
 #[derive(Debug, Clone)]
-pub struct GxtbKfockHadamardCluster<'a> {
+pub struct GxtbKfockHadamardCluster<'source, 'scale> {
     pub kind: GxtbKfockHadamardClusterKind,
-    pub shell: Option<GxtbKfockShellHadamardTerm<'a>>,
-    pub atom: Option<GxtbKfockAtomHadamardTerm<'a>>,
-    pub onsite_fx: Option<GxtbKfockTensorHadamardTerm<'a>>,
-    pub onsite_ri: Option<GxtbKfockTensorHadamardTerm<'a>>,
+    pub shell: Option<GxtbKfockShellHadamardTerm<'source, 'scale>>,
+    pub atom: Option<GxtbKfockAtomHadamardTerm<'source, 'scale>>,
+    pub onsite_fx: Option<GxtbKfockTensorHadamardTerm<'source, 'scale>>,
+    pub onsite_ri: Option<GxtbKfockTensorHadamardTerm<'source, 'scale>>,
 }
 
 /// Assemble a Hadamard cluster from recovered descriptor-named source matrices.
@@ -8091,11 +13574,11 @@ pub struct GxtbKfockHadamardCluster<'a> {
 /// existing AO-block helper implementations. It does not resolve final
 /// BO/onsite-RI chemistry labels; callers must still provide the source
 /// workspaces and scale tensors corresponding to the recovered descriptors.
-pub fn gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors<'a>(
+pub fn gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors<'sources, 'scales>(
     kind: GxtbKfockHadamardClusterKind,
-    sources: &GxtbKfockHadamardDescriptorSources<'a>,
-    scales: &GxtbKfockHadamardScaleInputs<'a>,
-) -> Result<GxtbKfockHadamardCluster<'a>> {
+    sources: &GxtbKfockHadamardDescriptorSources<'sources>,
+    scales: &GxtbKfockHadamardScaleInputs<'scales>,
+) -> Result<GxtbKfockHadamardCluster<'sources, 'scales>> {
     let mut cluster = GxtbKfockHadamardCluster {
         kind,
         shell: None,
@@ -8158,15 +13641,15 @@ pub fn gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors<'a>(
 ///
 /// This is the direct production boundary for the descriptor-driven recovered
 /// helper clusters. Default SCC exchange still multiplies this family by
-/// [`GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE`] until the
+/// [`GXTB_KFOCK_HADAMARD_GATE`] until the
 /// upstream source-producer descriptors are fully wired, but the finite AO
 /// update itself is implemented and tested here.
-pub fn gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors<'a>(
+pub fn gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors<'sources, 'scales>(
     target: &mut Array2<Real>,
     basis: &BasisSet,
     kind: GxtbKfockHadamardClusterKind,
-    sources: &GxtbKfockHadamardDescriptorSources<'a>,
-    scales: &GxtbKfockHadamardScaleInputs<'a>,
+    sources: &GxtbKfockHadamardDescriptorSources<'sources>,
+    scales: &GxtbKfockHadamardScaleInputs<'scales>,
 ) -> Result<()> {
     let cluster =
         gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(kind, sources, scales)?;
@@ -8180,13 +13663,11 @@ pub fn gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors<'a>(
 /// `iStack_aa0`, `iStack_a40`, and `iStack_9e0` as independent source windows.
 /// The older alias entry points below remain as compatibility wrappers for
 /// tests that intentionally reproduce the reviewed-but-lossy collapsed model.
-pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_descriptor_sources_with_cluster_scales<
-    'a,
->(
+pub fn gxtb_kfock_hadamard_add_complete_scaled<'sources, 'scales>(
     target: &mut Array2<Real>,
     basis: &BasisSet,
-    sources: &GxtbKfockHadamardDescriptorSources<'a>,
-    scales: &GxtbKfockHadamardClusterScaleSet<'a>,
+    sources: &GxtbKfockHadamardDescriptorSources<'sources>,
+    scales: &GxtbKfockHadamardClusterScaleSet<'scales>,
 ) -> Result<()> {
     let clusters = [
         GxtbKfockHadamardClusterKind::Cluster1,
@@ -8207,16 +13688,14 @@ pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_descriptor_sources_wi
 
 /// Apply all recovered `get_kfock` Hadamard clusters from descriptor-complete sources
 /// while sharing one scale set across clusters.
-pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_descriptor_sources<'a>(
+pub fn gxtb_kfock_hadamard_add_complete<'a>(
     target: &mut Array2<Real>,
     basis: &BasisSet,
     sources: &GxtbKfockHadamardDescriptorSources<'a>,
     scales: &GxtbKfockHadamardScaleInputs<'a>,
 ) -> Result<()> {
     let scale_set = GxtbKfockHadamardClusterScaleSet::from_shared(scales);
-    gxtb_get_kfock_hadamard_clusters_add_from_recovered_descriptor_sources_with_cluster_scales(
-        target, basis, sources, &scale_set,
-    )
+    gxtb_kfock_hadamard_add_complete_scaled(target, basis, sources, &scale_set)
 }
 
 /// Apply the three recovered finite `get_kfock` Hadamard clusters in x64 order.
@@ -8227,18 +13706,16 @@ pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_descriptor_sources<'a
 /// and cluster 3 consumes the current `var_4a8` slice through
 /// `iStack_aa0/iStack_a40/iStack_9e0`. The default SCF exchange object still
 /// keeps this recovered branch under
-/// [`GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE`]; this helper
+/// [`GXTB_KFOCK_HADAMARD_GATE`]; this helper
 /// only removes caller-side orchestration from the decompile-backed path.
-pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases<'a>(
+pub fn gxtb_kfock_hadamard_add_aliases<'a>(
     target: &mut Array2<Real>,
     basis: &BasisSet,
     inputs: GxtbKfockHadamardAliasInputs<'a>,
     scales: &GxtbKfockHadamardScaleInputs<'a>,
 ) -> Result<()> {
     let scale_set = GxtbKfockHadamardClusterScaleSet::from_shared(scales);
-    gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_scales(
-        target, basis, inputs, &scale_set,
-    )
+    gxtb_kfock_hadamard_add_aliases_scaled(target, basis, inputs, &scale_set)
 }
 
 /// Apply recovered finite `get_kfock` Hadamard clusters with distinct scale sources.
@@ -8247,18 +13724,16 @@ pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases<'a>(
 /// it preserves both descriptor aliasing and the x64 evidence that each cluster
 /// can read scale/tensor state from a different hidden object base. Runtime
 /// chemistry remains gated by
-/// [`GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE`] until the
+/// [`GXTB_KFOCK_HADAMARD_GATE`] until the
 /// upstream source producers are wired into the SCC exchange object.
-pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_scales<'a>(
+pub fn gxtb_kfock_hadamard_add_aliases_scaled<'a>(
     target: &mut Array2<Real>,
     basis: &BasisSet,
     inputs: GxtbKfockHadamardAliasInputs<'a>,
     scales: &GxtbKfockHadamardClusterScaleSet<'a>,
 ) -> Result<()> {
     let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases(inputs);
-    gxtb_get_kfock_hadamard_clusters_add_from_recovered_descriptor_sources_with_cluster_scales(
-        target, basis, &sources, scales,
-    )
+    gxtb_kfock_hadamard_add_complete_scaled(target, basis, &sources, scales)
 }
 
 /// Apply recovered Hadamard clusters after checking scale/tensor source labels.
@@ -8268,9 +13743,7 @@ pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_
 /// that the caller's source labels match the reviewed x64 object expressions.
 /// Validation happens before descriptor assembly, so label mismatches cannot
 /// leave partially written AO exchange output.
-pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_labeled_cluster_scales<
-    'a,
->(
+pub fn gxtb_kfock_hadamard_add_aliases_labeled_scales<'a>(
     target: &mut Array2<Real>,
     basis: &BasisSet,
     inputs: GxtbKfockHadamardAliasInputs<'a>,
@@ -8284,9 +13757,7 @@ pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_labeled_
     ] {
         gxtb_validate_kfock_hadamard_scale_source_labels(kind, labels.get(kind))?;
     }
-    gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_cluster_scales(
-        target, basis, inputs, scales,
-    )
+    gxtb_kfock_hadamard_add_aliases_scaled(target, basis, inputs, scales)
 }
 
 /// Apply one recovered `get_kfock` Hadamard cluster through safe Rust helpers.
@@ -8297,7 +13768,7 @@ pub fn gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases_with_labeled_
 pub fn gxtb_get_kfock_hadamard_cluster_add(
     target: &mut Array2<Real>,
     basis: &BasisSet,
-    cluster: &GxtbKfockHadamardCluster<'_>,
+    cluster: &GxtbKfockHadamardCluster<'_, '_>,
 ) -> Result<()> {
     validate_gxtb_get_kfock_hadamard_cluster(cluster)?;
     for &helper in cluster.kind.helper_order() {
@@ -8367,7 +13838,9 @@ pub fn gxtb_get_kfock_hadamard_cluster_add(
     Ok(())
 }
 
-fn validate_gxtb_get_kfock_hadamard_cluster(cluster: &GxtbKfockHadamardCluster<'_>) -> Result<()> {
+fn validate_gxtb_get_kfock_hadamard_cluster(
+    cluster: &GxtbKfockHadamardCluster<'_, '_>,
+) -> Result<()> {
     for (helper, present) in [
         (GxtbKfockHadamardOp::Shell, cluster.shell.is_some()),
         (GxtbKfockHadamardOp::Atom, cluster.atom.is_some()),
@@ -8567,6 +14040,180 @@ pub fn gxtb_onsite_ri_hadamard_add(
     Ok(())
 }
 
+/// Replay the onsite-RI p-shell target update observed at the finite `get_kfock` callsite.
+///
+/// ARM64 water call-2 after-callsite snapshots show the visible onsite-RI
+/// helper updating the O-local p-shell diagonal of `sp_plus_0x0` from the `x7`
+/// source and the small square-prefix `x6` descriptor. The observed scalar is
+/// `-2.0 * x6[0,1]` applied through the existing same-shell onsite-RI Hadamard
+/// primitive. This remains a diagnostic bridge for source/target ownership
+/// recovery; it does not enable the recovered branch in default SCF exchange.
+pub fn gxtb_get_kfock_apply_onsite_ri_observed_p_diagonal_target_update(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    secondary: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    atom: usize,
+) -> Result<()> {
+    const LABEL: &str = "g-xTB get_kfock observed onsite-RI p diagonal target update";
+    validate_ofx_matrix_inputs(basis, LABEL, target.view(), source)?;
+    if secondary.dim() != (2, 2) {
+        return Err(Error::InvalidInput(format!(
+            "{LABEL} needs secondary x6 square-prefix shape (2, 2), got {:?}",
+            secondary.dim()
+        )));
+    }
+    for ((row, col), &value) in secondary.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "{LABEL} secondary x6({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+    if atom >= basis.nsh_at.len() {
+        return Err(Error::InvalidInput(format!(
+            "{LABEL} atom index {atom} is outside {} atoms",
+            basis.nsh_at.len()
+        )));
+    }
+
+    let shell_start = basis.ish_at[atom];
+    let shell_end = shell_start
+        .checked_add(basis.nsh_at[atom])
+        .ok_or_else(|| Error::InvalidInput(format!("{LABEL} atom {atom} shell range overflow")))?;
+    let mut p_shell = None;
+    for shell in shell_start..shell_end {
+        if shell_angular_from_ao_count(basis.nao_sh[shell], shell)? == 1 && p_shell.is_none() {
+            p_shell = Some(shell);
+        }
+    }
+    let p_shell = p_shell.ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "{LABEL} atom {atom} needs a p shell for the observed callsite update"
+        ))
+    })?;
+
+    let p_scale = -2.0 * secondary[[0, 1]];
+    if !p_scale.is_finite() {
+        return Err(Error::Numerical(format!(
+            "{LABEL} p-shell scale is invalid: {p_scale}"
+        )));
+    }
+    let mut shell_scale = vec![0.0; basis.nsh];
+    shell_scale[p_shell] = p_scale;
+    gxtb_onsite_ri_hadamard_add(target, source, basis, &shell_scale, 1.0)
+}
+
+/// Replay the observed onsite exchange-correction target update.
+///
+/// SI Sec. 1.16 separates the onsite Fock-exchange correction and the
+/// rotational-invariance correction. The finite `get_kfock` helper sequence
+/// applies those observed target updates in the same order: onsite-FX first,
+/// then onsite-RI. This helper only composes the two existing observed
+/// callsite primitives; it does not promote the recovered branch into default
+/// SCC exchange.
+pub fn gxtb_kfock_observed_onsite_target_update(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    onsite_fx_secondary: ArrayView2<'_, Real>,
+    onsite_ri_secondary: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    atom: usize,
+) -> Result<()> {
+    gxtb_get_kfock_apply_onsite_fx_observed_sp_target_update(
+        target,
+        source.clone(),
+        onsite_fx_secondary,
+        basis,
+        atom,
+    )?;
+    gxtb_get_kfock_apply_onsite_ri_observed_p_diagonal_target_update(
+        target,
+        source,
+        onsite_ri_secondary,
+        basis,
+        atom,
+    )
+}
+
+/// Replay an observed onsite exchange-correction update from a density/overlap source family.
+///
+/// SI Sec. 1.16 defines the onsite Fock-exchange and rotational-invariance
+/// corrections. The finite `get_kfock` helper clusters consume three recovered
+/// `P * S`-style source families derived from density and overlap, then apply
+/// the observed onsite-FX and onsite-RI helper pair. This wrapper names that
+/// paper/source boundary and keeps the recovered cluster selector as provenance
+/// for which density/overlap source family is consumed.
+pub fn gxtb_kfock_observed_onsite_from_sources(
+    target: &mut Array2<Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    source_family: GxtbKfockHadamardClusterKind,
+    onsite_fx_secondary: ArrayView2<'_, Real>,
+    onsite_ri_secondary: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    atom: usize,
+) -> Result<()> {
+    let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+        density_spin_slice,
+        overlap,
+    )?;
+    let source = match source_family {
+        GxtbKfockHadamardClusterKind::Cluster1 => sources.cluster1_density_overlap.view(),
+        GxtbKfockHadamardClusterKind::Cluster2 => sources.cluster2_overlap_density_overlap.view(),
+        GxtbKfockHadamardClusterKind::Cluster3 => sources.cluster3_density.view(),
+    };
+
+    gxtb_kfock_observed_onsite_target_update(
+        target,
+        source,
+        onsite_fx_secondary,
+        onsite_ri_secondary,
+        basis,
+        atom,
+    )
+}
+
+/// Replay the observed local BO/onsite exchange-correction sequence.
+///
+/// The finite `get_kfock` helper chain applies the atom-pair BO correction only
+/// for the first local cluster, then applies the SI Sec. 1.16 onsite-FX and
+/// onsite-RI helper pair for each recovered density/overlap source family. This
+/// bridge names that cluster-local order for producer recovery while leaving
+/// the observed scale operands explicit and outside default SCF activation.
+pub fn gxtb_kfock_observed_bo_onsite_from_sources(
+    target: &mut Array2<Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    source_family: GxtbKfockHadamardClusterKind,
+    structure: &Structure,
+    onsite_fx_secondary: ArrayView2<'_, Real>,
+    onsite_ri_secondary: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    atom: usize,
+) -> Result<()> {
+    if source_family == GxtbKfockHadamardClusterKind::Cluster1 {
+        gxtb_kfock_cluster1_bo_from_density_overlap(
+            target,
+            density_spin_slice.clone(),
+            overlap.clone(),
+            structure,
+            basis,
+        )?;
+    }
+
+    gxtb_kfock_observed_onsite_from_sources(
+        target,
+        density_spin_slice,
+        overlap,
+        source_family,
+        onsite_fx_secondary,
+        onsite_ri_secondary,
+        basis,
+        atom,
+    )
+}
+
 /// Add the decompiled onsite-FX rank-4 tensor Hadamard AO-block contribution.
 ///
 /// `new_exchange_fock` builds slot `0x178`/descriptor offset `0x1a0` as a
@@ -8590,6 +14237,192 @@ pub fn gxtb_onsite_fx_tensor_hadamard_add(
         prefactor,
         "g-xTB onsite-FX tensor Hadamard add slot 0x178",
     )
+}
+
+/// Replay the onsite-FX s/p target update observed at the finite `get_kfock` callsite.
+///
+/// ARM64 water call-2 snapshots show the visible onsite-FX helper updating the
+/// O-local s/p block of `sp_plus_0x0` from the `x7` source and AO-shaped `x6`
+/// secondary descriptor. This helper ports only that observed callsite
+/// relationship: s/p off-diagonal terms use the transposed source with
+/// `0.5 * x6[s,p]`, while p-shell diagonal terms use `0.5 * x6[s,last_p]`.
+/// It is a diagnostic bridge for source/target ownership recovery, not the
+/// final production onsite-FX tensor helper.
+pub fn gxtb_get_kfock_apply_onsite_fx_observed_sp_target_update(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    secondary: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    atom: usize,
+) -> Result<()> {
+    const LABEL: &str = "g-xTB get_kfock observed onsite-FX s/p target update";
+    validate_ofx_matrix_inputs(basis, LABEL, target.view(), source)?;
+    if secondary.dim() != target.dim() {
+        return Err(Error::InvalidInput(format!(
+            "{LABEL} needs secondary x6 shape {:?}, got {:?}",
+            target.dim(),
+            secondary.dim()
+        )));
+    }
+    for ((row, col), &value) in secondary.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "{LABEL} secondary x6({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+    if atom >= basis.nsh_at.len() {
+        return Err(Error::InvalidInput(format!(
+            "{LABEL} atom index {atom} is outside {} atoms",
+            basis.nsh_at.len()
+        )));
+    }
+
+    let shell_start = basis.ish_at[atom];
+    let shell_end = shell_start
+        .checked_add(basis.nsh_at[atom])
+        .ok_or_else(|| Error::InvalidInput(format!("{LABEL} atom {atom} shell range overflow")))?;
+    let mut s_shell = None;
+    let mut p_shell = None;
+    for shell in shell_start..shell_end {
+        match shell_angular_from_ao_count(basis.nao_sh[shell], shell)? {
+            0 if s_shell.is_none() => s_shell = Some(shell),
+            1 if p_shell.is_none() => p_shell = Some(shell),
+            _ => {}
+        }
+    }
+    let s_shell = s_shell.ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "{LABEL} atom {atom} needs an s shell for the observed callsite update"
+        ))
+    })?;
+    let p_shell = p_shell.ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "{LABEL} atom {atom} needs a p shell for the observed callsite update"
+        ))
+    })?;
+
+    let s_ao = basis.iao_sh[s_shell];
+    let p_start = basis.iao_sh[p_shell];
+    let p_end = p_start
+        .checked_add(basis.nao_sh[p_shell])
+        .ok_or_else(|| Error::InvalidInput(format!("{LABEL} p-shell AO range overflow")))?;
+    let p_diag_scale = 0.5 * secondary[[s_ao, p_end - 1]];
+    if !p_diag_scale.is_finite() {
+        return Err(Error::Numerical(format!(
+            "{LABEL} p diagonal scale is invalid: {p_diag_scale}"
+        )));
+    }
+
+    for p_ao in p_start..p_end {
+        let sp_scale = 0.5 * secondary[[s_ao, p_ao]];
+        if !sp_scale.is_finite() {
+            return Err(Error::Numerical(format!(
+                "{LABEL} s/p scale for AO {p_ao} is invalid: {sp_scale}"
+            )));
+        }
+        target[[s_ao, p_ao]] += sp_scale * source[[p_ao, s_ao]];
+        target[[p_ao, s_ao]] += sp_scale * source[[s_ao, p_ao]];
+        target[[p_ao, p_ao]] += p_diag_scale * source[[p_ao, p_ao]];
+    }
+
+    for ((row, col), &value) in target.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::Numerical(format!(
+                "{LABEL} target({row},{col}) became invalid: {value}"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// Add an atom-local onsite-FX one-center shell tensor to a source vector.
+///
+/// This is the SI Sec. 1.16 same-center counterpart to the generic recovered
+/// vector worker below: source AOs are reduced by shell on the current atom,
+/// then the one-center shell descriptor maps those shell sums back to every AO
+/// in the current atom's target shells.
+pub fn gxtb_onsite_fx_onecenter_shell_tensor_symv_current_atom(
+    target: &mut [Real],
+    source: &[Real],
+    basis: &BasisSet,
+    onecenter_shell_tensor: ArrayView3<'_, Real>,
+    current_atom: usize,
+) -> Result<()> {
+    if target.len() != basis.nao || source.len() != basis.nao {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB onsite-FX one-center symv needs source/target vectors with {} AOs, got target={} source={}",
+            basis.nao,
+            target.len(),
+            source.len()
+        )));
+    }
+    let (max_shells, nat) =
+        validate_gxtb_fock_atom_shell_basis(basis, "onsite-FX one-center symv")?;
+    if current_atom >= nat {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB onsite-FX one-center symv current atom {current_atom} is outside {nat} atoms"
+        )));
+    }
+    if onecenter_shell_tensor.dim() != (max_shells, max_shells, nat) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB onsite-FX one-center symv tensor must have shape ({max_shells}, {max_shells}, {nat}), got {:?}",
+            onecenter_shell_tensor.dim()
+        )));
+    }
+    for (ao, &value) in source.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB onsite-FX one-center symv source AO {ao} must be finite, got {value}"
+            )));
+        }
+    }
+    for (ao, &value) in target.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB onsite-FX one-center symv target AO {ao} must start finite, got {value}"
+            )));
+        }
+    }
+
+    for local_source in 0..basis.nsh_at[current_atom] {
+        let source_shell = basis.ish_at[current_atom] + local_source;
+        let source_start = basis.iao_sh[source_shell];
+        let source_end = source_start + basis.nao_sh[source_shell];
+        let shell_sum = source[source_start..source_end].iter().sum::<Real>();
+        if !shell_sum.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB onsite-FX one-center symv source shell {source_shell} sum is invalid: {shell_sum}"
+            )));
+        }
+        if shell_sum.abs() < GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD {
+            continue;
+        }
+
+        for local_target in 0..basis.nsh_at[current_atom] {
+            let scale = onecenter_shell_tensor[[local_target, local_source, current_atom]];
+            if !scale.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB onsite-FX one-center symv tensor scale ({local_target}, {local_source}, {current_atom}) must be finite, got {scale}"
+                )));
+            }
+            let contribution = scale * shell_sum;
+            if !contribution.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB onsite-FX one-center symv contribution ({local_target}, {local_source}, {current_atom}) is invalid: {contribution}"
+                )));
+            }
+            let target_shell = basis.ish_at[current_atom] + local_target;
+            let target_start = basis.iao_sh[target_shell];
+            let target_end = target_start + basis.nao_sh[target_shell];
+            for value in &mut target[target_start..target_end] {
+                *value += contribution;
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// Add the decompiled onsite-FX tensor symmetric-vector shell contraction.
@@ -9348,7 +15181,7 @@ pub struct GxtbInactiveExchangeTerm {
 
 const GXTB_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 1] = [GxtbInactiveExchangeTerm {
     name: "recovered get_kfock Hadamard clusters",
-    scale: GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
+    scale: GXTB_KFOCK_HADAMARD_GATE,
     reason: "the x64 helper clusters are ported, but the source-producer alias chain for onsite-RI/BO fields is not fully recovered",
 }];
 
@@ -9362,7 +15195,7 @@ impl GxtbExchangeTermWeights {
         Self {
             mfx: 1.0,
             ofx: 1.0,
-            recovered_kfock_hadamard: GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
+            recovered_kfock_hadamard: GXTB_KFOCK_HADAMARD_GATE,
         }
     }
 
@@ -9696,7 +15529,7 @@ fn gxtb_fock_shell_scaling_by_atom_shell(
     Ok(descriptor)
 }
 
-fn gxtb_fock_shell_hardness_and_average_exponents_by_atom_shell(
+fn gxtb_fock_shell_hardness_tables(
     structure: &Structure,
     basis: &BasisSet,
 ) -> Result<(Array2<Real>, Array2<Real>)> {
@@ -9861,6 +15694,34 @@ fn validate_gxtb_fock_atom_shell_basis(basis: &BasisSet, label: &str) -> Result<
     }
 
     Ok((max_shells, basis.nsh_at.len()))
+}
+
+fn gxtb_current_atom_from_one_based_ao_column(
+    basis: &BasisSet,
+    one_based_column: usize,
+    label: &str,
+) -> Result<usize> {
+    if one_based_column == 0 || one_based_column > basis.nao {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {label} one-based AO column must be in 1..={}, got {one_based_column}",
+            basis.nao
+        )));
+    }
+    if basis.ao2at.len() != basis.nao {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {label} basis AO-to-atom mapping needs {} entries, got {}",
+            basis.nao,
+            basis.ao2at.len()
+        )));
+    }
+    let atom = basis.ao2at[one_based_column - 1];
+    if atom >= basis.nsh_at.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB {label} AO column {one_based_column} maps to atom {atom}, beyond {} atoms",
+            basis.nsh_at.len()
+        )));
+    }
+    Ok(atom)
 }
 
 fn validate_nonnegative_fock_scale(
@@ -10856,7 +16717,7 @@ mod tests {
         assert_close(
             "inactive get_kfock Hadamard scale",
             inactive_terms[0].scale,
-            GXTB_EXCHANGE_BINARY_INACTIVE_RECOVERED_KFOCK_HADAMARD_SCALE,
+            GXTB_KFOCK_HADAMARD_GATE,
             0.0,
         );
         assert!(
