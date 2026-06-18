@@ -71,6 +71,53 @@ REPULSION_GET_ENERGY_SYMBOL = "___tblite_repulsion_gxtb_MOD_get_energy"
 REPULSION_GET_POTENTIAL_SYMBOL = "___tblite_repulsion_gxtb_MOD_get_potential"
 ACP_GET_ACP_SYMBOL = "___tblite_acp_type_MOD_get_acp"
 MFX_GET_KFOCK_SYMBOL = "___tblite_exchange_fock_MOD_get_kfock"
+MFX_GET_BOCORR_KMATRIX_SYMBOL = "___tblite_exchange_fock_MOD_get_bocorr_kmatrix"
+MFX_GET_KFOCK_WORKING_AO_FOCK_DELTA_DESCRIPTOR = "cache_ao_fock_0x3b0"
+MFX_GET_KFOCK_CURRENT_SOURCE_CANDIDATE_DESCRIPTOR = "cache_plus_0x140"
+MFX_GET_KFOCK_CURRENT_SOURCE_CANDIDATE_ALIASES = (
+    "cache_plus_0x130",
+    "cache_plus_0x140",
+    "cache_plus_0x158",
+    "cache_plus_0x180",
+)
+MFX_GET_KFOCK_POST_CLUSTER3_LOOP_SNAPSHOT_ADDRESSES = {
+    "0x1000cbfa8",
+    "0x1000cc020",
+    "0x1000cc0ac",
+    "0x1000cc0b0",
+    "0x1000cc0e8",
+    "0x1000cc108",
+}
+MFX_GET_KFOCK_POST_CLUSTER3_DAXPY_CALLSITE_ADDRESS = "0x1000cc0ac"
+MFX_GET_KFOCK_POST_CLUSTER3_DAXPY_AFTER_ADDRESS = "0x1000cc0b0"
+MFX_GET_KFOCK_POST_CLUSTER3_SCATTER_CALLSITE_ADDRESS = "0x1000cc0e8"
+MFX_GET_KFOCK_POST_CLUSTER3_SCATTER_AFTER_ADDRESSES = {"0x1000cc020", "0x1000cc108"}
+MFX_GET_KFOCK_SOURCE_SETUP_CALLSITES = (
+    {
+        "source_line": 1582,
+        "kind": "onsite_fx_symv",
+        "callsite_address_hex": "0x1000cb4dc",
+        "after_snapshot_address_hex": "0x1000cb4e0",
+        "source_stack_name": "iStack_860",
+        "target_stack_name": "iStack_580",
+    },
+    {
+        "source_line": 2505,
+        "kind": "onsite_fx_symv",
+        "callsite_address_hex": "0x1000cb728",
+        "after_snapshot_address_hex": "0x1000cb72c",
+        "source_stack_name": "iStack_8c0",
+        "target_stack_name": "iStack_5e0",
+    },
+)
+MFX_GET_KFOCK_STABLE_PREFIX_MAX_ABS = 1.0e6
+MFX_GET_KFOCK_SHELL_SCALE_CLUSTERS = {"cluster1", "cluster2", "cluster3"}
+MFX_GET_KFOCK_ATOM_HADAMARD_CLUSTERS = {"cluster1"}
+MFX_GET_KFOCK_ONSITE_HADAMARD_CLUSTERS = {"cluster1", "cluster2", "cluster3"}
+MFX_GET_KFOCK_ONSITE_HADAMARD_HELPERS = {"onsite_fx", "onsite_ri"}
+MFX_GET_KFOCK_BO_SCALE_PRODUCER_LABELS = {
+    ("cluster1", "atom_x6"): "AtomBondOrderCorrectionScaleDescriptor",
+}
 H0_ARM64_WRITEBACK_ADDRESS = 0x1001A4050
 H0_ARM64_REVERSE_WRITEBACK_ADDRESS = 0x1001A4088
 H0_ARM64_OVERLAP_CGTO_MATERIALIZED_ADDRESS = 0x1000DC1D8
@@ -99,6 +146,104 @@ H0_OBJECT_SLOTS_BY_LAYOUT = {
 }
 
 
+def _signed_i64_from_u64(value: int) -> int:
+    value = int(value)
+    if value >= 1 << 63:
+        return value - (1 << 64)
+    return value
+
+
+def _mfx_get_kfock_descriptor_layout_from_header_words(
+    header_words: list[Any],
+) -> dict[str, Any] | None:
+    if len(header_words) < 4:
+        return None
+    try:
+        words = [int(word) for word in header_words]
+    except (TypeError, ValueError):
+        return None
+
+    dtype_word = words[3]
+    rank = (dtype_word >> 32) & 0xFF
+    type_code = (dtype_word >> 40) & 0xFF
+    raw_dim_words = words[4:]
+    triplet_word_count = min(len(raw_dim_words) // 3, rank) * 3
+    dimension_triplets = [
+        raw_dim_words[index : index + 3]
+        for index in range(0, triplet_word_count, 3)
+    ]
+
+    return {
+        "base_address_hex": f"0x{words[0]:x}",
+        "signed_offset": _signed_i64_from_u64(words[1]),
+        "element_length": words[2],
+        "dtype_word": dtype_word,
+        "rank": rank,
+        "type_code": type_code,
+        "dimension_triplets": dimension_triplets,
+        "trailing_words": raw_dim_words[triplet_word_count:],
+    }
+
+
+def _mfx_get_kfock_is_sane_numeric_descriptor_layout(
+    layout: dict[str, Any] | None,
+) -> bool:
+    if layout is None:
+        return False
+    return (
+        layout.get("element_length") in {8, 40}
+        and isinstance(layout.get("rank"), int)
+        and 1 <= int(layout["rank"]) <= 4
+        and layout.get("type_code") in {3, 5}
+    )
+
+
+MFX_GET_KFOCK_CALLSITE_DESCRIPTOR_KEYS = (
+    "shell_scale_arg4_descriptor",
+    "source_arg5_descriptor",
+    "source_descriptor",
+    "scale_descriptor",
+    "secondary_descriptor",
+    "target_stack_descriptor",
+)
+
+
+def _mfx_get_kfock_descriptor_with_layout(
+    descriptor: Any,
+) -> Any:
+    if not isinstance(descriptor, dict):
+        return descriptor
+    if "layout" in descriptor:
+        return descriptor
+    header_words = descriptor.get("header_words")
+    if not isinstance(header_words, list):
+        return descriptor
+    layout = _mfx_get_kfock_descriptor_layout_from_header_words(header_words)
+    if layout is None:
+        return descriptor
+    enriched = dict(descriptor)
+    enriched["layout"] = layout
+    return enriched
+
+
+def _mfx_get_kfock_callsite_snapshots_with_descriptor_layouts(
+    snapshots: Any,
+) -> list[Any]:
+    if not isinstance(snapshots, list):
+        return []
+    enriched_snapshots: list[Any] = []
+    for snapshot in snapshots:
+        if not isinstance(snapshot, dict):
+            enriched_snapshots.append(snapshot)
+            continue
+        enriched = dict(snapshot)
+        for key in MFX_GET_KFOCK_CALLSITE_DESCRIPTOR_KEYS:
+            if key in enriched:
+                enriched[key] = _mfx_get_kfock_descriptor_with_layout(enriched[key])
+        enriched_snapshots.append(enriched)
+    return enriched_snapshots
+
+
 def probe_symbol_name(probe: str) -> str:
     if probe == "h0-wrapper":
         return H0_SYMBOL
@@ -114,6 +259,8 @@ def probe_symbol_name(probe: str) -> str:
         return ACP_GET_ACP_SYMBOL
     if probe == "mfx-get-kfock":
         return MFX_GET_KFOCK_SYMBOL
+    if probe == "mfx-get-bocorr-kmatrix":
+        return MFX_GET_BOCORR_KMATRIX_SYMBOL
     if probe == "qvszp-get-qeff":
         return QVSZP_GET_QEFF_SYMBOL
     if probe == "qvszp-cgto-update":
@@ -138,6 +285,251 @@ def probe_symbol_name(probe: str) -> str:
     }:
         return H0_SYMBOL
     raise ValueError(f"unsupported g-xTB H0 LLDB probe: {probe}")
+
+
+def parse_mfx_get_kfock_shell_scale_callsite(value: str) -> dict[str, Any]:
+    """Parse a named get_kfock shell-scale call-site breakpoint."""
+    if "=" not in value:
+        raise ValueError(
+            f"mfx get_kfock shell-scale callsite must be cluster=address, got {value!r}"
+        )
+    cluster, raw_address = value.split("=", 1)
+    cluster = cluster.strip()
+    if cluster not in MFX_GET_KFOCK_SHELL_SCALE_CLUSTERS:
+        known = ", ".join(sorted(MFX_GET_KFOCK_SHELL_SCALE_CLUSTERS))
+        raise ValueError(
+            f"unsupported get_kfock shell-scale cluster {cluster!r}; known clusters: {known}"
+        )
+    try:
+        address = int(raw_address.strip(), 0)
+    except ValueError as exc:
+        raise ValueError(
+            f"mfx get_kfock shell-scale callsite address must be an integer, got {raw_address!r}"
+        ) from exc
+    if address <= 0:
+        raise ValueError(
+            f"mfx get_kfock shell-scale callsite address must be positive, got {raw_address!r}"
+        )
+    return {"cluster": cluster, "address": address}
+
+
+def parse_mfx_get_kfock_atom_hadamard_callsite(value: str) -> dict[str, Any]:
+    """Parse a named get_kfock atom Hadamard call-site breakpoint."""
+    if "=" not in value:
+        raise ValueError(
+            f"mfx get_kfock atom Hadamard callsite must be cluster=address, got {value!r}"
+        )
+    cluster, raw_address = value.split("=", 1)
+    cluster = cluster.strip()
+    if cluster not in MFX_GET_KFOCK_ATOM_HADAMARD_CLUSTERS:
+        known = ", ".join(sorted(MFX_GET_KFOCK_ATOM_HADAMARD_CLUSTERS))
+        raise ValueError(
+            f"unsupported get_kfock atom cluster {cluster!r}; known clusters: {known}"
+        )
+    raw_callsite_address = raw_address.strip()
+    raw_after_address = None
+    if ",after=" in raw_callsite_address:
+        raw_callsite_address, raw_after_address = raw_callsite_address.split(
+            ",after=", 1
+        )
+        raw_callsite_address = raw_callsite_address.strip()
+        raw_after_address = raw_after_address.strip()
+    try:
+        address = int(raw_callsite_address, 0)
+    except ValueError as exc:
+        raise ValueError(
+            f"mfx get_kfock atom Hadamard callsite address must be an integer, got {raw_callsite_address!r}"
+        ) from exc
+    if address <= 0:
+        raise ValueError(
+            f"mfx get_kfock atom Hadamard callsite address must be positive, got {raw_callsite_address!r}"
+        )
+    result = {"cluster": cluster, "address": address}
+    if raw_after_address is not None:
+        try:
+            after_address = int(raw_after_address, 0)
+        except ValueError as exc:
+            raise ValueError(
+                "mfx get_kfock atom Hadamard after-callsite address "
+                f"must be an integer, got {raw_after_address!r}"
+            ) from exc
+        if after_address <= 0:
+            raise ValueError(
+                "mfx get_kfock atom Hadamard after-callsite address "
+                f"must be positive, got {raw_after_address!r}"
+            )
+        result["after_address"] = after_address
+    return result
+
+
+def parse_mfx_get_kfock_bo_scale_producer_snapshot(value: str) -> dict[str, Any]:
+    """Parse a named get_kfock BO scale producer snapshot breakpoint."""
+    if ":" not in value or "=" not in value:
+        raise ValueError(
+            "mfx get_kfock BO scale producer snapshot must be "
+            f"cluster:label=address, got {value!r}"
+        )
+    raw_cluster, raw_label_address = value.split(":", 1)
+    raw_label, raw_address = raw_label_address.split("=", 1)
+    cluster = raw_cluster.strip()
+    label = raw_label.strip()
+    object_slot = MFX_GET_KFOCK_BO_SCALE_PRODUCER_LABELS.get((cluster, label))
+    if object_slot is None:
+        known = ", ".join(
+            f"{known_cluster}:{known_label}"
+            for known_cluster, known_label in sorted(
+                MFX_GET_KFOCK_BO_SCALE_PRODUCER_LABELS
+            )
+        )
+        raise ValueError(
+            f"unsupported get_kfock BO scale producer {cluster}:{label}; known producers: {known}"
+        )
+    try:
+        address = int(raw_address.strip(), 0)
+    except ValueError as exc:
+        raise ValueError(
+            "mfx get_kfock BO scale producer snapshot address "
+            f"must be an integer, got {raw_address!r}"
+        ) from exc
+    if address <= 0:
+        raise ValueError(
+            "mfx get_kfock BO scale producer snapshot address "
+            f"must be positive, got {raw_address!r}"
+        )
+    return {
+        "cluster": cluster,
+        "label": label,
+        "object_slot": object_slot,
+        "address": address,
+    }
+
+
+def parse_mfx_get_kfock_onsite_hadamard_callsite(value: str) -> dict[str, Any]:
+    """Parse a named get_kfock onsite Hadamard call-site breakpoint."""
+    if "=" not in value or ":" not in value.split("=", 1)[0]:
+        raise ValueError(
+            f"mfx get_kfock onsite Hadamard callsite must be cluster:helper=address, got {value!r}"
+        )
+    raw_label, raw_address = value.split("=", 1)
+    cluster, helper = (part.strip() for part in raw_label.split(":", 1))
+    if cluster not in MFX_GET_KFOCK_ONSITE_HADAMARD_CLUSTERS:
+        known = ", ".join(sorted(MFX_GET_KFOCK_ONSITE_HADAMARD_CLUSTERS))
+        raise ValueError(
+            f"unsupported get_kfock onsite cluster {cluster!r}; known clusters: {known}"
+        )
+    if helper not in MFX_GET_KFOCK_ONSITE_HADAMARD_HELPERS:
+        known = ", ".join(sorted(MFX_GET_KFOCK_ONSITE_HADAMARD_HELPERS))
+        raise ValueError(
+            f"unsupported get_kfock onsite helper {helper!r}; known helpers: {known}"
+        )
+    raw_callsite_address = raw_address.strip()
+    raw_after_address = None
+    if ",after=" in raw_callsite_address:
+        raw_callsite_address, raw_after_address = raw_callsite_address.split(
+            ",after=", 1
+        )
+        raw_callsite_address = raw_callsite_address.strip()
+        raw_after_address = raw_after_address.strip()
+    try:
+        address = int(raw_callsite_address, 0)
+    except ValueError as exc:
+        raise ValueError(
+            f"mfx get_kfock onsite Hadamard callsite address must be an integer, got {raw_callsite_address!r}"
+        ) from exc
+    if address <= 0:
+        raise ValueError(
+            f"mfx get_kfock onsite Hadamard callsite address must be positive, got {raw_callsite_address!r}"
+        )
+    result = {"cluster": cluster, "helper": helper, "address": address}
+    if raw_after_address is not None:
+        try:
+            after_address = int(raw_after_address, 0)
+        except ValueError as exc:
+            raise ValueError(
+                "mfx get_kfock onsite Hadamard after-callsite address "
+                f"must be an integer, got {raw_after_address!r}"
+            ) from exc
+        if after_address <= 0:
+            raise ValueError(
+                "mfx get_kfock onsite Hadamard after-callsite address "
+                f"must be positive, got {raw_after_address!r}"
+            )
+        result["after_address"] = after_address
+    return result
+
+
+def _mfx_get_kfock_shell_scale_callsites_literal(
+    callsites: list[dict[str, Any]],
+) -> str:
+    entries = []
+    for callsite in callsites:
+        cluster = str(callsite["cluster"])
+        address = int(callsite["address"])
+        entries.append(f"{{'cluster': {cluster!r}, 'address': {hex(address)}}}")
+    return "[" + ", ".join(entries) + "]"
+
+
+def _mfx_get_kfock_atom_hadamard_callsites_literal(
+    callsites: list[dict[str, Any]],
+) -> str:
+    entries = []
+    for callsite in callsites:
+        cluster = str(callsite["cluster"])
+        address = int(callsite["address"])
+        fields = [
+            f"'cluster': {cluster!r}",
+            f"'address': {hex(address)}",
+        ]
+        if callsite.get("after_address") is not None:
+            fields.append(f"'after_address': {hex(int(callsite['after_address']))}")
+        entries.append("{" + ", ".join(fields) + "}")
+    return "[" + ", ".join(entries) + "]"
+
+
+def _mfx_get_kfock_bo_scale_producer_snapshots_literal(
+    snapshots: list[dict[str, Any]],
+) -> str:
+    entries = []
+    for snapshot in snapshots:
+        cluster = str(snapshot["cluster"])
+        label = str(snapshot["label"])
+        object_slot = str(
+            snapshot.get("object_slot")
+            or MFX_GET_KFOCK_BO_SCALE_PRODUCER_LABELS[(cluster, label)]
+        )
+        address = int(snapshot["address"])
+        entries.append(
+            "{"
+            + ", ".join(
+                [
+                    f"'cluster': {cluster!r}",
+                    f"'label': {label!r}",
+                    f"'object_slot': {object_slot!r}",
+                    f"'address': {hex(address)}",
+                ]
+            )
+            + "}"
+        )
+    return "[" + ", ".join(entries) + "]"
+
+
+def _mfx_get_kfock_onsite_hadamard_callsites_literal(
+    callsites: list[dict[str, Any]],
+) -> str:
+    entries = []
+    for callsite in callsites:
+        cluster = str(callsite["cluster"])
+        helper = str(callsite["helper"])
+        address = int(callsite["address"])
+        fields = [
+            f"'cluster': {cluster!r}",
+            f"'helper': {helper!r}",
+            f"'address': {hex(address)}",
+        ]
+        if callsite.get("after_address") is not None:
+            fields.append(f"'after_address': {hex(int(callsite['after_address']))}")
+        entries.append("{" + ", ".join(fields) + "}")
+    return "[" + ", ".join(entries) + "]"
 
 
 def select_h0_object_slots(
@@ -184,6 +576,2331 @@ def square_matrix_rows(values: list[float], nao: int) -> list[list[float]]:
     if len(values) < needed:
         raise ValueError(f"need at least {needed} doubles for a {nao}x{nao} matrix")
     return [values[row * nao : (row + 1) * nao] for row in range(nao)]
+
+
+def _repo_relative_path_string(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return str(Path(value).resolve().relative_to(ROOT))
+    except (OSError, ValueError):
+        return value
+
+
+def _finite_matrix_values_from_descriptor(
+    descriptor: dict[str, Any], nao: int, label: str
+) -> list[float]:
+    return _finite_values_from_descriptor(descriptor, nao * nao, label)
+
+
+def _finite_values_from_descriptor(
+    descriptor: dict[str, Any], count: int, label: str
+) -> list[float]:
+    values = descriptor.get("first_doubles")
+    if not isinstance(values, list):
+        raise ValueError(f"{label} descriptor is missing first_doubles")
+    if len(values) < count:
+        raise ValueError(
+            f"{label} descriptor needs at least {count} doubles, got {len(values)}"
+        )
+    matrix_values: list[float] = []
+    for idx, value in enumerate(values[:count]):
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"{label} descriptor value {idx} is not finite: {value!r}")
+        matrix_values.append(float(value))
+    return matrix_values
+
+
+def _finite_values_from_sequence(values: Any, count: int, label: str) -> list[float]:
+    if not isinstance(values, list) or len(values) < count:
+        actual = len(values) if isinstance(values, list) else type(values).__name__
+        raise ValueError(f"{label} needs at least {count} doubles, got {actual}")
+    finite_values: list[float] = []
+    for idx, value in enumerate(values[:count]):
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"{label} value {idx} is not finite: {value!r}")
+        finite_values.append(float(value))
+    return finite_values
+
+
+def _finite_matrix_rows_from_descriptor(
+    descriptor: dict[str, Any], nao: int, label: str
+) -> list[list[float]]:
+    matrix_values = _finite_matrix_values_from_descriptor(descriptor, nao, label)
+    return square_matrix_rows(matrix_values, nao)
+
+
+def _cache_descriptor_offset_sort_key(name: str, descriptor: Any) -> tuple[int, str]:
+    offset_hex = descriptor.get("offset_hex") if isinstance(descriptor, dict) else None
+    if isinstance(offset_hex, str):
+        try:
+            return (int(offset_hex, 0), name)
+        except ValueError:
+            pass
+    prefix = "cache_plus_"
+    if name.startswith(prefix):
+        try:
+            return (int(name.removeprefix(prefix), 0), name)
+        except ValueError:
+            pass
+    return (2**63 - 1, name)
+
+
+def _mfx_get_kfock_ao_cache_aliases(
+    cache_descriptors: dict[str, Any],
+    ao_cache_values: list[float],
+    nao: int,
+) -> list[str]:
+    aliases: list[str] = []
+    for name, descriptor in sorted(
+        cache_descriptors.items(),
+        key=lambda item: _cache_descriptor_offset_sort_key(item[0], item[1]),
+    ):
+        if not isinstance(descriptor, dict):
+            continue
+        try:
+            values = _finite_matrix_values_from_descriptor(
+                descriptor, nao, f"{name} cache-scan alias"
+            )
+        except ValueError:
+            continue
+        if values == ao_cache_values:
+            aliases.append(name)
+    return aliases
+
+
+def _mfx_get_kfock_cache_alias_base_addresses(
+    cache_descriptors: dict[str, Any],
+    aliases: list[str],
+) -> list[str]:
+    base_addresses: list[str] = []
+    for name in aliases:
+        descriptor = cache_descriptors.get(name)
+        if not isinstance(descriptor, dict):
+            continue
+        base_address = descriptor.get("base_address_hex")
+        if isinstance(base_address, str) and base_address not in base_addresses:
+            base_addresses.append(base_address)
+    return base_addresses
+
+
+def _mfx_get_kfock_cache_aliases_for_base(
+    cache_descriptors: Any,
+    base_address_hex: str,
+) -> list[str]:
+    if not isinstance(cache_descriptors, dict):
+        return []
+    aliases: list[str] = []
+    for name, descriptor in sorted(
+        cache_descriptors.items(),
+        key=lambda item: _cache_descriptor_offset_sort_key(item[0], item[1]),
+    ):
+        if not isinstance(descriptor, dict):
+            continue
+        if descriptor.get("base_address_hex") == base_address_hex:
+            aliases.append(name)
+    return aliases
+
+
+def _mfx_get_kfock_descriptor_trailing_address_hex(
+    descriptor: Any,
+) -> str | None:
+    descriptor = _mfx_get_kfock_descriptor_with_layout(descriptor)
+    if not isinstance(descriptor, dict):
+        return None
+    layout = descriptor.get("layout")
+    if not isinstance(layout, dict):
+        return None
+    trailing_words = layout.get("trailing_words")
+    if not isinstance(trailing_words, list):
+        return None
+    for word in reversed(trailing_words):
+        if not isinstance(word, int) or isinstance(word, bool):
+            continue
+        if word > 0x1000:
+            return f"0x{word:x}"
+    return None
+
+
+def _mfx_get_kfock_canonical_cache_alias(
+    preferred_alias: str,
+    entry_aliases: list[str],
+    return_aliases: list[str],
+) -> str | None:
+    if preferred_alias in return_aliases or preferred_alias in entry_aliases:
+        return preferred_alias
+    if return_aliases:
+        return return_aliases[0]
+    if entry_aliases:
+        return entry_aliases[0]
+    return None
+
+
+def _mfx_get_kfock_descriptor_matrix_rows_if_available(
+    cache_descriptors: Any,
+    descriptor_name: str | None,
+    nao: int,
+    label: str,
+) -> list[list[float]] | None:
+    if descriptor_name is None or not isinstance(cache_descriptors, dict):
+        return None
+    descriptor = cache_descriptors.get(descriptor_name)
+    if not isinstance(descriptor, dict):
+        return None
+    try:
+        return _finite_matrix_rows_from_descriptor(descriptor, nao, label)
+    except ValueError:
+        return None
+
+
+def _mfx_get_kfock_atom_callsite_snapshots_with_scale_trailing_cache_aliases(
+    selected: dict[str, Any],
+    nao: int,
+    cache_descriptor_name: str,
+) -> list[Any]:
+    snapshots = _mfx_get_kfock_callsite_snapshots_with_descriptor_layouts(
+        selected.get("atom_hadamard_callsite_snapshots")
+    )
+    cache_entry_descriptors = selected.get("cache_scan_descriptors_entry")
+    cache_return_descriptors = selected.get("cache_scan_descriptors_return")
+
+    enriched_snapshots: list[Any] = []
+    for snapshot in snapshots:
+        if not isinstance(snapshot, dict):
+            enriched_snapshots.append(snapshot)
+            continue
+        base_address_hex = _mfx_get_kfock_descriptor_trailing_address_hex(
+            snapshot.get("scale_descriptor")
+        )
+        if base_address_hex is None:
+            enriched_snapshots.append(snapshot)
+            continue
+
+        entry_aliases = _mfx_get_kfock_cache_aliases_for_base(
+            cache_entry_descriptors,
+            base_address_hex,
+        )
+        return_aliases = _mfx_get_kfock_cache_aliases_for_base(
+            cache_return_descriptors,
+            base_address_hex,
+        )
+        if not entry_aliases and not return_aliases:
+            enriched_snapshots.append(snapshot)
+            continue
+
+        canonical_alias = _mfx_get_kfock_canonical_cache_alias(
+            cache_descriptor_name,
+            entry_aliases,
+            return_aliases,
+        )
+        enriched = dict(snapshot)
+        enriched["scale_trailing_cache_base_address_hex"] = base_address_hex
+        enriched["scale_trailing_cache_entry_aliases"] = entry_aliases
+        enriched["scale_trailing_cache_return_aliases"] = return_aliases
+        if canonical_alias is not None:
+            enriched["scale_trailing_cache_descriptor_name"] = canonical_alias
+        entry_prefix = _mfx_get_kfock_descriptor_matrix_rows_if_available(
+            cache_entry_descriptors,
+            canonical_alias,
+            nao,
+            f"{canonical_alias} atom scale trailing entry alias",
+        )
+        if entry_prefix is not None:
+            enriched["scale_trailing_cache_entry_prefix"] = entry_prefix
+        return_prefix = _mfx_get_kfock_descriptor_matrix_rows_if_available(
+            cache_return_descriptors,
+            canonical_alias,
+            nao,
+            f"{canonical_alias} atom scale trailing return alias",
+        )
+        if return_prefix is not None:
+            enriched["scale_trailing_cache_return_prefix"] = return_prefix
+        enriched_snapshots.append(enriched)
+
+    return enriched_snapshots
+
+
+def _mfx_get_kfock_register_descriptors_with_layouts(
+    descriptors: Any,
+) -> dict[str, Any]:
+    if not isinstance(descriptors, dict):
+        return {}
+    return {
+        str(name): _mfx_get_kfock_descriptor_with_layout(descriptor)
+        for name, descriptor in descriptors.items()
+    }
+
+
+def _mfx_get_kfock_bo_scale_producer_snapshots(selected: dict[str, Any]) -> list[Any]:
+    snapshots = selected.get("bo_scale_producer_snapshots")
+    if not isinstance(snapshots, list):
+        return []
+
+    atom_snapshots = _mfx_get_kfock_callsite_snapshots_with_descriptor_layouts(
+        selected.get("atom_hadamard_callsite_snapshots")
+    )
+    atom_before_by_cluster = {}
+    for atom in atom_snapshots:
+        if not isinstance(atom, dict):
+            continue
+        phase = atom.get("phase", "before")
+        if phase != "before":
+            continue
+        cluster = atom.get("cluster")
+        if isinstance(cluster, str):
+            atom_before_by_cluster.setdefault(cluster, atom)
+
+    enriched_snapshots: list[Any] = []
+    for snapshot in snapshots:
+        if not isinstance(snapshot, dict):
+            enriched_snapshots.append(snapshot)
+            continue
+
+        enriched: dict[str, Any] = {}
+        for key in ("cluster", "label", "object_slot", "snapshot_address_hex"):
+            if key in snapshot:
+                enriched[key] = snapshot[key]
+
+        register_addresses_hex = snapshot.get("register_addresses_hex")
+        if isinstance(register_addresses_hex, dict):
+            enriched["register_addresses_hex"] = {
+                name: register_addresses_hex[name]
+                for name in ("x0", "x28")
+                if isinstance(register_addresses_hex.get(name), str)
+            }
+
+        register_descriptors = {
+            name: descriptor
+            for name, descriptor in _mfx_get_kfock_register_descriptors_with_layouts(
+                snapshot.get("register_descriptors")
+            ).items()
+            if name in {"x0"}
+        }
+        if register_descriptors:
+            enriched["register_descriptors"] = register_descriptors
+
+        cluster = snapshot.get("cluster")
+        label = snapshot.get("label")
+        atom = atom_before_by_cluster.get(cluster) if label == "atom_x6" else None
+        if isinstance(atom, dict):
+            if isinstance(atom.get("snapshot_address_hex"), str):
+                enriched["callsite_snapshot_address_hex"] = atom["snapshot_address_hex"]
+            if isinstance(atom.get("callsite_address_hex"), str):
+                enriched["callsite_address_hex"] = atom["callsite_address_hex"]
+            scale_register = atom.get("scale_register")
+            if isinstance(scale_register, str):
+                enriched["callsite_scale_register"] = scale_register
+                atom_register_addresses = atom.get("register_addresses_hex")
+                if isinstance(atom_register_addresses, dict) and isinstance(
+                    atom_register_addresses.get(scale_register), str
+                ):
+                    enriched["callsite_scale_address_hex"] = atom_register_addresses[
+                        scale_register
+                    ]
+            if "scale_descriptor" in atom:
+                enriched["callsite_scale_descriptor"] = (
+                    _mfx_get_kfock_descriptor_with_layout(atom["scale_descriptor"])
+                )
+
+        enriched_snapshots.append(enriched)
+
+    return enriched_snapshots
+
+
+def _mfx_get_kfock_cache_scan_delta_values(
+    selected: dict[str, Any],
+    cache_descriptor_name: str,
+    nao: int,
+) -> list[float]:
+    deltas = selected.get("cache_scan_descriptor_deltas")
+    if not isinstance(deltas, dict):
+        raise ValueError("mfx get_kfock call is missing cache_scan_descriptor_deltas")
+    values = deltas.get(cache_descriptor_name)
+    if not isinstance(values, list):
+        raise ValueError(
+            f"mfx get_kfock call is missing {cache_descriptor_name} cache-scan delta"
+        )
+
+    needed = nao * nao
+    if len(values) < needed:
+        raise ValueError(
+            f"{cache_descriptor_name} cache-scan delta needs at least {needed} doubles, got {len(values)}"
+        )
+    matrix_values: list[float] = []
+    for idx, value in enumerate(values[:needed]):
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(
+                f"{cache_descriptor_name} cache-scan delta value {idx} is not finite: {value!r}"
+            )
+        matrix_values.append(float(value))
+    return matrix_values
+
+
+def _mfx_get_kfock_require_zero_cache_scan_delta(
+    selected: dict[str, Any],
+    cache_descriptor_name: str,
+    nao: int,
+) -> None:
+    delta_values = _mfx_get_kfock_cache_scan_delta_values(
+        selected,
+        cache_descriptor_name,
+        nao,
+    )
+    for idx, value in enumerate(delta_values):
+        if value != 0.0:
+            raise ValueError(
+                f"{cache_descriptor_name} cache-scan delta value {idx} "
+                f"must be zero for an unchanged source candidate, got {value!r}"
+            )
+
+
+def _mfx_get_kfock_has_zero_cache_scan_delta(
+    selected: dict[str, Any],
+    cache_descriptor_name: str,
+    nao: int,
+) -> bool:
+    try:
+        delta_values = _mfx_get_kfock_cache_scan_delta_values(
+            selected,
+            cache_descriptor_name,
+            nao,
+        )
+    except ValueError:
+        return False
+    return all(value == 0.0 for value in delta_values)
+
+
+def _mfx_get_kfock_square_prefix_dimension_from_descriptor(
+    descriptor: dict[str, Any],
+    nao: int,
+) -> int | None:
+    values = descriptor.get("first_doubles")
+    if not isinstance(values, list):
+        return None
+    extent_candidates = descriptor.get("extent_candidates")
+    if not isinstance(extent_candidates, list):
+        return None
+
+    dimensions = sorted(
+        {
+            int(value)
+            for value in extent_candidates
+            if isinstance(value, int) and 1 < int(value) < nao
+        },
+        reverse=True,
+    )
+    for dimension in dimensions:
+        needed = dimension * dimension
+        if len(values) < needed:
+            continue
+        prefix = values[:needed]
+        if not all(
+            isinstance(value, (int, float)) and math.isfinite(float(value))
+            for value in prefix
+        ):
+            continue
+        max_abs = max((abs(float(value)) for value in prefix), default=0.0)
+        if max_abs == 0.0 or max_abs > MFX_GET_KFOCK_STABLE_PREFIX_MAX_ABS:
+            continue
+        return dimension
+    return None
+
+
+def _mfx_get_kfock_has_zero_square_prefix_delta(
+    selected: dict[str, Any],
+    cache_descriptor_name: str,
+    needed: int,
+) -> bool:
+    deltas = selected.get("cache_scan_descriptor_deltas")
+    if not isinstance(deltas, dict):
+        return False
+    values = deltas.get(cache_descriptor_name)
+    if not isinstance(values, list) or len(values) < needed:
+        return False
+    for value in values[:needed]:
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            return False
+        if float(value) != 0.0:
+            return False
+    return True
+
+
+def _mfx_get_kfock_square_prefix_values_from_descriptor(
+    descriptor: dict[str, Any],
+    dimension: int,
+    label: str,
+) -> list[float]:
+    values = descriptor.get("first_doubles")
+    if not isinstance(values, list):
+        raise ValueError(f"{label} descriptor is missing first_doubles")
+    needed = dimension * dimension
+    if len(values) < needed:
+        raise ValueError(
+            f"{label} descriptor needs at least {needed} doubles for a {dimension}x{dimension} prefix"
+        )
+    prefix: list[float] = []
+    for idx, value in enumerate(values[:needed]):
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"{label} prefix value {idx} is not finite: {value!r}")
+        prefix.append(float(value))
+    return prefix
+
+
+def _mfx_get_kfock_unchanged_nonzero_base_groups(
+    selected: dict[str, Any],
+    cache_descriptors: dict[str, Any],
+    cache_entry_descriptors: dict[str, Any],
+    nao: int,
+) -> list[dict[str, Any]]:
+    needed = nao * nao
+    groups: list[dict[str, Any]] = []
+    group_values_by_base: dict[str, list[float]] = {}
+
+    def descriptor_start_metadata(descriptor: dict[str, Any]) -> dict[str, Any]:
+        if descriptor.get("base_word_index") != 0:
+            return {
+                "descriptor_start_alias": None,
+                "descriptor_start_header_words": None,
+                "descriptor_start_extent_candidates": None,
+                "descriptor_start_layout": None,
+            }
+        header_words = (
+            descriptor.get("header_words")
+            if isinstance(descriptor.get("header_words"), list)
+            else None
+        )
+        return {
+            "descriptor_start_header_words": header_words,
+            "descriptor_start_extent_candidates": (
+                descriptor.get("extent_candidates")
+                if isinstance(descriptor.get("extent_candidates"), list)
+                else None
+            ),
+            "descriptor_start_layout": (
+                _mfx_get_kfock_descriptor_layout_from_header_words(header_words)
+                if header_words is not None
+                else None
+            ),
+        }
+
+    for name, descriptor in sorted(
+        cache_descriptors.items(),
+        key=lambda item: _cache_descriptor_offset_sort_key(item[0], item[1]),
+    ):
+        if not isinstance(descriptor, dict):
+            continue
+        base_address = descriptor.get("base_address_hex")
+        if not isinstance(base_address, str):
+            continue
+        try:
+            values = _finite_matrix_values_from_descriptor(
+                descriptor,
+                nao,
+                f"{name} unchanged cache-scan base group candidate",
+            )
+        except ValueError:
+            continue
+        max_abs = max((abs(value) for value in values[:needed]), default=0.0)
+        if max_abs == 0.0 or max_abs > MFX_GET_KFOCK_STABLE_PREFIX_MAX_ABS:
+            continue
+
+        entry_descriptor = cache_entry_descriptors.get(name)
+        if not isinstance(entry_descriptor, dict):
+            continue
+        try:
+            entry_values = _finite_matrix_values_from_descriptor(
+                entry_descriptor,
+                nao,
+                f"entry {name} unchanged cache-scan base group candidate",
+            )
+        except ValueError:
+            continue
+        if entry_values != values:
+            continue
+        if not _mfx_get_kfock_has_zero_cache_scan_delta(selected, name, nao):
+            continue
+
+        if base_address not in group_values_by_base:
+            group_values_by_base[base_address] = values
+            start_metadata = descriptor_start_metadata(descriptor)
+            if descriptor.get("base_word_index") == 0:
+                start_metadata["descriptor_start_alias"] = name
+            groups.append(
+                {
+                    "base_address": base_address,
+                    "aliases": [name],
+                    "base_prefix": square_matrix_rows(values, nao),
+                    **start_metadata,
+                    "max_abs": max_abs,
+                }
+            )
+            continue
+
+        if group_values_by_base[base_address] != values:
+            continue
+        for group in groups:
+            if group["base_address"] == base_address:
+                group["aliases"].append(name)
+                if descriptor.get("base_word_index") == 0:
+                    group["descriptor_start_alias"] = name
+                    start_metadata = descriptor_start_metadata(descriptor)
+                    group["descriptor_start_header_words"] = start_metadata[
+                        "descriptor_start_header_words"
+                    ]
+                    group["descriptor_start_extent_candidates"] = start_metadata[
+                        "descriptor_start_extent_candidates"
+                    ]
+                    group["descriptor_start_layout"] = start_metadata[
+                        "descriptor_start_layout"
+                    ]
+                group["max_abs"] = max(float(group["max_abs"]), max_abs)
+                break
+
+    return [group for group in groups if len(group["aliases"]) >= 2]
+
+
+def _mfx_get_kfock_unchanged_nonzero_square_prefix_base_groups(
+    selected: dict[str, Any],
+    cache_descriptors: dict[str, Any],
+    cache_entry_descriptors: dict[str, Any],
+    nao: int,
+    *,
+    excluded_base_addresses: set[str],
+) -> list[dict[str, Any]]:
+    groups: list[dict[str, Any]] = []
+    prefix_by_base: dict[str, tuple[int, list[float]]] = {}
+
+    for name, descriptor in sorted(
+        cache_descriptors.items(),
+        key=lambda item: _cache_descriptor_offset_sort_key(item[0], item[1]),
+    ):
+        if not isinstance(descriptor, dict):
+            continue
+        if descriptor.get("base_word_index") != 0:
+            continue
+        base_address = descriptor.get("base_address_hex")
+        if not isinstance(base_address, str) or base_address in excluded_base_addresses:
+            continue
+        header_words = (
+            descriptor.get("header_words")
+            if isinstance(descriptor.get("header_words"), list)
+            else None
+        )
+        descriptor_start_layout = (
+            _mfx_get_kfock_descriptor_layout_from_header_words(header_words)
+            if header_words is not None
+            else None
+        )
+        if not _mfx_get_kfock_is_sane_numeric_descriptor_layout(
+            descriptor_start_layout
+        ):
+            continue
+        dimension = _mfx_get_kfock_square_prefix_dimension_from_descriptor(
+            descriptor,
+            nao,
+        )
+        if dimension is None:
+            continue
+        needed = dimension * dimension
+        if not _mfx_get_kfock_has_zero_square_prefix_delta(selected, name, needed):
+            continue
+
+        entry_descriptor = cache_entry_descriptors.get(name)
+        if not isinstance(entry_descriptor, dict):
+            continue
+        try:
+            values = _mfx_get_kfock_square_prefix_values_from_descriptor(
+                descriptor,
+                dimension,
+                f"{name} unchanged square-prefix source",
+            )
+            entry_values = _mfx_get_kfock_square_prefix_values_from_descriptor(
+                entry_descriptor,
+                dimension,
+                f"entry {name} unchanged square-prefix source",
+            )
+        except ValueError:
+            continue
+        if entry_values != values:
+            continue
+
+        group = {
+            "base_address": base_address,
+            "aliases": [],
+            "descriptor_start_alias": name,
+            "descriptor_start_header_words": header_words,
+            "descriptor_start_extent_candidates": (
+                descriptor.get("extent_candidates")
+                if isinstance(descriptor.get("extent_candidates"), list)
+                else None
+            ),
+            "descriptor_start_layout": descriptor_start_layout,
+            "square_dimension": dimension,
+            "square_prefix": square_matrix_rows(values, dimension),
+            "max_abs": max((abs(value) for value in values), default=0.0),
+        }
+        groups.append(group)
+        prefix_by_base[base_address] = (dimension, values)
+
+    for group in groups:
+        base_address = group["base_address"]
+        dimension, values = prefix_by_base[base_address]
+        needed = dimension * dimension
+        for name, descriptor in sorted(
+            cache_descriptors.items(),
+            key=lambda item: _cache_descriptor_offset_sort_key(item[0], item[1]),
+        ):
+            if not isinstance(descriptor, dict):
+                continue
+            if descriptor.get("base_address_hex") != base_address:
+                continue
+            if not _mfx_get_kfock_has_zero_square_prefix_delta(selected, name, needed):
+                continue
+            entry_descriptor = cache_entry_descriptors.get(name)
+            if not isinstance(entry_descriptor, dict):
+                continue
+            try:
+                alias_values = _mfx_get_kfock_square_prefix_values_from_descriptor(
+                    descriptor,
+                    dimension,
+                    f"{name} unchanged square-prefix alias",
+                )
+                entry_values = _mfx_get_kfock_square_prefix_values_from_descriptor(
+                    entry_descriptor,
+                    dimension,
+                    f"entry {name} unchanged square-prefix alias",
+                )
+            except ValueError:
+                continue
+            if alias_values == values and entry_values == values:
+                group["aliases"].append(name)
+
+    return [group for group in groups if len(group["aliases"]) >= 2]
+
+
+def _mfx_get_kfock_current_source_candidate_values(
+    selected: dict[str, Any],
+    cache_descriptors: dict[str, Any],
+    cache_entry_descriptors: dict[str, Any],
+    nao: int,
+) -> list[float]:
+    descriptor_name = MFX_GET_KFOCK_CURRENT_SOURCE_CANDIDATE_DESCRIPTOR
+    descriptor = cache_descriptors.get(descriptor_name)
+    if not isinstance(descriptor, dict):
+        raise ValueError(
+            f"mfx get_kfock call is missing {descriptor_name} current-source candidate"
+        )
+    entry_descriptor = cache_entry_descriptors.get(descriptor_name)
+    if not isinstance(entry_descriptor, dict):
+        raise ValueError(
+            f"mfx get_kfock call is missing entry {descriptor_name} current-source candidate"
+        )
+
+    values = _finite_matrix_values_from_descriptor(
+        descriptor,
+        nao,
+        f"{descriptor_name} current-source candidate",
+    )
+    entry_values = _finite_matrix_values_from_descriptor(
+        entry_descriptor,
+        nao,
+        f"entry {descriptor_name} current-source candidate",
+    )
+    if entry_values != values:
+        raise ValueError(
+            f"{descriptor_name} current-source candidate changed between get_kfock entry and return"
+        )
+    if max((abs(value) for value in values), default=0.0) == 0.0:
+        raise ValueError(f"{descriptor_name} current-source candidate must be nonzero")
+    _mfx_get_kfock_require_zero_cache_scan_delta(selected, descriptor_name, nao)
+    return values
+
+
+def _mfx_get_kfock_current_source_candidate_aliases(
+    selected: dict[str, Any],
+    cache_descriptors: dict[str, Any],
+    cache_entry_descriptors: dict[str, Any],
+    candidate_values: list[float],
+    nao: int,
+) -> list[str]:
+    aliases: list[str] = []
+    for name in MFX_GET_KFOCK_CURRENT_SOURCE_CANDIDATE_ALIASES:
+        descriptor = cache_descriptors.get(name)
+        if not isinstance(descriptor, dict):
+            raise ValueError(f"mfx get_kfock call is missing {name} current-source alias")
+        values = _finite_matrix_values_from_descriptor(
+            descriptor,
+            nao,
+            f"{name} current-source candidate alias",
+        )
+        if values != candidate_values:
+            raise ValueError(
+                f"{name} current-source alias does not match "
+                f"{MFX_GET_KFOCK_CURRENT_SOURCE_CANDIDATE_DESCRIPTOR}"
+            )
+
+        entry_descriptor = cache_entry_descriptors.get(name)
+        if not isinstance(entry_descriptor, dict):
+            raise ValueError(f"mfx get_kfock call is missing entry {name} current-source alias")
+        entry_values = _finite_matrix_values_from_descriptor(
+            entry_descriptor,
+            nao,
+            f"entry {name} current-source candidate alias",
+        )
+        if entry_values != candidate_values:
+            raise ValueError(f"entry {name} current-source alias does not match return state")
+        _mfx_get_kfock_require_zero_cache_scan_delta(selected, name, nao)
+        aliases.append(name)
+    return aliases
+
+
+def _mfx_get_kfock_working_ao_fock_delta_stack_descriptor(
+    selected: dict[str, Any],
+    working_values: list[float],
+) -> dict[str, Any] | None:
+    stack_descriptors = selected.get("stack_descriptors_return")
+    if not isinstance(stack_descriptors, dict):
+        return None
+    if not working_values:
+        return None
+    needed = len(working_values)
+    for name, descriptor in sorted(stack_descriptors.items()):
+        if not isinstance(descriptor, dict):
+            continue
+        values = descriptor.get("first_doubles")
+        if not isinstance(values, list) or len(values) < needed:
+            continue
+        for offset in range(0, len(values) - needed + 1):
+            if values[offset : offset + needed] == working_values:
+                result: dict[str, Any] = {
+                    "name": name,
+                    "value_offset": offset,
+                }
+                base_address = descriptor.get("base_address_hex")
+                if isinstance(base_address, str):
+                    result["base_address_hex"] = base_address
+                header_words = descriptor.get("header_words")
+                if isinstance(header_words, list):
+                    result["header_words"] = header_words
+                    result["layout"] = _mfx_get_kfock_descriptor_layout_from_header_words(
+                        header_words
+                    )
+                extent_candidates = descriptor.get("extent_candidates")
+                if isinstance(extent_candidates, list):
+                    result["extent_candidates"] = extent_candidates
+                return result
+    return None
+
+
+def _mfx_get_kfock_working_ao_fock_delta_stack_window_delta_values(
+    selected: dict[str, Any],
+    stack_descriptor: dict[str, Any] | None,
+    nao: int,
+) -> list[float]:
+    if stack_descriptor is None:
+        raise ValueError("working AO-Fock delta is missing an owning stack descriptor")
+    name = stack_descriptor.get("name")
+    if not isinstance(name, str):
+        raise ValueError("working AO-Fock stack descriptor is missing a string name")
+    value_offset = stack_descriptor.get("value_offset")
+    if not isinstance(value_offset, int) or value_offset < 0:
+        raise ValueError(
+            "working AO-Fock stack descriptor is missing a non-negative value_offset"
+        )
+
+    stack_descriptor_deltas = selected.get("stack_descriptor_deltas")
+    if not isinstance(stack_descriptor_deltas, dict):
+        raise ValueError("mfx get_kfock call is missing stack_descriptor_deltas")
+    values = stack_descriptor_deltas.get(name)
+    if not isinstance(values, list):
+        raise ValueError(f"mfx get_kfock call is missing {name} stack descriptor delta")
+
+    needed = nao * nao
+    if value_offset + needed > len(values):
+        raise ValueError(
+            f"{name} stack descriptor delta needs {needed} doubles from offset "
+            f"{value_offset}, got {len(values)} total"
+        )
+
+    window_values: list[float] = []
+    for idx, value in enumerate(values[value_offset : value_offset + needed]):
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(
+                f"{name} stack descriptor delta value {value_offset + idx} "
+                f"is not finite: {value!r}"
+            )
+        window_values.append(float(value))
+    return window_values
+
+
+def _mfx_get_kfock_nonzero_delta_descriptors(
+    selected: dict[str, Any],
+    cache_descriptors: dict[str, Any],
+    nao: int,
+) -> list[str]:
+    deltas = selected.get("cache_scan_descriptor_deltas")
+    if not isinstance(deltas, dict):
+        return []
+    needed = nao * nao
+    names: list[str] = []
+    for name, values in sorted(
+        deltas.items(),
+        key=lambda item: _cache_descriptor_offset_sort_key(
+            item[0], cache_descriptors.get(item[0])
+        ),
+    ):
+        if not isinstance(values, list) or len(values) < needed:
+            continue
+        max_abs = 0.0
+        valid = True
+        for value in values[:needed]:
+            if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                valid = False
+                break
+            max_abs = max(max_abs, abs(float(value)))
+        if valid and max_abs > 0.0:
+            names.append(name)
+    return names
+
+
+def _mfx_get_kfock_exact_matrix_matches(
+    selected: dict[str, Any],
+    target_values: list[float],
+    section_names: list[str],
+) -> list[dict[str, Any]]:
+    if not target_values:
+        return []
+    needed = len(target_values)
+    matches: list[dict[str, Any]] = []
+
+    for section in section_names:
+        records = selected.get(section)
+        if not isinstance(records, dict):
+            continue
+        for name, record in sorted(
+            records.items(),
+            key=lambda item: _cache_descriptor_offset_sort_key(
+                item[0], item[1] if isinstance(item[1], dict) else None
+            ),
+        ):
+            if isinstance(record, dict):
+                values = record.get("first_doubles")
+            else:
+                values = record
+            if not isinstance(values, list) or len(values) < needed:
+                continue
+            for offset in range(0, len(values) - needed + 1):
+                if values[offset : offset + needed] == target_values:
+                    matches.append(
+                        {
+                            "section": section,
+                            "name": name,
+                            "value_offset": offset,
+                        }
+                    )
+    return matches
+
+
+def _mfx_get_kfock_internal_cache_snapshot_delta_values(
+    snapshot: dict[str, Any],
+    cache_descriptor_name: str,
+    nao: int,
+) -> list[float] | None:
+    deltas = snapshot.get("cache_scan_descriptor_deltas_from_entry")
+    if not isinstance(deltas, dict):
+        return None
+    values = deltas.get(cache_descriptor_name)
+    if not isinstance(values, list):
+        return None
+    needed = nao * nao
+    if len(values) < needed:
+        return None
+    matrix_values: list[float] = []
+    for value in values[:needed]:
+        if not isinstance(value, (int, float)) or not math.isfinite(value):
+            return None
+        matrix_values.append(float(value))
+    return matrix_values
+
+
+def _mfx_get_kfock_internal_snapshot_metadata(
+    snapshot: dict[str, Any],
+    snapshot_index: int,
+    cache_descriptor_name: str,
+) -> dict[str, Any]:
+    return {
+        "snapshot_index": snapshot_index,
+        "snapshot_address_hex": snapshot.get("snapshot_address_hex"),
+        "cache_descriptor_name": cache_descriptor_name,
+        "section": "cache_scan_descriptor_deltas_from_entry",
+    }
+
+
+def _mfx_get_kfock_final_symmetrization_snapshots(
+    selected: dict[str, Any],
+    cache_descriptor_name: str,
+    final_cache_values: list[float],
+    nao: int,
+) -> dict[str, Any] | None:
+    snapshots = selected.get("internal_snapshots")
+    if not isinstance(snapshots, list):
+        return None
+
+    usable: list[tuple[int, dict[str, Any], list[float]]] = []
+    for snapshot_index, snapshot in enumerate(snapshots):
+        if not isinstance(snapshot, dict):
+            continue
+        values = _mfx_get_kfock_internal_cache_snapshot_delta_values(
+            snapshot,
+            cache_descriptor_name,
+            nao,
+        )
+        if values is None:
+            continue
+        usable.append((snapshot_index, snapshot, values))
+
+    post_position = None
+    for position, (_, _, values) in enumerate(usable):
+        if values == final_cache_values:
+            post_position = position
+            break
+    if post_position is None or post_position == 0:
+        return None
+
+    pre_index, pre_snapshot, pre_values = usable[post_position - 1]
+    post_index, post_snapshot, post_values = usable[post_position]
+    return {
+        "pre_values": pre_values,
+        "post_values": post_values,
+        "pre_snapshot": _mfx_get_kfock_internal_snapshot_metadata(
+            pre_snapshot,
+            pre_index,
+            cache_descriptor_name,
+        ),
+        "post_snapshot": _mfx_get_kfock_internal_snapshot_metadata(
+            post_snapshot,
+            post_index,
+            cache_descriptor_name,
+        ),
+    }
+
+
+def _mfx_get_kfock_post_cluster3_loop_snapshots(
+    selected: dict[str, Any],
+    cache_descriptor_name: str,
+    nao: int,
+) -> list[dict[str, Any]]:
+    snapshots = selected.get("internal_snapshots")
+    if not isinstance(snapshots, list):
+        return []
+
+    records: list[dict[str, Any]] = []
+    for snapshot_index, snapshot in enumerate(snapshots):
+        if not isinstance(snapshot, dict):
+            continue
+        snapshot_address = snapshot.get("snapshot_address_hex")
+        if not isinstance(snapshot_address, str):
+            continue
+        if snapshot_address.lower() not in MFX_GET_KFOCK_POST_CLUSTER3_LOOP_SNAPSHOT_ADDRESSES:
+            continue
+        values = _mfx_get_kfock_internal_cache_snapshot_delta_values(
+            snapshot,
+            cache_descriptor_name,
+            nao,
+        )
+        if values is None:
+            continue
+        record = _mfx_get_kfock_internal_snapshot_metadata(
+            snapshot,
+            snapshot_index,
+            cache_descriptor_name,
+        )
+        record["ao_fock_cache_delta"] = square_matrix_rows(values, nao)
+        records.append(record)
+    return records
+
+
+def _float_from_u64_word(word: Any, label: str) -> float:
+    if not isinstance(word, int) or word < 0 or word > 0xFFFF_FFFF_FFFF_FFFF:
+        raise ValueError(f"{label} must be a u64 word, got {word!r}")
+    value = struct.unpack("<d", word.to_bytes(8, "little", signed=False))[0]
+    if not math.isfinite(value):
+        raise ValueError(f"{label} decoded to non-finite float {value!r}")
+    return float(value)
+
+
+def _finite_values_from_header_words(
+    header_words: Any,
+    count: int,
+    label: str,
+) -> list[float]:
+    if not isinstance(header_words, list) or len(header_words) < count:
+        actual = len(header_words) if isinstance(header_words, list) else type(header_words).__name__
+        raise ValueError(f"{label} needs at least {count} header words, got {actual}")
+    return [
+        _float_from_u64_word(word, f"{label} word {index}")
+        for index, word in enumerate(header_words[:count])
+    ]
+
+
+def _mfx_get_kfock_stack_slot_value(
+    snapshot: dict[str, Any],
+    slot_name: str,
+    label: str,
+) -> tuple[int, str]:
+    stack_values = snapshot.get("stack_values")
+    if not isinstance(stack_values, dict):
+        raise ValueError(f"{label} snapshot is missing stack_values")
+    slot = stack_values.get(slot_name)
+    if not isinstance(slot, dict):
+        raise ValueError(f"{label} snapshot is missing stack slot {slot_name}")
+    value = slot.get("value")
+    if not isinstance(value, int) or value < 0:
+        raise ValueError(f"{label} stack slot {slot_name} value is invalid: {value!r}")
+    value_hex = slot.get("value_hex")
+    if not isinstance(value_hex, str):
+        value_hex = hex(value)
+    return value, value_hex
+
+
+def _mfx_get_kfock_stack_slot_header_words(
+    snapshot: dict[str, Any],
+    slot_name: str,
+    label: str,
+) -> list[Any]:
+    stack_descriptors = snapshot.get("stack_descriptors")
+    if not isinstance(stack_descriptors, dict):
+        raise ValueError(f"{label} snapshot is missing stack_descriptors")
+    slot_descriptor = stack_descriptors.get(slot_name)
+    if not isinstance(slot_descriptor, dict):
+        raise ValueError(f"{label} snapshot is missing stack descriptor {slot_name}")
+    header_words = slot_descriptor.get("header_words")
+    if not isinstance(header_words, list):
+        raise ValueError(f"{label} stack descriptor {slot_name} is missing header_words")
+    return header_words
+
+
+def _mfx_get_kfock_frame_stack_slot_name(
+    snapshot: dict[str, Any],
+    frame_offset: int,
+    label: str,
+) -> str | None:
+    register_values = snapshot.get("register_values")
+    if not isinstance(register_values, dict):
+        return None
+    fp_record = register_values.get("fp")
+    sp_record = register_values.get("sp")
+    if not isinstance(fp_record, dict) or not isinstance(sp_record, dict):
+        return None
+    fp = fp_record.get("value")
+    sp = sp_record.get("value")
+    if not isinstance(fp, int) or not isinstance(sp, int) or fp < sp:
+        raise ValueError(f"{label} has invalid fp/sp register values")
+    stack_offset = frame_offset + (fp - sp)
+    if stack_offset < 0 or stack_offset % 8 != 0:
+        raise ValueError(
+            f"{label} frame offset {frame_offset:#x} maps to invalid stack offset {stack_offset:#x}"
+        )
+    return f"sp_plus_{stack_offset:#x}"
+
+
+def _mfx_get_kfock_frame_slot_value(
+    snapshot: dict[str, Any],
+    frame_offset: int,
+    label: str,
+) -> tuple[int, str, str] | None:
+    slot_name = _mfx_get_kfock_frame_stack_slot_name(snapshot, frame_offset, label)
+    if slot_name is None:
+        return None
+    value, value_hex = _mfx_get_kfock_stack_slot_value(snapshot, slot_name, label)
+    return value, value_hex, slot_name
+
+
+def _mfx_get_kfock_frame_slot_raw_matrix(
+    snapshot: dict[str, Any],
+    frame_offset: int,
+    nao: int,
+    label: str,
+) -> tuple[str, list[float]] | None:
+    slot_name = _mfx_get_kfock_frame_stack_slot_name(snapshot, frame_offset, label)
+    if slot_name is None:
+        return None
+    header_words = _mfx_get_kfock_stack_slot_header_words(snapshot, slot_name, label)
+    return (
+        slot_name,
+        _finite_values_from_header_words(header_words, nao * nao, label),
+    )
+
+
+def _mfx_get_kfock_line1582_source_setup_producer(
+    snapshot: dict[str, Any],
+    source_vector: list[float],
+    nao: int,
+    label: str,
+) -> dict[str, Any] | None:
+    source_base = _mfx_get_kfock_frame_slot_value(snapshot, 0x360, label)
+    source_offset = _mfx_get_kfock_frame_slot_value(snapshot, 0x368, label)
+    source_stride = _mfx_get_kfock_frame_slot_value(snapshot, 0x3A0, label)
+    target_base = _mfx_get_kfock_frame_slot_value(snapshot, 0x2E0, label)
+    target_offset = _mfx_get_kfock_frame_slot_value(snapshot, 0x2E8, label)
+    raw_matrix = _mfx_get_kfock_frame_slot_raw_matrix(snapshot, 0x360, nao, label)
+    if (
+        source_base is None
+        or source_offset is None
+        or source_stride is None
+        or target_base is None
+        or target_offset is None
+        or raw_matrix is None
+    ):
+        return None
+
+    source_stride_value = source_stride[0]
+    if source_stride_value <= 0:
+        raise ValueError(f"{label} source stride must be positive, got {source_stride_value}")
+    start = _signed_i64_from_u64(source_offset[0]) + int(source_stride_value) + 1
+    step = int(source_stride_value) + 1
+    matrix_values = raw_matrix[1]
+    selected_offsets = [start + index * step for index in range(nao)]
+    if any(offset < 0 or offset >= len(matrix_values) for offset in selected_offsets):
+        raise ValueError(
+            f"{label} producer offsets {selected_offsets!r} exceed matrix payload length "
+            f"{len(matrix_values)}"
+        )
+    selected = [matrix_values[int(offset)] for offset in selected_offsets]
+    for index, (actual, expected) in enumerate(zip(selected, source_vector)):
+        if actual != expected:
+            raise ValueError(
+                f"{label} producer-selected source slot {index}={actual!r} "
+                f"does not match x7 source {expected!r}"
+            )
+
+    return {
+        "producer_kind": "raw_matrix_diagonal_copy",
+        "producer_source_frame_slot": "fp_plus_0x360",
+        "producer_source_stack_slot": raw_matrix[0],
+        "producer_source_base_address_hex": source_base[1],
+        "producer_source_offset": _signed_i64_from_u64(source_offset[0]),
+        "producer_source_stride": source_stride_value,
+        "producer_target_frame_slot": "fp_plus_0x2e0",
+        "producer_target_stack_slot": target_base[2],
+        "producer_target_base_address_hex": target_base[1],
+        "producer_target_offset": _signed_i64_from_u64(target_offset[0]),
+        "producer_selected_offsets": selected_offsets,
+        "producer_matrix": square_matrix_rows(matrix_values, nao),
+        "source_vector_from_producer": selected,
+    }
+
+
+def _mfx_get_kfock_line2505_source_setup_producer(
+    snapshot: dict[str, Any],
+    source_vector: list[float],
+    nao: int,
+    label: str,
+) -> dict[str, Any] | None:
+    source_base = _mfx_get_kfock_frame_slot_value(snapshot, 0xC0, label)
+    target_base = _mfx_get_kfock_frame_slot_value(snapshot, 0x320, label)
+    raw_matrix = _mfx_get_kfock_frame_slot_raw_matrix(snapshot, 0xC0, nao, label)
+    if source_base is None or target_base is None or raw_matrix is None:
+        return None
+
+    matrix_values = raw_matrix[1]
+    column_sums = [
+        sum(matrix_values[row * nao + column] for row in range(nao))
+        for column in range(nao)
+    ]
+    for index, (actual, expected) in enumerate(zip(column_sums, source_vector)):
+        if not math.isclose(actual, expected, rel_tol=1.0e-14, abs_tol=1.0e-14):
+            raise ValueError(
+                f"{label} producer column sum {index}={actual!r} "
+                f"does not match x7 source {expected!r}"
+            )
+
+    return {
+        "producer_kind": "raw_matrix_column_sum",
+        "producer_source_frame_slot": "fp_plus_0xc0",
+        "producer_source_stack_slot": raw_matrix[0],
+        "producer_source_base_address_hex": source_base[1],
+        "producer_target_frame_slot": "fp_plus_0x320",
+        "producer_target_stack_slot": target_base[2],
+        "producer_target_base_address_hex": target_base[1],
+        "producer_matrix": square_matrix_rows(matrix_values, nao),
+        "source_vector_from_producer": column_sums,
+    }
+
+
+def _mfx_get_kfock_source_setup_producer(
+    snapshot: dict[str, Any],
+    source_line: int,
+    source_vector: list[float],
+    nao: int,
+    label: str,
+) -> dict[str, Any] | None:
+    if source_line == 1582:
+        return _mfx_get_kfock_line1582_source_setup_producer(
+            snapshot,
+            source_vector,
+            nao,
+            label,
+        )
+    if source_line == 2505:
+        return _mfx_get_kfock_line2505_source_setup_producer(
+            snapshot,
+            source_vector,
+            nao,
+            label,
+        )
+    return None
+
+
+def _mfx_get_kfock_source_setup_callsite_snapshots(
+    selected: dict[str, Any],
+    nao: int,
+) -> list[dict[str, Any]]:
+    snapshots = selected.get("internal_snapshots")
+    if not isinstance(snapshots, list):
+        return []
+
+    records: list[dict[str, Any]] = []
+    target_stack_slot = "sp_plus_0x0"
+    target_count_slot = "sp_plus_0x8"
+    for snapshot_index, snapshot in enumerate(snapshots[:-1]):
+        if not isinstance(snapshot, dict):
+            continue
+        snapshot_address = str(snapshot.get("snapshot_address_hex")).lower()
+        callsite = next(
+            (
+                item
+                for item in MFX_GET_KFOCK_SOURCE_SETUP_CALLSITES
+                if item["callsite_address_hex"] == snapshot_address
+            ),
+            None,
+        )
+        if callsite is None:
+            continue
+        after_snapshot = snapshots[snapshot_index + 1]
+        if not isinstance(after_snapshot, dict):
+            continue
+        after_address = str(after_snapshot.get("snapshot_address_hex")).lower()
+        expected_after_address = str(callsite["after_snapshot_address_hex"])
+        if after_address != expected_after_address:
+            continue
+
+        label = (
+            f"get_kfock line {callsite['source_line']} "
+            f"{callsite['source_stack_name']} -> {callsite['target_stack_name']}"
+        )
+        register_descriptors = snapshot.get("register_descriptors")
+        if not isinstance(register_descriptors, dict):
+            raise ValueError(f"{label} snapshot is missing register_descriptors")
+        source_descriptor = register_descriptors.get("x7")
+        if not isinstance(source_descriptor, dict):
+            raise ValueError(f"{label} snapshot is missing x7 source descriptor")
+        source_base_address_hex = source_descriptor.get("base_address_hex")
+        if not isinstance(source_base_address_hex, str):
+            raise ValueError(f"{label} x7 source descriptor is missing base_address_hex")
+        source_vector = _finite_values_from_descriptor(
+            source_descriptor,
+            nao,
+            f"{label} x7 source",
+        )
+
+        target_pointer, target_base_address_hex = _mfx_get_kfock_stack_slot_value(
+            snapshot,
+            target_stack_slot,
+            label,
+        )
+        after_target_pointer, after_target_base_address_hex = (
+            _mfx_get_kfock_stack_slot_value(
+                after_snapshot,
+                target_stack_slot,
+                f"{label} after",
+            )
+        )
+        if after_target_pointer != target_pointer:
+            raise ValueError(
+                f"{label} target pointer changed from {target_base_address_hex} "
+                f"to {after_target_base_address_hex}"
+            )
+        target_value_count, _target_value_count_hex = _mfx_get_kfock_stack_slot_value(
+            snapshot,
+            target_count_slot,
+            label,
+        )
+        after_target_value_count, _after_target_value_count_hex = (
+            _mfx_get_kfock_stack_slot_value(
+                after_snapshot,
+                target_count_slot,
+                f"{label} after",
+            )
+        )
+        if after_target_value_count != target_value_count:
+            raise ValueError(
+                f"{label} target count changed from {target_value_count} "
+                f"to {after_target_value_count}"
+            )
+        if target_value_count < nao:
+            raise ValueError(
+                f"{label} target count {target_value_count} is smaller than nao={nao}"
+            )
+
+        target_before_vector = _finite_values_from_header_words(
+            _mfx_get_kfock_stack_slot_header_words(
+                snapshot,
+                target_stack_slot,
+                label,
+            ),
+            nao,
+            f"{label} target before",
+        )
+        target_after_vector = _finite_values_from_header_words(
+            _mfx_get_kfock_stack_slot_header_words(
+                after_snapshot,
+                target_stack_slot,
+                f"{label} after",
+            ),
+            nao,
+            f"{label} target after",
+        )
+        record = {
+            "before_snapshot_index": snapshot_index,
+            "after_snapshot_index": snapshot_index + 1,
+            "source_line": callsite["source_line"],
+            "kind": callsite["kind"],
+            "callsite_address_hex": snapshot.get("snapshot_address_hex"),
+            "after_snapshot_address_hex": after_snapshot.get("snapshot_address_hex"),
+            "source_stack_name": callsite["source_stack_name"],
+            "target_stack_name": callsite["target_stack_name"],
+            "source_register": "x7",
+            "source_base_address_hex": source_base_address_hex,
+            "source_vector": source_vector,
+            "target_stack_slot": target_stack_slot,
+            "target_base_address_hex": target_base_address_hex,
+            "target_value_count": target_value_count,
+            "target_before_vector": target_before_vector,
+            "target_after_vector": target_after_vector,
+            "target_delta_vector": [
+                after - before
+                for before, after in zip(target_before_vector, target_after_vector)
+            ],
+        }
+        producer = _mfx_get_kfock_source_setup_producer(
+            snapshot,
+            int(callsite["source_line"]),
+            source_vector,
+            nao,
+            label,
+        )
+        if producer is not None:
+            record.update(producer)
+        records.append(record)
+    return records
+
+
+def _mfx_get_kfock_cache_values_at_base(
+    snapshot: dict[str, Any],
+    cache_descriptor_name: str,
+    target_base_address_hex: str,
+    count: int,
+    label: str,
+) -> tuple[int, list[float]]:
+    cache_descriptors = snapshot.get("cache_scan_descriptors")
+    if not isinstance(cache_descriptors, dict):
+        raise ValueError(f"{label} snapshot is missing cache_scan_descriptors")
+    cache_descriptor = cache_descriptors.get(cache_descriptor_name)
+    if not isinstance(cache_descriptor, dict):
+        raise ValueError(f"{label} snapshot is missing {cache_descriptor_name}")
+    cache_base_address_hex = cache_descriptor.get("base_address_hex")
+    if not isinstance(cache_base_address_hex, str):
+        raise ValueError(f"{label} {cache_descriptor_name} is missing base_address_hex")
+    try:
+        cache_base = int(cache_base_address_hex, 0)
+        target_base = int(target_base_address_hex, 0)
+    except ValueError as exc:
+        raise ValueError(f"{label} has invalid cache/target base address") from exc
+    byte_delta = target_base - cache_base
+    if byte_delta < 0 or byte_delta % 8 != 0:
+        raise ValueError(
+            f"{label} target base {target_base_address_hex} is not an aligned slice of "
+            f"{cache_descriptor_name} base {cache_base_address_hex}"
+        )
+    value_offset = byte_delta // 8
+    values = cache_descriptor.get("first_doubles")
+    if not isinstance(values, list):
+        raise ValueError(f"{label} {cache_descriptor_name} is missing first_doubles")
+    end = value_offset + count
+    if len(values) < end:
+        raise ValueError(
+            f"{label} needs {count} doubles at offset {value_offset} from "
+            f"{cache_descriptor_name}, got {len(values)}"
+        )
+    return value_offset, _finite_values_from_sequence(
+        values[value_offset:end],
+        count,
+        label,
+    )
+
+
+def _mfx_get_kfock_post_cluster3_daxpy_callsite_snapshots(
+    selected: dict[str, Any],
+    cache_descriptor_name: str,
+    nao: int,
+) -> list[dict[str, Any]]:
+    snapshots = selected.get("internal_snapshots")
+    if not isinstance(snapshots, list):
+        return []
+
+    records: list[dict[str, Any]] = []
+    for snapshot_index, snapshot in enumerate(snapshots[:-1]):
+        if not isinstance(snapshot, dict):
+            continue
+        if (
+            str(snapshot.get("snapshot_address_hex")).lower()
+            != MFX_GET_KFOCK_POST_CLUSTER3_DAXPY_CALLSITE_ADDRESS
+        ):
+            continue
+        after_snapshot = snapshots[snapshot_index + 1]
+        if not isinstance(after_snapshot, dict):
+            continue
+        if (
+            str(after_snapshot.get("snapshot_address_hex")).lower()
+            != MFX_GET_KFOCK_POST_CLUSTER3_DAXPY_AFTER_ADDRESS
+        ):
+            continue
+
+        register_descriptors = snapshot.get("register_descriptors")
+        if not isinstance(register_descriptors, dict):
+            raise ValueError("post-cluster3 DAXPY snapshot is missing register_descriptors")
+        source_descriptor = register_descriptors.get("x0")
+        target_descriptor = register_descriptors.get("x1")
+        scale_descriptor = register_descriptors.get("x2")
+        if not isinstance(source_descriptor, dict) or not isinstance(target_descriptor, dict):
+            raise ValueError("post-cluster3 DAXPY snapshot is missing x0/x1 descriptors")
+        if not isinstance(scale_descriptor, dict):
+            raise ValueError("post-cluster3 DAXPY snapshot is missing x2 scale descriptor")
+        source_base_address_hex = source_descriptor.get("base_address_hex")
+        target_base_address_hex = target_descriptor.get("base_address_hex")
+        if not isinstance(source_base_address_hex, str) or not isinstance(
+            target_base_address_hex, str
+        ):
+            raise ValueError("post-cluster3 DAXPY x0/x1 descriptors need base addresses")
+        header_words = scale_descriptor.get("header_words")
+        if not isinstance(header_words, list) or not header_words:
+            raise ValueError("post-cluster3 DAXPY x2 scale descriptor is missing header_words")
+
+        source_vector = _finite_values_from_descriptor(
+            source_descriptor,
+            nao,
+            "post-cluster3 DAXPY x0 source",
+        )
+        target_before_vector = _finite_values_from_descriptor(
+            target_descriptor,
+            nao,
+            "post-cluster3 DAXPY x1 target before",
+        )
+        target_value_offset, target_after_vector = _mfx_get_kfock_cache_values_at_base(
+            after_snapshot,
+            cache_descriptor_name,
+            target_base_address_hex,
+            nao,
+            "post-cluster3 DAXPY x1 target after",
+        )
+        target_delta_vector = [
+            after - before
+            for before, after in zip(target_before_vector, target_after_vector)
+        ]
+        records.append(
+            {
+                "before_snapshot_index": snapshot_index,
+                "after_snapshot_index": snapshot_index + 1,
+                "callsite_address_hex": snapshot.get("snapshot_address_hex"),
+                "after_snapshot_address_hex": after_snapshot.get("snapshot_address_hex"),
+                "source_register": "x0",
+                "target_register": "x1",
+                "scale_descriptor_register": "x2",
+                "source_base_address_hex": source_base_address_hex,
+                "target_base_address_hex": target_base_address_hex,
+                "target_value_offset": target_value_offset,
+                "scale": _float_from_u64_word(
+                    header_words[0],
+                    "post-cluster3 DAXPY x2 scale",
+                ),
+                "source_vector": source_vector,
+                "target_before_vector": target_before_vector,
+                "target_after_vector": target_after_vector,
+                "target_delta_vector": target_delta_vector,
+            }
+        )
+    return records
+
+
+def _mfx_get_kfock_cache_scalar_at_offset(
+    snapshot: dict[str, Any],
+    cache_descriptor_name: str,
+    value_offset: int,
+    label: str,
+) -> float:
+    cache_descriptors = snapshot.get("cache_scan_descriptors")
+    if not isinstance(cache_descriptors, dict):
+        raise ValueError(f"{label} snapshot is missing cache_scan_descriptors")
+    cache_descriptor = cache_descriptors.get(cache_descriptor_name)
+    if not isinstance(cache_descriptor, dict):
+        raise ValueError(f"{label} snapshot is missing {cache_descriptor_name}")
+    values = cache_descriptor.get("first_doubles")
+    if not isinstance(values, list) or value_offset >= len(values):
+        actual = len(values) if isinstance(values, list) else type(values).__name__
+        raise ValueError(
+            f"{label} needs cache value at offset {value_offset}, got {actual}"
+        )
+    value = values[value_offset]
+    if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        raise ValueError(f"{label} cache value {value_offset} is not finite: {value!r}")
+    return float(value)
+
+
+def _mfx_get_kfock_post_cluster3_scatter_snapshots(
+    selected: dict[str, Any],
+    cache_descriptor_name: str,
+    nao: int,
+) -> list[dict[str, Any]]:
+    snapshots = selected.get("internal_snapshots")
+    if not isinstance(snapshots, list):
+        return []
+
+    records: list[dict[str, Any]] = []
+    diagonal_stride = nao + 1
+    for snapshot_index, snapshot in enumerate(snapshots[:-1]):
+        if not isinstance(snapshot, dict):
+            continue
+        if (
+            str(snapshot.get("snapshot_address_hex")).lower()
+            != MFX_GET_KFOCK_POST_CLUSTER3_SCATTER_CALLSITE_ADDRESS
+        ):
+            continue
+        after_snapshot = snapshots[snapshot_index + 1]
+        if not isinstance(after_snapshot, dict):
+            continue
+        after_address = str(after_snapshot.get("snapshot_address_hex")).lower()
+        if after_address not in MFX_GET_KFOCK_POST_CLUSTER3_SCATTER_AFTER_ADDRESSES:
+            continue
+
+        register_descriptors = snapshot.get("register_descriptors")
+        register_values = snapshot.get("register_values")
+        register_addresses_hex = snapshot.get("register_addresses_hex")
+        if not isinstance(register_descriptors, dict) or not isinstance(
+            register_values, dict
+        ):
+            raise ValueError("post-cluster3 scatter snapshot is missing register state")
+        source_descriptor = register_descriptors.get("x0")
+        target_index = (register_values.get("x2") or {}).get("value")
+        if not isinstance(source_descriptor, dict):
+            raise ValueError("post-cluster3 scatter snapshot is missing x0 source descriptor")
+        if not isinstance(target_index, int) or target_index < 0:
+            raise ValueError(
+                f"post-cluster3 scatter x2 target index must be nonnegative, got {target_index!r}"
+            )
+        if diagonal_stride <= 1 or target_index % diagonal_stride != 0:
+            raise ValueError(
+                f"post-cluster3 scatter target index {target_index} is not a diagonal offset for nao={nao}"
+            )
+        source_value_offset = target_index // diagonal_stride + 1
+        header_words = source_descriptor.get("header_words")
+        if not isinstance(header_words, list) or len(header_words) <= source_value_offset:
+            actual = len(header_words) if isinstance(header_words, list) else type(header_words).__name__
+            raise ValueError(
+                f"post-cluster3 scatter x0 source needs word {source_value_offset}, got {actual}"
+            )
+        source_base_address_hex = None
+        if isinstance(register_addresses_hex, dict):
+            source_base_address_hex = register_addresses_hex.get("x0")
+        if not isinstance(source_base_address_hex, str):
+            source_base_address_hex = source_descriptor.get("descriptor_address_hex")
+        if not isinstance(source_base_address_hex, str):
+            raise ValueError("post-cluster3 scatter x0 source base address is unavailable")
+
+        target_before = _mfx_get_kfock_cache_scalar_at_offset(
+            snapshot,
+            cache_descriptor_name,
+            target_index,
+            "post-cluster3 scatter target before",
+        )
+        target_after = _mfx_get_kfock_cache_scalar_at_offset(
+            after_snapshot,
+            cache_descriptor_name,
+            target_index,
+            "post-cluster3 scatter target after",
+        )
+        records.append(
+            {
+                "before_snapshot_index": snapshot_index,
+                "after_snapshot_index": snapshot_index + 1,
+                "callsite_address_hex": snapshot.get("snapshot_address_hex"),
+                "after_snapshot_address_hex": after_snapshot.get("snapshot_address_hex"),
+                "source_register": "x0",
+                "target_index_register": "x2",
+                "source_base_address_hex": source_base_address_hex,
+                "source_value_offset": source_value_offset,
+                "target_value_offset": target_index,
+                "source_value": _float_from_u64_word(
+                    header_words[source_value_offset],
+                    "post-cluster3 scatter x0 source scalar",
+                ),
+                "target_before": target_before,
+                "target_after": target_after,
+                "target_delta": target_after - target_before,
+            }
+        )
+    return records
+
+
+def _finite_fixture_matrix_values(
+    matrix: Any,
+    nao: int,
+    label: str,
+) -> list[float]:
+    if not isinstance(matrix, list) or len(matrix) != nao:
+        raise ValueError(f"{label} must be a {nao}x{nao} matrix")
+    values: list[float] = []
+    for row_index, row in enumerate(matrix):
+        if not isinstance(row, list) or len(row) != nao:
+            raise ValueError(f"{label} row {row_index} must contain {nao} values")
+        for column_index, value in enumerate(row):
+            if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise ValueError(
+                    f"{label}[{row_index}][{column_index}] is not finite: {value!r}"
+                )
+            values.append(float(value))
+    return values
+
+
+def augment_mfx_get_kfock_fixture_with_internal_snapshots(
+    fixture: dict[str, Any],
+    capture: dict[str, Any],
+    *,
+    call_index: int | None = None,
+    cache_descriptor_name: str | None = None,
+) -> dict[str, Any]:
+    """Add final-symmetrization internal snapshots to an existing get_kfock fixture."""
+    nao = fixture.get("nao")
+    if not isinstance(nao, int) or nao <= 0:
+        raise ValueError(f"mfx get_kfock fixture needs a positive integer nao, got {nao!r}")
+    source = fixture.get("source")
+    if not isinstance(source, dict):
+        source = {}
+    if call_index is None:
+        source_call_index = source.get("call_index")
+        if not isinstance(source_call_index, int):
+            raise ValueError("mfx get_kfock fixture source is missing call_index")
+        call_index = source_call_index
+    if cache_descriptor_name is None:
+        source_cache_descriptor_name = source.get("cache_descriptor_name")
+        if not isinstance(source_cache_descriptor_name, str):
+            raise ValueError("mfx get_kfock fixture source is missing cache_descriptor_name")
+        cache_descriptor_name = source_cache_descriptor_name
+
+    descriptors = capture.get("descriptors")
+    if not isinstance(descriptors, list):
+        raise ValueError("mfx get_kfock capture needs a descriptor list")
+    selected = None
+    for descriptor in descriptors:
+        if isinstance(descriptor, dict) and descriptor.get("call_index") == call_index:
+            selected = descriptor
+            break
+    if selected is None:
+        raise ValueError(f"mfx get_kfock capture does not contain call_index {call_index}")
+
+    final_cache_values = _finite_fixture_matrix_values(
+        fixture.get("ao_fock_cache_delta"),
+        nao,
+        "ao_fock_cache_delta",
+    )
+    final_symmetrization_snapshots = _mfx_get_kfock_final_symmetrization_snapshots(
+        selected,
+        cache_descriptor_name,
+        final_cache_values,
+        nao,
+    )
+    if final_symmetrization_snapshots is None:
+        raise ValueError(
+            "mfx get_kfock capture does not contain adjacent internal snapshots "
+            f"ending at the final {cache_descriptor_name} AO-cache delta"
+        )
+
+    cache_scan = fixture.get("cache_scan")
+    if not isinstance(cache_scan, dict):
+        raise ValueError("mfx get_kfock fixture is missing cache_scan")
+    fixture["ao_fock_cache_before_final_symmetrization"] = square_matrix_rows(
+        final_symmetrization_snapshots["pre_values"],
+        nao,
+    )
+    fixture["ao_fock_cache_after_final_symmetrization"] = square_matrix_rows(
+        final_symmetrization_snapshots["post_values"],
+        nao,
+    )
+    cache_scan["final_symmetrization_pre_snapshot"] = (
+        final_symmetrization_snapshots["pre_snapshot"]
+    )
+    cache_scan["final_symmetrization_post_snapshot"] = (
+        final_symmetrization_snapshots["post_snapshot"]
+    )
+    cache_scan["post_cluster3_loop_snapshots"] = (
+        _mfx_get_kfock_post_cluster3_loop_snapshots(
+            selected,
+            cache_descriptor_name,
+            nao,
+        )
+    )
+    return fixture
+
+
+def augment_mfx_get_kfock_fixture_with_post_cluster3_loop_snapshots(
+    fixture: dict[str, Any],
+    capture: dict[str, Any],
+    *,
+    call_index: int | None = None,
+    cache_descriptor_name: str | None = None,
+) -> dict[str, Any]:
+    """Add compact post-cluster3 DAXPY/scatter loop snapshots to a fixture."""
+    nao = fixture.get("nao")
+    if not isinstance(nao, int) or nao <= 0:
+        raise ValueError(f"mfx get_kfock fixture needs a positive integer nao, got {nao!r}")
+    source = fixture.get("source")
+    if not isinstance(source, dict):
+        source = {}
+    if call_index is None:
+        source_call_index = source.get("call_index")
+        if not isinstance(source_call_index, int):
+            raise ValueError("mfx get_kfock fixture source is missing call_index")
+        call_index = source_call_index
+    if cache_descriptor_name is None:
+        source_cache_descriptor_name = source.get("cache_descriptor_name")
+        if not isinstance(source_cache_descriptor_name, str):
+            raise ValueError("mfx get_kfock fixture source is missing cache_descriptor_name")
+        cache_descriptor_name = source_cache_descriptor_name
+
+    descriptors = capture.get("descriptors")
+    if not isinstance(descriptors, list):
+        raise ValueError("mfx get_kfock capture needs a descriptor list")
+    selected = None
+    for descriptor in descriptors:
+        if isinstance(descriptor, dict) and descriptor.get("call_index") == call_index:
+            selected = descriptor
+            break
+    if selected is None:
+        raise ValueError(f"mfx get_kfock capture does not contain call_index {call_index}")
+
+    post_cluster3_loop_snapshots = _mfx_get_kfock_post_cluster3_loop_snapshots(
+        selected,
+        cache_descriptor_name,
+        nao,
+    )
+    if not post_cluster3_loop_snapshots:
+        raise ValueError(
+            "mfx get_kfock capture does not contain post-cluster3 loop snapshots "
+            f"for {cache_descriptor_name}"
+        )
+
+    cache_scan = fixture.get("cache_scan")
+    if not isinstance(cache_scan, dict):
+        raise ValueError("mfx get_kfock fixture is missing cache_scan")
+    cache_scan["post_cluster3_loop_snapshots"] = post_cluster3_loop_snapshots
+    return fixture
+
+
+def augment_mfx_get_kfock_fixture_with_post_cluster3_loop_operands(
+    fixture: dict[str, Any],
+    capture: dict[str, Any],
+    *,
+    call_index: int | None = None,
+    cache_descriptor_name: str | None = None,
+) -> dict[str, Any]:
+    """Add compact post-cluster3 DAXPY/scatter operand records to a fixture."""
+    nao = fixture.get("nao")
+    if not isinstance(nao, int) or nao <= 0:
+        raise ValueError(f"mfx get_kfock fixture needs a positive integer nao, got {nao!r}")
+    source = fixture.get("source")
+    if not isinstance(source, dict):
+        source = {}
+    if call_index is None:
+        source_call_index = source.get("call_index")
+        if not isinstance(source_call_index, int):
+            raise ValueError("mfx get_kfock fixture source is missing call_index")
+        call_index = source_call_index
+    if cache_descriptor_name is None:
+        source_cache_descriptor_name = source.get("cache_descriptor_name")
+        if not isinstance(source_cache_descriptor_name, str):
+            raise ValueError("mfx get_kfock fixture source is missing cache_descriptor_name")
+        cache_descriptor_name = source_cache_descriptor_name
+
+    descriptors = capture.get("descriptors")
+    if not isinstance(descriptors, list):
+        raise ValueError("mfx get_kfock capture needs a descriptor list")
+    selected = None
+    for descriptor in descriptors:
+        if isinstance(descriptor, dict) and descriptor.get("call_index") == call_index:
+            selected = descriptor
+            break
+    if selected is None:
+        raise ValueError(f"mfx get_kfock capture does not contain call_index {call_index}")
+
+    daxpy_snapshots = _mfx_get_kfock_post_cluster3_daxpy_callsite_snapshots(
+        selected,
+        cache_descriptor_name,
+        nao,
+    )
+    scatter_snapshots = _mfx_get_kfock_post_cluster3_scatter_snapshots(
+        selected,
+        cache_descriptor_name,
+        nao,
+    )
+    if not daxpy_snapshots:
+        raise ValueError(
+            "mfx get_kfock capture does not contain post-cluster3 DAXPY operands "
+            f"for {cache_descriptor_name}"
+        )
+    if not scatter_snapshots:
+        raise ValueError(
+            "mfx get_kfock capture does not contain post-cluster3 scatter operands "
+            f"for {cache_descriptor_name}"
+        )
+
+    cache_scan = fixture.get("cache_scan")
+    if not isinstance(cache_scan, dict):
+        raise ValueError("mfx get_kfock fixture is missing cache_scan")
+    cache_scan["post_cluster3_daxpy_callsite_snapshots"] = daxpy_snapshots
+    cache_scan["post_cluster3_scatter_snapshots"] = scatter_snapshots
+    return fixture
+
+
+def augment_mfx_get_kfock_fixture_with_source_setup_callsite_snapshots(
+    fixture: dict[str, Any],
+    capture: dict[str, Any],
+    *,
+    call_index: int | None = None,
+) -> dict[str, Any]:
+    """Add compact get_kfock source-setup onsite_fx_symv producer records."""
+    nao = fixture.get("nao")
+    if not isinstance(nao, int) or nao <= 0:
+        raise ValueError(f"mfx get_kfock fixture needs a positive integer nao, got {nao!r}")
+    source = fixture.get("source")
+    if not isinstance(source, dict):
+        source = {}
+    if call_index is None:
+        source_call_index = source.get("call_index")
+        if not isinstance(source_call_index, int):
+            raise ValueError("mfx get_kfock fixture source is missing call_index")
+        call_index = source_call_index
+
+    descriptors = capture.get("descriptors")
+    if not isinstance(descriptors, list):
+        raise ValueError("mfx get_kfock capture needs a descriptor list")
+    selected = None
+    for descriptor in descriptors:
+        if isinstance(descriptor, dict) and descriptor.get("call_index") == call_index:
+            selected = descriptor
+            break
+    if selected is None:
+        raise ValueError(f"mfx get_kfock capture does not contain call_index {call_index}")
+
+    source_setup_snapshots = _mfx_get_kfock_source_setup_callsite_snapshots(
+        selected,
+        nao,
+    )
+    if not source_setup_snapshots:
+        raise ValueError(
+            "mfx get_kfock capture does not contain source-setup onsite_fx_symv "
+            f"producer records for call_index {call_index}"
+        )
+
+    cache_scan = fixture.get("cache_scan")
+    if not isinstance(cache_scan, dict):
+        raise ValueError("mfx get_kfock fixture is missing cache_scan")
+    cache_scan["source_setup_callsite_snapshots"] = source_setup_snapshots
+    return fixture
+
+
+def _mfx_get_kfock_working_ao_fock_delta_aliases(
+    selected: dict[str, Any],
+    cache_descriptors: dict[str, Any],
+    ao_cache_values: list[float],
+    nao: int,
+) -> list[str]:
+    working_values = _mfx_get_kfock_working_ao_fock_delta_values(selected, nao)
+    if working_values is None:
+        return []
+    if working_values == ao_cache_values:
+        return []
+    if max((abs(value) for value in working_values), default=0.0) == 0.0:
+        return []
+
+    aliases: list[str] = []
+    for name, descriptor in sorted(
+        cache_descriptors.items(),
+        key=lambda item: _cache_descriptor_offset_sort_key(item[0], item[1]),
+    ):
+        if not isinstance(descriptor, dict):
+            continue
+        try:
+            values = _finite_matrix_values_from_descriptor(
+                descriptor, nao, f"{name} working AO-Fock cache-scan alias"
+            )
+        except ValueError:
+            continue
+        if values == working_values:
+            aliases.append(name)
+    return aliases
+
+
+def _mfx_get_kfock_working_ao_fock_delta_values(
+    selected: dict[str, Any],
+    nao: int,
+) -> list[float] | None:
+    cache_return_descriptors = selected.get("cache_descriptors_return")
+    if not isinstance(cache_return_descriptors, dict):
+        return None
+    working_descriptor = cache_return_descriptors.get(
+        MFX_GET_KFOCK_WORKING_AO_FOCK_DELTA_DESCRIPTOR
+    )
+    if not isinstance(working_descriptor, dict):
+        return None
+    try:
+        return _finite_matrix_values_from_descriptor(
+            working_descriptor,
+            nao,
+            f"{MFX_GET_KFOCK_WORKING_AO_FOCK_DELTA_DESCRIPTOR} working AO-Fock descriptor",
+        )
+    except ValueError:
+        return None
+
+
+def mfx_get_kfock_fixture_from_lldb_capture(
+    capture: dict[str, Any],
+    *,
+    call_index: int,
+    fixture_name: str | None = None,
+    cache_descriptor_name: str = "cache_plus_0x368",
+) -> dict[str, Any]:
+    """Curate a get_kfock call fixture from a parsed LLDB capture payload.
+
+    The ARM64 get_kfock entry probe pins register roles: x3 is the density
+    descriptor and x4 is the overlap descriptor. The reviewed AO-cache boundary
+    is the cache descriptor at offset 0x368, captured from the return-state
+    cache scan.
+    """
+    nao = capture.get("nao")
+    if not isinstance(nao, int) or nao <= 0:
+        raise ValueError(f"mfx get_kfock capture needs a positive integer nao, got {nao!r}")
+    descriptors = capture.get("descriptors")
+    if not isinstance(descriptors, list):
+        raise ValueError("mfx get_kfock capture needs a descriptor list")
+
+    selected = None
+    for descriptor in descriptors:
+        if isinstance(descriptor, dict) and descriptor.get("call_index") == call_index:
+            selected = descriptor
+            break
+    if selected is None:
+        raise ValueError(f"mfx get_kfock capture does not contain call_index {call_index}")
+
+    register_descriptors = selected.get("register_descriptors_entry")
+    if not isinstance(register_descriptors, dict):
+        raise ValueError(f"mfx get_kfock call {call_index} is missing entry descriptors")
+    try:
+        density_descriptor = register_descriptors["x3"]
+        overlap_descriptor = register_descriptors["x4"]
+    except KeyError as exc:
+        raise ValueError(
+            f"mfx get_kfock call {call_index} must include x3 density and x4 overlap descriptors"
+        ) from exc
+    if not isinstance(density_descriptor, dict) or not isinstance(overlap_descriptor, dict):
+        raise ValueError(
+            f"mfx get_kfock call {call_index} x3/x4 descriptors must be JSON objects"
+        )
+
+    cache_descriptors = selected.get("cache_scan_descriptors_return")
+    if not isinstance(cache_descriptors, dict):
+        raise ValueError(f"mfx get_kfock call {call_index} is missing return cache scan")
+    cache_descriptor = cache_descriptors.get(cache_descriptor_name)
+    if not isinstance(cache_descriptor, dict):
+        raise ValueError(
+            f"mfx get_kfock call {call_index} is missing {cache_descriptor_name}"
+        )
+    cache_entry_descriptors = selected.get("cache_scan_descriptors_entry")
+    if not isinstance(cache_entry_descriptors, dict):
+        raise ValueError(f"mfx get_kfock call {call_index} is missing entry cache scan")
+    cache_entry_descriptor = cache_entry_descriptors.get(cache_descriptor_name)
+    if not isinstance(cache_entry_descriptor, dict):
+        raise ValueError(
+            f"mfx get_kfock call {call_index} is missing entry {cache_descriptor_name}"
+        )
+
+    ao_cache_values = _finite_matrix_values_from_descriptor(
+        cache_descriptor, nao, cache_descriptor_name
+    )
+    ao_cache_entry_values = _finite_matrix_values_from_descriptor(
+        cache_entry_descriptor,
+        nao,
+        f"entry {cache_descriptor_name}",
+    )
+    ao_cache_delta_values = _mfx_get_kfock_cache_scan_delta_values(
+        selected,
+        cache_descriptor_name,
+        nao,
+    )
+    source = capture.get("source") if isinstance(capture.get("source"), dict) else {}
+    cache_descriptor_offset = cache_descriptor.get("offset_hex")
+    if not isinstance(cache_descriptor_offset, str):
+        cache_descriptor_offset = cache_descriptor_name.removeprefix("cache_plus_")
+
+    working_ao_fock_delta_values = _mfx_get_kfock_working_ao_fock_delta_values(
+        selected, nao
+    )
+    if working_ao_fock_delta_values is None:
+        raise ValueError(
+            f"mfx get_kfock call {call_index} is missing cache_ao_fock_0x3b0 working AO-Fock descriptor"
+        )
+    ao_fock_cache_aliases = _mfx_get_kfock_ao_cache_aliases(
+        cache_descriptors,
+        ao_cache_values,
+        nao,
+    )
+    working_ao_fock_delta_aliases = _mfx_get_kfock_working_ao_fock_delta_aliases(
+        selected,
+        cache_descriptors,
+        ao_cache_values,
+        nao,
+    )
+    working_ao_fock_delta_stack_descriptor = (
+        _mfx_get_kfock_working_ao_fock_delta_stack_descriptor(
+            selected,
+            working_ao_fock_delta_values,
+        )
+    )
+    working_ao_fock_delta_stack_window_delta_values = (
+        _mfx_get_kfock_working_ao_fock_delta_stack_window_delta_values(
+            selected,
+            working_ao_fock_delta_stack_descriptor,
+            nao,
+        )
+    )
+    current_source_candidate_values = _mfx_get_kfock_current_source_candidate_values(
+        selected,
+        cache_descriptors,
+        cache_entry_descriptors,
+        nao,
+    )
+    current_source_candidate_aliases = _mfx_get_kfock_current_source_candidate_aliases(
+        selected,
+        cache_descriptors,
+        cache_entry_descriptors,
+        current_source_candidate_values,
+        nao,
+    )
+    unchanged_nonzero_base_groups = _mfx_get_kfock_unchanged_nonzero_base_groups(
+        selected,
+        cache_descriptors,
+        cache_entry_descriptors,
+        nao,
+    )
+    unchanged_square_prefix_base_groups = (
+        _mfx_get_kfock_unchanged_nonzero_square_prefix_base_groups(
+            selected,
+            cache_descriptors,
+            cache_entry_descriptors,
+            nao,
+            excluded_base_addresses={
+                group["base_address"]
+                for group in unchanged_nonzero_base_groups
+                if isinstance(group.get("base_address"), str)
+            },
+        )
+    )
+    exact_return_sections = [
+        "cache_descriptors_return",
+        "cache_scan_descriptors_return",
+        "stack_descriptors_return",
+        "register_descriptors_return",
+        "indirect_descriptors_return",
+    ]
+    exact_delta_sections = [
+        "cache_descriptor_deltas",
+        "cache_scan_descriptor_deltas",
+        "stack_descriptor_deltas",
+        "register_descriptor_deltas",
+        "indirect_descriptor_deltas",
+        "fock_descriptor_deltas",
+    ]
+    final_symmetrization_snapshots = _mfx_get_kfock_final_symmetrization_snapshots(
+        selected,
+        cache_descriptor_name,
+        ao_cache_delta_values,
+        nao,
+    )
+
+    name = fixture_name or f"mfx get_kfock call {call_index} {cache_descriptor_name}"
+    fixture = {
+        "schema_version": 1,
+        "name": name,
+        "method": "g-xTB",
+        "nao": nao,
+        "source": {
+            "raw_dump": _repo_relative_path_string(source.get("raw_dump")),
+            "probe": source.get("probe"),
+            "call_index": call_index,
+            "symbol": source.get("symbol"),
+            "cache_descriptor_offset": cache_descriptor_offset,
+            "cache_descriptor_name": cache_descriptor_name,
+            "binary": _repo_relative_path_string(source.get("binary")),
+            "note": (
+                "Captured at get_kfock return from ARM64 g-xTB. x3 is density, "
+                "x4 is overlap, cache+0x368 is the AO Fock cache view that "
+                "get_potential_w_overlap later copies into potential."
+            ),
+        },
+        "density": _finite_matrix_rows_from_descriptor(
+            density_descriptor, nao, "x3 density"
+        ),
+        "overlap": _finite_matrix_rows_from_descriptor(
+            overlap_descriptor, nao, "x4 overlap"
+        ),
+        "ao_fock_cache": square_matrix_rows(ao_cache_values, nao),
+        "ao_fock_cache_entry": square_matrix_rows(ao_cache_entry_values, nao),
+        "ao_fock_cache_delta": square_matrix_rows(ao_cache_delta_values, nao),
+        "current_source_candidate_base_prefix": square_matrix_rows(
+            current_source_candidate_values,
+            nao,
+        ),
+        "working_ao_fock_delta": square_matrix_rows(working_ao_fock_delta_values, nao),
+        "working_ao_fock_delta_stack_window_delta": square_matrix_rows(
+            working_ao_fock_delta_stack_window_delta_values,
+            nao,
+        ),
+        "cache_scan": {
+            "ao_fock_cache_aliases": ao_fock_cache_aliases,
+            "ao_fock_cache_base_addresses": _mfx_get_kfock_cache_alias_base_addresses(
+                cache_descriptors,
+                ao_fock_cache_aliases,
+            ),
+            "ao_fock_cache_exact_return_matches": (
+                _mfx_get_kfock_exact_matrix_matches(
+                    selected,
+                    ao_cache_values,
+                    exact_return_sections,
+                )
+            ),
+            "ao_fock_cache_exact_delta_matches": (
+                _mfx_get_kfock_exact_matrix_matches(
+                    selected,
+                    ao_cache_delta_values,
+                    exact_delta_sections,
+                )
+            ),
+            "current_source_candidate_descriptor": (
+                MFX_GET_KFOCK_CURRENT_SOURCE_CANDIDATE_DESCRIPTOR
+            ),
+            "current_source_candidate_aliases": current_source_candidate_aliases,
+            "current_source_candidate_base_addresses": (
+                _mfx_get_kfock_cache_alias_base_addresses(
+                    cache_descriptors,
+                    current_source_candidate_aliases,
+                )
+            ),
+            "unchanged_nonzero_base_groups": unchanged_nonzero_base_groups,
+            "unchanged_square_prefix_base_groups": unchanged_square_prefix_base_groups,
+            "working_ao_fock_delta_aliases": working_ao_fock_delta_aliases,
+            "working_ao_fock_delta_base_addresses": (
+                _mfx_get_kfock_cache_alias_base_addresses(
+                    cache_descriptors,
+                    working_ao_fock_delta_aliases,
+                )
+            ),
+            "working_ao_fock_delta_exact_return_matches": (
+                _mfx_get_kfock_exact_matrix_matches(
+                    selected,
+                    working_ao_fock_delta_values,
+                    exact_return_sections,
+                )
+            ),
+            "working_ao_fock_delta_exact_delta_matches": (
+                _mfx_get_kfock_exact_matrix_matches(
+                    selected,
+                    working_ao_fock_delta_stack_window_delta_values,
+                    exact_delta_sections,
+                )
+            ),
+            "working_ao_fock_delta_source_descriptor": (
+                MFX_GET_KFOCK_WORKING_AO_FOCK_DELTA_DESCRIPTOR
+            ),
+            "working_ao_fock_delta_stack_descriptor": (
+                working_ao_fock_delta_stack_descriptor
+            ),
+            "shell_scale_callsite_snapshots": (
+                _mfx_get_kfock_callsite_snapshots_with_descriptor_layouts(
+                    selected.get("shell_scale_callsite_snapshots")
+                )
+            ),
+            "atom_hadamard_callsite_snapshots": (
+                _mfx_get_kfock_atom_callsite_snapshots_with_scale_trailing_cache_aliases(
+                    selected,
+                    nao,
+                    cache_descriptor_name,
+                )
+            ),
+            "bo_scale_producer_snapshots": _mfx_get_kfock_bo_scale_producer_snapshots(
+                selected
+            ),
+            "onsite_hadamard_callsite_snapshots": (
+                _mfx_get_kfock_callsite_snapshots_with_descriptor_layouts(
+                    selected.get("onsite_hadamard_callsite_snapshots")
+                )
+            ),
+            "source_setup_callsite_snapshots": (
+                _mfx_get_kfock_source_setup_callsite_snapshots(
+                    selected,
+                    nao,
+                )
+            ),
+            "post_cluster3_loop_snapshots": _mfx_get_kfock_post_cluster3_loop_snapshots(
+                selected,
+                cache_descriptor_name,
+                nao,
+            ),
+            "post_cluster3_daxpy_callsite_snapshots": (
+                _mfx_get_kfock_post_cluster3_daxpy_callsite_snapshots(
+                    selected,
+                    cache_descriptor_name,
+                    nao,
+                )
+            ),
+            "post_cluster3_scatter_snapshots": (
+                _mfx_get_kfock_post_cluster3_scatter_snapshots(
+                    selected,
+                    cache_descriptor_name,
+                    nao,
+                )
+            ),
+            "nonzero_delta_descriptors": _mfx_get_kfock_nonzero_delta_descriptors(
+                selected,
+                cache_descriptors,
+                nao,
+            ),
+        },
+    }
+    if final_symmetrization_snapshots is not None:
+        fixture["ao_fock_cache_before_final_symmetrization"] = square_matrix_rows(
+            final_symmetrization_snapshots["pre_values"],
+            nao,
+        )
+        fixture["ao_fock_cache_after_final_symmetrization"] = square_matrix_rows(
+            final_symmetrization_snapshots["post_values"],
+            nao,
+        )
+        fixture["cache_scan"]["final_symmetrization_pre_snapshot"] = (
+            final_symmetrization_snapshots["pre_snapshot"]
+        )
+        fixture["cache_scan"]["final_symmetrization_post_snapshot"] = (
+            final_symmetrization_snapshots["post_snapshot"]
+        )
+    return fixture
 
 
 def parse_lldb_descriptor_dump(transcript: str) -> list[dict[str, Any]]:
@@ -414,6 +3131,19 @@ def parse_lldb_mfx_get_kfock_dump(transcript: str) -> list[dict[str, Any]]:
     """Parse JSON records emitted by the g-xTB MFX get_kfock probe."""
     records: list[dict[str, Any]] = []
     prefix = "GXTB_MFX_GET_KFOCK "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if not line.startswith(prefix):
+            continue
+        payload = line[len(prefix) :]
+        records.append(json.loads(payload))
+    return records
+
+
+def parse_lldb_mfx_get_bocorr_kmatrix_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse JSON records emitted by the g-xTB BO K-matrix probe."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_MFX_GET_BOCORR_KMATRIX "
     for raw_line in transcript.splitlines():
         line = raw_line.strip()
         if not line.startswith(prefix):
@@ -672,6 +3402,10 @@ def ao_ratio_report(
 
 def _quote(value: Path | str) -> str:
     return shlex.quote(str(value))
+
+
+def _hex_list_literal(values: list[int]) -> str:
+    return "[" + ", ".join(hex(value) for value in values) + "]"
 
 
 def build_lldb_commands(
@@ -1891,7 +4625,7 @@ qvszp_get_qeff_address = {hex(qvszp_get_qeff_address)}
 descriptor_words = {descriptor_words}
 double_count = {double_count}
 capture_limit = {capture_limit}
-register_names = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+register_names = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x28"]
 float_register_names = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"]
 gxtb_qvszp_qeff_counter = 0
 gxtb_qvszp_qeff_context = None
@@ -2556,7 +5290,7 @@ descriptor_words = {descriptor_words}
 double_count = {double_count}
 capture_limit = {capture_limit}
 energy_register = "{energy_register}"
-register_names = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+register_names = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x28"]
 cache_descriptor_offsets = {{
     "matrix": 0x00,
     "scaled_zeff": 0x58,
@@ -3617,6 +6351,11 @@ def build_lldb_mfx_get_kfock_commands(
     capture_limit: int,
     stack_slots: int,
     cache_scan_bytes: int,
+    internal_snapshot_addresses: list[int] | None = None,
+    shell_scale_callsites: list[dict[str, Any]] | None = None,
+    atom_hadamard_callsites: list[dict[str, Any]] | None = None,
+    bo_scale_producer_snapshots: list[dict[str, Any]] | None = None,
+    onsite_hadamard_callsites: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """Build LLDB commands that capture g-xTB exchange Fock descriptor deltas.
 
@@ -3626,6 +6365,11 @@ def build_lldb_mfx_get_kfock_commands(
     indirection at entry/return. The resulting fixture identifies the real Fock
     output descriptor before production Rust depends on a hard-coded ABI guess.
     """
+    internal_snapshot_addresses = list(internal_snapshot_addresses or [])
+    shell_scale_callsites = list(shell_scale_callsites or [])
+    atom_hadamard_callsites = list(atom_hadamard_callsites or [])
+    bo_scale_producer_snapshots = list(bo_scale_producer_snapshots or [])
+    onsite_hadamard_callsites = list(onsite_hadamard_callsites or [])
     script = f"""
 import json
 import lldb
@@ -3633,12 +6377,17 @@ import math
 import struct
 
 mfx_get_kfock_symbol_address = {hex(symbol_address)}
+mfx_get_kfock_internal_snapshot_addresses = {_hex_list_literal(internal_snapshot_addresses)}
+mfx_get_kfock_shell_scale_callsites = {_mfx_get_kfock_shell_scale_callsites_literal(shell_scale_callsites)}
+mfx_get_kfock_atom_hadamard_callsites = {_mfx_get_kfock_atom_hadamard_callsites_literal(atom_hadamard_callsites)}
+mfx_get_kfock_bo_scale_producer_snapshots = {_mfx_get_kfock_bo_scale_producer_snapshots_literal(bo_scale_producer_snapshots)}
+mfx_get_kfock_onsite_hadamard_callsites = {_mfx_get_kfock_onsite_hadamard_callsites_literal(onsite_hadamard_callsites)}
 descriptor_words = {descriptor_words}
 double_count = {double_count}
 capture_limit = {capture_limit}
 stack_slots = {stack_slots}
 cache_scan_bytes = {cache_scan_bytes}
-register_names = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+register_names = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x28"]
 cache_descriptor_offsets = {{
     "cache_ao_fock_0x3b0": 0x3b0,
     "cache_shell_fock_0x428": 0x428,
@@ -3733,6 +6482,32 @@ def gxtb_descriptor_base(words):
         return words[0], 0, candidate_base_words
     return 0, None, candidate_base_words
 
+def gxtb_signed_i64(value):
+    return value - (1 << 64) if value >= (1 << 63) else value
+
+def gxtb_descriptor_layout(words):
+    if len(words) < 4:
+        return None
+    dtype_word = words[3]
+    rank = (dtype_word >> 32) & 0xff
+    type_code = (dtype_word >> 40) & 0xff
+    raw_dim_words = words[4:]
+    triplet_word_count = min(len(raw_dim_words) // 3, rank) * 3
+    dimension_triplets = [
+        raw_dim_words[index : index + 3]
+        for index in range(0, triplet_word_count, 3)
+    ]
+    return {{
+        "base_address_hex": hex(words[0]),
+        "signed_offset": gxtb_signed_i64(words[1]),
+        "element_length": words[2],
+        "dtype_word": dtype_word,
+        "rank": rank,
+        "type_code": type_code,
+        "dimension_triplets": dimension_triplets,
+        "trailing_words": raw_dim_words[triplet_word_count:],
+    }}
+
 def gxtb_descriptor_record(name, descriptor_address):
     words = gxtb_read_words(descriptor_address, descriptor_words)
     base, base_word_index, candidate_base_words = gxtb_descriptor_base(words)
@@ -3740,7 +6515,7 @@ def gxtb_descriptor_record(name, descriptor_address):
         word for word in words[1:] if isinstance(word, int) and 0 < word <= double_count
     ]
     values = gxtb_read_doubles(base, double_count) if base else []
-    return {{
+    record = {{
         "name": name,
         "descriptor_address": descriptor_address,
         "descriptor_address_hex": hex(descriptor_address),
@@ -3753,6 +6528,8 @@ def gxtb_descriptor_record(name, descriptor_address):
         "extent_candidates": extent_candidates,
         "first_doubles": values,
     }}
+    record["layout"] = gxtb_descriptor_layout(words)
+    return record
 
 def gxtb_register_addresses(frame):
     return {{name: gxtb_register_u64(frame, name) for name in register_names}}
@@ -3792,6 +6569,20 @@ def gxtb_stack_descriptors(slots):
         name: gxtb_descriptor_record(name, slot["value"])
         for name, slot in slots.items()
         if slot.get("value")
+    }}
+
+def gxtb_shell_hadamard_argument_descriptors(addresses):
+    argument_registers = [
+        ("arg1_extent_x0", "x0"),
+        ("arg2_target_x1", "x1"),
+        ("arg3_source_x2", "x2"),
+        ("arg4_shell_scale_x3", "x3"),
+        ("arg5_source_x4", "x4"),
+        ("arg6_literal_or_slot_x5", "x5"),
+    ]
+    return {{
+        name: gxtb_descriptor_record(name, addresses.get(register, 0))
+        for name, register in argument_registers
     }}
 
 def gxtb_cache_descriptors(cache_address):
@@ -3883,6 +6674,11 @@ def gxtb_mfx_get_kfock_entry():
         "cache_address_hex": hex(cache_address),
         "cache_descriptors_entry": cache_descriptors,
         "cache_scan_descriptors_entry": cache_scan_descriptors,
+        "internal_snapshots": [],
+        "shell_scale_callsite_snapshots": [],
+        "atom_hadamard_callsite_snapshots": [],
+        "bo_scale_producer_snapshots": [],
+        "onsite_hadamard_callsite_snapshots": [],
     }}
 
     ret_bp = target.BreakpointCreateByAddress(lr)
@@ -3891,6 +6687,213 @@ def gxtb_mfx_get_kfock_entry():
     commands.AppendString("script gxtb_mfx_get_kfock_return()")
     commands.AppendString("continue")
     ret_bp.SetCommandLineCommands(commands)
+
+def gxtb_mfx_get_kfock_internal_snapshot(snapshot_address):
+    global gxtb_mfx_get_kfock_context
+    context = gxtb_mfx_get_kfock_context
+    if context is None:
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    addresses = gxtb_register_addresses(frame)
+    register_descriptors = gxtb_register_descriptors(addresses)
+    indirect_descriptors = gxtb_indirect_descriptors(addresses)
+    stack_values = gxtb_stack_slots(frame)
+    stack_descriptors = gxtb_stack_descriptors(stack_values)
+    cache_address = context.get("cache_address") or 0
+    cache_descriptors = gxtb_cache_descriptors(cache_address)
+    cache_scan_descriptors = gxtb_cache_scan_descriptors(cache_address)
+    record = {{
+        "snapshot_address": snapshot_address,
+        "snapshot_address_hex": hex(snapshot_address),
+        "snapshot_address_symbol": gxtb_resolve_symbol(snapshot_address),
+        "register_addresses": addresses,
+        "register_addresses_hex": {{name: hex(value) for name, value in addresses.items()}},
+        "register_values": gxtb_register_words(frame),
+        "register_descriptors": register_descriptors,
+        "indirect_descriptors": indirect_descriptors,
+        "stack_values": stack_values,
+        "stack_descriptors": stack_descriptors,
+        "cache_descriptors": cache_descriptors,
+        "cache_scan_descriptors": cache_scan_descriptors,
+        "cache_descriptor_deltas_from_entry": gxtb_descriptors_delta(
+            context.get("cache_descriptors_entry") or {{}},
+            cache_descriptors,
+        ),
+        "cache_scan_descriptor_deltas_from_entry": gxtb_descriptors_delta(
+            context.get("cache_scan_descriptors_entry") or {{}},
+            cache_scan_descriptors,
+        ),
+    }}
+    context.setdefault("internal_snapshots", []).append(record)
+
+def gxtb_mfx_get_kfock_shell_scale_callsite(cluster, snapshot_address):
+    global gxtb_mfx_get_kfock_context
+    context = gxtb_mfx_get_kfock_context
+    if context is None:
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    addresses = gxtb_register_addresses(frame)
+    argument_descriptors = gxtb_shell_hadamard_argument_descriptors(addresses)
+    stack_values = gxtb_stack_slots(frame)
+    record = {{
+        "cluster": cluster,
+        "object_slot": "ShellPairScaleDescriptor",
+        "snapshot_address": snapshot_address,
+        "snapshot_address_hex": hex(snapshot_address),
+        "snapshot_address_symbol": gxtb_resolve_symbol(snapshot_address),
+        "register_addresses": addresses,
+        "register_addresses_hex": {{name: hex(value) for name, value in addresses.items()}},
+        "register_values": gxtb_register_words(frame),
+        "argument_descriptors": argument_descriptors,
+        "shell_scale_arg4_register": "x3",
+        "shell_scale_arg4_descriptor": argument_descriptors.get("arg4_shell_scale_x3"),
+        "source_arg5_register": "x4",
+        "source_arg5_descriptor": argument_descriptors.get("arg5_source_x4"),
+        "literal_arg6_register": "x5",
+        "stack_values": stack_values,
+    }}
+    context.setdefault("shell_scale_callsite_snapshots", []).append(record)
+
+def gxtb_mfx_get_kfock_atom_hadamard_record(
+    cluster, snapshot_address, phase, callsite_address
+):
+    global gxtb_mfx_get_kfock_context
+    context = gxtb_mfx_get_kfock_context
+    if context is None:
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    addresses = gxtb_register_addresses(frame)
+    register_descriptors = gxtb_register_descriptors(addresses)
+    stack_values = gxtb_stack_slots(frame)
+    stack_descriptors = gxtb_stack_descriptors(stack_values)
+    record = {{
+        "cluster": cluster,
+        "phase": phase,
+        "callsite_address": callsite_address,
+        "callsite_address_hex": hex(callsite_address),
+        "snapshot_address": snapshot_address,
+        "snapshot_address_hex": hex(snapshot_address),
+        "snapshot_address_symbol": gxtb_resolve_symbol(snapshot_address),
+        "register_addresses": addresses,
+        "register_addresses_hex": {{name: hex(value) for name, value in addresses.items()}},
+        "register_values": gxtb_register_words(frame),
+        "register_descriptors": register_descriptors,
+        "stack_values": stack_values,
+        "stack_descriptors": stack_descriptors,
+        "source_register": "x7",
+        "source_descriptor": register_descriptors.get("x7"),
+        "scale_register": "x6",
+        "scale_descriptor": register_descriptors.get("x6"),
+        "target_stack_descriptor": stack_descriptors.get("sp_plus_0x0"),
+    }}
+    context.setdefault("atom_hadamard_callsite_snapshots", []).append(record)
+
+def gxtb_mfx_get_kfock_atom_hadamard_callsite(cluster, snapshot_address):
+    gxtb_mfx_get_kfock_atom_hadamard_record(
+        cluster, snapshot_address, "before", snapshot_address
+    )
+
+def gxtb_mfx_get_kfock_atom_hadamard_after_callsite(
+    cluster, callsite_address, snapshot_address
+):
+    gxtb_mfx_get_kfock_atom_hadamard_record(
+        cluster, snapshot_address, "after", callsite_address
+    )
+
+def gxtb_mfx_get_kfock_bo_scale_producer_snapshot(
+    cluster, label, object_slot, snapshot_address
+):
+    global gxtb_mfx_get_kfock_context
+    context = gxtb_mfx_get_kfock_context
+    if context is None:
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    addresses = gxtb_register_addresses(frame)
+    register_descriptors = gxtb_register_descriptors(addresses)
+    stack_values = gxtb_stack_slots(frame)
+    stack_descriptors = gxtb_stack_descriptors(stack_values)
+    cache_address = context.get("cache_address") or 0
+    cache_descriptors = gxtb_cache_descriptors(cache_address)
+    cache_scan_descriptors = gxtb_cache_scan_descriptors(cache_address)
+    record = {{
+        "cluster": cluster,
+        "label": label,
+        "object_slot": object_slot,
+        "snapshot_address": snapshot_address,
+        "snapshot_address_hex": hex(snapshot_address),
+        "snapshot_address_symbol": gxtb_resolve_symbol(snapshot_address),
+        "register_addresses": addresses,
+        "register_addresses_hex": {{name: hex(value) for name, value in addresses.items()}},
+        "register_values": gxtb_register_words(frame),
+        "register_descriptors": register_descriptors,
+        "stack_values": stack_values,
+        "stack_descriptors": stack_descriptors,
+        "cache_descriptors": cache_descriptors,
+        "cache_scan_descriptors": cache_scan_descriptors,
+        "cache_descriptor_deltas_from_entry": gxtb_descriptors_delta(
+            context.get("cache_descriptors_entry") or {{}},
+            cache_descriptors,
+        ),
+        "cache_scan_descriptor_deltas_from_entry": gxtb_descriptors_delta(
+            context.get("cache_scan_descriptors_entry") or {{}},
+            cache_scan_descriptors,
+        ),
+    }}
+    context.setdefault("bo_scale_producer_snapshots", []).append(record)
+
+def gxtb_mfx_get_kfock_onsite_hadamard_record(
+    cluster, helper, snapshot_address, phase, callsite_address
+):
+    global gxtb_mfx_get_kfock_context
+    context = gxtb_mfx_get_kfock_context
+    if context is None:
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    addresses = gxtb_register_addresses(frame)
+    register_descriptors = gxtb_register_descriptors(addresses)
+    stack_values = gxtb_stack_slots(frame)
+    stack_descriptors = gxtb_stack_descriptors(stack_values)
+    record = {{
+        "cluster": cluster,
+        "helper": helper,
+        "phase": phase,
+        "callsite_address": callsite_address,
+        "callsite_address_hex": hex(callsite_address),
+        "snapshot_address": snapshot_address,
+        "snapshot_address_hex": hex(snapshot_address),
+        "snapshot_address_symbol": gxtb_resolve_symbol(snapshot_address),
+        "register_addresses": addresses,
+        "register_addresses_hex": {{name: hex(value) for name, value in addresses.items()}},
+        "register_values": gxtb_register_words(frame),
+        "register_descriptors": register_descriptors,
+        "stack_values": stack_values,
+        "stack_descriptors": stack_descriptors,
+        "source_register": "x7",
+        "source_descriptor": register_descriptors.get("x7"),
+        "scale_register": "x6",
+        "scale_descriptor": register_descriptors.get("x6"),
+        "secondary_register": "x6",
+        "secondary_descriptor": register_descriptors.get("x6"),
+        "target_stack_descriptor": stack_descriptors.get("sp_plus_0x0"),
+    }}
+    context.setdefault("onsite_hadamard_callsite_snapshots", []).append(record)
+
+def gxtb_mfx_get_kfock_onsite_hadamard_callsite(cluster, helper, snapshot_address):
+    gxtb_mfx_get_kfock_onsite_hadamard_record(
+        cluster, helper, snapshot_address, "before", snapshot_address
+    )
+
+def gxtb_mfx_get_kfock_onsite_hadamard_after_callsite(
+    cluster, helper, callsite_address, snapshot_address
+):
+    gxtb_mfx_get_kfock_onsite_hadamard_record(
+        cluster, helper, snapshot_address, "after", callsite_address
+    )
 
 def gxtb_mfx_get_kfock_return():
     global gxtb_mfx_get_kfock_context
@@ -3937,6 +6940,135 @@ def gxtb_mfx_get_kfock_return():
     )
     print("GXTB_MFX_GET_KFOCK " + json.dumps(record, sort_keys=True))
 """
+    next_breakpoint_id = 3
+    shell_scale_callsite_breakpoint_commands = []
+    for callsite in shell_scale_callsites:
+        cluster = str(callsite["cluster"])
+        address = int(callsite["address"])
+        shell_scale_callsite_breakpoint_commands.extend(
+            [
+                f"breakpoint set --address {hex(address)}",
+                f"breakpoint command add {next_breakpoint_id}",
+                (
+                    "script gxtb_mfx_get_kfock_shell_scale_callsite("
+                    f"{cluster!r}, {hex(address)})"
+                ),
+                "continue",
+                "DONE",
+            ]
+        )
+        next_breakpoint_id += 1
+
+    atom_hadamard_callsite_breakpoint_commands = []
+    for callsite in atom_hadamard_callsites:
+        cluster = str(callsite["cluster"])
+        address = int(callsite["address"])
+        after_address = (
+            int(callsite["after_address"])
+            if callsite.get("after_address") is not None
+            else None
+        )
+        atom_hadamard_callsite_breakpoint_commands.extend(
+            [
+                f"breakpoint set --address {hex(address)}",
+                f"breakpoint command add {next_breakpoint_id}",
+                (
+                    "script gxtb_mfx_get_kfock_atom_hadamard_callsite("
+                    f"{cluster!r}, {hex(address)})"
+                ),
+                "continue",
+                "DONE",
+            ]
+        )
+        next_breakpoint_id += 1
+        if after_address is not None:
+            atom_hadamard_callsite_breakpoint_commands.extend(
+                [
+                    f"breakpoint set --address {hex(after_address)}",
+                    f"breakpoint command add {next_breakpoint_id}",
+                    (
+                        "script gxtb_mfx_get_kfock_atom_hadamard_after_callsite("
+                        f"{cluster!r}, {hex(address)}, {hex(after_address)})"
+                    ),
+                    "continue",
+                    "DONE",
+                ]
+            )
+            next_breakpoint_id += 1
+
+    bo_scale_producer_breakpoint_commands = []
+    for snapshot in bo_scale_producer_snapshots:
+        cluster = str(snapshot["cluster"])
+        label = str(snapshot["label"])
+        object_slot = str(
+            snapshot.get("object_slot")
+            or MFX_GET_KFOCK_BO_SCALE_PRODUCER_LABELS[(cluster, label)]
+        )
+        address = int(snapshot["address"])
+        bo_scale_producer_breakpoint_commands.extend(
+            [
+                f"breakpoint set --address {hex(address)}",
+                f"breakpoint command add {next_breakpoint_id}",
+                (
+                    "script gxtb_mfx_get_kfock_bo_scale_producer_snapshot("
+                    f"{cluster!r}, {label!r}, {object_slot!r}, {hex(address)})"
+                ),
+                "continue",
+                "DONE",
+            ]
+        )
+        next_breakpoint_id += 1
+
+    onsite_hadamard_callsite_breakpoint_commands = []
+    for callsite in onsite_hadamard_callsites:
+        cluster = str(callsite["cluster"])
+        helper = str(callsite["helper"])
+        address = int(callsite["address"])
+        after_address = (
+            int(callsite["after_address"])
+            if callsite.get("after_address") is not None
+            else None
+        )
+        onsite_hadamard_callsite_breakpoint_commands.extend(
+            [
+                f"breakpoint set --address {hex(address)}",
+                f"breakpoint command add {next_breakpoint_id}",
+                (
+                    "script gxtb_mfx_get_kfock_onsite_hadamard_callsite("
+                    f"{cluster!r}, {helper!r}, {hex(address)})"
+                ),
+                "continue",
+                "DONE",
+            ]
+        )
+        next_breakpoint_id += 1
+        if after_address is not None:
+            onsite_hadamard_callsite_breakpoint_commands.extend(
+                [
+                    f"breakpoint set --address {hex(after_address)}",
+                    f"breakpoint command add {next_breakpoint_id}",
+                    (
+                        "script gxtb_mfx_get_kfock_onsite_hadamard_after_callsite("
+                        f"{cluster!r}, {helper!r}, {hex(address)}, {hex(after_address)})"
+                    ),
+                    "continue",
+                    "DONE",
+                ]
+            )
+            next_breakpoint_id += 1
+
+    internal_breakpoint_commands = []
+    for address in internal_snapshot_addresses:
+        internal_breakpoint_commands.extend(
+            [
+                f"breakpoint set --address {hex(address)}",
+                f"breakpoint command add {next_breakpoint_id}",
+                f"script gxtb_mfx_get_kfock_internal_snapshot({hex(address)})",
+                "continue",
+                "DONE",
+            ]
+        )
+        next_breakpoint_id += 1
     commands = [
         "breakpoint set --name main",
         f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
@@ -3945,6 +7077,331 @@ def gxtb_mfx_get_kfock_return():
         f"breakpoint set --address {hex(symbol_address)}",
         "breakpoint command add 2",
         "script gxtb_mfx_get_kfock_entry()",
+        "continue",
+        "DONE",
+        *shell_scale_callsite_breakpoint_commands,
+        *atom_hadamard_callsite_breakpoint_commands,
+        *bo_scale_producer_breakpoint_commands,
+        *onsite_hadamard_callsite_breakpoint_commands,
+        *internal_breakpoint_commands,
+        "continue",
+        "quit",
+    ]
+    return commands
+
+
+def build_lldb_mfx_get_bocorr_kmatrix_commands(
+    *,
+    symbol_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    double_count: int,
+    descriptor_words: int,
+    capture_limit: int,
+    result_descriptor_offset: int,
+    reference_descriptor_offset: int,
+    strength_descriptor_offset: int,
+    steepness_scalar_offset: int,
+    width_descriptor_offset: int,
+    charge_exchange_scale_descriptor_offset: int,
+) -> list[str]:
+    """Build LLDB commands that capture finite BO K-matrix input descriptors."""
+    object_descriptor_offsets = {
+        f"reference_distance_object_plus_0x{reference_descriptor_offset:x}": reference_descriptor_offset,
+        f"strength_object_plus_0x{strength_descriptor_offset:x}": strength_descriptor_offset,
+        f"steepness_object_plus_0x{steepness_scalar_offset:x}": steepness_scalar_offset,
+        f"width_object_plus_0x{width_descriptor_offset:x}": width_descriptor_offset,
+        (
+            "charge_exchange_scale_object_plus_0x"
+            f"{charge_exchange_scale_descriptor_offset:x}"
+        ): charge_exchange_scale_descriptor_offset,
+    }
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+mfx_get_bocorr_kmatrix_symbol_address = {hex(symbol_address)}
+descriptor_words = {descriptor_words}
+double_count = {double_count}
+capture_limit = {capture_limit}
+result_descriptor_offset = {hex(result_descriptor_offset)}
+register_names = ["x0", "x1", "x2", "x3", "x28"]
+object_scan_start = 0x280
+object_scan_end = 0x500
+object_scan_stride = 8
+object_descriptor_offsets = {json.dumps(object_descriptor_offsets, sort_keys=True)}
+gxtb_mfx_get_bocorr_kmatrix_counter = 0
+gxtb_mfx_get_bocorr_kmatrix_context = None
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0:
+        return None
+    err = lldb.SBError()
+    data = process.ReadMemory(address, size, err)
+    if not err.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_u32(address):
+    data = gxtb_read_memory(address, 4)
+    if data is None:
+        return 0
+    return struct.unpack_from("<I", data, 0)[0]
+
+def gxtb_read_u64(address):
+    data = gxtb_read_memory(address, 8)
+    if data is None:
+        return 0
+    return struct.unpack_from("<Q", data, 0)[0]
+
+def gxtb_signed_i64(value):
+    value = value & 0xffffffffffffffff
+    return value - (1 << 64) if value & (1 << 63) else value
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, idx * 8)[0] for idx in range(count)]
+
+def gxtb_read_doubles(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    values = []
+    for idx in range(count):
+        value = struct.unpack_from("<d", data, idx * 8)[0]
+        values.append(value if math.isfinite(value) else None)
+    return values
+
+def gxtb_read_double(address):
+    data = gxtb_read_memory(address, 8)
+    if data is None:
+        return None
+    value = struct.unpack_from("<d", data, 0)[0]
+    return value if math.isfinite(value) else None
+
+def gxtb_register_u64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return 0
+    return register.GetValueAsUnsigned()
+
+def gxtb_resolve_symbol(address):
+    if address == 0:
+        return None
+    sbaddr = target.ResolveLoadAddress(address)
+    symbol = sbaddr.GetSymbol()
+    resolved = {{
+        "address": address,
+        "address_hex": hex(address),
+    }}
+    if symbol and symbol.IsValid():
+        start = symbol.GetStartAddress().GetLoadAddress(target)
+        resolved["symbol"] = symbol.GetName()
+        resolved["symbol_start"] = start
+        resolved["symbol_start_hex"] = hex(start)
+        resolved["symbol_offset"] = address - start
+    return resolved
+
+def gxtb_descriptor_layout(words):
+    if len(words) < 4:
+        return None
+    dtype_word = words[3]
+    rank = (dtype_word >> 32) & 0xff
+    type_code = (dtype_word >> 40) & 0xff
+    raw_dim_words = words[4:]
+    triplet_word_count = min(len(raw_dim_words) // 3, rank) * 3
+    dimension_triplets = [
+        raw_dim_words[index:index + 3]
+        for index in range(0, triplet_word_count, 3)
+    ]
+    return {{
+        "base_address_hex": hex(words[0]),
+        "signed_offset": gxtb_signed_i64(words[1]),
+        "element_length": words[2],
+        "dtype_word": dtype_word,
+        "rank": rank,
+        "type_code": type_code,
+        "dimension_triplets": dimension_triplets,
+        "trailing_words": raw_dim_words[triplet_word_count:],
+    }}
+
+def gxtb_is_sane_numeric_descriptor(layout):
+    if layout is None:
+        return False
+    return (
+        layout.get("element_length") in (8, 40)
+        and isinstance(layout.get("rank"), int)
+        and 1 <= layout["rank"] <= 4
+        and layout.get("type_code") in (3, 5)
+    )
+
+def gxtb_descriptor_record(name, descriptor_address):
+    words = gxtb_read_words(descriptor_address, descriptor_words)
+    base = words[0] if words else 0
+    layout = gxtb_descriptor_layout(words)
+    values = gxtb_read_doubles(base, double_count) if base else []
+    return {{
+        "name": name,
+        "descriptor_address": descriptor_address,
+        "descriptor_address_hex": hex(descriptor_address),
+        "header_words": words,
+        "header_words_hex": [hex(word) for word in words],
+        "base_address": base,
+        "base_address_hex": hex(base) if base else None,
+        "layout": layout,
+        "first_doubles": values,
+    }}
+
+def gxtb_object_descriptor_records(object_base):
+    return {{
+        name: gxtb_descriptor_record(name, object_base + offset)
+        for name, offset in object_descriptor_offsets.items()
+    }}
+
+def gxtb_object_descriptor_scan(object_base):
+    records = []
+    for offset in range(object_scan_start, object_scan_end + 1, object_scan_stride):
+        record = gxtb_descriptor_record(
+            "object_plus_0x" + format(offset, "x"),
+            object_base + offset,
+        )
+        if not gxtb_is_sane_numeric_descriptor(record.get("layout")):
+            continue
+        if not record.get("first_doubles"):
+            continue
+        record["offset"] = offset
+        record["offset_hex"] = hex(offset)
+        records.append(record)
+    return records
+
+def gxtb_object_scalar_doubles(object_base):
+    records = []
+    for offset in range(object_scan_start, object_scan_end + 1, object_scan_stride):
+        address = object_base + offset
+        value = gxtb_read_double(address)
+        if value is None or value == 0.0:
+            continue
+        records.append({{
+            "offset": offset,
+            "offset_hex": hex(offset),
+            "address": address,
+            "address_hex": hex(address),
+            "value": value,
+            "word": gxtb_read_u64(address),
+            "word_hex": hex(gxtb_read_u64(address)),
+        }})
+    return records
+
+def gxtb_delta(pre_values, post_values):
+    count = max(len(pre_values), len(post_values))
+    delta = []
+    for idx in range(count):
+        pre = pre_values[idx] if idx < len(pre_values) else 0.0
+        post = post_values[idx] if idx < len(post_values) else None
+        if isinstance(pre, (int, float)) and isinstance(post, (int, float)):
+            if math.isfinite(pre) and math.isfinite(post):
+                delta.append(post - pre)
+                continue
+        delta.append(None)
+    return delta
+
+def gxtb_bocorr_branch(positions_descriptor_address):
+    extent = gxtb_read_u64(positions_descriptor_address + 0x1e8)
+    base = gxtb_read_u64(positions_descriptor_address + 0x1b8)
+    if not base or extent <= 0:
+        return "finite"
+    flags = 0
+    for idx in range(min(extent, 256)):
+        flags |= gxtb_read_u32(base + idx * 4)
+    return "periodic" if (flags & 0x1) else "finite"
+
+def gxtb_mfx_get_bocorr_kmatrix_entry():
+    global gxtb_mfx_get_bocorr_kmatrix_counter
+    global gxtb_mfx_get_bocorr_kmatrix_context
+    if gxtb_mfx_get_bocorr_kmatrix_counter >= capture_limit:
+        gxtb_mfx_get_bocorr_kmatrix_context = None
+        return
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    gxtb_mfx_get_bocorr_kmatrix_counter += 1
+
+    arg1 = gxtb_register_u64(frame, "x0")
+    arg2 = gxtb_register_u64(frame, "x1")
+    arg3 = gxtb_register_u64(frame, "x2")
+    lr = gxtb_register_u64(frame, "lr")
+    object_base = gxtb_read_u64(arg1)
+    result_descriptor_address = arg3 + result_descriptor_offset
+    positions_descriptor = gxtb_descriptor_record("positions_arg2", arg2)
+    result_descriptor = gxtb_descriptor_record(
+        "result_arg3_plus_0x310", result_descriptor_address
+    )
+    context = {{
+        "call_index": gxtb_mfx_get_bocorr_kmatrix_counter,
+        "break_address": mfx_get_bocorr_kmatrix_symbol_address,
+        "break_address_hex": hex(mfx_get_bocorr_kmatrix_symbol_address),
+        "return_address": lr,
+        "return_address_hex": hex(lr),
+        "return_address_symbol": gxtb_resolve_symbol(lr),
+        "arg1_exchange_object_pointer": arg1,
+        "arg1_exchange_object_pointer_hex": hex(arg1),
+        "exchange_object_base": object_base,
+        "exchange_object_base_hex": hex(object_base) if object_base else None,
+        "arg2_positions_descriptor": arg2,
+        "arg2_positions_descriptor_hex": hex(arg2),
+        "arg3_result_container": arg3,
+        "arg3_result_container_hex": hex(arg3),
+        "branch": gxtb_bocorr_branch(arg2),
+        "positions_arg2": positions_descriptor,
+        "object_descriptors": gxtb_object_descriptor_records(object_base),
+        "object_descriptor_scan": gxtb_object_descriptor_scan(object_base),
+        "object_scalar_doubles": gxtb_object_scalar_doubles(object_base),
+        "result_arg3_plus_0x310": result_descriptor,
+    }}
+    gxtb_mfx_get_bocorr_kmatrix_context = context
+
+    ret_bp = target.BreakpointCreateByAddress(lr)
+    ret_bp.SetOneShot(True)
+    commands = lldb.SBStringList()
+    commands.AppendString("script gxtb_mfx_get_bocorr_kmatrix_return()")
+    commands.AppendString("continue")
+    ret_bp.SetCommandLineCommands(commands)
+
+def gxtb_mfx_get_bocorr_kmatrix_return():
+    global gxtb_mfx_get_bocorr_kmatrix_context
+    context = gxtb_mfx_get_bocorr_kmatrix_context
+    if context is None:
+        return
+    result_descriptor_address = (
+        context.get("arg3_result_container") or 0
+    ) + result_descriptor_offset
+    result_return = gxtb_descriptor_record(
+        "result_arg3_plus_0x310", result_descriptor_address
+    )
+    result_entry = context.get("result_arg3_plus_0x310") or {{}}
+    record = dict(context)
+    record["result_arg3_plus_0x310_return"] = result_return
+    record["result_descriptor_delta"] = gxtb_delta(
+        result_entry.get("first_doubles") or [],
+        result_return.get("first_doubles") or [],
+    )
+    print("GXTB_MFX_GET_BOCORR_KMATRIX " + json.dumps(record, sort_keys=True))
+    gxtb_mfx_get_bocorr_kmatrix_context = None
+"""
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        "script exec(" + repr(script) + ")",
+        f"breakpoint set --address {hex(symbol_address)}",
+        "breakpoint command add 2",
+        "script gxtb_mfx_get_bocorr_kmatrix_entry()",
         "continue",
         "DONE",
         "continue",
@@ -4428,9 +7885,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "repulsion-get-potential",
             "acp-get-acp",
             "mfx-get-kfock",
+            "mfx-get-bocorr-kmatrix",
         ),
         default="h0-wrapper",
-        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-overlap-materialized captures the coefficient arrays materialized by overlap_cgto descriptor callbacks; qvszp-get-coeffs captures qeff/normalization state at the q-vSZP get_coeffs callback; qvszp-get-qeff captures q-vSZP scalar effective-charge callback returns; qvszp-cgto-update captures upstream per-shell charge/CN router arguments; mctc-ncoord-get-coordination-number captures CN/EN-CN output descriptors; multicharge-get-charges and multicharge-get-eeqbc-charges capture qvec output descriptors; eeqbc-param-functions captures closed EEQBC2025 scalar parameter helper returns; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions; repulsion-get-energy captures atomwise repulsion energy deltas; repulsion-get-potential captures atomwise repulsion potential deltas; acp-get-acp captures isolated H_ACP output deltas; mfx-get-kfock captures exchange Fock descriptor deltas.",
+        help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-overlap-materialized captures the coefficient arrays materialized by overlap_cgto descriptor callbacks; qvszp-get-coeffs captures qeff/normalization state at the q-vSZP get_coeffs callback; qvszp-get-qeff captures q-vSZP scalar effective-charge callback returns; qvszp-cgto-update captures upstream per-shell charge/CN router arguments; mctc-ncoord-get-coordination-number captures CN/EN-CN output descriptors; multicharge-get-charges and multicharge-get-eeqbc-charges capture qvec output descriptors; eeqbc-param-functions captures closed EEQBC2025 scalar parameter helper returns; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions; repulsion-get-energy captures atomwise repulsion energy deltas; repulsion-get-potential captures atomwise repulsion potential deltas; acp-get-acp captures isolated H_ACP output deltas; mfx-get-kfock captures exchange Fock descriptor deltas; mfx-get-bocorr-kmatrix captures finite BO correction K-matrix input descriptors.",
     )
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
@@ -4472,11 +7930,131 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--repulsion-potential-limit", type=int, default=8)
     parser.add_argument("--acp-get-acp-limit", type=int, default=4)
     parser.add_argument("--mfx-get-kfock-limit", type=int, default=4)
+    parser.add_argument("--mfx-get-bocorr-kmatrix-limit", type=int, default=4)
+    parser.add_argument(
+        "--mfx-get-bocorr-kmatrix-result-offset",
+        type=lambda value: int(value, 0),
+        default=0x310,
+        help=(
+            "Offset of the source-level BO correction result descriptor from "
+            "the get_bocorr_kmatrix third argument. The ARM64 parity-test "
+            "build uses 0x310; x64 metadata records the sibling offset 0x350."
+        ),
+    )
+    parser.add_argument(
+        "--mfx-get-bocorr-kmatrix-reference-offset",
+        type=lambda value: int(value, 0),
+        default=0x2D8,
+        help=(
+            "ARM64 object offset of the BO reference-distance descriptor. "
+            "The x64 source-level sibling is object+0x330."
+        ),
+    )
+    parser.add_argument(
+        "--mfx-get-bocorr-kmatrix-strength-offset",
+        type=lambda value: int(value, 0),
+        default=0x388,
+        help=(
+            "ARM64 object offset of the BO strength/cscale descriptor. "
+            "The x64 source-level sibling is object+0x3f0."
+        ),
+    )
+    parser.add_argument(
+        "--mfx-get-bocorr-kmatrix-steepness-offset",
+        type=lambda value: int(value, 0),
+        default=0x3E0,
+        help=(
+            "ARM64 object offset of the BO damping steepness scalar. "
+            "The x64 source-level sibling is object+0x450."
+        ),
+    )
+    parser.add_argument(
+        "--mfx-get-bocorr-kmatrix-width-offset",
+        type=lambda value: int(value, 0),
+        default=0x3E8,
+        help=(
+            "ARM64 object offset of the BO radius/crad descriptor. "
+            "The x64 source-level sibling is object+0x458."
+        ),
+    )
+    parser.add_argument(
+        "--mfx-get-bocorr-kmatrix-charge-exchange-scale-offset",
+        type=lambda value: int(value, 0),
+        default=0x330,
+        help=(
+            "ARM64 object offset of the charge-exchange scale descriptor "
+            "adjacent to the reference-distance descriptor. Kept as provenance "
+            "because it was previously mistaken for the BO reference slot."
+        ),
+    )
     parser.add_argument("--mfx-get-kfock-stack-slots", type=int, default=24)
     parser.add_argument(
         "--mfx-get-kfock-cache-scan-bytes",
         type=lambda value: int(value, 0),
         default=0x600,
+    )
+    parser.add_argument(
+        "--mfx-get-kfock-internal-snapshot-address",
+        dest="mfx_get_kfock_internal_snapshot_addresses",
+        action="append",
+        type=lambda value: int(value, 0),
+        default=[],
+        help=(
+            "Additional in-function get_kfock address to snapshot while an "
+            "entry/return capture is active. Repeat to probe multiple write sites."
+        ),
+    )
+    parser.add_argument(
+        "--mfx-get-kfock-shell-scale-callsite",
+        dest="mfx_get_kfock_shell_scale_callsites",
+        action="append",
+        type=parse_mfx_get_kfock_shell_scale_callsite,
+        default=[],
+        help=(
+            "Named ARM64 shell_hadamard_add call site to snapshot while a get_kfock "
+            "entry/return capture is active, formatted as cluster1=0xADDR. Repeat "
+            "for cluster2 and cluster3."
+        ),
+    )
+    parser.add_argument(
+        "--mfx-get-kfock-atom-hadamard-callsite",
+        dest="mfx_get_kfock_atom_hadamard_callsites",
+        action="append",
+        type=parse_mfx_get_kfock_atom_hadamard_callsite,
+        default=[],
+        help=(
+            "Named ARM64 atom_hadamard_add call site to snapshot while a get_kfock "
+            "entry/return capture is active, formatted as cluster1=0xADDR, "
+            "optionally with ,after=0xNEXT to also snapshot immediately after "
+            "the helper call."
+        ),
+    )
+    parser.add_argument(
+        "--mfx-get-kfock-bo-scale-producer-snapshot",
+        dest="mfx_get_kfock_bo_scale_producer_snapshots",
+        action="append",
+        type=parse_mfx_get_kfock_bo_scale_producer_snapshot,
+        default=[],
+        help=(
+            "Named ARM64 get_kfock BO scale producer address to snapshot while "
+            "an entry/return capture is active, formatted as "
+            "cluster1:atom_x6=0xADDR. Repeat to probe multiple candidate "
+            "x6 payload construction points."
+        ),
+    )
+    parser.add_argument(
+        "--mfx-get-kfock-onsite-hadamard-callsite",
+        dest="mfx_get_kfock_onsite_hadamard_callsites",
+        action="append",
+        type=parse_mfx_get_kfock_onsite_hadamard_callsite,
+        default=[],
+        help=(
+            "Named ARM64 onsite Hadamard helper call site to snapshot while a "
+            "get_kfock entry/return capture is active, formatted as "
+            "cluster1:onsite_fx=0xADDR, optionally with ,after=0xNEXT to "
+            "also snapshot immediately after the helper call. Repeat for the "
+            "cluster/helper pairs to capture."
+        ),
     )
     parser.add_argument(
         "--acp-output-offset",
@@ -4777,6 +8355,28 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 capture_limit=args.mfx_get_kfock_limit,
                 stack_slots=args.mfx_get_kfock_stack_slots,
                 cache_scan_bytes=args.mfx_get_kfock_cache_scan_bytes,
+                internal_snapshot_addresses=args.mfx_get_kfock_internal_snapshot_addresses,
+                shell_scale_callsites=args.mfx_get_kfock_shell_scale_callsites,
+                atom_hadamard_callsites=args.mfx_get_kfock_atom_hadamard_callsites,
+                bo_scale_producer_snapshots=args.mfx_get_kfock_bo_scale_producer_snapshots,
+                onsite_hadamard_callsites=args.mfx_get_kfock_onsite_hadamard_callsites,
+            )
+        elif args.probe == "mfx-get-bocorr-kmatrix":
+            commands = build_lldb_mfx_get_bocorr_kmatrix_commands(
+                symbol_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                double_count=args.double_count,
+                descriptor_words=args.descriptor_words,
+                capture_limit=args.mfx_get_bocorr_kmatrix_limit,
+                result_descriptor_offset=args.mfx_get_bocorr_kmatrix_result_offset,
+                reference_descriptor_offset=args.mfx_get_bocorr_kmatrix_reference_offset,
+                strength_descriptor_offset=args.mfx_get_bocorr_kmatrix_strength_offset,
+                steepness_scalar_offset=args.mfx_get_bocorr_kmatrix_steepness_offset,
+                width_descriptor_offset=args.mfx_get_bocorr_kmatrix_width_offset,
+                charge_exchange_scale_descriptor_offset=(
+                    args.mfx_get_bocorr_kmatrix_charge_exchange_scale_offset
+                ),
             )
         else:
             commands = build_lldb_h0_writeback_commands(
@@ -4844,6 +8444,8 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         descriptors = parse_lldb_acp_get_acp_dump(proc.stdout)
     elif args.probe == "mfx-get-kfock":
         descriptors = parse_lldb_mfx_get_kfock_dump(proc.stdout)
+    elif args.probe == "mfx-get-bocorr-kmatrix":
+        descriptors = parse_lldb_mfx_get_bocorr_kmatrix_dump(proc.stdout)
     else:
         descriptors = parse_lldb_descriptor_dump(proc.stdout)
     payload = {
@@ -4922,6 +8524,79 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             if args.probe == "mfx-get-kfock"
             else None,
             "mfx_get_kfock_cache_scan_bytes": hex(args.mfx_get_kfock_cache_scan_bytes)
+            if args.probe == "mfx-get-kfock"
+            else None,
+            "mfx_get_bocorr_kmatrix_limit": args.mfx_get_bocorr_kmatrix_limit
+            if args.probe == "mfx-get-bocorr-kmatrix"
+            else None,
+            "mfx_get_bocorr_kmatrix_result_offset": hex(
+                args.mfx_get_bocorr_kmatrix_result_offset
+            )
+            if args.probe == "mfx-get-bocorr-kmatrix"
+            else None,
+            "mfx_get_bocorr_kmatrix_reference_offset": hex(
+                args.mfx_get_bocorr_kmatrix_reference_offset
+            )
+            if args.probe == "mfx-get-bocorr-kmatrix"
+            else None,
+            "mfx_get_bocorr_kmatrix_strength_offset": hex(
+                args.mfx_get_bocorr_kmatrix_strength_offset
+            )
+            if args.probe == "mfx-get-bocorr-kmatrix"
+            else None,
+            "mfx_get_bocorr_kmatrix_steepness_offset": hex(
+                args.mfx_get_bocorr_kmatrix_steepness_offset
+            )
+            if args.probe == "mfx-get-bocorr-kmatrix"
+            else None,
+            "mfx_get_bocorr_kmatrix_width_offset": hex(
+                args.mfx_get_bocorr_kmatrix_width_offset
+            )
+            if args.probe == "mfx-get-bocorr-kmatrix"
+            else None,
+            "mfx_get_bocorr_kmatrix_charge_exchange_scale_offset": hex(
+                args.mfx_get_bocorr_kmatrix_charge_exchange_scale_offset
+            )
+            if args.probe == "mfx-get-bocorr-kmatrix"
+            else None,
+            "mfx_get_kfock_internal_snapshot_addresses": [
+                hex(address) for address in args.mfx_get_kfock_internal_snapshot_addresses
+            ]
+            if args.probe == "mfx-get-kfock"
+            else None,
+            "mfx_get_kfock_shell_scale_callsites": [
+                {"cluster": item["cluster"], "address": hex(int(item["address"]))}
+                for item in args.mfx_get_kfock_shell_scale_callsites
+            ]
+            if args.probe == "mfx-get-kfock"
+            else None,
+            "mfx_get_kfock_atom_hadamard_callsites": [
+                {
+                    "cluster": item["cluster"],
+                    "address": hex(int(item["address"])),
+                    **(
+                        {"after_address": hex(int(item["after_address"]))}
+                        if item.get("after_address") is not None
+                        else {}
+                    ),
+                }
+                for item in args.mfx_get_kfock_atom_hadamard_callsites
+            ]
+            if args.probe == "mfx-get-kfock"
+            else None,
+            "mfx_get_kfock_onsite_hadamard_callsites": [
+                {
+                    "cluster": item["cluster"],
+                    "helper": item["helper"],
+                    "address": hex(int(item["address"])),
+                    **(
+                        {"after_address": hex(int(item["after_address"]))}
+                        if item.get("after_address") is not None
+                        else {}
+                    ),
+                }
+                for item in args.mfx_get_kfock_onsite_hadamard_callsites
+            ]
             if args.probe == "mfx-get-kfock"
             else None,
             "cgto_words": args.cgto_words

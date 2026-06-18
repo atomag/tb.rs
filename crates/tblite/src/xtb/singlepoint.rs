@@ -2736,8 +2736,11 @@ mod runtime_guard_tests {
         assert!(gxtb_model.is_some());
         assert!(gxtb_model_cache.is_some());
         assert!(dense_exchange.is_some());
-        assert!(gxtb_dispersion.is_some());
-        assert!(gxtb_dispersion_cache.is_some());
+        assert!(
+            gxtb_dispersion.is_none(),
+            "binary-parity SCF prep keeps g-xTB D4S-rev out of the default dispersion hook"
+        );
+        assert!(gxtb_dispersion_cache.is_none());
     }
 
     #[test]

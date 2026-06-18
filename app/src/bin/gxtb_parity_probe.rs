@@ -16,10 +16,9 @@ use tblite::wavefunction::Wavefunction;
 use tblite::xtb::calculator::XtbCalculator;
 use tblite::xtb::gxtb_exchange::{
     gxtb_fock_charge_exchange_scaling_by_atom_shell,
-    gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage,
-    gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases,
-    gxtb_get_kfock_recovered_pre_worker_stage_with_var4a0_source_factor,
-    GxtbKfockCluster1ScaleFields, GxtbMfxOfxDenseFock, GXTB_EXCHANGE_TRACE_ENV,
+    gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage, gxtb_kfock_hadamard_add_aliases,
+    gxtb_kfock_pre_stage_symmetric_factor, GxtbKfockCluster1ScaleFields, GxtbMfxOfxDenseFock,
+    GXTB_EXCHANGE_TRACE_ENV,
 };
 use tblite::xtb::gxtb_shell_tb::{GxtbShellTbRuntime, GXTB_SHELL_TB_POTENTIAL_TRACE_ENV};
 use tblite::xtb::gxtb_spin::{GxtbSpinPolarization, GXTB_SPIN_TRACE_ENV};
@@ -901,7 +900,7 @@ fn print_xtbrestart_recovered_kfock_audit(
     print_matrix_stats("xtbrestart_recovered_kfock_shell_scale", &shell_scale);
     print_matrix_stats(
         "xtbrestart_recovered_kfock_bocorr_atom_scale",
-        &scale_fields.atom_bocorr_0x350,
+        &scale_fields.atom_bond_order_damping_matrix,
     );
 
     for (ispin, density) in restart_wfn.density.iter().enumerate() {
@@ -914,55 +913,55 @@ fn print_xtbrestart_recovered_kfock_audit(
             continue;
         }
 
-        let var_760_scratch = Array2::<Real>::zeros((basis.nao, basis.nao));
-        let i_stack_c20_scratch = Array2::<Real>::zeros((basis.nao, basis.nao));
-        let stage = gxtb_get_kfock_recovered_pre_worker_stage_with_var4a0_source_factor(
+        let density_overlap_scratch = Array2::<Real>::zeros((basis.nao, basis.nao));
+        let zero_dgemm_workspace_scratch = Array2::<Real>::zeros((basis.nao, basis.nao));
+        let stage = gxtb_kfock_pre_stage_symmetric_factor(
             overlap.view(),
             density.view(),
-            var_760_scratch.view(),
+            density_overlap_scratch.view(),
             density.view(),
             1,
-            i_stack_c20_scratch.view(),
+            zero_dgemm_workspace_scratch.view(),
             basis,
-            scale_fields.onsite_fx_0x1a0.view(),
+            scale_fields.onsite_fock_exchange_tensor.view(),
         )?;
 
         print_matrix_stats(
-            &format!("xtbrestart_recovered_kfock_spin{ispin}_var760_line1468"),
-            &stage.source_stage.var_760_after_line1468,
+            &format!("xtbrestart_recovered_kfock_spin{ispin}_density_overlap_line1468"),
+            &stage.source_stage.density_overlap_after_line1468,
         );
         print_matrix_stats(
-            &format!("xtbrestart_recovered_kfock_spin{ispin}_istack920_product"),
-            &stage.source_stage.i_stack_920,
+            &format!("xtbrestart_recovered_kfock_spin{ispin}_density_overlap_product"),
+            &stage.source_stage.density_overlap_product,
         );
         print_matrix_stats(
-            &format!("xtbrestart_recovered_kfock_spin{ispin}_istackc20_line2524"),
-            &stage.i_stack_c20_after_line2524,
+            &format!("xtbrestart_recovered_kfock_spin{ispin}_zero_dgemm_workspace_line2524"),
+            &stage.zero_dgemm_workspace_after_line2524,
         );
         print_vector_stats(
-            &format!("xtbrestart_recovered_kfock_spin{ispin}_istack800"),
+            &format!("xtbrestart_recovered_kfock_spin{ispin}_density_column_source"),
             stage
                 .source_stage
                 .onsite_fx_inputs
-                .i_stack_800
+                .density_column_source
                 .iter()
                 .copied(),
         );
         print_vector_stats(
-            &format!("xtbrestart_recovered_kfock_spin{ispin}_istack860"),
+            &format!("xtbrestart_recovered_kfock_spin{ispin}_density_overlap_diagonal_source"),
             stage
                 .source_stage
                 .onsite_fx_inputs
-                .i_stack_860
+                .density_overlap_diagonal_source
                 .iter()
                 .copied(),
         );
         print_vector_stats(
-            &format!("xtbrestart_recovered_kfock_spin{ispin}_istack8c0"),
+            &format!("xtbrestart_recovered_kfock_spin{ispin}_product_row_sum_source"),
             stage
                 .source_stage
                 .onsite_fx_inputs
-                .i_stack_8c0
+                .product_row_sum_source
                 .iter()
                 .copied(),
         );
@@ -971,16 +970,11 @@ fn print_xtbrestart_recovered_kfock_audit(
             .cluster1_scale_inputs_from_recovered_literals(basis, shell_scale.view())?;
         let aliases = gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage(
             &stage,
-            stage.source_stage.i_stack_920.view(),
+            stage.source_stage.density_overlap_product.view(),
             density.view(),
         )?;
         let mut delta = Array2::<Real>::zeros((basis.nao, basis.nao));
-        gxtb_get_kfock_hadamard_clusters_add_from_recovered_aliases(
-            &mut delta,
-            basis,
-            aliases,
-            &scale_inputs,
-        )?;
+        gxtb_kfock_hadamard_add_aliases(&mut delta, basis, aliases, &scale_inputs)?;
         let candidate_energy = 0.5 * hadamard_trace_local(delta.view(), density.view());
 
         print_matrix_stats(
@@ -992,7 +986,7 @@ fn print_xtbrestart_recovered_kfock_audit(
             candidate_energy
         );
         println!(
-            "xtbrestart_recovered_kfock_spin{ispin}_candidate_note=diagnostic_not_scf_active_cluster2_uses_istack920_cluster3_uses_density_until_binary_source_windows_are_fully_proven"
+            "xtbrestart_recovered_kfock_spin{ispin}_candidate_note=kfock_candidate_gated: cluster2 uses product, cluster3 uses density until source windows are proven"
         );
     }
 

@@ -416,8 +416,10 @@ GET_KFOCK_OUTLINED_WORKER_TAIL_SEED_ASM_FIXTURE = """
 
 GET_KFOCK_POST_CLUSTER3_WORKER_ASM_FIXTURE = """
  1bc46f1:       movq    0x400(%r14), %rcx
+ 1bc4716:       movq    0x408(%r14), %rsi
  1bc46fc:       movq    0x418(%r14), %r11
  1bc4703:       movq    0x420(%r14), %rdx
+ 1bc4739:       movq    0x3f0(%r14), %r8
  1bc472f:       movq    0x3b0(%r14), %r12
  1bc4632:       vmulsd  0x31fd7fe(%rip), %xmm1, %xmm0 # 0x4dc1e38
  1bc463a:       vmulsd  0x31fd7fe(%rip), %xmm1, %xmm2 # 0x4dc1e40
@@ -465,7 +467,7 @@ sym.tblite_exchange_fock_mp_onsite_fx_symv
 *(int64_t **)((int64_t)piVar31 + -0x10) = &iStack_580;
 sym.tblite_exchange_fock_mp_onsite_fx_symv(iVar49, iVar36, iVar23, iVar47, iVar53, iVar43);
 *(int64_t *)(iStack_920 + iVar23 + uVar39 * 8) =
-    *(uint64_t *)(var_760h + iVar53 + uVar39 * 8) * *(uint64_t *)(iVar42 + uVar39 * 8);
+    *(uint64_t *)(var_760h + iVar53 + uVar39 * 8) * *(uint64_t *)(iVar42 /* var_4a0h */ + uVar39 * 8);
 *(int64_t *)(var_450h + -0x20) = iStack_d0 + 0x1a0;
 *(int64_t **)((int64_t)piVar31 + -0x18) = &iStack_8c0;
 *(int64_t **)((int64_t)piVar31 + -0x10) = &iStack_5e0;
@@ -539,6 +541,17 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         self.assertEqual(
             report.hadamard_clusters[0].calls[0].object_expression,
             "iVar47 + 0x4c",
+        )
+        self.assertEqual(
+            [
+                (role.cluster, role.source_expression, role.object_slot)
+                for role in report.shell_scale_arg4_roles
+            ],
+            [
+                ("cluster1", "iStack_d0 + 0x140", "ShellPairScaleDescriptor"),
+                ("cluster2", "iVar55 + 0x140", "ShellPairScaleDescriptor"),
+                ("cluster3", "iStack_d0 + 0x140", "ShellPairScaleDescriptor"),
+            ],
         )
         self.assertIn(
             ("-0x30", "iStack_d0 + 0x350"),
@@ -917,6 +930,7 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
             ),
         )
         self.assertEqual(events[3].descriptors, ("iStack_920", "var_760h"))
+        self.assertEqual(events[3].source_factor_descriptor, "var_4a0h")
         self.assertEqual(events[5].descriptors, ("iStack_c20", "var_760h"))
         self.assertEqual(events[5].literal_selectors, ("obj.__NLITPACK_0.0.3.a",))
         self.assertEqual(events[6].descriptors, ("iStack_520", "iStack_700"))
@@ -1066,29 +1080,29 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         )
         self.assertEqual(
             operations[0].rust_expression,
-            "col_stride = bytes_to_elements(descriptor[0x400]); fixed_stride = bytes_to_elements(descriptor[0x418]); fixed_lower_bound = descriptor[0x420]; data slice base represents descriptor[0x3b0];",
+            "col_stride = bytes_to_elements(descriptor[0x400]); col_lower_bound = descriptor[0x408]; fixed_stride = bytes_to_elements(descriptor[0x418]); fixed_lower_bound = descriptor[0x420]; diagonal_lower_bound = descriptor[0x3f0]; data slice base represents descriptor[0x3b0];",
         )
-        self.assertEqual(operations[0].evidence_lines, (2, 3, 4, 5))
+        self.assertEqual(operations[0].evidence_lines, (2, 3, 4, 5, 6, 7))
         self.assertEqual(
             operations[1].rust_expression,
             "let diagonal_scale = -0.5 * worker_scale; let symmetric_pair_scale = -0.25 * worker_scale; let vector_pair_pre_sign_scale = 0.25 * worker_scale;",
         )
-        self.assertEqual(operations[1].evidence_lines, (6, 7, 8))
+        self.assertEqual(operations[1].evidence_lines, (8, 9, 10))
         self.assertEqual(
             operations[2].rust_expression,
             "diagonal = diagonal * diagonal_scale;",
         )
-        self.assertEqual(operations[2].evidence_lines, (9, 10))
+        self.assertEqual(operations[2].evidence_lines, (11, 12))
         self.assertEqual(
             operations[3].rust_expression,
             "pair_value = symmetric_pair_scale * (left + right); left = pair_value; right = pair_value;",
         )
-        self.assertEqual(operations[3].evidence_lines, (11, 12, 13, 14, 15))
+        self.assertEqual(operations[3].evidence_lines, (13, 14, 15, 16, 17))
         self.assertEqual(
             operations[4].rust_expression,
             "pair_value = -vector_pair_pre_sign_scale * (left + right); left = pair_value; right = pair_value;",
         )
-        self.assertEqual(operations[4].evidence_lines, (16, 17, 18, 19, 20, 21))
+        self.assertEqual(operations[4].evidence_lines, (18, 19, 20, 21, 22, 23))
 
     def test_extracts_kfock_outlined_worker_tail_slot_roles_from_asm(self) -> None:
         module = load_module()
@@ -1349,6 +1363,10 @@ class ExtractGxtbGetKfockSlicesTests(unittest.TestCase):
         self.assertEqual(payload["name"], "gxtb_get_kfock")
         self.assertIn("hadamard_clusters", payload)
         self.assertIn("source_setup_events", payload)
+        self.assertEqual(
+            payload["shell_scale_arg4_roles"][1]["source_expression"],
+            "iVar55 + 0x140",
+        )
         self.assertEqual(
             payload["hadamard_clusters"][0]["calls"][0]["hidden_stack_args"][0]["offset"],
             "-0x10",

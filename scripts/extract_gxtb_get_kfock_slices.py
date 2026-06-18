@@ -302,12 +302,14 @@ class KfockSourceSetupEvent:
     descriptors: tuple[str, ...]
     hidden_stack_args: tuple[tuple[str, str], ...]
     literal_selectors: tuple[str, ...]
+    source_factor_descriptor: str | None = None
 
     def to_json(self) -> dict[str, object]:
         return {
             "line": self.line,
             "kind": self.kind,
             "descriptors": list(self.descriptors),
+            "source_factor_descriptor": self.source_factor_descriptor,
             "hidden_stack_args": [
                 {"offset": offset, "value": value}
                 for offset, value in self.hidden_stack_args
@@ -333,6 +335,26 @@ class KfockHadamardSourceAlias:
             "source_base": self.source_base,
             "pointer_expression": self.pointer_expression,
             "evidence_lines": list(self.evidence_lines),
+            "evidence": compact(self.evidence, 480),
+        }
+
+
+@dataclass(frozen=True)
+class KfockShellScaleArg4Role:
+    cluster: str
+    source_expression: str
+    object_slot: str
+    source_descriptor: str
+    evidence_line: int
+    evidence: str
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "cluster": self.cluster,
+            "source_expression": self.source_expression,
+            "object_slot": self.object_slot,
+            "source_descriptor": self.source_descriptor,
+            "evidence_line": self.evidence_line,
             "evidence": compact(self.evidence, 480),
         }
 
@@ -548,6 +570,7 @@ class KfockOutlinedWorkerSourceViewDescriptorRole:
 class KfockSliceReport:
     hadamard_clusters: tuple[KfockCluster, ...]
     hadamard_source_aliases: tuple[KfockHadamardSourceAlias, ...]
+    shell_scale_arg4_roles: tuple[KfockShellScaleArg4Role, ...]
     post_hadamard_source_updates: tuple[KfockPostHadamardSourceUpdate, ...]
     post_cluster3_worker_call: KfockPostCluster3WorkerCall | None
     onsite_fx_symv_lines: tuple[int, ...]
@@ -612,6 +635,9 @@ class KfockSliceReport:
             "hadamard_clusters": [cluster.to_json() for cluster in self.hadamard_clusters],
             "hadamard_source_aliases": [
                 alias.to_json() for alias in self.hadamard_source_aliases
+            ],
+            "shell_scale_arg4_roles": [
+                role.to_json() for role in self.shell_scale_arg4_roles
             ],
             "post_hadamard_source_updates": [
                 update.to_json() for update in self.post_hadamard_source_updates
@@ -713,10 +739,21 @@ class KfockSliceReport:
                 if self.onsite_fx_symv_lines
                 else "none found"
             ),
-            "",
-            "## Source Setup Events",
-            "",
         ]
+        lines.extend(
+            [
+                "## Shell Scale Arg4 Roles",
+                "",
+            ]
+        )
+        if not self.shell_scale_arg4_roles:
+            lines.append("- none found")
+        for role in self.shell_scale_arg4_roles:
+            lines.append(
+                f"- `{role.cluster}` `{role.object_slot}` from `{role.source_expression}` "
+                f"source `{role.source_descriptor}` line {role.evidence_line}"
+            )
+        lines.extend(["", "## Source Setup Events", ""])
         if not self.source_setup_events:
             lines.append("- none found")
         for event in self.source_setup_events:
@@ -732,6 +769,11 @@ class KfockSliceReport:
                 if event.descriptors
                 else "none"
             )
+            source_factor = (
+                f"`{event.source_factor_descriptor}`"
+                if event.source_factor_descriptor is not None
+                else "none"
+            )
             literals = (
                 ", ".join(f"`{literal}`" for literal in event.literal_selectors)
                 if event.literal_selectors
@@ -741,6 +783,7 @@ class KfockSliceReport:
                 [
                     f"- line {event.line} `{event.kind}`",
                     f"  - descriptors: {descriptors}",
+                    f"  - source factor descriptor: {source_factor}",
                     f"  - hidden stack args: {hidden_args}",
                     f"  - literal selectors: {literals}",
                 ]
@@ -1084,7 +1127,8 @@ def extract_hadamard_object_expression(
 
 
 def extract_source_setup_events(source: str, context_before: int = 16) -> tuple[KfockSourceSetupEvent, ...]:
-    lines = strip_ansi(source).splitlines()
+    clean = strip_ansi(source)
+    lines = clean.splitlines()
     events: list[KfockSourceSetupEvent] = []
     previous_event_end = -1
     index = 0
@@ -1164,6 +1208,10 @@ def extract_source_setup_events(source: str, context_before: int = 16) -> tuple[
                     ),
                     hidden_stack_args=(),
                     literal_selectors=unique_sorted(NLITPACK_RE.findall(block)),
+                    source_factor_descriptor=infer_kfock_elementwise_product_source_factor(
+                        clean,
+                        block,
+                    ),
                 )
             )
             previous_event_end = index + 1
@@ -1201,6 +1249,26 @@ def is_kfock_elementwise_product(lines: list[str], index: int) -> bool:
         any(source in block for source in KFOCK_ELEMENTWISE_PRODUCT_SOURCES)
         and ("vmul" in block or "*" in block)
     )
+
+
+def infer_kfock_elementwise_product_source_factor(source: str, block: str) -> str | None:
+    """Recover the descriptor backing the product source operand.
+
+    The x64 get_kfock product store writes the SI Eq. 153 dense source product
+    into iStack_920. The local store block only contains cursor registers such
+    as iVar42 or iStack_260; the descriptor ancestry appears earlier in the
+    same function as var_4a0h loads. Keep this as a bounded source-factor
+    recovery rather than a chemistry-label assignment.
+    """
+
+    if "var_4a0h" in block:
+        return "var_4a0h"
+    if (
+        ("iVar42" in block or "iStack_260" in block)
+        and "iStack_260 = *(int64_t *)var_4a0h" in source
+    ):
+        return "var_4a0h"
+    return None
 
 
 def kfock_elementwise_product_context(lines: list[str], index: int) -> str:
@@ -1314,6 +1382,31 @@ def extract_hadamard_source_aliases(source: str) -> tuple[KfockHadamardSourceAli
             (3102, 3112, 3144, 3152),
         ),
     )
+
+
+def extract_shell_scale_arg4_roles(
+    clusters: tuple[KfockCluster, ...],
+) -> tuple[KfockShellScaleArg4Role, ...]:
+    roles: list[KfockShellScaleArg4Role] = []
+    for index, cluster in enumerate(clusters, start=1):
+        for call in cluster.calls:
+            if call.helper != "shell_hadamard_add":
+                continue
+            arguments = split_call_arguments(call.text)
+            if len(arguments) < 5:
+                continue
+            roles.append(
+                KfockShellScaleArg4Role(
+                    cluster=f"cluster{index}",
+                    source_expression=arguments[3],
+                    object_slot="ShellPairScaleDescriptor",
+                    source_descriptor=normalize_expr(arguments[4]),
+                    evidence_line=call.line,
+                    evidence=call.text,
+                )
+            )
+            break
+    return tuple(roles)
 
 
 def extract_post_hadamard_source_updates(
@@ -3137,6 +3230,10 @@ def extract_kfock_post_cluster3_worker_asm_semantic_operations(
         lines,
         lambda line: "movq" in line and "0x400(%r14)" in line,
     )
+    second_dim_lower_bound_line = find_first_line(
+        lines,
+        lambda line: "movq" in line and "0x408(%r14)" in line,
+    )
     fixed_dim_stride_line = find_first_line(
         lines,
         lambda line: "movq" in line and "0x418(%r14)" in line,
@@ -3145,19 +3242,27 @@ def extract_kfock_post_cluster3_worker_asm_semantic_operations(
         lines,
         lambda line: "movq" in line and "0x420(%r14)" in line,
     )
+    diagonal_lower_bound_line = find_first_line(
+        lines,
+        lambda line: "movq" in line and "0x3f0(%r14)" in line,
+    )
     if all(
         line is not None
         for line in (
             base_line,
             second_dim_stride_line,
+            second_dim_lower_bound_line,
             fixed_dim_stride_line,
             fixed_dim_lower_bound_line,
+            diagonal_lower_bound_line,
         )
     ):
         evidence_lines = (
             second_dim_stride_line,
+            second_dim_lower_bound_line,
             fixed_dim_stride_line,
             fixed_dim_lower_bound_line,
+            diagonal_lower_bound_line,
             base_line,
         )
         operations.append(
@@ -3165,8 +3270,10 @@ def extract_kfock_post_cluster3_worker_asm_semantic_operations(
                 name="post_cluster3_worker_current_slice_descriptor_fields",
                 rust_expression=(
                     "col_stride = bytes_to_elements(descriptor[0x400]); "
+                    "col_lower_bound = descriptor[0x408]; "
                     "fixed_stride = bytes_to_elements(descriptor[0x418]); "
                     "fixed_lower_bound = descriptor[0x420]; "
+                    "diagonal_lower_bound = descriptor[0x3f0]; "
                     "data slice base represents descriptor[0x3b0];"
                 ),
                 evidence_lines=evidence_lines,
@@ -3470,9 +3577,11 @@ def build_report(
     get_kfock_post_cluster3_worker_asm_source: str | None = None,
 ) -> KfockSliceReport:
     calls = extract_calls(get_kfock_source)
+    hadamard_clusters = cluster_hadamard_calls(calls)
     return KfockSliceReport(
-        hadamard_clusters=cluster_hadamard_calls(calls),
+        hadamard_clusters=hadamard_clusters,
         hadamard_source_aliases=extract_hadamard_source_aliases(get_kfock_source),
+        shell_scale_arg4_roles=extract_shell_scale_arg4_roles(hadamard_clusters),
         post_hadamard_source_updates=extract_post_hadamard_source_updates(get_kfock_source),
         post_cluster3_worker_call=extract_post_cluster3_worker_call(get_kfock_source),
         onsite_fx_symv_lines=tuple(call.line for call in calls if call.helper == "onsite_fx_symv"),

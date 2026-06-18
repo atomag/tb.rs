@@ -116,6 +116,1657 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
             module.probe_symbol_name("mfx-get-kfock"),
             "___tblite_exchange_fock_MOD_get_kfock",
         )
+        self.assertEqual(
+            module.probe_symbol_name("mfx-get-bocorr-kmatrix"),
+            "___tblite_exchange_fock_MOD_get_bocorr_kmatrix",
+        )
+
+    def test_parse_args_accepts_mfx_get_kfock_internal_snapshot_addresses(self) -> None:
+        module = load_module()
+
+        args = module.parse_args(
+            [
+                "--probe",
+                "mfx-get-kfock",
+                "--mfx-get-kfock-internal-snapshot-address",
+                "0x100353470",
+                "--mfx-get-kfock-internal-snapshot-address",
+                "0x1003537f0",
+            ]
+        )
+
+        self.assertEqual(
+            args.mfx_get_kfock_internal_snapshot_addresses,
+            [0x100353470, 0x1003537F0],
+        )
+
+    def test_parse_args_accepts_mfx_get_kfock_shell_scale_callsites(self) -> None:
+        module = load_module()
+
+        args = module.parse_args(
+            [
+                "--probe",
+                "mfx-get-kfock",
+                "--mfx-get-kfock-shell-scale-callsite",
+                "cluster1=0x1000cb8b0",
+                "--mfx-get-kfock-shell-scale-callsite",
+                "cluster2=0x1000cbbcc",
+                "--mfx-get-kfock-shell-scale-callsite",
+                "cluster3=0x1000cbcc0",
+            ]
+        )
+
+        self.assertEqual(
+            args.mfx_get_kfock_shell_scale_callsites,
+            [
+                {"cluster": "cluster1", "address": 0x1000CB8B0},
+                {"cluster": "cluster2", "address": 0x1000CBBCC},
+                {"cluster": "cluster3", "address": 0x1000CBCC0},
+            ],
+        )
+
+        with self.assertRaisesRegex(ValueError, "cluster=address"):
+            module.parse_mfx_get_kfock_shell_scale_callsite("cluster1:0x1000cb8b0")
+
+        with self.assertRaisesRegex(ValueError, "unsupported get_kfock shell-scale cluster"):
+            module.parse_mfx_get_kfock_shell_scale_callsite("cluster4=0x1000cb8b0")
+
+    def test_parse_args_accepts_mfx_get_kfock_atom_hadamard_callsites(self) -> None:
+        module = load_module()
+
+        args = module.parse_args(
+            [
+                "--probe",
+                "mfx-get-kfock",
+                "--mfx-get-kfock-atom-hadamard-callsite",
+                "cluster1=0x1000cb8d8",
+                "--mfx-get-kfock-atom-hadamard-callsite",
+                "cluster1=0x1000cb8d8,after=0x1000cb8dc",
+            ]
+        )
+
+        self.assertEqual(
+            args.mfx_get_kfock_atom_hadamard_callsites,
+            [
+                {"cluster": "cluster1", "address": 0x1000CB8D8},
+                {
+                    "cluster": "cluster1",
+                    "address": 0x1000CB8D8,
+                    "after_address": 0x1000CB8DC,
+                },
+            ],
+        )
+
+        with self.assertRaisesRegex(ValueError, "cluster=address"):
+            module.parse_mfx_get_kfock_atom_hadamard_callsite("cluster1:0x1000cb8d8")
+
+        with self.assertRaisesRegex(ValueError, "unsupported get_kfock atom cluster"):
+            module.parse_mfx_get_kfock_atom_hadamard_callsite("cluster2=0x1000cb8d8")
+
+        with self.assertRaisesRegex(ValueError, "atom Hadamard after-callsite address"):
+            module.parse_mfx_get_kfock_atom_hadamard_callsite(
+                "cluster1=0x1000cb8d8,after=not-an-address"
+            )
+
+    def test_parse_args_accepts_mfx_get_kfock_bo_scale_producer_snapshots(self) -> None:
+        module = load_module()
+
+        args = module.parse_args(
+            [
+                "--probe",
+                "mfx-get-kfock",
+                "--mfx-get-kfock-bo-scale-producer-snapshot",
+                "cluster1:atom_x6=0x1000cb850",
+            ]
+        )
+
+        self.assertEqual(
+            args.mfx_get_kfock_bo_scale_producer_snapshots,
+            [
+                {
+                    "cluster": "cluster1",
+                    "label": "atom_x6",
+                    "object_slot": "AtomBondOrderCorrectionScaleDescriptor",
+                    "address": 0x1000CB850,
+                }
+            ],
+        )
+
+        with self.assertRaisesRegex(ValueError, "cluster:label=address"):
+            module.parse_mfx_get_kfock_bo_scale_producer_snapshot(
+                "cluster1=0x1000cb850"
+            )
+
+        with self.assertRaisesRegex(ValueError, "unsupported get_kfock BO scale producer"):
+            module.parse_mfx_get_kfock_bo_scale_producer_snapshot(
+                "cluster1:unknown=0x1000cb850"
+            )
+
+        with self.assertRaisesRegex(ValueError, "BO scale producer snapshot address"):
+            module.parse_mfx_get_kfock_bo_scale_producer_snapshot(
+                "cluster1:atom_x6=not-an-address"
+            )
+
+    def test_parse_args_accepts_mfx_get_bocorr_kmatrix_probe_options(self) -> None:
+        module = load_module()
+
+        args = module.parse_args(
+            [
+                "--probe",
+                "mfx-get-bocorr-kmatrix",
+                "--mfx-get-bocorr-kmatrix-limit",
+                "3",
+                "--mfx-get-bocorr-kmatrix-result-offset",
+                "0x310",
+                "--mfx-get-bocorr-kmatrix-reference-offset",
+                "0x2d8",
+                "--mfx-get-bocorr-kmatrix-strength-offset",
+                "0x388",
+                "--mfx-get-bocorr-kmatrix-steepness-offset",
+                "0x3e0",
+                "--mfx-get-bocorr-kmatrix-width-offset",
+                "0x3e8",
+                "--mfx-get-bocorr-kmatrix-charge-exchange-scale-offset",
+                "0x330",
+            ]
+        )
+
+        self.assertEqual(args.probe, "mfx-get-bocorr-kmatrix")
+        self.assertEqual(args.mfx_get_bocorr_kmatrix_limit, 3)
+        self.assertEqual(args.mfx_get_bocorr_kmatrix_result_offset, 0x310)
+        self.assertEqual(args.mfx_get_bocorr_kmatrix_reference_offset, 0x2D8)
+        self.assertEqual(args.mfx_get_bocorr_kmatrix_strength_offset, 0x388)
+        self.assertEqual(args.mfx_get_bocorr_kmatrix_steepness_offset, 0x3E0)
+        self.assertEqual(args.mfx_get_bocorr_kmatrix_width_offset, 0x3E8)
+        self.assertEqual(
+            args.mfx_get_bocorr_kmatrix_charge_exchange_scale_offset, 0x330
+        )
+
+    def test_parse_args_accepts_mfx_get_kfock_onsite_hadamard_callsites(self) -> None:
+        module = load_module()
+
+        args = module.parse_args(
+            [
+                "--probe",
+                "mfx-get-kfock",
+                "--mfx-get-kfock-onsite-hadamard-callsite",
+                "cluster1:onsite_fx=0x1000cb908",
+                "--mfx-get-kfock-onsite-hadamard-callsite",
+                "cluster2:onsite_ri=0x1000cbb4c",
+                "--mfx-get-kfock-onsite-hadamard-callsite",
+                "cluster3:onsite_fx=0x1000cbd20,after=0x1000cbd24",
+            ]
+        )
+
+        self.assertEqual(
+            args.mfx_get_kfock_onsite_hadamard_callsites,
+            [
+                {"cluster": "cluster1", "helper": "onsite_fx", "address": 0x1000CB908},
+                {"cluster": "cluster2", "helper": "onsite_ri", "address": 0x1000CBB4C},
+                {
+                    "cluster": "cluster3",
+                    "helper": "onsite_fx",
+                    "address": 0x1000CBD20,
+                    "after_address": 0x1000CBD24,
+                },
+            ],
+        )
+
+        with self.assertRaisesRegex(ValueError, "cluster:helper=address"):
+            module.parse_mfx_get_kfock_onsite_hadamard_callsite(
+                "cluster1=onsite_fx=0x1000cb908"
+            )
+
+        with self.assertRaisesRegex(ValueError, "unsupported get_kfock onsite cluster"):
+            module.parse_mfx_get_kfock_onsite_hadamard_callsite(
+                "cluster4:onsite_fx=0x1000cb908"
+            )
+
+        with self.assertRaisesRegex(ValueError, "unsupported get_kfock onsite helper"):
+            module.parse_mfx_get_kfock_onsite_hadamard_callsite(
+                "cluster1:shell=0x1000cb8b0"
+            )
+
+        with self.assertRaisesRegex(ValueError, "onsite Hadamard after-callsite address"):
+            module.parse_mfx_get_kfock_onsite_hadamard_callsite(
+                "cluster1:onsite_fx=0x1000cb908,after=not-an-address"
+            )
+
+    def test_mfx_get_kfock_capture_builds_curated_density_overlap_cache_fixture(
+        self,
+    ) -> None:
+        module = load_module()
+        capture = {
+            "schema_version": 1,
+            "nao": 2,
+            "source": {
+                "binary": "/ref/bin/xtb",
+                "probe": "mfx-get-kfock",
+                "symbol": "___tblite_exchange_fock_MOD_get_kfock",
+            },
+            "descriptors": [
+                {
+                    "call_index": 1,
+                    "register_descriptors_entry": {},
+                    "cache_scan_descriptors_return": {},
+                },
+                {
+                    "call_index": 2,
+                    "register_descriptors_entry": {
+                        "x3": {"first_doubles": [1.0, 2.0, 3.0, 4.0, 99.0]},
+                        "x4": {"first_doubles": [5.0, 6.0, 7.0, 8.0]},
+                    },
+                    "cache_scan_descriptors_return": {
+                        "cache_plus_0x318": {
+                            "base_address_hex": "0xaaa0",
+                            "offset_hex": "0x318",
+                            "first_doubles": [9.0, 10.0, 11.0, 12.0],
+                        },
+                        "cache_plus_0x328": {
+                            "base_address_hex": "0xaaa0",
+                            "offset_hex": "0x328",
+                            "first_doubles": [9.0, 10.0, 11.0, 12.0],
+                        },
+                        "cache_plus_0x130": {
+                            "base_address_hex": "0xccc0",
+                            "base_word_index": 10,
+                            "offset_hex": "0x130",
+                            "first_doubles": [0.0, 0.125, -0.25, 0.5],
+                        },
+                        "cache_plus_0x140": {
+                            "base_address_hex": "0xccc0",
+                            "base_word_index": 8,
+                            "offset_hex": "0x140",
+                            "first_doubles": [0.0, 0.125, -0.25, 0.5],
+                        },
+                        "cache_plus_0x158": {
+                            "base_address_hex": "0xccc0",
+                            "base_word_index": 5,
+                            "offset_hex": "0x158",
+                            "first_doubles": [0.0, 0.125, -0.25, 0.5],
+                        },
+                        "cache_plus_0x180": {
+                            "base_address_hex": "0xccc0",
+                            "base_word_index": 0,
+                            "header_words": [52416, 8, 2, 2],
+                            "extent_candidates": [8, 2, 2],
+                            "offset_hex": "0x180",
+                            "first_doubles": [0.0, 0.125, -0.25, 0.5],
+                        },
+                        "cache_plus_0x1a0": {
+                            "base_address_hex": "0xddd0",
+                            "base_word_index": 5,
+                            "offset_hex": "0x1a0",
+                            "first_doubles": [0.75, 0.0, 0.0, -0.125],
+                        },
+                        "cache_plus_0x1b0": {
+                            "base_address_hex": "0xddd0",
+                            "base_word_index": 0,
+                            "header_words": [56784, 8, 2, 2],
+                            "extent_candidates": [8, 2, 2],
+                            "offset_hex": "0x1b0",
+                            "first_doubles": [0.75, 0.0, 0.0, -0.125],
+                        },
+                        "cache_plus_0x860": {
+                            "base_address_hex": "0x100000001",
+                            "offset_hex": "0x860",
+                            "first_doubles": [1.0e250, 0.0, 0.0, 0.0],
+                        },
+                        "cache_plus_0x368": {
+                            "base_address_hex": "0xaaa0",
+                            "offset_hex": "0x368",
+                            "first_doubles": [9.0, 10.0, 11.0, 12.0],
+                        },
+                        "cache_plus_0x388": {
+                            "base_address_hex": "0xbbb0",
+                            "offset_hex": "0x388",
+                            "first_doubles": [0.25, 0.5, 0.0, 0.0],
+                        },
+                        "cache_plus_0x398": {
+                            "base_address_hex": "0xbbb0",
+                            "offset_hex": "0x398",
+                            "first_doubles": [0.25, 0.5, 0.0, 0.0],
+                        },
+                    },
+                    "cache_scan_descriptors_entry": {
+                        "cache_plus_0x130": {
+                            "base_address_hex": "0xccc0",
+                            "base_word_index": 10,
+                            "offset_hex": "0x130",
+                            "first_doubles": [0.0, 0.125, -0.25, 0.5],
+                        },
+                        "cache_plus_0x140": {
+                            "base_address_hex": "0xccc0",
+                            "base_word_index": 8,
+                            "offset_hex": "0x140",
+                            "first_doubles": [0.0, 0.125, -0.25, 0.5],
+                        },
+                        "cache_plus_0x158": {
+                            "base_address_hex": "0xccc0",
+                            "base_word_index": 5,
+                            "offset_hex": "0x158",
+                            "first_doubles": [0.0, 0.125, -0.25, 0.5],
+                        },
+                        "cache_plus_0x180": {
+                            "base_address_hex": "0xccc0",
+                            "base_word_index": 0,
+                            "offset_hex": "0x180",
+                            "first_doubles": [0.0, 0.125, -0.25, 0.5],
+                        },
+                        "cache_plus_0x1a0": {
+                            "base_address_hex": "0xddd0",
+                            "base_word_index": 5,
+                            "offset_hex": "0x1a0",
+                            "first_doubles": [0.75, 0.0, 0.0, -0.125],
+                        },
+                        "cache_plus_0x1b0": {
+                            "base_address_hex": "0xddd0",
+                            "base_word_index": 0,
+                            "offset_hex": "0x1b0",
+                            "first_doubles": [0.75, 0.0, 0.0, -0.125],
+                        },
+                        "cache_plus_0x860": {
+                            "base_address_hex": "0x100000001",
+                            "offset_hex": "0x860",
+                            "first_doubles": [1.0e250, 0.0, 0.0, 0.0],
+                        },
+                        "cache_plus_0x368": {
+                            "base_address_hex": "0xaaa0",
+                            "offset_hex": "0x368",
+                            "first_doubles": [0.0, 0.0, 0.0, 0.0],
+                        },
+                    },
+                    "cache_descriptors_return": {
+                        "cache_ao_fock_0x3b0": {
+                            "first_doubles": [0.25, 0.5, 0.0, 0.0],
+                        },
+                    },
+                    "stack_descriptors_return": {
+                        "sp_plus_0x68": {
+                            "base_address_hex": "0xbb90",
+                            "header_words": [48016, 8, 2, 2],
+                            "extent_candidates": [8, 2, 2],
+                            "first_doubles": [-1.0, -2.0, -3.0, -4.0, 0.25, 0.5, 0.0, 0.0],
+                        },
+                    },
+                    "stack_descriptor_deltas": {
+                        "sp_plus_0x68": [0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.0, 0.0],
+                    },
+                    "internal_snapshots": [
+                        {
+                            "snapshot_address_hex": "0x1000cc108",
+                            "cache_scan_descriptor_deltas_from_entry": {
+                                "cache_plus_0x368": [-18.0, 1.0, -4.0, 8.0],
+                            },
+                        },
+                        {
+                            "snapshot_address_hex": "0x1000cc134",
+                            "cache_scan_descriptor_deltas_from_entry": {
+                                "cache_plus_0x368": [9.0, 10.0, 11.0, 12.0],
+                            },
+                        },
+                    ],
+                    "shell_scale_callsite_snapshots": [
+                        {
+                            "cluster": "cluster1",
+                            "object_slot": "ShellPairScaleDescriptor",
+                            "snapshot_address_hex": "0x1000cb8b0",
+                            "shell_scale_arg4_descriptor": {
+                                "name": "arg4_shell_scale_x3",
+                                "base_address_hex": "0xddd0",
+                                "first_doubles": [0.75, 0.0, 0.0, -0.125],
+                            },
+                            "source_arg5_descriptor": {
+                                "name": "arg5_source_x4",
+                                "base_address_hex": "0xeee0",
+                                "first_doubles": [1.0, 2.0, 3.0, 4.0],
+                            },
+                        },
+                    ],
+                    "atom_hadamard_callsite_snapshots": [
+                        {
+                            "cluster": "cluster1",
+                            "phase": "before",
+                            "callsite_address_hex": "0x1000cb8d8",
+                            "snapshot_address_hex": "0x1000cb8d8",
+                            "register_addresses_hex": {"x6": "0xbeef"},
+                            "source_register": "x7",
+                            "source_descriptor": {
+                                "name": "source_x7",
+                                "base_address_hex": "0xaaa0",
+                                "first_doubles": [1.0, 0.0, 0.0, 2.0],
+                            },
+                            "scale_register": "x6",
+                            "scale_descriptor": {
+                                "name": "scale_x6",
+                                "base_address_hex": "0xaab0",
+                                "header_words": [
+                                    43696,
+                                    18446744073709551615,
+                                    8,
+                                    3307124817920,
+                                    8,
+                                    1,
+                                    1,
+                                    2,
+                                    2,
+                                    1,
+                                    2,
+                                    43680,
+                                ],
+                                "first_doubles": [0.25, 0.0, 0.0, 0.5],
+                            },
+                            "target_stack_descriptor": {
+                                "name": "sp_plus_0x0",
+                                "base_address_hex": "0xaac0",
+                                "first_doubles": [0.0, 0.0, 0.0, 0.0],
+                            },
+                        }
+                    ],
+                    "bo_scale_producer_snapshots": [
+                        {
+                            "cluster": "cluster1",
+                            "label": "atom_x6",
+                            "object_slot": "AtomBondOrderCorrectionScaleDescriptor",
+                            "snapshot_address_hex": "0x1000cb2dc",
+                            "register_addresses_hex": {
+                                "x0": "0xbeef",
+                                "x28": "0xbbdf",
+                            },
+                            "register_descriptors": {
+                                "x0": {
+                                    "name": "x0",
+                                    "base_address_hex": "0xaab0",
+                                    "header_words": [
+                                        43696,
+                                        18446744073709551615,
+                                        8,
+                                        3307124817920,
+                                        8,
+                                        1,
+                                        1,
+                                        2,
+                                        2,
+                                        1,
+                                        2,
+                                        43680,
+                                    ],
+                                    "first_doubles": [0.25, 0.0, 0.0, 0.5],
+                                }
+                            },
+                        }
+                    ],
+                    "onsite_hadamard_callsite_snapshots": [
+                        {
+                            "cluster": "cluster2",
+                            "helper": "onsite_ri",
+                            "snapshot_address_hex": "0x1000cbb4c",
+                            "source_register": "x7",
+                            "source_descriptor": {
+                                "name": "source_x7",
+                                "base_address_hex": "0xabc0",
+                                "first_doubles": [0.5, 0.0, 0.0, 0.25],
+                            },
+                            "scale_register": "x6",
+                            "scale_descriptor": {
+                                "name": "scale_x6",
+                                "base_address_hex": "0xdef0",
+                                "first_doubles": [0.0, 0.125, 0.0, 0.0],
+                            },
+                            "secondary_register": "x6",
+                            "secondary_descriptor": {
+                                "name": "secondary_x6",
+                                "base_address_hex": "0xdef0",
+                                "first_doubles": [0.0, 0.125, 0.0, 0.0],
+                            },
+                        },
+                    ],
+                    "cache_scan_descriptor_deltas": {
+                        "cache_plus_0x130": [0.0, 0.0, 0.0, 0.0],
+                        "cache_plus_0x140": [0.0, 0.0, 0.0, 0.0],
+                        "cache_plus_0x158": [0.0, 0.0, 0.0, 0.0],
+                        "cache_plus_0x180": [0.0, 0.0, 0.0, 0.0],
+                        "cache_plus_0x1a0": [0.0, 0.0, 0.0, 0.0],
+                        "cache_plus_0x1b0": [0.0, 0.0, 0.0, 0.0],
+                        "cache_plus_0x860": [0.0, 0.0, 0.0, 0.0],
+                        "cache_plus_0x318": [9.0, 10.0, 11.0, 12.0],
+                        "cache_plus_0x328": [9.0, 10.0, 11.0, 12.0],
+                        "cache_plus_0x368": [9.0, 10.0, 11.0, 12.0],
+                        "cache_plus_0x388": [0.25, 0.5, 0.0, 0.0],
+                        "cache_plus_0x398": [0.25, 0.5, 0.0, 0.0],
+                    },
+                },
+            ],
+        }
+
+        fixture = module.mfx_get_kfock_fixture_from_lldb_capture(
+            capture,
+            call_index=2,
+            fixture_name="water mfx get_kfock call 2 cache_plus_0x368",
+        )
+
+        self.assertEqual(fixture["schema_version"], 1)
+        self.assertEqual(fixture["name"], "water mfx get_kfock call 2 cache_plus_0x368")
+        self.assertEqual(fixture["method"], "g-xTB")
+        self.assertEqual(fixture["nao"], 2)
+        self.assertEqual(fixture["density"], [[1.0, 2.0], [3.0, 4.0]])
+        self.assertEqual(fixture["overlap"], [[5.0, 6.0], [7.0, 8.0]])
+        self.assertEqual(fixture["ao_fock_cache"], [[9.0, 10.0], [11.0, 12.0]])
+        self.assertEqual(fixture["ao_fock_cache_entry"], [[0.0, 0.0], [0.0, 0.0]])
+        self.assertEqual(fixture["ao_fock_cache_delta"], [[9.0, 10.0], [11.0, 12.0]])
+        self.assertEqual(
+            fixture["ao_fock_cache_before_final_symmetrization"],
+            [[-18.0, 1.0], [-4.0, 8.0]],
+        )
+        self.assertEqual(
+            fixture["ao_fock_cache_after_final_symmetrization"],
+            [[9.0, 10.0], [11.0, 12.0]],
+        )
+        self.assertEqual(
+            fixture["current_source_candidate_base_prefix"],
+            [[0.0, 0.125], [-0.25, 0.5]],
+        )
+        self.assertEqual(fixture["working_ao_fock_delta"], [[0.25, 0.5], [0.0, 0.0]])
+        self.assertEqual(
+            fixture["working_ao_fock_delta_stack_window_delta"],
+            [[0.25, 0.5], [0.0, 0.0]],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["ao_fock_cache_aliases"],
+            ["cache_plus_0x318", "cache_plus_0x328", "cache_plus_0x368"],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["ao_fock_cache_base_addresses"],
+            ["0xaaa0"],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["final_symmetrization_pre_snapshot"],
+            {
+                "snapshot_index": 0,
+                "snapshot_address_hex": "0x1000cc108",
+                "cache_descriptor_name": "cache_plus_0x368",
+                "section": "cache_scan_descriptor_deltas_from_entry",
+            },
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["final_symmetrization_post_snapshot"],
+            {
+                "snapshot_index": 1,
+                "snapshot_address_hex": "0x1000cc134",
+                "cache_descriptor_name": "cache_plus_0x368",
+                "section": "cache_scan_descriptor_deltas_from_entry",
+            },
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["post_cluster3_loop_snapshots"],
+            [
+                {
+                    "snapshot_index": 0,
+                    "snapshot_address_hex": "0x1000cc108",
+                    "cache_descriptor_name": "cache_plus_0x368",
+                    "section": "cache_scan_descriptor_deltas_from_entry",
+                    "ao_fock_cache_delta": [[-18.0, 1.0], [-4.0, 8.0]],
+                }
+            ],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["ao_fock_cache_exact_return_matches"],
+            [
+                {
+                    "section": "cache_scan_descriptors_return",
+                    "name": "cache_plus_0x318",
+                    "value_offset": 0,
+                },
+                {
+                    "section": "cache_scan_descriptors_return",
+                    "name": "cache_plus_0x328",
+                    "value_offset": 0,
+                },
+                {
+                    "section": "cache_scan_descriptors_return",
+                    "name": "cache_plus_0x368",
+                    "value_offset": 0,
+                },
+            ],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["ao_fock_cache_exact_delta_matches"],
+            [
+                {
+                    "section": "cache_scan_descriptor_deltas",
+                    "name": "cache_plus_0x318",
+                    "value_offset": 0,
+                },
+                {
+                    "section": "cache_scan_descriptor_deltas",
+                    "name": "cache_plus_0x328",
+                    "value_offset": 0,
+                },
+                {
+                    "section": "cache_scan_descriptor_deltas",
+                    "name": "cache_plus_0x368",
+                    "value_offset": 0,
+                },
+            ],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["working_ao_fock_delta_aliases"],
+            ["cache_plus_0x388", "cache_plus_0x398"],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["working_ao_fock_delta_exact_return_matches"],
+            [
+                {
+                    "section": "cache_descriptors_return",
+                    "name": "cache_ao_fock_0x3b0",
+                    "value_offset": 0,
+                },
+                {
+                    "section": "cache_scan_descriptors_return",
+                    "name": "cache_plus_0x388",
+                    "value_offset": 0,
+                },
+                {
+                    "section": "cache_scan_descriptors_return",
+                    "name": "cache_plus_0x398",
+                    "value_offset": 0,
+                },
+                {
+                    "section": "stack_descriptors_return",
+                    "name": "sp_plus_0x68",
+                    "value_offset": 4,
+                },
+            ],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["working_ao_fock_delta_exact_delta_matches"],
+            [
+                {
+                    "section": "cache_scan_descriptor_deltas",
+                    "name": "cache_plus_0x388",
+                    "value_offset": 0,
+                },
+                {
+                    "section": "cache_scan_descriptor_deltas",
+                    "name": "cache_plus_0x398",
+                    "value_offset": 0,
+                },
+                {
+                    "section": "stack_descriptor_deltas",
+                    "name": "sp_plus_0x68",
+                    "value_offset": 4,
+                },
+            ],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["working_ao_fock_delta_base_addresses"],
+            ["0xbbb0"],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["current_source_candidate_descriptor"],
+            "cache_plus_0x140",
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["current_source_candidate_aliases"],
+            [
+                "cache_plus_0x130",
+                "cache_plus_0x140",
+                "cache_plus_0x158",
+                "cache_plus_0x180",
+            ],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["current_source_candidate_base_addresses"],
+            ["0xccc0"],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["unchanged_nonzero_base_groups"],
+            [
+                {
+                    "aliases": [
+                        "cache_plus_0x130",
+                        "cache_plus_0x140",
+                        "cache_plus_0x158",
+                        "cache_plus_0x180",
+                    ],
+                    "base_address": "0xccc0",
+                    "base_prefix": [[0.0, 0.125], [-0.25, 0.5]],
+                    "descriptor_start_alias": "cache_plus_0x180",
+                    "descriptor_start_header_words": [52416, 8, 2, 2],
+                    "descriptor_start_extent_candidates": [8, 2, 2],
+                    "descriptor_start_layout": {
+                        "base_address_hex": "0xccc0",
+                        "signed_offset": 8,
+                        "element_length": 2,
+                        "dtype_word": 2,
+                        "rank": 0,
+                        "type_code": 0,
+                        "dimension_triplets": [],
+                        "trailing_words": [],
+                    },
+                    "max_abs": 0.5,
+                },
+                {
+                    "aliases": ["cache_plus_0x1a0", "cache_plus_0x1b0"],
+                    "base_address": "0xddd0",
+                    "base_prefix": [[0.75, 0.0], [0.0, -0.125]],
+                    "descriptor_start_alias": "cache_plus_0x1b0",
+                    "descriptor_start_header_words": [56784, 8, 2, 2],
+                    "descriptor_start_extent_candidates": [8, 2, 2],
+                    "descriptor_start_layout": {
+                        "base_address_hex": "0xddd0",
+                        "signed_offset": 8,
+                        "element_length": 2,
+                        "dtype_word": 2,
+                        "rank": 0,
+                        "type_code": 0,
+                        "dimension_triplets": [],
+                        "trailing_words": [],
+                    },
+                    "max_abs": 0.75,
+                },
+            ],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["unchanged_square_prefix_base_groups"],
+            [],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["shell_scale_callsite_snapshots"],
+            [
+                {
+                    "cluster": "cluster1",
+                    "object_slot": "ShellPairScaleDescriptor",
+                    "snapshot_address_hex": "0x1000cb8b0",
+                    "shell_scale_arg4_descriptor": {
+                        "name": "arg4_shell_scale_x3",
+                        "base_address_hex": "0xddd0",
+                        "first_doubles": [0.75, 0.0, 0.0, -0.125],
+                    },
+                    "source_arg5_descriptor": {
+                        "name": "arg5_source_x4",
+                        "base_address_hex": "0xeee0",
+                        "first_doubles": [1.0, 2.0, 3.0, 4.0],
+                    },
+                }
+            ],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["onsite_hadamard_callsite_snapshots"],
+            [
+                {
+                    "cluster": "cluster2",
+                    "helper": "onsite_ri",
+                    "snapshot_address_hex": "0x1000cbb4c",
+                    "source_register": "x7",
+                    "source_descriptor": {
+                        "name": "source_x7",
+                        "base_address_hex": "0xabc0",
+                        "first_doubles": [0.5, 0.0, 0.0, 0.25],
+                    },
+                    "scale_register": "x6",
+                    "scale_descriptor": {
+                        "name": "scale_x6",
+                        "base_address_hex": "0xdef0",
+                        "first_doubles": [0.0, 0.125, 0.0, 0.0],
+                    },
+                    "secondary_register": "x6",
+                    "secondary_descriptor": {
+                        "name": "secondary_x6",
+                        "base_address_hex": "0xdef0",
+                        "first_doubles": [0.0, 0.125, 0.0, 0.0],
+                    },
+                }
+            ],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["atom_hadamard_callsite_snapshots"],
+            [
+                {
+                    "cluster": "cluster1",
+                    "phase": "before",
+                    "callsite_address_hex": "0x1000cb8d8",
+                    "snapshot_address_hex": "0x1000cb8d8",
+                    "register_addresses_hex": {"x6": "0xbeef"},
+                    "source_register": "x7",
+                    "source_descriptor": {
+                        "name": "source_x7",
+                        "base_address_hex": "0xaaa0",
+                        "first_doubles": [1.0, 0.0, 0.0, 2.0],
+                    },
+                    "scale_register": "x6",
+                    "scale_descriptor": {
+                        "name": "scale_x6",
+                        "base_address_hex": "0xaab0",
+                        "header_words": [
+                            43696,
+                            18446744073709551615,
+                            8,
+                            3307124817920,
+                            8,
+                            1,
+                            1,
+                            2,
+                            2,
+                            1,
+                            2,
+                            43680,
+                        ],
+                        "layout": {
+                            "base_address_hex": "0xaab0",
+                            "signed_offset": -1,
+                            "element_length": 8,
+                            "dtype_word": 3307124817920,
+                            "rank": 2,
+                            "type_code": 3,
+                            "dimension_triplets": [[8, 1, 1], [2, 2, 1]],
+                            "trailing_words": [2, 43680],
+                        },
+                        "first_doubles": [0.25, 0.0, 0.0, 0.5],
+                    },
+                    "scale_trailing_cache_base_address_hex": "0xaaa0",
+                    "scale_trailing_cache_entry_aliases": ["cache_plus_0x368"],
+                    "scale_trailing_cache_return_aliases": [
+                        "cache_plus_0x318",
+                        "cache_plus_0x328",
+                        "cache_plus_0x368",
+                    ],
+                    "scale_trailing_cache_descriptor_name": "cache_plus_0x368",
+                    "scale_trailing_cache_entry_prefix": [[0.0, 0.0], [0.0, 0.0]],
+                    "scale_trailing_cache_return_prefix": [[9.0, 10.0], [11.0, 12.0]],
+                    "target_stack_descriptor": {
+                        "name": "sp_plus_0x0",
+                        "base_address_hex": "0xaac0",
+                        "first_doubles": [0.0, 0.0, 0.0, 0.0],
+                    },
+                }
+            ],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["bo_scale_producer_snapshots"],
+            [
+                {
+                    "cluster": "cluster1",
+                    "label": "atom_x6",
+                    "object_slot": "AtomBondOrderCorrectionScaleDescriptor",
+                    "snapshot_address_hex": "0x1000cb2dc",
+                    "register_addresses_hex": {
+                        "x0": "0xbeef",
+                        "x28": "0xbbdf",
+                    },
+                    "register_descriptors": {
+                        "x0": {
+                            "name": "x0",
+                            "base_address_hex": "0xaab0",
+                            "header_words": [
+                                43696,
+                                18446744073709551615,
+                                8,
+                                3307124817920,
+                                8,
+                                1,
+                                1,
+                                2,
+                                2,
+                                1,
+                                2,
+                                43680,
+                            ],
+                            "layout": {
+                                "base_address_hex": "0xaab0",
+                                "signed_offset": -1,
+                                "element_length": 8,
+                                "dtype_word": 3307124817920,
+                                "rank": 2,
+                                "type_code": 3,
+                                "dimension_triplets": [[8, 1, 1], [2, 2, 1]],
+                                "trailing_words": [2, 43680],
+                            },
+                            "first_doubles": [0.25, 0.0, 0.0, 0.5],
+                        }
+                    },
+                    "callsite_snapshot_address_hex": "0x1000cb8d8",
+                    "callsite_address_hex": "0x1000cb8d8",
+                    "callsite_scale_register": "x6",
+                    "callsite_scale_address_hex": "0xbeef",
+                    "callsite_scale_descriptor": {
+                        "name": "scale_x6",
+                        "base_address_hex": "0xaab0",
+                        "header_words": [
+                            43696,
+                            18446744073709551615,
+                            8,
+                            3307124817920,
+                            8,
+                            1,
+                            1,
+                            2,
+                            2,
+                            1,
+                            2,
+                            43680,
+                        ],
+                        "layout": {
+                            "base_address_hex": "0xaab0",
+                            "signed_offset": -1,
+                            "element_length": 8,
+                            "dtype_word": 3307124817920,
+                            "rank": 2,
+                            "type_code": 3,
+                            "dimension_triplets": [[8, 1, 1], [2, 2, 1]],
+                            "trailing_words": [2, 43680],
+                        },
+                        "first_doubles": [0.25, 0.0, 0.0, 0.5],
+                    },
+                }
+            ],
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["working_ao_fock_delta_source_descriptor"],
+            "cache_ao_fock_0x3b0",
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["working_ao_fock_delta_stack_descriptor"],
+            {
+                "name": "sp_plus_0x68",
+                "base_address_hex": "0xbb90",
+                "header_words": [48016, 8, 2, 2],
+                "extent_candidates": [8, 2, 2],
+                "layout": {
+                    "base_address_hex": "0xbb90",
+                    "signed_offset": 8,
+                    "element_length": 2,
+                    "dtype_word": 2,
+                    "rank": 0,
+                    "type_code": 0,
+                    "dimension_triplets": [],
+                    "trailing_words": [],
+                },
+                "value_offset": 4,
+            },
+        )
+        self.assertEqual(
+            fixture["cache_scan"]["nonzero_delta_descriptors"],
+            [
+                "cache_plus_0x318",
+                "cache_plus_0x328",
+                "cache_plus_0x368",
+                "cache_plus_0x388",
+                "cache_plus_0x398",
+            ],
+        )
+        self.assertEqual(fixture["source"]["probe"], "mfx-get-kfock")
+        self.assertEqual(fixture["source"]["call_index"], 2)
+        self.assertEqual(fixture["source"]["cache_descriptor_offset"], "0x368")
+        self.assertEqual(
+            fixture["source"]["note"],
+            "Captured at get_kfock return from ARM64 g-xTB. x3 is density, "
+            "x4 is overlap, cache+0x368 is the AO Fock cache view that "
+            "get_potential_w_overlap later copies into potential.",
+        )
+
+    def test_mfx_get_kfock_fixture_can_be_augmented_with_internal_snapshots(
+        self,
+    ) -> None:
+        module = load_module()
+        fixture = {
+            "nao": 2,
+            "source": {
+                "call_index": 2,
+                "cache_descriptor_name": "cache_plus_0x368",
+            },
+            "ao_fock_cache_delta": [[9.0, 10.0], [11.0, 12.0]],
+            "cache_scan": {
+                "working_ao_fock_delta_stack_descriptor": {
+                    "name": "sp_plus_0x68",
+                    "value_offset": 4,
+                },
+            },
+        }
+        capture = {
+            "schema_version": 1,
+            "nao": 2,
+            "descriptors": [
+                {
+                    "call_index": 2,
+                    "internal_snapshots": [
+                        {
+                            "snapshot_address_hex": "0x1000cbfa8",
+                            "cache_scan_descriptor_deltas_from_entry": {
+                                "cache_plus_0x368": [1.0, 2.0, 3.0, 4.0],
+                            },
+                        },
+                        {
+                            "snapshot_address_hex": "0x1000cc108",
+                            "cache_scan_descriptor_deltas_from_entry": {
+                                "cache_plus_0x368": [-18.0, 1.0, -4.0, 8.0],
+                            },
+                        },
+                        {
+                            "snapshot_address_hex": "0x1000cc134",
+                            "cache_scan_descriptor_deltas_from_entry": {
+                                "cache_plus_0x368": [9.0, 10.0, 11.0, 12.0],
+                            },
+                        },
+                    ],
+                },
+            ],
+        }
+
+        result = module.augment_mfx_get_kfock_fixture_with_internal_snapshots(
+            fixture,
+            capture,
+        )
+
+        self.assertIs(result, fixture)
+        self.assertEqual(
+            result["ao_fock_cache_before_final_symmetrization"],
+            [[-18.0, 1.0], [-4.0, 8.0]],
+        )
+        self.assertEqual(
+            result["ao_fock_cache_after_final_symmetrization"],
+            [[9.0, 10.0], [11.0, 12.0]],
+        )
+        self.assertEqual(
+            result["cache_scan"]["final_symmetrization_pre_snapshot"],
+            {
+                "snapshot_index": 1,
+                "snapshot_address_hex": "0x1000cc108",
+                "cache_descriptor_name": "cache_plus_0x368",
+                "section": "cache_scan_descriptor_deltas_from_entry",
+            },
+        )
+        self.assertEqual(
+            result["cache_scan"]["final_symmetrization_post_snapshot"],
+            {
+                "snapshot_index": 2,
+                "snapshot_address_hex": "0x1000cc134",
+                "cache_descriptor_name": "cache_plus_0x368",
+                "section": "cache_scan_descriptor_deltas_from_entry",
+            },
+        )
+        self.assertEqual(
+            result["cache_scan"]["post_cluster3_loop_snapshots"],
+            [
+                {
+                    "snapshot_index": 0,
+                    "snapshot_address_hex": "0x1000cbfa8",
+                    "cache_descriptor_name": "cache_plus_0x368",
+                    "section": "cache_scan_descriptor_deltas_from_entry",
+                    "ao_fock_cache_delta": [[1.0, 2.0], [3.0, 4.0]],
+                },
+                {
+                    "snapshot_index": 1,
+                    "snapshot_address_hex": "0x1000cc108",
+                    "cache_descriptor_name": "cache_plus_0x368",
+                    "section": "cache_scan_descriptor_deltas_from_entry",
+                    "ao_fock_cache_delta": [[-18.0, 1.0], [-4.0, 8.0]],
+                },
+            ],
+        )
+        self.assertEqual(
+            result["cache_scan"]["working_ao_fock_delta_stack_descriptor"],
+            {
+                "name": "sp_plus_0x68",
+                "value_offset": 4,
+            },
+        )
+
+    def test_mfx_get_kfock_fixture_can_be_augmented_with_post_cluster3_loop_snapshots(
+        self,
+    ) -> None:
+        module = load_module()
+        fixture = {
+            "nao": 2,
+            "source": {
+                "call_index": 2,
+                "cache_descriptor_name": "cache_plus_0x368",
+            },
+            "cache_scan": {},
+        }
+        capture = {
+            "schema_version": 1,
+            "nao": 2,
+            "descriptors": [
+                {
+                    "call_index": 2,
+                    "internal_snapshots": [
+                        {
+                            "snapshot_address_hex": "0x1000cbfa8",
+                            "cache_scan_descriptor_deltas_from_entry": {
+                                "cache_plus_0x368": [1.0, 2.0, 3.0, 4.0],
+                            },
+                        },
+                        {
+                            "snapshot_address_hex": "0x1000cc0b0",
+                            "cache_scan_descriptor_deltas_from_entry": {
+                                "cache_plus_0x368": [5.0, 6.0, 7.0, 8.0],
+                            },
+                        },
+                        {
+                            "snapshot_address_hex": "0x1000cc134",
+                            "cache_scan_descriptor_deltas_from_entry": {
+                                "cache_plus_0x368": [9.0, 10.0, 11.0, 12.0],
+                            },
+                        },
+                    ],
+                },
+            ],
+        }
+
+        result = module.augment_mfx_get_kfock_fixture_with_post_cluster3_loop_snapshots(
+            fixture,
+            capture,
+        )
+
+        self.assertIs(result, fixture)
+        self.assertEqual(
+            result["cache_scan"]["post_cluster3_loop_snapshots"],
+            [
+                {
+                    "snapshot_index": 0,
+                    "snapshot_address_hex": "0x1000cbfa8",
+                    "cache_descriptor_name": "cache_plus_0x368",
+                    "section": "cache_scan_descriptor_deltas_from_entry",
+                    "ao_fock_cache_delta": [[1.0, 2.0], [3.0, 4.0]],
+                },
+                {
+                    "snapshot_index": 1,
+                    "snapshot_address_hex": "0x1000cc0b0",
+                    "cache_descriptor_name": "cache_plus_0x368",
+                    "section": "cache_scan_descriptor_deltas_from_entry",
+                    "ao_fock_cache_delta": [[5.0, 6.0], [7.0, 8.0]],
+                },
+            ],
+        )
+
+    def test_mfx_get_kfock_fixture_can_be_augmented_with_post_cluster3_loop_operands(
+        self,
+    ) -> None:
+        module = load_module()
+        scale_bits = struct.unpack("<Q", struct.pack("<d", 0.5))[0]
+        scatter_bits = [
+            struct.unpack("<Q", struct.pack("<d", value))[0]
+            for value in [0.0, 8.0, -4.0]
+        ]
+        fixture = {
+            "nao": 2,
+            "source": {
+                "call_index": 2,
+                "cache_descriptor_name": "cache_plus_0x368",
+            },
+            "cache_scan": {},
+        }
+        capture = {
+            "schema_version": 1,
+            "nao": 2,
+            "descriptors": [
+                {
+                    "call_index": 2,
+                    "internal_snapshots": [
+                        {
+                            "snapshot_address_hex": "0x1000cc0ac",
+                            "register_descriptors": {
+                                "x0": {
+                                    "base_address_hex": "0x2000",
+                                    "first_doubles": [2.0, -4.0],
+                                },
+                                "x1": {
+                                    "base_address_hex": "0x3000",
+                                    "first_doubles": [10.0, 20.0],
+                                },
+                                "x2": {
+                                    "header_words": [scale_bits],
+                                },
+                            },
+                            "cache_scan_descriptors": {
+                                "cache_plus_0x368": {
+                                    "base_address_hex": "0x3000",
+                                    "first_doubles": [10.0, 20.0, 30.0, 40.0],
+                                },
+                            },
+                        },
+                        {
+                            "snapshot_address_hex": "0x1000cc0b0",
+                            "cache_scan_descriptors": {
+                                "cache_plus_0x368": {
+                                    "base_address_hex": "0x3000",
+                                    "first_doubles": [11.0, 18.0, 30.0, 40.0],
+                                },
+                            },
+                        },
+                        {
+                            "snapshot_address_hex": "0x1000cc0e8",
+                            "register_addresses_hex": {"x0": "0x4000"},
+                            "register_values": {
+                                "x2": {"value": 3, "value_hex": "0x3"},
+                            },
+                            "register_descriptors": {
+                                "x0": {"header_words": scatter_bits},
+                            },
+                            "cache_scan_descriptors": {
+                                "cache_plus_0x368": {
+                                    "base_address_hex": "0x3000",
+                                    "first_doubles": [11.0, 18.0, 30.0, 40.0],
+                                },
+                            },
+                        },
+                        {
+                            "snapshot_address_hex": "0x1000cc108",
+                            "cache_scan_descriptors": {
+                                "cache_plus_0x368": {
+                                    "base_address_hex": "0x3000",
+                                    "first_doubles": [11.0, 18.0, 30.0, 39.0],
+                                },
+                            },
+                        },
+                    ],
+                },
+            ],
+        }
+
+        result = module.augment_mfx_get_kfock_fixture_with_post_cluster3_loop_operands(
+            fixture,
+            capture,
+        )
+
+        self.assertIs(result, fixture)
+        self.assertEqual(
+            result["cache_scan"]["post_cluster3_daxpy_callsite_snapshots"],
+            [
+                {
+                    "before_snapshot_index": 0,
+                    "after_snapshot_index": 1,
+                    "callsite_address_hex": "0x1000cc0ac",
+                    "after_snapshot_address_hex": "0x1000cc0b0",
+                    "source_register": "x0",
+                    "target_register": "x1",
+                    "scale_descriptor_register": "x2",
+                    "source_base_address_hex": "0x2000",
+                    "target_base_address_hex": "0x3000",
+                    "target_value_offset": 0,
+                    "scale": 0.5,
+                    "source_vector": [2.0, -4.0],
+                    "target_before_vector": [10.0, 20.0],
+                    "target_after_vector": [11.0, 18.0],
+                    "target_delta_vector": [1.0, -2.0],
+                },
+            ],
+        )
+        self.assertEqual(
+            result["cache_scan"]["post_cluster3_scatter_snapshots"],
+            [
+                {
+                    "before_snapshot_index": 2,
+                    "after_snapshot_index": 3,
+                    "callsite_address_hex": "0x1000cc0e8",
+                    "after_snapshot_address_hex": "0x1000cc108",
+                    "source_register": "x0",
+                    "target_index_register": "x2",
+                    "source_base_address_hex": "0x4000",
+                    "source_value_offset": 2,
+                    "target_value_offset": 3,
+                    "source_value": -4.0,
+                    "target_before": 40.0,
+                    "target_after": 39.0,
+                    "target_delta": -1.0,
+                },
+            ],
+        )
+
+    def test_mfx_get_kfock_fixture_can_be_augmented_with_source_setup_callsite_snapshots(
+        self,
+    ) -> None:
+        module = load_module()
+        line1582_values = [0.125, 0.25]
+        line2505_values = [0.5, -0.75]
+        line1582_source_matrix = [1.0, 8.0, 9.0, 2.0]
+        line2505_source_matrix = [1.0, 1.5, 2.0, 2.5]
+        line1582_words = [
+            struct.unpack("<Q", struct.pack("<d", value))[0]
+            for value in line1582_values
+        ]
+        line2505_words = [
+            struct.unpack("<Q", struct.pack("<d", value))[0]
+            for value in line2505_values
+        ]
+        line1582_source_matrix_words = [
+            struct.unpack("<Q", struct.pack("<d", value))[0]
+            for value in line1582_source_matrix
+        ]
+        line2505_source_matrix_words = [
+            struct.unpack("<Q", struct.pack("<d", value))[0]
+            for value in line2505_source_matrix
+        ]
+        fixture = {
+            "nao": 2,
+            "source": {
+                "call_index": 2,
+                "cache_descriptor_name": "cache_plus_0x368",
+            },
+            "cache_scan": {},
+        }
+        capture = {
+            "schema_version": 1,
+            "nao": 2,
+            "descriptors": [
+                {
+                    "call_index": 2,
+                    "internal_snapshots": [
+                        {
+                            "snapshot_address_hex": "0x1000cb4dc",
+                            "register_values": {
+                                "fp": {"value": 0x1000},
+                                "sp": {"value": 0x0FF0},
+                            },
+                            "register_descriptors": {
+                                "x7": {
+                                    "base_address_hex": "0x7000",
+                                    "first_doubles": [1.0, 2.0],
+                                },
+                            },
+                            "stack_values": {
+                                "sp_plus_0x0": {
+                                    "value": 0x8000,
+                                    "value_hex": "0x8000",
+                                },
+                                "sp_plus_0x8": {"value": 2, "value_hex": "0x2"},
+                                "sp_plus_0x2f0": {
+                                    "value": 0x7000,
+                                    "value_hex": "0x7000",
+                                },
+                                "sp_plus_0x2f8": {
+                                    "value": 0xFFFF_FFFF_FFFF_FFFF,
+                                    "value_hex": "0xffffffffffffffff",
+                                },
+                                "sp_plus_0x370": {
+                                    "value": 0x7100,
+                                    "value_hex": "0x7100",
+                                },
+                                "sp_plus_0x378": {
+                                    "value": 0xFFFF_FFFF_FFFF_FFFD,
+                                    "value_hex": "0xfffffffffffffffd",
+                                },
+                                "sp_plus_0x3b0": {"value": 2, "value_hex": "0x2"},
+                            },
+                            "stack_descriptors": {
+                                "sp_plus_0x0": {"header_words": [0, 0]},
+                                "sp_plus_0x370": {
+                                    "header_words": line1582_source_matrix_words,
+                                },
+                            },
+                        },
+                        {
+                            "snapshot_address_hex": "0x1000cb4e0",
+                            "stack_values": {
+                                "sp_plus_0x0": {
+                                    "value": 0x8000,
+                                    "value_hex": "0x8000",
+                                },
+                                "sp_plus_0x8": {"value": 2, "value_hex": "0x2"},
+                            },
+                            "stack_descriptors": {
+                                "sp_plus_0x0": {"header_words": line1582_words},
+                            },
+                        },
+                        {
+                            "snapshot_address_hex": "0x1000cb728",
+                            "register_values": {
+                                "fp": {"value": 0x1000},
+                                "sp": {"value": 0x0FF0},
+                            },
+                            "register_descriptors": {
+                                "x7": {
+                                    "base_address_hex": "0x9000",
+                                    "first_doubles": [3.0, 4.0],
+                                },
+                            },
+                            "stack_values": {
+                                "sp_plus_0x0": {
+                                    "value": 0xA000,
+                                    "value_hex": "0xa000",
+                                },
+                                "sp_plus_0x8": {"value": 2, "value_hex": "0x2"},
+                                "sp_plus_0xd0": {
+                                    "value": 0x9100,
+                                    "value_hex": "0x9100",
+                                },
+                                "sp_plus_0x330": {
+                                    "value": 0x9000,
+                                    "value_hex": "0x9000",
+                                },
+                            },
+                            "stack_descriptors": {
+                                "sp_plus_0x0": {"header_words": [0, 0]},
+                                "sp_plus_0xd0": {
+                                    "header_words": line2505_source_matrix_words,
+                                },
+                            },
+                        },
+                        {
+                            "snapshot_address_hex": "0x1000cb72c",
+                            "stack_values": {
+                                "sp_plus_0x0": {
+                                    "value": 0xA000,
+                                    "value_hex": "0xa000",
+                                },
+                                "sp_plus_0x8": {"value": 2, "value_hex": "0x2"},
+                            },
+                            "stack_descriptors": {
+                                "sp_plus_0x0": {"header_words": line2505_words},
+                            },
+                        },
+                    ],
+                },
+            ],
+        }
+
+        result = module.augment_mfx_get_kfock_fixture_with_source_setup_callsite_snapshots(
+            fixture,
+            capture,
+        )
+
+        self.assertIs(result, fixture)
+        self.assertEqual(
+            result["cache_scan"]["source_setup_callsite_snapshots"],
+            [
+                {
+                    "before_snapshot_index": 0,
+                    "after_snapshot_index": 1,
+                    "source_line": 1582,
+                    "kind": "onsite_fx_symv",
+                    "callsite_address_hex": "0x1000cb4dc",
+                    "after_snapshot_address_hex": "0x1000cb4e0",
+                    "source_stack_name": "iStack_860",
+                    "target_stack_name": "iStack_580",
+                    "source_register": "x7",
+                    "source_base_address_hex": "0x7000",
+                    "source_vector": [1.0, 2.0],
+                    "producer_kind": "raw_matrix_diagonal_copy",
+                    "producer_source_frame_slot": "fp_plus_0x360",
+                    "producer_source_stack_slot": "sp_plus_0x370",
+                    "producer_source_base_address_hex": "0x7100",
+                    "producer_source_offset": -3,
+                    "producer_source_stride": 2,
+                    "producer_target_frame_slot": "fp_plus_0x2e0",
+                    "producer_target_stack_slot": "sp_plus_0x2f0",
+                    "producer_target_base_address_hex": "0x7000",
+                    "producer_target_offset": -1,
+                    "producer_selected_offsets": [0, 3],
+                    "producer_matrix": [[1.0, 8.0], [9.0, 2.0]],
+                    "source_vector_from_producer": [1.0, 2.0],
+                    "target_stack_slot": "sp_plus_0x0",
+                    "target_base_address_hex": "0x8000",
+                    "target_value_count": 2,
+                    "target_before_vector": [0.0, 0.0],
+                    "target_after_vector": line1582_values,
+                    "target_delta_vector": line1582_values,
+                },
+                {
+                    "before_snapshot_index": 2,
+                    "after_snapshot_index": 3,
+                    "source_line": 2505,
+                    "kind": "onsite_fx_symv",
+                    "callsite_address_hex": "0x1000cb728",
+                    "after_snapshot_address_hex": "0x1000cb72c",
+                    "source_stack_name": "iStack_8c0",
+                    "target_stack_name": "iStack_5e0",
+                    "source_register": "x7",
+                    "source_base_address_hex": "0x9000",
+                    "source_vector": [3.0, 4.0],
+                    "producer_kind": "raw_matrix_column_sum",
+                    "producer_source_frame_slot": "fp_plus_0xc0",
+                    "producer_source_stack_slot": "sp_plus_0xd0",
+                    "producer_source_base_address_hex": "0x9100",
+                    "producer_target_frame_slot": "fp_plus_0x320",
+                    "producer_target_stack_slot": "sp_plus_0x330",
+                    "producer_target_base_address_hex": "0x9000",
+                    "producer_matrix": [[1.0, 1.5], [2.0, 2.5]],
+                    "source_vector_from_producer": [3.0, 4.0],
+                    "target_stack_slot": "sp_plus_0x0",
+                    "target_base_address_hex": "0xa000",
+                    "target_value_count": 2,
+                    "target_before_vector": [0.0, 0.0],
+                    "target_after_vector": line2505_values,
+                    "target_delta_vector": line2505_values,
+                },
+            ],
+        )
+
+    def test_mfx_get_kfock_unchanged_square_prefix_groups_preserve_non_ao_layout_sources(
+        self,
+    ) -> None:
+        module = load_module()
+        selected = {
+            "cache_scan_descriptor_deltas": {
+                "cache_plus_0x20": [0.0, 0.0, 0.0, 0.0, None],
+                "cache_plus_0x30": [0.0, 0.0, 0.0, 0.0, None],
+                "cache_plus_0x40": [0.0, 0.0, 0.0, 0.0],
+                "cache_plus_0x48": [0.0, 0.0, 0.0, 0.0],
+                "cache_plus_0x50": [0.0, 0.0, 0.0, 0.0],
+            },
+        }
+        stable_prefix = [1.0, 0.25, 0.25, 2.0, float("nan"), 99.0, 99.0, 99.0, 99.0]
+        noisy_prefix = [1.0e250, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        bogus_prefix = [1.0e-200, 2.0e-200, 3.0e-200, 4.0e-200, 0.0, 0.0, 0.0, 0.0, 0.0]
+        cache_descriptors = {
+            "cache_plus_0x20": {
+                "base_address_hex": "0x1230",
+                "base_word_index": 5,
+                "offset_hex": "0x20",
+                "first_doubles": stable_prefix,
+            },
+            "cache_plus_0x30": {
+                "base_address_hex": "0x1230",
+                "base_word_index": 0,
+                "header_words": [
+                    4656,
+                    18446744073709551615,
+                    8,
+                    3307124817920,
+                    8,
+                    1,
+                    1,
+                    2,
+                    2,
+                    1,
+                ],
+                "extent_candidates": [8, 2, 2],
+                "offset_hex": "0x30",
+                "first_doubles": stable_prefix,
+            },
+            "cache_plus_0x40": {
+                "base_address_hex": "0x4560",
+                "base_word_index": 0,
+                "header_words": [
+                    17760,
+                    18446744073709551615,
+                    8,
+                    3307124817920,
+                    8,
+                    1,
+                    1,
+                    2,
+                    2,
+                    1,
+                ],
+                "extent_candidates": [8, 2, 2],
+                "offset_hex": "0x40",
+                "first_doubles": noisy_prefix,
+            },
+            "cache_plus_0x48": {
+                "base_address_hex": "0x100000001",
+                "base_word_index": 5,
+                "offset_hex": "0x48",
+                "first_doubles": bogus_prefix,
+            },
+            "cache_plus_0x50": {
+                "base_address_hex": "0x100000001",
+                "base_word_index": 0,
+                "header_words": [
+                    4294967297,
+                    1,
+                    4327562720,
+                    18446744073709551613,
+                    40,
+                    5506148073472,
+                    40,
+                    1,
+                    1,
+                    2,
+                    2,
+                    1,
+                ],
+                "extent_candidates": [1, 40, 40, 1, 1, 2, 2, 1],
+                "offset_hex": "0x50",
+                "first_doubles": bogus_prefix,
+            },
+        }
+
+        groups = module._mfx_get_kfock_unchanged_nonzero_square_prefix_base_groups(
+            selected,
+            cache_descriptors,
+            cache_descriptors,
+            3,
+            excluded_base_addresses={"0x9990"},
+        )
+
+        self.assertEqual(
+            groups,
+            [
+                {
+                    "aliases": ["cache_plus_0x20", "cache_plus_0x30"],
+                    "base_address": "0x1230",
+                    "descriptor_start_alias": "cache_plus_0x30",
+                    "descriptor_start_extent_candidates": [8, 2, 2],
+                    "descriptor_start_header_words": [
+                        4656,
+                        18446744073709551615,
+                        8,
+                        3307124817920,
+                        8,
+                        1,
+                        1,
+                        2,
+                        2,
+                        1,
+                    ],
+                    "descriptor_start_layout": {
+                        "base_address_hex": "0x1230",
+                        "signed_offset": -1,
+                        "element_length": 8,
+                        "dtype_word": 3307124817920,
+                        "rank": 2,
+                        "type_code": 3,
+                        "dimension_triplets": [[8, 1, 1], [2, 2, 1]],
+                        "trailing_words": [],
+                    },
+                    "max_abs": 2.0,
+                    "square_dimension": 2,
+                    "square_prefix": [[1.0, 0.25], [0.25, 2.0]],
+                },
+            ],
+        )
 
     def test_select_h0_object_slots_defaults_to_confirmed_arm64_runtime_views(self) -> None:
         module = load_module()
@@ -351,6 +2002,297 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn('"stack_descriptor_deltas"', text)
         self.assertIn("stack_slots = 16", text)
         self.assertIn("register_values_entry", text)
+
+    def test_build_lldb_mfx_get_kfock_commands_can_hook_shell_scale_callsites(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_mfx_get_kfock_commands(
+            symbol_address=0x1000CAAC0,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            double_count=64,
+            descriptor_words=12,
+            capture_limit=2,
+            stack_slots=16,
+            cache_scan_bytes=0x600,
+            shell_scale_callsites=[
+                {"cluster": "cluster1", "address": 0x1000CB8B0},
+                {"cluster": "cluster2", "address": 0x1000CBBCC},
+                {"cluster": "cluster3", "address": 0x1000CBCC0},
+            ],
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("mfx_get_kfock_shell_scale_callsites =", text)
+        self.assertIn("cluster1", text)
+        self.assertIn("cluster2", text)
+        self.assertIn("cluster3", text)
+        self.assertIn("0x1000cb8b0", text)
+        self.assertIn("0x1000cbbcc", text)
+        self.assertIn("0x1000cbcc0", text)
+        self.assertIn("gxtb_mfx_get_kfock_shell_scale_callsite", text)
+        self.assertIn('"shell_scale_callsite_snapshots"', text)
+        self.assertIn('"shell_scale_arg4_descriptor"', text)
+        self.assertIn('"source_arg5_descriptor"', text)
+
+        entry_command_index = commands.index("script gxtb_mfx_get_kfock_entry()")
+        entry_done_index = commands.index("DONE", entry_command_index)
+        first_callsite_index = commands.index("breakpoint set --address 0x1000cb8b0")
+        self.assertGreater(first_callsite_index, entry_done_index)
+        self.assertEqual(commands[first_callsite_index + 1], "breakpoint command add 3")
+        self.assertEqual(
+            commands[first_callsite_index + 2],
+            "script gxtb_mfx_get_kfock_shell_scale_callsite('cluster1', 0x1000cb8b0)",
+        )
+        self.assertEqual(commands[first_callsite_index + 3], "continue")
+        self.assertEqual(commands[first_callsite_index + 4], "DONE")
+
+    def test_build_lldb_mfx_get_kfock_commands_can_hook_atom_hadamard_callsites(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_mfx_get_kfock_commands(
+            symbol_address=0x1000CAAC0,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            double_count=64,
+            descriptor_words=12,
+            capture_limit=2,
+            stack_slots=16,
+            cache_scan_bytes=0x600,
+            atom_hadamard_callsites=[
+                {
+                    "cluster": "cluster1",
+                    "address": 0x1000CB8D8,
+                    "after_address": 0x1000CB8DC,
+                },
+            ],
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("mfx_get_kfock_atom_hadamard_callsites =", text)
+        self.assertIn("cluster1", text)
+        self.assertIn("0x1000cb8d8", text)
+        self.assertIn("0x1000cb8dc", text)
+        self.assertIn("gxtb_mfx_get_kfock_atom_hadamard_callsite", text)
+        self.assertIn("gxtb_mfx_get_kfock_atom_hadamard_after_callsite", text)
+        self.assertIn('"atom_hadamard_callsite_snapshots"', text)
+        self.assertIn('"source_register"', text)
+        self.assertIn('"source_descriptor"', text)
+        self.assertIn('"scale_descriptor"', text)
+        self.assertIn('"target_stack_descriptor"', text)
+        self.assertIn("def gxtb_descriptor_layout", text)
+        self.assertIn('record["layout"] = gxtb_descriptor_layout(words)', text)
+
+        entry_command_index = commands.index("script gxtb_mfx_get_kfock_entry()")
+        entry_done_index = commands.index("DONE", entry_command_index)
+        before_callsite_index = commands.index("breakpoint set --address 0x1000cb8d8")
+        self.assertGreater(before_callsite_index, entry_done_index)
+        self.assertEqual(commands[before_callsite_index + 1], "breakpoint command add 3")
+        self.assertEqual(
+            commands[before_callsite_index + 2],
+            "script gxtb_mfx_get_kfock_atom_hadamard_callsite('cluster1', 0x1000cb8d8)",
+        )
+        self.assertEqual(commands[before_callsite_index + 3], "continue")
+        self.assertEqual(commands[before_callsite_index + 4], "DONE")
+
+        after_callsite_index = commands.index("breakpoint set --address 0x1000cb8dc")
+        self.assertGreater(after_callsite_index, before_callsite_index)
+        self.assertEqual(commands[after_callsite_index + 1], "breakpoint command add 4")
+        self.assertEqual(
+            commands[after_callsite_index + 2],
+            "script gxtb_mfx_get_kfock_atom_hadamard_after_callsite('cluster1', 0x1000cb8d8, 0x1000cb8dc)",
+        )
+        self.assertEqual(commands[after_callsite_index + 3], "continue")
+        self.assertEqual(commands[after_callsite_index + 4], "DONE")
+
+    def test_build_lldb_mfx_get_kfock_commands_can_hook_bo_scale_producer_snapshots(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_mfx_get_kfock_commands(
+            symbol_address=0x1000CAAC0,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            double_count=64,
+            descriptor_words=12,
+            capture_limit=2,
+            stack_slots=16,
+            cache_scan_bytes=0x600,
+            bo_scale_producer_snapshots=[
+                {
+                    "cluster": "cluster1",
+                    "label": "atom_x6",
+                    "address": 0x1000CB850,
+                },
+            ],
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("mfx_get_kfock_bo_scale_producer_snapshots =", text)
+        self.assertIn('"bo_scale_producer_snapshots"', text)
+        self.assertIn("gxtb_mfx_get_kfock_bo_scale_producer_snapshot", text)
+        self.assertIn('"register_descriptors"', text)
+        self.assertIn('"stack_descriptors"', text)
+        self.assertIn('"cache_scan_descriptors"', text)
+        self.assertIn('"object_slot"', text)
+        self.assertIn(
+            'register_names = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x28"]',
+            text,
+        )
+        self.assertIn("atom_x6", text)
+        self.assertIn("0x1000cb850", text)
+
+        entry_command_index = commands.index("script gxtb_mfx_get_kfock_entry()")
+        entry_done_index = commands.index("DONE", entry_command_index)
+        snapshot_index = commands.index("breakpoint set --address 0x1000cb850")
+        self.assertGreater(snapshot_index, entry_done_index)
+        self.assertEqual(commands[snapshot_index + 1], "breakpoint command add 3")
+        self.assertEqual(
+            commands[snapshot_index + 2],
+            "script gxtb_mfx_get_kfock_bo_scale_producer_snapshot('cluster1', 'atom_x6', 'AtomBondOrderCorrectionScaleDescriptor', 0x1000cb850)",
+        )
+        self.assertEqual(commands[snapshot_index + 3], "continue")
+        self.assertEqual(commands[snapshot_index + 4], "DONE")
+
+    def test_build_lldb_mfx_get_bocorr_kmatrix_commands_capture_finite_inputs(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_mfx_get_bocorr_kmatrix_commands(
+            symbol_address=0x1000CD520,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            double_count=64,
+            descriptor_words=12,
+            capture_limit=2,
+            result_descriptor_offset=0x310,
+            reference_descriptor_offset=0x2D8,
+            strength_descriptor_offset=0x388,
+            steepness_scalar_offset=0x3E0,
+            width_descriptor_offset=0x3E8,
+            charge_exchange_scale_descriptor_offset=0x330,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("GXTB_MFX_GET_BOCORR_KMATRIX", text)
+        self.assertIn("gxtb_mfx_get_bocorr_kmatrix_entry", text)
+        self.assertIn("gxtb_mfx_get_bocorr_kmatrix_return", text)
+        self.assertIn('"positions_arg2"', text)
+        self.assertIn('"reference_distance_object_plus_0x2d8"', text)
+        self.assertIn('"strength_object_plus_0x388"', text)
+        self.assertIn('"steepness_object_plus_0x3e0"', text)
+        self.assertIn('"width_object_plus_0x3e8"', text)
+        self.assertIn('"charge_exchange_scale_object_plus_0x330"', text)
+        self.assertIn('"result_arg3_plus_0x310"', text)
+        self.assertIn('"object_descriptor_scan"', text)
+        self.assertIn('"object_scalar_doubles"', text)
+        self.assertIn("gxtb_object_descriptor_scan", text)
+        self.assertIn("gxtb_descriptor_layout", text)
+        self.assertIn("object_scan_start = 0x280", text)
+        self.assertIn('"branch"', text)
+        self.assertIn('"result_descriptor_delta"', text)
+
+        entry_command_index = commands.index(
+            "script gxtb_mfx_get_bocorr_kmatrix_entry()"
+        )
+        self.assertEqual(commands[entry_command_index + 1], "continue")
+
+    def test_build_lldb_mfx_get_kfock_commands_can_hook_onsite_hadamard_callsites(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_mfx_get_kfock_commands(
+            symbol_address=0x1000CAAC0,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            double_count=64,
+            descriptor_words=12,
+            capture_limit=2,
+            stack_slots=16,
+            cache_scan_bytes=0x600,
+            onsite_hadamard_callsites=[
+                {"cluster": "cluster1", "helper": "onsite_fx", "address": 0x1000CB908},
+                {
+                    "cluster": "cluster2",
+                    "helper": "onsite_ri",
+                    "address": 0x1000CBB4C,
+                    "after_address": 0x1000CBB50,
+                },
+            ],
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("mfx_get_kfock_onsite_hadamard_callsites =", text)
+        self.assertIn("cluster1", text)
+        self.assertIn("cluster2", text)
+        self.assertIn("onsite_fx", text)
+        self.assertIn("onsite_ri", text)
+        self.assertIn("0x1000cb908", text)
+        self.assertIn("0x1000cbb4c", text)
+        self.assertIn("0x1000cbb50", text)
+        self.assertIn("gxtb_mfx_get_kfock_onsite_hadamard_callsite", text)
+        self.assertIn("gxtb_mfx_get_kfock_onsite_hadamard_after_callsite", text)
+        self.assertIn('"onsite_hadamard_callsite_snapshots"', text)
+        self.assertIn('"source_register"', text)
+        self.assertIn('"source_descriptor"', text)
+        self.assertIn('"scale_descriptor"', text)
+        self.assertIn('"secondary_register"', text)
+        self.assertIn('"secondary_descriptor"', text)
+
+        entry_command_index = commands.index("script gxtb_mfx_get_kfock_entry()")
+        entry_done_index = commands.index("DONE", entry_command_index)
+        first_callsite_index = commands.index("breakpoint set --address 0x1000cb908")
+        self.assertGreater(first_callsite_index, entry_done_index)
+        self.assertEqual(commands[first_callsite_index + 1], "breakpoint command add 3")
+        self.assertEqual(
+            commands[first_callsite_index + 2],
+            "script gxtb_mfx_get_kfock_onsite_hadamard_callsite('cluster1', 'onsite_fx', 0x1000cb908)",
+        )
+        self.assertEqual(commands[first_callsite_index + 3], "continue")
+        self.assertEqual(commands[first_callsite_index + 4], "DONE")
+
+        after_callsite_index = commands.index("breakpoint set --address 0x1000cbb50")
+        self.assertGreater(after_callsite_index, first_callsite_index)
+        self.assertEqual(commands[after_callsite_index + 1], "breakpoint command add 5")
+        self.assertEqual(
+            commands[after_callsite_index + 2],
+            "script gxtb_mfx_get_kfock_onsite_hadamard_after_callsite('cluster2', 'onsite_ri', 0x1000cbb4c, 0x1000cbb50)",
+        )
+        self.assertEqual(commands[after_callsite_index + 3], "continue")
+        self.assertEqual(commands[after_callsite_index + 4], "DONE")
+
+    def test_build_lldb_mfx_get_kfock_commands_can_hook_internal_snapshots(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_mfx_get_kfock_commands(
+            symbol_address=0x10034ED20,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            double_count=64,
+            descriptor_words=12,
+            capture_limit=2,
+            stack_slots=16,
+            cache_scan_bytes=0x600,
+            internal_snapshot_addresses=[0x100353470, 0x1003537F0],
+        )
+
+        text = "\n".join(commands)
+        self.assertIn("mfx_get_kfock_internal_snapshot_addresses = [0x100353470, 0x1003537f0]", text)
+        self.assertIn("breakpoint set --address 0x100353470", text)
+        self.assertIn("breakpoint set --address 0x1003537f0", text)
+        self.assertIn("script gxtb_mfx_get_kfock_internal_snapshot(0x100353470)", text)
+        self.assertIn("script gxtb_mfx_get_kfock_internal_snapshot(0x1003537f0)", text)
+        self.assertIn('"internal_snapshots"', text)
+        self.assertIn('"cache_scan_descriptor_deltas_from_entry"', text)
+        self.assertIn('"register_values"', text)
+        entry_command_index = commands.index("script gxtb_mfx_get_kfock_entry()")
+        entry_done_index = commands.index("DONE", entry_command_index)
+        first_internal_index = commands.index("breakpoint set --address 0x100353470")
+        self.assertGreater(first_internal_index, entry_done_index)
+        self.assertEqual(commands[first_internal_index + 1], "breakpoint command add 3")
+        self.assertEqual(
+            commands[first_internal_index + 2],
+            "script gxtb_mfx_get_kfock_internal_snapshot(0x100353470)",
+        )
+        self.assertEqual(commands[first_internal_index + 3], "continue")
+        self.assertEqual(commands[first_internal_index + 4], "DONE")
 
     def test_build_lldb_h0_object_commands_dumps_named_slots(self) -> None:
         module = load_module()
@@ -803,6 +2745,22 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertEqual(records[0]["call_index"], 1)
         self.assertEqual(records[0]["fock_descriptor_deltas"]["x4"], [0.1, -0.2])
         self.assertEqual(records[0]["return_address_hex"], "0x1000")
+
+    def test_parse_lldb_mfx_get_bocorr_kmatrix_dump_reads_json_lines(self) -> None:
+        module = load_module()
+        transcript = "\n".join(
+            [
+                "noise",
+                'GXTB_MFX_GET_BOCORR_KMATRIX {"call_index": 1, "branch": "finite", "result_descriptor_delta": [0.0, -0.01], "return_address_hex": "0x2000"}',
+            ]
+        )
+
+        records = module.parse_lldb_mfx_get_bocorr_kmatrix_dump(transcript)
+
+        self.assertEqual(records[0]["call_index"], 1)
+        self.assertEqual(records[0]["branch"], "finite")
+        self.assertEqual(records[0]["result_descriptor_delta"], [0.0, -0.01])
+        self.assertEqual(records[0]["return_address_hex"], "0x2000")
 
     def test_parse_tagged_lldb_dump_sections(self) -> None:
         module = load_module()

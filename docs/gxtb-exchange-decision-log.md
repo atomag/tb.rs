@@ -18,6 +18,21 @@ Rules:
 - Keep raw generated C and temporary decompiler output outside production Rust;
   production code should consume reviewed semantic contracts.
 
+## Paper Equation Boundary
+
+- SI Sec. 1.15 Eq. 153 is the active dense MFX Fock matrix boundary:
+  `mfx_fock_matrix_compact` owns the four matrix/Hadamard terms and the `-1/8`
+  coefficient.
+- SI Sec. 1.16 Eq. 159 is the active dense OFX onsite-correction boundary:
+  `ofx_fock_from_dual_density` owns the paper-level Fock contribution using
+  `P_tilde` from Eq. 156 and `Lambda` from Eq. 155.
+- The recovered `get_kfock` Hadamard clusters, BO damping, onsite-FX producer
+  calls, and onsite-RI helper calls sit below that paper boundary as binary
+  source/owner recovery. Do not retune Eq. 153 or Eq. 159 to explain those
+  branches; use the older `ref/g-xtb` `df43e00` `setfock_*` routines only as
+  secondary evidence when the SI equations and current x64/ARM64 traces leave a
+  concrete ownership question open.
+
 ## Exchange Hadamard Anchors
 
 These rows are verified by
@@ -44,7 +59,14 @@ Current source-label guard:
   may select cluster-2 and cluster-3 current source views from caller-owned flat
   data using the recovered pointer arithmetic, but the flat data itself remains
   an explicit producer input until the surrounding source loop is recovered.
-- `GxtbKfockCluster1ScaleFields` owns cluster-1 slots `0x350`, `0x1a0`, and `0x290`, while shell-scale arg4 slot `0x140` remains explicit. The owned fields are the table-backed BO scale matrix, onsite-FX tensor, and onsite-RI tensor. `iVar47 + 0x4c` is the visible arg1 shell-extent descriptor for `fcn.08031839`, not the real-valued shell-pair scale matrix.
+- `GxtbKfockCluster1ScaleFields` owns table-backed cluster-1 scale slots
+  `0x350`, `0x1a0`, and `0x290`, while shell-scale arg4 slot `0x140` remains
+  explicit. The BO scale descriptor is named
+  `AtomBondOrderCorrectionScaleDescriptor`: x64 `get_kfock` materializes it as
+  `object + 0x350`, and the ARM64 parity-test build materializes the same
+  source-level role as `x28 + 0x310`. `iVar47 + 0x4c` is the visible arg1
+  shell-extent descriptor for `fcn.08031839`, not the real-valued shell-pair
+  scale matrix.
 - `gxtb_get_kfock_shell_scale_arg4_view` selects `fcn.08031839` scale values with outer stride from visible arg4 field 10 and inner stride from field 7. The helper owns only safe ndarray view selection from already lowered descriptor fields; it does not claim ownership of the current `iStack_d0 + 0x140` backing data.
 - `gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero` ports only the
   recovered post-cluster2 data movement: copy `iStack_920` into the current
@@ -67,6 +89,28 @@ Current source-label guard:
   `gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value` stores the same
   `symmetric_pair_scale * (left + right)` value to both sides. Keep these as
   source/update helpers until descriptor ownership is fully wired.
+- ARM64 water call-2 internal probes now pin the final AO-cache write boundary
+  to the `GOMP_parallel` worker at caller address `0x1000cc130`. Snapshots at
+  `0x1000cbfa8` and `0x1000cc108` still have large positive final-cache
+  aliases, while the snapshot at `0x1000cc134` exactly matches the return
+  cache for `cache_plus_0x318`/`0x328`/`0x340`/`0x368`. The worker target is
+  `__tblite_exchange_fock_MOD_get_kfock._omp_fn.1` at `0x1000c86a0`, whose
+  body performs the same local symmetrization as the safe Rust
+  post-worker primitive: diagonal `-0.5 * worker_scale`, off-diagonal
+  `-0.25 * worker_scale * (left + right)`.
+- The checked water call-2 fixture carries the `0x1000cc108` pre-worker and
+  `0x1000cc134` post-worker AO-cache snapshots. The Rust test may use the
+  existing safe worker helper with worker scale `0.5` to prove that local
+  transformation, but this does not resolve descriptor selection for the
+  production dense Fock path.
+- `gxtb_get_kfock_apply_post_cluster3_ao_cache_update_and_final_symmetrization`
+  now replays the captured downstream AO-cache mutation as one artifact
+  boundary: line-3283 row-slice DAXPY into the final cache descriptor,
+  line-3297 diagonal scatter, then the final `fcn.0801667b` symmetric worker.
+  The row-slice target orientation is deliberate and differs from the earlier
+  column-scaled source-field DAXPY helpers. This closes the final AO target
+  mutation mechanics, but the decoded late scale vectors remain explicit until
+  BO/onsite-RI/onsite-FX source ownership is recovered.
 - `gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update` may apply
   that local `fcn.0801667b` math to an already-selected square ndarray view,
   but it is not allowed to synthesize the `arg4` descriptor view or the fixed
@@ -82,6 +126,11 @@ Current source-label guard:
   bound `arg4+0x420`, and caller-slice base for `arg4+0x3b0`. It is not a
   generic raw-memory Fortran descriptor parser and does not recover the full
   row-loop cursor lattice.
+- `gxtb_get_kfock_post_cluster3_worker_current_slice_descriptor_from_x64_full_fields`
+  additionally owns the recovered `arg4+0x408` second-dimension lower bound and
+  `arg4+0x3f0` diagonal lower bound for `fcn.0801667b`. These fields shift the
+  selected `arg4+0x3b0` storage base before the symmetric update; invalid
+  negative effective bases must be rejected before view construction.
 - `gxtb_get_kfock_outlined_worker_serial_hidden_stack_roles` is the only
   production mapping from line-2541 hidden stack offsets to `fcn.08016cf2`
   fan-in/loop/scale/output descriptor roles. It must remain a lossless view of
@@ -128,7 +177,7 @@ Current source-label guard:
   is the handoff to future safe value producers; it still does not execute the
   dense exchange contribution or promote any slot to BO, onsite-RI, onsite-FX,
   or final MFX ownership.
-- `gxtb_get_kfock_outlined_worker_fan_in_source_view_cache_from_pre_worker_stage` owns only fan-in-backed source vectors and outer-source scales.
+- `gxtb_kfock_worker_fanin_cache_from_pre_stage` owns only fan-in-backed source vectors and outer-source scales.
   It lowers `-0x9c8`/`-0x968` from `iStack_8c0`,
   `-0x9b0`/`-0x910` from `iStack_800`, and `-0x9d0`/`-0x908` from
   `iStack_860`, applying recovered `var_878` only to the `-0x910` and
@@ -174,10 +223,12 @@ Current literal guard:
 - current slice: `GxtbKfockShellHadamardWorkerArgumentContract` now separates
   shell-helper visible arg1 extent descriptors (`+0x4c`) from the actual
   visible arg4 real scale descriptors (`+0x140` in the recovered callers).
-- current slice: `GxtbKfockCluster1ScaleFields` now collects the known
-  table-backed cluster-1 scale slots `0x350`, `0x1a0`, and `0x290` and attaches
-  recovered cluster-1 literal prefactors only when the still-unresolved shell
-  scale arg4 slot `0x140` is supplied explicitly and shape-checked.
+- current slice: `GxtbKfockCluster1ScaleFields` now collects the table-backed
+  cluster-1 candidate slots `0x350`, `0x1a0`, and `0x290` and attaches recovered
+  cluster-1 literal prefactors only when the still-unresolved shell scale arg4
+  slot `0x140` is supplied explicitly and shape-checked. Later ARM64 producer
+  evidence keeps the live atom-helper `x6` payload separate from the `0x350`
+  table wrapper.
 - current slice: `GxtbKfockShellScaleArg4DescriptorInput` and
   `gxtb_get_kfock_shell_scale_arg4_view` lower the `fcn.08031839` arg4
   descriptor arithmetic into a checked strided `nsh x nsh` ndarray view.
@@ -189,12 +240,122 @@ Current literal guard:
   local operations without enabling a new exchange contribution.
 - current slice: the first safe `fcn.0801667b` ndarray view helper applies the
   recovered symmetric matrix update after caller-side descriptor selection.
+- current slice: the ARM64 `mfx-get-kfock` fixture-curation boundary is pinned
+  to register `x3` as density, register `x4` as overlap, and return-state
+  `cache_plus_0x368` as the AO Fock cache copied later by
+  `get_potential_w_overlap`. `mfx_get_kfock_fixture_from_lldb_capture()` owns
+  only that raw-capture-to-fixture translation; it does not assign final
+  BO/onsite-RI/onsite-FX source labels or enable the recovered branch in
+  default SCF exchange.
+- current slice: the same raw cache scan proves `cache_plus_0x318`,
+  `cache_plus_0x328`, `cache_plus_0x340`, and `cache_plus_0x368` are exact
+  aliases of the final water call-2 AO cache. The nonzero return-delta
+  descriptors at `cache_plus_0x388`, `0x398`, `0x3b0`, and `0x3d8` are tracked
+  separately; they are evidence for the next AO-cache ownership/source
+  producer slice, not an alternate expected-cache selector.
+- current slice: `ao_fock_cache_entry` and `ao_fock_cache_delta` now preserve
+  the raw `cache_plus_0x368` entry matrix and return-minus-entry matrix. Water
+  call 2 starts the final AO-cache aliases from zero, so the Rust fixture gate
+  requires `entry + delta == ao_fock_cache`.
+- current slice: those smaller nonzero descriptors are now classified as
+  `working_ao_fock_delta_aliases` by matching the direct
+  `cache_ao_fock_0x3b0` return descriptor. This preserves the distinction
+  between the changed working AO-Fock descriptor family and the final
+  `cache_plus_0x318`/`0x328`/`0x340`/`0x368` AO-cache aliases.
+- current slice: the curated water call-2 fixture also stores the direct
+  `cache_ao_fock_0x3b0` return matrix as `working_ao_fock_delta`. This is a
+  checked intermediate payload for post-worker/source-producer comparisons; it
+  is not the final AO-cache matrix and must not be used to close the strict
+  dense-Fock gate by fixture substitution.
+- current slice: the same fixture now records
+  `working_ao_fock_delta_source_descriptor = cache_ao_fock_0x3b0`, so the
+  intermediate matrix and its cache-scan aliases remain tied to the exact
+  return descriptor that produced them.
+- current slice: the cache-scan fixture now records unique backing-base groups
+  for the final AO-cache aliases (`0x101f18950`) and the working AO-Fock delta
+  aliases (`0x8c4c00d80`). This proves the two changed descriptor families are
+  distinct return-state allocations, not alternate views of the same AO target.
+- current slice: the fixture now records exact matrix-match provenance across
+  return descriptors and return-minus-entry deltas. In the current water call-2
+  raw dump, the final AO cache appears exactly only in the four
+  `cache_scan_descriptors_return` aliases (`cache_plus_0x318`, `0x328`,
+  `0x340`, `0x368`) and their cache-scan deltas. The working AO-Fock delta
+  appears at direct descriptor `cache_ao_fock_0x3b0`, cache-scan aliases
+  `0x388`/`0x398`/`0x3b0`/`0x3d8`, and stack owner `sp_plus_0x68` at offset
+  four. Therefore the current entry/return capture does not contain a separate
+  upstream final-cache source window; the remaining ownership proof needs an
+  internal `get_kfock` probe.
+- current slice: the raw stack descriptors now tie the working AO-Fock delta to
+  `sp_plus_0x68`: its stack base is `0x8c4c00d60`, and the cache
+  `cache_ao_fock_0x3b0` base `0x8c4c00d80` begins four doubles into that stack
+  descriptor. This narrows the post-worker ownership path without treating the
+  working delta as the final AO cache.
+- current slice: the same `sp_plus_0x68` stack owner now preserves raw
+  `header_words` and `extent_candidates` in the water call-2 fixture. The
+  header belongs to the intermediate working AO-Fock allocation and confirms
+  the four-double offset; it does not by itself identify the dense AO-cache
+  correction still missing from MFX+OFX.
+- current slice: the fixture also stores the `sp_plus_0x68` return-minus-entry
+  window at that four-double offset as
+  `working_ao_fock_delta_stack_window_delta`; the Rust fixture gate requires it
+  to equal `working_ao_fock_delta`.
+- current slice: `gxtb_get_kfock_working_ao_fock_delta_contract` now exposes
+  this intermediate owner as a typed Rust contract. It records the x64
+  `get_kfock_.a` entry at `0x1bc0570`, the `cache_ao_fock_0x3b0` source
+  descriptor, the working aliases `cache_plus_0x388/0x398/0x3b0/0x3d8`, the
+  final-cache aliases `cache_plus_0x318/0x328/0x340/0x368`, the `sp_plus_0x68`
+  four-double stack window, and the two observed water call-2 nonzero delta
+  entries. This is still below SI Eq. 153/159 and must not be used as a final
+  AO-cache correction.
+- current slice: the unchanged nonzero cache-scan source-family candidate at
+  `cache_plus_0x130`/`0x140`/`0x158`/`0x180` is now preserved separately. The
+  aliases share base `0x101f15960`, are zero-delta across get_kfock entry/return,
+  and expose a checked `current_source_candidate_base_prefix` whose first row
+  starts `[0.0, 0.025076102184833006, 0.025076102184833006,
+  0.008741410456629127, 0.0, 0.0]`. This is raw base-prefix evidence only; the
+  descriptor headers still need semantic lowering before treating it as a
+  logical AO or shell-scale view.
+- current slice: the fixture now also records every sane unchanged nonzero
+  cache-scan backing group in `unchanged_nonzero_base_groups`. Water call 2 has
+  six such groups at `0x101f15960`, `0x101f159c0`, `0x101f15a40`,
+  `0x101f15a80`, `0x101f15de0`, and `0x101f15ee0`; the obvious finite-looking
+  garbage group at `0x100000001` is excluded by the converter's sanity bound.
+  This keeps stable source-family evidence available without confusing it with
+  the changed final AO-cache and working AO-Fock delta groups.
+- current slice: each unchanged source-family group now records
+  `descriptor_start_alias` when the sliding cache scan includes the window whose
+  raw `base_word_index` is zero. For water call 2 these starts are
+  `cache_plus_0x180`, `0x1f0`, `0x2b8`, `0x310`, and `0x8c0`; the final
+  `0x101f15ee0` group stays null because the 0x900-byte scan truncates before
+  its descriptor-start window. This prevents later source lowering from
+  mistaking an overlapping alias for the actual Fortran descriptor start.
+- current slice: those descriptor-start aliases now also preserve the raw
+  `header_words` and `extent_candidates` from the LLDB descriptor window. These
+  are retained as shape clues only; they do not yet lower the stable source
+  groups into resolved logical Fortran descriptors.
 - current slice: `fcn.0801667b` now has an explicit-field current-slice
   selector for the fixed `arg6` index, with the descriptor base represented by
   the caller data slice; raw descriptor extraction remains open.
 - current slice: `fcn.0801667b` now has a decompile-backed x64 descriptor-field
   adapter and composed update helper for the current slice; arbitrary raw memory
   descriptor parsing and the deeper optimized cursor lattice remain open.
+- patch.tmp review: the post-cluster3 `fcn.0801667b` evidence is merged into
+  the current free-function fold design rather than the stale
+  `GxtbKfockFiniteProducer` wrapper shown in the patch. The binary launches
+  this worker after the cluster-3 `var_4a0h`/scatter segment (`0xd8c7..0xd940`,
+  serialized call at `0xda3b`). Its `arg4` descriptor reads include
+  second-dimension stride `arg4+0x400`, fixed-dimension stride/lower bound
+  `arg4+0x418`/`0x420`, base pointer `arg4+0x3b0`, and square extent
+  `arg4+0x3f0`. The lowered Rust boundary keeps that storage caller-owned and
+  applies only the local rewrite: diagonal `-0.5*w*D_ii` and off-diagonal
+  `-0.25*w*(D_ij+D_ji)` written symmetrically.
+- current slice: the three-cluster descriptor fold now replays the recovered
+  line-2541 worker boundary, cluster-1/2/3 Hadamard helper order, post-cluster2
+  `iStack_920 -> iStack_d0` copy/zero, post-cluster3 `var_4a0h` source
+  sequence, and the following `fcn.0801667b` selected-slice rewrite as one
+  non-SCF artifact boundary. The post-worker `arg4` storage remains
+  caller-owned; the mapping from that descriptor slice to the AO-cache
+  correction is still open.
 - current slice: the line-2541 `fcn.08016cf2` serial hidden-stack roles are now
   typed and regression-tested against the source-setup event, keeping descriptor
   ordering explicit before BO/onsite-RI chemistry labels are assigned.
@@ -208,6 +369,155 @@ Current literal guard:
   expanders now apply the recovered `0x8(...)` element offsets to only the
   affected scalar operands, leaving descriptor selection and final chemistry
   labels explicit.
+- current slice: `fcn.08016cf2` source-view builders now join the recovered
+  fan-in cache (`iStack_8c0`, `iStack_800`, `iStack_860`) with caller-selected
+  current windows (`var_4a8`, `iStack_d0`, and `var_760`/`var_720`) for
+  same-index and off-diagonal worker views. This remains descriptor plumbing;
+  the cache/output writeback is not SCF-active.
+- current slice: current-source cache windows can now be selected directly from
+  recovered descriptor matrices. The helper maps `-0x930` to the current
+  `var_4a8` outer-source column window, `-0x920` to the current `iStack_d0`
+  outer-source column window, `-0x928` to the current `var_760` outer-source
+  column window, and `-0x900` to the current `var_760` outer-source row window.
+  Chemistry labels and SCF activation remain unresolved.
+- current slice: source-view slots can now be composed from a recovered
+  pre-worker stage plus current `var_4a8`/`iStack_d0`/`var_760` matrices. This
+  reuses the fan-in cache builder, the current-matrix cache builder, and the
+  branch-checked cache-slot assembly so the caller no longer hand-builds
+  per-slot source caches.
+- current slice: the line-2541 `var_710` rewrite can now consume the same
+  pre-worker stage plus current descriptor matrices directly. The wrapper
+  composes matrix-backed source-slot construction with the reviewed
+  primary/mirror output merge and keeps the recovered branch outside default
+  SCF exchange.
+- current slice: the line-2541 `var_710` rewrite also has a density/overlap
+  source-producer entry point. It uses the binary-observed
+  `density -> var_4a8/var_c80` and `overlap -> var_4a0` mapping plus a
+  descriptor-selected `iStack_920` source factor, while keeping current
+  `iStack_d0` and final BO/onsite-RI chemistry labels explicit.
+- current slice: the density/overlap source and pre-worker stage can now use
+  `overlap` itself as the `iStack_920` product source factor. This moves the
+  overlap-backed `var_4a0` product rule to the earliest source-producer
+  boundary and leaves later line-2541/fold wrappers as consumers of the same
+  recovered stage rather than owners of a hand-built source-factor descriptor.
+- current slice: descriptor-complete Hadamard source construction now has a
+  checked boundary above the AO cluster writer. It combines recovered pre-worker
+  `var_760` with independent `iStack_bc0`/`iStack_b60`/`iStack_b00` and
+  `iStack_aa0`/`iStack_a40`/`iStack_9e0` sources, so future BO/onsite-RI/
+  onsite-FX producers no longer have to enter through the lossy alias wrapper.
+- current slice: the three-cluster descriptor fold now has a late-source
+  complete variant. Cluster 1 still uses the line-2541 `var_760` source, but
+  clusters 2 and 3 consume independent `iStack_bc0`/`iStack_b60`/`iStack_b00`
+  and `iStack_aa0`/`iStack_a40`/`iStack_9e0` descriptor sources before the
+  same copy/zero and post-cluster3 `var_4a0h` sequence. This removes another
+  lossy alias shortcut without enabling the recovered branch in default SCF.
+- current slice: that complete-late fold now has a recovered-matrix wrapper.
+  The wrapper builds line-2541 source slots from the recovered pre-worker stage
+  plus current `var_4a8`/`iStack_d0`/`var_760` matrices, then delegates into
+  the descriptor-complete late-source Hadamard path. It removes a hand-built
+  source-slot boundary but still leaves final BO/onsite-RI/onsite-FX producer
+  labels and SCF activation open.
+- current slice: the complete-late fold now also has the overlap-backed
+  density/overlap source-producer wrapper. It lowers the binary-observed
+  `density -> var_4a8/var_c80` and `overlap -> var_4a0` roles, uses `overlap`
+  as the recovered `iStack_920` product source, and then enters the independent
+  late-source Hadamard path. Late BO/onsite-RI/onsite-FX producer labels remain
+  explicit and the recovered branch is still inactive in default SCF.
+- current slice: the complete-late fold now reaches the following
+  post-cluster3 `fcn.0801667b` rewrite from both recovered-matrix and
+  overlap-backed density/overlap entry points. The bridge keeps the independent
+  late `iStack_bc0`/`iStack_b60`/`iStack_b00` and
+  `iStack_aa0`/`iStack_a40`/`iStack_9e0` sources intact through the selected
+  post-worker slice update; final late-source producer labels and default SCF
+  activation remain open.
+- current slice: the complete-late post-worker bridge also has the full x64
+  descriptor-field variants. These preserve the recovered `arg4+0x408` and
+  `arg4+0x3f0` lower-bound adjustment while keeping the matrix and
+  overlap-backed density/overlap entry points on the independent late-source
+  Hadamard path.
+- current slice: recovered current-matrix alias inputs can now be expanded into
+  complete-late Hadamard source inputs by
+  `gxtb_get_kfock_hadamard_complete_sources_from_recovered_aliases`. The bridge
+  preserves the reviewed x64 alias collapse (`iStack_d0` for cluster 2 and
+  `var_4a8` for cluster 3), validates shape/finite entries against recovered
+  `var_760`, and keeps final BO/onsite-RI/onsite-FX producer labels plus SCF
+  activation open.
+- current slice: the three-cluster descriptor fold can now consume recovered
+  pre-worker state plus current descriptor matrices directly. The wrapper
+  shares the same matrix-backed source-slot construction as the line-2541
+  rewrite, then replays the reviewed cluster-1/2/3 Hadamard order and
+  post-cluster3 `var_4a0h` source sequence without promoting the branch into
+  default SCF exchange.
+- current slice: the following post-cluster3 `fcn.0801667b` fold has the same
+  matrix-backed entry point. It still keeps the selected `arg4` storage
+  caller-owned, but line-2541 source slots no longer need to be hand-built
+  before exercising the worker and selected-slice rewrite.
+- current slice: the density/overlap source-producer bridge now also exposes
+  the intermediate three-cluster descriptor fold before `fcn.0801667b`. It
+  builds recovered pre-worker state from `density -> var_4a8/var_c80` and
+  `overlap -> var_4a0`, then reuses the matrix-backed fold while keeping late
+  current `iStack_d0`, cluster-2 storage, and scales caller-owned.
+- current slice: the line-2541 density/overlap bridge can now bind
+  `iStack_920` to the overlap-backed product source directly. That removes the
+  hand-built source-factor descriptor before the `var_710` rewrite while
+  preserving explicit current `iStack_d0` and source-slot descriptors.
+- current slice: the density/overlap intermediate fold can now bind the
+  `iStack_920` product factor to `overlap`/`var_4a0` directly. That removes the
+  hand-built source-factor descriptor from this non-SCF fold boundary while
+  preserving explicit current `iStack_d0`, cluster-2 storage, and scale inputs.
+- current slice: the same overlap-backed source-factor mapping now reaches the
+  post-cluster3 `fcn.0801667b` wrapper. The selected-slice descriptor data is
+  still explicit caller storage, but this path no longer needs a hand-built
+  source-factor descriptor before exercising the post-worker rewrite.
+- current slice: the overlap-backed post-worker wrapper now also has the
+  full-field x64 path, carrying the recovered `arg4+0x408` and `arg4+0x3f0`
+  lower-bound adjustment through the selected-slice rewrite without restoring a
+  hand-built source-factor descriptor or enabling default SCF exchange.
+- current slice: the density/overlap source-producer bridge now reaches that
+  post-cluster3 fold. It derives the recovered pre-worker state from the
+  binary-observed `density -> var_4a8/var_c80` and `overlap -> var_4a0`
+  mapping, then delegates through the matrix-backed fold while keeping late
+  current `iStack_d0`, cluster-2 backing storage, cluster scales, and
+  post-worker descriptor storage explicit.
+- current slice: the post-cluster3 worker descriptor adapter now has a
+  lower-bound-aware x64 path. It keeps `arg4+0x408` and `arg4+0x3f0` in the
+  reviewed field set and applies their base adjustment before selecting the
+  mutable square slice.
+- current slice: the explicit post-cluster3 fold wrapper now has a full-field
+  x64 path that threads the same `arg4+0x408` and `arg4+0x3f0` lower-bound
+  adjustment through the reviewed three-cluster producer before applying
+  `fcn.0801667b`. This still leaves descriptor backing storage caller-owned and
+  does not enable the recovered branch in default SCF exchange.
+- current slice: the matrix-backed and density/overlap-backed post-cluster3
+  fold wrappers now have matching full-field x64 paths. These wrappers preserve
+  the lower-bound-aware `fcn.0801667b` descriptor while replacing hand-built
+  line-2541 slots with recovered matrix cursors and, for the density wrapper,
+  the binary-observed `density -> var_4a8/var_c80` plus `overlap -> var_4a0`
+  producer mapping.
+- current slice: the cache-backed post-cluster3 fold wrapper now also has a
+  full-field x64 path. It keeps the recovered `%rcx/%rdi` slot-order checks in
+  front of the fold and forwards `arg4+0x408`/`arg4+0x3f0` into the selected
+  `fcn.0801667b` slice update without assigning final BO/onsite-RI/onsite-FX
+  source labels.
+- current slice: cache-backed `fcn.08016cf2` source-view slot assembly now
+  replays the recovered `%rcx/%rdi` branch order before worker execution. The
+  slot builder validates branch order and `primary_register_index`, while
+  accumulator and tail-weight scalars remain explicit descriptor evidence.
+- current slice: the cache-backed line-2541 `var_710` rewrite wrapper now binds
+  those recovered source-view slots and delegates to the reviewed worker merge,
+  including off-diagonal mirror writeback into the descriptor-shaped matrix. It
+  remains a non-SCF descriptor boundary until the AO-cache ownership mapping is
+  closed.
+- current slice: the cache-backed three-cluster descriptor fold wrapper now
+  reuses those recovered source-view slots before the Hadamard cluster sequence.
+  This makes the intermediate pre-`fcn.0801667b` fold state inspectable without
+  hand-built source slots, but still leaves post-worker storage and final
+  chemistry labels outside default SCF exchange.
+- current slice: the cache-backed post-cluster3 fold wrapper now reuses those
+  recovered source-view slots through the three-cluster Hadamard fold and
+  following `fcn.0801667b` selected-slice rewrite. It does not assign final
+  BO/onsite-RI/onsite-FX labels, synthesize post-worker descriptor storage, or
+  enable the recovered branch in default SCF exchange.
 - current slice: `gxtb_get_kfock_outlined_worker_tail_weights_from_views`
   lowers the tail-store weight operand offsets from `0x1bc64f3..0x1bc6540`
   into checked view reads while keeping the off-diagonal mirror-weight index
@@ -225,6 +535,592 @@ Current literal guard:
 - current slice: pre-worker-to-Hadamard alias inputs now derive cluster-1
   `var_760` from the recovered source stage and validate explicit late
   cluster-2/cluster-3 source shapes.
+- current slice: the LLDB get_kfock cache-scan fixture now preserves a
+  conservative decoded descriptor-header layout next to the raw header words
+  for descriptor-start source groups and the working AO-Fock stack owner. This
+  records base pointer, signed offset, element length, rank/type bytes,
+  dimension triplets, and trailing words, but it does not yet lower those
+  headers into semantic Fortran views or close the remaining AO-cache residual.
+- current slice: decoded real*8 descriptor-start layouts can now be lowered to
+  checked contiguous square-prefix views by
+  `gxtb_get_kfock_descriptor_square_prefix_view`. This is deliberately narrower
+  than semantic Fortran descriptor parsing: it accepts the preserved water
+  call-2 `4x4`/`2x2` source prefixes and rejects record-valued descriptor groups
+  such as `element_length=40`.
+- current slice: the same cache-scan fixture now also preserves stable
+  non-AO square-prefix source groups that were previously dropped by the
+  AO-shaped `6x6` filter. For water call 2 this records the unchanged
+  `0x101f13af0` `4x4` source family (`cache_plus_0xd8/e8/100/128`) and the
+  `0x101f13b70` `2x2` source family (`cache_plus_0x210/220/238/260`) with
+  descriptor-start headers and decoded layout metadata. The `2x2` base begins
+  immediately after the preserved `4x4` payload, so both groups remain raw
+  contiguous source storage rather than AO-cache corrections; local diagnostics
+  also ruled out equality with the current MFX gamma, OFX Lambda, and recovered
+  source-stage matrices. Malformed rank/type `255/255` windows remain excluded.
+- current slice: decoded real*8 square-prefix layouts can now lower to the
+  shell-helper arg4 selector through
+  `gxtb_get_kfock_shell_scale_arg4_descriptor_from_square_prefix_layout`. The
+  water call-2 stable `0x101f13af0` `4x4` source family feeds
+  `gxtb_get_kfock_shell_scale_arg4_view` with contiguous `nsh x nsh` strides,
+  while the `0x101f15960` `2x2` current-source candidate is rejected for
+  water's `nsh=4`. This only preserves descriptor ownership for the next
+  source-producer slice; it does not assign the source family to cluster
+  shell-scale chemistry or enable the recovered branch in SCF.
+- current slice: the slicer and Rust now expose the three shell-helper arg4
+  roles explicitly as `ShellPairScaleDescriptor`: cluster 1 reads `iStack_d0 + 0x140`
+  while multiplying `var_760`, cluster 2 reads `iVar55 + 0x140` while
+  multiplying `iStack_b00`, and cluster 3 reads `iStack_d0 + 0x140` while
+  multiplying `iStack_aa0`. This is a call-contract target for the next LLDB
+  call-site snapshot; it deliberately does not equate return-state
+  `cache_plus_0x140` with a shell-scale matrix.
+- current slice: the ARM64 LLDB `mfx-get-kfock` probe can now attach named
+  shell-scale call-site breakpoints. In the current local binary,
+  `get_kfock` is at `0x1000caac0`, and the three serial shell-helper calls are
+  `cluster1=0x1000cb8b0`, `cluster2=0x1000cbbcc`, and
+  `cluster3=0x1000cbcc0`. A live water run captured in
+  `tmp/gxtb_h0_dump/lldb/water_mfx_get_kfock_shell_scale_callsites.json`
+  shows all three calls pass visible arg4 register `x3` to the same real*8
+  `4x4` shell-scale descriptor. Its leading values are
+  `[0.6278142641787432, 0.09379017430499079, 0.03128930618958333,
+  0.03128930618958333, ...]`, matching the stable square-prefix family already
+  decoded from the water call-2 cache scan. This upgrades the `0x101f13af0`
+  family from return-state cache evidence to actual shell-helper arg4 evidence,
+  while still leaving the late BO/onsite-RI/onsite-FX source-producer labels and
+  default SCF activation open.
+- current slice: the same ARM64 shell callsite snapshots now pin visible arg5
+  `x4` source operands for water call 2. Cluster 1 receives `D*S`, cluster 2
+  receives `0.5*S*D*S`, and cluster 3 receives `D`, where `D` is the binary
+  density register and `S` is the binary overlap register. Rust exposes this as
+  `gxtb_get_kfock_shell_callsite_source_arg5_matrices_from_density_overlap()`
+  and verifies the produced matrices against the curated raw callsite
+  descriptors. This wires the shell-helper source operands and the
+  density/overlap source families reused by the later onsite callsite evidence;
+  scale/tensor semantics and final AO target activation remain unresolved.
+- current slice: ARM64 onsite Hadamard callsite snapshots now pin visible `x7`
+  source operands for all six onsite-FX/onsite-RI helper calls in water call 2:
+  cluster 1 receives `D*S`, cluster 2 receives `0.5*S*D*S`, and cluster 3
+  receives `D`. The same snapshots show helper-specific `x6` scale descriptors
+  shared across the three onsite-FX calls and separately across the three
+  onsite-RI calls. `scripts/gxtb_h0_lldb_dump.py` accepts repeated
+  `--mfx-get-kfock-onsite-hadamard-callsite clusterN:onsite_fx|onsite_ri=0xADDR`
+  breakpoints and preserves `onsite_hadamard_callsite_snapshots`; the curated
+  water fixture verifies the six `x7` matrices against
+  `gxtb_get_kfock_shell_callsite_source_arg5_matrices_from_density_overlap()`.
+  This still does not activate the recovered branch in default SCF because the
+  onsite scale/tensor chemistry labels and final AO target mutation remain
+  parity-gated.
+- current slice: the onsite callsite capture now records `x6` as a neutral
+  `secondary_descriptor` in addition to the earlier legacy `scale_descriptor`
+  field. Direct comparison against the water call-2 fixture proves onsite-FX
+  `x6` has the same AO-shaped values as `current_source_candidate_base_prefix`
+  while the raw base address is run-local; onsite-RI `x6` matches the stable
+  small `2x2` unchanged square-prefix family whose leading values are
+  `[[0.0, 0.001456901742771521], [0.0, 0.0]]`. This falsifies the simple
+  hypothesis that onsite-FX `x6` is the table-backed rank-4 slot `0x1a0` and
+  keeps onsite-RI `x6` tied to the square-prefix candidate rather than
+  unrelated trailing memory. Keep both `x6` descriptors as callsite evidence
+  until the helper argument roles are pinned from the body/caller contract.
+- current slice: the same six onsite callsite snapshots now deserialize the
+  `sp_plus_0x0` target stack descriptor. Pairing each onsite-FX breakpoint with
+  the following onsite-RI breakpoint isolates the visible onsite-FX target
+  mutation before onsite-RI runs: each cluster changes only AO entries
+  `(0,2)`, `(1,1)`, `(2,0)`, `(2,2)`, and `(3,3)` in the water call-2 fixture.
+  This pins the target chronology and sparsity of the helper effect while still
+  leaving the helper-body formula and final SCF activation parity-gated.
+- current slice: `gxtb_get_kfock_apply_onsite_fx_observed_sp_target_update`
+  replays that observed onsite-FX `sp_plus_0x0` target mutation from the live
+  `x7` source and AO-shaped `x6` secondary descriptor for the O-local s/p block.
+  The captured relationship is half-scaled: s/p entries use the transposed
+  source with `0.5 * x6[s,p]`, while p-shell diagonals use
+  `0.5 * x6[s,last_p]`. This is intentionally a callsite-replay bridge, not a
+  replacement for the already-ported table-backed onsite-FX tensor helper.
+- current slice:
+  `gxtb_get_kfock_apply_cluster1_onsite_fock_exchange_hadamard_from_density_overlap_and_onecenter_scale_matrix`
+  now composes the cluster-1 onsite-FX helper from paper/source-level inputs:
+  the `P*S` source from density/overlap and an explicit current-center
+  one-center scale matrix. The water call-2 fixture verifies the full
+  cluster-1 onsite-FX target delta between the `0x1000cb908` onsite-FX call and
+  the following `0x1000cb930` onsite-RI call. Raw `x7`, `x6`, and the recovered
+  `0.5` literal stay provenance; this still does not relabel the observed
+  scale matrix as the table-backed rank-4 onsite-FX tensor.
+- current slice: the LLDB onsite Hadamard callsite option now accepts an
+  optional after-helper breakpoint, e.g.
+  `cluster1:onsite_ri=0x1000cb930,after=0x1000cb934`. The generated probe
+  records a second `onsite_hadamard_callsite_snapshots` entry with
+  `phase = "after"`, the original `callsite_address`, and the same
+  `sp_plus_0x0` target stack descriptor shape. The after-call general-purpose
+  registers may already be clobbered by the callee, so use the after snapshots
+  for target deltas, not for `x6`/`x7` operand labels. Use this to isolate
+  onsite-RI and later BO target mutations directly instead of inferring them
+  from broad get_kfock return-state deltas.
+- live water call-2 after-callsite capture in
+  `tmp/gxtb_h0_dump/lldb/water_mfx_get_kfock_onsite_hadamard_after_callsites.json`
+  shows the onsite-RI helper target delta is sparse at AO-view entries
+  `(0,7)`, `(1,6)`, and `(2,5)`. Cluster deltas are
+  `[-5.8276069709408684e-3, -5.2650586747154948e-3,
+  -3.9375765294806242e-3]`, `[-2.9138034854704299e-3,
+  -2.8455620706389550e-3, -2.6454700729737612e-3]`, and
+  `[-5.8276069709408684e-3, -4.9991126997481206e-3,
+  -2.9303882670817794e-3]` for clusters 1, 2, and 3 respectively. This is
+  target evidence only; the source/formula proof still has to be added before
+  any SCF-active correction.
+- current slice: `gxtb_get_kfock_apply_onsite_ri_observed_p_diagonal_target_update`
+  replays that onsite-RI target mutation from the before-call `x7` source and
+  the stable 2x2 `x6` square-prefix descriptor. The observed water call-2
+  relationship is `target[p,p] += (-2.0 * x6[0,1]) * source[p,p]` for the
+  target atom's p shell. It delegates through the existing same-shell
+  `gxtb_onsite_ri_hadamard_add` primitive and remains outside default dense
+  Fock activation until the broader BO/onsite ownership chain is complete.
+- current slice:
+  `gxtb_get_kfock_apply_cluster1_onsite_rotational_invariance_hadamard_from_density_overlap_and_shell_scale_matrix`
+  now composes the cluster-1 onsite-RI helper from paper/source-level inputs:
+  the `P*S` source from density/overlap and the explicit one-center shell-scale
+  matrix. The water call-2 fixture verifies the full target delta across the
+  `0x1000cb930` onsite-RI call. Raw `x7`, `x6`, and the recovered `-2.0`
+  literal stay provenance; this still does not claim the full rank-4
+  onsite-RI tensor path is the live helper operand.
+- current slice:
+  `gxtb_get_kfock_apply_observed_onsite_exchange_correction_target_update`
+  composes the observed SI Sec. 1.16 onsite correction order for one helper
+  cluster: onsite-FX first, then onsite-RI. The water call-2 fixture starts from
+  the before-onsite-FX target and reproduces the after-onsite-RI target for all
+  three clusters using the shared paper-level source family plus explicit
+  onsite-FX and onsite-RI secondary scale matrices. Raw callsite addresses and
+  registers remain provenance only; the helper does not relabel the observed
+  small scale matrices as table-backed rank-4 tensors or enable default SCF
+  exchange.
+- current slice:
+  `gxtb_get_kfock_apply_cluster1_onsite_exchange_correction_from_density_overlap_and_scale_matrices`
+  is the cluster-1 paper/source-facing wrapper around that same SI Sec. 1.16
+  order. It derives the `P * S` source from density and overlap, then applies
+  the explicit onsite-FX one-center scale matrix followed by the onsite-RI
+  shell-scale matrix. The water call-2 fixture verifies the full transition from
+  the before-onsite-FX target to the after-onsite-RI target. Raw `x7`/`x6`
+  descriptors remain provenance, and the observed scale matrices are not
+  relabeled as table-backed rank-4 onsite tensors or activated in default SCF.
+- current slice:
+  `gxtb_get_kfock_apply_observed_onsite_exchange_correction_from_density_overlap_source_family`
+  generalizes the onsite source-family replay across the three recovered
+  helper clusters. It selects the density/overlap-derived source family for the
+  requested cluster and applies the observed SI Sec. 1.16 order, onsite-FX then
+  onsite-RI. The water call-2 fixture verifies each before-onsite-FX to
+  after-onsite-RI target transition without reading raw `x7` payloads in the
+  test body. The cluster selector is binary provenance; scale matrices remain
+  explicit observed operands and default SCF exchange stays gated.
+- current slice:
+  `gxtb_get_kfock_apply_observed_bond_order_and_onsite_exchange_correction_from_density_overlap_source_family`
+  names the recovered cluster-local correction order for producer recovery:
+  cluster 1 applies finite atom-pair BO before the SI Sec. 1.16 onsite-FX/RI
+  pair, while clusters 2 and 3 apply the onsite-FX/RI pair directly. The water
+  fixture now checks those transitions through one density/overlap source-family
+  wrapper without promoting the observed scale operands into default SCF.
+- current slice:
+  `gxtb_get_kfock_apply_cluster1_bond_order_then_onsite_exchange_correction_from_density_overlap_and_scale_matrices`
+  composes the cluster-1 local helper order visible in the fixture: atom-pair
+  BO correction first, then the SI Sec. 1.16 onsite-FX/onsite-RI correction.
+  The water call-2 fixture proves the atom after-target is the onsite-FX
+  before-target and verifies the full before-atom-BO to after-onsite-RI target
+  transition. The BO scale is still the finite table-backed `get_gbocorr_0d`
+  damping matrix; the onsite scale matrices remain explicit observed operands
+  and the composed wrapper is not default SCF activation.
+- current slice: the LLDB `mfx-get-kfock` probe can now attach the cluster-1
+  atom Hadamard helper with
+  `--mfx-get-kfock-atom-hadamard-callsite cluster1=0x1000cb8d8,after=0x1000cb8dc`.
+  The live water call-2 capture in
+  `tmp/gxtb_h0_dump/lldb/water_mfx_get_kfock_atom_hadamard_callsites.json`
+  records before/after `sp_plus_0x0` target snapshots and the fixture now
+  preserves them as `atom_hadamard_callsite_snapshots`. The atom helper updates
+  O-H and H-H target entries, for example `(0,4)` and `(0,5)` by
+  `+4.07728085510665e-2`, while leaving `(0,0)` unchanged. This proves the
+  next strict AO-cache miss is not solved by simply replaying local atom or
+  onsite helper deltas; the remaining owner is still a later BO/source-producer
+  path.
+- current slice: the cluster-1 atom helper `x7` source is now pinned to the
+  same binary-observed Hadamard source family as the cluster-1 shell/onsite
+  helper inputs: logical `D*S` in the row-major fixture view. Rust exposes the
+  generalized
+  `gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap()`
+  wrapper while preserving the older shell-specific name for compatibility.
+  The water fixture shows the atom source uses distinct runtime backing storage
+  from the onsite source, so treat this as equal payload, not an alias.
+- current slice: the cluster-1 atom helper `x6` scale is BO-shaped and now
+  matches the corrected table-backed finite `get_gbocorr_0d` wrapper for slot
+  `0x350`/`0x310`. The earlier table wrapper reversed the BO `pa_fock_crad`
+  radius and SI Eq. 149 `R0_AB` damping-divisor roles, giving
+  `-1.1891913722971874e-2` for O-H. The optimized worker load order uses
+  `crad_AB - R_AB` over `R0_AB`, producing the observed O-H scale
+  `-1.3813945681874948e-2`; the raw arithmetic `pa_fock_cscale` pair strength
+  is `-1.38407045e-2`. The H-H entry reaches the raw pair strength exactly
+  within fixture precision. The same fixture now preserves the decoded x6
+  descriptor layout: rank-2 Real, base `0x101f2da80`, signed offset `-4`,
+  dimension triplets `[8,1,1]` and `[3,3,1]`, trailing words
+  `[3, 0x101f30950]`. The same-run atom breakpoint capture shows
+  `0x101f30950` aliases the AO-cache descriptor family
+  `cache_plus_0x318/0x328/0x340/0x368`; `cache_plus_0x368` is zero on entry
+  and its return prefix is the final AO Fock cache. Treat this as descriptor
+  spillover/adjacent cache-descriptor evidence, not as the BO scale producer
+  pointer. The next BO breakpoint target remains the x6 payload construction
+  path.
+- current slice: the LLDB `mfx-get-kfock` probe now has a dedicated
+  `--mfx-get-kfock-bo-scale-producer-snapshot cluster1:atom_x6=0xADDR` hook.
+  It records the active register descriptors, stack descriptors, cache scan, and
+  descriptor deltas under `bo_scale_producer_snapshots` while a `get_kfock`
+  entry/return context is active, and labels the producer path as
+  `AtomBondOrderCorrectionScaleDescriptor`. This is capture plumbing for the
+  x6 payload construction path identified above; the raw ARM64 descriptor
+  expression remains `x28 + 0x310`, and this does not change the paper-level SI
+  Eq. 153/159 exchange formulas or promote the BO scale into default SCF.
+- current slice: the live ARM64 BO producer capture pins the cluster-1 atom
+  helper scale path. In `get_kfock`, `0x1000cb2d0` materializes
+  `x0 = x28 + 0x310`, `0x1000cb2dc` stores that descriptor pointer to frame
+  slot `x29 + 0xd8`, and `0x1000cb8b8` reloads the same pointer as atom-helper
+  `x6` before the call at `0x1000cb8d8`. The refreshed water call-2 producer
+  dump
+  `tmp/gxtb_h0_dump/lldb/water_mfx_get_kfock_bo_scale_producer_x28.json`
+  captures store and post-store snapshots at `0x1000cb2dc`/`0x1000cb2e0`; in
+  that run, producer `x0` and atom callsite `x6` both equal `0x101fed770`, while
+  producer `x28` is `0x101fed460`, proving the captured descriptor pointer is
+  exactly `x28 + 0x310`. The descriptor has rank-2 Real `3x3` layout, base
+  `0x101feda80`, signed offset `-4`, trailing words `[3, 0x101ff0950]`, and
+  first-row/column prefix
+  `[0.0, -1.3813945681874948e-2, -1.3813945681874948e-2]`. The curated
+  fixture now preserves this same-run producer/callsite link as
+  `bo_scale_producer_snapshots`. This confirms the atom BO scale is an object
+  field at runtime, not the later AO-cache trailer alias; the remaining question
+  is the formula used to populate that `+0x310` field.
+- current slice: `gxtb_get_kfock_atom_bond_order_scale_descriptor_contract`
+  now exposes atom BO scale ownership as a typed Rust contract. The contract
+  records the ARM64 `x28 + 0x310` materialization, frame store at
+  `0x1000cb2dc`/`x29 + 0xd8`, and later atom-helper `x6` reload before
+  `0x1000cb8d8`; it also records the x64 counterpart `object + 0x350` at
+  `0x1bc32e6`. This is still not a new paper/SI equation; the finite
+  `get_gbocorr_0d` damping wrapper remains the table-backed formula.
+- current slice:
+  `gxtb_get_kfock_apply_cluster1_atom_bond_order_hadamard_from_density_overlap`
+  now composes the reviewed cluster-1 atom BO helper from paper/source-level
+  inputs: `P*S` from density/overlap and the finite BO-correction scale from
+  `get_gbocorr_0d`. The water call-2 before/after atom-helper snapshot at
+  `0x1000cb8d8` verifies the full target matrix delta, with the raw `x7` source,
+  `x6` scale, and `__NLITPACK_2.0.3.a = -4.0` literal retained as provenance.
+  This closes the cluster-1 atom BO helper mechanics while leaving the remaining
+  onsite helper secondary roles, late source producers, and default SCF
+  activation gated.
+- current slice: the x86_64 Linux g-xTB binary remains the preferred recovery
+  target for static inspection because it is a non-PIE, statically linked
+  executable with DWARF and rich symbols. Running it through Docker with
+  `ctb-revng:latest` works for water `--gxtb --singlepoint`, but GDB breakpoints
+  under Docker Desktop amd64 emulation on this arm64 host fail at ptrace register
+  access, so live breakpoints still need native x86 or the ARM64 LLDB path. The
+  reviewed x64 `new_exchange_fock` constructor fill loop now has a typed Rust
+  contract: `+0x3f0` is the BO strength/cscale atom-pair descriptor written at
+  linked address `0x1bb97bb` from callback `arg_58h`, and `+0x458` is the BO
+  radius/crad atom-pair descriptor written at `0x1bb9813` from callback
+  `arg_70h`. Decompile lines 1737-1748 show the lower-bound-aware stores using
+  fields `0x430`/`0x448`/`0x440` and `0x498`/`0x4b0`/`0x4a8`. These constructor
+  inputs sit below the SI Eq. 153/159 dense exchange formulas and remain
+  distinct from the final BO correction scale descriptor (`+0x350` on x64,
+  `+0x310` on the ARM64 parity-test build).
+- current slice: the x64 binary metadata also pins the source-level recovery
+  map to `../subprojects/tblite/src/tblite/exchange/fock.f90`. The typed Rust
+  `gxtb_exchange_fock_source_spans` contract records source routine names and
+  line spans for `get_kfock` (`214`, `285-327`, `387-399`),
+  `atom_hadamard_add` (`1304-1340`), and `get_gbocorr_0d` (`1021-1037`), plus
+  the adjacent shell/onsite helpers. This keeps source and SI naming separate
+  from raw decompile line ranges and object offsets while the BO payload writer
+  remains unrecovered.
+- current slice: the x64 periodic BO branch is now pinned as a zero-output
+  stub. `get_bocorr_kmatrix_.a` at `0x1c02140` OR-reduces the periodic flags
+  from `arg2+0x1b8` over extent `arg2+0x1e8`; when bit `0x1` is set, the branch
+  at `0x1c0224a` calls `get_gbocorr_3d_` at `0x1c02275` with register inputs
+  `arg2`, `object+0x3f0`, `object+0x450`, `object+0x458`, `object+0x330`,
+  `object+0x4b8` and hidden stack inputs `arg3+0x8`, `arg3`, `arg3+0x350`.
+  The selected optimized callee `get_gbocorr_3d_.a` at `0x1c025c0` reads only
+  the third hidden stack argument (`rbp+0x20`, i.e. `arg3+0x350`) and zeroes
+  that descriptor over `0x1c025c8..0x1c0279f`; there are no calls to `erf`,
+  `exp`, or the finite damping body. The existing explicit-image Rust helper is
+  therefore a candidate pair-kernel building block, not the current x64 PBC BO
+  parity path.
+- current slice: `gxtb_fock_bond_order_correction_periodic_kmatrix_from_binary_contract`
+  now makes that PBC BO parity boundary executable in Rust by returning the
+  zero `nat x nat` BO-correction matrix only after checking the reviewed
+  zero-stub contract. The focused test compares it against the explicit-image
+  helper to keep the nonzero candidate kernel separate from current x64
+  periodic behavior.
+- current slice: the matching x64 finite BO branch is now pinned as a typed
+  dispatcher contract. When the periodic bit is clear, `get_bocorr_kmatrix_.a`
+  branches at `0x1c0227f`, sets visible arguments `arg2`, `object+0x3f0`,
+  `object+0x450`, `object+0x458`, `object+0x330`, and `arg3+0x350`, then jumps
+  at `0x1c0228f` to the public `get_gbocorr_0d_` entry at `0x1c02bd0`
+  (optimized body `0x1c02c40`). This writes the BO correction scale descriptor
+  at the x64 offset `arg3+0x350`. The matching ARM64 dispatcher at
+  `0x1000cd520` uses `arg3+0x310` for the same source-level descriptor and
+  reaches its finite branch at `0x1000cd5d0`.
+- current slice: `scripts/gxtb_h0_lldb_dump.py --probe
+  mfx-get-bocorr-kmatrix` now captures the finite BO K-matrix producer inputs
+  directly at the source routine boundary. The LLDB record preserves
+  `positions_arg2`, paper/SI-named atom-pair object descriptors for BO inputs,
+  plus the ARM64 result descriptor at `arg3+0x310` and its entry/return delta.
+  The ARM64 object offsets are architecture-shifted from the x64 source-role
+  contract: reference distance `+0x2d8`, strength `+0x388`, steepness `+0x3e0`,
+  and radius/crad `+0x3e8`. This gives the next table-backed damping audit a live
+  descriptor payload without attaching it to the later `get_kfock` Hadamard
+  frame.
+- current slice: the live ARM64 water source-boundary capture is curated in
+  `crates/tblite/tests/fixtures/gxtb/water/mfx_get_bocorr_kmatrix.json`.
+  The object scan pins `+0x388` as BO strength, `+0x3e8` as BO radius/crad, and
+  `+0x3e0` as the steepness scalar; these match the recovered
+  `pa_fock_cscale`, `pa_fock_crad`, and `1.8897261246204404` table inputs.
+  The scan also corrects the earlier ARM64 offset hypothesis: `+0x2d8` is the
+  BO damping divisor descriptor as well as the MFX `R0_AB` descriptor, while
+  `+0x330` is the adjacent charge-exchange scale descriptor and is kept only as
+  provenance. The optimized worker uses `pa_fock_crad` as the BO reference
+  radius and `R0_AB` as the damping divisor, giving live O-H
+  `-1.3813945681874948e-2` and H-H `-9.863249199999584e-3`; the table-backed
+  `gxtb_bocorr_damping_matrix_from_tables` wrapper now matches that
+  source-boundary result. Do not retune the paper-level SI Eq. 153/159 exchange
+  formulas to absorb BO helper details.
+  The x64 Linux binary remains the preferred recovery target; in this workspace
+  it runs in the amd64 Docker image, but GDB register inspection failed under
+  the current amd64-on-arm64 emulation path, so no live x64 dump is cited here.
+- current slice: the water call-2 fixture now preserves compact post-cluster3
+  loop snapshots from
+  `tmp/gxtb_h0_dump/lldb/water_mfx_get_kfock_post_cluster3_loop_snapshots.json`
+  as `post_cluster3_loop_snapshots`. The first line-3283 DAXPY changes
+  `cache_plus_0x368(0,0)` by `+6.4674898378790200e-2`, the following
+  line-3297 scalar scatter adds `+3.6165877027622270e-2`, and the loop exit
+  at `0x1000cc108` equals `ao_fock_cache_before_final_symmetrization`
+  exactly. This pins the remaining strict dense-Fock miss to the late
+  post-cluster3 DAXPY/scatter producer path, not to final symmetrization or
+  local atom/onsite helper replay.
+- current slice: the same raw post-cluster3 loop capture is now curated into
+  operand-level records:
+  `post_cluster3_daxpy_callsite_snapshots` preserves six vector DAXPY calls
+  with `x0` source, `x1` target, and the `x2` scale descriptor; the first scale
+  is `6.4674898378790105e-2`, followed by three
+  `3.8879776057075065e-2` calls and two zero-scale calls.
+  `post_cluster3_scatter_snapshots` preserves six diagonal line-3297 stores:
+  target offsets are `0, 7, 14, 21, 28, 35`, while the source scalar is read
+  from the raw `x0` vector at offsets `1..6`. The replay gate proves
+  `target_delta = scale * source_vector` for line 3283 and
+  `target_delta = 0.25 * source_value` for line 3297.
+- current slice: the post-cluster3 operand source-role gate proves the
+  line-3283 DAXPY `x0` vectors are exactly the overlap rows
+  `overlap[slot, :]` for all six AO slots. The decoded binary `iStack_580`
+  producer values are therefore `2 * scale =
+  [1.2934979675758020e-1, 7.7759552114150130e-2,
+  7.7759552114150130e-2, 7.7759552114150130e-2, 0, 0]`, and the
+  line-3297 `iStack_5e0` values are
+  `[1.4466350811048945e-1, 9.6366978561706756e-2,
+  9.6366978561706756e-2, 9.6366978561706756e-2, 0, 0]`. These late scale
+  vectors do not match the current overlap-source recovered onsite-FX stage
+  vectors, so keep them explicit until their producer descriptors are mapped.
+- current slice: `tmp/gxtb_h0_dump/lldb/water_mfx_get_kfock_source_setup_wide_words.json`
+  captures the two source-setup `onsite_fx_symv` producer calls at
+  `0x1000cb4dc/0x1000cb4e0` and `0x1000cb728/0x1000cb72c` with enough frame
+  memory to decode the raw source matrices. The curated
+  `source_setup_callsite_snapshots` prove line 1582 reads the diagonal of the
+  `fp+0x360` source matrix into `iStack_860`, line 2505 reads the column sums
+  of the `fp+0xc0` source matrix into `iStack_8c0`, then line 1582 writes
+  `iStack_580 = 2 *` the later line-3283 DAXPY scale vector and line 2505
+  writes `iStack_5e0` as the later line-3297 scatter source vector. The
+  producer matrices map to the SI Eq. 153 dense exchange source as logical
+  `P*S` and `(P*S).*S` in the row-major fixture view. The remaining parity work
+  is downstream of this source setup: recover the late worker, BO,
+  onsite-RI/onsite-FX source fields, and the final AO target mutation without
+  retuning the MFX/OFX equation.
+- current slice: `gxtb_get_kfock_onsite_fx_symv_source_setup_contracts` now
+  pins the three source-setup `onsite_fx_symv` boundaries separately from the
+  equation-level source matrices. Lines 1529 and 1582 preserve the raw hidden
+  stack value `iVar47` as `CallerAlias` provenance alongside the normalized
+  `iStack_d0 + 0x1a0` object-slot candidate; line 2505 writes
+  `iStack_d0 + 0x1a0` directly and is marked `NormalizedObjectSlot`. This keeps
+  the onsite-FX tensor descriptor evidence bounded without relabeling the
+  `iStack_800/860/8c0 -> iStack_520/580/5e0` source/target vectors as a
+  chemical term prematurely.
+- current slice: `GxtbKfockPostCluster3LateScaleVectors` now names the binary
+  source-setup outputs `iStack_580` and `iStack_5e0` separately from the
+  still-unmapped table-backed onsite-FX source-vector path. The
+  `gxtb_get_kfock_post_cluster3_late_scale_vectors_from_source_setup_outputs`
+  bridge now checks that the two source-setup output vectors have matching AO
+  length and finite values before they can feed the downstream replay. The
+  `gxtb_get_kfock_apply_post_cluster3_ao_cache_update_from_late_scale_vectors_and_final_symmetrization`
+  wrapper consumes those late vectors and reproduces the water call-2
+  pre-final and final AO-cache snapshots through the existing row-DAXPY,
+  scatter, and `fcn.0801667b` symmetrization boundary. This is a typed
+  binary-output bridge only; it does not enable the recovered branch in default
+  SCF.
+- current slice: `gxtb_get_kfock_post_cluster3_ao_cache_update_contract` now
+  pins the x64 line-3283/3297 target arithmetic as a typed contract. It records
+  the `iStack_d0 + 0x3b0` AO-cache owner, descriptor stride/lower-bound fields
+  `0x400/0x408/0x418/0x420`, the `0.5 * iStack_580` DAXPY scale, and the
+  `0.25 * iStack_5e0` scatter source. This is still below the SI Eq. 153/159
+  dense MFX/OFX boundary and does not recover the loop-entry AO-cache producer.
+- current slice: `gxtb_get_kfock_apply_dense_exchange_ao_cache_handoff_and_final_symmetrization`
+  now gives the loop-entry producer a SI-oriented boundary name. The x64
+  evidence remains in comments: line 3244 writes `iStack_980` into the same
+  `iStack_d0 + 0x3b0` AO-cache descriptor family later mutated by lines
+  3283/3297 and the final symmetrization. This composes already recovered
+  source operators; it does not relabel the unresolved BO/onsite-RI/onsite-FX
+  producer ownership or enable the branch in default SCF.
+- current slice:
+  `gxtb_get_kfock_dense_exchange_product_source_handoff_contract` pins the
+  Docker/x64 line-3220/3244 ownership for that SI Eq. 153/159 boundary. The
+  bounded `objdump` slice shows line 3220 DSYMM consuming `iStack_920`
+  (`rbp-0x8d0`) with `var_4a0` (`rbp-0x710`) and workspace slot `rbp-0x450`,
+  then line 3244 DGEMM writing the AO-cache owner family through `rbp-0x930`
+  and object offset `0x3b0`. The next live dump should therefore target the
+  pre-line-3220 `iStack_920` producer; the dense MFX/OFX equation forms remain
+  the paper/SI reference rather than a tuning surface.
+- current slice: `scripts/extract_gxtb_get_kfock_slices.py` now preserves the
+  source-factor ancestry for the x64 elementwise product stores feeding that
+  producer. The regenerated static report marks both line-2084 and line-2254
+  stores as `iStack_920 = var_760h .* var_4a0h`, with
+  `source_factor_descriptor = var_4a0h`. Rust mirrors that source ownership in
+  `GxtbKfockSourceSetupEvent::dense_exchange_product_source_factor`, set only to
+  `Var4A0` for the two direct `iStack_920` product stores. The x64 binary
+  itself runs in the Docker container, but GDB still fails at register
+  inspection with `PTRACE_GETREGS`, so this entry is static decompile evidence
+  rather than a live dump of the pre-line-3220 payload.
+- current slice:
+  `gxtb_get_kfock_apply_dense_exchange_ao_cache_handoff_from_recovered_source_stage_with_product_source_and_final_symmetrization`
+  is the insertion boundary for the still-unrecovered product-source producer
+  upstream of line 3220. It reuses the source-stage workspace plus late
+  line-3211/3283/3297 vectors, but lets a caller-supplied dense-exchange product
+  source replace the source-stage candidate. A water call-2 fixture gate proves
+  that the binary-required product source recovered from the loop-entry inverse
+  replays both the pre-final and final AO cache. This is a producer-recovery
+  boundary only; it does not enable recovered `get_kfock` Hadamard exchange in
+  default SCF.
+- current slice:
+  `gxtb_get_kfock_apply_dense_exchange_ao_cache_handoff_from_three_cluster_hadamard_product_source_and_final_symmetrization`
+  names the post-cluster-3 Hadamard product source as the caller-owned input to
+  the same line-3220/3244 dense-exchange handoff. This keeps the paper-level SI
+  Eq. 153/159 dense exchange equations unchanged while making the remaining gap
+  concrete: the three-cluster BO/onsite-FX/onsite-RI producer must supply the
+  binary-required product source, rather than the handoff reinterpreting it.
+- current slice:
+  `gxtb_get_kfock_dense_exchange_product_source_candidate_from_recovered_source_stage`
+  and
+  `gxtb_get_kfock_dense_exchange_product_source_residual_from_recovered_source_stage`
+  name the source-stage `iStack_920` product source as the baseline candidate
+  before the three-cluster BO/onsite-FX/onsite-RI producer mutates it. The
+  residual uses the same line-3220/3244 loop-entry inverse as the later
+  three-cluster, post-worker, and handoff diagnostics. This keeps source-stage
+  provenance visible without retuning the SI Eq. 153/159 dense-exchange
+  equations.
+- current slice:
+  `gxtb_get_kfock_dense_exchange_product_source_residual_comparison_from_source_stage_and_candidate`
+  compares that source-stage baseline against a current product-source
+  candidate with the same line-3220/3244 loop-entry inverse. The signed
+  max-residual delta is now the paper-oriented progress meter for whether a
+  recovered BO/onsite-FX/onsite-RI producer candidate improves the dense
+  exchange product source, without changing SI Eq. 153/159.
+- current slice:
+  `gxtb_get_kfock_dense_exchange_product_source_residual_comparison_from_source_stage_and_observed_local_correction_target`
+  makes SI Sec. 1.16 local-correction targets measurable but keeps them out of
+  the dense product-source owner role unless the residual proves it. The water
+  call-2 cluster-3 after-onsite-RI target increases the source-stage
+  product-source residual by `0.6911661823330939`, so this target is rejected as
+  the line-3220 owner and the producer search stays upstream.
+- current slice:
+  `gxtb_get_kfock_dense_exchange_product_source_residual_comparison_from_source_stage_and_observed_bond_order_onsite_correction_from_density_overlap_source_family`
+  runs the paper-named finite-call BO plus SI Sec. 1.16 onsite-FX/onsite-RI
+  correction from the recovered density/overlap source family before applying
+  the same product-source residual comparison. This confirms the water call-2
+  cluster-3 density/overlap replay reaches the observed after-onsite-RI local
+  target, but that target still increases the source-stage residual by
+  `0.6911661823330939`; it is rejected as the line-3220 product-source owner.
+- current slice:
+  `gxtb_get_kfock_dense_exchange_product_source_residual_comparison_from_source_stage_and_callsite_source_family_handoff_output`
+  lifts that same comparison to the one-call callsite-source-family handoff
+  output. The current candidate is still the embedded line-3220 product source,
+  not the later AO-cache mutation, so fixture-backed recovery can report
+  producer progress at the handoff boundary without retuning SI Eq. 153/159.
+- current slice:
+  `gxtb_get_kfock_dense_exchange_product_source_residual_from_three_cluster_hadamard_fold`
+  compares the post-cluster-3 Hadamard fold product source directly against the
+  binary-required product source recovered from the line-3220/3244 loop-entry
+  inverse. This is a diagnostic for the producer gap: it does not change SI
+  Eq. 153/159, and it lets future fixture-backed BO/onsite-FX/onsite-RI source
+  recovery report the remaining product-source residual without reading the
+  candidate from raw stack names at the callsite.
+- current slice:
+  `gxtb_get_kfock_dense_exchange_product_source_residual_from_three_cluster_post_worker_fold`
+  lets the recovered post-cluster3 worker output feed the same line-3220
+  product-source residual diagnostic. The selected-slice worker mutates a later
+  descriptor-owned storage window, so the dense-exchange product-source
+  candidate remains the embedded three-cluster descriptor fold; this keeps the
+  diagnostic aligned with the reviewed binary order without inventing a new SI
+  Eq. 153/159 source term.
+- current slice:
+  `gxtb_get_kfock_dense_exchange_product_source_candidate_from_three_cluster_hadamard_fold`
+  and
+  `gxtb_get_kfock_dense_exchange_product_source_candidate_from_three_cluster_post_worker_fold`
+  name the current dense-exchange product-source candidate at the fold and
+  post-worker boundaries. They only borrow the product source that feeds the
+  reviewed line-3220/3244 handoff; the raw recovered stack-field provenance
+  stays inside the fold structs, and SI Eq. 153/159 remains the paper-level
+  exchange source.
+- current slice:
+  `gxtb_get_kfock_dense_exchange_product_source_residual_from_callsite_source_family_handoff_output`
+  extends that residual diagnostic to the one-call callsite-source-family
+  handoff output. The residual now borrows the named line-3220 product-source
+  candidate from the embedded post-worker fold and ignores the later AO-cache
+  mutation, so this remains producer-gap reporting below SI Eq. 153/159 rather
+  than a new dense-exchange equation.
+- current slice:
+  `gxtb_get_kfock_dense_exchange_product_source_candidate_from_callsite_source_family_handoff_output`
+  exposes the same line-3220 dense-exchange product-source candidate from the
+  callsite-source-family handoff output without requiring callers to reach
+  through recovered stack-slot fields. The accessor is only a diagnostic
+  boundary below SI Eq. 153/159; it names the candidate source for fixture-backed
+  producer recovery and leaves the dense MFX/OFX equations unchanged.
+- current slice:
+  `gxtb_get_kfock_apply_dense_exchange_ao_cache_handoff_from_three_cluster_post_worker_fold_and_final_symmetrization`
+  lets the recovered post-cluster3 worker output feed the reviewed line-3220/3244
+  AO-cache handoff without callers unpacking its embedded descriptor fold. The
+  selected-slice worker remains separate from the dense-exchange product-source
+  owner, so this preserves the SI Eq. 153/159 source equations and only names
+  the binary storage bridge needed by the callsite-source-family path.
+- current slice:
+  `gxtb_get_kfock_apply_dense_exchange_ao_cache_handoff_from_density_overlap_with_overlap_source_factor_and_callsite_source_families_full_x64_fields_and_final_symmetrization`
+  composes the `P`/`S` callsite-source-family producer, the full-x64
+  post-cluster3 selected-slice worker, and the reviewed line-3220/3244 AO-cache
+  handoff under one source-stage wrapper. The output keeps the post-worker fold
+  alongside the final handoff, so selected-slice provenance remains visible and
+  the SI Eq. 153/159 dense MFX/OFX equations remain unchanged.
+- current slice:
+  `gxtb_get_kfock_hadamard_complete_sources_from_callsite_source_matrices`
+  converts the binary-observed Hadamard callsite source families into the
+  descriptor-complete late-source inputs used by the three-cluster fold. The
+  mapping keeps the paper-level SI Eq. 153/159 equations unchanged: cluster 2
+  supplies the `0.5 * S * P * S` source family to its recovered descriptor
+  slots, and cluster 3 supplies the `P` source family to its recovered
+  descriptor slots. This removes a synthetic complete-source construction step
+  for the next fixture-backed producer recovery without enabling recovered
+  `get_kfock` Hadamard exchange in default SCF.
+- current slice:
+  `gxtb_get_kfock_apply_three_cluster_descriptor_fold_from_density_overlap_with_overlap_source_factor_and_callsite_source_families`
+  wires those source families into the overlap-backed density/overlap
+  three-cluster fold. The wrapper derives the cluster-2/3 complete late sources
+  from `P` and `S`, then delegates to the reviewed descriptor-complete fold.
+  The supporting Rust lifetime split is only an ownership fix: source-family
+  matrices and scale/tensor tables no longer need to borrow from the same owner,
+  but the SI Eq. 153/159 operation order and default SCF gating are unchanged.
+- current slice:
+  `gxtb_get_kfock_apply_three_cluster_descriptor_fold_with_post_cluster3_worker_from_density_overlap_with_overlap_source_factor_and_callsite_source_families`
+  extends the same callsite-derived source-family path through the following
+  `fcn.0801667b` selected-slice post-worker update. This keeps the pre-line-3220
+  producer recovery closer to the reviewed binary order while still delegating
+  to the descriptor-complete post-worker path and leaving the SI Eq. 153/159
+  dense-exchange handoff unchanged.
+- current slice:
+  `gxtb_get_kfock_apply_three_cluster_descriptor_fold_with_post_cluster3_worker_from_density_overlap_with_overlap_source_factor_and_callsite_source_families_full_x64_fields`
+  carries that source-family path through the full x64 post-worker descriptor
+  fields, including second-dimension and diagonal lower-bound adjustments. This
+  preserves the reviewed `arg4+0x408`/`arg4+0x3f0` arithmetic while still
+  deriving the late cluster sources from the paper-level `P`/`S` source
+  families and keeping the dense-exchange handoff unchanged.
 - `2ba7e092 Validate gxtb kfock scale labels`: scale/tensor source labels are
   validated before the recovered Hadamard alias executor can write the AO
   target.

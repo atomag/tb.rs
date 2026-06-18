@@ -99,6 +99,77 @@ and writes compact JSON/Markdown reports. Current reports:
 - `tmp/decomp/revng/repulsion/per_function/slices/0x40a2a0_Code_x86_64.slice.md`
 - `tmp/decomp/revng/repulsion/per_function/slices/get_scaled_zeff_v.emit-c.slice.md`
 
+### Older `ref/g-xtb` x86 Binary
+
+Per the recovery policy, the simpler Linux x86-64 binary from `ref/g-xtb`
+commit `df43e00` (`v1.1.0`, "Update parametrization, fix molden files, add
+GXTBHOME variable") is preserved under `target/gxtb-df43e00/` by exporting it
+with `git archive`. Do not check out `ref/g-xtb` in place when it is dirty. This
+binary is statically linked, unstripped, non-PIE, and carries useful Fortran
+source/object labels such as `rdpar.f90`, `rdtm.f90`, `fock.f90`,
+`fock_indo.f90`, and `eeq.f90`.
+
+The unified recovery image is `ctb-static-analysis:latest`. It now contains
+binutils, GDB, radare2, Rizin `0.8.2`, and Ghidra `12.1.2` headless with JDK 21.
+The Rizin payload was installed from the upstream static
+`rizin-v0.8.2-static-x86_64.tar.xz` release so the amd64 Docker image has a
+single self-contained analysis toolchain.
+
+Known useful entry points in the older binary:
+
+- `rdpar_` at `0x50d410`, size `0x890`: reads the external `.gxtb` parameter
+  file and first fills the two 10-scalar `parcom_mp_gp3_glob_` blocks.
+- `rdpar_eeq_` at `0x562a60`, size `0x2c0`: reads one `.eeq` row per element
+  into `eeq_xi`, `eeq_gam2`, `eeq_alp`, `eeq_cn1`, `eeq_rad`, `eeq_gamq`,
+  `eeq_cn2`, and `eeq_boca` for `Z=1..103`.
+- `rdtmeeq_` at `0x562210`, size `0x850`: probes `TZ/multiwfn.chg`,
+  `SZ/pop.out`, and `TZ/control`, then fills reference charge/dipole state.
+- `setfock_mat_`, `setfock_mat4_`, and `setfock_indo_`: older dense-Fock
+  builders worth comparing against SI exchange equations when current
+  `get_kfock` ownership is confusing.
+- `eeq_bc_` at `0x55dd40`, size `0x3b40`: finite EEQ-BC solve entry point.
+
+The old executable runs the checked water fixture with:
+
+```sh
+docker run --rm --platform linux/amd64 \
+  -v "$PWD:/repo" -w /repo ctb-static-analysis:latest \
+  bash -lc 'GXTBHOME=/repo/target/gxtb-df43e00/parameters OMP_NUM_THREADS=1 \
+    ./target/gxtb-df43e00/binary/gxtb \
+    -c crates/tblite/tests/fixtures/gxtb/water/water.xyz'
+```
+
+It reports EEQ charges `[-0.2902, 0.1451, 0.1451]`, `ncao = 6`, `nsao = 6`,
+`npr = 40`, and a converged total energy of `-76.43215384 Eh` for this older
+model/parameter set. These values are recovery landmarks only, not replacement
+targets for the current binary fixtures.
+
+A full Ghidra import/analysis can be run in the background for this static
+binary. The focused post-analysis export script is
+`scripts/ghidra/ExportGxtbNamedFunctions.java`; it exports only the parameter
+readers, old Fock builders, and EEQ-BC entry point. The generated output remains
+under `target/` and is provenance, not source.
+
+After the full import succeeds, run the focused export with `-noanalysis` to
+avoid redoing the whole static-binary analyzer pass:
+
+```sh
+docker run --rm --platform linux/amd64 \
+  -v "$PWD:/repo" -w /repo ctb-static-analysis:latest \
+  analyzeHeadless \
+    /repo/target/gxtb-df43e00/analysis/ghidra/project gxtb_df43e00 \
+    -process gxtb \
+    -noanalysis \
+    -scriptPath /repo/scripts/ghidra \
+    -postScript ExportGxtbNamedFunctions.java \
+    /repo/target/gxtb-df43e00/analysis/ghidra/export
+```
+
+The current export manifest has clean Ghidra C for `rdpar_`, `rdpar_eeq_`,
+`rdtmeeq_`, `setfock_mat_`, `setfock_mat4_`, and `eeq_bc_`. `setfock_indo_`
+exports a listing but not useful C because the decompiler reports a low-level
+free-varnode error.
+
 The `get_scaled_alpha_.V` report recognizes only the CN-dependent atomic alpha
 and reduced pair-alpha formulas, matching the current
 `coordination_dependent_alpha` and `reduced_pair_alpha` Rust helpers. The
