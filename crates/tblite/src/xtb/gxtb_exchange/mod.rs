@@ -71,6 +71,7 @@ include!("kfock/handoff.rs");
 include!("kfock/contracts.rs");
 include!("kfock/worker.rs");
 include!("kfock/hadamard.rs");
+include!("kfock/dense_fock.rs");
 include!("dense_fock.rs");
 include!("helpers.rs");
 include!("tests.rs");

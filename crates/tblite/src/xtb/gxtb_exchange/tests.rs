@@ -7,7 +7,7 @@ mod tests {
     use crate::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
-    use ndarray::{array, Array2};
+    use ndarray::{array, Array2, Array3};
     use std::fs;
     use std::path::PathBuf;
 
@@ -17,6 +17,7 @@ mod tests {
         density: Vec<Vec<Real>>,
         overlap: Vec<Vec<Real>>,
         ao_fock_cache: Vec<Vec<Real>>,
+        current_source_candidate_base_prefix: Vec<Vec<Real>>,
     }
 
     fn assert_close(label: &str, actual: f64, expected: f64, tol: f64) {
@@ -49,6 +50,36 @@ mod tests {
             values.extend_from_slice(row);
         }
         Array2::from_shape_vec((n, n), values).unwrap()
+    }
+
+    fn onecenter_shell_tensor_from_current_source_candidate(
+        fixture: &GxtbKfockFixture,
+        basis: &BasisSet,
+    ) -> Array3<Real> {
+        let max_shells = basis.nsh_at.iter().copied().max().unwrap_or(0);
+        let nat = basis.nsh_at.len();
+        let needed = max_shells * max_shells * nat;
+        let flat = fixture
+            .current_source_candidate_base_prefix
+            .iter()
+            .flat_map(|row| row.iter().copied())
+            .collect::<Vec<_>>();
+        assert!(
+            flat.len() >= needed,
+            "binary get_kfock source candidate has {} flattened values but needs {needed}",
+            flat.len()
+        );
+        let mut tensor = Array3::zeros((max_shells, max_shells, nat));
+        for atom in 0..nat {
+            for local_source in 0..basis.nsh_at[atom] {
+                for local_target in 0..basis.nsh_at[atom] {
+                    let index =
+                        atom * max_shells * max_shells + local_target + max_shells * local_source;
+                    tensor[[local_target, local_source, atom]] = flat[index];
+                }
+            }
+        }
+        tensor
     }
 
     fn assert_matrix_close(
@@ -448,8 +479,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "strict full get_kfock cache parity waits for recovered descriptor producers that map SCF density/overlap into the Hadamard source chain"]
-    fn gxtb_default_dense_fock_matches_binary_get_kfock_water_call2_cache() {
+    fn recovered_kfock_dense_runtime_matches_binary_get_kfock_water_call2_cache() {
         let fixture = load_gxtb_kfock_fixture();
         let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
         assert_eq!(basis.nao(), fixture.nao, "g-xTB water AO count");
@@ -462,9 +492,10 @@ mod tests {
         );
         let densities = vec![density];
         let mut actual = vec![Array2::zeros((fixture.nao, fixture.nao))];
-        let mut contribution =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
-                .expect("build default g-xTB MFX+OFX dense Fock");
+        let source_tensor =
+            onecenter_shell_tensor_from_current_source_candidate(&fixture, &basis);
+        let mut contribution = GxtbKfockDenseFock::from_onecenter_shell_tensor(source_tensor)
+            .expect("build recovered get_kfock dense Fock runtime");
 
         contribution
             .add_fock(
@@ -477,10 +508,66 @@ mod tests {
                 },
                 &mut actual,
             )
-            .expect("assemble default g-xTB dense Fock");
+            .expect("assemble recovered get_kfock dense Fock");
 
         assert_matrix_close(
-            "default g-xTB dense Fock against binary get_kfock water call 2",
+            "recovered get_kfock dense Fock against binary get_kfock water call 2",
+            &actual[0],
+            &expected,
+            1.0e-8,
+        );
+    }
+
+    #[test]
+    fn combined_exchange_can_run_explicit_recovered_kfock_runtime() {
+        let fixture = load_gxtb_kfock_fixture();
+        let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
+        let density = matrix_from_rows(&fixture.density, fixture.nao, "binary get_kfock density");
+        let overlap = matrix_from_rows(&fixture.overlap, fixture.nao, "binary get_kfock overlap");
+        let expected = matrix_from_rows(
+            &fixture.ao_fock_cache,
+            fixture.nao,
+            "binary get_kfock AO Fock cache",
+        );
+        let densities = vec![density];
+        let mut actual = vec![Array2::zeros((fixture.nao, fixture.nao))];
+        let kfock = GxtbKfockDenseFock::from_onecenter_shell_tensor(
+            onecenter_shell_tensor_from_current_source_candidate(&fixture, &basis),
+        )
+        .expect("build recovered get_kfock dense Fock runtime");
+        let mut contribution = GxtbMfxOfxDenseFock::with_recovered_kfock_runtime(
+            GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+                .expect("build default g-xTB MFX dense Fock"),
+            GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+                .expect("build default g-xTB OFX dense Fock"),
+            kfock,
+            GxtbExchangeTermWeights {
+                mfx: 0.0,
+                ofx: 0.0,
+                recovered_kfock_hadamard: 1.0,
+            },
+        )
+        .expect("build explicit recovered get_kfock combined exchange runtime");
+
+        contribution
+            .add_fock(
+                DenseFockInput {
+                    structure: &structure,
+                    basis: &basis,
+                    overlap: &overlap,
+                    density: &densities,
+                    nspin: 1,
+                },
+                &mut actual,
+            )
+            .expect("assemble explicit recovered get_kfock combined Fock");
+
+        assert!(
+            contribution.inactive_exchange_terms().is_empty(),
+            "explicit recovered get_kfock runtime should not expose an inactive recovered branch"
+        );
+        assert_matrix_close(
+            "explicit recovered get_kfock combined runtime against binary get_kfock water call 2",
             &actual[0],
             &expected,
             1.0e-8,
@@ -515,6 +602,10 @@ mod tests {
         assert!(
             inactive_terms[0].reason.contains("post-cluster3"),
             "inactive term reason should identify the next strict-parity recovery target"
+        );
+        assert!(
+            inactive_terms[0].reason.contains("onsite-RI/BO"),
+            "inactive term reason should identify the alias closure target"
         );
     }
 }
