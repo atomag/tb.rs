@@ -129,11 +129,14 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_kfock_fold3_post_density_overlap_s_complete_x64,
     gxtb_kfock_fold3_post_density_overlap_s_x64, gxtb_kfock_fold3_post_matrices,
     gxtb_kfock_fold3_post_matrices_complete, gxtb_kfock_fold3_post_matrices_complete_x64,
-    gxtb_kfock_fold3_post_matrices_x64, gxtb_kfock_fold3_post_x64, gxtb_kfock_hadamard_add_aliases,
-    gxtb_kfock_hadamard_add_aliases_labeled_scales, gxtb_kfock_hadamard_add_aliases_scaled,
-    gxtb_kfock_hadamard_add_complete, gxtb_kfock_hadamard_sources_complete,
-    gxtb_kfock_observed_bo_onsite_from_sources, gxtb_kfock_observed_onsite_from_sources,
-    gxtb_kfock_observed_onsite_target_update, gxtb_kfock_post3_cache_update_from_late_scales_sym,
+    gxtb_kfock_fold3_post_matrices_x64, gxtb_kfock_fold3_post_x64,
+    gxtb_kfock_general_source_producer_source_family,
+    gxtb_kfock_global_upstream_element_shell_source_producer_product_source,
+    gxtb_kfock_hadamard_add_aliases, gxtb_kfock_hadamard_add_aliases_labeled_scales,
+    gxtb_kfock_hadamard_add_aliases_scaled, gxtb_kfock_hadamard_add_complete,
+    gxtb_kfock_hadamard_sources_complete, gxtb_kfock_observed_bo_onsite_from_sources,
+    gxtb_kfock_observed_onsite_from_sources, gxtb_kfock_observed_onsite_target_update,
+    gxtb_kfock_post3_cache_update_from_late_scales_sym,
     gxtb_kfock_post3_cache_update_from_stage_sym, gxtb_kfock_post3_cache_update_sym,
     gxtb_kfock_post3_late_scales, gxtb_kfock_post3_slice_desc_x64,
     gxtb_kfock_post3_slice_desc_x64_full, gxtb_kfock_post3_update_x64_full,
@@ -13063,6 +13066,68 @@ fn kfock_product_residual_rejects_bo_onsite_target() {
 }
 
 #[test]
+fn kfock_global_upstream_source_producer_recovers_more_of_water_loop_entry() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let nao = fixture.nao;
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "binary get_kfock density");
+    let overlap = matrix_from_rows(&fixture.overlap, "binary get_kfock overlap");
+    let loop_entry = matrix_from_rows(
+        &fixture
+            .cache_scan
+            .post_cluster3_loop_snapshots
+            .as_deref()
+            .expect("curated fixture should preserve post-cluster3 loop snapshots")[0]
+            .ao_fock_cache_delta,
+        "binary post-cluster3 loop-entry AO cache",
+    );
+    let onecenter_shell_tensor =
+        onecenter_shell_tensor_from_current_source_candidate(&fixture, &basis);
+    let source_stage = gxtb_kfock_stage_density_overlap_s_onecenter(
+        density.view(),
+        overlap.view(),
+        Array2::<Real>::zeros((nao, nao)).view(),
+        1,
+        &basis,
+        onecenter_shell_tensor.view(),
+    )
+    .expect("build recovered one-center source stage");
+    let source_family =
+        gxtb_kfock_general_source_producer_source_family(&basis, density.view(), overlap.view())
+            .expect("build source families for decoded producer");
+    let produced_product_source =
+        gxtb_kfock_global_upstream_element_shell_source_producer_product_source(
+            &structure,
+            &basis,
+            &source_family,
+        )
+        .expect("materialize decoded H/O source producer");
+
+    let comparison = gxtb_kfock_product_residual_vs_candidate(
+        overlap.view(),
+        loop_entry.view(),
+        &source_stage,
+        produced_product_source.view(),
+    )
+    .expect("compare decoded producer against binary loop-entry owner");
+
+    assert!(
+        comparison.current.max_abs_residual < comparison.source_stage.max_abs_residual,
+        "decoded producer should reduce the line-3220 product-source residual: source-stage={:.16e}, decoded={:.16e}",
+        comparison.source_stage.max_abs_residual,
+        comparison.current.max_abs_residual
+    );
+    assert_close(
+        comparison.current.max_abs_residual,
+        0.0,
+        5.0e-12,
+        "decoded H/O source producer residual against water loop-entry",
+    );
+}
+
+#[test]
 fn kfock_product_source_residual_accepts_three_cluster_hadamard_fold() {
     let overlap = array![[1.4, 0.2], [9.0, 1.1]];
     let required_product_source = array![[2.0, -0.5], [1.2, 0.7]];
@@ -13593,7 +13658,7 @@ fn kfock_product_source_handoff_contract_tracks_x64_line3220_3244_owner() {
     assert_eq!(contract.dgemm_beta_literal, "__NLITPACK_0.0.3.a");
     assert_eq!(
         contract.si_context,
-        "SI Eq. 153/159 dense exchange source handoff; product-source producer remains upstream of line 3220"
+        "SI Eq. 153/159 dense exchange source handoff; line-3220 product source is recovered as a shell-pair fan-in of P*S, 0.5*S*P*S, and P before the S_sym*X*S handoff"
     );
 }
 
