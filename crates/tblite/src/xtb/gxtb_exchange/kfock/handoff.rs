@@ -474,6 +474,36 @@ pub fn gxtb_kfock_dense_loop_entry_stage_product_sym(
     Ok(dsymm_dgemm.dense_exchange_product_after_line_3244)
 }
 
+/// Build the dense-exchange AO-cache loop entry from the decoded source producer.
+///
+/// This wires the recovered source-family producer directly into the
+/// post-cluster3 handoff: density/overlap supply the three finite source
+/// families, the element/shell source producer builds the product source, and
+/// line 3220/3244 consumes that source through the same symmetric BLAS segment
+/// used by the binary.
+pub fn gxtb_kfock_dense_loop_entry_global_source_producer_sym(
+    structure: &Structure,
+    basis: &BasisSet,
+    density: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    let source_family =
+        gxtb_kfock_general_source_producer_source_family(basis, density, overlap)?;
+    let product_source = gxtb_kfock_global_upstream_element_shell_source_producer_product_source(
+        structure,
+        basis,
+        &source_family,
+    )?;
+    gxtb_kfock_dense_loop_entry_stage_product_sym(
+        overlap,
+        source_stage,
+        product_source.view(),
+        dense_exchange_product_scratch,
+    )
+}
+
 /// Reviewed x64 consumption boundary for the SI dense-exchange product source.
 ///
 /// SI Eq. 153/159 define the dense exchange source terms. These fields pin
