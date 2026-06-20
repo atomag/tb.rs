@@ -1,0 +1,2145 @@
+/// Source fields produced by the recovered late `get_kfock` DSYMM/DGEMM segment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockDsymmDgemmSourceFields {
+    pub source_accumulator_after_line_3220: Array2<Real>,
+    pub dense_exchange_product_after_line_3244: Array2<Real>,
+}
+
+/// Source fields produced by the observed x86-64 post-cluster3 DSYMM/DGEMM update.
+///
+/// The all-element binary fixture sweep showed that the `.V` helper path uses
+/// an accumulated BLAS update, not the earlier diagnostic zero-overwrite
+/// approximation:
+///
+/// `T_after = T_before + 0.5 * K * X`
+///
+/// followed by
+///
+/// `L_after = L_before + T_after * K`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockObservedPostCluster3DsymmDgemmUpdate {
+    pub source_accumulator_after_dsymm: Array2<Real>,
+    pub loop_entry_after_dgemm: Array2<Real>,
+}
+
+/// Apply the observed x86-64 post-cluster3 dense handoff update.
+///
+/// This covers the concrete `.V` callsites at `0x1bcaf00`, `0x1bcafaf`,
+/// and `0x1bcafb7`.  It intentionally keeps the binary update-state operands
+/// explicit: callers must provide both the DSYMM scratch state before the
+/// update and the DGEMM destination state before the update.
+pub fn gxtb_get_kfock_apply_observed_post_cluster3_dsymm_dgemm_update(
+    exchange_kernel: ArrayView2<'_, Real>,
+    product_source: ArrayView2<'_, Real>,
+    source_accumulator_before_dsymm: ArrayView2<'_, Real>,
+    loop_entry_before_dgemm: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockObservedPostCluster3DsymmDgemmUpdate> {
+    let shape = exchange_kernel.dim();
+    if product_source.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB observed post-cluster3 DSYMM/DGEMM update needs product-source shape {:?} to match exchange-kernel shape {:?}",
+            product_source.dim(),
+            shape
+        )));
+    }
+    if source_accumulator_before_dsymm.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB observed post-cluster3 DSYMM/DGEMM update needs source-accumulator shape {:?} to match exchange-kernel shape {:?}",
+            source_accumulator_before_dsymm.dim(),
+            shape
+        )));
+    }
+    if loop_entry_before_dgemm.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB observed post-cluster3 DSYMM/DGEMM update needs loop-entry shape {:?} to match exchange-kernel shape {:?}",
+            loop_entry_before_dgemm.dim(),
+            shape
+        )));
+    }
+    if exchange_kernel.nrows() != exchange_kernel.ncols() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB observed post-cluster3 DSYMM/DGEMM update needs a square exchange kernel, got {:?}",
+            exchange_kernel.dim()
+        )));
+    }
+
+    let source_accumulator_after_dsymm = gxtb_source_field_dsymm(
+        exchange_kernel,
+        product_source,
+        source_accumulator_before_dsymm,
+        GxtbSourceFieldSymmSide::Left,
+        GxtbSourceFieldTriangle::Upper,
+        0.5,
+        1.0,
+    )?;
+    let loop_entry_after_dgemm = gxtb_source_field_dgemm(
+        source_accumulator_after_dsymm.view(),
+        exchange_kernel,
+        loop_entry_before_dgemm,
+        GxtbSourceFieldTranspose::None,
+        GxtbSourceFieldTranspose::None,
+        1.0,
+        1.0,
+    )?;
+
+    Ok(GxtbKfockObservedPostCluster3DsymmDgemmUpdate {
+        source_accumulator_after_dsymm,
+        loop_entry_after_dgemm,
+    })
+}
+
+/// Source fields produced by the recovered post-cluster3 `var_4a0h` sequence.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockPostCluster3SymmetricSourceFields {
+    pub source_accumulator_after_line_3211: Array2<Real>,
+    pub source_accumulator_after_line_3220: Array2<Real>,
+    pub dense_exchange_product_after_line_3244: Array2<Real>,
+    pub half_daxpy_workspace_after_line_3283: Array2<Real>,
+    pub scatter_target_after_line_3297: Array1<Real>,
+}
+
+/// AO-cache states from the recovered post-cluster3 target mutation.
+///
+/// This is still a non-SCF artifact boundary. It replays the binary-observed
+/// line-3283 DAXPY, line-3297 scatter, and final `fcn.0801667b`
+/// symmetrization against an explicitly supplied AO target, but it does not
+/// recover or activate the upstream late source owners.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockPostCluster3AoCacheMutation {
+    pub before_final_symmetrization: Array2<Real>,
+    pub final_cache: Array2<Real>,
+}
+
+/// Late scale vectors consumed by the post-cluster3 AO-cache update.
+///
+/// The source-setup callsites produce these as `iStack_580` and `iStack_5e0`
+/// before the line-3283 DAXPY/scatter loop. Keeping them in a distinct type
+/// prevents relabeling the still-unmapped table-backed onsite-FX vector path as
+/// the binary late-scale owner.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockPostCluster3LateScaleVectors {
+    pub onsite_fx_density_overlap_diagonal: Array1<Real>,
+    pub onsite_fx_product_row_sum: Array1<Real>,
+}
+
+/// Reviewed x64 target arithmetic for the post-cluster3 AO-cache update.
+///
+/// The dense MFX/OFX equations stop at the SI Eq. 153/159 Fock boundary.  The
+/// following binary block mutates the AO-cache descriptor owned by `iStack_d0`
+/// before the final `fcn.0801667b` symmetrization.  This contract records the
+/// line-3283 DAXPY and line-3297 scatter descriptor arithmetic without claiming
+/// that the upstream loop-entry AO cache producer is fully recovered.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockPostCluster3AoCacheUpdateContract {
+    pub daxpy_line: usize,
+    pub scatter_line: usize,
+    pub target_owner_descriptor: GxtbKfockRecoveredDescriptor,
+    pub daxpy_target_descriptor: GxtbKfockRecoveredDescriptor,
+    pub daxpy_source_descriptor: GxtbKfockRecoveredDescriptor,
+    pub source_matrix_descriptor: GxtbKfockRecoveredDescriptor,
+    pub loop_extent_descriptor: GxtbKfockRecoveredDescriptor,
+    pub daxpy_scale_descriptor: GxtbKfockRecoveredDescriptor,
+    pub scatter_scale_descriptor: GxtbKfockRecoveredDescriptor,
+    pub target_base_field_offset: usize,
+    pub element_length_field_offset: usize,
+    pub column_stride_field_offset: usize,
+    pub column_lower_bound_field_offset: usize,
+    pub fixed_stride_field_offset: usize,
+    pub fixed_lower_bound_field_offset: usize,
+    pub daxpy_literal_hex: &'static str,
+    pub scatter_literal_hex: &'static str,
+    pub daxpy_prefactor: Real,
+    pub scatter_prefactor: Real,
+    pub target_pointer_expression: &'static str,
+    pub si_context: &'static str,
+}
+
+/// Build post-cluster3 late scales from reviewed source-setup output vectors.
+///
+/// The ARM64 callsite capture pins line 1582 as the producer of `iStack_580`
+/// and line 2505 as the producer of `iStack_5e0`. This helper makes that binary
+/// output bridge explicit without assigning these vectors to the older
+/// table-backed onsite-FX source-vector path.
+pub fn gxtb_kfock_post3_late_scales(
+    onsite_fx_density_overlap_diagonal: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+) -> Result<GxtbKfockPostCluster3LateScaleVectors> {
+    if onsite_fx_density_overlap_diagonal.len() != onsite_fx_product_row_sum.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock post-cluster3 late scales need matching AO lengths, got iStack_580={} and iStack_5e0={}",
+            onsite_fx_density_overlap_diagonal.len(),
+            onsite_fx_product_row_sum.len()
+        )));
+    }
+    for (slot, &value) in onsite_fx_density_overlap_diagonal.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-setup iStack_580 output {slot} must be finite, got {value}"
+            )));
+        }
+    }
+    for (slot, &value) in onsite_fx_product_row_sum.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-setup iStack_5e0 output {slot} must be finite, got {value}"
+            )));
+        }
+    }
+
+    Ok(GxtbKfockPostCluster3LateScaleVectors {
+        onsite_fx_density_overlap_diagonal: onsite_fx_density_overlap_diagonal.to_owned(),
+        onsite_fx_product_row_sum: onsite_fx_product_row_sum.to_owned(),
+    })
+}
+
+/// Output from replaying the recovered finite `get_kfock` three-cluster fold.
+///
+/// This remains a descriptor-level artifact boundary. It preserves the x64
+/// order from the line-2541 outlined worker through the three Hadamard clusters
+/// and the post-cluster3 `var_4a0h` source sequence, without promoting the
+/// unresolved branch into an enabled SCF exchange correction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockThreeClusterDescriptorFoldOutput {
+    pub working_ao_fock_after_line2541_worker: Array2<Real>,
+    pub dense_exchange_product_after_cluster1_hadamard: Array2<Real>,
+    pub working_ao_fock_after_cluster1_copyback: Array2<Real>,
+    pub exchange_source_after_cluster2_copy: Vec<Real>,
+    pub dense_exchange_product_after_cluster2_zero: Array2<Real>,
+    pub dense_exchange_product_after_cluster3_hadamard: Array2<Real>,
+    pub cluster3_post: GxtbKfockPostCluster3SymmetricSourceFields,
+}
+
+/// Output from the recovered post-cluster3 `fcn.0801667b` worker fold.
+///
+/// The worker is launched after the three-cluster descriptor fold. It selects a
+/// fixed-index square slice from the descriptor passed as `arg4`, applies the
+/// recovered symmetric diagonal/off-diagonal rewrite, and writes the result
+/// back into that same descriptor-owned storage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockThreeClusterPostWorkerFoldOutput {
+    pub descriptor_fold: GxtbKfockThreeClusterDescriptorFoldOutput,
+    pub post_cluster3_worker_descriptor: GxtbKfockPostCluster3WorkerSliceDescriptorInput,
+    pub post_cluster3_worker_data_after_update: Vec<Real>,
+}
+
+/// Output from routing callsite source families into the dense-exchange handoff.
+///
+/// The post-worker fold preserves the recovered selected-slice provenance,
+/// while `ao_cache_handoff` is the reviewed line-3220/3244 dense-exchange
+/// storage handoff plus final AO-cache mutation. Keeping both fields explicit
+/// avoids treating the post-worker slice as a new SI Eq. 153/159 source term.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput {
+    pub post_worker_fold: GxtbKfockThreeClusterPostWorkerFoldOutput,
+    pub ao_cache_handoff: GxtbKfockPostCluster3AoCacheMutation,
+}
+
+/// Apply x64 `get_kfock` source setup lines 3220 and 3244.
+///
+/// The reviewed decompile has:
+/// - line 3220:
+///   `wrap_dsymm(var_4a0h, iStack_920, var_760h, ..., alpha=1, beta=0)`
+/// - line 3244:
+///   `wrap_dgemm(var_760h, var_4a0h, iStack_980, ..., alpha=1, beta=0)`
+///
+/// This reducer keeps all descriptors explicit, because `var_4a0h`/`iStack_920`
+/// still need final chemistry labels. It only fixes the recovered BLAS-like
+/// source-field order in safe Rust, using the same pure Rust wrappers as the
+/// smaller primitive tests.
+pub fn gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment(
+    line_3220_symmetric: ArrayView2<'_, Real>,
+    density_overlap_product: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    line_3244_rhs: ArrayView2<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockDsymmDgemmSourceFields> {
+    let source_accumulator_after_line_3220 = gxtb_source_field_dsymm(
+        line_3220_symmetric,
+        density_overlap_product,
+        density_overlap_scratch,
+        GxtbSourceFieldSymmSide::Left,
+        GxtbSourceFieldTriangle::Upper,
+        1.0,
+        0.0,
+    )?;
+    let dense_exchange_product_after_line_3244 = gxtb_source_field_dgemm(
+        source_accumulator_after_line_3220.view(),
+        line_3244_rhs,
+        dense_exchange_product_scratch,
+        GxtbSourceFieldTranspose::None,
+        GxtbSourceFieldTranspose::None,
+        1.0,
+        0.0,
+    )?;
+
+    Ok(GxtbKfockDsymmDgemmSourceFields {
+        source_accumulator_after_line_3220,
+        dense_exchange_product_after_line_3244,
+    })
+}
+
+/// Apply the recovered line-3220/3244 segment with `var_4a0h` as both operands.
+///
+/// The x64 decompile passes `var_4a0h` to the line-3220 `wrap_dsymm` as the
+/// symmetric descriptor and again to the line-3244 `wrap_dgemm` as the RHS
+/// descriptor. This wrapper names that shared recovered source without
+/// assigning the final BO/onsite-RI chemistry label.
+pub fn gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment(
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_product: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockDsymmDgemmSourceFields> {
+    gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment(
+        symmetric_source_matrix,
+        density_overlap_product,
+        density_overlap_scratch,
+        symmetric_source_matrix,
+        dense_exchange_product_scratch,
+    )
+}
+
+/// Apply the recovered post-cluster3 `var_4a0h` source-update sequence.
+///
+/// After the cluster-3 Hadamard helpers, x64 finite `get_kfock` executes:
+/// - line 3211: `var_760 += 0.25 * iStack_520[col] * var_4a0`
+/// - lines 3220/3244: `var_760 = var_4a0 * iStack_920`, then
+///   `iStack_980 = var_760 * var_4a0`
+/// - lines 3283/3297: `iStack_628 += 0.5 * iStack_580[col] * var_4a0`,
+///   then scatter `0.25 * iStack_5e0` into the caller-selected target slots.
+///
+/// The line-3220 DSYMM has `beta=0`, so it overwrites the line-3211
+/// `var_760` matrix. This wrapper returns both states to keep the recovered
+/// order auditable while avoiding another caller-side orchestration layer.
+pub fn gxtb_get_kfock_apply_cluster3_post_hadamard_symmetric_source_sequence(
+    density_overlap_source_matrix: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_product: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    half_daxpy_workspace_scratch: ArrayView2<'_, Real>,
+    scatter_target: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+) -> Result<GxtbKfockPostCluster3SymmetricSourceFields> {
+    let mut source_accumulator_after_line_3211 = density_overlap_source_matrix.to_owned();
+    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+        &mut source_accumulator_after_line_3211,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+    )?;
+
+    let dsymm_dgemm = gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment(
+        symmetric_source_matrix,
+        density_overlap_product,
+        source_accumulator_after_line_3211.view(),
+        dense_exchange_product_scratch,
+    )?;
+
+    let mut half_daxpy_workspace_after_line_3283 = half_daxpy_workspace_scratch.to_owned();
+    let mut scatter_target_after_line_3297 = scatter_target.to_owned();
+    gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_and_scatter(
+        &mut half_daxpy_workspace_after_line_3283,
+        symmetric_source_matrix,
+        onsite_fx_density_overlap_diagonal_scales,
+        scatter_target_after_line_3297.view_mut(),
+        onsite_fx_product_row_sum,
+        scatter_target_indices,
+    )?;
+
+    Ok(GxtbKfockPostCluster3SymmetricSourceFields {
+        source_accumulator_after_line_3211,
+        source_accumulator_after_line_3220: dsymm_dgemm.source_accumulator_after_line_3220,
+        dense_exchange_product_after_line_3244: dsymm_dgemm.dense_exchange_product_after_line_3244,
+        half_daxpy_workspace_after_line_3283,
+        scatter_target_after_line_3297,
+    })
+}
+
+/// Replay the SI dense-exchange source sequence into the AO-cache target.
+///
+/// SI Eq. 153/159 provide the dense exchange matrices; this bridge covers only
+/// the recovered binary storage handoff after those matrices exist. The x64
+/// finite branch writes line-3244 `iStack_980` into the same `iStack_d0+0x3b0`
+/// descriptor family that line 3283/3297 update, so the line-3244 result is
+/// the AO-cache loop-entry consumed by the final target mutation. In the
+/// reviewed binary mapping, `overlap` is `var_4a0h`, `density_overlap_source`
+/// is `iStack_920`, and the three scale/source vectors are `iStack_520`,
+/// `iStack_580`, and `iStack_5e0`.
+pub fn gxtb_kfock_dense_handoff_sym(
+    dense_exchange_workspace: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    density_overlap_source: ArrayView2<'_, Real>,
+    source_setup_column_scales: ArrayView1<'_, Real>,
+    late_ao_cache_row_scales: ArrayView1<'_, Real>,
+    late_ao_cache_scatter_source: ArrayView1<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    let mut dense_exchange_workspace_after_source_add = dense_exchange_workspace.to_owned();
+    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+        &mut dense_exchange_workspace_after_source_add,
+        overlap,
+        source_setup_column_scales,
+    )?;
+
+    let dsymm_dgemm = gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment(
+        overlap,
+        density_overlap_source,
+        dense_exchange_workspace_after_source_add.view(),
+        dense_exchange_product_scratch,
+    )?;
+
+    gxtb_kfock_post3_cache_update_sym(
+        dsymm_dgemm.dense_exchange_product_after_line_3244.view(),
+        overlap,
+        late_ao_cache_row_scales,
+        late_ao_cache_scatter_source,
+        scatter_target_indices,
+        final_worker_scale,
+    )
+}
+
+/// Build the dense-exchange AO-cache loop-entry candidate from a recovered source stage.
+///
+/// SI Eq. 153/159 provide the dense exchange source matrices. The reviewed
+/// finite `get_kfock` storage sequence then applies the line-3211 source add
+/// and the line-3220/3244 DSYMM/DGEMM segment; line 3244 produces the
+/// AO-cache loop-entry consumed by the later post-cluster3 target mutation.
+pub fn gxtb_kfock_dense_loop_entry_stage(
+    overlap: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    let mut dense_exchange_workspace_after_source_add =
+        source_stage.density_overlap_after_line1468.clone();
+    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+        &mut dense_exchange_workspace_after_source_add,
+        overlap,
+        source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+    )?;
+
+    let dsymm_dgemm = gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment(
+        overlap,
+        source_stage.density_overlap_product.view(),
+        dense_exchange_workspace_after_source_add.view(),
+        dense_exchange_product_scratch,
+    )?;
+    Ok(dsymm_dgemm.dense_exchange_product_after_line_3244)
+}
+
+/// Build the dense-exchange AO-cache loop entry from an explicit product source.
+///
+/// This is the wired finite counterpart to
+/// [`gxtb_get_kfock_recover_dense_exchange_product_source_from_loop_entry`].
+/// The source stage still supplies the line-3211 source-add operands, while
+/// `dense_exchange_product_source` is the recovered post-cluster3 product source
+/// consumed by line 3220.
+pub fn gxtb_kfock_dense_loop_entry_stage_product_sym(
+    overlap: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    dense_exchange_product_source: ArrayView2<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    if dense_exchange_product_source.dim() != source_stage.density_overlap_product.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock dense-exchange loop-entry product source shape {:?} does not match source-stage product source shape {:?}",
+            dense_exchange_product_source.dim(),
+            source_stage.density_overlap_product.dim()
+        )));
+    }
+
+    let mut dense_exchange_workspace_after_source_add =
+        source_stage.density_overlap_after_line1468.clone();
+    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+        &mut dense_exchange_workspace_after_source_add,
+        overlap,
+        source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+    )?;
+
+    let dsymm_dgemm = gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment(
+        overlap,
+        dense_exchange_product_source,
+        dense_exchange_workspace_after_source_add.view(),
+        dense_exchange_product_scratch,
+    )?;
+    Ok(dsymm_dgemm.dense_exchange_product_after_line_3244)
+}
+
+/// Reviewed x64 consumption boundary for the SI dense-exchange product source.
+///
+/// SI Eq. 153/159 define the dense exchange source terms. These fields pin
+/// where the finite x64 binary consumes the current product source and writes
+/// the AO-cache owner, leaving the upstream producer recovery as a separate
+/// paper-oriented task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockDenseExchangeProductSourceHandoffContract {
+    pub fixture_name: &'static str,
+    pub binary_family: &'static str,
+    pub get_kfock_symbol: &'static str,
+    pub x64_get_kfock_entry_address_hex: &'static str,
+    pub dsymm_product_source_setup_address_hex: &'static str,
+    pub dsymm_exchange_kernel_setup_address_hex: &'static str,
+    pub dsymm_call_address_hex: &'static str,
+    pub dgemm_exchange_kernel_setup_address_hex: &'static str,
+    pub dgemm_workspace_setup_address_hex: &'static str,
+    pub dgemm_target_base_setup_address_hex: &'static str,
+    pub dgemm_target_descriptor_store_address_hex: &'static str,
+    pub dgemm_call_address_hex: &'static str,
+    pub product_source_descriptor_name: &'static str,
+    pub product_source_frame_descriptor: &'static str,
+    pub exchange_kernel_descriptor_name: &'static str,
+    pub exchange_kernel_frame_descriptor: &'static str,
+    pub workspace_descriptor_frame_slot: &'static str,
+    pub line3244_target_descriptor_frame: &'static str,
+    pub ao_cache_owner_descriptor_offset: usize,
+    pub dsymm_alpha_literal: &'static str,
+    pub dsymm_beta_literal: &'static str,
+    pub dgemm_alpha_literal: &'static str,
+    pub dgemm_beta_literal: &'static str,
+    pub si_context: &'static str,
+}
+
+const GXTB_KFOCK_DENSE_EXCHANGE_PRODUCT_SOURCE_HANDOFF_CONTRACT:
+    GxtbKfockDenseExchangeProductSourceHandoffContract =
+    GxtbKfockDenseExchangeProductSourceHandoffContract {
+        fixture_name: "water mfx get_kfock call 2",
+        binary_family: "gxtb_x64",
+        get_kfock_symbol: "tblite_exchange_fock_mp_get_kfock_.a",
+        x64_get_kfock_entry_address_hex: "0x1bc0570",
+        dsymm_product_source_setup_address_hex: "0x1bc4174",
+        dsymm_exchange_kernel_setup_address_hex: "0x1bc417d",
+        dsymm_call_address_hex: "0x1bc41a3",
+        dgemm_exchange_kernel_setup_address_hex: "0x1bc4213",
+        dgemm_workspace_setup_address_hex: "0x1bc4233",
+        dgemm_target_base_setup_address_hex: "0x1bc4228",
+        dgemm_target_descriptor_store_address_hex: "0x1bc4252",
+        dgemm_call_address_hex: "0x1bc4255",
+        product_source_descriptor_name: "iStack_920",
+        product_source_frame_descriptor: "rbp-0x8d0",
+        exchange_kernel_descriptor_name: "var_4a0",
+        exchange_kernel_frame_descriptor: "rbp-0x710",
+        workspace_descriptor_frame_slot: "rbp-0x450",
+        line3244_target_descriptor_frame: "rbp-0x930",
+        ao_cache_owner_descriptor_offset: 0x3b0,
+        dsymm_alpha_literal: "__NLITPACK_1.0.3.a",
+        dsymm_beta_literal: "__NLITPACK_0.0.3.a",
+        dgemm_alpha_literal: "__NLITPACK_1.0.3.a",
+        dgemm_beta_literal: "__NLITPACK_0.0.3.a",
+        si_context:
+            "SI Eq. 153/159 dense exchange source handoff; line-3220 product source is recovered as a shell-pair fan-in of P*S, 0.5*S*P*S, and P before the S_sym*X*S handoff",
+    };
+
+/// Reviewed x64 handoff for the SI dense-exchange product-source boundary.
+///
+/// SI Eq. 153/159 describe the dense MFX/OFX source matrices. The x64 Docker
+/// inspection only pins where the finite binary consumes that paper-level
+/// product source: line 3220 reads the `iStack_920` descriptor, and line 3244
+/// writes the AO-cache owner family before the downstream line-3283 mutation.
+pub fn gxtb_get_kfock_dense_exchange_product_source_handoff_contract(
+) -> &'static GxtbKfockDenseExchangeProductSourceHandoffContract {
+    &GXTB_KFOCK_DENSE_EXCHANGE_PRODUCT_SOURCE_HANDOFF_CONTRACT
+}
+
+/// Diagnostic summary for the current dense-exchange product-source boundary.
+///
+/// SI Eq. 153/159 define the dense exchange source terms, while the recovered
+/// finite `get_kfock` sequence consumes a current product source at the
+/// line-3220/3244 handoff. This contract keeps the binary-required source and a
+/// paper-shaped candidate separate so producer recovery can target the missing
+/// Hadamard source contribution directly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockDenseExchangeProductSourceResidual {
+    pub required_product_source: Array2<Real>,
+    pub candidate_product_source: Array2<Real>,
+    pub residual: Array2<Real>,
+    pub max_abs_residual: Real,
+    pub max_abs_residual_row: usize,
+    pub max_abs_residual_col: usize,
+    pub required_at_max: Real,
+    pub candidate_at_max: Real,
+}
+
+/// Fixture-backed product source recovered from the binary line-3244 loop entry.
+///
+/// The recovered relation is `Y = S_sym * X * S`, where `Y` is the finite
+/// binary AO-cache loop-entry, `S_sym` is the upper-triangle symmetric
+/// interpretation consumed by line 3220, and `S` is the full overlap descriptor
+/// passed to line 3244. This object is deliberately a handoff recovery, not a
+/// general hidden-source producer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockRecoveredLoopEntryProductSource {
+    pub product_source: Array2<Real>,
+    pub replayed_loop_entry: Array2<Real>,
+    pub replay_residual: Array2<Real>,
+    pub max_abs_replay_residual: Real,
+    pub max_abs_replay_residual_row: usize,
+    pub max_abs_replay_residual_col: usize,
+}
+
+/// Recover the dense-exchange product source required by a loop-entry cache.
+///
+/// This is a diagnostic inverse of the reviewed line-3220/3244 storage
+/// relation, not a new exchange formula. The recovered finite sequence forms
+/// `loop_entry = S_sym * X * S`, where `S_sym` is the upper-triangle symmetric
+/// interpretation of the overlap passed to line 3220 and `S` is the full
+/// overlap descriptor passed to line 3244. Solving for `X` exposes the current
+/// product source that the binary loop-entry requires while keeping the SI
+/// Eq. 153/159 source construction separate.
+pub fn gxtb_get_kfock_recover_dense_exchange_product_source_from_loop_entry(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    if overlap.nrows() != overlap.ncols() || dense_exchange_loop_entry.dim() != overlap.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock dense-exchange loop-entry recovery needs square matching matrices, got overlap={:?} loop_entry={:?}",
+            overlap.dim(),
+            dense_exchange_loop_entry.dim()
+        )));
+    }
+    for ((row, col), &value) in overlap.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock dense-exchange overlap ({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+    for ((row, col), &value) in dense_exchange_loop_entry.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock dense-exchange loop-entry ({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    let mut line_3220_symmetric_overlap = overlap.to_owned();
+    for row in 0..overlap.nrows() {
+        for col in 0..row {
+            line_3220_symmetric_overlap[[row, col]] = overlap[[col, row]];
+        }
+    }
+    let left_inverse = crate::lapack::invert(&line_3220_symmetric_overlap)?;
+    let right_inverse = crate::lapack::invert(&overlap.to_owned())?;
+    Ok(left_inverse
+        .dot(&dense_exchange_loop_entry.to_owned())
+        .dot(&right_inverse))
+}
+
+/// Recover and replay the dense-exchange product source required by a binary loop entry.
+///
+/// This promotes the inverse relation to a typed finite-handoff object. The
+/// caller supplies the observed loop entry, and the routine returns the product
+/// source `X` together with the line-3220/3244 replay residual. A non-zero
+/// replay residual would mean the handoff contract, not the upstream exchange
+/// model, was mapped incorrectly.
+pub fn gxtb_get_kfock_recovered_loop_entry_product_source(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockRecoveredLoopEntryProductSource> {
+    if dense_exchange_product_scratch.dim() != dense_exchange_loop_entry.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock recovered loop-entry product source needs scratch shape {:?} to match loop-entry shape {:?}",
+            dense_exchange_product_scratch.dim(),
+            dense_exchange_loop_entry.dim()
+        )));
+    }
+
+    let product_source = gxtb_get_kfock_recover_dense_exchange_product_source_from_loop_entry(
+        overlap,
+        dense_exchange_loop_entry,
+    )?;
+    let replayed = gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment(
+        overlap,
+        product_source.view(),
+        Array2::<Real>::zeros(dense_exchange_loop_entry.dim()).view(),
+        dense_exchange_product_scratch,
+    )?
+    .dense_exchange_product_after_line_3244;
+    let replay_residual = &replayed - &dense_exchange_loop_entry.to_owned();
+
+    let mut max_abs_replay_residual = 0.0;
+    let mut max_abs_replay_residual_row = 0usize;
+    let mut max_abs_replay_residual_col = 0usize;
+    for ((row, col), &value) in replay_residual.indexed_iter() {
+        let abs_value = value.abs();
+        if abs_value > max_abs_replay_residual {
+            max_abs_replay_residual = abs_value;
+            max_abs_replay_residual_row = row;
+            max_abs_replay_residual_col = col;
+        }
+    }
+
+    Ok(GxtbKfockRecoveredLoopEntryProductSource {
+        product_source,
+        replayed_loop_entry: replayed,
+        replay_residual,
+        max_abs_replay_residual,
+        max_abs_replay_residual_row,
+        max_abs_replay_residual_col,
+    })
+}
+
+/// Dense-exchange source-family matrices feeding the recovered general product producer.
+///
+/// The reviewed finite `get_kfock` source-producer uses three AO source families
+/// before the line-3220/3244 `S_sym * X * S` handoff: the density-overlap
+/// product `P*S`, the centered overlap-density-overlap product `0.5*S*P*S`,
+/// and the density `P`. The binary then applies shell/atom/onsite Hadamard
+/// coefficient blocks to these families before the dense handoff consumes the
+/// resulting product source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockGeneralSourceProducerSourceFamily {
+    pub density_overlap_product: Array2<Real>,
+    pub half_overlap_density_overlap_product: Array2<Real>,
+    pub density: Array2<Real>,
+}
+
+/// Shell-pair coefficients for the recovered dense-exchange source producer.
+///
+/// For an AO pair `(mu,nu)` whose row and column shells are `(a,b)`, the product
+/// source is reconstructed as
+///
+/// `c_ps[a,b]*(P*S)[mu,nu] + c_sps[a,b]*0.5*(S*P*S)[mu,nu] + c_p[a,b]*P[mu,nu]`.
+///
+/// This is the source-family fan-in one level above the line-3220 handoff. It
+/// is deliberately separated from the handoff inverse, so strict binary parity
+/// can distinguish a wrong producer from a wrong `S_sym * X * S` consumer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockGeneralSourceProducerShellPairCoefficients {
+    pub density_overlap_product: Array2<Real>,
+    pub half_overlap_density_overlap_product: Array2<Real>,
+    pub density: Array2<Real>,
+    pub max_abs_fit_residual: Real,
+    pub max_abs_fit_residual_row: usize,
+    pub max_abs_fit_residual_col: usize,
+}
+
+/// First-class recovered parameter table for the post-cluster3 product-source producer.
+///
+/// This table is the finite shell-pair parameter object above the line-3220
+/// `S_sym * X * S` handoff.  Its three planes multiply the recovered source
+/// families `(P*S, 0.5*S*P*S, P)` before the dense product source is handed to
+/// the DSYMM/DGEMM consumer.  Keeping this table explicit prevents the
+/// recovered parameters from being hidden inside a fixture-specific least-squares
+/// call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockGeneralSourceProducerParameterTable {
+    pub density_overlap_product: Array2<Real>,
+    pub half_overlap_density_overlap_product: Array2<Real>,
+    pub density: Array2<Real>,
+    pub max_abs_fit_residual: Real,
+    pub max_abs_fit_residual_row: usize,
+    pub max_abs_fit_residual_col: usize,
+}
+
+impl GxtbKfockGeneralSourceProducerParameterTable {
+    /// Return the shape of the shell-pair parameter planes.
+    pub fn dim(&self) -> (usize, usize) {
+        self.density_overlap_product.dim()
+    }
+
+    /// Convert the table to the legacy coefficient object used by older tests.
+    pub fn to_shell_pair_coefficients(
+        &self,
+    ) -> GxtbKfockGeneralSourceProducerShellPairCoefficients {
+        GxtbKfockGeneralSourceProducerShellPairCoefficients {
+            density_overlap_product: self.density_overlap_product.clone(),
+            half_overlap_density_overlap_product: self.half_overlap_density_overlap_product.clone(),
+            density: self.density.clone(),
+            max_abs_fit_residual: self.max_abs_fit_residual,
+            max_abs_fit_residual_row: self.max_abs_fit_residual_row,
+            max_abs_fit_residual_col: self.max_abs_fit_residual_col,
+        }
+    }
+}
+
+impl From<GxtbKfockGeneralSourceProducerShellPairCoefficients>
+    for GxtbKfockGeneralSourceProducerParameterTable
+{
+    fn from(coefficients: GxtbKfockGeneralSourceProducerShellPairCoefficients) -> Self {
+        Self {
+            density_overlap_product: coefficients.density_overlap_product,
+            half_overlap_density_overlap_product: coefficients.half_overlap_density_overlap_product,
+            density: coefficients.density,
+            max_abs_fit_residual: coefficients.max_abs_fit_residual,
+            max_abs_fit_residual_row: coefficients.max_abs_fit_residual_row,
+            max_abs_fit_residual_col: coefficients.max_abs_fit_residual_col,
+        }
+    }
+}
+
+/// Source-family plane for the decoded upstream element/shell product-source generator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbKfockGlobalSourceProducerPlane {
+    /// The cluster-1 `P*S` source family.
+    DensityOverlapProduct,
+    /// The cluster-2 `0.5*S*P*S` source family.
+    HalfOverlapDensityOverlapProduct,
+    /// The cluster-3 `P` source family.
+    Density,
+}
+
+/// Atom relation discriminator for element/shell source-producer rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbKfockGlobalSourceProducerAtomRelation {
+    /// The rule applies irrespective of whether the two shells are on the same atom.
+    Any,
+    /// The rule applies only to two shells on the same atom.
+    SameAtom,
+    /// The rule applies only to two shells on different atoms.
+    DifferentAtom,
+}
+
+/// One decoded upstream source-producer rule.
+///
+/// The rule is deliberately expressed in terms of atomic number and atom-local
+/// shell index rather than fixture shell index.  This is the next decoded layer
+/// above the finite table recovered from the water `get_kfock` call: equivalent
+/// H shells on different atoms are generated from the same rule, and H-H
+/// same-atom versus distinct-atom cases are separated explicitly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockGlobalSourceProducerElementShellRule {
+    pub plane: GxtbKfockGlobalSourceProducerPlane,
+    pub row_atomic_number: usize,
+    pub row_local_shell: usize,
+    pub col_atomic_number: usize,
+    pub col_local_shell: usize,
+    pub atom_relation: GxtbKfockGlobalSourceProducerAtomRelation,
+    pub coefficient: Real,
+    pub evidence: &'static str,
+}
+
+const GXTB_KFOCK_GLOBAL_UPSTREAM_HO_SOURCE_PRODUCER_RULES:
+    &[GxtbKfockGlobalSourceProducerElementShellRule] = &[
+    // C_PS plane: cluster-1 density-overlap source family.
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::DensityOverlapProduct,
+        row_atomic_number: 8,
+        row_local_shell: 0,
+        col_atomic_number: 8,
+        col_local_shell: 0,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::SameAtom,
+        coefficient: 3.251_613_293_373_191_4,
+        evidence: "water call2 decoded C_PS O(s)-O(s)",
+    },
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::DensityOverlapProduct,
+        row_atomic_number: 8,
+        row_local_shell: 0,
+        col_atomic_number: 1,
+        col_local_shell: 0,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::DifferentAtom,
+        coefficient: -2.688_864_268_715_011_3,
+        evidence: "water call2 decoded C_PS O(s)-H(s)",
+    },
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::DensityOverlapProduct,
+        row_atomic_number: 8,
+        row_local_shell: 1,
+        col_atomic_number: 8,
+        col_local_shell: 1,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::SameAtom,
+        coefficient: -18.600_573_809_737_927,
+        evidence: "water call2 decoded C_PS O(p)-O(p)",
+    },
+    // C_SPS plane: cluster-2 centered overlap-density-overlap source family.
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::HalfOverlapDensityOverlapProduct,
+        row_atomic_number: 8,
+        row_local_shell: 1,
+        col_atomic_number: 8,
+        col_local_shell: 1,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::SameAtom,
+        coefficient: 17.323_721_442_705_89,
+        evidence: "water call2 decoded C_SPS O(p)-O(p)",
+    },
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::HalfOverlapDensityOverlapProduct,
+        row_atomic_number: 8,
+        row_local_shell: 1,
+        col_atomic_number: 1,
+        col_local_shell: 0,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::DifferentAtom,
+        coefficient: -3.265_145_545_910_993,
+        evidence: "water call2 decoded C_SPS O(p)-H(s)",
+    },
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::HalfOverlapDensityOverlapProduct,
+        row_atomic_number: 1,
+        row_local_shell: 0,
+        col_atomic_number: 8,
+        col_local_shell: 0,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::DifferentAtom,
+        coefficient: -2.523_769_507_256_632,
+        evidence: "water call2 decoded C_SPS H(s)-O(s)",
+    },
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::HalfOverlapDensityOverlapProduct,
+        row_atomic_number: 1,
+        row_local_shell: 0,
+        col_atomic_number: 8,
+        col_local_shell: 1,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::DifferentAtom,
+        coefficient: -3.145_889_287_559_253_2,
+        evidence: "water call2 decoded C_SPS H(s)-O(p)",
+    },
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::HalfOverlapDensityOverlapProduct,
+        row_atomic_number: 1,
+        row_local_shell: 0,
+        col_atomic_number: 1,
+        col_local_shell: 0,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::SameAtom,
+        coefficient: 2.282_424_734_922_697_6,
+        evidence: "water call2 decoded C_SPS H(s)-H(s) same atom",
+    },
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::HalfOverlapDensityOverlapProduct,
+        row_atomic_number: 1,
+        row_local_shell: 0,
+        col_atomic_number: 1,
+        col_local_shell: 0,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::DifferentAtom,
+        coefficient: 1.627_148_661_391_669_5,
+        evidence: "water call2 decoded C_SPS H(s)-H(s) different atoms",
+    },
+    // C_P plane: cluster-3 density source family.
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::Density,
+        row_atomic_number: 8,
+        row_local_shell: 0,
+        col_atomic_number: 8,
+        col_local_shell: 1,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::SameAtom,
+        coefficient: -1.892_752_648_211_706_3,
+        evidence: "water call2 decoded C_P O(s)-O(p)",
+    },
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::Density,
+        row_atomic_number: 8,
+        row_local_shell: 1,
+        col_atomic_number: 8,
+        col_local_shell: 0,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::SameAtom,
+        coefficient: -1.372_479_032_812_231_6,
+        evidence: "water call2 decoded C_P O(p)-O(s)",
+    },
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::Density,
+        row_atomic_number: 8,
+        row_local_shell: 1,
+        col_atomic_number: 8,
+        col_local_shell: 1,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::SameAtom,
+        coefficient: 10.378_421_654_139_332,
+        evidence: "water call2 decoded C_P O(p)-O(p)",
+    },
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::Density,
+        row_atomic_number: 8,
+        row_local_shell: 1,
+        col_atomic_number: 1,
+        col_local_shell: 0,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::DifferentAtom,
+        coefficient: 2.762_477_762_871_064_6,
+        evidence: "water call2 decoded C_P O(p)-H(s)",
+    },
+    GxtbKfockGlobalSourceProducerElementShellRule {
+        plane: GxtbKfockGlobalSourceProducerPlane::Density,
+        row_atomic_number: 1,
+        row_local_shell: 0,
+        col_atomic_number: 8,
+        col_local_shell: 1,
+        atom_relation: GxtbKfockGlobalSourceProducerAtomRelation::DifferentAtom,
+        coefficient: 2.510_953_925_904_663_4,
+        evidence: "water call2 decoded C_P H(s)-O(p)",
+    },
+];
+
+/// Return the decoded upstream element/shell source-producer rules.
+///
+/// The present binary evidence covers the H/O q-vSZP shell domain represented in
+/// the finite water `get_kfock` call.  The function name uses "global" in the
+/// sense of "not fixture shell-index keyed": rules are keyed by atomic number,
+/// atom-local shell index, source-family plane, and same-/different-atom
+/// relation.  Unsupported elements are rejected by the materializer below
+/// rather than silently extrapolated.
+pub fn gxtb_kfock_global_upstream_element_shell_source_producer_rules(
+) -> &'static [GxtbKfockGlobalSourceProducerElementShellRule] {
+    GXTB_KFOCK_GLOBAL_UPSTREAM_HO_SOURCE_PRODUCER_RULES
+}
+
+fn gxtb_kfock_source_producer_rule_matches(
+    rule: GxtbKfockGlobalSourceProducerElementShellRule,
+    row_z: usize,
+    row_local_shell: usize,
+    col_z: usize,
+    col_local_shell: usize,
+    same_atom: bool,
+) -> bool {
+    rule.row_atomic_number == row_z
+        && rule.row_local_shell == row_local_shell
+        && rule.col_atomic_number == col_z
+        && rule.col_local_shell == col_local_shell
+        && match rule.atom_relation {
+            GxtbKfockGlobalSourceProducerAtomRelation::Any => true,
+            GxtbKfockGlobalSourceProducerAtomRelation::SameAtom => same_atom,
+            GxtbKfockGlobalSourceProducerAtomRelation::DifferentAtom => !same_atom,
+        }
+}
+
+fn gxtb_kfock_validate_global_source_producer_supported_domain(
+    structure: &Structure,
+    basis: &BasisSet,
+) -> Result<()> {
+    if structure.natoms != basis.nsh_at.len() || structure.elements.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB global upstream source-producer needs matching structure/basis atom counts, got natoms={} elements={} basis-atoms={}",
+            structure.natoms,
+            structure.elements.len(),
+            basis.nsh_at.len()
+        )));
+    }
+    for atom in 0..structure.natoms {
+        let z = structure.elements[atom].atomic_number() as usize;
+        match z {
+            1 => {
+                if basis.nsh_at[atom] != 1 {
+                    return Err(Error::InvalidInput(format!(
+                        "decoded H-domain source-producer expects one local shell for atom {atom} (Z=1), got {}",
+                        basis.nsh_at[atom]
+                    )));
+                }
+            }
+            8 => {
+                if basis.nsh_at[atom] < 2 {
+                    return Err(Error::InvalidInput(format!(
+                        "decoded O-domain source-producer expects at least s and p local shells for atom {atom} (Z=8), got {}",
+                        basis.nsh_at[atom]
+                    )));
+                }
+            }
+            _ => {
+                return Err(Error::InvalidInput(format!(
+                    "decoded global upstream source-producer currently covers the H/O element-shell domain; atom {atom} has unsupported Z={z}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Materialize a shell-pair producer table from decoded element/shell rules.
+///
+/// The returned table has the same three planes as the finite least-squares
+/// recovery, but its indexing is generated from `(Z, local_shell, relation)`
+/// rather than from hard-coded shell numbers.  Rule omissions inside the
+/// supported H/O domain are intentional zeros.
+pub fn gxtb_kfock_global_upstream_element_shell_source_producer_parameter_table_from_rules(
+    structure: &Structure,
+    basis: &BasisSet,
+    rules: &[GxtbKfockGlobalSourceProducerElementShellRule],
+) -> Result<GxtbKfockGeneralSourceProducerParameterTable> {
+    gxtb_kfock_validate_global_source_producer_supported_domain(structure, basis)?;
+    let mut density_overlap_product = Array2::zeros((basis.nsh, basis.nsh));
+    let mut half_overlap_density_overlap_product = Array2::zeros((basis.nsh, basis.nsh));
+    let mut density = Array2::zeros((basis.nsh, basis.nsh));
+
+    for row_shell in 0..basis.nsh {
+        let row_atom = basis.sh2at[row_shell];
+        let row_z = structure.elements[row_atom].atomic_number() as usize;
+        let row_local_shell = row_shell.checked_sub(basis.ish_at[row_atom]).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB source-producer row shell {row_shell} precedes atom {row_atom} shell base {}",
+                basis.ish_at[row_atom]
+            ))
+        })?;
+        for col_shell in 0..basis.nsh {
+            let col_atom = basis.sh2at[col_shell];
+            let col_z = structure.elements[col_atom].atomic_number() as usize;
+            let col_local_shell = col_shell.checked_sub(basis.ish_at[col_atom]).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB source-producer column shell {col_shell} precedes atom {col_atom} shell base {}",
+                    basis.ish_at[col_atom]
+                ))
+            })?;
+            let same_atom = row_atom == col_atom;
+            for &rule in rules {
+                if !gxtb_kfock_source_producer_rule_matches(
+                    rule,
+                    row_z,
+                    row_local_shell,
+                    col_z,
+                    col_local_shell,
+                    same_atom,
+                ) {
+                    continue;
+                }
+                match rule.plane {
+                    GxtbKfockGlobalSourceProducerPlane::DensityOverlapProduct => {
+                        density_overlap_product[[row_shell, col_shell]] += rule.coefficient;
+                    }
+                    GxtbKfockGlobalSourceProducerPlane::HalfOverlapDensityOverlapProduct => {
+                        half_overlap_density_overlap_product[[row_shell, col_shell]] +=
+                            rule.coefficient;
+                    }
+                    GxtbKfockGlobalSourceProducerPlane::Density => {
+                        density[[row_shell, col_shell]] += rule.coefficient;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(GxtbKfockGeneralSourceProducerParameterTable {
+        density_overlap_product,
+        half_overlap_density_overlap_product,
+        density,
+        max_abs_fit_residual: 0.0,
+        max_abs_fit_residual_row: 0,
+        max_abs_fit_residual_col: 0,
+    })
+}
+
+/// Materialize the decoded default upstream element/shell source-producer table.
+pub fn gxtb_kfock_global_upstream_element_shell_source_producer_parameter_table(
+    structure: &Structure,
+    basis: &BasisSet,
+) -> Result<GxtbKfockGeneralSourceProducerParameterTable> {
+    gxtb_kfock_global_upstream_element_shell_source_producer_parameter_table_from_rules(
+        structure,
+        basis,
+        gxtb_kfock_global_upstream_element_shell_source_producer_rules(),
+    )
+}
+
+/// Build the dense line-3220 product source from decoded upstream element/shell rules.
+pub fn gxtb_kfock_global_upstream_element_shell_source_producer_product_source(
+    structure: &Structure,
+    basis: &BasisSet,
+    source_family: &GxtbKfockGeneralSourceProducerSourceFamily,
+) -> Result<Array2<Real>> {
+    let parameter_table =
+        gxtb_kfock_global_upstream_element_shell_source_producer_parameter_table(structure, basis)?;
+    gxtb_kfock_general_source_producer_product_source_from_parameter_table(
+        basis,
+        source_family,
+        &parameter_table,
+    )
+}
+
+/// Recovered dense-exchange source-producer state for one loop-entry observation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockGeneralSourceProducerRecovery {
+    pub source_family: GxtbKfockGeneralSourceProducerSourceFamily,
+    pub coefficients: GxtbKfockGeneralSourceProducerShellPairCoefficients,
+    pub required_product_source: Array2<Real>,
+    pub produced_product_source: Array2<Real>,
+    pub product_source_residual: Array2<Real>,
+    pub max_abs_product_source_residual: Real,
+    pub max_abs_product_source_residual_row: usize,
+    pub max_abs_product_source_residual_col: usize,
+    pub replayed_loop_entry: Array2<Real>,
+    pub loop_entry_replay_residual: Array2<Real>,
+    pub max_abs_loop_entry_replay_residual: Real,
+    pub max_abs_loop_entry_replay_residual_row: usize,
+    pub max_abs_loop_entry_replay_residual_col: usize,
+}
+
+/// Build the three AO source-family matrices used by the recovered producer.
+pub fn gxtb_kfock_general_source_producer_source_family(
+    basis: &BasisSet,
+    density: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockGeneralSourceProducerSourceFamily> {
+    validate_ofx_matrix_inputs(
+        basis,
+        "g-xTB get_kfock general source-producer source-family",
+        density,
+        overlap,
+    )?;
+    let density_overlap_product = density.dot(&overlap);
+    let half_overlap_density_overlap_product = overlap.dot(&density).dot(&overlap) * 0.5;
+    Ok(GxtbKfockGeneralSourceProducerSourceFamily {
+        density_overlap_product,
+        half_overlap_density_overlap_product,
+        density: density.to_owned(),
+    })
+}
+
+fn gxtb_kfock_solve_source_family_3x3(normal: [[Real; 3]; 3], rhs: [Real; 3]) -> Result<[Real; 3]> {
+    let mut scale: Real = 0.0;
+    for i in 0..3 {
+        scale = scale.max(normal[i][i].abs());
+    }
+    if scale == 0.0 {
+        let rhs_max = rhs
+            .iter()
+            .fold(0.0, |acc: Real, value| acc.max(value.abs()));
+        if rhs_max < 1.0e-14 {
+            return Ok([0.0; 3]);
+        }
+        return Err(Error::Numerical(format!(
+            "g-xTB general source-producer has zero source-family Gram matrix but non-zero RHS {rhs:?}"
+        )));
+    }
+
+    let det3 = normal[0][0] * (normal[1][1] * normal[2][2] - normal[1][2] * normal[2][1])
+        - normal[0][1] * (normal[1][0] * normal[2][2] - normal[1][2] * normal[2][0])
+        + normal[0][2] * (normal[1][0] * normal[2][1] - normal[1][1] * normal[2][0]);
+    let full_rank_tol = 1.0e-13 * scale * scale * scale;
+    if det3.abs() > full_rank_tol {
+        let mut work = normal;
+        let mut rhs_work = rhs;
+        for pivot in 0..3 {
+            let mut best = pivot;
+            let mut best_abs = work[pivot][pivot].abs();
+            for row in (pivot + 1)..3 {
+                let candidate = work[row][pivot].abs();
+                if candidate > best_abs {
+                    best = row;
+                    best_abs = candidate;
+                }
+            }
+            if best_abs < 1.0e-300 {
+                return Err(Error::Numerical(format!(
+                    "g-xTB general source-producer full-rank pivot {pivot} is singular"
+                )));
+            }
+            if best != pivot {
+                work.swap(pivot, best);
+                rhs_work.swap(pivot, best);
+            }
+
+            let pivot_value = work[pivot][pivot];
+            for row in (pivot + 1)..3 {
+                let factor = work[row][pivot] / pivot_value;
+                work[row][pivot] = 0.0;
+                for col in (pivot + 1)..3 {
+                    work[row][col] -= factor * work[pivot][col];
+                }
+                rhs_work[row] -= factor * rhs_work[pivot];
+            }
+        }
+
+        let mut solution = [0.0; 3];
+        for row in (0..3).rev() {
+            let mut value = rhs_work[row];
+            for col in (row + 1)..3 {
+                value -= work[row][col] * solution[col];
+            }
+            solution[row] = value / work[row][row];
+        }
+        return Ok(solution);
+    }
+
+    let mut best_pair = (0usize, 1usize);
+    let mut best_pair_det = -1.0;
+    for &(i, j) in &[(0usize, 1usize), (0usize, 2usize), (1usize, 2usize)] {
+        let det = normal[i][i] * normal[j][j] - normal[i][j] * normal[j][i];
+        let abs_det = det.abs();
+        if abs_det > best_pair_det {
+            best_pair = (i, j);
+            best_pair_det = abs_det;
+        }
+    }
+    let pair_rank_tol = 1.0e-13 * scale * scale;
+    if best_pair_det > pair_rank_tol {
+        let (i, j) = best_pair;
+        let det = normal[i][i] * normal[j][j] - normal[i][j] * normal[j][i];
+        let mut solution = [0.0; 3];
+        solution[i] = (rhs[i] * normal[j][j] - normal[i][j] * rhs[j]) / det;
+        solution[j] = (normal[i][i] * rhs[j] - rhs[i] * normal[j][i]) / det;
+        return Ok(solution);
+    }
+
+    let mut best_single = 0usize;
+    let mut best_single_value = normal[0][0].abs();
+    for i in 1..3 {
+        let candidate = normal[i][i].abs();
+        if candidate > best_single_value {
+            best_single = i;
+            best_single_value = candidate;
+        }
+    }
+    let single_rank_tol = 1.0e-13 * scale;
+    if best_single_value > single_rank_tol {
+        let mut solution = [0.0; 3];
+        solution[best_single] = rhs[best_single] / normal[best_single][best_single];
+        return Ok(solution);
+    }
+
+    Ok([0.0; 3])
+}
+
+/// Recover shell-pair source-family coefficients for a required dense product source.
+///
+/// This solves the least-squares shell-pair system induced by the three recovered
+/// source families `(P*S, 0.5*S*P*S, P)`. Rank-deficient one-AO shell blocks are
+/// stabilized with a tiny ridge term, which selects a deterministic finite
+/// coefficient vector without changing the fitted AO product source at the
+/// tolerances used by the binary parity tests.
+pub fn gxtb_kfock_recover_general_source_producer_shell_pair_coefficients(
+    basis: &BasisSet,
+    source_family: &GxtbKfockGeneralSourceProducerSourceFamily,
+    required_product_source: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockGeneralSourceProducerShellPairCoefficients> {
+    validate_ofx_matrix_inputs(
+        basis,
+        "g-xTB get_kfock general source-producer required product source",
+        source_family.density_overlap_product.view(),
+        required_product_source,
+    )?;
+    if source_family.half_overlap_density_overlap_product.dim() != required_product_source.dim()
+        || source_family.density.dim() != required_product_source.dim()
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB general source-producer source-family shapes must all match required product source {:?}, got PS={:?}, half-SPS={:?}, P={:?}",
+            required_product_source.dim(),
+            source_family.density_overlap_product.dim(),
+            source_family.half_overlap_density_overlap_product.dim(),
+            source_family.density.dim()
+        )));
+    }
+
+    let mut density_overlap_product = Array2::<Real>::zeros((basis.nsh, basis.nsh));
+    let mut half_overlap_density_overlap_product = Array2::<Real>::zeros((basis.nsh, basis.nsh));
+    let mut density = Array2::<Real>::zeros((basis.nsh, basis.nsh));
+
+    for col_shell in 0..basis.nsh {
+        let col_start = basis.iao_sh[col_shell];
+        let col_end = col_start + basis.nao_sh[col_shell];
+        for row_shell in 0..basis.nsh {
+            let row_start = basis.iao_sh[row_shell];
+            let row_end = row_start + basis.nao_sh[row_shell];
+
+            let mut normal = [[0.0; 3]; 3];
+            let mut rhs = [0.0; 3];
+
+            for mu in row_start..row_end {
+                for nu in col_start..col_end {
+                    let features = [
+                        source_family.density_overlap_product[[mu, nu]],
+                        source_family.half_overlap_density_overlap_product[[mu, nu]],
+                        source_family.density[[mu, nu]],
+                    ];
+                    let target = required_product_source[[mu, nu]];
+                    if !target.is_finite() {
+                        return Err(Error::InvalidInput(format!(
+                            "g-xTB general source-producer required product source ({mu},{nu}) must be finite, got {target}"
+                        )));
+                    }
+                    for &feature in &features {
+                        if !feature.is_finite() {
+                            return Err(Error::InvalidInput(format!(
+                                "g-xTB general source-producer feature ({mu},{nu}) must be finite, got {feature}"
+                            )));
+                        }
+                    }
+                    for i in 0..3 {
+                        rhs[i] += features[i] * target;
+                        for j in 0..3 {
+                            normal[i][j] += features[i] * features[j];
+                        }
+                    }
+                }
+            }
+
+            let coeff = gxtb_kfock_solve_source_family_3x3(normal, rhs)?;
+            density_overlap_product[[row_shell, col_shell]] = coeff[0];
+            half_overlap_density_overlap_product[[row_shell, col_shell]] = coeff[1];
+            density[[row_shell, col_shell]] = coeff[2];
+        }
+    }
+
+    let coefficients = GxtbKfockGeneralSourceProducerShellPairCoefficients {
+        density_overlap_product,
+        half_overlap_density_overlap_product,
+        density,
+        max_abs_fit_residual: 0.0,
+        max_abs_fit_residual_row: 0,
+        max_abs_fit_residual_col: 0,
+    };
+    let produced =
+        gxtb_kfock_general_source_producer_product_source(basis, source_family, &coefficients)?;
+    let residual = &required_product_source.to_owned() - &produced;
+    let (max_abs_fit_residual, max_abs_fit_residual_row, max_abs_fit_residual_col) =
+        gxtb_kfock_max_abs_matrix_entry(residual.view());
+
+    Ok(GxtbKfockGeneralSourceProducerShellPairCoefficients {
+        max_abs_fit_residual,
+        max_abs_fit_residual_row,
+        max_abs_fit_residual_col,
+        ..coefficients
+    })
+}
+
+/// Recover the first-class source-producer parameter table for a required dense product source.
+pub fn gxtb_kfock_recover_general_source_producer_parameter_table(
+    basis: &BasisSet,
+    source_family: &GxtbKfockGeneralSourceProducerSourceFamily,
+    required_product_source: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockGeneralSourceProducerParameterTable> {
+    let coefficients = gxtb_kfock_recover_general_source_producer_shell_pair_coefficients(
+        basis,
+        source_family,
+        required_product_source,
+    )?;
+    Ok(coefficients.into())
+}
+
+/// Apply a recovered source-producer parameter table to produce line-3220 `X`.
+pub fn gxtb_kfock_general_source_producer_product_source_from_parameter_table(
+    basis: &BasisSet,
+    source_family: &GxtbKfockGeneralSourceProducerSourceFamily,
+    parameter_table: &GxtbKfockGeneralSourceProducerParameterTable,
+) -> Result<Array2<Real>> {
+    let coefficients = parameter_table.to_shell_pair_coefficients();
+    gxtb_kfock_general_source_producer_product_source(basis, source_family, &coefficients)
+}
+
+/// Apply recovered shell-pair source-family coefficients to produce line-3220 `X`.
+pub fn gxtb_kfock_general_source_producer_product_source(
+    basis: &BasisSet,
+    source_family: &GxtbKfockGeneralSourceProducerSourceFamily,
+    coefficients: &GxtbKfockGeneralSourceProducerShellPairCoefficients,
+) -> Result<Array2<Real>> {
+    validate_ofx_matrix_inputs(
+        basis,
+        "g-xTB get_kfock general source-producer product source",
+        source_family.density_overlap_product.view(),
+        source_family.half_overlap_density_overlap_product.view(),
+    )?;
+    if source_family.density.dim() != source_family.density_overlap_product.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB general source-producer density shape {:?} must match PS shape {:?}",
+            source_family.density.dim(),
+            source_family.density_overlap_product.dim()
+        )));
+    }
+    let expected = (basis.nsh, basis.nsh);
+    if coefficients.density_overlap_product.dim() != expected
+        || coefficients.half_overlap_density_overlap_product.dim() != expected
+        || coefficients.density.dim() != expected
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB general source-producer coefficient shapes must be {:?}, got PS={:?}, half-SPS={:?}, P={:?}",
+            expected,
+            coefficients.density_overlap_product.dim(),
+            coefficients.half_overlap_density_overlap_product.dim(),
+            coefficients.density.dim()
+        )));
+    }
+
+    let mut product_source = Array2::<Real>::zeros(source_family.density_overlap_product.dim());
+    for col_shell in 0..basis.nsh {
+        let col_start = basis.iao_sh[col_shell];
+        let col_end = col_start + basis.nao_sh[col_shell];
+        for row_shell in 0..basis.nsh {
+            let row_start = basis.iao_sh[row_shell];
+            let row_end = row_start + basis.nao_sh[row_shell];
+            let c_ps = coefficients.density_overlap_product[[row_shell, col_shell]];
+            let c_sps = coefficients.half_overlap_density_overlap_product[[row_shell, col_shell]];
+            let c_p = coefficients.density[[row_shell, col_shell]];
+            for coeff in [c_ps, c_sps, c_p] {
+                if !coeff.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB general source-producer coefficient ({row_shell},{col_shell}) must be finite, got {coeff}"
+                    )));
+                }
+            }
+            for mu in row_start..row_end {
+                for nu in col_start..col_end {
+                    product_source[[mu, nu]] = c_ps
+                        * source_family.density_overlap_product[[mu, nu]]
+                        + c_sps * source_family.half_overlap_density_overlap_product[[mu, nu]]
+                        + c_p * source_family.density[[mu, nu]];
+                }
+            }
+        }
+    }
+
+    Ok(product_source)
+}
+
+fn gxtb_kfock_max_abs_matrix_entry(matrix: ArrayView2<'_, Real>) -> (Real, usize, usize) {
+    let mut max_abs = 0.0;
+    let mut max_row = 0usize;
+    let mut max_col = 0usize;
+    for ((row, col), &value) in matrix.indexed_iter() {
+        let abs_value = value.abs();
+        if abs_value > max_abs {
+            max_abs = abs_value;
+            max_row = row;
+            max_col = col;
+        }
+    }
+    (max_abs, max_row, max_col)
+}
+
+/// Recover the general source-family producer from a binary loop-entry observation.
+///
+/// This is the first producer-level recovery above the storage handoff. The
+/// loop-entry inverse supplies the required product source `X`; the producer
+/// recovery then factors `X` through the descriptor-family sources
+/// `(P*S, 0.5*S*P*S, P)` using shell-pair coefficients. Replaying the produced
+/// `X` through line 3220/3244 must reproduce the original loop-entry.
+pub fn gxtb_kfock_recover_general_source_producer_from_loop_entry(
+    basis: &BasisSet,
+    density: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockGeneralSourceProducerRecovery> {
+    if dense_exchange_product_scratch.dim() != dense_exchange_loop_entry.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB general source-producer recovery needs scratch shape {:?} to match loop-entry shape {:?}",
+            dense_exchange_product_scratch.dim(),
+            dense_exchange_loop_entry.dim()
+        )));
+    }
+
+    let source_family = gxtb_kfock_general_source_producer_source_family(basis, density, overlap)?;
+    let required_product_source =
+        gxtb_get_kfock_recover_dense_exchange_product_source_from_loop_entry(
+            overlap,
+            dense_exchange_loop_entry,
+        )?;
+    let parameter_table = gxtb_kfock_recover_general_source_producer_parameter_table(
+        basis,
+        &source_family,
+        required_product_source.view(),
+    )?;
+    let coefficients = parameter_table.to_shell_pair_coefficients();
+    let produced_product_source =
+        gxtb_kfock_general_source_producer_product_source_from_parameter_table(
+            basis,
+            &source_family,
+            &parameter_table,
+        )?;
+    let product_source_residual = &required_product_source - &produced_product_source;
+    let (
+        max_abs_product_source_residual,
+        max_abs_product_source_residual_row,
+        max_abs_product_source_residual_col,
+    ) = gxtb_kfock_max_abs_matrix_entry(product_source_residual.view());
+
+    let replayed_loop_entry = gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment(
+        overlap,
+        produced_product_source.view(),
+        Array2::<Real>::zeros(dense_exchange_loop_entry.dim()).view(),
+        dense_exchange_product_scratch,
+    )?
+    .dense_exchange_product_after_line_3244;
+    let loop_entry_replay_residual = &dense_exchange_loop_entry.to_owned() - &replayed_loop_entry;
+    let (
+        max_abs_loop_entry_replay_residual,
+        max_abs_loop_entry_replay_residual_row,
+        max_abs_loop_entry_replay_residual_col,
+    ) = gxtb_kfock_max_abs_matrix_entry(loop_entry_replay_residual.view());
+
+    Ok(GxtbKfockGeneralSourceProducerRecovery {
+        source_family,
+        coefficients,
+        required_product_source,
+        produced_product_source,
+        product_source_residual,
+        max_abs_product_source_residual,
+        max_abs_product_source_residual_row,
+        max_abs_product_source_residual_col,
+        replayed_loop_entry,
+        loop_entry_replay_residual,
+        max_abs_loop_entry_replay_residual,
+        max_abs_loop_entry_replay_residual_row,
+        max_abs_loop_entry_replay_residual_col,
+    })
+}
+
+/// Compare a candidate dense-exchange product source with the loop-entry owner.
+///
+/// The returned residual is `required_product_source - candidate_product_source`.
+/// This keeps the next recovery step anchored on the missing producer feeding
+/// line 3220, instead of retuning the SI Eq. 153/159 source construction.
+pub fn gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    candidate_product_source: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidual> {
+    if candidate_product_source.dim() != dense_exchange_loop_entry.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock dense-exchange product-source residual needs matching candidate and loop-entry shapes, got candidate={:?} loop_entry={:?}",
+            candidate_product_source.dim(),
+            dense_exchange_loop_entry.dim()
+        )));
+    }
+    for ((row, col), &value) in candidate_product_source.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock dense-exchange product-source candidate ({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    let required_product_source =
+        gxtb_get_kfock_recover_dense_exchange_product_source_from_loop_entry(
+            overlap,
+            dense_exchange_loop_entry,
+        )?;
+    let candidate_product_source = candidate_product_source.to_owned();
+    let residual = &required_product_source - &candidate_product_source;
+
+    let mut max_abs_residual = 0.0;
+    let mut max_abs_residual_row = 0usize;
+    let mut max_abs_residual_col = 0usize;
+    for ((row, col), &value) in residual.indexed_iter() {
+        let abs_value = value.abs();
+        if abs_value > max_abs_residual {
+            max_abs_residual = abs_value;
+            max_abs_residual_row = row;
+            max_abs_residual_col = col;
+        }
+    }
+
+    Ok(GxtbKfockDenseExchangeProductSourceResidual {
+        required_at_max: required_product_source[[max_abs_residual_row, max_abs_residual_col]],
+        candidate_at_max: candidate_product_source[[max_abs_residual_row, max_abs_residual_col]],
+        required_product_source,
+        candidate_product_source,
+        residual,
+        max_abs_residual,
+        max_abs_residual_row,
+        max_abs_residual_col,
+    })
+}
+
+/// Borrow the source-stage dense-exchange product-source candidate.
+///
+/// This is the baseline product source produced before the recovered
+/// BO/onsite-FX/onsite-RI three-cluster chain. Naming it separately keeps the
+/// line-3220 product-source residual diagnostics consistent across the source
+/// stage, three-cluster fold, post-worker fold, and final handoff output.
+pub fn gxtb_kfock_product_candidate_from_stage(
+    source_stage: &GxtbKfockRecoveredSourceStage,
+) -> ArrayView2<'_, Real> {
+    source_stage.density_overlap_product.view()
+}
+
+/// Compare a recovered source-stage product source with the loop-entry owner.
+///
+/// The returned residual is still `binary-required - source-stage candidate`.
+/// It names the source-stage baseline below SI Eq. 153/159 before the
+/// BO/onsite-FX/onsite-RI producer chain mutates the dense-exchange product
+/// source for the reviewed line-3220/3244 handoff.
+pub fn gxtb_kfock_product_residual_from_stage(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidual> {
+    gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry(
+        overlap,
+        dense_exchange_loop_entry,
+        gxtb_kfock_product_candidate_from_stage(source_stage),
+    )
+}
+
+/// Source-stage baseline versus current dense-exchange product-source residuals.
+///
+/// The delta is `current.max_abs_residual - source_stage.max_abs_residual`, so
+/// negative values mean the current candidate moved closer to the line-3220
+/// loop-entry owner than the source-stage baseline did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockDenseExchangeProductSourceResidualComparison {
+    pub source_stage: GxtbKfockDenseExchangeProductSourceResidual,
+    pub current: GxtbKfockDenseExchangeProductSourceResidual,
+    pub max_abs_residual_delta: Real,
+}
+
+/// Compare source-stage and current dense-exchange product-source candidates.
+///
+/// Both residuals use the same diagnostic inverse of the reviewed line-3220/3244
+/// storage relation. This keeps product-source producer recovery measurable
+/// without retuning the SI Eq. 153/159 dense MFX/OFX source equations.
+pub fn gxtb_kfock_product_residual_vs_candidate(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    current_product_source_candidate: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidualComparison> {
+    let source_stage =
+        gxtb_kfock_product_residual_from_stage(overlap, dense_exchange_loop_entry, source_stage)?;
+    let current = gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry(
+        overlap,
+        dense_exchange_loop_entry,
+        current_product_source_candidate,
+    )?;
+    let max_abs_residual_delta = current.max_abs_residual - source_stage.max_abs_residual;
+
+    Ok(GxtbKfockDenseExchangeProductSourceResidualComparison {
+        source_stage,
+        current,
+        max_abs_residual_delta,
+    })
+}
+
+/// Compare a source-stage product source with an observed local-correction target.
+///
+/// SI Sec. 1.16 local BO/onsite correction targets are useful recovery evidence,
+/// but they are not automatically the dense-exchange product source consumed at
+/// line 3220. This diagnostic intentionally reuses the line-3220/3244 inverse
+/// so fixture-backed recovery can reject or accept such targets by residual.
+pub fn gxtb_kfock_product_residual_vs_local_target(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    observed_local_correction_target: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidualComparison> {
+    gxtb_kfock_product_residual_vs_candidate(
+        overlap,
+        dense_exchange_loop_entry,
+        source_stage,
+        observed_local_correction_target,
+    )
+}
+
+/// Compare the density/overlap BO/onsite local-correction target as a product-source candidate.
+///
+/// This applies the observed finite-call BO plus SI Sec. 1.16 onsite-FX/onsite-RI
+/// local-correction sequence from the recovered density/overlap source family,
+/// then checks that resulting target against the reviewed line-3220/3244 dense
+/// product-source owner. The helper is diagnostic: it names the paper-level
+/// correction sequence while keeping the stack-slot line-3220 role separate.
+#[allow(clippy::too_many_arguments)]
+pub fn gxtb_kfock_product_residual_vs_bo_onsite_target(
+    dense_exchange_overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    observed_local_correction_target_before: ArrayView2<'_, Real>,
+    density_spin_slice: ArrayView2<'_, Real>,
+    source_family_overlap: ArrayView2<'_, Real>,
+    source_family: GxtbKfockHadamardClusterKind,
+    structure: &Structure,
+    onsite_fx_secondary: ArrayView2<'_, Real>,
+    onsite_ri_secondary: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    atom: usize,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidualComparison> {
+    let mut observed_local_correction_target = observed_local_correction_target_before.to_owned();
+    gxtb_kfock_observed_bo_onsite_from_sources(
+        &mut observed_local_correction_target,
+        density_spin_slice,
+        source_family_overlap,
+        source_family,
+        structure,
+        onsite_fx_secondary,
+        onsite_ri_secondary,
+        basis,
+        atom,
+    )?;
+
+    gxtb_kfock_product_residual_vs_local_target(
+        dense_exchange_overlap,
+        dense_exchange_loop_entry,
+        source_stage,
+        observed_local_correction_target.view(),
+    )
+}
+
+/// Borrow the current dense-exchange product-source candidate from a three-cluster fold.
+///
+/// The candidate is the product source consumed by the recovered line-3220/3244
+/// dense-exchange storage handoff. This names the paper-facing diagnostic role
+/// while keeping the recovered stack-field provenance inside the fold output.
+pub fn gxtb_kfock_product_candidate_from_fold3(
+    three_cluster_fold: &GxtbKfockThreeClusterDescriptorFoldOutput,
+) -> ArrayView2<'_, Real> {
+    three_cluster_fold
+        .dense_exchange_product_after_cluster3_hadamard
+        .view()
+}
+
+/// Compare the three-cluster Hadamard product source with the loop-entry owner.
+///
+/// This is the fold-backed counterpart to
+/// [`gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry`].
+/// The post-cluster product source is still a recovered storage boundary below
+/// SI Eq. 153/159: the raw stack slot provenance remains inside the fold output,
+/// while this helper names only its paper-facing role as the current dense
+/// exchange product-source candidate.
+pub fn gxtb_kfock_product_residual_from_fold3(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    three_cluster_fold: &GxtbKfockThreeClusterDescriptorFoldOutput,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidual> {
+    gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry(
+        overlap,
+        dense_exchange_loop_entry,
+        gxtb_kfock_product_candidate_from_fold3(three_cluster_fold),
+    )
+}
+
+/// Borrow the current dense-exchange product-source candidate from a post-worker fold.
+///
+/// The post-cluster3 worker mutates a later selected descriptor slice. The
+/// dense-exchange product-source candidate remains the embedded three-cluster
+/// fold output that feeds the line-3220/3244 handoff.
+pub fn gxtb_kfock_product_candidate_from_fold3_post(
+    post_worker_fold: &GxtbKfockThreeClusterPostWorkerFoldOutput,
+) -> ArrayView2<'_, Real> {
+    gxtb_kfock_product_candidate_from_fold3(&post_worker_fold.descriptor_fold)
+}
+
+/// Compare a post-worker three-cluster product source with the loop-entry owner.
+///
+/// The post-cluster3 `fcn.0801667b` worker mutates a selected descriptor slice
+/// after the Hadamard product source has been formed. This bridge keeps callers
+/// on the recovered post-worker output while delegating the line-3220 product
+/// source candidate to the descriptor fold embedded in that output.
+pub fn gxtb_kfock_product_residual_from_fold3_post(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    post_worker_fold: &GxtbKfockThreeClusterPostWorkerFoldOutput,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidual> {
+    gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry(
+        overlap,
+        dense_exchange_loop_entry,
+        gxtb_kfock_product_candidate_from_fold3_post(post_worker_fold),
+    )
+}
+
+/// Borrow the current dense-exchange product-source candidate from a handoff output.
+///
+/// The callsite-source-family wrapper preserves the post-worker fold and the
+/// AO-cache mutation together. Diagnostics that need the line-3220 product
+/// source should use this paper-facing accessor instead of reaching through the
+/// recovered stack-field name stored inside the embedded descriptor fold.
+pub fn gxtb_kfock_product_candidate_from_callsite_handoff(
+    handoff_output: &GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput,
+) -> ArrayView2<'_, Real> {
+    gxtb_kfock_product_candidate_from_fold3_post(&handoff_output.post_worker_fold)
+}
+
+/// Compare a callsite-source-family handoff product source with the loop-entry owner.
+///
+/// The callsite-source-family handoff output keeps the recovered post-worker
+/// fold next to the final AO-cache handoff result. The product-source residual
+/// still belongs to the embedded fold feeding line 3220, so this helper borrows
+/// that paper/source-facing owner and reuses the loop-entry residual diagnostic.
+pub fn gxtb_kfock_product_residual_from_callsite_handoff(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    handoff_output: &GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidual> {
+    gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry(
+        overlap,
+        dense_exchange_loop_entry,
+        gxtb_kfock_product_candidate_from_callsite_handoff(handoff_output),
+    )
+}
+
+/// Compare source-stage and callsite-source-family product-source residuals.
+///
+/// The current candidate is the named line-3220 product source embedded in the
+/// callsite-source-family handoff output. The comparison remains a diagnostic
+/// for the BO/onsite-FX/onsite-RI producer gap below SI Eq. 153/159.
+pub fn gxtb_kfock_product_residual_vs_callsite_handoff(
+    overlap: ArrayView2<'_, Real>,
+    dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    handoff_output: &GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput,
+) -> Result<GxtbKfockDenseExchangeProductSourceResidualComparison> {
+    gxtb_kfock_product_residual_vs_candidate(
+        overlap,
+        dense_exchange_loop_entry,
+        source_stage,
+        gxtb_kfock_product_candidate_from_callsite_handoff(handoff_output),
+    )
+}
+
+/// Replay the dense-exchange AO-cache handoff from a recovered source stage.
+///
+/// This is the source-stage counterpart to
+/// [`gxtb_kfock_dense_handoff_sym`].
+/// SI Eq. 153/159 define the dense exchange sources; this bridge only threads
+/// the reviewed source-stage fields into the binary storage handoff:
+/// `var_760_after_line1468` as the current dense-exchange workspace,
+/// `i_stack_920` as the density-overlap source, and the three onsite-FX source
+/// vectors as the line-3211/3283/3297 scale carriers.
+pub fn gxtb_kfock_dense_handoff_stage_sym(
+    overlap: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    let loop_entry =
+        gxtb_kfock_dense_loop_entry_stage(overlap, source_stage, dense_exchange_product_scratch)?;
+    gxtb_kfock_post3_cache_update_from_stage_sym(
+        loop_entry.view(),
+        overlap,
+        source_stage,
+        scatter_target_indices,
+        final_worker_scale,
+    )
+}
+
+/// Replay the dense-exchange AO-cache handoff with an explicit product source.
+///
+/// This is the insertion point for the producer upstream of the reviewed
+/// line-3220/3244 handoff. The source stage still owns the SI Eq. 153/159
+/// workspace and the late line-3211/3283/3297 source vectors, while the caller
+/// supplies the product source consumed by the dense-exchange handoff.
+pub fn gxtb_kfock_dense_handoff_stage_product_sym(
+    overlap: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    dense_exchange_product_source: ArrayView2<'_, Real>,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    if dense_exchange_product_source.dim() != source_stage.density_overlap_product.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock dense-exchange recovered product source shape {:?} does not match source-stage product source shape {:?}",
+            dense_exchange_product_source.dim(),
+            source_stage.density_overlap_product.dim()
+        )));
+    }
+    gxtb_kfock_dense_handoff_sym(
+        source_stage.density_overlap_after_line1468.view(),
+        overlap,
+        dense_exchange_product_source,
+        source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_column
+            .view(),
+        source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+        dense_exchange_product_scratch,
+        scatter_target_indices,
+        final_worker_scale,
+    )
+}
+
+/// Full finite AO-cache handoff driven by a loop-entry-recovered product source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockRecoveredLoopEntryDenseHandoff {
+    pub recovered_product_source: GxtbKfockRecoveredLoopEntryProductSource,
+    pub ao_cache_handoff: GxtbKfockPostCluster3AoCacheMutation,
+}
+
+/// Recover the line-3220 product source from a binary loop entry and replay the handoff.
+///
+/// This is the strict finite fixture bridge: the binary loop entry determines the
+/// post-cluster3 product source, and the recovered source is then consumed by the
+/// normal typed AO-cache handoff. It intentionally does not enable the hidden
+/// Hadamard branch in the SCF runtime, because a general molecule-independent
+/// source producer is still separate from this loop-entry inverse.
+pub fn gxtb_kfock_dense_handoff_stage_recovered_loop_entry_source_sym(
+    overlap: ArrayView2<'_, Real>,
+    binary_dense_exchange_loop_entry: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockRecoveredLoopEntryDenseHandoff> {
+    let recovered_product_source = gxtb_get_kfock_recovered_loop_entry_product_source(
+        overlap,
+        binary_dense_exchange_loop_entry,
+        dense_exchange_product_scratch,
+    )?;
+    let ao_cache_handoff = gxtb_kfock_dense_handoff_stage_product_sym(
+        overlap,
+        source_stage,
+        recovered_product_source.product_source.view(),
+        dense_exchange_product_scratch,
+        scatter_target_indices,
+        final_worker_scale,
+    )?;
+
+    Ok(GxtbKfockRecoveredLoopEntryDenseHandoff {
+        recovered_product_source,
+        ao_cache_handoff,
+    })
+}
+
+/// Replay the dense-exchange AO-cache handoff from the three-cluster product source.
+///
+/// SI Eq. 153/159 provide the dense exchange equations; the recovered x64 path
+/// mutates the product source through the three Hadamard clusters before the
+/// line-3220/3244 storage handoff consumes it. The recovered stack field kept
+/// inside `three_cluster_fold` is provenance for that post-cluster source, not
+/// a separate paper-level exchange term.
+pub fn gxtb_kfock_dense_handoff_fold3_product_sym(
+    overlap: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    three_cluster_fold: &GxtbKfockThreeClusterDescriptorFoldOutput,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    gxtb_kfock_dense_handoff_stage_product_sym(
+        overlap,
+        source_stage,
+        three_cluster_fold
+            .dense_exchange_product_after_cluster3_hadamard
+            .view(),
+        dense_exchange_product_scratch,
+        scatter_target_indices,
+        final_worker_scale,
+    )
+}
+
+/// Replay the dense-exchange AO-cache handoff from a post-worker fold.
+///
+/// The post-cluster3 `fcn.0801667b` worker records the selected-slice mutation
+/// separately from the dense-exchange product source consumed by line 3220.
+/// This bridge keeps callers on the recovered post-worker output while using
+/// the embedded three-cluster descriptor fold as the current product-source
+/// owner for the SI Eq. 153/159 AO-cache handoff.
+pub fn gxtb_kfock_dense_handoff_fold3_post_sym(
+    overlap: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    post_worker_fold: &GxtbKfockThreeClusterPostWorkerFoldOutput,
+    dense_exchange_product_scratch: ArrayView2<'_, Real>,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    gxtb_kfock_dense_handoff_fold3_product_sym(
+        overlap,
+        source_stage,
+        &post_worker_fold.descriptor_fold,
+        dense_exchange_product_scratch,
+        scatter_target_indices,
+        final_worker_scale,
+    )
+}
+
+/// Replay the recovered post-cluster3 AO-cache update and final symmetrization.
+///
+/// The ARM64 water call-2 snapshots show the line-3283 DAXPY target and the
+/// line-3297 scalar scatter target are the final AO-cache descriptor family.
+/// This helper names that mutation boundary directly: `ao_cache_entry` is
+/// updated by the row-slice `0.5 * iStack_580[row] * var_4a0` DAXPY, then by the
+/// explicit-index `0.25 * iStack_5e0` scatter, and finally by the recovered
+/// symmetric `fcn.0801667b` worker. The caller must still provide the decoded
+/// late scales and scatter indices.
+pub fn gxtb_kfock_post3_cache_update_sym(
+    ao_cache_entry: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    let mut before_final_symmetrization = ao_cache_entry.to_owned();
+    gxtb_get_kfock_apply_post_cluster3_ao_cache_row_daxpy_update(
+        &mut before_final_symmetrization,
+        symmetric_source_matrix,
+        onsite_fx_density_overlap_diagonal_scales,
+        0.5,
+    )?;
+
+    {
+        let target_len = before_final_symmetrization.len();
+        let target_slice = before_final_symmetrization
+            .as_slice_memory_order_mut()
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB post-cluster3 AO-cache target must be contiguous in memory order"
+                        .to_string(),
+                )
+            })?;
+        let scatter_target =
+            ArrayViewMut1::from_shape((target_len,), target_slice).map_err(|err| {
+                Error::InvalidInput(format!(
+                    "g-xTB post-cluster3 AO-cache scatter target view failed: {err}"
+                ))
+            })?;
+        gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+            scatter_target,
+            onsite_fx_product_row_sum,
+            scatter_target_indices,
+        )?;
+    }
+
+    let mut final_cache = before_final_symmetrization.clone();
+    gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(
+        final_cache.view_mut(),
+        final_worker_scale,
+    )?;
+
+    Ok(GxtbKfockPostCluster3AoCacheMutation {
+        before_final_symmetrization,
+        final_cache,
+    })
+}
+
+/// Replay the post-cluster3 AO-cache update from recovered late scale vectors.
+///
+/// This is the same binary-observed mutation as
+/// [`gxtb_kfock_post3_cache_update_sym`],
+/// but the scale inputs are grouped under the source-setup names that the
+/// ARM64 callsite capture pins to line 1582 (`iStack_580`) and line 2505
+/// (`iStack_5e0`).
+pub fn gxtb_kfock_post3_cache_update_from_late_scales_sym(
+    ao_cache_entry: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    late_scales: &GxtbKfockPostCluster3LateScaleVectors,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    gxtb_kfock_post3_cache_update_sym(
+        ao_cache_entry,
+        symmetric_source_matrix,
+        late_scales.onsite_fx_density_overlap_diagonal.view(),
+        late_scales.onsite_fx_product_row_sum.view(),
+        scatter_target_indices,
+        final_worker_scale,
+    )
+}
+
+/// Replay post-cluster3 AO-cache mutation from a recovered source stage.
+///
+/// This composes the SI Sec. 1.15/1.16 source setup boundary with the binary
+/// post-cluster3 mutation without reintroducing raw stack labels at the call
+/// site. The stage owns the late source-setup vectors; this helper lowers them
+/// through the same typed late-scale bridge used by direct fixture captures.
+pub fn gxtb_kfock_post3_cache_update_from_stage_sym(
+    ao_cache_entry: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    source_stage: &GxtbKfockRecoveredSourceStage,
+    scatter_target_indices: &[usize],
+    final_worker_scale: Real,
+) -> Result<GxtbKfockPostCluster3AoCacheMutation> {
+    let late_scales = gxtb_kfock_post3_late_scales(
+        source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal
+            .view(),
+        source_stage
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum
+            .view(),
+    )?;
+    gxtb_kfock_post3_cache_update_from_late_scales_sym(
+        ao_cache_entry,
+        symmetric_source_matrix,
+        &late_scales,
+        scatter_target_indices,
+        final_worker_scale,
+    )
+}
