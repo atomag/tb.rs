@@ -175,17 +175,17 @@ pub struct GxtbInactiveExchangeTerm {
 const GXTB_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 1] = [GxtbInactiveExchangeTerm {
     name: "recovered get_kfock Hadamard clusters",
     scale: GXTB_KFOCK_HADAMARD_GATE,
-    reason: "the x64 helper clusters and descriptor fan-in are ported, and the finite line-3220 loop-entry product source is fixture-recovered, but runtime activation is still blocked by the general post-cluster3 source-producer and onsite-RI/BO alias closure",
+    reason: "the x64 helper clusters, finite source stage, and post-cluster3 AO-cache mutation are ported, and one onsite-FX x6 source tensor is fixture-recovered, but default runtime activation is still blocked by the general post-cluster3 source-producer and onsite-RI/BO alias closure",
 }];
+const GXTB_NO_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 0] = [];
 
 impl GxtbExchangeTermWeights {
     /// Default finite-runtime weights for SI Secs. 1.15-1.16 exchange.
     ///
     /// MFX and OFX are active because their paper equations and source tables
     /// are wired. The recovered `get_kfock` Hadamard clusters remain multiplied
-    /// by `0.0`: the finite line-3220 loop-entry product source can be recovered
-    /// from a binary fixture, but the general source producer is not yet a
-    /// runtime-independent formula.
+    /// by `0.0`: one binary fixture now verifies the runtime/cache chain, but
+    /// the general source producer is not yet a runtime-independent formula.
     pub fn binary_parity_defaults() -> Self {
         Self {
             mfx: 1.0,
@@ -194,7 +194,7 @@ impl GxtbExchangeTermWeights {
         }
     }
 
-    fn validate(self) -> Result<()> {
+    fn validate(self, has_recovered_kfock_runtime: bool) -> Result<()> {
         for (name, value) in [
             ("MFX", self.mfx),
             ("OFX", self.ofx),
@@ -209,9 +209,9 @@ impl GxtbExchangeTermWeights {
                 )));
             }
         }
-        if self.recovered_kfock_hadamard != 0.0 {
+        if self.recovered_kfock_hadamard != 0.0 && !has_recovered_kfock_runtime {
             return Err(Error::InvalidInput(format!(
-                "g-xTB recovered get_kfock Hadamard exchange cannot be enabled before source producers are wired; got scale {}",
+                "g-xTB recovered get_kfock Hadamard exchange needs recovered runtime state; got scale {}",
                 self.recovered_kfock_hadamard
             )));
         }
@@ -230,6 +230,7 @@ impl GxtbExchangeTermWeights {
 pub struct GxtbMfxOfxDenseFock {
     mfx: GxtbMfxDenseFock,
     ofx: GxtbOfxDenseFock,
+    kfock: Option<GxtbKfockDenseFock>,
     term_weights: GxtbExchangeTermWeights,
 }
 
@@ -243,7 +244,25 @@ impl GxtbMfxOfxDenseFock {
         ofx: GxtbOfxDenseFock,
         term_weights: GxtbExchangeTermWeights,
     ) -> Result<Self> {
-        term_weights.validate()?;
+        Self::with_optional_kfock(mfx, ofx, None, term_weights)
+    }
+
+    pub fn with_recovered_kfock_runtime(
+        mfx: GxtbMfxDenseFock,
+        ofx: GxtbOfxDenseFock,
+        kfock: GxtbKfockDenseFock,
+        term_weights: GxtbExchangeTermWeights,
+    ) -> Result<Self> {
+        Self::with_optional_kfock(mfx, ofx, Some(kfock), term_weights)
+    }
+
+    fn with_optional_kfock(
+        mfx: GxtbMfxDenseFock,
+        ofx: GxtbOfxDenseFock,
+        kfock: Option<GxtbKfockDenseFock>,
+        term_weights: GxtbExchangeTermWeights,
+    ) -> Result<Self> {
+        term_weights.validate(kfock.is_some())?;
         let mfx_nao = mfx.gamma().nrows();
         let ofx_nao = ofx.lambda().nrows();
         if mfx_nao != ofx_nao {
@@ -254,6 +273,7 @@ impl GxtbMfxOfxDenseFock {
         Ok(Self {
             mfx,
             ofx,
+            kfock,
             term_weights,
         })
     }
@@ -323,8 +343,11 @@ impl GxtbMfxOfxDenseFock {
         };
         let e_mfx = self.mfx.energy(input)?;
         let e_ofx = self.ofx.energy(input)?;
-        let e_recovered =
-            inactive_recovered_kfock_hadamard_energy(self.term_weights.recovered_kfock_hadamard)?;
+        let e_recovered = recovered_kfock_hadamard_energy(
+            self.kfock.as_mut(),
+            input,
+            self.term_weights.recovered_kfock_hadamard,
+        )?;
         let total = self.term_weights.mfx * e_mfx
             + self.term_weights.ofx * e_ofx
             + self.term_weights.recovered_kfock_hadamard * e_recovered;
@@ -343,7 +366,11 @@ impl GxtbMfxOfxDenseFock {
     /// complete enough to enable without breaking parity. Keeping the term visible here
     /// makes the `0.0 * term` policy inspectable at runtime.
     pub fn inactive_exchange_terms(&self) -> &'static [GxtbInactiveExchangeTerm] {
-        &GXTB_INACTIVE_EXCHANGE_TERMS
+        if self.kfock.is_some() && self.term_weights.recovered_kfock_hadamard != 0.0 {
+            &GXTB_NO_INACTIVE_EXCHANGE_TERMS
+        } else {
+            &GXTB_INACTIVE_EXCHANGE_TERMS
+        }
     }
 }
 
@@ -351,7 +378,10 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
     fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<Real>]) -> Result<()> {
         add_scaled_dense_fock_contribution(&mut self.mfx, input, fock, self.term_weights.mfx)?;
         add_scaled_dense_fock_contribution(&mut self.ofx, input, fock, self.term_weights.ofx)?;
-        add_inactive_recovered_kfock_hadamard_contribution(
+        add_scaled_recovered_kfock_hadamard_contribution(
+            self.kfock.as_mut(),
+            input,
+            fock,
             self.term_weights.recovered_kfock_hadamard,
         )?;
         Ok(())
@@ -360,8 +390,11 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
     fn energy(&mut self, input: DenseFockInput<'_>) -> Result<Real> {
         let e_mfx = self.mfx.energy(input)?;
         let e_ofx = self.ofx.energy(input)?;
-        let e_recovered =
-            inactive_recovered_kfock_hadamard_energy(self.term_weights.recovered_kfock_hadamard)?;
+        let e_recovered = recovered_kfock_hadamard_energy(
+            self.kfock.as_mut(),
+            input,
+            self.term_weights.recovered_kfock_hadamard,
+        )?;
         let total = self.term_weights.mfx * e_mfx
             + self.term_weights.ofx * e_ofx
             + self.term_weights.recovered_kfock_hadamard * e_recovered;
@@ -381,19 +414,37 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
     }
 }
 
-fn add_inactive_recovered_kfock_hadamard_contribution(scale: Real) -> Result<()> {
+fn add_scaled_recovered_kfock_hadamard_contribution(
+    kfock: Option<&mut GxtbKfockDenseFock>,
+    input: DenseFockInput<'_>,
+    fock: &mut [Array2<Real>],
+    scale: Real,
+) -> Result<()> {
     if scale == 0.0 {
         Ok(())
+    } else if let Some(kfock) = kfock {
+        add_scaled_dense_fock_contribution(kfock, input, fock, scale)
     } else {
         Err(Error::InvalidInput(format!(
-            "g-xTB recovered get_kfock Hadamard exchange cannot be enabled before source producers are wired; got scale {scale}"
+            "g-xTB recovered get_kfock Hadamard exchange needs recovered runtime state; got scale {scale}"
         )))
     }
 }
 
-fn inactive_recovered_kfock_hadamard_energy(scale: Real) -> Result<Real> {
-    add_inactive_recovered_kfock_hadamard_contribution(scale)?;
-    Ok(0.0)
+fn recovered_kfock_hadamard_energy(
+    kfock: Option<&mut GxtbKfockDenseFock>,
+    input: DenseFockInput<'_>,
+    scale: Real,
+) -> Result<Real> {
+    if scale == 0.0 {
+        Ok(0.0)
+    } else if let Some(kfock) = kfock {
+        kfock.energy(input)
+    } else {
+        Err(Error::InvalidInput(format!(
+            "g-xTB recovered get_kfock Hadamard exchange needs recovered runtime state; got scale {scale}"
+        )))
+    }
 }
 
 fn add_scaled_dense_fock_contribution(
