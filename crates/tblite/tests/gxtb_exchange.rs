@@ -134,6 +134,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_kfock_fold3_post_matrices_x64, gxtb_kfock_fold3_post_x64,
     gxtb_kfock_general_source_producer_source_family,
     gxtb_kfock_global_upstream_element_shell_source_producer_product_source,
+    gxtb_kfock_global_upstream_element_shell_source_producer_rules,
+    gxtb_kfock_global_upstream_source_producer_descriptor_contract,
     gxtb_kfock_hadamard_add_aliases, gxtb_kfock_hadamard_add_aliases_labeled_scales,
     gxtb_kfock_hadamard_add_aliases_scaled, gxtb_kfock_hadamard_add_complete,
     gxtb_kfock_hadamard_sources_complete, gxtb_kfock_observed_bo_onsite_from_sources,
@@ -173,7 +175,7 @@ use tblite::xtb::gxtb_exchange::{
     mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density, ofx_fock_from_dual_density,
     GxtbExchangeFockSourceRoutine, GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
     GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput, GxtbKfockCluster1ScaleFields,
-    GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster,
+    GxtbKfockGlobalSourceProducerPlane, GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster,
     GxtbKfockHadamardCluster2SourceDescriptorInput, GxtbKfockHadamardCluster3SourceDescriptorInput,
     GxtbKfockHadamardClusterKind, GxtbKfockHadamardClusterScaleSet,
     GxtbKfockHadamardCompleteSourceInputs, GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp,
@@ -3964,6 +3966,54 @@ fn exchange_fock_source_spans_track_x64_fock_f90_metadata() {
     assert!(
         gbocorr.si_context.contains("bond-order correction damping"),
         "get_gbocorr_0d should keep the BO correction damping role explicit"
+    );
+}
+
+#[test]
+fn kfock_global_source_producer_rules_track_x64_descriptor_source_contract() {
+    let contract = gxtb_kfock_global_upstream_source_producer_descriptor_contract();
+    assert_eq!(contract.binary_path, "ref/xtb-gxtb/gxtb_x64/bin/xtb");
+    assert_eq!(
+        contract.binary_build_id,
+        "15e0fb5348c1333ef6ec3bcbf45c344861cacbec"
+    );
+    assert_eq!(contract.archive_member, "src_tblite_exchange_fock.f90.o");
+    assert_eq!(
+        contract.source_path,
+        "../subprojects/tblite/src/tblite/exchange/fock.f90"
+    );
+    assert_eq!(
+        contract.optimized_symbol,
+        "tblite_exchange_fock_mp_get_kfock_.a"
+    );
+    assert_eq!(contract.optimized_entry_address_hex, "0x1bc0570");
+    assert_eq!(contract.optimized_object_offset_hex, "0x9a30");
+    assert_eq!(
+        contract.trace_source_line_spans,
+        &[(214, 214), (285, 327), (387, 399)]
+    );
+    assert_eq!(contract.source_producer_source_line_span, (387, 399));
+    assert_eq!(
+        contract.producer_planes,
+        &[
+            GxtbKfockGlobalSourceProducerPlane::DensityOverlapProduct,
+            GxtbKfockGlobalSourceProducerPlane::HalfOverlapDensityOverlapProduct,
+            GxtbKfockGlobalSourceProducerPlane::Density,
+        ]
+    );
+    assert!(
+        contract.si_context.contains("SI Eq. 153/159"),
+        "source-producer contract should stay tied to the dense exchange equations"
+    );
+
+    let rules = gxtb_kfock_global_upstream_element_shell_source_producer_rules();
+    assert_eq!(rules.len(), 14);
+    assert!(
+        rules.iter().all(|rule| rule.evidence.contains("x64 trace")
+            && rule.evidence.contains("src_tblite_exchange_fock.f90.o")
+            && rule.evidence.contains("get_kfock_.a@0x9a30")
+            && rule.evidence.contains("fock.f90:387-399")),
+        "decoded source-producer rules should cite the x64 descriptor/source trace"
     );
 }
 

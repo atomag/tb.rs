@@ -982,6 +982,18 @@ Current literal guard:
   inspection with `PTRACE_GETREGS`, so this entry is static decompile evidence
   rather than a live dump of the pre-line-3220 payload.
 - current slice:
+  `gxtb_kfock_global_upstream_source_producer_descriptor_contract` now pins the
+  decoded H/O source-family producer to the x64 g-xTB binary itself:
+  `ref/xtb-gxtb/gxtb_x64/bin/xtb` has BuildID
+  `15e0fb5348c1333ef6ec3bcbf45c344861cacbec`, and the matching archive member
+  `src_tblite_exchange_fock.f90.o` carries `.trace` metadata for
+  `../subprojects/tblite/src/tblite/exchange/fock.f90`. The contract records
+  `get_kfock_.a` at linked address `0x1bc0570` / object offset `0x9a30`, trace
+  spans `214`, `285-327`, `387-399`, and the producer planes `P*S`,
+  `0.5*S*P*S`, and `P`. The decoded H/O coefficients still come from the water
+  loop-entry parity fit, but each rule now cites this x64 descriptor/source
+  anchor instead of only saying "water call2 decoded".
+- current slice:
   `gxtb_get_kfock_apply_dense_exchange_ao_cache_handoff_from_recovered_source_stage_with_product_source_and_final_symmetrization`
   is the insertion boundary for the still-unrecovered product-source producer
   upstream of line 3220. It reuses the source-stage workspace plus late
