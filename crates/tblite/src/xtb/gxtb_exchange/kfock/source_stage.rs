@@ -917,6 +917,48 @@ pub fn gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
     gxtb_kfock_shell_sources_from_density_overlap(density_spin_slice, overlap)
 }
 
+/// Owned density/overlap source closure for recovered Hadamard alias groups.
+///
+/// The x64 finite branch aliases BO, onsite-FX, and onsite-RI helper sources
+/// through the same three density/overlap source families used by the shell
+/// helper callsites: cluster 1 consumes `P*S`, cluster 2 consumes
+/// `0.5*S*P*S`, and cluster 3 consumes `P`. This wrapper owns those matrices
+/// so callers can build `GxtbKfockHadamardAliasInputs` without borrowing
+/// transient source-family temporaries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockHadamardAliasClosure {
+    pub source_matrices: GxtbKfockHadamardCallsiteSourceMatrices,
+}
+
+impl GxtbKfockHadamardAliasClosure {
+    /// Borrow the owned source-family matrices as recovered alias inputs.
+    pub fn as_alias_inputs(&self) -> GxtbKfockHadamardAliasInputs<'_> {
+        GxtbKfockHadamardAliasInputs {
+            density_overlap_source_matrix: Some(
+                self.source_matrices.cluster1_density_overlap.view(),
+            ),
+            cluster2_current_exchange_source: Some(
+                self.source_matrices
+                    .cluster2_overlap_density_overlap
+                    .view(),
+            ),
+            cluster3_current_density_source: Some(self.source_matrices.cluster3_density.view()),
+        }
+    }
+}
+
+/// Build recovered Hadamard alias inputs directly from density and overlap.
+pub fn gxtb_get_kfock_hadamard_alias_closure_from_density_overlap(
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockHadamardAliasClosure> {
+    let source_matrices = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+        density_spin_slice,
+        overlap,
+    )?;
+    Ok(GxtbKfockHadamardAliasClosure { source_matrices })
+}
+
 /// Apply the cluster-1 atom BO-correction Hadamard update from density/overlap.
 ///
 /// This wires the paper/source-level pieces already recovered for finite

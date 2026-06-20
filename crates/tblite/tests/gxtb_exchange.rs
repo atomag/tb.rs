@@ -48,6 +48,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_density_overlap_product_source,
     gxtb_get_kfock_density_overlap_product_source_from_factor_descriptor,
     gxtb_get_kfock_descriptor_square_prefix_view,
+    gxtb_get_kfock_hadamard_alias_closure_from_density_overlap,
     gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage,
     gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap,
     gxtb_get_kfock_hadamard_cluster2_current_exchange_source_view,
@@ -116,8 +117,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_kfock_dense_handoff_density_overlap_s_callsite_x64_sym,
     gxtb_kfock_dense_handoff_fold3_post_sym, gxtb_kfock_dense_handoff_fold3_product_sym,
     gxtb_kfock_dense_handoff_stage_product_sym, gxtb_kfock_dense_handoff_stage_sym,
-    gxtb_kfock_dense_handoff_sym, gxtb_kfock_dense_loop_entry_stage, gxtb_kfock_fold3,
-    gxtb_kfock_fold3_caches, gxtb_kfock_fold3_complete, gxtb_kfock_fold3_density_overlap_factor,
+    gxtb_kfock_dense_handoff_sym, gxtb_kfock_dense_loop_entry_global_source_producer_sym,
+    gxtb_kfock_dense_loop_entry_stage, gxtb_kfock_fold3, gxtb_kfock_fold3_caches,
+    gxtb_kfock_fold3_complete, gxtb_kfock_fold3_density_overlap_factor,
     gxtb_kfock_fold3_density_overlap_s, gxtb_kfock_fold3_density_overlap_s_callsite,
     gxtb_kfock_fold3_density_overlap_s_complete, gxtb_kfock_fold3_matrices,
     gxtb_kfock_fold3_matrices_complete, gxtb_kfock_fold3_post, gxtb_kfock_fold3_post_caches,
@@ -13128,6 +13130,54 @@ fn kfock_global_upstream_source_producer_recovers_more_of_water_loop_entry() {
 }
 
 #[test]
+fn kfock_global_upstream_source_producer_feeds_post_cluster3_loop_entry() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let nao = fixture.nao;
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "binary get_kfock density");
+    let overlap = matrix_from_rows(&fixture.overlap, "binary get_kfock overlap");
+    let loop_entry = matrix_from_rows(
+        &fixture
+            .cache_scan
+            .post_cluster3_loop_snapshots
+            .as_deref()
+            .expect("curated fixture should preserve post-cluster3 loop snapshots")[0]
+            .ao_fock_cache_delta,
+        "binary post-cluster3 loop-entry AO cache",
+    );
+    let onecenter_shell_tensor =
+        onecenter_shell_tensor_from_current_source_candidate(&fixture, &basis);
+    let source_stage = gxtb_kfock_stage_density_overlap_s_onecenter(
+        density.view(),
+        overlap.view(),
+        Array2::<Real>::zeros((nao, nao)).view(),
+        1,
+        &basis,
+        onecenter_shell_tensor.view(),
+    )
+    .expect("build recovered one-center source stage");
+
+    let actual = gxtb_kfock_dense_loop_entry_global_source_producer_sym(
+        &structure,
+        &basis,
+        density.view(),
+        overlap.view(),
+        &source_stage,
+        Array2::<Real>::zeros((nao, nao)).view(),
+    )
+    .expect("decoded global source producer should feed the post-cluster3 loop-entry handoff");
+
+    assert_matrix_close(
+        actual.view(),
+        loop_entry.view(),
+        5.0e-12,
+        "decoded global source producer through post-cluster3 loop-entry handoff",
+    );
+}
+
+#[test]
 fn kfock_product_source_residual_accepts_three_cluster_hadamard_fold() {
     let overlap = array![[1.4, 0.2], [9.0, 1.1]];
     let required_product_source = array![[2.0, -0.5], [1.2, 0.7]];
@@ -17857,6 +17907,187 @@ fn kfock_hadamard_alias_sequence_applies_recovered_cluster_order() {
             &format!("alias-driven recovered cluster sequence F({row},{col})"),
         );
     }
+}
+
+#[test]
+fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        0.03 + 0.017 * row as Real - 0.011 * col as Real
+    });
+    let overlap = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
+        if row == col {
+            1.0
+        } else {
+            0.04 + 0.003 * (row + col) as Real
+        }
+    });
+    let closure =
+        gxtb_get_kfock_hadamard_alias_closure_from_density_overlap(density.view(), overlap.view())
+            .expect("build density/overlap-owned Hadamard alias closure");
+    let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+        density.view(),
+        overlap.view(),
+    )
+    .expect("build expected callsite source matrices");
+
+    let alias_inputs = closure.as_alias_inputs();
+    assert_matrix_close(
+        alias_inputs
+            .density_overlap_source_matrix
+            .expect("cluster1 alias source"),
+        callsite_sources.cluster1_density_overlap.view(),
+        0.0,
+        "cluster1 BO/onsite alias closure source",
+    );
+    assert_matrix_close(
+        alias_inputs
+            .cluster2_current_exchange_source
+            .expect("cluster2 alias source"),
+        callsite_sources.cluster2_overlap_density_overlap.view(),
+        0.0,
+        "cluster2 onsite alias closure source",
+    );
+    assert_matrix_close(
+        alias_inputs
+            .cluster3_current_density_source
+            .expect("cluster3 alias source"),
+        callsite_sources.cluster3_density.view(),
+        0.0,
+        "cluster3 onsite alias closure source",
+    );
+
+    let shell_scale = Array2::from_shape_fn((basis.nsh, basis.nsh), |(row_shell, col_shell)| {
+        0.03 + (row_shell * 2 + col_shell) as Real
+    });
+    let atom_scale = Array2::from_shape_fn(
+        (structure.natoms, structure.natoms),
+        |(row_atom, col_atom)| -0.02 + (row_atom * 3 + col_atom) as Real,
+    );
+    let mut fx_tensor = Array4::zeros((2, 2, structure.natoms, structure.natoms));
+    let mut ri_tensor = Array4::zeros((2, 2, structure.natoms, structure.natoms));
+    for atom_a in 0..structure.natoms {
+        for local_a in 0..basis.nsh_at[atom_a] {
+            for atom_b in 0..structure.natoms {
+                for local_b in 0..basis.nsh_at[atom_b] {
+                    fx_tensor[[local_b, local_a, atom_b, atom_a]] = 0.11
+                        + (10 * atom_b) as Real
+                        + atom_a as Real
+                        + 0.1 * local_b as Real
+                        + 0.01 * local_a as Real;
+                    ri_tensor[[local_b, local_a, atom_b, atom_a]] = -0.13
+                        + (20 * atom_b) as Real
+                        + atom_a as Real
+                        + 0.2 * local_b as Real
+                        + 0.02 * local_a as Real;
+                }
+            }
+        }
+    }
+    let scales = GxtbKfockHadamardScaleInputs {
+        shell_scale: shell_scale.view(),
+        atom_scale: atom_scale.view(),
+        onsite_fx_tensor: fx_tensor.view(),
+        onsite_ri_tensor: ri_tensor.view(),
+        shell_prefactor: 0.17,
+        atom_prefactor: -0.19,
+        onsite_fx_prefactor: 0.23,
+        onsite_ri_prefactor: -0.29,
+    };
+
+    let mut actual = Array2::zeros((basis.nao, basis.nao));
+    gxtb_kfock_hadamard_add_aliases(&mut actual, &basis, alias_inputs, &scales)
+        .expect("apply density/overlap-owned alias closure");
+
+    let mut expected = Array2::zeros((basis.nao, basis.nao));
+    gxtb_shell_hadamard_add(
+        &mut expected,
+        callsite_sources.cluster1_density_overlap.view(),
+        &basis,
+        shell_scale.view(),
+        0.17,
+    )
+    .unwrap();
+    gxtb_atom_hadamard_add(
+        &mut expected,
+        callsite_sources.cluster1_density_overlap.view(),
+        &basis,
+        atom_scale.view(),
+        -0.19,
+    )
+    .unwrap();
+    gxtb_onsite_fx_tensor_hadamard_add(
+        &mut expected,
+        callsite_sources.cluster1_density_overlap.view(),
+        &basis,
+        fx_tensor.view(),
+        0.23,
+    )
+    .unwrap();
+    gxtb_onsite_ri_tensor_hadamard_add(
+        &mut expected,
+        callsite_sources.cluster1_density_overlap.view(),
+        &basis,
+        ri_tensor.view(),
+        -0.29,
+    )
+    .unwrap();
+    gxtb_onsite_fx_tensor_hadamard_add(
+        &mut expected,
+        callsite_sources.cluster2_overlap_density_overlap.view(),
+        &basis,
+        fx_tensor.view(),
+        0.23,
+    )
+    .unwrap();
+    gxtb_onsite_ri_tensor_hadamard_add(
+        &mut expected,
+        callsite_sources.cluster2_overlap_density_overlap.view(),
+        &basis,
+        ri_tensor.view(),
+        -0.29,
+    )
+    .unwrap();
+    gxtb_shell_hadamard_add(
+        &mut expected,
+        callsite_sources.cluster2_overlap_density_overlap.view(),
+        &basis,
+        shell_scale.view(),
+        0.17,
+    )
+    .unwrap();
+    gxtb_shell_hadamard_add(
+        &mut expected,
+        callsite_sources.cluster3_density.view(),
+        &basis,
+        shell_scale.view(),
+        0.17,
+    )
+    .unwrap();
+    gxtb_onsite_fx_tensor_hadamard_add(
+        &mut expected,
+        callsite_sources.cluster3_density.view(),
+        &basis,
+        fx_tensor.view(),
+        0.23,
+    )
+    .unwrap();
+    gxtb_onsite_ri_tensor_hadamard_add(
+        &mut expected,
+        callsite_sources.cluster3_density.view(),
+        &basis,
+        ri_tensor.view(),
+        -0.29,
+    )
+    .unwrap();
+
+    assert_matrix_close(
+        actual.view(),
+        expected.view(),
+        1.0e-10,
+        "density/overlap-owned Hadamard alias closure",
+    );
 }
 
 #[test]
