@@ -811,6 +811,104 @@ pub fn gxtb_mfx_ao_gamma_from_tables(
     Ok(gamma)
 }
 
+/// Build an AO-expanded periodic-image `gamma^MFX` matrix.
+///
+/// The finite helper evaluates one interatomic distance for each atom pair.  This
+/// PBC helper sums the same SI Eq. 149 kernel over caller-provided Cartesian
+/// translations.  A single zero translation is therefore exactly parity with the
+/// finite helper, while non-zero translations exercise the image-source path
+/// needed by PBC `get_kfock` tests.
+pub fn gxtb_mfx_ao_gamma_from_tables_periodic_images(
+    structure: &Structure,
+    basis: &BasisSet,
+    reference_distances: ArrayView2<'_, Real>,
+    parameters: GxtbMfxKernelParameters,
+    translations: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    parameters.validate()?;
+    validate_gxtb_mfx_gamma_inputs(structure, basis, reference_distances)?;
+    if translations.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB periodic MFX gamma translations must have shape nimg x 3, got {:?}",
+            translations.dim()
+        )));
+    }
+    if translations.nrows() == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB periodic MFX gamma needs at least one translation".to_string(),
+        ));
+    }
+    for ((itrans, axis), &value) in translations.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB periodic MFX gamma translation ({itrans},{axis}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    let mut shell_hubbard = Vec::with_capacity(basis.nsh);
+    let mut average_exponent = Vec::with_capacity(basis.nsh);
+    for ish in 0..basis.nsh {
+        let iat = basis.sh2at[ish];
+        let local_shell = ish - basis.ish_at[iat];
+        let z = structure.elements[iat].atomic_number() as usize;
+        let shell_u = gxtb_mfx_shell_hardness(z, local_shell).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB periodic MFX has no shell Hubbard parameter for atomic number {z} shell {local_shell}"
+            ))
+        })?;
+        let shell_xi = gxtb_mfx_average_exponent(z, local_shell).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB periodic MFX has no averaging exponent for atomic number {z} shell {local_shell}"
+            ))
+        })?;
+        shell_hubbard.push(shell_u);
+        average_exponent.push(shell_xi);
+    }
+
+    let mut gamma = Array2::zeros((basis.nao, basis.nao));
+    for ish in 0..basis.nsh {
+        let iat = basis.sh2at[ish];
+        let iao_start = basis.iao_sh[ish];
+        let iao_end = iao_start + basis.nao_sh[ish];
+        let ri = structure.positions[iat];
+        for jsh in 0..basis.nsh {
+            let jat = basis.sh2at[jsh];
+            let jao_start = basis.iao_sh[jsh];
+            let jao_end = jao_start + basis.nao_sh[jsh];
+            let rj = structure.positions[jat];
+            let xi = mfx_pair_average_exponent(average_exponent[ish], average_exponent[jsh])?;
+            let mut value = 0.0;
+            for itrans in 0..translations.nrows() {
+                let dx = ri.x - (rj.x + translations[[itrans, 0]]);
+                let dy = ri.y - (rj.y + translations[[itrans, 1]]);
+                let dz = ri.z - (rj.z + translations[[itrans, 2]]);
+                let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+                if !distance.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB periodic MFX atom-pair/image distance ({iat},{jat},{itrans}) is not finite"
+                    )));
+                }
+                value += mfx_screened_gamma(
+                    distance,
+                    reference_distances[[iat, jat]],
+                    shell_hubbard[ish],
+                    shell_hubbard[jsh],
+                    xi,
+                    parameters,
+                )?;
+            }
+            for iao in iao_start..iao_end {
+                for jao in jao_start..jao_end {
+                    gamma[[iao, jao]] = value;
+                }
+            }
+        }
+    }
+
+    Ok(gamma)
+}
+
 /// Build the range-separated Mulliken Fock-exchange matrix from SI Eq. 153.
 ///
 /// `gamma` is the AO-resolved `gamma^MFX` kernel after shell/atom parameters

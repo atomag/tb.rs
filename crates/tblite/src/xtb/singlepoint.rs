@@ -11,13 +11,19 @@ use crate::coulomb::shell::shell_coulomb_gradient_sigma_into_with_cache_and_scra
 use crate::error::{Error, Result};
 use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
 use crate::repulsion::r#type::RepulsionType;
+use crate::scf::dense_fock::DenseFockInput;
 use crate::scf::driver::run_prepared_coulomb_scf;
-use crate::scf::fock::build_final_fock_matrices_from_scratch_integrals_cached;
+use crate::scf::fock::{
+    build_final_fock_matrices_from_scratch_integrals_cached,
+    build_restricted_fock_upper_from_scratch_integrals_cached,
+    build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch,
+};
 use crate::scf::guess::reference_electron_count;
 use crate::scf::potential::{
     finalize_scf_potential_from_scratch, FinalizedScfPotential, Potential, ScfPotentialScratch,
 };
-use crate::scf::runtime::PreparedSinglepointScfState;
+use crate::scf::runtime::{PreparedSinglepointScfState, ScfScratch};
+use crate::scf::scc_potential::update_scc_potential_for_fock;
 use crate::scf::types::{InitialGuess, MixerSettings, ScfProgressCallback};
 use crate::scf::ScfEigensolver;
 use crate::wavefunction::Wavefunction;
@@ -97,6 +103,160 @@ pub fn xtb_singlepoint_with_electronic_matrices(
     let matrices = matrices
         .ok_or_else(|| Error::InvalidInput("missing requested electronic matrices".to_string()))?;
     Ok((result, matrices))
+}
+
+/// Build the g-xTB Fock matrices at an already supplied density without
+/// performing an SCF macro-iteration.
+///
+/// This is a parity/recovery boundary for binary restart fixtures. It follows
+/// the same prepared periodic/unrestricted g-xTB component path as the SCF
+/// driver: pre-SCF component preparation, SCC potential construction,
+/// spin-resolved charge/magnetization Fock build, and dense MFX/OFX injection.
+/// The input wavefunction is treated as immutable fixed-density state.
+pub fn xtb_gxtb_fixed_density_electronic_matrices(
+    mol: &Structure,
+    calc: &dyn Calculator,
+    wfn: &Wavefunction,
+    accuracy: AccuracySettings,
+) -> Result<ElectronicMatrices> {
+    let xtb_calc = calc
+        .as_any()
+        .downcast_ref::<XtbCalculator>()
+        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+    if !xtb_calc.h0.is_gxtb() {
+        return Err(Error::InvalidInput(
+            "fixed-density electronic matrices are currently recovered only for g-xTB".to_string(),
+        ));
+    }
+    if !wavefunction_matches_system(wfn, &xtb_calc.basis, mol) {
+        return Err(Error::InvalidInput(
+            "fixed-density wavefunction does not match calculator basis/system".to_string(),
+        ));
+    }
+
+    let mut runtime = SinglepointRuntime::default();
+    prepare_singlepoint_runtime(&mut runtime, mol, xtb_calc, false, accuracy.integral_cutoff)?;
+
+    let mut coulomb_model = xtb_calc.coulomb.clone();
+    if mol.periodic != mctc::io::PeriodicBoundary::None {
+        coulomb_model.enable_periodic(mol, 1.0e-6)?;
+    }
+
+    let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
+    {
+        let (
+            cn,
+            _shell_selfenergy,
+            multipole,
+            third_order,
+            geometry_cache,
+            mut shell_cache,
+            gxtb_aes,
+            mut shell_tb_runtime,
+            gxtb_spin_polarization,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            mut gxtb_model_cache,
+            mut dense_fock,
+            gxtb_dispersion,
+            mut gxtb_dispersion_cache,
+        ) = runtime.scf.borrow_parts();
+
+        let geometry = geometry_cache.ok_or_else(|| {
+            Error::InvalidInput("fixed-density g-xTB Fock build missing geometry cache".to_string())
+        })?;
+        let nspin = wfn.nspin.max(1);
+        let nao = xtb_calc.basis.nao();
+        let mut scratch = ScfScratch::new(mol, &xtb_calc.basis, nao, nspin);
+
+        update_scc_potential_for_fock(
+            &xtb_calc.h0,
+            wfn,
+            mol,
+            &xtb_calc.basis,
+            Some(&coulomb_model),
+            shell_cache.as_deref_mut(),
+            None,
+            gxtb_spin_polarization,
+            gxtb_aes,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            gxtb_model_cache.as_deref_mut(),
+            shell_tb_runtime.as_deref_mut(),
+            cn,
+            third_order,
+            multipole,
+            Some(&xtb_calc.interactions),
+            accuracy.include_stabilizers,
+            gxtb_dispersion,
+            accuracy.external_electric_field,
+            gxtb_dispersion_cache.as_deref_mut(),
+            Some(&mut interaction_cache),
+            &mut scratch,
+        )?;
+
+        let mut fock = (0..nspin)
+            .map(|_| Array2::<Real>::zeros((nao, nao)))
+            .collect::<Vec<_>>();
+        if nspin == 2 {
+            let (up, down) = fock.split_at_mut(1);
+            build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch(
+                &mut up[0],
+                &mut down[0],
+                &geometry.h0_matrix,
+                &geometry.integrals.overlap,
+                &scratch.scc_potential,
+                &xtb_calc.basis,
+                &geometry.integrals,
+                &geometry.sparse_kernel_cache,
+            )?;
+        } else {
+            build_restricted_fock_upper_from_scratch_integrals_cached(
+                &mut fock[0],
+                &geometry.h0_matrix,
+                &geometry.integrals.overlap,
+                &scratch.scc_potential,
+                &xtb_calc.basis,
+                0,
+                1.0,
+                &geometry.integrals,
+                &geometry.sparse_kernel_cache,
+            );
+        }
+
+        if let Some(contribution) = dense_fock.as_mut() {
+            (*contribution).add_fock(
+                DenseFockInput {
+                    structure: mol,
+                    basis: &xtb_calc.basis,
+                    overlap: &geometry.integrals.overlap,
+                    density: &wfn.density,
+                    nspin,
+                },
+                &mut fock[..nspin],
+            )?;
+        }
+
+        for matrix in &mut fock {
+            mirror_upper_to_lower_local(matrix);
+        }
+
+        let overlap = geometry.integrals.overlap.clone();
+        runtime.interaction_cache = interaction_cache;
+        return Ok(ElectronicMatrices {
+            overlap,
+            hamiltonian: Some(fock),
+        });
+    }
+}
+
+fn mirror_upper_to_lower_local(matrix: &mut Array2<Real>) {
+    let n = matrix.nrows().min(matrix.ncols());
+    for row in 0..n {
+        for col in row + 1..n {
+            matrix[[col, row]] = matrix[[row, col]];
+        }
+    }
 }
 
 pub(crate) fn xtb_singlepoint_with_runtime(
@@ -1243,7 +1403,7 @@ fn prepare_singlepoint_runtime(
             "GFN2-xTB" => runtime.scf.set_cn(Some(Gfn2NCoord::new(mol).get_cn(mol))),
             "GFN1-xTB" | "IPEA1-xTB" => runtime.scf.set_cn(Some(Gfn1NCoord::new(mol).get_cn(mol))),
             "g-xTB" | "gxtb" => {
-                let components = finite_gxtb_runtime_pre_scf_components(mol)?;
+                let components = gxtb_runtime_pre_scf_components(mol)?;
                 runtime.scf.set_cn(Some(
                     components.state.coordination_numbers().internal().to_vec(),
                 ));
@@ -1266,9 +1426,9 @@ fn prepare_singlepoint_runtime(
     Ok(())
 }
 
-fn finite_gxtb_runtime_pre_scf_components(mol: &Structure) -> Result<GxtbPreparedPreScfComponents> {
+fn gxtb_runtime_pre_scf_components(mol: &Structure) -> Result<GxtbPreparedPreScfComponents> {
     let model = GxtbModel::from_gxtb_tables(mol)?;
-    model.prepare_finite_pre_scf_components_with_gxtb_defaults(mol, mol.total_charge)
+    model.prepare_pre_scf_components_with_gxtb_defaults(mol, mol.total_charge)
 }
 
 fn debug_exit_in_runtime_stage(stage: &str) {
@@ -2634,6 +2794,67 @@ mod runtime_guard_tests {
         .unwrap();
 
         assert!(runtime.scf.has_shell_cache());
+    }
+
+    #[cfg(test)]
+    fn magnetite_fe3o4_pbc_structure() -> mctc::io::Structure {
+        let a = 15.8;
+        let lattice = mctc::io::Lattice::new(nalgebra::Matrix3::new(
+            a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a,
+        ));
+        let mut structure = mctc::io::Structure::new(
+            vec![
+                mctc::io::Element::Iron,
+                mctc::io::Element::Iron,
+                mctc::io::Element::Iron,
+                mctc::io::Element::Oxygen,
+                mctc::io::Element::Oxygen,
+                mctc::io::Element::Oxygen,
+                mctc::io::Element::Oxygen,
+            ],
+            vec![
+                nalgebra::Point3::new(0.000 * a, 0.000 * a, 0.000 * a),
+                nalgebra::Point3::new(0.500 * a, 0.500 * a, 0.500 * a),
+                nalgebra::Point3::new(0.250 * a, 0.250 * a, 0.250 * a),
+                nalgebra::Point3::new(0.125 * a, 0.125 * a, 0.375 * a),
+                nalgebra::Point3::new(0.375 * a, 0.875 * a, 0.125 * a),
+                nalgebra::Point3::new(0.875 * a, 0.375 * a, 0.875 * a),
+                nalgebra::Point3::new(0.625 * a, 0.625 * a, 0.625 * a),
+            ],
+        )
+        .unwrap();
+        structure.lattice = Some(lattice);
+        structure.periodic = mctc::io::PeriodicBoundary::Bulk;
+        structure.num_unpaired = 4;
+        structure
+    }
+
+    #[test]
+    fn test_build_singlepoint_runtime_prepares_periodic_unrestricted_gxtb() {
+        let structure = magnetite_fe3o4_pbc_structure();
+        let calc =
+            XtbCalculator::gxtb(&structure).expect("build periodic open-shell g-xTB calculator");
+        assert!(calc.is_spin_polarized());
+
+        let runtime = build_singlepoint_runtime(&structure, &calc, false, 1.0e-8)
+            .expect("prepare periodic unrestricted g-xTB singlepoint runtime");
+        let components = runtime
+            .scf
+            .gxtb_pre_scf_components()
+            .expect("runtime should retain periodic g-xTB pre-SCF components");
+
+        assert_eq!(components.state.translations().ncols(), 3);
+        assert!(components.state.translations().nrows() > 1);
+        assert_eq!(
+            components.state.coordination_numbers().internal().len(),
+            structure.natoms
+        );
+        assert!(components
+            .state
+            .coordination_numbers()
+            .internal()
+            .iter()
+            .all(|value| value.is_finite()));
     }
 
     #[test]

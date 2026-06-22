@@ -753,16 +753,14 @@ pub struct GxtbKfockGeneralSourceProducerShellPairCoefficients {
     pub max_abs_fit_residual_col: usize,
 }
 
-/// First-class recovered parameter table for the post-cluster3 product-source producer.
+/// Parameter table for the post-cluster3 dense K-Fock product source.
 ///
 /// This table is the finite shell-pair parameter object above the line-3220
 /// `S_sym * X * S` handoff.  Its three planes multiply the recovered source
 /// families `(P*S, 0.5*S*P*S, P)` before the dense product source is handed to
-/// the DSYMM/DGEMM consumer.  Keeping this table explicit prevents the
-/// recovered parameters from being hidden inside a fixture-specific least-squares
-/// call.
+/// the DSYMM/DGEMM consumer.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbKfockGeneralSourceProducerParameterTable {
+pub struct GxtbParameterTable {
     pub density_overlap_product: Array2<Real>,
     pub half_overlap_density_overlap_product: Array2<Real>,
     pub density: Array2<Real>,
@@ -771,7 +769,7 @@ pub struct GxtbKfockGeneralSourceProducerParameterTable {
     pub max_abs_fit_residual_col: usize,
 }
 
-impl GxtbKfockGeneralSourceProducerParameterTable {
+impl GxtbParameterTable {
     /// Return the shape of the shell-pair parameter planes.
     pub fn dim(&self) -> (usize, usize) {
         self.density_overlap_product.dim()
@@ -793,7 +791,7 @@ impl GxtbKfockGeneralSourceProducerParameterTable {
 }
 
 impl From<GxtbKfockGeneralSourceProducerShellPairCoefficients>
-    for GxtbKfockGeneralSourceProducerParameterTable
+    for GxtbParameterTable
 {
     fn from(coefficients: GxtbKfockGeneralSourceProducerShellPairCoefficients) -> Self {
         Self {
@@ -1138,11 +1136,11 @@ fn gxtb_kfock_validate_global_source_producer_supported_domain(
 /// recovery, but its indexing is generated from `(Z, local_shell, relation)`
 /// rather than from hard-coded shell numbers.  Rule omissions inside the
 /// supported H/O domain are intentional zeros.
-pub fn gxtb_kfock_global_upstream_element_shell_source_producer_parameter_table_from_rules(
+pub fn gxtb_kfock_parameter_table_from_element_shell_rules(
     structure: &Structure,
     basis: &BasisSet,
     rules: &[GxtbKfockGlobalSourceProducerElementShellRule],
-) -> Result<GxtbKfockGeneralSourceProducerParameterTable> {
+) -> Result<GxtbParameterTable> {
     gxtb_kfock_validate_global_source_producer_supported_domain(structure, basis)?;
     let mut density_overlap_product = Array2::zeros((basis.nsh, basis.nsh));
     let mut half_overlap_density_overlap_product = Array2::zeros((basis.nsh, basis.nsh));
@@ -1194,7 +1192,7 @@ pub fn gxtb_kfock_global_upstream_element_shell_source_producer_parameter_table_
         }
     }
 
-    Ok(GxtbKfockGeneralSourceProducerParameterTable {
+    Ok(GxtbParameterTable {
         density_overlap_product,
         half_overlap_density_overlap_product,
         density,
@@ -1205,11 +1203,11 @@ pub fn gxtb_kfock_global_upstream_element_shell_source_producer_parameter_table_
 }
 
 /// Materialize the decoded default upstream element/shell source-producer table.
-pub fn gxtb_kfock_global_upstream_element_shell_source_producer_parameter_table(
+pub fn gxtb_kfock_default_parameter_table(
     structure: &Structure,
     basis: &BasisSet,
-) -> Result<GxtbKfockGeneralSourceProducerParameterTable> {
-    gxtb_kfock_global_upstream_element_shell_source_producer_parameter_table_from_rules(
+) -> Result<GxtbParameterTable> {
+    gxtb_kfock_parameter_table_from_element_shell_rules(
         structure,
         basis,
         gxtb_kfock_global_upstream_element_shell_source_producer_rules(),
@@ -1223,8 +1221,8 @@ pub fn gxtb_kfock_global_upstream_element_shell_source_producer_product_source(
     source_family: &GxtbKfockGeneralSourceProducerSourceFamily,
 ) -> Result<Array2<Real>> {
     let parameter_table =
-        gxtb_kfock_global_upstream_element_shell_source_producer_parameter_table(structure, basis)?;
-    gxtb_kfock_general_source_producer_product_source_from_parameter_table(
+        gxtb_kfock_default_parameter_table(structure, basis)?;
+    gxtb_kfock_product_source_from_parameter_table(
         basis,
         source_family,
         &parameter_table,
@@ -1478,11 +1476,11 @@ pub fn gxtb_kfock_recover_general_source_producer_shell_pair_coefficients(
 }
 
 /// Recover the first-class source-producer parameter table for a required dense product source.
-pub fn gxtb_kfock_recover_general_source_producer_parameter_table(
+pub fn gxtb_kfock_recover_parameter_table(
     basis: &BasisSet,
     source_family: &GxtbKfockGeneralSourceProducerSourceFamily,
     required_product_source: ArrayView2<'_, Real>,
-) -> Result<GxtbKfockGeneralSourceProducerParameterTable> {
+) -> Result<GxtbParameterTable> {
     let coefficients = gxtb_kfock_recover_general_source_producer_shell_pair_coefficients(
         basis,
         source_family,
@@ -1491,11 +1489,76 @@ pub fn gxtb_kfock_recover_general_source_producer_parameter_table(
     Ok(coefficients.into())
 }
 
+/// Build a source-producer table whose product source is `gamma ◦ P`.
+///
+/// This recovers the generic SI Eq. 153 lambda-kappa source-producer path in
+/// the same three-plane table format as the binary line-3220 producer.  The
+/// AO-expanded `gamma` matrix must be constant over every AO shell block; that
+/// is the layout produced by `gxtb_mfx_ao_gamma_from_tables` and by the new PBC
+/// image-summed gamma helper.
+pub fn gxtb_kfock_parameter_table_from_ao_gamma(
+    basis: &BasisSet,
+    gamma: ArrayView2<'_, Real>,
+) -> Result<GxtbParameterTable> {
+    if gamma.dim() != (basis.nao, basis.nao) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB lambda-kappa source-producer gamma shape {:?} does not match AO shape ({}, {})",
+            gamma.dim(),
+            basis.nao,
+            basis.nao
+        )));
+    }
+
+    let density_overlap_product = Array2::<Real>::zeros((basis.nsh, basis.nsh));
+    let half_overlap_density_overlap_product = Array2::<Real>::zeros((basis.nsh, basis.nsh));
+    let mut density = Array2::<Real>::zeros((basis.nsh, basis.nsh));
+
+    for row_shell in 0..basis.nsh {
+        let row_start = basis.iao_sh[row_shell];
+        let row_end = row_start + basis.nao_sh[row_shell];
+        for col_shell in 0..basis.nsh {
+            let col_start = basis.iao_sh[col_shell];
+            let col_end = col_start + basis.nao_sh[col_shell];
+            let shell_value = gamma[[row_start, col_start]];
+            if !shell_value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB lambda-kappa source-producer gamma shell ({row_shell},{col_shell}) is not finite: {shell_value}"
+                )));
+            }
+            for mu in row_start..row_end {
+                for nu in col_start..col_end {
+                    let value = gamma[[mu, nu]];
+                    if !value.is_finite() {
+                        return Err(Error::InvalidInput(format!(
+                            "g-xTB lambda-kappa source-producer gamma AO ({mu},{nu}) is not finite: {value}"
+                        )));
+                    }
+                    if (value - shell_value).abs() > 1.0e-12 {
+                        return Err(Error::InvalidInput(format!(
+                            "g-xTB lambda-kappa source-producer gamma AO block ({row_shell},{col_shell}) is not shell-constant: gamma({mu},{nu})={value:.16e}, shell value={shell_value:.16e}"
+                        )));
+                    }
+                }
+            }
+            density[[row_shell, col_shell]] = shell_value;
+        }
+    }
+
+    Ok(GxtbParameterTable {
+        density_overlap_product,
+        half_overlap_density_overlap_product,
+        density,
+        max_abs_fit_residual: 0.0,
+        max_abs_fit_residual_row: 0,
+        max_abs_fit_residual_col: 0,
+    })
+}
+
 /// Apply a recovered source-producer parameter table to produce line-3220 `X`.
-pub fn gxtb_kfock_general_source_producer_product_source_from_parameter_table(
+pub fn gxtb_kfock_product_source_from_parameter_table(
     basis: &BasisSet,
     source_family: &GxtbKfockGeneralSourceProducerSourceFamily,
-    parameter_table: &GxtbKfockGeneralSourceProducerParameterTable,
+    parameter_table: &GxtbParameterTable,
 ) -> Result<Array2<Real>> {
     let coefficients = parameter_table.to_shell_pair_coefficients();
     gxtb_kfock_general_source_producer_product_source(basis, source_family, &coefficients)
@@ -1608,14 +1671,14 @@ pub fn gxtb_kfock_recover_general_source_producer_from_loop_entry(
             overlap,
             dense_exchange_loop_entry,
         )?;
-    let parameter_table = gxtb_kfock_recover_general_source_producer_parameter_table(
+    let parameter_table = gxtb_kfock_recover_parameter_table(
         basis,
         &source_family,
         required_product_source.view(),
     )?;
     let coefficients = parameter_table.to_shell_pair_coefficients();
     let produced_product_source =
-        gxtb_kfock_general_source_producer_product_source_from_parameter_table(
+        gxtb_kfock_product_source_from_parameter_table(
             basis,
             &source_family,
             &parameter_table,

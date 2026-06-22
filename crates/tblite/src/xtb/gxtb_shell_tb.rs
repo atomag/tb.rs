@@ -17,8 +17,8 @@ use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
-use mctc::io::{PeriodicBoundary, Structure};
-use ndarray::{Array1, Array2, Array4, ArrayView1, ArrayViewMut1};
+use mctc::io::Structure;
+use ndarray::{Array1, Array2, Array4, ArrayView1, ArrayView2, ArrayViewMut1};
 
 /// Environment gate for per-component shell-TB potential tracing.
 pub const GXTB_SHELL_TB_POTENTIAL_TRACE_ENV: &str = "TB_DEBUG_GXTB_SHELL_TB_POTENTIAL";
@@ -127,14 +127,33 @@ impl GxtbShellTbRuntime {
         basis: &BasisSet,
         coordination_numbers: &[Real],
     ) -> Result<Self> {
+        let translations = Array2::zeros((1, 3));
+        Self::from_gxtb_tables_with_translations(
+            structure,
+            basis,
+            coordination_numbers,
+            translations.view(),
+        )
+    }
+
+    pub fn from_gxtb_tables_with_translations(
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        translations: ArrayView2<'_, Real>,
+    ) -> Result<Self> {
         let first_order =
             GxtbFirstOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
         let second_order =
             GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
         let second_order_cache =
             shell_coulomb_cache(second_order.effective_coulomb(), structure, basis)?;
-        let third_order =
-            GxtbThirdOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
+        let third_order = GxtbThirdOrderShellTb::from_gxtb_tables_with_translations(
+            structure,
+            basis,
+            coordination_numbers,
+            translations,
+        )?;
         let fourth_order = GxtbFourthOrderAtomTb::from_gxtb_tables(structure, basis)?;
         Ok(Self {
             first_order,
@@ -169,6 +188,15 @@ impl GxtbShellTbRuntime {
         &self.fourth_order
     }
 
+    fn first_order_offsite_potential(&self, basis: &BasisSet) -> Result<Array1<Real>> {
+        let central_onsite = self.second_order.central_same_atom_kernel(basis)?;
+        self.first_order.offsite_potential_from_periodic_kernel(
+            basis,
+            self.second_order_cache.amat(),
+            &central_onsite,
+        )
+    }
+
     /// Add g-xTB shell/atom TB terms to raw SCF potentials.
     ///
     /// The caller should run the existing Fock preparation step afterwards so
@@ -199,9 +227,7 @@ impl GxtbShellTbRuntime {
             potential.vsh.column_mut(0),
         )?;
 
-        let offsite = self
-            .first_order
-            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
+        let offsite = self.first_order_offsite_potential(basis)?;
         for ish in 0..basis.nsh {
             potential.vsh[[ish, 0]] += offsite[ish];
         }
@@ -301,9 +327,7 @@ impl GxtbShellTbRuntime {
         let first_order_onsite = self
             .first_order
             .onsite_energy(basis, qat.view(), qsh.view())?;
-        let offsite = self
-            .first_order
-            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
+        let offsite = self.first_order_offsite_potential(basis)?;
         let first_order_offsite = self
             .first_order
             .offsite_energy_from_potential(qsh.view(), offsite.view())?;
@@ -492,6 +516,52 @@ impl GxtbFirstOrderShellTb {
         Ok(potential)
     }
 
+    /// Build the SI Eq. 86 offsite fixed-reference shell potential from a
+    /// possibly periodic shell Coulomb kernel.
+    ///
+    /// The periodic shell kernel contains same-site image interactions in the
+    /// same atom block.  Eq. 86 excludes only the central-cell onsite reference
+    /// term, not equivalent atoms in neighboring cells.  Therefore this helper
+    /// contracts the full kernel and subtracts only the central onsite shell
+    /// hardness block.  With a finite zero-image kernel this exactly reduces to
+    /// [`Self::offsite_potential_from_kernel`].
+    pub fn offsite_potential_from_periodic_kernel(
+        &self,
+        basis: &BasisSet,
+        kernel: &Array2<Real>,
+        central_onsite_kernel: &Array2<Real>,
+    ) -> Result<Array1<Real>> {
+        validate_tb1_model_basis(self, basis)?;
+        if kernel.dim() != (basis.nsh, basis.nsh) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB TB1 offsite kernel needs shape ({}, {}), got {:?}",
+                basis.nsh,
+                basis.nsh,
+                kernel.dim()
+            )));
+        }
+        if central_onsite_kernel.dim() != (basis.nsh, basis.nsh) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB TB1 central onsite kernel needs shape ({}, {}), got {:?}",
+                basis.nsh,
+                basis.nsh,
+                central_onsite_kernel.dim()
+            )));
+        }
+
+        let mut potential = Array1::zeros(basis.nsh);
+        for ish in 0..basis.nsh {
+            for jsh in 0..basis.nsh {
+                let mut coupling = kernel[[jsh, ish]];
+                if basis.sh2at[jsh] == basis.sh2at[ish] {
+                    coupling -= central_onsite_kernel[[jsh, ish]];
+                }
+                potential[ish] += coupling * self.reference_shell_charge[jsh];
+            }
+        }
+        Ok(potential)
+    }
+
     pub fn offsite_energy_from_potential(
         &self,
         shell_charges: ArrayView1<'_, Real>,
@@ -601,6 +671,42 @@ impl GxtbSecondOrderShellTb {
         &self.shell_hardness
     }
 
+    /// Central-cell same-atom shell kernel to remove the onsite part from the
+    /// periodic first-order offsite reference contraction.
+    pub fn central_same_atom_kernel(&self, basis: &BasisSet) -> Result<Array2<Real>> {
+        let hubbard = self
+            .effective_coulomb
+            .charge
+            .hubbard
+            .as_ref()
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB TB2 effective Coulomb model has no Hubbard tensor".to_string(),
+                )
+            })?;
+        let mut kernel = Array2::zeros((basis.nsh, basis.nsh));
+        for iat in 0..basis.nsh_at.len() {
+            let start = basis.ish_at[iat];
+            let nsh = basis.nsh_at[iat];
+            let atom_type = self
+                .atom_types
+                .get(iat)
+                .copied()
+                .unwrap_or(iat)
+                .min(hubbard.shape()[2].saturating_sub(1));
+            for local_ish in 0..nsh {
+                let ish = start + local_ish;
+                let h_ish = local_ish.min(hubbard.shape()[1].saturating_sub(1));
+                for local_jsh in 0..nsh {
+                    let jsh = start + local_jsh;
+                    let h_jsh = local_jsh.min(hubbard.shape()[0].saturating_sub(1));
+                    kernel[[jsh, ish]] = hubbard[[h_jsh, h_ish, atom_type, atom_type]].max(1.0e-12);
+                }
+            }
+        }
+        Ok(kernel)
+    }
+
     pub fn atom_types(&self) -> &[usize] {
         &self.atom_types
     }
@@ -623,24 +729,39 @@ pub struct GxtbThirdOrderShellTb {
 impl GxtbThirdOrderShellTb {
     /// Build SI Sec. 1.13 TB3 data from the extracted g-xTB tables.
     ///
-    /// Periodic tau construction is deliberately rejected here: the closed
-    /// binary has separate `get_taumat_3d` routines, and using the finite
-    /// `R_AB` expression for periodic images would be a hidden approximation.
+    /// The 3D path is the explicit-image counterpart of SI Eq. 133. The zero
+    /// translation replays the finite `get_taumat_0d` matrix exactly, while
+    /// non-zero lattice translations add the same screened local-XC derivative
+    /// kernel for periodic images.
     pub fn from_gxtb_tables(
         structure: &Structure,
         basis: &BasisSet,
         coordination_numbers: &[Real],
     ) -> Result<Self> {
-        validate_gxtb_shell_tb_inputs("TB3", structure, basis, coordination_numbers)?;
-        if structure.periodic != PeriodicBoundary::None {
-            return Err(Error::InvalidInput(
-                "g-xTB TB3 finite tau matrix cannot be used for periodic structures; recover and implement the binary get_taumat_3d path first".to_string(),
-            ));
-        }
+        let translations = Array2::zeros((1, 3));
+        Self::from_gxtb_tables_with_translations(
+            structure,
+            basis,
+            coordination_numbers,
+            translations.view(),
+        )
+    }
 
+    pub fn from_gxtb_tables_with_translations(
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        translations: ArrayView2<'_, Real>,
+    ) -> Result<Self> {
+        validate_gxtb_shell_tb_inputs("TB3", structure, basis, coordination_numbers)?;
         let second_order =
             GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
-        Self::from_shell_hardness(structure, basis, second_order.shell_hardness())
+        Self::from_shell_hardness_with_translations(
+            structure,
+            basis,
+            second_order.shell_hardness(),
+            translations,
+        )
     }
 
     pub fn from_shell_hardness(
@@ -648,12 +769,23 @@ impl GxtbThirdOrderShellTb {
         basis: &BasisSet,
         shell_hardness: &Array2<Real>,
     ) -> Result<Self> {
+        let translations = Array2::zeros((1, 3));
+        Self::from_shell_hardness_with_translations(
+            structure,
+            basis,
+            shell_hardness,
+            translations.view(),
+        )
+    }
+
+    pub fn from_shell_hardness_with_translations(
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_hardness: &Array2<Real>,
+        translations: ArrayView2<'_, Real>,
+    ) -> Result<Self> {
         validate_gxtb_shell_tb_shape("TB3", structure, basis)?;
-        if structure.periodic != PeriodicBoundary::None {
-            return Err(Error::InvalidInput(
-                "g-xTB TB3 finite tau matrix cannot be used for periodic structures; recover and implement the binary get_taumat_3d path first".to_string(),
-            ));
-        }
+        validate_tb3_translations(translations)?;
         if shell_hardness.nrows() < gxtb_xtb_param_data::MAX_SHELL
             || shell_hardness.ncols() < structure.natoms
         {
@@ -702,23 +834,8 @@ impl GxtbThirdOrderShellTb {
                     )));
                 }
 
-                tau_matrix[[ish, jsh]] = if iat == jat {
-                    if structure.natoms <= 1 {
-                        // The released g-xTB constructor owns third order via
-                        // the `twobody_thirdorder` object.  For a genuine
-                        // one-center system, there is no atom-pair loop to
-                        // stabilize, and retaining the generic same-atom TB3
-                        // block visibly breaks H+ parity.  Multi-atom systems
-                        // keep this stabilizing block until the full binary
-                        // TB2/TB3 writeback is matrix-parity clean.
-                        0.0
-                    } else {
-                        gxtb_tb3_onsite_tau(ui, uj)
-                    }
-                } else {
-                    let distance = (structure.positions[iat] - structure.positions[jat]).norm();
-                    gxtb_tb3_offsite_tau(ui, uj, distance)
-                };
+                tau_matrix[[ish, jsh]] =
+                    gxtb_tb3_periodic_tau_sum(structure, iat, jat, ui, uj, translations);
             }
         }
 
@@ -1121,6 +1238,61 @@ fn validate_gxtb_shell_tb_shape(
     Ok(())
 }
 
+fn validate_tb3_translations(translations: ArrayView2<'_, Real>) -> Result<()> {
+    if translations.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB TB3 translations must have three columns, got {:?}",
+            translations.dim()
+        )));
+    }
+    for (idx, value) in translations.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB TB3 translation entry {idx} must be finite, got {value}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn gxtb_tb3_periodic_tau_sum(
+    structure: &Structure,
+    iat: usize,
+    jat: usize,
+    lhs_hardness: Real,
+    rhs_hardness: Real,
+    translations: ArrayView2<'_, Real>,
+) -> Real {
+    let nrows = translations.nrows();
+    let mut tau = 0.0;
+    let mut add_translation = |tx: Real, ty: Real, tz: Real| {
+        let dx = structure.positions[jat].x + tx - structure.positions[iat].x;
+        let dy = structure.positions[jat].y + ty - structure.positions[iat].y;
+        let dz = structure.positions[jat].z + tz - structure.positions[iat].z;
+        let r2 = dx * dx + dy * dy + dz * dz;
+        if r2 <= 1.0e-24 {
+            if iat == jat && structure.natoms > 1 {
+                tau += gxtb_tb3_onsite_tau(lhs_hardness, rhs_hardness);
+            }
+        } else {
+            tau += gxtb_tb3_offsite_tau(lhs_hardness, rhs_hardness, r2.sqrt());
+        }
+    };
+
+    if nrows == 0 {
+        add_translation(0.0, 0.0, 0.0);
+    } else {
+        for itrans in 0..nrows {
+            add_translation(
+                translations[[itrans, 0]],
+                translations[[itrans, 1]],
+                translations[[itrans, 2]],
+            );
+        }
+    }
+    tau
+}
+
 fn validate_tb3_charge_inputs(
     model: &GxtbThirdOrderShellTb,
     basis: &BasisSet,
@@ -1396,6 +1568,32 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn tb1_periodic_offsite_kernel_reduces_to_finite_offsite_for_zero_image_case() {
+        let structure = h2_structure();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let coordination_numbers = [0.25, 0.25];
+        let runtime =
+            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+                .expect("build finite g-xTB shell-TB runtime");
+
+        let legacy = runtime
+            .first_order
+            .offsite_potential_from_kernel(&basis, runtime.second_order_cache.amat())
+            .expect("legacy finite offsite potential");
+        let recovered = runtime
+            .first_order_offsite_potential(&basis)
+            .expect("recovered periodic-capable offsite potential");
+
+        assert_eq!(legacy.len(), recovered.len());
+        for (actual, expected) in recovered.iter().zip(legacy.iter()) {
+            assert!(
+                (actual - expected).abs() < 1.0e-14,
+                "zero-image periodic-capable TB1 offsite potential must replay the finite Eq. 86 path: actual={actual}, expected={expected}"
+            );
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@
 //!   potential derivatives are implemented, but the dipole-quadrupole and
 //!   quadrupole-quadrupole Fock weights default to `0.0` for binary parity.
 
+use crate::cutoff::bounded_lattice_translations_for_cutoff;
 use crate::error::{Error, Result};
 use crate::scf::potential::ScfPotentialScratch;
 use crate::xtb::{gxtb_param_data, gxtb_xtb_param_data};
@@ -26,6 +27,7 @@ const GXTB_AES_K3S: Real = 0.5;
 const GXTB_AES_K5S: Real = 1.0;
 const GXTB_AES_K7S: Real = 1.0;
 const GXTB_AES_K9S: Real = 1.0;
+const GXTB_AES_PERIODIC_TRANSLATION_CUTOFF: Real = 30.0;
 
 /// SI Eq. 116 dipole-quadrupole Fock derivative weight for the released binary path.
 ///
@@ -304,23 +306,40 @@ impl GxtbAnisotropicElectrostatics {
             return Ok(terms);
         }
 
+        let translations =
+            aes_lattice_translations(structure, GXTB_AES_PERIODIC_TRANSLATION_CUTOFF)?;
         for iat in 0..nat {
-            for jat in (iat + 1)..nat {
-                let pair = self.pair_geometry(structure, iat, jat)?;
-                let pair_terms = aes_pair_paper_terms(
-                    pair,
-                    charges[iat],
-                    charges[jat],
-                    dipole_at(dipoles, iat),
-                    dipole_at(dipoles, jat),
-                    quadrupole_at(quadrupoles, iat),
-                    quadrupole_at(quadrupoles, jat),
-                );
-                terms.charge_dipole += pair_terms.charge_dipole;
-                terms.dipole_dipole += pair_terms.dipole_dipole;
-                terms.charge_quadrupole += pair_terms.charge_quadrupole;
-                terms.dipole_quadrupole += pair_terms.dipole_quadrupole;
-                terms.quadrupole_quadrupole += pair_terms.quadrupole_quadrupole;
+            for jat in iat..nat {
+                for itrans in 0..translations.nrows() {
+                    if iat == jat && is_zero_translation(translations.view(), itrans) {
+                        continue;
+                    }
+                    let pair = self.pair_geometry_with_translation(
+                        structure,
+                        iat,
+                        jat,
+                        [
+                            translations[[itrans, 0]],
+                            translations[[itrans, 1]],
+                            translations[[itrans, 2]],
+                        ],
+                    )?;
+                    let pair_terms = aes_pair_paper_terms(
+                        pair,
+                        charges[iat],
+                        charges[jat],
+                        dipole_at(dipoles, iat),
+                        dipole_at(dipoles, jat),
+                        quadrupole_at(quadrupoles, iat),
+                        quadrupole_at(quadrupoles, jat),
+                    );
+                    let weight = if iat == jat { 0.5 } else { 1.0 };
+                    terms.charge_dipole += weight * pair_terms.charge_dipole;
+                    terms.dipole_dipole += weight * pair_terms.dipole_dipole;
+                    terms.charge_quadrupole += weight * pair_terms.charge_quadrupole;
+                    terms.dipole_quadrupole += weight * pair_terms.dipole_quadrupole;
+                    terms.quadrupole_quadrupole += weight * pair_terms.quadrupole_quadrupole;
+                }
             }
         }
 
@@ -376,23 +395,44 @@ impl GxtbAnisotropicElectrostatics {
         let nat = self
             .validated_natoms(structure, charges, dipoles, quadrupoles)?
             .min(potential.nat);
+        let translations =
+            aes_lattice_translations(structure, GXTB_AES_PERIODIC_TRANSLATION_CUTOFF)?;
         for iat in 0..nat {
-            for jat in (iat + 1)..nat {
-                let pair = self.pair_geometry(structure, iat, jat)?;
-                accumulate_pair_potential(
-                    pair,
-                    charges[iat],
-                    charges[jat],
-                    dipole_at(dipoles, iat),
-                    dipole_at(dipoles, jat),
-                    quadrupole_at(quadrupoles, iat),
-                    quadrupole_at(quadrupoles, jat),
-                    potential,
-                    self.fock_weights,
-                    ispin,
-                    iat,
-                    jat,
-                );
+            for jat in iat..nat {
+                for itrans in 0..translations.nrows() {
+                    if iat == jat && is_zero_translation(translations.view(), itrans) {
+                        continue;
+                    }
+                    let pair = self.pair_geometry_with_translation(
+                        structure,
+                        iat,
+                        jat,
+                        [
+                            translations[[itrans, 0]],
+                            translations[[itrans, 1]],
+                            translations[[itrans, 2]],
+                        ],
+                    )?;
+                    let fock_weights = if iat == jat {
+                        scale_aes_weights(self.fock_weights, 0.5)
+                    } else {
+                        self.fock_weights
+                    };
+                    accumulate_pair_potential(
+                        pair,
+                        charges[iat],
+                        charges[jat],
+                        dipole_at(dipoles, iat),
+                        dipole_at(dipoles, jat),
+                        quadrupole_at(quadrupoles, iat),
+                        quadrupole_at(quadrupoles, jat),
+                        potential,
+                        fock_weights,
+                        ispin,
+                        iat,
+                        jat,
+                    );
+                }
             }
         }
         Ok(())
@@ -405,11 +445,6 @@ impl GxtbAnisotropicElectrostatics {
         dipoles: &Array2<Real>,
         quadrupoles: &Array2<Real>,
     ) -> Result<usize> {
-        if structure.periodic != PeriodicBoundary::None {
-            return Err(Error::InvalidInput(
-                "g-xTB AES finite pair implementation does not yet support PBC".to_string(),
-            ));
-        }
         if dipoles.nrows() < 3 {
             return Err(Error::InvalidInput(format!(
                 "g-xTB AES dipoles must have at least 3 rows, got {}",
@@ -430,12 +465,22 @@ impl GxtbAnisotropicElectrostatics {
             .min(self.reference_distances.nrows()))
     }
 
-    fn pair_geometry(&self, structure: &Structure, iat: usize, jat: usize) -> Result<AesPair> {
+    fn pair_geometry_with_translation(
+        &self,
+        structure: &Structure,
+        iat: usize,
+        jat: usize,
+        translation: [Real; 3],
+    ) -> Result<AesPair> {
         let ri = structure.positions[iat];
         let rj = structure.positions[jat];
-        let vec = [rj.x - ri.x, rj.y - ri.y, rj.z - ri.z];
+        let vec = [
+            rj.x + translation[0] - ri.x,
+            rj.y + translation[1] - ri.y,
+            rj.z + translation[2] - ri.z,
+        ];
         let r2 = dot3(vec, vec);
-        if r2 <= 0.0 {
+        if r2 <= 1.0e-24 {
             return Err(Error::InvalidInput(format!(
                 "g-xTB AES atom pair ({iat}, {jat}) has zero distance"
             )));
@@ -621,6 +666,62 @@ fn accumulate_pair_potential(
     }
 }
 
+fn scale_aes_weights(weights: GxtbAesTermWeights, scale: Real) -> GxtbAesTermWeights {
+    GxtbAesTermWeights {
+        charge_dipole: weights.charge_dipole * scale,
+        dipole_dipole: weights.dipole_dipole * scale,
+        charge_quadrupole: weights.charge_quadrupole * scale,
+        dipole_quadrupole: weights.dipole_quadrupole * scale,
+        quadrupole_quadrupole: weights.quadrupole_quadrupole * scale,
+    }
+}
+
+fn is_zero_translation(translations: ndarray::ArrayView2<'_, Real>, row: usize) -> bool {
+    translations[[row, 0]].abs() <= 1.0e-14
+        && translations[[row, 1]].abs() <= 1.0e-14
+        && translations[[row, 2]].abs() <= 1.0e-14
+}
+
+fn aes_lattice_translations(structure: &Structure, cutoff: Real) -> Result<Array2<Real>> {
+    if !cutoff.is_finite() || cutoff <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB AES translation cutoff must be positive and finite, got {cutoff}"
+        )));
+    }
+    if structure.periodic == PeriodicBoundary::None {
+        return Ok(Array2::zeros((1, 3)));
+    }
+    let lattice = structure.lattice.as_ref().ok_or_else(|| {
+        Error::InvalidInput("g-xTB AES PBC path requires lattice vectors".to_string())
+    })?;
+    let vectors = &lattice.vectors;
+    let column_norm = |col: usize| -> Real {
+        (vectors[(0, col)] * vectors[(0, col)]
+            + vectors[(1, col)] * vectors[(1, col)]
+            + vectors[(2, col)] * vectors[(2, col)])
+            .sqrt()
+    };
+    let a_len = column_norm(0);
+    let b_len = column_norm(1);
+    let c_len = column_norm(2);
+    for (label, value) in [("a", a_len), ("b", b_len), ("c", c_len)] {
+        if !value.is_finite() || value <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB AES lattice vector {label} has invalid norm {value}"
+            )));
+        }
+    }
+
+    let rows = bounded_lattice_translations_for_cutoff(structure, cutoff)?;
+    let mut translations = Array2::zeros((rows.len(), 3));
+    for (row, translation) in rows.iter().enumerate() {
+        translations[[row, 0]] = translation[0];
+        translations[[row, 1]] = translation[1];
+        translations[[row, 2]] = translation[2];
+    }
+    Ok(translations)
+}
+
 fn aes_damping_value(k: Real, ks: Real, distance: Real, reference_distance: Real) -> Real {
     0.5 * k * (1.0 - libm::erf(-ks * (distance - reference_distance)))
 }
@@ -801,8 +902,8 @@ fn gxtb_aes_element_index(atomic_number: usize) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mctc::io::{Element, Structure};
-    use nalgebra::Point3;
+    use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+    use nalgebra::{Matrix3, Point3};
     use ndarray::{array, Array2, Array3};
 
     fn assert_close(actual: f64, expected: f64, tol: f64) {
@@ -810,6 +911,22 @@ mod tests {
             (actual - expected).abs() <= tol,
             "actual {actual:.16e} expected {expected:.16e}"
         );
+    }
+
+    fn sorted_translation_rows(translations: ndarray::ArrayView2<'_, Real>) -> Vec<[i64; 3]> {
+        let mut rows = translations
+            .rows()
+            .into_iter()
+            .map(|row| {
+                [
+                    (row[0] * 1.0e9).round() as i64,
+                    (row[1] * 1.0e9).round() as i64,
+                    (row[2] * 1.0e9).round() as i64,
+                ]
+            })
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        rows
     }
 
     #[test]
@@ -901,6 +1018,89 @@ mod tests {
             .energy_terms(&structure, &charges, &dipoles, &quadrupoles)
             .unwrap();
         assert_close(full_terms.total(), paper_terms.total(), 1.0e-14);
+    }
+
+    #[test]
+    fn periodic_aes_central_image_replays_finite_terms_and_small_cell_adds_images() {
+        let finite_structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.7, 0.4, -0.2)],
+        )
+        .unwrap();
+        let mut central_pbc = finite_structure.clone();
+        central_pbc.lattice = Some(Lattice::new(Matrix3::new(
+            100.0, 0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 100.0,
+        )));
+        central_pbc.periodic = PeriodicBoundary::Bulk;
+        let mut image_pbc = finite_structure.clone();
+        image_pbc.lattice = Some(Lattice::new(Matrix3::new(
+            12.0, 0.0, 0.0, 0.0, 12.0, 0.0, 0.0, 0.0, 12.0,
+        )));
+        image_pbc.periodic = PeriodicBoundary::Bulk;
+
+        let reference_distances = Array2::from_shape_vec((2, 2), vec![0.0, 1.1, 1.1, 0.0])
+            .expect("reference distance matrix");
+        let model = GxtbAnisotropicElectrostatics::from_reference_distances(
+            reference_distances,
+            GxtbAesDampingParameters::gxtb_2025_defaults(),
+            GxtbAesTermWeights::all_paper_terms(),
+        )
+        .unwrap();
+        let charges = [0.31, -0.27];
+        let dipoles = array![[0.18, -0.11], [-0.07, 0.16], [0.05, 0.09]];
+        let quadrupoles = array![
+            [0.21, -0.14],
+            [0.03, 0.08],
+            [-0.11, 0.19],
+            [0.07, -0.05],
+            [-0.04, 0.06],
+            [-0.10, -0.05],
+        ];
+
+        let finite = model
+            .energy_terms(&finite_structure, &charges, &dipoles, &quadrupoles)
+            .unwrap();
+        let central = model
+            .energy_terms(&central_pbc, &charges, &dipoles, &quadrupoles)
+            .unwrap();
+        assert_close(central.total(), finite.total(), 1.0e-14);
+
+        let image = model
+            .energy_terms(&image_pbc, &charges, &dipoles, &quadrupoles)
+            .unwrap();
+        assert!(
+            (image.total() - finite.total()).abs() > 1.0e-12,
+            "periodic AES image terms should modify the central-cell finite energy"
+        );
+    }
+
+    #[test]
+    fn periodic_aes_translations_follow_cutoff_module_for_skew_slab() {
+        let lattice = Lattice::new(Matrix3::new(
+            100.0, 99.0, 0.0, //
+            0.0, 1.0, 0.0, //
+            0.0, 0.0, 100.0,
+        ));
+        let structure = Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)])
+            .unwrap()
+            .with_lattice(lattice, PeriodicBoundary::Slab);
+
+        let translations = aes_lattice_translations(&structure, 5.0).expect("AES translation set");
+        let expected_rows = crate::cutoff::bounded_lattice_translations_for_cutoff(&structure, 5.0)
+            .expect("cutoff translation set");
+        let expected = Array2::from_shape_vec(
+            (expected_rows.len(), 3),
+            expected_rows
+                .iter()
+                .flat_map(|row| row.iter().copied())
+                .collect(),
+        )
+        .expect("expected translation matrix");
+
+        assert_eq!(
+            sorted_translation_rows(translations.view()),
+            sorted_translation_rows(expected.view())
+        );
     }
 
     #[test]
