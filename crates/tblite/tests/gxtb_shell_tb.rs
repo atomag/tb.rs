@@ -1,7 +1,7 @@
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use ndarray::{array, Array1};
+use ndarray::{array, Array1, Array2};
 use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::coulomb::shell::shell_coulomb_cache;
@@ -478,6 +478,55 @@ fn gxtb_tb3_tau_matrix_follows_rendered_si_eqs_132_133_and_x64_constructor_liter
         gxtb_xtb_param_data::TB3_HUBBARD_DERIVS[0] * gxtb_xtb_param_data::TB3_KSHELL_GLOBAL[0],
         1.0e-15,
         "H TB3 shell Hubbard derivative from extracted tables",
+    );
+}
+
+#[test]
+fn gxtb_tb3_periodic_tau_zero_image_replays_finite_and_images_add_source_terms() {
+    let distance = 1.7;
+    let structure = hydrogen_dimer_structure(distance);
+    let basis = hydrogen_dimer_qvszp_shell_shape_basis(&structure);
+    let coordination_numbers = [0.0, 0.0];
+
+    let finite = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+        .expect("build finite g-xTB third-order shell TB model");
+    let zero_translations = Array2::from_shape_vec((1, 3), vec![0.0, 0.0, 0.0]).unwrap();
+    let explicit_zero = GxtbThirdOrderShellTb::from_gxtb_tables_with_translations(
+        &structure,
+        &basis,
+        &coordination_numbers,
+        zero_translations.view(),
+    )
+    .expect("build explicit-image zero-translation TB3 model");
+
+    for ish in 0..basis.nsh {
+        for jsh in 0..basis.nsh {
+            assert_close(
+                explicit_zero.tau_matrix()[[ish, jsh]],
+                finite.tau_matrix()[[ish, jsh]],
+                1.0e-14,
+                "zero-image TB3 tau must replay finite get_taumat_0d",
+            );
+        }
+    }
+
+    let image_translations =
+        Array2::from_shape_vec((3, 3), vec![0.0, 0.0, 0.0, 5.0, 0.0, 0.0, -5.0, 0.0, 0.0]).unwrap();
+    let image_tb3 = GxtbThirdOrderShellTb::from_gxtb_tables_with_translations(
+        &structure,
+        &basis,
+        &coordination_numbers,
+        image_translations.view(),
+    )
+    .expect("build explicit-image periodic TB3 model");
+
+    assert!(
+        (image_tb3.tau_matrix()[[0, 0]] - finite.tau_matrix()[[0, 0]]).abs() > 1.0e-12,
+        "same-atom image tau must add nonzero 3D get_taumat source terms"
+    );
+    assert!(
+        (image_tb3.tau_matrix()[[0, 1]] - finite.tau_matrix()[[0, 1]]).abs() > 1.0e-12,
+        "pair image tau must add nonzero 3D get_taumat source terms"
     );
 }
 

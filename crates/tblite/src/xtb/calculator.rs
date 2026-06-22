@@ -84,18 +84,15 @@ pub struct XtbCalculator {
 }
 
 impl XtbCalculator {
-    /// Create a finite g-xTB calculator.
+    /// Create a g-xTB calculator.
     ///
     /// This uses the source-backed pre-SCF substrate to select the H0-adapted
-    /// q-vSZP basis. The calculator does not expose a periodic shortcut: EEQBC,
-    /// CN channels, repulsion, and q-vSZP lowering all need the same explicit
-    /// image set, so periodic construction must use a separate future path.
+    /// q-vSZP basis. For periodic structures, EEQBC, CN channels, repulsion, and
+    /// q-vSZP lowering are all prepared through one explicit lattice-image set.
     pub fn gxtb(structure: &Structure) -> Result<Self> {
         let model = GxtbModel::from_gxtb_tables(structure)?;
-        let prepared = model.prepare_finite_pre_scf_components_with_gxtb_defaults(
-            structure,
-            structure.total_charge,
-        )?;
+        let prepared = model
+            .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)?;
         let basis = prepared.h0_basis;
         let h0 = CoreHamiltonian::new_gxtb(structure, &basis)?;
         let spin_polarization = if structure.num_unpaired > 0 {
@@ -127,14 +124,12 @@ impl XtbCalculator {
         })
     }
 
-    /// Compute the named finite g-xTB classical components.
+    /// Compute the named g-xTB classical components.
     ///
     /// This follows the same preparation as `CalculatorBuilder::gxtb`: solve
-    /// EEQBC2025, derive the finite pre-SCF state, evaluate SI Eq. 15 atomic
-    /// increments plus SI Sec. 1.6 repulsion, then evaluate the currently
-    /// binary-wired D4S-rev object and any calculator-owned non-SCF
-    /// interactions. Periodic structures intentionally remain rejected by the
-    /// finite pre-SCF constructor.
+    /// EEQBC2025, derive the pre-SCF state, evaluate SI Eq. 15 atomic increments
+    /// plus SI Sec. 1.6 repulsion, then evaluate the currently binary-wired
+    /// D4S-rev object and any calculator-owned non-SCF interactions.
     pub fn compute_gxtb_classical_energy_components(
         &self,
         structure: &Structure,
@@ -147,10 +142,8 @@ impl XtbCalculator {
         }
 
         let model = GxtbModel::from_gxtb_tables(structure)?;
-        let prepared = model.prepare_finite_pre_scf_components_with_gxtb_defaults(
-            structure,
-            structure.total_charge,
-        )?;
+        let prepared = model
+            .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)?;
 
         let ctx = Context::default();
         let mut icache = ContainerCache::new();
@@ -759,8 +752,8 @@ mod tests {
         AtomicPolarizabilityMethod, ExcitationMethod, ExcitationRequest, MolecularPolarizability,
         PolarizabilityMethod, PolarizabilityRequest, PropertyRequest, PropertyResult,
     };
-    use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
-    use nalgebra::Point3;
+    use mctc::io::{read_structure, CoordinateUnit, Element, Lattice, PeriodicBoundary, Structure};
+    use nalgebra::{Matrix3, Point3};
     use ndarray::Array2;
     use std::path::PathBuf;
 
@@ -784,6 +777,35 @@ mod tests {
         ) -> Result<Real> {
             Ok(self.energy)
         }
+    }
+
+    fn magnetite_fe3o4_pbc_structure() -> Structure {
+        let a = 15.8;
+        let lattice = Lattice::new(Matrix3::new(a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a));
+        let mut structure = Structure::new(
+            vec![
+                Element::Iron,
+                Element::Iron,
+                Element::Iron,
+                Element::Oxygen,
+                Element::Oxygen,
+                Element::Oxygen,
+                Element::Oxygen,
+            ],
+            vec![
+                Point3::new(0.000 * a, 0.000 * a, 0.000 * a),
+                Point3::new(0.500 * a, 0.500 * a, 0.500 * a),
+                Point3::new(0.250 * a, 0.250 * a, 0.250 * a),
+                Point3::new(0.125 * a, 0.125 * a, 0.375 * a),
+                Point3::new(0.375 * a, 0.875 * a, 0.125 * a),
+                Point3::new(0.875 * a, 0.375 * a, 0.875 * a),
+                Point3::new(0.625 * a, 0.625 * a, 0.625 * a),
+            ],
+        )
+        .unwrap()
+        .with_lattice(lattice, PeriodicBoundary::Bulk);
+        structure.num_unpaired = 4;
+        structure
     }
 
     #[test]
@@ -902,6 +924,27 @@ mod tests {
         let public = CalculatorBuilder::gxtb(&structure).expect("build public g-xTB calculator");
         assert_eq!(public.method_name(), "g-xTB");
         assert_eq!(public.nao(), components.h0_basis.nao());
+    }
+
+    #[test]
+    fn test_gxtb_builder_accepts_periodic_unrestricted_fe3o4() {
+        let structure = magnetite_fe3o4_pbc_structure();
+        let calc =
+            XtbCalculator::gxtb(&structure).expect("build periodic open-shell g-xTB calculator");
+        assert_eq!(calc.method_name(), "g-xTB");
+        assert_eq!(structure.periodic, PeriodicBoundary::Bulk);
+        assert_eq!(structure.num_unpaired, 4);
+        assert!(calc.is_spin_polarized());
+        assert!(calc.nao() > 0);
+        assert!(calc.nsh() > 0);
+
+        let components = calc
+            .compute_gxtb_classical_energy_components(&structure)
+            .expect("compute periodic g-xTB classical components");
+        assert!(components.atomic_increment_energy.is_finite());
+        assert!(components.repulsion_energy.is_finite());
+        assert!(components.dispersion_energy.is_finite());
+        assert!(components.total_energy.is_finite());
     }
 
     #[test]

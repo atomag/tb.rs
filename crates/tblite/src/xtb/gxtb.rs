@@ -7,9 +7,11 @@
 //! analysis documents and decompiler artifacts.
 
 use crate::basis::BasisSet;
+use crate::cutoff::bounded_lattice_translations_for_cutoff;
 use crate::error::{Error, Result};
 use crate::multicharge::eeqbc2025::{
-    Eeqbc2025Cache, Eeqbc2025Input, Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2025SolveInput,
+    Eeqbc2025Cache, Eeqbc2025Input, Eeqbc2025Model, Eeqbc2025Parameters,
+    Eeqbc2025PeriodicSolveInput, Eeqbc2025SolveInput,
 };
 use crate::repulsion::gxtb::{
     repulsion_charge_potential, repulsion_energy, repulsion_energy_atomwise,
@@ -25,8 +27,8 @@ use crate::xtb::gxtb_shell_tb::{GxtbShellTbEnergy, GxtbShellTbRuntime};
 use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use crate::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charges, gxtb_qvszp_basis_table,
-    gxtb_qvszp_effective_charge_parameters, qvszp_coordination_numbers, qvszp_effective_charges,
-    QvszpBasisTable, QvszpEffectiveChargeParameters,
+    gxtb_qvszp_effective_charge_parameters, qvszp_coordination_numbers_with_translations,
+    qvszp_effective_charges, QvszpBasisTable, QvszpEffectiveChargeParameters,
 };
 use crate::{scf::potential::ScfPotentialScratch, wavefunction::Wavefunction};
 use mctc::data::{covalent_radius_full, electronegativity};
@@ -582,6 +584,92 @@ fn validate_atom_vector(label: &str, values: &[Real], natoms: usize) -> Result<(
     Ok(())
 }
 
+/// Construct explicit lattice translations for g-xTB periodic pre-SCF components.
+///
+/// The returned image set always starts with the central cell.  For non-periodic
+/// structures this is the only image.  For periodic structures, the image set is
+/// generated from the supplied lattice and bounded by `cutoff` in bohr.  This is
+/// intentionally a shared pre-SCF policy: EEQBC, q-vSZP CN, internal g-xTB CN,
+/// D4S-rev CN, MFX source tables, and repulsion must see the same translation
+/// list to avoid mixing finite and periodic descriptors.
+pub fn gxtb_lattice_translations(structure: &Structure, cutoff: Real) -> Result<Array2<Real>> {
+    if !cutoff.is_finite() || cutoff <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB lattice translation cutoff must be positive and finite, got {cutoff}"
+        )));
+    }
+
+    if structure.periodic == PeriodicBoundary::None {
+        let mut translations = Array2::zeros((1, 3));
+        translations[[0, 0]] = 0.0;
+        translations[[0, 1]] = 0.0;
+        translations[[0, 2]] = 0.0;
+        return Ok(translations);
+    }
+
+    let lattice = structure.lattice.as_ref().ok_or_else(|| {
+        Error::InvalidInput(
+            "g-xTB periodic pre-SCF preparation requires lattice vectors".to_string(),
+        )
+    })?;
+    let vectors = &lattice.vectors;
+    let column_norm = |col: usize| -> Real {
+        (vectors[(0, col)] * vectors[(0, col)]
+            + vectors[(1, col)] * vectors[(1, col)]
+            + vectors[(2, col)] * vectors[(2, col)])
+            .sqrt()
+    };
+    let a_len = column_norm(0);
+    let b_len = column_norm(1);
+    let c_len = column_norm(2);
+    for (label, value) in [("a", a_len), ("b", b_len), ("c", c_len)] {
+        if !value.is_finite() || value <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB periodic pre-SCF lattice vector {label} has invalid norm {value}"
+            )));
+        }
+    }
+
+    let rows = bounded_lattice_translations_for_cutoff(structure, cutoff)?;
+    let mut translations = Array2::zeros((rows.len(), 3));
+    for (row, translation) in rows.iter().enumerate() {
+        translations[[row, 0]] = translation[0];
+        translations[[row, 1]] = translation[1];
+        translations[[row, 2]] = translation[2];
+    }
+    Ok(translations)
+}
+
+/// Convert the structure lattice vectors into the ndarray layout used by
+/// multicharge and q-vSZP periodic producers.
+pub fn gxtb_lattice_matrix(structure: &Structure) -> Result<Array2<Real>> {
+    let lattice = structure.lattice.as_ref().ok_or_else(|| {
+        Error::InvalidInput("g-xTB periodic producer requires lattice vectors".to_string())
+    })?;
+    let mut matrix = Array2::zeros((3, 3));
+    for row in 0..3 {
+        for col in 0..3 {
+            matrix[[row, col]] = lattice.vectors[(row, col)];
+        }
+    }
+    if !matrix.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(
+            "g-xTB periodic lattice contains non-finite values".to_string(),
+        ));
+    }
+    Ok(matrix)
+}
+
+/// Periodicity flags for lattice-point producers using mctc's array API.
+pub fn gxtb_periodic_flags(periodic: PeriodicBoundary) -> [bool; 3] {
+    match periodic {
+        PeriodicBoundary::None => [false, false, false],
+        PeriodicBoundary::Chain => [true, false, false],
+        PeriodicBoundary::Slab => [true, true, false],
+        PeriodicBoundary::Bulk => [true, true, true],
+    }
+}
+
 /// Internal g-xTB coordination numbers for H0/repulsion/TB/Mulliken-Fock terms.
 ///
 /// g-xTB SI Sec. 1.4, Eq. 47 defines an error-function CN channel distinct
@@ -1029,23 +1117,43 @@ impl GxtbModel {
         GxtbModelCache::new(self.atom_map.natoms())
     }
 
+    /// Prepare g-xTB pre-SCF components with production defaults.
+    ///
+    /// This is the public component boundary for both finite and explicit-image
+    /// periodic calculations.  The sequence follows the paper-defined dependency
+    /// graph rather than a decompiler shortcut:
+    ///
+    /// 1. build a shared lattice-image policy;
+    /// 2. solve EEQBC2025 charges for the requested total charge;
+    /// 3. compute the q-vSZP, internal H0/TB/repulsion/MFX, and D4S-rev CN
+    ///    channels from their dedicated source-backed producers;
+    /// 4. lower separate H0-adapted and ACP-descriptor q-vSZP bases;
+    /// 5. assemble SI Eq. 15 one-electron components `H_EHT + H_ACP`;
+    /// 6. evaluate the SI Eq. 15 atomic increment and SI Sec. 1.6 g-xTB
+    ///    charge-dependent repulsion from the solved EEQBC state.
+    pub fn prepare_pre_scf_components_with_gxtb_defaults(
+        &self,
+        structure: &Structure,
+        total_charge: Real,
+    ) -> Result<GxtbPreparedPreScfComponents> {
+        let translations = if structure.periodic == PeriodicBoundary::None {
+            Array2::zeros((1, 3))
+        } else {
+            gxtb_lattice_translations(structure, D4S_REV_CN_CUTOFF)?
+        };
+        self.prepare_pre_scf_components_with_explicit_translations(
+            structure,
+            total_charge,
+            translations.view(),
+        )
+    }
+
     /// Prepare finite-molecule pre-SCF g-xTB components with production defaults.
     ///
-    /// The sequence follows the paper-defined dependency graph rather than a
-    /// decompiler shortcut:
-    ///
-    /// 1. solve EEQBC2025 charges for the requested total charge;
-    /// 2. compute the q-vSZP, internal H0/TB/repulsion/MFX, and D4S-rev CN
-    ///    channels from their dedicated source-backed finite producers;
-    /// 3. lower separate H0-adapted and ACP-descriptor q-vSZP bases;
-    /// 4. assemble SI Eq. 15 one-electron components `H_EHT + H_ACP`;
-    /// 5. evaluate the SI Eq. 15 atomic increment and SI Sec. 1.6 g-xTB
-    ///    charge-dependent repulsion from the solved EEQBC state.
-    ///
-    /// This constructor is finite-only. A periodic variant must pass an
-    /// explicit image/translation policy through EEQBC, q-vSZP CN, internal CN,
-    /// D4S-rev CN, and repulsion together; silently using the finite image set
-    /// for a periodic structure would be a hidden approximation.
+    /// This compatibility wrapper remains strict: it rejects periodic structures
+    /// so callers cannot accidentally use a zero-only image set for a periodic
+    /// system.  Use [`Self::prepare_pre_scf_components_with_gxtb_defaults`] or
+    /// [`Self::prepare_periodic_pre_scf_components_with_gxtb_defaults`] for PBC.
     pub fn prepare_finite_pre_scf_components_with_gxtb_defaults(
         &self,
         structure: &Structure,
@@ -1054,19 +1162,75 @@ impl GxtbModel {
         self.atom_map.validate_structure(structure)?;
         if structure.periodic != PeriodicBoundary::None {
             return Err(Error::InvalidInput(
-                "finite g-xTB pre-SCF preparation cannot be used for periodic structures; use an explicit-image constructor".to_string(),
+                "finite g-xTB pre-SCF preparation cannot be used for periodic structures; use the periodic/default explicit-image constructor".to_string(),
             ));
         }
+        let translations = Array2::zeros((1, 3));
+        self.prepare_pre_scf_components_with_explicit_translations(
+            structure,
+            total_charge,
+            translations.view(),
+        )
+    }
+
+    /// Prepare periodic g-xTB pre-SCF components with production defaults.
+    ///
+    /// This is the periodic unrestricted calculator substrate requested by the
+    /// recovery checklist: it routes one explicit lattice-image set through
+    /// EEQBC, q-vSZP CN, internal CN, D4S-rev CN, repulsion, q-vSZP basis
+    /// lowering, ACP, EHT, and later spin/MFX consumers.
+    pub fn prepare_periodic_pre_scf_components_with_gxtb_defaults(
+        &self,
+        structure: &Structure,
+        total_charge: Real,
+    ) -> Result<GxtbPreparedPreScfComponents> {
+        self.atom_map.validate_structure(structure)?;
+        if structure.periodic == PeriodicBoundary::None {
+            return Err(Error::InvalidInput(
+                "periodic g-xTB pre-SCF preparation requires a periodic structure".to_string(),
+            ));
+        }
+        let translations = gxtb_lattice_translations(structure, D4S_REV_CN_CUTOFF)?;
+        self.prepare_pre_scf_components_with_explicit_translations(
+            structure,
+            total_charge,
+            translations.view(),
+        )
+    }
+
+    /// Prepare g-xTB pre-SCF components for a caller-supplied image set.
+    ///
+    /// The caller owns the periodic truncation policy; this method only enforces
+    /// that every paper-defined pre-SCF producer receives the same translations.
+    pub fn prepare_pre_scf_components_with_explicit_translations(
+        &self,
+        structure: &Structure,
+        total_charge: Real,
+        translations: ArrayView2<'_, Real>,
+    ) -> Result<GxtbPreparedPreScfComponents> {
+        self.atom_map.validate_structure(structure)?;
         if !total_charge.is_finite() {
             return Err(Error::InvalidInput(format!(
                 "g-xTB pre-SCF total charge must be finite, got {total_charge}"
             )));
         }
+        if translations.ncols() != 3 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB pre-SCF translations must have 3 columns, got {}",
+                translations.ncols()
+            )));
+        }
+        if !translations.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(
+                "g-xTB pre-SCF translations contain non-finite values".to_string(),
+            ));
+        }
 
         let positions = self.positions_from_structure(structure)?;
-        let translations = Array2::zeros((1, 3));
+        let translations = translations.to_owned();
         let mut cache = self.new_cache();
-        self.solve_eeqbc2025(
+        self.solve_eeqbc2025_for_structure(
+            structure,
             GxtbPrescfInput {
                 positions: positions.view(),
                 translations: translations.view(),
@@ -1085,13 +1249,15 @@ impl GxtbModel {
         let acp_basis = self
             .qvszp_descriptor_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)?;
         let integrals = build_integral_bundle_for_structure(&h0_basis, structure)?;
-        let one_electron = self.one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
-            structure,
-            &h0_basis,
-            integrals.clone(),
-            &acp_basis,
-            &state,
-        )?;
+        let one_electron = self
+            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
+                structure,
+                &h0_basis,
+                integrals.clone(),
+                &acp_basis,
+                &state,
+                translations.view(),
+            )?;
         let atomic_increment_energies = self.atomic_increment_energies()?;
         let atomic_increment_energy = atomic_increment_energies.sum();
         let mut repulsion_energies = Array1::zeros(structure.natoms);
@@ -1212,6 +1378,42 @@ impl GxtbModel {
         )
     }
 
+    /// Solve the g-xTB EEQBC2025 basis-producing charge model using the
+    /// structure-appropriate finite or periodic path.
+    ///
+    /// For periodic structures this intentionally enters the recovered
+    /// Wigner-Seitz-weighted EEQBC route instead of approximating the charge
+    /// solve with the shared explicit-image descriptor list.  The latter is
+    /// still threaded through q-vSZP/internal/D4S descriptors, EHT, ACP, and
+    /// shell-TB image consumers, but the binary EEQBC producer owns its own
+    /// lattice-point policy and periodic matrix assembly.
+    pub fn solve_eeqbc2025_for_structure(
+        &self,
+        structure: &Structure,
+        input: GxtbPrescfInput<'_>,
+        cache: &mut GxtbModelCache,
+    ) -> Result<()> {
+        self.atom_map.validate_structure(structure)?;
+        if structure.periodic == PeriodicBoundary::None {
+            return self.solve_eeqbc2025(input, cache);
+        }
+
+        let positions = input.positions.to_owned();
+        let lattice = gxtb_lattice_matrix(structure)?;
+        let external_potential = input.external_potential.map(|values| values.to_vec());
+        self.eeqbc2025.solve_charges_periodic(
+            Eeqbc2025PeriodicSolveInput {
+                positions: positions.view(),
+                lattice: lattice.view(),
+                periodic: gxtb_periodic_flags(structure.periodic),
+                external_potential: external_potential.as_deref(),
+                total_charge: input.total_charge,
+            },
+            &self.eeqbc2025_parameters,
+            &mut cache.eeqbc2025,
+        )
+    }
+
     pub fn pre_scf_state(
         &self,
         positions: ArrayView2<'_, Real>,
@@ -1302,7 +1504,8 @@ impl GxtbModel {
         cache: &GxtbModelCache,
     ) -> Result<GxtbPreScfState> {
         let positions = self.positions_from_structure(structure)?;
-        let qvszp_coordination_numbers = qvszp_coordination_numbers(structure)?;
+        let qvszp_coordination_numbers =
+            qvszp_coordination_numbers_with_translations(structure, translations)?;
         let qvszp_coordination_numbers =
             qvszp_coordination_numbers.as_slice().ok_or_else(|| {
                 Error::InvalidInput("g-xTB q-vSZP coordination numbers are not contiguous".into())
@@ -1332,7 +1535,8 @@ impl GxtbModel {
         cache: &GxtbModelCache,
     ) -> Result<GxtbPreScfState> {
         let positions = self.positions_from_structure(structure)?;
-        let qvszp_coordination_numbers = qvszp_coordination_numbers(structure)?;
+        let qvszp_coordination_numbers =
+            qvszp_coordination_numbers_with_translations(structure, translations)?;
         let qvszp_coordination_numbers =
             qvszp_coordination_numbers.as_slice().ok_or_else(|| {
                 Error::InvalidInput("g-xTB q-vSZP coordination numbers are not contiguous".into())
@@ -1368,7 +1572,8 @@ impl GxtbModel {
         cache: &GxtbModelCache,
     ) -> Result<GxtbPreScfState> {
         let positions = self.positions_from_structure(structure)?;
-        let qvszp_coordination_numbers = qvszp_coordination_numbers(structure)?;
+        let qvszp_coordination_numbers =
+            qvszp_coordination_numbers_with_translations(structure, translations)?;
         let qvszp_coordination_numbers =
             qvszp_coordination_numbers.as_slice().ok_or_else(|| {
                 Error::InvalidInput("g-xTB q-vSZP coordination numbers are not contiguous".into())
@@ -1675,10 +1880,11 @@ impl GxtbModel {
     ) -> Result<GxtbShellTbRuntime> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
-        GxtbShellTbRuntime::from_gxtb_tables(
+        GxtbShellTbRuntime::from_gxtb_tables_with_translations(
             structure,
             basis,
             state.coordination_numbers().internal(),
+            state.translations(),
         )
     }
 
@@ -1855,6 +2061,26 @@ impl GxtbModel {
         )
     }
 
+    /// Build the g-xTB ACP matrix using a caller-supplied periodic image set.
+    pub fn acp_hamiltonian_from_pre_scf_state_with_translations(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        state: &GxtbPreScfState,
+        translations: ArrayView2<'_, Real>,
+    ) -> Result<Array2<Real>> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        Ok(
+            AcpModel::new(AcpParameters::from_gxtb_tables())?.hamiltonian_with_translations(
+                structure,
+                basis,
+                state.coordination_numbers().internal(),
+                translations,
+            )?,
+        )
+    }
+
     /// Build `H_EHT + H_ACP`, the first paper-level g-xTB one-electron matrix.
     ///
     /// This follows SI Eq. 15 and SI Eq. 62 without introducing SCC terms yet:
@@ -1889,22 +2115,62 @@ impl GxtbModel {
         acp_basis: &BasisSet,
         state: &GxtbPreScfState,
     ) -> Result<GxtbOneElectronHamiltonian> {
+        let translations = gxtb_lattice_translations(structure, h0_basis.realspace_cutoff(None))?;
+        self.one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
+            structure,
+            h0_basis,
+            integrals,
+            acp_basis,
+            state,
+            translations.view(),
+        )
+    }
+
+    /// Build `H_EHT + H_ACP` with separate binary-observed AO bases and
+    /// caller-supplied periodic images.
+    pub fn one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
+        &self,
+        structure: &Structure,
+        h0_basis: &BasisSet,
+        integrals: HamiltonianIntegrals,
+        acp_basis: &BasisSet,
+        state: &GxtbPreScfState,
+        translations: ArrayView2<'_, Real>,
+    ) -> Result<GxtbOneElectronHamiltonian> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
+        if translations.ncols() != 3 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB one-electron translations must have 3 columns, got {}",
+                translations.ncols()
+            )));
+        }
+        if !translations.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(
+                "g-xTB one-electron translations contain non-finite values".to_string(),
+            ));
+        }
 
+        let translations = translations.to_owned();
         let h0 = CoreHamiltonian::new_gxtb(structure, h0_basis)?;
         let shell_selfenergy =
             gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, structure, state)?;
         let h_eht = h0
-            .assemble_hamiltonian_with_shell_selfenergy(
+            .assemble_hamiltonian_with_shell_selfenergy_and_translations(
                 None,
                 integrals,
                 structure,
                 h0_basis,
                 Some(&shell_selfenergy),
+                translations.view(),
             )?
             .hamiltonian;
-        let h_acp = self.acp_hamiltonian_from_pre_scf_state(structure, acp_basis, state)?;
+        let h_acp = self.acp_hamiltonian_from_pre_scf_state_with_translations(
+            structure,
+            acp_basis,
+            state,
+            translations.view(),
+        )?;
         if h_eht.dim() != h_acp.dim() {
             return Err(Error::InvalidInput(format!(
                 "g-xTB one-electron H0 dimensions {:?} do not match ACP dimensions {:?}",
@@ -2055,10 +2321,12 @@ fn gxtb_h0_shell_selfenergy_from_internal_cn(
 #[cfg(test)]
 mod tests {
     use super::{
+        gxtb_lattice_matrix, gxtb_lattice_translations, gxtb_periodic_flags,
         GxtbCoordinationNumberInput, GxtbElementRepulsionParameters, GxtbModel, GxtbPreScfInput,
         GxtbPrescfInput, GxtbRepulsionInput, GxtbRepulsionModel,
     };
     use crate::coulomb::shell::shell_coulomb_cache;
+    use crate::multicharge::eeqbc2025::Eeqbc2025PeriodicSolveInput;
     use crate::repulsion::gxtb::{
         repulsion_charge_potential, repulsion_energy_atomwise, update_repulsion_cache,
         GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping,
@@ -2077,9 +2345,36 @@ mod tests {
         QvszpShell, QvszpStandaloneScalingParameters,
     };
     use mctc::env::Real;
-    use mctc::io::{Element, Structure};
-    use nalgebra::Point3;
+    use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+    use nalgebra::{Matrix3, Point3};
     use ndarray::{array, Array2};
+
+    fn matrix_frobenius_diff(
+        lhs: ndarray::ArrayView2<'_, Real>,
+        rhs: ndarray::ArrayView2<'_, Real>,
+    ) -> Real {
+        assert_eq!(lhs.dim(), rhs.dim());
+        lhs.iter()
+            .zip(rhs.iter())
+            .map(|(lhs, rhs)| {
+                let diff = lhs - rhs;
+                diff * diff
+            })
+            .sum::<Real>()
+            .sqrt()
+    }
+
+    fn assert_symmetric_matrix(matrix: ndarray::ArrayView2<'_, Real>, tol: Real) {
+        assert_eq!(matrix.nrows(), matrix.ncols());
+        for row in 0..matrix.nrows() {
+            for col in 0..row {
+                assert!(
+                    (matrix[[row, col]] - matrix[[col, row]]).abs() <= tol,
+                    "matrix is not symmetric at ({row},{col})"
+                );
+            }
+        }
+    }
 
     fn test_structure() -> Structure {
         Structure::new(
@@ -2087,6 +2382,51 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.7, 0.0, 0.0)],
         )
         .unwrap()
+    }
+
+    fn magnetite_fe3o4_pbc_structure() -> Structure {
+        let a = 15.8;
+        let lattice = Lattice::new(Matrix3::new(a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a));
+        let mut structure = Structure::new(
+            vec![
+                Element::Iron,
+                Element::Iron,
+                Element::Iron,
+                Element::Oxygen,
+                Element::Oxygen,
+                Element::Oxygen,
+                Element::Oxygen,
+            ],
+            vec![
+                Point3::new(0.000 * a, 0.000 * a, 0.000 * a),
+                Point3::new(0.500 * a, 0.500 * a, 0.500 * a),
+                Point3::new(0.250 * a, 0.250 * a, 0.250 * a),
+                Point3::new(0.125 * a, 0.125 * a, 0.375 * a),
+                Point3::new(0.375 * a, 0.875 * a, 0.125 * a),
+                Point3::new(0.875 * a, 0.375 * a, 0.875 * a),
+                Point3::new(0.625 * a, 0.625 * a, 0.625 * a),
+            ],
+        )
+        .unwrap()
+        .with_lattice(lattice, PeriodicBoundary::Bulk);
+        structure.num_unpaired = 4;
+        structure
+    }
+
+    fn sorted_translation_rows(translations: ndarray::ArrayView2<'_, Real>) -> Vec<[i64; 3]> {
+        let mut rows = translations
+            .rows()
+            .into_iter()
+            .map(|row| {
+                [
+                    (row[0] * 1.0e9).round() as i64,
+                    (row[1] * 1.0e9).round() as i64,
+                    (row[2] * 1.0e9).round() as i64,
+                ]
+            })
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        rows
     }
 
     fn pair_parameters() -> GxtbRepulsionPairParameters {
@@ -3137,6 +3477,251 @@ mod tests {
             (prepared.repulsion_energy - manual_repulsion).abs() < 1.0e-14,
             "prepared bundle repulsion should come from the g-xTB pre-SCF state"
         );
+    }
+
+    #[test]
+    fn model_prepares_periodic_unrestricted_prescf_component_bundle_for_fe3o4() {
+        let structure = magnetite_fe3o4_pbc_structure();
+        assert_eq!(structure.periodic, PeriodicBoundary::Bulk);
+        assert_eq!(structure.num_unpaired, 4);
+
+        let translations = gxtb_lattice_translations(&structure, 30.0)
+            .expect("construct g-xTB periodic image list");
+        assert!(
+            translations.nrows() > 1,
+            "PBC Fe3O4 must use image translations, got only {:?}",
+            translations
+        );
+        assert_eq!(translations.ncols(), 3);
+        assert_eq!(translations.row(0).to_vec(), vec![0.0, 0.0, 0.0]);
+
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let finite_err = model
+            .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .expect_err("finite constructor must reject PBC");
+        assert!(finite_err.to_string().contains("finite g-xTB pre-SCF"));
+
+        let prepared = model
+            .prepare_periodic_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .expect("prepare periodic g-xTB pre-SCF component bundle");
+        assert_eq!(prepared.state.atomic_numbers(), model.atomic_numbers());
+        assert_eq!(prepared.state.translations().nrows(), translations.nrows());
+        assert!(prepared.h0_basis.nao() > 0);
+        assert_eq!(
+            prepared.h0_basis.nao(),
+            prepared.one_electron.hamiltonian.nrows()
+        );
+        assert_eq!(
+            prepared.acp_basis.nao(),
+            prepared.one_electron.hamiltonian.nrows()
+        );
+        assert!(prepared
+            .one_electron
+            .hamiltonian
+            .iter()
+            .all(|value| value.is_finite()));
+        assert!(prepared
+            .state
+            .coordination_numbers()
+            .qvszp()
+            .iter()
+            .all(|value| value.is_finite() && *value >= 0.0));
+        assert!(prepared
+            .state
+            .coordination_numbers()
+            .internal()
+            .iter()
+            .all(|value| value.is_finite() && *value >= 0.0));
+        assert!(prepared
+            .state
+            .coordination_numbers()
+            .d4s_rev()
+            .iter()
+            .all(|value| value.is_finite() && *value >= 0.0));
+        assert!(prepared.repulsion_energy.is_finite());
+        assert_eq!(prepared.atomic_increment_energies.len(), structure.natoms);
+        assert_eq!(prepared.repulsion_energies.len(), structure.natoms);
+
+        let prepared_default = model
+            .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .expect("default g-xTB pre-SCF constructor must dispatch to PBC");
+        assert_eq!(
+            prepared_default.state.translations().nrows(),
+            prepared.state.translations().nrows()
+        );
+        assert_eq!(
+            prepared_default.state.coordination_numbers().internal(),
+            prepared.state.coordination_numbers().internal()
+        );
+    }
+
+    #[test]
+    fn gxtb_lattice_translations_follow_cutoff_module_for_skew_slab() {
+        let lattice = Lattice::new(Matrix3::new(
+            100.0, 99.0, 0.0, //
+            0.0, 1.0, 0.0, //
+            0.0, 0.0, 100.0,
+        ));
+        let structure = Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)])
+            .unwrap()
+            .with_lattice(lattice, PeriodicBoundary::Slab);
+
+        let translations =
+            gxtb_lattice_translations(&structure, 5.0).expect("g-xTB translation set");
+        let expected_rows = crate::cutoff::bounded_lattice_translations_for_cutoff(&structure, 5.0)
+            .expect("cutoff translation set");
+        let expected = Array2::from_shape_vec(
+            (expected_rows.len(), 3),
+            expected_rows
+                .iter()
+                .flat_map(|row| row.iter().copied())
+                .collect(),
+        )
+        .expect("expected translation matrix");
+
+        assert_eq!(
+            sorted_translation_rows(translations.view()),
+            sorted_translation_rows(expected.view())
+        );
+    }
+
+    #[test]
+    fn periodic_prescf_uses_wigner_seitz_eeqbc_basis_producer_for_fe3o4() {
+        let structure = magnetite_fe3o4_pbc_structure();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let prepared = model
+            .prepare_periodic_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .expect("prepare periodic g-xTB state with EEQBC/q-vSZP producer");
+
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let lattice = gxtb_lattice_matrix(&structure).unwrap();
+        let mut direct_periodic = model.new_cache();
+        model
+            .eeqbc2025()
+            .solve_charges_periodic(
+                Eeqbc2025PeriodicSolveInput {
+                    positions: positions.view(),
+                    lattice: lattice.view(),
+                    periodic: gxtb_periodic_flags(structure.periodic),
+                    external_potential: None,
+                    total_charge: 0.0,
+                },
+                model.eeqbc2025_parameters(),
+                &mut direct_periodic.eeqbc2025,
+            )
+            .expect("direct periodic EEQBC solve");
+
+        for (actual, expected) in prepared
+            .state
+            .eeqbc_charges()
+            .iter()
+            .zip(direct_periodic.eeqbc2025.charges.iter())
+        {
+            assert!(
+                (actual - expected).abs() < 1.0e-12,
+                "prepared q-vSZP producer must use periodic EEQBC charges: actual={actual}, expected={expected}"
+            );
+        }
+
+        let mut finite_like = model.new_cache();
+        model
+            .solve_eeqbc2025(
+                GxtbPrescfInput {
+                    positions: positions.view(),
+                    translations: prepared.state.translations(),
+                    external_potential: None,
+                    total_charge: 0.0,
+                },
+                &mut finite_like,
+            )
+            .expect("legacy explicit-image finite EEQBC solve");
+        let charge_delta = prepared
+            .state
+            .eeqbc_charges()
+            .iter()
+            .zip(finite_like.eeqbc2025.charges.iter())
+            .map(|(lhs, rhs)| (lhs - rhs).abs())
+            .sum::<Real>();
+        assert!(
+            charge_delta > 1.0e-8,
+            "periodic EEQBC producer must be distinguishable from the legacy finite explicit-image solve"
+        );
+
+        assert!(prepared
+            .state
+            .qvszp_effective_charges()
+            .iter()
+            .all(|value| value.is_finite()));
+        assert!(prepared
+            .state
+            .h0_qvszp_effective_charges()
+            .iter()
+            .all(|value| value.is_finite()));
+    }
+
+    #[test]
+    fn one_electron_eht_acp_uses_explicit_pbc_images_for_fe3o4() {
+        let structure = magnetite_fe3o4_pbc_structure();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let translations = gxtb_lattice_translations(&structure, 30.0)
+            .expect("construct g-xTB periodic image list");
+        let central = array![[0.0, 0.0, 0.0]];
+
+        let prepared = model
+            .prepare_pre_scf_components_with_explicit_translations(
+                &structure,
+                0.0,
+                translations.view(),
+            )
+            .expect("prepare PBC state and one-electron bundle");
+
+        let central_one = model
+            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
+                &structure,
+                &prepared.h0_basis,
+                prepared.integrals.clone(),
+                &prepared.acp_basis,
+                &prepared.state,
+                central.view(),
+            )
+            .expect("build central-image one-electron bundle from same PBC state");
+
+        let acp_central_direct = model
+            .acp_hamiltonian_from_pre_scf_state_with_translations(
+                &structure,
+                &prepared.acp_basis,
+                &prepared.state,
+                central.view(),
+            )
+            .expect("build central ACP directly");
+        let acp_legacy = model
+            .acp_hamiltonian_from_pre_scf_state(&structure, &prepared.acp_basis, &prepared.state)
+            .expect("build legacy finite-cell ACP");
+        assert!(
+            matrix_frobenius_diff(acp_central_direct.view(), acp_legacy.view()) < 1.0e-12,
+            "zero-translation ACP must replay the finite-cell overlap-product producer"
+        );
+
+        let eht_delta =
+            matrix_frobenius_diff(prepared.one_electron.h_eht.view(), central_one.h_eht.view());
+        let acp_delta =
+            matrix_frobenius_diff(prepared.one_electron.h_acp.view(), central_one.h_acp.view());
+        assert!(
+            eht_delta > 1.0e-8,
+            "periodic EHT image producer should modify Fe3O4 H_EHT; delta={eht_delta:e}"
+        );
+        assert!(
+            acp_delta > 1.0e-8,
+            "periodic ACP image producer should modify Fe3O4 H_ACP; delta={acp_delta:e}"
+        );
+
+        assert_symmetric_matrix(prepared.one_electron.h_eht.view(), 1.0e-10);
+        assert_symmetric_matrix(prepared.one_electron.h_acp.view(), 1.0e-10);
+        assert!(prepared
+            .one_electron
+            .hamiltonian
+            .iter()
+            .all(|value| value.is_finite()));
     }
 
     #[test]

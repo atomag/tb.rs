@@ -3,8 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mctc::env::Real;
-use mctc::io::{Element, Structure};
-use nalgebra::Point3;
+use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+use nalgebra::{Matrix3, Point3};
 use ndarray::{array, Array1, Array2, Array3, Array4, ArrayView1};
 use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
@@ -109,7 +109,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_shell_scale_arg4_descriptor_from_square_prefix_layout,
     gxtb_get_kfock_shell_scale_arg4_roles, gxtb_get_kfock_shell_scale_arg4_view,
     gxtb_get_kfock_source_setup_events, gxtb_get_kfock_working_ao_fock_delta_contract,
-    gxtb_kfock_alias_inputs_from_descriptors, gxtb_kfock_cluster1_bo_from_density_overlap,
+    gxtb_kfock_alias_inputs_from_descriptors, gxtb_kfock_ao_cache_from_onecenter_tensor,
+    gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table,
+    gxtb_kfock_cluster1_bo_from_density_overlap,
     gxtb_kfock_cluster1_bo_then_onsite_from_density_overlap,
     gxtb_kfock_cluster1_onsite_from_density_overlap,
     gxtb_kfock_cluster1_onsite_fx_from_density_overlap,
@@ -140,7 +142,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_kfock_hadamard_add_aliases_scaled, gxtb_kfock_hadamard_add_complete,
     gxtb_kfock_hadamard_sources_complete, gxtb_kfock_observed_bo_onsite_from_sources,
     gxtb_kfock_observed_onsite_from_sources, gxtb_kfock_observed_onsite_target_update,
-    gxtb_kfock_post3_cache_update_from_late_scales_sym,
+    gxtb_kfock_parameter_table_from_ao_gamma, gxtb_kfock_post3_cache_update_from_late_scales_sym,
     gxtb_kfock_post3_cache_update_from_stage_sym, gxtb_kfock_post3_cache_update_sym,
     gxtb_kfock_post3_late_scales, gxtb_kfock_post3_slice_desc_x64,
     gxtb_kfock_post3_slice_desc_x64_full, gxtb_kfock_post3_update_x64_full,
@@ -152,17 +154,20 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_kfock_product_residual_from_fold3, gxtb_kfock_product_residual_from_fold3_post,
     gxtb_kfock_product_residual_from_stage, gxtb_kfock_product_residual_vs_bo_onsite_target,
     gxtb_kfock_product_residual_vs_callsite_handoff, gxtb_kfock_product_residual_vs_candidate,
-    gxtb_kfock_product_residual_vs_local_target, gxtb_kfock_rewrite_ao_fock,
-    gxtb_kfock_rewrite_ao_fock_caches, gxtb_kfock_rewrite_ao_fock_density_overlap_factor,
+    gxtb_kfock_product_residual_vs_local_target, gxtb_kfock_product_source_from_parameter_table,
+    gxtb_kfock_rewrite_ao_fock, gxtb_kfock_rewrite_ao_fock_caches,
+    gxtb_kfock_rewrite_ao_fock_density_overlap_factor,
     gxtb_kfock_rewrite_ao_fock_density_overlap_s, gxtb_kfock_rewrite_ao_fock_matrices,
-    gxtb_kfock_shell_sources_from_density_overlap, gxtb_kfock_stage_density_overlap,
-    gxtb_kfock_stage_density_overlap_factor, gxtb_kfock_stage_density_overlap_s,
-    gxtb_kfock_stage_density_overlap_s_onecenter, gxtb_kfock_stage_matrices,
-    gxtb_kfock_stage_symmetric_factor, gxtb_kfock_worker_current_cache_from_matrices,
-    gxtb_kfock_worker_fanin_cache_from_pre_stage, gxtb_kfock_worker_offdiag_views_from_caches,
-    gxtb_kfock_worker_same_views_from_caches, gxtb_kfock_worker_slots_from_caches,
-    gxtb_kfock_worker_slots_from_matrices, gxtb_kfock_worker_store_offdiag_source_slice,
-    gxtb_kfock_worker_store_same_source_slice, gxtb_mfx_ao_gamma_from_tables,
+    gxtb_kfock_shell_sources_from_density_overlap,
+    gxtb_kfock_spin_resolved_ao_cache_from_onecenter_tensor_and_parameter_table,
+    gxtb_kfock_stage_density_overlap, gxtb_kfock_stage_density_overlap_factor,
+    gxtb_kfock_stage_density_overlap_s, gxtb_kfock_stage_density_overlap_s_onecenter,
+    gxtb_kfock_stage_matrices, gxtb_kfock_stage_symmetric_factor,
+    gxtb_kfock_worker_current_cache_from_matrices, gxtb_kfock_worker_fanin_cache_from_pre_stage,
+    gxtb_kfock_worker_offdiag_views_from_caches, gxtb_kfock_worker_same_views_from_caches,
+    gxtb_kfock_worker_slots_from_caches, gxtb_kfock_worker_slots_from_matrices,
+    gxtb_kfock_worker_store_offdiag_source_slice, gxtb_kfock_worker_store_same_source_slice,
+    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_ao_gamma_from_tables_periodic_images,
     gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
     gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_new_exchange_fock_atom_pair_field_fill_contracts, gxtb_ofx_lambda_from_onecenter_table,
@@ -836,6 +841,147 @@ fn single_atom_sp_basis() -> BasisSet {
     .unwrap()
 }
 
+fn magnetite_fe3o4_pbc_structure() -> Structure {
+    let a = 15.8;
+    let lattice = Lattice::new(Matrix3::new(a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a));
+    let mut structure = Structure::new(
+        vec![
+            Element::Iron,
+            Element::Iron,
+            Element::Iron,
+            Element::Oxygen,
+            Element::Oxygen,
+            Element::Oxygen,
+            Element::Oxygen,
+        ],
+        vec![
+            Point3::new(0.000 * a, 0.000 * a, 0.000 * a),
+            Point3::new(0.500 * a, 0.500 * a, 0.500 * a),
+            Point3::new(0.250 * a, 0.250 * a, 0.250 * a),
+            Point3::new(0.125 * a, 0.125 * a, 0.375 * a),
+            Point3::new(0.375 * a, 0.875 * a, 0.125 * a),
+            Point3::new(0.875 * a, 0.375 * a, 0.875 * a),
+            Point3::new(0.625 * a, 0.625 * a, 0.625 * a),
+        ],
+    )
+    .unwrap()
+    .with_lattice(lattice, PeriodicBoundary::Bulk);
+    structure.num_unpaired = 4;
+    structure
+}
+
+fn magnetite_fe3o4_shell_shape_basis(structure: &Structure) -> BasisSet {
+    let atoms = structure
+        .elements
+        .iter()
+        .map(|element| match element {
+            Element::Iron => vec![
+                Cgto {
+                    angular: 2,
+                    nprim: 1,
+                    exponents: vec![1.15],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![0.95],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.80],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ],
+            Element::Oxygen => vec![
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.40],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.85],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ],
+            other => panic!("unexpected Fe3O4 element in test basis: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    BasisSet::from_atom_cgtos(structure, atoms).unwrap()
+}
+
+fn central_translation() -> Array2<Real> {
+    array![[0.0, 0.0, 0.0]]
+}
+
+fn cubic_nearest_translations(a: Real) -> Array2<Real> {
+    array![
+        [0.0, 0.0, 0.0],
+        [a, 0.0, 0.0],
+        [-a, 0.0, 0.0],
+        [0.0, a, 0.0],
+        [0.0, -a, 0.0],
+        [0.0, 0.0, a],
+        [0.0, 0.0, -a]
+    ]
+}
+
+fn synthetic_symmetric_matrix(
+    nao: usize,
+    diagonal_base: Real,
+    offdiag_scale: Real,
+) -> Array2<Real> {
+    let mut matrix = Array2::<Real>::zeros((nao, nao));
+    for row in 0..nao {
+        for col in 0..=row {
+            let value = if row == col {
+                diagonal_base + 0.01 * ((row % 7) as Real)
+            } else {
+                offdiag_scale * (((row + 2 * col) % 11) as Real - 5.0)
+                    / (1.0 + (row as Real - col as Real).abs())
+            };
+            matrix[[row, col]] = value;
+            matrix[[col, row]] = value;
+        }
+    }
+    matrix
+}
+
+fn synthetic_onecenter_tensor_for_basis(basis: &BasisSet) -> Array3<Real> {
+    let max_shells = basis.nsh_at.iter().copied().max().unwrap_or(0);
+    let nat = basis.nsh_at.len();
+    let mut tensor = Array3::<Real>::zeros((max_shells, max_shells, nat));
+    for atom in 0..nat {
+        for local_target in 0..basis.nsh_at[atom] {
+            for local_source in 0..basis.nsh_at[atom] {
+                tensor[[local_target, local_source, atom]] = 0.015 * (1.0 + atom as Real)
+                    + 0.004 * local_target as Real
+                    + 0.002 * local_source as Real;
+            }
+        }
+    }
+    tensor
+}
+
+fn hadamard_product(lhs: &Array2<Real>, rhs: &Array2<Real>) -> Array2<Real> {
+    assert_eq!(lhs.dim(), rhs.dim());
+    let mut out = Array2::<Real>::zeros(lhs.dim());
+    for ((row, col), value) in out.indexed_iter_mut() {
+        *value = lhs[[row, col]] * rhs[[row, col]];
+    }
+    out
+}
+
 #[test]
 fn gxtb_mfx_tables_match_x64_symbols_and_accessor_formula() {
     assert_close(
@@ -1423,6 +1569,146 @@ fn gxtb_mfx_ao_gamma_from_tables_expands_shell_pairs_to_ao_pairs() {
 }
 
 #[test]
+fn kfock_parameter_table_replay_gamma_density_source() {
+    let structure = magnetite_fe3o4_pbc_structure();
+    let basis = magnetite_fe3o4_shell_shape_basis(&structure);
+    let reference_distances = gxtb_mfx_reference_distances_from_tables(&structure).unwrap();
+    let gamma = gxtb_mfx_ao_gamma_from_tables_periodic_images(
+        &structure,
+        &basis,
+        reference_distances.view(),
+        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        central_translation().view(),
+    )
+    .unwrap();
+
+    let density = synthetic_symmetric_matrix(basis.nao(), 0.42, 0.006);
+    let source_family =
+        gxtb_kfock_general_source_producer_source_family(&basis, density.view(), density.view())
+            .unwrap();
+    let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(&basis, gamma.view()).unwrap();
+
+    let produced =
+        gxtb_kfock_product_source_from_parameter_table(&basis, &source_family, &parameter_table)
+            .unwrap();
+    let expected = hadamard_product(&gamma, &density);
+    assert_matrix_close(
+        produced.view(),
+        expected.view(),
+        1.0e-12,
+        "PBC Fe3O4 lambda-kappa source-producer gamma-density source",
+    );
+}
+
+#[test]
+fn kfock_spin_resolved_product_source_path_runs_for_pbc_fe3o4() {
+    let structure = magnetite_fe3o4_pbc_structure();
+    assert_eq!(structure.periodic, PeriodicBoundary::Bulk);
+    assert_eq!(structure.num_unpaired, 4);
+
+    let basis = magnetite_fe3o4_shell_shape_basis(&structure);
+    let reference_distances = gxtb_mfx_reference_distances_from_tables(&structure).unwrap();
+    let finite_gamma = gxtb_mfx_ao_gamma_from_tables(
+        &structure,
+        &basis,
+        reference_distances.view(),
+        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+    )
+    .unwrap();
+    let pbc_central_gamma = gxtb_mfx_ao_gamma_from_tables_periodic_images(
+        &structure,
+        &basis,
+        reference_distances.view(),
+        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        central_translation().view(),
+    )
+    .unwrap();
+    assert_matrix_close(
+        pbc_central_gamma.view(),
+        finite_gamma.view(),
+        1.0e-13,
+        "PBC central-image MFX gamma parity with finite helper",
+    );
+
+    let a = structure.lattice.as_ref().unwrap().vectors[(0, 0)];
+    let pbc_image_gamma = gxtb_mfx_ao_gamma_from_tables_periodic_images(
+        &structure,
+        &basis,
+        reference_distances.view(),
+        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        cubic_nearest_translations(a).view(),
+    )
+    .unwrap();
+    let mut max_image_delta: Real = 0.0;
+    for ((row, col), &value) in pbc_image_gamma.indexed_iter() {
+        max_image_delta = max_image_delta.max((value - pbc_central_gamma[[row, col]]).abs());
+    }
+    assert!(
+        max_image_delta > 1.0e-12,
+        "nearest-image PBC gamma should differ from the central-only source"
+    );
+
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 1.0, 0.003);
+    let alpha_density = synthetic_symmetric_matrix(basis.nao(), 0.70, 0.005);
+    let beta_density = synthetic_symmetric_matrix(basis.nao(), 0.46, -0.004);
+    let onecenter = synthetic_onecenter_tensor_for_basis(&basis);
+    let parameter_table =
+        gxtb_kfock_parameter_table_from_ao_gamma(&basis, pbc_image_gamma.view()).unwrap();
+
+    let spin_cache = gxtb_kfock_spin_resolved_ao_cache_from_onecenter_tensor_and_parameter_table(
+        &structure,
+        &basis,
+        overlap.view(),
+        alpha_density.view(),
+        beta_density.view(),
+        onecenter.clone(),
+        parameter_table.clone(),
+    )
+    .unwrap();
+
+    let alpha_single = gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table(
+        &structure,
+        &basis,
+        overlap.view(),
+        alpha_density.view(),
+        onecenter.clone(),
+        parameter_table.clone(),
+    )
+    .unwrap();
+    let beta_single = gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table(
+        &structure,
+        &basis,
+        overlap.view(),
+        beta_density.view(),
+        onecenter,
+        parameter_table,
+    )
+    .unwrap();
+
+    assert_matrix_close(
+        spin_cache.alpha.view(),
+        alpha_single.view(),
+        1.0e-10,
+        "PBC Fe3O4 unrestricted alpha get_kfock cache",
+    );
+    assert_matrix_close(
+        spin_cache.beta.view(),
+        beta_single.view(),
+        1.0e-10,
+        "PBC Fe3O4 unrestricted beta get_kfock cache",
+    );
+
+    let mut max_spin_split: Real = 0.0;
+    for ((row, col), &value) in spin_cache.alpha.indexed_iter() {
+        max_spin_split = max_spin_split.max((value - spin_cache.beta[[row, col]]).abs());
+    }
+    assert!(
+        max_spin_split > 1.0e-10,
+        "unrestricted alpha/beta get_kfock caches should remain distinct"
+    );
+}
+
+#[test]
 fn mfx_compact_eq_153_matches_direct_eq_153_contraction() {
     let overlap = array![[1.0, 0.18, -0.07], [0.18, 1.0, 0.24], [-0.07, 0.24, 1.0]];
     let density = array![[0.82, -0.11, 0.07], [-0.11, 0.53, 0.19], [0.07, 0.19, 0.31]];
@@ -1502,8 +1788,36 @@ fn kfock_water_ao_fock_cache_fixture_records_current_exchange_gap() {
 }
 
 #[test]
-#[ignore = "strict full get_kfock parity needs OFX/onsite-RI terms in addition to SI Eq. 153 MFX"]
-fn mfx_compact_matches_gxtb_binary_kfock_offsite_cache() {
+fn kfock_ao_cache_from_onecenter_tensor_matches_gxtb_binary_ao_cache() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "MFX binary density");
+    let overlap = matrix_from_rows(&fixture.overlap, "MFX binary overlap");
+    let expected = matrix_from_rows(&fixture.ao_fock_cache, "MFX binary AO Fock cache");
+    let onecenter_shell_tensor =
+        onecenter_shell_tensor_from_current_source_candidate(&fixture, &basis);
+
+    let actual = gxtb_kfock_ao_cache_from_onecenter_tensor(
+        &structure,
+        &basis,
+        overlap.view(),
+        density.view(),
+        onecenter_shell_tensor.view(),
+    )
+    .expect("replay recovered finite get_kfock MFX path");
+
+    assert_matrix_close(
+        actual.view(),
+        expected.view(),
+        1.0e-8,
+        "recovered finite get_kfock MFX path against g-xTB binary AO cache",
+    );
+}
+
+#[test]
+fn kfock_full_ao_cache_from_onecenter_tensor_matches_gxtb_binary_offsite_cache() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
     assert_eq!(fixture.schema_version, 1);
@@ -1531,11 +1845,17 @@ fn mfx_compact_matches_gxtb_binary_kfock_offsite_cache() {
     let overlap = matrix_from_rows(&fixture.overlap, "MFX binary overlap");
     let density = matrix_from_rows(&fixture.density, "MFX binary density");
     let expected = matrix_from_rows(&fixture.ao_fock_cache, "MFX binary AO Fock cache");
-    let contribution =
-        GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+    let onecenter_shell_tensor =
+        onecenter_shell_tensor_from_current_source_candidate(&fixture, &basis);
 
-    let actual =
-        mfx_fock_matrix_compact(overlap.view(), density.view(), contribution.gamma()).unwrap();
+    let actual = gxtb_kfock_ao_cache_from_onecenter_tensor(
+        &structure,
+        &basis,
+        overlap.view(),
+        density.view(),
+        onecenter_shell_tensor.view(),
+    )
+    .expect("replay recovered full get_kfock AO-cache path");
 
     for mu in 0..4 {
         for nu in 4..6 {
@@ -12482,8 +12802,7 @@ fn kfock_dense_exchange_ao_cache_loop_entry_consumes_recovered_source_stage() {
 }
 
 #[test]
-#[ignore = "strict post-cluster3 loop-entry parity needs the full three-cluster producer, not only the source-stage handoff"]
-fn kfock_dense_stage_loop_entry_candidate_matches_binary_post3_loop_entry() {
+fn kfock_dense_full_source_producer_loop_entry_matches_binary_post3_loop_entry() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
     let nao = fixture.nao;
@@ -12512,18 +12831,21 @@ fn kfock_dense_stage_loop_entry_candidate_matches_binary_post3_loop_entry() {
     )
     .expect("build recovered one-center source stage");
 
-    let actual = gxtb_kfock_dense_loop_entry_stage(
+    let actual = gxtb_kfock_dense_loop_entry_global_source_producer_sym(
+        &structure,
+        &basis,
+        density.view(),
         overlap.view(),
         &source_stage,
         Array2::<Real>::zeros((nao, nao)).view(),
     )
-    .expect("build source-stage line-3244 AO-cache loop-entry candidate");
+    .expect("build recovered full-source-producer post-cluster3 loop-entry candidate");
 
     assert_matrix_close(
         actual.view(),
         loop_entry.view(),
-        1.0e-14,
-        "source-stage line-3244 AO-cache loop-entry candidate against binary",
+        5.0e-12,
+        "full recovered get_kfock source-producer loop-entry candidate against binary",
     );
 }
 

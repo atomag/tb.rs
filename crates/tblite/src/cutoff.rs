@@ -4,7 +4,7 @@
 //!
 //! Reference: tblite/src/tblite/cutoff.f90
 
-use mctc::env::{Real, Result};
+use mctc::env::{Error, Real, Result};
 use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use ndarray::{Array2, ArrayView2};
 #[cfg(test)]
@@ -343,6 +343,34 @@ pub fn lattice_translations_for_cutoff(
         return Ok(vec![[0.0, 0.0, 0.0]]);
     };
     lattice_translations_for_periodic_lattice(lattice, structure.periodic, cutoff)
+}
+
+/// Generate lattice translations whose actual vector norm is within `cutoff`.
+///
+/// `lattice_translations_for_cutoff` mirrors the Fortran repetition-box helper:
+/// it returns every point in the required supercell.  Some callers then apply a
+/// pair-distance cutoff themselves, but direct image-sum producers need a
+/// bounded translation list.  This helper preserves the robust repetition bound
+/// for skew cells and filters the returned vectors to the requested radius.
+pub fn bounded_lattice_translations_for_cutoff(
+    structure: &Structure,
+    cutoff: Real,
+) -> Result<Vec<[Real; 3]>> {
+    if !cutoff.is_finite() || cutoff < 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "lattice translation cutoff must be finite and non-negative, got {cutoff}"
+        )));
+    }
+    let cutoff2 = cutoff * cutoff + 1.0e-12;
+    Ok(lattice_translations_for_cutoff(structure, cutoff)?
+        .into_iter()
+        .filter(|translation| {
+            translation[0] * translation[0]
+                + translation[1] * translation[1]
+                + translation[2] * translation[2]
+                <= cutoff2
+        })
+        .collect())
 }
 
 pub fn lattice_translations_for_periodic_lattice(

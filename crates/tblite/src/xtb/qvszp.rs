@@ -18,7 +18,7 @@ use crate::integral::overlap::overlap_cgto;
 use crate::xtb::{gxtb_xtb_param_data, qvszp_basis_data, qvszp_ncoord_data, qvszp_param_data};
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::Array1;
+use ndarray::{Array1, Array2, ArrayView2};
 
 /// Closed/source q-vSZP guarded square-root shift for the CN term.
 pub const QVSZP_EFFECTIVE_CHARGE_CN_SQRT_EPS: Real = 1.0e-12;
@@ -1051,7 +1051,23 @@ pub fn parse_qvszp_basis_table(source: &str) -> Result<QvszpBasisTable> {
 /// These CNs are the q-vSZP basis channel described in g-xTB SI Sec. 1.4; they
 /// are intentionally distinct from EEQBC, D4S-rev, and internal g-xTB CNs.
 pub fn qvszp_coordination_numbers(structure: &Structure) -> Result<Array1<Real>> {
+    let translations = Array2::zeros((1, 3));
+    qvszp_coordination_numbers_with_translations(structure, translations.view())
+}
+
+/// q-vSZP coordination numbers for an explicit periodic image set.
+///
+/// This is the periodic counterpart of `ref/qvSZP::ncoord_basq`: the same
+/// source-backed error-function count is evaluated over caller-supplied lattice
+/// translations.  A zero-only translation set exactly recovers
+/// [`qvszp_coordination_numbers`], while a PBC caller can pass the same image
+/// policy used for EEQBC, internal g-xTB CN, D4S-rev CN, and repulsion.
+pub fn qvszp_coordination_numbers_with_translations(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+) -> Result<Array1<Real>> {
     const KN: Real = -3.75;
+    const EPS: Real = 1.0e-12;
 
     if structure.natoms != structure.elements.len() || structure.natoms != structure.positions.len()
     {
@@ -1061,6 +1077,17 @@ pub fn qvszp_coordination_numbers(structure: &Structure) -> Result<Array1<Real>>
             structure.elements.len(),
             structure.positions.len()
         )));
+    }
+    if translations.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "q-vSZP CN translations must have 3 columns, got {}",
+            translations.ncols()
+        )));
+    }
+    if !translations.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(
+            "q-vSZP CN translations contain non-finite values".to_string(),
+        ));
     }
 
     let mut radii = Vec::with_capacity(structure.natoms);
@@ -1082,20 +1109,37 @@ pub fn qvszp_coordination_numbers(structure: &Structure) -> Result<Array1<Real>>
         }
     }
 
+    let ntranslations = translations.nrows().max(1);
     let mut coordination_numbers = Array1::zeros(structure.natoms);
     for iat in 0..structure.natoms {
         let pi = structure.positions[iat];
-        for jat in 0..iat {
+        for jat in 0..=iat {
             let pj = structure.positions[jat];
-            let dx = pi.x - pj.x;
-            let dy = pi.y - pj.y;
-            let dz = pi.z - pj.z;
-            let distance = (dx * dx + dy * dy + dz * dz).sqrt();
             let covalent_radius = radii[iat] + radii[jat];
-            let argument = (distance - covalent_radius) / covalent_radius;
-            let count = 0.5 * (1.0 + libm::erf(KN * argument));
-            coordination_numbers[iat] += count;
-            coordination_numbers[jat] += count;
+            for itr in 0..ntranslations {
+                let translation = if translations.nrows() == 0 {
+                    [0.0, 0.0, 0.0]
+                } else {
+                    [
+                        translations[[itr, 0]],
+                        translations[[itr, 1]],
+                        translations[[itr, 2]],
+                    ]
+                };
+                let dx = pi.x - pj.x - translation[0];
+                let dy = pi.y - pj.y - translation[1];
+                let dz = pi.z - pj.z - translation[2];
+                let r2 = dx * dx + dy * dy + dz * dz;
+                if r2 < EPS {
+                    continue;
+                }
+                let argument = (r2.sqrt() - covalent_radius) / covalent_radius;
+                let count = 0.5 * (1.0 + libm::erf(KN * argument));
+                coordination_numbers[iat] += count;
+                if iat != jat {
+                    coordination_numbers[jat] += count;
+                }
+            }
         }
     }
     Ok(coordination_numbers)

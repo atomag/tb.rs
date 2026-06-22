@@ -273,6 +273,44 @@ fn gxtb_one_electron_matrix_assembles_eht_plus_acp_from_prescf_state() {
 }
 
 #[test]
+fn gxtb_water_eht_h0_matrix_matches_binary_get_hamiltonian_fixture() {
+    let fixture: GxtbH0MatrixFixture = load_json(&water_fixture_root().join("h0_matrix.json"));
+    let (structure, model, state, basis, integrals) =
+        water_prescf_model_state_basis_and_integrals();
+    assert_eq!(basis.nao(), fixture.nao);
+
+    let table = source_gxtb_qvszp_table();
+    let acp_basis = model
+        .qvszp_descriptor_basis_set_from_pre_scf_state(&structure, &table, &state)
+        .expect("lower q-vSZP descriptor basis for ACP");
+
+    let one_electron = model
+        .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
+            &structure, &basis, integrals, &acp_basis, &state,
+        )
+        .expect("assemble g-xTB one-electron matrix");
+
+    let binary_final_h0 = matrix_from_rows(
+        &fixture.hamiltonian,
+        fixture.nao,
+        "binary g-xTB final H0 after get_hamiltonian",
+    );
+    let binary_preexisting_base = matrix_from_rows(
+        &fixture.preexisting_base_hamiltonian,
+        fixture.nao,
+        "binary preexisting H0 accumulator",
+    );
+    let expected_h_eht = &binary_final_h0 - &binary_preexisting_base;
+
+    assert_matrix_close(
+        &one_electron.h_eht,
+        &expected_h_eht,
+        3.0e-12,
+        "g-xTB binary get_hamiltonian H_EHT delta",
+    );
+}
+
+#[test]
 fn gxtb_water_acp_matrix_matches_binary_get_acp_fixture() {
     let fixture: GxtbAcpMatrixFixture = load_json(&water_fixture_root().join("acp_matrix.json"));
     let h0_fixture: GxtbH0MatrixFixture = load_json(&water_fixture_root().join("h0_matrix.json"));

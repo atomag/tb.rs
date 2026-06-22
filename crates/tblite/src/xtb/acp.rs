@@ -153,6 +153,30 @@ impl AcpModel {
         acp_hamiltonian_from_weighted_overlap(overlap.view(), &weights)
     }
 
+    /// Build the periodic ACP Hamiltonian from an explicit lattice-image set.
+    ///
+    /// For the Gamma-point one-electron producer we first form the lattice-summed
+    /// AO-by-auxiliary overlap `S_ACP^Gamma = sum_T S_ACP(T)` and then apply the
+    /// recovered dense product `H_ACP = S_ACP^Gamma diag(c_ACP) S_ACP^{Gamma,T}`.
+    pub fn hamiltonian_with_translations(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        translations: ArrayView2<'_, Real>,
+    ) -> Result<Array2<Real>> {
+        self.validate_inputs(structure, basis, coordination_numbers)?;
+        validate_translation_rows(translations)?;
+        let weights = self.auxiliary_weights(structure, coordination_numbers)?;
+        self.hamiltonian_from_lattice_summed_overlap(
+            structure,
+            basis,
+            coordination_numbers,
+            translations,
+            &weights,
+        )
+    }
+
     /// Build the AO-by-auxiliary ACP overlap matrix `S_ACP`.
     ///
     /// Rows are production AOs and columns are the auxiliary functions
@@ -232,6 +256,102 @@ impl AcpModel {
                 }
 
                 aux_offset += naux_channel;
+            }
+        }
+
+        Ok(overlap)
+    }
+
+    fn hamiltonian_from_lattice_summed_overlap(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        _coordination_numbers: &[Real],
+        translations: ArrayView2<'_, Real>,
+        weights: &[Real],
+    ) -> Result<Array2<Real>> {
+        let overlap = self.overlap_matrix_with_translations(structure, basis, translations)?;
+        acp_hamiltonian_from_weighted_overlap(overlap.view(), weights)
+    }
+
+    /// Build the Gamma-point AO-by-auxiliary ACP overlap from explicit images.
+    ///
+    /// This is the periodic analogue of SI Eq. 78c: each `S_ACP` column is the
+    /// lattice sum of the overlap between a central-cell AO and the translated
+    /// auxiliary projector channel.
+    pub fn overlap_matrix_with_translations(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        translations: ArrayView2<'_, Real>,
+    ) -> Result<Array2<Real>> {
+        validate_translation_rows(translations)?;
+        let naux = self.auxiliary_count(structure)?;
+        let mut overlap = Array2::zeros((basis.nao, naux));
+        if naux == 0 {
+            return Ok(overlap);
+        }
+        let ntypes = basis.nsh_id.len().max(1);
+
+        for image in 0..translations.nrows() {
+            let translation = [
+                translations[[image, 0]],
+                translations[[image, 1]],
+                translations[[image, 2]],
+            ];
+            let mut aux_offset = 0usize;
+            for aux_atom in 0..structure.natoms {
+                let element =
+                    self.element_parameters(structure.elements[aux_atom].atomic_number() as usize)?;
+                for channel in &element.channels {
+                    let aux_cgto = Cgto {
+                        angular: channel.angular,
+                        nprim: 1,
+                        exponents: vec![channel.exponent],
+                        coefficients: vec![acp_primitive_gaussian_normalization(
+                            channel.angular,
+                            channel.exponent,
+                        )?],
+                        gamma: 0.0,
+                    };
+                    let naux_channel = MSAO[channel.angular];
+                    for ao_atom in 0..structure.natoms {
+                        let shell_start = basis.ish_at[ao_atom];
+                        let nshell = basis.nsh_at[ao_atom];
+                        for local_shell in 0..nshell {
+                            let global_shell = shell_start + local_shell;
+                            let shell_type = basis.sh2type[global_shell];
+                            let cgto_index = local_shell * ntypes + shell_type;
+                            let ao_cgto = basis
+                                .cgtos
+                                .get(cgto_index)
+                                .and_then(|cgtos| cgtos.first())
+                                .ok_or_else(|| {
+                                    Error::InvalidInput(format!(
+                                        "missing AO CGTO for atom {ao_atom} shell {local_shell}"
+                                    ))
+                                })?;
+                            let vec = translated_position_difference(
+                                structure,
+                                ao_atom,
+                                aux_atom,
+                                translation,
+                            );
+                            let r2 = dot(vec, vec);
+                            let block = overlap_cgto(&aux_cgto, ao_cgto, r2, &vec, basis.intcut);
+                            let ao_offset = basis.iao_sh[global_shell];
+                            let nao_shell = basis.nao_sh[global_shell];
+
+                            for aux_func in 0..naux_channel {
+                                for ao_func in 0..nao_shell {
+                                    overlap[[ao_offset + ao_func, aux_offset + aux_func]] +=
+                                        block[[aux_func, ao_func]];
+                                }
+                            }
+                        }
+                    }
+                    aux_offset += naux_channel;
+                }
             }
         }
 
@@ -633,9 +753,37 @@ fn acp_primitive_gaussian_normalization(angular: usize, exponent: Real) -> Resul
 }
 
 fn position_difference(structure: &Structure, lhs: usize, rhs: usize) -> [Real; 3] {
+    translated_position_difference(structure, lhs, rhs, [0.0, 0.0, 0.0])
+}
+
+fn translated_position_difference(
+    structure: &Structure,
+    lhs: usize,
+    rhs: usize,
+    translation: [Real; 3],
+) -> [Real; 3] {
     let lhs = structure.positions[lhs];
     let rhs = structure.positions[rhs];
-    [lhs.x - rhs.x, lhs.y - rhs.y, lhs.z - rhs.z]
+    [
+        lhs.x - rhs.x - translation[0],
+        lhs.y - rhs.y - translation[1],
+        lhs.z - rhs.z - translation[2],
+    ]
+}
+
+fn validate_translation_rows(translations: ArrayView2<'_, Real>) -> Result<()> {
+    if translations.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "ACP translations must have 3 columns, got {}",
+            translations.ncols()
+        )));
+    }
+    if !translations.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(
+            "ACP translations contain non-finite values".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn dot(lhs: [Real; 3], rhs: [Real; 3]) -> Real {

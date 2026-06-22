@@ -7,6 +7,18 @@
 #[derive(Debug, Clone)]
 pub struct GxtbKfockDenseFock {
     onecenter_shell_tensor: Array3<Real>,
+    parameter_table: Option<GxtbParameterTable>,
+}
+
+/// Spin-resolved AO-cache output from the dense K-Fock path.
+///
+/// The binary `get_kfock` dense replay is applied independently to the alpha and
+/// beta density matrices.  This type keeps the two products separated so open
+/// shell tests cannot accidentally collapse into a restricted density.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockSpinResolvedAoCache {
+    pub alpha: Array2<Real>,
+    pub beta: Array2<Real>,
 }
 
 impl GxtbKfockDenseFock {
@@ -26,6 +38,7 @@ impl GxtbKfockDenseFock {
         }
         Ok(Self {
             onecenter_shell_tensor,
+            parameter_table: None,
         })
     }
 
@@ -43,6 +56,32 @@ impl GxtbKfockDenseFock {
 
     pub fn onecenter_shell_tensor(&self) -> ArrayView3<'_, Real> {
         self.onecenter_shell_tensor.view()
+    }
+
+    /// Attach explicit shell-pair coefficients for the dense product source.
+    ///
+    /// Without this table the runtime uses the H/O rule set recovered from the
+    /// water binary fixture.  Supplying coefficients moves the source-producer
+    /// boundary out of the fixture domain, which is required for unrestricted
+    /// spin and PBC smoke/parity tests on heavier systems.
+    pub fn with_parameter_table(
+        mut self,
+        parameter_table: GxtbParameterTable,
+    ) -> Self {
+        self.parameter_table = Some(parameter_table);
+        self
+    }
+
+    pub fn from_onecenter_shell_tensor_and_parameter_table(
+        onecenter_shell_tensor: Array3<Real>,
+        parameter_table: GxtbParameterTable,
+    ) -> Result<Self> {
+        Ok(Self::from_onecenter_shell_tensor(onecenter_shell_tensor)?
+            .with_parameter_table(parameter_table))
+    }
+
+    pub fn parameter_table(&self) -> Option<&GxtbParameterTable> {
+        self.parameter_table.as_ref()
     }
 
     fn validate_input(&self, input: DenseFockInput<'_>, fock_len: Option<usize>) -> Result<()> {
@@ -98,11 +137,22 @@ impl GxtbKfockDenseFock {
                 expected_tensor_shape
             )));
         }
+        if let Some(parameter_table) = &self.parameter_table {
+            let expected_parameter_shape = (input.basis.nsh, input.basis.nsh);
+            if parameter_table.dim() != expected_parameter_shape {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB recovered get_kfock product-source coefficient shape {:?} does not match expected {:?}",
+                    parameter_table.dim(),
+                    expected_parameter_shape
+                )));
+            }
+        }
 
         Ok(())
     }
 
-    fn fock_matrix(
+    /// Replay one spin channel of the recovered finite dense `get_kfock` AO cache.
+    pub fn fock_matrix_for_density(
         &self,
         structure: &Structure,
         basis: &BasisSet,
@@ -118,14 +168,30 @@ impl GxtbKfockDenseFock {
             basis,
             self.onecenter_shell_tensor.view(),
         )?;
-        let loop_entry = gxtb_kfock_dense_loop_entry_global_source_producer_sym(
-            structure,
-            basis,
-            density,
-            overlap,
-            &source_stage,
-            Array2::<Real>::zeros((nao, nao)).view(),
-        )?;
+        let loop_entry = if let Some(parameter_table) = &self.parameter_table {
+            let source_family =
+                gxtb_kfock_general_source_producer_source_family(basis, density, overlap)?;
+            let product_source = gxtb_kfock_product_source_from_parameter_table(
+                basis,
+                &source_family,
+                parameter_table,
+            )?;
+            gxtb_kfock_dense_loop_entry_stage_product_sym(
+                overlap,
+                &source_stage,
+                product_source.view(),
+                Array2::<Real>::zeros((nao, nao)).view(),
+            )?
+        } else {
+            gxtb_kfock_dense_loop_entry_global_source_producer_sym(
+                structure,
+                basis,
+                density,
+                overlap,
+                &source_stage,
+                Array2::<Real>::zeros((nao, nao)).view(),
+            )?
+        };
         let scatter_indices = gxtb_kfock_default_ao_cache_scatter_indices(nao)?;
         let mutation = gxtb_kfock_post3_cache_update_from_stage_sym(
             loop_entry.view(),
@@ -136,6 +202,27 @@ impl GxtbKfockDenseFock {
         )?;
         Ok(mutation.final_cache)
     }
+}
+
+/// Execute the recovered finite g-xTB `get_kfock` AO-cache path from an
+/// explicit one-center source tensor.
+///
+/// This is intentionally not the compact SI Eq. 153 MFX expression. It includes
+/// the density-overlap source staging, decoded upstream product-source production,
+/// the line-3220/3244 `S_sym * X * S` handoff, post-cluster3 cache mutation,
+/// and final symmetrization. The caller supplies the one-center source tensor
+/// explicitly because the default table-derived tensor is not yet a proven
+/// substitute for the binary object slot on all systems.
+pub fn gxtb_kfock_ao_cache_from_onecenter_tensor(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+    onecenter_shell_tensor: ArrayView3<'_, Real>,
+) -> Result<Array2<Real>> {
+    let runtime =
+        GxtbKfockDenseFock::from_onecenter_shell_tensor(onecenter_shell_tensor.to_owned())?;
+    runtime.fock_matrix_for_density(structure, basis, overlap, density)
 }
 
 impl DenseFockContribution for GxtbKfockDenseFock {
@@ -149,7 +236,7 @@ impl DenseFockContribution for GxtbKfockDenseFock {
                     input.overlap.dim()
                 )));
             }
-            let delta = self.fock_matrix(
+            let delta = self.fock_matrix_for_density(
                 input.structure,
                 input.basis,
                 input.overlap.view(),
@@ -164,7 +251,7 @@ impl DenseFockContribution for GxtbKfockDenseFock {
         self.validate_input(input, None)?;
         let mut energy = 0.0;
         for spin in 0..input.nspin {
-            let fock = self.fock_matrix(
+            let fock = self.fock_matrix_for_density(
                 input.structure,
                 input.basis,
                 input.overlap.view(),
@@ -174,6 +261,52 @@ impl DenseFockContribution for GxtbKfockDenseFock {
         }
         Ok(energy)
     }
+}
+
+/// Replay the recovered `get_kfock` AO-cache path for one density channel.
+///
+/// This is the public artifact boundary used by parity tests when the caller
+/// supplies both the one-center source tensor and the upstream source-producer
+/// table explicitly.
+pub fn gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+    onecenter_shell_tensor: Array3<Real>,
+    parameter_table: GxtbParameterTable,
+) -> Result<Array2<Real>> {
+    let runtime = GxtbKfockDenseFock::from_onecenter_shell_tensor_and_parameter_table(
+        onecenter_shell_tensor,
+        parameter_table,
+    )?;
+    runtime.fock_matrix_for_density(structure, basis, overlap, density)
+}
+
+/// Replay the recovered `get_kfock` AO-cache path for unrestricted alpha/beta densities.
+pub fn gxtb_kfock_spin_resolved_ao_cache_from_onecenter_tensor_and_parameter_table(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    alpha_density: ArrayView2<'_, Real>,
+    beta_density: ArrayView2<'_, Real>,
+    onecenter_shell_tensor: Array3<Real>,
+    parameter_table: GxtbParameterTable,
+) -> Result<GxtbKfockSpinResolvedAoCache> {
+    if alpha_density.dim() != beta_density.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB unrestricted get_kfock alpha/beta density shapes differ: {:?} vs {:?}",
+            alpha_density.dim(),
+            beta_density.dim()
+        )));
+    }
+    let runtime = GxtbKfockDenseFock::from_onecenter_shell_tensor_and_parameter_table(
+        onecenter_shell_tensor,
+        parameter_table,
+    )?;
+    let alpha = runtime.fock_matrix_for_density(structure, basis, overlap, alpha_density)?;
+    let beta = runtime.fock_matrix_for_density(structure, basis, overlap, beta_density)?;
+    Ok(GxtbKfockSpinResolvedAoCache { alpha, beta })
 }
 
 fn gxtb_kfock_default_ao_cache_scatter_indices(nao: usize) -> Result<Vec<usize>> {

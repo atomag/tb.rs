@@ -19,6 +19,7 @@ unsafe extern "C" {
         liwork: *const BlasInt,
         info: *mut BlasInt,
     );
+
 }
 
 pub(crate) fn symmetric_eigenpairs_upper_accelerate(

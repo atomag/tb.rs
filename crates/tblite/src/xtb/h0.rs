@@ -27,7 +27,7 @@ use crate::xtb::{gfn2_basis_data, gfn2_h0_data, gxtb_xtb_param_data};
 use mctc::data::{atomic_radius, covalent_radius_full, pauling_en};
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, Structure};
-use ndarray::{Array1, Array2, Array4};
+use ndarray::{Array1, Array2, Array4, ArrayView2};
 use std::mem::size_of;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -707,6 +707,29 @@ fn sort_and_dedup_overlap_columns(columns: &mut [Vec<AoShellBlockSpan>]) {
         spans.sort_by_key(|span| span.row_start);
         spans.dedup();
     }
+}
+
+fn translation_rows_from_view(translations: ArrayView2<'_, Real>) -> Result<Vec<[Real; 3]>> {
+    if translations.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "H0 translations must have 3 columns, got {}",
+            translations.ncols()
+        )));
+    }
+    if !translations.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(
+            "H0 translations contain non-finite values".to_string(),
+        ));
+    }
+    Ok((0..translations.nrows())
+        .map(|row| {
+            [
+                translations[[row, 0]],
+                translations[[row, 1]],
+                translations[[row, 2]],
+            ]
+        })
+        .collect())
 }
 
 #[inline]
@@ -2893,6 +2916,25 @@ impl CoreHamiltonian {
         )
     }
 
+    pub fn assemble_hamiltonian_with_shell_selfenergy_and_translations(
+        &self,
+        base: Option<&Array2<Real>>,
+        integrals: HamiltonianIntegrals,
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_selfenergy: Option<&[Real]>,
+        translations: ArrayView2<'_, Real>,
+    ) -> Result<HamiltonianAssembly> {
+        self.assemble_hamiltonian_with_shell_selfenergy_ref_with_translations(
+            base,
+            &integrals,
+            structure,
+            basis,
+            shell_selfenergy,
+            translations,
+        )
+    }
+
     pub(crate) fn assemble_hamiltonian_with_shell_selfenergy_ref(
         &self,
         base: Option<&Array2<Real>>,
@@ -2900,6 +2942,33 @@ impl CoreHamiltonian {
         structure: &Structure,
         basis: &BasisSet,
         shell_selfenergy: Option<&[Real]>,
+    ) -> Result<HamiltonianAssembly> {
+        let cutoff = basis.realspace_cutoff(None);
+        let translations_vec = lattice_translations_for_cutoff(structure, cutoff)?;
+        let mut translations = Array2::zeros((translations_vec.len(), 3));
+        for (row, translation) in translations_vec.iter().enumerate() {
+            translations[[row, 0]] = translation[0];
+            translations[[row, 1]] = translation[1];
+            translations[[row, 2]] = translation[2];
+        }
+        self.assemble_hamiltonian_with_shell_selfenergy_ref_with_translations(
+            base,
+            integrals,
+            structure,
+            basis,
+            shell_selfenergy,
+            translations.view(),
+        )
+    }
+
+    pub(crate) fn assemble_hamiltonian_with_shell_selfenergy_ref_with_translations(
+        &self,
+        base: Option<&Array2<Real>>,
+        integrals: &HamiltonianIntegrals,
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_selfenergy: Option<&[Real]>,
+        translations: ArrayView2<'_, Real>,
     ) -> Result<HamiltonianAssembly> {
         let nao = basis.nao();
         if integrals.overlap.nrows() != nao || integrals.overlap.ncols() != nao {
@@ -2943,7 +3012,7 @@ impl CoreHamiltonian {
 
         let cutoff = basis.realspace_cutoff(None);
         let cutoff2 = cutoff * cutoff;
-        let translations = lattice_translations_for_cutoff(structure, cutoff)?;
+        let translations = translation_rows_from_view(translations)?;
         let ntyp_basis = basis.nsh_id.len().max(1);
 
         // Fortran-style AO Hamiltonian assembly:
@@ -3186,6 +3255,13 @@ impl CoreHamiltonian {
                 let distance = r2.sqrt();
                 let (sqrt_arg, linear_arg, quadratic_arg) =
                     Self::shell_polynomial_factors(distance, self.rad[type_j] + self.rad[type_i]);
+                let gxtb_scaled_overlap = if self.is_gxtb() {
+                    Some(gxtb_diatomic_scaled_overlap_block(
+                        basis, iat, jat, type_i, type_j, r2, &vec, self,
+                    )?)
+                } else {
+                    None
+                };
 
                 for local_ish in 0..nsh_i {
                     let ish = is + local_ish;
@@ -3256,6 +3332,16 @@ impl CoreHamiltonian {
                         };
                         let reverse_span = SparseIntegralAccumulator::reverse_span(span);
                         let reverse_shift = (iat != jat).then_some(&vec);
+                        let raw_overlap_hij = if gxtb_scaled_overlap.is_some() {
+                            // g-xTB H0 uses the diatomic-frame scaled overlap in
+                            // Eq. 64 / SI Eq. 63.  The fused H0 path must still
+                            // materialize raw overlap, dipole, and quadrupole
+                            // integrals for the non-H0 terms, so suppress only
+                            // the raw-overlap Hamiltonian accumulation here.
+                            0.0
+                        } else {
+                            hij
+                        };
                         let (overlap_nonzero, reverse_overlap_nonzero) = {
                             let mut multipole_writer = if let (Some(dipole), Some(quadrupole)) =
                                 (dipole.as_mut(), quadrupole.as_mut())
@@ -3279,7 +3365,7 @@ impl CoreHamiltonian {
                                 &mut hamiltonian,
                                 &mut multipole_writer,
                                 span,
-                                hij,
+                                raw_overlap_hij,
                                 reverse_shift,
                                 cgto_j,
                                 cgto_i,
@@ -3308,7 +3394,7 @@ impl CoreHamiltonian {
                                     &mut hamiltonian,
                                     &mut multipole_writer,
                                     span,
-                                    hij,
+                                    raw_overlap_hij,
                                     reverse_shift,
                                     &multipole_workspace.overlap,
                                     &multipole_workspace.dipole,
@@ -3316,6 +3402,24 @@ impl CoreHamiltonian {
                                 )
                             }
                         };
+
+                        if let Some(scaled_overlap) = gxtb_scaled_overlap.as_ref() {
+                            let row_offset = SMAP[local_jsh];
+                            let col_offset = SMAP[local_ish];
+                            for row_local in 0..span.nrows {
+                                let row = span.row_start + row_local;
+                                for col_local in 0..span.ncols {
+                                    let col = span.col_start + col_local;
+                                    let value = hij
+                                        * scaled_overlap
+                                            [[row_offset + row_local, col_offset + col_local]];
+                                    hamiltonian[[row, col]] += value;
+                                    if reverse_shift.is_some() {
+                                        hamiltonian[[col, row]] += value;
+                                    }
+                                }
+                            }
+                        }
 
                         if let Some(acc) = sparse_accumulator.as_deref_mut() {
                             if overlap_nonzero {
@@ -5813,6 +5917,49 @@ mod tests {
         assert_eq!(nao, 2);
         assert!((assembly.hamiltonian[[ao0, ao1]] - expected).abs() < 1.0e-12);
         assert!((assembly.hamiltonian[[ao1, ao0]] - expected).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_gxtb_fused_h0_uses_diatomic_scaled_overlap_like_binary_path() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.7, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let mut h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        h0.method = CoreMethod::Gxtb;
+        h0.selfenergy[[0, 0]] = -0.4;
+        h0.hscale[[0, 0, 0, 0]] = 1.25;
+        h0.shpoly[[0, 0]] = 0.0;
+        h0.shpoly2[[0, 0]] = 0.0;
+        h0.shpoly4[[0, 0]] = 0.0;
+        h0.ksig[[0, 0]] = 2.0;
+        h0.kpi[[0, 0]] = 1.0;
+        h0.kdel[[0, 0]] = 1.0;
+        h0.rad = Array1::from_elem(h0.ntyp, 1.0);
+
+        let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
+        let assembled = h0
+            .assemble_hamiltonian(None, integrals, &structure, &basis)
+            .unwrap()
+            .hamiltonian;
+        let fused = h0
+            .build_h0_dense_reference(&structure, &basis, None)
+            .unwrap()
+            .hamiltonian;
+
+        let max_diff = assembled
+            .iter()
+            .zip(fused.iter())
+            .map(|(lhs, rhs)| (lhs - rhs).abs())
+            .fold(0.0, Real::max);
+
+        assert!(
+            max_diff < 1.0e-12,
+            "g-xTB fused H0 must use the same diatomic-frame scaled overlap as get_hamiltonian; max diff={max_diff:.16e}"
+        );
     }
 
     #[test]
