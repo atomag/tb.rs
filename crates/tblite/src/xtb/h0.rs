@@ -23,7 +23,7 @@ use crate::scf::potential::FinalizedScfPotential;
 use crate::xtb::gfn1::Gfn1Parameters;
 use crate::xtb::ipea1::Ipea1Parameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
-use crate::xtb::{gfn2_basis_data, gfn2_h0_data, gxtb_xtb_param_data};
+use crate::xtb::{gfn2_basis_data, gfn2_h0_data, gxtb_param_data, gxtb_xtb_param_data};
 use mctc::data::{atomic_radius, covalent_radius_full, pauling_en};
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, Structure};
@@ -2004,6 +2004,304 @@ pub fn gxtb_h0_shpoly4(atomic_number: usize, angular: usize) -> Option<Real> {
     }
 }
 
+/// Binary H0 anisotropy steepness written by `gxtb::get_anisotropy`.
+///
+/// Static recovery of `tblite_xtb_gxtb_mp_get_anisotropy_` shows that the
+/// constructor stores `1.5` into the scalar argument consumed by
+/// `tblite_xtb_h0_mp_get_anisotropy_`.  This is a binary-parity descriptor,
+/// separate from the paper-level internal CN steepness used for Eq. 47 CN.
+const GXTB_H0_BINARY_ANISOTROPY_STEEPNESS: Real = 1.5;
+/// Pair cutoff used by the H0 anisotropy recovery helper when only an explicit
+/// translation list is supplied instead of the binary adjacency list.
+const GXTB_H0_BINARY_ANISOTROPY_CUTOFF: Real = 30.0;
+
+#[inline]
+fn gxtb_table_element_index(atomic_number: usize) -> Result<usize> {
+    atomic_number.checked_sub(1).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB binary H0 table lookup requires one-based atomic numbers, got {atomic_number}"
+        ))
+    })
+}
+
+/// Recovered `get_anisotropy` pair scale.
+///
+/// The closed binary constructs an atom-type pair matrix by calling
+/// `new_average(id=0)`, i.e. the arithmetic average helper, on
+/// `pa_h0_dip_scale(Z_A)` and `pa_h0_dip_scale(Z_B)`.
+pub fn gxtb_h0_binary_anisotropy_pair_scale(
+    atomic_number_i: usize,
+    atomic_number_j: usize,
+) -> Result<Real> {
+    let zi = gxtb_table_element_index(atomic_number_i)?;
+    let zj = gxtb_table_element_index(atomic_number_j)?;
+    let si = gxtb_xtb_param_data::H0_DIPOLE_SCALE
+        .get(zi)
+        .copied()
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB H0 anisotropy pa_h0_dip_scale table does not cover Z={atomic_number_i}"
+            ))
+        })?;
+    let sj = gxtb_xtb_param_data::H0_DIPOLE_SCALE
+        .get(zj)
+        .copied()
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB H0 anisotropy pa_h0_dip_scale table does not cover Z={atomic_number_j}"
+            ))
+        })?;
+    Ok(0.5 * (si + sj))
+}
+
+#[inline]
+fn gxtb_vdw_pair_table_index(zi: usize, zj: usize) -> Option<usize> {
+    if zi == 0 || zj == 0 || zi > gxtb_param_data::MAX_ELEM || zj > gxtb_param_data::MAX_ELEM {
+        return None;
+    }
+    let (large, small) = if zi > zj { (zi, zj) } else { (zj, zi) };
+    Some(small + large * (large - 1) / 2 - 1)
+}
+
+/// Recovered H0 anisotropy reference distance.
+///
+/// `new_hamiltonian` calls `get_anisotropy` followed by `get_rvdw`; the runtime
+/// H0 anisotropy producer consumes the former as the scale matrix and the latter
+/// as the `R0_AB` matrix in
+/// `0.5 * scale_AB * (1 + erf(-1.5 * (R_AB - R0_AB)))`.
+pub fn gxtb_h0_binary_anisotropy_reference_distance(
+    atomic_number_i: usize,
+    atomic_number_j: usize,
+) -> Result<Real> {
+    let zi0 = gxtb_table_element_index(atomic_number_i)?;
+    let zj0 = gxtb_table_element_index(atomic_number_j)?;
+    let pair_index = gxtb_vdw_pair_table_index(atomic_number_i, atomic_number_j).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB H0 anisotropy vdW pair radius is not tabulated for Z={atomic_number_i}, Z={atomic_number_j}"
+        ))
+    })?;
+    let pair_radius = gxtb_param_data::VDW_RAD_PAIR
+        .get(pair_index)
+        .copied()
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB H0 anisotropy vdW pair table index {pair_index} is out of bounds"
+            ))
+        })?;
+    let si = gxtb_xtb_param_data::REP_RVDW_SCALE
+        .get(zi0)
+        .copied()
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB H0 anisotropy pa_rvdw_scale table does not cover Z={atomic_number_i}"
+            ))
+        })?;
+    let sj = gxtb_xtb_param_data::REP_RVDW_SCALE
+        .get(zj0)
+        .copied()
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB H0 anisotropy pa_rvdw_scale table does not cover Z={atomic_number_j}"
+            ))
+        })?;
+    Ok(pair_radius * 0.5 * (si + sj))
+}
+
+/// Recovered binary H0 anisotropy field.
+///
+/// Static recovery gives the scale construction
+///
+/// `scale_AB = arithmetic_average(pa_h0_dip_scale[A], pa_h0_dip_scale[B])`.
+///
+/// The H0-side producer then applies the damped pair vector
+///
+/// `F_A += scale_AB * 0.5 * (1 + erf(-1.5 * (R_AB - R0_AB))) * R_AB`,
+///
+/// with `R0_AB` supplied by `get_rvdw`.  This is an opt-in binary-parity
+/// correction to the H0 matrix.  It is intentionally separate from the
+/// paper-facing Eq. 64 EHT path.
+pub fn gxtb_h0_binary_anisotropy_field(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    if structure.natoms != structure.elements.len() || structure.natoms != structure.positions.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB H0 anisotropy field needs matching atom/element/position counts: natoms={}, elements={}, positions={}",
+            structure.natoms,
+            structure.elements.len(),
+            structure.positions.len()
+        )));
+    }
+    if translations.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB H0 anisotropy field translations must have 3 columns, got {}",
+            translations.ncols()
+        )));
+    }
+    if !translations.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(
+            "g-xTB H0 anisotropy field translations contain non-finite values".to_string(),
+        ));
+    }
+
+    let atomic_numbers = structure
+        .elements
+        .iter()
+        .map(|element| element.atomic_number() as usize)
+        .collect::<Vec<_>>();
+    for (iat, position) in structure.positions.iter().enumerate() {
+        if !position.x.is_finite() || !position.y.is_finite() || !position.z.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB H0 anisotropy field position for atom {iat} contains a non-finite value"
+            )));
+        }
+    }
+
+    let ntranslations = translations.nrows().max(1);
+    let cutoff2 = GXTB_H0_BINARY_ANISOTROPY_CUTOFF * GXTB_H0_BINARY_ANISOTROPY_CUTOFF;
+    let mut field = Array2::zeros((structure.natoms, 3));
+
+    for iat in 0..structure.natoms {
+        let position_i = structure.positions[iat];
+        for jat in 0..iat {
+            let position_j = structure.positions[jat];
+            let pair_scale =
+                gxtb_h0_binary_anisotropy_pair_scale(atomic_numbers[iat], atomic_numbers[jat])?;
+            let reference_distance = gxtb_h0_binary_anisotropy_reference_distance(
+                atomic_numbers[iat],
+                atomic_numbers[jat],
+            )?;
+            for itr in 0..ntranslations {
+                let translation = if translations.nrows() == 0 {
+                    [0.0, 0.0, 0.0]
+                } else {
+                    [
+                        translations[[itr, 0]],
+                        translations[[itr, 1]],
+                        translations[[itr, 2]],
+                    ]
+                };
+                let rvec = [
+                    position_i.x - position_j.x - translation[0],
+                    position_i.y - position_j.y - translation[1],
+                    position_i.z - position_j.z - translation[2],
+                ];
+                let r2 = rvec[0] * rvec[0] + rvec[1] * rvec[1] + rvec[2] * rvec[2];
+                if r2 <= Real::EPSILON || r2 > cutoff2 {
+                    continue;
+                }
+                let distance = r2.sqrt();
+                let count = 0.5
+                    * (1.0
+                        + libm::erf(
+                            -GXTB_H0_BINARY_ANISOTROPY_STEEPNESS * (distance - reference_distance),
+                        ));
+                let prefactor = pair_scale * count;
+                for component in 0..3 {
+                    let contribution = prefactor * rvec[component];
+                    field[[iat, component]] += contribution;
+                    field[[jat, component]] -= contribution;
+                }
+            }
+        }
+    }
+
+    Ok(field)
+}
+
+fn h0_ao_atom_map(basis: &BasisSet, natoms: usize) -> Result<Vec<usize>> {
+    let nao = basis.nao();
+    let mut ao_atom = vec![usize::MAX; nao];
+    for atom in 0..natoms {
+        let shell_start = basis.ish_at[atom];
+        let shell_count = basis.nsh_at[atom];
+        for local_shell in 0..shell_count {
+            let shell = shell_start + local_shell;
+            let ao_start = basis.iao_sh[shell];
+            let ao_count = basis.nao_sh[shell];
+            for local_ao in 0..ao_count {
+                let ao = ao_start + local_ao;
+                if ao >= nao {
+                    return Err(Error::InvalidInput(format!(
+                        "AO index {ao} for atom {atom} exceeds basis AO count {nao}"
+                    )));
+                }
+                ao_atom[ao] = atom;
+            }
+        }
+    }
+    if let Some((ao, _)) = ao_atom
+        .iter()
+        .enumerate()
+        .find(|(_, atom)| **atom == usize::MAX)
+    {
+        return Err(Error::InvalidInput(format!(
+            "basis AO {ao} was not assigned to any atom"
+        )));
+    }
+    Ok(ao_atom)
+}
+
+/// Apply the recovered binary H0 CN-gradient dipole field to an H0 matrix.
+///
+/// This reproduces the closed binary's Fe3O4/PBC local field addend when used
+/// with the H0-basis dipole integrals.  It is intentionally not called by the
+/// default paper-level EHT assembly.
+pub fn apply_gxtb_h0_binary_anisotropy_field(
+    hamiltonian: &mut Array2<Real>,
+    basis: &BasisSet,
+    field: ArrayView2<'_, Real>,
+    dipole: &[Array2<Real>; 3],
+) -> Result<()> {
+    let nao = basis.nao();
+    if hamiltonian.dim() != (nao, nao) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB H0 anisotropy field correction expected Hamiltonian dimensions ({nao}, {nao}), got {:?}",
+            hamiltonian.dim()
+        )));
+    }
+    if field.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB H0 anisotropy field must have three Cartesian columns, got {}",
+            field.ncols()
+        )));
+    }
+    if !field.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(
+            "g-xTB H0 anisotropy field contains non-finite values".to_string(),
+        ));
+    }
+    for (component, matrix) in dipole.iter().enumerate() {
+        if matrix.dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB H0 anisotropy field correction expected dipole[{component}] dimensions ({nao}, {nao}), got {:?}",
+                matrix.dim()
+            )));
+        }
+    }
+
+    let ao_atom = h0_ao_atom_map(basis, field.nrows())?;
+    for row in 0..nao {
+        let row_atom = ao_atom[row];
+        for col in 0..nao {
+            let col_atom = ao_atom[col];
+            let mut correction = 0.0;
+            for component in 0..3 {
+                correction += 0.5
+                    * (field[[col_atom, component]] * dipole[component][[row, col]]
+                        + field[[row_atom, component]] * dipole[component][[col, row]]);
+            }
+            hamiltonian[[row, col]] += correction;
+        }
+    }
+
+    // Keep symmetry deterministic after adding the two-origin form.
+    let symmetrized = (&*hamiltonian + &hamiltonian.t()) * 0.5;
+    *hamiltonian = symmetrized;
+    Ok(())
+}
+
 #[inline]
 fn gxtb_diatomic_channel(bond_type: BondType) -> usize {
     match bond_type {
@@ -2035,10 +2333,15 @@ pub fn gxtb_h0_diatomic_scale(
     let zi = gxtb_element_index(atomic_number_i)?;
     let zj = gxtb_element_index(atomic_number_j)?;
     let channel = gxtb_diatomic_channel(bond_type);
-    Some(harmonic_mean(
-        gxtb_xtb_param_data::H0_DIAT_SCALE[zi][channel],
-        gxtb_xtb_param_data::H0_DIAT_SCALE[zj][channel],
-    ))
+    let lhs = gxtb_xtb_param_data::H0_DIAT_SCALE[zi][channel];
+    let rhs = gxtb_xtb_param_data::H0_DIAT_SCALE[zj][channel];
+    match std::env::var("TB_GXTB_H0_DIAT_SCALE_AVG").ok().as_deref() {
+        Some("arithmetic") | Some("arith") | Some("mean") => Some(0.5 * (lhs + rhs)),
+        Some("geometric") | Some("geom") => Some((lhs * rhs).max(0.0).sqrt()),
+        Some("left") | Some("i") => Some(lhs),
+        Some("right") | Some("j") => Some(rhs),
+        _ => Some(harmonic_mean(lhs, rhs)),
+    }
 }
 
 fn shell_cutoff_radius(atomic_number: usize) -> Real {
@@ -2682,9 +2985,26 @@ impl CoreHamiltonian {
         linear_arg: Real,
         quadratic_arg: Real,
     ) -> Real {
-        1.0 + self.get_shpoly(element_type, shell) * sqrt_arg
-            + self.get_shpoly2(element_type, shell) * linear_arg
-            + self.get_shpoly4(element_type, shell) * quadratic_arg
+        match std::env::var("TB_GXTB_H0_SHPOLY_MODE").ok().as_deref() {
+            Some("none") | Some("off") => 1.0,
+            Some("paper_linear") | Some("linear_only") => {
+                1.0 + self.get_shpoly(element_type, shell) * linear_arg
+            }
+            Some("sqrt_only") => 1.0 + self.get_shpoly(element_type, shell) * sqrt_arg,
+            Some("sqrt_linear") => {
+                1.0 + self.get_shpoly(element_type, shell) * sqrt_arg
+                    + self.get_shpoly2(element_type, shell) * linear_arg
+            }
+            Some("linear_quad") => {
+                1.0 + self.get_shpoly(element_type, shell) * linear_arg
+                    + self.get_shpoly4(element_type, shell) * quadratic_arg
+            }
+            _ => {
+                1.0 + self.get_shpoly(element_type, shell) * sqrt_arg
+                    + self.get_shpoly2(element_type, shell) * linear_arg
+                    + self.get_shpoly4(element_type, shell) * quadratic_arg
+            }
+        }
     }
 
     /// Build Hamiltonian matrix from overlap and parameters
@@ -3039,6 +3359,13 @@ impl CoreHamiltonian {
                     if r2 > cutoff2 {
                         continue;
                     }
+                    if self.is_gxtb()
+                        && iat == jat
+                        && r2 > Real::EPSILON
+                        && !gxtb_h0_keep_periodic_self_image(&[dx, dy, dz])
+                    {
+                        continue;
+                    }
                     let distance = r2.sqrt();
                     let rvec = [dx, dy, dz];
 
@@ -3048,7 +3375,10 @@ impl CoreHamiltonian {
                         && tr[0].abs() < 1.0e-12
                         && tr[1].abs() < 1.0e-12
                         && tr[2].abs() < 1.0e-12;
-                    let gxtb_scaled_overlap = if self.is_gxtb() && !is_onsite {
+                    let gxtb_scaled_overlap = if self.is_gxtb()
+                        && !is_onsite
+                        && !(iat == jat && std::env::var_os("TB_GXTB_H0_RAW_SELF_IMAGE").is_some())
+                    {
                         Some(gxtb_diatomic_scaled_overlap_block(
                             basis, iat, jat, type_i, type_j, r2, &rvec, self,
                         )?)
@@ -3252,10 +3582,15 @@ impl CoreHamiltonian {
                 if r2 <= Real::EPSILON {
                     continue;
                 }
+                if self.is_gxtb() && iat == jat && !gxtb_h0_keep_periodic_self_image(&vec) {
+                    continue;
+                }
                 let distance = r2.sqrt();
                 let (sqrt_arg, linear_arg, quadratic_arg) =
                     Self::shell_polynomial_factors(distance, self.rad[type_j] + self.rad[type_i]);
-                let gxtb_scaled_overlap = if self.is_gxtb() {
+                let gxtb_scaled_overlap = if self.is_gxtb()
+                    && !(iat == jat && std::env::var_os("TB_GXTB_H0_RAW_SELF_IMAGE").is_some())
+                {
                     Some(gxtb_diatomic_scaled_overlap_block(
                         basis, iat, jat, type_i, type_j, r2, &vec, self,
                     )?)
@@ -3742,12 +4077,14 @@ impl CoreHamiltonian {
         shell_i: usize,
         shell_j: usize,
     ) -> Real {
-        if shell_i < self.mshell
-            && shell_j < self.mshell
-            && element_i < self.ntyp
-            && element_j < self.ntyp
-        {
-            self.hscale[[shell_i, shell_j, element_i, element_j]]
+        let (ei, ej, si, sj) = match std::env::var("TB_GXTB_H0_HSCALE_MODE").ok().as_deref() {
+            Some("swap_elements") => (element_j, element_i, shell_i, shell_j),
+            Some("swap_shells") => (element_i, element_j, shell_j, shell_i),
+            Some("swap_all") | Some("transpose") => (element_j, element_i, shell_j, shell_i),
+            _ => (element_i, element_j, shell_i, shell_j),
+        };
+        if si < self.mshell && sj < self.mshell && ei < self.ntyp && ej < self.ntyp {
+            self.hscale[[si, sj, ei, ej]]
         } else {
             0.0
         }
@@ -4685,6 +5022,29 @@ fn prepare_atom_type_indices(
 }
 
 #[allow(clippy::too_many_arguments)]
+
+fn gxtb_h0_keep_periodic_self_image(vec: &[Real; 3]) -> bool {
+    let mode = std::env::var("TB_GXTB_H0_SELF_IMAGE_HALF").unwrap_or_default();
+    if mode.is_empty() || mode == "all" || mode == "none" {
+        return true;
+    }
+    let eps = 1.0e-12;
+    let lex_positive = vec[0] > eps
+        || (vec[0].abs() <= eps && (vec[1] > eps || (vec[1].abs() <= eps && vec[2] > eps)));
+    match mode.as_str() {
+        "positive" | "pos" | "upper" => lex_positive,
+        "negative" | "neg" | "lower" => !lex_positive,
+        _ => true,
+    }
+}
+
+fn gxtb_h0_diatomic_transform_vec(rvec: &[Real; 3]) -> [Real; 3] {
+    match std::env::var("TB_GXTB_H0_DIAT_VEC_SIGN").ok().as_deref() {
+        Some("negative") | Some("neg") | Some("-1") => [-rvec[0], -rvec[1], -rvec[2]],
+        _ => *rvec,
+    }
+}
+
 fn gxtb_diatomic_scaled_overlap_block(
     basis: &BasisSet,
     iat: usize,
@@ -4760,9 +5120,10 @@ fn gxtb_diatomic_scaled_overlap_block(
         }
     }
 
+    let transform_vec = gxtb_h0_diatomic_transform_vec(rvec);
     diat_trafo(
         &mut block_overlap,
-        rvec,
+        &transform_vec,
         h0.get_diatomic_scale(type_j, type_i, BondType::Sigma),
         h0.get_diatomic_scale(type_j, type_i, BondType::Pi),
         h0.get_diatomic_scale(type_j, type_i, BondType::Delta),
@@ -4770,6 +5131,220 @@ fn gxtb_diatomic_scaled_overlap_block(
         nsh_i,
     );
     Ok(block_overlap)
+}
+
+/// One shell-pair block contribution from the recovered binary-style g-xTB H0 pair traversal.
+///
+/// `iat` is the column/Ket atom and `jat` is the row/Bra atom, matching the
+/// Fortran `get_hamiltonian` storage convention
+/// `hamiltonian(jj+jao, ii+iao) += block_overlap(jaosh+jao, iaosh+iao) * hij`.
+/// For `iat != jat`, the closed H0 producer mirrors the same transformed block
+/// into the transpose entry after the atom-pair contribution is formed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbH0PairBlockContribution {
+    pub iat: usize,
+    pub jat: usize,
+    pub translation_index: usize,
+    pub translation: [Real; 3],
+    pub vector: [Real; 3],
+    pub distance: Real,
+    pub row_shell: usize,
+    pub col_shell: usize,
+    pub local_row_shell: usize,
+    pub local_col_shell: usize,
+    pub row_start: usize,
+    pub col_start: usize,
+    pub nrows: usize,
+    pub ncols: usize,
+    pub hfactor: Real,
+    pub values: Vec<Real>,
+}
+
+impl GxtbH0PairBlockContribution {
+    pub fn value(&self, row_local: usize, col_local: usize) -> Real {
+        self.values[row_local * self.ncols + col_local]
+    }
+
+    pub fn frobenius_norm(&self) -> Real {
+        self.values
+            .iter()
+            .map(|value| value * value)
+            .sum::<Real>()
+            .sqrt()
+    }
+
+    pub fn max_abs(&self) -> Real {
+        self.values
+            .iter()
+            .fold(0.0_f64, |acc, value| acc.max(value.abs()))
+    }
+
+    pub fn mirrors_to_transpose(&self) -> bool {
+        self.iat != self.jat
+    }
+}
+
+/// Recovered binary-style g-xTB H0 pair/block contributions.
+///
+/// This is a diagnostic decomposition of the same CEH/tblite-style H0 pair
+/// producer recovered from the closed binary and from the open tblite H0 source:
+///
+/// 1. traverse the half neighbor list (`complete = false`);
+/// 2. build one full atom-pair raw overlap block over all shells;
+/// 3. transform and scale that full block in the diatomic frame once;
+/// 4. apply the shell-pair H0 prefactor to slices of the transformed block;
+/// 5. mirror the already transformed contribution for `iat != jat`.
+///
+/// The function intentionally omits the onsite diagonal pass because the
+/// Fe3O4/PBC H0 diagonal is already parity-closed; it isolates the pair/block
+/// part that controls the remaining off-diagonal residual.
+pub fn gxtb_h0_pair_block_contributions(
+    h0: &CoreHamiltonian,
+    structure: &Structure,
+    basis: &BasisSet,
+    shell_selfenergy: &[Real],
+) -> Result<Vec<GxtbH0PairBlockContribution>> {
+    if !h0.is_gxtb() {
+        return Err(Error::InvalidInput(
+            "g-xTB H0 pair/block diagnostics require a g-xTB CoreHamiltonian".to_string(),
+        ));
+    }
+    if shell_selfenergy.len() != basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "shell selfenergy length {} does not match basis shells {}",
+            shell_selfenergy.len(),
+            basis.nsh
+        )));
+    }
+
+    let cutoff = basis.realspace_cutoff(None);
+    let translations = lattice_points_for_structure_cutoff(structure, cutoff)?;
+    let adjacency = AdjacencyList::from_structure_with_cartesian_translations(
+        structure,
+        &translations,
+        cutoff,
+        false,
+    );
+
+    let mut metadata = H0PreparedMetadata::default();
+    metadata.ensure(structure, basis, h0)?;
+    let atom_type_indices = metadata.atom_type_indices();
+    let shell_pair_screening_cutoff2 = metadata.shell_pair_screening_cutoff2();
+
+    let nat = structure.natoms;
+    let mut contributions = Vec::new();
+
+    for iat in 0..nat {
+        let type_i = atom_type_indices[iat];
+        let is = basis.ish_at[iat];
+        let nsh_i = basis.nsh_at[iat];
+        let pos_i = structure.positions[iat];
+        let start = adjacency.inl()[iat];
+        let end = adjacency.inl()[iat + 1];
+
+        for idx in start..end {
+            let jat = adjacency.nlat()[idx];
+            let itr = adjacency.nltr()[idx];
+            let type_j = atom_type_indices[jat];
+            let js = basis.ish_at[jat];
+            let nsh_j = basis.nsh_at[jat];
+            let pos_j = structure.positions[jat];
+            let translation = [
+                translations[[0, itr]],
+                translations[[1, itr]],
+                translations[[2, itr]],
+            ];
+            let vec = [
+                pos_i.x - pos_j.x - translation[0],
+                pos_i.y - pos_j.y - translation[1],
+                pos_i.z - pos_j.z - translation[2],
+            ];
+            let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+            if r2 <= Real::EPSILON {
+                continue;
+            }
+            if iat == jat && !gxtb_h0_keep_periodic_self_image(&vec) {
+                continue;
+            }
+            let distance = r2.sqrt();
+            let (sqrt_arg, linear_arg, quadratic_arg) = CoreHamiltonian::shell_polynomial_factors(
+                distance,
+                h0.rad[type_j] + h0.rad[type_i],
+            );
+            let scaled_overlap =
+                gxtb_diatomic_scaled_overlap_block(basis, iat, jat, type_i, type_j, r2, &vec, h0)?;
+
+            for local_ish in 0..nsh_i {
+                let ish = is + local_ish;
+                let iao_i = basis.iao_sh[ish];
+                let nao_i = basis.nao_sh[ish];
+                let se_i = shell_selfenergy[ish];
+                let shpoly_i = h0.shell_polynomial_value(
+                    type_i,
+                    local_ish,
+                    sqrt_arg,
+                    linear_arg,
+                    quadratic_arg,
+                );
+
+                for local_jsh in 0..nsh_j {
+                    let jsh = js + local_jsh;
+                    let iao_j = basis.iao_sh[jsh];
+                    let nao_j = basis.nao_sh[jsh];
+                    if r2 > shell_pair_screening_cutoff2[shell_pair_key(basis.nsh, jsh, ish)] {
+                        continue;
+                    }
+                    let se_j = shell_selfenergy[jsh];
+                    let hscale = h0.get_hscale(type_j, type_i, local_jsh, local_ish);
+                    let shpoly_j = h0.shell_polynomial_value(
+                        type_j,
+                        local_jsh,
+                        sqrt_arg,
+                        linear_arg,
+                        quadratic_arg,
+                    );
+                    let hfactor = 0.5 * (se_i + se_j) * hscale * shpoly_i * shpoly_j;
+                    if hfactor == 0.0 {
+                        continue;
+                    }
+
+                    let row_offset = SMAP[local_jsh];
+                    let col_offset = SMAP[local_ish];
+                    let mut values = Vec::with_capacity(nao_j * nao_i);
+                    for row_local in 0..nao_j {
+                        for col_local in 0..nao_i {
+                            values.push(
+                                hfactor
+                                    * scaled_overlap
+                                        [[row_offset + row_local, col_offset + col_local]],
+                            );
+                        }
+                    }
+
+                    contributions.push(GxtbH0PairBlockContribution {
+                        iat,
+                        jat,
+                        translation_index: itr,
+                        translation,
+                        vector: vec,
+                        distance,
+                        row_shell: jsh,
+                        col_shell: ish,
+                        local_row_shell: local_jsh,
+                        local_col_shell: local_ish,
+                        row_start: iao_j,
+                        col_start: iao_i,
+                        nrows: nao_j,
+                        ncols: nao_i,
+                        hfactor,
+                        values,
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(contributions)
 }
 
 fn prepare_shell_metadata(
@@ -5307,14 +5882,19 @@ mod test_hamiltonian;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
+    use crate::scf::fock::{
+        apply_prepared_density_dependent_potential_from_scratch_integrals,
+        prepare_shell_potential_for_fock,
+    };
     use crate::scf::geometry::build_integral_bundle_for_structure;
-    use crate::scf::potential::Potential;
+    use crate::scf::potential::{Potential, ScfPotentialScratch};
     use crate::xtb::gfn2::Gfn2Parameters;
     use crate::xtb::qvszp::{parse_qvszp_basis_table, QvszpBasisTable, QvszpDescriptorState};
     use mctc::data::atomic_radius;
     use mctc::io::{read_structure, CoordinateUnit, Element, Lattice, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3};
-    use ndarray::Array2;
+    use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -7342,5 +7922,2657 @@ mod tests {
         assert_eq!(cache.charge_shell_of_ao(3), None);
         assert_eq!(cache.dipole_atom_of_ao(3), None);
         assert_eq!(cache.quadrupole_atom_of_ao(3), None);
+    }
+
+    fn fe3o4_fieldgen_test_structure() -> Structure {
+        let a = 15.8;
+        let lattice = Lattice::new(Matrix3::new(a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a));
+        let mut structure = Structure::new(
+            vec![
+                Element::Iron,
+                Element::Iron,
+                Element::Iron,
+                Element::Oxygen,
+                Element::Oxygen,
+                Element::Oxygen,
+                Element::Oxygen,
+            ],
+            vec![
+                Point3::new(0.000 * a, 0.000 * a, 0.000 * a),
+                Point3::new(0.500 * a, 0.500 * a, 0.500 * a),
+                Point3::new(0.250 * a, 0.250 * a, 0.250 * a),
+                Point3::new(0.125 * a, 0.125 * a, 0.375 * a),
+                Point3::new(0.375 * a, 0.875 * a, 0.125 * a),
+                Point3::new(0.875 * a, 0.375 * a, 0.875 * a),
+                Point3::new(0.625 * a, 0.625 * a, 0.625 * a),
+            ],
+        )
+        .unwrap()
+        .with_lattice(lattice, PeriodicBoundary::Bulk);
+        structure.num_unpaired = 4;
+        structure
+    }
+
+    fn fe3o4_shell_selfenergy_for_state(
+        h0: &CoreHamiltonian,
+        basis: &BasisSet,
+        structure: &Structure,
+        state: &crate::xtb::gxtb::GxtbPreScfState,
+    ) -> Vec<Real> {
+        let cn = state.coordination_numbers().internal();
+        let mut shell_selfenergy = vec![0.0; basis.nsh];
+        for iat in 0..structure.natoms {
+            let type_idx = basis.atom_types[iat];
+            let shell_start = basis.ish_at[iat];
+            let shell_count = basis.nsh_at[iat];
+            for local_shell in 0..shell_count {
+                let shell = shell_start + local_shell;
+                shell_selfenergy[shell] = h0.selfenergy[[local_shell, type_idx]]
+                    - h0.kcn[[local_shell, type_idx]] * cn[iat];
+            }
+        }
+        shell_selfenergy
+    }
+
+    fn matrix_stats_for_diag(label: &str, matrix: ArrayView2<'_, Real>) {
+        let (n, m) = matrix.dim();
+        let mut frob: Real = 0.0;
+        let mut max_abs: Real = 0.0;
+        let mut trace: Real = 0.0;
+        let mut sym: Real = 0.0;
+        for i in 0..n {
+            for j in 0..m {
+                let v = matrix[[i, j]];
+                frob += v * v;
+                max_abs = max_abs.max(v.abs());
+                if i == j {
+                    trace += v;
+                }
+                if i < m && j < n {
+                    sym = sym.max((v - matrix[[j, i]]).abs());
+                }
+            }
+        }
+        println!(
+            "{label}: trace={:.16e} frob={:.16e} max={:.16e} sym={:.16e}",
+            trace,
+            frob.sqrt(),
+            max_abs,
+            sym
+        );
+        println!(
+            "{label}[18,19]={:.16e} [18,20]={:.16e} [18,21]={:.16e}",
+            matrix[[18, 19]],
+            matrix[[18, 20]],
+            matrix[[18, 21]]
+        );
+    }
+
+    #[test]
+    #[ignore = "diagnostic Fe3O4/PBC H0 field generator comparison"]
+    fn diagnose_fe3o4_h0_binary_field_generator_variants() {
+        let structure = fe3o4_fieldgen_test_structure();
+        let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
+        let prepared = model
+            .prepare_pre_scf_components_with_explicit_translations(
+                &structure,
+                0.0,
+                translations.view(),
+            )
+            .unwrap();
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &prepared.h0_basis).unwrap();
+        let shell_selfenergy =
+            fe3o4_shell_selfenergy_for_state(&h0, &prepared.h0_basis, &structure, &prepared.state);
+        let integrals =
+            build_integral_bundle_for_structure(&prepared.h0_basis, &structure).unwrap();
+        let full = h0
+            .assemble_hamiltonian_with_shell_selfenergy_and_translations(
+                None,
+                integrals,
+                &structure,
+                &prepared.h0_basis,
+                Some(&shell_selfenergy),
+                translations.view(),
+            )
+            .unwrap()
+            .hamiltonian;
+        let fused = h0
+            .build_h0_dense_reference(&structure, &prepared.h0_basis, Some(&shell_selfenergy))
+            .unwrap()
+            .hamiltonian;
+
+        matrix_stats_for_diag("prepared", prepared.one_electron.h_eht.view());
+        matrix_stats_for_diag("full", full.view());
+        matrix_stats_for_diag("fused", fused.view());
+        let delta = &fused - &full;
+        matrix_stats_for_diag("fused_minus_full", delta.view());
+
+        if let Ok(dir) = std::env::var("TB_GXTB_FIELDGEN_DUMP_DIR") {
+            use std::io::Write;
+            let out = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&out).unwrap();
+            fn write_matrix(path: &std::path::Path, matrix: ArrayView2<'_, Real>) {
+                let mut f = std::fs::File::create(path).unwrap();
+                let (n, m) = matrix.dim();
+                writeln!(f, "{n} {m}").unwrap();
+                for i in 0..n {
+                    for j in 0..m {
+                        if j > 0 {
+                            write!(f, " ").unwrap();
+                        }
+                        write!(f, "{:.17e}", matrix[[i, j]]).unwrap();
+                    }
+                    writeln!(f).unwrap();
+                }
+            }
+            write_matrix(
+                &out.join("prepared_h_eht.txt"),
+                prepared.one_electron.h_eht.view(),
+            );
+            write_matrix(&out.join("full_h_eht.txt"), full.view());
+            write_matrix(&out.join("fused_h_eht.txt"), fused.view());
+            write_matrix(&out.join("fused_minus_full.txt"), delta.view());
+            let nao = prepared.h0_basis.nao();
+            let dipole = prepared.integrals.materialize_dipole_dense(nao);
+            for (component, matrix) in dipole.iter().enumerate() {
+                let name = match component {
+                    0 => "dipole_x.txt",
+                    1 => "dipole_y.txt",
+                    _ => "dipole_z.txt",
+                };
+                write_matrix(&out.join(name), matrix.view());
+            }
+            let mut meta = std::fs::File::create(out.join("state_meta.txt")).unwrap();
+            writeln!(meta, "natoms {}", structure.natoms).unwrap();
+            writeln!(meta, "nao {}", nao).unwrap();
+            writeln!(meta, "nsh {}", prepared.h0_basis.nsh).unwrap();
+            writeln!(meta, "translations {}", translations.nrows()).unwrap();
+            write!(meta, "elements").unwrap();
+            for element in &structure.elements {
+                write!(meta, " {}", element.atomic_number()).unwrap();
+            }
+            writeln!(meta).unwrap();
+            write!(meta, "eeqbc_charges").unwrap();
+            for value in prepared.state.eeqbc_charges() {
+                write!(meta, " {:.17e}", value).unwrap();
+            }
+            writeln!(meta).unwrap();
+            write!(meta, "qvszp_charges").unwrap();
+            for value in prepared.state.qvszp_charges() {
+                write!(meta, " {:.17e}", value).unwrap();
+            }
+            writeln!(meta).unwrap();
+            write!(meta, "internal_cn").unwrap();
+            for value in prepared.state.coordination_numbers().internal() {
+                write!(meta, " {:.17e}", value).unwrap();
+            }
+            writeln!(meta).unwrap();
+            write!(meta, "qvszp_cn").unwrap();
+            for value in prepared.state.coordination_numbers().qvszp() {
+                write!(meta, " {:.17e}", value).unwrap();
+            }
+            writeln!(meta).unwrap();
+            writeln!(meta, "ao_atom_shell_l").unwrap();
+            for atom in 0..structure.natoms {
+                let ish0 = prepared.h0_basis.ish_at[atom];
+                let nsh = prepared.h0_basis.nsh_at[atom];
+                for local_shell in 0..nsh {
+                    let sh = ish0 + local_shell;
+                    let iao = prepared.h0_basis.iao_sh[sh];
+                    let nao_sh = prepared.h0_basis.nao_sh[sh];
+                    let cgto_idx = prepared.h0_basis.sh2type[sh];
+                    for local_ao in 0..nao_sh {
+                        writeln!(meta, "{} {} {} {}", iao + local_ao, atom, sh, cgto_idx).unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    fn residual_stats(
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+    ) -> (Real, Real, (usize, usize)) {
+        let (n, m) = lhs.dim();
+        assert_eq!((n, m), rhs.dim());
+        let mut frob: Real = 0.0;
+        let mut max_abs: Real = 0.0;
+        let mut imax = (0usize, 0usize);
+        for i in 0..n {
+            for j in 0..m {
+                let delta = lhs[[i, j]] - rhs[[i, j]];
+                frob += delta * delta;
+                if delta.abs() > max_abs {
+                    max_abs = delta.abs();
+                    imax = (i, j);
+                }
+            }
+        }
+        (frob.sqrt(), max_abs, imax)
+    }
+
+    fn read_fortran_f64_square_matrix(path: &std::path::Path, n: usize) -> Array2<Real> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .unwrap_or_else(|err| panic!("failed to open {}: {err}", path.display()))
+            .read_to_end(&mut bytes)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        assert_eq!(bytes.len(), n * n * 8, "unexpected binary matrix size");
+        let mut matrix = Array2::zeros((n, n));
+        for col in 0..n {
+            for row in 0..n {
+                let idx = 8 * (row + n * col);
+                let value = Real::from_le_bytes(bytes[idx..idx + 8].try_into().unwrap());
+                matrix[[row, col]] = value;
+            }
+        }
+        matrix
+    }
+
+    #[test]
+    fn fe3o4_binary_anisotropy_field_matches_recovered_get_anisotropy_semantics() {
+        let structure = fe3o4_fieldgen_test_structure();
+        let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
+        let field = gxtb_h0_binary_anisotropy_field(&structure, translations.view()).unwrap();
+
+        let fe_o_scale = gxtb_h0_binary_anisotropy_pair_scale(26, 8).unwrap();
+        let fe_o_reference = gxtb_h0_binary_anisotropy_reference_distance(26, 8).unwrap();
+        assert!((fe_o_scale - 0.00224907065).abs() < 1.0e-14);
+        assert!((fe_o_reference - 3.375948).abs() < 1.0e-12);
+
+        let expected = [
+            [
+                -2.58042194782586394e-13,
+                -2.58042194782586394e-13,
+                -2.58042194782586394e-13,
+            ],
+            [
+                -2.05260583802635522e-3,
+                -2.05260583802635522e-3,
+                -2.05260583802635522e-3,
+            ],
+            [
+                2.05260583813764554e-3,
+                2.05260583828439447e-3,
+                -2.05260583813764597e-3,
+            ],
+            [
+                -2.05260583813764554e-3,
+                -2.05260583813764554e-3,
+                2.05260583828439491e-3,
+            ],
+            [1.46749087933231463e-13, -1.46749087933231437e-13, 0.0],
+            [
+                -3.66872719833078530e-14,
+                1.10061815949923591e-13,
+                -3.66872719833078530e-14,
+            ],
+            [
+                2.05260583817433581e-3,
+                2.05260583817433581e-3,
+                2.05260583817433581e-3,
+            ],
+        ];
+        let mut max_abs: Real = 0.0;
+        for atom in 0..structure.natoms {
+            for component in 0..3 {
+                max_abs = max_abs.max((field[[atom, component]] - expected[atom][component]).abs());
+            }
+        }
+        assert!(
+            max_abs < 5.0e-11,
+            "unexpected Fe3O4 binary H0 anisotropy field max_abs={max_abs:e}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires TB_GXTB_BINARY_H0_MATRIX pointing at the recovered 43x43 binary H0 dump"]
+    fn fe3o4_binary_anisotropy_field_reduces_h0_matrix_residual() {
+        let binary_path = std::env::var("TB_GXTB_BINARY_H0_MATRIX")
+            .expect("set TB_GXTB_BINARY_H0_MATRIX to the recovered binary H0 matrix dump");
+        let structure = fe3o4_fieldgen_test_structure();
+        let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
+        let prepared = model
+            .prepare_pre_scf_components_with_explicit_translations(
+                &structure,
+                0.0,
+                translations.view(),
+            )
+            .unwrap();
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &prepared.h0_basis).unwrap();
+        let shell_selfenergy =
+            fe3o4_shell_selfenergy_for_state(&h0, &prepared.h0_basis, &structure, &prepared.state);
+        let mut fused = h0
+            .build_h0_dense_reference(&structure, &prepared.h0_basis, Some(&shell_selfenergy))
+            .unwrap()
+            .hamiltonian;
+        let binary =
+            read_fortran_f64_square_matrix(std::path::Path::new(&binary_path), fused.nrows());
+
+        let (before_frob, before_max, before_imax) = residual_stats(fused.view(), binary.view());
+        let dipole = prepared.integrals.materialize_dipole_dense(fused.nrows());
+        let field = gxtb_h0_binary_anisotropy_field(&structure, translations.view()).unwrap();
+        apply_gxtb_h0_binary_anisotropy_field(
+            &mut fused,
+            &prepared.h0_basis,
+            field.view(),
+            &dipole,
+        )
+        .unwrap();
+        let (after_frob, after_max, after_imax) = residual_stats(fused.view(), binary.view());
+
+        println!(
+            "Fe3O4 binary H0 anisotropy residual: before_frob={before_frob:.16e} before_max={before_max:.16e} before_imax={before_imax:?} after_frob={after_frob:.16e} after_max={after_max:.16e} after_imax={after_imax:?}"
+        );
+
+        assert!(before_max > 3.0e-3, "baseline residual unexpectedly small");
+        assert!(
+            before_frob / after_frob > 7.0,
+            "recovered anisotropy field did not reduce Frobenius residual enough: before={before_frob:e} after={after_frob:e}"
+        );
+        assert!(
+            before_max / after_max > 9.0,
+            "recovered anisotropy field did not reduce max residual enough: before={before_max:e} after={after_max:e}"
+        );
+        assert!(
+            after_frob < 2.30e-3,
+            "corrected Frobenius residual too large for recovered get_anisotropy semantics: {after_frob:e}"
+        );
+        assert!(
+            after_max < 3.60e-4,
+            "corrected max residual too large for recovered get_anisotropy semantics: {after_max:e}"
+        );
+    }
+
+    #[test]
+    fn fe3o4_gxtb_h0_pair_blocks_reassemble_fused_h0() {
+        let structure = fe3o4_fieldgen_test_structure();
+        let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
+        let prepared = model
+            .prepare_pre_scf_components_with_explicit_translations(
+                &structure,
+                0.0,
+                translations.view(),
+            )
+            .unwrap();
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &prepared.h0_basis).unwrap();
+        let shell_selfenergy =
+            fe3o4_shell_selfenergy_for_state(&h0, &prepared.h0_basis, &structure, &prepared.state);
+        let fused = h0
+            .build_h0_dense_reference(&structure, &prepared.h0_basis, Some(&shell_selfenergy))
+            .unwrap()
+            .hamiltonian;
+        let contributions = gxtb_h0_pair_block_contributions(
+            &h0,
+            &structure,
+            &prepared.h0_basis,
+            &shell_selfenergy,
+        )
+        .unwrap();
+
+        let mut reconstructed = Array2::<Real>::zeros(fused.dim());
+        for contribution in &contributions {
+            for row_local in 0..contribution.nrows {
+                for col_local in 0..contribution.ncols {
+                    let row = contribution.row_start + row_local;
+                    let col = contribution.col_start + col_local;
+                    let value = contribution.value(row_local, col_local);
+                    reconstructed[[row, col]] += value;
+                    if contribution.mirrors_to_transpose() {
+                        reconstructed[[col, row]] += value;
+                    }
+                }
+            }
+        }
+        for idx in 0..fused.nrows() {
+            reconstructed[[idx, idx]] = fused[[idx, idx]];
+        }
+
+        let (frob, max_abs, imax) = residual_stats(reconstructed.view(), fused.view());
+        assert!(
+            frob < 1.0e-13 && max_abs < 1.0e-14,
+            "pair/block contributions do not reassemble fused H0: frob={frob:e} max={max_abs:e} imax={imax:?}"
+        );
+        assert!(
+            contributions.len() > 1000,
+            "Fe3O4/PBC pair/block diagnostic should expose explicit image shell blocks"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires TB_GXTB_BINARY_H0_MATRIX pointing at the recovered 43x43 binary H0 dump"]
+    fn fe3o4_h0_pair_block_accumulation_rejects_central_only_shortcut() {
+        let binary_path = std::env::var("TB_GXTB_BINARY_H0_MATRIX")
+            .expect("set TB_GXTB_BINARY_H0_MATRIX to the recovered binary H0 matrix dump");
+        let structure = fe3o4_fieldgen_test_structure();
+        let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
+        let prepared = model
+            .prepare_pre_scf_components_with_explicit_translations(
+                &structure,
+                0.0,
+                translations.view(),
+            )
+            .unwrap();
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &prepared.h0_basis).unwrap();
+        let shell_selfenergy =
+            fe3o4_shell_selfenergy_for_state(&h0, &prepared.h0_basis, &structure, &prepared.state);
+        let mut fused = h0
+            .build_h0_dense_reference(&structure, &prepared.h0_basis, Some(&shell_selfenergy))
+            .unwrap()
+            .hamiltonian;
+        let binary =
+            read_fortran_f64_square_matrix(std::path::Path::new(&binary_path), fused.nrows());
+        let dipole = prepared.integrals.materialize_dipole_dense(fused.nrows());
+        let field = gxtb_h0_binary_anisotropy_field(&structure, translations.view()).unwrap();
+        apply_gxtb_h0_binary_anisotropy_field(
+            &mut fused,
+            &prepared.h0_basis,
+            field.view(),
+            &dipole,
+        )
+        .unwrap();
+        let (fused_frob, fused_max, _) = residual_stats(fused.view(), binary.view());
+
+        let contributions = gxtb_h0_pair_block_contributions(
+            &h0,
+            &structure,
+            &prepared.h0_basis,
+            &shell_selfenergy,
+        )
+        .unwrap();
+        let mut central_only = Array2::<Real>::zeros(fused.dim());
+        for contribution in &contributions {
+            if contribution.translation_index != 0 {
+                continue;
+            }
+            for row_local in 0..contribution.nrows {
+                for col_local in 0..contribution.ncols {
+                    let row = contribution.row_start + row_local;
+                    let col = contribution.col_start + col_local;
+                    let value = contribution.value(row_local, col_local);
+                    central_only[[row, col]] += value;
+                    if contribution.mirrors_to_transpose() {
+                        central_only[[col, row]] += value;
+                    }
+                }
+            }
+        }
+        for idx in 0..fused.nrows() {
+            central_only[[idx, idx]] = fused[[idx, idx]] - (fused[[idx, idx]] - binary[[idx, idx]]);
+        }
+        central_only = central_only
+            + &field_operator_from_dense_dipole(&prepared.h0_basis, field.view(), &dipole);
+        let (central_frob, central_max, central_imax) =
+            residual_stats(central_only.view(), binary.view());
+
+        println!(
+            "Fe3O4 H0 pair/block central-only rejection: fused_frob={fused_frob:.16e} fused_max={fused_max:.16e} central_frob={central_frob:.16e} central_max={central_max:.16e} central_imax={central_imax:?}"
+        );
+        assert!(
+            central_frob > 50.0 * fused_frob,
+            "central-only image shortcut was not strongly rejected: central={central_frob:e} fused={fused_frob:e}"
+        );
+        assert!(
+            central_max > 100.0 * fused_max,
+            "central-only image shortcut max residual was not strongly rejected: central={central_max:e} fused={fused_max:e}"
+        );
+    }
+
+    fn field_operator_from_dense_dipole(
+        basis: &BasisSet,
+        field: ndarray::ArrayView2<'_, Real>,
+        dipole: &[Array2<Real>; 3],
+    ) -> Array2<Real> {
+        let mut matrix = Array2::<Real>::zeros(dipole[0].dim());
+        apply_gxtb_h0_binary_anisotropy_field(&mut matrix, basis, field, dipole).unwrap();
+        matrix
+    }
+
+    fn trace_of_product(lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>) -> Real {
+        let (n, m) = lhs.dim();
+        assert_eq!((n, m), rhs.dim());
+        let mut trace = 0.0;
+        for i in 0..n {
+            for j in 0..m {
+                trace += lhs[[i, j]] * rhs[[j, i]];
+            }
+        }
+        trace
+    }
+
+    fn s_orthonormality_residual(
+        coeff: ArrayView2<'_, Real>,
+        overlap: ArrayView2<'_, Real>,
+    ) -> (Real, Real) {
+        let n = coeff.ncols();
+        let sc = overlap.dot(&coeff);
+        let gram = coeff.t().dot(&sc);
+        let mut frob: Real = 0.0;
+        let mut max_abs: Real = 0.0;
+        for i in 0..n {
+            for j in 0..n {
+                let target = if i == j { 1.0 } else { 0.0 };
+                let delta = gram[[i, j]] - target;
+                frob += delta * delta;
+                max_abs = max_abs.max(delta.abs());
+            }
+        }
+        (frob.sqrt(), max_abs)
+    }
+
+    fn generalized_roothaan_residual(
+        fock: ArrayView2<'_, Real>,
+        overlap: ArrayView2<'_, Real>,
+        coeff: ArrayView2<'_, Real>,
+        eigenvalues: &Array1<Real>,
+    ) -> (Real, Real, (usize, usize)) {
+        let fc = fock.dot(&coeff);
+        let sc = overlap.dot(&coeff);
+        let mut frob: Real = 0.0;
+        let mut max_abs: Real = 0.0;
+        let mut imax = (0usize, 0usize);
+        for i in 0..fc.nrows() {
+            for j in 0..fc.ncols() {
+                let delta = fc[[i, j]] - sc[[i, j]] * eigenvalues[j];
+                frob += delta * delta;
+                if delta.abs() > max_abs {
+                    max_abs = delta.abs();
+                    imax = (i, j);
+                }
+            }
+        }
+        (frob.sqrt(), max_abs, imax)
+    }
+
+    fn density_from_coeff_and_occ(coeff: ArrayView2<'_, Real>, occ: &[Real]) -> Array2<Real> {
+        let (nrows, ncols) = coeff.dim();
+        assert_eq!(ncols, occ.len());
+        let mut scratch = Array2::<Real>::zeros((nrows, ncols));
+        for col in 0..ncols {
+            for row in 0..nrows {
+                scratch[[row, col]] = coeff[[row, col]] * occ[col];
+            }
+        }
+        scratch.dot(&coeff.t())
+    }
+
+    fn aufbau_spin_occupation(norb: usize, electrons: Real) -> Vec<Real> {
+        let mut occ = vec![0.0; norb];
+        let mut remaining = electrons;
+        for value in &mut occ {
+            if remaining <= 0.0 {
+                break;
+            }
+            let fill = remaining.min(1.0);
+            *value = fill;
+            remaining -= fill;
+        }
+        occ
+    }
+
+    fn add_vec(lhs: &[Real], rhs: &[Real]) -> Vec<Real> {
+        assert_eq!(lhs.len(), rhs.len());
+        lhs.iter().zip(rhs.iter()).map(|(a, b)| a + b).collect()
+    }
+
+    fn mul_vec(lhs: &[Real], rhs: &[Real]) -> Vec<Real> {
+        assert_eq!(lhs.len(), rhs.len());
+        lhs.iter().zip(rhs.iter()).map(|(a, b)| a * b).collect()
+    }
+
+    fn max_abs_slice_delta(lhs: &[Real], rhs: &[Real]) -> Real {
+        assert_eq!(lhs.len(), rhs.len());
+        lhs.iter()
+            .zip(rhs.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, Real::max)
+    }
+
+    fn fe3o4_binary_mode_h0_overlap() -> (Structure, BasisSet, Array2<Real>, Array2<Real>) {
+        let structure = fe3o4_fieldgen_test_structure();
+        let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
+        let prepared = model
+            .prepare_pre_scf_components_with_explicit_translations(
+                &structure,
+                0.0,
+                translations.view(),
+            )
+            .unwrap();
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &prepared.h0_basis).unwrap();
+        let shell_selfenergy =
+            fe3o4_shell_selfenergy_for_state(&h0, &prepared.h0_basis, &structure, &prepared.state);
+        let mut hamiltonian = h0
+            .build_h0_dense_reference(&structure, &prepared.h0_basis, Some(&shell_selfenergy))
+            .unwrap()
+            .hamiltonian;
+        let dipole = prepared
+            .integrals
+            .materialize_dipole_dense(hamiltonian.nrows());
+        let field = gxtb_h0_binary_anisotropy_field(&structure, translations.view()).unwrap();
+        apply_gxtb_h0_binary_anisotropy_field(
+            &mut hamiltonian,
+            &prepared.h0_basis,
+            field.view(),
+            &dipole,
+        )
+        .unwrap();
+        (
+            structure,
+            prepared.h0_basis,
+            hamiltonian,
+            prepared.integrals.overlap,
+        )
+    }
+
+    #[test]
+    fn fe3o4_pbc_h0_roothaan_hall_sygvd_invariants_hold() {
+        let (structure, basis, hamiltonian, overlap) = fe3o4_binary_mode_h0_overlap();
+        let n = hamiltonian.nrows();
+        assert_eq!(n, 43);
+        assert_eq!(overlap.dim(), (n, n));
+
+        let mut solver = crate::scf::solver::GeneralizedEigenSolver::with_algorithm(
+            n,
+            crate::scf::solver::ScfEigensolver::Sygvd,
+        )
+        .unwrap();
+        let (eigenvalues, coeff) = solver.solve(&hamiltonian, &overlap).unwrap();
+
+        let (orth_frob, orth_max) = s_orthonormality_residual(coeff.view(), overlap.view());
+        let (rh_frob, rh_max, rh_imax) = generalized_roothaan_residual(
+            hamiltonian.view(),
+            overlap.view(),
+            coeff.view(),
+            &eigenvalues,
+        );
+
+        let target_electrons = crate::scf::guess::reference_electron_count(
+            &CoreHamiltonian::new_gxtb(&structure, &basis).unwrap(),
+            &basis,
+            &structure,
+        );
+        let [nalpha, nbeta] = crate::wavefunction::Wavefunction::alpha_beta_electrons(
+            target_electrons as Real,
+            structure.num_unpaired as Real,
+        );
+        let occ_alpha = aufbau_spin_occupation(n, nalpha);
+        let occ_beta = aufbau_spin_occupation(n, nbeta);
+        let occ_total = add_vec(&occ_alpha, &occ_beta);
+        let density = density_from_coeff_and_occ(coeff.view(), &occ_total);
+        let electron_count = trace_of_product(density.view(), overlap.view());
+
+        let weighted_occ = mul_vec(&occ_total, eigenvalues.as_slice().unwrap());
+        let xmat = density_from_coeff_and_occ(coeff.view(), &weighted_occ);
+        let band_energy_from_density = trace_of_product(density.view(), hamiltonian.view());
+        let band_energy_from_orbitals: Real = weighted_occ.iter().sum();
+        let weighted_trace = trace_of_product(xmat.view(), overlap.view());
+
+        println!(
+            "Fe3O4/PBC Roothaan-Hall Sygvd: n={n} target_electrons={target_electrons} nalpha={nalpha:.8} nbeta={nbeta:.8} eig_min={:.16e} eig_max={:.16e} orth_frob={orth_frob:.16e} orth_max={orth_max:.16e} rh_frob={rh_frob:.16e} rh_max={rh_max:.16e} rh_imax={rh_imax:?} electron_count={electron_count:.16e} band_density={band_energy_from_density:.16e} band_orbitals={band_energy_from_orbitals:.16e} weighted_trace={weighted_trace:.16e}",
+            eigenvalues[0],
+            eigenvalues[n - 1],
+        );
+
+        assert!(
+            orth_frob < 1.0e-12 && orth_max < 1.0e-13,
+            "C^T S C != I: frob={orth_frob:e} max={orth_max:e}"
+        );
+        assert!(
+            rh_frob < 1.0e-12 && rh_max < 1.0e-13,
+            "F C != S C eps: frob={rh_frob:e} max={rh_max:e} imax={rh_imax:?}"
+        );
+        assert!(
+            (electron_count - target_electrons as Real).abs() < 1.0e-10,
+            "density trace(P S) does not conserve valence electrons: got={electron_count:e} expected={target_electrons}"
+        );
+        assert!(
+            (band_energy_from_density - band_energy_from_orbitals).abs() < 1.0e-11,
+            "Tr(P H) and sum_i occ_i eps_i disagree: density={band_energy_from_density:e} orbital={band_energy_from_orbitals:e}"
+        );
+        assert!(
+            (weighted_trace - band_energy_from_orbitals).abs() < 1.0e-11,
+            "Tr(X S) and sum_i occ_i eps_i disagree: xmat={weighted_trace:e} orbital={band_energy_from_orbitals:e}"
+        );
+    }
+
+    #[test]
+    fn fe3o4_pbc_roothaan_hall_prepared_in_place_matches_direct_sygvd() {
+        let (_structure, _basis, hamiltonian, overlap) = fe3o4_binary_mode_h0_overlap();
+        let n = hamiltonian.nrows();
+
+        let mut direct_solver = crate::scf::solver::GeneralizedEigenSolver::with_algorithm(
+            n,
+            crate::scf::solver::ScfEigensolver::Sygvd,
+        )
+        .unwrap();
+        let (direct_eigenvalues, direct_coeff) =
+            direct_solver.solve(&hamiltonian, &overlap).unwrap();
+
+        let mut prepared_solver = crate::scf::solver::GeneralizedEigenSolver::with_algorithm(
+            n,
+            crate::scf::solver::ScfEigensolver::Sygvd,
+        )
+        .unwrap();
+        prepared_solver.prepare_overlap(&overlap).unwrap();
+        let mut work = hamiltonian.clone();
+        let mut prepared_eigenvalues = Array1::<Real>::zeros(n);
+        prepared_solver
+            .solve_values_into_prepared_in_place(&mut work, &overlap, &mut prepared_eigenvalues)
+            .unwrap();
+
+        let eigen_delta = max_abs_slice_delta(
+            direct_eigenvalues.as_slice().unwrap(),
+            prepared_eigenvalues.as_slice().unwrap(),
+        );
+        let (prepared_orth_frob, prepared_orth_max) =
+            s_orthonormality_residual(work.view(), overlap.view());
+        let (prepared_rh_frob, prepared_rh_max, prepared_rh_imax) = generalized_roothaan_residual(
+            hamiltonian.view(),
+            overlap.view(),
+            work.view(),
+            &prepared_eigenvalues,
+        );
+
+        let occ = {
+            let mut occ = vec![0.0; n];
+            for value in occ.iter_mut().take(10) {
+                *value = 2.0;
+            }
+            occ
+        };
+        let density_direct = density_from_coeff_and_occ(direct_coeff.view(), &occ);
+        let density_prepared = density_from_coeff_and_occ(work.view(), &occ);
+        let (density_frob, density_max, density_imax) =
+            residual_stats(density_prepared.view(), density_direct.view());
+
+        println!(
+            "Fe3O4/PBC prepared Sygvd parity: eigen_delta={eigen_delta:.16e} prepared_orth_frob={prepared_orth_frob:.16e} prepared_orth_max={prepared_orth_max:.16e} prepared_rh_frob={prepared_rh_frob:.16e} prepared_rh_max={prepared_rh_max:.16e} prepared_rh_imax={prepared_rh_imax:?} density_frob={density_frob:.16e} density_max={density_max:.16e} density_imax={density_imax:?}"
+        );
+
+        assert!(
+            eigen_delta < 1.0e-13,
+            "prepared in-place Sygvd eigenvalues differ from direct solve: {eigen_delta:e}"
+        );
+        assert!(
+            prepared_orth_frob < 1.0e-12 && prepared_orth_max < 1.0e-13,
+            "prepared in-place coefficient matrix is not S-orthonormal: frob={prepared_orth_frob:e} max={prepared_orth_max:e}"
+        );
+        assert!(
+            prepared_rh_frob < 1.0e-12 && prepared_rh_max < 1.0e-13,
+            "prepared in-place coefficient matrix does not satisfy Roothaan-Hall: frob={prepared_rh_frob:e} max={prepared_rh_max:e} imax={prepared_rh_imax:?}"
+        );
+        assert!(
+            density_frob < 1.0e-12 && density_max < 1.0e-13,
+            "density from prepared in-place vectors differs from direct vectors: frob={density_frob:e} max={density_max:e} imax={density_imax:?}"
+        );
+    }
+
+    #[test]
+    fn roothaan_hall_unrestricted_binary_hmat_scaling_is_eigenvalue_only() {
+        let (_structure, _basis, hamiltonian, overlap) = fe3o4_binary_mode_h0_overlap();
+        let n = hamiltonian.nrows();
+
+        let mut solver = crate::scf::solver::GeneralizedEigenSolver::with_algorithm(
+            n,
+            crate::scf::solver::ScfEigensolver::Sygvd,
+        )
+        .unwrap();
+        let (eigenvalues, coeff) = solver.solve(&hamiltonian, &overlap).unwrap();
+
+        let doubled_hamiltonian = hamiltonian.mapv(|value| 2.0 * value);
+        let mut doubled_solver = crate::scf::solver::GeneralizedEigenSolver::with_algorithm(
+            n,
+            crate::scf::solver::ScfEigensolver::Sygvd,
+        )
+        .unwrap();
+        let (doubled_eigenvalues, doubled_coeff) = doubled_solver
+            .solve(&doubled_hamiltonian, &overlap)
+            .unwrap();
+
+        let scaled_reference: Vec<Real> = eigenvalues.iter().map(|value| 2.0 * value).collect();
+        let eigen_delta =
+            max_abs_slice_delta(doubled_eigenvalues.as_slice().unwrap(), &scaled_reference);
+
+        let occ = {
+            let mut occ = vec![0.0; n];
+            for value in occ.iter_mut().take(10) {
+                *value = 1.0;
+            }
+            occ
+        };
+        let density = density_from_coeff_and_occ(coeff.view(), &occ);
+        let doubled_density = density_from_coeff_and_occ(doubled_coeff.view(), &occ);
+        let (density_frob, density_max, density_imax) =
+            residual_stats(doubled_density.view(), density.view());
+
+        let (doubled_rh_frob, doubled_rh_max, doubled_rh_imax) = generalized_roothaan_residual(
+            doubled_hamiltonian.view(),
+            overlap.view(),
+            doubled_coeff.view(),
+            &doubled_eigenvalues,
+        );
+
+        println!(
+            "Unrestricted Hmat scaling parity: eigen_delta={eigen_delta:.16e} density_frob={density_frob:.16e} density_max={density_max:.16e} density_imax={density_imax:?} doubled_rh_frob={doubled_rh_frob:.16e} doubled_rh_max={doubled_rh_max:.16e} doubled_rh_imax={doubled_rh_imax:?}"
+        );
+
+        assert!(
+            eigen_delta < 1.0e-12,
+            "doubling H must double generalized eigenvalues: delta={eigen_delta:e}"
+        );
+        assert!(
+            doubled_rh_frob < 1.0e-12 && doubled_rh_max < 1.0e-13,
+            "doubled Hamiltonian does not satisfy Roothaan-Hall: frob={doubled_rh_frob:e} max={doubled_rh_max:e} imax={doubled_rh_imax:?}"
+        );
+        assert!(
+            density_frob < 1.0e-12 && density_max < 1.0e-13,
+            "doubling H changed eigenvector density/projector: frob={density_frob:e} max={density_max:e} imax={density_imax:?}"
+        );
+    }
+
+    #[derive(Debug, Clone)]
+    struct Fe3o4FixedDensityFockFixture {
+        structure: Structure,
+        basis: BasisSet,
+        integrals: HamiltonianIntegrals,
+        density_total: Array2<Real>,
+        density_alpha: Array2<Real>,
+        density_beta: Array2<Real>,
+        coordination_numbers: Vec<Real>,
+        translations: Array2<Real>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ChargeFockComponent {
+        Tb1Onsite,
+        Tb1Offsite,
+        Tb2,
+        Tb3,
+        Tb4,
+        AesBinaryActive,
+        AesPaperAll,
+    }
+
+    impl ChargeFockComponent {
+        fn label(self) -> &'static str {
+            match self {
+                Self::Tb1Onsite => "E(1) onsite",
+                Self::Tb1Offsite => "E(1) offsite",
+                Self::Tb2 => "E(2)",
+                Self::Tb3 => "E(3)",
+                Self::Tb4 => "E(4)",
+                Self::AesBinaryActive => "AES binary-active lower multipoles",
+                Self::AesPaperAll => "AES all paper multipoles",
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum DenseExchangeComponent {
+        Mfx,
+        Ofx,
+        MfxPlusOfx,
+    }
+
+    impl DenseExchangeComponent {
+        fn label(self) -> &'static str {
+            match self {
+                Self::Mfx => "MFX",
+                Self::Ofx => "OFX",
+                Self::MfxPlusOfx => "MFX+OFX",
+            }
+        }
+    }
+
+    fn fe3o4_fixed_density_fock_fixture() -> Fe3o4FixedDensityFockFixture {
+        let structure = fe3o4_fieldgen_test_structure();
+        let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
+        let prepared = model
+            .prepare_pre_scf_components_with_explicit_translations(
+                &structure,
+                0.0,
+                translations.view(),
+            )
+            .unwrap();
+        let coordination_numbers = prepared.state.coordination_numbers().internal().to_vec();
+
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &prepared.h0_basis).unwrap();
+        let shell_selfenergy =
+            fe3o4_shell_selfenergy_for_state(&h0, &prepared.h0_basis, &structure, &prepared.state);
+        let mut hamiltonian = h0
+            .build_h0_dense_reference(&structure, &prepared.h0_basis, Some(&shell_selfenergy))
+            .unwrap()
+            .hamiltonian;
+        let dipole = prepared
+            .integrals
+            .materialize_dipole_dense(hamiltonian.nrows());
+        let field = gxtb_h0_binary_anisotropy_field(&structure, translations.view()).unwrap();
+        apply_gxtb_h0_binary_anisotropy_field(
+            &mut hamiltonian,
+            &prepared.h0_basis,
+            field.view(),
+            &dipole,
+        )
+        .unwrap();
+
+        let mut solver = crate::scf::solver::GeneralizedEigenSolver::with_algorithm(
+            hamiltonian.nrows(),
+            crate::scf::solver::ScfEigensolver::Sygvd,
+        )
+        .unwrap();
+        let (eigenvalues, coeff) = solver
+            .solve(&hamiltonian, &prepared.integrals.overlap)
+            .unwrap();
+        assert_eq!(eigenvalues.len(), hamiltonian.nrows());
+
+        let target_electrons = crate::scf::guess::reference_electron_count(
+            &CoreHamiltonian::new_gxtb(&structure, &prepared.h0_basis).unwrap(),
+            &prepared.h0_basis,
+            &structure,
+        );
+        let [nalpha, nbeta] = crate::wavefunction::Wavefunction::alpha_beta_electrons(
+            target_electrons as Real,
+            structure.num_unpaired as Real,
+        );
+        let occ_alpha = aufbau_spin_occupation(hamiltonian.nrows(), nalpha);
+        let occ_beta = aufbau_spin_occupation(hamiltonian.nrows(), nbeta);
+        let occ_total = add_vec(&occ_alpha, &occ_beta);
+
+        let density_alpha = density_from_coeff_and_occ(coeff.view(), &occ_alpha);
+        let density_beta = density_from_coeff_and_occ(coeff.view(), &occ_beta);
+        let density_total = density_from_coeff_and_occ(coeff.view(), &occ_total);
+        let electron_count =
+            trace_of_product(density_total.view(), prepared.integrals.overlap.view());
+        assert!(
+            (electron_count - target_electrons as Real).abs() < 1.0e-10,
+            "fixed-density fixture electron count changed: got={electron_count:e} expected={target_electrons}"
+        );
+
+        Fe3o4FixedDensityFockFixture {
+            structure,
+            basis: prepared.h0_basis,
+            integrals: prepared.integrals,
+            density_total,
+            density_alpha,
+            density_beta,
+            coordination_numbers,
+            translations,
+        }
+    }
+
+    fn make_wavefunction_for_density(
+        fixture: &Fe3o4FixedDensityFockFixture,
+        density_channels: &[Array2<Real>],
+    ) -> crate::wavefunction::Wavefunction {
+        let h0 = CoreHamiltonian::new_gxtb(&fixture.structure, &fixture.basis).unwrap();
+        let target_electrons =
+            crate::scf::guess::reference_electron_count(&h0, &fixture.basis, &fixture.structure);
+        let mut wfn =
+            crate::wavefunction::Wavefunction::new(&fixture.basis, &fixture.structure).unwrap();
+        if density_channels.len() == 2 {
+            wfn.nuhf = fixture.structure.num_unpaired as Real;
+            wfn.initialize_occupation(target_electrons, 2);
+        } else {
+            wfn.initialize_occupation(target_electrons, 1);
+        }
+        crate::scf::guess::initialize_reference_occupations(
+            &mut wfn,
+            &h0,
+            &fixture.basis,
+            &fixture.structure,
+        );
+        for (ispin, density) in density_channels.iter().enumerate() {
+            wfn.density[ispin].assign(density);
+        }
+        wfn.refresh_mulliken_channels_from_integrals(&fixture.integrals);
+        wfn
+    }
+
+    fn deterministic_density_direction(nao: usize) -> Array2<Real> {
+        let mut direction = Array2::<Real>::zeros((nao, nao));
+        for i in 0..nao {
+            for j in i..nao {
+                if (17 * i + 31 * j + 7) % 19 == 0 {
+                    let raw = ((13 * i + 29 * j + 11) % 23) as Real - 11.0;
+                    let value = 1.0e-2 * raw / 11.0;
+                    direction[[i, j]] = value;
+                    direction[[j, i]] = value;
+                }
+            }
+        }
+        direction
+    }
+
+    fn add_density_scaled(
+        density: &Array2<Real>,
+        direction: &Array2<Real>,
+        scale: Real,
+    ) -> Array2<Real> {
+        density + &direction.mapv(|value| scale * value)
+    }
+
+    fn trace_direction(matrix: &Array2<Real>, direction: &Array2<Real>) -> Real {
+        matrix
+            .iter()
+            .zip(direction.iter())
+            .map(|(lhs, rhs)| lhs * rhs)
+            .sum()
+    }
+
+    fn fock_from_prepared_potential(
+        fixture: &Fe3o4FixedDensityFockFixture,
+        mut potential: ScfPotentialScratch,
+        ispin: usize,
+    ) -> Array2<Real> {
+        prepare_shell_potential_for_fock(&mut potential, &fixture.basis, &fixture.structure);
+        let mut fock = Array2::<Real>::zeros(fixture.integrals.overlap.dim());
+        apply_prepared_density_dependent_potential_from_scratch_integrals(
+            &mut fock,
+            &fixture.integrals.overlap,
+            &potential,
+            &fixture.basis,
+            ispin,
+            1.0,
+            &fixture.integrals,
+        );
+        fock
+    }
+
+    fn charge_component_energy_and_fock(
+        component: ChargeFockComponent,
+        fixture: &Fe3o4FixedDensityFockFixture,
+        density: &Array2<Real>,
+    ) -> (Real, Array2<Real>) {
+        let wfn = make_wavefunction_for_density(fixture, &[density.clone()]);
+        let qsh = &wfn.qsh[0];
+        let qat = &wfn.qat[0];
+
+        let mut potential = ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
+        let energy = match component {
+            ChargeFockComponent::Tb1Onsite => {
+                let runtime = crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+                    &fixture.structure,
+                    &fixture.basis,
+                    &fixture.coordination_numbers,
+                    fixture.translations.view(),
+                )
+                .unwrap();
+                runtime
+                    .first_order()
+                    .accumulate_onsite_potential_into(
+                        &fixture.basis,
+                        qat.view(),
+                        qsh.view(),
+                        potential.vat.column_mut(0),
+                        potential.vsh.column_mut(0),
+                    )
+                    .unwrap();
+                runtime
+                    .first_order()
+                    .onsite_energy(&fixture.basis, qat.view(), qsh.view())
+                    .unwrap()
+            }
+            ChargeFockComponent::Tb1Offsite => {
+                let runtime = crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+                    &fixture.structure,
+                    &fixture.basis,
+                    &fixture.coordination_numbers,
+                    fixture.translations.view(),
+                )
+                .unwrap();
+                let central = runtime
+                    .second_order()
+                    .central_same_atom_kernel(&fixture.basis)
+                    .unwrap();
+                let offsite = runtime
+                    .first_order()
+                    .offsite_potential_from_periodic_kernel(
+                        &fixture.basis,
+                        runtime.second_order_cache().amat(),
+                        &central,
+                    )
+                    .unwrap();
+                for ish in 0..fixture.basis.nsh {
+                    potential.vsh[[ish, 0]] += offsite[ish];
+                }
+                runtime
+                    .first_order()
+                    .offsite_energy_from_potential(qsh.view(), offsite.view())
+                    .unwrap()
+            }
+            ChargeFockComponent::Tb2 => {
+                let mut runtime =
+                    crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+                        &fixture.structure,
+                        &fixture.basis,
+                        &fixture.coordination_numbers,
+                        fixture.translations.view(),
+                    )
+                    .unwrap();
+                runtime
+                    .second_order_cache_mut()
+                    .accumulate_potential_into(qsh, potential.vsh.column_mut(0))
+                    .unwrap();
+                runtime.second_order_cache_mut().energy(qsh).unwrap()
+            }
+            ChargeFockComponent::Tb3 => {
+                let runtime = crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+                    &fixture.structure,
+                    &fixture.basis,
+                    &fixture.coordination_numbers,
+                    fixture.translations.view(),
+                )
+                .unwrap();
+                runtime
+                    .third_order()
+                    .accumulate_potential_into(
+                        &fixture.basis,
+                        qat.view(),
+                        qsh.view(),
+                        potential.vat.column_mut(0),
+                        potential.vsh.column_mut(0),
+                    )
+                    .unwrap();
+                runtime
+                    .third_order()
+                    .energy(&fixture.basis, qat.view(), qsh.view())
+                    .unwrap()
+            }
+            ChargeFockComponent::Tb4 => {
+                let runtime = crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+                    &fixture.structure,
+                    &fixture.basis,
+                    &fixture.coordination_numbers,
+                    fixture.translations.view(),
+                )
+                .unwrap();
+                runtime
+                    .fourth_order()
+                    .accumulate_potential_into(qat.view(), potential.vat.column_mut(0))
+                    .unwrap();
+                runtime.fourth_order().energy(qat.view()).unwrap()
+            }
+            ChargeFockComponent::AesBinaryActive | ChargeFockComponent::AesPaperAll => {
+                let weights = match component {
+                    ChargeFockComponent::AesBinaryActive => {
+                        crate::xtb::gxtb_aes::GxtbAesTermWeights::binary_parity_fock_defaults()
+                    }
+                    ChargeFockComponent::AesPaperAll => {
+                        crate::xtb::gxtb_aes::GxtbAesTermWeights::all_paper_terms()
+                    }
+                    _ => unreachable!(),
+                };
+                let aes = crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics::from_gxtb_tables(
+                    &fixture.structure,
+                )
+                .unwrap()
+                .with_term_weights(weights)
+                .unwrap()
+                .with_fock_term_weights(weights)
+                .unwrap();
+                aes.accumulate_potential_into(
+                    &fixture.structure,
+                    qat.as_slice().unwrap(),
+                    &wfn.dpat[0],
+                    &wfn.qpat[0],
+                    &mut potential,
+                    0,
+                )
+                .unwrap();
+                aes.energy(
+                    &fixture.structure,
+                    qat.as_slice().unwrap(),
+                    &wfn.dpat[0],
+                    &wfn.qpat[0],
+                )
+                .unwrap()
+            }
+        };
+        let fock = fock_from_prepared_potential(fixture, potential, 0);
+        (energy, fock)
+    }
+
+    fn dense_exchange_energy_and_fock(
+        component: DenseExchangeComponent,
+        fixture: &Fe3o4FixedDensityFockFixture,
+        density: &Array2<Real>,
+    ) -> (Real, Array2<Real>) {
+        let mut fock = vec![Array2::<Real>::zeros(density.dim())];
+        let density_channels = vec![density.clone()];
+        let input = DenseFockInput {
+            structure: &fixture.structure,
+            basis: &fixture.basis,
+            overlap: &fixture.integrals.overlap,
+            density: &density_channels,
+            nspin: 1,
+        };
+
+        let energy = match component {
+            DenseExchangeComponent::Mfx => {
+                let mut mfx = crate::xtb::gxtb_exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                    &fixture.structure,
+                    &fixture.basis,
+                )
+                .unwrap();
+                mfx.add_fock(input, &mut fock).unwrap();
+                mfx.energy(input).unwrap()
+            }
+            DenseExchangeComponent::Ofx => {
+                let mut ofx = crate::xtb::gxtb_exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                    &fixture.structure,
+                    &fixture.basis,
+                )
+                .unwrap();
+                ofx.add_fock(input, &mut fock).unwrap();
+                ofx.energy(input).unwrap()
+            }
+            DenseExchangeComponent::MfxPlusOfx => {
+                let mut exchange = crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                    &fixture.structure,
+                    &fixture.basis,
+                )
+                .unwrap();
+                exchange.add_fock(input, &mut fock).unwrap();
+                exchange.energy(input).unwrap()
+            }
+        };
+        (energy, fock.remove(0))
+    }
+
+    fn spin_energy_and_magnet_fock(
+        fixture: &Fe3o4FixedDensityFockFixture,
+        density_alpha: &Array2<Real>,
+        density_beta: &Array2<Real>,
+    ) -> (Real, Array2<Real>) {
+        let wfn =
+            make_wavefunction_for_density(fixture, &[density_alpha.clone(), density_beta.clone()]);
+        let spin = crate::xtb::gxtb_spin::GxtbSpinPolarization::from_gxtb_tables(
+            &fixture.structure,
+            &fixture.basis,
+        )
+        .unwrap();
+        let mut potential = ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 2);
+        spin.add_potential_into(&wfn, &mut potential).unwrap();
+        let energy = spin.energy(&wfn).unwrap();
+        let magnet_fock = fock_from_prepared_potential(fixture, potential, 1);
+        (energy, magnet_fock)
+    }
+
+    #[test]
+    fn fe3o4_fixed_density_charge_fock_components_are_energy_derivatives() {
+        let fixture = fe3o4_fixed_density_fock_fixture();
+        let direction = deterministic_density_direction(fixture.basis.nao);
+        let epsilon = 1.0e-5;
+
+        for component in [
+            ChargeFockComponent::Tb1Onsite,
+            ChargeFockComponent::Tb1Offsite,
+            ChargeFockComponent::Tb2,
+            ChargeFockComponent::Tb3,
+            ChargeFockComponent::Tb4,
+            ChargeFockComponent::AesBinaryActive,
+            ChargeFockComponent::AesPaperAll,
+        ] {
+            let (energy, fock) =
+                charge_component_energy_and_fock(component, &fixture, &fixture.density_total);
+            let density_plus = add_density_scaled(&fixture.density_total, &direction, epsilon);
+            let density_minus = add_density_scaled(&fixture.density_total, &direction, -epsilon);
+            let (energy_plus, _) =
+                charge_component_energy_and_fock(component, &fixture, &density_plus);
+            let (energy_minus, _) =
+                charge_component_energy_and_fock(component, &fixture, &density_minus);
+            let finite_difference = (energy_plus - energy_minus) / (2.0 * epsilon);
+            let fock_direction = trace_direction(&fock, &direction);
+            let delta = (finite_difference - fock_direction).abs();
+            let fock_sym = max_matrix_antisymmetry(fock.view());
+
+            println!(
+                "fixed-density {}: energy={energy:.16e} fd={finite_difference:.16e} fock_dir={fock_direction:.16e} delta={delta:.16e} fock_frob={:.16e} fock_max={:.16e} fock_sym={fock_sym:.16e}",
+                component.label(),
+                matrix_frobenius(fock.view()),
+                matrix_max_abs(fock.view()),
+            );
+
+            assert!(
+                delta < 2.5e-5,
+                "component {} Fock is not the fixed-density energy derivative: fd={finite_difference:e} fock={fock_direction:e} delta={delta:e}",
+                component.label()
+            );
+            assert!(
+                fock_sym < 2.0e-11,
+                "component {} Fock is not symmetric: {fock_sym:e}",
+                component.label()
+            );
+        }
+    }
+
+    #[test]
+    fn fe3o4_fixed_density_spin_fock_component_is_magnetization_derivative() {
+        let fixture = fe3o4_fixed_density_fock_fixture();
+        let direction = deterministic_density_direction(fixture.basis.nao);
+        let epsilon = 1.0e-5;
+
+        let (energy, magnet_fock) =
+            spin_energy_and_magnet_fock(&fixture, &fixture.density_alpha, &fixture.density_beta);
+        let alpha_plus = add_density_scaled(&fixture.density_alpha, &direction, epsilon);
+        let beta_plus = add_density_scaled(&fixture.density_beta, &direction, -epsilon);
+        let alpha_minus = add_density_scaled(&fixture.density_alpha, &direction, -epsilon);
+        let beta_minus = add_density_scaled(&fixture.density_beta, &direction, epsilon);
+        let (energy_plus, _) = spin_energy_and_magnet_fock(&fixture, &alpha_plus, &beta_plus);
+        let (energy_minus, _) = spin_energy_and_magnet_fock(&fixture, &alpha_minus, &beta_minus);
+        let finite_difference = (energy_plus - energy_minus) / (2.0 * epsilon);
+        let fock_direction = 2.0 * trace_direction(&magnet_fock, &direction);
+        let delta = (finite_difference - fock_direction).abs();
+        let fock_sym = max_matrix_antisymmetry(magnet_fock.view());
+
+        println!(
+            "fixed-density spin: energy={energy:.16e} fd={finite_difference:.16e} 2magnet_fock_dir={fock_direction:.16e} delta={delta:.16e} fock_frob={:.16e} fock_max={:.16e} fock_sym={fock_sym:.16e}",
+            matrix_frobenius(magnet_fock.view()),
+            matrix_max_abs(magnet_fock.view()),
+        );
+
+        assert!(
+            delta < 2.5e-5,
+            "spin Fock is not the fixed-density magnetization derivative: fd={finite_difference:e} fock={fock_direction:e} delta={delta:e}"
+        );
+        assert!(
+            fock_sym < 2.0e-11,
+            "spin magnet Fock is not symmetric: {fock_sym:e}"
+        );
+    }
+
+    #[test]
+    fn fe3o4_fixed_density_exchange_fock_components_are_energy_derivatives() {
+        let fixture = fe3o4_fixed_density_fock_fixture();
+        let direction = deterministic_density_direction(fixture.basis.nao);
+        let epsilon = 1.0e-5;
+
+        for component in [
+            DenseExchangeComponent::Mfx,
+            DenseExchangeComponent::Ofx,
+            DenseExchangeComponent::MfxPlusOfx,
+        ] {
+            let (energy, fock) =
+                dense_exchange_energy_and_fock(component, &fixture, &fixture.density_total);
+            let density_plus = add_density_scaled(&fixture.density_total, &direction, epsilon);
+            let density_minus = add_density_scaled(&fixture.density_total, &direction, -epsilon);
+            let (energy_plus, _) =
+                dense_exchange_energy_and_fock(component, &fixture, &density_plus);
+            let (energy_minus, _) =
+                dense_exchange_energy_and_fock(component, &fixture, &density_minus);
+            let finite_difference = (energy_plus - energy_minus) / (2.0 * epsilon);
+            let fock_direction = trace_direction(&fock, &direction);
+            let delta = (finite_difference - fock_direction).abs();
+            let fock_sym = max_matrix_antisymmetry(fock.view());
+
+            println!(
+                "fixed-density {}: energy={energy:.16e} fd={finite_difference:.16e} fock_dir={fock_direction:.16e} delta={delta:.16e} fock_frob={:.16e} fock_max={:.16e} fock_sym={fock_sym:.16e}",
+                component.label(),
+                matrix_frobenius(fock.view()),
+                matrix_max_abs(fock.view()),
+            );
+
+            assert!(
+                delta < 2.5e-5,
+                "exchange component {} Fock is not the fixed-density energy derivative: fd={finite_difference:e} fock={fock_direction:e} delta={delta:e}",
+                component.label()
+            );
+            assert!(
+                fock_sym < 2.0e-11,
+                "exchange component {} Fock is not symmetric: {fock_sym:e}",
+                component.label()
+            );
+        }
+    }
+
+    #[test]
+    fn fe3o4_fixed_density_component_focks_reassemble_selected_runtime_fock() {
+        let fixture = fe3o4_fixed_density_fock_fixture();
+        let wfn = make_wavefunction_for_density(&fixture, &[fixture.density_total.clone()]);
+        let mut runtime = crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+            &fixture.structure,
+            &fixture.basis,
+            &fixture.coordination_numbers,
+            fixture.translations.view(),
+        )
+        .unwrap();
+
+        let mut total_potential = ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
+        runtime
+            .add_potential_into(&fixture.basis, &wfn, &mut total_potential)
+            .unwrap();
+        let aes_weights = crate::xtb::gxtb_aes::GxtbAesTermWeights::binary_parity_fock_defaults();
+        let aes = crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics::from_gxtb_tables(
+            &fixture.structure,
+        )
+        .unwrap()
+        .with_term_weights(aes_weights)
+        .unwrap()
+        .with_fock_term_weights(aes_weights)
+        .unwrap();
+        aes.accumulate_potential_into(
+            &fixture.structure,
+            wfn.qat[0].as_slice().unwrap(),
+            &wfn.dpat[0],
+            &wfn.qpat[0],
+            &mut total_potential,
+            0,
+        )
+        .unwrap();
+        let total_fock = fock_from_prepared_potential(&fixture, total_potential, 0);
+
+        let mut component_sum = Array2::<Real>::zeros(total_fock.dim());
+        for component in [
+            ChargeFockComponent::Tb1Onsite,
+            ChargeFockComponent::Tb1Offsite,
+            ChargeFockComponent::Tb2,
+            ChargeFockComponent::Tb3,
+            ChargeFockComponent::Tb4,
+            ChargeFockComponent::AesBinaryActive,
+        ] {
+            let (_, fock) =
+                charge_component_energy_and_fock(component, &fixture, &fixture.density_total);
+            component_sum += &fock;
+        }
+
+        let (frob, max_abs, imax) = residual_stats(component_sum.view(), total_fock.view());
+        println!(
+            "fixed-density selected runtime component reassembly: frob={frob:.16e} max={max_abs:.16e} imax={imax:?} sum_frob={:.16e} total_frob={:.16e}",
+            matrix_frobenius(component_sum.view()),
+            matrix_frobenius(total_fock.view()),
+        );
+        assert!(
+            frob < 1.0e-11 && max_abs < 1.0e-12,
+            "component Fock sum does not reassemble selected runtime Fock: frob={frob:e} max={max_abs:e} imax={imax:?}"
+        );
+    }
+
+    fn matrix_frobenius(matrix: ndarray::ArrayView2<'_, Real>) -> Real {
+        matrix
+            .iter()
+            .map(|value| value * value)
+            .sum::<Real>()
+            .sqrt()
+    }
+
+    fn matrix_max_abs(matrix: ndarray::ArrayView2<'_, Real>) -> Real {
+        matrix.iter().map(|value| value.abs()).fold(0.0, Real::max)
+    }
+
+    fn max_matrix_antisymmetry(matrix: ndarray::ArrayView2<'_, Real>) -> Real {
+        let (n, m) = matrix.dim();
+        let mut max_abs: Real = 0.0;
+        for i in 0..n {
+            for j in 0..m {
+                if j < n && i < m {
+                    max_abs = max_abs.max((matrix[[i, j]] - matrix[[j, i]]).abs());
+                }
+            }
+        }
+        max_abs
+    }
+
+    fn read_direct_binary_matrix(path: &Path, n: usize) -> Array2<Real> {
+        let bytes =
+            fs::read(path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        assert_eq!(
+            bytes.len(),
+            n * n * 8,
+            "unexpected matrix byte count for {}",
+            path.display()
+        );
+        let mut matrix = Array2::<Real>::zeros((n, n));
+        for col in 0..n {
+            for row in 0..n {
+                let start = 8 * (col * n + row);
+                let mut raw = [0u8; 8];
+                raw.copy_from_slice(&bytes[start..start + 8]);
+                matrix[[row, col]] = Real::from_le_bytes(raw);
+            }
+        }
+        matrix
+    }
+
+    fn fe3o4_restricted_fixture_from_density(
+        density_total: Array2<Real>,
+    ) -> Fe3o4FixedDensityFockFixture {
+        let mut structure = fe3o4_fieldgen_test_structure();
+        structure.num_unpaired = 0;
+        let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
+        let prepared = model
+            .prepare_pre_scf_components_with_explicit_translations(
+                &structure,
+                0.0,
+                translations.view(),
+            )
+            .unwrap();
+        let coordination_numbers = prepared.state.coordination_numbers().internal().to_vec();
+        let density_beta = Array2::<Real>::zeros(density_total.dim());
+        Fe3o4FixedDensityFockFixture {
+            structure,
+            basis: prepared.h0_basis,
+            integrals: prepared.integrals,
+            density_alpha: density_total.clone(),
+            density_beta,
+            density_total,
+            coordination_numbers,
+            translations,
+        }
+    }
+
+    #[test]
+    #[ignore = "requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper"]
+    fn fe3o4_direct_binary_component_matrices_reassemble_binary_cycle2_fock() {
+        let dump_dir = std::env::var("TB_GXTB_BINARY_COMPONENT_DUMP_DIR")
+            .expect("set TB_GXTB_BINARY_COMPONENT_DUMP_DIR to binary_component_dump_cycle2_full");
+        let dump_dir = PathBuf::from(dump_dir);
+        let n = 43usize;
+        let h0 = read_direct_binary_matrix(&dump_dir.join("binary_ints_hamiltonian.bin"), n);
+        let h1 = read_direct_binary_matrix(&dump_dir.join("binary_after_addpot_h1.bin"), n);
+        let fixture = fe3o4_fixed_density_fock_fixture();
+        let overlap =
+            read_direct_binary_fortran_array2(&dump_dir.join("binary_ints_overlap.bin"), n, n);
+        let dipole =
+            read_direct_binary_fortran_array3(&dump_dir.join("binary_ints_dipole.bin"), 3, n, n);
+        let quadrupole = read_direct_binary_fortran_array3(
+            &dump_dir.join("binary_ints_quadrupole.bin"),
+            6,
+            n,
+            n,
+        );
+        let mut component_sum = Array2::<Real>::zeros((n, n));
+        for component in [
+            "tb1",
+            "charge",
+            "aes",
+            "tb3_twobody",
+            "tb4",
+            "d4",
+            "exchange",
+            "repulsion",
+            "spin",
+        ] {
+            let matrix = direct_binary_component_matrix(
+                &dump_dir,
+                component,
+                &fixture.basis,
+                &overlap,
+                &dipole,
+                &quadrupole,
+            );
+            let sym = max_matrix_antisymmetry(matrix.view());
+            println!(
+                "direct binary component {component}: frob={:.16e} max={:.16e} trace={:.16e} sym={sym:.16e}",
+                matrix_frobenius(matrix.view()),
+                matrix_max_abs(matrix.view()),
+                (0..n).map(|i| matrix[[i, i]]).sum::<Real>(),
+            );
+            assert!(
+                sym < 1.0e-12,
+                "direct binary component {component} is not symmetric: {sym:e}"
+            );
+            component_sum += &matrix;
+        }
+
+        let target = &h1 - &h0;
+        let (frob, max_abs, imax) = residual_stats(component_sum.view(), target.view());
+        println!(
+            "direct binary component matrix reassembly: frob={frob:.16e} max={max_abs:.16e} imax={imax:?} target_frob={:.16e} sum_frob={:.16e}",
+            matrix_frobenius(target.view()),
+            matrix_frobenius(component_sum.view()),
+        );
+        assert!(
+            frob < 5.0e-12 && max_abs < 2.0e-12,
+            "direct binary component matrices do not reassemble binary cycle-2 Fock update: frob={frob:e} max={max_abs:e} imax={imax:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper"]
+    fn fe3o4_direct_binary_component_matrices_compare_current_rust_status() {
+        let dump_dir = std::env::var("TB_GXTB_BINARY_COMPONENT_DUMP_DIR")
+            .expect("set TB_GXTB_BINARY_COMPONENT_DUMP_DIR to binary_component_dump_cycle2_full");
+        let dump_dir = PathBuf::from(dump_dir);
+        let n = 43usize;
+        let density = read_direct_binary_matrix(&dump_dir.join("binary_wfn_cycle_density.bin"), n);
+        let fixture = fe3o4_restricted_fixture_from_density(density.clone());
+        let overlap =
+            read_direct_binary_fortran_array2(&dump_dir.join("binary_ints_overlap.bin"), n, n);
+        let dipole =
+            read_direct_binary_fortran_array3(&dump_dir.join("binary_ints_dipole.bin"), 3, n, n);
+        let quadrupole = read_direct_binary_fortran_array3(
+            &dump_dir.join("binary_ints_quadrupole.bin"),
+            6,
+            n,
+            n,
+        );
+
+        let (_, rust_tb1) =
+            charge_component_energy_and_fock(ChargeFockComponent::Tb1Onsite, &fixture, &density);
+
+        let (_, rust_tb1_offsite) =
+            charge_component_energy_and_fock(ChargeFockComponent::Tb1Offsite, &fixture, &density);
+        let (_, rust_tb2) =
+            charge_component_energy_and_fock(ChargeFockComponent::Tb2, &fixture, &density);
+        let rust_charge = &rust_tb1_offsite + &rust_tb2;
+
+        let (_, rust_aes) = charge_component_energy_and_fock(
+            ChargeFockComponent::AesBinaryActive,
+            &fixture,
+            &density,
+        );
+        let (_, rust_tb3) =
+            charge_component_energy_and_fock(ChargeFockComponent::Tb3, &fixture, &density);
+        let (_, rust_tb4) =
+            charge_component_energy_and_fock(ChargeFockComponent::Tb4, &fixture, &density);
+        let (_, rust_exchange) =
+            dense_exchange_energy_and_fock(DenseExchangeComponent::MfxPlusOfx, &fixture, &density);
+
+        let comparisons = [
+            ("tb1", rust_tb1),
+            ("charge", rust_charge),
+            ("aes", rust_aes),
+            ("tb3_twobody", rust_tb3),
+            ("tb4", rust_tb4),
+            ("exchange", rust_exchange),
+        ];
+
+        let mut observed = Vec::new();
+        for (label, rust_matrix) in comparisons {
+            let binary_matrix = direct_binary_component_matrix(
+                &dump_dir,
+                label,
+                &fixture.basis,
+                &overlap,
+                &dipole,
+                &quadrupole,
+            );
+            let (frob, max_abs, imax) = residual_stats(rust_matrix.view(), binary_matrix.view());
+            println!(
+                "current Rust vs direct binary component {label}: frob={frob:.16e} max={max_abs:.16e} imax={imax:?} rust_frob={:.16e} binary_frob={:.16e}",
+                matrix_frobenius(rust_matrix.view()),
+                matrix_frobenius(binary_matrix.view()),
+            );
+            assert!(frob.is_finite() && max_abs.is_finite());
+            observed.push((label, frob, max_abs));
+        }
+
+        let tb1 = observed
+            .iter()
+            .find(|(label, _, _)| *label == "tb1")
+            .unwrap();
+        let charge = observed
+            .iter()
+            .find(|(label, _, _)| *label == "charge")
+            .unwrap();
+        let exchange = observed
+            .iter()
+            .find(|(label, _, _)| *label == "exchange")
+            .unwrap();
+
+        assert!(
+            tb1.1 < 5.0 && charge.1 < 30.0 && exchange.1 < 20.0,
+            "direct component comparison exploded: tb1={:e} charge={:e} exchange={:e}",
+            tb1.1,
+            charge.1,
+            exchange.1,
+        );
+    }
+
+    fn write_matrix_tsv_for_direct_parity(path: &std::path::Path, matrix: &Array2<Real>) {
+        let mut file = std::fs::File::create(path).unwrap();
+        use std::io::Write;
+        let (n, m) = matrix.dim();
+        for i in 0..n {
+            for j in 0..m {
+                if j > 0 {
+                    write!(file, "\t").unwrap();
+                }
+                write!(file, "{:.17e}", matrix[[i, j]]).unwrap();
+            }
+            writeln!(file).unwrap();
+        }
+    }
+
+    fn write_matrix_pair_tsv_for_direct_parity(
+        path_alpha: &std::path::Path,
+        path_beta: &std::path::Path,
+        matrices: &[Array2<Real>],
+    ) {
+        assert_eq!(matrices.len(), 2);
+        write_matrix_tsv_for_direct_parity(path_alpha, &matrices[0]);
+        write_matrix_tsv_for_direct_parity(path_beta, &matrices[1]);
+    }
+
+    fn write_vector_tsv_for_direct_parity(path: &std::path::Path, values: &[Real]) {
+        let mut file = std::fs::File::create(path).unwrap();
+        use std::io::Write;
+        for (idx, value) in values.iter().enumerate() {
+            if idx > 0 {
+                write!(file, "\t").unwrap();
+            }
+            write!(file, "{:.17e}", value).unwrap();
+        }
+        writeln!(file).unwrap();
+    }
+
+    fn write_array1_tsv_for_direct_parity(
+        path: &std::path::Path,
+        values: ndarray::ArrayView1<'_, Real>,
+    ) {
+        let mut file = std::fs::File::create(path).unwrap();
+        use std::io::Write;
+        for (idx, value) in values.iter().enumerate() {
+            if idx > 0 {
+                write!(file, "\t").unwrap();
+            }
+            write!(file, "{:.17e}", value).unwrap();
+        }
+        writeln!(file).unwrap();
+    }
+
+    fn read_fortran_density_pair_bin_for_direct_parity(
+        path: &std::path::Path,
+        n: usize,
+    ) -> (Array2<Real>, Array2<Real>) {
+        let bytes = std::fs::read(path).unwrap_or_else(|err| {
+            panic!(
+                "failed to read binary density snapshot {}: {err}",
+                path.display()
+            )
+        });
+        let expected = 2 * n * n * std::mem::size_of::<Real>();
+        assert_eq!(
+            bytes.len(),
+            expected,
+            "unexpected binary density snapshot byte length for {}: got {} expected {}",
+            path.display(),
+            bytes.len(),
+            expected
+        );
+
+        let mut values = Vec::<Real>::with_capacity(2 * n * n);
+        for chunk in bytes.chunks_exact(8) {
+            let mut word = [0_u8; 8];
+            word.copy_from_slice(chunk);
+            values.push(f64::from_le_bytes(word) as Real);
+        }
+
+        let mut alpha = Array2::<Real>::zeros((n, n));
+        let mut beta = Array2::<Real>::zeros((n, n));
+        for spin in 0..2 {
+            for col in 0..n {
+                for row in 0..n {
+                    let idx = spin * n * n + row + col * n;
+                    if spin == 0 {
+                        alpha[[row, col]] = values[idx];
+                    } else {
+                        beta[[row, col]] = values[idx];
+                    }
+                }
+            }
+        }
+        (alpha, beta)
+    }
+
+    fn maybe_override_fixture_density_from_binary_snapshot(
+        mut fixture: Fe3o4FixedDensityFockFixture,
+    ) -> Fe3o4FixedDensityFockFixture {
+        let Some(path) = std::env::var_os("TB_GXTB_FIXED_DENSITY_BINARY_DENSITY_BIN") else {
+            return fixture;
+        };
+        let path = std::path::PathBuf::from(path);
+        let n = fixture.basis.nao;
+        let (alpha, beta) = read_fortran_density_pair_bin_for_direct_parity(&path, n);
+        fixture.density_alpha = alpha;
+        fixture.density_beta = beta;
+        fixture.density_total = &fixture.density_alpha + &fixture.density_beta;
+        fixture
+    }
+
+    fn dense_exchange_spin_focks_for_direct_parity(
+        component: DenseExchangeComponent,
+        fixture: &Fe3o4FixedDensityFockFixture,
+    ) -> Vec<Array2<Real>> {
+        let mut fock = vec![
+            Array2::<Real>::zeros(fixture.density_alpha.dim()),
+            Array2::<Real>::zeros(fixture.density_beta.dim()),
+        ];
+        let density_channels = vec![fixture.density_alpha.clone(), fixture.density_beta.clone()];
+        let input = DenseFockInput {
+            structure: &fixture.structure,
+            basis: &fixture.basis,
+            overlap: &fixture.integrals.overlap,
+            density: &density_channels,
+            nspin: 2,
+        };
+
+        match component {
+            DenseExchangeComponent::Mfx => {
+                let mut mfx = crate::xtb::gxtb_exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                    &fixture.structure,
+                    &fixture.basis,
+                )
+                .unwrap();
+                mfx.add_fock(input, &mut fock).unwrap();
+            }
+            DenseExchangeComponent::Ofx => {
+                let mut ofx = crate::xtb::gxtb_exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                    &fixture.structure,
+                    &fixture.basis,
+                )
+                .unwrap();
+                ofx.add_fock(input, &mut fock).unwrap();
+            }
+            DenseExchangeComponent::MfxPlusOfx => {
+                let mut exchange = crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                    &fixture.structure,
+                    &fixture.basis,
+                )
+                .unwrap();
+                exchange.add_fock(input, &mut fock).unwrap();
+            }
+        }
+        fock
+    }
+
+    #[test]
+    fn fe3o4_dump_fixed_density_component_matrices_for_binary_parity() {
+        let Some(out_dir) = std::env::var_os("TB_GXTB_DUMP_FIXED_DENSITY_COMPONENT_DIR") else {
+            return;
+        };
+        let out_dir = std::path::PathBuf::from(out_dir);
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let fixture =
+            maybe_override_fixture_density_from_binary_snapshot(fe3o4_fixed_density_fock_fixture());
+
+        let q_wfn = make_wavefunction_for_density(
+            &fixture,
+            &[fixture.density_alpha.clone(), fixture.density_beta.clone()],
+        );
+        for ispin in 0..q_wfn.qat.len() {
+            write_array1_tsv_for_direct_parity(
+                &out_dir.join(format!("rust_qat_spin{ispin}.tsv")),
+                q_wfn.qat[ispin].view(),
+            );
+            write_array1_tsv_for_direct_parity(
+                &out_dir.join(format!("rust_qsh_spin{ispin}.tsv")),
+                q_wfn.qsh[ispin].view(),
+            );
+        }
+        write_vector_tsv_for_direct_parity(
+            &out_dir.join("rust_density_trace_ps.tsv"),
+            &[
+                trace_of_product(
+                    fixture.density_alpha.view(),
+                    fixture.integrals.overlap.view(),
+                ),
+                trace_of_product(
+                    fixture.density_beta.view(),
+                    fixture.integrals.overlap.view(),
+                ),
+                trace_of_product(
+                    fixture.density_total.view(),
+                    fixture.integrals.overlap.view(),
+                ),
+            ],
+        );
+        write_matrix_tsv_for_direct_parity(
+            &out_dir.join("rust_overlap.tsv"),
+            &fixture.integrals.overlap,
+        );
+        let shell_map: Vec<Real> = (0..fixture.basis.nao)
+            .map(|iao| fixture.basis.ao2sh[iao] as Real)
+            .collect();
+        write_vector_tsv_for_direct_parity(&out_dir.join("rust_ao_to_shell.tsv"), &shell_map);
+        let ao_atom_map: Vec<Real> = (0..fixture.basis.nao)
+            .map(|iao| fixture.basis.ao2at[iao] as Real)
+            .collect();
+        write_vector_tsv_for_direct_parity(&out_dir.join("rust_ao_to_atom.tsv"), &ao_atom_map);
+        let shell_atom_map: Vec<Real> = (0..fixture.basis.nsh)
+            .map(|ish| fixture.basis.sh2at[ish] as Real)
+            .collect();
+        write_vector_tsv_for_direct_parity(
+            &out_dir.join("rust_shell_to_atom.tsv"),
+            &shell_atom_map,
+        );
+
+        let mut scalar_sum = Array2::<Real>::zeros(fixture.density_total.dim());
+        for component in [
+            ChargeFockComponent::Tb1Onsite,
+            ChargeFockComponent::Tb1Offsite,
+            ChargeFockComponent::Tb2,
+            ChargeFockComponent::Tb3,
+            ChargeFockComponent::Tb4,
+        ] {
+            let (_, fock) =
+                charge_component_energy_and_fock(component, &fixture, &fixture.density_total);
+            let label = match component {
+                ChargeFockComponent::Tb1Onsite => "tb1_onsite",
+                ChargeFockComponent::Tb1Offsite => "tb1_offsite",
+                ChargeFockComponent::Tb2 => "tb2",
+                ChargeFockComponent::Tb3 => "tb3",
+                ChargeFockComponent::Tb4 => "tb4",
+                _ => unreachable!(),
+            };
+            write_matrix_tsv_for_direct_parity(&out_dir.join(format!("rust_{label}.tsv")), &fock);
+            scalar_sum += &fock;
+        }
+        write_matrix_tsv_for_direct_parity(
+            &out_dir.join("rust_scalar_sum_tb1_tb2_tb3_tb4.tsv"),
+            &scalar_sum,
+        );
+
+        let (_, aes_fock) = charge_component_energy_and_fock(
+            ChargeFockComponent::AesBinaryActive,
+            &fixture,
+            &fixture.density_total,
+        );
+        write_matrix_tsv_for_direct_parity(&out_dir.join("rust_aes_binary_active.tsv"), &aes_fock);
+
+        let (_, spin_magnet_fock) =
+            spin_energy_and_magnet_fock(&fixture, &fixture.density_alpha, &fixture.density_beta);
+        write_matrix_tsv_for_direct_parity(
+            &out_dir.join("rust_spin_magnet.tsv"),
+            &spin_magnet_fock,
+        );
+
+        let mfx =
+            dense_exchange_spin_focks_for_direct_parity(DenseExchangeComponent::Mfx, &fixture);
+        let ofx =
+            dense_exchange_spin_focks_for_direct_parity(DenseExchangeComponent::Ofx, &fixture);
+        let mfx_ofx = dense_exchange_spin_focks_for_direct_parity(
+            DenseExchangeComponent::MfxPlusOfx,
+            &fixture,
+        );
+        write_matrix_pair_tsv_for_direct_parity(
+            &out_dir.join("rust_mfx_alpha.tsv"),
+            &out_dir.join("rust_mfx_beta.tsv"),
+            &mfx,
+        );
+        write_matrix_pair_tsv_for_direct_parity(
+            &out_dir.join("rust_ofx_alpha.tsv"),
+            &out_dir.join("rust_ofx_beta.tsv"),
+            &ofx,
+        );
+        write_matrix_pair_tsv_for_direct_parity(
+            &out_dir.join("rust_mfx_ofx_alpha.tsv"),
+            &out_dir.join("rust_mfx_ofx_beta.tsv"),
+            &mfx_ofx,
+        );
+
+        let mut component_sum = scalar_sum.clone();
+        component_sum += &aes_fock;
+        component_sum += &mfx_ofx[0];
+        write_matrix_tsv_for_direct_parity(
+            &out_dir.join("rust_component_sum_charge_channel_plus_exchange_alpha.tsv"),
+            &component_sum,
+        );
+
+        println!(
+            "direct parity component dump: out={} scalar_frob={:.16e} aes_frob={:.16e} spin_frob={:.16e} mfx_ofx_alpha_frob={:.16e} mfx_ofx_beta_frob={:.16e}",
+            out_dir.display(),
+            matrix_frobenius(scalar_sum.view()),
+            matrix_frobenius(aes_fock.view()),
+            matrix_frobenius(spin_magnet_fock.view()),
+            matrix_frobenius(mfx_ofx[0].view()),
+            matrix_frobenius(mfx_ofx[1].view()),
+        );
+    }
+
+    fn read_direct_binary_vector(path: &Path, n: usize) -> Array1<Real> {
+        let bytes =
+            fs::read(path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        assert_eq!(
+            bytes.len(),
+            n * 8,
+            "unexpected vector byte count for {}",
+            path.display()
+        );
+        let mut vector = Array1::<Real>::zeros(n);
+        for i in 0..n {
+            let start = 8 * i;
+            let mut raw = [0u8; 8];
+            raw.copy_from_slice(&bytes[start..start + 8]);
+            vector[i] = Real::from_le_bytes(raw);
+        }
+        vector
+    }
+
+    fn vector_residual_stats(
+        lhs: ArrayView1<'_, Real>,
+        rhs: ArrayView1<'_, Real>,
+    ) -> (Real, Real, usize) {
+        assert_eq!(lhs.len(), rhs.len());
+        let mut frob2 = 0.0;
+        let mut max_abs = 0.0;
+        let mut imax = 0usize;
+        for i in 0..lhs.len() {
+            let diff = lhs[i] - rhs[i];
+            frob2 += diff * diff;
+            if diff.abs() > max_abs {
+                max_abs = diff.abs();
+                imax = i;
+            }
+        }
+        (frob2.sqrt(), max_abs, imax)
+    }
+
+    fn shell_scalar_fock_from_shell_potential_and_overlap(
+        basis: &BasisSet,
+        overlap: ArrayView2<'_, Real>,
+        shell_potential: ArrayView1<'_, Real>,
+    ) -> Array2<Real> {
+        assert_eq!(overlap.dim(), (basis.nao, basis.nao));
+        assert_eq!(shell_potential.len(), basis.nsh);
+        let mut matrix = Array2::<Real>::zeros((basis.nao, basis.nao));
+        for imu in 0..basis.nao {
+            let ish = basis.ao2sh[imu];
+            for inu in 0..basis.nao {
+                let jsh = basis.ao2sh[inu];
+                matrix[[imu, inu]] =
+                    -0.5 * overlap[[imu, inu]] * (shell_potential[ish] + shell_potential[jsh]);
+            }
+        }
+        matrix
+    }
+
+    fn direct_binary_dump_dir() -> PathBuf {
+        if let Some(path) = std::env::var_os("TB_GXTB_DIRECT_BINARY_DUMP_DIR") {
+            return PathBuf::from(path);
+        }
+        if let Some(path) = std::env::var_os("TB_GXTB_BINARY_COMPONENT_DUMP_DIR") {
+            return PathBuf::from(path);
+        }
+        panic!("set TB_GXTB_DIRECT_BINARY_DUMP_DIR or TB_GXTB_BINARY_COMPONENT_DUMP_DIR");
+    }
+
+    fn read_direct_binary_values(path: &std::path::Path) -> Vec<Real> {
+        let bytes = std::fs::read(path).unwrap_or_else(|err| {
+            panic!(
+                "failed to read direct-binary dump {}: {err}",
+                path.display()
+            )
+        });
+        assert_eq!(
+            bytes.len() % std::mem::size_of::<Real>(),
+            0,
+            "direct-binary dump {} has non-f64 byte count {}",
+            path.display(),
+            bytes.len()
+        );
+        let mut values = Vec::<Real>::with_capacity(bytes.len() / 8);
+        for chunk in bytes.chunks_exact(8) {
+            let mut word = [0_u8; 8];
+            word.copy_from_slice(chunk);
+            values.push(f64::from_le_bytes(word) as Real);
+        }
+        values
+    }
+
+    fn read_direct_binary_fortran_array2(
+        path: &std::path::Path,
+        nrow: usize,
+        ncol: usize,
+    ) -> Array2<Real> {
+        let values = read_direct_binary_values(path);
+        assert_eq!(
+            values.len(),
+            nrow * ncol,
+            "unexpected element count for {}",
+            path.display()
+        );
+        let mut matrix = Array2::<Real>::zeros((nrow, ncol));
+        for col in 0..ncol {
+            for row in 0..nrow {
+                matrix[[row, col]] = values[row + col * nrow];
+            }
+        }
+        matrix
+    }
+
+    fn read_direct_binary_fortran_array3(
+        path: &std::path::Path,
+        n0: usize,
+        n1: usize,
+        n2: usize,
+    ) -> ndarray::Array3<Real> {
+        let values = read_direct_binary_values(path);
+        assert_eq!(
+            values.len(),
+            n0 * n1 * n2,
+            "unexpected element count for {}",
+            path.display()
+        );
+        let mut array = ndarray::Array3::<Real>::zeros((n0, n1, n2));
+        for k in 0..n2 {
+            for j in 0..n1 {
+                for i in 0..n0 {
+                    array[[i, j, k]] = values[i + j * n0 + k * n0 * n1];
+                }
+            }
+        }
+        array
+    }
+
+    fn direct_binary_component_scalar_potential(
+        dir: &std::path::Path,
+        component: &str,
+        basis: &BasisSet,
+    ) -> Vec<Real> {
+        let nat = basis.nsh_at.len();
+        let nsh = basis.nsh;
+        let nao = basis.nao;
+        let vat = read_direct_binary_fortran_array2(
+            &dir.join(format!("{component}_vat_delta.bin")),
+            nat,
+            1,
+        );
+        let vsh = read_direct_binary_fortran_array2(
+            &dir.join(format!("{component}_vsh_delta.bin")),
+            nsh,
+            1,
+        );
+        let vao = read_direct_binary_fortran_array2(
+            &dir.join(format!("{component}_vao_delta.bin")),
+            nao,
+            1,
+        );
+
+        (0..nao)
+            .map(|iao| vat[[basis.ao2at[iao], 0]] + vsh[[basis.ao2sh[iao], 0]] + vao[[iao, 0]])
+            .collect()
+    }
+
+    fn direct_binary_scalar_component_matrix(
+        overlap: &Array2<Real>,
+        potential: &[Real],
+    ) -> Array2<Real> {
+        let n = overlap.nrows();
+        assert_eq!(overlap.ncols(), n);
+        assert_eq!(potential.len(), n);
+        let mut matrix = Array2::<Real>::zeros((n, n));
+        for i in 0..n {
+            for j in 0..n {
+                matrix[[i, j]] = -0.5 * overlap[[i, j]] * (potential[i] + potential[j]);
+            }
+        }
+        matrix
+    }
+
+    fn direct_binary_multipole_component_matrix(
+        dir: &std::path::Path,
+        component: &str,
+        basis: &BasisSet,
+        dipole: &ndarray::Array3<Real>,
+        quadrupole: &ndarray::Array3<Real>,
+    ) -> Array2<Real> {
+        let nat = basis.nsh_at.len();
+        let nao = basis.nao;
+        let vdp = read_direct_binary_fortran_array3(
+            &dir.join(format!("{component}_vdp_delta.bin")),
+            3,
+            nat,
+            1,
+        );
+        let vqp = read_direct_binary_fortran_array3(
+            &dir.join(format!("{component}_vqp_delta.bin")),
+            6,
+            nat,
+            1,
+        );
+        let mut matrix = Array2::<Real>::zeros((nao, nao));
+        for i in 0..nao {
+            let ai = basis.ao2at[i];
+            for j in 0..nao {
+                let aj = basis.ao2at[j];
+                let mut value = 0.0;
+                for xyz in 0..3 {
+                    value -= 0.5
+                        * (dipole[[xyz, i, j]] * vdp[[xyz, aj, 0]]
+                            + dipole[[xyz, j, i]] * vdp[[xyz, ai, 0]]);
+                }
+                for q in 0..6 {
+                    value -= 0.5
+                        * (quadrupole[[q, i, j]] * vqp[[q, aj, 0]]
+                            + quadrupole[[q, j, i]] * vqp[[q, ai, 0]]);
+                }
+                matrix[[i, j]] = value;
+            }
+        }
+        matrix
+    }
+
+    fn direct_binary_kao_component_matrix(
+        dir: &std::path::Path,
+        component: &str,
+        nao: usize,
+    ) -> Array2<Real> {
+        let kao = read_direct_binary_fortran_array3(
+            &dir.join(format!("{component}_kao_delta.bin")),
+            nao,
+            nao,
+            1,
+        );
+        let mut matrix = Array2::<Real>::zeros((nao, nao));
+        for j in 0..nao {
+            for i in 0..nao {
+                matrix[[i, j]] = kao[[i, j, 0]];
+            }
+        }
+        matrix
+    }
+
+    fn direct_binary_component_matrix(
+        dir: &std::path::Path,
+        component: &str,
+        basis: &BasisSet,
+        overlap: &Array2<Real>,
+        dipole: &ndarray::Array3<Real>,
+        quadrupole: &ndarray::Array3<Real>,
+    ) -> Array2<Real> {
+        let potential = direct_binary_component_scalar_potential(dir, component, basis);
+        let mut matrix = direct_binary_scalar_component_matrix(overlap, &potential);
+        matrix +=
+            &direct_binary_multipole_component_matrix(dir, component, basis, dipole, quadrupole);
+        matrix += &direct_binary_kao_component_matrix(dir, component, basis.nao);
+        matrix
+    }
+
+    fn assert_component_stats(
+        label: &str,
+        matrix: &Array2<Real>,
+        expected_frob: Real,
+        expected_max: Real,
+        expected_trace: Real,
+        tol: Real,
+    ) {
+        let frob = matrix_frobenius(matrix.view());
+        let max_abs = matrix_max_abs(matrix.view());
+        let trace = (0..matrix.nrows()).map(|i| matrix[[i, i]]).sum::<Real>();
+        let asym = max_matrix_antisymmetry(matrix.view());
+        println!(
+            "direct binary {label}: frob={frob:.16e} max={max_abs:.16e} trace={trace:.16e} asym={asym:.16e}"
+        );
+        assert!(
+            (frob - expected_frob).abs() < tol,
+            "{label} Frobenius mismatch: got {frob:e}, expected {expected_frob:e}"
+        );
+        assert!(
+            (max_abs - expected_max).abs() < tol,
+            "{label} max mismatch: got {max_abs:e}, expected {expected_max:e}"
+        );
+        assert!(
+            (trace - expected_trace).abs() < tol,
+            "{label} trace mismatch: got {trace:e}, expected {expected_trace:e}"
+        );
+        assert!(asym < 5.0e-13, "{label} matrix is not symmetric: {asym:e}");
+    }
+
+    fn direct_binary_fe3o4_maps_and_integrals() -> (
+        BasisSet,
+        Array2<Real>,
+        ndarray::Array3<Real>,
+        ndarray::Array3<Real>,
+        std::path::PathBuf,
+    ) {
+        let dir = direct_binary_dump_dir();
+        let fixture = fe3o4_fixed_density_fock_fixture();
+        let nao = fixture.basis.nao;
+        let overlap =
+            read_direct_binary_fortran_array2(&dir.join("binary_ints_overlap.bin"), nao, nao);
+        let dipole =
+            read_direct_binary_fortran_array3(&dir.join("binary_ints_dipole.bin"), 3, nao, nao);
+        let quadrupole =
+            read_direct_binary_fortran_array3(&dir.join("binary_ints_quadrupole.bin"), 6, nao, nao);
+        (fixture.basis, overlap, dipole, quadrupole, dir)
+    }
+
+    #[test]
+    #[ignore = "requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper"]
+    fn fe3o4_direct_binary_charge_component_matches_recovered_binary_semantics() {
+        let dump_dir = direct_binary_dump_dir();
+        let n = 43usize;
+        let density = read_direct_binary_matrix(&dump_dir.join("binary_wfn_cycle_density.bin"), n);
+        let fixture = fe3o4_restricted_fixture_from_density(density);
+
+        let bin_qsh = read_direct_binary_vector(
+            &dump_dir.join("binary_wfn_cycle_qsh.bin"),
+            fixture.basis.nsh,
+        );
+        let bin_vsh =
+            read_direct_binary_vector(&dump_dir.join("charge_vsh_delta.bin"), fixture.basis.nsh);
+
+        let mut runtime =
+            crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations_and_tb2_kernel_mode(
+                &fixture.structure,
+                &fixture.basis,
+                &fixture.coordination_numbers,
+                fixture.translations.view(),
+                crate::xtb::GxtbTb2KernelMode::BinaryEffectiveCoulomb,
+            )
+            .unwrap();
+
+        let recovered_vsh = runtime
+            .binary_recovered_charge_potential(&fixture.basis, bin_qsh.view())
+            .unwrap();
+        let (v_frob, v_max, v_imax) = vector_residual_stats(recovered_vsh.view(), bin_vsh.view());
+        println!(
+            "direct binary charge potential recovered: frob={v_frob:.16e} max={v_max:.16e} imax={v_imax}"
+        );
+        assert!(
+            v_frob < 5.0e-12 && v_max < 2.0e-12,
+            "recovered binary charge shell potential mismatch: frob={v_frob:e} max={v_max:e} imax={v_imax}"
+        );
+
+        let overlap = read_direct_binary_matrix(&dump_dir.join("binary_ints_overlap.bin"), n);
+        let recovered_fock = shell_scalar_fock_from_shell_potential_and_overlap(
+            &fixture.basis,
+            overlap.view(),
+            recovered_vsh.view(),
+        );
+        let binary_fock = shell_scalar_fock_from_shell_potential_and_overlap(
+            &fixture.basis,
+            overlap.view(),
+            bin_vsh.view(),
+        );
+        let (f_frob, f_max, f_imax) = residual_stats(recovered_fock.view(), binary_fock.view());
+        println!(
+            "direct binary charge Fock recovered: frob={f_frob:.16e} max={f_max:.16e} imax={f_imax:?} recovered_frob={:.16e} binary_frob={:.16e}",
+            matrix_frobenius(recovered_fock.view()),
+            matrix_frobenius(binary_fock.view()),
+        );
+        assert!(
+            f_frob < 5.0e-12 && f_max < 2.0e-12,
+            "recovered binary charge component matrix mismatch: frob={f_frob:e} max={f_max:e} imax={f_imax:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper"]
+    fn fe3o4_direct_binary_fourthorder_component_matches_recovered_shell_semantics() {
+        let dump_dir = direct_binary_dump_dir();
+        let n = 43usize;
+        let density = read_direct_binary_matrix(&dump_dir.join("binary_wfn_cycle_density.bin"), n);
+        let fixture = fe3o4_restricted_fixture_from_density(density);
+        let bin_qsh = read_direct_binary_vector(
+            &dump_dir.join("binary_wfn_cycle_qsh.bin"),
+            fixture.basis.nsh,
+        );
+        let bin_vsh =
+            read_direct_binary_vector(&dump_dir.join("tb4_vsh_delta.bin"), fixture.basis.nsh);
+
+        let fourth =
+            crate::xtb::GxtbFourthOrderAtomTb::from_gxtb_tables(&fixture.structure, &fixture.basis)
+                .unwrap();
+        let recovered_vsh = fourth
+            .binary_shell_resolved_potential(&fixture.basis, bin_qsh.view())
+            .unwrap();
+
+        let (v_frob, v_max, v_imax) = vector_residual_stats(recovered_vsh.view(), bin_vsh.view());
+        println!(
+            "direct binary TB4 shell potential recovered: frob={v_frob:.16e} max={v_max:.16e} imax={v_imax} recovered_norm={:.16e} binary_norm={:.16e}",
+            recovered_vsh.dot(&recovered_vsh).sqrt(),
+            bin_vsh.dot(&bin_vsh).sqrt(),
+        );
+        assert!(
+            v_frob < 5.0e-12 && v_max < 2.0e-12,
+            "recovered binary TB4 shell potential mismatch: frob={v_frob:e} max={v_max:e} imax={v_imax}"
+        );
+
+        let overlap = read_direct_binary_matrix(&dump_dir.join("binary_ints_overlap.bin"), n);
+        let recovered_fock = shell_scalar_fock_from_shell_potential_and_overlap(
+            &fixture.basis,
+            overlap.view(),
+            recovered_vsh.view(),
+        );
+        let binary_fock = shell_scalar_fock_from_shell_potential_and_overlap(
+            &fixture.basis,
+            overlap.view(),
+            bin_vsh.view(),
+        );
+        let (f_frob, f_max, f_imax) = residual_stats(recovered_fock.view(), binary_fock.view());
+        assert!(
+            f_frob < 5.0e-12 && f_max < 2.0e-12,
+            "recovered binary TB4 component matrix mismatch: frob={f_frob:e} max={f_max:e} imax={f_imax:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper"]
+    fn fe3o4_direct_binary_thirdorder_pbc_gate_matches_zero_component() {
+        let dump_dir = direct_binary_dump_dir();
+        let n = 43usize;
+        let density = read_direct_binary_matrix(&dump_dir.join("binary_wfn_cycle_density.bin"), n);
+        let fixture = fe3o4_restricted_fixture_from_density(density);
+
+        for field in ["vat", "vsh", "vao", "vdp", "vqp", "kao"] {
+            let path = dump_dir.join(format!("tb3_twobody_{field}_delta.bin"));
+            let values = fs::read(&path)
+                .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+            let mut norm2 = 0.0;
+            let mut max_abs = 0.0;
+            for chunk in values.chunks_exact(8) {
+                let mut raw = [0u8; 8];
+                raw.copy_from_slice(chunk);
+                let value = Real::from_le_bytes(raw);
+                norm2 += value * value;
+                if value.abs() > max_abs {
+                    max_abs = value.abs();
+                }
+            }
+            assert!(
+                norm2.sqrt() < 1.0e-15 && max_abs < 1.0e-15,
+                "binary TB3 field {field} was not zero: frob={:e} max={max_abs:e}",
+                norm2.sqrt()
+            );
+        }
+
+        let mode =
+            crate::xtb::GxtbThirdOrderShellTb::binary_gating_for_structure(&fixture.structure);
+        assert_eq!(mode, crate::xtb::GxtbThirdOrderGatingMode::BinaryPbcZero);
+    }
+
+    #[test]
+    #[ignore = "requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump"]
+    fn fe3o4_direct_binary_aes_component_matches_recovered_vmp_semantics() {
+        let (basis, overlap, dipole, quadrupole, dir) = direct_binary_fe3o4_maps_and_integrals();
+        let aes =
+            direct_binary_component_matrix(&dir, "aes", &basis, &overlap, &dipole, &quadrupole);
+        assert_component_stats(
+            "AES",
+            &aes,
+            4.4715568026127156e-1,
+            1.2065836221206580e-1,
+            1.5413175772787782e-1,
+            2.0e-14,
+        );
+
+        let scalar_only = direct_binary_scalar_component_matrix(
+            &overlap,
+            &direct_binary_component_scalar_potential(&dir, "aes", &basis),
+        );
+        let vmp_only = &aes - &scalar_only;
+        assert!(
+            matrix_frobenius(vmp_only.view()) > 4.0e-1,
+            "AES parity must include the dipole/quadrupole vmp part"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump"]
+    fn fe3o4_direct_binary_exchange_component_matches_recovered_kao_semantics() {
+        let (basis, overlap, dipole, quadrupole, dir) = direct_binary_fe3o4_maps_and_integrals();
+        let exchange = direct_binary_component_matrix(
+            &dir,
+            "exchange",
+            &basis,
+            &overlap,
+            &dipole,
+            &quadrupole,
+        );
+        assert_component_stats(
+            "exchange",
+            &exchange,
+            2.4381539554736253e-1,
+            6.2393053682636990e-2,
+            -1.2073132829318410e0,
+            2.0e-14,
+        );
+
+        let scalar_only = direct_binary_scalar_component_matrix(
+            &overlap,
+            &direct_binary_component_scalar_potential(&dir, "exchange", &basis),
+        );
+        let kao_only = direct_binary_kao_component_matrix(&dir, "exchange", basis.nao);
+        let without_kao_residual = matrix_frobenius((&exchange - &scalar_only).view());
+        assert!(
+            (without_kao_residual - matrix_frobenius(kao_only.view())).abs() < 1.0e-14,
+            "exchange dense kao addend is not isolated correctly"
+        );
+        assert!(
+            matrix_frobenius(kao_only.view()) > 1.5e-1,
+            "exchange parity requires the dense kao addend"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump"]
+    fn fe3o4_direct_binary_exchange_generator_fields_reassemble_exchange_component() {
+        let (basis, overlap, dipole, quadrupole, dir) = direct_binary_fe3o4_maps_and_integrals();
+        let exchange_from_component = direct_binary_component_matrix(
+            &dir,
+            "exchange",
+            &basis,
+            &overlap,
+            &dipole,
+            &quadrupole,
+        );
+
+        let exchange_vsh =
+            read_direct_binary_vector(&dir.join("exchange_vsh_delta.bin"), basis.nsh);
+        let recovered_scalar = shell_scalar_fock_from_shell_potential_and_overlap(
+            &basis,
+            overlap.view(),
+            exchange_vsh.view(),
+        );
+        let recovered_kao = direct_binary_kao_component_matrix(&dir, "exchange", basis.nao);
+        let recovered_generator_matrix = &recovered_scalar + &recovered_kao;
+
+        let (frob, max_abs, imax) = residual_stats(
+            recovered_generator_matrix.view(),
+            exchange_from_component.view(),
+        );
+        println!(
+            "direct binary exchange generator fields: frob={frob:.16e} max={max_abs:.16e} imax={imax:?} scalar_frob={:.16e} kao_frob={:.16e}",
+            matrix_frobenius(recovered_scalar.view()),
+            matrix_frobenius(recovered_kao.view())
+        );
+        assert!(
+            frob < 5.0e-14 && max_abs < 5.0e-15,
+            "exchange generator field reassembly mismatch: frob={frob:e} max={max_abs:e} imax={imax:?}"
+        );
+
+        let density =
+            read_direct_binary_matrix(&dir.join("binary_wfn_cycle_density.bin"), basis.nao);
+        let fixture = fe3o4_restricted_fixture_from_density(density);
+        let (_, paper_exchange) = dense_exchange_energy_and_fock(
+            DenseExchangeComponent::MfxPlusOfx,
+            &fixture,
+            &fixture.density_total,
+        );
+        let paper_residual = matrix_frobenius((&paper_exchange - &exchange_from_component).view());
+        println!(
+            "paper MFX+OFX vs recovered binary exchange generator residual={paper_residual:.16e}"
+        );
+        assert!(
+            paper_residual > 1.0e-1,
+            "paper MFX+OFX unexpectedly already equals the binary exchange generator"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump"]
+    fn fe3o4_direct_binary_d4_and_repulsion_components_match_scalar_vat_semantics() {
+        let (basis, overlap, dipole, quadrupole, dir) = direct_binary_fe3o4_maps_and_integrals();
+        let d4 = direct_binary_component_matrix(&dir, "d4", &basis, &overlap, &dipole, &quadrupole);
+        assert_component_stats(
+            "D4",
+            &d4,
+            4.6176966030493100e-3,
+            1.2513761371701932e-3,
+            -2.3976864936790030e-2,
+            2.0e-15,
+        );
+
+        let repulsion = direct_binary_component_matrix(
+            &dir,
+            "repulsion",
+            &basis,
+            &overlap,
+            &dipole,
+            &quadrupole,
+        );
+        assert_component_stats(
+            "repulsion",
+            &repulsion,
+            3.8735312709627674e-3,
+            1.2984113887903304e-3,
+            -1.3002416612251008e-2,
+            2.0e-15,
+        );
+    }
+
+    #[test]
+    #[ignore = "requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump"]
+    fn fe3o4_direct_binary_high_value_components_reassemble_binary_fock_update() {
+        let (basis, overlap, dipole, quadrupole, dir) = direct_binary_fe3o4_maps_and_integrals();
+        let nao = basis.nao;
+        let h0 =
+            read_direct_binary_fortran_array2(&dir.join("binary_ints_hamiltonian.bin"), nao, nao);
+        let h1_after =
+            read_direct_binary_fortran_array2(&dir.join("binary_after_addpot_h1.bin"), nao, nao);
+
+        let mut component_sum = Array2::<Real>::zeros((nao, nao));
+        for component in [
+            "tb1",
+            "charge",
+            "aes",
+            "tb3_twobody",
+            "tb4",
+            "d4",
+            "exchange",
+            "repulsion",
+        ] {
+            component_sum += &direct_binary_component_matrix(
+                &dir,
+                component,
+                &basis,
+                &overlap,
+                &dipole,
+                &quadrupole,
+            );
+        }
+
+        let target = &h1_after - &h0;
+        let (frob, max_abs, imax) = residual_stats(component_sum.view(), target.view());
+        println!(
+            "direct binary high-value component reassembly: frob={frob:.16e} max={max_abs:.16e} imax={imax:?} sum_frob={:.16e} target_frob={:.16e}",
+            matrix_frobenius(component_sum.view()),
+            matrix_frobenius(target.view())
+        );
+        assert!(
+            frob < 2.0e-14 && max_abs < 2.0e-15,
+            "direct binary component sum does not reassemble H1-H0: frob={frob:e} max={max_abs:e} imax={imax:?}"
+        );
     }
 }

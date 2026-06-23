@@ -19,7 +19,7 @@ use crate::repulsion::gxtb::{
     GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
 use crate::scf::geometry::build_integral_bundle_for_structure;
-use crate::xtb::acp::{AcpModel, AcpParameters};
+use crate::xtb::acp::{AcpModel, AcpParameters, GxtbPbcAcpContraction};
 use crate::xtb::gxtb_exchange::{
     GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
 };
@@ -2069,16 +2069,38 @@ impl GxtbModel {
         state: &GxtbPreScfState,
         translations: ArrayView2<'_, Real>,
     ) -> Result<Array2<Real>> {
+        self.acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
+            structure,
+            basis,
+            state,
+            translations,
+            GxtbPbcAcpContraction::SumOverlapThenContract,
+        )
+    }
+
+    /// Build the g-xTB ACP matrix using an explicit PBC contraction policy.
+    ///
+    /// Use `Binary3dStubZero` only for xtb-binary parity recovery.  The default
+    /// theory path remains `SumOverlapThenContract`, which is the direct
+    /// Gamma-point extension of the SI Eq. 78c auxiliary-overlap product.
+    pub fn acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        state: &GxtbPreScfState,
+        translations: ArrayView2<'_, Real>,
+        contraction: GxtbPbcAcpContraction,
+    ) -> Result<Array2<Real>> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
-        Ok(
-            AcpModel::new(AcpParameters::from_gxtb_tables())?.hamiltonian_with_translations(
+        Ok(AcpModel::new(AcpParameters::from_gxtb_tables())?
+            .hamiltonian_with_translations_and_contraction(
                 structure,
                 basis,
                 state.coordination_numbers().internal(),
                 translations,
-            )?,
-        )
+                contraction,
+            )?)
     }
 
     /// Build `H_EHT + H_ACP`, the first paper-level g-xTB one-electron matrix.
@@ -2137,6 +2159,29 @@ impl GxtbModel {
         state: &GxtbPreScfState,
         translations: ArrayView2<'_, Real>,
     ) -> Result<GxtbOneElectronHamiltonian> {
+        self
+            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction(
+                structure,
+                h0_basis,
+                integrals,
+                acp_basis,
+                state,
+                translations,
+                GxtbPbcAcpContraction::SumOverlapThenContract,
+            )
+    }
+
+    /// Build `H_EHT + H_ACP` with a selectable periodic ACP contraction.
+    pub fn one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction(
+        &self,
+        structure: &Structure,
+        h0_basis: &BasisSet,
+        integrals: HamiltonianIntegrals,
+        acp_basis: &BasisSet,
+        state: &GxtbPreScfState,
+        translations: ArrayView2<'_, Real>,
+        acp_contraction: GxtbPbcAcpContraction,
+    ) -> Result<GxtbOneElectronHamiltonian> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
         if translations.ncols() != 3 {
@@ -2155,8 +2200,23 @@ impl GxtbModel {
         let h0 = CoreHamiltonian::new_gxtb(structure, h0_basis)?;
         let shell_selfenergy =
             gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, structure, state)?;
-        let h_eht = h0
-            .assemble_hamiltonian_with_shell_selfenergy_and_translations(
+        // Binary recovery note:
+        // The closed `tblite_xtb_h0::get_hamiltonian` producer builds overlap
+        // integrals and H0 in one adjacency traversal.  Keep the paper-facing
+        // public wrapper translation-explicit by default, and enable the binary
+        // fused traversal only for dedicated recovery probes.
+        let h_eht = if std::env::var_os("TB_GXTB_H0_FUSED").is_some() {
+            let (_fused_integrals, h_eht) = h0
+                .build_integrals_and_hamiltonian_fused_with_metadata_cache(
+                    structure,
+                    h0_basis,
+                    Some(&shell_selfenergy),
+                    None,
+                )?;
+            let _ = integrals;
+            h_eht
+        } else {
+            h0.assemble_hamiltonian_with_shell_selfenergy_and_translations(
                 None,
                 integrals,
                 structure,
@@ -2164,12 +2224,14 @@ impl GxtbModel {
                 Some(&shell_selfenergy),
                 translations.view(),
             )?
-            .hamiltonian;
-        let h_acp = self.acp_hamiltonian_from_pre_scf_state_with_translations(
+            .hamiltonian
+        };
+        let h_acp = self.acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
             structure,
             acp_basis,
             state,
             translations.view(),
+            acp_contraction,
         )?;
         if h_eht.dim() != h_acp.dim() {
             return Err(Error::InvalidInput(format!(
@@ -2334,6 +2396,7 @@ mod tests {
     };
     use crate::scf::potential::ScfPotentialScratch;
     use crate::wavefunction::Wavefunction;
+    use crate::xtb::acp::GxtbPbcAcpContraction;
     use crate::xtb::gxtb_shell_tb::{
         GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbThirdOrderShellTb,
     };
@@ -3722,6 +3785,71 @@ mod tests {
             .hamiltonian
             .iter()
             .all(|value| value.is_finite()));
+    }
+
+    #[test]
+    fn binary_observed_pbc_acp_stub_zero_for_fe3o4() {
+        let structure = magnetite_fe3o4_pbc_structure();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let translations = gxtb_lattice_translations(&structure, 30.0)
+            .expect("construct g-xTB periodic image list");
+
+        let prepared = model
+            .prepare_pre_scf_components_with_explicit_translations(
+                &structure,
+                0.0,
+                translations.view(),
+            )
+            .expect("prepare PBC state and one-electron bundle");
+
+        let binary_acp = model
+            .acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
+                &structure,
+                &prepared.acp_basis,
+                &prepared.state,
+                translations.view(),
+                GxtbPbcAcpContraction::Binary3dStubZero,
+            )
+            .expect("build binary-stub ACP");
+        assert!(
+            binary_acp.iter().all(|value| *value == 0.0),
+            "recovered Fe3O4/PBC binary ACP path must be an exact zero matrix"
+        );
+
+        let paper_acp = model
+            .acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
+                &structure,
+                &prepared.acp_basis,
+                &prepared.state,
+                translations.view(),
+                GxtbPbcAcpContraction::SumOverlapThenContract,
+            )
+            .expect("build paper-default ACP");
+        let paper_norm = matrix_frobenius_diff(paper_acp.view(), binary_acp.view());
+        assert!(
+            paper_norm > 1.0e-6,
+            "paper-default periodic ACP should remain distinct from binary-stub parity mode"
+        );
+
+        let binary_one = model
+            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction(
+                &structure,
+                &prepared.h0_basis,
+                prepared.integrals.clone(),
+                &prepared.acp_basis,
+                &prepared.state,
+                translations.view(),
+                GxtbPbcAcpContraction::Binary3dStubZero,
+            )
+            .expect("build one-electron bundle with binary-stub ACP");
+        assert!(
+            matrix_frobenius_diff(binary_one.h_acp.view(), binary_acp.view()) < 1.0e-14,
+            "one-electron binary-stub ACP must use the explicit zero matrix"
+        );
+        assert!(
+            matrix_frobenius_diff(binary_one.hamiltonian.view(), binary_one.h_eht.view()) < 1.0e-14,
+            "with binary-stub ACP, H_total must equal isolated H_EHT"
+        );
     }
 
     #[test]

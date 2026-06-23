@@ -53,7 +53,7 @@ pub use gxtb::{
 };
 pub use gxtb_shell_tb::{
     GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbShellTbEnergy,
-    GxtbShellTbRuntime, GxtbThirdOrderShellTb,
+    GxtbShellTbRuntime, GxtbTb2KernelMode, GxtbThirdOrderGatingMode, GxtbThirdOrderShellTb,
 };
 pub use h0::CoreHamiltonian;
 pub use ipea1::Ipea1Parameters;

@@ -108,6 +108,34 @@ pub struct AcpModel {
     element_index: Vec<Option<usize>>,
 }
 
+/// Candidate contractions for periodic g-xTB ACP image handling.
+///
+/// The paper-level ACP expression is an auxiliary-overlap product, SI Eq. 78c.
+/// For periodic systems the paper does not specify how a finite image set is
+/// contracted at Gamma, so the recovery harness keeps the plausible contractions
+/// switchable.  `Binary3dStubZero` is intentionally not a theory variant; it is
+/// the Fe3O4/PBC behavior recovered from the Linux x86_64 xtb --gxtb binary,
+/// where the 3D ACP overlap producer returns a zero buffer before the DGEMM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbPbcAcpContraction {
+    /// Form `S_Gamma = sum_T S_T`, then `H = S_Gamma W S_Gamma^T`.
+    SumOverlapThenContract,
+    /// Form and sum `H = sum_T S_T W S_T^T`.
+    SumImageHamiltonians,
+    /// Form `H = 1/2 (S_0 W S_Gamma^T + S_Gamma W S_0^T)`.
+    CentralImageSymmetric,
+    /// Recovered binary-parity behavior for Fe3O4/PBC: no ACP addend.
+    Binary3dStubZero,
+    /// Form `H = S_0 W S_0^T`.
+    CentralOnly,
+}
+
+impl Default for GxtbPbcAcpContraction {
+    fn default() -> Self {
+        Self::SumOverlapThenContract
+    }
+}
+
 impl AcpModel {
     pub fn new(parameters: AcpParameters) -> Result<Self> {
         validate_global(parameters.global)?;
@@ -155,9 +183,10 @@ impl AcpModel {
 
     /// Build the periodic ACP Hamiltonian from an explicit lattice-image set.
     ///
-    /// For the Gamma-point one-electron producer we first form the lattice-summed
-    /// AO-by-auxiliary overlap `S_ACP^Gamma = sum_T S_ACP(T)` and then apply the
-    /// recovered dense product `H_ACP = S_ACP^Gamma diag(c_ACP) S_ACP^{Gamma,T}`.
+    /// The default is the paper-faithful Gamma-point hypothesis: first form the
+    /// lattice-summed AO-by-auxiliary overlap `S_ACP^Gamma = sum_T S_ACP(T)` and
+    /// then apply the recovered dense product
+    /// `H_ACP = S_ACP^Gamma diag(c_ACP) S_ACP^{Gamma,T}`.
     pub fn hamiltonian_with_translations(
         &self,
         structure: &Structure,
@@ -165,16 +194,56 @@ impl AcpModel {
         coordination_numbers: &[Real],
         translations: ArrayView2<'_, Real>,
     ) -> Result<Array2<Real>> {
-        self.validate_inputs(structure, basis, coordination_numbers)?;
-        validate_translation_rows(translations)?;
-        let weights = self.auxiliary_weights(structure, coordination_numbers)?;
-        self.hamiltonian_from_lattice_summed_overlap(
+        self.hamiltonian_with_translations_and_contraction(
             structure,
             basis,
             coordination_numbers,
             translations,
-            &weights,
+            GxtbPbcAcpContraction::SumOverlapThenContract,
         )
+    }
+
+    /// Build the periodic ACP Hamiltonian with an explicit contraction policy.
+    ///
+    /// `Binary3dStubZero` is retained only as a binary-parity switch for the
+    /// recovered xtb --gxtb Fe3O4/PBC behavior.  The other variants are the
+    /// plausible lattice contractions of SI Eq. 78c for theory-aligned work.
+    pub fn hamiltonian_with_translations_and_contraction(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        translations: ArrayView2<'_, Real>,
+        contraction: GxtbPbcAcpContraction,
+    ) -> Result<Array2<Real>> {
+        self.validate_inputs(structure, basis, coordination_numbers)?;
+        validate_translation_rows(translations)?;
+        let weights = self.auxiliary_weights(structure, coordination_numbers)?;
+
+        match contraction {
+            GxtbPbcAcpContraction::SumOverlapThenContract => self
+                .hamiltonian_from_lattice_summed_overlap(
+                    structure,
+                    basis,
+                    coordination_numbers,
+                    translations,
+                    &weights,
+                ),
+            GxtbPbcAcpContraction::SumImageHamiltonians => self
+                .hamiltonian_from_image_hamiltonian_sum(structure, basis, translations, &weights),
+            GxtbPbcAcpContraction::CentralImageSymmetric => self
+                .hamiltonian_from_central_image_symmetric_overlap(
+                    structure,
+                    basis,
+                    coordination_numbers,
+                    translations,
+                    &weights,
+                ),
+            GxtbPbcAcpContraction::Binary3dStubZero => Ok(Array2::zeros((basis.nao, basis.nao))),
+            GxtbPbcAcpContraction::CentralOnly => {
+                self.hamiltonian(structure, basis, coordination_numbers)
+            }
+        }
     }
 
     /// Build the AO-by-auxiliary ACP overlap matrix `S_ACP`.
@@ -272,6 +341,46 @@ impl AcpModel {
     ) -> Result<Array2<Real>> {
         let overlap = self.overlap_matrix_with_translations(structure, basis, translations)?;
         acp_hamiltonian_from_weighted_overlap(overlap.view(), weights)
+    }
+
+    fn hamiltonian_from_image_hamiltonian_sum(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        translations: ArrayView2<'_, Real>,
+        weights: &[Real],
+    ) -> Result<Array2<Real>> {
+        let mut hamiltonian = Array2::zeros((basis.nao, basis.nao));
+        for image in 0..translations.nrows() {
+            let mut translation = Array2::zeros((1, 3));
+            translation[[0, 0]] = translations[[image, 0]];
+            translation[[0, 1]] = translations[[image, 1]];
+            translation[[0, 2]] = translations[[image, 2]];
+
+            let overlap =
+                self.overlap_matrix_with_translations(structure, basis, translation.view())?;
+            let image_hamiltonian = acp_hamiltonian_from_weighted_overlap(overlap.view(), weights)?;
+            hamiltonian += &image_hamiltonian;
+        }
+        Ok(hamiltonian)
+    }
+
+    fn hamiltonian_from_central_image_symmetric_overlap(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        translations: ArrayView2<'_, Real>,
+        weights: &[Real],
+    ) -> Result<Array2<Real>> {
+        let central = self.overlap_matrix(structure, basis, coordination_numbers)?;
+        let summed = self.overlap_matrix_with_translations(structure, basis, translations)?;
+        let weighted_central = acp_weighted_overlap_columns(central.view(), weights)?;
+        let mut hamiltonian = weighted_central.dot(&summed.t());
+        let transpose = hamiltonian.t().to_owned();
+        hamiltonian += &transpose;
+        hamiltonian.mapv_inplace(|value| 0.5 * value);
+        Ok(hamiltonian)
     }
 
     /// Build the Gamma-point AO-by-auxiliary ACP overlap from explicit images.
@@ -543,6 +652,33 @@ pub fn acp_scaled_projector_coefficient_cn_derivative(
     }
 
     Ok(coefficient * coefficient_cn_scale / average_coordination_number)
+}
+
+fn acp_weighted_overlap_columns(
+    overlap: ArrayView2<'_, Real>,
+    weights: &[Real],
+) -> Result<Array2<Real>> {
+    if overlap.ncols() != weights.len() {
+        return Err(Error::InvalidInput(format!(
+            "ACP weighted overlap needs {} weights, got {}",
+            overlap.ncols(),
+            weights.len()
+        )));
+    }
+    if !weights.iter().all(|weight| weight.is_finite()) {
+        return Err(Error::InvalidInput(
+            "ACP weighted overlap contains non-finite weights".to_string(),
+        ));
+    }
+
+    let mut weighted = overlap.to_owned();
+    for aux in 0..weighted.ncols() {
+        let weight = weights[aux];
+        for row in 0..weighted.nrows() {
+            weighted[[row, aux]] *= weight;
+        }
+    }
+    Ok(weighted)
 }
 
 /// Build `H_ACP = S_ACP S_ACP^T` from an AO-by-auxiliary overlap matrix.
