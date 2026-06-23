@@ -17,7 +17,7 @@ use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
-use mctc::io::Structure;
+use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array4, ArrayView1, ArrayView2, ArrayViewMut1};
 
 /// Environment gate for per-component shell-TB potential tracing.
@@ -89,6 +89,37 @@ pub const GXTB_TB3_CONSTRUCTOR_RANGE: Real = 2.3;
 /// positive stabilizer Γ^(4), not the per-element TB3 Hubbard derivative table.
 pub const GXTB_TB4_GLOBAL_SECOND_DERIVATIVE: Real = 0.036;
 
+/// Selects the g-xTB second-order shell Coulomb kernel semantics.
+///
+/// The paper-aligned mode follows the SI screened shell interaction.  The
+/// binary-effective mode reproduces the closed `--gxtb` `charge` builder path
+/// observed in the Fe3O4/PBC direct component dump: the same harmonic shell
+/// Hubbard tensor is retained, but the extra g-xTB exponential Hubbard-screening
+/// denominator is disabled before the `dsymv` contraction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbTb2KernelMode {
+    /// SI/paper mode with the recovered `k^(2),x` denominator screening.
+    PaperScreened,
+    /// Closed-binary component mode: effective Coulomb with no additional
+    /// `hubbard_screening` term in the `charge` potential builder.
+    BinaryEffectiveCoulomb,
+}
+
+/// Selects third-order g-xTB Fock semantics.
+///
+/// The paper mode follows SI Sec. 1.13.  The recovered closed-binary
+/// Fe3O4/PBC path hits the twobody third-order producer but returns a zero
+/// potential; this is represented explicitly as a binary-gated mode rather
+/// than by deleting the paper implementation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbThirdOrderGatingMode {
+    /// SI/paper mode with the shell-resolved two-body third-order term active.
+    PaperActive,
+    /// Closed-binary PBC mode observed for Fe3O4: the twobody producer is
+    /// entered but contributes exactly zero to the potential.
+    BinaryPbcZero,
+}
+
 /// g-xTB shell-TB energy components.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbShellTbEnergy {
@@ -142,10 +173,30 @@ impl GxtbShellTbRuntime {
         coordination_numbers: &[Real],
         translations: ArrayView2<'_, Real>,
     ) -> Result<Self> {
+        Self::from_gxtb_tables_with_translations_and_tb2_kernel_mode(
+            structure,
+            basis,
+            coordination_numbers,
+            translations,
+            GxtbTb2KernelMode::PaperScreened,
+        )
+    }
+
+    pub fn from_gxtb_tables_with_translations_and_tb2_kernel_mode(
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        translations: ArrayView2<'_, Real>,
+        tb2_kernel_mode: GxtbTb2KernelMode,
+    ) -> Result<Self> {
         let first_order =
             GxtbFirstOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
-        let second_order =
-            GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
+        let second_order = GxtbSecondOrderShellTb::from_gxtb_tables_with_kernel_mode(
+            structure,
+            basis,
+            coordination_numbers,
+            tb2_kernel_mode,
+        )?;
         let second_order_cache =
             shell_coulomb_cache(second_order.effective_coulomb(), structure, basis)?;
         let third_order = GxtbThirdOrderShellTb::from_gxtb_tables_with_translations(
@@ -195,6 +246,38 @@ impl GxtbShellTbRuntime {
             self.second_order_cache.amat(),
             &central_onsite,
         )
+    }
+
+    /// Reproduce the closed-binary `charge` component potential for direct
+    /// component-matrix parity diagnostics.
+    ///
+    /// Runtime tracing of the Fe3O4/PBC `--gxtb` binary shows two `dsymv`
+    /// contractions in the `charge` builder:
+    ///
+    /// `v = A qsh + A qref`, followed by a local same-atom block subtraction
+    /// `v -= A_same_atom qref`.  Here `A` is the binary-effective TB2 shell
+    /// kernel and `qref` is the TB1 fixed reference shell charge table.
+    pub fn binary_recovered_charge_potential(
+        &mut self,
+        basis: &BasisSet,
+        shell_charges: ArrayView1<'_, Real>,
+    ) -> Result<Array1<Real>> {
+        if shell_charges.len() != basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB binary charge potential needs {} shell charges, got {}",
+                basis.nsh,
+                shell_charges.len()
+            )));
+        }
+        let mut potential = Array1::zeros(basis.nsh);
+        let owned_charges = shell_charges.to_owned();
+        self.second_order_cache
+            .accumulate_potential_into(&owned_charges, potential.view_mut())?;
+        let offsite = self
+            .first_order
+            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
+        potential += &offsite;
+        Ok(potential)
     }
 
     /// Add g-xTB shell/atom TB terms to raw SCF potentials.
@@ -610,6 +693,20 @@ impl GxtbSecondOrderShellTb {
         basis: &BasisSet,
         coordination_numbers: &[Real],
     ) -> Result<Self> {
+        Self::from_gxtb_tables_with_kernel_mode(
+            structure,
+            basis,
+            coordination_numbers,
+            GxtbTb2KernelMode::PaperScreened,
+        )
+    }
+
+    pub fn from_gxtb_tables_with_kernel_mode(
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        kernel_mode: GxtbTb2KernelMode,
+    ) -> Result<Self> {
         validate_gxtb_shell_tb_inputs("TB2", structure, basis, coordination_numbers)?;
 
         let nat = structure.natoms;
@@ -639,7 +736,10 @@ impl GxtbSecondOrderShellTb {
 
         let mut charge = ChargeCoulomb::from_gfn2();
         charge.gexp = GXTB_TB2_GEXP;
-        charge.hubbard_screening = Some(GXTB_TB2_SCREENING_KX);
+        charge.hubbard_screening = match kernel_mode {
+            GxtbTb2KernelMode::PaperScreened => Some(GXTB_TB2_SCREENING_KX),
+            GxtbTb2KernelMode::BinaryEffectiveCoulomb => None,
+        };
         charge.hubbard = Some(hubbard);
         charge.atom_types = Some(atom_types.clone());
 
@@ -940,6 +1040,15 @@ impl GxtbThirdOrderShellTb {
 
         Ok(())
     }
+
+    /// Select the recovered closed-binary gate for periodic Fe3O4-like paths.
+    pub fn binary_gating_for_structure(structure: &Structure) -> GxtbThirdOrderGatingMode {
+        if structure.periodic != PeriodicBoundary::None {
+            GxtbThirdOrderGatingMode::BinaryPbcZero
+        } else {
+            GxtbThirdOrderGatingMode::PaperActive
+        }
+    }
 }
 
 /// g-xTB fourth-order onsite atom TB model.
@@ -1007,6 +1116,93 @@ impl GxtbFourthOrderAtomTb {
                 atomic_charges[iat].powi(3) * self.atom_hubbard_derivatives[iat] / 6.0;
         }
         Ok(())
+    }
+
+    /// Shell derivatives used by the recovered closed-binary fourth-order path.
+    ///
+    /// The binary `fourthorder_get_potential` component writes directly to
+    /// `vsh`; for shell \(l\) it uses `GXTB_TB4_GLOBAL_SECOND_DERIVATIVE *
+    /// TB4_KSHELL_GLOBAL[l]`.
+    pub fn binary_shell_hubbard_derivatives(&self, basis: &BasisSet) -> Result<Array1<Real>> {
+        let mut derivatives = Array1::zeros(basis.nsh);
+        for ish in 0..basis.nsh {
+            let iat = basis.sh2at[ish];
+            let local_shell = ish - basis.ish_at[iat];
+            let scale = gxtb_xtb_param_data::TB4_KSHELL_GLOBAL
+                .get(local_shell)
+                .copied()
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB binary TB4 missing shell scale for local shell {local_shell}"
+                    ))
+                })?;
+            derivatives[ish] = GXTB_TB4_GLOBAL_SECOND_DERIVATIVE * scale;
+        }
+        Ok(derivatives)
+    }
+
+    /// Recovered closed-binary shell-resolved fourth-order energy.
+    pub fn binary_shell_resolved_energy(
+        &self,
+        basis: &BasisSet,
+        shell_charges: ArrayView1<'_, Real>,
+    ) -> Result<Real> {
+        if shell_charges.len() != basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB binary TB4 shell energy needs {} shell charges, got {}",
+                basis.nsh,
+                shell_charges.len()
+            )));
+        }
+        let derivatives = self.binary_shell_hubbard_derivatives(basis)?;
+        Ok(shell_charges
+            .iter()
+            .zip(derivatives.iter())
+            .map(|(&charge, &derivative)| charge.powi(4) * derivative / 24.0)
+            .sum())
+    }
+
+    /// Accumulate the recovered closed-binary shell-resolved fourth-order potential.
+    pub fn accumulate_binary_shell_resolved_potential_into(
+        &self,
+        basis: &BasisSet,
+        shell_charges: ArrayView1<'_, Real>,
+        mut shell_potential: ArrayViewMut1<'_, Real>,
+    ) -> Result<()> {
+        if shell_charges.len() != basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB binary TB4 shell potential needs {} shell charges, got {}",
+                basis.nsh,
+                shell_charges.len()
+            )));
+        }
+        if shell_potential.len() != basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB binary TB4 shell potential output needs {} entries, got {}",
+                basis.nsh,
+                shell_potential.len()
+            )));
+        }
+        let derivatives = self.binary_shell_hubbard_derivatives(basis)?;
+        for ish in 0..basis.nsh {
+            shell_potential[ish] += shell_charges[ish].powi(3) * derivatives[ish] / 6.0;
+        }
+        Ok(())
+    }
+
+    /// Build the recovered closed-binary fourth-order shell potential.
+    pub fn binary_shell_resolved_potential(
+        &self,
+        basis: &BasisSet,
+        shell_charges: ArrayView1<'_, Real>,
+    ) -> Result<Array1<Real>> {
+        let mut potential = Array1::zeros(basis.nsh);
+        self.accumulate_binary_shell_resolved_potential_into(
+            basis,
+            shell_charges,
+            potential.view_mut(),
+        )?;
+        Ok(potential)
     }
 }
 

@@ -20,6 +20,10 @@ required-features = ["parity-tools"]
 name = "gxtb_parity_probe"
 path = "src/bin/gxtb_parity_probe.rs"
 
+[[bin]]
+name = "gxtb_dump_one_electron"
+path = "src/bin/gxtb_dump_one_electron.rs"
+
 [dependencies]
 mctc.workspace = true
 dftd4.workspace = true
