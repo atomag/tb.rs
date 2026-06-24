@@ -29,7 +29,7 @@ repository = "https://github.com/itsuwari/tb.rs"
 [workspace.dependencies]
 algebra = { path = "crates/algebra", default-features = false }
 # Linear algebra
-ndarray = { version = "0.16" }
+ndarray = { version = "0.17.2", default-features = false, features = ["std"] }
 
 # Numerical
 nalgebra = { version = "0.33", default-features = false, features = ["std"] }

@@ -7,7 +7,7 @@ license = "Apache-2.0"
 description = "Molecular computation toolkit core library"
 
 [dependencies]
-ndarray = { version = "0.16" }
+ndarray = { version = "0.17.2", default-features = false, features = ["std"] }
 nalgebra = { version = "0.33", default-features = false, features = ["std"] }
 serde_json = { version = "1.0", optional = true }
 libm = "0.2"

@@ -1,19 +1,20 @@
 use mctc::env::Real;
-use mctc::io::{Element, Structure};
-use nalgebra::Point3;
+use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+use nalgebra::{Matrix3, Point3};
 use ndarray::{array, Array1, Array2};
 use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::coulomb::shell::shell_coulomb_cache;
+use tblite::scf::build_integral_bundle_for_structure;
 use tblite::xtb::gxtb_shell_tb::{
-    gxtb_tb1_discontinuity_derivative, gxtb_tb1_discontinuity_switch,
-    gxtb_tb1_onsite_chemical_potential, gxtb_tb1_reference_shell_charge,
-    gxtb_tb2_base_shell_hardness, gxtb_tb2_shell_hardness, GxtbFirstOrderShellTb,
-    GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbThirdOrderShellTb, GXTB_TB1_CHARGE_OFFSET,
-    GXTB_TB1_CN_SQRT_EPS, GXTB_TB1_CN_SQRT_SHIFT, GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE,
-    GXTB_TB2_AVERAGE_MODE, GXTB_TB2_CN_SQRT_EPS, GXTB_TB2_CN_SQRT_SHIFT, GXTB_TB2_GEXP,
-    GXTB_TB2_SCREENING_KX, GXTB_TB3_CONSTRUCTOR_RANGE, GXTB_TB3_KERNEL_STRENGTH,
-    GXTB_TB3_SCREENING_EXPONENT, GXTB_TB4_GLOBAL_SECOND_DERIVATIVE,
+    gxtb_atom_shell_overlap_potential_to_fock, gxtb_tb1_discontinuity_derivative,
+    gxtb_tb1_discontinuity_switch, gxtb_tb1_onsite_chemical_potential,
+    gxtb_tb1_reference_shell_charge, gxtb_tb2_base_shell_hardness, gxtb_tb2_shell_hardness,
+    GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbShellTbRuntime,
+    GxtbThirdOrderShellTb, GXTB_TB1_CHARGE_OFFSET, GXTB_TB1_CN_SQRT_EPS, GXTB_TB1_CN_SQRT_SHIFT,
+    GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE, GXTB_TB2_AVERAGE_MODE, GXTB_TB2_CN_SQRT_EPS,
+    GXTB_TB2_CN_SQRT_SHIFT, GXTB_TB2_GEXP, GXTB_TB2_SCREENING_KX, GXTB_TB3_CONSTRUCTOR_RANGE,
+    GXTB_TB3_KERNEL_STRENGTH, GXTB_TB3_SCREENING_EXPONENT, GXTB_TB4_GLOBAL_SECOND_DERIVATIVE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -108,6 +109,221 @@ fn water_qvszp_shell_shape_basis(structure: &Structure) -> BasisSet {
         ],
     )
     .unwrap()
+}
+
+fn assert_matrix_close(
+    actual: &Array2<Real>,
+    expected: &Array2<Real>,
+    tolerance: Real,
+    label: &str,
+) {
+    assert_eq!(
+        actual.dim(),
+        expected.dim(),
+        "{label}: matrix shape mismatch"
+    );
+    let max_diff = actual
+        .iter()
+        .zip(expected.iter())
+        .map(|(lhs, rhs)| (*lhs - *rhs).abs())
+        .fold(0.0_f64, Real::max);
+    assert!(
+        max_diff <= tolerance,
+        "{label}: max_diff={max_diff}, tolerance={tolerance}"
+    );
+}
+
+fn oxide_fragment_structure() -> Structure {
+    Structure::new(
+        vec![Element::Iron, Element::Oxygen, Element::Oxygen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.73, 0.0, 0.0),
+            Point3::new(-0.96, 1.42, 0.0),
+        ],
+    )
+    .unwrap()
+}
+
+fn oxide_fragment_qvszp_shell_shape_basis(structure: &Structure) -> BasisSet {
+    BasisSet::from_atom_cgtos(
+        structure,
+        vec![
+            vec![
+                Cgto {
+                    angular: 2,
+                    nprim: 1,
+                    exponents: vec![0.72],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.35],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.96],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ],
+            vec![
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.55],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.88],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ],
+            vec![
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.48],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.82],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ],
+        ],
+    )
+    .unwrap()
+}
+
+fn fe3o4_pbc_structure() -> Structure {
+    let lattice = Lattice::new(Matrix3::new(5.10, 0.0, 0.0, 0.0, 5.10, 0.0, 0.0, 0.0, 5.10));
+    let mut structure = Structure::new(
+        vec![
+            Element::Iron,
+            Element::Iron,
+            Element::Iron,
+            Element::Oxygen,
+            Element::Oxygen,
+            Element::Oxygen,
+            Element::Oxygen,
+        ],
+        vec![
+            Point3::new(0.00, 0.00, 0.00),
+            Point3::new(2.55, 2.55, 0.00),
+            Point3::new(2.55, 0.00, 2.55),
+            Point3::new(1.22, 1.22, 1.22),
+            Point3::new(3.88, 3.88, 1.22),
+            Point3::new(3.88, 1.22, 3.88),
+            Point3::new(1.22, 3.88, 3.88),
+        ],
+    )
+    .unwrap();
+    structure.lattice = Some(lattice);
+    structure.periodic = PeriodicBoundary::Bulk;
+    structure.num_unpaired = 4;
+    structure
+}
+
+fn fe3o4_qvszp_shell_shape_basis(structure: &Structure) -> BasisSet {
+    let mut atom_cgtos = Vec::new();
+    for element in &structure.elements {
+        match element {
+            Element::Iron => atom_cgtos.push(vec![
+                Cgto {
+                    angular: 2,
+                    nprim: 1,
+                    exponents: vec![0.70],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.25],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.92],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ]),
+            Element::Oxygen => atom_cgtos.push(vec![
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.52],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.86],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ]),
+            _ => panic!("unexpected element in Fe3O4 fixture"),
+        }
+    }
+    BasisSet::from_atom_cgtos(structure, atom_cgtos).unwrap()
+}
+
+fn nearest_lattice_translations() -> Array2<Real> {
+    array![
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ]
+}
+
+fn manual_scalar_overlap_fock(
+    basis: &BasisSet,
+    overlap: &Array2<Real>,
+    ao_potential: &Array1<Real>,
+) -> Array2<Real> {
+    let mut fock = Array2::zeros((basis.nao, basis.nao));
+    for mu in 0..basis.nao {
+        for nu in 0..basis.nao {
+            fock[[mu, nu]] = -0.5 * overlap[[mu, nu]] * (ao_potential[mu] + ao_potential[nu]);
+        }
+    }
+    fock
+}
+
+fn assert_symmetric(matrix: &Array2<Real>, tolerance: Real, label: &str) {
+    assert_eq!(
+        matrix.nrows(),
+        matrix.ncols(),
+        "{label}: matrix must be square"
+    );
+    for row in 0..matrix.nrows() {
+        for col in 0..matrix.ncols() {
+            assert_close(matrix[[row, col]], matrix[[col, row]], tolerance, label);
+        }
+    }
 }
 
 #[test]
@@ -662,6 +878,315 @@ fn gxtb_tb4_energy_and_atom_potential_follow_si_eqs_140_143() {
             atomic_charges[iat].powi(3) * tb4.atom_hubbard_derivatives()[iat] / 6.0,
             1.0e-14,
             "TB4 atom potential from SI Eq. 143",
+        );
+    }
+}
+
+#[test]
+fn gxtb_tb1_fock_contribution_matches_overlap_potential_oracle_for_charged_water() {
+    let mut structure = water_structure();
+    structure.total_charge = 1.0;
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let coordination_numbers = [1.75, 0.55, 0.55];
+    let atomic_charges: Array1<Real> = array![0.64, 0.18, 0.18];
+    let shell_charges: Array1<Real> = array![0.25, 0.39, 0.18, 0.18];
+
+    let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+        .expect("build charged-water TB1 model");
+    let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+        .expect("build charged-water TB2 model");
+    let cache = shell_coulomb_cache(tb2.effective_coulomb(), &structure, &basis)
+        .expect("build charged-water TB2 shell kernel");
+    let integrals = build_integral_bundle_for_structure(&basis, &structure)
+        .expect("build charged-water overlap");
+
+    let contribution = tb1
+        .fock_contribution_from_kernel(
+            &basis,
+            &structure,
+            integrals.overlap.view(),
+            atomic_charges.view(),
+            shell_charges.view(),
+            cache.amat(),
+        )
+        .expect("build charged-water TB1 Fock contribution");
+
+    assert!(
+        contribution.total_energy.abs() > 1.0e-12,
+        "charged water TB1 energy should be finite and nonzero"
+    );
+    assert!(
+        contribution
+            .fock
+            .iter()
+            .map(|value| value * value)
+            .sum::<Real>()
+            .sqrt()
+            > 1.0e-12,
+        "charged water TB1 Fock should be finite and nonzero"
+    );
+
+    let offsite = tb1
+        .offsite_potential_from_kernel(&basis, cache.amat())
+        .expect("build charged-water offsite TB1 potential");
+    let mut atom_potential = Array1::zeros(structure.natoms);
+    let mut shell_potential = Array1::zeros(basis.nsh);
+    tb1.accumulate_onsite_potential_into(
+        &basis,
+        atomic_charges.view(),
+        shell_charges.view(),
+        atom_potential.view_mut(),
+        shell_potential.view_mut(),
+    )
+    .expect("accumulate charged-water onsite TB1 potential");
+    for ish in 0..basis.nsh {
+        shell_potential[ish] += offsite[ish];
+    }
+
+    let mut prepared_shell = shell_potential.clone();
+    for ish in 0..basis.nsh {
+        prepared_shell[ish] += atom_potential[basis.sh2at[ish]];
+    }
+    let mut ao_potential = Array1::zeros(basis.nao);
+    for ish in 0..basis.nsh {
+        let start = basis.iao_sh[ish];
+        let nbf = basis.nao_sh[ish];
+        for local in 0..nbf {
+            ao_potential[start + local] = prepared_shell[ish];
+        }
+    }
+    let expected_fock = manual_scalar_overlap_fock(&basis, &integrals.overlap, &ao_potential);
+
+    for ish in 0..basis.nsh {
+        assert_close(
+            contribution.shell_potential[ish],
+            shell_potential[ish],
+            1.0e-12,
+            "charged-water TB1 shell potential",
+        );
+        assert_close(
+            contribution.prepared_shell_potential[ish],
+            prepared_shell[ish],
+            1.0e-12,
+            "charged-water TB1 prepared shell potential",
+        );
+    }
+    for iao in 0..basis.nao {
+        assert_close(
+            contribution.ao_potential[iao],
+            ao_potential[iao],
+            1.0e-12,
+            "charged-water TB1 AO potential",
+        );
+    }
+    assert_matrix_close(
+        &contribution.fock,
+        &expected_fock,
+        1.0e-12,
+        "charged-water TB1 scalar-overlap Fock",
+    );
+    assert_symmetric(
+        &contribution.fock,
+        1.0e-12,
+        "charged-water TB1 Fock symmetry",
+    );
+
+    let (helper_shell, helper_ao, helper_fock) = gxtb_atom_shell_overlap_potential_to_fock(
+        &structure,
+        &basis,
+        integrals.overlap.view(),
+        contribution.atom_potential.view(),
+        contribution.shell_potential.view(),
+    )
+    .expect("apply helper scalar potential to overlap");
+    for ish in 0..basis.nsh {
+        assert_close(
+            helper_shell[ish],
+            contribution.prepared_shell_potential[ish],
+            1.0e-12,
+            "helper shell potential",
+        );
+    }
+    for iao in 0..basis.nao {
+        assert_close(
+            helper_ao[iao],
+            contribution.ao_potential[iao],
+            1.0e-12,
+            "helper AO potential",
+        );
+    }
+    assert_matrix_close(&helper_fock, &contribution.fock, 1.0e-12, "helper TB1 Fock");
+}
+
+#[test]
+fn gxtb_tb1_prepared_shell_potential_is_numeric_derivative_for_oxide_fragment() {
+    let structure = oxide_fragment_structure();
+    let basis = oxide_fragment_qvszp_shell_shape_basis(&structure);
+    let coordination_numbers = [1.40, 1.00, 1.05];
+    let atomic_charges: Array1<Real> = array![0.75, -0.55, -0.50];
+    let shell_charges: Array1<Real> = array![0.34, 0.19, 0.22, -0.34, -0.21, -0.30, -0.20];
+
+    let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+        .expect("build FeO2 TB1 model");
+    let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+        .expect("build FeO2 TB2 model");
+    let cache = shell_coulomb_cache(tb2.effective_coulomb(), &structure, &basis)
+        .expect("build FeO2 TB2 shell kernel");
+    let integrals =
+        build_integral_bundle_for_structure(&basis, &structure).expect("build FeO2 overlap");
+
+    let contribution = tb1
+        .fock_contribution_from_kernel(
+            &basis,
+            &structure,
+            integrals.overlap.view(),
+            atomic_charges.view(),
+            shell_charges.view(),
+            cache.amat(),
+        )
+        .expect("build FeO2 TB1 Fock contribution");
+
+    assert_symmetric(&contribution.fock, 1.0e-12, "FeO2 TB1 Fock symmetry");
+    let offsite = tb1
+        .offsite_potential_from_kernel(&basis, cache.amat())
+        .expect("build FeO2 TB1 offsite potential");
+
+    let energy_at = |q_at: &Array1<Real>, q_sh: &Array1<Real>| -> Real {
+        tb1.onsite_energy(&basis, q_at.view(), q_sh.view())
+            .expect("evaluate FeO2 onsite TB1 energy")
+            + tb1
+                .offsite_energy_from_potential(q_sh.view(), offsite.view())
+                .expect("evaluate FeO2 offsite TB1 energy")
+    };
+
+    let step = 1.0e-6;
+    for ish in 0..basis.nsh {
+        let iat = basis.sh2at[ish];
+
+        let mut plus_atom = atomic_charges.clone();
+        let mut plus_shell = shell_charges.clone();
+        plus_atom[iat] += step;
+        plus_shell[ish] += step;
+
+        let mut minus_atom = atomic_charges.clone();
+        let mut minus_shell = shell_charges.clone();
+        minus_atom[iat] -= step;
+        minus_shell[ish] -= step;
+
+        let numeric = (energy_at(&plus_atom, &plus_shell) - energy_at(&minus_atom, &minus_shell))
+            / (2.0 * step);
+        assert_close(
+            contribution.prepared_shell_potential[ish],
+            numeric,
+            2.0e-6,
+            "FeO2 TB1 prepared shell potential finite-difference derivative",
+        );
+    }
+}
+
+#[test]
+fn gxtb_tb1_pbc_fe3o4_fock_uses_periodic_offsite_source() {
+    let structure = fe3o4_pbc_structure();
+    let basis = fe3o4_qvszp_shell_shape_basis(&structure);
+    let coordination_numbers = [1.80, 1.70, 1.60, 1.20, 1.25, 1.15, 1.30];
+    let translations = nearest_lattice_translations();
+    let runtime = GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+        &structure,
+        &basis,
+        &coordination_numbers,
+        translations.view(),
+    )
+    .expect("build Fe3O4 PBC shell-TB runtime");
+    let integrals =
+        build_integral_bundle_for_structure(&basis, &structure).expect("build Fe3O4 overlap");
+
+    let shell_charges: Array1<Real> = array![
+        0.24, 0.14, 0.12, // Fe
+        0.22, 0.12, 0.10, // Fe
+        0.20, 0.11, 0.09, // Fe
+        -0.20, -0.14, // O
+        -0.21, -0.13, // O
+        -0.18, -0.12, // O
+        -0.19, -0.13, // O
+    ];
+    assert_eq!(shell_charges.len(), basis.nsh);
+    let mut atomic_charges = Array1::zeros(structure.natoms);
+    for ish in 0..basis.nsh {
+        atomic_charges[basis.sh2at[ish]] += shell_charges[ish];
+    }
+
+    let central_onsite = runtime
+        .second_order()
+        .central_same_atom_kernel(&basis)
+        .expect("build Fe3O4 central same-atom shell kernel");
+    let periodic = runtime
+        .first_order()
+        .fock_contribution_from_periodic_kernel(
+            &basis,
+            &structure,
+            integrals.overlap.view(),
+            atomic_charges.view(),
+            shell_charges.view(),
+            runtime.second_order_cache().amat(),
+            &central_onsite,
+        )
+        .expect("build Fe3O4 PBC TB1 Fock contribution");
+
+    assert!(
+        periodic
+            .fock
+            .iter()
+            .map(|value| value * value)
+            .sum::<Real>()
+            .sqrt()
+            > 1.0e-12,
+        "Fe3O4 PBC TB1 Fock should be finite and nonzero"
+    );
+    assert_symmetric(&periodic.fock, 1.0e-12, "Fe3O4 PBC TB1 Fock symmetry");
+
+    let central_skip = runtime
+        .first_order()
+        .offsite_potential_from_kernel(&basis, runtime.second_order_cache().amat())
+        .expect("build central-skip offsite potential");
+    let periodic_offsite = runtime
+        .first_order()
+        .offsite_potential_from_periodic_kernel(
+            &basis,
+            runtime.second_order_cache().amat(),
+            &central_onsite,
+        )
+        .expect("build periodic offsite potential");
+    let diff_norm = periodic_offsite
+        .iter()
+        .zip(central_skip.iter())
+        .map(|(lhs, rhs)| (lhs - rhs).powi(2))
+        .sum::<Real>()
+        .sqrt();
+    assert!(
+        diff_norm > 1.0e-10,
+        "PBC TB1 offsite source must retain same-atom image coupling; diff_norm={diff_norm}"
+    );
+
+    for ish in 0..basis.nsh {
+        assert_close(
+            periodic.shell_potential[ish],
+            periodic_offsite[ish] + {
+                let mut atom_potential = Array1::zeros(structure.natoms);
+                let mut shell_potential = Array1::zeros(basis.nsh);
+                runtime
+                    .first_order()
+                    .accumulate_onsite_potential_into(
+                        &basis,
+                        atomic_charges.view(),
+                        shell_charges.view(),
+                        atom_potential.view_mut(),
+                        shell_potential.view_mut(),
+                    )
+                    .expect("accumulate Fe3O4 onsite TB1 potential");
+                shell_potential[ish]
+            },
+            1.0e-12,
+            "Fe3O4 PBC TB1 shell potential uses periodic offsite source",
         );
     }
 }

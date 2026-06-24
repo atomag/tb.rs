@@ -1805,6 +1805,10 @@ fn print_matrix_stats(label: &str, matrix: &Array2<Real>) {
         "matrix_{label}_diag_head={}",
         join_limited((0..diag_count).map(|idx| matrix[[idx, idx]]), 16)
     );
+    if std::env::var_os("TB_GXTB_PRINT_MATRIX_VALUES").is_some() {
+        let values = (0..ncol).flat_map(|col| (0..nrow).map(move |row| matrix[[row, col]]));
+        println!("matrix_{label}_values_colmajor={}", join(values));
+    }
 }
 
 fn print_usage(program: &str) {

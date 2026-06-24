@@ -1,16 +1,18 @@
 use mctc::env::Real;
-use mctc::io::{Element, Structure};
-use nalgebra::Point3;
-use ndarray::array;
+use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+use nalgebra::{Matrix3, Point3};
+use ndarray::{array, Array2};
 use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::integral::overlap::overlap_cgto;
+use tblite::scf::build_integral_bundle_for_structure;
 use tblite::xtb::acp::{
     acp_energy_cn_derivative_from_weighted_overlap, acp_hamiltonian_from_overlap,
     acp_hamiltonian_from_weighted_overlap, acp_scaled_projector_coefficient,
     acp_scaled_projector_coefficient_cn_derivative, AcpChannelParameters, AcpElementParameters,
-    AcpGlobalParameters, AcpModel, AcpParameters,
+    AcpGlobalParameters, AcpModel, AcpParameters, GxtbPbcAcpContraction,
 };
+use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_xtb_param_data;
 use tblite::xtb::qvszp::qvszp_primitive_gaussian_normalization;
 
@@ -18,6 +20,34 @@ fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
     assert!(
         (actual - expected).abs() <= tolerance,
         "{label}: actual={actual}, expected={expected}, tolerance={tolerance}"
+    );
+}
+
+fn assert_matrix_close(
+    actual: &Array2<Real>,
+    expected: &Array2<Real>,
+    tolerance: Real,
+    label: &str,
+) {
+    assert_eq!(actual.dim(), expected.dim(), "{label} dimensions");
+    let mut max_diff = 0.0;
+    let mut max_pos = (0, 0);
+    for row in 0..actual.nrows() {
+        for col in 0..actual.ncols() {
+            let diff = (actual[[row, col]] - expected[[row, col]]).abs();
+            if diff > max_diff {
+                max_diff = diff;
+                max_pos = (row, col);
+            }
+        }
+    }
+    assert!(
+        max_diff <= tolerance,
+        "{label}: max diff {max_diff:.16e} at ({}, {}), actual={:.16e}, expected={:.16e}, tolerance={tolerance:.1e}",
+        max_pos.0,
+        max_pos.1,
+        actual[[max_pos.0, max_pos.1]],
+        expected[[max_pos.0, max_pos.1]]
     );
 }
 
@@ -375,5 +405,276 @@ fn gxtb_h0_adjacent_tables_match_extracted_x64_binary_sentinels() {
         2.5,
         1.0e-14,
         "global H0 shell polynomial scale",
+    );
+}
+
+fn charged_water_structure() -> Structure {
+    let mut structure = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+            Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+        ],
+    )
+    .unwrap();
+    structure.total_charge = 1.0;
+    structure
+}
+
+fn oxide_fragment_structure() -> Structure {
+    Structure::new(
+        vec![Element::Iron, Element::Oxygen, Element::Oxygen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.95, 0.0, 0.0),
+            Point3::new(-1.45, 2.50, 0.0),
+        ],
+    )
+    .unwrap()
+}
+
+fn fe_o_pbc_structure() -> Structure {
+    let a = 7.8;
+    let lattice = Lattice::new(Matrix3::new(a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a));
+    let mut structure = Structure::new(
+        vec![Element::Iron, Element::Oxygen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.5 * a, 0.5 * a, 0.5 * a),
+        ],
+    )
+    .unwrap()
+    .with_lattice(lattice, PeriodicBoundary::Bulk);
+    structure.num_unpaired = 4;
+    structure
+}
+
+fn acp_recovery_basis(structure: &Structure) -> BasisSet {
+    let atoms = structure
+        .elements
+        .iter()
+        .map(|element| match element {
+            Element::Hydrogen => vec![Cgto {
+                angular: 0,
+                nprim: 1,
+                exponents: vec![0.95],
+                coefficients: vec![1.0],
+                gamma: 0.0,
+            }],
+            Element::Oxygen => vec![
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.45],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.82],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ],
+            Element::Iron => vec![
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![0.96],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.78],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 2,
+                    nprim: 1,
+                    exponents: vec![1.18],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ],
+            other => panic!("unexpected element in ACP recovery fixture: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    BasisSet::from_atom_cgtos(structure, atoms).unwrap()
+}
+
+fn explicit_prescf_state(
+    model: &GxtbModel,
+    structure: &Structure,
+    translations: &Array2<Real>,
+    coordination_numbers: &[Real],
+    charges: &[Real],
+) -> tblite::xtb::gxtb::GxtbPreScfState {
+    let positions = model.positions_from_structure(structure).unwrap();
+    model
+        .pre_scf_state(
+            positions.view(),
+            translations.view(),
+            GxtbCoordinationNumberInput {
+                eeqbc: coordination_numbers,
+                qvszp: coordination_numbers,
+                internal: coordination_numbers,
+                d4s_rev: coordination_numbers,
+            },
+            charges,
+            charges,
+        )
+        .unwrap()
+}
+
+#[test]
+fn finite_acp_projector_source_reassembles_h0_addition_for_charged_and_oxide_fixtures() {
+    let fixtures = vec![
+        (
+            "charged water",
+            charged_water_structure(),
+            vec![1.65, 0.74, 0.78],
+            vec![0.62, 0.19, 0.19],
+        ),
+        (
+            "finite FeO2 oxide",
+            oxide_fragment_structure(),
+            vec![1.35, 1.02, 0.98],
+            vec![1.10, -0.55, -0.55],
+        ),
+    ];
+
+    for (label, structure, coordination_numbers, charges) in fixtures {
+        let basis = acp_recovery_basis(&structure);
+        let acp_model = AcpModel::new(AcpParameters::from_gxtb_tables()).unwrap();
+        let source = acp_model
+            .projector_source(&structure, &basis, &coordination_numbers)
+            .unwrap();
+        assert_eq!(
+            source.overlap.nrows(),
+            basis.nao(),
+            "{label} ACP overlap rows"
+        );
+        assert_eq!(
+            source.weights.len(),
+            source.overlap.ncols(),
+            "{label} ACP weights"
+        );
+        assert!(
+            source.weights.iter().any(|value| value.abs() > 1.0e-14),
+            "{label} ACP weights must not be all zero"
+        );
+
+        let recontracted = acp_hamiltonian_from_weighted_overlap(
+            source.overlap.view(),
+            source.weights.as_slice().unwrap(),
+        )
+        .unwrap();
+        assert_matrix_close(
+            &source.hamiltonian,
+            &recontracted,
+            1.0e-12,
+            &format!("{label} finite ACP source product"),
+        );
+
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let state = explicit_prescf_state(
+            &model,
+            &structure,
+            &translations,
+            &coordination_numbers,
+            &charges,
+        );
+        let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
+        let one_electron = model
+            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
+                &structure,
+                &basis,
+                integrals,
+                &basis,
+                &state,
+                translations.view(),
+            )
+            .unwrap();
+
+        assert_matrix_close(
+            &one_electron.h_acp,
+            &source.hamiltonian,
+            1.0e-10,
+            &format!("{label} H_ACP from finite projector source"),
+        );
+        assert_matrix_close(
+            &one_electron.hamiltonian,
+            &(&one_electron.h_eht + &one_electron.h_acp),
+            1.0e-12,
+            &format!("{label} H_EHT + H_ACP addition"),
+        );
+        assert!(
+            one_electron.h_acp.iter().any(|value| value.abs() > 1.0e-12),
+            "{label} finite ACP branch should produce a nonzero H_ACP"
+        );
+    }
+}
+
+#[test]
+fn pbc_acp_default_is_binary_zero_gate_while_paper_gamma_contraction_remains_available() {
+    let structure = fe_o_pbc_structure();
+    let basis = acp_recovery_basis(&structure);
+    let coordination_numbers = vec![1.75, 1.42];
+    let charges = vec![0.85, -0.85];
+    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let a = structure.lattice.as_ref().unwrap().vectors[(0, 0)];
+    let translations = array![
+        [0.0, 0.0, 0.0],
+        [a, 0.0, 0.0],
+        [-a, 0.0, 0.0],
+        [0.0, a, 0.0],
+        [0.0, -a, 0.0],
+        [0.0, 0.0, a],
+        [0.0, 0.0, -a],
+    ];
+    let state = explicit_prescf_state(
+        &model,
+        &structure,
+        &translations,
+        &coordination_numbers,
+        &charges,
+    );
+
+    assert_eq!(
+        GxtbPbcAcpContraction::binary_for_structure(&structure),
+        GxtbPbcAcpContraction::Binary3dStubZero
+    );
+
+    let binary_default = model
+        .acp_hamiltonian_from_pre_scf_state_with_translations(
+            &structure,
+            &basis,
+            &state,
+            translations.view(),
+        )
+        .unwrap();
+    assert!(
+        binary_default.iter().all(|value| value.abs() == 0.0),
+        "PBC ACP default must preserve recovered binary zero gate"
+    );
+
+    let paper_gamma = model
+        .acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
+            &structure,
+            &basis,
+            &state,
+            translations.view(),
+            GxtbPbcAcpContraction::SumOverlapThenContract,
+        )
+        .unwrap();
+    assert!(
+        paper_gamma.iter().any(|value| value.abs() > 1.0e-12),
+        "paper/Gamma ACP contraction should remain available and nonzero"
     );
 }

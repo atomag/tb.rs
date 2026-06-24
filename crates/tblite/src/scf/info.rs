@@ -7,6 +7,7 @@
 
 use crate::wavefunction::Wavefunction;
 use nalgebra::Vector3;
+use ndarray::{Array1, Array2};
 use std::time::{Duration, Instant};
 
 /// Resolution type for density-dependent SCF channels.
@@ -94,6 +95,64 @@ pub struct ConvergenceRecord {
     pub wall_time: Duration,
 }
 
+/// Binary-facing dry SCF macrocycle trace.
+///
+/// The SCF driver temporarily stores Fock matrices in the wavefunction coefficient
+/// buffers before diagonalization.  This trace captures the physical matrix
+/// states before those buffers are overwritten by MO coefficients, then records
+/// the post-diagonalization density, charges, occupations, orbital energies, and
+/// energy.  The three Fock snapshots distinguish the recovered policy order:
+/// raw physical Fock -> DIIS physical Fock -> eigensolve Fock after optional
+/// level shifting.
+#[derive(Debug, Clone)]
+pub struct ScfMacrocycleTrace {
+    /// One-based SCF macrocycle index.
+    pub iteration: usize,
+    /// Raw physical AO Fock matrices before Fock-DIIS.
+    pub raw_fock: Vec<Array2<f64>>,
+    /// Physical AO Fock matrices after DIIS extrapolation and before level shift.
+    pub diis_fock: Vec<Array2<f64>>,
+    /// AO Fock matrices actually passed to the eigensolver.
+    pub solved_fock: Vec<Array2<f64>>,
+    /// Post-diagonalization AO density matrices.
+    pub density: Vec<Array2<f64>>,
+    /// Post-Mulliken atomic charge channels.
+    pub atomic_charges: Vec<Array1<f64>>,
+    /// Post-Mulliken shell charge channels.
+    pub shell_charges: Vec<Array1<f64>>,
+    /// Orbital eigenvalues by spin channel.
+    pub orbital_energies: Vec<Array1<f64>>,
+    /// Orbital occupations by spin channel.
+    pub occupations: Vec<Array1<f64>>,
+    /// Total SCF energy for this macrocycle.
+    pub energy: f64,
+    /// Energy change against the previous macrocycle.
+    pub delta_energy: f64,
+    /// Active density/mixer convergence norm for this macrocycle.
+    pub density_rmsd: f64,
+    /// Minimum spin-channel HOMO-LUMO gap in Hartree.
+    pub homo_lumo_gap: Option<f64>,
+    /// Whether Fock-DIIS changed this macrocycle's physical Fock.
+    pub diis_applied: bool,
+    /// Optional AO-MO virtual level shift applied after DIIS.
+    pub level_shift: Option<f64>,
+}
+
+impl ScfMacrocycleTrace {
+    /// Number of spin channels captured for this macrocycle.
+    pub fn nspin(&self) -> usize {
+        self.solved_fock.len().max(self.density.len())
+    }
+
+    /// AO dimension inferred from the solved Fock snapshot.
+    pub fn nao(&self) -> usize {
+        self.solved_fock
+            .first()
+            .map(|matrix| matrix.nrows())
+            .unwrap_or(0)
+    }
+}
+
 /// SCF Information and Diagnostics
 ///
 /// Tracks diagnostic information during SCF iterations to help with:
@@ -140,6 +199,8 @@ pub struct ScfInfo {
     pub dipole_history: Vec<Vector3<f64>>,
     /// Dipole magnitude at each iteration
     pub dipole_magnitude_history: Vec<f64>,
+    /// Optional full dry SCF macrocycle trace snapshots.
+    pub macrocycle_traces: Vec<ScfMacrocycleTrace>,
 
     // Final results
     /// Final converged energy
@@ -170,6 +231,7 @@ impl ScfInfo {
             homo_lumo_gap_history: Vec::new(),
             dipole_history: Vec::new(),
             dipole_magnitude_history: Vec::new(),
+            macrocycle_traces: Vec::new(),
             final_energy: None,
             final_homo: None,
             final_lumo: None,
@@ -234,6 +296,11 @@ impl ScfInfo {
             self.dipole_history.push(dipole_debye);
             self.dipole_magnitude_history.push(dipole_debye.norm());
         }
+    }
+
+    /// Record a full macrocycle trace snapshot.
+    pub fn record_macrocycle_trace(&mut self, trace: ScfMacrocycleTrace) {
+        self.macrocycle_traces.push(trace);
     }
 
     /// Compute HOMO, LUMO, and HOMO-LUMO gap from wavefunction

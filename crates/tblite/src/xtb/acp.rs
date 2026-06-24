@@ -21,7 +21,7 @@ use crate::basis::BasisSet;
 use crate::integral::overlap::{overlap_cgto, MAXL, MSAO};
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::{Error, Real, Result};
-use mctc::io::Structure;
+use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, ArrayView2};
 
 /// Global atomic correction potential parameters.
@@ -108,6 +108,21 @@ pub struct AcpModel {
     element_index: Vec<Option<usize>>,
 }
 
+/// Recovered finite ACP source product.
+///
+/// This object is the explicit finite-molecule source boundary for SI Eq. 78c:
+/// the AO-by-auxiliary projector overlap `S_ACP`, the signed CN-scaled diagonal
+/// projector levels, and the final dense `H_ACP = S_ACP diag(c_ACP) S_ACP^T`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcpProjectorSource {
+    /// AO-by-auxiliary overlap matrix `S_ACP`.
+    pub overlap: Array2<Real>,
+    /// CN-scaled signed auxiliary weights, one value per auxiliary column.
+    pub weights: Array1<Real>,
+    /// Dense ACP Hamiltonian contribution.
+    pub hamiltonian: Array2<Real>,
+}
+
 /// Candidate contractions for periodic g-xTB ACP image handling.
 ///
 /// The paper-level ACP expression is an auxiliary-overlap product, SI Eq. 78c.
@@ -132,6 +147,26 @@ pub enum GxtbPbcAcpContraction {
 
 impl Default for GxtbPbcAcpContraction {
     fn default() -> Self {
+        Self::SumOverlapThenContract
+    }
+}
+
+impl GxtbPbcAcpContraction {
+    /// Select the recovered binary-facing ACP contraction policy for a structure.
+    ///
+    /// Finite molecules use the SI Eq. 78c finite projector product. Periodic
+    /// systems use the recovered xTB `--gxtb` 3D ACP behavior, where the ACP
+    /// producer returns an all-zero contribution before the H0 add.
+    pub fn binary_for_structure(structure: &Structure) -> Self {
+        if structure.periodic == PeriodicBoundary::None {
+            Self::SumOverlapThenContract
+        } else {
+            Self::Binary3dStubZero
+        }
+    }
+
+    /// Paper-aligned finite/Gamma-point extension of SI Eq. 78c.
+    pub fn paper_gamma_default() -> Self {
         Self::SumOverlapThenContract
     }
 }
@@ -176,9 +211,37 @@ impl AcpModel {
         basis: &BasisSet,
         coordination_numbers: &[Real],
     ) -> Result<Array2<Real>> {
+        Ok(self
+            .projector_source(structure, basis, coordination_numbers)?
+            .hamiltonian)
+    }
+
+    /// Build the finite-molecule ACP source product.
+    ///
+    /// This closes the finite ACP projector generator: the AO-by-auxiliary
+    /// projector overlap is built from the finite structure, the signed
+    /// CN-scaled levels are expanded to auxiliary columns, and the final
+    /// Hamiltonian is contracted as `S_ACP diag(c_ACP) S_ACP^T`.
+    pub fn projector_source(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+    ) -> Result<AcpProjectorSource> {
         let overlap = self.overlap_matrix(structure, basis, coordination_numbers)?;
-        let weights = self.auxiliary_weights(structure, coordination_numbers)?;
-        acp_hamiltonian_from_weighted_overlap(overlap.view(), &weights)
+        let weights_vec = self.auxiliary_weights(structure, coordination_numbers)?;
+        let weights = Array1::from_vec(weights_vec);
+        let hamiltonian = acp_hamiltonian_from_weighted_overlap(
+            overlap.view(),
+            weights
+                .as_slice()
+                .expect("owned ACP auxiliary weights are contiguous"),
+        )?;
+        Ok(AcpProjectorSource {
+            overlap,
+            weights,
+            hamiltonian,
+        })
     }
 
     /// Build the periodic ACP Hamiltonian from an explicit lattice-image set.

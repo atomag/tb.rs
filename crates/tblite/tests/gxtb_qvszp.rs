@@ -303,11 +303,8 @@ fn qvszp_effective_charges_reject_invalid_inputs() {
 
 #[test]
 fn h0_qvszp_shells_scale_exponents_and_remove_polarization_functions() {
-    let table = parse_qvszp_basis_table(
-        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq"))
-            .expect("basisq should be readable"),
-    )
-    .expect("parse full q-vSZP table");
+    let table = parse_qvszp_basis_table(FULL_QVSZP_LIGHT_ELEMENT_TEST_TABLE)
+        .expect("parse synthetic full q-vSZP light-element table");
     let qeff = -0.23;
 
     let hydrogen = table
@@ -989,6 +986,43 @@ fn workspace_root() -> PathBuf {
         .expect("crates/tblite should be two levels below workspace root")
         .to_path_buf()
 }
+
+const FULL_QVSZP_LIGHT_ELEMENT_TEST_TABLE: &str = r#"
+*
+  1      0.423798991900      0.227246065500     -0.148223538300
+           8 s
+    337.005012218500      0.000879795140      0.000529639723
+     53.310531051500      0.006917416526      0.001149545963
+     12.208253481400      0.034245408476      0.016233460796
+      3.418826909800      0.143386442786      0.042006873944
+      1.108790125800      0.386719184972      0.197553361888
+      0.478717798300      0.505046100202      0.000287838095
+      0.212137087700      0.651854283196      0.000158775612
+      0.069058108600      0.385592605553     -0.871138655487
+           1 p
+      0.400000000000      1.000000000000      0.000000000000
+*
+*
+  8      0.313710722100      0.011817698900      0.179556613700
+           6 s
+      3.483594943100     -0.612049722250     -0.001108735200
+      2.859865764400      0.602769917350      0.003814362200
+      0.740681029000      0.439129658936      0.008980407401
+      0.344926919200      0.215004797518      0.001262310300
+      0.261978532900      0.128136927211      0.001008639900
+      0.094616350400      0.081133050007     -0.064872880105
+           6 p
+     37.641471325500      0.017675587301      0.001175714700
+      9.713088561700      0.116799288010      0.006114813801
+      3.137177147600      0.349787505429      0.034481943203
+      1.121380516200      0.612992037051      0.036592622203
+      0.398077926500      0.643859539254      0.001278048100
+      0.123047771000      0.270887166923     -0.271302489723
+           1 d
+      0.700000000000      1.000000000000      0.000000000000
+*
+*
+"#;
 
 fn read_scaling_parameters(path: &Path, atomic_number: usize) -> QvszpStandaloneScalingParameters {
     for line in fs::read_to_string(path)

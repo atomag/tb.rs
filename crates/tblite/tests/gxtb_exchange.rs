@@ -10,12 +10,13 @@ use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
-    gxtb_apply_get_kfock_ao_fock_cache_fixture_gate, gxtb_atom_hadamard_add,
-    gxtb_bocorr_damping_matrix, gxtb_bocorr_damping_matrix_from_tables,
+    gxtb_apply_exchange_sources_to_fock, gxtb_apply_get_kfock_ao_fock_cache_fixture_gate,
+    gxtb_atom_hadamard_add, gxtb_bocorr_damping_matrix, gxtb_bocorr_damping_matrix_from_tables,
     gxtb_bocorr_damping_matrix_periodic_images,
     gxtb_bocorr_damping_matrix_periodic_images_from_tables,
     gxtb_bocorr_pair_radius_from_atom_parameters, gxtb_bocorr_pair_strength_from_atom_parameters,
     gxtb_bocorr_periodic_kmatrix_binary, gxtb_exchange_fock_source_spans,
+    gxtb_exchange_source_generator_from_gxtb_tables,
     gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_offdiagonal_scaling_by_atom_shell,
     gxtb_fock_onecenter_exchange_tensor_from_tables,
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
@@ -140,9 +141,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_kfock_global_upstream_source_producer_descriptor_contract,
     gxtb_kfock_hadamard_add_aliases, gxtb_kfock_hadamard_add_aliases_labeled_scales,
     gxtb_kfock_hadamard_add_aliases_scaled, gxtb_kfock_hadamard_add_complete,
-    gxtb_kfock_hadamard_sources_complete, gxtb_kfock_observed_bo_onsite_from_sources,
-    gxtb_kfock_observed_onsite_from_sources, gxtb_kfock_observed_onsite_target_update,
-    gxtb_kfock_parameter_table_from_ao_gamma, gxtb_kfock_post3_cache_update_from_late_scales_sym,
+    gxtb_kfock_hadamard_add_complete_scaled, gxtb_kfock_hadamard_sources_complete,
+    gxtb_kfock_observed_bo_onsite_from_sources, gxtb_kfock_observed_onsite_from_sources,
+    gxtb_kfock_observed_onsite_target_update, gxtb_kfock_parameter_table_from_ao_gamma,
+    gxtb_kfock_post3_cache_update_from_late_scales_sym,
     gxtb_kfock_post3_cache_update_from_stage_sym, gxtb_kfock_post3_cache_update_sym,
     gxtb_kfock_post3_late_scales, gxtb_kfock_post3_slice_desc_x64,
     gxtb_kfock_post3_slice_desc_x64_full, gxtb_kfock_post3_update_x64_full,
@@ -176,11 +178,13 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_shell_hadamard_add, gxtb_source_field_daxpy, gxtb_source_field_dgemm,
     gxtb_source_field_dsymm, gxtb_source_field_elementwise_product,
     gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy,
-    gxtb_validate_get_kfock_ao_fock_cache_fixture_metadata, mfx_average, mfx_fock_matrix_compact,
-    mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density, ofx_fock_from_dual_density,
-    GxtbExchangeFockSourceRoutine, GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
-    GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput, GxtbKfockCluster1ScaleFields,
-    GxtbKfockGlobalSourceProducerPlane, GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster,
+    gxtb_validate_get_kfock_ao_fock_cache_fixture_metadata, mfx_average, mfx_energy_from_fock,
+    mfx_fock_matrix_compact, mfx_fock_matrix_eq153_assembly, mfx_screened_gamma, ofx_dual_density,
+    ofx_energy_from_dual_density, ofx_fock_from_dual_density, ofx_fock_matrix_eq159_assembly,
+    GxtbExchangeFockSourceRoutine, GxtbExchangeTermWeights, GxtbGetGonsOutputViewsMut,
+    GxtbKfockAtomHadamardTerm, GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput,
+    GxtbKfockCluster1ScaleFields, GxtbKfockDenseFock, GxtbKfockGlobalSourceProducerPlane,
+    GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster,
     GxtbKfockHadamardCluster2SourceDescriptorInput, GxtbKfockHadamardCluster3SourceDescriptorInput,
     GxtbKfockHadamardClusterKind, GxtbKfockHadamardClusterScaleSet,
     GxtbKfockHadamardCompleteSourceInputs, GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp,
@@ -918,6 +922,222 @@ fn magnetite_fe3o4_shell_shape_basis(structure: &Structure) -> BasisSet {
         })
         .collect::<Vec<_>>();
     BasisSet::from_atom_cgtos(structure, atoms).unwrap()
+}
+
+fn cecl3_spin_probe_structure() -> Structure {
+    let mut structure = Structure::new(
+        vec![
+            Element::Cerium,
+            Element::Chlorine,
+            Element::Chlorine,
+            Element::Chlorine,
+        ],
+        vec![
+            Point3::new(0.000, 0.000, 0.000),
+            Point3::new(4.950, 0.000, 0.000),
+            Point3::new(-2.475, 4.287, 0.000),
+            Point3::new(-2.475, -4.287, 0.000),
+        ],
+    )
+    .unwrap();
+    // Ce(III)-like f1 probe: not a production charge model, just a synthetic
+    // unrestricted source shape that exercises f/d/p/s AO-shell routing.
+    structure.num_unpaired = 1;
+    structure
+}
+
+fn cecl3_shell_shape_basis(structure: &Structure) -> BasisSet {
+    let atoms = structure
+        .elements
+        .iter()
+        .map(|element| match element {
+            Element::Cerium => vec![
+                Cgto {
+                    angular: 3,
+                    nprim: 1,
+                    exponents: vec![0.72],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 2,
+                    nprim: 1,
+                    exponents: vec![0.96],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.18],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.83],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ],
+            Element::Chlorine => vec![
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.26],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.91],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 2,
+                    nprim: 1,
+                    exponents: vec![0.67],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ],
+            other => panic!("unexpected CeCl3 element in test basis: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    BasisSet::from_atom_cgtos(structure, atoms).unwrap()
+}
+
+fn synthetic_rectangular_source(
+    nao: usize,
+    base: Real,
+    row_scale: Real,
+    col_scale: Real,
+) -> Array2<Real> {
+    Array2::from_shape_fn((nao, nao), |(row, col)| {
+        base + row_scale * (row as Real + 1.0) - col_scale * (col as Real + 0.5)
+            + 0.0007 * ((row * 3 + col * 5) % 17) as Real
+    })
+}
+
+fn synthetic_shell_pair_scale(basis: &BasisSet, base: Real) -> Array2<Real> {
+    Array2::from_shape_fn((basis.nsh, basis.nsh), |(row_shell, col_shell)| {
+        base + 0.011 * (row_shell as Real + 1.0) - 0.007 * (col_shell as Real + 0.5)
+    })
+}
+
+fn synthetic_atom_pair_scale(nat: usize, base: Real) -> Array2<Real> {
+    Array2::from_shape_fn((nat, nat), |(row_atom, col_atom)| {
+        base + 0.031 * (row_atom as Real + 1.0) - 0.019 * (col_atom as Real + 0.5)
+    })
+}
+
+fn synthetic_rank4_atom_shell_tensor(basis: &BasisSet, base: Real) -> Array4<Real> {
+    let max_shells = basis.nsh_at.iter().copied().max().unwrap_or(0);
+    let nat = basis.nsh_at.len();
+    Array4::from_shape_fn(
+        (max_shells, max_shells, nat, nat),
+        |(local_row, local_col, row_atom, col_atom)| {
+            base + 0.013 * (local_row as Real + 1.0) - 0.017 * (local_col as Real + 0.5)
+                + 0.023 * (row_atom as Real + 1.0)
+                - 0.029 * (col_atom as Real + 0.5)
+        },
+    )
+}
+
+fn manual_shell_hadamard_update(
+    target: &mut Array2<Real>,
+    source: &Array2<Real>,
+    basis: &BasisSet,
+    shell_pair_scale: &Array2<Real>,
+    prefactor: Real,
+) {
+    for col_shell in 0..basis.nsh {
+        let col_start = basis.iao_sh[col_shell];
+        let col_end = col_start + basis.nao_sh[col_shell];
+        for row_shell in 0..basis.nsh {
+            let row_start = basis.iao_sh[row_shell];
+            let row_end = row_start + basis.nao_sh[row_shell];
+            let effective_scale = prefactor * shell_pair_scale[[row_shell, col_shell]];
+            if effective_scale.abs() < f64::EPSILON {
+                continue;
+            }
+            for mu in row_start..row_end {
+                for nu in col_start..col_end {
+                    target[[mu, nu]] += effective_scale * source[[mu, nu]];
+                }
+            }
+        }
+    }
+}
+
+fn manual_atom_hadamard_update(
+    target: &mut Array2<Real>,
+    source: &Array2<Real>,
+    basis: &BasisSet,
+    atom_pair_scale: &Array2<Real>,
+    prefactor: Real,
+) {
+    let nat = basis.nsh_at.len();
+    for col_atom in 0..nat {
+        for row_atom in 0..nat {
+            let effective_scale = prefactor * atom_pair_scale[[row_atom, col_atom]];
+            if effective_scale.abs() < f64::EPSILON {
+                continue;
+            }
+            for local_col in 0..basis.nsh_at[col_atom] {
+                let col_shell = basis.ish_at[col_atom] + local_col;
+                let col_start = basis.iao_sh[col_shell];
+                let col_end = col_start + basis.nao_sh[col_shell];
+                for local_row in 0..basis.nsh_at[row_atom] {
+                    let row_shell = basis.ish_at[row_atom] + local_row;
+                    let row_start = basis.iao_sh[row_shell];
+                    let row_end = row_start + basis.nao_sh[row_shell];
+                    for mu in row_start..row_end {
+                        for nu in col_start..col_end {
+                            target[[mu, nu]] += effective_scale * source[[mu, nu]];
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn manual_rank4_atom_shell_hadamard_update(
+    target: &mut Array2<Real>,
+    source: &Array2<Real>,
+    basis: &BasisSet,
+    tensor: &Array4<Real>,
+    prefactor: Real,
+) {
+    let nat = basis.nsh_at.len();
+    for col_atom in 0..nat {
+        for local_col in 0..basis.nsh_at[col_atom] {
+            let col_shell = basis.ish_at[col_atom] + local_col;
+            let col_start = basis.iao_sh[col_shell];
+            let col_end = col_start + basis.nao_sh[col_shell];
+            for row_atom in 0..nat {
+                for local_row in 0..basis.nsh_at[row_atom] {
+                    let row_shell = basis.ish_at[row_atom] + local_row;
+                    let row_start = basis.iao_sh[row_shell];
+                    let row_end = row_start + basis.nao_sh[row_shell];
+                    let effective_scale =
+                        prefactor * tensor[[local_row, local_col, row_atom, col_atom]];
+                    if effective_scale.abs() < f64::EPSILON {
+                        continue;
+                    }
+                    for mu in row_start..row_end {
+                        for nu in col_start..col_end {
+                            target[[mu, nu]] += effective_scale * source[[mu, nu]];
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn central_translation() -> Array2<Real> {
@@ -1705,6 +1925,250 @@ fn kfock_spin_resolved_product_source_path_runs_for_pbc_fe3o4() {
     assert!(
         max_spin_split > 1.0e-10,
         "unrestricted alpha/beta get_kfock caches should remain distinct"
+    );
+}
+
+#[test]
+fn kfock_hadamard_complete_scaled_matches_manual_block_formula_for_synthetic_cecl3() {
+    let structure = cecl3_spin_probe_structure();
+    assert_eq!(structure.num_unpaired, 1);
+    let basis = cecl3_shell_shape_basis(&structure);
+    assert_eq!(
+        basis.nao_sh[0], 7,
+        "synthetic CeCl3 probe must expose a Ce f-shell AO block"
+    );
+    let nao = basis.nao;
+    let nat = structure.natoms;
+
+    let var760 = synthetic_rectangular_source(nao, 1.10, 0.021, 0.013);
+    let c2_shell = synthetic_rectangular_source(nao, -0.70, 0.017, -0.011);
+    let c2_atom = synthetic_rectangular_source(nao, 0.40, -0.015, 0.019);
+    let c2_onsite = synthetic_rectangular_source(nao, 0.90, 0.009, 0.023);
+    let c3_shell = synthetic_rectangular_source(nao, -1.20, -0.014, 0.008);
+    let c3_atom = synthetic_rectangular_source(nao, 0.55, 0.025, -0.016);
+    let c3_onsite = synthetic_rectangular_source(nao, -0.35, -0.012, -0.018);
+
+    let shell1 = synthetic_shell_pair_scale(&basis, 0.17);
+    let shell2 = synthetic_shell_pair_scale(&basis, -0.23);
+    let shell3 = synthetic_shell_pair_scale(&basis, 0.31);
+    let atom1 = synthetic_atom_pair_scale(nat, -0.19);
+    let atom2 = synthetic_atom_pair_scale(nat, 0.29);
+    let atom3 = synthetic_atom_pair_scale(nat, -0.37);
+    let fx1 = synthetic_rank4_atom_shell_tensor(&basis, 0.41);
+    let fx2 = synthetic_rank4_atom_shell_tensor(&basis, -0.43);
+    let fx3 = synthetic_rank4_atom_shell_tensor(&basis, 0.47);
+    let ri1 = synthetic_rank4_atom_shell_tensor(&basis, -0.53);
+    let ri2 = synthetic_rank4_atom_shell_tensor(&basis, 0.59);
+    let ri3 = synthetic_rank4_atom_shell_tensor(&basis, -0.61);
+
+    let descriptor_sources = GxtbKfockHadamardDescriptorSources {
+        density_overlap_source_matrix: Some(var760.view()),
+        cluster2_shell_source: Some(c2_shell.view()),
+        cluster2_atom_source: Some(c2_atom.view()),
+        cluster2_onsite_source: Some(c2_onsite.view()),
+        cluster3_shell_source: Some(c3_shell.view()),
+        cluster3_atom_source: Some(c3_atom.view()),
+        cluster3_onsite_source: Some(c3_onsite.view()),
+    };
+    let scales = GxtbKfockHadamardClusterScaleSet::from_recovered_literal_prefactors(
+        GxtbKfockHadamardScaleViews {
+            shell_scale: shell1.view(),
+            atom_scale: atom1.view(),
+            onsite_fx_tensor: fx1.view(),
+            onsite_ri_tensor: ri1.view(),
+        },
+        GxtbKfockHadamardScaleViews {
+            shell_scale: shell2.view(),
+            atom_scale: atom2.view(),
+            onsite_fx_tensor: fx2.view(),
+            onsite_ri_tensor: ri2.view(),
+        },
+        GxtbKfockHadamardScaleViews {
+            shell_scale: shell3.view(),
+            atom_scale: atom3.view(),
+            onsite_fx_tensor: fx3.view(),
+            onsite_ri_tensor: ri3.view(),
+        },
+    );
+
+    let mut actual = Array2::<Real>::zeros((nao, nao));
+    gxtb_kfock_hadamard_add_complete_scaled(&mut actual, &basis, &descriptor_sources, &scales)
+        .unwrap();
+
+    let mut expected = Array2::<Real>::zeros((nao, nao));
+    manual_shell_hadamard_update(
+        &mut expected,
+        &var760,
+        &basis,
+        &shell1,
+        scales.cluster1.shell_prefactor,
+    );
+    manual_atom_hadamard_update(
+        &mut expected,
+        &var760,
+        &basis,
+        &atom1,
+        scales.cluster1.atom_prefactor,
+    );
+    manual_rank4_atom_shell_hadamard_update(
+        &mut expected,
+        &var760,
+        &basis,
+        &fx1,
+        scales.cluster1.onsite_fx_prefactor,
+    );
+    manual_rank4_atom_shell_hadamard_update(
+        &mut expected,
+        &var760,
+        &basis,
+        &ri1,
+        scales.cluster1.onsite_ri_prefactor,
+    );
+
+    manual_rank4_atom_shell_hadamard_update(
+        &mut expected,
+        &c2_shell,
+        &basis,
+        &fx2,
+        scales.cluster2.onsite_fx_prefactor,
+    );
+    manual_rank4_atom_shell_hadamard_update(
+        &mut expected,
+        &c2_atom,
+        &basis,
+        &ri2,
+        scales.cluster2.onsite_ri_prefactor,
+    );
+    manual_shell_hadamard_update(
+        &mut expected,
+        &c2_onsite,
+        &basis,
+        &shell2,
+        scales.cluster2.shell_prefactor,
+    );
+
+    manual_shell_hadamard_update(
+        &mut expected,
+        &c3_shell,
+        &basis,
+        &shell3,
+        scales.cluster3.shell_prefactor,
+    );
+    manual_rank4_atom_shell_hadamard_update(
+        &mut expected,
+        &c3_atom,
+        &basis,
+        &fx3,
+        scales.cluster3.onsite_fx_prefactor,
+    );
+    manual_rank4_atom_shell_hadamard_update(
+        &mut expected,
+        &c3_onsite,
+        &basis,
+        &ri3,
+        scales.cluster3.onsite_ri_prefactor,
+    );
+
+    assert_matrix_close(
+        actual.view(),
+        expected.view(),
+        1.0e-12,
+        "synthetic CeCl3 descriptor-complete get_kfock Hadamard helper branch",
+    );
+
+    let ce_f_ao = basis.iao_sh[0] + basis.nao_sh[0] - 1;
+    let first_cl_d_shell = basis.ish_at[1] + 2;
+    let cl_d_ao = basis.iao_sh[first_cl_d_shell] + basis.nao_sh[first_cl_d_shell] - 1;
+    assert!(
+        actual[[ce_f_ao, cl_d_ao]].abs() > 1.0e-8,
+        "Ce f to Cl d AO block must be actively routed through shell/tensor Hadamard helpers"
+    );
+}
+
+#[test]
+fn kfock_runtime_weighted_energy_matches_spin_pbc_fe3o4_cache_branch() {
+    let structure = magnetite_fe3o4_pbc_structure();
+    let basis = magnetite_fe3o4_shell_shape_basis(&structure);
+    let reference_distances = gxtb_mfx_reference_distances_from_tables(&structure).unwrap();
+    let a = structure.lattice.as_ref().unwrap().vectors[(0, 0)];
+    let pbc_image_gamma = gxtb_mfx_ao_gamma_from_tables_periodic_images(
+        &structure,
+        &basis,
+        reference_distances.view(),
+        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        cubic_nearest_translations(a).view(),
+    )
+    .unwrap();
+
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 1.0, 0.003);
+    let alpha_density = synthetic_symmetric_matrix(basis.nao(), 0.70, 0.005);
+    let beta_density = synthetic_symmetric_matrix(basis.nao(), 0.46, -0.004);
+    let onecenter = synthetic_onecenter_tensor_for_basis(&basis);
+    let parameter_table =
+        gxtb_kfock_parameter_table_from_ao_gamma(&basis, pbc_image_gamma.view()).unwrap();
+
+    let alpha_cache = gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table(
+        &structure,
+        &basis,
+        overlap.view(),
+        alpha_density.view(),
+        onecenter.clone(),
+        parameter_table.clone(),
+    )
+    .unwrap();
+    let beta_cache = gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table(
+        &structure,
+        &basis,
+        overlap.view(),
+        beta_density.view(),
+        onecenter.clone(),
+        parameter_table.clone(),
+    )
+    .unwrap();
+    let expected_recovered = mfx_energy_from_fock(alpha_cache.view(), alpha_density.view())
+        .unwrap()
+        + mfx_energy_from_fock(beta_cache.view(), beta_density.view()).unwrap();
+
+    let kfock = GxtbKfockDenseFock::from_onecenter_shell_tensor_and_parameter_table(
+        onecenter,
+        parameter_table,
+    )
+    .unwrap();
+    let mut contribution = GxtbMfxOfxDenseFock::with_recovered_kfock_runtime(
+        GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
+        GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
+        kfock,
+        GxtbExchangeTermWeights {
+            mfx: 0.0,
+            ofx: 0.0,
+            recovered_kfock_hadamard: 1.0,
+        },
+    )
+    .unwrap();
+
+    let densities = vec![alpha_density.clone(), beta_density.clone()];
+    let energy = contribution
+        .component_energy_for_density(&structure, &basis, &overlap, &densities, 2)
+        .unwrap();
+
+    assert_close(
+        energy.recovered_kfock_hadamard,
+        expected_recovered,
+        1.0e-10,
+        "weighted recovered get_kfock energy equals explicit Fe3O4 spin/PBC cache contraction",
+    );
+    assert_close(
+        energy.total,
+        expected_recovered,
+        1.0e-10,
+        "zero MFX/OFX weights leave recovered Fe3O4 get_kfock branch as total energy",
+    );
+    assert!(
+        (alpha_cache - beta_cache)
+            .iter()
+            .fold(0.0_f64, |acc, value| acc.max(value.abs()))
+            > 1.0e-10,
+        "magnetized Fe3O4 alpha/beta recovered get_kfock caches must remain split"
     );
 }
 
@@ -24660,6 +25124,114 @@ fn kfock_worker_view_slots_expand_into_recovered_loop_order() {
     assert!(
         err.to_string().contains("primary_register_index"),
         "source-view composition must bind tail weights to recovered rcx: {err}",
+    );
+}
+
+#[test]
+fn exchange_source_generator_produces_zero_vsh_and_dense_kao_from_mfx_ofx_tables() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 1.0, 0.025);
+    let density = synthetic_symmetric_matrix(basis.nao(), 0.43, -0.018);
+    let contribution =
+        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+
+    let sources = contribution
+        .source_generator_for_density(&structure, &basis, &overlap, &[density.clone()], 1)
+        .unwrap();
+
+    assert_eq!(
+        sources.vsh_exchange.dim(),
+        (basis.nsh, 1),
+        "exchange source generator must expose shell-potential channel"
+    );
+    for (idx, &value) in sources.vsh_exchange.iter().enumerate() {
+        assert_close(
+            value,
+            0.0,
+            0.0,
+            &format!("MFX/OFX table branch vsh_exchange[{idx}]"),
+        );
+    }
+
+    let expected_mfx =
+        mfx_fock_matrix_eq153_assembly(overlap.view(), density.view(), contribution.mfx().gamma())
+            .unwrap();
+    let expected_dual_density = ofx_dual_density(overlap.view(), density.view()).unwrap();
+    let expected_ofx = ofx_fock_matrix_eq159_assembly(
+        &basis,
+        overlap.view(),
+        expected_dual_density.view(),
+        contribution.ofx().lambda(),
+    )
+    .unwrap();
+    let expected_kao = &expected_mfx.fock + &expected_ofx.fock;
+
+    assert_matrix_close(
+        sources.mfx_assemblies[0].fock.view(),
+        expected_mfx.fock.view(),
+        1.0e-13,
+        "source generator preserves SI Eq. 153 MFX K_AO source",
+    );
+    assert_matrix_close(
+        sources.ofx_dual_density[0].view(),
+        expected_dual_density.view(),
+        1.0e-13,
+        "source generator preserves SI Eq. 156 OFX dual-density source",
+    );
+    assert_matrix_close(
+        sources.ofx_assemblies[0].fock.view(),
+        expected_ofx.fock.view(),
+        1.0e-13,
+        "source generator preserves SI Eq. 159 OFX K_AO source",
+    );
+    assert_matrix_close(
+        sources.kao_exchange[0].view(),
+        expected_kao.view(),
+        1.0e-13,
+        "source generator dense K_AO exchange equals MFX plus OFX",
+    );
+}
+
+#[test]
+fn exchange_source_application_reassembles_vsh_and_kao_boundary() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 1.0, 0.03);
+    let density = synthetic_symmetric_matrix(basis.nao(), 0.37, 0.02);
+
+    let mut sources = gxtb_exchange_source_generator_from_gxtb_tables(
+        &structure,
+        &basis,
+        &overlap,
+        &[density],
+        1,
+    )
+    .unwrap();
+
+    for ish in 0..basis.nsh {
+        sources.vsh_exchange[[ish, 0]] = 0.05 * (ish as Real - 1.5);
+    }
+
+    let mut expected = sources.kao_exchange[0].clone();
+    for mu in 0..basis.nao() {
+        let sh_mu = basis.ao2sh[mu];
+        for nu in 0..basis.nao() {
+            let sh_nu = basis.ao2sh[nu];
+            expected[[mu, nu]] -= 0.5
+                * overlap[[mu, nu]]
+                * (sources.vsh_exchange[[sh_mu, 0]] + sources.vsh_exchange[[sh_nu, 0]]);
+        }
+    }
+
+    let mut fock = vec![Array2::<Real>::zeros((basis.nao(), basis.nao()))];
+    gxtb_apply_exchange_sources_to_fock(&basis, &overlap, &sources, &mut fock, 1).unwrap();
+
+    assert_matrix_close(
+        fock[0].view(),
+        expected.view(),
+        1.0e-13,
+        "exchange output boundary applies K_AO directly and vsh through -1/2*S*(v_mu+v_nu)",
     );
 }
 
