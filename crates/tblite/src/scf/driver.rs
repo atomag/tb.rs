@@ -17,14 +17,17 @@ use crate::scf::fock::{
     build_restricted_fock_upper_from_scratch_integrals_cached,
     build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch, OrthogonalFockCache,
 };
+use crate::scf::fock_diis::{
+    FockDiisMixer, GxtbScfPolicy, GXTB_DEFAULT_DENSITY_CONVERGENCE, GXTB_DEFAULT_ENERGY_CONVERGENCE,
+};
 use crate::scf::geometry::{
     build_scf_geometry_cache, compute_wavefunction_dipole, prepare_gfn2_scf_runtime,
 };
 use crate::scf::guess::{
-    initial_guess_ceh, initial_guess_eeq, initial_guess_restart, initial_guess_sad,
-    initial_guess_zero, reference_electron_count,
+    initial_guess_ceh, initial_guess_eeq, initial_guess_gxtb_eeqbc_seed, initial_guess_restart,
+    initial_guess_sad, initial_guess_zero, reference_electron_count,
 };
-use crate::scf::info::ScfInfo;
+use crate::scf::info::{ScfInfo, ScfMacrocycleTrace};
 use crate::scf::mixed_state::{
     active_mixer_info, mixer_diff_from_wfn, mixer_dimension, mixer_get_into_wfn, mixer_set_from_wfn,
 };
@@ -63,6 +66,84 @@ fn scf_env_flag(name: &str) -> bool {
                 || value == "no")
         })
         .unwrap_or(false)
+}
+
+fn print_macrocycle_matrix_jsonl(trace: &ScfMacrocycleTrace) {
+    eprint!(
+        "{{\"event\":\"rust_macrocycle_trace\",\"iteration\":{},\"energy\":{:.17e},\"delta_energy\":{:.17e},\"density_rmsd\":{:.17e},\"diis_applied\":{},\"level_shift\":",
+        trace.iteration,
+        trace.energy,
+        trace.delta_energy,
+        trace.density_rmsd,
+        trace.diis_applied
+    );
+    match trace.level_shift {
+        Some(value) => eprint!("{:.17e}", value),
+        None => eprint!("null"),
+    }
+    eprint!(",\"homo_lumo_gap\":");
+    match trace.homo_lumo_gap {
+        Some(value) => eprint!("{:.17e}", value),
+        None => eprint!("null"),
+    }
+    print_matrix_channels_json("raw_fock", &trace.raw_fock);
+    print_matrix_channels_json("diis_fock", &trace.diis_fock);
+    print_matrix_channels_json("solved_fock", &trace.solved_fock);
+    print_matrix_channels_json("density", &trace.density);
+    print_vector_channels_json("atomic_charges", &trace.atomic_charges);
+    print_vector_channels_json("shell_charges", &trace.shell_charges);
+    print_vector_channels_json("orbital_energies", &trace.orbital_energies);
+    print_vector_channels_json("occupations", &trace.occupations);
+    eprintln!("}}");
+}
+
+fn print_matrix_channels_json(name: &str, channels: &[Array2<f64>]) {
+    eprint!(",\"{}\":[", name);
+    for (ich, matrix) in channels.iter().enumerate() {
+        if ich > 0 {
+            eprint!(",");
+        }
+        eprint!(
+            "{{\"channel\":{},\"nrows\":{},\"ncols\":{},\"values_colmajor\":[",
+            ich,
+            matrix.nrows(),
+            matrix.ncols()
+        );
+        let mut first = true;
+        for j in 0..matrix.ncols() {
+            for i in 0..matrix.nrows() {
+                if !first {
+                    eprint!(",");
+                }
+                first = false;
+                eprint!("{:.17e}", matrix[[i, j]]);
+            }
+        }
+        eprint!("]}}");
+    }
+    eprint!("]");
+}
+
+fn print_vector_channels_json(name: &str, channels: &[Array1<f64>]) {
+    eprint!(",\"{}\":[", name);
+    for (ich, vector) in channels.iter().enumerate() {
+        if ich > 0 {
+            eprint!(",");
+        }
+        eprint!(
+            "{{\"channel\":{},\"len\":{},\"values\":[",
+            ich,
+            vector.len()
+        );
+        for (idx, value) in vector.iter().enumerate() {
+            if idx > 0 {
+                eprint!(",");
+            }
+            eprint!("{:.17e}", value);
+        }
+        eprint!("]}}");
+    }
+    eprint!("]");
 }
 
 fn build_mixer(settings: &MixerSettings, mixer_dim: usize) -> Box<dyn Mixer> {
@@ -169,15 +250,21 @@ fn resolve_auto_mixer(
     settings: &MixerSettings,
     mixer_dim: usize,
     _structure: &Structure,
-    _hamiltonian: &CoreHamiltonian,
+    hamiltonian: &CoreHamiltonian,
     _spin: SpinOccupation,
     _spin_polarization: Option<&SpinPolarization>,
 ) -> MixerSettings {
     match settings {
-        MixerSettings::Auto { memory, damping } => MixerSettings::Broyden {
-            memory: BroydenMixer::cache_resident_auto_memory_limit(mixer_dim, *memory),
-            damping: *damping,
-        },
+        MixerSettings::Auto { memory, damping } => {
+            if hamiltonian.is_gxtb() {
+                MixerSettings::None
+            } else {
+                MixerSettings::Broyden {
+                    memory: BroydenMixer::cache_resident_auto_memory_limit(mixer_dim, *memory),
+                    damping: *damping,
+                }
+            }
+        }
         other => other.clone(),
     }
 }
@@ -252,6 +339,29 @@ fn previous_occupation_for_logical_spin(wfn: &Wavefunction, ispin: usize) -> Opt
             .get(ispin)
             .map(|occ| occ.iter().map(|value| 2.0 * value).collect())
     }
+}
+
+fn clone_fock_trace_snapshot(focks: &[Array2<f64>], nspin: usize) -> Vec<Array2<f64>> {
+    focks
+        .iter()
+        .take(nspin.max(1))
+        .map(|matrix| {
+            let mut cloned = matrix.clone();
+            let n = cloned.nrows().min(cloned.ncols());
+            for row in 0..n {
+                for col in row + 1..n {
+                    let upper = cloned[[row, col]];
+                    let lower = cloned[[col, row]];
+                    if upper != 0.0 || lower == 0.0 {
+                        cloned[[col, row]] = upper;
+                    } else {
+                        cloned[[row, col]] = lower;
+                    }
+                }
+            }
+            cloned
+        })
+        .collect()
 }
 
 /// Run SCF iterations
@@ -425,14 +535,27 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     };
 
     let max_iter = settings.convergence.max_iter;
-    let convergence_energy = settings.convergence.energy;
-    let convergence_density = settings.convergence.density;
+    let mut convergence_energy = settings.convergence.energy;
+    if hamiltonian.is_gxtb() && (convergence_energy - 1.0e-6).abs() <= f64::EPSILON {
+        convergence_energy = GXTB_DEFAULT_ENERGY_CONVERGENCE;
+    }
+    let mut convergence_density = settings.convergence.density;
+    if hamiltonian.is_gxtb() && (convergence_density - 1.0e-5).abs() <= f64::EPSILON {
+        convergence_density = GXTB_DEFAULT_DENSITY_CONVERGENCE;
+    }
     let initial_guess = settings.initial_guess.clone();
     let level_shift = settings.level_shift;
-    let temperature = settings.temperature;
+    let temperature = if hamiltonian.is_gxtb() {
+        crate::scf::fock_diis::gxtb_effective_temperature(settings.temperature)
+    } else {
+        settings.temperature
+    };
+    let gxtb_scf_policy = hamiltonian.is_gxtb().then(GxtbScfPolicy::from_env);
     let eigensolver_algorithm = settings.eigensolver;
     let build_xmat = settings.build_xmat;
     let collect_info = settings.collect_info;
+    let collect_macrocycle_traces =
+        settings.collect_macrocycle_traces || scf_env_flag("TB_SCF_TRACE_MACROCYCLES");
     let external_electric_field = settings.external_electric_field;
 
     let mut scf_info = ScfInfo::new(max_iter);
@@ -461,16 +584,55 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 initial_guess_zero(hamiltonian, basis, structure, spin, target_electrons)?
             }
             InitialGuess::Sad => {
-                initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)?
+                if hamiltonian.is_gxtb() {
+                    if let Some(components) = gxtb_pre_scf_components {
+                        initial_guess_gxtb_eeqbc_seed(
+                            hamiltonian,
+                            basis,
+                            structure,
+                            spin,
+                            target_electrons,
+                            components.state.eeqbc_charges(),
+                        )?
+                    } else {
+                        initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)?
+                    }
+                } else {
+                    initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)?
+                }
             }
-            InitialGuess::Eeq => initial_guess_eeq(
-                hamiltonian,
-                basis,
-                structure,
-                geometry,
-                spin,
-                target_electrons,
-            )?,
+            InitialGuess::Eeq => {
+                if hamiltonian.is_gxtb() {
+                    if let Some(components) = gxtb_pre_scf_components {
+                        initial_guess_gxtb_eeqbc_seed(
+                            hamiltonian,
+                            basis,
+                            structure,
+                            spin,
+                            target_electrons,
+                            components.state.eeqbc_charges(),
+                        )?
+                    } else {
+                        initial_guess_eeq(
+                            hamiltonian,
+                            basis,
+                            structure,
+                            geometry,
+                            spin,
+                            target_electrons,
+                        )?
+                    }
+                } else {
+                    initial_guess_eeq(
+                        hamiltonian,
+                        basis,
+                        structure,
+                        geometry,
+                        spin,
+                        target_electrons,
+                    )?
+                }
+            }
             InitialGuess::Ceh => initial_guess_ceh(
                 hamiltonian,
                 basis,
@@ -485,6 +647,10 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
     };
     let mut wfn = RestartWavefunctionGuard::new(&mut settings.restart_wfn, initial_wfn);
+    let mut fock_diis = gxtb_scf_policy
+        .as_ref()
+        .filter(|policy| policy.fock_diis_enabled)
+        .map(|policy| FockDiisMixer::from_policy(basis.nao(), wfn.nspin.max(1), policy));
 
     #[cfg(test)]
     if std::env::var_os("TB_TEST_FAIL_SCF_AFTER_RESTART_MOVE").is_some() {
@@ -624,9 +790,14 @@ pub(crate) fn scf_iterate_with_coulomb_model(
 
     let mut energy_prev = 0.0;
     let mut previous_delta_p: Option<f64> = None;
+    let mut previous_gap: Option<f64> = None;
     let mut range_i_last_limits: Vec<Option<usize>> = vec![None; wfn.nspin.max(1)];
     for iter in 0..max_iter {
         let iter_started = timing.as_ref().map(|_| Instant::now());
+        let mut trace_raw_fock: Option<Vec<Array2<f64>>> = None;
+        let mut trace_diis_fock: Option<Vec<Array2<f64>>> = None;
+        let mut trace_solved_fock: Option<Vec<Array2<f64>>> = None;
+        let mut trace_diis_applied = false;
         if iter > 0 {
             let mixer_next_started = timing.as_ref().map(|_| Instant::now());
             mixer.next()?;
@@ -654,8 +825,12 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             let _ = multipole.update(structure, cn);
         }
 
+        let effective_level_shift = gxtb_scf_policy
+            .as_ref()
+            .and_then(|policy| policy.level_shift_for_cycle(iter, previous_gap, level_shift))
+            .or(level_shift.filter(|shift| !hamiltonian.is_gxtb() && *shift > 0.0));
         let level_shift_inputs = if iter > 0 {
-            level_shift.filter(|shift| *shift > 0.0).map(|_| {
+            effective_level_shift.filter(|shift| *shift > 0.0).map(|_| {
                 (0..wfn.nspin.min(wfn.coeff.len()))
                     .filter_map(|ispin| {
                         previous_occupation_for_logical_spin(&wfn, ispin)
@@ -781,12 +956,29 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 &mut coeff[..nspin],
             )?;
         }
-        if let (Some(shift), Some(inputs)) = (level_shift, level_shift_inputs.as_ref()) {
+        let trace_nspin = wfn.nspin.min(wfn.coeff.len()).max(1);
+        if collect_macrocycle_traces {
+            trace_raw_fock = Some(clone_fock_trace_snapshot(&wfn.coeff, trace_nspin));
+        }
+        if let Some(fock_diis) = fock_diis.as_mut() {
+            let nspin = wfn.nspin.min(wfn.coeff.len());
+            if nspin > 0 {
+                trace_diis_applied =
+                    fock_diis.extrapolate_for_cycle(iter, &mut wfn.coeff[..nspin], previous_gap)?;
+            }
+        }
+        if collect_macrocycle_traces {
+            trace_diis_fock = Some(clone_fock_trace_snapshot(&wfn.coeff, trace_nspin));
+        }
+        if let (Some(shift), Some(inputs)) = (effective_level_shift, level_shift_inputs.as_ref()) {
             for (ispin, previous_coeff, previous_occ) in inputs {
                 if let Some(fock) = wfn.coeff.get_mut(*ispin) {
                     apply_virtual_level_shift(fock, overlap, previous_coeff, previous_occ, shift);
                 }
             }
+        }
+        if collect_macrocycle_traces {
+            trace_solved_fock = Some(clone_fock_trace_snapshot(&wfn.coeff, trace_nspin));
         }
         if let Some(stats) = timing.as_mut() {
             if let Some(started) = build_started {
@@ -1144,7 +1336,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         if let (Some(stats), Some(started)) = (timing.as_mut(), occupation_started) {
             stats.occupation_time += started.elapsed();
         }
-        mixer.set_gap(wavefunction_min_homo_lumo_gap(&wfn));
+        let current_gap = wavefunction_min_homo_lumo_gap(&wfn);
+        mixer.set_gap(current_gap);
+        previous_gap = current_gap;
 
         let density_started = timing.as_ref().map(|_| Instant::now());
         if let Some(block_solver) = block_eigensolver.as_mut() {
@@ -1252,6 +1446,29 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 delta_e,
                 delta_p
             );
+        }
+        if collect_macrocycle_traces {
+            let macrocycle_trace = ScfMacrocycleTrace {
+                iteration: iter + 1,
+                raw_fock: trace_raw_fock.unwrap_or_default(),
+                diis_fock: trace_diis_fock.unwrap_or_default(),
+                solved_fock: trace_solved_fock.unwrap_or_default(),
+                density: wfn.density.iter().take(wfn.nspin.max(1)).cloned().collect(),
+                atomic_charges: wfn.qat.iter().take(wfn.nspin.max(1)).cloned().collect(),
+                shell_charges: wfn.qsh.iter().take(wfn.nspin.max(1)).cloned().collect(),
+                orbital_energies: wfn.emo.iter().take(wfn.nspin.max(1)).cloned().collect(),
+                occupations: wfn.focc.iter().take(wfn.nspin.max(1)).cloned().collect(),
+                energy,
+                delta_energy: delta_e,
+                density_rmsd: delta_p,
+                homo_lumo_gap: current_gap,
+                diis_applied: trace_diis_applied,
+                level_shift: effective_level_shift,
+            };
+            if scf_env_flag("TB_SCF_TRACE_MACROCYCLE_MATRICES_JSONL") {
+                print_macrocycle_matrix_jsonl(&macrocycle_trace);
+            }
+            scf_info.record_macrocycle_trace(macrocycle_trace);
         }
         let label = format!("iter-{}-post-mix", iter + 1);
         debug_print_atomic_multipoles_if_requested(
@@ -1518,9 +1735,9 @@ mod tests {
     use crate::xtb::gxtb::{GxtbModel, GxtbRepulsionInput};
     use crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock;
     use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
-    use mctc::io::Element;
-    use nalgebra::Point3;
-    use ndarray::array;
+    use mctc::io::{Element, Lattice, PeriodicBoundary};
+    use nalgebra::{Matrix3, Point3};
+    use ndarray::{array, Array2};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -1530,6 +1747,181 @@ mod tests {
             diff <= tol,
             "{label}: got {actual:.16e}, expected {expected:.16e}, diff {diff:.3e}, tol {tol:.3e}"
         );
+    }
+
+    fn max_abs_matrix_diff(lhs: &Array2<f64>, rhs: &Array2<f64>) -> f64 {
+        assert_eq!(lhs.dim(), rhs.dim());
+        lhs.iter()
+            .zip(rhs.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max)
+    }
+
+    fn assert_symmetric_matrix(label: &str, matrix: &Array2<f64>, tol: f64) {
+        assert_eq!(matrix.nrows(), matrix.ncols(), "{label} is not square");
+        let n = matrix.nrows();
+        let mut max_diff = 0.0;
+        for row in 0..n {
+            for col in 0..n {
+                let diff = (matrix[[row, col]] - matrix[[col, row]]).abs();
+                if diff > max_diff {
+                    max_diff = diff;
+                }
+            }
+        }
+        assert!(
+            max_diff <= tol,
+            "{label}: symmetry residual {max_diff:.3e} exceeds {tol:.3e}"
+        );
+    }
+
+    fn assert_macrocycle_traces_close(
+        lhs: &ScfMacrocycleTrace,
+        rhs: &ScfMacrocycleTrace,
+        tol: f64,
+        label: &str,
+    ) {
+        assert_eq!(lhs.iteration, rhs.iteration, "{label} iteration");
+        assert_eq!(lhs.diis_applied, rhs.diis_applied, "{label} DIIS flag");
+        assert_eq!(lhs.level_shift, rhs.level_shift, "{label} level shift");
+        assert_close(label, lhs.energy, rhs.energy, tol);
+        assert_close(label, lhs.delta_energy, rhs.delta_energy, tol);
+        assert_close(label, lhs.density_rmsd, rhs.density_rmsd, tol);
+        match (lhs.homo_lumo_gap, rhs.homo_lumo_gap) {
+            (Some(a), Some(b)) => assert_close(label, a, b, tol),
+            (None, None) => {}
+            other => panic!("{label} HOMO-LUMO gap mismatch: {other:?}"),
+        }
+
+        let matrix_groups = [
+            (&lhs.raw_fock, &rhs.raw_fock, "raw_fock"),
+            (&lhs.diis_fock, &rhs.diis_fock, "diis_fock"),
+            (&lhs.solved_fock, &rhs.solved_fock, "solved_fock"),
+            (&lhs.density, &rhs.density, "density"),
+        ];
+        for (left, right, group) in matrix_groups {
+            assert_eq!(left.len(), right.len(), "{label} {group} channel count");
+            for (ispin, (left_matrix, right_matrix)) in left.iter().zip(right.iter()).enumerate() {
+                let diff = max_abs_matrix_diff(left_matrix, right_matrix);
+                assert!(
+                    diff <= tol,
+                    "{label} {group} spin {ispin} max diff {diff:.3e} exceeds {tol:.3e}"
+                );
+            }
+        }
+
+        let vector_groups = [
+            (&lhs.atomic_charges, &rhs.atomic_charges, "atomic_charges"),
+            (&lhs.shell_charges, &rhs.shell_charges, "shell_charges"),
+            (
+                &lhs.orbital_energies,
+                &rhs.orbital_energies,
+                "orbital_energies",
+            ),
+            (&lhs.occupations, &rhs.occupations, "occupations"),
+        ];
+        for (left, right, group) in vector_groups {
+            assert_eq!(left.len(), right.len(), "{label} {group} channel count");
+            for (ispin, (left_vector, right_vector)) in left.iter().zip(right.iter()).enumerate() {
+                assert_eq!(
+                    left_vector.len(),
+                    right_vector.len(),
+                    "{label} {group} spin {ispin} length"
+                );
+                let diff = left_vector
+                    .iter()
+                    .zip(right_vector.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f64::max);
+                assert!(
+                    diff <= tol,
+                    "{label} {group} spin {ispin} max diff {diff:.3e} exceeds {tol:.3e}"
+                );
+            }
+        }
+    }
+
+    fn water_structure_for_gxtb_trace() -> Structure {
+        Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn fe3o4_pbc_structure_for_gxtb_trace() -> Structure {
+        let lattice = Lattice::new(Matrix3::new(
+            8.360999932267,
+            0.0,
+            0.0,
+            0.0,
+            8.360999932267,
+            0.0,
+            0.0,
+            0.0,
+            8.360999932267,
+        ));
+        let mut structure = Structure::new(
+            vec![
+                Element::Iron,
+                Element::Iron,
+                Element::Iron,
+                Element::Oxygen,
+                Element::Oxygen,
+                Element::Oxygen,
+                Element::Oxygen,
+            ],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(4.1804999661335, 4.1804999661335, 4.1804999661335),
+                Point3::new(2.09024998306675, 2.09024998306675, 2.09024998306675),
+                Point3::new(1.045124991533375, 1.045124991533375, 3.135374974600125),
+                Point3::new(3.135374974600125, 7.315874940733625, 1.045124991533375),
+                Point3::new(7.315874940733625, 3.135374974600125, 7.315874940733625),
+                Point3::new(5.225624957666875, 5.225624957666875, 5.225624957666875),
+            ],
+        )
+        .unwrap();
+        structure.lattice = Some(lattice);
+        structure.periodic = PeriodicBoundary::Bulk;
+        structure.num_unpaired = 4;
+        structure
+    }
+
+    fn prepare_gxtb_trace_state(
+        structure: &Structure,
+    ) -> (
+        BasisSet,
+        CoreHamiltonian,
+        EffectiveCoulomb,
+        PreparedSinglepointScfState,
+    ) {
+        let model = GxtbModel::from_gxtb_tables(structure).expect("build g-xTB model");
+        let components = model
+            .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)
+            .expect("prepare g-xTB pre-SCF components");
+        let basis = components.h0_basis.clone();
+        let h0 = CoreHamiltonian::new_gxtb(structure, &basis).expect("build g-xTB H0");
+        let cn = components.state.coordination_numbers().internal().to_vec();
+
+        let mut coulomb_model = EffectiveCoulomb::from_gfn1();
+        if structure.periodic != PeriodicBoundary::None {
+            coulomb_model
+                .enable_periodic(structure, 1.0e-6)
+                .expect("enable PBC Coulomb model");
+        }
+
+        let mut prepared = PreparedSinglepointScfState::default();
+        prepared.set_cn(Some(cn));
+        prepared.set_gxtb_pre_scf_components(Some(components));
+        prepared
+            .prepare(structure, &basis, &h0, &coulomb_model)
+            .expect("prepare g-xTB SCF runtime");
+        (basis, h0, coulomb_model, prepared)
     }
 
     #[test]
@@ -1753,6 +2145,38 @@ mod tests {
         expected_runtime
             .add_potential_into(&basis, &restart, &mut expected_scratch.scc_potential)
             .unwrap();
+        {
+            let (
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                gxtb_pre_scf_components,
+                gxtb_model,
+                gxtb_model_cache,
+                _,
+                _,
+                _,
+            ) = prepared.borrow_parts();
+            if let (Some(components), Some(model), Some(cache)) =
+                (gxtb_pre_scf_components, gxtb_model, gxtb_model_cache)
+            {
+                let mut vat = expected_scratch.scc_potential.vat.column_mut(0);
+                model
+                    .repulsion_charge_potential_from_pre_scf_state_with_charges(
+                        &components.state,
+                        restart.qat[0].as_slice().unwrap(),
+                        cache,
+                        vat.as_slice_mut().unwrap(),
+                    )
+                    .unwrap();
+            }
+        }
         prepare_shell_potential_for_fock(&mut expected_scratch.scc_potential, &basis, &structure);
 
         for ish in 0..basis.nsh {
@@ -2115,6 +2539,38 @@ mod tests {
         expected_runtime
             .add_potential_into(&basis, &restart, &mut expected_scratch.scc_potential)
             .unwrap();
+        {
+            let (
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                gxtb_pre_scf_components,
+                gxtb_model,
+                gxtb_model_cache,
+                _,
+                _,
+                _,
+            ) = prepared.borrow_parts();
+            if let (Some(components), Some(model), Some(cache)) =
+                (gxtb_pre_scf_components, gxtb_model, gxtb_model_cache)
+            {
+                let mut vat = expected_scratch.scc_potential.vat.column_mut(0);
+                model
+                    .repulsion_charge_potential_from_pre_scf_state_with_charges(
+                        &components.state,
+                        restart.qat[0].as_slice().unwrap(),
+                        cache,
+                        vat.as_slice_mut().unwrap(),
+                    )
+                    .unwrap();
+            }
+        }
         prepare_shell_potential_for_fock(&mut expected_scratch.scc_potential, &basis, &structure);
 
         for ish in 0..basis.nsh {
@@ -2680,5 +3136,230 @@ mod tests {
         assert!(dipole.x.abs() < 1.0e-10);
         assert!(dipole.y.abs() < 1.0e-10);
         assert_close("water dipole z", dipole.z, -0.6485570529982065, 1.0e-10);
+    }
+    fn run_water_macrocycle_trace(max_iter: usize) -> ScfResult {
+        let structure = water_structure_for_gxtb_trace();
+        let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = max_iter;
+        settings.collect_info = false;
+        settings.collect_macrocycle_traces = true;
+
+        run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run traced g-xTB water SCF")
+    }
+
+    #[test]
+    fn gxtb_macrocycle_trace_captures_water_fock_density_charge_spectrum_and_energy() {
+        let structure = water_structure_for_gxtb_trace();
+        let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 5;
+        settings.collect_info = false;
+        settings.collect_macrocycle_traces = true;
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run traced g-xTB water SCF");
+
+        assert_eq!(result.info.macrocycle_traces.len(), result.iterations);
+        assert!(!result.info.macrocycle_traces.is_empty());
+        assert!(
+            result
+                .info
+                .macrocycle_traces
+                .iter()
+                .any(|trace| trace.diis_applied),
+            "at least one water macrocycle should use recovered Fock-DIIS"
+        );
+
+        for trace in &result.info.macrocycle_traces {
+            assert_eq!(trace.nspin(), 1, "water is closed-shell restricted");
+            assert_eq!(trace.nao(), basis.nao());
+            assert_eq!(trace.raw_fock.len(), 1);
+            assert_eq!(trace.diis_fock.len(), 1);
+            assert_eq!(trace.solved_fock.len(), 1);
+            assert_eq!(trace.density.len(), 1);
+            assert_eq!(trace.atomic_charges[0].len(), structure.natoms);
+            assert_eq!(trace.shell_charges[0].len(), basis.nsh);
+            assert_eq!(trace.orbital_energies[0].len(), basis.nao());
+            assert_eq!(trace.occupations[0].len(), basis.nao());
+
+            assert_symmetric_matrix("water raw Fock trace", &trace.raw_fock[0], 1.0e-10);
+            assert_symmetric_matrix("water DIIS Fock trace", &trace.diis_fock[0], 1.0e-10);
+            assert_symmetric_matrix("water solved Fock trace", &trace.solved_fock[0], 1.0e-10);
+            assert_symmetric_matrix("water density trace", &trace.density[0], 1.0e-10);
+            for window in trace.orbital_energies[0].windows(2) {
+                assert!(
+                    window[0] <= window[1] + 1.0e-10,
+                    "water orbital energies must be sorted"
+                );
+            }
+        }
+
+        let last = result.info.macrocycle_traces.last().unwrap();
+        assert_close(
+            "final traced water energy",
+            last.energy,
+            result.energy,
+            1.0e-12,
+        );
+        assert!(
+            max_abs_matrix_diff(&last.density[0], &result.wavefunction.density[0]) < 1.0e-12,
+            "final traced density must match the returned wavefunction"
+        );
+        assert!(
+            last.atomic_charges[0]
+                .iter()
+                .zip(result.wavefunction.qat[0].iter())
+                .all(|(a, b)| (a - b).abs() < 1.0e-12),
+            "final traced atomic charges must match the returned wavefunction"
+        );
+        assert!(
+            last.orbital_energies[0]
+                .iter()
+                .zip(result.wavefunction.emo[0].iter())
+                .all(|(a, b)| (a - b).abs() < 1.0e-12),
+            "final traced orbital energies must match the returned wavefunction"
+        );
+        assert!(
+            last.occupations[0]
+                .iter()
+                .zip(result.wavefunction.focc[0].iter())
+                .all(|(a, b)| (a - b).abs() < 1.0e-12),
+            "final traced occupations must match the returned wavefunction"
+        );
+    }
+
+    #[test]
+    fn gxtb_macrocycle_trace_comparator_accepts_stable_snapshot_clone() {
+        let result = run_water_macrocycle_trace(5);
+        let cloned_traces = result.info.macrocycle_traces.clone();
+        assert_eq!(result.info.macrocycle_traces.len(), cloned_traces.len());
+        for (idx, (lhs, rhs)) in result
+            .info
+            .macrocycle_traces
+            .iter()
+            .zip(cloned_traces.iter())
+            .enumerate()
+        {
+            assert_macrocycle_traces_close(
+                lhs,
+                rhs,
+                1.0e-12,
+                &format!("water macrocycle {}", idx + 1),
+            );
+        }
+    }
+
+    #[test]
+    fn gxtb_macrocycle_trace_captures_fe3o4_pbc_spin_channels_and_level_order() {
+        let structure = fe3o4_pbc_structure_for_gxtb_trace();
+        let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+        let spin_polarization = SpinPolarization::new(&structure, &basis);
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 3;
+        settings.collect_info = false;
+        settings.collect_macrocycle_traces = true;
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            Some(&spin_polarization),
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run traced Fe3O4 PBC spin g-xTB SCF probe");
+
+        assert_eq!(result.wavefunction.nspin, 2);
+        assert_eq!(result.info.macrocycle_traces.len(), result.iterations);
+        assert_eq!(result.info.macrocycle_traces.len(), 3);
+
+        for trace in &result.info.macrocycle_traces {
+            assert_eq!(trace.nspin(), 2);
+            assert_eq!(trace.raw_fock.len(), 2);
+            assert_eq!(trace.diis_fock.len(), 2);
+            assert_eq!(trace.solved_fock.len(), 2);
+            assert_eq!(trace.density.len(), 2);
+            assert_eq!(trace.atomic_charges.len(), 2);
+            assert_eq!(trace.shell_charges.len(), 2);
+            assert_eq!(trace.orbital_energies.len(), 2);
+            assert_eq!(trace.occupations.len(), 2);
+
+            for ispin in 0..2 {
+                assert_eq!(trace.solved_fock[ispin].dim(), (basis.nao(), basis.nao()));
+                assert_eq!(trace.density[ispin].dim(), (basis.nao(), basis.nao()));
+                assert_eq!(trace.atomic_charges[ispin].len(), structure.natoms);
+                assert_eq!(trace.shell_charges[ispin].len(), basis.nsh);
+                assert_eq!(trace.orbital_energies[ispin].len(), basis.nao());
+                assert_eq!(trace.occupations[ispin].len(), basis.nao());
+                assert_symmetric_matrix(
+                    "Fe3O4 solved Fock trace",
+                    &trace.solved_fock[ispin],
+                    1.0e-8,
+                );
+                assert_symmetric_matrix("Fe3O4 density trace", &trace.density[ispin], 1.0e-8);
+            }
+        }
+
+        let first = &result.info.macrocycle_traces[0];
+        assert!(
+            !first.diis_applied,
+            "DIIS must not alter the first macrocycle"
+        );
+        assert!(
+            first.level_shift.is_none(),
+            "level shift is never applied on the first macrocycle"
+        );
+        let third = &result.info.macrocycle_traces[2];
+        assert!(
+            third.diis_applied,
+            "the third macrocycle is the first recovered Fock-DIIS cycle"
+        );
+
+        let alpha_electrons: f64 = third.occupations[0].sum();
+        let beta_electrons: f64 = third.occupations[1].sum();
+        assert_close(
+            "Fe3O4 traced spin occupation difference",
+            alpha_electrons - beta_electrons,
+            structure.num_unpaired as f64,
+            1.0e-12,
+        );
+        assert!(
+            max_abs_matrix_diff(&third.density[0], &third.density[1]) > 1.0e-8,
+            "Fe3O4 PBC spin trace should expose distinct alpha/beta densities"
+        );
     }
 }

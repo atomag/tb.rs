@@ -297,6 +297,30 @@ pub struct D4DebugState {
     pub chain_sigma: Array2<Real>,
 }
 
+/// Binary-audit source state for the g-xTB DFT-revD4 branch.
+///
+/// This object exposes the complete self-consistent two-body source path
+/// (charge-dependent reference weights, C6 matrix, pair kernel contraction,
+/// and atomic dispersion potential) and the non-self-consistent ATM addend.
+/// The dense D4S-rev g-xTB path has `ncoup = nat`, so the reference weights
+/// are indexed as `(reference, atom, coupled_atom)`.
+#[derive(Debug, Clone)]
+pub struct D4SRevSourceState {
+    pub q: Array1<Real>,
+    pub coordination_numbers: Array1<Real>,
+    pub gwvec: Array3<Real>,
+    pub gwdcn: Array3<Real>,
+    pub dgwdq: Array3<Real>,
+    pub c6: Array2<Real>,
+    pub dc6dcn: Array2<Real>,
+    pub dc6dq: Array2<Real>,
+    pub two_body_energy: Real,
+    pub atom_potential: Array1<Real>,
+    pub atm_energy: Real,
+    pub atm_atomwise_energy: Array1<Real>,
+    pub total_energy: Real,
+}
+
 impl DispersionCache {
     /// Create new empty dispersion cache
     pub fn new(natoms: usize) -> Self {
@@ -1510,6 +1534,141 @@ impl D4Dispersion {
     }
 
     /// Compute a debug snapshot for SCC D4 at an explicit atom-charge state.
+    /// Expose the full g-xTB DFT-revD4 source path for an explicit charge vector.
+    ///
+    /// The returned state is intentionally aligned with the closed-binary contract:
+    /// two-body DFT-revD4 is self-consistent and contributes an atom-resolved
+    /// scalar potential, while the ATM three-body term is evaluated at zero
+    /// charge and has no Fock/potential contribution.
+    pub fn d4srev_source_state_from_charge(
+        &self,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        q: &Array1<Real>,
+    ) -> Result<D4SRevSourceState> {
+        let nat = structure.natoms;
+        if q.len() != nat {
+            return Err(Error::InvalidInput(format!(
+                "D4S-rev explicit charge vector has length {}, expected {}",
+                q.len(),
+                nat
+            )));
+        }
+
+        self.update_with_cache(structure, cache)?;
+        let d4_cache = self.require_cache(cache)?;
+        let model = self.model.as_model();
+        let mref = model.get_max_ref();
+        let ncoup = model.ncoup();
+
+        let mut gwvec = Array3::zeros((mref, nat, ncoup));
+        let mut gwdcn = Array3::zeros((mref, nat, ncoup));
+        let mut dgwdq = Array3::zeros((mref, nat, ncoup));
+        model.weight_references(
+            structure,
+            &d4_cache.cn,
+            q.as_slice().unwrap_or(&[]),
+            &mut gwvec,
+            Some(&mut gwdcn),
+            Some(&mut dgwdq),
+        );
+
+        let mut c6 = Array2::zeros((nat, nat));
+        let mut dc6dcn = Array2::zeros((nat, nat));
+        let mut dc6dq = Array2::zeros((nat, nat));
+        model.get_atomic_c6(
+            structure,
+            &gwvec,
+            Some(&gwdcn),
+            Some(&dgwdq),
+            &mut c6,
+            Some(&mut dc6dcn),
+            Some(&mut dc6dq),
+        );
+
+        let mut two_body_energy = 0.0;
+        let mut atom_potential = Array1::zeros(nat);
+
+        if ncoup == 1 {
+            let element_indices = element_indices_for_model(structure, model);
+            let mut scratch = Array2::zeros((mref, nat));
+            let mut vvec = Array2::zeros((mref, nat));
+            if let Some(ref kernel) = d4_cache.disp_kernel {
+                apply_dispersion_kernel_factorized_into(
+                    model,
+                    &element_indices,
+                    kernel,
+                    gwvec.index_axis(Axis(2), 0),
+                    1.0,
+                    scratch.view_mut(),
+                    vvec.view_mut(),
+                );
+            } else if let Some(ref dispmat) = d4_cache.dispmat {
+                apply_dispmat_fortran(dispmat, gwvec.index_axis(Axis(2), 0), 1.0, vvec.view_mut());
+            } else {
+                return Err(Error::InvalidInput(
+                    "D4 source state requested before pair kernel construction".to_string(),
+                ));
+            }
+
+            for iat in 0..nat {
+                for iref in 0..mref {
+                    two_body_energy += 0.5 * vvec[[iref, iat]] * gwvec[[iref, iat, 0]];
+                    atom_potential[iat] += vvec[[iref, iat]] * dgwdq[[iref, iat, 0]];
+                }
+            }
+        } else {
+            let dispmat = d4_cache.dispmat.as_ref().ok_or_else(|| {
+                Error::InvalidInput(
+                    "D4S-rev dense dispersion matrix cache not available after update".to_string(),
+                )
+            })?;
+            let fallback_indices;
+            let element_indices = if d4_cache.element_indices.len() == nat {
+                d4_cache.element_indices.as_slice()
+            } else {
+                fallback_indices = self.get_element_indices(structure);
+                fallback_indices.as_slice()
+            };
+
+            for iat in 0..nat {
+                let izp = element_indices[iat];
+                for jat in 0..nat {
+                    let jzp = element_indices[jat];
+                    for iref in 0..model.get_ref_count(izp).min(mref) {
+                        for jref in 0..model.get_ref_count(jzp).min(mref) {
+                            let kernel = dispmat[[iref, iat, jref, jat]];
+                            let left = gwvec[[iref, iat, jat]];
+                            let right = gwvec[[jref, jat, iat]];
+                            two_body_energy += 0.5 * kernel * left * right;
+                            atom_potential[iat] += kernel * dgwdq[[iref, iat, jat]] * right;
+                        }
+                    }
+                }
+            }
+        }
+
+        let atm_atomwise_energy = self.compute_nonsc_energies(structure, d4_cache)?;
+        let atm_energy = atm_atomwise_energy.sum();
+        let total_energy = two_body_energy + atm_energy;
+
+        Ok(D4SRevSourceState {
+            q: q.clone(),
+            coordination_numbers: Array1::from_vec(d4_cache.cn.clone()),
+            gwvec,
+            gwdcn,
+            dgwdq,
+            c6,
+            dc6dcn,
+            dc6dq,
+            two_body_energy,
+            atom_potential,
+            atm_energy,
+            atm_atomwise_energy,
+            total_energy,
+        })
+    }
+
     pub fn debug_state_from_charge(
         &self,
         structure: &Structure,
@@ -3769,6 +3928,229 @@ mod tests {
             .unwrap();
 
         assert!((actual - 1.25 - expected).abs() < 1.0e-14);
+    }
+
+    fn charged_oxide_fragment_structure() -> Structure {
+        let elements = vec![
+            Element::Iron,
+            Element::Oxygen,
+            Element::Oxygen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+        ];
+        let positions = vec![
+            Point3::new(0.000, 0.000, 0.000),
+            Point3::new(1.720, 0.000, 0.000),
+            Point3::new(-1.420, 1.080, 0.120),
+            Point3::new(2.210, 0.790, -0.100),
+            Point3::new(-1.850, 1.810, 0.350),
+        ];
+        Structure::new(elements, positions).unwrap()
+    }
+
+    fn magnetite_fe3o4_d4_pbc_structure() -> Structure {
+        use mctc::io::{Lattice, PeriodicBoundary};
+        use nalgebra::Matrix3;
+
+        let a = 15.8;
+        let lattice = Lattice::new(Matrix3::new(a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a));
+        let mut structure = Structure::new(
+            vec![
+                Element::Iron,
+                Element::Iron,
+                Element::Iron,
+                Element::Oxygen,
+                Element::Oxygen,
+                Element::Oxygen,
+                Element::Oxygen,
+            ],
+            vec![
+                Point3::new(0.000 * a, 0.000 * a, 0.000 * a),
+                Point3::new(0.500 * a, 0.500 * a, 0.500 * a),
+                Point3::new(0.250 * a, 0.250 * a, 0.250 * a),
+                Point3::new(0.125 * a, 0.125 * a, 0.375 * a),
+                Point3::new(0.375 * a, 0.875 * a, 0.125 * a),
+                Point3::new(0.875 * a, 0.375 * a, 0.875 * a),
+                Point3::new(0.625 * a, 0.625 * a, 0.625 * a),
+            ],
+        )
+        .unwrap()
+        .with_lattice(lattice, PeriodicBoundary::Bulk);
+        structure.num_unpaired = 4;
+        structure
+    }
+
+    #[test]
+    fn test_gxtb_d4srev_source_reassembles_pair_potential_and_atm() {
+        use crate::wavefunction::Wavefunction;
+
+        let structure = charged_oxide_fragment_structure();
+        let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
+        let q = Array1::from_vec(vec![0.72, -0.43, -0.36, 0.05, 0.02]);
+
+        let mut source_cache = ContainerCache::new();
+        let source = d4
+            .d4srev_source_state_from_charge(&structure, &mut source_cache, &q)
+            .unwrap();
+
+        assert_eq!(
+            source.gwvec.shape(),
+            &[d4.get_max_ref(), structure.natoms, structure.natoms]
+        );
+        assert_eq!(source.dgwdq.shape(), source.gwvec.shape());
+        assert_eq!(source.c6.shape(), &[structure.natoms, structure.natoms]);
+        assert!(source.two_body_energy.is_finite());
+        assert!(source.atm_energy.is_finite());
+        assert!(source
+            .atom_potential
+            .iter()
+            .any(|value| value.abs() > 1.0e-14));
+        assert!((source.total_energy - source.two_body_energy - source.atm_energy).abs() < 1.0e-14);
+
+        let ctx = Context::default();
+        let mut wf = Wavefunction::default();
+        wf.qat = vec![q.clone()];
+
+        let mut pair_cache = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut pair_cache).unwrap();
+        let pair_energy = d4
+            .get_energy(&ctx, &structure, &mut pair_cache, &wf)
+            .unwrap();
+        assert!(
+            (pair_energy - source.two_body_energy).abs() < 2.0e-12,
+            "D4S-rev source two-body energy does not reassemble get_energy: source={:.16e} get_energy={:.16e}",
+            source.two_body_energy,
+            pair_energy
+        );
+
+        let mut pot_cache = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut pot_cache).unwrap();
+        let potential = d4
+            .get_potential(&ctx, &structure, &mut pot_cache, &wf)
+            .unwrap();
+        for iat in 0..structure.natoms {
+            assert!(
+                (potential[iat] - source.atom_potential[iat]).abs() < 2.0e-12,
+                "D4S-rev atom potential mismatch at atom {iat}: source={:.16e} trait={:.16e}",
+                source.atom_potential[iat],
+                potential[iat]
+            );
+        }
+
+        let mut atm_cache = ContainerCache::new();
+        let atm = d4
+            .get_engrad_nonsc(&ctx, &structure, &mut atm_cache)
+            .unwrap();
+        assert!(
+            (atm - source.atm_energy).abs() < 2.0e-12,
+            "D4S-rev ATM source does not match nonsc energy: source={:.16e} nonsc={:.16e}",
+            source.atm_energy,
+            atm
+        );
+    }
+
+    #[test]
+    fn test_gxtb_d4srev_potential_is_charge_derivative_of_two_body_energy() {
+        let structure = charged_oxide_fragment_structure();
+        let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
+        let q = Array1::from_vec(vec![0.62, -0.39, -0.32, 0.07, 0.02]);
+
+        let mut cache = ContainerCache::new();
+        let source = d4
+            .d4srev_source_state_from_charge(&structure, &mut cache, &q)
+            .unwrap();
+
+        let eps = 1.0e-6;
+        for iat in 0..structure.natoms {
+            let mut qp = q.clone();
+            qp[iat] += eps;
+            let mut qm = q.clone();
+            qm[iat] -= eps;
+
+            let mut cache_p = ContainerCache::new();
+            let eplus = d4
+                .d4srev_source_state_from_charge(&structure, &mut cache_p, &qp)
+                .unwrap()
+                .two_body_energy;
+            let mut cache_m = ContainerCache::new();
+            let eminus = d4
+                .d4srev_source_state_from_charge(&structure, &mut cache_m, &qm)
+                .unwrap()
+                .two_body_energy;
+
+            let numerical = (eplus - eminus) / (2.0 * eps);
+            assert!(
+                (numerical - source.atom_potential[iat]).abs() < 2.0e-7,
+                "D4S-rev potential is not the pair-energy charge derivative at atom {iat}: numerical={numerical:.16e} analytic={:.16e}",
+                source.atom_potential[iat]
+            );
+        }
+    }
+
+    #[test]
+    fn test_gxtb_d4srev_atm_is_charge_independent_but_pair_path_is_not() {
+        let structure = charged_oxide_fragment_structure();
+        let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
+        let q1 = Array1::from_vec(vec![0.55, -0.31, -0.27, 0.02, 0.01]);
+        let q2 = Array1::from_vec(vec![0.20, -0.08, -0.05, -0.02, -0.05]);
+
+        let mut cache1 = ContainerCache::new();
+        let state1 = d4
+            .d4srev_source_state_from_charge(&structure, &mut cache1, &q1)
+            .unwrap();
+        let mut cache2 = ContainerCache::new();
+        let state2 = d4
+            .d4srev_source_state_from_charge(&structure, &mut cache2, &q2)
+            .unwrap();
+
+        assert!(
+            (state1.atm_energy - state2.atm_energy).abs() < 1.0e-14,
+            "D4S-rev ATM branch is binary non-self-consistent and must not depend on q"
+        );
+        assert!(
+            (state1.two_body_energy - state2.two_body_energy).abs() > 1.0e-10,
+            "D4S-rev two-body branch should expose charge-dependent dynamic polarizabilities"
+        );
+        assert!(
+            state1.atm_energy.abs() > 1.0e-12,
+            "oxide fragment should exercise the nonzero ATM branch"
+        );
+    }
+
+    #[test]
+    fn test_gxtb_d4srev_fe3o4_pbc_exercises_periodic_source_path() {
+        use mctc::io::PeriodicBoundary;
+
+        let pbc = magnetite_fe3o4_d4_pbc_structure();
+        let mut central = pbc.clone();
+        central.periodic = PeriodicBoundary::None;
+        central.lattice = None;
+
+        let q = Array1::from_vec(vec![0.62, 0.44, 0.51, -0.40, -0.31, -0.46, -0.40]);
+
+        let d4_pbc = D4Dispersion::from_gxtb_binary_wired(&pbc);
+        let mut pbc_cache = ContainerCache::new();
+        let pbc_state = d4_pbc
+            .d4srev_source_state_from_charge(&pbc, &mut pbc_cache, &q)
+            .unwrap();
+
+        let d4_central = D4Dispersion::from_gxtb_binary_wired(&central);
+        let mut central_cache = ContainerCache::new();
+        let central_state = d4_central
+            .d4srev_source_state_from_charge(&central, &mut central_cache, &q)
+            .unwrap();
+
+        assert_eq!(pbc_state.gwvec.shape()[2], pbc.natoms);
+        assert!(pbc_state.two_body_energy.is_finite());
+        assert!(pbc_state.atm_energy.is_finite());
+        assert!(
+            (pbc_state.two_body_energy - central_state.two_body_energy).abs() > 1.0e-10,
+            "Fe3O4 PBC D4S-rev pair source should not collapse to a central-image shortcut"
+        );
+        assert!(
+            (pbc_state.atm_energy - central_state.atm_energy).abs() > 1.0e-12,
+            "Fe3O4 PBC D4S-rev ATM source should include periodic image triples"
+        );
     }
 }
 

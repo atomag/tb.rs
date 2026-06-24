@@ -62,6 +62,8 @@ pub struct ScfSettings {
     pub build_xmat: bool,
     /// Whether to collect SCF diagnostic information such as dipole history.
     pub collect_info: bool,
+    /// Whether to collect full dry SCF macrocycle trace snapshots.
+    pub collect_macrocycle_traces: bool,
     /// Optional in-memory restart wavefunction for SCF warm-starts.
     pub restart_wfn: Option<Wavefunction>,
     /// Optional Cartesian electric field in atomic units.
@@ -125,6 +127,7 @@ impl Default for ScfSettings {
             eigensolver: ScfEigensolver::default(),
             build_xmat: false,
             collect_info: true,
+            collect_macrocycle_traces: false,
             restart_wfn: None,
             external_electric_field: None,
             symmetrize_blocks: false,

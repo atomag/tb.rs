@@ -372,6 +372,212 @@ impl GxtbMfxOfxDenseFock {
             &GXTB_INACTIVE_EXCHANGE_TERMS
         }
     }
+
+    /// Evaluate the recovered exchange source generator for explicit density channels.
+    ///
+    /// The returned object is the binary handoff shape used by the SCF caller:
+    /// a shell-potential channel `vsh_exchange` and a dense AO-cache channel
+    /// `kao_exchange`.  The MFX and OFX paper/table paths produce the dense
+    /// AO source directly; therefore the scalar shell source is exactly zero
+    /// for this branch.  A non-zero `vsh_exchange` would belong to a separate
+    /// shell-potential exchange branch, not to SI Secs. 1.15-1.16 MFX/OFX.
+    pub fn source_generator_for_density(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: &Array2<Real>,
+        density: &[Array2<Real>],
+        nspin: usize,
+    ) -> Result<GxtbExchangeSourceGeneratorOutput> {
+        if self.term_weights.recovered_kfock_hadamard != 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB exchange source generator currently exposes the MFX/OFX table branch; recovered get_kfock Hadamard scale {} needs its own alias-closure source producer",
+                self.term_weights.recovered_kfock_hadamard
+            )));
+        }
+        gxtb_exchange_source_generator_from_ao_tables(
+            structure,
+            basis,
+            overlap,
+            density,
+            nspin,
+            self.mfx.gamma(),
+            self.ofx.lambda(),
+            self.term_weights,
+        )
+    }
+}
+
+/// Explicit recovered source-generator output for g-xTB exchange.
+///
+/// `vsh_exchange` is the shell-potential source later converted to an AO scalar
+/// Fock shift by `-1/2 S_mu,nu (vsh_sh(mu)+vsh_sh(nu))`.  `kao_exchange` is the
+/// dense AO exchange cache added directly to the Hamiltonian.  For the verified
+/// SI Secs. 1.15-1.16 branch, all active exchange source is dense AO exchange.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbExchangeSourceGeneratorOutput {
+    pub vsh_exchange: Array2<Real>,
+    pub kao_exchange: Vec<Array2<Real>>,
+    pub mfx_assemblies: Vec<GxtbMfxEq153DenseAssembly>,
+    pub ofx_dual_density: Vec<Array2<Real>>,
+    pub ofx_assemblies: Vec<GxtbOfxEq159FockAssembly>,
+}
+
+/// Build the exchange source generator from recovered g-xTB MFX/OFX tables.
+pub fn gxtb_exchange_source_generator_from_gxtb_tables(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: &Array2<Real>,
+    density: &[Array2<Real>],
+    nspin: usize,
+) -> Result<GxtbExchangeSourceGeneratorOutput> {
+    let mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
+    let ofx = GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
+    gxtb_exchange_source_generator_from_ao_tables(
+        structure,
+        basis,
+        overlap,
+        density,
+        nspin,
+        mfx.gamma(),
+        ofx.lambda(),
+        GxtbExchangeTermWeights::binary_parity_defaults(),
+    )
+}
+
+/// Build the exchange source generator from explicit AO-expanded MFX/OFX tables.
+pub fn gxtb_exchange_source_generator_from_ao_tables(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: &Array2<Real>,
+    density: &[Array2<Real>],
+    nspin: usize,
+    gamma: ArrayView2<'_, Real>,
+    lambda: ArrayView2<'_, Real>,
+    term_weights: GxtbExchangeTermWeights,
+) -> Result<GxtbExchangeSourceGeneratorOutput> {
+    term_weights.validate(term_weights.recovered_kfock_hadamard != 0.0)?;
+    if term_weights.recovered_kfock_hadamard != 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB exchange source generator does not yet expose recovered get_kfock Hadamard source fields at non-zero scale {}",
+            term_weights.recovered_kfock_hadamard
+        )));
+    }
+    let nao = basis.nao();
+    if structure.natoms != basis.nsh_at.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB exchange source generator structure/basis atom count mismatch: {} atoms, {} basis atom shell counts",
+            structure.natoms,
+            basis.nsh_at.len()
+        )));
+    }
+    if nspin > density.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB exchange source generator requested {nspin} spin channels but only {} density matrices were supplied",
+            density.len()
+        )));
+    }
+    if overlap.dim() != (nao, nao) || gamma.dim() != (nao, nao) || lambda.dim() != (nao, nao) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB exchange source generator needs overlap/gamma/lambda shapes ({nao},{nao}), got {:?}, {:?}, {:?}",
+            overlap.dim(),
+            gamma.dim(),
+            lambda.dim()
+        )));
+    }
+
+    let mut kao_exchange = Vec::with_capacity(nspin);
+    let mut mfx_assemblies = Vec::with_capacity(nspin);
+    let mut ofx_dual_density_sources = Vec::with_capacity(nspin);
+    let mut ofx_assemblies = Vec::with_capacity(nspin);
+
+    for spin in 0..nspin {
+        if density[spin].dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB exchange source generator density channel {spin} shape {:?} does not match ({nao},{nao})",
+                density[spin].dim()
+            )));
+        }
+        let mfx =
+            mfx_fock_matrix_eq153_assembly(overlap.view(), density[spin].view(), gamma)?;
+        let dual_density = ofx_dual_density(overlap.view(), density[spin].view())?;
+        let ofx =
+            ofx_fock_matrix_eq159_assembly(basis, overlap.view(), dual_density.view(), lambda)?;
+
+        let mut kao =
+            mfx.fock.mapv(|value| term_weights.mfx * value);
+        kao += &ofx.fock.mapv(|value| term_weights.ofx * value);
+
+        mfx_assemblies.push(mfx);
+        ofx_dual_density_sources.push(dual_density);
+        ofx_assemblies.push(ofx);
+        kao_exchange.push(kao);
+    }
+
+    Ok(GxtbExchangeSourceGeneratorOutput {
+        vsh_exchange: Array2::zeros((basis.nsh, nspin)),
+        kao_exchange,
+        mfx_assemblies,
+        ofx_dual_density: ofx_dual_density_sources,
+        ofx_assemblies,
+    })
+}
+
+/// Apply recovered exchange sources to AO Fock matrices.
+///
+/// This mirrors the binary output-boundary semantics: the shell scalar source
+/// contributes through the usual potential path with a minus sign, while the
+/// dense AO cache is added directly.
+pub fn gxtb_apply_exchange_sources_to_fock(
+    basis: &BasisSet,
+    overlap: &Array2<Real>,
+    sources: &GxtbExchangeSourceGeneratorOutput,
+    fock: &mut [Array2<Real>],
+    nspin: usize,
+) -> Result<()> {
+    let nao = basis.nao();
+    if nspin > fock.len() || nspin > sources.kao_exchange.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB exchange source application requested {nspin} spin channels but has {} Fock and {} K_AO channels",
+            fock.len(),
+            sources.kao_exchange.len()
+        )));
+    }
+    if overlap.dim() != (nao, nao) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB exchange source application overlap shape {:?} does not match ({nao},{nao})",
+            overlap.dim()
+        )));
+    }
+    if sources.vsh_exchange.dim() != (basis.nsh, nspin) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB exchange source application vsh shape {:?} does not match ({},{nspin})",
+            sources.vsh_exchange.dim(),
+            basis.nsh
+        )));
+    }
+
+    for spin in 0..nspin {
+        if fock[spin].dim() != (nao, nao) || sources.kao_exchange[spin].dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB exchange source application channel {spin} needs Fock/K_AO shape ({nao},{nao}), got {:?} and {:?}",
+                fock[spin].dim(),
+                sources.kao_exchange[spin].dim()
+            )));
+        }
+        fock[spin] += &sources.kao_exchange[spin];
+        for mu in 0..nao {
+            let sh_mu = basis.ao2sh[mu];
+            for nu in 0..nao {
+                let sh_nu = basis.ao2sh[nu];
+                fock[spin][[mu, nu]] -= 0.5
+                    * overlap[[mu, nu]]
+                    * (sources.vsh_exchange[[sh_mu, spin]]
+                        + sources.vsh_exchange[[sh_nu, spin]]);
+            }
+        }
+    }
+    Ok(())
 }
 
 impl DenseFockContribution for GxtbMfxOfxDenseFock {

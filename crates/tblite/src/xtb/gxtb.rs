@@ -955,6 +955,33 @@ pub struct GxtbPreparedPreScfComponents {
     pub repulsion_energy: Real,
 }
 
+/// Recovered q-vSZP/H0 source-generator boundary.
+///
+/// This diagnostic object keeps the pre-SCF q-vSZP descriptors and the EHT/H0
+/// matrix source together.  The binary-relevant split is:
+///
+/// - normal q-vSZP effective charges and basis for ordinary q-vSZP consumers;
+/// - H0-scaled q-vSZP effective charges and basis for the EHT/H0 producer;
+/// - CN-shifted shell self-energies for SI Sec. 1.7 Eq. 65;
+/// - the final one-electron matrix assembled as `H_EHT + H_ACP`.
+#[derive(Debug, Clone)]
+pub struct GxtbQvszpH0GeneratorOutput {
+    /// Solved EEQBC charge state plus q-vSZP/internal/D4 coordination channels.
+    pub state: GxtbPreScfState,
+    /// Normal source-backed q-vSZP AO basis.
+    pub qvszp_basis: BasisSet,
+    /// H0-adapted q-vSZP AO basis used by the recovered EHT/H0 generator.
+    pub h0_basis: BasisSet,
+    /// Normal descriptor q-vSZP basis used by the recovered ACP source path.
+    pub acp_basis: BasisSet,
+    /// H0-basis overlap, dipole and quadrupole integral bundle.
+    pub integrals: HamiltonianIntegrals,
+    /// CN-shifted shell energies `h_l - k_l^CN CN_A` used by H0 assembly.
+    pub h0_shell_selfenergy: Vec<Real>,
+    /// Recovered one-electron output boundary.
+    pub one_electron: GxtbOneElectronHamiltonian,
+}
+
 /// Named finite g-xTB classical energy subtotal.
 ///
 /// Main-text Eq. 13 / SI Eq. 15 separates the frozen atomic increment and
@@ -1196,6 +1223,62 @@ impl GxtbModel {
             total_charge,
             translations.view(),
         )
+    }
+
+    /// Recover the q-vSZP/H0 source generator with production defaults.
+    ///
+    /// This wraps the binary-relevant pre-SCF dependency graph into one explicit
+    /// object: EEQBC charges, separate q-vSZP/internal CN channels, normal and
+    /// H0-scaled effective charges, H0-adapted q-vSZP basis construction, the
+    /// CN-shifted shell energies, and the `H_EHT + H_ACP` AO matrix boundary.
+    pub fn qvszp_h0_source_generator_with_gxtb_defaults(
+        &self,
+        structure: &Structure,
+        total_charge: Real,
+    ) -> Result<GxtbQvszpH0GeneratorOutput> {
+        let translations = if structure.periodic == PeriodicBoundary::None {
+            Array2::zeros((1, 3))
+        } else {
+            gxtb_lattice_translations(structure, D4S_REV_CN_CUTOFF)?
+        };
+        self.qvszp_h0_source_generator_with_explicit_translations(
+            structure,
+            total_charge,
+            translations.view(),
+        )
+    }
+
+    /// Recover the q-vSZP/H0 source generator for a caller-supplied image set.
+    pub fn qvszp_h0_source_generator_with_explicit_translations(
+        &self,
+        structure: &Structure,
+        total_charge: Real,
+        translations: ArrayView2<'_, Real>,
+    ) -> Result<GxtbQvszpH0GeneratorOutput> {
+        let prepared = self.prepare_pre_scf_components_with_explicit_translations(
+            structure,
+            total_charge,
+            translations,
+        )?;
+        let qvszp_basis =
+            self.qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &prepared.state)?;
+        let h0 = CoreHamiltonian::new_gxtb(structure, &prepared.h0_basis)?;
+        let h0_shell_selfenergy = gxtb_h0_shell_selfenergy_from_internal_cn(
+            &h0,
+            &prepared.h0_basis,
+            structure,
+            &prepared.state,
+        )?;
+
+        Ok(GxtbQvszpH0GeneratorOutput {
+            state: prepared.state,
+            qvszp_basis,
+            h0_basis: prepared.h0_basis,
+            acp_basis: prepared.acp_basis,
+            integrals: prepared.integrals,
+            h0_shell_selfenergy,
+            one_electron: prepared.one_electron,
+        })
     }
 
     /// Prepare g-xTB pre-SCF components for a caller-supplied image set.
@@ -2062,6 +2145,10 @@ impl GxtbModel {
     }
 
     /// Build the g-xTB ACP matrix using a caller-supplied periodic image set.
+    ///
+    /// This public binary-facing route keeps finite molecules on the SI Eq. 78c
+    /// source product and gates periodic ACP to zero where the recovered xTB
+    /// `--gxtb` binary does so.
     pub fn acp_hamiltonian_from_pre_scf_state_with_translations(
         &self,
         structure: &Structure,
@@ -2074,15 +2161,15 @@ impl GxtbModel {
             basis,
             state,
             translations,
-            GxtbPbcAcpContraction::SumOverlapThenContract,
+            GxtbPbcAcpContraction::binary_for_structure(structure),
         )
     }
 
     /// Build the g-xTB ACP matrix using an explicit PBC contraction policy.
     ///
-    /// Use `Binary3dStubZero` only for xtb-binary parity recovery.  The default
-    /// theory path remains `SumOverlapThenContract`, which is the direct
-    /// Gamma-point extension of the SI Eq. 78c auxiliary-overlap product.
+    /// Use `Binary3dStubZero` only for xtb-binary parity recovery. The explicit
+    /// `SumOverlapThenContract` policy remains the paper-aligned Gamma-point
+    /// extension of the SI Eq. 78c auxiliary-overlap product.
     pub fn acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
         &self,
         structure: &Structure,
@@ -2150,6 +2237,11 @@ impl GxtbModel {
 
     /// Build `H_EHT + H_ACP` with separate binary-observed AO bases and
     /// caller-supplied periodic images.
+
+    /// The default ACP contraction is binary-facing: finite systems use the
+    /// finite ACP projector generator, while periodic systems use the recovered
+    /// zero ACP gate. Use the `_and_acp_contraction` variant to request a
+    /// paper/Gamma lattice contraction explicitly.
     pub fn one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
         &self,
         structure: &Structure,
@@ -2167,7 +2259,7 @@ impl GxtbModel {
                 acp_basis,
                 state,
                 translations,
-                GxtbPbcAcpContraction::SumOverlapThenContract,
+                GxtbPbcAcpContraction::binary_for_structure(structure),
             )
     }
 
@@ -3723,6 +3815,127 @@ mod tests {
     }
 
     #[test]
+    fn qvszp_h0_source_generator_reassembles_finite_water_boundary() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+
+        let recovered = model
+            .qvszp_h0_source_generator_with_gxtb_defaults(&structure, 0.0)
+            .expect("recover finite q-vSZP/H0 source generator");
+        let prepared = model
+            .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .expect("prepare finite pre-SCF reference path");
+
+        assert_eq!(
+            recovered.state.atomic_numbers(),
+            prepared.state.atomic_numbers()
+        );
+        assert_eq!(
+            recovered.state.qvszp_effective_charges(),
+            prepared.state.qvszp_effective_charges()
+        );
+        assert_eq!(
+            recovered.state.h0_qvszp_effective_charges(),
+            prepared.state.h0_qvszp_effective_charges()
+        );
+        assert_eq!(recovered.qvszp_basis.nao(), recovered.h0_basis.nao());
+        assert_eq!(
+            recovered.h0_basis.nao(),
+            recovered.one_electron.hamiltonian.nrows()
+        );
+        assert_eq!(
+            recovered.h0_shell_selfenergy.len(),
+            recovered.h0_basis.nsh,
+            "CN-shifted H0 shell energies must be shell-resolved"
+        );
+
+        let qeff_delta = recovered
+            .state
+            .qvszp_effective_charges()
+            .iter()
+            .zip(recovered.state.h0_qvszp_effective_charges().iter())
+            .map(|(normal, h0)| (normal - h0).abs())
+            .sum::<Real>();
+        assert!(
+            qeff_delta > 1.0e-6,
+            "H0 q-vSZP parameter scaling must produce a distinct qeff channel"
+        );
+
+        let recomposed = &recovered.one_electron.h_eht + &recovered.one_electron.h_acp;
+        assert!(
+            matrix_frobenius_diff(recomposed.view(), recovered.one_electron.hamiltonian.view())
+                < 1.0e-14,
+            "one-electron boundary must be H_EHT + H_ACP"
+        );
+        assert!(
+            matrix_frobenius_diff(
+                recovered.one_electron.h_eht.view(),
+                prepared.one_electron.h_eht.view()
+            ) < 1.0e-14,
+            "recovered H0 generator must match prepared finite H_EHT"
+        );
+        assert_symmetric_matrix(recovered.one_electron.h_eht.view(), 1.0e-12);
+    }
+
+    #[test]
+    fn qvszp_h0_source_generator_exercises_fe3o4_pbc_spin_boundary() {
+        let structure = magnetite_fe3o4_pbc_structure();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let recovered = model
+            .qvszp_h0_source_generator_with_gxtb_defaults(&structure, 0.0)
+            .expect("recover Fe3O4 PBC q-vSZP/H0 source generator");
+        let central = model
+            .qvszp_h0_source_generator_with_explicit_translations(
+                &structure,
+                0.0,
+                array![[0.0, 0.0, 0.0]].view(),
+            )
+            .expect("recover central-image Fe3O4 q-vSZP/H0 source generator");
+
+        assert_eq!(structure.num_unpaired, 4);
+        assert!(
+            recovered.state.translations().nrows() > 1,
+            "Fe3O4 PBC generator must carry explicit image translations"
+        );
+        assert!(recovered
+            .state
+            .qvszp_effective_charges()
+            .iter()
+            .all(|value| value.is_finite()));
+        assert!(recovered
+            .state
+            .h0_qvszp_effective_charges()
+            .iter()
+            .all(|value| value.is_finite()));
+        assert!(recovered
+            .h0_shell_selfenergy
+            .iter()
+            .all(|value| value.is_finite()));
+        assert_eq!(
+            recovered.h0_basis.nao(),
+            recovered.one_electron.h_eht.nrows()
+        );
+        assert_symmetric_matrix(recovered.one_electron.h_eht.view(), 1.0e-10);
+
+        let pbc_h0_delta = matrix_frobenius_diff(
+            recovered.one_electron.h_eht.view(),
+            central.one_electron.h_eht.view(),
+        );
+        assert!(
+            pbc_h0_delta > 1.0e-8,
+            "Fe3O4 periodic q-vSZP/H0 source must differ from the central-image H0 path"
+        );
+    }
+
+    #[test]
     fn one_electron_eht_acp_uses_explicit_pbc_images_for_fe3o4() {
         let structure = magnetite_fe3o4_pbc_structure();
         let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
@@ -3738,50 +3951,70 @@ mod tests {
             )
             .expect("prepare PBC state and one-electron bundle");
 
+        let paper_periodic_one = model
+            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction(
+                &structure,
+                &prepared.h0_basis,
+                prepared.integrals.clone(),
+                &prepared.acp_basis,
+                &prepared.state,
+                translations.view(),
+                GxtbPbcAcpContraction::SumOverlapThenContract,
+            )
+            .expect("build paper-periodic one-electron bundle from same PBC state");
         let central_one = model
-            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
+            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction(
                 &structure,
                 &prepared.h0_basis,
                 prepared.integrals.clone(),
                 &prepared.acp_basis,
                 &prepared.state,
                 central.view(),
+                GxtbPbcAcpContraction::SumOverlapThenContract,
             )
-            .expect("build central-image one-electron bundle from same PBC state");
+            .expect("build paper-central one-electron bundle from same PBC state");
 
         let acp_central_direct = model
-            .acp_hamiltonian_from_pre_scf_state_with_translations(
+            .acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
                 &structure,
                 &prepared.acp_basis,
                 &prepared.state,
                 central.view(),
+                GxtbPbcAcpContraction::SumOverlapThenContract,
             )
-            .expect("build central ACP directly");
+            .expect("build paper-central ACP directly");
         let acp_legacy = model
             .acp_hamiltonian_from_pre_scf_state(&structure, &prepared.acp_basis, &prepared.state)
             .expect("build legacy finite-cell ACP");
         assert!(
             matrix_frobenius_diff(acp_central_direct.view(), acp_legacy.view()) < 1.0e-12,
-            "zero-translation ACP must replay the finite-cell overlap-product producer"
+            "explicit zero-translation paper ACP must replay the finite-cell overlap-product producer"
+        );
+        assert!(
+            prepared
+                .one_electron
+                .h_acp
+                .iter()
+                .all(|value| *value == 0.0),
+            "binary-facing PBC ACP default must remain the recovered zero gate"
         );
 
         let eht_delta =
-            matrix_frobenius_diff(prepared.one_electron.h_eht.view(), central_one.h_eht.view());
+            matrix_frobenius_diff(paper_periodic_one.h_eht.view(), central_one.h_eht.view());
         let acp_delta =
-            matrix_frobenius_diff(prepared.one_electron.h_acp.view(), central_one.h_acp.view());
+            matrix_frobenius_diff(paper_periodic_one.h_acp.view(), central_one.h_acp.view());
         assert!(
             eht_delta > 1.0e-8,
             "periodic EHT image producer should modify Fe3O4 H_EHT; delta={eht_delta:e}"
         );
         assert!(
             acp_delta > 1.0e-8,
-            "periodic ACP image producer should modify Fe3O4 H_ACP; delta={acp_delta:e}"
+            "paper-periodic ACP image producer should modify Fe3O4 H_ACP; delta={acp_delta:e}"
         );
 
-        assert_symmetric_matrix(prepared.one_electron.h_eht.view(), 1.0e-10);
-        assert_symmetric_matrix(prepared.one_electron.h_acp.view(), 1.0e-10);
-        assert!(prepared
-            .one_electron
+        assert_symmetric_matrix(paper_periodic_one.h_eht.view(), 1.0e-10);
+        assert_symmetric_matrix(paper_periodic_one.h_acp.view(), 1.0e-10);
+        assert!(paper_periodic_one
             .hamiltonian
             .iter()
             .all(|value| value.is_finite()));

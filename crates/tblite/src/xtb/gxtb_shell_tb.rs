@@ -137,6 +137,25 @@ pub struct GxtbShellTbEnergy {
     pub total: Real,
 }
 
+/// Explicit first-order shell-TB source and AO Fock contribution.
+///
+/// The first-order term is naturally generated as atom and shell scalar
+/// potentials.  This recovered boundary prepares those potentials exactly as
+/// the Fock add does: atom potentials are spread to shells, shells to AOs, and
+/// the AO contribution is
+/// `F_mu,nu = -1/2 S_mu,nu (V_mu + V_nu)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbFirstOrderFockContribution {
+    pub onsite_energy: Real,
+    pub offsite_energy: Real,
+    pub total_energy: Real,
+    pub atom_potential: Array1<Real>,
+    pub shell_potential: Array1<Real>,
+    pub prepared_shell_potential: Array1<Real>,
+    pub ao_potential: Array1<Real>,
+    pub fock: Array2<Real>,
+}
+
 /// Runtime shell-TB state for the g-xTB SCC loop.
 ///
 /// This is the first SCF-facing layer above the table-backed TB models: TB1
@@ -666,6 +685,173 @@ impl GxtbFirstOrderShellTb {
         }
         Ok(shell_charges.dot(&offsite_potential))
     }
+
+    /// Build the finite first-order shell-resolved Fock contribution from a
+    /// shell interaction kernel.
+    ///
+    /// This is the standalone implementation of SI Eqs. 83, 86, and 89 at the
+    /// AO matrix boundary. `kernel` is the shell-shell second-order interaction
+    /// matrix used by the fixed-reference offsite part.
+    pub fn fock_contribution_from_kernel(
+        &self,
+        basis: &BasisSet,
+        structure: &Structure,
+        overlap: ArrayView2<'_, Real>,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+        kernel: &Array2<Real>,
+    ) -> Result<GxtbFirstOrderFockContribution> {
+        let offsite = self.offsite_potential_from_kernel(basis, kernel)?;
+        self.fock_contribution_from_offsite_potential(
+            basis,
+            structure,
+            overlap,
+            atomic_charges,
+            shell_charges,
+            offsite.view(),
+        )
+    }
+
+    /// Build the periodic first-order shell-resolved Fock contribution.
+    ///
+    /// The offsite fixed-reference contraction uses the full periodic shell
+    /// kernel and subtracts only the central same-atom block, matching the
+    /// recovered binary treatment of the first-order source under PBC.
+    pub fn fock_contribution_from_periodic_kernel(
+        &self,
+        basis: &BasisSet,
+        structure: &Structure,
+        overlap: ArrayView2<'_, Real>,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+        kernel: &Array2<Real>,
+        central_onsite_kernel: &Array2<Real>,
+    ) -> Result<GxtbFirstOrderFockContribution> {
+        let offsite =
+            self.offsite_potential_from_periodic_kernel(basis, kernel, central_onsite_kernel)?;
+        self.fock_contribution_from_offsite_potential(
+            basis,
+            structure,
+            overlap,
+            atomic_charges,
+            shell_charges,
+            offsite.view(),
+        )
+    }
+
+    fn fock_contribution_from_offsite_potential(
+        &self,
+        basis: &BasisSet,
+        structure: &Structure,
+        overlap: ArrayView2<'_, Real>,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+        offsite_potential: ArrayView1<'_, Real>,
+    ) -> Result<GxtbFirstOrderFockContribution> {
+        validate_tb1_charge_inputs(self, basis, atomic_charges, shell_charges)?;
+        validate_tb1_fock_inputs(basis, structure, overlap)?;
+        if offsite_potential.len() != basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB TB1 offsite potential needs {} entries, got {}",
+                basis.nsh,
+                offsite_potential.len()
+            )));
+        }
+
+        let onsite_energy = self.onsite_energy(basis, atomic_charges, shell_charges)?;
+        let offsite_energy =
+            self.offsite_energy_from_potential(shell_charges, offsite_potential)?;
+        let mut atom_potential = Array1::zeros(structure.natoms);
+        let mut shell_potential = Array1::zeros(basis.nsh);
+        self.accumulate_onsite_potential_into(
+            basis,
+            atomic_charges,
+            shell_charges,
+            atom_potential.view_mut(),
+            shell_potential.view_mut(),
+        )?;
+        for ish in 0..basis.nsh {
+            shell_potential[ish] += offsite_potential[ish];
+        }
+
+        let (prepared_shell_potential, ao_potential, fock) =
+            gxtb_atom_shell_overlap_potential_to_fock(
+                structure,
+                basis,
+                overlap,
+                atom_potential.view(),
+                shell_potential.view(),
+            )?;
+
+        Ok(GxtbFirstOrderFockContribution {
+            onsite_energy,
+            offsite_energy,
+            total_energy: onsite_energy + offsite_energy,
+            atom_potential,
+            shell_potential,
+            prepared_shell_potential,
+            ao_potential,
+            fock,
+        })
+    }
+}
+
+/// Convert recovered atom/shell scalar potentials to an AO Fock matrix.
+///
+/// This is the overlap-only Fock insertion used for scalar shell/atom TB
+/// potentials after the atom channel has been spread to shells.
+pub fn gxtb_atom_shell_overlap_potential_to_fock(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    atom_potential: ArrayView1<'_, Real>,
+    shell_potential: ArrayView1<'_, Real>,
+) -> Result<(Array1<Real>, Array1<Real>, Array2<Real>)> {
+    validate_tb1_fock_inputs(basis, structure, overlap)?;
+    if atom_potential.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB scalar Fock atom potential needs {} entries, got {}",
+            structure.natoms,
+            atom_potential.len()
+        )));
+    }
+    if shell_potential.len() != basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB scalar Fock shell potential needs {} entries, got {}",
+            basis.nsh,
+            shell_potential.len()
+        )));
+    }
+    if !atom_potential.iter().all(|value| value.is_finite())
+        || !shell_potential.iter().all(|value| value.is_finite())
+    {
+        return Err(Error::InvalidInput(
+            "g-xTB scalar Fock potentials contain non-finite values".to_string(),
+        ));
+    }
+
+    let mut prepared_shell = shell_potential.to_owned();
+    for ish in 0..basis.nsh {
+        prepared_shell[ish] += atom_potential[basis.sh2at[ish]];
+    }
+
+    let mut ao_potential = Array1::zeros(basis.nao);
+    for ish in 0..basis.nsh {
+        let start = basis.iao_sh[ish];
+        let nbf = basis.nao_sh[ish];
+        for local in 0..nbf {
+            ao_potential[start + local] = prepared_shell[ish];
+        }
+    }
+
+    let mut fock = Array2::zeros((basis.nao, basis.nao));
+    for mu in 0..basis.nao {
+        for nu in 0..basis.nao {
+            fock[[mu, nu]] = -0.5 * overlap[[mu, nu]] * (ao_potential[mu] + ao_potential[nu]);
+        }
+    }
+
+    Ok((prepared_shell, ao_potential, fock))
 }
 
 /// g-xTB second-order shell TB model backed by an `EffectiveCoulomb` operator.
@@ -1598,6 +1784,28 @@ fn validate_tb1_model_basis(model: &GxtbFirstOrderShellTb, basis: &BasisSet) -> 
                 )));
             }
         }
+    }
+    Ok(())
+}
+
+fn validate_tb1_fock_inputs(
+    basis: &BasisSet,
+    structure: &Structure,
+    overlap: ArrayView2<'_, Real>,
+) -> Result<()> {
+    validate_gxtb_shell_tb_shape("TB1 Fock", structure, basis)?;
+    if overlap.dim() != (basis.nao, basis.nao) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB TB1 Fock overlap needs shape ({}, {}), got {:?}",
+            basis.nao,
+            basis.nao,
+            overlap.dim()
+        )));
+    }
+    if !overlap.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(
+            "g-xTB TB1 Fock overlap contains non-finite values".to_string(),
+        ));
     }
     Ok(())
 }

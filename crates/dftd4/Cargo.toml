@@ -9,7 +9,7 @@ description = "DFT-D4 dispersion correction library"
 [dependencies]
 algebra = { path = "../algebra", default-features = false }
 mctc = { path = "../mctc", default-features = false }
-ndarray = { version = "0.16" }
+ndarray = { version = "0.17.2", default-features = false, features = ["std"] }
 nalgebra = { version = "0.33", default-features = false, features = ["std"] }
 libm = "0.2"
 

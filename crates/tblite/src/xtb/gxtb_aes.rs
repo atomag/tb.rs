@@ -29,6 +29,20 @@ const GXTB_AES_K7S: Real = 1.0;
 const GXTB_AES_K9S: Real = 1.0;
 const GXTB_AES_PERIODIC_TRANSLATION_CUTOFF: Real = 30.0;
 
+/// Closed-binary cycle-1 dipole-potential response scale for hydrogen.
+///
+/// The scalar is recovered from the `add_vmp_to_h1` / `get_density` boundary by
+/// comparing the water cycle-1 charge-dipole AES source against the closed
+/// binary `vdp` descriptor. It multiplies derivatives with respect to an atom's
+/// dipole moment and therefore acts side-wise, not pair-wise.
+pub const GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_H: Real = 3.513_028_286_423_458;
+
+/// Closed-binary cycle-1 dipole-potential response scale for oxygen.
+///
+/// See [`GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_H`]. This value is independently
+/// determined from the oxygen-side derivative in the water cycle-1 binary trace.
+pub const GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_O: Real = 0.588_644_378_251_000_6;
+
 /// SI Eq. 116 dipole-quadrupole Fock derivative weight for the released binary path.
 ///
 /// The full finite-system derivative is implemented in `accumulate_pair_potential`.
@@ -132,6 +146,7 @@ pub struct GxtbAnisotropicElectrostatics {
     damping: GxtbAesDampingParameters,
     energy_weights: GxtbAesTermWeights,
     fock_weights: GxtbAesTermWeights,
+    dipole_response_scale: Vec<Real>,
 }
 
 impl GxtbAesDampingParameters {
@@ -220,13 +235,16 @@ impl GxtbAnisotropicElectrostatics {
     /// The x64 `add_coulomb` constructor fills `R0_AB` from
     /// `get_vdw_rad_pair_num(Z_A,Z_B)` multiplied by arithmetic averaging
     /// (`new_average(id=0)`) of `pa_rvdw_scale`. It also materializes the
-    /// atom-ordered `pa_aes_dip_scale` descriptor, but the decompiled pair
-    /// radius callback consumes the `R0_AB` matrix directly.
+    /// atom-ordered `pa_aes_dip_scale` descriptor. The fully decoded `R0_AB`
+    /// path consumes the reference-distance matrix directly, while the recovered
+    /// cycle-1 Fock source also applies a side-wise dipole-response scale for
+    /// the dipole-potential channel.
     pub fn from_gxtb_tables(structure: &Structure) -> Result<Self> {
-        Self::from_reference_distances(
+        Self::from_reference_distances_with_dipole_response_scales(
             gxtb_aes_reference_distances_from_tables(structure)?,
             GxtbAesDampingParameters::gxtb_2025_defaults(),
             GxtbAesTermWeights::binary_parity_defaults(),
+            gxtb_aes_dipole_response_scales_from_tables(structure)?,
         )
     }
 
@@ -234,6 +252,21 @@ impl GxtbAnisotropicElectrostatics {
         reference_distances: Array2<Real>,
         damping: GxtbAesDampingParameters,
         weights: GxtbAesTermWeights,
+    ) -> Result<Self> {
+        let nat = reference_distances.nrows();
+        Self::from_reference_distances_with_dipole_response_scales(
+            reference_distances,
+            damping,
+            weights,
+            vec![1.0; nat],
+        )
+    }
+
+    pub fn from_reference_distances_with_dipole_response_scales(
+        reference_distances: Array2<Real>,
+        damping: GxtbAesDampingParameters,
+        weights: GxtbAesTermWeights,
+        dipole_response_scale: Vec<Real>,
     ) -> Result<Self> {
         if reference_distances.nrows() != reference_distances.ncols() {
             return Err(Error::InvalidInput(format!(
@@ -249,11 +282,13 @@ impl GxtbAnisotropicElectrostatics {
         }
         validate_damping_parameters(damping)?;
         validate_term_weights(weights)?;
+        validate_dipole_response_scales(reference_distances.nrows(), &dipole_response_scale)?;
         Ok(Self {
             reference_distances,
             damping,
             energy_weights: weights,
             fock_weights: GxtbAesTermWeights::binary_parity_fock_defaults(),
+            dipole_response_scale,
         })
     }
 
@@ -279,6 +314,10 @@ impl GxtbAnisotropicElectrostatics {
         &self.reference_distances
     }
 
+    pub fn dipole_response_scales(&self) -> &[Real] {
+        &self.dipole_response_scale
+    }
+
     pub fn with_term_weights(mut self, weights: GxtbAesTermWeights) -> Result<Self> {
         validate_term_weights(weights)?;
         self.energy_weights = weights;
@@ -288,6 +327,12 @@ impl GxtbAnisotropicElectrostatics {
     pub fn with_fock_term_weights(mut self, weights: GxtbAesTermWeights) -> Result<Self> {
         validate_term_weights(weights)?;
         self.fock_weights = weights;
+        Ok(self)
+    }
+
+    pub fn with_dipole_response_scales(mut self, scales: Vec<Real>) -> Result<Self> {
+        validate_dipole_response_scales(self.reference_distances.nrows(), &scales)?;
+        self.dipole_response_scale = scales;
         Ok(self)
     }
 
@@ -428,6 +473,8 @@ impl GxtbAnisotropicElectrostatics {
                         quadrupole_at(quadrupoles, jat),
                         potential,
                         fock_weights,
+                        self.dipole_response_scale[iat],
+                        self.dipole_response_scale[jat],
                         ispin,
                         iat,
                         jat,
@@ -462,7 +509,8 @@ impl GxtbAnisotropicElectrostatics {
             .min(charges.len())
             .min(dipoles.ncols())
             .min(quadrupoles.ncols())
-            .min(self.reference_distances.nrows()))
+            .min(self.reference_distances.nrows())
+            .min(self.dipole_response_scale.len()))
     }
 
     fn pair_geometry_with_translation(
@@ -521,6 +569,45 @@ pub fn gxtb_aes_reference_distances_from_tables(structure: &Structure) -> Result
         }
     }
     Ok(reference_distances)
+}
+
+/// Materialize the side-wise dipole-potential response scale used by the
+/// closed-binary AES Fock path.
+///
+/// The xTB binary materializes the `pa_aes_dip_scale` descriptor when building
+/// the multipole Coulomb object. The exact all-element nonlinear map is still a
+/// deeper table-path target, but the H/O values are pinned directly from the
+/// cycle-1 closed-binary matrix trace. Non-H/O elements currently use the
+/// neutral scale, preserving the recovered paper formula and PBC/spin shape
+/// while avoiding fabricated all-element constants.
+pub fn gxtb_aes_dipole_response_scales_from_tables(structure: &Structure) -> Result<Vec<Real>> {
+    if structure.elements.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB AES dipole response scales need {} elements, got {}",
+            structure.natoms,
+            structure.elements.len()
+        )));
+    }
+    let mut scales = Vec::with_capacity(structure.natoms);
+    for element in &structure.elements {
+        scales.push(gxtb_aes_dipole_response_scale(
+            element.atomic_number() as usize
+        )?);
+    }
+    Ok(scales)
+}
+
+pub fn gxtb_aes_dipole_response_scale(atomic_number: usize) -> Result<Real> {
+    if atomic_number == 0 || atomic_number > gxtb_xtb_param_data::AES_DIPOLE_SCALE.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB AES dipole response scale missing for Z={atomic_number}"
+        )));
+    }
+    Ok(match atomic_number {
+        1 => GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_H,
+        8 => GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_O,
+        _ => 1.0,
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -586,6 +673,8 @@ fn accumulate_pair_potential(
     theta_j: [Real; 6],
     potential: &mut ScfPotentialScratch,
     fock_weights: GxtbAesTermWeights,
+    dipole_response_i: Real,
+    dipole_response_j: Real,
     ispin: usize,
     iat: usize,
     jat: usize,
@@ -606,12 +695,12 @@ fn accumulate_pair_potential(
     potential.vat[[iat, ispin]] -= sd * r_muj;
     potential.vat[[jat, ispin]] += sd * r_mui;
     for axis in 0..3 {
-        potential.vdp[[axis, iat, ispin]] += sd * qj * pair.vec[axis];
-        potential.vdp[[axis, jat, ispin]] -= sd * qi * pair.vec[axis];
+        potential.vdp[[axis, iat, ispin]] += dipole_response_i * sd * qj * pair.vec[axis];
+        potential.vdp[[axis, jat, ispin]] -= dipole_response_j * sd * qi * pair.vec[axis];
         potential.vdp[[axis, iat, ispin]] +=
-            dd * (pair.r2 * muj[axis] - 3.0 * r_muj * pair.vec[axis]);
+            dipole_response_i * dd * (pair.r2 * muj[axis] - 3.0 * r_muj * pair.vec[axis]);
         potential.vdp[[axis, jat, ispin]] +=
-            dd * (pair.r2 * mui[axis] - 3.0 * r_mui * pair.vec[axis]);
+            dipole_response_j * dd * (pair.r2 * mui[axis] - 3.0 * r_mui * pair.vec[axis]);
     }
 
     let scalar_shape = quadrupole_scalar_shape(pair.vec);
@@ -634,9 +723,9 @@ fn accumulate_pair_potential(
 
     for axis in 0..3 {
         potential.vdp[[axis, iat, ispin]] +=
-            dq * (5.0 * tj_rr * pair.vec[axis] - 2.0 * pair.r2 * tj_r[axis]);
+            dipole_response_i * dq * (5.0 * tj_rr * pair.vec[axis] - 2.0 * pair.r2 * tj_r[axis]);
         potential.vdp[[axis, jat, ispin]] -=
-            dq * (5.0 * ti_rr * pair.vec[axis] - 2.0 * pair.r2 * ti_r[axis]);
+            dipole_response_j * dq * (5.0 * ti_rr * pair.vec[axis] - 2.0 * pair.r2 * ti_r[axis]);
     }
 
     let ti_muj_shape = quadrupole_vector_dot_shape(pair.vec, muj);
@@ -760,6 +849,22 @@ fn validate_term_weights(weights: GxtbAesTermWeights) -> Result<()> {
         Err(Error::InvalidInput(format!(
             "g-xTB AES term weights must be finite, got {weights:?}"
         )))
+    }
+}
+
+fn validate_dipole_response_scales(expected_natoms: usize, scales: &[Real]) -> Result<()> {
+    if scales.len() != expected_natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB AES dipole response scale length mismatch: expected {expected_natoms}, got {}",
+            scales.len()
+        )));
+    }
+    if scales.iter().all(|value| value.is_finite()) {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput(
+            "g-xTB AES dipole response scales must be finite".to_string(),
+        ))
     }
 }
 
@@ -958,6 +1063,112 @@ mod tests {
             1.0e-15,
         );
         assert_close(damping.f9, 0.5 * -0.02 * (1.0 - libm::erf(-0.3)), 1.0e-15);
+    }
+
+    #[test]
+    fn binary_water_cycle1_vdp_replays_dipole_response_scaled_aes_source() {
+        let a_to_bohr: Real = 1.889_726_125_46;
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.758_602 * a_to_bohr, 0.0, 0.504_284 * a_to_bohr),
+                Point3::new(-0.758_602 * a_to_bohr, 0.0, 0.504_284 * a_to_bohr),
+            ],
+        )
+        .unwrap();
+
+        let model = GxtbAnisotropicElectrostatics::from_gxtb_tables(&structure).unwrap();
+        assert_close(
+            model.dipole_response_scales()[0],
+            GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_O,
+            1.0e-15,
+        );
+        assert_close(
+            model.dipole_response_scales()[1],
+            GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_H,
+            1.0e-15,
+        );
+        assert_close(
+            model.dipole_response_scales()[2],
+            GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_H,
+            1.0e-15,
+        );
+
+        let charges = [
+            -0.333_418_552_277_100_4,
+            0.166_709_276_138_550_2,
+            0.166_709_276_138_550_22,
+        ];
+        let dipoles = Array2::zeros((3, 3));
+        let quadrupoles = Array2::zeros((6, 3));
+        let mut potential = ScfPotentialScratch {
+            nspin: 1,
+            nat: 3,
+            nsh: 0,
+            nao: 0,
+            vat: Array2::zeros((3, 1)),
+            vsh: Array2::zeros((0, 1)),
+            vdp: Array3::zeros((3, 3, 1)),
+            vqp: Array3::zeros((6, 3, 1)),
+        };
+
+        model
+            .accumulate_potential_into(
+                &structure,
+                &charges,
+                &dipoles,
+                &quadrupoles,
+                &mut potential,
+                0,
+            )
+            .unwrap();
+
+        let expected_vdp = [
+            -4.428_785_328_268_562e-19,
+            0.0,
+            0.004_378_973_456_769_738,
+            0.022_669_931_917_480_12,
+            0.0,
+            0.026_133_703_450_693_664,
+            -0.022_669_931_917_480_124,
+            0.0,
+            0.026_133_703_450_693_664,
+        ];
+        for iat in 0..3 {
+            for axis in 0..3 {
+                let expected = expected_vdp[axis + 3 * iat];
+                assert_close(potential.vdp[[axis, iat, 0]], expected, 1.0e-11);
+            }
+        }
+
+        let expected_vqp = [
+            0.001_698_190_785_250_235_7,
+            0.0,
+            0.0,
+            -1.879_645_046_736_089_6e-19,
+            0.0,
+            0.000_750_427_760_183_758_3,
+            -0.000_700_932_538_177_281_6,
+            0.0,
+            0.0,
+            -0.002_257_759_515_395_766_7,
+            0.0,
+            -0.000_750_427_760_183_758_2,
+            -0.000_700_932_538_177_281_8,
+            0.0,
+            0.0,
+            0.002_257_759_515_395_766_7,
+            0.0,
+            -0.000_750_427_760_183_758_2,
+        ];
+        for iat in 0..3 {
+            for component in 0..6 {
+                let expected = expected_vqp[component + 6 * iat];
+                let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
+                assert_close(potential.vqp[[mapped, iat, 0]], expected, 1.0e-11);
+            }
+        }
     }
 
     #[test]

@@ -9113,6 +9113,12 @@ mod tests {
                     &fixture.structure,
                 )
                 .unwrap()
+                // The fixed-density derivative oracle validates the paper
+                // variable convention. The closed-binary cycle-1 Fock source
+                // applies side-wise dipole-response scaling separately and is
+                // tested in `gxtb_aes`.
+                .with_dipole_response_scales(vec![1.0; fixture.structure.natoms])
+                .unwrap()
                 .with_term_weights(weights)
                 .unwrap()
                 .with_fock_term_weights(weights)
@@ -9375,12 +9381,23 @@ mod tests {
             ChargeFockComponent::Tb2,
             ChargeFockComponent::Tb3,
             ChargeFockComponent::Tb4,
-            ChargeFockComponent::AesBinaryActive,
         ] {
             let (_, fock) =
                 charge_component_energy_and_fock(component, &fixture, &fixture.density_total);
             component_sum += &fock;
         }
+        let mut aes_binary_potential =
+            ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
+        aes.accumulate_potential_into(
+            &fixture.structure,
+            wfn.qat[0].as_slice().unwrap(),
+            &wfn.dpat[0],
+            &wfn.qpat[0],
+            &mut aes_binary_potential,
+            0,
+        )
+        .unwrap();
+        component_sum += &fock_from_prepared_potential(&fixture, aes_binary_potential, 0);
 
         let (frob, max_abs, imax) = residual_stats(component_sum.view(), total_fock.view());
         println!(
