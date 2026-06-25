@@ -1,0 +1,26 @@
+[package]
+name = "stda"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "sTDA-xTB excited-state backend for tb.rs"
+autobenches = false
+
+[dependencies]
+algebra.workspace = true
+mctc.workspace = true
+tblite.workspace = true
+ndarray.workspace = true
+nalgebra.workspace = true
+libm.workspace = true
+
+[features]
+default = []
+slow-tests = []
+
+[[test]]
+name = "stda_excitations"
+path = "tests/stda_excitations.rs"
+required-features = ["slow-tests"]

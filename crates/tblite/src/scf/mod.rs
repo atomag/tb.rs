@@ -22,7 +22,7 @@ pub mod runtime;
 pub(crate) mod scc_potential;
 pub mod shell_coulomb;
 pub mod solver;
-pub(crate) mod spin;
+pub mod spin;
 pub(crate) mod subspace_solver;
 pub mod types;
 

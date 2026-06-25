@@ -565,7 +565,7 @@ pub fn overlap_cgto(
     overlap
 }
 
-pub(crate) fn overlap_cgto_cartesian(
+pub fn overlap_cgto_cartesian(
     cgto_j: &Cgto,
     cgto_i: &Cgto,
     r2: Real,

@@ -1,0 +1,29 @@
+# Cached QUESTDB reference rows used by the sTDA-xTB physical validation tests.
+# Source repository: https://github.com/pfloos/QUESTDB
+# Source files:
+# - https://raw.githubusercontent.com/pfloos/QUESTDB/main/data/json/MAIN/Water.json
+# - https://raw.githubusercontent.com/pfloos/QUESTDB/main/data/json/MAIN/Ammonia.json
+# - https://raw.githubusercontent.com/pfloos/QUESTDB/main/data/json/MAIN/Carbon_monoxide.json
+# - https://raw.githubusercontent.com/pfloos/QUESTDB/main/data/json/MAIN/Formaldehyde.json
+# - https://raw.githubusercontent.com/pfloos/QUESTDB/main/data/json/MAIN/Ethylene.json
+# Cached on 2026-06-04.
+molecule	state	spin	class	type	energy_ev	oscillator_strength
+water	^1B_1	1	R	n3s	7.626	0.054
+water	^1A_2	1	R	n3p	9.497
+water	^1A_1	1	R	n3s	9.987	0.100
+ammonia	^1A_1	1	R	n3s	6.588	0.086
+ammonia	^1E	1	R	n3p	8.163	0.006
+ammonia	^1A_1	1	R	n3p	9.334	0.003
+carbon_monoxide	^1Pi	1	V	npi	8.482	0.168
+carbon_monoxide	^1Sigma^-	1	V	ppi	9.931
+carbon_monoxide	^1Delta	1	V	ppi	10.065
+formaldehyde	^1A_2	1	V	npi	3.966
+formaldehyde	^1B_2	1	R	n3s	7.221	0.021
+formaldehyde	^1B_2	1	R	n3p	8.116	0.037
+formaldehyde	^1A_1	1	R	n3p	8.222	0.052
+formaldehyde	^1A_2	1	R	n3p	8.663
+formaldehyde	^1B_1	1	V	nspi	9.187	0.001
+formaldehyde	^1A_1	1	V	ppi	9.432	0.135
+ethylene	^1B_{3u}	1	R	p3s	7.367	0.078
+ethylene	^1B_{1u}	1	V	ppi	7.897	0.346
+ethylene	^1B_{1g}	1	R	p3p	8.039
