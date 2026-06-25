@@ -27,8 +27,59 @@ param-io = ["serde", "serde_json", "toml"]
 post-processing = ["api"]
 restart-json = ["serde", "serde_json"]
 serde = ["dep:serde"]
+slow-tests = []
 accelerate-eigensolver = ["algebra/accelerate-eigensolver"]
 
 [dev-dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+
+[[test]]
+name = "solvation_integration"
+path = "tests/solvation_integration.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "solvation_parity"
+path = "tests/solvation_parity.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "solvation_wave1"
+path = "tests/solvation_wave1.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "stda_excitations"
+path = "tests/stda_excitations.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "test_api_solvation"
+path = "tests/test_api_solvation.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "test_solvation_born"
+path = "tests/test_solvation_born.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "test_solvation_cds"
+path = "tests/test_solvation_cds.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "test_solvation_cpcm"
+path = "tests/test_solvation_cpcm.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "test_solvation_shift"
+path = "tests/test_solvation_shift.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "test_solvation_surface"
+path = "tests/test_solvation_surface.rs"
+required-features = ["slow-tests"]
