@@ -12,9 +12,8 @@ use crate::disp::d4::D4Dispersion;
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::properties::{
-    d4_reference_atomic_polarizabilities, AtomicPolarizabilityMethod, ExcitationMethod,
-    MolecularPolarizability, PolarizabilityMethod, PropertyCapabilities, PropertyRequest,
-    PropertyResult,
+    d4_reference_atomic_polarizabilities, AtomicPolarizabilityMethod, MolecularPolarizability,
+    PolarizabilityMethod, PropertyCapabilities, PropertyRequest, PropertyResult,
 };
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
@@ -486,14 +485,15 @@ impl XtbCalculator {
                     }
                 }),
             ),
-            PropertyRequest::Excitations(request) => match request.method {
-                ExcitationMethod::StdaXtb => crate::stda::compute_spectrum(structure, request),
-                method => Err(Error::UnsupportedProperty(format!(
-                    "electronic excitations via {method:?} need a dedicated excited-state backend"
-                ))),
-            },
+            PropertyRequest::Excitations(request) => Err(Error::UnsupportedProperty(format!(
+                "electronic excitations via {:?} need a dedicated excited-state backend",
+                request.method
+            ))),
             PropertyRequest::TransitionResponse(request) => {
-                crate::stda::compute_transition_response(structure, request)
+                Err(Error::UnsupportedProperty(format!(
+                    "transition response via {:?} needs a dedicated excited-state backend",
+                    request.method
+                )))
             }
         }
     }
@@ -687,8 +687,8 @@ impl Calculator for XtbCalculator {
         PropertyCapabilities {
             atomic_d4_reference_polarizability: true,
             finite_field_molecular_polarizability: true,
-            excitations: true,
-            transition_response: true,
+            excitations: false,
+            transition_response: false,
         }
     }
 
@@ -1177,8 +1177,8 @@ mod tests {
 
         assert!(capabilities.atomic_d4_reference_polarizability);
         assert!(capabilities.finite_field_molecular_polarizability);
-        assert!(capabilities.excitations);
-        assert!(capabilities.transition_response);
+        assert!(!capabilities.excitations);
+        assert!(!capabilities.transition_response);
     }
 
     #[test]

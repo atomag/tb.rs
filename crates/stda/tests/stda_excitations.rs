@@ -1,11 +1,9 @@
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, SymmetricEigen};
-use tblite::calculator::Calculator;
 use tblite::properties::{
-    ExcitationMethod, ExcitationRequest, PropertyCapabilities, PropertyRequest, PropertyResult,
-    TransitionResponse, TransitionResponseMethod, TransitionResponseRequest,
+    ExcitationMethod, ExcitationRequest, PropertyResult, TransitionResponse,
+    TransitionResponseMethod, TransitionResponseRequest,
 };
-use tblite::xtb::XtbCalculator;
 
 #[derive(Debug)]
 struct QuestRow {
@@ -242,19 +240,16 @@ fn quest_row<'a>(rows: &'a [QuestRow], molecule: &str, state: &str) -> &'a Quest
         .unwrap_or_else(|| panic!("missing QUESTDB row for {molecule} {state}"))
 }
 
-fn request(nstates: usize) -> PropertyRequest {
-    PropertyRequest::Excitations(ExcitationRequest {
+fn request(nstates: usize) -> ExcitationRequest {
+    ExcitationRequest {
         method: ExcitationMethod::StdaXtb,
         nstates,
         include_transition_vectors: true,
-    })
+    }
 }
 
 fn spectrum(structure: &Structure, nstates: usize) -> tblite::properties::ExcitationSpectrum {
-    let calculator = XtbCalculator::new_gfn2(structure).unwrap();
-    let result = calculator
-        .compute_property(structure, request(nstates))
-        .unwrap();
+    let result = stda::compute_spectrum(structure, request(nstates)).unwrap();
     let PropertyResult::Excitations(spectrum) = result else {
         panic!("expected excitation spectrum");
     };
@@ -267,17 +262,15 @@ fn response(
     nstates: usize,
     frequencies_ev: &[f64],
 ) -> TransitionResponse {
-    let calculator = XtbCalculator::new_gfn2(structure).unwrap();
-    let result = calculator
-        .compute_property(
-            structure,
-            PropertyRequest::TransitionResponse(TransitionResponseRequest {
-                method,
-                nstates,
-                frequencies_ev: frequencies_ev.to_vec(),
-            }),
-        )
-        .unwrap();
+    let result = stda::compute_transition_response(
+        structure,
+        TransitionResponseRequest {
+            method,
+            nstates,
+            frequencies_ev: frequencies_ev.to_vec(),
+        },
+    )
+    .unwrap();
     let PropertyResult::TransitionResponse(response) = result else {
         panic!("expected transition response");
     };
@@ -378,18 +371,6 @@ fn questdb_small_fixture_is_cached_and_parseable() {
 #[test]
 fn stda_xtb_excitations_produce_sorted_closed_shell_spectrum() {
     let structure = water();
-    let calculator = XtbCalculator::new_gfn2(&structure).unwrap();
-    let capabilities = calculator.capabilities();
-    assert_eq!(
-        capabilities,
-        PropertyCapabilities {
-            atomic_d4_reference_polarizability: true,
-            finite_field_molecular_polarizability: true,
-            excitations: true,
-            transition_response: true,
-        }
-    );
-
     let spectrum = spectrum(&structure, 3);
 
     assert_eq!(spectrum.method, ExcitationMethod::StdaXtb);
@@ -675,17 +656,15 @@ fn stda_xtb_response_increases_below_first_resonance() {
 
 #[test]
 fn stda_xtb_linear_response_is_closed_shell_only_until_unrestricted_parity_is_mapped() {
-    let calculator = XtbCalculator::new_gfn2(&water_cation()).unwrap();
-    let err = calculator
-        .compute_property(
-            &water_cation(),
-            PropertyRequest::TransitionResponse(TransitionResponseRequest {
-                method: TransitionResponseMethod::StdaXtbLinearResponse,
-                nstates: 3,
-                frequencies_ev: vec![0.0],
-            }),
-        )
-        .unwrap_err();
+    let err = stda::compute_transition_response(
+        &water_cation(),
+        TransitionResponseRequest {
+            method: TransitionResponseMethod::StdaXtbLinearResponse,
+            nstates: 3,
+            frequencies_ev: vec![0.0],
+        },
+    )
+    .unwrap_err();
 
     assert!(
         err.to_string().contains("closed-shell"),

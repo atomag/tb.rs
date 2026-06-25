@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use mctc::env::Real;
 use mctc::io::Structure;
 
-use crate::error::{Error, Result};
+use tblite::error::{Error, Result};
 
 const PARAM_STDA1: &str = include_str!("param_stda1.xtb");
 const PARAM_STDA2: &str = include_str!("param_stda2.xtb");

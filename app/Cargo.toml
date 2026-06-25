@@ -28,6 +28,7 @@ path = "src/bin/gxtb_dump_one_electron.rs"
 mctc.workspace = true
 dftd4.workspace = true
 tblite.workspace = true
+stda.workspace = true
 nalgebra.workspace = true
 ndarray.workspace = true
 anyhow.workspace = true

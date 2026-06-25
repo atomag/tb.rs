@@ -2,8 +2,8 @@ use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use nalgebra::Vector3;
 
-use crate::cutoff::periodic_flags;
-use crate::error::{Error, Result};
+use tblite::cutoff::periodic_flags;
+use tblite::error::{Error, Result};
 
 pub(super) fn pair_distance(structure: &Structure, i: usize, j: usize) -> Result<Real> {
     let vector = pair_vector(structure, i, j)?;

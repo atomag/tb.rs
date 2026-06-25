@@ -3,14 +3,14 @@ use crate::wavefunction::Wavefunction;
 use mctc::io::Structure;
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct SpinOccupation {
-    pub(crate) nspin: usize,
-    pub(crate) nuhf: usize,
-    pub(crate) nalpha: usize,
-    pub(crate) nbeta: usize,
+pub struct SpinOccupation {
+    pub nspin: usize,
+    pub nuhf: usize,
+    pub nalpha: usize,
+    pub nbeta: usize,
 }
 
-pub(crate) fn validate_spin_occupation_model(
+pub fn validate_spin_occupation_model(
     structure: &Structure,
     total_electrons: usize,
     spin_polarized: bool,

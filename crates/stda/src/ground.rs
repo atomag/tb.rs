@@ -3,12 +3,12 @@ use mctc::env::Real;
 use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};
 
-use crate::error::{Error, Result};
-use crate::integral::{compute_overlap, dipole::compute_dipole, kinetic::compute_kinetic};
-use crate::lapack::solve_generalized_eigenvalue_sygvd;
-use crate::scf::spin::{validate_spin_occupation_model, SpinOccupation};
-use crate::solvation::{Cm5Correction, Solvent};
-use crate::wavefunction::get_fermi_filling;
+use tblite::error::{Error, Result};
+use tblite::integral::{compute_overlap, dipole::compute_dipole, kinetic::compute_kinetic};
+use tblite::lapack::solve_generalized_eigenvalue_sygvd;
+use tblite::scf::spin::{validate_spin_occupation_model, SpinOccupation};
+use tblite::solvation::{Cm5Correction, Solvent};
+use tblite::wavefunction::get_fermi_filling;
 
 use super::basis::{StdaBasis, StdaShell};
 use super::parameters::{
@@ -552,8 +552,8 @@ fn build_hamiltonian(
 fn diagonal_levels(params: &StdaParams, basis: &StdaBasis, cn: &[Real]) -> Vec<Real> {
     let mut values = vec![0.0; basis.nao()];
     for (ish, shell) in basis.shells().iter().enumerate() {
-        let start = <StdaBasis as crate::integral::overlap::Basis>::iao_sh(basis, ish);
-        let nfunc = crate::integral::overlap::MSAO[shell.angular];
+        let start = <StdaBasis as tblite::integral::overlap::Basis>::iao_sh(basis, ish);
+        let nfunc = tblite::integral::overlap::MSAO[shell.angular];
         let level = shell.level_ev * (1.0 + 0.01 * params.global.kcn * cn[shell.atom]);
         for iao in start..start + nfunc {
             values[iao] = level;
@@ -753,7 +753,7 @@ fn map_valence_spin_to_basis(
         .iter()
         .map(|shell| {
             if shell.shell_type == super::parameters::ShellType::Valence {
-                crate::integral::overlap::MSAO[shell.angular]
+                tblite::integral::overlap::MSAO[shell.angular]
             } else {
                 0
             }
@@ -1188,8 +1188,8 @@ mod tests {
         count_open_shell_model_core_builds, open_occupations, stda_coordination_numbers,
         xtb4stda_temperature_schedule, StdaSpinState, K_B_EV_PER_K,
     };
-    use crate::scf::spin::SpinOccupation;
-    use crate::stda::parameters::{load, ParameterKind, EV_PER_HARTREE};
+    use crate::parameters::{load, ParameterKind, EV_PER_HARTREE};
+    use tblite::scf::spin::SpinOccupation;
 
     fn water_cation() -> Structure {
         let mut structure = Structure::new(

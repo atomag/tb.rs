@@ -2,11 +2,7 @@ use std::env;
 use std::path::Path;
 
 use mctc::io::{read_structure, CoordinateUnit, FileType};
-use tblite::calculator::Calculator;
-use tblite::properties::{
-    PropertyRequest, PropertyResult, TransitionResponseMethod, TransitionResponseRequest,
-};
-use tblite::xtb::XtbCalculator;
+use tblite::properties::{PropertyResult, TransitionResponseMethod, TransitionResponseRequest};
 
 fn main() {
     let mut args = env::args().skip(1);
@@ -43,17 +39,15 @@ fn main() {
     structure.total_charge = charge as f64;
     structure.num_unpaired = unpaired;
 
-    let calculator = XtbCalculator::new_gfn2(&structure).unwrap();
-    let result = calculator
-        .compute_property(
-            &structure,
-            PropertyRequest::TransitionResponse(TransitionResponseRequest {
-                method: TransitionResponseMethod::StdaXtbLinearResponse,
-                nstates,
-                frequencies_ev: frequencies,
-            }),
-        )
-        .unwrap();
+    let result = stda::compute_transition_response(
+        &structure,
+        TransitionResponseRequest {
+            method: TransitionResponseMethod::StdaXtbLinearResponse,
+            nstates,
+            frequencies_ev: frequencies,
+        },
+    )
+    .unwrap();
 
     let PropertyResult::TransitionResponse(response) = result else {
         panic!("expected transition response");

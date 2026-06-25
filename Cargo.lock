@@ -356,6 +356,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "stda"
+version = "0.1.0"
+dependencies = [
+ "algebra",
+ "libm",
+ "mctc",
+ "nalgebra",
+ "ndarray",
+ "tblite",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.116"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -377,6 +389,7 @@ dependencies = [
  "nalgebra",
  "ndarray",
  "serde_json",
+ "stda",
  "tblite",
 ]
 

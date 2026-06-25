@@ -50,11 +50,6 @@ path = "tests/solvation_wave1.rs"
 required-features = ["slow-tests"]
 
 [[test]]
-name = "stda_excitations"
-path = "tests/stda_excitations.rs"
-required-features = ["slow-tests"]
-
-[[test]]
 name = "test_api_solvation"
 path = "tests/test_api_solvation.rs"
 required-features = ["slow-tests"]

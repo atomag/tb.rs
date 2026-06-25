@@ -12,12 +12,12 @@ mod tda;
 
 use mctc::io::{PeriodicBoundary, Structure};
 
-use crate::error::{Error, Result};
-use crate::properties::{
+use tblite::error::{Error, Result};
+use tblite::properties::{
     ExcitationMethod, ExcitationRequest, PropertyResult, TransitionResponseMethod,
     TransitionResponseRequest,
 };
-use crate::scf::spin::validate_spin_occupation_model;
+use tblite::scf::spin::validate_spin_occupation_model;
 
 /// Compute a molecular sTDA-xTB excitation spectrum.
 pub fn compute_spectrum(

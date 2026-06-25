@@ -1,11 +1,11 @@
 use mctc::env::Real;
 use mctc::io::Structure;
 
-use crate::basis::r#type::Cgto;
-use crate::basis::slater::slater_to_gaussian;
-use crate::cutoff::lattice_translations_for_periodic_lattice;
-use crate::error::{Error, Result};
-use crate::integral::{dipole, kinetic, overlap};
+use tblite::basis::r#type::Cgto;
+use tblite::basis::slater::slater_to_gaussian;
+use tblite::cutoff::lattice_translations_for_periodic_lattice;
+use tblite::error::{Error, Result};
+use tblite::integral::{dipole, kinetic, overlap};
 
 use super::parameters::{element, ElementParams, ShellKind, ShellParam, ShellType, StdaParams};
 

@@ -3,10 +3,10 @@ use mctc::env::Real;
 use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};
 
-use crate::cutoff::lattice_translations_for_cutoff;
-use crate::error::{Error, Result};
-use crate::integral::overlap::{overlap_cgto_cartesian, Basis as OverlapBasis, MLAO, MSAO};
-use crate::properties::{
+use tblite::cutoff::lattice_translations_for_cutoff;
+use tblite::error::{Error, Result};
+use tblite::integral::overlap::{overlap_cgto_cartesian, Basis as OverlapBasis, MLAO, MSAO};
+use tblite::properties::{
     ExcitationMethod, ExcitationRequest, ExcitationSpectrum, ExcitedState, FrequencyPolarizability,
     OrbitalSpin, OrbitalTransition, TransitionResponse, TransitionResponseMethod,
     TransitionResponseRequest,
@@ -5716,7 +5716,7 @@ mod tests {
     #[test]
     fn closed_selection_keeps_std2_pt_selected_csf_for_water() {
         let structure = water();
-        let ground = crate::stda::ground::compute_ground_state(&structure).unwrap();
+        let ground = crate::ground::compute_ground_state(&structure).unwrap();
         let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
             panic!("water should be restricted");
         };
@@ -5961,7 +5961,7 @@ mod tests {
     #[test]
     fn fecl2_open_tda_charges_use_std2_cartesian_lowdin_basis() {
         let structure = iron_dichloride_high_spin();
-        let ground = crate::stda::ground::compute_ground_state(&structure).unwrap();
+        let ground = crate::ground::compute_ground_state(&structure).unwrap();
         let StdaSpinState::Open { alpha, beta, nuhf } = &ground.orbitals else {
             panic!("FeCl2 should be unrestricted");
         };

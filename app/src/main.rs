@@ -1111,9 +1111,15 @@ fn run() -> Result<()> {
             apply_electronic_state(&mut structure, charge, unpaired);
             let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
             let request = property_request(kind, field, states)?;
-            let result = calculator
-                .compute_property(&structure, request)
-                .map_err(|err| anyhow!("failed to compute property: {err}"))?;
+            let result = match request {
+                PropertyRequest::Excitations(request)
+                    if request.method == ExcitationMethod::StdaXtb =>
+                {
+                    stda::compute_spectrum(&structure, request)
+                }
+                request => calculator.compute_property(&structure, request),
+            }
+            .map_err(|err| anyhow!("failed to compute property: {err}"))?;
             let text = format_property_result_text(&structure, &result)?;
             if let Some(path) = output {
                 std::fs::write(&path, text).with_context(|| {

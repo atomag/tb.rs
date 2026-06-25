@@ -46,7 +46,6 @@ pub mod classical;
 // Solvation models
 pub mod solvation;
 pub mod spin;
-pub mod stda;
 
 // Data constants
 pub mod data;
