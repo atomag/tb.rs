@@ -18,14 +18,24 @@ use crate::repulsion::gxtb::{
     update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping,
     GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
+use crate::scf::coulomb_boundary::uses_legacy_shell_coulomb_for_structure;
+use crate::scf::fock::{
+    build_restricted_fock_upper_from_scratch_integrals_cached, prepare_shell_potential_for_fock,
+};
 use crate::scf::geometry::build_integral_bundle_for_structure;
+use crate::scf::guess::{initial_guess_gxtb_eeqbc_seed, reference_electron_count};
+use crate::scf::shell_coulomb::shell_coulomb_potential;
+use crate::scf::spin::validate_spin_occupation_model;
 use crate::xtb::acp::{AcpModel, AcpParameters, GxtbPbcAcpContraction};
 use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use crate::xtb::gxtb_exchange::{
-    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
+    GxtbExchangeSourceGeneratorOutput, GxtbMfxDenseFock, GxtbMfxKernelParameters,
+    GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
 };
 use crate::xtb::gxtb_shell_tb::{GxtbShellTbEnergy, GxtbShellTbRuntime};
-use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
+use crate::xtb::h0::{
+    CoreHamiltonian, HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
+};
 use crate::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charges, gxtb_qvszp_basis_table,
     gxtb_qvszp_effective_charge_parameters, qvszp_coordination_numbers_with_translations,
@@ -35,7 +45,7 @@ use crate::{scf::potential::ScfPotentialScratch, wavefunction::Wavefunction};
 use mctc::data::{covalent_radius_full, electronegativity};
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 const DEFAULT_REPULSION_CUTOFF: Real = 25.0;
 const REPULSION_PRIMARY_EXPONENT: Real = 1.5;
@@ -981,6 +991,39 @@ pub struct GxtbQvszpH0GeneratorOutput {
     pub h0_shell_selfenergy: Vec<Real>,
     /// Recovered one-electron output boundary.
     pub one_electron: GxtbOneElectronHamiltonian,
+}
+
+/// Recovered fixed-density g-xTB source buffers at the pre-Fock handoff.
+#[derive(Debug, Clone)]
+pub struct GxtbFixedDensityRecoveredComponentSources {
+    pub atomic_charges: Array1<Real>,
+    pub shell_charges: Array1<Real>,
+    pub dipoles: Array2<Real>,
+    pub quadrupoles_fortran: Array2<Real>,
+    pub scalar_atom_potential: Array1<Real>,
+    pub scalar_shell_potential_before_atom_spread: Array1<Real>,
+    pub scalar_shell_potential_after_atom_spread: Array1<Real>,
+    pub dipole_potential: Array2<Real>,
+    pub quadrupole_potential_internal: Array2<Real>,
+    pub exchange_source: GxtbExchangeSourceGeneratorOutput,
+    pub exchange_fock: Array2<Real>,
+}
+
+/// Stepwise fixed-density Fock assembly replay for g-xTB source diagnostics.
+#[derive(Debug, Clone)]
+pub struct GxtbFixedDensityComponentFockAssembly {
+    pub one_electron: Array2<Real>,
+    pub after_scalar_overlap: Array2<Real>,
+    pub after_dipole: Array2<Real>,
+    pub after_quadrupole: Array2<Real>,
+    pub exchange_fock: Array2<Real>,
+    pub total: Array2<Real>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GxtbFixedDensityRecoveredFullFockReplay {
+    pub sources: GxtbFixedDensityRecoveredComponentSources,
+    pub assembly: GxtbFixedDensityComponentFockAssembly,
 }
 
 /// Named finite g-xTB classical energy subtotal.
@@ -2103,6 +2146,322 @@ impl GxtbModel {
         GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
     }
 
+    fn fixed_density_wavefunction_from_density(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        integrals: &HamiltonianIntegrals,
+        density: ArrayView2<'_, Real>,
+    ) -> Result<Wavefunction> {
+        let nao = basis.nao();
+        if density.dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB fixed-density source density has shape {:?}, expected ({nao}, {nao})",
+                density.dim()
+            )));
+        }
+        let mut wfn = Wavefunction::new(basis, structure)?;
+        wfn.density[0].assign(&density);
+        let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
+        let projection_cache =
+            MullikenProjectionCache::from_basis(basis, basis.nsh(), structure.natoms);
+        wfn.refresh_mulliken_channels_from_integrals_precomputed(
+            integrals,
+            &sparse_cache,
+            &projection_cache,
+        );
+        Ok(wfn)
+    }
+
+    fn fixed_density_component_sources_from_wavefunction_source_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        integrals: &HamiltonianIntegrals,
+        state: &GxtbPreScfState,
+        wfn: &Wavefunction,
+        include_legacy_shell_coulomb_scalar: bool,
+        include_repulsion_scalar: bool,
+        include_aes_scalar: bool,
+    ) -> Result<GxtbFixedDensityRecoveredComponentSources> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+
+        let mut potential = ScfPotentialScratch::new(structure, basis, 1);
+        if include_legacy_shell_coulomb_scalar {
+            let h0 = CoreHamiltonian::new_gxtb(structure, basis)?;
+            if uses_legacy_shell_coulomb_for_structure(&h0, structure) {
+                let legacy_shell_coulomb = shell_coulomb_potential(structure, basis, wfn);
+                for ish in 0..basis.nsh.min(legacy_shell_coulomb.len()) {
+                    potential.vsh[[ish, 0]] += legacy_shell_coulomb[ish];
+                }
+            }
+        }
+        let mut shell_tb_runtime =
+            self.shell_tb_runtime_from_pre_scf_state(structure, basis, state)?;
+        shell_tb_runtime.add_potential_into(structure, basis, wfn, &mut potential)?;
+
+        let charges = wfn.qat[0].as_slice().ok_or_else(|| {
+            Error::InvalidInput("g-xTB fixed-density atom charges are not contiguous".to_string())
+        })?;
+        if include_repulsion_scalar {
+            let mut repulsion_cache = self.new_cache();
+            let mut vat = potential.vat.column_mut(0);
+            self.repulsion_charge_potential_from_pre_scf_state_with_charges(
+                state,
+                charges,
+                &mut repulsion_cache,
+                vat.as_slice_mut().ok_or_else(|| {
+                    Error::InvalidInput(
+                        "g-xTB fixed-density atom potential is not contiguous".to_string(),
+                    )
+                })?,
+            )?;
+        }
+
+        let aes = GxtbAnisotropicElectrostatics::from_gxtb_tables(structure)?;
+        let mut aes_potential = ScfPotentialScratch::new(structure, basis, 1);
+        aes.accumulate_potential_into(
+            structure,
+            charges,
+            &wfn.dpat[0],
+            &wfn.qpat[0],
+            &mut aes_potential,
+            0,
+        )?;
+        if include_aes_scalar {
+            potential.vat += &aes_potential.vat;
+            potential.vsh += &aes_potential.vsh;
+        }
+        potential.vdp.assign(&aes_potential.vdp);
+        potential.vqp.assign(&aes_potential.vqp);
+
+        let exchange =
+            self.mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(structure, basis, state)?;
+        let exchange_source = exchange.source_generator_for_density(
+            structure,
+            basis,
+            &integrals.overlap,
+            &wfn.density,
+            1,
+        )?;
+        let exchange_fock = exchange_source
+            .kao_exchange
+            .first()
+            .cloned()
+            .unwrap_or_else(|| Array2::zeros((basis.nao(), basis.nao())));
+
+        let scalar_atom_potential = potential.vat.column(0).to_owned();
+        let scalar_shell_potential_before_atom_spread = potential.vsh.column(0).to_owned();
+        let mut prepared = potential.clone();
+        prepare_shell_potential_for_fock(&mut prepared, basis, structure);
+        let scalar_shell_potential_after_atom_spread = prepared.vsh.column(0).to_owned();
+
+        Ok(GxtbFixedDensityRecoveredComponentSources {
+            atomic_charges: wfn.qat[0].clone(),
+            shell_charges: wfn.qsh[0].clone(),
+            dipoles: wfn.dpat[0].clone(),
+            quadrupoles_fortran: wfn.qpat[0].clone(),
+            scalar_atom_potential,
+            scalar_shell_potential_before_atom_spread,
+            scalar_shell_potential_after_atom_spread,
+            dipole_potential: potential.vdp.index_axis(ndarray::Axis(2), 0).to_owned(),
+            quadrupole_potential_internal: potential.vqp.index_axis(ndarray::Axis(2), 0).to_owned(),
+            exchange_source,
+            exchange_fock,
+        })
+    }
+
+    /// Produce the closed-binary cycle-input component sources from the recovered
+    /// pre-SCF EEQBC seed state.
+    pub fn fixed_density_component_sources_from_pre_scf_seed_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        state: &GxtbPreScfState,
+    ) -> Result<GxtbFixedDensityRecoveredComponentSources> {
+        let h0 = CoreHamiltonian::new_gxtb(structure, basis)?;
+        let target_electrons = reference_electron_count(&h0, basis, structure);
+        let spin = validate_spin_occupation_model(structure, target_electrons, true)?;
+        let wfn = initial_guess_gxtb_eeqbc_seed(
+            &h0,
+            basis,
+            structure,
+            spin,
+            target_electrons,
+            state.eeqbc_charges(),
+        )?;
+        let integrals = build_integral_bundle_for_structure(basis, structure)?;
+        self.fixed_density_component_sources_from_wavefunction_source_state(
+            structure, basis, &integrals, state, &wfn, false, false, false,
+        )
+    }
+
+    pub fn fixed_density_component_sources_from_pre_scf_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        integrals: &HamiltonianIntegrals,
+        state: &GxtbPreScfState,
+        density: ArrayView2<'_, Real>,
+    ) -> Result<GxtbFixedDensityRecoveredComponentSources> {
+        let wfn =
+            self.fixed_density_wavefunction_from_density(structure, basis, integrals, density)?;
+        self.fixed_density_component_sources_from_wavefunction_source_state(
+            structure, basis, integrals, state, &wfn, true, true, true,
+        )
+    }
+
+    pub fn fixed_density_component_sources_from_pre_scf_mixed_source_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        integrals: &HamiltonianIntegrals,
+        state: &GxtbPreScfState,
+        density: ArrayView2<'_, Real>,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+        dipoles: ArrayView2<'_, Real>,
+        quadrupoles_fortran: ArrayView2<'_, Real>,
+    ) -> Result<GxtbFixedDensityRecoveredComponentSources> {
+        if atomic_charges.len() != structure.natoms {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB mixed source atom charges have length {}, expected {}",
+                atomic_charges.len(),
+                structure.natoms
+            )));
+        }
+        if shell_charges.len() != basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB mixed source shell charges have length {}, expected {}",
+                shell_charges.len(),
+                basis.nsh
+            )));
+        }
+        if dipoles.dim() != (3, structure.natoms) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB mixed source dipoles have shape {:?}, expected (3, {})",
+                dipoles.dim(),
+                structure.natoms
+            )));
+        }
+        if quadrupoles_fortran.dim() != (6, structure.natoms) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB mixed source quadrupoles have shape {:?}, expected (6, {})",
+                quadrupoles_fortran.dim(),
+                structure.natoms
+            )));
+        }
+
+        let mut wfn =
+            self.fixed_density_wavefunction_from_density(structure, basis, integrals, density)?;
+        wfn.qat[0].assign(&atomic_charges);
+        wfn.qsh[0].assign(&shell_charges);
+        wfn.dpat[0].assign(&dipoles);
+        wfn.qpat[0].assign(&quadrupoles_fortran);
+
+        self.fixed_density_component_sources_from_wavefunction_source_state(
+            structure, basis, integrals, state, &wfn, true, true, true,
+        )
+    }
+
+    pub fn fixed_density_fock_from_recovered_mixed_source_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        integrals: &HamiltonianIntegrals,
+        state: &GxtbPreScfState,
+        one_electron: ArrayView2<'_, Real>,
+        density: ArrayView2<'_, Real>,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+        dipoles: ArrayView2<'_, Real>,
+        quadrupoles_fortran: ArrayView2<'_, Real>,
+    ) -> Result<GxtbFixedDensityRecoveredFullFockReplay> {
+        let sources = self.fixed_density_component_sources_from_pre_scf_mixed_source_state(
+            structure,
+            basis,
+            integrals,
+            state,
+            density,
+            atomic_charges,
+            shell_charges,
+            dipoles,
+            quadrupoles_fortran,
+        )?;
+
+        let nao = basis.nao();
+        if one_electron.dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB mixed-source one-electron matrix has shape {:?}, expected ({nao}, {nao})",
+                one_electron.dim()
+            )));
+        }
+
+        let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
+        let build_stage = |with_dipole: bool, with_quadrupole: bool| -> Result<Array2<Real>> {
+            let mut scratch = ScfPotentialScratch::new(structure, basis, 1);
+            for iat in 0..structure.natoms {
+                scratch.vat[[iat, 0]] = sources.scalar_atom_potential[iat];
+            }
+            for ish in 0..basis.nsh {
+                scratch.vsh[[ish, 0]] = sources.scalar_shell_potential_before_atom_spread[ish];
+            }
+            if with_dipole {
+                for ic in 0..3 {
+                    for iat in 0..structure.natoms {
+                        scratch.vdp[[ic, iat, 0]] = sources.dipole_potential[[ic, iat]];
+                    }
+                }
+            }
+            if with_quadrupole {
+                for ic in 0..6 {
+                    for iat in 0..structure.natoms {
+                        scratch.vqp[[ic, iat, 0]] =
+                            sources.quadrupole_potential_internal[[ic, iat]];
+                    }
+                }
+            }
+            prepare_shell_potential_for_fock(&mut scratch, basis, structure);
+            let mut fock = Array2::zeros((nao, nao));
+            build_restricted_fock_upper_from_scratch_integrals_cached(
+                &mut fock,
+                &one_electron.to_owned(),
+                &integrals.overlap,
+                &scratch,
+                basis,
+                0,
+                1.0,
+                integrals,
+                &sparse_cache,
+            );
+            for row in 0..nao {
+                for col in row + 1..nao {
+                    fock[[col, row]] = fock[[row, col]];
+                }
+            }
+            Ok(fock)
+        };
+
+        let after_scalar_overlap = build_stage(false, false)?;
+        let after_dipole = build_stage(true, false)?;
+        let after_quadrupole = build_stage(true, true)?;
+        let exchange_fock = sources.exchange_fock.clone();
+        let total = &after_quadrupole + &exchange_fock;
+
+        Ok(GxtbFixedDensityRecoveredFullFockReplay {
+            sources,
+            assembly: GxtbFixedDensityComponentFockAssembly {
+                one_electron: one_electron.to_owned(),
+                after_scalar_overlap,
+                after_dipole,
+                after_quadrupole,
+                exchange_fock,
+                total,
+            },
+        })
+    }
+
     /// Add first- and second-order g-xTB shell-TB potentials to SCC scratch.
     ///
     /// This writes the raw atom/shell channels (`vat`, `vsh`). The existing SCF
@@ -2119,7 +2478,7 @@ impl GxtbModel {
     ) -> Result<()> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
-        runtime.add_potential_into(basis, wfn, potential)
+        runtime.add_potential_into(structure, basis, wfn, potential)
     }
 
     /// Evaluate first- and second-order g-xTB shell-TB energies from SCC charges.
@@ -2507,7 +2866,8 @@ mod tests {
     use crate::wavefunction::Wavefunction;
     use crate::xtb::acp::GxtbPbcAcpContraction;
     use crate::xtb::gxtb_shell_tb::{
-        GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbThirdOrderShellTb,
+        GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbOneCenterLocalShellScalarResidual,
+        GxtbSecondOrderShellTb, GxtbThirdOrderShellTb,
     };
     use crate::xtb::gxtb_xtb_param_data;
     use crate::xtb::qvszp::{
@@ -3099,11 +3459,12 @@ mod tests {
 
         let mut expected_vat = ndarray::Array1::zeros(structure.natoms);
         let mut expected_vsh = ndarray::Array1::zeros(basis.nsh);
+        let mut tb1_atom = ndarray::Array1::zeros(structure.natoms);
         tb1.accumulate_onsite_potential_into(
             &basis,
             wfn.qat[0].view(),
             wfn.qsh[0].view(),
-            expected_vat.view_mut(),
+            tb1_atom.view_mut(),
             expected_vsh.view_mut(),
         )
         .unwrap();
@@ -3114,16 +3475,30 @@ mod tests {
         tb2_cache
             .accumulate_potential_into(&wfn.qsh[0], expected_vsh.view_mut())
             .expect("second-order shell potential");
+        let mut tb3_shell = ndarray::Array1::zeros(basis.nsh);
         tb3.accumulate_potential_into(
             &basis,
             wfn.qat[0].view(),
             wfn.qsh[0].view(),
             expected_vat.view_mut(),
+            tb3_shell.view_mut(),
+        )
+        .expect("third-order atom potential");
+        tb4.accumulate_binary_shell_resolved_potential_into(
+            &basis,
+            wfn.qsh[0].view(),
             expected_vsh.view_mut(),
         )
-        .expect("third-order shell/atom potential");
-        tb4.accumulate_potential_into(wfn.qat[0].view(), expected_vat.view_mut())
-            .expect("fourth-order atom potential");
+        .expect("fourth-order shell-resolved potential");
+        let residual = GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
+            &structure,
+            &basis,
+            wfn.qat[0].view(),
+            wfn.qsh[0].view(),
+        )
+        .expect("local scalar residual");
+        expected_vat += &residual.atom_potential;
+        expected_vsh += &residual.shell_potential;
 
         for iat in 0..structure.natoms {
             assert!(

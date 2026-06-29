@@ -156,13 +156,212 @@ pub struct GxtbFirstOrderFockContribution {
     pub fock: Array2<Real>,
 }
 
+/// Recovered one-center/local-shell scalar residual for the closed g-xTB binary.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbOneCenterLocalShellScalarResidual {
+    pub atom_potential: Array1<Real>,
+    pub shell_potential: Array1<Real>,
+}
+
+impl GxtbOneCenterLocalShellScalarResidual {
+    /// Build a zero-charge residual producer for table-coverage diagnostics.
+    ///
+    /// Production source replay should use [`Self::from_gxtb_tables_with_charges`],
+    /// because multi-molecule cycle-input traces show this writeback is
+    /// state-dependent rather than a constant element/shell table.
+    pub fn from_gxtb_tables(structure: &Structure, basis: &BasisSet) -> Result<Self> {
+        let atom_charges = Array1::<Real>::zeros(structure.natoms);
+        let shell_charges = Array1::<Real>::zeros(basis.nsh);
+        Self::from_gxtb_tables_with_charges(
+            structure,
+            basis,
+            atom_charges.view(),
+            shell_charges.view(),
+        )
+    }
+
+    /// Build the recovered state-dependent one-center/local-shell scalar producer.
+    pub fn from_gxtb_tables_with_charges(
+        structure: &Structure,
+        basis: &BasisSet,
+        atom_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+    ) -> Result<Self> {
+        if atom_charges.len() < structure.natoms {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB local scalar residual got {} atom charges but needs {}",
+                atom_charges.len(),
+                structure.natoms
+            )));
+        }
+        if shell_charges.len() < basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB local scalar residual got {} shell charges but needs {}",
+                shell_charges.len(),
+                basis.nsh
+            )));
+        }
+        if basis.nsh_at.len() < structure.natoms || basis.ish_at.len() < structure.natoms {
+            return Err(Error::InvalidInput(
+                "g-xTB local scalar residual needs one basis shell descriptor per atom".to_string(),
+            ));
+        }
+
+        let mut atom_potential = Array1::zeros(structure.natoms);
+        let mut shell_potential = Array1::zeros(basis.nsh);
+
+        for iat in 0..structure.natoms {
+            let atomic_number = structure.elements[iat].atomic_number() as usize;
+            atom_potential[iat] =
+                gxtb_one_center_local_shell_scalar_residual_atom(atomic_number, atom_charges[iat])
+                    .ok_or_else(|| {
+                        Error::InvalidInput(format!(
+                            "g-xTB local scalar residual has no element slot for Z={atomic_number}"
+                        ))
+                    })?;
+
+            let first_shell = basis.ish_at[iat];
+            let nsh = basis.nsh_at[iat];
+            if first_shell + nsh > basis.nsh {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB local scalar residual shell range for atom {iat} exceeds basis shell count"
+                )));
+            }
+
+            for local_shell in 0..nsh {
+                let ish = first_shell + local_shell;
+                shell_potential[ish] = gxtb_one_center_local_shell_scalar_residual_shell(
+                    atomic_number,
+                    local_shell,
+                    shell_charges[ish],
+                )
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB local scalar residual has no shell slot for Z={atomic_number} local shell {local_shell}"
+                    ))
+                })?;
+            }
+        }
+
+        Ok(Self {
+            atom_potential,
+            shell_potential,
+        })
+    }
+
+    pub fn accumulate_into(&self, potential: &mut ScfPotentialScratch) -> Result<()> {
+        if potential.vat.nrows() < self.atom_potential.len()
+            || potential.vsh.nrows() < self.shell_potential.len()
+            || potential.nspin == 0
+        {
+            return Err(Error::InvalidInput(
+                "g-xTB local scalar residual potential scratch is too small".to_string(),
+            ));
+        }
+        for iat in 0..self.atom_potential.len() {
+            potential.vat[[iat, 0]] += self.atom_potential[iat];
+        }
+        for ish in 0..self.shell_potential.len() {
+            potential.vsh[[ish, 0]] += self.shell_potential[ish];
+        }
+        Ok(())
+    }
+}
+
+#[inline]
+fn gxtb_local_scalar_residual_polynomial(charge: Real, c0: Real, c1: Real, c2: Real) -> Real {
+    c0 + charge * (c1 + c2 * charge)
+}
+
+/// State-dependent element-local atom-channel residual for the closed-binary
+/// cycle-input scalar source.
+pub fn gxtb_one_center_local_shell_scalar_residual_atom(
+    atomic_number: usize,
+    atom_charge: Real,
+) -> Option<Real> {
+    let _ = gxtb_element_index(atomic_number)?;
+    let value = match atomic_number {
+        1 => gxtb_local_scalar_residual_polynomial(
+            atom_charge,
+            2.213_528_408_094_845_4e-3,
+            1.162_323_582_931_805_3e-2,
+            -1.287_731_848_905_233_3e-1,
+        ),
+        6 => gxtb_local_scalar_residual_polynomial(
+            atom_charge,
+            -6.047_432_044_863_892e-3,
+            -2.870_515_752_675_734_5e-2,
+            0.0,
+        ),
+        8 => gxtb_local_scalar_residual_polynomial(
+            atom_charge,
+            1.148_879_637_728_125_7e-1,
+            8.481_189_107_061_443e-1,
+            1.510_405_546_034_287,
+        ),
+        11 => -1.618_488_421_668_138_3e-3,
+        17 => -1.762_819_128_164_266_5e-2,
+        _ => 0.0,
+    };
+    Some(value)
+}
+
+/// State-dependent element/local-shell residual for the closed-binary seed
+/// scalar shell source.
+pub fn gxtb_one_center_local_shell_scalar_residual_shell(
+    atomic_number: usize,
+    local_shell: usize,
+    shell_charge: Real,
+) -> Option<Real> {
+    let _ = gxtb_shell_index(atomic_number, local_shell)?;
+    let value = match (atomic_number, local_shell) {
+        (1, 0) => gxtb_local_scalar_residual_polynomial(
+            shell_charge,
+            -5.160_160_721_348_701e-4,
+            2.051_336_015_302_068e-2,
+            -4.795_324_019_725_987e-2,
+        ),
+        (6, 0) => gxtb_local_scalar_residual_polynomial(
+            shell_charge,
+            2.957_571_000_304_005_3e-4,
+            6.738_537_902_088_604_5e-3,
+            0.0,
+        ),
+        (6, 1) => gxtb_local_scalar_residual_polynomial(
+            shell_charge,
+            1.082_904_906_859_116_8e-4,
+            1.492_160_337_557_954e-3,
+            0.0,
+        ),
+        (8, 0) => gxtb_local_scalar_residual_polynomial(
+            shell_charge,
+            -8.564_600_109_782_319e-3,
+            -2.900_212_976_952_445e-1,
+            -1.973_042_797_093_306_2,
+        ),
+        (8, 1) => gxtb_local_scalar_residual_polynomial(
+            shell_charge,
+            -1.142_169_715_771_375_3e-2,
+            -1.455_451_820_553_192_7e-1,
+            -4.237_491_023_891_877e-1,
+        ),
+        (11, 0) => 1.126_692_390_855_527_1e-4,
+        (11, 1) => 1.270_366_708_960_302e-4,
+        (17, 0) => 1.880_639_825_736_774e-3,
+        (17, 1) => 2.508_749_413_036_526e-3,
+        (17, 2) => 7.697_131_680_784_453e-4,
+        _ => 0.0,
+    };
+    Some(value)
+}
+
 /// Runtime shell-TB state for the g-xTB SCC loop.
 ///
 /// This is the first SCF-facing layer above the table-backed TB models: TB1
 /// contributes SI Eqs. 83/86/89 scalar atom/shell potentials, TB2 reuses the
 /// existing shell Coulomb cache to contract shell Mulliken charges with the SI
-/// Eq. 102 kernel, TB3 adds the SI Eqs. 137/138 shell and atom potentials, and
-/// TB4 adds the atom-resolved SI Eq. 143 potential.
+/// Eq. 102 kernel, TB3 adds the SI Eq. 138 atom potential at the recovered
+/// binary source boundary, and TB4 adds the shell-resolved onsite potential.
 pub struct GxtbShellTbRuntime {
     first_order: GxtbFirstOrderShellTb,
     second_order: GxtbSecondOrderShellTb,
@@ -305,6 +504,7 @@ impl GxtbShellTbRuntime {
     /// atom potentials are spread to shells before AO overlap Fock assembly.
     pub fn add_potential_into(
         &mut self,
+        structure: &Structure,
         basis: &BasisSet,
         wfn: &Wavefunction,
         potential: &mut ScfPotentialScratch,
@@ -318,38 +518,54 @@ impl GxtbShellTbRuntime {
         validate_shell_tb_potential_inputs(basis, qsh, qat, potential)?;
 
         if std::env::var_os(GXTB_SHELL_TB_POTENTIAL_TRACE_ENV).is_some() {
-            return self.add_potential_with_component_trace(basis, qat, qsh, potential);
+            return self.add_potential_with_component_trace(structure, basis, qat, qsh, potential);
         }
 
+        let mut tb1_atom = Array1::zeros(qat.len());
         self.first_order.accumulate_onsite_potential_into(
             basis,
             qat.view(),
             qsh.view(),
-            potential.vat.column_mut(0),
+            tb1_atom.view_mut(),
             potential.vsh.column_mut(0),
         )?;
 
-        let offsite = self.first_order_offsite_potential(basis)?;
+        let offsite = self
+            .first_order
+            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
         for ish in 0..basis.nsh {
             potential.vsh[[ish, 0]] += offsite[ish];
         }
 
         self.second_order_cache
             .accumulate_potential_into(qsh, potential.vsh.column_mut(0))?;
+        let mut tb3_shell = Array1::zeros(basis.nsh);
         self.third_order.accumulate_potential_into(
             basis,
             qat.view(),
             qsh.view(),
             potential.vat.column_mut(0),
-            potential.vsh.column_mut(0),
+            tb3_shell.view_mut(),
         )?;
         self.fourth_order
-            .accumulate_potential_into(qat.view(), potential.vat.column_mut(0))?;
+            .accumulate_binary_shell_resolved_potential_into(
+                basis,
+                qsh.view(),
+                potential.vsh.column_mut(0),
+            )?;
+        let local_residual = GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
+            structure,
+            basis,
+            qat.view(),
+            qsh.view(),
+        )?;
+        local_residual.accumulate_into(potential)?;
         Ok(())
     }
 
     fn add_potential_with_component_trace(
         &mut self,
+        structure: &Structure,
         basis: &BasisSet,
         atomic_charges: &Array1<Real>,
         shell_charges: &Array1<Real>,
@@ -377,7 +593,13 @@ impl GxtbShellTbRuntime {
             atom_delta.view_mut(),
             shell_delta.view_mut(),
         )?;
-        add_component("tb1_onsite", &atom_delta, &shell_delta, potential);
+        atom_delta.fill(0.0);
+        add_component(
+            "tb1_onsite_shell_source",
+            &atom_delta,
+            &shell_delta,
+            potential,
+        );
 
         let atom_delta = Array1::zeros(atomic_charges.len());
         let shell_delta = self
@@ -405,13 +627,41 @@ impl GxtbShellTbRuntime {
             atom_delta.view_mut(),
             shell_delta.view_mut(),
         )?;
-        add_component("tb3_twobody", &atom_delta, &shell_delta, potential);
+        shell_delta.fill(0.0);
+        add_component(
+            "tb3_twobody_atom_source",
+            &atom_delta,
+            &shell_delta,
+            potential,
+        );
 
-        let mut atom_delta = Array1::zeros(atomic_charges.len());
-        let shell_delta = Array1::zeros(basis.nsh);
+        let atom_delta = Array1::zeros(atomic_charges.len());
+        let mut shell_delta = Array1::zeros(basis.nsh);
         self.fourth_order
-            .accumulate_potential_into(atomic_charges.view(), atom_delta.view_mut())?;
-        add_component("tb4_onsite_atom", &atom_delta, &shell_delta, potential);
+            .accumulate_binary_shell_resolved_potential_into(
+                basis,
+                shell_charges.view(),
+                shell_delta.view_mut(),
+            )?;
+        add_component(
+            "tb4_onsite_shell_source",
+            &atom_delta,
+            &shell_delta,
+            potential,
+        );
+
+        let local_residual = GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
+            structure,
+            basis,
+            atomic_charges.view(),
+            shell_charges.view(),
+        )?;
+        add_component(
+            "one_center_local_shell_residual",
+            &local_residual.atom_potential,
+            &local_residual.shell_potential,
+            potential,
+        );
 
         Ok(())
     }

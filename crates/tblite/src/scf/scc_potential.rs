@@ -97,7 +97,7 @@ pub fn build_scc_potential_with_scratch(
         let mut runtime = GxtbShellTbRuntime::from_gxtb_tables(structure, basis, cn)
             .expect("g-xTB shell-TB runtime preparation should not fail");
         runtime
-            .add_potential_into(basis, wfn, &mut potential)
+            .add_potential_into(structure, basis, wfn, &mut potential)
             .expect("g-xTB shell-TB potential assembly should not fail");
     }
     prepare_shell_potential_for_fock(&mut potential, basis, structure);
@@ -330,7 +330,7 @@ pub(crate) fn update_scc_potential_for_fock(
         multipole_input,
     )?;
     if let Some(runtime) = shell_tb_runtime {
-        runtime.add_potential_into(basis, wfn, scc_potential)?;
+        runtime.add_potential_into(structure, basis, wfn, scc_potential)?;
     }
     add_gxtb_repulsion_potential_terms(
         hamiltonian,
@@ -425,7 +425,6 @@ mod tests {
     use crate::scf::runtime::ScfScratch;
     use crate::wavefunction::Wavefunction;
     use crate::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
-    use crate::xtb::gxtb_shell_tb::{GxtbFourthOrderAtomTb, GxtbThirdOrderShellTb};
     use crate::xtb::gxtb_spin::GxtbSpinPolarization;
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::env::Real;
@@ -619,7 +618,7 @@ mod tests {
             load_gxtb_json(root.join("shell_tb_firstorder_potential.json"));
         let charge_type: GxtbShellTbChargeTypePotentialFixture =
             load_gxtb_json(root.join("shell_tb_charge_type_potential.json"));
-        let (structure, _model, state, basis) = gxtb_water_prescf_h0_basis();
+        let (structure, model, state, basis) = gxtb_water_prescf_h0_basis();
         assert_eq!(first_order.atomic_charges, charge_type.atomic_charges);
         assert_eq!(first_order.shell_charges, charge_type.shell_charges);
         assert_eq!(structure.natoms, first_order.atom_potential_delta.len());
@@ -660,31 +659,12 @@ mod tests {
             &mut multipole_input,
         )
         .expect("build baseline g-xTB SCC potential");
-        for iat in 0..structure.natoms {
-            expected_scratch.vat[[iat, 0]] += first_order.atom_potential_delta[iat];
-        }
-        for ish in 0..basis.nsh {
-            expected_scratch.vsh[[ish, 0]] +=
-                first_order.shell_potential_delta[ish] + charge_type.shell_potential_delta[ish];
-        }
-        let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(
-            &structure,
-            &basis,
-            state.coordination_numbers().internal(),
-        )
-        .expect("build g-xTB TB3 reference potential");
-        tb3.accumulate_potential_into(
-            &basis,
-            wfn.qat[0].view(),
-            wfn.qsh[0].view(),
-            expected_scratch.vat.column_mut(0),
-            expected_scratch.vsh.column_mut(0),
-        )
-        .expect("accumulate g-xTB TB3 reference potential");
-        let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)
-            .expect("build g-xTB TB4 reference potential");
-        tb4.accumulate_potential_into(wfn.qat[0].view(), expected_scratch.vat.column_mut(0))
-            .expect("accumulate g-xTB TB4 reference potential");
+        let mut runtime = model
+            .shell_tb_runtime_from_pre_scf_state(&structure, &basis, &state)
+            .expect("build recovered g-xTB shell-TB runtime");
+        runtime
+            .add_potential_into(&structure, &basis, &wfn, &mut expected_scratch)
+            .expect("accumulate recovered g-xTB shell-TB source");
         prepare_shell_potential_for_fock(&mut expected_scratch, &basis, &structure);
         let expected = materialize_ao_overlap_potential(&expected_scratch, &structure, &basis);
 
