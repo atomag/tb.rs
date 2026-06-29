@@ -108,6 +108,17 @@ pub struct ConvergenceRecord {
 pub struct ScfMacrocycleTrace {
     /// One-based SCF macrocycle index.
     pub iteration: usize,
+    /// AO density matrices used as the source state for this macrocycle's
+    /// potential and raw Fock construction, before any Fock-DIIS or eigensolve.
+    pub source_density: Vec<Array2<f64>>,
+    /// Atomic charge channels used by the source-state potential producer.
+    pub source_atomic_charges: Vec<Array1<f64>>,
+    /// Shell charge channels used by the source-state potential producer.
+    pub source_shell_charges: Vec<Array1<f64>>,
+    /// Atom-centered dipoles used by the source-state AES producer.
+    pub source_dipoles: Vec<Array2<f64>>,
+    /// Atom-centered quadrupoles in binary/Fortran packing used by the source-state AES producer.
+    pub source_quadrupoles_fortran: Vec<Array2<f64>>,
     /// Raw physical AO Fock matrices before Fock-DIIS.
     pub raw_fock: Vec<Array2<f64>>,
     /// Physical AO Fock matrices after DIIS extrapolation and before level shift.

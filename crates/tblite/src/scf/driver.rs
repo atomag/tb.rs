@@ -86,6 +86,14 @@ fn print_macrocycle_matrix_jsonl(trace: &ScfMacrocycleTrace) {
         Some(value) => eprint!("{:.17e}", value),
         None => eprint!("null"),
     }
+    print_matrix_channels_json("source_density", &trace.source_density);
+    print_vector_channels_json("source_atomic_charges", &trace.source_atomic_charges);
+    print_vector_channels_json("source_shell_charges", &trace.source_shell_charges);
+    print_matrix_channels_json("source_dipoles", &trace.source_dipoles);
+    print_matrix_channels_json(
+        "source_quadrupoles_fortran",
+        &trace.source_quadrupoles_fortran,
+    );
     print_matrix_channels_json("raw_fock", &trace.raw_fock);
     print_matrix_channels_json("diis_fock", &trace.diis_fock);
     print_matrix_channels_json("solved_fock", &trace.solved_fock);
@@ -794,6 +802,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let mut range_i_last_limits: Vec<Option<usize>> = vec![None; wfn.nspin.max(1)];
     for iter in 0..max_iter {
         let iter_started = timing.as_ref().map(|_| Instant::now());
+        let mut trace_source_density: Option<Vec<Array2<f64>>> = None;
+        let mut trace_source_atomic_charges: Option<Vec<Array1<f64>>> = None;
+        let mut trace_source_shell_charges: Option<Vec<Array1<f64>>> = None;
+        let mut trace_source_dipoles: Option<Vec<Array2<f64>>> = None;
+        let mut trace_source_quadrupoles_fortran: Option<Vec<Array2<f64>>> = None;
         let mut trace_raw_fock: Option<Vec<Array2<f64>>> = None;
         let mut trace_diis_fock: Option<Vec<Array2<f64>>> = None;
         let mut trace_solved_fock: Option<Vec<Array2<f64>>> = None;
@@ -844,6 +857,17 @@ pub(crate) fn scf_iterate_with_coulomb_model(
 
         if let Some(subspace_solver) = subspace_eigensolver.as_mut() {
             subspace_solver.capture_from_wavefunction(&wfn, temperature, iter);
+        }
+
+        if collect_macrocycle_traces {
+            let source_nspin = wfn.nspin.min(wfn.density.len()).max(1);
+            trace_source_density = Some(wfn.density.iter().take(source_nspin).cloned().collect());
+            trace_source_atomic_charges =
+                Some(wfn.qat.iter().take(source_nspin).cloned().collect());
+            trace_source_shell_charges = Some(wfn.qsh.iter().take(source_nspin).cloned().collect());
+            trace_source_dipoles = Some(wfn.dpat.iter().take(source_nspin).cloned().collect());
+            trace_source_quadrupoles_fortran =
+                Some(wfn.qpat.iter().take(source_nspin).cloned().collect());
         }
 
         let build_started = timing.as_ref().map(|_| Instant::now());
@@ -1458,6 +1482,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         if collect_macrocycle_traces {
             let macrocycle_trace = ScfMacrocycleTrace {
                 iteration: iter + 1,
+                source_density: trace_source_density.unwrap_or_default(),
+                source_atomic_charges: trace_source_atomic_charges.unwrap_or_default(),
+                source_shell_charges: trace_source_shell_charges.unwrap_or_default(),
+                source_dipoles: trace_source_dipoles.unwrap_or_default(),
+                source_quadrupoles_fortran: trace_source_quadrupoles_fortran.unwrap_or_default(),
                 raw_fock: trace_raw_fock.unwrap_or_default(),
                 diis_fock: trace_diis_fock.unwrap_or_default(),
                 solved_fock: trace_solved_fock.unwrap_or_default(),
@@ -1802,6 +1831,13 @@ mod tests {
         }
 
         let matrix_groups = [
+            (&lhs.source_density, &rhs.source_density, "source_density"),
+            (&lhs.source_dipoles, &rhs.source_dipoles, "source_dipoles"),
+            (
+                &lhs.source_quadrupoles_fortran,
+                &rhs.source_quadrupoles_fortran,
+                "source_quadrupoles_fortran",
+            ),
             (&lhs.raw_fock, &rhs.raw_fock, "raw_fock"),
             (&lhs.diis_fock, &rhs.diis_fock, "diis_fock"),
             (&lhs.solved_fock, &rhs.solved_fock, "solved_fock"),
@@ -1819,6 +1855,16 @@ mod tests {
         }
 
         let vector_groups = [
+            (
+                &lhs.source_atomic_charges,
+                &rhs.source_atomic_charges,
+                "source_atomic_charges",
+            ),
+            (
+                &lhs.source_shell_charges,
+                &rhs.source_shell_charges,
+                "source_shell_charges",
+            ),
             (&lhs.atomic_charges, &rhs.atomic_charges, "atomic_charges"),
             (&lhs.shell_charges, &rhs.shell_charges, "shell_charges"),
             (
@@ -2151,7 +2197,12 @@ mod tests {
         )
         .unwrap();
         expected_runtime
-            .add_potential_into(&basis, &restart, &mut expected_scratch.scc_potential)
+            .add_potential_into(
+                &structure,
+                &basis,
+                &restart,
+                &mut expected_scratch.scc_potential,
+            )
             .unwrap();
         {
             let (
@@ -2349,7 +2400,12 @@ mod tests {
         )
         .unwrap();
         expected_runtime
-            .add_potential_into(&basis, &restart, &mut expected_scratch.scc_potential)
+            .add_potential_into(
+                &structure,
+                &basis,
+                &restart,
+                &mut expected_scratch.scc_potential,
+            )
             .unwrap();
         let mut repulsion_cache = model.new_cache();
         let mut repulsion_vat = vec![0.0; structure.natoms];
@@ -2555,7 +2611,12 @@ mod tests {
         )
         .unwrap();
         expected_runtime
-            .add_potential_into(&basis, &restart, &mut expected_scratch.scc_potential)
+            .add_potential_into(
+                &structure,
+                &basis,
+                &restart,
+                &mut expected_scratch.scc_potential,
+            )
             .unwrap();
         {
             let (
@@ -3258,15 +3319,32 @@ mod tests {
         for trace in &result.info.macrocycle_traces {
             assert_eq!(trace.nspin(), 1, "water is closed-shell restricted");
             assert_eq!(trace.nao(), basis.nao());
+            assert_eq!(trace.source_density.len(), 1);
+            assert_eq!(trace.source_atomic_charges.len(), 1);
+            assert_eq!(trace.source_shell_charges.len(), 1);
+            assert_eq!(trace.source_dipoles.len(), 1);
+            assert_eq!(trace.source_quadrupoles_fortran.len(), 1);
             assert_eq!(trace.raw_fock.len(), 1);
             assert_eq!(trace.diis_fock.len(), 1);
             assert_eq!(trace.solved_fock.len(), 1);
             assert_eq!(trace.density.len(), 1);
+            assert_eq!(trace.source_atomic_charges[0].len(), structure.natoms);
+            assert_eq!(trace.source_shell_charges[0].len(), basis.nsh);
+            assert_eq!(trace.source_dipoles[0].dim(), (3, structure.natoms));
+            assert_eq!(
+                trace.source_quadrupoles_fortran[0].dim(),
+                (6, structure.natoms)
+            );
             assert_eq!(trace.atomic_charges[0].len(), structure.natoms);
             assert_eq!(trace.shell_charges[0].len(), basis.nsh);
             assert_eq!(trace.orbital_energies[0].len(), basis.nao());
             assert_eq!(trace.occupations[0].len(), basis.nao());
 
+            assert_symmetric_matrix(
+                "water source-density trace",
+                &trace.source_density[0],
+                1.0e-10,
+            );
             assert_symmetric_matrix("water raw Fock trace", &trace.raw_fock[0], 1.0e-10);
             assert_symmetric_matrix("water DIIS Fock trace", &trace.diis_fock[0], 1.0e-10);
             assert_symmetric_matrix("water solved Fock trace", &trace.solved_fock[0], 1.0e-10);
@@ -3311,6 +3389,138 @@ mod tests {
                 .all(|(a, b)| (a - b).abs() < 1.0e-12),
             "final traced occupations must match the returned wavefunction"
         );
+    }
+
+    #[test]
+    fn gxtb_later_cycle_source_handoff_replays_raw_fock_from_mixed_source_state() {
+        let structure = water_structure_for_gxtb_trace();
+        let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 6;
+        settings.collect_info = false;
+        settings.collect_macrocycle_traces = true;
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run traced g-xTB water SCF");
+
+        let (
+            _cn,
+            _shell_selfenergy,
+            _multipole,
+            _third_order,
+            geometry,
+            _shell_cache,
+            _gxtb_aes,
+            _shell_tb_runtime,
+            _gxtb_spin_polarization,
+            components,
+            model,
+            _gxtb_model_cache,
+            _dense_fock,
+            _prepared_dispersion,
+            _prepared_dcache,
+        ) = prepared.borrow_parts();
+        let geometry = geometry.expect("prepared g-xTB trace state keeps geometry cache");
+        let components = components.expect("prepared g-xTB trace state keeps pre-SCF components");
+        let model = model.expect("prepared g-xTB trace state keeps model");
+
+        let later_cycles = result
+            .info
+            .macrocycle_traces
+            .iter()
+            .filter(|trace| trace.iteration >= 2)
+            .take(3)
+            .collect::<Vec<_>>();
+        assert!(
+            !later_cycles.is_empty(),
+            "water SCF trace should include later macrocycles"
+        );
+
+        for trace in later_cycles {
+            assert_eq!(trace.source_density.len(), 1);
+            assert_eq!(trace.source_atomic_charges.len(), 1);
+            assert_eq!(trace.source_shell_charges.len(), 1);
+            let replay = model
+                .fixed_density_fock_from_recovered_mixed_source_state(
+                    &structure,
+                    &basis,
+                    &geometry.integrals,
+                    &components.state,
+                    geometry.h0_matrix.view(),
+                    trace.source_density[0].view(),
+                    trace.source_atomic_charges[0].view(),
+                    trace.source_shell_charges[0].view(),
+                    trace.source_dipoles[0].view(),
+                    trace.source_quadrupoles_fortran[0].view(),
+                )
+                .expect("replay later-cycle g-xTB source handoff from mixed source state");
+
+            for (idx, (actual, expected)) in replay
+                .sources
+                .atomic_charges
+                .iter()
+                .zip(trace.source_atomic_charges[0].iter())
+                .enumerate()
+            {
+                assert_close(
+                    &format!("cycle {} source atom charge {idx}", trace.iteration),
+                    *actual,
+                    *expected,
+                    1.0e-11,
+                );
+            }
+            for (idx, (actual, expected)) in replay
+                .sources
+                .shell_charges
+                .iter()
+                .zip(trace.source_shell_charges[0].iter())
+                .enumerate()
+            {
+                assert_close(
+                    &format!("cycle {} source shell charge {idx}", trace.iteration),
+                    *actual,
+                    *expected,
+                    1.0e-11,
+                );
+            }
+
+            let dipole_diff =
+                max_abs_matrix_diff(&replay.sources.dipoles, &trace.source_dipoles[0]);
+            assert!(
+                dipole_diff <= 1.0e-11,
+                "cycle {} source dipole max diff {dipole_diff:.3e}",
+                trace.iteration
+            );
+            let quadrupole_diff = max_abs_matrix_diff(
+                &replay.sources.quadrupoles_fortran,
+                &trace.source_quadrupoles_fortran[0],
+            );
+            assert!(
+                quadrupole_diff <= 1.0e-11,
+                "cycle {} source quadrupole max diff {quadrupole_diff:.3e}",
+                trace.iteration
+            );
+
+            let fock_diff = max_abs_matrix_diff(&replay.assembly.total, &trace.raw_fock[0]);
+            assert!(
+                fock_diff <= 2.0e-10,
+                "cycle {} recovered source handoff raw Fock max diff {fock_diff:.3e}",
+                trace.iteration
+            );
+        }
     }
 
     #[test]
@@ -3366,6 +3576,11 @@ mod tests {
 
         for trace in &result.info.macrocycle_traces {
             assert_eq!(trace.nspin(), 2);
+            assert_eq!(trace.source_density.len(), 2);
+            assert_eq!(trace.source_atomic_charges.len(), 2);
+            assert_eq!(trace.source_shell_charges.len(), 2);
+            assert_eq!(trace.source_dipoles.len(), 2);
+            assert_eq!(trace.source_quadrupoles_fortran.len(), 2);
             assert_eq!(trace.raw_fock.len(), 2);
             assert_eq!(trace.diis_fock.len(), 2);
             assert_eq!(trace.solved_fock.len(), 2);
@@ -3376,8 +3591,19 @@ mod tests {
             assert_eq!(trace.occupations.len(), 2);
 
             for ispin in 0..2 {
+                assert_eq!(
+                    trace.source_density[ispin].dim(),
+                    (basis.nao(), basis.nao())
+                );
                 assert_eq!(trace.solved_fock[ispin].dim(), (basis.nao(), basis.nao()));
                 assert_eq!(trace.density[ispin].dim(), (basis.nao(), basis.nao()));
+                assert_eq!(trace.source_atomic_charges[ispin].len(), structure.natoms);
+                assert_eq!(trace.source_shell_charges[ispin].len(), basis.nsh);
+                assert_eq!(trace.source_dipoles[ispin].dim(), (3, structure.natoms));
+                assert_eq!(
+                    trace.source_quadrupoles_fortran[ispin].dim(),
+                    (6, structure.natoms)
+                );
                 assert_eq!(trace.atomic_charges[ispin].len(), structure.natoms);
                 assert_eq!(trace.shell_charges[ispin].len(), basis.nsh);
                 assert_eq!(trace.orbital_energies[ispin].len(), basis.nao());

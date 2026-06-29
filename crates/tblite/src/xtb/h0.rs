@@ -9353,7 +9353,12 @@ mod tests {
 
         let mut total_potential = ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
         runtime
-            .add_potential_into(&fixture.basis, &wfn, &mut total_potential)
+            .add_potential_into(
+                &fixture.structure,
+                &fixture.basis,
+                &wfn,
+                &mut total_potential,
+            )
             .unwrap();
         let aes_weights = crate::xtb::gxtb_aes::GxtbAesTermWeights::binary_parity_fock_defaults();
         let aes = crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics::from_gxtb_tables(
@@ -9376,17 +9381,79 @@ mod tests {
         let total_fock = fock_from_prepared_potential(&fixture, total_potential, 0);
 
         let mut component_sum = Array2::<Real>::zeros(total_fock.dim());
-        for component in [
-            ChargeFockComponent::Tb1Onsite,
-            ChargeFockComponent::Tb1Offsite,
-            ChargeFockComponent::Tb2,
-            ChargeFockComponent::Tb3,
-            ChargeFockComponent::Tb4,
-        ] {
-            let (_, fock) =
-                charge_component_energy_and_fock(component, &fixture, &fixture.density_total);
-            component_sum += &fock;
+        let qsh = &wfn.qsh[0];
+        let qat = &wfn.qat[0];
+
+        let mut tb1_onsite_potential =
+            ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
+        let mut tb1_atom = Array1::<Real>::zeros(fixture.structure.natoms);
+        runtime
+            .first_order()
+            .accumulate_onsite_potential_into(
+                &fixture.basis,
+                qat.view(),
+                qsh.view(),
+                tb1_atom.view_mut(),
+                tb1_onsite_potential.vsh.column_mut(0),
+            )
+            .unwrap();
+        component_sum += &fock_from_prepared_potential(&fixture, tb1_onsite_potential, 0);
+
+        let mut tb1_offsite_potential =
+            ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
+        let offsite = runtime
+            .first_order()
+            .offsite_potential_from_kernel(&fixture.basis, runtime.second_order_cache().amat())
+            .unwrap();
+        for ish in 0..fixture.basis.nsh {
+            tb1_offsite_potential.vsh[[ish, 0]] += offsite[ish];
         }
+        component_sum += &fock_from_prepared_potential(&fixture, tb1_offsite_potential, 0);
+
+        let mut tb2_potential = ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
+        runtime
+            .second_order_cache_mut()
+            .accumulate_potential_into(qsh, tb2_potential.vsh.column_mut(0))
+            .unwrap();
+        component_sum += &fock_from_prepared_potential(&fixture, tb2_potential, 0);
+
+        let mut tb3_potential = ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
+        let mut tb3_shell = Array1::<Real>::zeros(fixture.basis.nsh);
+        runtime
+            .third_order()
+            .accumulate_potential_into(
+                &fixture.basis,
+                qat.view(),
+                qsh.view(),
+                tb3_potential.vat.column_mut(0),
+                tb3_shell.view_mut(),
+            )
+            .unwrap();
+        component_sum += &fock_from_prepared_potential(&fixture, tb3_potential, 0);
+
+        let mut tb4_potential = ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
+        runtime
+            .fourth_order()
+            .accumulate_binary_shell_resolved_potential_into(
+                &fixture.basis,
+                qsh.view(),
+                tb4_potential.vsh.column_mut(0),
+            )
+            .unwrap();
+        component_sum += &fock_from_prepared_potential(&fixture, tb4_potential, 0);
+
+        let mut residual_potential =
+            ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
+        crate::xtb::gxtb_shell_tb::GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
+            &fixture.structure,
+            &fixture.basis,
+            qat.view(),
+            qsh.view(),
+        )
+        .unwrap()
+        .accumulate_into(&mut residual_potential)
+        .unwrap();
+        component_sum += &fock_from_prepared_potential(&fixture, residual_potential, 0);
         let mut aes_binary_potential =
             ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
         aes.accumulate_potential_into(

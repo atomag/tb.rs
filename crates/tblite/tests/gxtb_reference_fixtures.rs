@@ -167,6 +167,20 @@ struct GxtbShellTbPotentialSource {
     wfn_shell_charge_offset: Option<String>,
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct GxtbScalarCycle1Fixture {
+    schema_version: u32,
+    name: String,
+    method: String,
+    atomic_numbers: Vec<usize>,
+    positions_angstrom: Vec<[Real; 3]>,
+    nat: usize,
+    nsh: usize,
+    vat_cycle1: Vec<Real>,
+    vsh_before_cycle1: Vec<Real>,
+    vsh_after_cycle1: Vec<Real>,
+}
+
 fn fixture_root() -> PathBuf {
     gxtb_fixture_root("water")
 }
@@ -339,6 +353,28 @@ fn gxtb_hydroxyl_structure_bohr() -> Structure {
     .unwrap()
 }
 
+fn structure_from_scalar_cycle1_fixture(fixture: &GxtbScalarCycle1Fixture) -> Structure {
+    assert_eq!(fixture.atomic_numbers.len(), fixture.nat);
+    assert_eq!(fixture.positions_angstrom.len(), fixture.nat);
+    let elements = fixture
+        .atomic_numbers
+        .iter()
+        .map(|&z| Element::from_atomic_number(z as u8).unwrap())
+        .collect();
+    let positions = fixture
+        .positions_angstrom
+        .iter()
+        .map(|xyz| {
+            Point3::new(
+                xyz[0] * MCTC_BOHR_PER_ANGSTROM,
+                xyz[1] * MCTC_BOHR_PER_ANGSTROM,
+                xyz[2] * MCTC_BOHR_PER_ANGSTROM,
+            )
+        })
+        .collect();
+    Structure::new(elements, positions).unwrap()
+}
+
 fn shell_selfenergy_from_cn(
     h0: &CoreHamiltonian,
     basis: &BasisSet,
@@ -437,6 +473,76 @@ fn gxtb_prescf_h0_basis_for_structure_and_charge(
         .expect("lower generated H0 q-vSZP basis from production pre-SCF state");
 
     (structure, model, state, basis)
+}
+
+fn scalar_seed_without_local_residual(
+    model: &GxtbModel,
+    structure: &Structure,
+    basis: &BasisSet,
+    state: &tblite::xtb::gxtb::GxtbPreScfState,
+    qat: Array1<Real>,
+    qsh: Array1<Real>,
+) -> ScfPotentialScratch {
+    let mut runtime = model
+        .shell_tb_runtime_from_pre_scf_state(structure, basis, state)
+        .expect("build g-xTB shell-TB runtime");
+    let mut potential = ScfPotentialScratch::new(structure, basis, 1);
+
+    let mut tb1_atom = Array1::zeros(qat.len());
+    let mut tb1_shell = Array1::zeros(basis.nsh);
+    runtime
+        .first_order()
+        .accumulate_onsite_potential_into(
+            basis,
+            qat.view(),
+            qsh.view(),
+            tb1_atom.view_mut(),
+            tb1_shell.view_mut(),
+        )
+        .expect("build TB1 onsite seed channels");
+    for ish in 0..basis.nsh {
+        potential.vsh[[ish, 0]] += tb1_shell[ish];
+    }
+
+    let offsite = runtime
+        .first_order()
+        .offsite_potential_from_kernel(basis, runtime.second_order_cache().amat())
+        .expect("build recovered TB1 offsite seed shell channel");
+    for ish in 0..basis.nsh {
+        potential.vsh[[ish, 0]] += offsite[ish];
+    }
+
+    runtime
+        .second_order_cache_mut()
+        .accumulate_potential_into(&qsh, potential.vsh.column_mut(0))
+        .expect("build TB2 seed shell channel");
+
+    let mut tb3_atom = Array1::zeros(qat.len());
+    let mut tb3_shell = Array1::zeros(basis.nsh);
+    runtime
+        .third_order()
+        .accumulate_potential_into(
+            basis,
+            qat.view(),
+            qsh.view(),
+            tb3_atom.view_mut(),
+            tb3_shell.view_mut(),
+        )
+        .expect("build TB3 seed channels");
+    for iat in 0..qat.len() {
+        potential.vat[[iat, 0]] += tb3_atom[iat];
+    }
+
+    runtime
+        .fourth_order()
+        .accumulate_binary_shell_resolved_potential_into(
+            basis,
+            qsh.view(),
+            potential.vsh.column_mut(0),
+        )
+        .expect("build recovered TB4 seed shell channel");
+
+    potential
 }
 
 #[test]
@@ -2084,6 +2190,138 @@ fn gxtb_methane_charge_type_shell_tb_potential_matches_binary_delta_fixture() {
         3.0e-12,
         "g-xTB methane charge-type/effective shell-TB potential",
     );
+}
+
+fn assert_scalar_cycle1_fixture_matches_recovered_seed_sources(name: &str) {
+    let root = gxtb_fixture_root(name);
+    let fixture: GxtbScalarCycle1Fixture = load_json(&root.join("component_cycle1_scalar.json"));
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.method, "gxtb");
+    assert_eq!(fixture.name, name);
+
+    let structure = structure_from_scalar_cycle1_fixture(&fixture);
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let source = model
+        .qvszp_h0_source_generator_with_gxtb_defaults(&structure, 0.0)
+        .expect("build recovered q-vSZP/H0 source state");
+    assert_eq!(source.acp_basis.nsh, fixture.nsh);
+    assert_eq!(structure.natoms, fixture.nat);
+
+    let replay_sources = model
+        .fixed_density_component_sources_from_pre_scf_seed_state(
+            &structure,
+            &source.acp_basis,
+            &source.state,
+        )
+        .expect("produce recovered cycle-input component sources");
+    assert_slice_close(
+        replay_sources.scalar_atom_potential.as_slice().unwrap(),
+        &fixture.vat_cycle1,
+        6.0e-10,
+        &format!("{name} recovered cycle-input scalar atom source"),
+    );
+    assert_slice_close(
+        replay_sources
+            .scalar_shell_potential_before_atom_spread
+            .as_slice()
+            .unwrap(),
+        &fixture.vsh_before_cycle1,
+        6.0e-10,
+        &format!("{name} recovered cycle-input scalar shell source before atom spread"),
+    );
+    assert_slice_close(
+        replay_sources
+            .scalar_shell_potential_after_atom_spread
+            .as_slice()
+            .unwrap(),
+        &fixture.vsh_after_cycle1,
+        6.0e-10,
+        &format!("{name} recovered cycle-input scalar shell source after atom spread"),
+    );
+}
+
+#[test]
+fn gxtb_multi_molecule_cycle1_scalar_source_producers_match_binary_fixtures() {
+    for name in [
+        "water",
+        "methane",
+        "hydroxyl_radical",
+        "co2_linear",
+        "nacl_236",
+    ] {
+        assert_scalar_cycle1_fixture_matches_recovered_seed_sources(name);
+    }
+}
+
+#[test]
+fn gxtb_one_center_local_shell_scalar_residual_state_dependent_multimolecule_delta_matches_binary()
+{
+    for name in [
+        "water",
+        "methane",
+        "hydroxyl_radical",
+        "co2_linear",
+        "nacl_236",
+    ] {
+        let root = gxtb_fixture_root(name);
+        let fixture: GxtbScalarCycle1Fixture =
+            load_json(&root.join("component_cycle1_scalar.json"));
+        let structure = structure_from_scalar_cycle1_fixture(&fixture);
+        let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+        let source = model
+            .qvszp_h0_source_generator_with_gxtb_defaults(&structure, 0.0)
+            .expect("build recovered q-vSZP/H0 source state");
+        let basis = &source.acp_basis;
+        let seed_sources = model
+            .fixed_density_component_sources_from_pre_scf_seed_state(
+                &structure,
+                basis,
+                &source.state,
+            )
+            .expect("produce recovered seed charges");
+        let residual_free = scalar_seed_without_local_residual(
+            &model,
+            &structure,
+            basis,
+            &source.state,
+            seed_sources.atomic_charges.clone(),
+            seed_sources.shell_charges.clone(),
+        );
+        let residual =
+            tblite::xtb::gxtb_shell_tb::GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
+                &structure,
+                basis,
+                seed_sources.atomic_charges.view(),
+                seed_sources.shell_charges.view(),
+            )
+            .expect("build local scalar residual producer");
+
+        let expected_atom_residual: Vec<Real> = fixture
+            .vat_cycle1
+            .iter()
+            .zip(residual_free.vat.column(0).iter())
+            .map(|(&binary, &without_residual)| binary - without_residual)
+            .collect();
+        let expected_shell_residual: Vec<Real> = fixture
+            .vsh_before_cycle1
+            .iter()
+            .zip(residual_free.vsh.column(0).iter())
+            .map(|(&binary, &without_residual)| binary - without_residual)
+            .collect();
+
+        assert_slice_close(
+            residual.atom_potential.as_slice().unwrap(),
+            &expected_atom_residual,
+            1.0e-12,
+            &format!("{name} local scalar atom residual delta table"),
+        );
+        assert_slice_close(
+            residual.shell_potential.as_slice().unwrap(),
+            &expected_shell_residual,
+            1.0e-12,
+            &format!("{name} local scalar shell residual delta table"),
+        );
+    }
 }
 
 #[test]
