@@ -604,8 +604,10 @@ mod tests {
             0.0,
         );
         assert!(
-            inactive_terms[0].reason.contains("source-producer"),
-            "inactive term reason should identify the unresolved source-producer chain"
+            inactive_terms[0]
+                .reason
+                .contains("product-source AO-cache parity"),
+            "inactive term reason should identify the recovered product-source handoff"
         );
         assert!(
             inactive_terms[0]
@@ -620,8 +622,12 @@ mod tests {
             "inactive term reason should identify the recovered onsite-RI/BO source replay"
         );
         assert!(
-            inactive_terms[0].reason.contains("AO-cache parity"),
-            "inactive term reason should identify the remaining activation gate"
+            inactive_terms[0].reason.contains("get_gons descriptor parity"),
+            "inactive term reason should identify the live descriptor activation gate"
+        );
+        assert!(
+            inactive_terms[0].reason.contains("molecular Fock parity"),
+            "inactive term reason should identify the molecular activation gate"
         );
     }
 

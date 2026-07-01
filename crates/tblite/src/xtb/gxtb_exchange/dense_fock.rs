@@ -152,7 +152,7 @@ impl DenseFockContribution for GxtbMfxDenseFock {
 /// MFX and OFX are paper-defined SI Secs. 1.15-1.16 terms. The
 /// `recovered_kfock_hadamard` slot names the decompile-backed helper clusters
 /// at the same exchange-Fock boundary and keeps them explicitly zero-scaled in
-/// default production until their source producers are wired.
+/// default production until live descriptor and molecular parity gates close.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbExchangeTermWeights {
     pub mfx: Real,
@@ -175,7 +175,7 @@ pub struct GxtbInactiveExchangeTerm {
 const GXTB_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 1] = [GxtbInactiveExchangeTerm {
     name: "recovered get_kfock Hadamard clusters",
     scale: GXTB_KFOCK_HADAMARD_GATE,
-    reason: "the x64 helper clusters, finite source stage, live Eq.155/159 shell-charge source, onsite-RI/BO replay sources, and post-cluster3 AO-cache handoff are ported, but default runtime activation is still blocked by full live source-producer AO-cache parity",
+    reason: "the x64 helper clusters, Eq.153/159 source-family planes, pre-line-3220 product-source AO-cache parity, live Eq.155/159 shell-charge source, onsite-RI/BO replay sources, and post-cluster3 AO-cache handoff are ported, but default runtime activation is still blocked by live get_gons descriptor parity and molecular Fock parity",
 }];
 const GXTB_NO_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 0] = [];
 
@@ -185,7 +185,7 @@ impl GxtbExchangeTermWeights {
     /// MFX and OFX are active because their paper equations and source tables
     /// are wired. The recovered `get_kfock` Hadamard clusters remain multiplied
     /// by `0.0`: one binary fixture now verifies the runtime/cache chain, but
-    /// the general source producer is not yet a runtime-independent formula.
+    /// live descriptor and molecular parity gates remain open.
     pub fn binary_parity_defaults() -> Self {
         Self {
             mfx: 1.0,
