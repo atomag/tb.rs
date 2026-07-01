@@ -30,6 +30,23 @@ pub struct GxtbGetGonsCompletedSourceFields {
     pub normalized_negative_scaled_lhs_auxiliary: Option<Array2<Real>>,
 }
 
+/// Paper-named onsite-FX Lambda fields produced by the recovered `get_gons` path.
+///
+/// The fixed SI Eq. 155 table is `lambda0`. The x86 wrapper evidence shows that
+/// the live onsite-FX `x6` producer does not retune that table; it combines
+/// `lambda0`, the MFX/OFX exchange fraction `alpha`, `pg_fock_kq`, and a
+/// runtime charge-channel shell source into
+/// `alpha * lambda0 * (1 - pg_fock_kq * q_shell)`. Eq. 159 then consumes this
+/// Lambda-family field in the onsite-FX Fock builder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbOfxEq155ChargeScaledLambdaFields {
+    pub source_products: GxtbGetGonsSourceProducts,
+    pub eq155_charge_scaled_lambda: Array2<Real>,
+    pub eq159_negative_charge_derivative_lambda: Array2<Real>,
+    pub eq159_normalized_charge_scaled_lambda: Option<Array2<Real>>,
+    pub eq159_normalized_negative_charge_derivative_lambda: Option<Array2<Real>>,
+}
+
 /// Explicit output views for the recovered finite `get_gons` store block.
 ///
 /// These are intentionally named after the reviewed source-field stores, not
@@ -74,6 +91,59 @@ pub struct GxtbGetGonsWrapperContract {
     pub zeroed_descriptors: &'static [&'static str],
     pub worker_pointer_bindings: &'static [GxtbGetGonsWorkerPointerBinding],
     pub scalar_constants: &'static [GxtbGetGonsScalarConstant],
+}
+
+/// Register argument passed by x64 `get_onsite_kmatrix_` into `get_gons_`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+    pub get_gons_arg: &'static str,
+    pub x86_64_location: &'static str,
+    pub source_expression: &'static str,
+    pub producer_role: &'static str,
+}
+
+/// Stack argument passed by x64 `get_onsite_kmatrix_` into `get_gons_`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbGetOnsiteKmatrixGetGonsStackArg {
+    pub get_gons_arg: &'static str,
+    pub stack_offset: &'static str,
+    pub source_expression: &'static str,
+    pub producer_role: &'static str,
+}
+
+/// Rebased runtime descriptor built by x64 `get_onsite_kmatrix_`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbGetOnsiteKmatrixRuntimeDescriptorContract {
+    pub data_offset: &'static str,
+    pub stride_offset: &'static str,
+    pub lower_bound_offset: &'static str,
+    pub upper_bound_offset: &'static str,
+    pub rebased_pointer_expression: &'static str,
+    pub descriptor_stack_local: &'static str,
+    pub paper_role: &'static str,
+    pub construction: &'static str,
+    pub producer_equations: &'static [&'static str],
+}
+
+/// x64 producer boundary for the live onsite-FX `x6` descriptor.
+///
+/// The reviewed public wrapper does not fill `cache+0x1a0` in `get_kfock`
+/// itself. It constructs the first `get_gons_` output from fixed exchange
+/// object slots and a runtime descriptor built from its third argument, then
+/// `get_kfock` consumes that first output as the onsite-FX `x6` operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbGetOnsiteKmatrixGetGonsCallContract {
+    pub wrapper_symbol: &'static str,
+    pub wrapper_x64_address: &'static str,
+    pub callee_symbol: &'static str,
+    pub exchange_object_source: &'static str,
+    pub register_args: &'static [GxtbGetOnsiteKmatrixGetGonsRegisterArg],
+    pub stack_args: &'static [GxtbGetOnsiteKmatrixGetGonsStackArg],
+    pub runtime_descriptor: GxtbGetOnsiteKmatrixRuntimeDescriptorContract,
+    pub onsite_fx_x6_output: &'static str,
+    pub fixed_lambda0_slot: &'static str,
+    pub charge_exchange_scale_slot: &'static str,
+    pub paper_shape_constraints: &'static [&'static str],
 }
 
 /// Source memory load recovered from the x64 `get_gons` worker ASM.
@@ -155,6 +225,116 @@ const GXTB_GET_GONS_WRAPPER_CONTRACT: GxtbGetGonsWrapperContract = GxtbGetGonsWr
     zeroed_descriptors: &GXTB_GET_GONS_OUTPUT_DESCRIPTORS,
     worker_pointer_bindings: &GXTB_GET_GONS_WORKER_POINTER_BINDINGS,
     scalar_constants: &GXTB_GET_GONS_SCALAR_CONSTANTS,
+};
+
+const GXTB_GET_ONSITE_KMATRIX_REGISTER_ARGS: [GxtbGetOnsiteKmatrixGetGonsRegisterArg; 6] = [
+    GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+        get_gons_arg: "arg1",
+        x86_64_location: "rdi",
+        source_expression: "get_onsite_kmatrix_ arg2",
+        producer_role: "basis/shell index descriptor",
+    },
+    GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+        get_gons_arg: "arg2",
+        x86_64_location: "rsi",
+        source_expression: "exchange_fock + 0x58",
+        producer_role: "object shell metadata descriptor",
+    },
+    GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+        get_gons_arg: "arg3",
+        x86_64_location: "rdx",
+        source_expression: "exchange_fock + 0xe8",
+        producer_role: "object auxiliary source descriptor",
+    },
+    GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+        get_gons_arg: "arg4",
+        x86_64_location: "rcx",
+        source_expression: "exchange_fock + 0x208",
+        producer_role: "fixed Eq.155 Lambda0 onecenter table",
+    },
+    GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+        get_gons_arg: "arg5",
+        x86_64_location: "r8",
+        source_expression: "exchange_fock + 0x30",
+        producer_role: "MFX/OFX alpha scalar",
+    },
+    GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+        get_gons_arg: "arg6",
+        x86_64_location: "r9",
+        source_expression: "exchange_fock + 0x390",
+        producer_role: "charge-exchange scaling descriptor pg_fock_kq",
+    },
+];
+
+const GXTB_GET_ONSITE_KMATRIX_STACK_ARGS: [GxtbGetOnsiteKmatrixGetGonsStackArg; 5] = [
+    GxtbGetOnsiteKmatrixGetGonsStackArg {
+        get_gons_arg: "arg_8h",
+        stack_offset: "rsp + 0x00",
+        source_expression: "rebased descriptor from get_onsite_kmatrix_ arg3 + 0x308/0x338/0x358/0x360",
+        producer_role: "charge-channel shell-charge scaling source for SI Eq.155/159 onsite-FX Lambda",
+    },
+    GxtbGetOnsiteKmatrixGetGonsStackArg {
+        get_gons_arg: "arg_10h",
+        stack_offset: "rsp + 0x08",
+        source_expression: "cache + 0x1a0",
+        producer_role: "public get_gons output 1; live onsite-FX x6 consumed by get_kfock",
+    },
+    GxtbGetOnsiteKmatrixGetGonsStackArg {
+        get_gons_arg: "arg_18h",
+        stack_offset: "rsp + 0x10",
+        source_expression: "cache + 0x290",
+        producer_role: "public get_gons output 2",
+    },
+    GxtbGetOnsiteKmatrixGetGonsStackArg {
+        get_gons_arg: "arg_20h",
+        stack_offset: "rsp + 0x18",
+        source_expression: "cache + 0x218",
+        producer_role: "public get_gons output 3",
+    },
+    GxtbGetOnsiteKmatrixGetGonsStackArg {
+        get_gons_arg: "arg_28h",
+        stack_offset: "rsp + 0x20",
+        source_expression: "cache + 0x2f0",
+        producer_role: "public get_gons output 4",
+    },
+];
+
+const GXTB_GET_ONSITE_KMATRIX_PAPER_SHAPES: [&str; 3] = [
+    "SI Eq.155 fixes Lambda_A,kappa,lambda = alpha * Lambda0_A,kappa,lambda",
+    "SI Eq.156 defines the onsite-FX Ptilde source shape",
+    "SI Eq.159 consumes Lambda-family onsite-FX source fields in the Fock builder",
+];
+
+const GXTB_GET_ONSITE_KMATRIX_RUNTIME_DESCRIPTOR_EQUATIONS: [&str; 3] = [
+    "SI Eq.155 Lambda0 onecenter table remains fixed",
+    "SI Eq.156/159 provide the onsite-FX shape consumed by the Fock builder",
+    "x86 get_gons combines pg_fock_kq, q_shell, alpha, and Lambda0 into the live Lambda field",
+];
+
+const GXTB_GET_ONSITE_KMATRIX_GET_GONS_CALL_CONTRACT:
+    GxtbGetOnsiteKmatrixGetGonsCallContract = GxtbGetOnsiteKmatrixGetGonsCallContract {
+    wrapper_symbol: "tblite_exchange_fock_mp_get_onsite_kmatrix_",
+    wrapper_x64_address: "0x1bfabf0",
+    callee_symbol: "tblite_exchange_fock_mp_get_gons_",
+    exchange_object_source: "*(get_onsite_kmatrix_ arg1)",
+    register_args: &GXTB_GET_ONSITE_KMATRIX_REGISTER_ARGS,
+    stack_args: &GXTB_GET_ONSITE_KMATRIX_STACK_ARGS,
+    runtime_descriptor: GxtbGetOnsiteKmatrixRuntimeDescriptorContract {
+        data_offset: "arg3 + 0x308",
+        stride_offset: "arg3 + 0x338",
+        lower_bound_offset: "arg3 + 0x358",
+        upper_bound_offset: "arg3 + 0x360",
+        rebased_pointer_expression: "(arg3 + 0x308) + (1 - *(arg3 + 0x360)) * *(arg3 + 0x358)",
+        descriptor_stack_local: "rbp - 0x50",
+        paper_role: "charge-channel shell-charge scaling source for SI Eq.155/159 onsite-FX Lambda",
+        construction: "rebased charge-channel shell-charge descriptor passed to get_onsite_kmatrix_; \
+         get_gons forms alpha*Lambda0*(1 - pg_fock_kq*q_shell)",
+        producer_equations: &GXTB_GET_ONSITE_KMATRIX_RUNTIME_DESCRIPTOR_EQUATIONS,
+    },
+    onsite_fx_x6_output: "cache + 0x1a0",
+    fixed_lambda0_slot: "exchange_fock + 0x208",
+    charge_exchange_scale_slot: "exchange_fock + 0x390",
+    paper_shape_constraints: &GXTB_GET_ONSITE_KMATRIX_PAPER_SHAPES,
 };
 
 const GXTB_GET_GONS_SOURCE_LOADS: [GxtbGetGonsSourceLoad; 3] = [
@@ -299,6 +479,17 @@ pub fn gxtb_get_gons_semantic_operations() -> &'static [GxtbGetGonsSemanticOpera
 /// decompile contract that future safe Rust source-field wiring must preserve.
 pub fn gxtb_get_gons_wrapper_contract() -> &'static GxtbGetGonsWrapperContract {
     &GXTB_GET_GONS_WRAPPER_CONTRACT
+}
+
+/// Reviewed x64 `get_onsite_kmatrix_` producer call into `get_gons_`.
+///
+/// This is the binary boundary that produces the live onsite-FX `x6` descriptor
+/// later consumed by `get_kfock` from `cache+0x1a0`. It keeps `Lambda0` fixed at
+/// the Eq.155 table slot and records the separate runtime descriptor rebasing
+/// that must be decoded before the Hadamard gate can be promoted.
+pub fn gxtb_get_onsite_kmatrix_get_gons_call_contract(
+) -> &'static GxtbGetOnsiteKmatrixGetGonsCallContract {
+    &GXTB_GET_ONSITE_KMATRIX_GET_GONS_CALL_CONTRACT
 }
 
 /// Reviewed x64 source loads for the first recovered `get_gons` ASM block.
@@ -467,6 +658,40 @@ pub fn gxtb_get_gons_completed_source_fields(
         negative_scaled_lhs_auxiliary,
         normalized_scaled_auxiliary_complement,
         normalized_negative_scaled_lhs_auxiliary,
+    })
+}
+
+/// Build the charge-scaled onsite-FX Lambda fields used by SI Eq. 159.
+///
+/// This is the paper-named form of the x86 `get_onsite_kmatrix_ -> get_gons_`
+/// producer. `charge_exchange_scale` is the recovered `pg_fock_kq` input,
+/// `onsite_shell_charge_source` is the runtime shell-charge descriptor, and
+/// `lambda0` is the fixed SI Eq. 155 onecenter table. The live Lambda field is
+/// therefore
+///
+/// `alpha * lambda0 * (1 - charge_exchange_scale * onsite_shell_charge_source)`.
+pub fn gxtb_ofx_eq155_charge_scaled_lambda_fields(
+    charge_exchange_scale: ArrayView2<'_, Real>,
+    onsite_shell_charge_source: ArrayView2<'_, Real>,
+    lambda0: ArrayView2<'_, Real>,
+    angular_momentum: usize,
+    exchange_fraction: Real,
+) -> Result<GxtbOfxEq155ChargeScaledLambdaFields> {
+    let fields = gxtb_get_gons_completed_source_fields(
+        charge_exchange_scale,
+        onsite_shell_charge_source,
+        lambda0,
+        angular_momentum,
+        exchange_fraction,
+    )?;
+
+    Ok(GxtbOfxEq155ChargeScaledLambdaFields {
+        source_products: fields.source_products,
+        eq155_charge_scaled_lambda: fields.scaled_auxiliary_complement,
+        eq159_negative_charge_derivative_lambda: fields.negative_scaled_lhs_auxiliary,
+        eq159_normalized_charge_scaled_lambda: fields.normalized_scaled_auxiliary_complement,
+        eq159_normalized_negative_charge_derivative_lambda: fields
+            .normalized_negative_scaled_lhs_auxiliary,
     })
 }
 

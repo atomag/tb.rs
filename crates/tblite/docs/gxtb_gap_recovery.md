@@ -36,43 +36,126 @@ Observed water effect after the gate:
 | default SCF `e_disp` trace | `0.0 Eh` |
 | calculator non-SCF D4S-rev named component | `1.879e-11 Eh` |
 
+## Investigation status: 2026-06-30 recheck
+
+The previous component-level targets are recovered enough to stop treating them
+as the next investigation front:
+
+- Shell-TB equation/writeback coverage is active.
+  `cargo test -p tblite --test gxtb_shell_tb -- --nocapture` passes the
+  TB1/TB2/TB3/TB4 paper-equation, derivative, Fock-lowering, and PBC-source
+  tests, while
+  `cargo test -p tblite --test gxtb_reference_fixtures shell_tb -- --nocapture`
+  passes the water and methane released-binary first-order/charge-type
+  potential fixtures.
+- Repulsion Eq. 53 and the scalar-energy boundary are no longer leading
+  unknowns. The binary route remains the decompiled linear charge law with no
+  recovered `rep_q2`/`kq2` table, the full paper quadratic path remains
+  implemented as a named alternative, and
+  `cargo test -p tblite --test gxtb_reference_fixtures repulsion -- --nocapture`
+  passes the isolated water repulsion energy, charge potential, and public
+  classical-boundary tests.
+- Dense finite `get_kfock` hidden behavior is recovered at the component and
+  explicit-runtime boundary: product-source recovery, onsite-RI/BO aliasing,
+  Hadamard cluster order, and post-cluster AO-cache mutation are fixture-backed.
+  The remaining exchange issue is default promotion, not the existence of the
+  recovered finite branch.
+- The 2026-06-30 source-producer recheck keeps the paper equations as the
+  boundary: the recovered source-family now exposes Eq. 153 `P*S`, `S*P`,
+  `0.5*S*P*S`, and `P` plus Eq. 156/159 `Ptilde`; the `gamma o P` producer is
+  wired through AO gamma and the density plane. The live onsite-FX `x6` payload
+  is not equal to `alpha*Lambda0`, so Eq. 155 remains fixed and `x6` remains a
+  producer-recovery target.
+- The 2026-07-01 x86 wrapper recheck pins the live onsite-FX `x6` producer
+  boundary. `tblite_exchange_fock_mp_get_onsite_kmatrix_` at `0x1bfabf0`
+  calls `get_gons_` with fixed `Lambda0` from `exchange_fock+0x208`, alpha
+  from `+0x30`, `pg_fock_kq` from `+0x390`, a runtime descriptor rebased from
+  `arg3+0x308/0x338/0x358/0x360`, and public output 1 at `cache+0x1a0`. The
+  adjacent water descriptor proves the `-alpha*Lambda0*pg_fock_kq` field is in
+  the same producer family; it is evidence for the source inputs, not a runtime
+  correction.
+- The runtime source role/construction is now recovered as the charge-channel
+  shell-charge scaling source for the SI Eq. 155/159 onsite-FX Lambda family.
+  Rust exposes this as
+  `gxtb_ofx_eq155_charge_scaled_lambda_fields`: fixed `Lambda0` remains the Eq.
+  155 table, and the recovered live field is
+  `alpha*Lambda0*(1 - pg_fock_kq*q_shell)`.
+
+This does not yet make public molecular parity recovered. The default ignored
+acceptance gate still fails:
+
+```text
+cargo test -p tblite --test gxtb_molecule_charge_parity -- --ignored --nocapture
+```
+
+The 2026-06-30 recheck fails for water, CO2, and NaCl. Enabling
+`TB_GXTB_STRICT_COULOMB_BOUNDARY=1` moves charges toward the released binary,
+but still fails the same acceptance test and leaves total-energy residuals on
+the order of `0.2-0.4 Eh`. Treat strict Coulomb ownership as a useful
+diagnostic gate, not as a default promotion.
+
+The recovery rule for this slice is paper-first:
+
+1. Implement the printed paper/SI equation first at the isolated component
+   boundary.
+2. Test that equation directly with small deterministic inputs.
+3. Compare the component against released-binary traces.
+4. If the binary differs, preserve the paper equation and add an explicit,
+   named adapter/gate with the binary evidence and a regression test.
+
 ## Remaining gaps
 
-The remaining residual is not the D4S-rev SCF hook. The high-value gaps are:
+The high-value gaps are now:
 
-1. One-center/local-shell parity. Single atoms and ions still carry large
-   electronic residuals, for example H (`+0.1418 Eh`), H+ (`+0.1125 Eh`),
-   H- (`+0.4936 Eh`), O triplet (`+0.9764 Eh`), and Cl- (`+0.9357 Eh`).
-   This isolates first-order TB, shell reference occupations, diagonal H0,
-   spin-polarization, and onsite Fock-exchange accounting.
+1. Public molecular default parity. Water, CO2, and NaCl still miss the
+   released-binary Mulliken charges and total energies in the ignored acceptance
+   test. The next work should compare full per-iteration Fock/potential
+   assembly under default and strict Coulomb-boundary modes instead of adding
+   another scalar subtotal.
 
-2. Molecular SCF charge/Fock parity. Water is now total-energy close, but its
-   Mulliken charge state is still not reference-clean. CO2 and NaCl remain
-   strongly under-polarized and have large total-energy residuals. This points
-   to Fock/writeback parity rather than a missing scalar energy subtotal.
+2. Default dense `get_kfock` promotion. The paper Eq. 153 and Eq. 159 dense
+   Fock boundaries are active, and the recovered finite `get_kfock` branch can
+   replay explicit fixtures. The default SCF branch still keeps
+   `GXTB_KFOCK_HADAMARD_GATE = 0.0` because table-derived water replay misses
+   AO `F(0,0)` by `-6.143850659936501e-4 Eh` (`expected - actual`). That
+   residual is diagnostic only; it must not be added back into Rust output. The
+   wired recovery now covers the x86 `get_onsite_kmatrix_ -> get_gons_`
+   producer boundary, the charge-channel shell-charge Lambda source, and
+   pre-line-3220 AO-cache product-source parity. The still-unwired target is
+   default SCF construction of that shell-charge source into the table-derived
+   `get_kfock` replay path.
 
-3. Dense MFX/OFX and TB1/TB2/TB3/TB4 writeback parity. TB1 and TB4 now have
-   explicit binary-source regression coverage; TB2/TB3 and the potential
-   writeback path still require matrix-level comparison against the released
-   executable path, not just scalar totals.
+3. Strict Coulomb-boundary promotion. The strict boundary is implemented as
+   `TB_GXTB_STRICT_COULOMB_BOUNDARY`, but the 2026-06-30 acceptance recheck
+   proves it is not sufficient by itself. Keep it diagnostic until dense
+   default exchange and molecular acceptance agree.
 
-4. Legacy Coulomb boundary. The current calculator still constructs g-xTB with
-   the inherited effective Coulomb plumbing and the SCF energy path still emits
-   a legacy `e_coul` subtotal. A no-legacy experiment improves some polar
-   charges but destabilizes methane, so this must be recovered from
-   `tblite_xtb_gxtb_mp_add_coulomb_`, `new_effective_coulomb_`, and the
-   prepared-potential writeback path rather than toggled globally.
+4. D4S-rev public SCF energy wiring. The recovered D4S-rev object remains
+   evaluable outside the default SCF hook. Do not wire it back into default
+   molecular energies until released-binary component evidence shows a public
+   density-dependent contribution.
+
+5. Broader production surface. After finite closed-shell molecular parity is
+   accepted, recover open-shell/PBC dense-exchange promotion, periodic ACP/H0
+   edge cases, gradients, and stress.
 
 ## Recovery order
 
-1. Keep D4S-rev out of the default SCF hook until the released executable's
-   public energy wiring is recovered at component level.
-2. Repair one-center cases before tuning molecule-level residuals.
-3. Use `TB_DEBUG_ENERGY=1` or the parity probe's component tracing to collect
-   both `DBG_SCF_ENERGY` and `DBG_GXTB_SHELL_TB`; the latter splits TB1 onsite,
-   TB1 offsite, TB2, TB3, and TB4 at every SCF iteration.
-4. Add matrix/component traces for EHT+ACP, MFX/OFX, spin, AES, and the
-   Coulomb/TB potential writeback path, then compare against released-binary
-   snapshots.
-5. Promote the ignored one-center and molecular charge acceptance tests only
-   after those isolated component comparisons pass.
+1. Keep D4S-rev out of the default SCF hook and keep the live repulsion scalar
+   diagnostic-only; both boundaries are currently evidence-backed.
+2. Trace one failing molecular case, preferably water first, with
+   `TB_DEBUG_ENERGY=1`, `TB_DEBUG_GXTB_EXCHANGE=1`, and shell-TB component
+   tracing under both default and `TB_GXTB_STRICT_COULOMB_BOUNDARY=1` modes.
+3. Close default dense `get_kfock` promotion from paper/binary algorithm
+   evidence. The table-derived branch must reproduce the released-binary source
+   and AO cache directly before `GXTB_KFOCK_HADAMARD_GATE` can move. The next
+   target is wiring the recovered charge-channel shell-charge source into the
+   default `get_kfock` source replay; the pre-line-3220 product source already
+   has an AO-cache parity boundary test, and the OFX `Lambda0` table remains
+   assigned to SI Eq. 155/159.
+4. Re-run the ignored molecular charge acceptance test after dense promotion,
+   first with strict Coulomb ownership enabled and then with the default
+   boundary. Only promote strict ownership if both charge response and energy
+   accounting agree.
+5. Once finite closed-shell parity is accepted, widen to open-shell, PBC, D4S
+   public SCF energy, gradients, and stress.

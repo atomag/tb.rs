@@ -5,8 +5,20 @@ Date started: 2026-06-10
 Principles:
 
 - No fallback implementation: every production function must trace to paper, binary decompilation, generated code, or an existing translated tblite component.
-- Prefer decompiled/generated references for formula recovery; use the paper/SI to name and structure the Rust code.
-- Every production step gets a failing test first.
+- Use the paper/SI as the primary formula and test-design lead. When the paper
+  gives a complete equation, implement that equation first at an isolated
+  component boundary, then compare against the released binary and apply only
+  evidence-backed adapters, gates, or parameter substitutions.
+- Use decompiled/generated references to recover binary wiring, parameter
+  ownership, writeback order, and paper/binary mismatches. Do not let a binary
+  residual silently replace the paper equation without documenting the
+  divergence and pinning it with a test.
+- Fixtures are evidence gates only. They may preserve released-binary
+  descriptors, component outputs, and failing parity targets, but cached
+  expected output must never be added into a Rust implementation result.
+- Every production step gets a failing test first: paper-equation unit tests
+  before binary-comparison fixtures, and binary fixtures before changing public
+  runtime wiring.
 - Public/repo-facing names use Rust/domain style. Use `gxtb` for builders and
   method selection; keep `new_gxtb_*` only when documenting binary symbols.
 - Table extraction is all-element by default. New recovered table families must
@@ -18,6 +30,82 @@ Principles:
   explicit zero multiplier. The code comment must state the paper equation and
   why the weight is zero for binary parity. Do not replace those terms with
   simplified placeholders.
+
+## Status Update: 2026-06-30 Recheck
+
+Component recovery status: the previous shell-TB/writeback, dense finite
+`get_kfock` fixture replay, and repulsion scalar-boundary targets are no longer
+the leading recovery front.
+
+- `cargo test -p tblite --test gxtb_shell_tb -- --nocapture` passes the active
+  TB1/TB2/TB3/TB4 paper-equation, derivative, Fock-lowering, and PBC-source
+  tests.
+- `cargo test -p tblite --test gxtb_reference_fixtures shell_tb -- --nocapture`
+  passes the water/methane first-order and charge-type released-binary
+  potential fixtures.
+- `cargo test -p tblite --test gxtb_reference_fixtures repulsion -- --nocapture`
+  passes the isolated water repulsion energy, charge potential, and public
+  classical-boundary fixtures. The default route remains the decompiled linear
+  Eq. 53 subset because the current binary exposes `pa_rep_q` but no recovered
+  `rep_q2`/`kq2` table; the full paper quadratic path remains explicit for
+  future evidence.
+- Dense finite `get_kfock` product-source recovery, onsite-RI/BO aliasing,
+  Hadamard cluster order, and post-cluster AO-cache mutation are implemented at
+  the component and explicit-runtime boundary. `GXTB_KFOCK_HADAMARD_GATE`
+  remains `0.0` because the table-derived default water replay still misses
+  binary AO `F(0,0)` by `-6.143850659936501e-4 Eh` (`expected - actual`). That
+  residual is comparison evidence only and must not become an added repair term.
+- The 2026-07-01 x86 analysis recovered the onsite-FX `x6` producer boundary:
+  `get_onsite_kmatrix_` calls `get_gons_` with Eq.155 `Lambda0` fixed at
+  `exchange_fock+0x208`, alpha at `+0x30`, `pg_fock_kq` at `+0x390`, a runtime
+  descriptor rebased from `arg3+0x308/0x338/0x358/0x360`, and public output 1
+  at `cache+0x1a0`. Tests now pin this wrapper contract, the adjacent
+  `-alpha*Lambda0*pg_fock_kq` descriptor evidence, and the pre-line-3220
+  product-source AO-cache parity boundary.
+- The runtime source role/construction is now recovered as the charge-channel
+  shell-charge scaling source for the SI Eq. 155/159 onsite-FX Lambda family.
+  The paper-named helper
+  `gxtb_ofx_eq155_charge_scaled_lambda_fields` exposes the binary-recovered
+  transform `alpha*Lambda0*(1 - pg_fock_kq*q_shell)` while keeping `Lambda0`
+  fixed as the Eq. 155 table.
+
+Public molecular parity is still not accepted. The ignored acceptance gate
+
+```text
+cargo test -p tblite --test gxtb_molecule_charge_parity -- --ignored --nocapture
+```
+
+still fails on water, CO2, and NaCl in the default path. Re-running it with
+`TB_GXTB_STRICT_COULOMB_BOUNDARY=1` improves the charge response but also still
+fails and leaves total-energy residuals on the order of `0.2-0.4 Eh`. The
+strict Coulomb boundary is therefore a diagnostic mode, not a default runtime
+promotion.
+
+Current next targets:
+
+1. **Default dense `get_kfock` promotion.** Recover the table-derived source
+   producer so the default branch reproduces the released-binary AO cache
+   from paper/binary algorithm evidence, then move `GXTB_KFOCK_HADAMARD_GATE`
+   only behind a passing parity gate. Wired now: x86 `get_onsite_kmatrix_ ->
+   get_gons_` producer slots and the pre-line-3220 `iStack_920` AO-cache
+   parity boundary plus the charge-channel shell-charge Lambda producer.
+   Still not wired: default SCF construction of that source into the
+   table-derived `get_kfock` replay path. This is not a scalar retune of the
+   OFX `Lambda0` table and not a final-cache output delta.
+2. **Molecular SCF replay at the Fock boundary.** For water first, then CO2 and
+   NaCl, compare per-iteration `DBG_SCF_ENERGY`, shell-TB split, dense-exchange
+   split, Mulliken atom/shell charges, and final Fock deltas under default and
+   `TB_GXTB_STRICT_COULOMB_BOUNDARY=1` modes.
+3. **Coulomb-boundary promotion decision.** After dense exchange is default
+   parity-clean, decide whether strict g-xTB Coulomb ownership should become
+   default for molecules or remain opt-in. Do not globally toggle the inherited
+   shell Coulomb path based only on the current partial charge improvement.
+4. **D4S-rev public SCF energy.** Keep the recovered D4S-rev object out of the
+   default SCF hook until released-binary component evidence proves a public
+   density-dependent contribution.
+5. **Broader production surface.** After finite closed-shell molecular parity is
+   accepted, widen to open-shell, PBC, periodic ACP/H0 edge cases, gradients,
+   and stress.
 
 ## Status Update: 2026-06-18
 
@@ -3774,16 +3862,37 @@ population state it needs, not another isolated parameter table.
   The x64 Linux binary remains the preferred recovery target; it runs in the
   amd64 Docker image, but GDB register inspection failed under the current
   amd64-on-arm64 emulation path, so this note does not cite a live x64 dump.
-- [ ] Complete binary exchange parity: recover onsite-RI/BO correction fields
-  from `get_kfock`, including the BO scalar-vector/source fields for the
-  Hadamard helpers; keep the PBC zero-stub BO wrapper pinned while unignoring
-  the water `get_kfock` cache fixture and comparing the full finite-branch
-  dense exchange cache. The
-  ignored water call-2 test currently shows the default dense Fock is short by
-  `1.0805621897118683e-1 Eh` at AO `(0,0)` (`actual =
-  -3.7138666343040239e-1`, `expected = -4.7944288240158922e-1`), so the next
-  slice must recover BO/onsite-RI/onsite-FX scale-source ownership rather than
-  retuning MFX/OFX or the final AO target mutation.
+- [x] Recovered finite `get_kfock` component/explicit-runtime parity through
+  the dense-exchange product-source and post-cluster AO-cache handoff. The
+  onsite-RI/BO aliasing, Hadamard cluster order, BO damping payload, and final
+  AO-cache mutation are now fixture-backed below the SI Eq. 153/159 paper
+  boundary.
+- [x] Reconstructed the paper-shaped `get_kfock` source-family producer
+  boundary from `P`, `S`, gamma, and `Ptilde`. Rust now exposes Eq. 153 `P*S`,
+  `S*P`, `0.5*S*P*S`, and `P`; Eq. 156/159 `Ptilde`; and the Eq. 153
+  `gamma o P` product-source producer through AO gamma. The live onsite-FX
+  `x6` tensor is identified as an AO-shaped Eq. 155/159-adjacent descriptor
+  payload, but water call-2 proves it is not equal to `alpha*Lambda0`; keep
+  `Lambda0` fixed as the Eq. 155 table.
+- [x] Recovered the x86 live onsite-FX `x6` producer boundary from
+  `get_onsite_kmatrix_ -> get_gons_`: fixed `Lambda0`, alpha, `pg_fock_kq`,
+  rebased runtime descriptor, and output `cache+0x1a0`. The adjacent
+  `-alpha*Lambda0*pg_fock_kq` field is pinned as source-family evidence, and
+  pre-line-3220 product-source AO-cache parity is tested.
+- [x] Recovered the runtime source role/construction as the charge-channel
+  shell-charge scaling source for the SI Eq. 155/159 onsite-FX Lambda field.
+  The paper-named Rust helper now maps fixed `Lambda0`,
+  `pg_fock_kq`, `alpha`, and `q_shell` to
+  `alpha*Lambda0*(1 - pg_fock_kq*q_shell)` plus the Eq. 159 derivative field;
+  the x86 address remains evidence metadata only.
+- [ ] Promote the recovered finite `get_kfock` branch into default SCF only
+  after the table-derived source producer reproduces the released-binary AO
+  cache from paper/binary algorithm evidence. The current table-derived water
+  replay still misses AO `F(0,0)` by `-6.143850659936501e-4 Eh`
+  (`expected - actual`), so `GXTB_KFOCK_HADAMARD_GATE` remains `0.0` and the
+  next slice is default SCF wiring of the recovered charge-channel shell-charge
+  source behind live onsite-FX `x6`, not another MFX/OFX retune or final-cache
+  rewrite.
 - [x] D4S-rev table-backed model path and tblite constructor.
 - [ ] Wire D4S-rev into the public g-xTB calculator with recovered damping
   parameters and molecule-level parity fixtures against the binary/exported

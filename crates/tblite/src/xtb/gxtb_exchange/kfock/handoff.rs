@@ -733,6 +733,42 @@ pub struct GxtbKfockGeneralSourceProducerSourceFamily {
     pub density: Array2<Real>,
 }
 
+/// Paper-shaped dense-exchange source-family matrices for `get_kfock`.
+///
+/// This type keeps the SI source terms visible at the producer boundary:
+///
+/// - Eq. 153 MFX uses `P*S`, `S*P`, `S*P*S`, and `P`.
+/// - Eq. 156/159 OFX uses `Ptilde = 0.5*(P*S + S*P)`.
+///
+/// The recovered binary line-3220 product-source producer currently consumes
+/// the narrower three-plane family `(P*S, 0.5*S*P*S, P)`. The extra `S*P` and
+/// `Ptilde` planes are retained here as shape constraints, not as a retune of
+/// Eq. 153 or Eq. 155.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockEq153Eq159SourceProducerSourceFamily {
+    pub density_overlap_product: Array2<Real>,
+    pub overlap_density_product: Array2<Real>,
+    pub dual_density: Array2<Real>,
+    pub half_overlap_density_overlap_product: Array2<Real>,
+    pub density: Array2<Real>,
+    pub general: GxtbKfockGeneralSourceProducerSourceFamily,
+}
+
+/// Comparison between live onsite-FX `x6` and the SI Eq. 155/159 Lambda table.
+///
+/// A non-match here means the callsite operand is a live descriptor payload to
+/// recover, not permission to retune the Eq. 155 `Lambda0` table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockOnsiteFxX6Eq155LambdaComparison {
+    pub paper_term: &'static str,
+    pub matches_eq155_lambda: bool,
+    pub max_abs_delta_to_eq155_lambda: Real,
+    pub max_abs_delta_row: usize,
+    pub max_abs_delta_col: usize,
+    pub live_x6_at_max_abs_delta: Real,
+    pub eq155_lambda_at_max_abs_delta: Real,
+}
+
 /// Shell-pair coefficients for the recovered dense-exchange source producer.
 ///
 /// For an AO pair `(mu,nu)` whose row and column shells are `(a,b)`, the product
@@ -1253,18 +1289,87 @@ pub fn gxtb_kfock_general_source_producer_source_family(
     density: ArrayView2<'_, Real>,
     overlap: ArrayView2<'_, Real>,
 ) -> Result<GxtbKfockGeneralSourceProducerSourceFamily> {
+    let paper_source_family =
+        gxtb_kfock_eq153_eq159_source_producer_source_family(basis, density, overlap)?;
+    Ok(paper_source_family.general)
+}
+
+/// Build the paper-shaped AO source-family matrices constraining `get_kfock`.
+pub fn gxtb_kfock_eq153_eq159_source_producer_source_family(
+    basis: &BasisSet,
+    density: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockEq153Eq159SourceProducerSourceFamily> {
     validate_ofx_matrix_inputs(
         basis,
-        "g-xTB get_kfock general source-producer source-family",
+        "g-xTB get_kfock Eq. 153/159 source-producer source-family",
         density,
         overlap,
     )?;
     let density_overlap_product = density.dot(&overlap);
-    let half_overlap_density_overlap_product = overlap.dot(&density).dot(&overlap) * 0.5;
-    Ok(GxtbKfockGeneralSourceProducerSourceFamily {
+    let overlap_density_product = overlap.dot(&density);
+    let dual_density = (&density_overlap_product + &overlap_density_product) * 0.5;
+    let half_overlap_density_overlap_product = overlap_density_product.dot(&overlap) * 0.5;
+    let density = density.to_owned();
+    let general = GxtbKfockGeneralSourceProducerSourceFamily {
+        density_overlap_product: density_overlap_product.clone(),
+        half_overlap_density_overlap_product: half_overlap_density_overlap_product.clone(),
+        density: density.clone(),
+    };
+    Ok(GxtbKfockEq153Eq159SourceProducerSourceFamily {
         density_overlap_product,
+        overlap_density_product,
+        dual_density,
         half_overlap_density_overlap_product,
-        density: density.to_owned(),
+        density,
+        general,
+    })
+}
+
+/// Compare the live onsite-FX `x6` payload against the Eq. 155/159 Lambda table.
+pub fn gxtb_kfock_compare_onsite_fx_x6_to_eq155_lambda(
+    basis: &BasisSet,
+    live_onsite_fx_x6: ArrayView2<'_, Real>,
+    eq155_lambda: ArrayView2<'_, Real>,
+    tolerance: Real,
+) -> Result<GxtbKfockOnsiteFxX6Eq155LambdaComparison> {
+    validate_ofx_matrix_inputs(
+        basis,
+        "g-xTB onsite-FX x6 versus SI Eq. 155/159 Lambda",
+        live_onsite_fx_x6,
+        eq155_lambda,
+    )?;
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB onsite-FX x6 Eq. 155 comparison tolerance must be finite and non-negative, got {tolerance}"
+        )));
+    }
+
+    let mut max_abs_delta_to_eq155_lambda = 0.0;
+    let mut max_abs_delta_row = 0usize;
+    let mut max_abs_delta_col = 0usize;
+    let mut live_x6_at_max_abs_delta = 0.0;
+    let mut eq155_lambda_at_max_abs_delta = 0.0;
+    for ((row, col), &live_value) in live_onsite_fx_x6.indexed_iter() {
+        let lambda_value = eq155_lambda[[row, col]];
+        let abs_delta = (live_value - lambda_value).abs();
+        if abs_delta > max_abs_delta_to_eq155_lambda {
+            max_abs_delta_to_eq155_lambda = abs_delta;
+            max_abs_delta_row = row;
+            max_abs_delta_col = col;
+            live_x6_at_max_abs_delta = live_value;
+            eq155_lambda_at_max_abs_delta = lambda_value;
+        }
+    }
+
+    Ok(GxtbKfockOnsiteFxX6Eq155LambdaComparison {
+        paper_term: "SI Eq. 155/159 onsite-FX Lambda_A,kappa,lambda",
+        matches_eq155_lambda: max_abs_delta_to_eq155_lambda <= tolerance,
+        max_abs_delta_to_eq155_lambda,
+        max_abs_delta_row,
+        max_abs_delta_col,
+        live_x6_at_max_abs_delta,
+        eq155_lambda_at_max_abs_delta,
     })
 }
 
@@ -1552,6 +1657,28 @@ pub fn gxtb_kfock_parameter_table_from_ao_gamma(
         max_abs_fit_residual_row: 0,
         max_abs_fit_residual_col: 0,
     })
+}
+
+/// Build the Eq. 153 `gamma o P` product source with Eq. 156/159 shape checks.
+///
+/// The source-family builder materializes `P*S`, `S*P`, `Ptilde`, `0.5*S*P*S`,
+/// and `P`; the AO-expanded gamma table then selects only the density plane to
+/// form the MFX `gamma o P` source. This keeps the MFX source producer separate
+/// from the Eq. 155 onsite-FX `Lambda0` table.
+pub fn gxtb_kfock_eq153_gamma_density_product_source_from_ao_gamma(
+    basis: &BasisSet,
+    density: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    gamma: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    let source_family =
+        gxtb_kfock_eq153_eq159_source_producer_source_family(basis, density, overlap)?;
+    let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(basis, gamma)?;
+    gxtb_kfock_product_source_from_parameter_table(
+        basis,
+        &source_family.general,
+        &parameter_table,
+    )
 }
 
 /// Apply a recovered source-producer parameter table to produce line-3220 `X`.

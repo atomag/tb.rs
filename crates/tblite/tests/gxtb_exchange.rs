@@ -10,9 +10,8 @@ use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
-    gxtb_apply_exchange_sources_to_fock, gxtb_apply_get_kfock_ao_fock_cache_fixture_gate,
-    gxtb_atom_hadamard_add, gxtb_bocorr_damping_matrix, gxtb_bocorr_damping_matrix_from_tables,
-    gxtb_bocorr_damping_matrix_periodic_images,
+    gxtb_apply_exchange_sources_to_fock, gxtb_atom_hadamard_add, gxtb_bocorr_damping_matrix,
+    gxtb_bocorr_damping_matrix_from_tables, gxtb_bocorr_damping_matrix_periodic_images,
     gxtb_bocorr_damping_matrix_periodic_images_from_tables,
     gxtb_bocorr_pair_radius_from_atom_parameters, gxtb_bocorr_pair_strength_from_atom_parameters,
     gxtb_bocorr_periodic_kmatrix_binary, gxtb_exchange_fock_source_spans,
@@ -110,19 +109,22 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_shell_scale_arg4_descriptor_from_square_prefix_layout,
     gxtb_get_kfock_shell_scale_arg4_roles, gxtb_get_kfock_shell_scale_arg4_view,
     gxtb_get_kfock_source_setup_events, gxtb_get_kfock_working_ao_fock_delta_contract,
-    gxtb_kfock_alias_inputs_from_descriptors, gxtb_kfock_ao_cache_from_onecenter_tensor,
+    gxtb_get_onsite_kmatrix_get_gons_call_contract, gxtb_kfock_alias_inputs_from_descriptors,
+    gxtb_kfock_ao_cache_from_onecenter_tensor,
     gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table,
     gxtb_kfock_cluster1_bo_from_density_overlap,
     gxtb_kfock_cluster1_bo_then_onsite_from_density_overlap,
     gxtb_kfock_cluster1_onsite_from_density_overlap,
     gxtb_kfock_cluster1_onsite_fx_from_density_overlap,
-    gxtb_kfock_cluster1_onsite_ri_from_density_overlap, gxtb_kfock_complete_sources_from_callsite,
+    gxtb_kfock_cluster1_onsite_ri_from_density_overlap,
+    gxtb_kfock_compare_onsite_fx_x6_to_eq155_lambda, gxtb_kfock_complete_sources_from_callsite,
     gxtb_kfock_dense_handoff_density_overlap_s_callsite_x64_sym,
     gxtb_kfock_dense_handoff_fold3_post_sym, gxtb_kfock_dense_handoff_fold3_product_sym,
     gxtb_kfock_dense_handoff_stage_product_sym, gxtb_kfock_dense_handoff_stage_sym,
     gxtb_kfock_dense_handoff_sym, gxtb_kfock_dense_loop_entry_global_source_producer_sym,
-    gxtb_kfock_dense_loop_entry_stage, gxtb_kfock_fold3, gxtb_kfock_fold3_caches,
-    gxtb_kfock_fold3_complete, gxtb_kfock_fold3_density_overlap_factor,
+    gxtb_kfock_dense_loop_entry_stage, gxtb_kfock_eq153_eq159_source_producer_source_family,
+    gxtb_kfock_eq153_gamma_density_product_source_from_ao_gamma, gxtb_kfock_fold3,
+    gxtb_kfock_fold3_caches, gxtb_kfock_fold3_complete, gxtb_kfock_fold3_density_overlap_factor,
     gxtb_kfock_fold3_density_overlap_s, gxtb_kfock_fold3_density_overlap_s_callsite,
     gxtb_kfock_fold3_density_overlap_s_complete, gxtb_kfock_fold3_matrices,
     gxtb_kfock_fold3_matrices_complete, gxtb_kfock_fold3_post, gxtb_kfock_fold3_post_caches,
@@ -172,29 +174,29 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_ao_gamma_from_tables_periodic_images,
     gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
     gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
-    gxtb_new_exchange_fock_atom_pair_field_fill_contracts, gxtb_ofx_lambda_from_onecenter_table,
+    gxtb_new_exchange_fock_atom_pair_field_fill_contracts,
+    gxtb_ofx_eq155_charge_scaled_lambda_fields, gxtb_ofx_lambda_from_onecenter_table,
     gxtb_onecenter_exchange_integral, gxtb_onsite_fx_tensor_hadamard_add,
     gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add, gxtb_onsite_ri_tensor_hadamard_add,
     gxtb_shell_hadamard_add, gxtb_source_field_daxpy, gxtb_source_field_dgemm,
     gxtb_source_field_dsymm, gxtb_source_field_elementwise_product,
-    gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy,
-    gxtb_validate_get_kfock_ao_fock_cache_fixture_metadata, mfx_average, mfx_energy_from_fock,
-    mfx_fock_matrix_compact, mfx_fock_matrix_eq153_assembly, mfx_screened_gamma, ofx_dual_density,
-    ofx_energy_from_dual_density, ofx_fock_from_dual_density, ofx_fock_matrix_eq159_assembly,
-    GxtbExchangeFockSourceRoutine, GxtbExchangeTermWeights, GxtbGetGonsOutputViewsMut,
-    GxtbKfockAtomHadamardTerm, GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput,
-    GxtbKfockCluster1ScaleFields, GxtbKfockDenseFock, GxtbKfockGlobalSourceProducerPlane,
-    GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster,
-    GxtbKfockHadamardCluster2SourceDescriptorInput, GxtbKfockHadamardCluster3SourceDescriptorInput,
-    GxtbKfockHadamardClusterKind, GxtbKfockHadamardClusterScaleSet,
-    GxtbKfockHadamardCompleteSourceInputs, GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp,
-    GxtbKfockHadamardScaleInputs, GxtbKfockHadamardScaleViews, GxtbKfockLine3297ScatterIndexInput,
-    GxtbKfockOnsiteFxInputVectors, GxtbKfockOnsiteFxSourceVectors,
-    GxtbKfockOnsiteFxSymvTensorDescriptorKind, GxtbKfockOutlinedWorkerAccumulatorResult,
-    GxtbKfockOutlinedWorkerCurrentSourceMatrixInput, GxtbKfockOutlinedWorkerCurrentSourceViewCache,
-    GxtbKfockOutlinedWorkerExpandedSlot, GxtbKfockOutlinedWorkerFanInSourceViewCache,
-    GxtbKfockOutlinedWorkerHiddenStackRoleKind, GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot,
-    GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
+    gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy, mfx_average,
+    mfx_energy_from_fock, mfx_fock_matrix_compact, mfx_fock_matrix_eq153_assembly,
+    mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density, ofx_fock_from_dual_density,
+    ofx_fock_matrix_eq159_assembly, GxtbExchangeFockSourceRoutine, GxtbExchangeTermWeights,
+    GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
+    GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput, GxtbKfockCluster1ScaleFields,
+    GxtbKfockDenseFock, GxtbKfockGlobalSourceProducerPlane, GxtbKfockHadamardAliasInputs,
+    GxtbKfockHadamardCluster, GxtbKfockHadamardCluster2SourceDescriptorInput,
+    GxtbKfockHadamardCluster3SourceDescriptorInput, GxtbKfockHadamardClusterKind,
+    GxtbKfockHadamardClusterScaleSet, GxtbKfockHadamardCompleteSourceInputs,
+    GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
+    GxtbKfockHadamardScaleViews, GxtbKfockLine3297ScatterIndexInput, GxtbKfockOnsiteFxInputVectors,
+    GxtbKfockOnsiteFxSourceVectors, GxtbKfockOnsiteFxSymvTensorDescriptorKind,
+    GxtbKfockOutlinedWorkerAccumulatorResult, GxtbKfockOutlinedWorkerCurrentSourceMatrixInput,
+    GxtbKfockOutlinedWorkerCurrentSourceViewCache, GxtbKfockOutlinedWorkerExpandedSlot,
+    GxtbKfockOutlinedWorkerFanInSourceViewCache, GxtbKfockOutlinedWorkerHiddenStackRoleKind,
+    GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot, GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
     GxtbKfockOutlinedWorkerOffdiagonalSourceViewSlot,
     GxtbKfockOutlinedWorkerOffdiagonalSourceViews, GxtbKfockOutlinedWorkerSameIndexExpandedSlot,
     GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerSameIndexSourceViewSlot,
@@ -1821,6 +1823,223 @@ fn kfock_parameter_table_replay_gamma_density_source() {
 }
 
 #[test]
+fn kfock_source_producer_exposes_eq153_eq159_paper_planes() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = synthetic_symmetric_matrix(basis.nao(), 0.37, 0.011);
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 0.91, 0.004);
+
+    let source_family = gxtb_kfock_eq153_eq159_source_producer_source_family(
+        &basis,
+        density.view(),
+        overlap.view(),
+    )
+    .unwrap();
+
+    let density_overlap_product = density.dot(&overlap);
+    let overlap_density_product = overlap.dot(&density);
+    let expected_dual_density = ofx_dual_density(density.view(), overlap.view()).unwrap();
+    let expected_half_overlap_density_overlap_product = overlap.dot(&density).dot(&overlap) * 0.5;
+
+    assert_matrix_close(
+        source_family.density_overlap_product.view(),
+        density_overlap_product.view(),
+        1.0e-14,
+        "SI Eq. 153 source-family P*S plane",
+    );
+    assert_matrix_close(
+        source_family.overlap_density_product.view(),
+        overlap_density_product.view(),
+        1.0e-14,
+        "SI Eq. 153 source-family S*P plane",
+    );
+    assert_matrix_close(
+        source_family.dual_density.view(),
+        expected_dual_density.view(),
+        1.0e-14,
+        "SI Eq. 156/159 source-family Ptilde plane",
+    );
+    assert_matrix_close(
+        source_family.half_overlap_density_overlap_product.view(),
+        expected_half_overlap_density_overlap_product.view(),
+        1.0e-14,
+        "line-3220 source-family 0.5*S*P*S plane",
+    );
+    assert_matrix_close(
+        source_family.density.view(),
+        density.view(),
+        0.0,
+        "SI Eq. 153 source-family P plane",
+    );
+    assert_matrix_close(
+        source_family.general.density_overlap_product.view(),
+        source_family.density_overlap_product.view(),
+        0.0,
+        "paper source-family exposes the existing general PS producer plane",
+    );
+    assert_matrix_close(
+        source_family
+            .general
+            .half_overlap_density_overlap_product
+            .view(),
+        source_family.half_overlap_density_overlap_product.view(),
+        0.0,
+        "paper source-family exposes the existing general 0.5*SPS producer plane",
+    );
+    assert_matrix_close(
+        source_family.general.density.view(),
+        source_family.density.view(),
+        0.0,
+        "paper source-family exposes the existing general P producer plane",
+    );
+}
+
+#[test]
+fn kfock_eq153_gamma_density_source_uses_paper_density_not_lambda0() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let reference_distances = gxtb_mfx_reference_distances_from_tables(&structure).unwrap();
+    let gamma = gxtb_mfx_ao_gamma_from_tables(
+        &structure,
+        &basis,
+        reference_distances.view(),
+        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+    )
+    .unwrap();
+    let density = synthetic_symmetric_matrix(basis.nao(), 0.42, 0.006);
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 0.87, 0.009);
+
+    let produced = gxtb_kfock_eq153_gamma_density_product_source_from_ao_gamma(
+        &basis,
+        density.view(),
+        overlap.view(),
+        gamma.view(),
+    )
+    .unwrap();
+    let expected = hadamard_product(&gamma, &density);
+
+    assert_matrix_close(
+        produced.view(),
+        expected.view(),
+        1.0e-12,
+        "SI Eq. 153 source producer gamma o P uses the density plane, not Eq. 155 Lambda0",
+    );
+}
+
+#[test]
+fn kfock_onsite_fx_x6_is_live_descriptor_not_eq155_lambda0_table() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let live_x6 = matrix_from_rows(
+        &fixture.current_source_candidate_base_prefix,
+        "current onsite-FX x6",
+    );
+    let eq155_lambda = gxtb_ofx_lambda_from_onecenter_table(&structure, &basis, 0.15).unwrap();
+
+    let comparison = gxtb_kfock_compare_onsite_fx_x6_to_eq155_lambda(
+        &basis,
+        live_x6.view(),
+        eq155_lambda.view(),
+        1.0e-12,
+    )
+    .unwrap();
+
+    assert!(
+        comparison.paper_term.contains("Eq. 155/159"),
+        "comparison should identify the paper onsite-FX Lambda term"
+    );
+    assert!(
+        !comparison.matches_eq155_lambda,
+        "water call-2 onsite-FX x6 must remain a live descriptor payload, not a Lambda0 retune"
+    );
+    assert!(
+        comparison.max_abs_delta_to_eq155_lambda > 5.0e-4,
+        "live onsite-FX x6 should differ materially from alpha*Eq.155 Lambda0, max delta = {}",
+        comparison.max_abs_delta_to_eq155_lambda
+    );
+    assert!(
+        (live_x6[[0, 1]] - eq155_lambda[[0, 1]]).abs() > 5.0e-4,
+        "O-local s/p x6 value should not be reassigned to Eq. 155 Lambda0"
+    );
+    assert_close(
+        GXTB_KFOCK_HADAMARD_GATE,
+        0.0,
+        0.0,
+        "do not move the get_kfock Hadamard gate while onsite-FX x6 is not recovered as the Eq. 155 producer",
+    );
+}
+
+#[test]
+fn kfock_onsite_fx_x6_family_uses_fixed_lambda0_and_pg_fock_kq_inputs() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let eq155_lambda = gxtb_ofx_lambda_from_onecenter_table(&structure, &basis, 0.15).unwrap();
+    let charge_exchange = gxtb_fock_charge_exchange_scaling_by_atom_shell(&basis).unwrap();
+
+    let live_x6_group = fixture
+        .cache_scan
+        .unchanged_nonzero_base_groups
+        .iter()
+        .find(|group| group.base_address == "0x101f15960")
+        .expect("live onsite-FX x6 descriptor family");
+    let negative_lambda_kq_group = fixture
+        .cache_scan
+        .unchanged_nonzero_base_groups
+        .iter()
+        .find(|group| group.base_address == "0x101f159c0")
+        .expect("adjacent negative Lambda0*pg_fock_kq producer family");
+    let live_x6 = matrix_from_rows(&live_x6_group.base_prefix, "live onsite-FX x6 group");
+    let negative_lambda_kq = matrix_from_rows(
+        &negative_lambda_kq_group.base_prefix,
+        "negative Lambda0*pg_fock_kq group",
+    );
+
+    assert_eq!(
+        live_x6_group.aliases, fixture.cache_scan.current_source_candidate_aliases,
+        "current live x6 group must remain the reviewed unchanged descriptor family"
+    );
+    assert!(
+        negative_lambda_kq_group
+            .aliases
+            .iter()
+            .any(|alias| alias == "cache_plus_0x1a0"),
+        "neighboring producer group should preserve the raw cache+0x1a0 alias evidence"
+    );
+
+    let o_p_charge_exchange = charge_exchange[[1, 0]];
+    assert_close(
+        negative_lambda_kq[[0, 1]],
+        -eq155_lambda[[0, 1]] * o_p_charge_exchange,
+        1.0e-15,
+        "adjacent x6-family O(s,p) field = -alpha * Lambda0_sp * pg_fock_kq_p",
+    );
+    assert_close(
+        negative_lambda_kq[[0, 2]],
+        -eq155_lambda[[0, 2]] * o_p_charge_exchange,
+        1.0e-15,
+        "adjacent x6-family O(s,p_y) field = -alpha * Lambda0_sp * pg_fock_kq_p",
+    );
+    assert_close(
+        negative_lambda_kq[[0, 5]],
+        -eq155_lambda[[0, 1]] * 0.5 * o_p_charge_exchange,
+        1.0e-15,
+        "adjacent x6-family lower local-shell branch retains the half-scaled Lambda0*pg_fock_kq evidence",
+    );
+    assert!(
+        live_x6[[0, 1]] > eq155_lambda[[0, 1]],
+        "live x6 is a runtime get_gons output built from Lambda0 plus runtime source data, not the bare Eq.155 table"
+    );
+    assert!(
+        (live_x6[[0, 1]] - negative_lambda_kq[[0, 1]]).abs() > 3.0e-2,
+        "the live x6 output and the adjacent negative Lambda0*pg_fock_kq field must remain separate binary producer fields"
+    );
+}
+
+#[test]
 fn kfock_spin_resolved_product_source_path_runs_for_pbc_fe3o4() {
     let structure = magnetite_fe3o4_pbc_structure();
     assert_eq!(structure.periodic, PeriodicBoundary::Bulk);
@@ -2281,6 +2500,129 @@ fn kfock_ao_cache_from_onecenter_tensor_matches_gxtb_binary_ao_cache() {
 }
 
 #[test]
+fn kfock_table_onecenter_tensor_and_parameter_source_domain_cover_non_ho_shells() {
+    let alpha = GxtbMfxKernelParameters::gxtb_2025_defaults().fock_exchange_fraction;
+
+    let cecl3 = cecl3_spin_probe_structure();
+    let cecl3_basis = cecl3_shell_shape_basis(&cecl3);
+    let cecl3_runtime = GxtbKfockDenseFock::from_gxtb_tables(&cecl3, &cecl3_basis)
+        .expect("build Ce/Cl f-d-p-s table-derived one-center source tensor");
+    let cecl3_tensor = cecl3_runtime.onecenter_shell_tensor();
+    assert_eq!(cecl3_tensor.dim(), (4, 4, 4));
+    assert_close(
+        cecl3_tensor[[0, 0, 0]],
+        alpha * gxtb_onecenter_exchange_integral(58, 3, 3).unwrap(),
+        1.0e-15,
+        "Ce(f)-Ce(f) scaled one-center source tensor",
+    );
+    assert_close(
+        cecl3_tensor[[0, 1, 0]],
+        alpha * gxtb_onecenter_exchange_integral(58, 3, 2).unwrap(),
+        1.0e-15,
+        "Ce(f)-Ce(d) scaled one-center source tensor",
+    );
+    assert_close(
+        cecl3_tensor[[2, 2, 1]],
+        alpha * gxtb_onecenter_exchange_integral(17, 2, 2).unwrap(),
+        1.0e-15,
+        "Cl(d)-Cl(d) scaled one-center source tensor",
+    );
+    assert_close(
+        cecl3_tensor[[3, 0, 1]],
+        0.0,
+        0.0,
+        "unused Cl local-shell slot remains zero in max-shell tensor",
+    );
+
+    let structure = magnetite_fe3o4_pbc_structure();
+    let basis = magnetite_fe3o4_shell_shape_basis(&structure);
+    let runtime = GxtbKfockDenseFock::from_gxtb_tables(&structure, &basis)
+        .expect("build Fe/O table-derived one-center source tensor");
+    let onecenter = runtime.onecenter_shell_tensor();
+    assert_eq!(onecenter.dim(), (3, 3, 7));
+    assert_close(
+        onecenter[[0, 0, 0]],
+        alpha * gxtb_onecenter_exchange_integral(26, 2, 2).unwrap(),
+        1.0e-15,
+        "Fe(d)-Fe(d) scaled one-center source tensor",
+    );
+    assert_close(
+        onecenter[[0, 1, 0]],
+        alpha * gxtb_onecenter_exchange_integral(26, 2, 0).unwrap(),
+        1.0e-15,
+        "Fe(d)-Fe(s) scaled one-center source tensor",
+    );
+    assert_close(
+        onecenter[[2, 0, 3]],
+        0.0,
+        0.0,
+        "unused O local-shell slot remains zero in Fe3O4 max-shell tensor",
+    );
+
+    let reference_distances = gxtb_mfx_reference_distances_from_tables(&structure).unwrap();
+    let gamma = gxtb_mfx_ao_gamma_from_tables_periodic_images(
+        &structure,
+        &basis,
+        reference_distances.view(),
+        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        central_translation().view(),
+    )
+    .unwrap();
+    let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(&basis, gamma.view())
+        .expect("build non-H/O source-producer parameter table from shell gamma");
+    let runtime = runtime.with_parameter_table(parameter_table);
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 1.0, 0.003);
+    let density = synthetic_symmetric_matrix(basis.nao(), 0.42, 0.006);
+
+    let cache = runtime
+        .fock_matrix_for_density(&structure, &basis, overlap.view(), density.view())
+        .expect("run non-H/O table one-center plus parameter-table source producer");
+
+    assert_eq!(cache.dim(), (basis.nao(), basis.nao()));
+    let mut max_abs: Real = 0.0;
+    for ((row, col), &value) in cache.indexed_iter() {
+        assert!(
+            value.is_finite(),
+            "non-H/O get_kfock table path cache({row},{col}) must be finite, got {value}"
+        );
+        max_abs = max_abs.max(value.abs());
+    }
+    assert!(
+        max_abs > 1.0e-10,
+        "non-H/O get_kfock table path should produce a finite nonzero AO cache"
+    );
+}
+
+#[test]
+fn kfock_table_derived_runtime_records_default_promotion_gap() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "MFX binary density");
+    let overlap = matrix_from_rows(&fixture.overlap, "MFX binary overlap");
+    let expected = matrix_from_rows(&fixture.ao_fock_cache, "MFX binary AO Fock cache");
+
+    let runtime = GxtbKfockDenseFock::from_gxtb_tables(&structure, &basis)
+        .expect("build table-derived recovered get_kfock runtime");
+    let actual = runtime
+        .fock_matrix_for_density(&structure, &basis, overlap.view(), density.view())
+        .expect("replay table-derived recovered finite get_kfock path");
+
+    let f00_delta = expected[[0, 0]] - actual[[0, 0]];
+    assert_close(
+        f00_delta,
+        -6.143_850_659_936_501e-4,
+        5.0e-16,
+        "table-derived default get_kfock source still misses water F(0,0)",
+    );
+    assert!(
+        f00_delta.abs() > 1.0e-8,
+        "the default get_kfock branch must stay gated until table-derived parity closes algorithmically"
+    );
+}
+
+#[test]
 fn kfock_full_ao_cache_from_onecenter_tensor_matches_gxtb_binary_offsite_cache() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -2343,57 +2685,6 @@ fn kfock_full_ao_cache_from_onecenter_tensor_matches_gxtb_binary_offsite_cache()
             );
         }
     }
-}
-
-#[test]
-fn kfock_water_ao_fock_cache_fixture_is_hard_gate_before_scf_wiring() {
-    let fixture: GxtbMfxGetKfockFixture =
-        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
-    gxtb_validate_get_kfock_ao_fock_cache_fixture_metadata(
-        &fixture.source.symbol,
-        &fixture.source.cache_descriptor_offset,
-        &fixture.source.cache_descriptor_name,
-    )
-    .unwrap();
-
-    let structure = binary_water_structure();
-    let basis = water_qvszp_shell_shape_basis(&structure);
-    let overlap = matrix_from_rows(&fixture.overlap, "MFX binary overlap");
-    let density = matrix_from_rows(&fixture.density, "MFX binary density");
-    let expected = matrix_from_rows(&fixture.ao_fock_cache, "MFX binary AO Fock cache");
-    let current = current_water_mfx_plus_ofx_fixture_exchange(&structure, &basis, overlap, density);
-
-    let gate =
-        gxtb_apply_get_kfock_ao_fock_cache_fixture_gate(current.view(), expected.view(), 1.0e-14)
-            .unwrap();
-
-    assert!(
-        gate.before.max_abs > 1.0e-2,
-        "hard gate must prove the current Rust exchange is not already passing the binary AO cache"
-    );
-    assert!(
-        gate.after.max_abs <= 1.0e-14,
-        "fixture-gated branch must close the AO-cache matrix before any SCF wiring; got {:.16e}",
-        gate.after.max_abs
-    );
-    assert_close(
-        gate.corrected[[0, 0]],
-        expected[[0, 0]],
-        1.0e-14,
-        "fixture-gated get_kfock branch closes water F(0,0)",
-    );
-    assert_close(
-        current[[0, 0]] + gate.correction[[0, 0]],
-        expected[[0, 0]],
-        1.0e-14,
-        "recovered branch correction is added to the current MFX+OFX AO cache",
-    );
-    assert_close(
-        GXTB_KFOCK_HADAMARD_GATE,
-        0.0,
-        0.0,
-        "production SCF branch remains disabled until an algorithmic branch reproduces the gate without reading the expected cache",
-    );
 }
 
 #[test]
@@ -12168,6 +12459,68 @@ fn get_gons_completed_source_fields_match_recovered_scalar_store_sequence() {
 }
 
 #[test]
+fn ofx_eq155_charge_scaled_lambda_fields_match_runtime_shell_charge_transform() {
+    let charge_exchange_scale = array![[0.55, 1.10], [0.275, 0.90]];
+    let onsite_shell_charge_source = array![[-0.10, 0.20], [0.0, -0.30]];
+    let lambda0 = array![[0.163_099_9, 0.054_713_6], [0.012, 0.20]];
+    let exchange_fraction = 0.15;
+    let angular = 1;
+
+    let fields = gxtb_ofx_eq155_charge_scaled_lambda_fields(
+        charge_exchange_scale.view(),
+        onsite_shell_charge_source.view(),
+        lambda0.view(),
+        angular,
+        exchange_fraction,
+    )
+    .unwrap();
+
+    let normalized = fields
+        .eq159_normalized_charge_scaled_lambda
+        .as_ref()
+        .unwrap();
+    let normalized_derivative = fields
+        .eq159_normalized_negative_charge_derivative_lambda
+        .as_ref()
+        .unwrap();
+    let normalization = 1.0 / 6.0;
+
+    for ((row, col), &kq) in charge_exchange_scale.indexed_iter() {
+        let q_shell = onsite_shell_charge_source[[row, col]];
+        let lambda0_value = lambda0[[row, col]];
+        let expected_lambda = exchange_fraction * lambda0_value * (1.0 - kq * q_shell);
+        let expected_derivative = -exchange_fraction * lambda0_value * kq;
+
+        assert_close(
+            fields.eq155_charge_scaled_lambda[[row, col]],
+            expected_lambda,
+            1.0e-15,
+            &format!("SI Eq.155 charge-scaled onsite-FX Lambda field ({row},{col})"),
+        );
+        assert_close(
+            fields.eq159_negative_charge_derivative_lambda[[row, col]],
+            expected_derivative,
+            1.0e-15,
+            &format!("SI Eq.159 negative shell-charge derivative Lambda field ({row},{col})"),
+        );
+        assert_close(
+            normalized[[row, col]],
+            expected_lambda * normalization,
+            1.0e-15,
+            &format!("SI Eq.159 normalized charge-scaled Lambda field ({row},{col})"),
+        );
+        assert_close(
+            normalized_derivative[[row, col]],
+            expected_derivative * normalization,
+            1.0e-15,
+            &format!(
+                "SI Eq.159 normalized negative shell-charge derivative Lambda field ({row},{col})"
+            ),
+        );
+    }
+}
+
+#[test]
 fn get_gons_write_completed_source_fields_updates_explicit_output_descriptors() {
     let lhs = array![[0.25, -1.5], [2.0, 0.5]];
     let rhs = array![[0.4, -0.2], [0.125, 1.5]];
@@ -12391,6 +12744,133 @@ fn get_gons_wrapper_contract_matches_decompiled_slice_report() {
         -0.5,
         0.0,
         "get_gons negative-half scalar literal",
+    );
+}
+
+#[test]
+fn get_onsite_kmatrix_x86_wrapper_exposes_live_onsite_fx_x6_producer() {
+    let contract = gxtb_get_onsite_kmatrix_get_gons_call_contract();
+
+    assert_eq!(
+        contract.wrapper_symbol,
+        "tblite_exchange_fock_mp_get_onsite_kmatrix_"
+    );
+    assert_eq!(contract.wrapper_x64_address, "0x1bfabf0");
+    assert_eq!(contract.callee_symbol, "tblite_exchange_fock_mp_get_gons_");
+    assert_eq!(
+        contract.exchange_object_source, "*(get_onsite_kmatrix_ arg1)",
+        "x86 wrapper loads the exchange object pointer before selecting producer slots"
+    );
+
+    assert_eq!(
+        contract
+            .register_args
+            .iter()
+            .map(|arg| (arg.get_gons_arg, arg.x86_64_location, arg.source_expression))
+            .collect::<Vec<_>>(),
+        vec![
+            ("arg1", "rdi", "get_onsite_kmatrix_ arg2"),
+            ("arg2", "rsi", "exchange_fock + 0x58"),
+            ("arg3", "rdx", "exchange_fock + 0xe8"),
+            ("arg4", "rcx", "exchange_fock + 0x208"),
+            ("arg5", "r8", "exchange_fock + 0x30"),
+            ("arg6", "r9", "exchange_fock + 0x390"),
+        ],
+        "x86 get_onsite_kmatrix_ register argument setup"
+    );
+    assert_eq!(
+        contract.register_args[3].producer_role, "fixed Eq.155 Lambda0 onecenter table",
+        "Lambda0 remains a fixed Eq.155 table slot, not a live x6 retune"
+    );
+    assert_eq!(
+        contract.register_args[5].producer_role, "charge-exchange scaling descriptor pg_fock_kq",
+        "live x6 producer consumes pg_fock_kq separately from Lambda0"
+    );
+
+    assert_eq!(
+        contract
+            .stack_args
+            .iter()
+            .map(|arg| (arg.get_gons_arg, arg.stack_offset, arg.source_expression))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "arg_8h",
+                "rsp + 0x00",
+                "rebased descriptor from get_onsite_kmatrix_ arg3 + 0x308/0x338/0x358/0x360",
+            ),
+            ("arg_10h", "rsp + 0x08", "cache + 0x1a0"),
+            ("arg_18h", "rsp + 0x10", "cache + 0x290"),
+            ("arg_20h", "rsp + 0x18", "cache + 0x218"),
+            ("arg_28h", "rsp + 0x20", "cache + 0x2f0"),
+        ],
+        "x86 get_onsite_kmatrix_ stack argument setup"
+    );
+    assert_eq!(
+        contract.stack_args[1].producer_role,
+        "public get_gons output 1; live onsite-FX x6 consumed by get_kfock"
+    );
+
+    assert_eq!(contract.runtime_descriptor.data_offset, "arg3 + 0x308");
+    assert_eq!(contract.runtime_descriptor.stride_offset, "arg3 + 0x338");
+    assert_eq!(
+        contract.runtime_descriptor.lower_bound_offset,
+        "arg3 + 0x358"
+    );
+    assert_eq!(
+        contract.runtime_descriptor.upper_bound_offset,
+        "arg3 + 0x360"
+    );
+    assert_eq!(
+        contract.runtime_descriptor.rebased_pointer_expression,
+        "(arg3 + 0x308) + (1 - *(arg3 + 0x360)) * *(arg3 + 0x358)"
+    );
+    assert_eq!(
+        contract.runtime_descriptor.descriptor_stack_local,
+        "rbp - 0x50"
+    );
+    assert_eq!(contract.onsite_fx_x6_output, "cache + 0x1a0");
+    assert_eq!(contract.fixed_lambda0_slot, "exchange_fock + 0x208");
+    assert_eq!(contract.charge_exchange_scale_slot, "exchange_fock + 0x390");
+    assert_eq!(
+        contract.paper_shape_constraints,
+        &[
+            "SI Eq.155 fixes Lambda_A,kappa,lambda = alpha * Lambda0_A,kappa,lambda",
+            "SI Eq.156 defines the onsite-FX Ptilde source shape",
+            "SI Eq.159 consumes Lambda-family onsite-FX source fields in the Fock builder",
+        ]
+    );
+}
+
+#[test]
+fn get_onsite_kmatrix_runtime_source_contract_uses_eq155_shell_charge_name() {
+    let contract = gxtb_get_onsite_kmatrix_get_gons_call_contract();
+    let runtime_source = &contract.runtime_descriptor;
+
+    assert_eq!(
+        contract.stack_args[0].producer_role,
+        "charge-channel shell-charge scaling source for SI Eq.155/159 onsite-FX Lambda"
+    );
+    assert_eq!(
+        runtime_source.paper_role,
+        "charge-channel shell-charge scaling source for SI Eq.155/159 onsite-FX Lambda"
+    );
+    assert!(
+        !runtime_source.paper_role.contains("arg3"),
+        "public recovery role must be named by the paper source, not the x86 address"
+    );
+    assert_eq!(
+        runtime_source.construction,
+        "rebased charge-channel shell-charge descriptor passed to get_onsite_kmatrix_; \
+         get_gons forms alpha*Lambda0*(1 - pg_fock_kq*q_shell)"
+    );
+    assert_eq!(
+        runtime_source.producer_equations,
+        &[
+            "SI Eq.155 Lambda0 onecenter table remains fixed",
+            "SI Eq.156/159 provide the onsite-FX shape consumed by the Fock builder",
+            "x86 get_gons combines pg_fock_kq, q_shell, alpha, and Lambda0 into the live Lambda field",
+        ]
     );
 }
 
@@ -14010,6 +14490,94 @@ fn kfock_global_upstream_source_producer_feeds_post_cluster3_loop_entry() {
         loop_entry.view(),
         5.0e-12,
         "decoded global source producer through post-cluster3 loop-entry handoff",
+    );
+}
+
+#[test]
+fn kfock_pre_line3220_product_source_has_ao_cache_parity_boundary() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let nao = fixture.nao;
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "binary get_kfock density");
+    let overlap = matrix_from_rows(&fixture.overlap, "binary get_kfock overlap");
+    let loop_entry = matrix_from_rows(
+        &fixture
+            .cache_scan
+            .post_cluster3_loop_snapshots
+            .as_deref()
+            .expect("curated fixture should preserve post-cluster3 loop snapshots")[0]
+            .ao_fock_cache_delta,
+        "binary post-cluster3 loop-entry AO cache",
+    );
+    let onecenter_shell_tensor =
+        onecenter_shell_tensor_from_current_source_candidate(&fixture, &basis);
+    let source_stage = gxtb_kfock_stage_density_overlap_s_onecenter(
+        density.view(),
+        overlap.view(),
+        Array2::<Real>::zeros((nao, nao)).view(),
+        1,
+        &basis,
+        onecenter_shell_tensor.view(),
+    )
+    .expect("build recovered one-center source stage");
+    let source_family =
+        gxtb_kfock_general_source_producer_source_family(&basis, density.view(), overlap.view())
+            .expect("build source families for decoded producer");
+    let product_source = gxtb_kfock_global_upstream_element_shell_source_producer_product_source(
+        &structure,
+        &basis,
+        &source_family,
+    )
+    .expect("materialize decoded pre-line-3220 product source");
+
+    let residual = gxtb_get_kfock_dense_exchange_product_source_residual_from_loop_entry(
+        overlap.view(),
+        loop_entry.view(),
+        product_source.view(),
+    )
+    .expect("recover product-source residual from binary AO-cache loop-entry");
+    assert_matrix_close(
+        residual.required_product_source.view(),
+        product_source.view(),
+        5.0e-12,
+        "decoded pre-line-3220 product source equals AO-cache recovered owner",
+    );
+    assert_close(
+        residual.max_abs_residual,
+        0.0,
+        5.0e-12,
+        "decoded pre-line-3220 product source residual at AO-cache boundary",
+    );
+
+    let replay = gxtb_kfock_dense_loop_entry_global_source_producer_sym(
+        &structure,
+        &basis,
+        density.view(),
+        overlap.view(),
+        &source_stage,
+        Array2::<Real>::zeros((nao, nao)).view(),
+    )
+    .expect("replay decoded product source through line-3220/3244 handoff");
+    assert_matrix_close(
+        replay.view(),
+        loop_entry.view(),
+        5.0e-12,
+        "pre-line-3220 decoded product source replays to binary AO-cache loop-entry",
+    );
+
+    let handoff_contract = gxtb_get_kfock_dense_exchange_product_source_handoff_contract();
+    assert_eq!(
+        handoff_contract.product_source_descriptor_name,
+        "iStack_920"
+    );
+    assert_eq!(handoff_contract.ao_cache_owner_descriptor_offset, 0x3b0);
+    assert!(
+        handoff_contract
+            .si_context
+            .contains("SI Eq. 153/159 dense exchange source handoff"),
+        "pre-line-3220 parity must stay tied to the SI Eq.153/159 source handoff"
     );
 }
 

@@ -5,6 +5,11 @@ implementation passes. This file is intentionally narrower than
 `docs/gxtb-implementation-tracker.md`: it records decisions that should not be
 changed back and forth without new paper, decompile, dump, or parity evidence.
 
+Chronology note: older entries below preserve the recovery trail. When they say
+a source producer, BO alias, or AO-cache handoff is still the next target, read
+that relative to the date of the entry. The current target is summarized in the
+2026-06-30 status bullets below.
+
 Rules:
 
 - Treat each anchored decision as append-only. If new evidence changes it, add a
@@ -32,6 +37,44 @@ Rules:
   branches; use the older `ref/g-xtb` `df43e00` `setfock_*` routines only as
   secondary evidence when the SI equations and current x64/ARM64 traces leave a
   concrete ownership question open.
+- 2026-06-30 charge/Fock recovery rule: implement and test the paper equation
+  first, then compare with the released binary. A recovered cache/writeback
+  residual is not enough to promote a dense-Fock branch into runtime wiring
+  unless the paper-level source term remains visible and any binary-specific
+  adapter is named, gated, and fixture-backed.
+- 2026-06-30 fixture-use rule: fixtures may pin binary descriptors and parity
+  targets, but cached expected output must not be added into a Rust runtime
+  result. Runtime exchange changes need paper equations or recovered binary
+  producers, not output deltas.
+- 2026-06-30 dense `get_kfock` status: the product-source producer,
+  onsite-RI/BO aliasing, Hadamard clusters, and AO-cache mutation are already
+  recovered at component and explicit-runtime level. The zero gate remains
+  because default table-derived replay is not binary-clean; the current water
+  table-derived path misses AO `F(0,0)` by `-6.143850659936501e-4 Eh`
+  (`expected - actual`). Do not remove `GXTB_KFOCK_HADAMARD_GATE` until default
+  SCF parity closes from paper/binary algorithm evidence. A binary residual is
+  comparison evidence only and must not be added back into Rust output.
+- 2026-06-30 source-producer guard: `get_kfock` producer recovery must keep the
+  SI terms visible. Wired: Eq. 153 source-family matrices `P*S`, `S*P`,
+  `0.5*S*P*S`, and `P`; Eq. 156/159 `Ptilde`; and the Eq. 153 `gamma o P`
+  product source through AO gamma. Water call-2 proves
+  `x6 != alpha*Lambda0`, so Eq. 155 `Lambda0` stays fixed and the Hadamard
+  gate stays `0.0` until the paper-shaped producer is default-wired.
+- 2026-07-01 x86 onsite-FX producer guard: the live `x6` producer boundary is
+  `tblite_exchange_fock_mp_get_onsite_kmatrix_` at `0x1bfabf0` calling
+  `tblite_exchange_fock_mp_get_gons_`. The wrapper passes fixed Eq.155
+  `Lambda0` from `exchange_fock+0x208`, alpha from `+0x30`, `pg_fock_kq` from
+  `+0x390`, a runtime descriptor rebased from `arg3+0x308/0x338/0x358/0x360`,
+  and output 1 at `cache+0x1a0`. The adjacent water descriptor matches
+  `-alpha*Lambda0*pg_fock_kq`, so the live `x6` belongs to the Eq.155/159
+  producer family without retuning `Lambda0`.
+- 2026-07-01 runtime descriptor recovery: the runtime source is the
+  charge-channel shell-charge scaling source for the SI Eq. 155/159 onsite-FX
+  Lambda field. The paper-named Rust helper is
+  `gxtb_ofx_eq155_charge_scaled_lambda_fields`, which evaluates
+  `alpha*Lambda0*(1 - pg_fock_kq*q_shell)` plus the matching
+  `-alpha*Lambda0*pg_fock_kq` Eq. 159 derivative field. The raw address stays
+  in the evidence contract only; public names must use the paper role.
 
 ## Exchange Hadamard Anchors
 

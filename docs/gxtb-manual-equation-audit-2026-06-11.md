@@ -158,9 +158,9 @@ parametrizations:
 - an internal CN for repulsion, H0, first/second-order TB, and MFX.
 
 Rust has the right storage shape in `GxtbCoordinationNumbers`. EEQBC, finite
-q-vSZP, and internal H0/TB/repulsion/MFX CN channels are currently produced
-internally. D4S-rev remains caller-fed, and q-vSZP/internal gradient/PBC policy
-is still future work.
+q-vSZP, internal H0/TB/repulsion/MFX, and D4S-rev CN channels are currently
+produced internally for the non-gradient prepared path. q-vSZP/internal/D4S-rev
+gradient and broad PBC derivative policy remain future work.
 
 ### EEQBC Paper/SI Cross-Check
 
@@ -245,8 +245,10 @@ The visual recheck confirms Eq. 54 is a single-exponential paper kernel. The
 Rust path has the decompiled binary variant of this non-gradient kernel and
 charge potential, including the extra second exponential branch recovered from
 the executable. Keep that branch classified as a binary extension to the
-printed SI until isolated repulsion fixtures prove otherwise. Component-level
-binary fixtures for isolated repulsion are still missing.
+printed SI. Water component fixtures now gate the isolated binary repulsion
+energy and charge potential, and the public SCF energy boundary keeps the live
+repulsion scalar diagnostic-only because the released binary stdout does not add
+that scalar to printed electronic/total energies.
 
 ### Eqs. 62-67: H0/EHT and ACP as One-Electron Terms
 
@@ -326,7 +328,7 @@ assembled with `H_EHT` into a paper-level `H_EHT + H_ACP` one-electron matrix;
 the remaining alignment gap is an external binary fixture for the combined
 matrix/energy contribution.
 
-### Eqs. 151-156: Dense MFX/OFX Boundary
+### Eqs. 151-159: Dense MFX/OFX Boundary
 
 The MFX energy and Fock matrix are density-matrix expressions, not atom/shell
 potential expressions:
@@ -353,6 +355,31 @@ P_tilde_mu,nu =
     1/2 * (sum_xi P_mu,xi * S_xi,nu + sum_xi S_mu,xi * P_xi,nu)
 ```
 
+2026-06-30 recovery status:
+
+- Eq. 153 MFX Fock assembly is wired as the dense paper boundary, and the
+  `get_kfock` source-family helper now exposes `P*S`, `S*P`, `Ptilde`,
+  `0.5*S*P*S`, and `P` explicitly.
+- Eq. 153 `gamma o P` source production is recovered through the density plane
+  and AO-expanded gamma. It does not consume or retune the Eq. 155 table.
+- Eq. 155 `Lambda0` remains the paper onsite-FX table source for Eq. 159 unless
+  producer evidence proves a separate transformation. The water call-2 live
+  onsite-FX `x6` payload is AO-shaped but is not equal to `alpha*Lambda0`. The
+  2026-07-01 x86 wrapper evidence classifies it as `get_onsite_kmatrix_ ->
+  get_gons_` output `cache+0x1a0`, built from fixed `Lambda0`, alpha,
+  `pg_fock_kq`, and a charge-channel shell-charge scaling source.
+- The recovered runtime source construction is
+  `alpha*Lambda0*(1 - pg_fock_kq*q_shell)` with the companion
+  `-alpha*Lambda0*pg_fock_kq` derivative field entering the Eq. 159 producer
+  family. This is now exposed through
+  `gxtb_ofx_eq155_charge_scaled_lambda_fields`; the x86 address is retained
+  only as evidence metadata, not as the public descriptor name.
+- The recovered `get_kfock` Hadamard branch remains gated with
+  `GXTB_KFOCK_HADAMARD_GATE = 0.0` until the live source producer reproduces the
+  released-binary AO cache from paper/binary algorithm evidence. The remaining
+  producer target is default SCF wiring of the charge-channel shell-charge
+  source, not a Lambda0 retune or cached-output repair.
+
 This is why g-xTB needs a dense density-matrix-dependent Fock contribution hook
 before MFX/OFX can be implemented faithfully. The existing `InteractionType`
 atom/shell potential path is useful for SCC-like terms, but it is not the right
@@ -375,9 +402,10 @@ boundary for exchange.
    water qeff state, and the base-subtracted H0-addition gate is active at
    `3.0e-12 Eh`. The next one-electron blocker is a binary fixture for
    combined `H_EHT + H_ACP`.
-5. **D4S-rev CN producer missing.** The state boundary separates the four CN
-   channels, and EEQBC/q-vSZP/internal producers are wired; D4S-rev is still
-   caller-fed.
+5. **D4S-rev CN producer is no longer the missing piece.** The state boundary
+   separates the four CN channels and now produces D4S-rev CN for the
+   non-gradient prepared path. The remaining D4S-rev question is public SCF
+   energy wiring, not CN construction.
 6. **Pre-SCF charge ownership is transitional.** Production q-vSZP `q_A` should
    come from solved EEQBC charges. Caller-injected q-vSZP charges are useful
    only for probes and reducer fixtures.
@@ -388,7 +416,15 @@ boundary for exchange.
 8. **Dense exchange needs new SCF plumbing.** MFX/OFX cannot be faithfully
    represented as only atom/shell potentials.
 
-## Current Progress Toward g-xTB
+## Historical Progress Snapshot Toward g-xTB
+
+This section records the implementation state as of 2026-06-11. It is kept for
+equation-audit provenance, not as the current project status. For the active
+recovery target, see `docs/gxtb-implementation-tracker.md` and
+`crates/tblite/docs/gxtb_gap_recovery.md`; the current source has a public
+g-xTB calculator and prepared SCF runtime wiring, while the remaining leading
+gap is public molecular default parity and promotion of already-recovered
+component branches into default SCF.
 
 Implemented with real references:
 
@@ -407,14 +443,17 @@ Implemented with real references:
 - `GxtbModel`, `GxtbModelCache`, and `GxtbPreScfState` as the current
   pre-SCF/component boundary.
 
-Not runnable yet:
+Not runnable yet on 2026-06-11 (historical):
 
 - no public `CalculatorBuilder::gxtb`;
 - no binary fixture for combined `H_EHT + H_ACP`;
 - no first/second-order TB, dense exchange, self-consistent D4S-rev, or
   gradients.
 
-## Recommended Sequence
+## Historical Recommended Sequence
+
+This sequence is superseded by the current recovery trackers. It is retained
+only to explain the original implementation order.
 
 1. Gate the combined `H_EHT + H_ACP` matrix and energy against a binary fixture.
 2. Keep q-vSZP formula and basis work source-backed by `ref/qvSZP`; use
