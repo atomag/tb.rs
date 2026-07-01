@@ -228,6 +228,7 @@ mod tests {
                     overlap: &overlap,
                     density: &densities,
                     nspin: 1,
+                    charge_shell_charges: None,
                 },
                 &mut fock,
             )
@@ -253,6 +254,7 @@ mod tests {
                 overlap: &overlap,
                 density: &densities,
                 nspin: 1,
+                charge_shell_charges: None,
             })
             .unwrap();
         assert_close(
@@ -330,6 +332,7 @@ mod tests {
                     overlap: &overlap,
                     density: &densities,
                     nspin: 1,
+                    charge_shell_charges: None,
                 },
                 &mut fock,
             )
@@ -355,6 +358,7 @@ mod tests {
                 overlap: &overlap,
                 density: &densities,
                 nspin: 1,
+                charge_shell_charges: None,
             })
             .unwrap();
         assert_close(
@@ -443,6 +447,7 @@ mod tests {
                     overlap: &overlap,
                     density: &densities,
                     nspin: 1,
+                    charge_shell_charges: None,
                 },
                 &mut fock,
             )
@@ -468,6 +473,7 @@ mod tests {
                 overlap: &overlap,
                 density: &densities,
                 nspin: 1,
+                charge_shell_charges: None,
             })
             .unwrap();
         assert_close(
@@ -505,6 +511,7 @@ mod tests {
                     overlap: &overlap,
                     density: &densities,
                     nspin: 1,
+                    charge_shell_charges: None,
                 },
                 &mut actual,
             )
@@ -557,6 +564,7 @@ mod tests {
                     overlap: &overlap,
                     density: &densities,
                     nspin: 1,
+                    charge_shell_charges: None,
                 },
                 &mut actual,
             )
@@ -607,5 +615,90 @@ mod tests {
             inactive_terms[0].reason.contains("onsite-RI/BO"),
             "inactive term reason should identify the alias closure target"
         );
+    }
+
+    #[test]
+    fn default_combined_exchange_refreshes_kfock_source_from_live_shell_charges() {
+        let fixture = load_gxtb_kfock_fixture();
+        let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
+        let density = matrix_from_rows(&fixture.density, fixture.nao, "binary get_kfock density");
+        let overlap = matrix_from_rows(&fixture.overlap, fixture.nao, "binary get_kfock overlap");
+        let densities = vec![density];
+        let mut fock = vec![Array2::zeros((fixture.nao, fixture.nao))];
+        let mut contribution =
+            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+                .expect("build default g-xTB combined dense exchange");
+        assert!(
+            contribution.kfock.is_some(),
+            "default combined dense exchange should carry the recovered K-Fock replay runtime"
+        );
+
+        let qsh = array![0.10, -0.25, 0.05, -0.15];
+        contribution
+            .add_fock(
+                DenseFockInput {
+                    structure: &structure,
+                    basis: &basis,
+                    overlap: &overlap,
+                    density: &densities,
+                    nspin: 1,
+                    charge_shell_charges: Some(qsh.view()),
+                },
+                &mut fock,
+            )
+            .expect("refresh default recovered K-Fock source from live add_fock shell charges");
+
+        let expected = gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges(
+            &structure,
+            &basis,
+            qsh.view(),
+        )
+        .expect("build expected live Eq.155/159 one-center source tensor");
+        let actual = contribution
+            .kfock
+            .as_ref()
+            .expect("default K-Fock runtime")
+            .onecenter_shell_tensor();
+        assert_eq!(actual.dim(), expected.dim());
+        for ((local_target, local_source, atom), &value) in actual.indexed_iter() {
+            assert_close(
+                "default live Eq.155/159 K-Fock source after add_fock",
+                value,
+                expected[[local_target, local_source, atom]],
+                1.0e-15,
+            );
+        }
+
+        let qsh_next = array![-0.02, 0.31, -0.12, 0.07];
+        contribution
+            .energy(DenseFockInput {
+                structure: &structure,
+                basis: &basis,
+                overlap: &overlap,
+                density: &densities,
+                nspin: 1,
+                charge_shell_charges: Some(qsh_next.view()),
+            })
+            .expect("refresh default recovered K-Fock source from live energy shell charges");
+        let expected_next = gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges(
+            &structure,
+            &basis,
+            qsh_next.view(),
+        )
+        .expect("build expected next live Eq.155/159 one-center source tensor");
+        let actual_next = contribution
+            .kfock
+            .as_ref()
+            .expect("default K-Fock runtime")
+            .onecenter_shell_tensor();
+        assert_eq!(actual_next.dim(), expected_next.dim());
+        for ((local_target, local_source, atom), &value) in actual_next.indexed_iter() {
+            assert_close(
+                "default live Eq.155/159 K-Fock source after energy",
+                value,
+                expected_next[[local_target, local_source, atom]],
+                1.0e-15,
+            );
+        }
     }
 }

@@ -944,7 +944,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
         if let Some(contribution) = dense_fock.as_mut() {
             let nspin = wfn.nspin;
-            let Wavefunction { density, coeff, .. } = &mut *wfn;
+            let Wavefunction {
+                density,
+                coeff,
+                qsh,
+                ..
+            } = &mut *wfn;
+            let charge_shell_charges = qsh.first().map(|charges| charges.view());
             (*contribution).add_fock(
                 DenseFockInput {
                     structure,
@@ -952,6 +958,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                     overlap,
                     density,
                     nspin,
+                    charge_shell_charges,
                 },
                 &mut coeff[..nspin],
             )?;
@@ -1382,6 +1389,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                     overlap,
                     density: &wfn.density,
                     nspin: wfn.nspin,
+                    charge_shell_charges: wfn.qsh.first().map(|charges| charges.view()),
                 })?
             } else {
                 0.0
@@ -2241,6 +2249,11 @@ mod tests {
                 overlap: &geometry.integrals.overlap,
                 density: &result.wavefunction.density,
                 nspin: result.wavefunction.nspin,
+                charge_shell_charges: result
+                    .wavefunction
+                    .qsh
+                    .first()
+                    .map(|charges| charges.view()),
             })
             .unwrap();
         assert_close(
@@ -2416,6 +2429,11 @@ mod tests {
                 overlap: &components.integrals.overlap,
                 density: &result.wavefunction.density,
                 nspin: result.wavefunction.nspin,
+                charge_shell_charges: result
+                    .wavefunction
+                    .qsh
+                    .first()
+                    .map(|charges| charges.view()),
             })
             .unwrap();
         let mut energy_cache = model.new_cache();
@@ -2637,6 +2655,11 @@ mod tests {
                 overlap: &geometry.integrals.overlap,
                 density: &result.wavefunction.density,
                 nspin: result.wavefunction.nspin,
+                charge_shell_charges: result
+                    .wavefunction
+                    .qsh
+                    .first()
+                    .map(|charges| charges.view()),
             })
             .unwrap();
         let spin_energy = gxtb_spin.energy(&result.wavefunction).unwrap();
@@ -2770,6 +2793,11 @@ mod tests {
                 overlap: &geometry.integrals.overlap,
                 density: &result.wavefunction.density,
                 nspin: result.wavefunction.nspin,
+                charge_shell_charges: result
+                    .wavefunction
+                    .qsh
+                    .first()
+                    .map(|charges| charges.view()),
             })
             .unwrap();
         let d4 = D4Dispersion::from_gxtb(&structure);
@@ -2802,6 +2830,8 @@ mod tests {
         energy_calls: usize,
         before_01: f64,
         after_01: f64,
+        add_fock_shell_charges: Vec<f64>,
+        energy_shell_charges: Vec<f64>,
     }
 
     struct ProbeDenseFock {
@@ -2811,20 +2841,29 @@ mod tests {
     }
 
     impl DenseFockContribution for ProbeDenseFock {
-        fn add_fock(&mut self, _input: DenseFockInput<'_>, fock: &mut [Array2<f64>]) -> Result<()> {
+        fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<f64>]) -> Result<()> {
             let channel = fock
                 .first_mut()
                 .ok_or_else(|| Error::InvalidInput("probe needs one Fock channel".to_string()))?;
             let mut state = self.state.borrow_mut();
             state.fock_calls += 1;
+            state.add_fock_shell_charges = input
+                .charge_shell_charges
+                .ok_or_else(|| Error::InvalidInput("probe needs live shell charges".to_string()))?
+                .to_vec();
             state.before_01 = channel[[0, 1]];
             *channel += &self.matrix;
             state.after_01 = channel[[0, 1]];
             Ok(())
         }
 
-        fn energy(&mut self, _input: DenseFockInput<'_>) -> Result<f64> {
-            self.state.borrow_mut().energy_calls += 1;
+        fn energy(&mut self, input: DenseFockInput<'_>) -> Result<f64> {
+            let mut state = self.state.borrow_mut();
+            state.energy_calls += 1;
+            state.energy_shell_charges = input
+                .charge_shell_charges
+                .ok_or_else(|| Error::InvalidInput("probe needs live shell charges".to_string()))?
+                .to_vec();
             Ok(self.energy)
         }
     }
@@ -2908,6 +2947,24 @@ mod tests {
         let state = dense_state.borrow();
         assert_eq!(state.fock_calls, 1, "dense Fock add_fock call count");
         assert_eq!(state.energy_calls, 1, "dense Fock energy call count");
+        assert_eq!(
+            state.add_fock_shell_charges,
+            vec![0.10, -0.10],
+            "dense Fock add_fock should see the live charge-channel shell charges"
+        );
+        assert_eq!(
+            state.energy_shell_charges.len(),
+            basis.nsh,
+            "dense Fock energy should receive a shell-charge vector"
+        );
+        for ish in 0..basis.nsh {
+            assert_close(
+                "dense Fock energy live shell charge",
+                state.energy_shell_charges[ish],
+                result.wavefunction.qsh[0][ish],
+                1.0e-12,
+            );
+        }
         assert_close(
             "dense Fock off-diagonal matrix increment",
             state.after_01 - state.before_01,

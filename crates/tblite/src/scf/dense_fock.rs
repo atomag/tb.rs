@@ -2,7 +2,7 @@ use crate::basis::BasisSet;
 use crate::error::Result;
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::Array2;
+use ndarray::{Array2, ArrayView1};
 
 /// Inputs shared by dense AO-space SCF Fock contributions.
 ///
@@ -17,6 +17,7 @@ pub(crate) struct DenseFockInput<'a> {
     pub overlap: &'a Array2<Real>,
     pub density: &'a [Array2<Real>],
     pub nspin: usize,
+    pub charge_shell_charges: Option<ArrayView1<'a, Real>>,
 }
 
 /// Density-matrix-dependent dense AO Fock contribution.

@@ -232,6 +232,7 @@ pub fn xtb_gxtb_fixed_density_electronic_matrices(
                     overlap: &geometry.integrals.overlap,
                     density: &wfn.density,
                     nspin,
+                    charge_shell_charges: wfn.qsh.first().map(|charges| charges.view()),
                 },
                 &mut fock[..nspin],
             )?;

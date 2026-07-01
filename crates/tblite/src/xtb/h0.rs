@@ -9158,6 +9158,7 @@ mod tests {
             overlap: &fixture.integrals.overlap,
             density: &density_channels,
             nspin: 1,
+            charge_shell_charges: None,
         };
 
         let energy = match component {
@@ -9770,6 +9771,7 @@ mod tests {
             overlap: &fixture.integrals.overlap,
             density: &density_channels,
             nspin: 2,
+            charge_shell_charges: None,
         };
 
         match component {
