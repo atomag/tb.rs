@@ -608,12 +608,20 @@ mod tests {
             "inactive term reason should identify the unresolved source-producer chain"
         );
         assert!(
-            inactive_terms[0].reason.contains("post-cluster3"),
-            "inactive term reason should identify the next strict-parity recovery target"
+            inactive_terms[0]
+                .reason
+                .contains("post-cluster3 AO-cache handoff"),
+            "inactive term reason should identify the recovered post-cluster3 replay"
         );
         assert!(
-            inactive_terms[0].reason.contains("onsite-RI/BO"),
-            "inactive term reason should identify the alias closure target"
+            inactive_terms[0]
+                .reason
+                .contains("onsite-RI/BO replay sources"),
+            "inactive term reason should identify the recovered onsite-RI/BO source replay"
+        );
+        assert!(
+            inactive_terms[0].reason.contains("AO-cache parity"),
+            "inactive term reason should identify the remaining activation gate"
         );
     }
 
