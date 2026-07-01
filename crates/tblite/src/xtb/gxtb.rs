@@ -20,6 +20,7 @@ use crate::repulsion::gxtb::{
 };
 use crate::scf::geometry::build_integral_bundle_for_structure;
 use crate::xtb::acp::{AcpModel, AcpParameters, GxtbPbcAcpContraction};
+use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use crate::xtb::gxtb_exchange::{
     GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
 };
@@ -1971,6 +1972,22 @@ impl GxtbModel {
         )
     }
 
+    /// Build the SI Eq. 116/117 anisotropic electrostatics model from the
+    /// recovered g-xTB tables.
+    ///
+    /// AES is an electronic Eq. 15 component. The current g-xTB defaults keep
+    /// all SI Eq. 116 energy terms active, while Fock construction follows
+    /// SI Sec. 1.11.2 with explicit zero weights for the DQ/QQ potential terms.
+    pub fn aes_from_pre_scf_state_with_gxtb_defaults(
+        &self,
+        structure: &Structure,
+        state: &GxtbPreScfState,
+    ) -> Result<GxtbAnisotropicElectrostatics> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+        GxtbAnisotropicElectrostatics::from_gxtb_tables(structure)
+    }
+
     /// Build the dense range-separated Mulliken Fock exchange contribution.
     ///
     /// SI Sec. 1.15 defines the MFX kernel from shell Hubbard values, generalized
@@ -3233,6 +3250,59 @@ mod tests {
                 + expected_second_order
                 + expected_third_order
                 + expected_fourth_order
+        );
+    }
+
+    #[test]
+    fn model_builds_aes_from_pre_scf_state_with_gxtb_defaults() {
+        let structure = test_structure();
+        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let positions = model.positions_from_structure(&structure).unwrap();
+        let translations = array![[0.0, 0.0, 0.0]];
+        let parameters = gxtb_qvszp_effective_charge_parameters();
+        let state = model
+            .pre_scf_state_from_input(GxtbPreScfInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                coordination_numbers: GxtbCoordinationNumberInput {
+                    eeqbc: &[0.11, 0.22],
+                    qvszp: &[4.0, 9.0],
+                    internal: &[0.25, 0.81],
+                    d4s_rev: &[1.5, 1.6],
+                },
+                qvszp_charges: &[0.2, -0.3],
+                eeqbc_charges: &[0.05, -0.1],
+                qvszp_effective_charge_parameters: &parameters,
+            })
+            .expect("build typed g-xTB pre-SCF state");
+
+        let aes = model
+            .aes_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
+            .expect("build SI Eq. 116 AES model from pre-SCF state");
+        assert_eq!(
+            aes.reference_distances().dim(),
+            (structure.natoms, structure.natoms)
+        );
+        assert_eq!(aes.dipole_response_scales().len(), structure.natoms);
+        assert!(
+            (aes.dipole_response_scales()[0]
+                - crate::xtb::gxtb_aes::GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_H)
+                .abs()
+                < 1.0e-15
+        );
+        assert!(
+            (aes.dipole_response_scales()[1]
+                - crate::xtb::gxtb_aes::GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_O)
+                .abs()
+                < 1.0e-15
+        );
+        assert_eq!(
+            aes.term_weights(),
+            crate::xtb::gxtb_aes::GxtbAesTermWeights::all_paper_terms()
+        );
+        assert_eq!(
+            aes.fock_term_weights().dipole_quadrupole,
+            crate::xtb::gxtb_aes::GXTB_AES_EQ116_BINARY_INACTIVE_DIPOLE_QUADRUPOLE_FOCK_SCALE
         );
     }
 

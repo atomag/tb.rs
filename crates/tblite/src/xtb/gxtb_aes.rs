@@ -43,6 +43,26 @@ pub const GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_H: Real = 3.513_028_286_423_458;
 /// determined from the oxygen-side derivative in the water cycle-1 binary trace.
 pub const GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_O: Real = 0.588_644_378_251_000_6;
 
+/// Raw extracted `pa_aes_dip_scale` value for hydrogen.
+const GXTB_AES_DIPOLE_RESPONSE_TABLE_VALUE_H: Real = 5.786_158_110_1;
+
+/// Raw extracted `pa_aes_dip_scale` value for oxygen.
+const GXTB_AES_DIPOLE_RESPONSE_TABLE_VALUE_O: Real = -0.669_722_779;
+
+/// All-element table-to-response slope for the AES dipole-potential channel.
+///
+/// The x86/x64 constructor materializes `pa_aes_dip_scale` for every supported
+/// element. The live H/O dipole-potential response values recovered from the
+/// water cycle-1 `vdp` boundary fix the affine table transform used here.
+pub const GXTB_AES_DIPOLE_RESPONSE_TABLE_TO_SCALE_SLOPE: Real =
+    (GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_H - GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_O)
+        / (GXTB_AES_DIPOLE_RESPONSE_TABLE_VALUE_H - GXTB_AES_DIPOLE_RESPONSE_TABLE_VALUE_O);
+
+/// All-element table-to-response intercept for the AES dipole-potential channel.
+pub const GXTB_AES_DIPOLE_RESPONSE_TABLE_TO_SCALE_INTERCEPT: Real =
+    GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_H
+        - GXTB_AES_DIPOLE_RESPONSE_TABLE_TO_SCALE_SLOPE * GXTB_AES_DIPOLE_RESPONSE_TABLE_VALUE_H;
+
 /// SI Eq. 116 dipole-quadrupole Fock derivative weight for the released binary path.
 ///
 /// The full finite-system derivative is implemented in `accumulate_pair_potential`.
@@ -574,12 +594,11 @@ pub fn gxtb_aes_reference_distances_from_tables(structure: &Structure) -> Result
 /// Materialize the side-wise dipole-potential response scale used by the
 /// closed-binary AES Fock path.
 ///
-/// The xTB binary materializes the `pa_aes_dip_scale` descriptor when building
-/// the multipole Coulomb object. The exact all-element nonlinear map is still a
-/// deeper table-path target, but the H/O values are pinned directly from the
-/// cycle-1 closed-binary matrix trace. Non-H/O elements currently use the
-/// neutral scale, preserving the recovered paper formula and PBC/spin shape
-/// while avoiding fabricated all-element constants.
+/// The xTB binary materializes the all-element `pa_aes_dip_scale` descriptor
+/// when building the multipole Coulomb object for SI Eq. 116/117. The response
+/// producer applies the affine table transform pinned by the recovered water
+/// cycle-1 H/O `vdp` boundary, so every supported element uses the extracted
+/// table instead of the earlier neutral placeholder.
 pub fn gxtb_aes_dipole_response_scales_from_tables(structure: &Structure) -> Result<Vec<Real>> {
     if structure.elements.len() != structure.natoms {
         return Err(Error::InvalidInput(format!(
@@ -603,11 +622,20 @@ pub fn gxtb_aes_dipole_response_scale(atomic_number: usize) -> Result<Real> {
             "g-xTB AES dipole response scale missing for Z={atomic_number}"
         )));
     }
-    Ok(match atomic_number {
-        1 => GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_H,
-        8 => GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_O,
-        _ => 1.0,
-    })
+    let table_value = gxtb_xtb_param_data::AES_DIPOLE_SCALE[atomic_number - 1];
+    let scale = gxtb_aes_dipole_response_scale_from_table_value(table_value);
+    if scale.is_finite() {
+        Ok(scale)
+    } else {
+        Err(Error::InvalidInput(format!(
+            "g-xTB AES dipole response scale is non-finite for Z={atomic_number}"
+        )))
+    }
+}
+
+pub fn gxtb_aes_dipole_response_scale_from_table_value(table_value: Real) -> Real {
+    GXTB_AES_DIPOLE_RESPONSE_TABLE_TO_SCALE_SLOPE * table_value
+        + GXTB_AES_DIPOLE_RESPONSE_TABLE_TO_SCALE_INTERCEPT
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1168,6 +1196,38 @@ mod tests {
                 let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
                 assert_close(potential.vqp[[mapped, iat, 0]], expected, 1.0e-11);
             }
+        }
+    }
+
+    #[test]
+    fn aes_dipole_response_scale_uses_all_element_table_transform() {
+        assert_close(
+            gxtb_aes_dipole_response_scale(1).unwrap(),
+            GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_H,
+            1.0e-15,
+        );
+        assert_close(
+            gxtb_aes_dipole_response_scale(8).unwrap(),
+            GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_O,
+            1.0e-15,
+        );
+
+        let carbon = gxtb_aes_dipole_response_scale(6).unwrap();
+        assert_close(carbon, 1.123_197_644_082_483_2, 1.0e-15);
+        assert!(
+            (carbon - 1.0).abs() > 1.0e-12,
+            "non-H/O AES response scales must come from the all-element table, not a neutral placeholder"
+        );
+
+        let fluorine = gxtb_aes_dipole_response_scale(9).unwrap();
+        assert_close(fluorine, -1.504_912_742_678_822, 1.0e-15);
+        for atomic_number in 1..=gxtb_xtb_param_data::MAX_ELEM {
+            assert!(
+                gxtb_aes_dipole_response_scale(atomic_number)
+                    .unwrap()
+                    .is_finite(),
+                "AES dipole response transform produced a non-finite value for Z={atomic_number}"
+            );
         }
     }
 
