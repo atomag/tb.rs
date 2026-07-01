@@ -376,10 +376,13 @@ P_tilde_mu,nu =
   constructor `GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges`; the x86
   address is retained only as evidence metadata, not as the public descriptor
   name.
+- Live SCC shell charges now reach the dense-Fock runtime through
+  `DenseFockInput`, and the default combined dense exchange object refreshes
+  its zero-scaled K-Fock Eq.155/159 one-center tensor from `wfn.qsh[0]`.
 - The recovered `get_kfock` Hadamard branch remains gated with
   `GXTB_KFOCK_HADAMARD_GATE = 0.0` until the live source producer reproduces the
   released-binary AO cache from paper/binary algorithm evidence. The remaining
-  producer target is live SCC/SCF handoff of the charge-channel shell-charge
+  producer target is Hadamard/source alias closure after the live shell-charge
   source, not a Lambda0 retune or cached-output repair.
 
 This is why g-xTB needs a dense density-matrix-dependent Fock contribution hook

@@ -72,8 +72,11 @@ the leading recovery front.
   `gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges` materializes
   the Eq.155/159 one-center tensor from source-shell charges, and
   `GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges` feeds it to the
-  AO-cache replay. This does not yet wire live SCC shell charges through the
-  SCF dense-Fock input.
+  AO-cache replay.
+- Live SCC shell charges now flow through `DenseFockInput` into the default
+  combined dense-exchange runtime. The default `GxtbMfxOfxDenseFock`
+  constructor carries a zero-scaled live K-Fock replay object and refreshes its
+  Eq.155/159 one-center tensor from `wfn.qsh[0]` on dense-Fock calls.
 
 Public molecular parity is still not accepted. The ignored acceptance gate
 
@@ -95,10 +98,9 @@ Current next targets:
    only behind a passing parity gate. Wired now: x86 `get_onsite_kmatrix_ ->
    get_gons_` producer slots and the pre-line-3220 `iStack_920` AO-cache
    parity boundary plus the charge-channel shell-charge Lambda producer and
-   explicit replay constructor. Still not wired: live SCC/SCF construction of
-   that source into the dense-Fock runtime as shell charges change. This is not
-   a scalar retune of the OFX `Lambda0` table and not a final-cache output
-   delta.
+   explicit/live replay constructors. Still gated: full AO-cache parity through
+   the remaining Hadamard/source alias closure. This is not a scalar retune of
+   the OFX `Lambda0` table and not a final-cache output delta.
 2. **Molecular SCF replay at the Fock boundary.** For water first, then CO2 and
    NaCl, compare per-iteration `DBG_SCF_ENERGY`, shell-TB split, dense-exchange
    split, Mulliken atom/shell charges, and final Fock deltas under default and
@@ -3892,14 +3894,18 @@ population state it needs, not another isolated parameter table.
   `pg_fock_kq`, `alpha`, and `q_shell` to
   `alpha*Lambda0*(1 - pg_fock_kq*q_shell)` plus the Eq. 159 derivative field;
   the x86 address remains evidence metadata only.
+- [x] Wired live SCC shell charges into the dense-Fock runtime. `DenseFockInput`
+  now carries optional charge-channel shell charges; the SCF driver and
+  fixed-density matrix rebuild path pass `wfn.qsh[0]`; and the default
+  `GxtbMfxOfxDenseFock` runtime refreshes its zero-scaled K-Fock Eq.155/159
+  one-center tensor from those live shell charges per dense-Fock call.
 - [ ] Promote the recovered finite `get_kfock` branch into default SCF only
-  after the table-derived source producer reproduces the released-binary AO
-  cache from paper/binary algorithm evidence. The current table-derived water
+  after the live source producer reproduces the released-binary AO cache from
+  paper/binary algorithm evidence. The current table-only diagnostic water
   replay still misses AO `F(0,0)` by `-6.143850659936501e-4 Eh`
-  (`expected - actual`), so `GXTB_KFOCK_HADAMARD_GATE` remains `0.0` and the
-  next slice is default SCF wiring of the recovered charge-channel shell-charge
-  source behind live onsite-FX `x6`, not another MFX/OFX retune or final-cache
-  rewrite.
+  (`expected - actual`), while the live shell-charge source is now wired but
+  still zero-gated pending the remaining Hadamard/source alias closure. The
+  next slice is not another MFX/OFX retune or final-cache rewrite.
 - [x] D4S-rev table-backed model path and tblite constructor.
 - [ ] Wire D4S-rev into the public g-xTB calculator with recovered damping
   parameters and molecule-level parity fixtures against the binary/exported

@@ -85,8 +85,12 @@ as the next investigation front:
   Eq.155/159 one-center tensor from fixed `Lambda0`, `pg_fock_kq`, and
   source-shell charges, and
   `GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges` feeds that tensor
-  into the recovered AO-cache replay. This is replay wiring only; the live SCC
-  driver still needs to pass/update shell charges at the dense-Fock boundary.
+  into the recovered AO-cache replay.
+- Live SCC shell charges are now passed through `DenseFockInput` and refresh
+  the default combined dense-exchange K-Fock replay runtime each iteration.
+  `GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges` keeps the
+  Eq.155/159 source tensor synchronized with `wfn.qsh[0]` without moving
+  `GXTB_KFOCK_HADAMARD_GATE`.
 
 This does not yet make public molecular parity recovered. The default ignored
 acceptance gate still fails:
@@ -128,10 +132,11 @@ The high-value gaps are now:
    residual is diagnostic only; it must not be added back into Rust output. The
    wired recovery now covers the x86 `get_onsite_kmatrix_ -> get_gons_`
    producer boundary, the charge-channel shell-charge Lambda source, and
-   pre-line-3220 AO-cache product-source parity. The explicit replay path now
-   accepts the recovered shell-charge source; the still-unwired target is the
-   live SCC/SCF handoff that supplies changing shell charges to the dense-Fock
-   runtime before `GXTB_KFOCK_HADAMARD_GATE` can move.
+   pre-line-3220 AO-cache product-source parity. The explicit replay path and
+   live SCC/SCF handoff now supply the recovered shell-charge source to the
+   dense-Fock runtime. The remaining blocker is AO-cache parity with the full
+   live source chain and the zero-gated Hadamard alias closure, not an added
+   scalar correction.
 
 3. Strict Coulomb-boundary promotion. The strict boundary is implemented as
    `TB_GXTB_STRICT_COULOMB_BOUNDARY`, but the 2026-06-30 acceptance recheck
@@ -155,13 +160,12 @@ The high-value gaps are now:
    `TB_DEBUG_ENERGY=1`, `TB_DEBUG_GXTB_EXCHANGE=1`, and shell-TB component
    tracing under both default and `TB_GXTB_STRICT_COULOMB_BOUNDARY=1` modes.
 3. Close default dense `get_kfock` promotion from paper/binary algorithm
-   evidence. The table-derived branch must reproduce the released-binary source
-   and AO cache directly before `GXTB_KFOCK_HADAMARD_GATE` can move. The next
-   target is connecting the live SCC shell-charge vector to the dense `get_kfock`
-   runtime and rechecking AO-cache parity with the recovered Eq.155/159 replay
-   source; the pre-line-3220 product source already has an AO-cache parity
-   boundary test, and the OFX `Lambda0` table remains assigned to SI Eq.
-   155/159.
+   evidence. The live shell-charge replay source must reproduce the
+   released-binary source and AO cache directly before
+   `GXTB_KFOCK_HADAMARD_GATE` can move. The next target is the remaining
+   Hadamard/source alias closure around onsite-RI/BO and post-cluster3 replay;
+   the pre-line-3220 product source already has an AO-cache parity boundary
+   test, and the OFX `Lambda0` table remains assigned to SI Eq. 155/159.
 4. Re-run the ignored molecular charge acceptance test after dense promotion,
    first with strict Coulomb ownership enabled and then with the default
    boundary. Only promote strict ownership if both charge response and energy

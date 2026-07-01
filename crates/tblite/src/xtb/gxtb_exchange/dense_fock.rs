@@ -175,7 +175,7 @@ pub struct GxtbInactiveExchangeTerm {
 const GXTB_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 1] = [GxtbInactiveExchangeTerm {
     name: "recovered get_kfock Hadamard clusters",
     scale: GXTB_KFOCK_HADAMARD_GATE,
-    reason: "the x64 helper clusters, finite source stage, and post-cluster3 AO-cache mutation are ported, and one onsite-FX x6 source tensor is binary-callsite evidenced, but default runtime activation is still blocked by the general post-cluster3 source-producer and onsite-RI/BO alias closure",
+    reason: "the x64 helper clusters, finite source stage, live Eq.155/159 shell-charge source, and post-cluster3 AO-cache mutation are ported, but default runtime activation is still blocked by full Hadamard source-producer parity and onsite-RI/BO alias closure",
 }];
 const GXTB_NO_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 0] = [];
 
@@ -286,9 +286,13 @@ impl GxtbMfxOfxDenseFock {
         parameters: GxtbMfxKernelParameters,
         fock_exchange_fraction: Real,
     ) -> Result<Self> {
-        Self::new(
+        Self::with_optional_kfock(
             GxtbMfxDenseFock::from_gxtb_tables(structure, basis, reference_distances, parameters)?,
             GxtbOfxDenseFock::from_gxtb_tables(structure, basis, fock_exchange_fraction)?,
+            Some(GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(
+                structure, basis,
+            )?),
+            GxtbExchangeTermWeights::binary_parity_defaults(),
         )
     }
 
@@ -301,9 +305,13 @@ impl GxtbMfxOfxDenseFock {
         structure: &Structure,
         basis: &BasisSet,
     ) -> Result<Self> {
-        Self::new(
+        Self::with_optional_kfock(
             GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
             GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
+            Some(GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(
+                structure, basis,
+            )?),
+            GxtbExchangeTermWeights::binary_parity_defaults(),
         )
     }
 
@@ -340,6 +348,7 @@ impl GxtbMfxOfxDenseFock {
             overlap,
             density,
             nspin,
+            charge_shell_charges: None,
         };
         let e_mfx = self.mfx.energy(input)?;
         let e_ofx = self.ofx.energy(input)?;
@@ -626,14 +635,21 @@ fn add_scaled_recovered_kfock_hadamard_contribution(
     fock: &mut [Array2<Real>],
     scale: Real,
 ) -> Result<()> {
+    let Some(kfock) = kfock else {
+        if scale == 0.0 {
+            return Ok(());
+        }
+        return Err(Error::InvalidInput(format!(
+            "g-xTB recovered get_kfock Hadamard exchange needs recovered runtime state; got scale {scale}"
+        )));
+    };
+    {
+        kfock.refresh_live_shell_charge_source_from_input(input, scale != 0.0)?;
+    }
     if scale == 0.0 {
         Ok(())
-    } else if let Some(kfock) = kfock {
-        add_scaled_dense_fock_contribution(kfock, input, fock, scale)
     } else {
-        Err(Error::InvalidInput(format!(
-            "g-xTB recovered get_kfock Hadamard exchange needs recovered runtime state; got scale {scale}"
-        )))
+        add_scaled_dense_fock_contribution(kfock, input, fock, scale)
     }
 }
 
@@ -642,14 +658,21 @@ fn recovered_kfock_hadamard_energy(
     input: DenseFockInput<'_>,
     scale: Real,
 ) -> Result<Real> {
+    let Some(kfock) = kfock else {
+        if scale == 0.0 {
+            return Ok(0.0);
+        }
+        return Err(Error::InvalidInput(format!(
+            "g-xTB recovered get_kfock Hadamard exchange needs recovered runtime state; got scale {scale}"
+        )));
+    };
+    {
+        kfock.refresh_live_shell_charge_source_from_input(input, scale != 0.0)?;
+    }
     if scale == 0.0 {
         Ok(0.0)
-    } else if let Some(kfock) = kfock {
-        kfock.energy(input)
     } else {
-        Err(Error::InvalidInput(format!(
-            "g-xTB recovered get_kfock Hadamard exchange needs recovered runtime state; got scale {scale}"
-        )))
+        kfock.energy(input)
     }
 }
 

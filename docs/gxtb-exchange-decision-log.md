@@ -80,8 +80,12 @@ Rules:
   `pg_fock_kq`, and source-shell charges through
   `gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges`, with
   `GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges` consuming it. This
-  wires the recovered Eq.155/159 source into replay, but it is not the live SCC
-  shell-charge handoff and does not move `GXTB_KFOCK_HADAMARD_GATE`.
+  wires the recovered Eq.155/159 source into replay.
+- 2026-07-01 live SCC handoff guard: `DenseFockInput` now carries optional
+  charge-channel shell charges, and the SCF driver passes `wfn.qsh[0]` to dense
+  Fock calls. The default combined dense-exchange runtime carries a zero-scaled
+  live K-Fock replay object and refreshes its Eq.155/159 tensor from those shell
+  charges, but this still does not move `GXTB_KFOCK_HADAMARD_GATE`.
 
 ## Exchange Hadamard Anchors
 

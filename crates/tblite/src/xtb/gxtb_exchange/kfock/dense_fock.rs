@@ -7,7 +7,14 @@
 #[derive(Debug, Clone)]
 pub struct GxtbKfockDenseFock {
     onecenter_shell_tensor: Array3<Real>,
+    onecenter_shell_tensor_source: GxtbKfockOnecenterShellTensorSource,
     parameter_table: Option<GxtbParameterTable>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GxtbKfockOnecenterShellTensorSource {
+    Fixed,
+    Eq155ChargeScaledLiveShellCharges,
 }
 
 /// Spin-resolved AO-cache output from the dense K-Fock path.
@@ -102,6 +109,7 @@ impl GxtbKfockDenseFock {
         }
         Ok(Self {
             onecenter_shell_tensor,
+            onecenter_shell_tensor_source: GxtbKfockOnecenterShellTensorSource::Fixed,
             parameter_table: None,
         })
     }
@@ -118,6 +126,22 @@ impl GxtbKfockDenseFock {
             gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
         onecenter_shell_tensor.mapv_inplace(|value| GXTB_MFX_FOCK_EXCHANGE_FRACTION * value);
         Self::from_onecenter_shell_tensor(onecenter_shell_tensor)
+    }
+
+    /// Build a replay runtime whose one-center source follows live SCC shell charges.
+    ///
+    /// The initial tensor is the fixed Eq.155 table projection so shape
+    /// validation works before the first SCC call. Every dense-Fock call that
+    /// supplies charge-channel shell charges refreshes it with the recovered
+    /// Eq.155/159 source producer.
+    pub fn from_gxtb_tables_with_live_shell_charges(
+        structure: &Structure,
+        basis: &BasisSet,
+    ) -> Result<Self> {
+        let mut runtime = Self::from_gxtb_tables(structure, basis)?;
+        runtime.onecenter_shell_tensor_source =
+            GxtbKfockOnecenterShellTensorSource::Eq155ChargeScaledLiveShellCharges;
+        Ok(runtime)
     }
 
     /// Build the default replay source when charge-channel shell charges exist.
@@ -141,6 +165,32 @@ impl GxtbKfockDenseFock {
 
     pub fn onecenter_shell_tensor(&self) -> ArrayView3<'_, Real> {
         self.onecenter_shell_tensor.view()
+    }
+
+    fn refresh_live_shell_charge_source_from_input(
+        &mut self,
+        input: DenseFockInput<'_>,
+        require_shell_charges: bool,
+    ) -> Result<()> {
+        if self.onecenter_shell_tensor_source != GxtbKfockOnecenterShellTensorSource::Eq155ChargeScaledLiveShellCharges {
+            return Ok(());
+        }
+        let Some(shell_charges) = input.charge_shell_charges else {
+            if require_shell_charges {
+                return Err(Error::InvalidInput(
+                    "g-xTB SI Eq.155/159 live get_kfock source needs charge-channel shell charges"
+                        .to_string(),
+                ));
+            }
+            return Ok(());
+        };
+        self.onecenter_shell_tensor =
+            gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges(
+                input.structure,
+                input.basis,
+                shell_charges,
+            )?;
+        Ok(())
     }
 
     /// Attach explicit shell-pair coefficients for the dense product source.
@@ -312,6 +362,7 @@ pub fn gxtb_kfock_ao_cache_from_onecenter_tensor(
 
 impl DenseFockContribution for GxtbKfockDenseFock {
     fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<Real>]) -> Result<()> {
+        self.refresh_live_shell_charge_source_from_input(input, true)?;
         self.validate_input(input, Some(fock.len()))?;
         for spin in 0..input.nspin {
             if fock[spin].dim() != input.overlap.dim() {
@@ -333,6 +384,7 @@ impl DenseFockContribution for GxtbKfockDenseFock {
     }
 
     fn energy(&mut self, input: DenseFockInput<'_>) -> Result<Real> {
+        self.refresh_live_shell_charge_source_from_input(input, true)?;
         self.validate_input(input, None)?;
         let mut energy = 0.0;
         for spin in 0..input.nspin {
