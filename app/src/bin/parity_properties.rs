@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use clap::{Parser, ValueEnum};
+use clap::{ArgAction, Parser, ValueEnum};
 use mctc::env::Real;
 use tblite::scf::ScfEigensolver;
 use tblite::xtb::fixture::{
@@ -53,6 +53,9 @@ struct Cli {
 
     #[arg(long)]
     dump_d4_state: bool,
+
+    #[arg(long = "no-gradient", action = ArgAction::SetFalse, default_value_t = true)]
+    compute_gradient: bool,
 
     #[arg(long, value_name = "FILE")]
     d4_override_q_file: Option<PathBuf>,
@@ -122,7 +125,7 @@ fn run() -> Result<()> {
         accuracy: cli.accuracy,
         electronic_temperature_kelvin: cli.etemp,
         guess: map_guess(cli.guess),
-        compute_gradient: true,
+        compute_gradient: cli.compute_gradient,
         dump_d4_state: cli.dump_d4_state,
         d4_override_charges: cli
             .d4_override_q_file
@@ -247,5 +250,23 @@ mod tests {
         if let Err(err) = parsed {
             panic!("parity_properties should accept the Fortran CEH guess option: {err}");
         }
+    }
+
+    #[test]
+    fn parity_properties_accepts_energy_only_mode() {
+        let parsed = Cli::try_parse_from([
+            "parity_properties",
+            "tests/parity_systems/water.xyz",
+            "--method",
+            "gxtb",
+            "--dispersion",
+            "none",
+            "--no-gradient",
+        ])
+        .expect("parity_properties should accept energy-only g-xTB fixture generation");
+
+        assert!(matches!(parsed.method, Method::Gxtb));
+        assert!(matches!(parsed.dispersion, Dispersion::None));
+        assert!(!parsed.compute_gradient);
     }
 }

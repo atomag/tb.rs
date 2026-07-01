@@ -117,6 +117,19 @@ but still fails the same acceptance test and leaves total-energy residuals on
 the order of `0.2-0.4 Eh`. Treat strict Coulomb ownership as a useful
 diagnostic gate, not as a default promotion.
 
+The 2026-07-01 no-D4S-rev recheck uses
+`parity_properties --method gxtb --dispersion none --no-gradient` to compare
+Rust energy-only totals against the printed released-binary `total - ErevD4`
+where the binary exposes a D4 subtotal. The molecular residuals remain large:
+water `-9.952565e-1 Eh` (not converged in 250 iterations), methane
+`-8.084366e-1 Eh`, and water cation `+2.755847e-1 Eh`; hydroxyl lacks a printed
+D4 subtotal but has a `+5.326698e-1 Eh` SCF electronic residual. The same
+fixture set at released-binary fixed density shows exact core increment and
+negligible D4 deltas, with remaining electronic residuals of
+`-1.587671e-1 Eh` water, `-6.544743e-1 Eh` methane, `+1.967631e-1 Eh` water
+cation, and `+6.008625e-1 Eh` hydroxyl. This makes D4S-rev a deferred
+public-energy wiring question, not the current parity driver.
+
 The recovery rule for this slice is paper-first:
 
 1. Implement the printed paper/SI equation first at the isolated component
@@ -130,13 +143,20 @@ The recovery rule for this slice is paper-first:
 
 The high-value gaps are now:
 
-1. Public molecular default parity. Water, CO2, and NaCl still miss the
-   released-binary Mulliken charges and total energies in the ignored acceptance
-   test. The next work should compare full per-iteration Fock/potential
-   assembly under default and strict Coulomb-boundary modes instead of adding
-   another scalar subtotal.
+1. Broader fixed-density electronic/Fock parity surface. The next recovery
+   surface should compare water, methane, water cation, and hydroxyl at the
+   released-binary `xtbrestart` density across the full paper component set
+   `EEHT + EACP + E1 + E2 + Espin + E3 + E4 + EMFX + EOFX` plus the assembled
+   AO Fock/potential matrices. This is broad enough to measure molecular
+   parity while keeping SCF charge drift and D4S-rev out of the signal.
 
-2. Default dense `get_kfock` promotion. The paper Eq. 153 and Eq. 159 dense
+2. Public molecular default parity. Water, CO2, and NaCl still miss the
+   released-binary Mulliken charges and total energies in the ignored
+   acceptance test. After fixed-density Fock parity improves, compare full
+   per-iteration Fock/potential assembly under default and strict
+   Coulomb-boundary modes instead of adding another scalar subtotal.
+
+3. Default dense `get_kfock` promotion. The paper Eq. 153 and Eq. 159 dense
    Fock boundaries are active, and the recovered finite `get_kfock` branch can
    replay explicit fixtures. The default SCF branch still keeps
    `GXTB_KFOCK_HADAMARD_GATE = 0.0` because table-derived water replay misses
@@ -152,17 +172,17 @@ The high-value gaps are now:
    is released-binary molecular Fock parity before the zero-gated Hadamard branch
    can be activated, not an added scalar correction.
 
-3. Strict Coulomb-boundary promotion. The strict boundary is implemented as
+4. Strict Coulomb-boundary promotion. The strict boundary is implemented as
    `TB_GXTB_STRICT_COULOMB_BOUNDARY`, but the 2026-06-30 acceptance recheck
    proves it is not sufficient by itself. Keep it diagnostic until dense
    default exchange and molecular acceptance agree.
 
-4. D4S-rev public SCF energy wiring. The recovered D4S-rev object remains
+5. D4S-rev public SCF energy wiring. The recovered D4S-rev object remains
    evaluable outside the default SCF hook. Do not wire it back into default
    molecular energies until released-binary component evidence shows a public
    density-dependent contribution.
 
-5. Broader production surface. After finite closed-shell molecular parity is
+6. Broader production surface. After finite closed-shell molecular parity is
    accepted, recover open-shell/PBC dense-exchange promotion, periodic ACP/H0
    edge cases, gradients, and stress.
 
@@ -170,10 +190,14 @@ The high-value gaps are now:
 
 1. Keep D4S-rev out of the default SCF hook and keep the live repulsion scalar
    diagnostic-only; both boundaries are currently evidence-backed.
-2. Trace one failing molecular case, preferably water first, with
+2. Build the fixed-density electronic/Fock parity surface from released-binary
+   `xtbrestart` densities for water, methane, water cation, and hydroxyl,
+   including the assembled AO Fock/potential matrices and paper component
+   energy split.
+3. Trace one failing molecular case, preferably water first, with
    `TB_DEBUG_ENERGY=1`, `TB_DEBUG_GXTB_EXCHANGE=1`, and shell-TB component
    tracing under both default and `TB_GXTB_STRICT_COULOMB_BOUNDARY=1` modes.
-3. Close default dense `get_kfock` promotion from paper/binary algorithm
+4. Close default dense `get_kfock` promotion from paper/binary algorithm
    evidence. The live shell-charge replay source, onsite-RI/BO source bundle,
    and post-cluster3 handoff must reproduce the released-binary AO cache
    directly before `GXTB_KFOCK_HADAMARD_GATE` can move. The next target is
@@ -181,9 +205,9 @@ The high-value gaps are now:
    source now has an AO-cache parity boundary test and is carried by the runtime
    replay, the tensor-level `get_gons` outputs are wired, and the OFX `Lambda0`
    table remains assigned to SI Eq. 155/159.
-4. Re-run the ignored molecular charge acceptance test after dense promotion,
+5. Re-run the ignored molecular charge acceptance test after dense promotion,
    first with strict Coulomb ownership enabled and then with the default
    boundary. Only promote strict ownership if both charge response and energy
    accounting agree.
-5. Once finite closed-shell parity is accepted, widen to open-shell, PBC, D4S
+6. Once finite closed-shell parity is accepted, widen to open-shell, PBC, D4S
    public SCF energy, gradients, and stress.

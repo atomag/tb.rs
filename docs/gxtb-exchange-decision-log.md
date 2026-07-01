@@ -106,6 +106,17 @@ Rules:
   binary AO-cache owner recovered from line 3220/3244. The next recovery target
   is released-binary molecular Fock parity, not a cached-output repair or
   `Lambda0` retune.
+- 2026-07-01 no-D4S-rev parity guard: comparing
+  `parity_properties --method gxtb --dispersion none --no-gradient` against
+  released-binary `total - ErevD4` keeps large molecular residuals
+  (`-9.952565e-1 Eh` water, `-8.084366e-1 Eh` methane,
+  `+2.755847e-1 Eh` water cation). Fixed-density `xtbrestart` component
+  comparison shows exact core increment and negligible D4 deltas, while the
+  electronic residuals remain `-1.587671e-1 Eh`, `-6.544743e-1 Eh`,
+  `+1.967631e-1 Eh`, and `+6.008625e-1 Eh` for water, methane, water cation,
+  and hydroxyl. Therefore `GXTB_KFOCK_HADAMARD_GATE` must still wait for
+  broader fixed-density electronic/Fock parity; D4S-rev is not the current
+  exchange-recovery surface.
 
 ## Exchange Hadamard Anchors
 

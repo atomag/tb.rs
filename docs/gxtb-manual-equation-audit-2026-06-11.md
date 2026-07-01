@@ -424,7 +424,12 @@ boundary for exchange.
 5. **D4S-rev CN producer is no longer the missing piece.** The state boundary
    separates the four CN channels and now produces D4S-rev CN for the
    non-gradient prepared path. The remaining D4S-rev question is public SCF
-   energy wiring, not CN construction.
+   energy wiring, not CN construction. The 2026-07-01
+   `--dispersion none --no-gradient` comparison still leaves large molecular
+   electronic/total residuals after removing public `ErevD4`, and the
+   released-binary fixed-density component comparison shows exact core
+   increment plus negligible D4 deltas. Treat the next recovery as an
+   electronic/Fock parity problem, not a D4S-rev formula problem.
 6. **Pre-SCF charge ownership is transitional.** Production q-vSZP `q_A` should
    come from solved EEQBC charges. Caller-injected q-vSZP charges are useful
    only for probes and reducer fixtures.

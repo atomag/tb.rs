@@ -102,34 +102,58 @@ fails and leaves total-energy residuals on the order of `0.2-0.4 Eh`. The
 strict Coulomb boundary is therefore a diagnostic mode, not a default runtime
 promotion.
 
+The 2026-07-01 no-D4S-rev comparison used
+`target/debug/parity_properties --method gxtb --dispersion none --no-gradient`
+against the small released-binary fixture set. Removing the public D4S-rev
+subtotal does not make molecular parity acceptable: water still misses binary
+`total - ErevD4` by `-9.952565e-1 Eh` (not converged in 250 iterations),
+methane by `-8.084366e-1 Eh`, and water cation by `+2.755847e-1 Eh`; hydroxyl
+has no printed binary D4 subtotal, but its Rust SCF electronic subtotal differs
+from the printed binary electronic energy by `+5.326698e-1 Eh`.
+
+The fixed-density component comparison from released-binary `xtbrestart`
+narrows the recovery target. Core increment is exact and D4S-rev is negligible
+or absent (`-9.663e-8 Eh` water/water-cation D4 delta and `-2.552e-5 Eh`
+methane D4 delta). The remaining fixed-density electronic residuals are
+`-1.587671e-1 Eh` for water, `-6.544743e-1 Eh` for methane,
+`+1.967631e-1 Eh` for water cation, and `+6.008625e-1 Eh` for hydroxyl. Treat
+D4S-rev as a deferred public-energy wiring question; the next useful recovery
+surface is a broader fixed-density electronic/Fock boundary.
+
 Current next targets:
 
-1. **Default dense `get_kfock` promotion.** Recover the table-derived source
-   producer so the default branch reproduces the released-binary AO cache
-   from paper/binary algorithm evidence, then move `GXTB_KFOCK_HADAMARD_GATE`
-   only behind a passing parity gate. Wired now: x86 `get_onsite_kmatrix_ ->
-   get_gons_` producer slots and the pre-line-3220 `iStack_920` AO-cache
-   parity boundary plus the charge-channel shell-charge Lambda producer,
-   onsite-RI/BO replay sources, post-cluster3 dense handoff, and explicit/live
-   replay constructors. The dense runtime replay now carries the recovered
+1. **Broader fixed-density electronic/Fock parity surface.** Use the released
+   `xtbrestart` density for water, methane, water cation, and hydroxyl to
+   compare the full paper component set
+   `EEHT + EACP + E1 + E2 + Espin + E3 + E4 + EMFX + EOFX` and the assembled
+   AO Fock/potential matrices. This is the next measurement surface because it
+   is broad enough to expose meaningful molecular residuals while keeping SCF
+   charge drift and D4S-rev out of the signal.
+2. **Default dense `get_kfock` promotion.** Recover the table-derived source
+   producer so the default branch reproduces the released-binary AO cache from
+   paper/binary algorithm evidence, then move `GXTB_KFOCK_HADAMARD_GATE` only
+   behind a passing parity gate. Wired now: x86 `get_onsite_kmatrix_ ->
+   get_gons_` producer slots and the pre-line-3220 `iStack_920` AO-cache parity
+   boundary plus the charge-channel shell-charge Lambda producer, onsite-RI/BO
+   replay sources, post-cluster3 dense handoff, and explicit/live replay
+   constructors. The dense runtime replay now carries the recovered
    source-family planes and product source through the AO-cache handoff, and the
    shell-charge source now comes from the tensor-level recovered `get_gons`
    output set. Still gated: released-binary molecular Fock parity before moving
-   `GXTB_KFOCK_HADAMARD_GATE`.
-   This is not a scalar retune of the OFX `Lambda0` table and not a final-cache
-   output delta.
-2. **Molecular SCF replay at the Fock boundary.** For water first, then CO2 and
-   NaCl, compare per-iteration `DBG_SCF_ENERGY`, shell-TB split, dense-exchange
-   split, Mulliken atom/shell charges, and final Fock deltas under default and
-   `TB_GXTB_STRICT_COULOMB_BOUNDARY=1` modes.
-3. **Coulomb-boundary promotion decision.** After dense exchange is default
+   `GXTB_KFOCK_HADAMARD_GATE`. This is not a scalar retune of the OFX `Lambda0`
+   table and not a final-cache output delta.
+3. **Molecular SCF replay at the Fock boundary.** After fixed-density Fock
+   parity improves, compare per-iteration `DBG_SCF_ENERGY`, shell-TB split,
+   dense-exchange split, Mulliken atom/shell charges, and final Fock deltas
+   under default and `TB_GXTB_STRICT_COULOMB_BOUNDARY=1` modes.
+4. **Coulomb-boundary promotion decision.** After dense exchange is default
    parity-clean, decide whether strict g-xTB Coulomb ownership should become
    default for molecules or remain opt-in. Do not globally toggle the inherited
    shell Coulomb path based only on the current partial charge improvement.
-4. **D4S-rev public SCF energy.** Keep the recovered D4S-rev object out of the
+5. **D4S-rev public SCF energy.** Keep the recovered D4S-rev object out of the
    default SCF hook until released-binary component evidence proves a public
    density-dependent contribution.
-5. **Broader production surface.** After finite closed-shell molecular parity is
+6. **Broader production surface.** After finite closed-shell molecular parity is
    accepted, widen to open-shell, PBC, periodic ACP/H0 edge cases, gradients,
    and stress.
 
