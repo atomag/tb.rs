@@ -14857,6 +14857,104 @@ fn kfock_pre_line3220_product_source_has_ao_cache_parity_boundary() {
 }
 
 #[test]
+fn kfock_dense_runtime_replay_wires_full_source_producer_ao_cache_parity() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "binary get_kfock density");
+    let overlap = matrix_from_rows(&fixture.overlap, "binary get_kfock overlap");
+    let loop_entry = matrix_from_rows(
+        &fixture
+            .cache_scan
+            .post_cluster3_loop_snapshots
+            .as_deref()
+            .expect("curated fixture should preserve post-cluster3 loop snapshots")[0]
+            .ao_fock_cache_delta,
+        "binary post-cluster3 loop-entry AO cache",
+    );
+    let expected_ao_cache = matrix_from_rows(
+        &fixture.ao_fock_cache_after_final_symmetrization,
+        "binary get_kfock final AO cache",
+    );
+    let onecenter_shell_tensor =
+        onecenter_shell_tensor_from_current_source_candidate(&fixture, &basis);
+    let runtime = GxtbKfockDenseFock::from_onecenter_shell_tensor(onecenter_shell_tensor)
+        .expect("build recovered get_kfock dense runtime from live one-center source");
+
+    let replay = runtime
+        .replay_for_density(&structure, &basis, overlap.view(), density.view())
+        .expect("runtime replay should wire source producer through AO-cache handoff");
+    let expected_source_family =
+        gxtb_kfock_general_source_producer_source_family(&basis, density.view(), overlap.view())
+            .expect("build expected SI Eq.153/159 source-family");
+    let expected_product_source =
+        gxtb_kfock_global_upstream_element_shell_source_producer_product_source(
+            &structure,
+            &basis,
+            &expected_source_family,
+        )
+        .expect("build expected pre-line-3220 product source");
+    let required_product_source =
+        gxtb_get_kfock_recover_dense_exchange_product_source_from_loop_entry(
+            overlap.view(),
+            loop_entry.view(),
+        )
+        .expect("recover product source from binary AO-cache loop-entry");
+
+    assert_matrix_close(
+        replay
+            .source_producer_source_family
+            .density_overlap_product
+            .view(),
+        expected_source_family.density_overlap_product.view(),
+        1.0e-14,
+        "runtime replay SI Eq.153 P*S source plane",
+    );
+    assert_matrix_close(
+        replay
+            .source_producer_source_family
+            .half_overlap_density_overlap_product
+            .view(),
+        expected_source_family
+            .half_overlap_density_overlap_product
+            .view(),
+        1.0e-14,
+        "runtime replay SI Eq.159 half S*P*S source plane",
+    );
+    assert_matrix_close(
+        replay.source_producer_source_family.density.view(),
+        expected_source_family.density.view(),
+        1.0e-14,
+        "runtime replay SI Eq.153 density source plane",
+    );
+    assert_matrix_close(
+        replay.dense_exchange_product_source.view(),
+        expected_product_source.view(),
+        5.0e-12,
+        "runtime replay decoded pre-line-3220 product source",
+    );
+    assert_matrix_close(
+        replay.dense_exchange_product_source.view(),
+        required_product_source.view(),
+        5.0e-12,
+        "runtime replay product source equals binary AO-cache recovered owner",
+    );
+    assert_matrix_close(
+        replay.dense_exchange_loop_entry.view(),
+        loop_entry.view(),
+        5.0e-12,
+        "runtime replay source producer reaches binary line-3220/3244 AO-cache entry",
+    );
+    assert_matrix_close(
+        replay.post_cluster3.final_cache.view(),
+        expected_ao_cache.view(),
+        1.0e-8,
+        "runtime replay post-cluster3 AO-cache parity",
+    );
+}
+
+#[test]
 fn kfock_product_source_residual_accepts_three_cluster_hadamard_fold() {
     let overlap = array![[1.4, 0.2], [9.0, 1.1]];
     let required_product_source = array![[2.0, -0.5], [1.2, 0.7]];

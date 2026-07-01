@@ -382,13 +382,18 @@ P_tilde_mu,nu =
 - Onsite-RI/BO source replay and the post-cluster3 dense handoff are now exposed
   through `GxtbKfockDenseFock::replay_for_density`: the state names the
   `P*S`/`0.5*S*P*S`/`P` source families, table-backed BO and onsite-RI/FX
-  tensors, the line-3220/3244 loop entry, and the post-cluster3 AO-cache
-  mutation used for the final cache.
+  tensors, the recovered pre-line-3220 product source, the line-3220/3244 loop
+  entry, and the post-cluster3 AO-cache mutation used for the final cache.
+- The full source-producer product-source AO-cache boundary is now wired through
+  `GxtbKfockDenseReplayForDensity`: the Eq. 153/159 source-family planes and the
+  recovered product source are carried together, and the water call-2 fixture
+  proves the product source equals the owner recovered from the binary AO-cache
+  loop entry.
 - The recovered `get_kfock` Hadamard branch remains gated with
-  `GXTB_KFOCK_HADAMARD_GATE = 0.0` until the live source producer reproduces the
-  released-binary AO cache from paper/binary algorithm evidence. The remaining
-  target is full live source-producer AO-cache parity through the recovered
-  replay state, not a Lambda0 retune or cached-output repair.
+  `GXTB_KFOCK_HADAMARD_GATE = 0.0` until the live Eq. 155/159 `get_gons`
+  descriptor transformation and molecular Fock replay reproduce the released
+  binary from paper/binary algorithm evidence. The remaining target is not a
+  Lambda0 retune or cached-output repair.
 
 This is why g-xTB needs a dense density-matrix-dependent Fock contribution hook
 before MFX/OFX can be implemented faithfully. The existing `InteractionType`

@@ -93,6 +93,13 @@ Rules:
   threads that bundle through the pre-line-3220 source stage, line-3220/3244
   dense loop entry, and post-cluster3 AO-cache handoff. This makes the replay
   state inspectable without activating the zero-gated Hadamard contribution.
+- 2026-07-01 source-producer AO-cache replay guard:
+  `GxtbKfockDenseFock::replay_for_density` now stores the Eq. 153/159
+  source-family planes and the recovered pre-line-3220 product source before the
+  dense handoff. The water call-2 fixture proves this product source equals the
+  binary AO-cache owner recovered from line 3220/3244. The next recovery target
+  is live Eq. 155/159 `get_gons` descriptor parity and molecular Fock parity,
+  not a cached-output repair or `Lambda0` retune.
 
 ## Exchange Hadamard Anchors
 

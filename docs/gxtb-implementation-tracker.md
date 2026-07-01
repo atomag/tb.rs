@@ -80,8 +80,9 @@ the leading recovery front.
 - Onsite-RI/BO replay sources and the post-cluster3 dense handoff are now
   exposed in one typed replay state. `GxtbKfockDenseFock::replay_for_density`
   returns `GxtbKfockOnsiteRiBoReplaySources`, the recovered pre-line-3220 source
-  stage, the line-3220/3244 dense loop entry, and the post-cluster3 AO-cache
-  mutation whose `final_cache` is used by `fock_matrix_for_density`.
+  stage, the Eq. 153/159 source-family planes, the recovered pre-line-3220
+  product source, the line-3220/3244 dense loop entry, and the post-cluster3
+  AO-cache mutation whose `final_cache` is used by `fock_matrix_for_density`.
 
 Public molecular parity is still not accepted. The ignored acceptance gate
 
@@ -104,9 +105,12 @@ Current next targets:
    get_gons_` producer slots and the pre-line-3220 `iStack_920` AO-cache
    parity boundary plus the charge-channel shell-charge Lambda producer,
    onsite-RI/BO replay sources, post-cluster3 dense handoff, and explicit/live
-   replay constructors. Still gated: full live AO-cache parity through the
-   recovered Hadamard source-producer chain. This is not a scalar retune of the
-   OFX `Lambda0` table and not a final-cache output delta.
+   replay constructors. The dense runtime replay now carries the recovered
+   source-family planes and product source through the AO-cache handoff. Still
+   gated: live Eq. 155/159 `get_gons` descriptor parity under real SCC
+   iterations and molecular Fock parity before moving `GXTB_KFOCK_HADAMARD_GATE`.
+   This is not a scalar retune of the OFX `Lambda0` table and not a final-cache
+   output delta.
 2. **Molecular SCF replay at the Fock boundary.** For water first, then CO2 and
    NaCl, compare per-iteration `DBG_SCF_ENERGY`, shell-TB split, dense-exchange
    split, Mulliken atom/shell charges, and final Fock deltas under default and
@@ -3908,15 +3912,21 @@ population state it needs, not another isolated parameter table.
 - [x] Recovered onsite-RI/BO source replay and post-cluster3 dense handoff as a
   typed runtime replay state. `GxtbKfockDenseFock::replay_for_density` exposes
   the `P*S`, `0.5*S*P*S`, and `P` source families, table-backed BO and
-  onsite-RI/FX tensors, the line-3220/3244 loop entry, and the final AO-cache
-  mutation without moving the Hadamard gate.
+  onsite-RI/FX tensors, the pre-line-3220 product source, the line-3220/3244
+  loop entry, and the final AO-cache mutation without moving the Hadamard gate.
+- [x] Wired full source-producer product-source AO-cache parity into the explicit
+  dense runtime replay. `GxtbKfockDenseReplayForDensity` now stores both the
+  Eq. 153/159 source-family planes and the recovered product source consumed by
+  line 3220, and the water call-2 fixture proves that product source equals the
+  owner recovered from the binary AO-cache loop entry.
 - [ ] Promote the recovered finite `get_kfock` branch into default SCF only
-  after the live source producer reproduces the released-binary AO cache from
-  paper/binary algorithm evidence. The current table-only diagnostic water
-  replay still misses AO `F(0,0)` by `-6.143850659936501e-4 Eh`
-  (`expected - actual`), while the live shell-charge source is now wired but
-  still zero-gated pending full live source-producer AO-cache parity. The next
-  slice is not another MFX/OFX retune or final-cache rewrite.
+  after the live Eq. 155/159 `get_gons` descriptor transformation and molecular
+  Fock replay reproduce the released-binary AO cache from paper/binary algorithm
+  evidence. The current table-only diagnostic water replay still misses AO
+  `F(0,0)` by `-6.143850659936501e-4 Eh` (`expected - actual`), while the live
+  shell-charge source is now wired but still zero-gated pending descriptor and
+  molecular parity. The next slice is not another MFX/OFX retune or final-cache
+  rewrite.
 - [x] D4S-rev table-backed model path and tblite constructor.
 - [ ] Wire D4S-rev into the public g-xTB calculator with recovered damping
   parameters and molecule-level parity fixtures against the binary/exported

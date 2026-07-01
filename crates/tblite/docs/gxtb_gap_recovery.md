@@ -95,8 +95,9 @@ as the next investigation front:
   paper-named `GxtbKfockOnsiteRiBoReplaySources` bundle and
   `GxtbKfockDenseFock::replay_for_density`. The replay state exposes the
   source families `P*S`, `0.5*S*P*S`, and `P`, the table-backed BO damping and
-  onsite-FX/onsite-RI tensors, the pre-line-3220 source stage, the line-3220/3244
-  loop entry, and the post-cluster3 AO-cache mutation used by the final cache.
+  onsite-FX/onsite-RI tensors, the pre-line-3220 source stage, the recovered
+  product source consumed by line 3220, the line-3220/3244 loop entry, and the
+  post-cluster3 AO-cache mutation used by the final cache.
 
 This does not yet make public molecular parity recovered. The default ignored
 acceptance gate still fails:
@@ -141,9 +142,11 @@ The high-value gaps are now:
    pre-line-3220 AO-cache product-source parity, onsite-RI/BO replay sources,
    and post-cluster3 dense handoff. The explicit replay path and live SCC/SCF
    handoff now supply the recovered shell-charge source to the dense-Fock
-   runtime. The remaining blocker is full live source-producer AO-cache parity
-   before the zero-gated Hadamard branch can be activated, not an added scalar
-   correction.
+   runtime, and `GxtbKfockDenseReplayForDensity` carries the recovered product
+   source through the AO-cache handoff. The remaining blockers are live
+   Eq.155/159 `get_gons` descriptor parity under real SCC iterations and
+   molecular Fock parity before the zero-gated Hadamard branch can be activated,
+   not an added scalar correction.
 
 3. Strict Coulomb-boundary promotion. The strict boundary is implemented as
    `TB_GXTB_STRICT_COULOMB_BOUNDARY`, but the 2026-06-30 acceptance recheck
@@ -169,10 +172,11 @@ The high-value gaps are now:
 3. Close default dense `get_kfock` promotion from paper/binary algorithm
    evidence. The live shell-charge replay source, onsite-RI/BO source bundle,
    and post-cluster3 handoff must reproduce the released-binary AO cache
-   directly before `GXTB_KFOCK_HADAMARD_GATE` can move. The next target is full
-   live source-producer AO-cache parity through the recovered replay state; the
-   pre-line-3220 product source already has an AO-cache parity boundary test,
-   and the OFX `Lambda0` table remains assigned to SI Eq. 155/159.
+   directly before `GXTB_KFOCK_HADAMARD_GATE` can move. The next target is live
+   Eq.155/159 `get_gons` descriptor parity under real SCC iterations; the
+   pre-line-3220 product source now has an AO-cache parity boundary test and is
+   carried by the runtime replay, and the OFX `Lambda0` table remains assigned
+   to SI Eq. 155/159.
 4. Re-run the ignored molecular charge acceptance test after dense promotion,
    first with strict Coulomb ownership enabled and then with the default
    boundary. Only promote strict ownership if both charge response and energy

@@ -44,14 +44,17 @@ pub struct GxtbKfockOnsiteRiBoReplaySources {
 
 /// Recovered dense replay state for one density channel.
 ///
-/// This keeps the onsite-RI/BO source bundle, pre-line-3220 source stage, dense
-/// line-3220/3244 loop entry, and post-cluster3 AO-cache mutation inspectable as
-/// separate paper/binary boundaries. The final Fock cache is
+/// This keeps the onsite-RI/BO source bundle, Eq.153/159 source-producer planes,
+/// pre-line-3220 source stage, dense product source, line-3220/3244 loop entry,
+/// and post-cluster3 AO-cache mutation inspectable as separate paper/binary
+/// boundaries. The final Fock cache is
 /// `post_cluster3.final_cache`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockDenseReplayForDensity {
     pub onsite_ri_bo_sources: GxtbKfockOnsiteRiBoReplaySources,
+    pub source_producer_source_family: GxtbKfockGeneralSourceProducerSourceFamily,
     pub source_stage: GxtbKfockRecoveredSourceStage,
+    pub dense_exchange_product_source: Array2<Real>,
     pub dense_exchange_loop_entry: Array2<Real>,
     pub post_cluster3: GxtbKfockPostCluster3AoCacheMutation,
 }
@@ -356,30 +359,27 @@ impl GxtbKfockDenseFock {
             basis,
             self.onecenter_shell_tensor.view(),
         )?;
-        let loop_entry = if let Some(parameter_table) = &self.parameter_table {
-            let source_family =
-                gxtb_kfock_general_source_producer_source_family(basis, density, overlap)?;
-            let product_source = gxtb_kfock_product_source_from_parameter_table(
+        let source_producer_source_family =
+            gxtb_kfock_general_source_producer_source_family(basis, density, overlap)?;
+        let dense_exchange_product_source = if let Some(parameter_table) = &self.parameter_table {
+            gxtb_kfock_product_source_from_parameter_table(
                 basis,
-                &source_family,
+                &source_producer_source_family,
                 parameter_table,
-            )?;
-            gxtb_kfock_dense_loop_entry_stage_product_sym(
-                overlap,
-                &source_stage,
-                product_source.view(),
-                Array2::<Real>::zeros((nao, nao)).view(),
             )?
         } else {
-            gxtb_kfock_dense_loop_entry_global_source_producer_sym(
+            gxtb_kfock_global_upstream_element_shell_source_producer_product_source(
                 structure,
                 basis,
-                density,
-                overlap,
-                &source_stage,
-                Array2::<Real>::zeros((nao, nao)).view(),
+                &source_producer_source_family,
             )?
         };
+        let loop_entry = gxtb_kfock_dense_loop_entry_stage_product_sym(
+            overlap,
+            &source_stage,
+            dense_exchange_product_source.view(),
+            Array2::<Real>::zeros((nao, nao)).view(),
+        )?;
         let scatter_indices = gxtb_kfock_default_ao_cache_scatter_indices(nao)?;
         let mutation = gxtb_kfock_post3_cache_update_from_stage_sym(
             loop_entry.view(),
@@ -390,7 +390,9 @@ impl GxtbKfockDenseFock {
         )?;
         Ok(GxtbKfockDenseReplayForDensity {
             onsite_ri_bo_sources,
+            source_producer_source_family,
             source_stage,
+            dense_exchange_product_source,
             dense_exchange_loop_entry: loop_entry,
             post_cluster3: mutation,
         })
