@@ -68,10 +68,16 @@ the leading recovery front.
   `gxtb_ofx_eq155_charge_scaled_lambda_fields` exposes the binary-recovered
   transform `alpha*Lambda0*(1 - pg_fock_kq*q_shell)` while keeping `Lambda0`
   fixed as the Eq. 155 table.
+- Tensor-level `get_gons` construction is now recovered:
+  `gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges` lifts the
+  recovered Eq. 155/159 store block into one-center tensors for the live Lambda
+  field, its charge derivative, and the normalized `l > 0` outputs. The K-Fock
+  shell-charge tensor constructor consumes that recovered `get_gons` output
+  instead of duplicating the formula.
 - The explicit dense `get_kfock` replay now accepts that recovered source:
   `gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges` materializes
-  the Eq.155/159 one-center tensor from source-shell charges, and
-  `GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges` feeds it to the
+  the Eq.155/159 one-center tensor through the recovered `get_gons` producer,
+  and `GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges` feeds it to the
   AO-cache replay.
 - Live SCC shell charges now flow through `DenseFockInput` into the default
   combined dense-exchange runtime. The default `GxtbMfxOfxDenseFock`
@@ -106,9 +112,10 @@ Current next targets:
    parity boundary plus the charge-channel shell-charge Lambda producer,
    onsite-RI/BO replay sources, post-cluster3 dense handoff, and explicit/live
    replay constructors. The dense runtime replay now carries the recovered
-   source-family planes and product source through the AO-cache handoff. Still
-   gated: live Eq. 155/159 `get_gons` descriptor parity under real SCC
-   iterations and molecular Fock parity before moving `GXTB_KFOCK_HADAMARD_GATE`.
+   source-family planes and product source through the AO-cache handoff, and the
+   shell-charge source now comes from the tensor-level recovered `get_gons`
+   output set. Still gated: released-binary molecular Fock parity before moving
+   `GXTB_KFOCK_HADAMARD_GATE`.
    This is not a scalar retune of the OFX `Lambda0` table and not a final-cache
    output delta.
 2. **Molecular SCF replay at the Fock boundary.** For water first, then CO2 and
@@ -1324,8 +1331,9 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
    passes, the worker's local pointer bindings, the recovered `+/-0.5` scalar
    literals, and compact arithmetic fragments around the guarded source loads
    and scalar multiplies (`var_100h * auVar43`, `var_f8h * auVar49`, plus the
-   adjacent truncated multiply sites). These fragments are evidence for the next
-   Rust port, not a complete `get_gons` formula yet.
+   adjacent truncated multiply sites). Later recovery lifted these fragments
+   into the tensor-level Eq.155/159 `get_gons` port,
+   `gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges`.
 8. Add self-consistent D4S-rev and gradients after charge/Fock plumbing is
    stable.
 10. Expose `CalculatorBuilder::gxtb` only after H0, ACP, and first/second-order
@@ -3904,6 +3912,12 @@ population state it needs, not another isolated parameter table.
   `pg_fock_kq`, `alpha`, and `q_shell` to
   `alpha*Lambda0*(1 - pg_fock_kq*q_shell)` plus the Eq. 159 derivative field;
   the x86 address remains evidence metadata only.
+- [x] Recovered tensor-level `get_gons` construction for Eq. 155/159. The
+  paper-named
+  `gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges` returns the
+  live Lambda output, the negative charge-derivative Lambda output, and both
+  normalized `l > 0` outputs in the one-center tensor layout. K-Fock now takes
+  its charge-scaled one-center source from that recovered `get_gons` output.
 - [x] Wired live SCC shell charges into the dense-Fock runtime. `DenseFockInput`
   now carries optional charge-channel shell charges; the SCF driver and
   fixed-density matrix rebuild path pass `wfn.qsh[0]`; and the default
@@ -3920,13 +3934,12 @@ population state it needs, not another isolated parameter table.
   line 3220, and the water call-2 fixture proves that product source equals the
   owner recovered from the binary AO-cache loop entry.
 - [ ] Promote the recovered finite `get_kfock` branch into default SCF only
-  after the live Eq. 155/159 `get_gons` descriptor transformation and molecular
-  Fock replay reproduce the released-binary AO cache from paper/binary algorithm
-  evidence. The current table-only diagnostic water replay still misses AO
-  `F(0,0)` by `-6.143850659936501e-4 Eh` (`expected - actual`), while the live
-  shell-charge source is now wired but still zero-gated pending descriptor and
-  molecular parity. The next slice is not another MFX/OFX retune or final-cache
-  rewrite.
+  after molecular Fock replay reproduces the released-binary AO cache from
+  paper/binary algorithm evidence. The current table-only diagnostic water
+  replay still misses AO `F(0,0)` by `-6.143850659936501e-4 Eh`
+  (`expected - actual`), while the recovered tensor-level `get_gons`
+  shell-charge source is now wired but still zero-gated pending molecular
+  parity. The next slice is not another MFX/OFX retune or final-cache rewrite.
 - [x] D4S-rev table-backed model path and tblite constructor.
 - [ ] Wire D4S-rev into the public g-xTB calculator with recovered damping
   parameters and molecule-level parity fixtures against the binary/exported

@@ -75,6 +75,12 @@ Rules:
   `alpha*Lambda0*(1 - pg_fock_kq*q_shell)` plus the matching
   `-alpha*Lambda0*pg_fock_kq` Eq. 159 derivative field. The raw address stays
   in the evidence contract only; public names must use the paper role.
+- 2026-07-01 tensor-level `get_gons` recovery:
+  `gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges` now lifts the
+  recovered Eq. 155/159 `get_gons` store block into one-center tensors for the
+  live Lambda output, the negative charge-derivative Lambda output, and the
+  normalized `l > 0` outputs. `gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges`
+  consumes the recovered live Lambda output instead of duplicating the formula.
 - 2026-07-01 replay wiring guard: the explicit dense `get_kfock` replay path
   now builds the one-center source tensor from fixed Eq.155 `Lambda0`,
   `pg_fock_kq`, and source-shell charges through
@@ -98,8 +104,8 @@ Rules:
   source-family planes and the recovered pre-line-3220 product source before the
   dense handoff. The water call-2 fixture proves this product source equals the
   binary AO-cache owner recovered from line 3220/3244. The next recovery target
-  is live Eq. 155/159 `get_gons` descriptor parity and molecular Fock parity,
-  not a cached-output repair or `Lambda0` retune.
+  is released-binary molecular Fock parity, not a cached-output repair or
+  `Lambda0` retune.
 
 ## Exchange Hadamard Anchors
 

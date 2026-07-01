@@ -80,10 +80,15 @@ as the next investigation front:
   `gxtb_ofx_eq155_charge_scaled_lambda_fields`: fixed `Lambda0` remains the Eq.
   155 table, and the recovered live field is
   `alpha*Lambda0*(1 - pg_fock_kq*q_shell)`.
+- Tensor-level `get_gons` construction is now recovered:
+  `gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges` lifts the
+  recovered store block into one-center tensors for the live Lambda field, its
+  charge derivative, and the normalized `l > 0` outputs. K-Fock consumes the
+  live Lambda tensor from this recovered producer.
 - The explicit dense `get_kfock` replay path now has a paper-named producer:
   `gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges` builds the
-  Eq.155/159 one-center tensor from fixed `Lambda0`, `pg_fock_kq`, and
-  source-shell charges, and
+  Eq.155/159 one-center tensor through recovered `get_gons` outputs from fixed
+  `Lambda0`, `pg_fock_kq`, and source-shell charges, and
   `GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges` feeds that tensor
   into the recovered AO-cache replay.
 - Live SCC shell charges are now passed through `DenseFockInput` and refresh
@@ -141,12 +146,11 @@ The high-value gaps are now:
    producer boundary, the charge-channel shell-charge Lambda source,
    pre-line-3220 AO-cache product-source parity, onsite-RI/BO replay sources,
    and post-cluster3 dense handoff. The explicit replay path and live SCC/SCF
-   handoff now supply the recovered shell-charge source to the dense-Fock
-   runtime, and `GxtbKfockDenseReplayForDensity` carries the recovered product
-   source through the AO-cache handoff. The remaining blockers are live
-   Eq.155/159 `get_gons` descriptor parity under real SCC iterations and
-   molecular Fock parity before the zero-gated Hadamard branch can be activated,
-   not an added scalar correction.
+   handoff now supply the recovered tensor-level `get_gons` shell-charge source
+   to the dense-Fock runtime, and `GxtbKfockDenseReplayForDensity` carries the
+   recovered product source through the AO-cache handoff. The remaining blocker
+   is released-binary molecular Fock parity before the zero-gated Hadamard branch
+   can be activated, not an added scalar correction.
 
 3. Strict Coulomb-boundary promotion. The strict boundary is implemented as
    `TB_GXTB_STRICT_COULOMB_BOUNDARY`, but the 2026-06-30 acceptance recheck
@@ -172,11 +176,11 @@ The high-value gaps are now:
 3. Close default dense `get_kfock` promotion from paper/binary algorithm
    evidence. The live shell-charge replay source, onsite-RI/BO source bundle,
    and post-cluster3 handoff must reproduce the released-binary AO cache
-   directly before `GXTB_KFOCK_HADAMARD_GATE` can move. The next target is live
-   Eq.155/159 `get_gons` descriptor parity under real SCC iterations; the
-   pre-line-3220 product source now has an AO-cache parity boundary test and is
-   carried by the runtime replay, and the OFX `Lambda0` table remains assigned
-   to SI Eq. 155/159.
+   directly before `GXTB_KFOCK_HADAMARD_GATE` can move. The next target is
+   molecular Fock parity under real SCC iterations; the pre-line-3220 product
+   source now has an AO-cache parity boundary test and is carried by the runtime
+   replay, the tensor-level `get_gons` outputs are wired, and the OFX `Lambda0`
+   table remains assigned to SI Eq. 155/159.
 4. Re-run the ignored molecular charge acceptance test after dense promotion,
    first with strict Coulomb ownership enabled and then with the default
    boundary. Only promote strict ownership if both charge response and energy

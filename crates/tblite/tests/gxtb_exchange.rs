@@ -177,11 +177,12 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
     gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_new_exchange_fock_atom_pair_field_fill_contracts,
-    gxtb_ofx_eq155_charge_scaled_lambda_fields, gxtb_ofx_lambda_from_onecenter_table,
-    gxtb_onecenter_exchange_integral, gxtb_onsite_fx_tensor_hadamard_add,
-    gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add, gxtb_onsite_ri_tensor_hadamard_add,
-    gxtb_shell_hadamard_add, gxtb_source_field_daxpy, gxtb_source_field_dgemm,
-    gxtb_source_field_dsymm, gxtb_source_field_elementwise_product,
+    gxtb_ofx_eq155_charge_scaled_lambda_fields,
+    gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges,
+    gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
+    gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
+    gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
+    gxtb_source_field_dgemm, gxtb_source_field_dsymm, gxtb_source_field_elementwise_product,
     gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy, mfx_average,
     mfx_energy_from_fock, mfx_fock_matrix_compact, mfx_fock_matrix_eq153_assembly,
     mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density, ofx_fock_from_dual_density,
@@ -2665,6 +2666,105 @@ fn kfock_eq155_159_shell_charge_source_builds_onecenter_tensor_from_source_shell
         0.0,
         0.0,
         "unused local target slot on H atom remains zero",
+    );
+}
+
+#[test]
+fn get_gons_eq155_onecenter_tensors_recover_live_shell_charge_outputs() {
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let shell_charges = array![0.25, -0.40, 0.10, -0.20];
+
+    let tensors = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges(
+        &structure,
+        &basis,
+        shell_charges.view(),
+    )
+    .expect("recover tensor-level get_gons Eq.155/159 outputs from live shell charges");
+    let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(&structure, &basis)
+        .expect("build fixed SI Eq.155 Lambda0 table");
+    let charge_exchange = gxtb_fock_charge_exchange_scaling_by_atom_shell(&basis)
+        .expect("build pg_fock_kq atom-shell descriptor");
+    let alpha = GxtbMfxKernelParameters::gxtb_2025_defaults().fock_exchange_fraction;
+
+    assert_eq!(tensors.eq155_charge_scaled_lambda.dim(), lambda0.dim());
+    assert_eq!(
+        tensors.eq159_negative_charge_derivative_lambda.dim(),
+        lambda0.dim()
+    );
+    assert_eq!(
+        tensors.eq159_normalized_charge_scaled_lambda.dim(),
+        lambda0.dim()
+    );
+    assert_eq!(
+        tensors
+            .eq159_normalized_negative_charge_derivative_lambda
+            .dim(),
+        lambda0.dim()
+    );
+
+    for atom in 0..structure.natoms {
+        let shell_start = basis.ish_at[atom];
+        for local_source in 0..basis.nsh_at[atom] {
+            let source_shell = shell_start + local_source;
+            let angular = (basis.nao_sh[source_shell] - 1) / 2;
+            let normalization = gxtb_get_gons_angular_normalization(angular).unwrap_or(0.0);
+            let q_shell = shell_charges[source_shell];
+            let kq = charge_exchange[[local_source, atom]];
+            for local_target in 0..basis.nsh_at[atom] {
+                let lambda0_value = lambda0[[local_target, local_source, atom]];
+                let expected_lambda = alpha * lambda0_value * (1.0 - kq * q_shell);
+                let expected_derivative = -alpha * lambda0_value * kq;
+
+                assert_close(
+                    tensors.eq155_charge_scaled_lambda[[local_target, local_source, atom]],
+                    expected_lambda,
+                    1.0e-15,
+                    &format!(
+                        "tensor-level get_gons Eq.155 live Lambda ({local_target},{local_source},{atom})"
+                    ),
+                );
+                assert_close(
+                    tensors.eq159_negative_charge_derivative_lambda
+                        [[local_target, local_source, atom]],
+                    expected_derivative,
+                    1.0e-15,
+                    &format!(
+                        "tensor-level get_gons Eq.159 derivative Lambda ({local_target},{local_source},{atom})"
+                    ),
+                );
+                assert_close(
+                    tensors.eq159_normalized_charge_scaled_lambda
+                        [[local_target, local_source, atom]],
+                    expected_lambda * normalization,
+                    1.0e-15,
+                    &format!(
+                        "tensor-level get_gons normalized live Lambda ({local_target},{local_source},{atom})"
+                    ),
+                );
+                assert_close(
+                    tensors
+                        .eq159_normalized_negative_charge_derivative_lambda
+                        [[local_target, local_source, atom]],
+                    expected_derivative * normalization,
+                    1.0e-15,
+                    &format!(
+                        "tensor-level get_gons normalized derivative Lambda ({local_target},{local_source},{atom})"
+                    ),
+                );
+            }
+        }
+    }
+
+    assert_close(
+        tensors.eq159_normalized_charge_scaled_lambda[[0, 0, 0]],
+        0.0,
+        0.0,
+        "s-shell get_gons normalized output stays zero after wrapper zeroing",
+    );
+    assert!(
+        tensors.eq159_normalized_charge_scaled_lambda[[0, 1, 0]].abs() > 1.0e-6,
+        "p-shell get_gons normalized output must be recovered"
     );
 }
 

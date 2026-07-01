@@ -622,11 +622,15 @@ mod tests {
             "inactive term reason should identify the recovered onsite-RI/BO source replay"
         );
         assert!(
-            inactive_terms[0].reason.contains("get_gons descriptor parity"),
-            "inactive term reason should identify the live descriptor activation gate"
+            inactive_terms[0]
+                .reason
+                .contains("tensor-level Eq.155/159 get_gons shell-charge source"),
+            "inactive term reason should identify the recovered get_gons source"
         );
         assert!(
-            inactive_terms[0].reason.contains("molecular Fock parity"),
+            inactive_terms[0]
+                .reason
+                .contains("released-binary molecular Fock parity"),
             "inactive term reason should identify the molecular activation gate"
         );
     }

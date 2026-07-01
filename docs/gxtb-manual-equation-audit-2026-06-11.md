@@ -376,6 +376,11 @@ P_tilde_mu,nu =
   constructor `GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges`; the x86
   address is retained only as evidence metadata, not as the public descriptor
   name.
+- Tensor-level `get_gons` construction is now recovered through
+  `gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges`. It returns the
+  Eq. 155 live Lambda tensor, the Eq. 159 negative charge-derivative tensor, and
+  both normalized `l > 0` outputs in the one-center layout. K-Fock consumes the
+  live Lambda tensor from this recovered producer.
 - Live SCC shell charges now reach the dense-Fock runtime through
   `DenseFockInput`, and the default combined dense exchange object refreshes
   its zero-scaled K-Fock Eq.155/159 one-center tensor from `wfn.qsh[0]`.
@@ -390,10 +395,9 @@ P_tilde_mu,nu =
   proves the product source equals the owner recovered from the binary AO-cache
   loop entry.
 - The recovered `get_kfock` Hadamard branch remains gated with
-  `GXTB_KFOCK_HADAMARD_GATE = 0.0` until the live Eq. 155/159 `get_gons`
-  descriptor transformation and molecular Fock replay reproduce the released
-  binary from paper/binary algorithm evidence. The remaining target is not a
-  Lambda0 retune or cached-output repair.
+  `GXTB_KFOCK_HADAMARD_GATE = 0.0` until molecular Fock replay reproduces the
+  released binary from paper/binary algorithm evidence. The remaining target is
+  not a Lambda0 retune or cached-output repair.
 
 This is why g-xTB needs a dense density-matrix-dependent Fock contribution hook
 before MFX/OFX can be implemented faithfully. The existing `InteractionType`
