@@ -86,6 +86,13 @@ Rules:
   Fock calls. The default combined dense-exchange runtime carries a zero-scaled
   live K-Fock replay object and refreshes its Eq.155/159 tensor from those shell
   charges, but this still does not move `GXTB_KFOCK_HADAMARD_GATE`.
+- 2026-07-01 onsite-RI/BO and post-cluster3 replay guard:
+  `GxtbKfockOnsiteRiBoReplaySources` owns the recovered local-correction source
+  families `P*S`, `0.5*S*P*S`, and `P` plus the table-backed finite BO damping,
+  onsite-FX tensor, and onsite-RI tensor. `GxtbKfockDenseFock::replay_for_density`
+  threads that bundle through the pre-line-3220 source stage, line-3220/3244
+  dense loop entry, and post-cluster3 AO-cache handoff. This makes the replay
+  state inspectable without activating the zero-gated Hadamard contribution.
 
 ## Exchange Hadamard Anchors
 

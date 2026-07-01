@@ -28,6 +28,52 @@ pub struct GxtbKfockSpinResolvedAoCache {
     pub beta: Array2<Real>,
 }
 
+/// Paper-named local-correction sources recovered for the finite `get_kfock` path.
+///
+/// The source families are the SI Eq. 153/159 density/overlap roles observed at
+/// the helper callsites: cluster 1 uses `P*S`, cluster 2 uses `0.5*S*P*S`, and
+/// cluster 3 uses `P`. The scale fields keep the SI Sec. 1.16 local correction
+/// objects together: finite atom BO damping plus onsite-FX and onsite-RI tensors.
+/// This is a replay/source contract only; `GXTB_KFOCK_HADAMARD_GATE` still owns
+/// default runtime activation of the Hadamard helper contribution.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockOnsiteRiBoReplaySources {
+    pub source_families: GxtbKfockHadamardCallsiteSourceMatrices,
+    pub cluster1_scale_fields: GxtbKfockCluster1ScaleFields,
+}
+
+/// Recovered dense replay state for one density channel.
+///
+/// This keeps the onsite-RI/BO source bundle, pre-line-3220 source stage, dense
+/// line-3220/3244 loop entry, and post-cluster3 AO-cache mutation inspectable as
+/// separate paper/binary boundaries. The final Fock cache is
+/// `post_cluster3.final_cache`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockDenseReplayForDensity {
+    pub onsite_ri_bo_sources: GxtbKfockOnsiteRiBoReplaySources,
+    pub source_stage: GxtbKfockRecoveredSourceStage,
+    pub dense_exchange_loop_entry: Array2<Real>,
+    pub post_cluster3: GxtbKfockPostCluster3AoCacheMutation,
+}
+
+/// Build the recovered onsite-RI/BO source bundle from paper-level inputs.
+pub fn gxtb_kfock_onsite_ri_bo_replay_sources_from_density_overlap(
+    structure: &Structure,
+    basis: &BasisSet,
+    density_spin_slice: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockOnsiteRiBoReplaySources> {
+    let source_families = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+        density_spin_slice,
+        overlap,
+    )?;
+    let cluster1_scale_fields = GxtbKfockCluster1ScaleFields::from_gxtb_tables(structure, basis)?;
+    Ok(GxtbKfockOnsiteRiBoReplaySources {
+        source_families,
+        cluster1_scale_fields,
+    })
+}
+
 /// Build the recovered SI Eq.155/159 onsite-FX one-center source tensor.
 ///
 /// `Lambda0` stays the fixed SI Eq.155 one-center table. The runtime
@@ -286,15 +332,22 @@ impl GxtbKfockDenseFock {
         Ok(())
     }
 
-    /// Replay one spin channel of the recovered finite dense `get_kfock` AO cache.
-    pub fn fock_matrix_for_density(
+    /// Replay one spin channel of the recovered finite dense `get_kfock` path.
+    pub fn replay_for_density(
         &self,
         structure: &Structure,
         basis: &BasisSet,
         overlap: ArrayView2<'_, Real>,
         density: ArrayView2<'_, Real>,
-    ) -> Result<Array2<Real>> {
+    ) -> Result<GxtbKfockDenseReplayForDensity> {
         let nao = basis.nao();
+        let onsite_ri_bo_sources =
+            gxtb_kfock_onsite_ri_bo_replay_sources_from_density_overlap(
+                structure,
+                basis,
+                density.clone(),
+                overlap.clone(),
+            )?;
         let source_stage = gxtb_kfock_stage_density_overlap_s_onecenter(
             density,
             overlap,
@@ -335,7 +388,26 @@ impl GxtbKfockDenseFock {
             &scatter_indices,
             0.5,
         )?;
-        Ok(mutation.final_cache)
+        Ok(GxtbKfockDenseReplayForDensity {
+            onsite_ri_bo_sources,
+            source_stage,
+            dense_exchange_loop_entry: loop_entry,
+            post_cluster3: mutation,
+        })
+    }
+
+    /// Replay one spin channel of the recovered finite dense `get_kfock` AO cache.
+    pub fn fock_matrix_for_density(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: ArrayView2<'_, Real>,
+        density: ArrayView2<'_, Real>,
+    ) -> Result<Array2<Real>> {
+        Ok(self
+            .replay_for_density(structure, basis, overlap, density)?
+            .post_cluster3
+            .final_cache)
     }
 }
 

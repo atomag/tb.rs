@@ -379,11 +379,16 @@ P_tilde_mu,nu =
 - Live SCC shell charges now reach the dense-Fock runtime through
   `DenseFockInput`, and the default combined dense exchange object refreshes
   its zero-scaled K-Fock Eq.155/159 one-center tensor from `wfn.qsh[0]`.
+- Onsite-RI/BO source replay and the post-cluster3 dense handoff are now exposed
+  through `GxtbKfockDenseFock::replay_for_density`: the state names the
+  `P*S`/`0.5*S*P*S`/`P` source families, table-backed BO and onsite-RI/FX
+  tensors, the line-3220/3244 loop entry, and the post-cluster3 AO-cache
+  mutation used for the final cache.
 - The recovered `get_kfock` Hadamard branch remains gated with
   `GXTB_KFOCK_HADAMARD_GATE = 0.0` until the live source producer reproduces the
   released-binary AO cache from paper/binary algorithm evidence. The remaining
-  producer target is Hadamard/source alias closure after the live shell-charge
-  source, not a Lambda0 retune or cached-output repair.
+  target is full live source-producer AO-cache parity through the recovered
+  replay state, not a Lambda0 retune or cached-output repair.
 
 This is why g-xTB needs a dense density-matrix-dependent Fock contribution hook
 before MFX/OFX can be implemented faithfully. The existing `InteractionType`

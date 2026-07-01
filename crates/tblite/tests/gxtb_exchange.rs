@@ -146,8 +146,9 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_kfock_hadamard_add_aliases_scaled, gxtb_kfock_hadamard_add_complete,
     gxtb_kfock_hadamard_add_complete_scaled, gxtb_kfock_hadamard_sources_complete,
     gxtb_kfock_observed_bo_onsite_from_sources, gxtb_kfock_observed_onsite_from_sources,
-    gxtb_kfock_observed_onsite_target_update, gxtb_kfock_parameter_table_from_ao_gamma,
-    gxtb_kfock_post3_cache_update_from_late_scales_sym,
+    gxtb_kfock_observed_onsite_target_update,
+    gxtb_kfock_onsite_ri_bo_replay_sources_from_density_overlap,
+    gxtb_kfock_parameter_table_from_ao_gamma, gxtb_kfock_post3_cache_update_from_late_scales_sym,
     gxtb_kfock_post3_cache_update_from_stage_sym, gxtb_kfock_post3_cache_update_sym,
     gxtb_kfock_post3_late_scales, gxtb_kfock_post3_slice_desc_x64,
     gxtb_kfock_post3_slice_desc_x64_full, gxtb_kfock_post3_update_x64_full,
@@ -562,6 +563,23 @@ fn assert_matrix_close(
             expected[[row, col]],
             tolerance,
             &format!("{label}({row},{col})"),
+        );
+    }
+}
+
+fn assert_rank4_close(
+    actual: ndarray::ArrayView4<'_, Real>,
+    expected: ndarray::ArrayView4<'_, Real>,
+    tolerance: Real,
+    label: &str,
+) {
+    assert_eq!(actual.dim(), expected.dim(), "{label}: dimensions");
+    for ((i, j, k, l), &value) in actual.indexed_iter() {
+        assert_close(
+            value,
+            expected[[i, j, k, l]],
+            tolerance,
+            &format!("{label}({i},{j},{k},{l})"),
         );
     }
 }
@@ -2714,6 +2732,139 @@ fn kfock_default_replay_path_accepts_eq155_159_shell_charge_source() {
     assert!(
         max_abs > 1.0e-10,
         "charge-channel get_kfock replay should produce a finite nonzero AO cache"
+    );
+}
+
+#[test]
+fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let shell_charges = array![0.10, -0.25, 0.05, -0.15];
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 1.0, 0.004);
+    let density = synthetic_symmetric_matrix(basis.nao(), 0.36, 0.007);
+    let runtime = GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges(
+        &structure,
+        &basis,
+        shell_charges.view(),
+    )
+    .expect("build live Eq.155/159 dense get_kfock replay");
+
+    let replay = runtime
+        .replay_for_density(&structure, &basis, overlap.view(), density.view())
+        .expect("recover onsite-RI/BO sources through post-cluster3 replay");
+    let expected_sources = gxtb_kfock_onsite_ri_bo_replay_sources_from_density_overlap(
+        &structure,
+        &basis,
+        density.view(),
+        overlap.view(),
+    )
+    .expect("build paper-named onsite-RI/BO source bundle");
+
+    assert_matrix_close(
+        replay
+            .onsite_ri_bo_sources
+            .source_families
+            .cluster1_density_overlap
+            .view(),
+        expected_sources
+            .source_families
+            .cluster1_density_overlap
+            .view(),
+        0.0,
+        "cluster-1 onsite-RI/BO P*S source",
+    );
+    assert_matrix_close(
+        replay
+            .onsite_ri_bo_sources
+            .source_families
+            .cluster2_overlap_density_overlap
+            .view(),
+        expected_sources
+            .source_families
+            .cluster2_overlap_density_overlap
+            .view(),
+        0.0,
+        "cluster-2 onsite-RI source family 0.5*S*P*S",
+    );
+    assert_matrix_close(
+        replay
+            .onsite_ri_bo_sources
+            .source_families
+            .cluster3_density
+            .view(),
+        expected_sources.source_families.cluster3_density.view(),
+        0.0,
+        "cluster-3 onsite-RI source family P",
+    );
+    assert_matrix_close(
+        replay
+            .onsite_ri_bo_sources
+            .cluster1_scale_fields
+            .atom_bond_order_damping_matrix
+            .view(),
+        gxtb_bocorr_damping_matrix_from_tables(&structure)
+            .expect("build table-backed BO damping matrix")
+            .view(),
+        0.0,
+        "cluster-1 BO damping matrix",
+    );
+    assert_rank4_close(
+        replay
+            .onsite_ri_bo_sources
+            .cluster1_scale_fields
+            .onsite_rotational_invariance_tensor
+            .view(),
+        gxtb_fock_onsite_ri_scaling_tensor_from_tables(&basis)
+            .expect("build table-backed onsite-RI tensor")
+            .view(),
+        0.0,
+        "onsite-RI tensor",
+    );
+    assert_rank4_close(
+        replay
+            .onsite_ri_bo_sources
+            .cluster1_scale_fields
+            .onsite_fock_exchange_tensor
+            .view(),
+        gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis)
+            .expect("build table-backed onsite-FX tensor")
+            .view(),
+        0.0,
+        "onsite-FX tensor paired with onsite-RI replay",
+    );
+
+    let scatter_indices = (0..basis.nao())
+        .map(|slot| slot * (basis.nao() + 1))
+        .collect::<Vec<_>>();
+    let expected_post_cluster3 = gxtb_kfock_post3_cache_update_from_stage_sym(
+        replay.dense_exchange_loop_entry.view(),
+        overlap.view(),
+        &replay.source_stage,
+        &scatter_indices,
+        0.5,
+    )
+    .expect("replay post-cluster3 AO-cache mutation from recovered source stage");
+    assert_matrix_close(
+        replay.post_cluster3.before_final_symmetrization.view(),
+        expected_post_cluster3.before_final_symmetrization.view(),
+        0.0,
+        "post-cluster3 AO cache before final symmetrization",
+    );
+    assert_matrix_close(
+        replay.post_cluster3.final_cache.view(),
+        expected_post_cluster3.final_cache.view(),
+        0.0,
+        "post-cluster3 final AO cache",
+    );
+
+    let direct_cache = runtime
+        .fock_matrix_for_density(&structure, &basis, overlap.view(), density.view())
+        .expect("run direct final-cache replay");
+    assert_matrix_close(
+        replay.post_cluster3.final_cache.view(),
+        direct_cache.view(),
+        0.0,
+        "dense replay final cache uses post-cluster3 replay output",
     );
 }
 
