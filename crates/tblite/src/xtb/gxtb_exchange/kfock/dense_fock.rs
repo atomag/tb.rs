@@ -42,11 +42,13 @@ impl GxtbKfockDenseFock {
         })
     }
 
-    /// Build the current table-derived one-center source candidate.
+    /// Build the table-derived one-center source candidate for diagnostics.
     ///
-    /// This keeps the recovered one-center exchange table projection available
-    /// for probes, but it is not wired as the default `get_kfock` source because
-    /// the binary fixture shows onsite-FX `x6` does not equal this table slot.
+    /// This keeps the recovered `Lambda0` table projection visible at the
+    /// finite `get_kfock` boundary, but it is not the binary-live onsite-FX
+    /// `x6` producer. Do not use this constructor to move
+    /// `GXTB_KFOCK_HADAMARD_GATE` until the upstream producer is recovered from
+    /// paper/binary algorithm evidence and passes the AO-cache parity gate.
     pub fn from_gxtb_tables(structure: &Structure, basis: &BasisSet) -> Result<Self> {
         let mut onecenter_shell_tensor =
             gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;

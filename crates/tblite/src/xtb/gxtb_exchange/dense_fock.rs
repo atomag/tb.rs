@@ -175,7 +175,7 @@ pub struct GxtbInactiveExchangeTerm {
 const GXTB_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 1] = [GxtbInactiveExchangeTerm {
     name: "recovered get_kfock Hadamard clusters",
     scale: GXTB_KFOCK_HADAMARD_GATE,
-    reason: "the x64 helper clusters, finite source stage, and post-cluster3 AO-cache mutation are ported, and one onsite-FX x6 source tensor is fixture-recovered, but default runtime activation is still blocked by the general post-cluster3 source-producer and onsite-RI/BO alias closure",
+    reason: "the x64 helper clusters, finite source stage, and post-cluster3 AO-cache mutation are ported, and one onsite-FX x6 source tensor is binary-callsite evidenced, but default runtime activation is still blocked by the general post-cluster3 source-producer and onsite-RI/BO alias closure",
 }];
 const GXTB_NO_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 0] = [];
 

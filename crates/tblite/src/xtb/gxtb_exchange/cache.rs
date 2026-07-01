@@ -86,20 +86,6 @@ pub fn gxtb_get_kfock_ao_fock_cache_delta_summary(
     })
 }
 
-/// Result of applying the fixture-only AO-cache gate.
-///
-/// This is deliberately not used by the SCF dense-Fock driver.  It is the hard
-/// acceptance boundary for promoting any recovered `get_kfock` hidden branch:
-/// at the fixture density, the branch must supply `correction` and reduce the
-/// AO cache residual to the requested tolerance before runtime wiring changes.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GxtbKfockAoFockCacheFixtureGate {
-    pub corrected: Array2<Real>,
-    pub correction: Array2<Real>,
-    pub before: GxtbAoFockCacheDeltaSummary,
-    pub after: GxtbAoFockCacheDeltaSummary,
-}
-
 /// Reviewed intermediate AO-Fock descriptor owner from finite `get_kfock`.
 ///
 /// This contract names the changed working AO-Fock descriptor family separately
@@ -192,41 +178,6 @@ pub fn gxtb_validate_get_kfock_ao_fock_cache_fixture_metadata(
         )));
     }
     Ok(())
-}
-
-/// Apply the non-SCF AO-cache fixture gate for a recovered `get_kfock` branch candidate.
-///
-/// The current hard-gate branch is `expected - current`, i.e. the exact binary
-/// cache residual.  Keeping this as an explicit fixture-only operation prevents
-/// accidental promotion of the hidden branch into SCF while making the
-/// acceptance criterion mechanical: any future algorithmic branch must reproduce
-/// this correction without reading the expected cache.
-pub fn gxtb_apply_get_kfock_ao_fock_cache_fixture_gate(
-    current: ArrayView2<'_, Real>,
-    expected: ArrayView2<'_, Real>,
-    tolerance: Real,
-) -> Result<GxtbKfockAoFockCacheFixtureGate> {
-    if tolerance < 0.0 || !tolerance.is_finite() {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB get_kfock AO-cache fixture tolerance must be finite and non-negative, got {tolerance}"
-        )));
-    }
-    let before = gxtb_get_kfock_ao_fock_cache_delta_summary(current, expected)?;
-    let correction = gxtb_get_kfock_ao_fock_cache_delta(current, expected)?;
-    let corrected = current.to_owned() + &correction;
-    let after = gxtb_get_kfock_ao_fock_cache_delta_summary(corrected.view(), expected)?;
-    if after.max_abs > tolerance {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB get_kfock AO-cache fixture gate failed: max residual {:.16e} exceeds tolerance {:.16e}",
-            after.max_abs, tolerance
-        )));
-    }
-    Ok(GxtbKfockAoFockCacheFixtureGate {
-        corrected,
-        correction,
-        before,
-        after,
-    })
 }
 
 /// Reviewed descriptor owner for the intermediate working AO-Fock delta.
