@@ -1323,6 +1323,189 @@ impl Wavefunction {
         );
     }
 
+    /// Refresh only the atomic dipole/quadrupole Mulliken channels from the
+    /// density and multipole integral bundle.
+    ///
+    /// This is the `get_mulliken_atomic_multipoles` producer used by the
+    /// multipole-expanded electrostatic energy terms, without touching the
+    /// shell/atom charge channels. Fixed-density g-xTB replay uses this after
+    /// restoring live shell charges from the xTB restart record.
+    pub fn refresh_mulliken_atomic_multipoles_from_integrals(
+        &mut self,
+        integrals: &HamiltonianIntegrals,
+    ) {
+        let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
+        let projection_cache = self.build_mulliken_projection_cache();
+        self.refresh_mulliken_atomic_multipoles_from_integrals_precomputed(
+            integrals,
+            &sparse_cache,
+            &projection_cache,
+        );
+    }
+
+    pub(crate) fn refresh_mulliken_atomic_multipoles_from_integrals_precomputed(
+        &mut self,
+        integrals: &HamiltonianIntegrals,
+        sparse_cache: &SparseIntegralKernelCache,
+        projection_cache: &MullikenProjectionCache,
+    ) {
+        let nat = self.n0at.len().max(self.atomic_numbers.len());
+        let max_nao = self
+            .density
+            .iter()
+            .map(|density| density.nrows())
+            .max()
+            .unwrap_or(0);
+        if nat == 0 || max_nao == 0 {
+            return;
+        }
+
+        for tensor in &mut self.dpat {
+            tensor.fill(0.0);
+        }
+        for tensor in &mut self.qpat {
+            tensor.fill(0.0);
+        }
+
+        let multipole_nspin = self
+            .nspin
+            .min(self.density.len())
+            .min(self.dpat.len())
+            .min(self.qpat.len());
+        const INTERNAL_TO_FORTRAN: [usize; 6] = [0, 1, 3, 2, 4, 5];
+
+        for ispin in 0..multipole_nspin {
+            let density = &self.density[ispin];
+            let nao = density.nrows();
+            if nao == 0 || density.ncols() != nao {
+                continue;
+            }
+
+            let multipole_valid =
+                integrals.overlap.nrows() == nao && integrals.overlap.ncols() == nao;
+            if !multipole_valid {
+                continue;
+            }
+
+            for mu in 0..nao {
+                let dipole_atom = projection_cache.dipole_atom_of_ao(mu);
+                let quadrupole_atom = projection_cache.quadrupole_atom_of_ao(mu);
+                if dipole_atom.is_none() && quadrupole_atom.is_none() {
+                    continue;
+                }
+
+                let mut dipole_acc = [0.0; 3];
+                let mut quadrupole_acc = [0.0; 6];
+                if let Some(shell) = projection_cache
+                    .shell_of_ao(mu)
+                    .filter(|shell| *shell < integrals.multipole_shells.len())
+                {
+                    if let Some(col_desc) = sparse_cache.multipole_column(shell) {
+                        if mu >= col_desc.col_start && mu < col_desc.col_start + col_desc.ncols {
+                            let local_col = mu - col_desc.col_start;
+                            for block_idx in integrals.multipole_block_ids(shell) {
+                                let block = &integrals.multipole_blocks[*block_idx];
+                                for row_offset in 0..block.span.nrows {
+                                    let nu = block.span.row_start + row_offset;
+                                    let density_mp = density[[nu, mu]];
+                                    if dipole_atom.is_some() {
+                                        for (ic, acc) in dipole_acc.iter_mut().enumerate() {
+                                            *acc += density_mp
+                                                * integrals
+                                                    .dipole_value(block, ic, row_offset, local_col);
+                                        }
+                                    }
+                                    if quadrupole_atom.is_some() {
+                                        for (ic, acc) in quadrupole_acc.iter_mut().enumerate() {
+                                            *acc += density_mp
+                                                * integrals.quadrupole_value(
+                                                    block, ic, row_offset, local_col,
+                                                );
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            for block_idx in integrals.multipole_block_ids(shell) {
+                                let block = &integrals.multipole_blocks[*block_idx];
+                                let local_col = mu.saturating_sub(block.span.col_start);
+                                if local_col >= block.span.ncols {
+                                    continue;
+                                }
+                                for row_offset in 0..block.span.nrows {
+                                    let nu = block.span.row_start + row_offset;
+                                    let density_mp = density[[nu, mu]];
+                                    if dipole_atom.is_some() {
+                                        for (ic, acc) in dipole_acc.iter_mut().enumerate() {
+                                            *acc += density_mp
+                                                * integrals
+                                                    .dipole_value(block, ic, row_offset, local_col);
+                                        }
+                                    }
+                                    if quadrupole_atom.is_some() {
+                                        for (ic, acc) in quadrupole_acc.iter_mut().enumerate() {
+                                            *acc += density_mp
+                                                * integrals.quadrupole_value(
+                                                    block, ic, row_offset, local_col,
+                                                );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for block in &integrals.multipole_blocks {
+                        let local_col = mu.saturating_sub(block.span.col_start);
+                        if local_col >= block.span.ncols {
+                            continue;
+                        }
+                        for row_offset in 0..block.span.nrows {
+                            let nu = block.span.row_start + row_offset;
+                            let density_mp = density[[nu, mu]];
+                            if dipole_atom.is_some() {
+                                for (ic, acc) in dipole_acc.iter_mut().enumerate() {
+                                    *acc += density_mp
+                                        * integrals.dipole_value(block, ic, row_offset, local_col);
+                                }
+                            }
+                            if quadrupole_atom.is_some() {
+                                for (ic, acc) in quadrupole_acc.iter_mut().enumerate() {
+                                    *acc += density_mp
+                                        * integrals
+                                            .quadrupole_value(block, ic, row_offset, local_col);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let Some(iat) = dipole_atom {
+                    for (ic, acc) in dipole_acc.iter().enumerate() {
+                        self.dpat[ispin][[ic, iat]] -= *acc;
+                    }
+                }
+                if let Some(iat) = quadrupole_atom {
+                    for (ic_internal, acc) in quadrupole_acc.iter().enumerate() {
+                        let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
+                        self.qpat[ispin][[ic_fortran, iat]] -= *acc;
+                    }
+                }
+            }
+        }
+
+        if multipole_nspin == 2 {
+            if self.dpat.len() >= 2 {
+                let (first, rest) = self.dpat.split_at_mut(1);
+                Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
+            }
+            if self.qpat.len() >= 2 {
+                let (first, rest) = self.qpat.split_at_mut(1);
+                Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
+            }
+        }
+    }
+
     pub(crate) fn refresh_mulliken_channels_from_integrals_precomputed(
         &mut self,
         integrals: &HamiltonianIntegrals,
@@ -1552,7 +1735,6 @@ impl Wavefunction {
         self.finish_refresh_mulliken_channels(charge_nspin, multipole_nspin);
     }
 
-    #[cfg(test)]
     fn build_mulliken_projection_cache(&self) -> MullikenProjectionCache {
         let nao = self
             .density
@@ -2034,6 +2216,60 @@ mod tests {
         assert_eq!(dense.qat, sparse.qat);
         assert_eq!(dense.dpat, sparse.dpat);
         assert_eq!(dense.qpat, sparse.qpat);
+    }
+
+    #[test]
+    fn test_refresh_mulliken_atomic_multipoles_from_integrals_preserves_charge_channels() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+
+        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 10.0, 20.0, 2.0]).unwrap();
+        let dipole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
+        ];
+        let quadrupole_integrals = [
+            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![13.0, 14.0, 15.0, 16.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
+        ];
+        let integrals = HamiltonianIntegrals::from_dense(
+            &basis,
+            overlap.clone(),
+            dipole_integrals.clone(),
+            quadrupole_integrals.clone(),
+        );
+
+        let mut expected = Wavefunction::new(&basis, &structure).unwrap();
+        expected.initialize_occupation(2, 2);
+        expected.n0sh = vec![1.0, 2.0];
+        expected.n0at = vec![1.0, 1.0];
+        expected.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        expected.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
+
+        let mut replay = expected.clone();
+        replay.qsh[0] = Array1::from_vec(vec![0.25, -0.40]);
+        replay.qsh[1] = Array1::from_vec(vec![0.05, 0.15]);
+        replay.qat[0] = Array1::from_vec(vec![0.25, -0.40]);
+        replay.qat[1] = Array1::from_vec(vec![0.05, 0.15]);
+        let live_qsh = replay.qsh.clone();
+        let live_qat = replay.qat.clone();
+
+        expected.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
+        replay.refresh_mulliken_atomic_multipoles_from_integrals(&integrals);
+
+        assert_eq!(replay.qsh, live_qsh);
+        assert_eq!(replay.qat, live_qat);
+        assert_eq!(replay.dpat, expected.dpat);
+        assert_eq!(replay.qpat, expected.qpat);
     }
 
     #[test]

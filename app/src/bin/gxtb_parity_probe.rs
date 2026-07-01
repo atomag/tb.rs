@@ -16,6 +16,7 @@ use tblite::wavefunction::mulliken::get_mulliken_shell_charges;
 use tblite::wavefunction::Wavefunction;
 use tblite::xtb::acp::GxtbPbcAcpContraction;
 use tblite::xtb::calculator::XtbCalculator;
+use tblite::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use tblite::xtb::gxtb_exchange::{
     gxtb_fock_charge_exchange_scaling_by_atom_shell,
     gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage, gxtb_kfock_hadamard_add_aliases,
@@ -1133,6 +1134,12 @@ struct FixedDensityComponentValues {
     shell_tb4: Real,
     shell_tb_total: Real,
     spin: Real,
+    aes_charge_dipole: Real,
+    aes_dipole_dipole: Real,
+    aes_charge_quadrupole: Real,
+    aes_dipole_quadrupole: Real,
+    aes_quadrupole_quadrupole: Real,
+    aes_total: Real,
     exchange_mfx: Real,
     exchange_ofx: Real,
     exchange_recovered_kfock_hadamard: Real,
@@ -1142,7 +1149,11 @@ struct FixedDensityComponentValues {
 
 impl FixedDensityComponentValues {
     fn known_electronic_total(&self) -> Real {
-        self.one_electron_total + self.shell_tb_total + self.spin + self.exchange_total
+        self.one_electron_total
+            + self.shell_tb_total
+            + self.spin
+            + self.aes_total
+            + self.exchange_total
     }
 }
 
@@ -1184,6 +1195,24 @@ fn compute_xtbrestart_component_values(
     let spin = GxtbSpinPolarization::from_gxtb_tables(structure, basis)?;
     let spin_energy = spin.energy(restart_wfn)?;
 
+    let mut aes_wfn = restart_wfn.clone();
+    aes_wfn.refresh_mulliken_atomic_multipoles_from_integrals(&prepared_components.integrals);
+    let aes = GxtbAnisotropicElectrostatics::from_gxtb_tables(structure)?;
+    let aes_charges = aes_wfn
+        .qat
+        .first()
+        .and_then(|charges| charges.as_slice())
+        .ok_or_else(|| anyhow::anyhow!("restart wavefunction has no contiguous atomic charges"))?;
+    let aes_dipoles = aes_wfn
+        .dpat
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("restart wavefunction has no atomic dipoles"))?;
+    let aes_quadrupoles = aes_wfn
+        .qpat
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("restart wavefunction has no atomic quadrupoles"))?;
+    let aes_energy = aes.energy_terms(structure, aes_charges, aes_dipoles, aes_quadrupoles)?;
+
     let mut values = FixedDensityComponentValues {
         one_electron_eht,
         one_electron_acp,
@@ -1195,6 +1224,12 @@ fn compute_xtbrestart_component_values(
         shell_tb4: shell_tb_energy.fourth_order,
         shell_tb_total: shell_tb_energy.total,
         spin: spin_energy,
+        aes_charge_dipole: aes_energy.charge_dipole,
+        aes_dipole_dipole: aes_energy.dipole_dipole,
+        aes_charge_quadrupole: aes_energy.charge_quadrupole,
+        aes_dipole_quadrupole: aes_energy.dipole_quadrupole,
+        aes_quadrupole_quadrupole: aes_energy.quadrupole_quadrupole,
+        aes_total: aes_energy.total(),
         exchange_mfx: 0.0,
         exchange_ofx: 0.0,
         exchange_recovered_kfock_hadamard: 0.0,
@@ -1258,6 +1293,31 @@ fn print_xtbrestart_component_energy(
 
     println!("xtbrestart_component_spin_hartree={:.16e}", values.spin);
 
+    println!(
+        "xtbrestart_component_aes_charge_dipole_hartree={:.16e}",
+        values.aes_charge_dipole
+    );
+    println!(
+        "xtbrestart_component_aes_dipole_dipole_hartree={:.16e}",
+        values.aes_dipole_dipole
+    );
+    println!(
+        "xtbrestart_component_aes_charge_quadrupole_hartree={:.16e}",
+        values.aes_charge_quadrupole
+    );
+    println!(
+        "xtbrestart_component_aes_dipole_quadrupole_hartree={:.16e}",
+        values.aes_dipole_quadrupole
+    );
+    println!(
+        "xtbrestart_component_aes_quadrupole_quadrupole_hartree={:.16e}",
+        values.aes_quadrupole_quadrupole
+    );
+    println!(
+        "xtbrestart_component_aes_total_hartree={:.16e}",
+        values.aes_total
+    );
+
     if values.exchange_available {
         println!(
             "xtbrestart_component_exchange_mfx_hartree={:.16e}",
@@ -1295,7 +1355,7 @@ fn print_fixed_density_binary_component_comparison(
     let reference = read_binary_component_reference(binary_log)?;
     println!("binary_component_log={}", binary_log.display());
     println!("binary_component_schema=xtb_gxtb_verbose_printed_subset");
-    println!("paper_component_schema=Eincr,Erep,ErevD4,EEHT,EACP,E1,E2,Espin,E3,E4,EMFX,EOFX");
+    println!("paper_component_schema=Eincr,Erep,ErevD4,EEHT,EACP,E1,E2,Espin,EAES,E3,E4,EMFX,EOFX");
     println!(
         "rust_component_paper_Eincr_hartree={:.16e}",
         classical_components.atomic_increment_energy
@@ -1326,6 +1386,10 @@ fn print_fixed_density_binary_component_comparison(
     );
     println!("rust_component_paper_E2_hartree={:.16e}", values.shell_tb2);
     println!("rust_component_paper_Espin_hartree={:.16e}", values.spin);
+    println!(
+        "rust_component_paper_EAES_hartree={:.16e}",
+        values.aes_total
+    );
     println!("rust_component_paper_E3_hartree={:.16e}", values.shell_tb3);
     println!("rust_component_paper_E4_hartree={:.16e}", values.shell_tb4);
     println!(
@@ -1822,6 +1886,35 @@ mod tests {
     use super::*;
     use tblite::wavefunction::mulliken::get_mulliken_shell_charges;
 
+    #[test]
+    fn fixed_density_known_electronic_total_includes_eaes() {
+        let values = FixedDensityComponentValues {
+            one_electron_eht: 1.0,
+            one_electron_acp: 0.25,
+            one_electron_total: 1.25,
+            shell_tb1_onsite: 0.1,
+            shell_tb1_offsite: 0.2,
+            shell_tb2: 0.3,
+            shell_tb3: 0.4,
+            shell_tb4: 0.5,
+            shell_tb_total: 1.5,
+            spin: -0.2,
+            aes_charge_dipole: 0.01,
+            aes_dipole_dipole: 0.02,
+            aes_charge_quadrupole: 0.03,
+            aes_dipole_quadrupole: 0.04,
+            aes_quadrupole_quadrupole: 0.05,
+            aes_total: 0.15,
+            exchange_mfx: 0.6,
+            exchange_ofx: 0.7,
+            exchange_recovered_kfock_hadamard: 0.0,
+            exchange_total: 1.3,
+            exchange_available: true,
+        };
+
+        assert!((values.known_electronic_total() - 4.0).abs() < 1.0e-14);
+    }
+
     fn fixture_path(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
@@ -1859,6 +1952,14 @@ mod tests {
         let adapted_density = adapt_restart_density_to_wavefunction_spin(&restart, &wfn)?;
         let restart_wfn =
             build_restart_wavefunction_for_component_eval(&restart, &wfn, &adapted_density)?;
+        assert!(restart_wfn
+            .dpat
+            .iter()
+            .all(|channel| channel.iter().all(|value| value.abs() < 1.0e-14)));
+        assert!(restart_wfn
+            .qpat
+            .iter()
+            .all(|channel| channel.iter().all(|value| value.abs() < 1.0e-14)));
 
         let matrices = xtb_gxtb_fixed_density_electronic_matrices(
             &structure,
@@ -1866,6 +1967,24 @@ mod tests {
             &restart_wfn,
             AccuracySettings::default(),
         )?;
+        let gxtb_model = GxtbModel::from_gxtb_tables(&structure)?;
+        let prepared_components = gxtb_model
+            .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)?;
+        let fixed_components = compute_xtbrestart_component_values(
+            &structure,
+            &prepared_components,
+            &restart_wfn,
+            None,
+        )?;
+        assert!(
+            fixed_components.aes_total.abs() > 1.0e-12,
+            "fixed-density EAES stayed zero after refreshing Eq. 116 atomic multipoles"
+        );
+        assert_eq!(
+            restart_wfn.qsh[0],
+            Array1::from_vec(restart.shell_charge.clone())
+        );
+
         let hamiltonian = matrices
             .hamiltonian
             .as_ref()

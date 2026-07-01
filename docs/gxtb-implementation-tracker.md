@@ -68,6 +68,14 @@ the leading recovery front.
   `gxtb_ofx_eq155_charge_scaled_lambda_fields` exposes the binary-recovered
   transform `alpha*Lambda0*(1 - pg_fock_kq*q_shell)` while keeping `Lambda0`
   fixed as the Eq. 155 table.
+- The fixed-density electronic component surface now includes SI Eq. 15
+  `EAES`: the parity probe evaluates the decomposed SI Eq. 116 AES energy terms
+  from restart `qat` plus density-reconstructed Mulliken atomic `dpat/qpat`,
+  prints `EAES`, and includes it in the known electronic subtotal. This matters
+  for closed xTB `xtbrestart` replay because those fixtures carry shell charges
+  and density, not atomic multipole records. The AES dipole-potential response
+  producer now uses the all-element extracted `pa_aes_dip_scale` table with the
+  H/O-pinned affine table transform instead of a non-H/O neutral placeholder.
 - Tensor-level `get_gons` construction is now recovered:
   `gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges` lifts the
   recovered Eq. 155/159 store block into one-center tensors for the live Lambda
@@ -114,21 +122,22 @@ from the printed binary electronic energy by `+5.326698e-1 Eh`.
 The fixed-density component comparison from released-binary `xtbrestart`
 narrows the recovery target. Core increment is exact and D4S-rev is negligible
 or absent (`-9.663e-8 Eh` water/water-cation D4 delta and `-2.552e-5 Eh`
-methane D4 delta). The remaining fixed-density electronic residuals are
-`-1.587671e-1 Eh` for water, `-6.544743e-1 Eh` for methane,
-`+1.967631e-1 Eh` for water cation, and `+6.008625e-1 Eh` for hydroxyl. Treat
+methane D4 delta). After wiring SI Eq. 116 `EAES` from reconstructed Mulliken
+atomic multipoles, the remaining fixed-density known-electronic deltas are
+`-1.565318e-1 Eh` for water, `-6.538324e-1 Eh` for methane,
+`+1.957773e-1 Eh` for water cation, and `+6.019410e-1 Eh` for hydroxyl. Treat
 D4S-rev as a deferred public-energy wiring question; the next useful recovery
-surface is a broader fixed-density electronic/Fock boundary.
+surface remains a broader fixed-density electronic/Fock boundary.
 
 Current next targets:
 
 1. **Broader fixed-density electronic/Fock parity surface.** Use the released
    `xtbrestart` density for water, methane, water cation, and hydroxyl to
    compare the full paper component set
-   `EEHT + EACP + E1 + E2 + Espin + E3 + E4 + EMFX + EOFX` and the assembled
-   AO Fock/potential matrices. This is the next measurement surface because it
-   is broad enough to expose meaningful molecular residuals while keeping SCF
-   charge drift and D4S-rev out of the signal.
+   `EEHT + EACP + E1 + E2 + Espin + EAES + E3 + E4 + EMFX + EOFX` and the
+   assembled AO Fock/potential matrices. This is the next measurement surface
+   because it is broad enough to expose meaningful molecular residuals while
+   keeping SCF charge drift and D4S-rev out of the signal.
 2. **Default dense `get_kfock` promotion.** Recover the table-derived source
    producer so the default branch reproduces the released-binary AO cache from
    paper/binary algorithm evidence, then move `GXTB_KFOCK_HADAMARD_GATE` only
@@ -2288,6 +2297,19 @@ population state it needs, not another isolated parameter table.
    potentials against the full SI Eq. 116 energy. The prepared g-xTB SCF
    runtime now owns AES, includes atom multipole channels in the mixer, adds
    binary-weighted AES potential terms, and includes AES in SCF energy.
+   `GxtbModel::aes_from_pre_scf_state_with_gxtb_defaults` exposes the same
+   table-built AES constructor at the g-xTB model boundary. The fixed-density
+   parity probe now evaluates and prints `EAES` and includes it in the Eq. 15
+   electronic subtotal. For closed xTB `xtbrestart` replay it preserves the
+   recovered live shell/atom charges, then refreshes only the SI Eq. 116
+   Mulliken atomic multipoles (`dpat/qpat`) from the fixed density and the
+   prepared overlap/dipole/quadrupole integral bundle. The side-wise AES
+   dipole-response producer consumes the all-element `AES_DIPOLE_SCALE`
+   extracted table through the H/O-pinned affine transform, covering the full
+   closed g-xTB range `Z=1..103`; x86 constructor evidence currently proves the
+   raw table descriptor is copied into the object, while the response transform
+   remains pinned by the live water H/O `vdp` boundary until a separate
+   all-element use-site transform is found.
    `GxtbAnisotropicElectrostatics::inactive_fock_terms()` now exposes the two
    zero-scaled SI Eq. 116 DQ/QQ Fock branches as runtime metadata, mirroring
    the exchange inactive-term hook and making the paper-implemented but

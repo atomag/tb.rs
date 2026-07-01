@@ -706,12 +706,27 @@ used by SI Eq. 117. The constructor passes `k3=0.3405910191`,
 `k5=0.1691310614`, `k7=0.074034339`, `k9=-0.02`, followed by damping slopes
 `0.5, 1.0, 1.0, 1.0`. `R0_AB` is built from `get_vdw_rad_pair_num` and
 arithmetic averaging (`new_average(id=0)`) of `pa_rvdw_scale`; the atom-ordered
-`pa_aes_dip_scale` descriptor is also materialized into the object state.
-The decompiled `update` path allocates all five SI Eq. 116 interaction arrays
-through quadrupole-quadrupole. In Rust, those five terms are active in energy,
-while the Fock/potential side follows SI Sec. 1.11.2: charge-dipole,
+`pa_aes_dip_scale` descriptor is also materialized into the object state. The
+2026-07-01 x86 disassembly of `new_gxtb_multipole` shows the third argument
+copied into the reference-distance descriptor slot and the fourth argument
+copied into the atom-ordered `pa_aes_dip_scale` slot; the `get_energy_aes` and
+`get_potential` disassembly walks the SI Eq. 116 tensor slots (`0x3b0`,
+`0x428`, `0x4b8`, `0x530`, `0x5c0`). The Rust producer now consumes the full
+extracted `pa_aes_dip_scale` table for `Z=1..103` through the affine response
+transform pinned by the recovered water cycle-1 H/O `vdp` boundary, rather than
+using neutral non-H/O response scales. The binary evidence proves the raw table
+descriptor is live; no separate all-element use-site transform has been proven
+yet. The decompiled `update` path allocates all five SI Eq. 116 interaction
+arrays through quadrupole-quadrupole. In Rust, those five terms are active in
+energy, while the Fock/potential side follows SI Sec. 1.11.2: charge-dipole,
 dipole-dipole, and charge-quadrupole are active, and the DQ/QQ Fock weights are
 explicit zeros until the missing Fock contribution path is recovered.
+
+Fixed-density closed xTB `xtbrestart` replay now reconstructs the SI Eq. 116
+atomic multipole inputs from the density and prepared multipole integrals. The
+old xTB restart records used by the fixtures contain shell charges and density
+but not `dpat/qpat`; Rust preserves the recovered live `qsh/qat` channels and
+refreshes only Mulliken atomic dipoles/quadrupoles before evaluating `EAES`.
 
 June 11, 2026 H0 fixture update: the arm64 g-xTB binary was trapped at
 `___tblite_xtb_h0_MOD_get_hamiltonian` for water. The cached Molden export and
