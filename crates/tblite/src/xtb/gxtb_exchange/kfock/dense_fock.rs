@@ -21,6 +21,70 @@ pub struct GxtbKfockSpinResolvedAoCache {
     pub beta: Array2<Real>,
 }
 
+/// Build the recovered SI Eq.155/159 onsite-FX one-center source tensor.
+///
+/// `Lambda0` stays the fixed SI Eq.155 one-center table. The runtime
+/// charge-channel shell source scales each source-shell column by
+/// `alpha * Lambda0 * (1 - pg_fock_kq * q_shell)`, matching the recovered
+/// `get_onsite_kmatrix_ -> get_gons_` producer consumed by `get_kfock`.
+pub fn gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges(
+    structure: &Structure,
+    basis: &BasisSet,
+    shell_charges: ArrayView1<'_, Real>,
+) -> Result<Array3<Real>> {
+    if shell_charges.len() != basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB SI Eq.155/159 get_kfock charge-channel source needs {} shell charges, got {}",
+            basis.nsh,
+            shell_charges.len()
+        )));
+    }
+    for (shell, &charge) in shell_charges.iter().enumerate() {
+        if !charge.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB SI Eq.155/159 get_kfock shell charge {shell} must be finite, got {charge}"
+            )));
+        }
+    }
+
+    let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
+    let charge_exchange_scale = gxtb_fock_charge_exchange_scaling_by_atom_shell(basis)?;
+    let mut onecenter_shell_tensor = Array3::<Real>::zeros(lambda0.dim());
+
+    for atom in 0..structure.natoms {
+        let shell_start = basis.ish_at[atom];
+        for local_source in 0..basis.nsh_at[atom] {
+            let source_shell = shell_start + local_source;
+            let q_shell = shell_charges[source_shell];
+            let kq = charge_exchange_scale[[local_source, atom]];
+            if !kq.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB SI Eq.155/159 get_kfock pg_fock_kq({local_source},{atom}) must be finite, got {kq}"
+                )));
+            }
+
+            for local_target in 0..basis.nsh_at[atom] {
+                let fixed_lambda0 = lambda0[[local_target, local_source, atom]];
+                if !fixed_lambda0.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB SI Eq.155 Lambda0({local_target},{local_source},{atom}) must be finite, got {fixed_lambda0}"
+                    )));
+                }
+                let value =
+                    GXTB_MFX_FOCK_EXCHANGE_FRACTION * fixed_lambda0 * (1.0 - kq * q_shell);
+                if !value.is_finite() {
+                    return Err(Error::Numerical(format!(
+                        "g-xTB SI Eq.155/159 charge-scaled get_kfock one-center source ({local_target},{local_source},{atom}) is invalid: {value}"
+                    )));
+                }
+                onecenter_shell_tensor[[local_target, local_source, atom]] = value;
+            }
+        }
+    }
+
+    Ok(onecenter_shell_tensor)
+}
+
 impl GxtbKfockDenseFock {
     pub fn from_onecenter_shell_tensor(onecenter_shell_tensor: Array3<Real>) -> Result<Self> {
         let shape = onecenter_shell_tensor.dim();
@@ -53,6 +117,25 @@ impl GxtbKfockDenseFock {
         let mut onecenter_shell_tensor =
             gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
         onecenter_shell_tensor.mapv_inplace(|value| GXTB_MFX_FOCK_EXCHANGE_FRACTION * value);
+        Self::from_onecenter_shell_tensor(onecenter_shell_tensor)
+    }
+
+    /// Build the default replay source when charge-channel shell charges exist.
+    ///
+    /// This is the paper-shaped onsite-FX one-center producer recovered from
+    /// `get_onsite_kmatrix_ -> get_gons_`: fixed SI Eq.155 `Lambda0` plus the
+    /// SI Eq.159 charge-channel shell source.
+    pub fn from_gxtb_tables_and_shell_charges(
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_charges: ArrayView1<'_, Real>,
+    ) -> Result<Self> {
+        let onecenter_shell_tensor =
+            gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges(
+                structure,
+                basis,
+                shell_charges,
+            )?;
         Self::from_onecenter_shell_tensor(onecenter_shell_tensor)
     }
 
