@@ -372,12 +372,14 @@ P_tilde_mu,nu =
   `alpha*Lambda0*(1 - pg_fock_kq*q_shell)` with the companion
   `-alpha*Lambda0*pg_fock_kq` derivative field entering the Eq. 159 producer
   family. This is now exposed through
-  `gxtb_ofx_eq155_charge_scaled_lambda_fields`; the x86 address is retained
-  only as evidence metadata, not as the public descriptor name.
+  `gxtb_ofx_eq155_charge_scaled_lambda_fields` and the explicit dense replay
+  constructor `GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges`; the x86
+  address is retained only as evidence metadata, not as the public descriptor
+  name.
 - The recovered `get_kfock` Hadamard branch remains gated with
   `GXTB_KFOCK_HADAMARD_GATE = 0.0` until the live source producer reproduces the
   released-binary AO cache from paper/binary algorithm evidence. The remaining
-  producer target is default SCF wiring of the charge-channel shell-charge
+  producer target is live SCC/SCF handoff of the charge-channel shell-charge
   source, not a Lambda0 retune or cached-output repair.
 
 This is why g-xTB needs a dense density-matrix-dependent Fock contribution hook

@@ -75,6 +75,13 @@ Rules:
   `alpha*Lambda0*(1 - pg_fock_kq*q_shell)` plus the matching
   `-alpha*Lambda0*pg_fock_kq` Eq. 159 derivative field. The raw address stays
   in the evidence contract only; public names must use the paper role.
+- 2026-07-01 replay wiring guard: the explicit dense `get_kfock` replay path
+  now builds the one-center source tensor from fixed Eq.155 `Lambda0`,
+  `pg_fock_kq`, and source-shell charges through
+  `gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges`, with
+  `GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges` consuming it. This
+  wires the recovered Eq.155/159 source into replay, but it is not the live SCC
+  shell-charge handoff and does not move `GXTB_KFOCK_HADAMARD_GATE`.
 
 ## Exchange Hadamard Anchors
 

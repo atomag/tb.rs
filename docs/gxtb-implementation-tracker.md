@@ -68,6 +68,12 @@ the leading recovery front.
   `gxtb_ofx_eq155_charge_scaled_lambda_fields` exposes the binary-recovered
   transform `alpha*Lambda0*(1 - pg_fock_kq*q_shell)` while keeping `Lambda0`
   fixed as the Eq. 155 table.
+- The explicit dense `get_kfock` replay now accepts that recovered source:
+  `gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges` materializes
+  the Eq.155/159 one-center tensor from source-shell charges, and
+  `GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges` feeds it to the
+  AO-cache replay. This does not yet wire live SCC shell charges through the
+  SCF dense-Fock input.
 
 Public molecular parity is still not accepted. The ignored acceptance gate
 
@@ -88,10 +94,11 @@ Current next targets:
    from paper/binary algorithm evidence, then move `GXTB_KFOCK_HADAMARD_GATE`
    only behind a passing parity gate. Wired now: x86 `get_onsite_kmatrix_ ->
    get_gons_` producer slots and the pre-line-3220 `iStack_920` AO-cache
-   parity boundary plus the charge-channel shell-charge Lambda producer.
-   Still not wired: default SCF construction of that source into the
-   table-derived `get_kfock` replay path. This is not a scalar retune of the
-   OFX `Lambda0` table and not a final-cache output delta.
+   parity boundary plus the charge-channel shell-charge Lambda producer and
+   explicit replay constructor. Still not wired: live SCC/SCF construction of
+   that source into the dense-Fock runtime as shell charges change. This is not
+   a scalar retune of the OFX `Lambda0` table and not a final-cache output
+   delta.
 2. **Molecular SCF replay at the Fock boundary.** For water first, then CO2 and
    NaCl, compare per-iteration `DBG_SCF_ENERGY`, shell-TB split, dense-exchange
    split, Mulliken atom/shell charges, and final Fock deltas under default and

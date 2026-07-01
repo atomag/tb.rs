@@ -112,6 +112,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_onsite_kmatrix_get_gons_call_contract, gxtb_kfock_alias_inputs_from_descriptors,
     gxtb_kfock_ao_cache_from_onecenter_tensor,
     gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table,
+    gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges,
     gxtb_kfock_cluster1_bo_from_density_overlap,
     gxtb_kfock_cluster1_bo_then_onsite_from_density_overlap,
     gxtb_kfock_cluster1_onsite_from_density_overlap,
@@ -2590,6 +2591,129 @@ fn kfock_table_onecenter_tensor_and_parameter_source_domain_cover_non_ho_shells(
     assert!(
         max_abs > 1.0e-10,
         "non-H/O get_kfock table path should produce a finite nonzero AO cache"
+    );
+}
+
+#[test]
+fn kfock_eq155_159_shell_charge_source_builds_onecenter_tensor_from_source_shells() {
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    assert_eq!(
+        basis.nsh, 4,
+        "water fixture shell order is O(s,p), H(s), H(s)"
+    );
+
+    let shell_charges = array![0.25, -0.40, 0.10, -0.20];
+    let tensor = gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges(
+        &structure,
+        &basis,
+        shell_charges.view(),
+    )
+    .expect("build SI Eq.155/159 charge-scaled one-center source tensor");
+    let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(&structure, &basis)
+        .expect("build fixed SI Eq.155 Lambda0 table");
+    let charge_exchange = gxtb_fock_charge_exchange_scaling_by_atom_shell(&basis)
+        .expect("build pg_fock_kq atom-shell descriptor");
+    let alpha = GxtbMfxKernelParameters::gxtb_2025_defaults().fock_exchange_fraction;
+
+    for atom in 0..structure.natoms {
+        let shell_start = basis.ish_at[atom];
+        for local_source in 0..basis.nsh_at[atom] {
+            let q_shell = shell_charges[shell_start + local_source];
+            let kq = charge_exchange[[local_source, atom]];
+            for local_target in 0..basis.nsh_at[atom] {
+                let expected =
+                    alpha * lambda0[[local_target, local_source, atom]] * (1.0 - kq * q_shell);
+                assert_close(
+                    tensor[[local_target, local_source, atom]],
+                    expected,
+                    1.0e-15,
+                    &format!(
+                        "SI Eq.155/159 one-center source tensor ({local_target},{local_source},{atom})"
+                    ),
+                );
+            }
+        }
+    }
+
+    let table_only = GxtbKfockDenseFock::from_gxtb_tables(&structure, &basis)
+        .expect("build fixed Eq.155 table-only get_kfock diagnostic");
+    assert!(
+        (tensor[[0, 1, 0]] - table_only.onecenter_shell_tensor()[[0, 1, 0]]).abs() > 1.0e-6,
+        "nonzero source-shell charge must move the O(s,p) Eq.155/159 tensor entry"
+    );
+    assert_close(
+        tensor[[1, 0, 1]],
+        0.0,
+        0.0,
+        "unused local target slot on H atom remains zero",
+    );
+}
+
+#[test]
+fn kfock_default_replay_path_accepts_eq155_159_shell_charge_source() {
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let shell_charges = array![0.10, -0.25, 0.05, -0.15];
+
+    let runtime = GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges(
+        &structure,
+        &basis,
+        shell_charges.view(),
+    )
+    .expect("wire SI Eq.155/159 charge-channel shell source into get_kfock replay");
+    let expected_tensor = gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges(
+        &structure,
+        &basis,
+        shell_charges.view(),
+    )
+    .expect("build expected SI Eq.155/159 charge-scaled source tensor");
+
+    assert_eq!(
+        runtime.onecenter_shell_tensor().dim(),
+        expected_tensor.dim()
+    );
+    for ((local_target, local_source, atom), &value) in
+        runtime.onecenter_shell_tensor().indexed_iter()
+    {
+        assert_close(
+            value,
+            expected_tensor[[local_target, local_source, atom]],
+            1.0e-15,
+            &format!(
+                "default get_kfock replay Eq.155/159 tensor ({local_target},{local_source},{atom})"
+            ),
+        );
+    }
+
+    let table_only = GxtbKfockDenseFock::from_gxtb_tables(&structure, &basis)
+        .expect("build fixed Eq.155 table-only get_kfock diagnostic");
+    assert!(
+        (runtime.onecenter_shell_tensor()[[0, 1, 0]]
+            - table_only.onecenter_shell_tensor()[[0, 1, 0]])
+        .abs()
+            > 1.0e-6,
+        "charge-channel replay tensor must differ from fixed Lambda0 table-only diagnostics"
+    );
+
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 1.0, 0.004);
+    let density = synthetic_symmetric_matrix(basis.nao(), 0.36, 0.007);
+    let cache = runtime
+        .fock_matrix_for_density(&structure, &basis, overlap.view(), density.view())
+        .expect("run get_kfock replay with SI Eq.155/159 charge-channel source");
+
+    assert_eq!(cache.dim(), (basis.nao(), basis.nao()));
+    let mut max_abs: Real = 0.0;
+    for ((row, col), &value) in cache.indexed_iter() {
+        assert!(
+            value.is_finite(),
+            "charge-channel get_kfock replay cache({row},{col}) must be finite, got {value}"
+        );
+        max_abs = max_abs.max(value.abs());
+    }
+    assert!(
+        max_abs > 1.0e-10,
+        "charge-channel get_kfock replay should produce a finite nonzero AO cache"
     );
 }
 
