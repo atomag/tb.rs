@@ -175,7 +175,7 @@ pub struct GxtbInactiveExchangeTerm {
 const GXTB_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 1] = [GxtbInactiveExchangeTerm {
     name: "recovered get_kfock Hadamard clusters",
     scale: GXTB_KFOCK_HADAMARD_GATE,
-    reason: "the x64 helper clusters, Eq.153/159 source-family planes, pre-line-3220 product-source AO-cache parity, live Eq.155/159 shell-charge source, onsite-RI/BO replay sources, and post-cluster3 AO-cache handoff are ported, but default runtime activation is still blocked by live get_gons descriptor parity and molecular Fock parity",
+    reason: "the x64 helper clusters, Eq.153/159 source-family planes, pre-line-3220 product-source AO-cache parity, tensor-level Eq.155/159 get_gons shell-charge source, onsite-RI/BO replay sources, and post-cluster3 AO-cache handoff are ported, but default runtime activation is still blocked by released-binary molecular Fock parity",
 }];
 const GXTB_NO_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 0] = [];
 

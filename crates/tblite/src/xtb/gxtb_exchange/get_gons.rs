@@ -47,6 +47,20 @@ pub struct GxtbOfxEq155ChargeScaledLambdaFields {
     pub eq159_normalized_negative_charge_derivative_lambda: Option<Array2<Real>>,
 }
 
+/// Tensor-level SI Eq.155/159 outputs from the recovered `get_gons` producer.
+///
+/// Each tensor uses the one-center layout `(local_target_shell, local_source_shell, atom)`.
+/// The normalized tensors keep the wrapper-zeroed value `0.0` for `s` shells,
+/// matching the recovered `get_gons` branch that skips normalized stores for
+/// `l = 0`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbOfxEq155GetGonsOnecenterTensors {
+    pub eq155_charge_scaled_lambda: Array3<Real>,
+    pub eq159_negative_charge_derivative_lambda: Array3<Real>,
+    pub eq159_normalized_charge_scaled_lambda: Array3<Real>,
+    pub eq159_normalized_negative_charge_derivative_lambda: Array3<Real>,
+}
+
 /// Explicit output views for the recovered finite `get_gons` store block.
 ///
 /// These are intentionally named after the reviewed source-field stores, not
@@ -695,6 +709,104 @@ pub fn gxtb_ofx_eq155_charge_scaled_lambda_fields(
     })
 }
 
+/// Build one-center SI Eq.155/159 tensors through the recovered `get_gons` store block.
+///
+/// This is the tensor-level producer used by the K-Fock replay path. It keeps the
+/// printed Eq.155 `Lambda0` table fixed and applies the live charge-channel
+/// shell source through [`gxtb_ofx_eq155_charge_scaled_lambda_fields`], preserving
+/// the recovered `get_gons` normalized-output branch for `l > 0`.
+pub fn gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges(
+    structure: &Structure,
+    basis: &BasisSet,
+    shell_charges: ArrayView1<'_, Real>,
+) -> Result<GxtbOfxEq155GetGonsOnecenterTensors> {
+    if shell_charges.len() != basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB SI Eq.155/159 get_gons one-center tensors need {} shell charges, got {}",
+            basis.nsh,
+            shell_charges.len()
+        )));
+    }
+    for (shell, &charge) in shell_charges.iter().enumerate() {
+        if !charge.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB SI Eq.155/159 get_gons shell charge {shell} must be finite, got {charge}"
+            )));
+        }
+    }
+
+    let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
+    let charge_exchange_scale = gxtb_fock_charge_exchange_scaling_by_atom_shell(basis)?;
+    let shape = lambda0.dim();
+    let mut eq155_charge_scaled_lambda = Array3::<Real>::zeros(shape);
+    let mut eq159_negative_charge_derivative_lambda = Array3::<Real>::zeros(shape);
+    let mut eq159_normalized_charge_scaled_lambda = Array3::<Real>::zeros(shape);
+    let mut eq159_normalized_negative_charge_derivative_lambda = Array3::<Real>::zeros(shape);
+
+    for atom in 0..structure.natoms {
+        let shell_start = basis.ish_at[atom];
+        let nlocal = basis.nsh_at[atom];
+        for local_source in 0..nlocal {
+            let source_shell = shell_start + local_source;
+            let angular = gxtb_get_gons_shell_angular_momentum(basis, source_shell)?;
+            let q_shell = shell_charges[source_shell];
+            let kq = charge_exchange_scale[[local_source, atom]];
+            if !kq.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB SI Eq.155/159 get_gons pg_fock_kq({local_source},{atom}) must be finite, got {kq}"
+                )));
+            }
+
+            let mut charge_exchange_column = Array2::<Real>::zeros((nlocal, 1));
+            let mut charge_source_column = Array2::<Real>::zeros((nlocal, 1));
+            let mut lambda0_column = Array2::<Real>::zeros((nlocal, 1));
+            for local_target in 0..nlocal {
+                let fixed_lambda0 = lambda0[[local_target, local_source, atom]];
+                if !fixed_lambda0.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB SI Eq.155 Lambda0({local_target},{local_source},{atom}) must be finite, got {fixed_lambda0}"
+                    )));
+                }
+                charge_exchange_column[[local_target, 0]] = kq;
+                charge_source_column[[local_target, 0]] = q_shell;
+                lambda0_column[[local_target, 0]] = fixed_lambda0;
+            }
+
+            let fields = gxtb_ofx_eq155_charge_scaled_lambda_fields(
+                charge_exchange_column.view(),
+                charge_source_column.view(),
+                lambda0_column.view(),
+                angular,
+                GXTB_MFX_FOCK_EXCHANGE_FRACTION,
+            )?;
+            for local_target in 0..nlocal {
+                eq155_charge_scaled_lambda[[local_target, local_source, atom]] =
+                    fields.eq155_charge_scaled_lambda[[local_target, 0]];
+                eq159_negative_charge_derivative_lambda[[local_target, local_source, atom]] =
+                    fields.eq159_negative_charge_derivative_lambda[[local_target, 0]];
+                if let Some(normalized) = fields.eq159_normalized_charge_scaled_lambda.as_ref() {
+                    eq159_normalized_charge_scaled_lambda[[local_target, local_source, atom]] =
+                        normalized[[local_target, 0]];
+                }
+                if let Some(normalized) = fields
+                    .eq159_normalized_negative_charge_derivative_lambda
+                    .as_ref()
+                {
+                    eq159_normalized_negative_charge_derivative_lambda
+                        [[local_target, local_source, atom]] = normalized[[local_target, 0]];
+                }
+            }
+        }
+    }
+
+    Ok(GxtbOfxEq155GetGonsOnecenterTensors {
+        eq155_charge_scaled_lambda,
+        eq159_negative_charge_derivative_lambda,
+        eq159_normalized_charge_scaled_lambda,
+        eq159_normalized_negative_charge_derivative_lambda,
+    })
+}
+
 /// Write the recovered finite `get_gons` source fields into explicit outputs.
 ///
 /// The x64 worker stores the two unnormalized fields for all angular momenta
@@ -879,4 +991,18 @@ fn validate_gons_output_shape(
         )));
     }
     Ok(())
+}
+
+fn gxtb_get_gons_shell_angular_momentum(basis: &BasisSet, shell: usize) -> Result<usize> {
+    let nao = basis.nao_sh.get(shell).copied().ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB get_gons shell angular momentum requested invalid shell {shell}"
+        ))
+    })?;
+    if nao == 0 || nao % 2 == 0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_gons shell {shell} has invalid AO count {nao} for angular momentum recovery"
+        )));
+    }
+    Ok((nao - 1) / 2)
 }
