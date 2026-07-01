@@ -9,6 +9,7 @@ description = "Shared algebra abstractions for BLAS/LAPACK-style operations"
 [dependencies]
 ndarray = { version = "0.17.2", default-features = false, features = ["std"] }
 nalgebra = { version = "0.33", default-features = false, features = ["std"] }
+num-complex = "0.4"
 
 [features]
 default = []

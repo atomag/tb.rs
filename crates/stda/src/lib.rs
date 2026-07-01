@@ -60,6 +60,7 @@ fn validate_request(structure: &Structure, request: ExcitationRequest) -> Result
         ));
     }
 
+    parameters::validate_complete_parameter_coverage(structure)?;
     let electrons = parameters::total_valence_electrons(structure)?;
     validate_spin_occupation_model(structure, electrons, true)?;
 
@@ -97,6 +98,7 @@ fn validate_response_request(
         ));
     }
 
+    parameters::validate_complete_parameter_coverage(structure)?;
     let electrons = parameters::total_valence_electrons(structure)?;
     validate_spin_occupation_model(structure, electrons, true)?;
 
@@ -162,6 +164,27 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn rejects_elements_without_complete_upstream_parameter_pair() {
+        let structure =
+            Structure::new(vec![Element::Helium], vec![[0.0, 0.0, 0.0].into()]).unwrap();
+
+        let err = validate_request(
+            &structure,
+            ExcitationRequest {
+                method: ExcitationMethod::StdaXtb,
+                nstates: 1,
+                include_transition_vectors: false,
+            },
+        )
+        .unwrap_err();
+
+        assert!(
+            matches!(err, Error::Parameter(ref message) if message.contains("Z=2")),
+            "expected missing complete parameter coverage for helium, got {err:?}"
+        );
     }
 
     #[test]

@@ -87,6 +87,7 @@ mod sygvd;
 mod sygvr;
 mod trsm_blocked;
 mod vector_view;
+mod zheevd;
 
 use crate::{Error, Real, Result};
 use dsygst::{
@@ -94,6 +95,7 @@ use dsygst::{
 };
 use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayViewMut2, Data};
+use num_complex::Complex64;
 use std::cell::RefCell;
 
 /// Internal generalized-eigen solver variants.
@@ -589,6 +591,16 @@ pub fn eigenvalues_eigenvectors(matrix: &Array2<Real>) -> Result<(Array1<Real>, 
     }
 
     symmetric_eigenpairs_upper(matrix)
+}
+
+/// Compute Hermitian eigenvalues and eigenvectors of a complex square matrix.
+///
+/// Returns `(eigenvalues, eigenvectors)` with eigenvectors stored as columns,
+/// matching LAPACK `zheevd` and PySCF/SciPy Hermitian eigensolver convention.
+pub fn complex_hermitian_eigenvalues_eigenvectors(
+    matrix: &Array2<Complex64>,
+) -> Result<(Array1<Real>, Array2<Complex64>)> {
+    zheevd::complex_hermitian_eigenvalues_eigenvectors(matrix)
 }
 
 /// Compute matrix inverse.
@@ -2117,6 +2129,53 @@ pub(crate) mod tests {
                 "eigenvector {j} differs from reference beyond sign"
             );
         }
+    }
+
+    #[test]
+    fn test_complex_hermitian_eigenvalues_eigenvectors_residual_and_orthonormality() {
+        let a = array![
+            [
+                Complex64::new(2.0, 0.0),
+                Complex64::new(0.12, -0.31),
+                Complex64::new(-0.04, 0.08)
+            ],
+            [
+                Complex64::new(0.12, 0.31),
+                Complex64::new(1.7, 0.0),
+                Complex64::new(0.22, -0.17)
+            ],
+            [
+                Complex64::new(-0.04, -0.08),
+                Complex64::new(0.22, 0.17),
+                Complex64::new(2.4, 0.0)
+            ],
+        ];
+
+        let (evals, vecs) = complex_hermitian_eigenvalues_eigenvectors(&a).unwrap();
+
+        for i in 1..evals.len() {
+            assert!(
+                evals[i - 1] <= evals[i],
+                "complex Hermitian eigenvalues should be sorted ascending"
+            );
+        }
+
+        let lambda = Array2::from_diag(&evals.mapv(|value| Complex64::new(value, 0.0)));
+        let residual = a.dot(&vecs) - vecs.dot(&lambda);
+        let residual_norm = residual.iter().map(|z| z.norm_sqr()).sum::<Real>().sqrt();
+        let a_norm = a.iter().map(|z| z.norm_sqr()).sum::<Real>().sqrt();
+        assert!(
+            residual_norm / a_norm.max(1.0) < 1.0e-10,
+            "complex Hermitian residual too large"
+        );
+
+        let vecs_h = vecs.t().mapv(|z| z.conj());
+        let ortho = vecs_h.dot(&vecs) - Array2::<Complex64>::eye(vecs.ncols());
+        let ortho_max = ortho.iter().map(|z| z.norm()).fold(0.0_f64, Real::max);
+        assert!(
+            ortho_max < 1.0e-10,
+            "complex Hermitian eigenvectors are not orthonormal"
+        );
     }
 
     #[test]

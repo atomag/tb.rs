@@ -134,6 +134,38 @@ pub(crate) fn element(params: &StdaParams, z: usize) -> Result<&ElementParams> {
         .ok_or_else(|| Error::Parameter(format!("sTDA-xTB has no parameters for Z={z}")))
 }
 
+pub(crate) fn validate_complete_parameter_coverage(structure: &Structure) -> Result<()> {
+    let vtb = load(ParameterKind::Vtb)?;
+    let xtb = load(ParameterKind::Xtb)?;
+
+    for element in &structure.elements {
+        let z = element.atomic_number() as usize;
+        let has_vtb = vtb
+            .elements
+            .get(z)
+            .and_then(|value| value.as_ref())
+            .is_some();
+        let has_xtb = xtb
+            .elements
+            .get(z)
+            .and_then(|value| value.as_ref())
+            .is_some();
+        if !has_vtb || !has_xtb {
+            let missing = match (has_vtb, has_xtb) {
+                (false, false) => "VTB and XTB",
+                (false, true) => "VTB",
+                (true, false) => "XTB",
+                (true, true) => unreachable!(),
+            };
+            return Err(Error::Parameter(format!(
+                "sTDA-xTB has no complete upstream VTB/XTB parameter pair for Z={z} (missing {missing})"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
 pub(crate) fn valence_electrons(z: usize) -> Result<usize> {
     VALENCE_ELECTRONS
         .get(z)
@@ -464,6 +496,7 @@ const HARDNESS: [Real; 94] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mctc::io::{Element, Structure};
 
     #[test]
     fn parses_diffuse_sp_shells() {
@@ -505,5 +538,49 @@ mod tests {
 
         assert_eq!(pol.shell_type, ShellType::Polarization);
         assert!(pol.exponent > 0.0);
+    }
+
+    #[test]
+    fn embedded_files_cover_xtb4stda_upstream_element_ranges() {
+        let vtb = load(ParameterKind::Vtb).unwrap();
+        let xtb = load(ParameterKind::Xtb).unwrap();
+
+        let vtb_z = present_atomic_numbers(vtb);
+        let xtb_z = present_atomic_numbers(xtb);
+
+        assert_eq!(
+            vtb_z,
+            vec![
+                1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25,
+                26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+                48, 49, 50, 51, 52, 53, 55, 56, 57, 58, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82,
+                83, 84, 85,
+            ]
+        );
+        assert_eq!(
+            xtb_z,
+            vec![
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+                24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+                48, 49, 50, 51, 52, 53, 57, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85,
+            ]
+        );
+    }
+
+    #[test]
+    fn complete_parameter_coverage_accepts_widest_common_upstream_edge() {
+        let structure =
+            Structure::new(vec![Element::Astatine], vec![[0.0, 0.0, 0.0].into()]).unwrap();
+
+        validate_complete_parameter_coverage(&structure).unwrap();
+    }
+
+    fn present_atomic_numbers(params: &StdaParams) -> Vec<usize> {
+        params
+            .elements
+            .iter()
+            .enumerate()
+            .filter_map(|(z, element)| element.as_ref().map(|_| z))
+            .collect()
     }
 }
