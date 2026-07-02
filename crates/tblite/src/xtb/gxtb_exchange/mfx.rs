@@ -951,6 +951,54 @@ pub struct GxtbMfxEq153DenseAssembly {
     pub fock: Array2<Real>,
 }
 
+/// First overlap differential of the SI Eq.153 MFX Fock construction.
+///
+/// This is the gradient-side descriptor producer for the matrix part of the
+/// recovered exchange path.  It keeps `P` and `gamma` fixed and differentiates
+/// the explicit overlap factors in Eq.153, which is the part contracted with
+/// actual AO overlap derivatives in the SI Lagrangian framework.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbMfxEq153FockOverlapDerivative {
+    pub overlap_density_source_derivative: Array2<Real>,
+    pub density_overlap_source_derivative: Array2<Real>,
+    pub overlap_density_overlap_source_derivative: Array2<Real>,
+    pub mu_kappa_term_derivative: Array2<Real>,
+    pub mu_nu_term_derivative: Array2<Real>,
+    pub lambda_kappa_term_derivative: Array2<Real>,
+    pub lambda_nu_term_derivative: Array2<Real>,
+    pub unscaled_sum_derivative: Array2<Real>,
+    pub fock_derivative: Array2<Real>,
+}
+
+/// First differential of SI Eq.153 with respect to the range-separated kernel `gamma`.
+///
+/// This is the `d gamma / dR` side of the coordinate-gradient descriptor.  It is
+/// separate from [`GxtbMfxEq153FockOverlapDerivative`] because the paper's Eq.23/24
+/// Lagrangian assembly contracts every explicit coordinate dependency at fixed
+/// MO coefficients, and `gamma(R)` is not an overlap derivative.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbMfxEq153FockGammaDerivative {
+    pub mu_kappa_term_derivative: Array2<Real>,
+    pub mu_nu_term_derivative: Array2<Real>,
+    pub lambda_kappa_term_derivative: Array2<Real>,
+    pub lambda_nu_term_derivative: Array2<Real>,
+    pub unscaled_sum_derivative: Array2<Real>,
+    pub fock_derivative: Array2<Real>,
+}
+
+/// Combined coordinate-direction differential of SI Eq.153.
+///
+/// The q-vSZP contraction/breathing contribution enters through `dS`; the
+/// range-separated kernel contribution enters through `d gamma`.  Keeping both
+/// fields explicit prevents a passing `dS` test from hiding an unrecovered
+/// kernel descriptor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbMfxEq153FockCoordinateDerivative {
+    pub overlap_derivative: GxtbMfxEq153FockOverlapDerivative,
+    pub gamma_derivative: GxtbMfxEq153FockGammaDerivative,
+    pub fock_derivative: Array2<Real>,
+}
+
 /// Static paper-to-code map for SI Eq. 153 terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GxtbMfxEq153DenseAssemblyTermMapping {
@@ -1092,6 +1140,167 @@ pub fn mfx_fock_matrix_compact(
     gamma: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
     Ok(mfx_fock_matrix_eq153_assembly(overlap, density, gamma)?.fock)
+}
+
+/// Differentiate the SI Eq.153 MFX Fock matrix with respect to `dS`.
+///
+/// With fixed density `P` and fixed kernel `gamma`,
+///
+/// `dF = -1/8 * (dA + dB + dC + dD)`,
+///
+/// where Eq.153 has
+/// `A=(gamma o (S*P))*S`, `B=gamma o (S*P*S)`,
+/// `C=S*(gamma o P)*S`, and `D=S*((P*S) o gamma)`.
+pub fn mfx_fock_matrix_eq153_overlap_derivative(
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+    gamma: ArrayView2<'_, Real>,
+    overlap_derivative: ArrayView2<'_, Real>,
+) -> Result<GxtbMfxEq153FockOverlapDerivative> {
+    validate_square_same_shape("MFX overlap derivative", overlap, density, gamma)?;
+    if overlap_derivative.dim() != overlap.dim() {
+        return Err(Error::InvalidInput(format!(
+            "MFX Eq.153 overlap derivative shape {:?} does not match overlap shape {:?}",
+            overlap_derivative.dim(),
+            overlap.dim()
+        )));
+    }
+    for ((row, col), &value) in overlap_derivative.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "MFX Eq.153 overlap derivative ({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    let overlap_density_source = overlap.dot(&density);
+    let density_overlap_source = density.dot(&overlap);
+    let overlap_density_source_derivative = overlap_derivative.dot(&density);
+    let density_overlap_source_derivative = density.dot(&overlap_derivative);
+    let overlap_density_overlap_source_derivative =
+        overlap_density_source_derivative.dot(&overlap)
+            + overlap_density_source.dot(&overlap_derivative);
+
+    let mu_kappa_term_derivative =
+        hadamard(gamma, overlap_density_source_derivative.view()).dot(&overlap)
+            + hadamard(gamma, overlap_density_source.view()).dot(&overlap_derivative);
+    let mu_nu_term_derivative =
+        hadamard(gamma, overlap_density_overlap_source_derivative.view());
+    let gamma_density = hadamard(gamma, density);
+    let lambda_kappa_term_derivative =
+        overlap_derivative.dot(&gamma_density).dot(&overlap)
+            + overlap.dot(&gamma_density).dot(&overlap_derivative);
+    let lambda_nu_term_derivative =
+        overlap_derivative.dot(&hadamard(density_overlap_source.view(), gamma))
+            + overlap.dot(&hadamard(density_overlap_source_derivative.view(), gamma));
+
+    let unscaled_sum_derivative = &mu_kappa_term_derivative
+        + &mu_nu_term_derivative
+        + &lambda_kappa_term_derivative
+        + &lambda_nu_term_derivative;
+    let fock_derivative = unscaled_sum_derivative.mapv(|value| -0.125 * value);
+
+    Ok(GxtbMfxEq153FockOverlapDerivative {
+        overlap_density_source_derivative,
+        density_overlap_source_derivative,
+        overlap_density_overlap_source_derivative,
+        mu_kappa_term_derivative,
+        mu_nu_term_derivative,
+        lambda_kappa_term_derivative,
+        lambda_nu_term_derivative,
+        unscaled_sum_derivative,
+        fock_derivative,
+    })
+}
+
+/// Differentiate the SI Eq.153 MFX Fock matrix with respect to `d gamma`.
+///
+/// With fixed density `P` and fixed overlap `S`, the four Eq.153 products give
+///
+/// `dF = -1/8 * ([dγ o (S*P)]*S + dγ o (S*P*S) + S*(dγ o P)*S
+///              + S*((P*S) o dγ))`.
+pub fn mfx_fock_matrix_eq153_gamma_derivative(
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+    gamma: ArrayView2<'_, Real>,
+    gamma_derivative: ArrayView2<'_, Real>,
+) -> Result<GxtbMfxEq153FockGammaDerivative> {
+    validate_square_same_shape("MFX gamma derivative", overlap, density, gamma)?;
+    if gamma_derivative.dim() != gamma.dim() {
+        return Err(Error::InvalidInput(format!(
+            "MFX Eq.153 gamma derivative shape {:?} does not match gamma shape {:?}",
+            gamma_derivative.dim(),
+            gamma.dim()
+        )));
+    }
+    for ((row, col), &value) in gamma_derivative.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "MFX Eq.153 gamma derivative ({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    let overlap_density_source = overlap.dot(&density);
+    let density_overlap_source = density.dot(&overlap);
+    let overlap_density_overlap_source = overlap_density_source.dot(&overlap);
+
+    let mu_kappa_term_derivative =
+        hadamard(gamma_derivative, overlap_density_source.view()).dot(&overlap);
+    let mu_nu_term_derivative =
+        hadamard(gamma_derivative, overlap_density_overlap_source.view());
+    let lambda_kappa_term_derivative =
+        overlap.dot(&hadamard(gamma_derivative, density)).dot(&overlap);
+    let lambda_nu_term_derivative =
+        overlap.dot(&hadamard(density_overlap_source.view(), gamma_derivative));
+
+    let unscaled_sum_derivative = &mu_kappa_term_derivative
+        + &mu_nu_term_derivative
+        + &lambda_kappa_term_derivative
+        + &lambda_nu_term_derivative;
+    let fock_derivative = unscaled_sum_derivative.mapv(|value| -0.125 * value);
+
+    Ok(GxtbMfxEq153FockGammaDerivative {
+        mu_kappa_term_derivative,
+        mu_nu_term_derivative,
+        lambda_kappa_term_derivative,
+        lambda_nu_term_derivative,
+        unscaled_sum_derivative,
+        fock_derivative,
+    })
+}
+
+/// Differentiate SI Eq.153 along a full coordinate descriptor direction.
+///
+/// `overlap_derivative` includes direct AO-overlap motion plus the q-vSZP
+/// contraction contribution. `gamma_derivative` is the coordinate derivative of
+/// the screened range-separated kernel from SI Eq.149.
+pub fn mfx_fock_matrix_eq153_coordinate_derivative(
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+    gamma: ArrayView2<'_, Real>,
+    overlap_derivative: ArrayView2<'_, Real>,
+    gamma_derivative: ArrayView2<'_, Real>,
+) -> Result<GxtbMfxEq153FockCoordinateDerivative> {
+    let overlap_part = mfx_fock_matrix_eq153_overlap_derivative(
+        overlap,
+        density,
+        gamma,
+        overlap_derivative,
+    )?;
+    let gamma_part = mfx_fock_matrix_eq153_gamma_derivative(
+        overlap,
+        density,
+        gamma,
+        gamma_derivative,
+    )?;
+    let fock_derivative = &overlap_part.fock_derivative + &gamma_part.fock_derivative;
+
+    Ok(GxtbMfxEq153FockCoordinateDerivative {
+        overlap_derivative: overlap_part,
+        gamma_derivative: gamma_part,
+        fock_derivative,
+    })
 }
 
 /// Evaluate `1/2 Tr(F_MFX o P)` from SI Eq. 152.

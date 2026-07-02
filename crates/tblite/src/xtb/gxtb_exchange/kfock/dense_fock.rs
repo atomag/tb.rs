@@ -15,6 +15,7 @@ pub struct GxtbKfockDenseFock {
 enum GxtbKfockOnecenterShellTensorSource {
     Fixed,
     Eq155ChargeScaledLiveShellCharges,
+    Eq156DualDensityChargeSourceWindow,
 }
 
 /// Spin-resolved AO-cache output from the dense K-Fock path.
@@ -96,6 +97,48 @@ pub fn gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges(
     Ok(tensors.eq155_charge_scaled_lambda)
 }
 
+/// Build the recovered SI Eq.155/159 one-center source tensor from an Eq.156 source window.
+///
+/// This is the paper-led replacement for scalar shell-charge compatibility lowering.  It
+/// constructs the Eq.156 dual density from the AO density and overlap, projects
+/// it onto all atom-local target/source shell pairs, and then feeds that
+/// target-shell-resolved window into the recovered `get_gons` Eq.155/159
+/// producer.
+pub fn gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+) -> Result<Array3<Real>> {
+    let source_window = gxtb_ofx_eq156_dual_density_charge_source_window(basis, overlap, density)?;
+    let tensors = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+        structure,
+        basis,
+        source_window
+            .get_gons_shell_pair_charge_source_window
+            .view(),
+    )?;
+    Ok(tensors.eq155_charge_scaled_lambda)
+}
+
+/// Build the recovered Eq.155/159 tensors and keep the Eq.156 producer diagnostics visible.
+pub fn gxtb_kfock_eq156_get_gons_source_window_and_onecenter_tensor(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+) -> Result<(GxtbOfxEq156DualDensityChargeSourceWindow, Array3<Real>)> {
+    let source_window = gxtb_ofx_eq156_dual_density_charge_source_window(basis, overlap, density)?;
+    let tensors = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+        structure,
+        basis,
+        source_window
+            .get_gons_shell_pair_charge_source_window
+            .view(),
+    )?;
+    Ok((source_window, tensors.eq155_charge_scaled_lambda))
+}
+
 impl GxtbKfockDenseFock {
     pub fn from_onecenter_shell_tensor(onecenter_shell_tensor: Array3<Real>) -> Result<Self> {
         let shape = onecenter_shell_tensor.dim();
@@ -145,6 +188,22 @@ impl GxtbKfockDenseFock {
         let mut runtime = Self::from_gxtb_tables(structure, basis)?;
         runtime.onecenter_shell_tensor_source =
             GxtbKfockOnecenterShellTensorSource::Eq155ChargeScaledLiveShellCharges;
+        Ok(runtime)
+    }
+
+    /// Build a replay runtime whose one-center source is regenerated from SI Eq.156.
+    ///
+    /// The table tensor is kept only as a shape/default placeholder.  During
+    /// each density-channel replay, the runtime constructs `P_tilde = 0.5(PS+SP)`,
+    /// projects it to the all-shell target/source `get_gons` window, and then
+    /// applies the Eq.155/159 charge scaling.
+    pub fn from_gxtb_tables_with_eq156_dual_density_charge_source(
+        structure: &Structure,
+        basis: &BasisSet,
+    ) -> Result<Self> {
+        let mut runtime = Self::from_gxtb_tables(structure, basis)?;
+        runtime.onecenter_shell_tensor_source =
+            GxtbKfockOnecenterShellTensorSource::Eq156DualDensityChargeSourceWindow;
         Ok(runtime)
     }
 
@@ -306,13 +365,30 @@ impl GxtbKfockDenseFock {
                 density.clone(),
                 overlap.clone(),
             )?;
+        let dynamic_onecenter_shell_tensor =
+            if self.onecenter_shell_tensor_source
+                == GxtbKfockOnecenterShellTensorSource::Eq156DualDensityChargeSourceWindow
+            {
+                Some(gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+                    structure,
+                    basis,
+                    overlap.clone(),
+                    density.clone(),
+                )?)
+            } else {
+                None
+            };
+        let onecenter_shell_tensor = dynamic_onecenter_shell_tensor
+            .as_ref()
+            .map(|tensor| tensor.view())
+            .unwrap_or_else(|| self.onecenter_shell_tensor.view());
         let source_stage = gxtb_kfock_stage_density_overlap_s_onecenter(
             density,
             overlap,
             Array2::<Real>::zeros((nao, nao)).view(),
             1,
             basis,
-            self.onecenter_shell_tensor.view(),
+            onecenter_shell_tensor,
         )?;
         let source_producer_source_family =
             gxtb_kfock_general_source_producer_source_family(basis, density, overlap)?;
@@ -387,6 +463,101 @@ pub fn gxtb_kfock_ao_cache_from_onecenter_tensor(
     let runtime =
         GxtbKfockDenseFock::from_onecenter_shell_tensor(onecenter_shell_tensor.to_owned())?;
     runtime.fock_matrix_for_density(structure, basis, overlap, density)
+}
+
+/// Replay the recovered dense `get_kfock` AO cache using the SI Eq.156 producer.
+///
+/// D4/revD4 is not part of this electronic cache replay.  The returned matrix is
+/// the finite K-Fock AO cache generated by Eq.156 -> Eq.155/159 -> recovered
+/// dense `get_kfock` staging for one density channel.
+pub fn gxtb_kfock_ao_cache_from_eq156_dual_density_charge_source(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    let runtime =
+        GxtbKfockDenseFock::from_gxtb_tables_with_eq156_dual_density_charge_source(
+            structure,
+            basis,
+        )?;
+    runtime.fock_matrix_for_density(structure, basis, overlap, density)
+}
+
+/// Replay the recovered dense `get_kfock` AO cache for unrestricted α/β densities.
+///
+/// The one-center source tensor is built independently from the α and β
+/// SI Eq.156 dual-density windows.  This is the open-shell counterpart of
+/// [`gxtb_kfock_ao_cache_from_eq156_dual_density_charge_source`] and keeps the
+/// same-spin exchange channels separated until the caller combines final Fock
+/// blocks.
+pub fn gxtb_kfock_spin_resolved_ao_cache_from_eq156_dual_density_charge_source(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    alpha_density: ArrayView2<'_, Real>,
+    beta_density: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockSpinResolvedAoCache> {
+    let parameter_table =
+        gxtb_kfock_parameter_table_from_ao_gamma(basis, Array2::<Real>::ones(overlap.dim()).view())?;
+    gxtb_kfock_spin_resolved_ao_cache_from_eq156_dual_density_charge_source_and_parameter_table(
+        structure,
+        basis,
+        overlap,
+        alpha_density,
+        beta_density,
+        parameter_table,
+    )
+}
+
+/// Replay unrestricted α/β Eq.156 K-Fock with an explicit shell-pair parameter table.
+pub fn gxtb_kfock_spin_resolved_ao_cache_from_eq156_dual_density_charge_source_and_parameter_table(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    alpha_density: ArrayView2<'_, Real>,
+    beta_density: ArrayView2<'_, Real>,
+    parameter_table: GxtbParameterTable,
+) -> Result<GxtbKfockSpinResolvedAoCache> {
+    if alpha_density.dim() != beta_density.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB unrestricted Eq.156 get_kfock alpha/beta density shapes differ: {:?} vs {:?}",
+            alpha_density.dim(),
+            beta_density.dim()
+        )));
+    }
+
+    let alpha_onecenter = gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+        structure,
+        basis,
+        overlap,
+        alpha_density,
+    )?;
+    let beta_onecenter = gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+        structure,
+        basis,
+        overlap,
+        beta_density,
+    )?;
+
+    let alpha = gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table(
+        structure,
+        basis,
+        overlap,
+        alpha_density,
+        alpha_onecenter,
+        parameter_table.clone(),
+    )?;
+    let beta = gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table(
+        structure,
+        basis,
+        overlap,
+        beta_density,
+        beta_onecenter,
+        parameter_table,
+    )?;
+
+    Ok(GxtbKfockSpinResolvedAoCache { alpha, beta })
 }
 
 impl DenseFockContribution for GxtbKfockDenseFock {
