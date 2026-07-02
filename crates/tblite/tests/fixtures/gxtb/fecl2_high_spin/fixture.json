@@ -1,0 +1,172 @@
+{
+  "binary": {
+    "path": "xtb-6.7.1-gxtb-140526-linux-x86_64/bin/xtb",
+    "version": "6.7.1 (26dd68d)"
+  },
+  "input": {
+    "charge": 0,
+    "coordinate_unit": "angstrom",
+    "sha256": "2702feba40dc7e3c2e85ae2bc07a9f6e2d9f8c6bbbfe3281e522966cb0403630",
+    "unpaired": 4,
+    "xyz_file": "fecl2.xyz"
+  },
+  "method": "gxtb",
+  "name": "fecl2_high_spin",
+  "notes": [
+    "Neutral high-spin FeCl2 released-binary fixture uses --uhf 4 to cover unrestricted alpha/beta transition-metal spin descriptors and d-shell magnetization."
+  ],
+  "paper_shell_classes": [
+    "s-d",
+    "p-d",
+    "d-d'"
+  ],
+  "runs": [
+    {
+      "arguments": [
+        "--gxtb",
+        "--sp",
+        "--json",
+        "--pop",
+        "--wbo",
+        "--chrg",
+        "0",
+        "--uhf",
+        "4",
+        "fecl2.xyz"
+      ],
+      "artifacts": [
+        {
+          "bytes": 14810,
+          "path": "reference/stdout.txt",
+          "sha256": "4788494449174ac545e054caf1c3d0a389cf7f91b07b08d70bb5bf5a4a8bf750"
+        },
+        {
+          "bytes": 26,
+          "path": "reference/stderr.txt",
+          "sha256": "db41edc1c74dad5a3527d5c6e4a48bfce3c2cabc0f0ad20acb5e420ad2a68ea9"
+        },
+        {
+          "bytes": 45,
+          "path": "reference/charges",
+          "sha256": "21417caa990a951cad2e00bfa3e1c973143e4b7815ec328743f0f05356335f2d"
+        },
+        {
+          "bytes": 88,
+          "path": "reference/wbo",
+          "sha256": "22fc0e11ac0423b3830f9f1f78d2ba8cf232440f843c81453583b220aea6484c"
+        },
+        {
+          "bytes": 12328,
+          "path": "reference/xtbrestart",
+          "sha256": "f442a2cae5aa050d6468a810f8ffb15dd9f1847dbb26cf66014d489a0598ac44"
+        },
+        {
+          "bytes": 347,
+          "path": "reference/xtbtopo.mol",
+          "sha256": "db705f5d9bdec5059e5bc555e54be36da45aa41e9d338ddf3dc7232ffedafaaa"
+        }
+      ],
+      "expected_failure": false,
+      "name": "reference",
+      "parsed": {
+        "core_increment_energy_hartree": -2170.2571504898,
+        "dispersion_energy_hartree": -5.6972220202097e-06,
+        "electronic_energy_hartree": -13.848307541824,
+        "gradient_norm_hartree_per_bohr": 0.026440109838,
+        "homo_lumo_gap_ev": 10.655096975209,
+        "mulliken_charges": [
+          0.81745676,
+          -0.40872838,
+          -0.40872838
+        ],
+        "scf_cycles": 27,
+        "shell_magnetizations": [
+          {
+            "atom": 1,
+            "atomic_number": 26,
+            "magnetization": 3.81245,
+            "shell_magnetizations": [
+              -0.080986,
+              -0.012551,
+              3.905988
+            ],
+            "symbol": "Fe"
+          },
+          {
+            "atom": 2,
+            "atomic_number": 17,
+            "magnetization": 0.093775,
+            "shell_magnetizations": [
+              0.000945,
+              0.096767,
+              -0.003937
+            ],
+            "symbol": "Cl"
+          },
+          {
+            "atom": 3,
+            "atomic_number": 17,
+            "magnetization": 0.093775,
+            "shell_magnetizations": [
+              0.000945,
+              0.096767,
+              -0.003937
+            ],
+            "symbol": "Cl"
+          }
+        ],
+        "shell_populations": [
+          {
+            "atom": 1,
+            "atomic_number": 26,
+            "charge": 0.817457,
+            "shell_populations": [
+              0.670641,
+              0.479612,
+              6.03229
+            ],
+            "symbol": "Fe"
+          },
+          {
+            "atom": 2,
+            "atomic_number": 17,
+            "charge": -0.408728,
+            "shell_populations": [
+              1.960296,
+              5.440273,
+              0.00816
+            ],
+            "symbol": "Cl"
+          },
+          {
+            "atom": 3,
+            "atomic_number": 17,
+            "charge": -0.408728,
+            "shell_populations": [
+              1.960296,
+              5.440273,
+              0.00816
+            ],
+            "symbol": "Cl"
+          }
+        ],
+        "total_energy_hartree": -2184.1054637288,
+        "wbo": [
+          {
+            "atom_i": 1,
+            "atom_j": 2,
+            "value": 0.967006548556832
+          },
+          {
+            "atom_i": 1,
+            "atom_j": 3,
+            "value": 0.967006548556838
+          }
+        ]
+      },
+      "return_code": 0,
+      "signal": null
+    }
+  ],
+  "schema_version": 1
+}

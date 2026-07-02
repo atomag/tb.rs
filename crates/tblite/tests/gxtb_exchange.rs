@@ -14,8 +14,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_bocorr_damping_matrix_from_tables, gxtb_bocorr_damping_matrix_periodic_images,
     gxtb_bocorr_damping_matrix_periodic_images_from_tables,
     gxtb_bocorr_pair_radius_from_atom_parameters, gxtb_bocorr_pair_strength_from_atom_parameters,
-    gxtb_bocorr_periodic_kmatrix_binary, gxtb_exchange_fock_source_spans,
-    gxtb_exchange_source_generator_from_gxtb_tables,
+    gxtb_bocorr_periodic_kmatrix_binary, gxtb_eq155_released_binary_shell_class_fixture_panel,
+    gxtb_exchange_fock_source_spans, gxtb_exchange_source_generator_from_gxtb_tables,
     gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_offdiagonal_scaling_by_atom_shell,
     gxtb_fock_onecenter_exchange_tensor_from_tables,
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
@@ -110,8 +110,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_shell_scale_arg4_roles, gxtb_get_kfock_shell_scale_arg4_view,
     gxtb_get_kfock_source_setup_events, gxtb_get_kfock_working_ao_fock_delta_contract,
     gxtb_get_onsite_kmatrix_get_gons_call_contract, gxtb_kfock_alias_inputs_from_descriptors,
+    gxtb_kfock_ao_cache_from_eq156_dual_density_charge_source,
     gxtb_kfock_ao_cache_from_onecenter_tensor,
     gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table,
+    gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density,
     gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges,
     gxtb_kfock_cluster1_bo_from_density_overlap,
     gxtb_kfock_cluster1_bo_then_onsite_from_density_overlap,
@@ -123,8 +125,11 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_kfock_dense_handoff_fold3_post_sym, gxtb_kfock_dense_handoff_fold3_product_sym,
     gxtb_kfock_dense_handoff_stage_product_sym, gxtb_kfock_dense_handoff_stage_sym,
     gxtb_kfock_dense_handoff_sym, gxtb_kfock_dense_loop_entry_global_source_producer_sym,
-    gxtb_kfock_dense_loop_entry_stage, gxtb_kfock_eq153_eq159_source_producer_source_family,
-    gxtb_kfock_eq153_gamma_density_product_source_from_ao_gamma, gxtb_kfock_fold3,
+    gxtb_kfock_dense_loop_entry_stage, gxtb_kfock_descriptor_producer_tracklist,
+    gxtb_kfock_descriptor_producer_unresolved_tracklist,
+    gxtb_kfock_eq153_eq159_source_producer_source_family,
+    gxtb_kfock_eq153_gamma_density_product_source_from_ao_gamma,
+    gxtb_kfock_eq156_get_gons_source_window_and_onecenter_tensor, gxtb_kfock_fold3,
     gxtb_kfock_fold3_caches, gxtb_kfock_fold3_complete, gxtb_kfock_fold3_density_overlap_factor,
     gxtb_kfock_fold3_density_overlap_s, gxtb_kfock_fold3_density_overlap_s_callsite,
     gxtb_kfock_fold3_density_overlap_s_complete, gxtb_kfock_fold3_matrices,
@@ -165,6 +170,7 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_kfock_rewrite_ao_fock_density_overlap_factor,
     gxtb_kfock_rewrite_ao_fock_density_overlap_s, gxtb_kfock_rewrite_ao_fock_matrices,
     gxtb_kfock_shell_sources_from_density_overlap,
+    gxtb_kfock_spin_resolved_ao_cache_from_eq156_dual_density_charge_source_and_parameter_table,
     gxtb_kfock_spin_resolved_ao_cache_from_onecenter_tensor_and_parameter_table,
     gxtb_kfock_stage_density_overlap, gxtb_kfock_stage_density_overlap_factor,
     gxtb_kfock_stage_density_overlap_s, gxtb_kfock_stage_density_overlap_s_onecenter,
@@ -178,28 +184,46 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_new_exchange_fock_atom_pair_field_fill_contracts,
     gxtb_ofx_eq155_charge_scaled_lambda_fields,
+    gxtb_ofx_eq155_eq159_onecenter_tensor_from_direct_s_row_and_symv_samples,
+    gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_and_lambda0_derivatives,
+    gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_window_derivative,
+    gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window,
     gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges,
+    gxtb_ofx_eq155_get_gons_spin_resolved_onecenter_tensors_from_charge_source_windows,
+    gxtb_ofx_eq156_dual_density_charge_source_window,
+    gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative,
+    gxtb_ofx_eq156_eq155_complete_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets,
+    gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets,
+    gxtb_ofx_eq156_eq155_onecenter_tensor_from_onsite_fx_symv_samples,
+    gxtb_ofx_eq156_spin_resolved_dual_density_charge_source_windows,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
     gxtb_onsite_fx_tensor_hadamard_add, gxtb_onsite_fx_tensor_symv, gxtb_onsite_ri_hadamard_add,
-    gxtb_onsite_ri_tensor_hadamard_add, gxtb_shell_hadamard_add, gxtb_source_field_daxpy,
-    gxtb_source_field_dgemm, gxtb_source_field_dsymm, gxtb_source_field_elementwise_product,
-    gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy, mfx_average,
-    mfx_energy_from_fock, mfx_fock_matrix_compact, mfx_fock_matrix_eq153_assembly,
-    mfx_screened_gamma, ofx_dual_density, ofx_energy_from_dual_density, ofx_fock_from_dual_density,
-    ofx_fock_matrix_eq159_assembly, GxtbExchangeFockSourceRoutine, GxtbExchangeTermWeights,
-    GxtbGetGonsOutputViewsMut, GxtbKfockAtomHadamardTerm,
-    GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput, GxtbKfockCluster1ScaleFields,
-    GxtbKfockDenseFock, GxtbKfockGlobalSourceProducerPlane, GxtbKfockHadamardAliasInputs,
-    GxtbKfockHadamardCluster, GxtbKfockHadamardCluster2SourceDescriptorInput,
-    GxtbKfockHadamardCluster3SourceDescriptorInput, GxtbKfockHadamardClusterKind,
-    GxtbKfockHadamardClusterScaleSet, GxtbKfockHadamardCompleteSourceInputs,
-    GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp, GxtbKfockHadamardScaleInputs,
-    GxtbKfockHadamardScaleViews, GxtbKfockLine3297ScatterIndexInput, GxtbKfockOnsiteFxInputVectors,
-    GxtbKfockOnsiteFxSourceVectors, GxtbKfockOnsiteFxSymvTensorDescriptorKind,
-    GxtbKfockOutlinedWorkerAccumulatorResult, GxtbKfockOutlinedWorkerCurrentSourceMatrixInput,
-    GxtbKfockOutlinedWorkerCurrentSourceViewCache, GxtbKfockOutlinedWorkerExpandedSlot,
-    GxtbKfockOutlinedWorkerFanInSourceViewCache, GxtbKfockOutlinedWorkerHiddenStackRoleKind,
-    GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot, GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
+    gxtb_onsite_ri_tensor_hadamard_add,
+    gxtb_qvszp_overlap_derivative_from_effective_charge_direction,
+    gxtb_released_binary_open_shell_spin_fixture_panel, gxtb_shell_hadamard_add,
+    gxtb_source_field_daxpy, gxtb_source_field_dgemm, gxtb_source_field_dsymm,
+    gxtb_source_field_elementwise_product, gxtb_source_field_onsite_fx_symv_columns,
+    gxtb_source_field_scaled_column_daxpy, mfx_average, mfx_energy_from_fock,
+    mfx_fock_matrix_compact, mfx_fock_matrix_eq153_assembly,
+    mfx_fock_matrix_eq153_coordinate_derivative, mfx_fock_matrix_eq153_gamma_derivative,
+    mfx_fock_matrix_eq153_overlap_derivative, mfx_screened_gamma, ofx_dual_density,
+    ofx_energy_eq155_directional_derivative, ofx_energy_from_dual_density,
+    ofx_fock_from_dual_density, ofx_fock_matrix_eq159_assembly, GxtbEq155OnsiteExchangeShellClass,
+    GxtbExchangeFockSourceRoutine, GxtbExchangeTermWeights, GxtbGetGonsOutputViewsMut,
+    GxtbKfockAtomHadamardTerm, GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput,
+    GxtbKfockCluster1ScaleFields, GxtbKfockDenseFock, GxtbKfockDescriptorProducerComponent,
+    GxtbKfockDescriptorProducerRecoveryStatus, GxtbKfockGlobalSourceProducerPlane,
+    GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster,
+    GxtbKfockHadamardCluster2SourceDescriptorInput, GxtbKfockHadamardCluster3SourceDescriptorInput,
+    GxtbKfockHadamardClusterKind, GxtbKfockHadamardClusterScaleSet,
+    GxtbKfockHadamardCompleteSourceInputs, GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp,
+    GxtbKfockHadamardScaleInputs, GxtbKfockHadamardScaleViews, GxtbKfockLine3297ScatterIndexInput,
+    GxtbKfockOnsiteFxInputVectors, GxtbKfockOnsiteFxSourceVectors,
+    GxtbKfockOnsiteFxSymvTensorDescriptorKind, GxtbKfockOutlinedWorkerAccumulatorResult,
+    GxtbKfockOutlinedWorkerCurrentSourceMatrixInput, GxtbKfockOutlinedWorkerCurrentSourceViewCache,
+    GxtbKfockOutlinedWorkerExpandedSlot, GxtbKfockOutlinedWorkerFanInSourceViewCache,
+    GxtbKfockOutlinedWorkerHiddenStackRoleKind, GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot,
+    GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
     GxtbKfockOutlinedWorkerOffdiagonalSourceViewSlot,
     GxtbKfockOutlinedWorkerOffdiagonalSourceViews, GxtbKfockOutlinedWorkerSameIndexExpandedSlot,
     GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerSameIndexSourceViewSlot,
@@ -217,8 +241,9 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockSourceFactorDescriptorInput, GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
     GxtbKfockThreeClusterDescriptorFoldOutput, GxtbKfockThreeClusterPostWorkerFoldOutput,
     GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
-    GxtbNewExchangeFockAtomPairFieldRole, GxtbOfxDenseFock, GxtbSourceFieldSymmSide,
-    GxtbSourceFieldTranspose, GxtbSourceFieldTriangle, GXTB_KFOCK_HADAMARD_GATE,
+    GxtbNewExchangeFockAtomPairFieldRole, GxtbOfxDenseFock, GxtbOfxEq156Eq155SymvAtomSampleSet,
+    GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GXTB_KFOCK_HADAMARD_GATE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -292,6 +317,34 @@ struct GxtbMfxGetBocorrKmatrixObjectScan {
     width_descriptor_offset: String,
     steepness_scalar_offset: String,
     steepness: Real,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbOnsiteFxSymvCapture {
+    fixture: String,
+    args: Vec<String>,
+    event_count: usize,
+    events: Vec<GxtbOnsiteFxSymvCaptureEvent>,
+    stdout_tail: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbOnsiteFxSymvCaptureEvent {
+    ordinal: usize,
+    entry_addr: String,
+    ret_addr: String,
+    stack1: GxtbOnsiteFxSymvCaptureVector,
+    stack2: GxtbOnsiteFxSymvCaptureVector,
+    stack3: GxtbOnsiteFxSymvCaptureVector,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbOnsiteFxSymvCaptureVector {
+    ptr: String,
+    extent: usize,
+    stride: usize,
+    before: Vec<Real>,
+    after: Vec<Real>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -1199,6 +1252,43 @@ fn synthetic_symmetric_matrix(
     matrix
 }
 
+fn synthetic_shell_constant_gamma_for_basis(basis: &BasisSet) -> Array2<Real> {
+    let mut gamma = Array2::<Real>::zeros((basis.nao(), basis.nao()));
+    for row_shell in 0..basis.nsh {
+        let row_start = basis.iao_sh[row_shell];
+        let row_end = row_start + basis.nao_sh[row_shell];
+        for col_shell in 0..basis.nsh {
+            let col_start = basis.iao_sh[col_shell];
+            let col_end = col_start + basis.nao_sh[col_shell];
+            let value =
+                0.18 + 0.003 * (row_shell as Real + 1.0) + 0.002 * (col_shell as Real + 0.5);
+            for mu in row_start..row_end {
+                for nu in col_start..col_end {
+                    gamma[[mu, nu]] = value;
+                }
+            }
+        }
+    }
+    gamma
+}
+
+fn assert_tensor3_close(
+    actual: ndarray::ArrayView3<'_, Real>,
+    expected: ndarray::ArrayView3<'_, Real>,
+    tolerance: Real,
+    label: &str,
+) {
+    assert_eq!(actual.dim(), expected.dim(), "{label}: dimensions");
+    for ((i, j, k), &value) in actual.indexed_iter() {
+        assert_close(
+            value,
+            expected[[i, j, k]],
+            tolerance,
+            &format!("{label}({i},{j},{k})"),
+        );
+    }
+}
+
 fn synthetic_onecenter_tensor_for_basis(basis: &BasisSet) -> Array3<Real> {
     let max_shells = basis.nsh_at.iter().copied().max().unwrap_or(0);
     let nat = basis.nsh_at.len();
@@ -1213,6 +1303,436 @@ fn synthetic_onecenter_tensor_for_basis(basis: &BasisSet) -> Array3<Real> {
         }
     }
     tensor
+}
+
+fn synthetic_complete_symv_sample_sets_for_basis(
+    basis: &BasisSet,
+    expected_tensor: &Array3<Real>,
+) -> Vec<GxtbOfxEq156Eq155SymvAtomSampleSet> {
+    let mut sample_sets = Vec::<GxtbOfxEq156Eq155SymvAtomSampleSet>::new();
+    for atom in 0..basis.nsh_at.len() {
+        let nlocal = basis.nsh_at[atom];
+        let mut source_samples = Vec::<Array1<Real>>::new();
+        let mut target_samples = Vec::<Array1<Real>>::new();
+
+        for sample in 0..nlocal {
+            let mut source = Array1::<Real>::zeros(basis.nao());
+            let mut target = Array1::<Real>::zeros(basis.nao());
+
+            for local_source in 0..nlocal {
+                let shell = basis.ish_at[atom] + local_source;
+                let nao = basis.nao_sh[shell];
+                let first_ao = basis.iao_sh[shell];
+                let shell_sum = if sample == local_source { 1.0 } else { 0.0 };
+                let ao_value = shell_sum / nao as Real;
+                for ao in first_ao..first_ao + nao {
+                    source[ao] = ao_value;
+                }
+            }
+
+            for local_target in 0..nlocal {
+                let shell = basis.ish_at[atom] + local_target;
+                let nao = basis.nao_sh[shell];
+                let first_ao = basis.iao_sh[shell];
+                let target_mean = expected_tensor[[local_target, sample, atom]];
+                for ao in first_ao..first_ao + nao {
+                    target[ao] = target_mean;
+                }
+            }
+
+            source_samples.push(source);
+            target_samples.push(target);
+        }
+
+        sample_sets.push(GxtbOfxEq156Eq155SymvAtomSampleSet {
+            current_atom: atom,
+            source_samples,
+            target_samples,
+        });
+    }
+    sample_sets
+}
+
+fn structure_from_linear_elements(elements: Vec<Element>) -> Structure {
+    let positions = elements
+        .iter()
+        .enumerate()
+        .map(|(index, _)| Point3::new(2.2 * index as Real, 0.37 * (index % 2) as Real, 0.0))
+        .collect::<Vec<_>>();
+    Structure::new(elements, positions).unwrap()
+}
+
+fn shell_shape_basis_from_angulars(
+    structure: &Structure,
+    angulars_by_atom: &[Vec<usize>],
+) -> BasisSet {
+    assert_eq!(
+        structure.natoms,
+        angulars_by_atom.len(),
+        "one shell-shape row per atom"
+    );
+    let atoms = angulars_by_atom
+        .iter()
+        .enumerate()
+        .map(|(atom, angulars)| {
+            angulars
+                .iter()
+                .enumerate()
+                .map(|(slot, &angular)| Cgto {
+                    angular,
+                    nprim: 1,
+                    exponents: vec![
+                        1.35 - 0.08 * angular as Real + 0.015 * slot as Real + 0.006 * atom as Real,
+                    ],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    BasisSet::from_atom_cgtos(structure, atoms).unwrap()
+}
+
+const GXTB_ONSITE_FX_SYMV_SOURCE_SETUP_RETURNS: [&str; 3] = ["0x1bcf503", "0x1bcf632", "0x1bd05ab"];
+const GXTB_ONSITE_FX_SYMV_FINAL_RETURNS: [&str; 5] = [
+    "0x1bcf503",
+    "0x1bcf632",
+    "0x1bd05ab",
+    "0x1beca06",
+    "0x1becb55",
+];
+
+fn load_onsite_fx_symv_capture(fixture: &str) -> GxtbOnsiteFxSymvCapture {
+    load_json(gxtb_fixture_root(fixture).join("onsite_fx_symv_capture.json"))
+}
+
+fn binary_pcl3_shell_class_basis() -> BasisSet {
+    let structure = structure_from_linear_elements(vec![
+        Element::Phosphorus,
+        Element::Chlorine,
+        Element::Chlorine,
+        Element::Chlorine,
+    ]);
+    shell_shape_basis_from_angulars(
+        &structure,
+        &[vec![0, 1, 2], vec![0, 1, 2], vec![0, 1, 2], vec![0, 1, 2]],
+    )
+}
+
+fn binary_uo2cl2_shell_class_basis() -> BasisSet {
+    let structure = structure_from_linear_elements(vec![
+        Element::Uranium,
+        Element::Oxygen,
+        Element::Oxygen,
+        Element::Chlorine,
+        Element::Chlorine,
+    ]);
+    shell_shape_basis_from_angulars(
+        &structure,
+        &[
+            vec![0, 1, 2, 3],
+            vec![0, 1],
+            vec![0, 1],
+            vec![0, 1, 2],
+            vec![0, 1, 2],
+        ],
+    )
+}
+
+fn binary_fecl2_high_spin_basis() -> BasisSet {
+    let mut structure =
+        structure_from_linear_elements(vec![Element::Iron, Element::Chlorine, Element::Chlorine]);
+    structure.num_unpaired = 4;
+    shell_shape_basis_from_angulars(&structure, &[vec![0, 1, 2], vec![0, 1, 2], vec![0, 1, 2]])
+}
+
+fn final_capture_events_by_return<'a>(
+    capture: &'a GxtbOnsiteFxSymvCapture,
+    returns: &[&str],
+) -> Vec<&'a GxtbOnsiteFxSymvCaptureEvent> {
+    returns
+        .iter()
+        .filter_map(|ret| {
+            capture
+                .events
+                .iter()
+                .filter(|event| event.ret_addr == *ret)
+                .max_by_key(|event| event.ordinal)
+        })
+        .collect::<Vec<_>>()
+}
+
+fn assert_capture_layout(capture: &GxtbOnsiteFxSymvCapture, expected_nao: usize, label: &str) {
+    assert!(
+        !capture.fixture.is_empty(),
+        "{label}: fixture name must be recorded"
+    );
+    assert!(
+        !capture.args.is_empty(),
+        "{label}: released-binary argv must be recorded"
+    );
+    assert_eq!(
+        capture.event_count,
+        capture.events.len(),
+        "{label}: event_count should match event vector length"
+    );
+    assert!(
+        capture.stdout_tail.contains("normal termination of xtb"),
+        "{label}: released binary trace must come from a normally terminated run"
+    );
+    for event in &capture.events {
+        assert_eq!(
+            event.entry_addr, "0x1bd5760",
+            "{label}: onsite_fx_symv .A entry"
+        );
+        assert!(
+            event.stack1.ptr.starts_with("0x")
+                && event.stack2.ptr.starts_with("0x")
+                && event.stack3.ptr.starts_with("0x"),
+            "{label}: all captured descriptors should keep their binary pointer identities"
+        );
+        assert_eq!(
+            event.stack2.before.len(),
+            expected_nao,
+            "{label}: source AO vector length at ordinal {}",
+            event.ordinal
+        );
+        assert_eq!(
+            event.stack3.before.len(),
+            expected_nao,
+            "{label}: target AO vector length at ordinal {}",
+            event.ordinal
+        );
+        assert_eq!(
+            event.stack3.after.len(),
+            expected_nao,
+            "{label}: target-after AO vector length at ordinal {}",
+            event.ordinal
+        );
+        assert_eq!(
+            event.stack2.extent, expected_nao,
+            "{label}: source descriptor extent"
+        );
+        assert_eq!(
+            event.stack3.extent, expected_nao,
+            "{label}: target descriptor extent"
+        );
+        assert_eq!(
+            event.stack2.stride, 8,
+            "{label}: source descriptor stride is real*8"
+        );
+        assert_eq!(
+            event.stack3.stride, 8,
+            "{label}: target descriptor stride is real*8"
+        );
+    }
+}
+
+fn symv_source_and_delta_samples_from_events(
+    events: &[&GxtbOnsiteFxSymvCaptureEvent],
+) -> (Vec<Array1<Real>>, Vec<Array1<Real>>) {
+    let mut sources = Vec::with_capacity(events.len());
+    let mut deltas = Vec::with_capacity(events.len());
+    for event in events {
+        sources.push(Array1::from_vec(event.stack2.before.clone()));
+        let delta = event
+            .stack3
+            .after
+            .iter()
+            .zip(event.stack3.before.iter())
+            .map(|(after, before)| after - before)
+            .collect::<Vec<_>>();
+        deltas.push(Array1::from_vec(delta));
+    }
+    (sources, deltas)
+}
+
+fn complete_symv_sample_sets_from_shared_events(
+    basis: &BasisSet,
+    source_samples: &[Array1<Real>],
+    target_delta_samples: &[Array1<Real>],
+) -> Vec<GxtbOfxEq156Eq155SymvAtomSampleSet> {
+    (0..basis.nsh_at.len())
+        .map(|atom| GxtbOfxEq156Eq155SymvAtomSampleSet {
+            current_atom: atom,
+            source_samples: source_samples.to_vec(),
+            target_samples: target_delta_samples.to_vec(),
+        })
+        .collect::<Vec<_>>()
+}
+
+fn partial_symv_sample_sets_from_shared_events(
+    atoms: &[usize],
+    source_samples: &[Array1<Real>],
+    target_delta_samples: &[Array1<Real>],
+) -> Vec<GxtbOfxEq156Eq155SymvAtomSampleSet> {
+    atoms
+        .iter()
+        .map(|&atom| GxtbOfxEq156Eq155SymvAtomSampleSet {
+            current_atom: atom,
+            source_samples: source_samples.to_vec(),
+            target_samples: target_delta_samples.to_vec(),
+        })
+        .collect::<Vec<_>>()
+}
+
+fn rank4_from_molecular_onecenter_tensor(basis: &BasisSet, tensor: &Array3<Real>) -> Array4<Real> {
+    let max_shells = basis.nsh_at.iter().copied().max().unwrap_or(0);
+    let nat = basis.nsh_at.len();
+    let mut rank4 = Array4::<Real>::zeros((max_shells, max_shells, nat, nat));
+    for atom in 0..nat {
+        for target in 0..basis.nsh_at[atom] {
+            for source in 0..basis.nsh_at[atom] {
+                rank4[[target, source, atom, atom]] = tensor[[target, source, atom]];
+            }
+        }
+    }
+    rank4
+}
+
+fn assert_symv_replays_capture_events(
+    basis: &BasisSet,
+    tensor: &Array3<Real>,
+    events: &[&GxtbOnsiteFxSymvCaptureEvent],
+    tolerance: Real,
+    label: &str,
+) {
+    let rank4 = rank4_from_molecular_onecenter_tensor(basis, tensor);
+    for event in events {
+        let mut predicted = vec![0.0; basis.nao()];
+        gxtb_onsite_fx_tensor_symv(
+            &mut predicted,
+            event.stack2.before.as_slice(),
+            basis,
+            rank4.view(),
+        )
+        .unwrap_or_else(|err| panic!("{label}: replay failed at ordinal {}: {err}", event.ordinal));
+        for (ao, actual) in event
+            .stack3
+            .after
+            .iter()
+            .zip(event.stack3.before.iter())
+            .map(|(after, before)| after - before)
+            .enumerate()
+        {
+            assert_close(
+                predicted[ao],
+                actual,
+                tolerance,
+                &format!("{label}: replay delta ordinal {} AO {ao}", event.ordinal),
+            );
+        }
+    }
+}
+
+fn shell_sums_for_atom(sample: &Array1<Real>, basis: &BasisSet, atom: usize) -> Vec<Real> {
+    (0..basis.nsh_at[atom])
+        .map(|local_shell| {
+            let shell = basis.ish_at[atom] + local_shell;
+            let start = basis.iao_sh[shell];
+            let end = start + basis.nao_sh[shell];
+            sample
+                .iter()
+                .skip(start)
+                .take(end - start)
+                .copied()
+                .sum::<Real>()
+        })
+        .collect::<Vec<_>>()
+}
+
+fn target_shell_means_for_atom(sample: &Array1<Real>, basis: &BasisSet, atom: usize) -> Vec<Real> {
+    (0..basis.nsh_at[atom])
+        .map(|local_shell| {
+            let shell = basis.ish_at[atom] + local_shell;
+            let start = basis.iao_sh[shell];
+            let end = start + basis.nao_sh[shell];
+            sample
+                .iter()
+                .skip(start)
+                .take(end - start)
+                .copied()
+                .sum::<Real>()
+                / (end - start) as Real
+        })
+        .collect::<Vec<_>>()
+}
+
+fn gaussian_rank(mut matrix: Vec<Vec<Real>>, tolerance: Real) -> usize {
+    if matrix.is_empty() {
+        return 0;
+    }
+    let nrows = matrix.len();
+    let ncols = matrix[0].len();
+    let mut rank = 0usize;
+    let mut row = 0usize;
+    for col in 0..ncols {
+        let mut pivot = row;
+        let mut pivot_abs = 0.0;
+        for candidate in row..nrows {
+            let value_abs = matrix[candidate][col].abs();
+            if value_abs > pivot_abs {
+                pivot_abs = value_abs;
+                pivot = candidate;
+            }
+        }
+        if pivot_abs <= tolerance {
+            continue;
+        }
+        matrix.swap(row, pivot);
+        let pivot_value = matrix[row][col];
+        for item in matrix[row].iter_mut().skip(col) {
+            *item /= pivot_value;
+        }
+        for candidate in 0..nrows {
+            if candidate == row {
+                continue;
+            }
+            let factor = matrix[candidate][col];
+            if factor.abs() <= tolerance {
+                continue;
+            }
+            for c in col..ncols {
+                matrix[candidate][c] -= factor * matrix[row][c];
+            }
+        }
+        rank += 1;
+        row += 1;
+        if row == nrows {
+            break;
+        }
+    }
+    rank
+}
+
+fn source_shell_sum_rank_for_atom(
+    source_samples: &[Array1<Real>],
+    basis: &BasisSet,
+    atom: usize,
+) -> usize {
+    let rows = source_samples
+        .iter()
+        .map(|sample| shell_sums_for_atom(sample, basis, atom))
+        .collect::<Vec<_>>();
+    gaussian_rank(rows, 1.0e-10)
+}
+
+fn shell_population_difference_by_atom(
+    lhs: &[Real],
+    rhs: &[Real],
+    basis: &BasisSet,
+    atom: usize,
+) -> Vec<Real> {
+    assert_eq!(lhs.len(), basis.nao(), "lhs alpha/beta descriptor length");
+    assert_eq!(rhs.len(), basis.nao(), "rhs alpha/beta descriptor length");
+    (0..basis.nsh_at[atom])
+        .map(|local_shell| {
+            let shell = basis.ish_at[atom] + local_shell;
+            let start = basis.iao_sh[shell];
+            let end = start + basis.nao_sh[shell];
+            (start..end).map(|ao| lhs[ao] - rhs[ao]).sum::<Real>()
+        })
+        .collect::<Vec<_>>()
 }
 
 fn hadamard_product(lhs: &Array2<Real>, rhs: &Array2<Real>) -> Array2<Real> {
@@ -2405,7 +2925,7 @@ fn kfock_runtime_weighted_energy_matches_spin_pbc_fe3o4_cache_branch() {
     assert!(
         (alpha_cache - beta_cache)
             .iter()
-            .fold(0.0_f64, |acc, value| acc.max(value.abs()))
+            .fold(0.0 as Real, |acc, value| acc.max(value.abs()))
             > 1.0e-10,
         "magnetized Fe3O4 alpha/beta recovered get_kfock caches must remain split"
     );
@@ -2428,6 +2948,467 @@ fn mfx_compact_eq_153_matches_direct_eq_153_contraction() {
             &format!("SI Eq. 153 compact MFX F({mu},{nu})"),
         );
     }
+}
+
+#[test]
+fn mfx_eq153_overlap_gradient_descriptor_matches_central_difference() {
+    let overlap = array![[1.0, 0.18, -0.07], [0.18, 1.0, 0.24], [-0.07, 0.24, 1.0]];
+    let density = array![[0.82, -0.11, 0.07], [-0.11, 0.53, 0.19], [0.07, 0.19, 0.31]];
+    let gamma = array![[0.74, 0.29, 0.21], [0.29, 0.62, 0.34], [0.21, 0.34, 0.58]];
+    let overlap_derivative = array![
+        [0.010, -0.004, 0.002],
+        [-0.004, -0.006, 0.005],
+        [0.002, 0.005, 0.008]
+    ];
+    let epsilon = 1.0e-6;
+
+    let analytic = mfx_fock_matrix_eq153_overlap_derivative(
+        overlap.view(),
+        density.view(),
+        gamma.view(),
+        overlap_derivative.view(),
+    )
+    .expect("build SI Eq.153 overlap derivative descriptor");
+
+    let plus_overlap = &overlap + &(overlap_derivative.mapv(|value| epsilon * value));
+    let minus_overlap = &overlap - &(overlap_derivative.mapv(|value| epsilon * value));
+    let plus = mfx_fock_matrix_compact(plus_overlap.view(), density.view(), gamma.view()).unwrap();
+    let minus =
+        mfx_fock_matrix_compact(minus_overlap.view(), density.view(), gamma.view()).unwrap();
+    let finite_difference = (&plus - &minus).mapv(|value| value / (2.0 * epsilon));
+
+    assert_matrix_close(
+        analytic.fock_derivative.view(),
+        finite_difference.view(),
+        2.0e-9,
+        "SI Eq.153 MFX overlap-gradient descriptor",
+    );
+}
+
+#[test]
+fn mfx_eq153_gamma_gradient_descriptor_matches_central_difference() {
+    let overlap = array![[1.0, 0.18, -0.07], [0.18, 1.0, 0.24], [-0.07, 0.24, 1.0]];
+    let density = array![[0.82, -0.11, 0.07], [-0.11, 0.53, 0.19], [0.07, 0.19, 0.31]];
+    let gamma = array![[0.74, 0.29, 0.21], [0.29, 0.62, 0.34], [0.21, 0.34, 0.58]];
+    let gamma_derivative = array![
+        [0.006, -0.002, 0.003],
+        [-0.002, 0.004, -0.001],
+        [0.003, -0.001, -0.005]
+    ];
+    let epsilon = 1.0e-6;
+
+    let analytic = mfx_fock_matrix_eq153_gamma_derivative(
+        overlap.view(),
+        density.view(),
+        gamma.view(),
+        gamma_derivative.view(),
+    )
+    .expect("build SI Eq.153 gamma derivative descriptor");
+
+    let plus_gamma = &gamma + &(gamma_derivative.mapv(|value| epsilon * value));
+    let minus_gamma = &gamma - &(gamma_derivative.mapv(|value| epsilon * value));
+    let plus = mfx_fock_matrix_compact(overlap.view(), density.view(), plus_gamma.view()).unwrap();
+    let minus =
+        mfx_fock_matrix_compact(overlap.view(), density.view(), minus_gamma.view()).unwrap();
+    let finite_difference = (&plus - &minus).mapv(|value| value / (2.0 * epsilon));
+
+    assert_matrix_close(
+        analytic.fock_derivative.view(),
+        finite_difference.view(),
+        2.0e-9,
+        "SI Eq.153 MFX gamma-gradient descriptor",
+    );
+}
+
+#[test]
+fn qvszp_overlap_derivative_chain_rule_matches_central_difference() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let nao = basis.nao();
+    let nat = structure.natoms;
+    let base_overlap = synthetic_symmetric_matrix(nao, 1.0, 0.004);
+    let mut overlap_effective_charge_jacobians = Array3::<Real>::zeros((nat, nao, nao));
+    for atom in 0..nat {
+        for row in 0..nao {
+            for col in 0..=row {
+                let value = 0.0007 * (atom as Real + 1.0) * (row as Real + col as Real + 2.0)
+                    / (1.0 + (row as Real - col as Real).abs());
+                overlap_effective_charge_jacobians[[atom, row, col]] = value;
+                overlap_effective_charge_jacobians[[atom, col, row]] = value;
+            }
+        }
+    }
+    let effective_charge_derivative = array![0.11, -0.07, 0.05];
+    let epsilon = 1.0e-6;
+
+    let analytic = gxtb_qvszp_overlap_derivative_from_effective_charge_direction(
+        &basis,
+        overlap_effective_charge_jacobians.view(),
+        effective_charge_derivative.view(),
+    )
+    .expect("assemble q-vSZP dS/dq_eff chain-rule descriptor");
+
+    let mut plus_overlap = base_overlap.clone();
+    let mut minus_overlap = base_overlap.clone();
+    for atom in 0..nat {
+        for row in 0..nao {
+            for col in 0..nao {
+                let step = epsilon
+                    * overlap_effective_charge_jacobians[[atom, row, col]]
+                    * effective_charge_derivative[atom];
+                plus_overlap[[row, col]] += step;
+                minus_overlap[[row, col]] -= step;
+            }
+        }
+    }
+    let finite_difference = (&plus_overlap - &minus_overlap).mapv(|value| value / (2.0 * epsilon));
+
+    assert_matrix_close(
+        analytic.overlap_derivative.view(),
+        finite_difference.view(),
+        2.0e-10,
+        "q-vSZP effective-charge overlap derivative descriptor",
+    );
+}
+
+#[test]
+fn ofx_eq155_lambda0_gradient_descriptor_matches_central_difference() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 1.0, 0.004);
+    let density = synthetic_symmetric_matrix(basis.nao(), 0.64, -0.006);
+    let eq156 =
+        gxtb_ofx_eq156_dual_density_charge_source_window(&basis, overlap.view(), density.view())
+            .expect("build SI Eq.156 source window");
+    let lambda0 =
+        gxtb_fock_onecenter_exchange_tensor_from_tables(&structure, &basis).expect("Lambda0 table");
+    let charge_exchange_scale =
+        gxtb_fock_charge_exchange_scaling_by_atom_shell(&basis).expect("kq shell scale");
+    let mut charge_source_window_derivative = Array3::<Real>::zeros(lambda0.dim());
+    let mut lambda0_derivative = Array3::<Real>::zeros(lambda0.dim());
+    for atom in 0..structure.natoms {
+        for local_target in 0..basis.nsh_at[atom] {
+            for local_source in 0..basis.nsh_at[atom] {
+                charge_source_window_derivative[[local_target, local_source, atom]] =
+                    0.002 * (local_target as Real + 1.0) - 0.001 * (local_source as Real + 1.0);
+                lambda0_derivative[[local_target, local_source, atom]] =
+                    0.003 / (1.0 + atom as Real + local_target as Real + local_source as Real);
+            }
+        }
+    }
+    let epsilon = 1.0e-6;
+    let alpha = GxtbMfxKernelParameters::gxtb_2025_defaults().fock_exchange_fraction;
+
+    let analytic =
+        gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_and_lambda0_derivatives(
+            &structure,
+            &basis,
+            eq156.get_gons_shell_pair_charge_source_window.view(),
+            charge_source_window_derivative.view(),
+            lambda0_derivative.view(),
+        )
+        .expect("differentiate SI Eq.155/159 in q and Lambda0");
+
+    let mut finite_difference = Array3::<Real>::zeros(lambda0.dim());
+    for atom in 0..structure.natoms {
+        for local_source in 0..basis.nsh_at[atom] {
+            let kq = charge_exchange_scale[[local_source, atom]];
+            for local_target in 0..basis.nsh_at[atom] {
+                let q = eq156.get_gons_shell_pair_charge_source_window
+                    [[local_target, local_source, atom]];
+                let dq = charge_source_window_derivative[[local_target, local_source, atom]];
+                let lam0 = lambda0[[local_target, local_source, atom]];
+                let dlam0 = lambda0_derivative[[local_target, local_source, atom]];
+                let plus = alpha * (lam0 + epsilon * dlam0) * (1.0 - kq * (q + epsilon * dq));
+                let minus = alpha * (lam0 - epsilon * dlam0) * (1.0 - kq * (q - epsilon * dq));
+                finite_difference[[local_target, local_source, atom]] =
+                    (plus - minus) / (2.0 * epsilon);
+            }
+        }
+    }
+
+    assert_tensor3_close(
+        analytic.eq155_charge_scaled_lambda_derivative.view(),
+        finite_difference.view(),
+        2.0e-10,
+        "SI Eq.155/159 Lambda0 plus charge-source derivative",
+    );
+}
+
+#[test]
+fn ofx_eq156_eq155_overlap_gradient_descriptor_matches_central_difference() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 1.0, 0.004);
+    let density = synthetic_symmetric_matrix(basis.nao(), 0.64, -0.006);
+    let overlap_derivative = synthetic_symmetric_matrix(basis.nao(), 0.015, 0.002);
+    let epsilon = 1.0e-6;
+
+    let analytic_eq156 = gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative(
+        &basis,
+        overlap.view(),
+        density.view(),
+        overlap_derivative.view(),
+    )
+    .expect("differentiate SI Eq.156 overlap descriptor");
+    let analytic_lambda =
+        gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_window_derivative(
+            &structure,
+            &basis,
+            analytic_eq156
+                .get_gons_shell_pair_charge_source_window_derivative
+                .view(),
+        )
+        .expect("differentiate SI Eq.155 Lambda descriptor");
+
+    let plus_overlap = &overlap + &(overlap_derivative.mapv(|value| epsilon * value));
+    let minus_overlap = &overlap - &(overlap_derivative.mapv(|value| epsilon * value));
+    let plus_eq156 = gxtb_ofx_eq156_dual_density_charge_source_window(
+        &basis,
+        plus_overlap.view(),
+        density.view(),
+    )
+    .unwrap();
+    let minus_eq156 = gxtb_ofx_eq156_dual_density_charge_source_window(
+        &basis,
+        minus_overlap.view(),
+        density.view(),
+    )
+    .unwrap();
+    let fd_dual = (&plus_eq156.dual_density - &minus_eq156.dual_density)
+        .mapv(|value| value / (2.0 * epsilon));
+    let fd_window = (&plus_eq156.get_gons_shell_pair_charge_source_window
+        - &minus_eq156.get_gons_shell_pair_charge_source_window)
+        .mapv(|value| value / (2.0 * epsilon));
+    let plus_lambda = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+        &structure,
+        &basis,
+        plus_eq156.get_gons_shell_pair_charge_source_window.view(),
+    )
+    .unwrap();
+    let minus_lambda = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+        &structure,
+        &basis,
+        minus_eq156.get_gons_shell_pair_charge_source_window.view(),
+    )
+    .unwrap();
+    let fd_lambda = (&plus_lambda.eq155_charge_scaled_lambda
+        - &minus_lambda.eq155_charge_scaled_lambda)
+        .mapv(|value| value / (2.0 * epsilon));
+
+    assert_matrix_close(
+        analytic_eq156.dual_density_derivative.view(),
+        fd_dual.view(),
+        2.0e-9,
+        "SI Eq.156 dual-density overlap derivative",
+    );
+    assert_tensor3_close(
+        analytic_eq156
+            .get_gons_shell_pair_charge_source_window_derivative
+            .view(),
+        fd_window.view(),
+        2.0e-9,
+        "SI Eq.156 get_gons source-window overlap derivative",
+    );
+    assert_tensor3_close(
+        analytic_lambda.eq155_charge_scaled_lambda_derivative.view(),
+        fd_lambda.view(),
+        2.0e-9,
+        "SI Eq.155 Lambda overlap derivative through Eq.156",
+    );
+}
+
+#[test]
+fn ofx_eq156_spin_resolved_windows_follow_charge_magnetization_variables() {
+    let structure = cecl3_spin_probe_structure();
+    let basis = cecl3_shell_shape_basis(&structure);
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 1.0, 0.002);
+    let alpha_density = synthetic_symmetric_matrix(basis.nao(), 0.72, 0.004);
+    let beta_density = synthetic_symmetric_matrix(basis.nao(), 0.39, -0.003);
+
+    let spin_windows = gxtb_ofx_eq156_spin_resolved_dual_density_charge_source_windows(
+        &basis,
+        overlap.view(),
+        alpha_density.view(),
+        beta_density.view(),
+    )
+    .expect("build unrestricted SI Eq.156 alpha/beta descriptors");
+
+    let charge_density = &alpha_density + &beta_density;
+    let magnetization_density = &alpha_density - &beta_density;
+    let charge_expected = gxtb_ofx_eq156_dual_density_charge_source_window(
+        &basis,
+        overlap.view(),
+        charge_density.view(),
+    )
+    .unwrap();
+    let magnetization_expected = gxtb_ofx_eq156_dual_density_charge_source_window(
+        &basis,
+        overlap.view(),
+        magnetization_density.view(),
+    )
+    .unwrap();
+
+    assert_matrix_close(
+        spin_windows.charge.dual_density.view(),
+        charge_expected.dual_density.view(),
+        1.0e-12,
+        "SI Eq.119 charge dual-density descriptor",
+    );
+    assert_tensor3_close(
+        spin_windows
+            .magnetization
+            .get_gons_shell_pair_charge_source_window
+            .view(),
+        magnetization_expected
+            .get_gons_shell_pair_charge_source_window
+            .view(),
+        1.0e-12,
+        "SI Eq.119 shell-pair magnetization descriptor",
+    );
+    assert!(
+        (&spin_windows.alpha.dual_density - &spin_windows.beta.dual_density)
+            .iter()
+            .fold(0.0 as Real, |acc, value| acc.max(value.abs()))
+            > 1.0e-8,
+        "unrestricted Eq.156 alpha and beta descriptors should remain distinct"
+    );
+}
+
+#[test]
+fn get_gons_eq155_spin_resolved_windows_keep_same_spin_channels_separate() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let shape = gxtb_fock_onecenter_exchange_tensor_from_tables(&structure, &basis)
+        .unwrap()
+        .dim();
+
+    let alpha_source = Array3::from_shape_fn(shape, |(target, source, atom)| {
+        0.05 + 0.013 * target as Real - 0.007 * source as Real + 0.002 * atom as Real
+    });
+    let beta_source = Array3::from_shape_fn(shape, |(target, source, atom)| {
+        -0.02 + 0.004 * target as Real + 0.011 * source as Real - 0.001 * atom as Real
+    });
+
+    let spin = gxtb_ofx_eq155_get_gons_spin_resolved_onecenter_tensors_from_charge_source_windows(
+        &structure,
+        &basis,
+        alpha_source.view(),
+        beta_source.view(),
+    )
+    .expect("build spin-resolved SI Eq.155/159 one-center tensors");
+    let alpha = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+        &structure,
+        &basis,
+        alpha_source.view(),
+    )
+    .unwrap();
+    let beta = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+        &structure,
+        &basis,
+        beta_source.view(),
+    )
+    .unwrap();
+
+    assert_tensor3_close(
+        spin.alpha.eq155_charge_scaled_lambda.view(),
+        alpha.eq155_charge_scaled_lambda.view(),
+        1.0e-14,
+        "spin-resolved alpha Eq.155 live tensor",
+    );
+    assert_tensor3_close(
+        spin.beta.eq155_charge_scaled_lambda.view(),
+        beta.eq155_charge_scaled_lambda.view(),
+        1.0e-14,
+        "spin-resolved beta Eq.155 live tensor",
+    );
+    assert_tensor3_close(
+        spin.charge_eq155_lambda.view(),
+        (&alpha.eq155_charge_scaled_lambda + &beta.eq155_charge_scaled_lambda).view(),
+        1.0e-14,
+        "SI Eq.119 charge Eq.155 tensor",
+    );
+    assert!(
+        (&spin.alpha.eq155_charge_scaled_lambda - &spin.beta.eq155_charge_scaled_lambda)
+            .iter()
+            .fold(0.0 as Real, |acc, value| acc.max(value.abs()))
+            > 1.0e-10,
+        "alpha/beta Eq.155 tensors should not collapse in an unrestricted descriptor"
+    );
+}
+
+#[test]
+fn kfock_spin_resolved_eq156_replay_matches_channelwise_d4_off_replay() {
+    let structure = cecl3_spin_probe_structure();
+    let basis = cecl3_shell_shape_basis(&structure);
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 1.0, 0.002);
+    let alpha_density = synthetic_symmetric_matrix(basis.nao(), 0.61, 0.003);
+    let beta_density = synthetic_symmetric_matrix(basis.nao(), 0.42, -0.002);
+    let gamma = synthetic_shell_constant_gamma_for_basis(&basis);
+    let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(&basis, gamma.view()).unwrap();
+
+    let spin = gxtb_kfock_spin_resolved_ao_cache_from_eq156_dual_density_charge_source_and_parameter_table(
+        &structure,
+        &basis,
+        overlap.view(),
+        alpha_density.view(),
+        beta_density.view(),
+        parameter_table.clone(),
+    )
+    .expect("replay unrestricted Eq.156 -> Eq.155/159 -> get_kfock cache");
+
+    let alpha_onecenter = gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+        &structure,
+        &basis,
+        overlap.view(),
+        alpha_density.view(),
+    )
+    .unwrap();
+    let beta_onecenter = gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+        &structure,
+        &basis,
+        overlap.view(),
+        beta_density.view(),
+    )
+    .unwrap();
+    let alpha_expected = gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table(
+        &structure,
+        &basis,
+        overlap.view(),
+        alpha_density.view(),
+        alpha_onecenter,
+        parameter_table.clone(),
+    )
+    .unwrap();
+    let beta_expected = gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table(
+        &structure,
+        &basis,
+        overlap.view(),
+        beta_density.view(),
+        beta_onecenter,
+        parameter_table,
+    )
+    .unwrap();
+
+    assert_matrix_close(
+        spin.alpha.view(),
+        alpha_expected.view(),
+        1.0e-12,
+        "unrestricted alpha Eq.156 K-Fock replay",
+    );
+    assert_matrix_close(
+        spin.beta.view(),
+        beta_expected.view(),
+        1.0e-12,
+        "unrestricted beta Eq.156 K-Fock replay",
+    );
+    assert!(
+        (&spin.alpha - &spin.beta)
+            .iter()
+            .fold(0.0 as Real, |acc, value| acc.max(value.abs()))
+            > 1.0e-10,
+        "unrestricted Eq.156 K-Fock replay must keep alpha/beta AO caches split"
+    );
 }
 
 fn current_water_mfx_plus_ofx_fixture_exchange(
@@ -2765,6 +3746,1384 @@ fn get_gons_eq155_onecenter_tensors_recover_live_shell_charge_outputs() {
     assert!(
         tensors.eq159_normalized_charge_scaled_lambda[[0, 1, 0]].abs() > 1.0e-6,
         "p-shell get_gons normalized output must be recovered"
+    );
+}
+
+#[test]
+fn ofx_eq156_dual_density_charge_source_window_matches_binary_water_source_setup() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "binary Eq.156 density");
+    let overlap = matrix_from_rows(&fixture.overlap, "binary Eq.156 overlap");
+
+    let window =
+        gxtb_ofx_eq156_dual_density_charge_source_window(&basis, overlap.view(), density.view())
+            .expect("build paper SI Eq.156 dual-density source window");
+
+    let snapshots = fixture
+        .cache_scan
+        .source_setup_callsite_snapshots
+        .as_deref()
+        .expect("curated water fixture should preserve Eq.156 source setup snapshots");
+    let diagonal_snapshot = snapshots
+        .iter()
+        .find(|snapshot| snapshot.source_line == 1582)
+        .expect("line-1582 Eq.156 diagonal source setup snapshot");
+    let column_sum_snapshot = snapshots
+        .iter()
+        .find(|snapshot| snapshot.source_line == 2505)
+        .expect("line-2505 Eq.156 overlap-weighted column-sum source setup snapshot");
+
+    let expected_density_overlap = matrix_from_rows(
+        diagonal_snapshot
+            .producer_matrix
+            .as_deref()
+            .expect("line-1582 producer should expose P*S"),
+        "line-1582 producer matrix P*S",
+    );
+    let expected_overlap_weighted = matrix_from_rows(
+        column_sum_snapshot
+            .producer_matrix
+            .as_deref()
+            .expect("line-2505 producer should expose (P*S) o S"),
+        "line-2505 producer matrix (P*S) o S",
+    );
+
+    assert_matrix_close(
+        window.density_overlap.view(),
+        expected_density_overlap.view(),
+        5.0e-13,
+        "SI Eq.156 binary producer P*S",
+    );
+    assert_matrix_close(
+        window.overlap_weighted_density_overlap.view(),
+        expected_overlap_weighted.view(),
+        5.0e-13,
+        "SI Eq.156 binary producer (P*S) o S",
+    );
+
+    for (idx, &actual) in window.dual_density_diagonal_source.iter().enumerate() {
+        assert_close(
+            actual,
+            diagonal_snapshot
+                .source_vector_from_producer
+                .as_ref()
+                .unwrap()[idx],
+            5.0e-13,
+            &format!("SI Eq.156 diag(P*S) source vector {idx}"),
+        );
+    }
+    for (idx, &actual) in window.overlap_weighted_column_sum_source.iter().enumerate() {
+        assert_close(
+            actual,
+            column_sum_snapshot
+                .source_vector_from_producer
+                .as_ref()
+                .unwrap()[idx],
+            5.0e-13,
+            &format!("SI Eq.156 column-sum((P*S) o S) source vector {idx}"),
+        );
+    }
+
+    for atom in 0..structure.natoms {
+        let shell_start = basis.ish_at[atom];
+        for local_target in 0..basis.nsh_at[atom] {
+            for local_source in 0..basis.nsh_at[atom] {
+                let target_shell = shell_start + local_target;
+                let source_shell = shell_start + local_source;
+                let target_start = basis.iao_sh[target_shell];
+                let target_end = target_start + basis.nao_sh[target_shell];
+                let source_start = basis.iao_sh[source_shell];
+                let source_end = source_start + basis.nao_sh[source_shell];
+                let mut expected = 0.0;
+                for mu in target_start..target_end {
+                    for nu in source_start..source_end {
+                        expected += window.dual_density[[mu, nu]];
+                    }
+                }
+                expected /= ((target_end - target_start) * (source_end - source_start)) as Real;
+                assert_close(
+                    window.get_gons_shell_pair_charge_source_window
+                        [[local_target, local_source, atom]],
+                    expected,
+                    1.0e-14,
+                    &format!(
+                        "SI Eq.156 shell-pair AO-block projection ({local_target},{local_source},{atom})"
+                    ),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ofx_eq156_dual_density_get_gons_window_covers_spdf_shell_topologies() {
+    let structure = cecl3_spin_probe_structure();
+    let basis = cecl3_shell_shape_basis(&structure);
+    let density = synthetic_symmetric_matrix(basis.nao(), 0.31, 0.0027);
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 0.94, 0.0019);
+
+    let (window, onecenter_tensor) = gxtb_kfock_eq156_get_gons_source_window_and_onecenter_tensor(
+        &structure,
+        &basis,
+        overlap.view(),
+        density.view(),
+    )
+    .expect("build universal Eq.156 -> Eq.155/159 all-shell handoff");
+
+    assert_eq!(
+        window.get_gons_shell_pair_charge_source_window.dim(),
+        onecenter_tensor.dim(),
+        "Eq.156 source window and Eq.155 one-center tensor share target/source/atom layout",
+    );
+
+    let mut saw_s = false;
+    let mut saw_p = false;
+    let mut saw_d = false;
+    let mut saw_f = false;
+    for shell in 0..basis.nsh {
+        match (basis.nao_sh[shell] - 1) / 2 {
+            0 => saw_s = true,
+            1 => saw_p = true,
+            2 => saw_d = true,
+            3 => saw_f = true,
+            other => panic!("unexpected angular momentum in test shell {shell}: {other}"),
+        }
+    }
+    assert!(
+        saw_s && saw_p && saw_d && saw_f,
+        "CeCl3 smoke basis must cover s/p/d/f"
+    );
+
+    for atom in 0..structure.natoms {
+        for local_target in 0..basis.nsh_at[atom] {
+            for local_source in 0..basis.nsh_at[atom] {
+                let q_ts = window.get_gons_shell_pair_charge_source_window
+                    [[local_target, local_source, atom]];
+                let q_st = window.get_gons_shell_pair_charge_source_window
+                    [[local_source, local_target, atom]];
+                assert_close(
+                    q_ts,
+                    q_st,
+                    1.0e-12,
+                    &format!(
+                        "SI Eq.156 shell-pair source is symmetric after AO-block projection ({local_target},{local_source},{atom})"
+                    ),
+                );
+                assert!(
+                    q_ts.is_finite(),
+                    "SI Eq.156 shell-pair source ({local_target},{local_source},{atom}) must be finite"
+                );
+                assert!(
+                    onecenter_tensor[[local_target, local_source, atom]].is_finite(),
+                    "Eq.155 tensor from Eq.156 source ({local_target},{local_source},{atom}) must be finite"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn get_gons_eq156_charge_source_window_round_trips_eq155_formula() {
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = synthetic_symmetric_matrix(basis.nao(), 0.33, 0.006);
+    let overlap = synthetic_symmetric_matrix(basis.nao(), 0.88, 0.004);
+    let window =
+        gxtb_ofx_eq156_dual_density_charge_source_window(&basis, overlap.view(), density.view())
+            .expect("build SI Eq.156 source window");
+
+    let tensors = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+        &structure,
+        &basis,
+        window.get_gons_shell_pair_charge_source_window.view(),
+    )
+    .expect("feed Eq.156 source window into get_gons Eq.155/159 producer");
+    let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(&structure, &basis)
+        .expect("build fixed SI Eq.155 Lambda0 table");
+    let charge_exchange = gxtb_fock_charge_exchange_scaling_by_atom_shell(&basis)
+        .expect("build pg_fock_kq atom-shell descriptor");
+    let alpha = GxtbMfxKernelParameters::gxtb_2025_defaults().fock_exchange_fraction;
+
+    for atom in 0..structure.natoms {
+        for local_source in 0..basis.nsh_at[atom] {
+            let kq = charge_exchange[[local_source, atom]];
+            for local_target in 0..basis.nsh_at[atom] {
+                let q_source = window.get_gons_shell_pair_charge_source_window
+                    [[local_target, local_source, atom]];
+                let expected =
+                    alpha * lambda0[[local_target, local_source, atom]] * (1.0 - kq * q_source);
+                assert_close(
+                    tensors.eq155_charge_scaled_lambda[[local_target, local_source, atom]],
+                    expected,
+                    1.0e-14,
+                    &format!(
+                        "SI Eq.156 -> Eq.155 Lambda round trip ({local_target},{local_source},{atom})"
+                    ),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn kfock_eq156_dual_density_source_replay_runs_with_d4_off() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "binary Eq.156 density");
+    let overlap = matrix_from_rows(&fixture.overlap, "binary Eq.156 overlap");
+
+    let onecenter_tensor = gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+        &structure,
+        &basis,
+        overlap.view(),
+        density.view(),
+    )
+    .expect("build Eq.156-derived one-center tensor");
+    let cache = gxtb_kfock_ao_cache_from_eq156_dual_density_charge_source(
+        &structure,
+        &basis,
+        overlap.view(),
+        density.view(),
+    )
+    .expect("run recovered Eq.156 -> Eq.155/159 -> get_kfock replay");
+
+    assert_eq!(onecenter_tensor.dim().2, structure.natoms);
+    assert_eq!(cache.dim(), (basis.nao(), basis.nao()));
+    let mut max_abs = 0.0;
+    for ((row, col), &value) in cache.indexed_iter() {
+        assert!(
+            value.is_finite(),
+            "D4-off Eq.156 K-Fock replay cache({row},{col}) must be finite, got {value}"
+        );
+        max_abs = value.abs().max(max_abs);
+    }
+    assert!(
+        max_abs > 1.0e-12,
+        "D4-off Eq.156 K-Fock replay should have a visible AO-cache effect"
+    );
+}
+
+fn recovered_eq156_eq155_symv_samples_from_water_fixture(
+    fixture: &GxtbMfxGetKfockFixture,
+) -> (Vec<Array1<Real>>, Vec<Array1<Real>>) {
+    let snapshots = fixture
+        .cache_scan
+        .source_setup_callsite_snapshots
+        .as_deref()
+        .expect("water fixture should preserve Eq.156 onsite-FX symv source-setup samples");
+    let line_1582 = snapshots
+        .iter()
+        .find(|snapshot| snapshot.source_line == 1582)
+        .expect("line-1582 diag(P*S) onsite-FX symv sample");
+    let line_2505 = snapshots
+        .iter()
+        .find(|snapshot| snapshot.source_line == 2505)
+        .expect("line-2505 colsum((P*S) o S) onsite-FX symv sample");
+
+    (
+        vec![
+            Array1::from(line_1582.source_vector.clone()),
+            Array1::from(line_2505.source_vector.clone()),
+        ],
+        vec![
+            Array1::from(line_1582.target_after_vector.clone()),
+            Array1::from(line_2505.target_after_vector.clone()),
+        ],
+    )
+}
+
+#[test]
+fn ofx_eq156_eq155_symv_inversion_recovers_water_live_x6_tensor() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let (source_samples, target_samples) =
+        recovered_eq156_eq155_symv_samples_from_water_fixture(&fixture);
+    let source_views = source_samples
+        .iter()
+        .map(|sample| sample.view())
+        .collect::<Vec<_>>();
+    let target_views = target_samples
+        .iter()
+        .map(|sample| sample.view())
+        .collect::<Vec<_>>();
+
+    let recovered = gxtb_ofx_eq156_eq155_onecenter_tensor_from_onsite_fx_symv_samples(
+        &basis,
+        0,
+        &source_views,
+        &target_views,
+    )
+    .expect("invert live Eq.155/159 one-center tensor from Eq.156 onsite-FX symv samples");
+    let expected = onecenter_shell_tensor_from_current_source_candidate(&fixture, &basis);
+
+    for ((local_target, local_source, atom), &actual) in
+        recovered.onecenter_shell_tensor.indexed_iter()
+    {
+        assert_close(
+            actual,
+            expected[[local_target, local_source, atom]],
+            1.0e-13,
+            &format!(
+                "Eq.156/Eq.155 symv-inverted live x6 tensor ({local_target},{local_source},{atom})"
+            ),
+        );
+    }
+    assert_close(
+        recovered.max_abs_residual,
+        0.0,
+        1.0e-13,
+        "Eq.156/Eq.155 symv inversion residual for water",
+    );
+    assert_close(
+        recovered.max_target_shell_spread,
+        0.0,
+        1.0e-14,
+        "onsite-FX symv target values are constant inside each target shell",
+    );
+}
+
+#[test]
+fn kfock_eq156_eq155_symv_inverted_live_x6_replays_water_fixture_with_d4_off() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "binary Eq.156 density");
+    let overlap = matrix_from_rows(&fixture.overlap, "binary Eq.156 overlap");
+
+    let (source_samples, target_samples) =
+        recovered_eq156_eq155_symv_samples_from_water_fixture(&fixture);
+    let source_views = source_samples
+        .iter()
+        .map(|sample| sample.view())
+        .collect::<Vec<_>>();
+    let target_views = target_samples
+        .iter()
+        .map(|sample| sample.view())
+        .collect::<Vec<_>>();
+    let recovered = gxtb_ofx_eq156_eq155_onecenter_tensor_from_onsite_fx_symv_samples(
+        &basis,
+        0,
+        &source_views,
+        &target_views,
+    )
+    .expect("invert live Eq.155/159 one-center tensor from Eq.156 source-stage samples");
+
+    let actual_cache = gxtb_kfock_ao_cache_from_onecenter_tensor(
+        &structure,
+        &basis,
+        overlap.view(),
+        density.view(),
+        recovered.onecenter_shell_tensor.view(),
+    )
+    .expect("replay D4-off K-Fock AO cache from symv-inverted live x6 tensor");
+    let expected_cache = matrix_from_rows(&fixture.ao_fock_cache, "binary get_kfock AO cache");
+
+    assert_matrix_close(
+        actual_cache.view(),
+        expected_cache.view(),
+        5.0e-12,
+        "D4-off Eq.156 -> onsite-FX symv inversion -> recovered get_kfock AO-cache parity",
+    );
+    assert_close(
+        GXTB_KFOCK_HADAMARD_GATE,
+        0.0,
+        0.0,
+        "symv inversion closes the fixture handoff but does not enable the production Hadamard gate",
+    );
+}
+
+#[test]
+fn ofx_eq156_eq155_symv_inversion_covers_spdf_shell_topologies() {
+    let structure = cecl3_spin_probe_structure();
+    let basis = cecl3_shell_shape_basis(&structure);
+    let expected_tensor = synthetic_onecenter_tensor_for_basis(&basis);
+    let current_atom = 0;
+    let nlocal = basis.nsh_at[current_atom];
+
+    // Four independent SI Eq.156 source-stage shell sums for the Ce f/d/s/p shell
+    // topology. The AO values are constant inside each source shell only so that
+    // shell summation, not AO indexing, controls the recovered descriptor.
+    let source_shell_sums: [[Real; 4]; 4] = [
+        [1.0, 0.2, -0.1, 0.3],
+        [0.4, 1.1, 0.2, -0.2],
+        [-0.3, 0.5, 1.2, 0.1],
+        [0.2, -0.4, 0.3, 1.3],
+    ];
+
+    let mut source_samples = Vec::<Array1<Real>>::new();
+    let mut target_samples = Vec::<Array1<Real>>::new();
+
+    for sample in 0..nlocal {
+        let mut source = Array1::<Real>::zeros(basis.nao());
+        let mut target = Array1::<Real>::zeros(basis.nao());
+
+        for local_source in 0..nlocal {
+            let shell = basis.ish_at[current_atom] + local_source;
+            let nao = basis.nao_sh[shell];
+            let first_ao = basis.iao_sh[shell];
+            let ao_value = source_shell_sums[sample][local_source] / nao as Real;
+            for ao in first_ao..first_ao + nao {
+                source[ao] = ao_value;
+            }
+        }
+
+        for local_target in 0..nlocal {
+            let shell = basis.ish_at[current_atom] + local_target;
+            let nao = basis.nao_sh[shell];
+            let first_ao = basis.iao_sh[shell];
+            let target_mean = (0..nlocal).fold(0.0, |acc, local_source| {
+                acc + expected_tensor[[local_target, local_source, current_atom]]
+                    * source_shell_sums[sample][local_source]
+            });
+            for ao in first_ao..first_ao + nao {
+                target[ao] = target_mean;
+            }
+        }
+
+        source_samples.push(source);
+        target_samples.push(target);
+    }
+
+    let source_views = source_samples
+        .iter()
+        .map(|sample| sample.view())
+        .collect::<Vec<_>>();
+    let target_views = target_samples
+        .iter()
+        .map(|sample| sample.view())
+        .collect::<Vec<_>>();
+
+    let recovered = gxtb_ofx_eq156_eq155_onecenter_tensor_from_onsite_fx_symv_samples(
+        &basis,
+        current_atom,
+        &source_views,
+        &target_views,
+    )
+    .expect("invert Eq.156/Eq.155 symv tensor over an s/p/d/f shell topology");
+
+    for local_target in 0..nlocal {
+        for local_source in 0..nlocal {
+            assert_close(
+                recovered.onecenter_shell_tensor[[local_target, local_source, current_atom]],
+                expected_tensor[[local_target, local_source, current_atom]],
+                1.0e-12,
+                &format!("s/p/d/f Eq.156/Eq.155 symv tensor ({local_target},{local_source})"),
+            );
+        }
+    }
+    assert_close(
+        recovered.max_abs_residual,
+        0.0,
+        1.0e-12,
+        "s/p/d/f Eq.156/Eq.155 symv inversion residual",
+    );
+    assert_close(
+        recovered.max_target_shell_spread,
+        0.0,
+        1.0e-14,
+        "s/p/d/f target samples remain shell-constant",
+    );
+}
+
+#[test]
+fn ofx_eq156_eq155_complete_molecular_symv_inversion_expands_element_panels() {
+    let panels: Vec<(&str, Structure, Vec<Vec<usize>>)> = vec![
+        (
+            "H/O water regression",
+            binary_water_structure(),
+            vec![vec![0, 1], vec![0], vec![0]],
+        ),
+        (
+            "C/N/O/F first-row p-shell panel",
+            structure_from_linear_elements(vec![
+                Element::Carbon,
+                Element::Nitrogen,
+                Element::Oxygen,
+                Element::Fluorine,
+            ]),
+            vec![vec![0, 1], vec![0, 1], vec![0, 1], vec![0, 1]],
+        ),
+        (
+            "P/S/Cl third-row polarization panel",
+            structure_from_linear_elements(vec![
+                Element::Phosphorus,
+                Element::Sulfur,
+                Element::Chlorine,
+            ]),
+            vec![vec![0, 1, 2], vec![0, 1, 2], vec![0, 1, 2]],
+        ),
+        (
+            "Br/I heavy p-block panel",
+            structure_from_linear_elements(vec![Element::Bromine, Element::Iodine]),
+            vec![vec![0, 1, 2], vec![0, 1, 2]],
+        ),
+        (
+            "Ti/Fe/Ni transition-metal d-shell panel",
+            structure_from_linear_elements(vec![Element::Titanium, Element::Iron, Element::Nickel]),
+            vec![vec![2, 0, 1], vec![2, 0, 1], vec![2, 0, 1]],
+        ),
+        (
+            "Ce/U f-shell smoke panel",
+            structure_from_linear_elements(vec![Element::Cerium, Element::Uranium]),
+            vec![vec![3, 2, 0, 1], vec![3, 2, 0, 1]],
+        ),
+    ];
+
+    for (label, structure, angulars) in panels {
+        let basis = shell_shape_basis_from_angulars(&structure, &angulars);
+        let expected_tensor = synthetic_onecenter_tensor_for_basis(&basis);
+        let sample_sets = synthetic_complete_symv_sample_sets_for_basis(&basis, &expected_tensor);
+        let recovered =
+            gxtb_ofx_eq156_eq155_complete_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
+                &basis,
+                &sample_sets,
+            )
+            .unwrap_or_else(|err| panic!("{label}: complete molecular symv inversion failed: {err}"));
+
+        assert_eq!(
+            recovered.recovered_atoms,
+            (0..structure.natoms).collect::<Vec<_>>(),
+            "{label}: every atom should be recovered by the complete molecule-level descriptor producer"
+        );
+        assert_close(
+            recovered.max_abs_residual,
+            0.0,
+            1.0e-13,
+            &format!("{label}: complete molecule-level symv residual"),
+        );
+        assert_close(
+            recovered.max_target_shell_spread,
+            0.0,
+            1.0e-14,
+            &format!("{label}: synthetic targets remain shell-constant"),
+        );
+
+        for atom in 0..structure.natoms {
+            for local_target in 0..basis.nsh_at[atom] {
+                for local_source in 0..basis.nsh_at[atom] {
+                    assert_close(
+                        recovered.onecenter_shell_tensor[[local_target, local_source, atom]],
+                        expected_tensor[[local_target, local_source, atom]],
+                        1.0e-12,
+                        &format!(
+                            "{label}: recovered molecule-level Eq.155/159 tensor ({local_target},{local_source},{atom})"
+                        ),
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ofx_eq156_eq155_molecular_symv_inversion_marks_fixture_limited_atoms() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let expected = onecenter_shell_tensor_from_current_source_candidate(&fixture, &basis);
+    let (source_samples, target_samples) =
+        recovered_eq156_eq155_symv_samples_from_water_fixture(&fixture);
+
+    let recovered =
+        gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
+            &basis,
+            &[GxtbOfxEq156Eq155SymvAtomSampleSet {
+                current_atom: 0,
+                source_samples,
+                target_samples,
+            }],
+        )
+        .expect("recover molecule-level tensor from the fixture-limited water O sample set");
+
+    assert_eq!(
+        recovered.recovered_atoms,
+        vec![0],
+        "water binary fixture currently captures only the O-centered late symv descriptor"
+    );
+    for local_target in 0..basis.nsh_at[0] {
+        for local_source in 0..basis.nsh_at[0] {
+            assert_close(
+                recovered.onecenter_shell_tensor[[local_target, local_source, 0]],
+                expected[[local_target, local_source, 0]],
+                1.0e-13,
+                &format!("fixture-limited molecule tensor O ({local_target},{local_source})"),
+            );
+        }
+    }
+    for atom in 1..structure.natoms {
+        for local_target in 0..basis.nsh_at[atom] {
+            for local_source in 0..basis.nsh_at[atom] {
+                assert_close(
+                    recovered.onecenter_shell_tensor[[local_target, local_source, atom]],
+                    0.0,
+                    0.0,
+                    &format!(
+                        "fixture-limited molecule tensor leaves atom {atom} explicitly unrecovered"
+                    ),
+                );
+            }
+        }
+    }
+
+    let complete_error =
+        gxtb_ofx_eq156_eq155_complete_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
+            &basis,
+            &[GxtbOfxEq156Eq155SymvAtomSampleSet {
+                current_atom: 0,
+                source_samples: recovered_eq156_eq155_symv_samples_from_water_fixture(&fixture).0,
+                target_samples: recovered_eq156_eq155_symv_samples_from_water_fixture(&fixture).1,
+            }],
+        )
+        .expect_err(
+            "complete molecule-level recovery must reject the fixture-limited water sample set",
+        );
+    assert!(
+        complete_error
+            .to_string()
+            .contains("recovered 1 atoms but basis has 3 atoms"),
+        "unexpected complete-recovery error: {complete_error}"
+    );
+}
+
+#[test]
+fn kfock_released_binary_non_ho_onsite_fx_symv_internal_samples_recover_pcl3_fecl2_and_uo2cl2() {
+    let pcl3_capture = load_onsite_fx_symv_capture("pcl3_shell_class_panel");
+    let pcl3_basis = binary_pcl3_shell_class_basis();
+    assert_capture_layout(
+        &pcl3_capture,
+        pcl3_basis.nao(),
+        "PCl3 onsite_fx_symv capture",
+    );
+    let pcl3_source_setup_events =
+        final_capture_events_by_return(&pcl3_capture, &GXTB_ONSITE_FX_SYMV_SOURCE_SETUP_RETURNS);
+    assert_eq!(
+        pcl3_source_setup_events.len(),
+        GXTB_ONSITE_FX_SYMV_SOURCE_SETUP_RETURNS.len(),
+        "PCl3 should expose all three Eq.156 source-setup callsites"
+    );
+    let pcl3_events =
+        final_capture_events_by_return(&pcl3_capture, &GXTB_ONSITE_FX_SYMV_FINAL_RETURNS);
+    assert_eq!(
+        pcl3_events.len(),
+        GXTB_ONSITE_FX_SYMV_FINAL_RETURNS.len(),
+        "PCl3 should expose the three Eq.156 source-setup samples and two final symv samples"
+    );
+    let (pcl3_sources, pcl3_deltas) = symv_source_and_delta_samples_from_events(&pcl3_events);
+    for atom in 0..pcl3_basis.nsh_at.len() {
+        assert_eq!(
+            source_shell_sum_rank_for_atom(&pcl3_sources, &pcl3_basis, atom),
+            pcl3_basis.nsh_at[atom],
+            "PCl3 atom {atom} final binary samples should uniquely determine X[t,s,A]"
+        );
+    }
+    let pcl3_recovered =
+        gxtb_ofx_eq156_eq155_complete_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
+            &pcl3_basis,
+            &complete_symv_sample_sets_from_shared_events(&pcl3_basis, &pcl3_sources, &pcl3_deltas),
+        )
+        .expect(
+            "PCl3 final binary onsite_fx_symv samples should recover a complete molecule tensor",
+        );
+    assert_close(
+        pcl3_recovered.max_abs_residual,
+        0.0,
+        3.0e-13,
+        "PCl3 recovered X[t,s,A] residual",
+    );
+    assert_close(
+        pcl3_recovered.max_target_shell_spread,
+        0.0,
+        1.0e-12,
+        "PCl3 target shells remain shell-constant in the released-binary symv output",
+    );
+    assert_symv_replays_capture_events(
+        &pcl3_basis,
+        &pcl3_recovered.onecenter_shell_tensor,
+        &pcl3_events,
+        5.0e-13,
+        "PCl3 recovered onsite_fx_symv",
+    );
+
+    let fe_capture = load_onsite_fx_symv_capture("fecl2_high_spin");
+    let fe_basis = binary_fecl2_high_spin_basis();
+    assert_capture_layout(&fe_capture, fe_basis.nao(), "FeCl2 onsite_fx_symv capture");
+    let fe_events = final_capture_events_by_return(&fe_capture, &GXTB_ONSITE_FX_SYMV_FINAL_RETURNS);
+    assert_eq!(
+        fe_events.len(),
+        GXTB_ONSITE_FX_SYMV_FINAL_RETURNS.len(),
+        "FeCl2 should expose the three Eq.156 source-setup samples and two final spin/current samples"
+    );
+    let (fe_sources, fe_deltas) = symv_source_and_delta_samples_from_events(&fe_events);
+    for atom in 0..fe_basis.nsh_at.len() {
+        assert_eq!(
+            source_shell_sum_rank_for_atom(&fe_sources, &fe_basis, atom),
+            fe_basis.nsh_at[atom],
+            "FeCl2 atom {atom} final binary samples should uniquely determine X[t,s,A]"
+        );
+    }
+    let fe_recovered =
+        gxtb_ofx_eq156_eq155_complete_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
+            &fe_basis,
+            &complete_symv_sample_sets_from_shared_events(&fe_basis, &fe_sources, &fe_deltas),
+        )
+        .expect(
+            "FeCl2 final binary onsite_fx_symv samples should recover a complete molecule tensor",
+        );
+    assert_close(
+        fe_recovered.max_abs_residual,
+        0.0,
+        5.0e-12,
+        "FeCl2 recovered X[t,s,A] residual",
+    );
+    assert_close(
+        fe_recovered.max_target_shell_spread,
+        0.0,
+        1.0e-12,
+        "FeCl2 target shells remain shell-constant in the released-binary symv output",
+    );
+    assert_symv_replays_capture_events(
+        &fe_basis,
+        &fe_recovered.onecenter_shell_tensor,
+        &fe_events,
+        5.0e-12,
+        "FeCl2 recovered onsite_fx_symv",
+    );
+
+    let uo_capture = load_onsite_fx_symv_capture("uo2cl2_shell_class_panel");
+    let uo_basis = binary_uo2cl2_shell_class_basis();
+    assert_capture_layout(&uo_capture, uo_basis.nao(), "UO2Cl2 onsite_fx_symv capture");
+    let uo_events = final_capture_events_by_return(&uo_capture, &GXTB_ONSITE_FX_SYMV_FINAL_RETURNS);
+    assert_eq!(
+        uo_events.len(),
+        GXTB_ONSITE_FX_SYMV_FINAL_RETURNS.len(),
+        "UO2Cl2 should expose the three Eq.156 source-setup samples and two final symv samples"
+    );
+    let (uo_sources, uo_deltas) = symv_source_and_delta_samples_from_events(&uo_events);
+    assert_eq!(
+        source_shell_sum_rank_for_atom(&uo_sources, &uo_basis, 0),
+        3,
+        "the final UO2Cl2 capture remains rank 3 if the direct Eq.155 s-row descriptor is ignored"
+    );
+    let reduced_u_rows = uo_sources
+        .iter()
+        .map(|sample| {
+            shell_sums_for_atom(sample, &uo_basis, 0)
+                .into_iter()
+                .skip(1)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        gaussian_rank(reduced_u_rows, 1.0e-10),
+        uo_basis.nsh_at[0] - 1,
+        "after direct s-row recovery, the U(p,d,f) reduced sample matrix must have full rank"
+    );
+
+    let direct_u_s_row = Array1::from_vec(uo_events[0].stack1.before.clone());
+    assert_eq!(
+        direct_u_s_row.len(),
+        uo_basis.nsh_at[0],
+        "UO2Cl2 stack1 descriptor should be the central-U direct Eq.155 s-row"
+    );
+    assert_close(
+        direct_u_s_row[0],
+        0.0,
+        0.0,
+        "UO2Cl2 direct Eq.155 s-s descriptor is the omitted shell-class slot",
+    );
+    assert_close(
+        direct_u_s_row[1],
+        0.002_244_168_657_459_442_3,
+        5.0e-18,
+        "UO2Cl2 direct Eq.155 s-p descriptor",
+    );
+    assert_close(
+        direct_u_s_row[2],
+        0.001_365_724_190_487_936_2,
+        5.0e-18,
+        "UO2Cl2 direct Eq.155 s-d descriptor",
+    );
+    assert_close(
+        direct_u_s_row[3],
+        0.000_167_944_824_694_699_33,
+        5.0e-18,
+        "UO2Cl2 direct Eq.155 s-f descriptor",
+    );
+    for event in &uo_events {
+        assert_eq!(
+            event.stack1.before,
+            direct_u_s_row.to_vec(),
+            "all final UO2Cl2 symv events should carry the same direct Eq.155 s-row descriptor"
+        );
+    }
+    for (sample, source) in uo_sources.iter().enumerate() {
+        let source_shell_sums = shell_sums_for_atom(source, &uo_basis, 0);
+        let target_shell_means = target_shell_means_for_atom(&uo_deltas[sample], &uo_basis, 0);
+        let predicted_s_target = source_shell_sums
+            .iter()
+            .zip(direct_u_s_row.iter())
+            .map(|(source, row)| source * row)
+            .sum::<Real>();
+        assert_close(
+            predicted_s_target,
+            target_shell_means[0],
+            5.0e-12,
+            &format!("UO2Cl2 direct Eq.155 s-row predicts final central-U target sample {sample}"),
+        );
+    }
+
+    let source_views = uo_sources
+        .iter()
+        .map(|sample| sample.view())
+        .collect::<Vec<_>>();
+    let target_views = uo_deltas
+        .iter()
+        .map(|sample| sample.view())
+        .collect::<Vec<_>>();
+    let uo_u_recovered = gxtb_ofx_eq155_eq159_onecenter_tensor_from_direct_s_row_and_symv_samples(
+        &uo_basis,
+        0,
+        direct_u_s_row.view(),
+        &source_views,
+        &target_views,
+    )
+    .expect("UO2Cl2 central U tensor should recover once the direct s-row descriptor is used");
+    assert_close(
+        uo_u_recovered.max_abs_residual,
+        0.0,
+        5.0e-12,
+        "UO2Cl2 direct-s-row recovered central-U X[t,s,A] residual",
+    );
+    assert_close(
+        uo_u_recovered.max_target_shell_spread,
+        0.0,
+        1.0e-12,
+        "UO2Cl2 central-U target shell spread",
+    );
+    for local_target in 0..uo_basis.nsh_at[0] {
+        for local_source in 0..uo_basis.nsh_at[0] {
+            assert_close(
+                uo_u_recovered.onecenter_shell_tensor[[local_target, local_source, 0]],
+                uo_u_recovered.onecenter_shell_tensor[[local_source, local_target, 0]],
+                2.0e-14,
+                &format!("UO2Cl2 recovered central-U closed-shell tensor symmetry {local_target},{local_source}"),
+            );
+        }
+    }
+
+    let uo_ligand_recovered =
+        gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
+            &uo_basis,
+            &partial_symv_sample_sets_from_shared_events(&[1, 2, 3, 4], &uo_sources, &uo_deltas),
+        )
+        .expect("UO2Cl2 O/Cl ligand atoms have full-rank final sample sets");
+    assert_eq!(
+        uo_ligand_recovered.recovered_atoms,
+        vec![1, 2, 3, 4],
+        "UO2Cl2 fixture should recover ligand O/Cl tensors through the ordinary full-rank path"
+    );
+
+    let mut complete_uo_tensor = uo_ligand_recovered.onecenter_shell_tensor.clone();
+    for local_target in 0..uo_basis.nsh_at[0] {
+        for local_source in 0..uo_basis.nsh_at[0] {
+            complete_uo_tensor[[local_target, local_source, 0]] =
+                uo_u_recovered.onecenter_shell_tensor[[local_target, local_source, 0]];
+        }
+    }
+    assert_symv_replays_capture_events(
+        &uo_basis,
+        &complete_uo_tensor,
+        &uo_events,
+        5.0e-12,
+        "UO2Cl2 direct-s-row complete onsite_fx_symv replay",
+    );
+}
+
+#[test]
+fn kfock_released_binary_fecl2_internal_alpha_beta_spin_descriptor_parity() {
+    let capture = load_onsite_fx_symv_capture("fecl2_high_spin");
+    let basis = binary_fecl2_high_spin_basis();
+    assert_capture_layout(&capture, basis.nao(), "FeCl2 alpha/beta descriptor capture");
+
+    let mut alpha_beta_candidates = capture
+        .events
+        .iter()
+        .filter(|event| event.ret_addr == "0x1beca06")
+        .collect::<Vec<_>>();
+    alpha_beta_candidates.sort_by_key(|event| event.ordinal);
+    assert_eq!(
+        alpha_beta_candidates.len(),
+        2,
+        "FeCl2 high-spin run should expose two alpha/beta internal source descriptors at ret 0x1beca06"
+    );
+
+    let first_total = alpha_beta_candidates[0]
+        .stack2
+        .before
+        .iter()
+        .copied()
+        .sum::<Real>();
+    let second_total = alpha_beta_candidates[1]
+        .stack2
+        .before
+        .iter()
+        .copied()
+        .sum::<Real>();
+    let (alpha, beta) = if first_total >= second_total {
+        (
+            alpha_beta_candidates[0].stack2.before.as_slice(),
+            alpha_beta_candidates[1].stack2.before.as_slice(),
+        )
+    } else {
+        (
+            alpha_beta_candidates[1].stack2.before.as_slice(),
+            alpha_beta_candidates[0].stack2.before.as_slice(),
+        )
+    };
+
+    let total_magnetization = alpha.iter().sum::<Real>() - beta.iter().sum::<Real>();
+    assert_close(
+        total_magnetization,
+        4.0,
+        5.0e-11,
+        "FeCl2 internal alpha/beta descriptor total magnetization",
+    );
+
+    let fe_shell_magnetization = shell_population_difference_by_atom(alpha, beta, &basis, 0);
+    let expected = [
+        -0.080_986_392_219_049_85,
+        -0.012_551_275_515_115_784,
+        3.905_987_732_346_257_5,
+    ];
+    for (shell, (&actual, &want)) in fe_shell_magnetization
+        .iter()
+        .zip(expected.iter())
+        .enumerate()
+    {
+        assert_close(
+            actual,
+            want,
+            2.0e-9,
+            &format!("FeCl2 internal alpha/beta Fe shell {shell} magnetization"),
+        );
+    }
+    assert_close(
+        fe_shell_magnetization.iter().sum::<Real>(),
+        3.812_450_064_612_092,
+        2.0e-9,
+        "FeCl2 internal alpha/beta Fe atom magnetization",
+    );
+}
+
+#[test]
+fn kfock_mfx_ofx_coordinate_gradient_assembly_matches_energy_central_difference() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let nao = basis.nao();
+    let overlap = synthetic_symmetric_matrix(nao, 1.0, 0.004);
+    let density = synthetic_symmetric_matrix(nao, 0.64, -0.006);
+    let gamma = synthetic_symmetric_matrix(nao, 0.72, 0.003);
+    let lambda =
+        gxtb_ofx_lambda_from_onecenter_table(&structure, &basis, 0.15).expect("build Lambda table");
+
+    let direct_overlap_derivative = synthetic_symmetric_matrix(nao, 0.015, 0.002);
+    let mut overlap_effective_charge_jacobians =
+        Array3::<Real>::zeros((structure.natoms, nao, nao));
+    for atom in 0..structure.natoms {
+        for row in 0..nao {
+            for col in 0..=row {
+                let value = 0.0005 * (atom as Real + 1.0) * (row as Real + col as Real + 2.0)
+                    / (1.0 + (row as Real - col as Real).abs());
+                overlap_effective_charge_jacobians[[atom, row, col]] = value;
+                overlap_effective_charge_jacobians[[atom, col, row]] = value;
+            }
+        }
+    }
+    let effective_charge_derivative = array![0.06, -0.03, 0.02];
+    let qvszp_overlap_derivative = gxtb_qvszp_overlap_derivative_from_effective_charge_direction(
+        &basis,
+        overlap_effective_charge_jacobians.view(),
+        effective_charge_derivative.view(),
+    )
+    .expect("assemble q-vSZP overlap derivative contribution");
+    let overlap_derivative =
+        &direct_overlap_derivative + &qvszp_overlap_derivative.overlap_derivative;
+    let gamma_derivative = synthetic_symmetric_matrix(nao, 0.004, -0.001);
+    let mut lambda_derivative = Array2::<Real>::zeros((nao, nao));
+    for atom in 0..structure.natoms {
+        let shell_start = basis.ish_at[atom];
+        let shell_end = shell_start + basis.nsh_at[atom];
+        for ish in shell_start..shell_end {
+            let istart = basis.iao_sh[ish];
+            let iend = istart + basis.nao_sh[ish];
+            for jsh in shell_start..shell_end {
+                let jstart = basis.iao_sh[jsh];
+                let jend = jstart + basis.nao_sh[jsh];
+                for mu in istart..iend {
+                    for nu in jstart..jend {
+                        lambda_derivative[[mu, nu]] = 0.0004
+                            * (1.0 + atom as Real + (ish - shell_start) as Real)
+                            / (1.0 + (mu as Real - nu as Real).abs());
+                    }
+                }
+            }
+        }
+    }
+    let epsilon = 1.0e-6;
+
+    let mfx_derivative = mfx_fock_matrix_eq153_coordinate_derivative(
+        overlap.view(),
+        density.view(),
+        gamma.view(),
+        overlap_derivative.view(),
+        gamma_derivative.view(),
+    )
+    .expect("differentiate SI Eq.153 MFX Fock matrix along full coordinate descriptor direction");
+    let mfx_energy_direction =
+        mfx_energy_from_fock(mfx_derivative.fock_derivative.view(), density.view())
+            .expect("assemble SI Eq.23/24 MFX directional energy derivative");
+
+    let plus_overlap = &overlap + &(overlap_derivative.mapv(|value| epsilon * value));
+    let minus_overlap = &overlap - &(overlap_derivative.mapv(|value| epsilon * value));
+    let plus_gamma = &gamma + &(gamma_derivative.mapv(|value| epsilon * value));
+    let minus_gamma = &gamma - &(gamma_derivative.mapv(|value| epsilon * value));
+    let plus_mfx =
+        mfx_fock_matrix_compact(plus_overlap.view(), density.view(), plus_gamma.view()).unwrap();
+    let minus_mfx =
+        mfx_fock_matrix_compact(minus_overlap.view(), density.view(), minus_gamma.view()).unwrap();
+    let plus_mfx_energy = mfx_energy_from_fock(plus_mfx.view(), density.view()).unwrap();
+    let minus_mfx_energy = mfx_energy_from_fock(minus_mfx.view(), density.view()).unwrap();
+    assert_close(
+        mfx_energy_direction,
+        (plus_mfx_energy - minus_mfx_energy) / (2.0 * epsilon),
+        2.0e-9,
+        "SI Eq.23/24 MFX coordinate-gradient assembly from dS + dq-vSZP + dgamma",
+    );
+
+    let ofx_derivative = gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative(
+        &basis,
+        overlap.view(),
+        density.view(),
+        overlap_derivative.view(),
+    )
+    .expect("differentiate SI Eq.156 OFX source window along full coordinate descriptor direction");
+    let eq156 =
+        gxtb_ofx_eq156_dual_density_charge_source_window(&basis, overlap.view(), density.view())
+            .expect("build SI Eq.156 OFX source window");
+    let ofx_energy_direction = ofx_energy_eq155_directional_derivative(
+        &basis,
+        eq156.dual_density.view(),
+        ofx_derivative.dual_density_derivative.view(),
+        lambda.view(),
+        lambda_derivative.view(),
+    )
+    .expect("assemble SI Eq.23/24 OFX directional energy derivative");
+
+    let plus_eq156 = gxtb_ofx_eq156_dual_density_charge_source_window(
+        &basis,
+        plus_overlap.view(),
+        density.view(),
+    )
+    .unwrap();
+    let minus_eq156 = gxtb_ofx_eq156_dual_density_charge_source_window(
+        &basis,
+        minus_overlap.view(),
+        density.view(),
+    )
+    .unwrap();
+    let plus_lambda = &lambda + &(lambda_derivative.mapv(|value| epsilon * value));
+    let minus_lambda = &lambda - &(lambda_derivative.mapv(|value| epsilon * value));
+    let plus_ofx_energy =
+        ofx_energy_from_dual_density(&basis, plus_eq156.dual_density.view(), plus_lambda.view())
+            .unwrap();
+    let minus_ofx_energy =
+        ofx_energy_from_dual_density(&basis, minus_eq156.dual_density.view(), minus_lambda.view())
+            .unwrap();
+    assert_close(
+        ofx_energy_direction,
+        (plus_ofx_energy - minus_ofx_energy) / (2.0 * epsilon),
+        3.0e-9,
+        "SI Eq.23/24 OFX coordinate-gradient assembly from Eq.156 dS+dq-vSZP and dLambda",
+    );
+}
+
+#[test]
+fn kfock_production_gate_activation_proof_has_no_d4_off_descriptor_blockers() {
+    let unresolved = gxtb_kfock_descriptor_producer_unresolved_tracklist();
+
+    assert!(
+        unresolved.is_empty(),
+        "all D4-off electronic exchange descriptor producers should be closed before production gate review; unresolved={unresolved:?}"
+    );
+    let tracklist = gxtb_kfock_descriptor_producer_tracklist();
+    assert!(
+        tracklist.iter().any(|item| {
+            item.component == GxtbKfockDescriptorProducerComponent::RevD4DispersionDescriptorPanel
+                && item.status == GxtbKfockDescriptorProducerRecoveryStatus::ExcludedFromD4OffParity
+        }),
+        "revD4 remains visible but excluded from this D4-off production-gate proof"
+    );
+    assert_close(
+        GXTB_KFOCK_HADAMARD_GATE,
+        0.0,
+        0.0,
+        "descriptor recovery is closed for D4-off exchange; the production gate constant remains a deliberate policy switch",
+    );
+}
+
+#[test]
+fn kfock_descriptor_producer_tracklist_has_no_hidden_default_gap() {
+    let tracklist = gxtb_kfock_descriptor_producer_tracklist();
+    assert_eq!(
+        tracklist.len(),
+        17,
+        "descriptor-producer tracklist should enumerate every current exchange producer/gap"
+    );
+
+    let required_components = [
+        GxtbKfockDescriptorProducerComponent::Eq153MfxSourceFamily,
+        GxtbKfockDescriptorProducerComponent::Eq156DensityOverlapProduct,
+        GxtbKfockDescriptorProducerComponent::Eq156DualDensityMatrix,
+        GxtbKfockDescriptorProducerComponent::Eq156OverlapWeightedColumnSum,
+        GxtbKfockDescriptorProducerComponent::Eq155Eq156OnsiteFxSymvSamples,
+        GxtbKfockDescriptorProducerComponent::Eq155Eq159LiveOnecenterTensor,
+        GxtbKfockDescriptorProducerComponent::Eq155Eq159MoleculeLevelLiveTensor,
+        GxtbKfockDescriptorProducerComponent::Eq155Eq159PaperShellTopologyPanel,
+        GxtbKfockDescriptorProducerComponent::Cluster23CurrentSourceWindows,
+        GxtbKfockDescriptorProducerComponent::ShellHadamardRealScaleDescriptor,
+        GxtbKfockDescriptorProducerComponent::PostCluster3DenseProductSource,
+        GxtbKfockDescriptorProducerComponent::PostCluster3DaxpyScatterScales,
+        GxtbKfockDescriptorProducerComponent::DefaultPaperShellClassBinaryFixturePanel,
+        GxtbKfockDescriptorProducerComponent::OpenShellSpinResolvedDescriptorPanel,
+        GxtbKfockDescriptorProducerComponent::RevD4DispersionDescriptorPanel,
+        GxtbKfockDescriptorProducerComponent::NuclearGradientDescriptorPanel,
+        GxtbKfockDescriptorProducerComponent::CoordinateGradientAssemblyPanel,
+    ];
+    for component in required_components {
+        assert!(
+            tracklist.iter().any(|item| item.component == component),
+            "missing descriptor-producer tracklist component: {component:?}"
+        );
+    }
+
+    assert!(
+        tracklist
+            .iter()
+            .all(|item| item.paper_equations.starts_with("SI Eq.")),
+        "every descriptor producer should remain anchored to SI equations"
+    );
+    assert_eq!(
+        tracklist
+            .iter()
+            .filter(
+                |item| item.status == GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed
+            )
+            .count(),
+        13,
+        "thirteen descriptor producers are closed by current binary parity after the UO2Cl2 direct s-row live-tensor recovery"
+    );
+    assert_eq!(
+        tracklist
+            .iter()
+            .filter(
+                |item| item.status == GxtbKfockDescriptorProducerRecoveryStatus::RequiresRecovery
+            )
+            .count(),
+        0,
+        "no descriptor producer should remain hidden as an untested RequiresRecovery row"
+    );
+    assert_eq!(
+        tracklist
+            .iter()
+            .filter(|item| item.status == GxtbKfockDescriptorProducerRecoveryStatus::FixtureLimited)
+            .count(),
+        0,
+        "no D4-off electronic exchange descriptor rows should remain fixture-limited after UO2Cl2 direct s-row recovery"
+    );
+
+    let unresolved = gxtb_kfock_descriptor_producer_unresolved_tracklist();
+    assert!(
+        unresolved.is_empty(),
+        "tracklist should expose no D4-off electronic descriptor blockers after UO2Cl2 direct s-row recovery; unresolved={unresolved:?}"
+    );
+    assert!(
+        tracklist.iter().any(|item| {
+            item.component == GxtbKfockDescriptorProducerComponent::RevD4DispersionDescriptorPanel
+                && item.status == GxtbKfockDescriptorProducerRecoveryStatus::ExcludedFromD4OffParity
+        }),
+        "revD4 must stay visible but excluded from the D4-off exchange parity track"
+    );
+    assert_close(
+        GXTB_KFOCK_HADAMARD_GATE,
+        0.0,
+        0.0,
+        "tracklist documents that D4-off descriptors are closed; Hadamard gate remains a deliberate production policy switch",
+    );
+}
+
+#[test]
+fn kfock_released_binary_shell_class_panel_covers_paper_eq155_classes() {
+    let panel = gxtb_eq155_released_binary_shell_class_fixture_panel();
+    assert_eq!(
+        panel.len(),
+        9,
+        "SI Eq.155 one-center exchange constants define nine shell classes"
+    );
+
+    let mut labels = panel
+        .iter()
+        .map(|row| row.shell_class.paper_label())
+        .collect::<Vec<_>>();
+    labels.sort_unstable();
+    assert_eq!(
+        labels,
+        vec!["d-d'", "d-f", "f-f'", "p-d", "p-f", "p-p'", "s-d", "s-f", "s-p"],
+        "released-binary panel must cover the paper shell classes, not element pairs"
+    );
+
+    assert!(panel.iter().any(|row| {
+        row.shell_class == GxtbEq155OnsiteExchangeShellClass::SMinusP
+            && row.fixture_name == "water"
+            && row.central_atomic_number == 8
+            && row.required_angular_momenta == &[0, 1]
+    }));
+    assert!(panel.iter().any(|row| {
+        row.shell_class == GxtbEq155OnsiteExchangeShellClass::DMinusDPrime
+            && row.fixture_name == "pcl3_shell_class_panel"
+            && row.central_symbol == "P"
+    }));
+    assert!(panel.iter().any(|row| {
+        row.shell_class == GxtbEq155OnsiteExchangeShellClass::FMinusFPrime
+            && row.fixture_name == "uo2cl2_shell_class_panel"
+            && row.central_symbol == "U"
+    }));
+
+    for fixture_name in ["pcl3_shell_class_panel", "uo2cl2_shell_class_panel"] {
+        let fixture: serde_json::Value =
+            load_json(gxtb_fixture_root(fixture_name).join("fixture.json"));
+        assert_eq!(fixture["method"], "gxtb");
+        assert_eq!(fixture["runs"][0]["return_code"], 0);
+        assert_eq!(fixture["runs"][0]["expected_failure"], false);
+        let fixture_classes = fixture["paper_shell_classes"]
+            .as_array()
+            .expect("fixture should list paper shell classes")
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect::<Vec<_>>();
+        for row in panel.iter().filter(|row| row.fixture_name == fixture_name) {
+            assert!(
+                fixture_classes.contains(&row.shell_class.paper_label()),
+                "{fixture_name} should advertise {} coverage",
+                row.shell_class.paper_label()
+            );
+        }
+    }
+}
+
+#[test]
+fn kfock_released_binary_open_shell_spin_panel_tracks_transition_metal_fixture() {
+    let panel = gxtb_released_binary_open_shell_spin_fixture_panel();
+    assert_eq!(panel.len(), 1);
+    let fixture_row = panel[0];
+    assert_eq!(fixture_row.fixture_name, "fecl2_high_spin");
+    assert_eq!(fixture_row.central_atomic_number, 26);
+    assert_eq!(fixture_row.central_symbol, "Fe");
+    assert_eq!(fixture_row.unpaired_electrons, 4);
+    assert_eq!(fixture_row.dominant_shell_label, "d");
+    assert_close(
+        fixture_row.expected_total_magnetization,
+        4.0,
+        0.0,
+        "released-binary high-spin FeCl2 fixture pins quartet-like spin count",
+    );
+
+    let fixture: serde_json::Value =
+        load_json(gxtb_fixture_root("fecl2_high_spin").join("fixture.json"));
+    assert_eq!(fixture["input"]["unpaired"], 4);
+    assert_eq!(fixture["runs"][0]["return_code"], 0);
+    let magnetizations = fixture["runs"][0]["parsed"]["shell_magnetizations"]
+        .as_array()
+        .expect("FeCl2 fixture should include shell magnetizations");
+    let total_magnetization = magnetizations
+        .iter()
+        .map(|row| row["magnetization"].as_f64().unwrap())
+        .sum::<Real>();
+    assert_close(
+        total_magnetization,
+        4.0,
+        1.0e-6,
+        "released-binary FeCl2 total atom magnetization",
+    );
+    let fe = &magnetizations[0];
+    assert_eq!(fe["symbol"], "Fe");
+    assert!(
+        fe["shell_magnetizations"][2].as_f64().unwrap() > 3.9,
+        "Fe d-shell should carry the dominant high-spin magnetization"
+    );
+}
+
+#[test]
+fn kfock_eq156_projection_records_remaining_binary_x6_gap_before_gate_activation() {
+    let fixture: GxtbMfxGetKfockFixture =
+        load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let density = matrix_from_rows(&fixture.density, "binary Eq.156 density");
+    let overlap = matrix_from_rows(&fixture.overlap, "binary Eq.156 overlap");
+    let expected_tensor = onecenter_shell_tensor_from_current_source_candidate(&fixture, &basis);
+
+    let (_, actual_tensor) = gxtb_kfock_eq156_get_gons_source_window_and_onecenter_tensor(
+        &structure,
+        &basis,
+        overlap.view(),
+        density.view(),
+    )
+    .expect("build universal Eq.156 shell-pair projection tensor");
+
+    let mut max_tensor_delta: Real = 0.0;
+    for ((local_target, local_source, atom), &actual) in actual_tensor.indexed_iter() {
+        max_tensor_delta = max_tensor_delta
+            .max((actual - expected_tensor[[local_target, local_source, atom]]).abs());
+    }
+    assert_close(
+        max_tensor_delta,
+        3.121_465_893_312_699_3e-3,
+        1.0e-14,
+        "remaining water binary live-x6 delta after universal Eq.156 shell-pair projection",
+    );
+
+    let actual_cache = gxtb_kfock_ao_cache_from_eq156_dual_density_charge_source(
+        &structure,
+        &basis,
+        overlap.view(),
+        density.view(),
+    )
+    .expect("run Eq.156-projected K-Fock replay");
+    let expected_cache = matrix_from_rows(&fixture.ao_fock_cache, "binary get_kfock AO cache");
+    let mut max_cache_delta: Real = 0.0;
+    for ((row, col), &actual) in actual_cache.indexed_iter() {
+        max_cache_delta = max_cache_delta.max((actual - expected_cache[[row, col]]).abs());
+    }
+    assert_close(
+        max_cache_delta,
+        2.394_857_228_936_314_6e-3,
+        1.0e-12,
+        "remaining water binary AO-cache delta after universal Eq.156 shell-pair projection",
+    );
+    assert_close(
+        GXTB_KFOCK_HADAMARD_GATE,
+        0.0,
+        0.0,
+        "do not enable recovered Hadamard clusters while the Eq.156 producer still has a live-x6 residual",
     );
 }
 

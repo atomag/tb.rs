@@ -1,0 +1,151 @@
+{
+  "binary": {
+    "path": "xtb-6.7.1-gxtb-140526-linux-x86_64/bin/xtb",
+    "version": "6.7.1 (26dd68d)"
+  },
+  "input": {
+    "charge": 0,
+    "coordinate_unit": "angstrom",
+    "sha256": "27c8e66cbf11d389923bc2529ece558bb41a9e555c3286e8ec0df4cc4a55e644",
+    "unpaired": 0,
+    "xyz_file": "pcl3.xyz"
+  },
+  "method": "gxtb",
+  "name": "pcl3_shell_class_panel",
+  "notes": [
+    "Neutral PCl3 released-binary fixture covers third-row s/p/d onsite exchange shell topology for SI Eq.155/156/159."
+  ],
+  "paper_shell_classes": [
+    "s-d",
+    "p-d",
+    "d-d'"
+  ],
+  "runs": [
+    {
+      "arguments": [
+        "--gxtb",
+        "--sp",
+        "--json",
+        "--pop",
+        "--wbo",
+        "pcl3.xyz"
+      ],
+      "artifacts": [
+        {
+          "bytes": 12640,
+          "path": "reference/stdout.txt",
+          "sha256": "4dd089068186de2df30c860e84bba1cba579f0e279d5b789115cd126185b09dc"
+        },
+        {
+          "bytes": 26,
+          "path": "reference/stderr.txt",
+          "sha256": "db41edc1c74dad5a3527d5c6e4a48bfce3c2cabc0f0ad20acb5e420ad2a68ea9"
+        },
+        {
+          "bytes": 60,
+          "path": "reference/charges",
+          "sha256": "1e17a07a1e0f1bc1b69713208ff4325895ac7a7b0930c7c4d5c73fca72f8af31"
+        },
+        {
+          "bytes": 132,
+          "path": "reference/wbo",
+          "sha256": "2593e6fe84cdc4e7851e5b4022b263b74af9413ab8dbfad5db5211418f6bc01c"
+        },
+        {
+          "bytes": 10840,
+          "path": "reference/xtbrestart",
+          "sha256": "29c72960865d5c92f2216c29af3756d9c03aa45d1866d22b8e335f9ef83d3d5a"
+        },
+        {
+          "bytes": 439,
+          "path": "reference/xtbtopo.mol",
+          "sha256": "52002f46eae2e812394b4281c47183e7c0f685ba86f9ba84644b25d4c1391d61"
+        }
+      ],
+      "expected_failure": false,
+      "name": "reference",
+      "parsed": {
+        "core_increment_energy_hartree": -1702.7637568242,
+        "dispersion_energy_hartree": 9.1768071809347e-05,
+        "electronic_energy_hartree": -19.231044913632,
+        "gradient_norm_hartree_per_bohr": 0.066796098633,
+        "homo_lumo_gap_ev": 9.130974360603,
+        "mulliken_charges": [
+          0.44904239,
+          -0.14968079,
+          -0.14968083,
+          -0.14968077
+        ],
+        "scf_cycles": 36,
+        "shell_magnetizations": [],
+        "shell_populations": [
+          {
+            "atom": 1,
+            "atomic_number": 15,
+            "charge": 0.449042,
+            "shell_populations": [
+              1.770204,
+              2.490262,
+              0.290491
+            ],
+            "symbol": "P"
+          },
+          {
+            "atom": 2,
+            "atomic_number": 17,
+            "charge": -0.149681,
+            "shell_populations": [
+              1.938779,
+              5.190455,
+              0.020447
+            ],
+            "symbol": "Cl"
+          },
+          {
+            "atom": 3,
+            "atomic_number": 17,
+            "charge": -0.149681,
+            "shell_populations": [
+              1.938779,
+              5.190455,
+              0.020447
+            ],
+            "symbol": "Cl"
+          },
+          {
+            "atom": 4,
+            "atomic_number": 17,
+            "charge": -0.149681,
+            "shell_populations": [
+              1.938779,
+              5.190455,
+              0.020447
+            ],
+            "symbol": "Cl"
+          }
+        ],
+        "total_energy_hartree": -1721.9947099698,
+        "wbo": [
+          {
+            "atom_i": 1,
+            "atom_j": 2,
+            "value": 1.08568961574657
+          },
+          {
+            "atom_i": 1,
+            "atom_j": 3,
+            "value": 1.08568955534783
+          },
+          {
+            "atom_i": 1,
+            "atom_j": 4,
+            "value": 1.08568963172973
+          }
+        ]
+      },
+      "return_code": 0,
+      "signal": null
+    }
+  ],
+  "schema_version": 1
+}

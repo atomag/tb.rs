@@ -26,6 +26,8 @@ struct GxtbReferenceFixture {
     name: String,
     method: String,
     input: GxtbInputFixture,
+    #[serde(default)]
+    paper_shell_classes: Vec<String>,
     runs: Vec<GxtbReferenceRun>,
 }
 
@@ -199,6 +201,54 @@ fn load_fixture(path: &Path) -> GxtbReferenceFixture {
 fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> T {
     let payload = fs::read_to_string(path).unwrap();
     serde_json::from_str(&payload).unwrap()
+}
+
+fn reference_run<'a>(fixture: &'a GxtbReferenceFixture, name: &str) -> &'a GxtbReferenceRun {
+    fixture
+        .runs
+        .iter()
+        .find(|run| run.name == name)
+        .unwrap_or_else(|| panic!("missing g-xTB {name} reference run"))
+}
+
+fn assert_reference_artifacts_exist(root: &Path, run: &GxtbReferenceRun) {
+    let artifact_names: Vec<_> = run
+        .artifacts
+        .iter()
+        .map(|artifact| artifact.path.as_str())
+        .collect();
+    for expected in [
+        "reference/stdout.txt",
+        "reference/stderr.txt",
+        "reference/charges",
+        "reference/wbo",
+        "reference/xtbrestart",
+        "reference/xtbtopo.mol",
+    ] {
+        assert!(
+            artifact_names.contains(&expected),
+            "missing cached g-xTB artifact {expected}"
+        );
+    }
+    for artifact in &run.artifacts {
+        assert!(
+            root.join(&artifact.path).is_file(),
+            "missing {}",
+            artifact.path
+        );
+        assert_eq!(
+            fs::metadata(root.join(&artifact.path)).unwrap().len(),
+            artifact.bytes,
+            "byte count mismatch for {}",
+            artifact.path
+        );
+        assert_eq!(
+            artifact.sha256.len(),
+            64,
+            "sha256 digest should be recorded for {}",
+            artifact.path
+        );
+    }
 }
 
 fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
@@ -1322,6 +1372,247 @@ fn gxtb_hydroxyl_radical_stdout_shell_populations_reconstruct_open_shell_charges
             &format!("hydroxyl shell magnetization sum for atom {iat}"),
         );
     }
+}
+
+#[test]
+fn gxtb_released_binary_pcl3_fixture_covers_eq155_d_shell_classes() {
+    let root = gxtb_fixture_root("pcl3_shell_class_panel");
+    let fixture = load_fixture(&root.join("fixture.json"));
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "pcl3_shell_class_panel");
+    assert_eq!(fixture.method, "gxtb");
+    assert_eq!(fixture.input.charge, 0);
+    assert_eq!(fixture.input.unpaired, 0);
+    assert_eq!(
+        fixture.paper_shell_classes,
+        vec!["s-d".to_string(), "p-d".to_string(), "d-d'".to_string()],
+        "PCl3 fixture should advertise the SI Eq.155 d-shell class coverage"
+    );
+    assert!(root.join(&fixture.input.xyz_file).is_file());
+
+    let reference = reference_run(&fixture, "reference");
+    assert_eq!(reference.return_code, 0);
+    assert!(!reference.expected_failure);
+    assert!(reference.signal.is_none());
+    assert_reference_artifacts_exist(&root, reference);
+
+    assert_close(
+        reference.parsed.total_energy_hartree.unwrap(),
+        -1721.994_709_969_8,
+        1.0e-10,
+        "released-binary PCl3 total energy",
+    );
+    assert_close(
+        reference.parsed.electronic_energy_hartree.unwrap(),
+        -19.231_044_913_632,
+        1.0e-12,
+        "released-binary PCl3 electronic energy",
+    );
+    assert_close(
+        reference.parsed.homo_lumo_gap_ev.unwrap(),
+        9.130_974_360_603,
+        1.0e-12,
+        "released-binary PCl3 HOMO-LUMO gap",
+    );
+    assert_eq!(reference.parsed.scf_cycles, Some(36));
+    assert_slice_close(
+        &reference.parsed.mulliken_charges,
+        &[0.449_042_39, -0.149_680_79, -0.149_680_83, -0.149_680_77],
+        1.0e-8,
+        "released-binary PCl3 Mulliken charges",
+    );
+    assert_close(
+        reference.parsed.mulliken_charges.iter().sum(),
+        0.0,
+        1.0e-7,
+        "released-binary PCl3 total Mulliken charge",
+    );
+
+    let phosphorus = &reference.parsed.shell_populations[0];
+    assert_eq!(phosphorus.atomic_number, 15);
+    assert_eq!(phosphorus.symbol, "P");
+    assert_slice_close(
+        &phosphorus.shell_populations,
+        &[1.770_204, 2.490_262, 0.290_491],
+        1.0e-12,
+        "released-binary PCl3 P(s,p,d) shell populations",
+    );
+    assert!(
+        phosphorus.shell_populations[2] > 0.25,
+        "P d-shell population should be nonzero in the released-binary d-shell fixture"
+    );
+    assert_eq!(reference.parsed.wbo.len(), 3);
+    assert_close(
+        reference.parsed.wbo[0].value,
+        1.085_689_615_746_57,
+        1.0e-14,
+        "released-binary PCl3 first P-Cl WBO",
+    );
+}
+
+#[test]
+fn gxtb_released_binary_uo2cl2_fixture_covers_eq155_f_shell_classes() {
+    let root = gxtb_fixture_root("uo2cl2_shell_class_panel");
+    let fixture = load_fixture(&root.join("fixture.json"));
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "uo2cl2_shell_class_panel");
+    assert_eq!(fixture.method, "gxtb");
+    assert_eq!(fixture.input.charge, 0);
+    assert_eq!(fixture.input.unpaired, 0);
+    assert_eq!(
+        fixture.paper_shell_classes,
+        vec![
+            "s-f".to_string(),
+            "p-f".to_string(),
+            "d-f".to_string(),
+            "f-f'".to_string(),
+        ],
+        "UO2Cl2 fixture should advertise the SI Eq.155 f-shell class coverage"
+    );
+    assert!(root.join(&fixture.input.xyz_file).is_file());
+
+    let reference = reference_run(&fixture, "reference");
+    assert_eq!(reference.return_code, 0);
+    assert!(!reference.expected_failure);
+    assert!(reference.signal.is_none());
+    assert_reference_artifacts_exist(&root, reference);
+
+    assert_close(
+        reference.parsed.total_energy_hartree.unwrap(),
+        -1547.880_456_675_2,
+        1.0e-10,
+        "released-binary UO2Cl2 total energy",
+    );
+    assert_close(
+        reference.parsed.electronic_energy_hartree.unwrap(),
+        -24.462_101_353_775,
+        1.0e-12,
+        "released-binary UO2Cl2 electronic energy",
+    );
+    assert_close(
+        reference.parsed.homo_lumo_gap_ev.unwrap(),
+        7.716_316_298_538,
+        1.0e-12,
+        "released-binary UO2Cl2 HOMO-LUMO gap",
+    );
+    assert_eq!(reference.parsed.scf_cycles, Some(42));
+    assert_slice_close(
+        &reference.parsed.mulliken_charges,
+        &[
+            1.930_158_07,
+            -0.539_529_78,
+            -0.539_529_78,
+            -0.425_549_26,
+            -0.425_549_26,
+        ],
+        1.0e-8,
+        "released-binary UO2Cl2 Mulliken charges",
+    );
+    assert_close(
+        reference.parsed.mulliken_charges.iter().sum(),
+        0.0,
+        1.0e-7,
+        "released-binary UO2Cl2 total Mulliken charge",
+    );
+
+    let uranium = &reference.parsed.shell_populations[0];
+    assert_eq!(uranium.atomic_number, 92);
+    assert_eq!(uranium.symbol, "U");
+    assert_slice_close(
+        &uranium.shell_populations,
+        &[0.037_213, 0.008_082, 2.039_945, 1.984_602],
+        1.0e-12,
+        "released-binary UO2Cl2 U(s,p,d,f) shell populations",
+    );
+    assert!(
+        uranium.shell_populations[3] > 1.9,
+        "U f-shell population should be explicit in the released-binary f-shell fixture"
+    );
+    assert_eq!(reference.parsed.wbo.len(), 4);
+    assert_close(
+        reference.parsed.wbo[0].value,
+        2.143_495_850_858_66,
+        1.0e-14,
+        "released-binary UO2Cl2 first U-O WBO",
+    );
+}
+
+#[test]
+fn gxtb_released_binary_fecl2_high_spin_fixture_pins_transition_metal_open_shell_spin() {
+    let root = gxtb_fixture_root("fecl2_high_spin");
+    let fixture = load_fixture(&root.join("fixture.json"));
+    assert_eq!(fixture.schema_version, 1);
+    assert_eq!(fixture.name, "fecl2_high_spin");
+    assert_eq!(fixture.method, "gxtb");
+    assert_eq!(fixture.input.charge, 0);
+    assert_eq!(fixture.input.unpaired, 4);
+    assert!(fixture.paper_shell_classes.contains(&"s-d".to_string()));
+    assert!(root.join(&fixture.input.xyz_file).is_file());
+
+    let reference = reference_run(&fixture, "reference");
+    assert_eq!(reference.return_code, 0);
+    assert!(!reference.expected_failure);
+    assert!(reference.signal.is_none());
+    assert_reference_artifacts_exist(&root, reference);
+
+    assert_close(
+        reference.parsed.total_energy_hartree.unwrap(),
+        -2184.105_463_728_8,
+        1.0e-10,
+        "released-binary FeCl2 high-spin total energy",
+    );
+    assert_close(
+        reference.parsed.electronic_energy_hartree.unwrap(),
+        -13.848_307_541_824,
+        1.0e-12,
+        "released-binary FeCl2 high-spin electronic energy",
+    );
+    assert_close(
+        reference.parsed.homo_lumo_gap_ev.unwrap(),
+        10.655_096_975_209,
+        1.0e-12,
+        "released-binary FeCl2 high-spin HOMO-LUMO gap",
+    );
+    assert_eq!(reference.parsed.scf_cycles, Some(27));
+    assert_slice_close(
+        &reference.parsed.mulliken_charges,
+        &[0.817_456_76, -0.408_728_38, -0.408_728_38],
+        1.0e-8,
+        "released-binary FeCl2 high-spin Mulliken charges",
+    );
+    assert_eq!(reference.parsed.shell_magnetizations.len(), 3);
+    let total_magnetization = reference
+        .parsed
+        .shell_magnetizations
+        .iter()
+        .map(|row| row.magnetization)
+        .sum::<Real>();
+    assert_close(
+        total_magnetization,
+        4.0,
+        1.0e-6,
+        "released-binary FeCl2 total magnetization",
+    );
+
+    let iron = &reference.parsed.shell_magnetizations[0];
+    assert_eq!(iron.atomic_number, 26);
+    assert_eq!(iron.symbol, "Fe");
+    assert_slice_close(
+        &iron.shell_magnetizations,
+        &[-0.080_986, -0.012_551, 3.905_988],
+        1.0e-12,
+        "released-binary FeCl2 Fe(s,p,d) magnetization",
+    );
+    assert!(
+        iron.shell_magnetizations[2] > 3.9,
+        "Fe d-shell should carry the dominant transition-metal spin density"
+    );
+    assert_close(
+        reference.parsed.wbo[0].value,
+        0.967_006_548_556_832,
+        1.0e-14,
+        "released-binary FeCl2 first Fe-Cl WBO",
+    );
 }
 
 #[test]

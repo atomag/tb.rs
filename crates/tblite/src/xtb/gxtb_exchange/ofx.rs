@@ -205,6 +205,93 @@ pub fn ofx_energy_eq155_assembly(
     })
 }
 
+/// Directional derivative of the g-xTB OFX onsite energy from SI Eq.155.
+///
+/// This is the Eq.23/24 coordinate-gradient energy assembly for the OFX block
+/// at fixed MO coefficients. `dual_density_derivative` contains the Eq.156
+/// descriptor derivative, and `lambda_derivative` contains the coordinate
+/// derivative of the one-center exchange integrals, including q-vSZP contraction
+/// effects when present.
+pub fn ofx_energy_eq155_directional_derivative(
+    basis: &BasisSet,
+    dual_density: ArrayView2<'_, Real>,
+    dual_density_derivative: ArrayView2<'_, Real>,
+    lambda: ArrayView2<'_, Real>,
+    lambda_derivative: ArrayView2<'_, Real>,
+) -> Result<Real> {
+    validate_ofx_matrix_inputs(basis, "OFX Eq. 155 energy derivative", dual_density, lambda)?;
+    if dual_density_derivative.dim() != dual_density.dim()
+        || lambda_derivative.dim() != lambda.dim()
+    {
+        return Err(Error::InvalidInput(format!(
+            "OFX Eq.155 energy derivative needs matching shapes dual={:?} ddual={:?} lambda={:?} dlambda={:?}",
+            dual_density.dim(),
+            dual_density_derivative.dim(),
+            lambda.dim(),
+            lambda_derivative.dim()
+        )));
+    }
+
+    let mut derivative = 0.0;
+    for kappa in 0..basis.nao {
+        for lambda_ao in 0..basis.nao {
+            if kappa == lambda_ao || basis.ao2at[kappa] != basis.ao2at[lambda_ao] {
+                continue;
+            }
+            let p = dual_density[[kappa, lambda_ao]];
+            let dp = dual_density_derivative[[kappa, lambda_ao]];
+            let lam = lambda[[kappa, lambda_ao]];
+            let dlam = lambda_derivative[[kappa, lambda_ao]];
+            if !p.is_finite() || !dp.is_finite() || !lam.is_finite() || !dlam.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "OFX Eq.155 offdiagonal derivative invalid at ({kappa},{lambda_ao}): p={p}, dp={dp}, lambda={lam}, dlambda={dlam}"
+                )));
+            }
+            derivative += 2.0 * p * dp * lam + p * p * dlam;
+        }
+    }
+
+    for iat in 0..basis.nsh_at.len() {
+        let shell_start = basis.ish_at[iat];
+        let shell_end = shell_start + basis.nsh_at[iat];
+        for ish in shell_start..shell_end {
+            let angular = shell_angular_from_ao_count(basis.nao_sh[ish], ish)?;
+            if angular == 0 {
+                continue;
+            }
+            let ao_start = basis.iao_sh[ish];
+            let ao_end = ao_start + basis.nao_sh[ish];
+            let degeneracy = (2 * angular + 1) as Real;
+            for kappa in ao_start..ao_end {
+                for lambda_ao in ao_start..ao_end {
+                    let delta = if kappa == lambda_ao { 1.0 } else { 0.0 };
+                    let factor = (degeneracy * delta - 1.0) / degeneracy;
+                    let pk = dual_density[[kappa, kappa]];
+                    let dpk = dual_density_derivative[[kappa, kappa]];
+                    let pl = dual_density[[lambda_ao, lambda_ao]];
+                    let dpl = dual_density_derivative[[lambda_ao, lambda_ao]];
+                    let lam = lambda[[kappa, lambda_ao]];
+                    let dlam = lambda_derivative[[kappa, lambda_ao]];
+                    if !pk.is_finite()
+                        || !dpk.is_finite()
+                        || !pl.is_finite()
+                        || !dpl.is_finite()
+                        || !lam.is_finite()
+                        || !dlam.is_finite()
+                    {
+                        return Err(Error::InvalidInput(format!(
+                            "OFX Eq.155 rotational derivative invalid at ({kappa},{lambda_ao}): pk={pk}, dpk={dpk}, pl={pl}, dpl={dpl}, lambda={lam}, dlambda={dlam}"
+                        )));
+                    }
+                    derivative += factor * (dpk * lam * pl + pk * dlam * pl + pk * lam * dpl);
+                }
+            }
+        }
+    }
+
+    Ok(derivative)
+}
+
 /// Evaluate the g-xTB OFX onsite energy from SI Eq. 155.
 ///
 /// `dual_density` is `P_tilde` from SI Eq. 156. `lambda` is the AO-resolved

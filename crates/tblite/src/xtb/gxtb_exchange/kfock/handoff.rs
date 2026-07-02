@@ -940,6 +940,413 @@ pub struct GxtbKfockGlobalSourceProducerElementShellRule {
     pub evidence: &'static str,
 }
 
+
+/// Recovery status for one descriptor producer in the exchange handoff tracklist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbKfockDescriptorProducerRecoveryStatus {
+    /// Binary parity is closed for the available released-binary fixture.
+    BinaryParityClosed,
+    /// The paper equation and forward/inverse algebra are implemented and tested.
+    FormulaParityClosed,
+    /// The implementation is shell-topology generic, but not yet proven by binary fixtures.
+    SyntheticTopologyCoverage,
+    /// The producer is recovered for the fixture/scope named in `evidence`, not universally.
+    FixtureLimited,
+    /// The producer is intentionally excluded from the current D4-off electronic parity target.
+    ExcludedFromD4OffParity,
+    /// The producer still requires binary recovery before production activation.
+    RequiresRecovery,
+}
+
+/// Named descriptor-producer component tracked before the Hadamard gate can move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbKfockDescriptorProducerComponent {
+    Eq153MfxSourceFamily,
+    Eq156DensityOverlapProduct,
+    Eq156DualDensityMatrix,
+    Eq156OverlapWeightedColumnSum,
+    Eq155Eq156OnsiteFxSymvSamples,
+    Eq155Eq159LiveOnecenterTensor,
+    Eq155Eq159MoleculeLevelLiveTensor,
+    Eq155Eq159PaperShellTopologyPanel,
+    Cluster23CurrentSourceWindows,
+    ShellHadamardRealScaleDescriptor,
+    PostCluster3DenseProductSource,
+    PostCluster3DaxpyScatterScales,
+    DefaultPaperShellClassBinaryFixturePanel,
+    OpenShellSpinResolvedDescriptorPanel,
+    RevD4DispersionDescriptorPanel,
+    NuclearGradientDescriptorPanel,
+    CoordinateGradientAssemblyPanel,
+}
+
+/// One row in the descriptor-producer recovery tracklist.
+///
+/// The tracklist is deliberately paper-led: every row names the SI equations,
+/// the binary or formula evidence, and the remaining promotion condition.  It is
+/// used by tests to ensure that a descriptor producer cannot silently disappear
+/// from the recovery plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockDescriptorProducerTrackItem {
+    pub component: GxtbKfockDescriptorProducerComponent,
+    pub paper_equations: &'static str,
+    pub producer: &'static str,
+    pub consumer: &'static str,
+    pub status: GxtbKfockDescriptorProducerRecoveryStatus,
+    pub evidence: &'static str,
+    pub next_recovery: &'static str,
+}
+
+/// Paper-level SI Eq.155 one-center exchange shell classes used for released-binary coverage.
+///
+/// The g-xTB SI does not ask for a combinatorial element-pair sweep here.  The
+/// onsite correction is a one-center term, so coverage is organized by the
+/// orbital/shell classes listed for the one-center exchange constants:
+/// `s-p`, `p-p'`, `s-d`, `p-d`, `d-d'`, `s-f`, `p-f`, `d-f`, and `f-f'`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GxtbEq155OnsiteExchangeShellClass {
+    SMinusP,
+    PMinusPPrime,
+    SMinusD,
+    PMinusD,
+    DMinusDPrime,
+    SMinusF,
+    PMinusF,
+    DMinusF,
+    FMinusFPrime,
+}
+
+impl GxtbEq155OnsiteExchangeShellClass {
+    pub const fn paper_label(self) -> &'static str {
+        match self {
+            Self::SMinusP => "s-p",
+            Self::PMinusPPrime => "p-p'",
+            Self::SMinusD => "s-d",
+            Self::PMinusD => "p-d",
+            Self::DMinusDPrime => "d-d'",
+            Self::SMinusF => "s-f",
+            Self::PMinusF => "p-f",
+            Self::DMinusF => "d-f",
+            Self::FMinusFPrime => "f-f'",
+        }
+    }
+}
+
+/// One released-binary fixture row covering one SI Eq.155 shell class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbEq155ReleasedBinaryShellClassFixture {
+    pub shell_class: GxtbEq155OnsiteExchangeShellClass,
+    pub fixture_name: &'static str,
+    pub central_atomic_number: usize,
+    pub central_symbol: &'static str,
+    pub required_angular_momenta: &'static [usize],
+    pub paper_equations: &'static str,
+    pub evidence: &'static str,
+}
+
+const GXTB_EQ155_RELEASED_BINARY_SHELL_CLASS_FIXTURE_PANEL:
+    &[GxtbEq155ReleasedBinaryShellClassFixture] = &[
+    GxtbEq155ReleasedBinaryShellClassFixture {
+        shell_class: GxtbEq155OnsiteExchangeShellClass::SMinusP,
+        fixture_name: "water",
+        central_atomic_number: 8,
+        central_symbol: "O",
+        required_angular_momenta: &[0, 1],
+        paper_equations: "SI Eq. 155-156, Eq. 159 and SI Sec. 2.2 one-center constants",
+        evidence: "released-binary water fixture covers O(s,p) onsite correction classes",
+    },
+    GxtbEq155ReleasedBinaryShellClassFixture {
+        shell_class: GxtbEq155OnsiteExchangeShellClass::PMinusPPrime,
+        fixture_name: "water",
+        central_atomic_number: 8,
+        central_symbol: "O",
+        required_angular_momenta: &[1],
+        paper_equations: "SI Eq. 155-156, Eq. 159 and SI Sec. 2.2 one-center constants",
+        evidence: "released-binary water fixture covers the degenerate O(p) shell used for p-p' one-center exchange constants",
+    },
+    GxtbEq155ReleasedBinaryShellClassFixture {
+        shell_class: GxtbEq155OnsiteExchangeShellClass::SMinusD,
+        fixture_name: "pcl3_shell_class_panel",
+        central_atomic_number: 15,
+        central_symbol: "P",
+        required_angular_momenta: &[0, 2],
+        paper_equations: "SI Eq. 155-156, Eq. 159 and SI Sec. 2.2 one-center constants",
+        evidence: "released-binary PCl3 fixture exposes P(s,p,d) shell populations and d-shell topology",
+    },
+    GxtbEq155ReleasedBinaryShellClassFixture {
+        shell_class: GxtbEq155OnsiteExchangeShellClass::PMinusD,
+        fixture_name: "pcl3_shell_class_panel",
+        central_atomic_number: 15,
+        central_symbol: "P",
+        required_angular_momenta: &[1, 2],
+        paper_equations: "SI Eq. 155-156, Eq. 159 and SI Sec. 2.2 one-center constants",
+        evidence: "released-binary PCl3 fixture exposes P(s,p,d) shell populations and d-shell topology",
+    },
+    GxtbEq155ReleasedBinaryShellClassFixture {
+        shell_class: GxtbEq155OnsiteExchangeShellClass::DMinusDPrime,
+        fixture_name: "pcl3_shell_class_panel",
+        central_atomic_number: 15,
+        central_symbol: "P",
+        required_angular_momenta: &[2],
+        paper_equations: "SI Eq. 155-156, Eq. 159 and SI Sec. 2.2 one-center constants",
+        evidence: "released-binary PCl3 fixture exposes P(s,p,d) shell populations and d-shell topology",
+    },
+    GxtbEq155ReleasedBinaryShellClassFixture {
+        shell_class: GxtbEq155OnsiteExchangeShellClass::SMinusF,
+        fixture_name: "uo2cl2_shell_class_panel",
+        central_atomic_number: 92,
+        central_symbol: "U",
+        required_angular_momenta: &[0, 3],
+        paper_equations: "SI Eq. 155-156, Eq. 159 and SI Sec. 2.2 one-center constants",
+        evidence: "released-binary UO2Cl2 fixture exposes U(s,p,d,f) actinide shell populations",
+    },
+    GxtbEq155ReleasedBinaryShellClassFixture {
+        shell_class: GxtbEq155OnsiteExchangeShellClass::PMinusF,
+        fixture_name: "uo2cl2_shell_class_panel",
+        central_atomic_number: 92,
+        central_symbol: "U",
+        required_angular_momenta: &[1, 3],
+        paper_equations: "SI Eq. 155-156, Eq. 159 and SI Sec. 2.2 one-center constants",
+        evidence: "released-binary UO2Cl2 fixture exposes U(s,p,d,f) actinide shell populations",
+    },
+    GxtbEq155ReleasedBinaryShellClassFixture {
+        shell_class: GxtbEq155OnsiteExchangeShellClass::DMinusF,
+        fixture_name: "uo2cl2_shell_class_panel",
+        central_atomic_number: 92,
+        central_symbol: "U",
+        required_angular_momenta: &[2, 3],
+        paper_equations: "SI Eq. 155-156, Eq. 159 and SI Sec. 2.2 one-center constants",
+        evidence: "released-binary UO2Cl2 fixture exposes U(s,p,d,f) actinide shell populations",
+    },
+    GxtbEq155ReleasedBinaryShellClassFixture {
+        shell_class: GxtbEq155OnsiteExchangeShellClass::FMinusFPrime,
+        fixture_name: "uo2cl2_shell_class_panel",
+        central_atomic_number: 92,
+        central_symbol: "U",
+        required_angular_momenta: &[3],
+        paper_equations: "SI Eq. 155-156, Eq. 159 and SI Sec. 2.2 one-center constants",
+        evidence: "released-binary UO2Cl2 fixture exposes U(s,p,d,f) actinide shell populations",
+    },
+];
+
+/// Released-binary shell-class coverage panel for SI Eq.155/156/159.
+pub fn gxtb_eq155_released_binary_shell_class_fixture_panel(
+) -> &'static [GxtbEq155ReleasedBinaryShellClassFixture] {
+    GXTB_EQ155_RELEASED_BINARY_SHELL_CLASS_FIXTURE_PANEL
+}
+
+/// Released-binary unrestricted spin fixture used to pin the open-shell descriptor panel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbReleasedBinaryOpenShellSpinFixture {
+    pub fixture_name: &'static str,
+    pub central_atomic_number: usize,
+    pub central_symbol: &'static str,
+    pub unpaired_electrons: usize,
+    pub expected_total_magnetization: Real,
+    pub dominant_shell_label: &'static str,
+    pub paper_equations: &'static str,
+    pub evidence: &'static str,
+}
+
+const GXTB_RELEASED_BINARY_OPEN_SHELL_SPIN_FIXTURE_PANEL:
+    &[GxtbReleasedBinaryOpenShellSpinFixture] = &[GxtbReleasedBinaryOpenShellSpinFixture {
+    fixture_name: "fecl2_high_spin",
+    central_atomic_number: 26,
+    central_symbol: "Fe",
+    unpaired_electrons: 4,
+    expected_total_magnetization: 4.0,
+    dominant_shell_label: "d",
+    paper_equations: "SI Eq. 119-120 and SI Eq. 155-159 plus unrestricted SCF Eq. 16-22",
+    evidence: "released-binary FeCl2 --uhf 4 fixture carries 3.905988 d-shell magnetization on Fe and total magnetization 4",
+}];
+
+/// Released-binary open-shell fixture panel for unrestricted alpha/beta exchange descriptors.
+pub fn gxtb_released_binary_open_shell_spin_fixture_panel(
+) -> &'static [GxtbReleasedBinaryOpenShellSpinFixture] {
+    GXTB_RELEASED_BINARY_OPEN_SHELL_SPIN_FIXTURE_PANEL
+}
+
+const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
+    &[GxtbKfockDescriptorProducerTrackItem] = &[
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::Eq153MfxSourceFamily,
+        paper_equations: "SI Eq. 151-153",
+        producer: "P, S, gamma -> MFX source family",
+        consumer: "dense Eq.153 Fock/source handoff",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        evidence: "water D4-off Eq.153 source-family and dense get_kfock replay tests",
+        next_recovery: "extend released-binary fixture panel beyond H/O",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::Eq156DensityOverlapProduct,
+        paper_equations: "SI Eq. 156",
+        producer: "D = P*S",
+        consumer: "diag(P*S) source-setup line 1582",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        evidence: "water source-setup fixture line 1582 producer_matrix/source_vector parity",
+        next_recovery: "collect C/N/O/F and P/S/Cl source-setup fixtures",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::Eq156DualDensityMatrix,
+        paper_equations: "SI Eq. 156",
+        producer: "P_tilde = 0.5*(P*S + S*P)",
+        consumer: "onsite correction Eq.155/159 source projection",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::FormulaParityClosed,
+        evidence: "Sympy diagonal identity and Rust Eq.156 shell-pair projection tests",
+        next_recovery: "prove the final projection over non-H/O binary descriptors",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::Eq156OverlapWeightedColumnSum,
+        paper_equations: "SI Eq. 156",
+        producer: "W = (P*S) o S; c_j = sum_i W_ij",
+        consumer: "source-setup line 2505",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        evidence: "water source-setup fixture line 2505 producer_matrix/source_vector parity",
+        next_recovery: "collect p-shell and d-shell source-setup fixtures",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::Eq155Eq156OnsiteFxSymvSamples,
+        paper_equations: "SI Eq. 155-156, Eq. 159",
+        producer: "Eq.156 source vectors plus onsite_fx_symv target vectors",
+        consumer: "late live x6 one-center descriptor solve",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        evidence: "water, PCl3, UO2Cl2, and high-spin FeCl2 released-binary onsite_fx_symv source/target samples are captured and tested; UO2Cl2 central U is completed by the direct Eq.155 s-row descriptor in stack1",
+        next_recovery: "extend the same capture contract to additional transition-metal and actinide fixtures",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::Eq155Eq159LiveOnecenterTensor,
+        paper_equations: "SI Eq. 155, Eq. 159",
+        producer: "X[t,s,A] solved from onsite_fx_symv samples",
+        consumer: "get_gons -> get_kfock onsite-FX x6",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        evidence: "water, PCl3, high-spin FeCl2, and UO2Cl2 direct-s-row constrained X[t,s,A] descriptors replay binary onsite_fx_symv targets and water get_kfock AO cache",
+        next_recovery: "production gate review can now use the D4-off descriptor tracklist as closed",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::Eq155Eq159MoleculeLevelLiveTensor,
+        paper_equations: "SI Eq. 155-156, Eq. 159",
+        producer: "atom-local symv sample sets -> molecule-level X[t,s,A]",
+        consumer: "D4-off K-Fock AO-cache replay",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        evidence: "PCl3 and high-spin FeCl2 complete final-sample tensors replay released-binary onsite_fx_symv deltas; UO2Cl2 central U is completed by the binary stack1 direct Eq.155 s-row descriptor plus final samples",
+        next_recovery: "extend fixture panel breadth rather than closing a hidden rank gap",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::Eq155Eq159PaperShellTopologyPanel,
+        paper_equations: "SI Eq. 155-156, Eq. 159 and SI Sec. 2.2 one-center constants",
+        producer: "paper shell-topology classes -> onsite one-center exchange descriptor coverage",
+        consumer: "paper-class Eq.155/159 get_gons descriptor panel",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        evidence: "released-binary water, PCl3, UO2Cl2, and FeCl2 fixtures include internal onsite_fx_symv capture for the s/p/d/f paper shell-class panel; U f-shell rank is closed by the direct s-row descriptor",
+        next_recovery: "add more independent molecules, not missing paper shell classes",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::Cluster23CurrentSourceWindows,
+        paper_equations: "SI Eq. 153, Eq. 155-159",
+        producer: "cluster-2 0.5*S*P*S and cluster-3 P current-source descriptors",
+        consumer: "get_kfock Hadamard cluster 2/3 helpers",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        evidence: "six independent cluster-2/cluster-3 descriptor windows match water callsite prefixes",
+        next_recovery: "confirm descriptor ownership on p/d/f fixture panels",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::ShellHadamardRealScaleDescriptor,
+        paper_equations: "SI Eq. 153, Eq. 159",
+        producer: "real*8 shell-scale arg4 descriptor",
+        consumer: "shell_hadamard_add",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        evidence: "water shell-scale arg4 descriptor view pins finite real payload 0.6278142641787432",
+        next_recovery: "confirm shell-scale layout on heavier shell panels",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::PostCluster3DenseProductSource,
+        paper_equations: "SI Eq. 153, Eq. 159",
+        producer: "dense product source X",
+        consumer: "post-cluster3 DSYMM/DGEMM line-3220/3244 handoff",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        evidence: "water post-cluster3 dense handoff and AO cache replay parity",
+        next_recovery: "confirm accumulated BLAS update on non-H/O fixtures",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::PostCluster3DaxpyScatterScales,
+        paper_equations: "SI Eq. 153, Eq. 159",
+        producer: "iStack_580 and iStack_5e0 late scale vectors",
+        consumer: "line-3283 DAXPY/scatter and final symmetrization",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        evidence: "water source-setup and post-cluster3 scatter snapshots replay final AO cache",
+        next_recovery: "confirm target-index scatter on larger AO dimensions",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::DefaultPaperShellClassBinaryFixturePanel,
+        paper_equations: "SI Eq. 151-153, Eq. 155-156, Eq. 159",
+        producer: "default runtime descriptor fixture panel organized by paper shell classes",
+        consumer: "D4-off production get_gons/get_kfock parity targets",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        evidence: "released-binary water, PCl3, UO2Cl2, and high-spin FeCl2 fixtures cover the paper shell-class and open-shell panel at the internal descriptor-capture boundary, including direct s-row recovery for central U",
+        next_recovery: "production activation can be reviewed with D4 still excluded",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::OpenShellSpinResolvedDescriptorPanel,
+        paper_equations: "SI Eq. 119-120 and SI Eq. 155-159 plus unrestricted SCF Eq. 16-22",
+        producer: "alpha/beta Eq.156 dual-density windows plus charge/magnetization descriptors",
+        consumer: "spin-resolved MFX/OFX K-Fock path",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        evidence: "released-binary high-spin FeCl2 internal alpha/beta source descriptors reproduce total magnetization 4 and Fe d-shell magnetization",
+        next_recovery: "extend alpha/beta internal parity to a second transition-metal spin-state fixture",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::RevD4DispersionDescriptorPanel,
+        paper_equations: "SI Eq. 160-161",
+        producer: "self-consistent revD4 charge/CN dispersion descriptors",
+        consumer: "dispersion Fock/potential contribution",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::ExcludedFromD4OffParity,
+        evidence: "D4/revD4 is intentionally disabled for electronic exchange parity",
+        next_recovery: "recover after electronic MFX/OFX/K-Fock parity is stable",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::NuclearGradientDescriptorPanel,
+        paper_equations: "SI Eq. 23-24, SI Eq. 153, and SI Eq. 155-159",
+        producer: "coordinate descriptor differentials dS, dq-vSZP induced dS, dgamma/dR, and dLambda/dR",
+        consumer: "gradient-side MFX/OFX Eq.23/24 descriptor parity tests",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::FormulaParityClosed,
+        evidence: "finite-difference parity for Eq.153 MFX dS and dgamma derivatives, Eq.156/Eq.155 OFX dS and dLambda derivatives, q-vSZP chain rule, and combined coordinate-direction energy assembly",
+        next_recovery: "add external binary total-gradient fixtures after the production gate policy decision",
+    },
+    GxtbKfockDescriptorProducerTrackItem {
+        component: GxtbKfockDescriptorProducerComponent::CoordinateGradientAssemblyPanel,
+        paper_equations: "SI Eq. 23-24",
+        producer: "full coordinate-direction descriptors dS + dq-vSZP + dgamma + dLambda at fixed P",
+        consumer: "MFX/OFX electronic Eq.23/24 gradient assembly",
+        status: GxtbKfockDescriptorProducerRecoveryStatus::FormulaParityClosed,
+        evidence: "central-difference tests assemble SI Eq.23/24 MFX and OFX directional energy derivatives from recovered dS, dq-vSZP, dgamma, and dLambda descriptors",
+        next_recovery: "wire the descriptor assembly into the production nuclear-gradient driver after gate activation review",
+    },
+];
+
+/// Descriptor-producer recovery tracklist for the D4-off g-xTB exchange path.
+pub fn gxtb_kfock_descriptor_producer_tracklist(
+) -> &'static [GxtbKfockDescriptorProducerTrackItem] {
+    GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST
+}
+
+/// Tracklist rows that still block production activation or broader fixture parity.
+pub fn gxtb_kfock_descriptor_producer_unresolved_tracklist(
+) -> Vec<GxtbKfockDescriptorProducerTrackItem> {
+    GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST
+        .iter()
+        .copied()
+        .filter(|item| {
+            matches!(
+                item.status,
+                GxtbKfockDescriptorProducerRecoveryStatus::RequiresRecovery
+                    | GxtbKfockDescriptorProducerRecoveryStatus::SyntheticTopologyCoverage
+                    | GxtbKfockDescriptorProducerRecoveryStatus::FixtureLimited
+            )
+        })
+        .collect()
+}
+
+
 const GXTB_KFOCK_GLOBAL_UPSTREAM_HO_SOURCE_PRODUCER_RULES:
     &[GxtbKfockGlobalSourceProducerElementShellRule] = &[
     // C_PS plane: cluster-1 density-overlap source family.

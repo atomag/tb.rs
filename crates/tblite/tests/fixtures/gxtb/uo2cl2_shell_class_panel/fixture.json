@@ -1,0 +1,168 @@
+{
+  "binary": {
+    "path": "xtb-6.7.1-gxtb-140526-linux-x86_64/bin/xtb",
+    "version": "6.7.1 (26dd68d)"
+  },
+  "input": {
+    "charge": 0,
+    "coordinate_unit": "angstrom",
+    "sha256": "fd8d7ef5d266e0ea3ca7c3c7daef62bf1aa5d2d6813803770a79a7cb705d5866",
+    "unpaired": 0,
+    "xyz_file": "uo2cl2.xyz"
+  },
+  "method": "gxtb",
+  "name": "uo2cl2_shell_class_panel",
+  "notes": [
+    "Neutral UO2Cl2 released-binary fixture covers actinide s/p/d/f onsite exchange shell topology for SI Eq.155/156/159."
+  ],
+  "paper_shell_classes": [
+    "s-f",
+    "p-f",
+    "d-f",
+    "f-f'"
+  ],
+  "runs": [
+    {
+      "arguments": [
+        "--gxtb",
+        "--sp",
+        "--json",
+        "--pop",
+        "--wbo",
+        "uo2cl2.xyz"
+      ],
+      "artifacts": [
+        {
+          "bytes": 12979,
+          "path": "reference/stdout.txt",
+          "sha256": "adf9575a6d1a44b2691d53870a152781e73ebaf942298c9337b2d519904da523"
+        },
+        {
+          "bytes": 26,
+          "path": "reference/stderr.txt",
+          "sha256": "db41edc1c74dad5a3527d5c6e4a48bfce3c2cabc0f0ad20acb5e420ad2a68ea9"
+        },
+        {
+          "bytes": 75,
+          "path": "reference/charges",
+          "sha256": "388268790d4bdf6dac76c6c7d0ea4fae608d220655040a043148b1034f069eb8"
+        },
+        {
+          "bytes": 176,
+          "path": "reference/wbo",
+          "sha256": "a84b4842f759d7ba27392c551e0204bd7a5fc03d2251ff76ee021faf4a1fc368"
+        },
+        {
+          "bytes": 14672,
+          "path": "reference/xtbrestart",
+          "sha256": "5522145f186bd6d8ceff8213b53e2879b814fe58a28f1df4385561e3bc87801f"
+        },
+        {
+          "bytes": 531,
+          "path": "reference/xtbtopo.mol",
+          "sha256": "8f941ef72e5c98e22985137c6adf70a4302f9f11ebfe44d17b5ed27477d8e282"
+        }
+      ],
+      "expected_failure": false,
+      "name": "reference",
+      "parsed": {
+        "core_increment_energy_hartree": -1523.4184265336,
+        "dispersion_energy_hartree": 7.1212212477526e-05,
+        "electronic_energy_hartree": -24.462101353775,
+        "gradient_norm_hartree_per_bohr": 0.026698372283,
+        "homo_lumo_gap_ev": 7.716316298538,
+        "mulliken_charges": [
+          1.93015807,
+          -0.53952978,
+          -0.53952978,
+          -0.42554926,
+          -0.42554926
+        ],
+        "scf_cycles": 42,
+        "shell_magnetizations": [],
+        "shell_populations": [
+          {
+            "atom": 1,
+            "atomic_number": 92,
+            "charge": 1.930158,
+            "shell_populations": [
+              0.037213,
+              0.008082,
+              2.039945,
+              1.984602
+            ],
+            "symbol": "U"
+          },
+          {
+            "atom": 2,
+            "atomic_number": 8,
+            "charge": -0.53953,
+            "shell_populations": [
+              1.950369,
+              4.589161
+            ],
+            "symbol": "O"
+          },
+          {
+            "atom": 3,
+            "atomic_number": 8,
+            "charge": -0.53953,
+            "shell_populations": [
+              1.950369,
+              4.589161
+            ],
+            "symbol": "O"
+          },
+          {
+            "atom": 4,
+            "atomic_number": 17,
+            "charge": -0.425549,
+            "shell_populations": [
+              1.970671,
+              5.436486,
+              0.018392
+            ],
+            "symbol": "Cl"
+          },
+          {
+            "atom": 5,
+            "atomic_number": 17,
+            "charge": -0.425549,
+            "shell_populations": [
+              1.970671,
+              5.436486,
+              0.018392
+            ],
+            "symbol": "Cl"
+          }
+        ],
+        "total_energy_hartree": -1547.8804566752,
+        "wbo": [
+          {
+            "atom_i": 1,
+            "atom_j": 2,
+            "value": 2.14349585085866
+          },
+          {
+            "atom_i": 1,
+            "atom_j": 3,
+            "value": 2.14349585085865
+          },
+          {
+            "atom_i": 1,
+            "atom_j": 4,
+            "value": 0.95180620148187
+          },
+          {
+            "atom_i": 1,
+            "atom_j": 5,
+            "value": 0.951806201481871
+          }
+        ]
+      },
+      "return_code": 0,
+      "signal": null
+    }
+  ],
+  "schema_version": 1
+}
