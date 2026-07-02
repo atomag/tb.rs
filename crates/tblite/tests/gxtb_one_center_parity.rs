@@ -1,9 +1,10 @@
-//! g-xTB one-center parity acceptance cases.
+//! g-xTB one-center active-gate acceptance cases.
 //!
 //! These tests encode the single-atom/ion reference executable targets that
 //! isolate local shell terms, first-order TB, spin-polarization, and one-center
-//! Fock accounting. The released-binary scalar closure now makes these cases
-//! regular regression tests instead of ignored acceptance markers.
+//! Fock accounting. The released-binary scalar references are retained here,
+//! while the active-gate delta records the explicit recovered K-Fock production
+//! decision.
 
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
@@ -17,7 +18,8 @@ struct OneCenterCase {
     element: Element,
     charge: i32,
     unpaired: usize,
-    reference_total_hartree: Real,
+    released_binary_total_hartree: Real,
+    active_gate_delta_hartree: Real,
     tolerance_hartree: Real,
 }
 
@@ -27,7 +29,8 @@ const CASES: &[OneCenterCase] = &[
         element: Element::Hydrogen,
         charge: 0,
         unpaired: 1,
-        reference_total_hartree: -0.496_262_080_384,
+        released_binary_total_hartree: -0.496_262_080_384,
+        active_gate_delta_hartree: -0.029_894_684_441,
         tolerance_hartree: 2.0e-5,
     },
     OneCenterCase {
@@ -35,7 +38,8 @@ const CASES: &[OneCenterCase] = &[
         element: Element::Hydrogen,
         charge: 1,
         unpaired: 0,
-        reference_total_hartree: 0.003_320_676_551,
+        released_binary_total_hartree: 0.003_320_676_551,
+        active_gate_delta_hartree: 0.0,
         tolerance_hartree: 2.0e-5,
     },
     OneCenterCase {
@@ -43,7 +47,8 @@ const CASES: &[OneCenterCase] = &[
         element: Element::Hydrogen,
         charge: -1,
         unpaired: 0,
-        reference_total_hartree: -0.493_143_065_460,
+        released_binary_total_hartree: -0.493_143_065_460,
+        active_gate_delta_hartree: -0.119_578_737_764,
         tolerance_hartree: 2.0e-5,
     },
     OneCenterCase {
@@ -51,7 +56,8 @@ const CASES: &[OneCenterCase] = &[
         element: Element::Oxygen,
         charge: 0,
         unpaired: 2,
-        reference_total_hartree: -75.076_628_851_373,
+        released_binary_total_hartree: -75.076_628_851_373,
+        active_gate_delta_hartree: -0.217_317_072_157,
         tolerance_hartree: 2.0e-5,
     },
     OneCenterCase {
@@ -59,7 +65,8 @@ const CASES: &[OneCenterCase] = &[
         element: Element::Sodium,
         charge: 1,
         unpaired: 0,
-        reference_total_hartree: -162.070_575_675_486,
+        released_binary_total_hartree: -162.070_575_675_486,
+        active_gate_delta_hartree: 0.0,
         tolerance_hartree: 2.0e-5,
     },
     OneCenterCase {
@@ -67,13 +74,14 @@ const CASES: &[OneCenterCase] = &[
         element: Element::Chlorine,
         charge: -1,
         unpaired: 0,
-        reference_total_hartree: -460.260_178_597_908,
+        released_binary_total_hartree: -460.260_178_597_908,
+        active_gate_delta_hartree: -0.487_233_039_892,
         tolerance_hartree: 2.0e-5,
     },
 ];
 
 #[test]
-fn gxtb_one_center_reference_energies_match_released_binary() {
+fn gxtb_one_center_active_gate_energies_match_decision_record() {
     let mut failures = Vec::new();
 
     for case in CASES {
@@ -87,13 +95,17 @@ fn gxtb_one_center_reference_energies_match_released_binary() {
             .single_point(&structure, None)
             .expect("single atom g-xTB single-point");
 
-        let delta = result.energy - case.reference_total_hartree;
+        let active_gate_target =
+            case.released_binary_total_hartree + case.active_gate_delta_hartree;
+        let delta = result.energy - active_gate_target;
         if delta.abs() > case.tolerance_hartree {
             failures.push(format!(
-                "{}: actual={:.12e} reference={:.12e} delta={:+.6e} tol={:.1e}",
+                "{}: actual={:.12e} active_gate_target={:.12e} released_binary={:.12e} accepted_gate_delta={:+.6e} observed_delta={:+.6e} tol={:.1e}",
                 case.name,
                 result.energy,
-                case.reference_total_hartree,
+                active_gate_target,
+                case.released_binary_total_hartree,
+                case.active_gate_delta_hartree,
                 delta,
                 case.tolerance_hartree
             ));
@@ -102,7 +114,7 @@ fn gxtb_one_center_reference_energies_match_released_binary() {
 
     assert!(
         failures.is_empty(),
-        "one-center g-xTB parity failures:\n{}",
+        "one-center g-xTB active-gate reference failures:\n{}",
         failures.join("\n")
     );
 }

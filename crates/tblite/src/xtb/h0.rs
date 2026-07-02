@@ -9152,13 +9152,14 @@ mod tests {
     ) -> (Real, Array2<Real>) {
         let mut fock = vec![Array2::<Real>::zeros(density.dim())];
         let density_channels = vec![density.clone()];
+        let wfn = make_wavefunction_for_density(fixture, &density_channels);
         let input = DenseFockInput {
             structure: &fixture.structure,
             basis: &fixture.basis,
             overlap: &fixture.integrals.overlap,
             density: &density_channels,
             nspin: 1,
-            charge_shell_charges: None,
+            charge_shell_charges: wfn.qsh.first().map(|charges| charges.view()),
         };
 
         let energy = match component {
@@ -9181,11 +9182,18 @@ mod tests {
                 ofx.energy(input).unwrap()
             }
             DenseExchangeComponent::MfxPlusOfx => {
-                let mut exchange = crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                let mfx = crate::xtb::gxtb_exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
                     &fixture.structure,
                     &fixture.basis,
                 )
                 .unwrap();
+                let ofx = crate::xtb::gxtb_exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                    &fixture.structure,
+                    &fixture.basis,
+                )
+                .unwrap();
+                let mut exchange =
+                    crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock::new(mfx, ofx).unwrap();
                 exchange.add_fock(input, &mut fock).unwrap();
                 exchange.energy(input).unwrap()
             }
@@ -9832,13 +9840,14 @@ mod tests {
             Array2::<Real>::zeros(fixture.density_beta.dim()),
         ];
         let density_channels = vec![fixture.density_alpha.clone(), fixture.density_beta.clone()];
+        let wfn = make_wavefunction_for_density(fixture, &density_channels);
         let input = DenseFockInput {
             structure: &fixture.structure,
             basis: &fixture.basis,
             overlap: &fixture.integrals.overlap,
             density: &density_channels,
             nspin: 2,
-            charge_shell_charges: None,
+            charge_shell_charges: wfn.qsh.first().map(|charges| charges.view()),
         };
 
         match component {
@@ -9859,11 +9868,18 @@ mod tests {
                 ofx.add_fock(input, &mut fock).unwrap();
             }
             DenseExchangeComponent::MfxPlusOfx => {
-                let mut exchange = crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                let mfx = crate::xtb::gxtb_exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
                     &fixture.structure,
                     &fixture.basis,
                 )
                 .unwrap();
+                let ofx = crate::xtb::gxtb_exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                    &fixture.structure,
+                    &fixture.basis,
+                )
+                .unwrap();
+                let mut exchange =
+                    crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock::new(mfx, ofx).unwrap();
                 exchange.add_fock(input, &mut fock).unwrap();
             }
         }

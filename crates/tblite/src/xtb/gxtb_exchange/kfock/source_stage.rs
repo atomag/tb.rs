@@ -85,8 +85,8 @@ pub type GxtbKfockHadamardCallsiteSourceMatrices = GxtbKfockShellCallsiteSourceA
 /// This is the descriptor boundary immediately before `fcn.08016cf2`: the
 /// reviewed binary passes `var_760h`, `iStack_800`, `iStack_860`, and
 /// `iStack_8c0` as the first four hidden stack arguments. The full worker
-/// contribution remains gated at the downstream exchange-term boundary until
-/// the output descriptors and paper-level chemistry labels are complete.
+/// contribution is consumed by the active exchange-term boundary only through
+/// the table-backed runtime that supplies live shell charges.
 #[derive(Debug, Clone, Copy)]
 pub struct GxtbKfockOutlinedWorkerFanIn<'a> {
     pub density_overlap_source_matrix: ArrayView2<'a, Real>,
@@ -248,9 +248,9 @@ pub fn gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
 /// - lines 1543-1550/1564-1566: `var_760` diagonal -> `iStack_860`,
 /// - lines 2274-2490: `iStack_920` row sum -> `iStack_8c0`,
 /// then applies the three `onsite_fx_symv` calls at lines 1529, 1582, and
-/// 2505. It is a source-stage wiring boundary only; the downstream
-/// BO/onsite-RI Hadamard chemistry branch stays zero-gated until the remaining
-/// source tensors and scalar selectors are assigned.
+/// 2505. It is a source-stage wiring boundary only; activation remains owned by
+/// the combined exchange runtime so standalone descriptor helpers cannot bypass
+/// the live shell-charge source.
 pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
     density_source_matrix: ArrayView2<'_, Real>,
     one_based_column: usize,
@@ -1200,8 +1200,8 @@ fn validate_gxtb_get_kfock_density_overlap_spin_slice(
 ///
 /// The returned views intentionally borrow the descriptor-level state rather
 /// than allocating or recomputing it. This helper only maps the already
-/// reviewed setup into the worker call order; it does not execute the worker
-/// and does not enable the inactive recovered `get_kfock` Hadamard branch.
+/// reviewed setup into the worker call order; it does not execute the worker or
+/// bypass the combined exchange runtime that owns active SCC wiring.
 pub fn gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage<'a>(
     stage: &'a GxtbKfockRecoveredPreWorkerStage,
 ) -> GxtbKfockOutlinedWorkerFanIn<'a> {

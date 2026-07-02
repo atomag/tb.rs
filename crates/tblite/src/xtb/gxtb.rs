@@ -2236,14 +2236,15 @@ impl GxtbModel {
         potential.vdp.assign(&aes_potential.vdp);
         potential.vqp.assign(&aes_potential.vqp);
 
-        let exchange =
+        let mut exchange =
             self.mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(structure, basis, state)?;
-        let exchange_source = exchange.source_generator_for_density(
+        let exchange_source = exchange.source_generator_for_density_with_shell_charges(
             structure,
             basis,
             &integrals.overlap,
             &wfn.density,
             1,
+            wfn.qsh.first().map(|charges| charges.view()),
         )?;
         let exchange_fock = exchange_source
             .kao_exchange

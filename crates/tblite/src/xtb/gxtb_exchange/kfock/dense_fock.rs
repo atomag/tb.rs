@@ -35,8 +35,9 @@ pub struct GxtbKfockSpinResolvedAoCache {
 /// the helper callsites: cluster 1 uses `P*S`, cluster 2 uses `0.5*S*P*S`, and
 /// cluster 3 uses `P`. The scale fields keep the SI Sec. 1.16 local correction
 /// objects together: finite atom BO damping plus onsite-FX and onsite-RI tensors.
-/// This is a replay/source contract only; `GXTB_KFOCK_HADAMARD_GATE` still owns
-/// default runtime activation of the Hadamard helper contribution.
+/// This is a replay/source contract; the table-backed combined exchange runtime
+/// activates it through `GXTB_KFOCK_HADAMARD_GATE` when live shell charges are
+/// available.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockOnsiteRiBoReplaySources {
     pub source_families: GxtbKfockHadamardCallsiteSourceMatrices,
@@ -165,9 +166,8 @@ impl GxtbKfockDenseFock {
     ///
     /// This keeps the recovered `Lambda0` table projection visible at the
     /// finite `get_kfock` boundary, but it is not the binary-live onsite-FX
-    /// `x6` producer. Do not use this constructor to move
-    /// `GXTB_KFOCK_HADAMARD_GATE` until the upstream producer is recovered from
-    /// paper/binary algorithm evidence and passes the AO-cache parity gate.
+    /// `x6` producer used by the active SCC runtime. Production construction
+    /// uses `from_gxtb_tables_with_live_shell_charges`.
     pub fn from_gxtb_tables(structure: &Structure, basis: &BasisSet) -> Result<Self> {
         let mut onecenter_shell_tensor =
             gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;

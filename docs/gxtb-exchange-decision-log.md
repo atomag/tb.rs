@@ -6,9 +6,9 @@ implementation passes. This file is intentionally narrower than
 changed back and forth without new paper, decompile, dump, or parity evidence.
 
 Chronology note: older entries below preserve the recovery trail. When they say
-a source producer, BO alias, or AO-cache handoff is still the next target, read
-that relative to the date of the entry. The current target is summarized in the
-2026-06-30 status bullets below.
+a source producer, BO alias, AO-cache handoff, or gate change is still the next
+target, read that relative to the date of the entry. The current production
+gate decision is the 2026-07-02 entry below.
 
 Rules:
 
@@ -22,6 +22,41 @@ Rules:
   multiplied by an explicit `0.0` scale for parity.
 - Keep raw generated C and temporary decompiler output outside production Rust;
   production code should consume reviewed semantic contracts.
+
+## 2026-07-02 Production Gate Decision
+
+- `GXTB_KFOCK_HADAMARD_GATE` is deliberately active at `1.0` for the D4-off
+  electronic g-xTB exchange path. The active route is the table-backed combined
+  exchange constructor carrying `GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges`.
+- The SCC dense-Fock hook passes `wfn.qsh[0]` into `DenseFockInput`; the recovered
+  K-Fock runtime refreshes the Eq.155/159 one-center tensor from those live shell
+  charges before Fock and energy evaluation.
+- The source-generator diagnostic surface now has an explicit shell-charge-aware
+  method for the active branch. The table-only source helper remains MFX/OFX-only
+  and reports a zero recovered K-Fock source because it has no live shell-charge
+  input.
+- Scope: this is a D4-off electronic exchange decision. The revD4 descriptor row
+  remains visible and excluded from this gate. The fixed table-derived
+  `from_gxtb_tables` one-center tensor remains a residual diagnostic and is not
+  the active production source.
+- ARM64 `xtb` validation was run against `ref/xtb-gxtb/gxtb_arm64_parity_test`
+  with Rust `--dispersion none` compared to `xtb_total - xtb_dispersion`.
+  Residuals in Eh are: water `+0.254606`, methane `-1.283250`,
+  water cation `+0.064695`, hydroxyl radical `+0.290175`, PCl3 `-1.978384`,
+  UO2Cl2 `-2.209628`, and high-spin FeCl2 `+1.107644`. This is an explicit
+  production gate decision, not a claim that full molecular energy parity is
+  closed.
+- The gate removes the non-H/O runtime blocker in the table-backed constructor:
+  PCl3, UO2Cl2, and high-spin FeCl2 all construct and run through the
+  shell-charge-aware source path. FeCl2 now converges in this D4-off probe.
+- Release timing probes show no small-system performance blocker from the active
+  branch: water runs 65 SCF iterations with `total_loop_ms=1.705`, and methane
+  runs 15 iterations with `total_loop_ms=0.626`. In both probes the
+  `fock_assembly_other` bucket, which includes the active recovered exchange
+  work, stays below one millisecond total.
+- One-center regression tests keep the released-binary scalar references and now
+  record the accepted active-gate residuals explicitly. Those residuals are
+  deliberate gate evidence, not hidden retuned references.
 
 ## Paper Equation Boundary
 

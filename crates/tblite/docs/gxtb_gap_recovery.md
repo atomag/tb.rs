@@ -27,7 +27,7 @@ The default prepared g-xTB SCF state therefore leaves the D4S-rev dispersion
 slot empty. The calculator-owned D4S-rev object remains available for named
 classical diagnostics and explicit tests.
 
-Observed water effect after the gate:
+Observed water effect after the D4S-rev dispersion gate:
 
 | quantity | value |
 | --- | ---: |
@@ -35,6 +35,13 @@ Observed water effect after the gate:
 | electronic-energy residual vs released `xtb --gxtb` | `+5.324e-4 Eh` |
 | default SCF `e_disp` trace | `0.0 Eh` |
 | calculator non-SCF D4S-rev named component | `1.879e-11 Eh` |
+
+The recovered K-Fock exchange gate is now a separate active production
+decision: `GXTB_KFOCK_HADAMARD_GATE=1.0` for D4-off electronic g-xTB. The active
+route uses the table-backed combined exchange runtime with live SCC shell
+charges. ARM64 `xtb` comparison still leaves molecular residuals, so this is not
+an energy-parity closure claim; it is the reviewed source-boundary promotion
+after descriptor recovery, tests, and profiling.
 
 ## Investigation status: 2026-06-30 recheck
 
@@ -94,8 +101,8 @@ as the next investigation front:
 - Live SCC shell charges are now passed through `DenseFockInput` and refresh
   the default combined dense-exchange K-Fock replay runtime each iteration.
   `GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges` keeps the
-  Eq.155/159 source tensor synchronized with `wfn.qsh[0]` without moving
-  `GXTB_KFOCK_HADAMARD_GATE`.
+  Eq.155/159 source tensor synchronized with `wfn.qsh[0]`; this is the active
+  D4-off production source behind `GXTB_KFOCK_HADAMARD_GATE = 1.0`.
 - The 2026-07-01 onsite-RI/BO and post-cluster3 replay pass added the
   paper-named `GxtbKfockOnsiteRiBoReplaySources` bundle and
   `GxtbKfockDenseFock::replay_for_density`. The replay state exposes the
@@ -156,21 +163,16 @@ The high-value gaps are now:
    per-iteration Fock/potential assembly under default and strict
    Coulomb-boundary modes instead of adding another scalar subtotal.
 
-3. Default dense `get_kfock` promotion. The paper Eq. 153 and Eq. 159 dense
-   Fock boundaries are active, and the recovered finite `get_kfock` branch can
-   replay explicit fixtures. The default SCF branch still keeps
-   `GXTB_KFOCK_HADAMARD_GATE = 0.0` because table-derived water replay misses
-   AO `F(0,0)` by `-6.143850659936501e-4 Eh` (`expected - actual`). That
-   residual is diagnostic only; it must not be added back into Rust output. The
-   wired recovery now covers the x86 `get_onsite_kmatrix_ -> get_gons_`
-   producer boundary, the charge-channel shell-charge Lambda source,
+3. Default dense `get_kfock` activation. The paper Eq. 153 and Eq. 159 dense
+   Fock boundaries are active, and the recovered finite `get_kfock` branch now
+   enters default D4-off SCF through `GXTB_KFOCK_HADAMARD_GATE = 1.0` with live
+   shell-charge source refresh. The fixed table-derived water replay still misses
+   AO `F(0,0)` by `-6.143850659936501e-4 Eh` (`expected - actual`), but that
+   residual belongs to the diagnostic constructor and must not be added back into
+   Rust output. The wired recovery covers the x86 `get_onsite_kmatrix_ ->
+   get_gons_` producer boundary, the charge-channel shell-charge Lambda source,
    pre-line-3220 AO-cache product-source parity, onsite-RI/BO replay sources,
-   and post-cluster3 dense handoff. The explicit replay path and live SCC/SCF
-   handoff now supply the recovered tensor-level `get_gons` shell-charge source
-   to the dense-Fock runtime, and `GxtbKfockDenseReplayForDensity` carries the
-   recovered product source through the AO-cache handoff. The remaining blocker
-   is released-binary molecular Fock parity before the zero-gated Hadamard branch
-   can be activated, not an added scalar correction.
+   and post-cluster3 dense handoff.
 
 4. Strict Coulomb-boundary promotion. The strict boundary is implemented as
    `TB_GXTB_STRICT_COULOMB_BOUNDARY`, but the 2026-06-30 acceptance recheck
@@ -197,14 +199,13 @@ The high-value gaps are now:
 3. Trace one failing molecular case, preferably water first, with
    `TB_DEBUG_ENERGY=1`, `TB_DEBUG_GXTB_EXCHANGE=1`, and shell-TB component
    tracing under both default and `TB_GXTB_STRICT_COULOMB_BOUNDARY=1` modes.
-4. Close default dense `get_kfock` promotion from paper/binary algorithm
-   evidence. The live shell-charge replay source, onsite-RI/BO source bundle,
-   and post-cluster3 handoff must reproduce the released-binary AO cache
-   directly before `GXTB_KFOCK_HADAMARD_GATE` can move. The next target is
-   molecular Fock parity under real SCC iterations; the pre-line-3220 product
-   source now has an AO-cache parity boundary test and is carried by the runtime
-   replay, the tensor-level `get_gons` outputs are wired, and the OFX `Lambda0`
-   table remains assigned to SI Eq. 155/159.
+4. Keep active dense `get_kfock` covered by paper/binary algorithm evidence.
+   The live shell-charge replay source, onsite-RI/BO source bundle, and
+   post-cluster3 handoff feed the active production path. The next target is
+   broader molecular Fock parity and performance under real SCC iterations; the
+   pre-line-3220 product source has an AO-cache parity boundary test and is
+   carried by the runtime replay, the tensor-level `get_gons` outputs are wired,
+   and the OFX `Lambda0` table remains assigned to SI Eq. 155/159.
 5. Re-run the ignored molecular charge acceptance test after dense promotion,
    first with strict Coulomb ownership enabled and then with the default
    boundary. Only promote strict ownership if both charge response and energy

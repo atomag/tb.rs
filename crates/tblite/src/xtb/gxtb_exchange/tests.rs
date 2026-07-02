@@ -583,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn combined_exchange_exposes_zero_scaled_recovered_kfock_branch() {
+    fn mfx_ofx_only_constructor_exposes_inactive_recovered_kfock_branch() {
         let contribution = GxtbMfxOfxDenseFock::new(
             GxtbMfxDenseFock::from_ao_gamma(array![[0.7]]).unwrap(),
             GxtbOfxDenseFock::from_lambda(array![[0.0]]).unwrap(),
@@ -600,38 +600,102 @@ mod tests {
         assert_close(
             "inactive get_kfock Hadamard scale",
             inactive_terms[0].scale,
-            GXTB_KFOCK_HADAMARD_GATE,
+            0.0,
             0.0,
         );
         assert!(
             inactive_terms[0]
                 .reason
-                .contains("product-source AO-cache parity"),
-            "inactive term reason should identify the recovered product-source handoff"
+                .contains("MFX/OFX-only object"),
+            "inactive term reason should identify the explicitly isolated constructor"
         );
         assert!(
             inactive_terms[0]
                 .reason
-                .contains("post-cluster3 AO-cache handoff"),
-            "inactive term reason should identify the recovered post-cluster3 replay"
+                .contains("production constructors carry the active runtime"),
+            "inactive term reason should point callers to the table-backed active runtime"
+        );
+    }
+
+    #[test]
+    fn default_combined_exchange_source_generator_includes_active_recovered_kfock_branch() {
+        let fixture = load_gxtb_kfock_fixture();
+        let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
+        let density = matrix_from_rows(&fixture.density, fixture.nao, "binary get_kfock density");
+        let overlap = matrix_from_rows(&fixture.overlap, fixture.nao, "binary get_kfock overlap");
+        let densities = vec![density];
+        let qsh = array![0.10, -0.25, 0.05, -0.15];
+
+        let mut source_contribution =
+            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+                .expect("build default g-xTB combined exchange");
+        assert_close(
+            "default recovered get_kfock Hadamard gate",
+            source_contribution.term_weights().recovered_kfock_hadamard,
+            GXTB_KFOCK_HADAMARD_GATE,
+            0.0,
+        );
+        assert_close(
+            "active recovered get_kfock Hadamard gate",
+            GXTB_KFOCK_HADAMARD_GATE,
+            1.0,
+            0.0,
         );
         assert!(
-            inactive_terms[0]
-                .reason
-                .contains("onsite-RI/BO replay sources"),
-            "inactive term reason should identify the recovered onsite-RI/BO source replay"
+            source_contribution.inactive_exchange_terms().is_empty(),
+            "table-backed production constructor should not expose inactive exchange terms"
+        );
+
+        let sources = source_contribution
+            .source_generator_for_density_with_shell_charges(
+                &structure,
+                &basis,
+                &overlap,
+                &densities,
+                1,
+                Some(qsh.view()),
+            )
+            .expect("source generator should include active recovered K-Fock branch");
+
+        assert_eq!(
+            sources.recovered_kfock_hadamard.len(),
+            1,
+            "source generator should expose one recovered K-Fock AO-cache channel",
         );
         assert!(
-            inactive_terms[0]
-                .reason
-                .contains("tensor-level Eq.155/159 get_gons shell-charge source"),
-            "inactive term reason should identify the recovered get_gons source"
+            sources.recovered_kfock_hadamard[0]
+                .iter()
+                .any(|value| value.abs() > 1.0e-14),
+            "active recovered K-Fock AO-cache source should be nonzero for the water fixture",
         );
-        assert!(
-            inactive_terms[0]
-                .reason
-                .contains("released-binary molecular Fock parity"),
-            "inactive term reason should identify the molecular activation gate"
+
+        let mut applied = vec![Array2::zeros((fixture.nao, fixture.nao))];
+        gxtb_apply_exchange_sources_to_fock(&basis, &overlap, &sources, &mut applied, 1)
+            .expect("apply active exchange source generator");
+
+        let mut direct = vec![Array2::zeros((fixture.nao, fixture.nao))];
+        let mut direct_contribution =
+            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+                .expect("build direct default g-xTB combined exchange");
+        direct_contribution
+            .add_fock(
+                DenseFockInput {
+                    structure: &structure,
+                    basis: &basis,
+                    overlap: &overlap,
+                    density: &densities,
+                    nspin: 1,
+                    charge_shell_charges: Some(qsh.view()),
+                },
+                &mut direct,
+            )
+            .expect("direct default active exchange Fock");
+
+        assert_matrix_close(
+            "active source generator reassembles the same Fock as direct dense exchange",
+            &applied[0],
+            &direct[0],
+            1.0e-12,
         );
     }
 

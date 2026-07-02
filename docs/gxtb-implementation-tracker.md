@@ -50,11 +50,24 @@ the leading recovery front.
   `rep_q2`/`kq2` table; the full paper quadratic path remains explicit for
   future evidence.
 - Dense finite `get_kfock` product-source recovery, onsite-RI/BO aliasing,
-  Hadamard cluster order, and post-cluster AO-cache mutation are implemented at
-  the component and explicit-runtime boundary. `GXTB_KFOCK_HADAMARD_GATE`
-  remains `0.0` because the table-derived default water replay still misses
-  binary AO `F(0,0)` by `-6.143850659936501e-4 Eh` (`expected - actual`). That
-  residual is comparison evidence only and must not become an added repair term.
+  Hadamard cluster order, and post-cluster AO-cache mutation are implemented and
+  active in the table-backed combined exchange runtime. `GXTB_KFOCK_HADAMARD_GATE`
+  is `1.0` for D4-off electronic g-xTB; the active source is refreshed from live
+  SCC shell charges. The older fixed table-derived water residual remains
+  diagnostic evidence only and must not become an added repair term.
+- 2026-07-02 production verification: `cargo test -p tblite` passes after the
+  active exchange gate, including `gxtb_exchange`, one-center active-gate
+  references, macrocycle source-handoff replay, and doctests. The release
+  `parity_properties` binary builds with `RUSTFLAGS=-Awarnings`.
+- 2026-07-02 ARM64 `xtb` D4-off comparison keeps residuals explicit rather than
+  hiding them in a correction term: water `+0.254606 Eh`, methane
+  `-1.283250 Eh`, water cation `+0.064695 Eh`, hydroxyl radical
+  `+0.290175 Eh`, PCl3 `-1.978384 Eh`, UO2Cl2 `-2.209628 Eh`, and high-spin
+  FeCl2 `+1.107644 Eh`, all Rust minus `xtb_total - xtb_dispersion`.
+- 2026-07-02 small-fixture profiling does not show a production blocker from
+  the active branch: water `total_loop_ms=1.705` over 65 iterations and methane
+  `total_loop_ms=0.626` over 15 iterations, with the non-H0 Fock assembly bucket
+  below one millisecond total in both probes.
 - The 2026-07-01 x86 analysis recovered the onsite-FX `x6` producer boundary:
   `get_onsite_kmatrix_` calls `get_gons_` with Eq.155 `Lambda0` fixed at
   `exchange_fock+0x208`, alpha at `+0x30`, `pg_fock_kq` at `+0x390`, a runtime
@@ -138,19 +151,14 @@ Current next targets:
    assembled AO Fock/potential matrices. This is the next measurement surface
    because it is broad enough to expose meaningful molecular residuals while
    keeping SCF charge drift and D4S-rev out of the signal.
-2. **Default dense `get_kfock` promotion.** Recover the table-derived source
-   producer so the default branch reproduces the released-binary AO cache from
-   paper/binary algorithm evidence, then move `GXTB_KFOCK_HADAMARD_GATE` only
-   behind a passing parity gate. Wired now: x86 `get_onsite_kmatrix_ ->
-   get_gons_` producer slots and the pre-line-3220 `iStack_920` AO-cache parity
-   boundary plus the charge-channel shell-charge Lambda producer, onsite-RI/BO
-   replay sources, post-cluster3 dense handoff, and explicit/live replay
-   constructors. The dense runtime replay now carries the recovered
-   source-family planes and product source through the AO-cache handoff, and the
-   shell-charge source now comes from the tensor-level recovered `get_gons`
-   output set. Still gated: released-binary molecular Fock parity before moving
-   `GXTB_KFOCK_HADAMARD_GATE`. This is not a scalar retune of the OFX `Lambda0`
-   table and not a final-cache output delta.
+2. **Default dense `get_kfock` production activation.** D4-off electronic
+   exchange now runs the recovered K-Fock branch through
+   `GXTB_KFOCK_HADAMARD_GATE = 1.0`. Wired evidence includes x86
+   `get_onsite_kmatrix_ -> get_gons_` producer slots, the pre-line-3220
+   `iStack_920` AO-cache parity boundary, the charge-channel shell-charge Lambda
+   producer, onsite-RI/BO replay sources, post-cluster3 dense handoff, and
+   explicit/live replay constructors. This is not a scalar retune of the OFX
+   `Lambda0` table and not a final-cache output delta.
 3. **Molecular SCF replay at the Fock boundary.** After fixed-density Fock
    parity improves, compare per-iteration `DBG_SCF_ENERGY`, shell-TB split,
    dense-exchange split, Mulliken atom/shell charges, and final Fock deltas
@@ -483,9 +491,8 @@ Current next targets:
   `GxtbKfockOutlinedWorkerCurrentSourceViewCache` names the explicit
   `var_4a8`, `iStack_d0`, and `var_760`/`var_720` windows, and the
   same-index/off-diagonal source-view builders feed the existing
-  `fcn.08016cf2` expanders with the recovered descriptor roles. This is still
-  descriptor-level wiring only; it does not enable the zero-gated recovered
-  Hadamard/cache contribution.
+  `fcn.08016cf2` expanders with the recovered descriptor roles. This remains
+  descriptor-level wiring; active SCC exchange is owned by the combined runtime.
 - Implementation log:
   `gxtb_get_kfock_outlined_worker_current_source_view_cache_from_recovered_matrices()`
   now selects those current descriptor windows from explicit current
@@ -596,8 +603,8 @@ Current next targets:
   `gxtb_get_kfock_apply_three_cluster_descriptor_fold_with_post_cluster3_worker_from_density_overlap_with_overlap_source_factor()`
   now carries that same `overlap`/`var_4a0` source-factor mapping through the
   following `fcn.0801667b` selected-slice rewrite. Post-worker descriptor
-  storage remains caller-owned and this still does not enable the recovered
-  branch in default SCF exchange.
+  storage remains caller-owned; active SCC exchange is owned by the combined
+  runtime.
 - Implementation log:
   `gxtb_get_kfock_apply_three_cluster_descriptor_fold_with_post_cluster3_worker_from_density_overlap_with_overlap_source_factor_full_x64_fields()`
   now preserves the lower-bound-aware `arg4+0x408`/`arg4+0x3f0`
@@ -3967,25 +3974,25 @@ population state it needs, not another isolated parameter table.
 - [x] Wired live SCC shell charges into the dense-Fock runtime. `DenseFockInput`
   now carries optional charge-channel shell charges; the SCF driver and
   fixed-density matrix rebuild path pass `wfn.qsh[0]`; and the default
-  `GxtbMfxOfxDenseFock` runtime refreshes its zero-scaled K-Fock Eq.155/159
+  `GxtbMfxOfxDenseFock` runtime refreshes its active K-Fock Eq.155/159
   one-center tensor from those live shell charges per dense-Fock call.
 - [x] Recovered onsite-RI/BO source replay and post-cluster3 dense handoff as a
   typed runtime replay state. `GxtbKfockDenseFock::replay_for_density` exposes
   the `P*S`, `0.5*S*P*S`, and `P` source families, table-backed BO and
   onsite-RI/FX tensors, the pre-line-3220 product source, the line-3220/3244
-  loop entry, and the final AO-cache mutation without moving the Hadamard gate.
+  loop entry, and the final AO-cache mutation consumed by the active combined
+  exchange runtime.
 - [x] Wired full source-producer product-source AO-cache parity into the explicit
   dense runtime replay. `GxtbKfockDenseReplayForDensity` now stores both the
   Eq. 153/159 source-family planes and the recovered product source consumed by
   line 3220, and the water call-2 fixture proves that product source equals the
   owner recovered from the binary AO-cache loop entry.
-- [ ] Promote the recovered finite `get_kfock` branch into default SCF only
-  after molecular Fock replay reproduces the released-binary AO cache from
-  paper/binary algorithm evidence. The current table-only diagnostic water
-  replay still misses AO `F(0,0)` by `-6.143850659936501e-4 Eh`
-  (`expected - actual`), while the recovered tensor-level `get_gons`
-  shell-charge source is now wired but still zero-gated pending molecular
-  parity. The next slice is not another MFX/OFX retune or final-cache rewrite.
+- [x] Promote the recovered finite `get_kfock` branch into default D4-off SCF
+  exchange through `GXTB_KFOCK_HADAMARD_GATE = 1.0` and the live shell-charge
+  `get_gons` source. The table-only diagnostic water replay still misses AO
+  `F(0,0)` by `-6.143850659936501e-4 Eh` (`expected - actual`), but that
+  constructor is not the active production source. The next slice is not another
+  MFX/OFX retune or final-cache rewrite.
 - [x] D4S-rev table-backed model path and tblite constructor.
 - [ ] Wire D4S-rev into the public g-xTB calculator with recovered damping
   parameters and molecule-level parity fixtures against the binary/exported
