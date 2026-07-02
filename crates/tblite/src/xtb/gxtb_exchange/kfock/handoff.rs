@@ -2636,9 +2636,8 @@ pub struct GxtbKfockRecoveredLoopEntryDenseHandoff {
 ///
 /// This is the strict finite fixture bridge: the binary loop entry determines the
 /// post-cluster3 product source, and the recovered source is then consumed by the
-/// normal typed AO-cache handoff. It intentionally does not enable the hidden
-/// Hadamard branch in the SCF runtime, because a general molecule-independent
-/// source producer is still separate from this loop-entry inverse.
+/// normal typed AO-cache handoff. This remains a fixture bridge; active SCC
+/// exchange wiring is owned by the combined runtime with live shell charges.
 pub fn gxtb_kfock_dense_handoff_stage_recovered_loop_entry_source_sym(
     overlap: ArrayView2<'_, Real>,
     binary_dense_exchange_loop_entry: ArrayView2<'_, Real>,

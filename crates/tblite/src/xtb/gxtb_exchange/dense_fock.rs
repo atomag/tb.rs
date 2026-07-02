@@ -151,8 +151,7 @@ impl DenseFockContribution for GxtbMfxDenseFock {
 ///
 /// MFX and OFX are paper-defined SI Secs. 1.15-1.16 terms. The
 /// `recovered_kfock_hadamard` slot names the decompile-backed helper clusters
-/// at the same exchange-Fock boundary and keeps them explicitly zero-scaled in
-/// default production until live descriptor and molecular parity gates close.
+/// at the same exchange-Fock boundary.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbExchangeTermWeights {
     pub mfx: Real,
@@ -174,23 +173,31 @@ pub struct GxtbInactiveExchangeTerm {
 
 const GXTB_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 1] = [GxtbInactiveExchangeTerm {
     name: "recovered get_kfock Hadamard clusters",
-    scale: GXTB_KFOCK_HADAMARD_GATE,
-    reason: "the x64 helper clusters, Eq.153/159 source-family planes, pre-line-3220 product-source AO-cache parity, tensor-level Eq.155/159 get_gons shell-charge source, onsite-RI/BO replay sources, and post-cluster3 AO-cache handoff are ported, but default runtime activation is still blocked by released-binary molecular Fock parity",
+    scale: 0.0,
+    reason: "this MFX/OFX-only object was built without the recovered get_kfock runtime; table-backed production constructors carry the active runtime",
 }];
 const GXTB_NO_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 0] = [];
 
 impl GxtbExchangeTermWeights {
     /// Default finite-runtime weights for SI Secs. 1.15-1.16 exchange.
     ///
-    /// MFX and OFX are active because their paper equations and source tables
-    /// are wired. The recovered `get_kfock` Hadamard clusters remain multiplied
-    /// by `0.0`: one binary fixture now verifies the runtime/cache chain, but
-    /// live descriptor and molecular parity gates remain open.
+    /// MFX, OFX, and the recovered `get_kfock` Hadamard clusters are active on
+    /// constructors that carry the recovered runtime.
     pub fn binary_parity_defaults() -> Self {
         Self {
             mfx: 1.0,
             ofx: 1.0,
             recovered_kfock_hadamard: GXTB_KFOCK_HADAMARD_GATE,
+        }
+    }
+
+    /// Explicit MFX/OFX-only weights for tests and source diagnostics that do
+    /// not carry recovered `get_kfock` runtime state.
+    pub fn mfx_ofx_only() -> Self {
+        Self {
+            mfx: 1.0,
+            ofx: 1.0,
+            recovered_kfock_hadamard: 0.0,
         }
     }
 
@@ -223,9 +230,8 @@ impl GxtbExchangeTermWeights {
 ///
 /// This object composes SI Sec. 1.15 MFX and SI Sec. 1.16 OFX as one
 /// `DenseFockContribution`, matching the additive structure visible in the
-/// decompiled `get_kfock` caller. It also carries an explicit zero-scaled slot
-/// for the recovered but not-yet-wired `get_kfock` Hadamard branch so default
-/// runtime exchange does not silently omit that implementation surface.
+/// decompiled `get_kfock` caller. Table-backed production constructors also
+/// carry the recovered `get_kfock` Hadamard runtime.
 #[derive(Debug, Clone)]
 pub struct GxtbMfxOfxDenseFock {
     mfx: GxtbMfxDenseFock,
@@ -236,7 +242,7 @@ pub struct GxtbMfxOfxDenseFock {
 
 impl GxtbMfxOfxDenseFock {
     pub fn new(mfx: GxtbMfxDenseFock, ofx: GxtbOfxDenseFock) -> Result<Self> {
-        Self::with_term_weights(mfx, ofx, GxtbExchangeTermWeights::binary_parity_defaults())
+        Self::with_term_weights(mfx, ofx, GxtbExchangeTermWeights::mfx_ofx_only())
     }
 
     pub fn with_term_weights(
@@ -286,12 +292,17 @@ impl GxtbMfxOfxDenseFock {
         parameters: GxtbMfxKernelParameters,
         fock_exchange_fraction: Real,
     ) -> Result<Self> {
+        let mfx =
+            GxtbMfxDenseFock::from_gxtb_tables(structure, basis, reference_distances, parameters)?;
+        let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(basis, mfx.gamma())?;
+        let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(
+            structure, basis,
+        )?
+        .with_parameter_table(parameter_table);
         Self::with_optional_kfock(
-            GxtbMfxDenseFock::from_gxtb_tables(structure, basis, reference_distances, parameters)?,
+            mfx,
             GxtbOfxDenseFock::from_gxtb_tables(structure, basis, fock_exchange_fraction)?,
-            Some(GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(
-                structure, basis,
-            )?),
+            Some(kfock),
             GxtbExchangeTermWeights::binary_parity_defaults(),
         )
     }
@@ -305,12 +316,16 @@ impl GxtbMfxOfxDenseFock {
         structure: &Structure,
         basis: &BasisSet,
     ) -> Result<Self> {
+        let mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
+        let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(basis, mfx.gamma())?;
+        let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(
+            structure, basis,
+        )?
+        .with_parameter_table(parameter_table);
         Self::with_optional_kfock(
-            GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
+            mfx,
             GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
-            Some(GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(
-                structure, basis,
-            )?),
+            Some(kfock),
             GxtbExchangeTermWeights::binary_parity_defaults(),
         )
     }
@@ -342,14 +357,40 @@ impl GxtbMfxOfxDenseFock {
         density: &[Array2<Real>],
         nspin: usize,
     ) -> Result<GxtbDenseExchangeEnergy> {
+        self.component_energy_for_density_with_shell_charges(
+            structure, basis, overlap, density, nspin, None,
+        )
+    }
+
+    /// Evaluate named MFX/OFX/recovered scalar pieces with live shell charges.
+    ///
+    /// This is the diagnostics-side equivalent of the SCF dense-Fock hook: the
+    /// recovered `get_kfock` branch consumes the charge-channel shell charges
+    /// produced from the same density state.
+    pub fn component_energy_for_density_with_shell_charges(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: &Array2<Real>,
+        density: &[Array2<Real>],
+        nspin: usize,
+        charge_shell_charges: Option<ArrayView1<'_, Real>>,
+    ) -> Result<GxtbDenseExchangeEnergy> {
         let input = DenseFockInput {
             structure,
             basis,
             overlap,
             density,
             nspin,
-            charge_shell_charges: None,
+            charge_shell_charges,
         };
+        self.component_energy_for_input(input)
+    }
+
+    fn component_energy_for_input(
+        &mut self,
+        input: DenseFockInput<'_>,
+    ) -> Result<GxtbDenseExchangeEnergy> {
         let e_mfx = self.mfx.energy(input)?;
         let e_ofx = self.ofx.energy(input)?;
         let e_recovered = recovered_kfock_hadamard_energy(
@@ -368,12 +409,11 @@ impl GxtbMfxOfxDenseFock {
         })
     }
 
-    /// Exchange branches present in the implementation but zero-scaled by default.
+    /// Exchange branches omitted by this particular object.
     ///
-    /// The recovered `get_kfock` Hadamard clusters are part of the binary Fock
-    /// assembly surface, but the post-cluster3 source-producer alias chain is not
-    /// complete enough to enable without breaking parity. Keeping the term visible here
-    /// makes the `0.0 * term` policy inspectable at runtime.
+    /// Table-backed production constructors carry an active recovered K-Fock
+    /// runtime and return an empty list. MFX/OFX-only diagnostics keep the
+    /// omitted branch visible here.
     pub fn inactive_exchange_terms(&self) -> &'static [GxtbInactiveExchangeTerm] {
         if self.kfock.is_some() && self.term_weights.recovered_kfock_hadamard != 0.0 {
             &GXTB_NO_INACTIVE_EXCHANGE_TERMS
@@ -400,7 +440,7 @@ impl GxtbMfxOfxDenseFock {
     ) -> Result<GxtbExchangeSourceGeneratorOutput> {
         if self.term_weights.recovered_kfock_hadamard != 0.0 {
             return Err(Error::InvalidInput(format!(
-                "g-xTB exchange source generator currently exposes the MFX/OFX table branch; recovered get_kfock Hadamard scale {} needs its own alias-closure source producer",
+                "g-xTB exchange source generator needs charge-channel shell charges for active recovered get_kfock Hadamard scale {}; use source_generator_for_density_with_shell_charges",
                 self.term_weights.recovered_kfock_hadamard
             )));
         }
@@ -414,6 +454,59 @@ impl GxtbMfxOfxDenseFock {
             self.ofx.lambda(),
             self.term_weights,
         )
+    }
+
+    /// Evaluate the exchange source generator with the live shell-charge source
+    /// required by the active recovered `get_kfock` branch.
+    pub fn source_generator_for_density_with_shell_charges(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: &Array2<Real>,
+        density: &[Array2<Real>],
+        nspin: usize,
+        charge_shell_charges: Option<ArrayView1<'_, Real>>,
+    ) -> Result<GxtbExchangeSourceGeneratorOutput> {
+        let mut output = gxtb_exchange_source_generator_from_ao_tables(
+            structure,
+            basis,
+            overlap,
+            density,
+            nspin,
+            self.mfx.gamma(),
+            self.ofx.lambda(),
+            GxtbExchangeTermWeights {
+                mfx: self.term_weights.mfx,
+                ofx: self.term_weights.ofx,
+                recovered_kfock_hadamard: 0.0,
+            },
+        )?;
+        let scale = self.term_weights.recovered_kfock_hadamard;
+        if scale == 0.0 {
+            return Ok(output);
+        }
+
+        let mut recovered = (0..nspin)
+            .map(|_| Array2::zeros((basis.nao(), basis.nao())))
+            .collect::<Vec<_>>();
+        add_scaled_recovered_kfock_hadamard_contribution(
+            self.kfock.as_mut(),
+            DenseFockInput {
+                structure,
+                basis,
+                overlap,
+                density,
+                nspin,
+                charge_shell_charges,
+            },
+            &mut recovered,
+            scale,
+        )?;
+        for spin in 0..nspin {
+            output.kao_exchange[spin] += &recovered[spin];
+            output.recovered_kfock_hadamard[spin].assign(&recovered[spin]);
+        }
+        Ok(output)
     }
 }
 
@@ -430,6 +523,7 @@ pub struct GxtbExchangeSourceGeneratorOutput {
     pub mfx_assemblies: Vec<GxtbMfxEq153DenseAssembly>,
     pub ofx_dual_density: Vec<Array2<Real>>,
     pub ofx_assemblies: Vec<GxtbOfxEq159FockAssembly>,
+    pub recovered_kfock_hadamard: Vec<Array2<Real>>,
 }
 
 /// Build the exchange source generator from recovered g-xTB MFX/OFX tables.
@@ -450,7 +544,7 @@ pub fn gxtb_exchange_source_generator_from_gxtb_tables(
         nspin,
         mfx.gamma(),
         ofx.lambda(),
-        GxtbExchangeTermWeights::binary_parity_defaults(),
+        GxtbExchangeTermWeights::mfx_ofx_only(),
     )
 }
 
@@ -499,6 +593,7 @@ pub fn gxtb_exchange_source_generator_from_ao_tables(
     let mut mfx_assemblies = Vec::with_capacity(nspin);
     let mut ofx_dual_density_sources = Vec::with_capacity(nspin);
     let mut ofx_assemblies = Vec::with_capacity(nspin);
+    let mut recovered_kfock_hadamard = Vec::with_capacity(nspin);
 
     for spin in 0..nspin {
         if density[spin].dim() != (nao, nao) {
@@ -520,6 +615,7 @@ pub fn gxtb_exchange_source_generator_from_ao_tables(
         mfx_assemblies.push(mfx);
         ofx_dual_density_sources.push(dual_density);
         ofx_assemblies.push(ofx);
+        recovered_kfock_hadamard.push(Array2::zeros((nao, nao)));
         kao_exchange.push(kao);
     }
 
@@ -529,6 +625,7 @@ pub fn gxtb_exchange_source_generator_from_ao_tables(
         mfx_assemblies,
         ofx_dual_density: ofx_dual_density_sources,
         ofx_assemblies,
+        recovered_kfock_hadamard,
     })
 }
 

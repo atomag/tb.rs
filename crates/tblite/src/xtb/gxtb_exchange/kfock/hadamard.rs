@@ -1329,8 +1329,8 @@ pub fn gxtb_kfock_fold3_matrices_complete<'slots, 'scales, 'sources>(
 ///
 /// This composes the matrix-backed line-2541 source-slot bridge with the
 /// reviewed three-cluster fold. It still returns a descriptor-level artifact:
-/// the recovered Hadamard branch remains outside default SCF exchange until the
-/// AO-cache ownership mapping is closed.
+/// active SCC exchange wiring remains owned by the combined runtime that supplies
+/// live shell charges.
 #[allow(clippy::too_many_arguments)]
 pub fn gxtb_kfock_fold3_matrices<'a>(
     basis: &BasisSet,
@@ -4168,9 +4168,8 @@ pub fn gxtb_kfock_hadamard_add_aliases<'a>(
 /// This is the preferred decompile-backed entry point for the cluster sequence:
 /// it preserves both descriptor aliasing and the x64 evidence that each cluster
 /// can read scale/tensor state from a different hidden object base. Runtime
-/// chemistry remains gated by
-/// [`GXTB_KFOCK_HADAMARD_GATE`] until the
-/// upstream source producers are wired into the SCC exchange object.
+/// chemistry is scaled by [`GXTB_KFOCK_HADAMARD_GATE`] through the combined SCC
+/// exchange object.
 pub fn gxtb_kfock_hadamard_add_aliases_scaled<'a>(
     target: &mut Array2<Real>,
     basis: &BasisSet,
@@ -4491,8 +4490,8 @@ pub fn gxtb_onsite_ri_hadamard_add(
 /// helper updating the O-local p-shell diagonal of `sp_plus_0x0` from the `x7`
 /// source and the small square-prefix `x6` descriptor. The observed scalar is
 /// `-2.0 * x6[0,1]` applied through the existing same-shell onsite-RI Hadamard
-/// primitive. This remains a diagnostic bridge for source/target ownership
-/// recovery; it does not enable the recovered branch in default SCF exchange.
+/// primitive. This remains a diagnostic bridge for source/target ownership;
+/// active SCC exchange wiring stays in the combined runtime.
 pub fn gxtb_get_kfock_apply_onsite_ri_observed_p_diagonal_target_update(
     target: &mut Array2<Real>,
     source: ArrayView2<'_, Real>,
