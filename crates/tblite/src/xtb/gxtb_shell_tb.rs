@@ -18,7 +18,7 @@ use crate::wavefunction::Wavefunction;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
-use ndarray::{Array1, Array2, Array4, ArrayView1, ArrayView2, ArrayViewMut1};
+use ndarray::{Array1, Array2, Array4, ArrayView1, ArrayView2, ArrayView3, ArrayViewMut1};
 
 /// Environment gate for per-component shell-TB potential tracing.
 pub const GXTB_SHELL_TB_POTENTIAL_TRACE_ENV: &str = "TB_DEBUG_GXTB_SHELL_TB_POTENTIAL";
@@ -135,6 +135,43 @@ pub struct GxtbShellTbEnergy {
     pub fourth_order: Real,
     /// Sum of all active shell/atom TB terms.
     pub total: Real,
+}
+
+/// Fixed-charge explicit nuclear gradient components for the g-xTB shell-TB terms.
+///
+/// This surface isolates the geometry-dependent kernels: CN-scaled TB1/TB2
+/// local parameters, the TB1 fixed-reference offsite contraction, the
+/// second-order shell Coulomb kernel, and the third-order two-body tau kernel.
+/// Overlap-population derivatives are handled by the AO potential/Fock path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbShellTbFixedChargeGradient {
+    pub first_order_onsite: Array2<Real>,
+    pub first_order_offsite: Array2<Real>,
+    pub second_order: Array2<Real>,
+    pub third_order: Array2<Real>,
+    pub fourth_order: Array2<Real>,
+    pub total: Array2<Real>,
+}
+
+impl GxtbShellTbFixedChargeGradient {
+    fn new(natoms: usize) -> Self {
+        Self {
+            first_order_onsite: Array2::zeros((natoms, 3)),
+            first_order_offsite: Array2::zeros((natoms, 3)),
+            second_order: Array2::zeros((natoms, 3)),
+            third_order: Array2::zeros((natoms, 3)),
+            fourth_order: Array2::zeros((natoms, 3)),
+            total: Array2::zeros((natoms, 3)),
+        }
+    }
+
+    fn rebuild_total(&mut self) {
+        self.total.assign(&self.first_order_onsite);
+        self.total += &self.first_order_offsite;
+        self.total += &self.second_order;
+        self.total += &self.third_order;
+        self.total += &self.fourth_order;
+    }
 }
 
 /// Explicit first-order shell-TB source and AO Fock contribution.
@@ -698,6 +735,296 @@ impl GxtbShellTbRuntime {
                 + third_order
                 + fourth_order,
         })
+    }
+
+    /// Evaluate fixed-charge explicit nuclear gradients for the g-xTB shell-TB kernels.
+    ///
+    /// This is the analytical counterpart of a central difference where
+    /// `atomic_charges` and `shell_charges` are kept fixed while the coordinates,
+    /// CNs, and finite shell kernels are rebuilt. It intentionally does not
+    /// include overlap-population derivatives; those enter through the scalar
+    /// AO Fock/potential path in relaxed gradients.
+    pub fn fixed_charge_explicit_gradient(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        coordination_number_derivatives: ArrayView3<'_, Real>,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+    ) -> Result<GxtbShellTbFixedChargeGradient> {
+        validate_gxtb_shell_tb_inputs(
+            "fixed-charge gradient",
+            structure,
+            basis,
+            coordination_numbers,
+        )?;
+        validate_shell_tb_charge_inputs(
+            basis,
+            &shell_charges.to_owned(),
+            &atomic_charges.to_owned(),
+        )?;
+        if coordination_number_derivatives.dim() != (3, structure.natoms, structure.natoms) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB shell-TB fixed-charge gradient CN derivative tensor needs shape (3, {}, {}), got {:?}",
+                structure.natoms,
+                structure.natoms,
+                coordination_number_derivatives.dim()
+            )));
+        }
+
+        let mut out = GxtbShellTbFixedChargeGradient::new(structure.natoms);
+        let mut d_edcn_tb1_onsite = Array1::zeros(structure.natoms);
+        let mut d_edcn_tb1_offsite = Array1::zeros(structure.natoms);
+        let mut d_edcn_tb2 = Array1::zeros(structure.natoms);
+        let mut d_edcn_tb3 = Array1::zeros(structure.natoms);
+
+        for iat in 0..structure.natoms {
+            let z = structure.elements[iat].atomic_number() as usize;
+            let switch = gxtb_tb1_discontinuity_switch(atomic_charges[iat]);
+            let start = basis.ish_at[iat];
+            for local_shell in 0..basis.nsh_at[iat] {
+                let ish = start + local_shell;
+                let dmu_dcn = gxtb_tb1_onsite_chemical_potential_cn_derivative(
+                    z,
+                    local_shell,
+                    coordination_numbers[iat],
+                )
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB TB1 missing CN derivative for atomic number {z} shell {local_shell}"
+                    ))
+                })?;
+                d_edcn_tb1_onsite[iat] += shell_charges[ish] * switch * dmu_dcn;
+            }
+        }
+
+        let gexp = self.second_order.effective_coulomb.charge.gexp;
+        let hubbard_screening = self.second_order.effective_coulomb.charge.hubbard_screening;
+        let reference = self.first_order.reference_shell_charge();
+
+        for iat in 0..structure.natoms {
+            let ii = basis.ish_at[iat];
+            let nsh_i = basis.nsh_at[iat];
+
+            for jat in 0..iat {
+                let jj = basis.ish_at[jat];
+                let nsh_j = basis.nsh_at[jat];
+                let vec = [
+                    structure.positions[iat].x - structure.positions[jat].x,
+                    structure.positions[iat].y - structure.positions[jat].y,
+                    structure.positions[iat].z - structure.positions[jat].z,
+                ];
+                let r = (vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]).sqrt();
+                if r <= 1.0e-14 {
+                    continue;
+                }
+
+                for local_i in 0..nsh_i {
+                    let ish = ii + local_i;
+                    let ui = self.second_order.shell_hardness[[local_i, iat]];
+                    let dui_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                        structure.elements[iat].atomic_number() as usize,
+                        local_i,
+                        coordination_numbers[iat],
+                    )
+                    .unwrap_or(0.0);
+
+                    for local_j in 0..nsh_j {
+                        let jsh = jj + local_j;
+                        let uj = self.second_order.shell_hardness[[local_j, jat]];
+                        let duj_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                            structure.elements[jat].atomic_number() as usize,
+                            local_j,
+                            coordination_numbers[jat],
+                        )
+                        .unwrap_or(0.0);
+                        let gam = harmonic_average(ui, uj).max(1.0e-12);
+                        let dgam_dui = harmonic_average_derivative_lhs(ui, uj);
+                        let dgam_duj = harmonic_average_derivative_rhs(ui, uj);
+                        let dkernel_dr_over_r = gxtb_effective_coulomb_radial_derivative_over_r(
+                            r,
+                            gam,
+                            gexp,
+                            hubbard_screening,
+                        );
+                        let dkernel_dgam = gxtb_effective_coulomb_gamma_derivative(
+                            r,
+                            gam,
+                            gexp,
+                            hubbard_screening,
+                        );
+
+                        let tb1_coeff = shell_charges[ish] * reference[jsh]
+                            + shell_charges[jsh] * reference[ish];
+                        let tb2_coeff = shell_charges[ish] * shell_charges[jsh];
+
+                        let mut tb1_pair = [0.0; 3];
+                        let mut tb2_pair = [0.0; 3];
+                        for dir in 0..3 {
+                            tb1_pair[dir] = tb1_coeff * dkernel_dr_over_r * vec[dir];
+                            tb2_pair[dir] = tb2_coeff * dkernel_dr_over_r * vec[dir];
+                        }
+                        add_shell_tb_gradient_pair(
+                            &mut out.first_order_offsite,
+                            iat,
+                            jat,
+                            &tb1_pair,
+                        );
+                        add_shell_tb_gradient_pair(&mut out.second_order, iat, jat, &tb2_pair);
+
+                        d_edcn_tb1_offsite[iat] += tb1_coeff * dkernel_dgam * dgam_dui * dui_dcn;
+                        d_edcn_tb1_offsite[jat] += tb1_coeff * dkernel_dgam * dgam_duj * duj_dcn;
+                        d_edcn_tb2[iat] += tb2_coeff * dkernel_dgam * dgam_dui * dui_dcn;
+                        d_edcn_tb2[jat] += tb2_coeff * dkernel_dgam * dgam_duj * duj_dcn;
+                    }
+                }
+            }
+
+            for local_i in 0..nsh_i {
+                let ish = ii + local_i;
+                let ui = self.second_order.shell_hardness[[local_i, iat]];
+                let dui_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                    structure.elements[iat].atomic_number() as usize,
+                    local_i,
+                    coordination_numbers[iat],
+                )
+                .unwrap_or(0.0);
+                for local_j in 0..nsh_i {
+                    let jsh = ii + local_j;
+                    let uj = self.second_order.shell_hardness[[local_j, iat]];
+                    let duj_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                        structure.elements[iat].atomic_number() as usize,
+                        local_j,
+                        coordination_numbers[iat],
+                    )
+                    .unwrap_or(0.0);
+                    let dgam_dui = harmonic_average_derivative_lhs(ui, uj);
+                    let dgam_duj = harmonic_average_derivative_rhs(ui, uj);
+                    d_edcn_tb2[iat] += 0.5
+                        * shell_charges[ish]
+                        * shell_charges[jsh]
+                        * (dgam_dui * dui_dcn + dgam_duj * duj_dcn);
+                }
+            }
+        }
+
+        for ish in 0..basis.nsh {
+            let iat = basis.sh2at[ish];
+            let local_i = ish - basis.ish_at[iat];
+            let ui = self.second_order.shell_hardness[[local_i, iat]];
+            let dui_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                structure.elements[iat].atomic_number() as usize,
+                local_i,
+                coordination_numbers[iat],
+            )
+            .unwrap_or(0.0);
+            let gamma_i = self.third_order.shell_hubbard_derivatives[ish];
+
+            for jsh in 0..basis.nsh {
+                let jat = basis.sh2at[jsh];
+                let local_j = jsh - basis.ish_at[jat];
+                let uj = self.second_order.shell_hardness[[local_j, jat]];
+                let duj_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                    structure.elements[jat].atomic_number() as usize,
+                    local_j,
+                    coordination_numbers[jat],
+                )
+                .unwrap_or(0.0);
+                let gamma_j = self.third_order.shell_hubbard_derivatives[jsh];
+                let charge_coeff = shell_charges[ish] * shell_charges[jsh] / 6.0;
+
+                if iat != jat {
+                    let vec = [
+                        structure.positions[iat].x - structure.positions[jat].x,
+                        structure.positions[iat].y - structure.positions[jat].y,
+                        structure.positions[iat].z - structure.positions[jat].z,
+                    ];
+                    let r = (vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]).sqrt();
+                    if r > 1.0e-14 {
+                        let dtau_ij_dr_over_r =
+                            gxtb_tb3_offsite_tau_radial_derivative_over_r(ui, uj, r);
+                        let dtau_ji_dr_over_r =
+                            gxtb_tb3_offsite_tau_radial_derivative_over_r(uj, ui, r);
+                        let coeff = charge_coeff
+                            * (atomic_charges[iat] * gamma_i * dtau_ij_dr_over_r
+                                + atomic_charges[jat] * gamma_j * dtau_ji_dr_over_r);
+                        let pair = [coeff * vec[0], coeff * vec[1], coeff * vec[2]];
+                        add_shell_tb_gradient_pair(&mut out.third_order, iat, jat, &pair);
+                    }
+                }
+
+                let (dtau_ij_dui, dtau_ij_duj) = if iat == jat {
+                    (
+                        gxtb_tb3_onsite_tau_derivative_lhs(ui, uj),
+                        gxtb_tb3_onsite_tau_derivative_rhs(ui, uj),
+                    )
+                } else {
+                    (
+                        gxtb_tb3_offsite_tau_hardness_derivative_lhs(
+                            ui,
+                            uj,
+                            distance_between(structure, iat, jat),
+                        ),
+                        gxtb_tb3_offsite_tau_hardness_derivative_rhs(
+                            ui,
+                            uj,
+                            distance_between(structure, iat, jat),
+                        ),
+                    )
+                };
+                let (dtau_ji_duj, dtau_ji_dui) = if iat == jat {
+                    (
+                        gxtb_tb3_onsite_tau_derivative_lhs(uj, ui),
+                        gxtb_tb3_onsite_tau_derivative_rhs(uj, ui),
+                    )
+                } else {
+                    (
+                        gxtb_tb3_offsite_tau_hardness_derivative_lhs(
+                            uj,
+                            ui,
+                            distance_between(structure, iat, jat),
+                        ),
+                        gxtb_tb3_offsite_tau_hardness_derivative_rhs(
+                            uj,
+                            ui,
+                            distance_between(structure, iat, jat),
+                        ),
+                    )
+                };
+
+                d_edcn_tb3[iat] += charge_coeff
+                    * (atomic_charges[iat] * gamma_i * dtau_ij_dui * dui_dcn
+                        + atomic_charges[jat] * gamma_j * dtau_ji_dui * dui_dcn);
+                d_edcn_tb3[jat] += charge_coeff
+                    * (atomic_charges[iat] * gamma_i * dtau_ij_duj * duj_dcn
+                        + atomic_charges[jat] * gamma_j * dtau_ji_duj * duj_dcn);
+            }
+        }
+
+        chain_shell_tb_cn_gradient(
+            &mut out.first_order_onsite,
+            &d_edcn_tb1_onsite,
+            coordination_number_derivatives,
+        );
+        chain_shell_tb_cn_gradient(
+            &mut out.first_order_offsite,
+            &d_edcn_tb1_offsite,
+            coordination_number_derivatives,
+        );
+        chain_shell_tb_cn_gradient(
+            &mut out.second_order,
+            &d_edcn_tb2,
+            coordination_number_derivatives,
+        );
+        chain_shell_tb_cn_gradient(
+            &mut out.third_order,
+            &d_edcn_tb3,
+            coordination_number_derivatives,
+        );
+
+        out.rebuild_total();
+        Ok(out)
     }
 }
 
@@ -1725,6 +2052,191 @@ pub fn gxtb_tb3_shell_hubbard_derivative(atomic_number: usize, shell: usize) -> 
 pub fn gxtb_tb4_atom_hubbard_derivative(atomic_number: usize) -> Option<Real> {
     let _z0 = gxtb_element_index(atomic_number)?;
     Some(GXTB_TB4_GLOBAL_SECOND_DERIVATIVE * gxtb_xtb_param_data::TB4_KSHELL_GLOBAL[0])
+}
+
+pub fn gxtb_tb1_onsite_chemical_potential_cn_derivative(
+    atomic_number: usize,
+    shell: usize,
+    coordination_number: Real,
+) -> Option<Real> {
+    if !coordination_number.is_finite() {
+        return None;
+    }
+    let (z0, shell) = gxtb_shell_index(atomic_number, shell)?;
+    if coordination_number + GXTB_TB1_CN_SQRT_EPS <= 0.0 {
+        return Some(0.0);
+    }
+    Some(
+        gxtb_xtb_param_data::TB1_SHELL_IPEA[z0][shell] * gxtb_xtb_param_data::TB1_IPEA_CN[z0] * 0.5
+            / (coordination_number + GXTB_TB1_CN_SQRT_EPS).sqrt(),
+    )
+}
+
+pub fn gxtb_tb2_shell_hardness_cn_derivative(
+    atomic_number: usize,
+    shell: usize,
+    coordination_number: Real,
+) -> Option<Real> {
+    if !coordination_number.is_finite() {
+        return None;
+    }
+    if coordination_number + GXTB_TB2_CN_SQRT_EPS <= 0.0 {
+        return Some(0.0);
+    }
+    let (z0, _) = gxtb_tb2_shell_index(atomic_number, shell)?;
+    let base = gxtb_tb2_base_shell_hardness(atomic_number, shell)?;
+    Some(
+        base * gxtb_xtb_param_data::TB2_HUBBARD_CN[z0] * 0.5
+            / (coordination_number + GXTB_TB2_CN_SQRT_EPS).sqrt(),
+    )
+}
+
+#[inline]
+fn distance_between(structure: &Structure, iat: usize, jat: usize) -> Real {
+    let dx = structure.positions[iat].x - structure.positions[jat].x;
+    let dy = structure.positions[iat].y - structure.positions[jat].y;
+    let dz = structure.positions[iat].z - structure.positions[jat].z;
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+#[inline]
+fn harmonic_average_derivative_lhs(lhs: Real, rhs: Real) -> Real {
+    let denom = lhs + rhs;
+    if denom.abs() <= 1.0e-30 {
+        0.0
+    } else {
+        2.0 * rhs * rhs / (denom * denom)
+    }
+}
+
+#[inline]
+fn harmonic_average_derivative_rhs(lhs: Real, rhs: Real) -> Real {
+    harmonic_average_derivative_lhs(rhs, lhs)
+}
+
+fn gxtb_effective_coulomb_radial_derivative_over_r(
+    r: Real,
+    gam: Real,
+    gexp: Real,
+    hubbard_screening: Option<Real>,
+) -> Real {
+    let gam = gam.max(1.0e-12);
+    let screening = hubbard_screening.unwrap_or(0.0);
+    let screened_inverse = gam.powf(-gexp) * (-gexp * screening * r).exp();
+    let denom = r.powf(gexp) + screened_inverse;
+    let kernel = 1.0 / denom;
+    let ko = kernel.powf(1.0 / gexp);
+    -((r.powf(gexp - 1.0) - screening * screened_inverse) / r) * kernel * ko
+}
+
+fn gxtb_effective_coulomb_gamma_derivative(
+    r: Real,
+    gam: Real,
+    gexp: Real,
+    hubbard_screening: Option<Real>,
+) -> Real {
+    let gam = gam.max(1.0e-12);
+    let screening = hubbard_screening.unwrap_or(0.0);
+    let screened_inverse = gam.powf(-gexp) * (-gexp * screening * r).exp();
+    let denom = r.powf(gexp) + screened_inverse;
+    let kernel = denom.powf(-1.0 / gexp);
+    kernel * screened_inverse / (denom * gam)
+}
+
+fn gxtb_tb3_offsite_tau_radial_derivative_over_r(
+    lhs_hardness: Real,
+    rhs_hardness: Real,
+    distance: Real,
+) -> Real {
+    if distance <= 1.0e-14 {
+        return 0.0;
+    }
+    let average_hardness = 0.5 * (lhs_hardness + rhs_hardness);
+    let x = GXTB_TB3_SCREENING_EXPONENT;
+    let k = GXTB_TB3_KERNEL_STRENGTH;
+    let h = average_hardness;
+    let r = distance;
+    k * h * (1.0 - 2.0 * x * h * r + 0.5 * x * x * h * h * r * r) * (-x * h * r).exp() / r
+}
+
+fn gxtb_tb3_offsite_tau_hardness_derivative_lhs(
+    lhs_hardness: Real,
+    rhs_hardness: Real,
+    distance: Real,
+) -> Real {
+    0.5 * gxtb_tb3_offsite_tau_hardness_derivative_average(
+        0.5 * (lhs_hardness + rhs_hardness),
+        distance,
+    )
+}
+
+fn gxtb_tb3_offsite_tau_hardness_derivative_rhs(
+    lhs_hardness: Real,
+    rhs_hardness: Real,
+    distance: Real,
+) -> Real {
+    gxtb_tb3_offsite_tau_hardness_derivative_lhs(lhs_hardness, rhs_hardness, distance)
+}
+
+fn gxtb_tb3_offsite_tau_hardness_derivative_average(
+    average_hardness: Real,
+    distance: Real,
+) -> Real {
+    let x = GXTB_TB3_SCREENING_EXPONENT;
+    let k = GXTB_TB3_KERNEL_STRENGTH;
+    let h = average_hardness;
+    let r = distance;
+    k * (r - 2.0 * x * h * r * r + 0.5 * x * x * h * h * r * r * r) * (-x * h * r).exp()
+}
+
+fn gxtb_tb3_onsite_tau_derivative_lhs(lhs_hardness: Real, rhs_hardness: Real) -> Real {
+    let denom = lhs_hardness + rhs_hardness;
+    if denom.abs() <= 1.0e-30 {
+        0.0
+    } else {
+        -4.0 * rhs_hardness * rhs_hardness / (denom * denom * denom)
+    }
+}
+
+fn gxtb_tb3_onsite_tau_derivative_rhs(lhs_hardness: Real, rhs_hardness: Real) -> Real {
+    let denom = lhs_hardness + rhs_hardness;
+    if denom.abs() <= 1.0e-30 {
+        0.0
+    } else {
+        4.0 * lhs_hardness * rhs_hardness / (denom * denom * denom)
+    }
+}
+
+fn add_shell_tb_gradient_pair(
+    gradient: &mut Array2<Real>,
+    iat: usize,
+    jat: usize,
+    pair_gradient: &[Real; 3],
+) {
+    for dir in 0..3 {
+        gradient[[iat, dir]] += pair_gradient[dir];
+        gradient[[jat, dir]] -= pair_gradient[dir];
+    }
+}
+
+fn chain_shell_tb_cn_gradient(
+    gradient: &mut Array2<Real>,
+    d_edcn: &Array1<Real>,
+    coordination_number_derivatives: ArrayView3<'_, Real>,
+) {
+    let nat = gradient.nrows();
+    for moved in 0..nat {
+        for source in 0..d_edcn.len().min(nat) {
+            let weight = d_edcn[source];
+            if weight == 0.0 {
+                continue;
+            }
+            for dir in 0..3 {
+                gradient[[moved, dir]] +=
+                    weight * coordination_number_derivatives[[dir, moved, source]];
+            }
+        }
+    }
 }
 
 fn gxtb_tb3_offsite_tau(lhs_hardness: Real, rhs_hardness: Real, distance: Real) -> Real {

@@ -48,7 +48,8 @@ pub use fixture::{read_singlepoint_fixture_json, write_singlepoint_fixture_json}
 pub use gfn1::Gfn1Parameters;
 pub use gfn2::Gfn2Parameters;
 pub use gxtb::{
-    GxtbAtomMap, GxtbElementRepulsionParameters, GxtbModel, GxtbModelCache,
+    GxtbAtomMap, GxtbElementRepulsionParameters, GxtbFixedDensityAoComponent,
+    GxtbFixedDensityElectronicComponentSet, GxtbModel, GxtbModelCache, GxtbOneElectronHamiltonian,
     GxtbPreparedPreScfComponents, GxtbRepulsionInput, GxtbRepulsionModel,
 };
 pub use gxtb_shell_tb::{

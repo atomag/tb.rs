@@ -29,4 +29,19 @@ pub(crate) trait DenseFockContribution {
     fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<Real>]) -> Result<()>;
 
     fn energy(&mut self, input: DenseFockInput<'_>) -> Result<Real>;
+
+    /// Add the fixed-density nuclear derivative of this dense AO contribution.
+    ///
+    /// The ordinary Lagrangian overlap term is handled by the final derivative
+    /// ladder through the energy-weighted density matrix. Dense AO terms such as
+    /// g-xTB MFX/OFX also have explicit geometry dependence through the overlap
+    /// and exchange kernels; implementors add those terms here.
+    fn add_gradient_sigma(
+        &mut self,
+        _input: DenseFockInput<'_>,
+        _gradient: &mut Array2<Real>,
+        _sigma: &mut Array2<Real>,
+    ) -> Result<()> {
+        Ok(())
+    }
 }

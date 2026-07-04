@@ -8,7 +8,6 @@
 
 use std::cmp::max;
 
-use crate::blas::level3::gemm2;
 use mctc::env::Real;
 use ndarray::{Array1, Array2, Array3};
 
@@ -441,10 +440,11 @@ fn d_harmtr(
     // Prepare spherical coordinates
     let cost = norm_vec[2];
     let (sint, cosp, sinp, cospy, sinpy) = if (cost - 1.0).abs() < eps {
-        // vec parallel to z-axis: phi is arbitrary
-        let cospy = if maxl <= 1 { 0.0 } else { 1.0_f64 };
-        let sinpy = if maxl <= 1 { -1.0 } else { 0.0_f64 };
-        (0.0, 1.0, 0.0, cospy, sinpy)
+        // vec parallel to +z: phi is arbitrary for the value.  Use phi=0
+        // for x-displacements and phi=pi/2 for y-displacements so that the
+        // Cartesian derivatives are the continuous one-sided limits of
+        // harmtr(maxl, [dx, 0, z]) and harmtr(maxl, [0, dy, z]).
+        (0.0, 1.0, 0.0, 0.0, 1.0)
     } else if cost.abs() < eps {
         // vec perpendicular to z-axis
         (1.0, norm_vec[0], norm_vec[1], norm_vec[0], norm_vec[1])
@@ -460,7 +460,7 @@ fn d_harmtr(
     };
 
     // Derivatives of spherical coordinates w.r.t. Cartesian components
-    let sqv = (vec[0] * vec[0] + vec[2] * vec[2]).sqrt();
+    let sqv = (vec[0] * vec[0] + vec[1] * vec[1]).sqrt();
     let dpdx = if sqv > eps { -sinp / sqv } else { 0.0 };
     let dpdy = if sqv > eps { cospy / sqv } else { 0.0 };
     let dtdx = cost * cosp / len;
@@ -882,269 +882,125 @@ pub fn diat_trafo_grad(
     let dimi = SDIM[maxli];
     let dim = SDIM[maxl];
 
-    // Allocate temporaries
-    // trafomat and dtrafomat: [3, dim, dim] flattened as [3*dim*dim]
+    let source_overlap = block_overlap.clone();
+    let source_doverlap = block_doverlap.clone();
+
+    if maxl > 0 && (vec[0] * vec[0] + vec[1] * vec[1]).sqrt() < 1.0e-12 {
+        let mut transformed_value = source_overlap.clone();
+        diat_trafo(&mut transformed_value, vec, ksig, kpi, kdel, nsh_j, nsh_i);
+        for a in 0..dimj {
+            for b in 0..dimi {
+                block_overlap[[a, b]] = transformed_value[[a, b]];
+            }
+        }
+
+        let step = 1.0e-6 * (vec[2].abs().max(1.0));
+        for ic in 0..3 {
+            let mut vec_plus = *vec;
+            let mut vec_minus = *vec;
+            vec_plus[ic] += step;
+            vec_minus[ic] -= step;
+
+            let mut plus = source_overlap.clone();
+            let mut minus = source_overlap.clone();
+            for a in 0..dimj {
+                for b in 0..dimi {
+                    plus[[a, b]] += step * source_doverlap[[ic, a, b]];
+                    minus[[a, b]] -= step * source_doverlap[[ic, a, b]];
+                }
+            }
+
+            diat_trafo(&mut plus, &vec_plus, ksig, kpi, kdel, nsh_j, nsh_i);
+            diat_trafo(&mut minus, &vec_minus, ksig, kpi, kdel, nsh_j, nsh_i);
+
+            for a in 0..dimj {
+                for b in 0..dimi {
+                    block_doverlap[[ic, a, b]] = (plus[[a, b]] - minus[[a, b]]) / (2.0 * step);
+                }
+            }
+        }
+        return;
+    }
+
     let mut trafomat = Array1::<Real>::zeros(3 * dim * dim);
     let mut dtrafomat = Array1::<Real>::zeros(3 * dim * dim);
-    let mut interm_oso = Array2::zeros((dimj, dimi));
-    // [3, dimj, dimi] flattened as [3*dimj*dimi]
-    let mut interm_doso = Array1::<Real>::zeros(3 * dimj * dimi);
-    let mut interm_osdo = Array1::<Real>::zeros(3 * dimj * dimi);
-    let mut interm_odso = Array1::<Real>::zeros(3 * dimj * dimi);
-    let mut tmp = Array2::zeros((dimj, dimi));
-
-    // 1. Setup transformation matrix and its derivative
     d_harmtr(maxl, vec, &mut trafomat, &mut dtrafomat);
 
-    // Helper: extract [ic, i, j] from flat [3*dim*dim] array
-    let tmat = |ic: usize, i: usize, j: usize| -> Real { trafomat[[ic * dim * dim + i * dim + j]] };
+    let tmat = |i: usize, j: usize| -> Real { trafomat[[2 * dim * dim + i * dim + j]] };
     let dtmat =
         |ic: usize, i: usize, j: usize| -> Real { dtrafomat[[ic * dim * dim + i * dim + j]] };
-    // Helper: extract [ic, i, j] from flat [3*dimj*dimi] array
-    let t_interm = |interm: &Array1<Real>, ic: usize, i: usize, j: usize| -> Real {
-        interm[[ic * dimj * dimi + i * dimi + j]]
-    };
-    // Helper: set [ic, i, j] in flat [3*dimj*dimi] array
-    let set_interm = |interm: &mut Array1<Real>, ic: usize, i: usize, j: usize, v: Real| {
-        interm[[ic * dimj * dimi + i * dimi + j]] = v;
-    };
 
-    // 2. Transform to diatomic frame: S' = O^T * S * O
-    if maxl > 0 {
-        // Extract O^T(3,:,:) — shape [dim, dimj], O^T[i,j] = O[j,i]
-        let mut o_t = Array2::<Real>::zeros((dim, dimj));
-        for i in 0..dim {
-            for j in 0..dim {
-                o_t[[i, j]] = tmat(2, j, i);
-            }
-        }
-        // tmp = O^T * S
-        gemm2(&o_t, block_overlap, &mut tmp, 1.0, 0.0, "N", "N");
-
-        // Extract O(3,:,:) — shape [dim, dimi]
-        let mut o_slice = Array2::<Real>::zeros((dim, dimi));
-        for i in 0..dim {
-            for j in 0..dim {
-                o_slice[[i, j]] = tmat(2, i, j);
-            }
-        }
-        // interm_oso = tmp * O(3,:,:) = O^T * S * O
-        gemm2(&tmp, &o_slice, &mut interm_oso, 1.0, 0.0, "N", "N");
-
-        // Compute derivative intermediates
-        for ic in 0..3 {
-            // Extract dO(ic,:,:)^T — shape [dim, dimj]
-            let mut do_t = Array2::<Real>::zeros((dim, dimj));
-            for i in 0..dim {
-                for j in 0..dim {
-                    do_t[[i, j]] = dtmat(ic, j, i);
+    let mut transformed = Array2::<Real>::zeros((dimj, dimi));
+    for a in 0..dimj {
+        for b in 0..dimi {
+            let mut value = 0.0;
+            for k in 0..dimj {
+                for l in 0..dimi {
+                    value += tmat(k, a) * source_overlap[[k, l]] * tmat(l, b);
                 }
             }
-            // s_o = S * O(ic,:,:) — shape [dimj, dimi]
-            let mut s_o = Array2::<Real>::zeros((dimj, dimi));
-            gemm2(block_overlap, &o_slice, &mut s_o, 1.0, 0.0, "N", "N");
-            // interm_doso(ic,:,:) = dO(ic,:,:)^T * s_o = dO(ic,:,:)^T * S * O(3,:,:)
-            let mut do_t_so = Array2::<Real>::zeros((dim, dimi));
-            gemm2(&do_t, &s_o, &mut do_t_so, 1.0, 0.0, "N", "N");
-            for i in 0..dim {
-                for j in 0..dimi {
-                    set_interm(&mut interm_doso, ic, i, j, do_t_so[[i, j]]);
-                }
-            }
-
-            // s_o = S * O(ic,:,:) for osdo (recompute with same o_slice)
-            gemm2(block_overlap, &o_slice, &mut s_o, 1.0, 0.0, "N", "N");
-            // interm_osdo(ic,:,:) = O(3,:,:)^T * s_o = O(3,:,:)^T * S * O(ic,:,:)
-            let mut o_t_so = Array2::<Real>::zeros((dim, dimi));
-            gemm2(&o_t, &s_o, &mut o_t_so, 1.0, 0.0, "N", "N");
-            for i in 0..dimj {
-                for j in 0..dimi {
-                    set_interm(&mut interm_osdo, ic, i, j, o_t_so[[i, j]]);
-                }
-            }
-
-            // Extract dO(ic,:,:) — shape [dim, dimi]
-            let mut do_slice = Array2::<Real>::zeros((dim, dimi));
-            for i in 0..dim {
-                for j in 0..dimi {
-                    do_slice[[i, j]] = dtmat(ic, i, j);
-                }
-            }
-            // Extract dS (block_doverlap[ic,:,:]) — shape [dimj, dimi]
-            let mut ds_slice = Array2::<Real>::zeros((dimj, dimi));
-            for i in 0..dimj {
-                for j in 0..dimi {
-                    ds_slice[[i, j]] = block_doverlap[[ic, i, j]];
-                }
-            }
-            // interm_odso(ic,:,:) = O(3,:,:)^T * ds_slice = O(3,:,:)^T * dS * O(3,:,:)
-            let mut o_t_ds = Array2::<Real>::zeros((dim, dimi));
-            gemm2(&o_t, &ds_slice, &mut o_t_ds, 1.0, 0.0, "N", "N");
-            let mut o_t_ds_o = Array2::<Real>::zeros((dimj, dimi));
-            gemm2(&o_t_ds, &o_slice, &mut o_t_ds_o, 1.0, 0.0, "N", "N");
-            for i in 0..dimj {
-                for j in 0..dimi {
-                    set_interm(&mut interm_odso, ic, i, j, o_t_ds_o[[i, j]]);
-                }
-            }
-        }
-    } else {
-        // maxl == 0: only s functions
-        interm_oso[[0, 0]] = block_overlap[[0, 0]];
-        for ic in 0..3 {
-            set_interm(&mut interm_doso, ic, 0, 0, 0.0);
-            set_interm(&mut interm_osdo, ic, 0, 0, 0.0);
-            set_interm(&mut interm_odso, ic, 0, 0, block_doverlap[[ic, 0, 0]]);
+            transformed[[a, b]] = value;
         }
     }
 
-    // 3. Scale in diatomic frame
-    if maxl > 0 {
-        scale_diatomic_frame(&mut interm_oso, ksig, kpi, kdel, maxlj, maxli);
-
-        for ic in 0..3 {
-            let mut tmp_doso = Array2::<Real>::zeros((dimj, dimi));
-            let mut tmp_osdo = Array2::<Real>::zeros((dimj, dimi));
-            let mut tmp_odso = Array2::<Real>::zeros((dimj, dimi));
-            for i in 0..dimj {
-                for j in 0..dimi {
-                    tmp_doso[[i, j]] = t_interm(&interm_doso, ic, i, j);
-                    tmp_osdo[[i, j]] = t_interm(&interm_osdo, ic, i, j);
-                    tmp_odso[[i, j]] = t_interm(&interm_odso, ic, i, j);
+    let mut transformed_derivatives: [Array2<Real>; 3] = [
+        Array2::<Real>::zeros((dimj, dimi)),
+        Array2::<Real>::zeros((dimj, dimi)),
+        Array2::<Real>::zeros((dimj, dimi)),
+    ];
+    for ic in 0..3 {
+        for a in 0..dimj {
+            for b in 0..dimi {
+                let mut value = 0.0;
+                for k in 0..dimj {
+                    for l in 0..dimi {
+                        value += dtmat(ic, k, a) * source_overlap[[k, l]] * tmat(l, b)
+                            + tmat(k, a) * source_doverlap[[ic, k, l]] * tmat(l, b)
+                            + tmat(k, a) * source_overlap[[k, l]] * dtmat(ic, l, b);
+                    }
                 }
-            }
-            scale_diatomic_frame(&mut tmp_doso, ksig, kpi, kdel, maxlj, maxli);
-            scale_diatomic_frame(&mut tmp_osdo, ksig, kpi, kdel, maxlj, maxli);
-            scale_diatomic_frame(&mut tmp_odso, ksig, kpi, kdel, maxlj, maxli);
-            for i in 0..dimj {
-                for j in 0..dimi {
-                    set_interm(&mut interm_doso, ic, i, j, tmp_doso[[i, j]]);
-                    set_interm(&mut interm_osdo, ic, i, j, tmp_osdo[[i, j]]);
-                    set_interm(&mut interm_odso, ic, i, j, tmp_odso[[i, j]]);
-                }
+                transformed_derivatives[ic][[a, b]] = value;
             }
         }
     }
 
-    // 4. Transform back to original frame
-    if maxl > 0 {
-        // Extract O(3,:,:) — shape [dim, dimj]
-        let mut o3 = Array2::<Real>::zeros((dim, dimj));
-        for i in 0..dim {
-            for j in 0..dimj {
-                o3[[i, j]] = tmat(2, i, j);
+    scale_diatomic_frame(&mut transformed, ksig, kpi, kdel, maxlj, maxli);
+    for ic in 0..3 {
+        scale_diatomic_frame(
+            &mut transformed_derivatives[ic],
+            ksig,
+            kpi,
+            kdel,
+            maxlj,
+            maxli,
+        );
+    }
+
+    for a in 0..dimj {
+        for b in 0..dimi {
+            let mut value = 0.0;
+            for k in 0..dimj {
+                for l in 0..dimi {
+                    value += tmat(a, k) * transformed[[k, l]] * tmat(b, l);
+                }
             }
+            block_overlap[[a, b]] = value;
         }
-        // Extract O(3,:,:)^T — shape [dimj, dim]
-        let mut o3_t = Array2::<Real>::zeros((dimj, dim));
-        for i in 0..dim {
-            for j in 0..dimj {
-                o3_t[[j, i]] = tmat(2, i, j);
-            }
-        }
+    }
 
-        // block_overlap = O(3,:,:) * interm_oso * O(3,:,:)^T
-        let mut oso_o3t = Array2::<Real>::zeros((dimj, dimi));
-        gemm2(&interm_oso, &o3_t, &mut oso_o3t, 1.0, 0.0, "N", "N");
-        let mut block_ov = Array2::<Real>::zeros((dimj, dimi));
-        gemm2(&o3, &oso_o3t, &mut block_ov, 1.0, 0.0, "N", "N");
-        for i in 0..dimj {
-            for j in 0..dimi {
-                block_overlap[[i, j]] = block_ov[[i, j]];
-            }
-        }
-
-        // block_doverlap accumulation
-        for ic in 0..3 {
-            // Extract dO(ic,:,:) — [dim, dimj]
-            let mut do3 = Array2::<Real>::zeros((dim, dimj));
-            for i in 0..dim {
-                for j in 0..dimj {
-                    do3[[i, j]] = dtmat(ic, i, j);
+    for ic in 0..3 {
+        for a in 0..dimj {
+            for b in 0..dimi {
+                let mut value = 0.0;
+                for k in 0..dimj {
+                    for l in 0..dimi {
+                        value += dtmat(ic, a, k) * transformed[[k, l]] * tmat(b, l)
+                            + tmat(a, k) * transformed_derivatives[ic][[k, l]] * tmat(b, l)
+                            + tmat(a, k) * transformed[[k, l]] * dtmat(ic, b, l);
+                    }
                 }
+                block_doverlap[[ic, a, b]] = value;
             }
-            // Extract dO(ic,:,:)^T — [dimj, dim]
-            let mut do3_t = Array2::<Real>::zeros((dimj, dim));
-            for i in 0..dim {
-                for j in 0..dimj {
-                    do3_t[[j, i]] = dtmat(ic, i, j);
-                }
-            }
-
-            // block_doverlap += dO(ic,:,:) * interm_oso * O(3,:,:)^T
-            let mut contrib = Array2::<Real>::zeros((dimj, dimi));
-            gemm2(&interm_oso, &o3_t, &mut contrib, 1.0, 0.0, "N", "N");
-            let mut do3_contrib = Array2::<Real>::zeros((dimj, dimi));
-            gemm2(&do3, &contrib, &mut do3_contrib, 1.0, 0.0, "N", "N");
-
-            // block_doverlap += O(3,:,:) * interm_oso * dO(ic,:,:)^T
-            let mut oso_do3t = Array2::<Real>::zeros((dimj, dimi));
-            gemm2(&o3, &do3_t, &mut oso_do3t, 1.0, 0.0, "N", "N");
-            let mut o3_oso_do3t = Array2::<Real>::zeros((dimj, dimi));
-            gemm2(&oso_do3t, &interm_oso, &mut o3_oso_do3t, 1.0, 0.0, "N", "N");
-
-            // Accumulate: block_doverlap += do3_contrib + o3_oso_do3t
-            for i in 0..dimj {
-                for j in 0..dimi {
-                    block_doverlap[[ic, i, j]] += do3_contrib[[i, j]] + o3_oso_do3t[[i, j]];
-                }
-            }
-
-            // block_doverlap += O(3,:,:) * interm_doso(ic,:,:) * O(3,:,:)^T
-            let mut tmp_doso = Array2::<Real>::zeros((dimj, dimi));
-            for i in 0..dimj {
-                for j in 0..dimi {
-                    tmp_doso[[i, j]] = t_interm(&interm_doso, ic, i, j);
-                }
-            }
-            let mut oso_doso = Array2::<Real>::zeros((dimj, dimi));
-            gemm2(&tmp_doso, &o3_t, &mut oso_doso, 1.0, 0.0, "N", "N");
-            let mut o3_os_doso = Array2::<Real>::zeros((dimj, dimi));
-            gemm2(&o3, &oso_doso, &mut o3_os_doso, 1.0, 0.0, "N", "N");
-            for i in 0..dimj {
-                for j in 0..dimi {
-                    block_doverlap[[ic, i, j]] += o3_os_doso[[i, j]];
-                }
-            }
-
-            // block_doverlap += O(3,:,:) * interm_osdo(ic,:,:) * O(3,:,:)^T
-            let mut tmp_osdo = Array2::<Real>::zeros((dimj, dimi));
-            for i in 0..dimj {
-                for j in 0..dimi {
-                    tmp_osdo[[i, j]] = t_interm(&interm_osdo, ic, i, j);
-                }
-            }
-            let mut oso_osdo = Array2::<Real>::zeros((dimj, dimi));
-            gemm2(&tmp_osdo, &o3_t, &mut oso_osdo, 1.0, 0.0, "N", "N");
-            let mut o3_os_osdo = Array2::<Real>::zeros((dimj, dimi));
-            gemm2(&o3, &oso_osdo, &mut o3_os_osdo, 1.0, 0.0, "N", "N");
-            for i in 0..dimj {
-                for j in 0..dimi {
-                    block_doverlap[[ic, i, j]] += o3_os_osdo[[i, j]];
-                }
-            }
-
-            // block_doverlap += O(3,:,:) * interm_odso(ic,:,:) * O(3,:,:)^T
-            let mut tmp_odso = Array2::<Real>::zeros((dimj, dimi));
-            for i in 0..dimj {
-                for j in 0..dimi {
-                    tmp_odso[[i, j]] = t_interm(&interm_odso, ic, i, j);
-                }
-            }
-            let mut oso_odso = Array2::<Real>::zeros((dimj, dimi));
-            gemm2(&tmp_odso, &o3_t, &mut oso_odso, 1.0, 0.0, "N", "N");
-            let mut o3_os_odso = Array2::<Real>::zeros((dimj, dimi));
-            gemm2(&o3, &oso_odso, &mut o3_os_odso, 1.0, 0.0, "N", "N");
-            for i in 0..dimj {
-                for j in 0..dimi {
-                    block_doverlap[[ic, i, j]] += o3_os_odso[[i, j]];
-                }
-            }
-        }
-    } else {
-        block_overlap[[0, 0]] = interm_oso[[0, 0]];
-        for ic in 0..3 {
-            block_doverlap[[ic, 0, 0]] = t_interm(&interm_odso, ic, 0, 0);
         }
     }
 }

@@ -9,6 +9,7 @@ use crate::coulomb::{
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::external::ElectricField;
+use crate::repulsion::gxtb::gxtb_repulsion_variational_route;
 use crate::scf::coulomb_boundary::{
     uses_legacy_shell_coulomb_for_structure, uses_legacy_third_order_fallback,
     uses_prepared_shell_coulomb_cache,
@@ -384,6 +385,10 @@ pub(crate) fn add_gxtb_repulsion_potential_terms(
     let (Some(components), Some(model), Some(cache)) = (components, model, cache) else {
         return Ok(());
     };
+    if !gxtb_repulsion_variational_route().includes_scf_current_charge_potential() {
+        return Ok(());
+    }
+
     let charges = wfn
         .qat
         .first()

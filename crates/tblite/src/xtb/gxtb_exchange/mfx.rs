@@ -746,6 +746,72 @@ pub fn mfx_screened_gamma(
     Ok(range_factor / denominator)
 }
 
+/// Radial derivative of SI Eq. 149 with respect to the interatomic distance.
+///
+/// This differentiates the active g-xTB kernel used by [`mfx_screened_gamma`]
+/// while holding the shell Hubbard parameters, averaging exponent, and recovered
+/// reference distance fixed.
+pub fn mfx_screened_gamma_radial_derivative(
+    distance: Real,
+    reference_distance: Real,
+    shell_hubbard_i: Real,
+    shell_hubbard_j: Real,
+    xi: Real,
+    parameters: GxtbMfxKernelParameters,
+) -> Result<Real> {
+    parameters.validate()?;
+    if !distance.is_finite() || distance < 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX distance must be finite and non-negative, got {distance}"
+        )));
+    }
+    if !reference_distance.is_finite() || reference_distance < 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX reference distance must be finite and non-negative, got {reference_distance}"
+        )));
+    }
+    if !shell_hubbard_i.is_finite() || shell_hubbard_i <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX shell Hubbard U_i must be finite and positive, got {shell_hubbard_i}"
+        )));
+    }
+    if !shell_hubbard_j.is_finite() || shell_hubbard_j <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX shell Hubbard U_j must be finite and positive, got {shell_hubbard_j}"
+        )));
+    }
+    if !xi.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX averaging exponent must be finite, got {xi}"
+        )));
+    }
+
+    let averaged_hubbard = mfx_average(shell_hubbard_i, shell_hubbard_j, xi);
+    if !averaged_hubbard.is_finite() || averaged_hubbard <= 0.0 {
+        return Err(Error::Numerical(format!(
+            "g-xTB MFX SI Eq. 150 average is invalid: {averaged_hubbard}"
+        )));
+    }
+
+    let omega_r = parameters.range_separation * distance;
+    let range_factor = parameters.fock_exchange_fraction
+        + (1.0 - parameters.fock_exchange_fraction) * libm::erf(omega_r);
+    let drange = (1.0 - parameters.fock_exchange_fraction) * 2.0 * parameters.range_separation
+        / std::f64::consts::PI.sqrt()
+        * (-(omega_r * omega_r)).exp();
+
+    let screening_exponent = parameters.screening_k1 + parameters.screening_k2 * reference_distance;
+    let screening = (-(screening_exponent) * distance).exp();
+    let denominator = distance + screening / averaged_hubbard;
+    if !denominator.is_finite() || denominator <= 0.0 {
+        return Err(Error::Numerical(format!(
+            "g-xTB MFX SI Eq. 149 denominator is invalid: {denominator}"
+        )));
+    }
+    let ddenominator = 1.0 - screening_exponent * screening / averaged_hubbard;
+    Ok((drange * denominator - range_factor * ddenominator) / (denominator * denominator))
+}
+
 /// Build an AO-expanded `gamma^MFX` matrix from the real g-xTB shell tables.
 ///
 /// The shell Hubbard values and averaging exponents come from the decompiled
@@ -1177,22 +1243,19 @@ pub fn mfx_fock_matrix_eq153_overlap_derivative(
     let density_overlap_source = density.dot(&overlap);
     let overlap_density_source_derivative = overlap_derivative.dot(&density);
     let density_overlap_source_derivative = density.dot(&overlap_derivative);
-    let overlap_density_overlap_source_derivative =
-        overlap_density_source_derivative.dot(&overlap)
-            + overlap_density_source.dot(&overlap_derivative);
+    let overlap_density_overlap_source_derivative = overlap_density_source_derivative.dot(&overlap)
+        + overlap_density_source.dot(&overlap_derivative);
 
-    let mu_kappa_term_derivative =
-        hadamard(gamma, overlap_density_source_derivative.view()).dot(&overlap)
-            + hadamard(gamma, overlap_density_source.view()).dot(&overlap_derivative);
-    let mu_nu_term_derivative =
-        hadamard(gamma, overlap_density_overlap_source_derivative.view());
+    let mu_kappa_term_derivative = hadamard(gamma, overlap_density_source_derivative.view())
+        .dot(&overlap)
+        + hadamard(gamma, overlap_density_source.view()).dot(&overlap_derivative);
+    let mu_nu_term_derivative = hadamard(gamma, overlap_density_overlap_source_derivative.view());
     let gamma_density = hadamard(gamma, density);
-    let lambda_kappa_term_derivative =
-        overlap_derivative.dot(&gamma_density).dot(&overlap)
-            + overlap.dot(&gamma_density).dot(&overlap_derivative);
-    let lambda_nu_term_derivative =
-        overlap_derivative.dot(&hadamard(density_overlap_source.view(), gamma))
-            + overlap.dot(&hadamard(density_overlap_source_derivative.view(), gamma));
+    let lambda_kappa_term_derivative = overlap_derivative.dot(&gamma_density).dot(&overlap)
+        + overlap.dot(&gamma_density).dot(&overlap_derivative);
+    let lambda_nu_term_derivative = overlap_derivative
+        .dot(&hadamard(density_overlap_source.view(), gamma))
+        + overlap.dot(&hadamard(density_overlap_source_derivative.view(), gamma));
 
     let unscaled_sum_derivative = &mu_kappa_term_derivative
         + &mu_nu_term_derivative
@@ -1247,10 +1310,10 @@ pub fn mfx_fock_matrix_eq153_gamma_derivative(
 
     let mu_kappa_term_derivative =
         hadamard(gamma_derivative, overlap_density_source.view()).dot(&overlap);
-    let mu_nu_term_derivative =
-        hadamard(gamma_derivative, overlap_density_overlap_source.view());
-    let lambda_kappa_term_derivative =
-        overlap.dot(&hadamard(gamma_derivative, density)).dot(&overlap);
+    let mu_nu_term_derivative = hadamard(gamma_derivative, overlap_density_overlap_source.view());
+    let lambda_kappa_term_derivative = overlap
+        .dot(&hadamard(gamma_derivative, density))
+        .dot(&overlap);
     let lambda_nu_term_derivative =
         overlap.dot(&hadamard(density_overlap_source.view(), gamma_derivative));
 
@@ -1282,18 +1345,10 @@ pub fn mfx_fock_matrix_eq153_coordinate_derivative(
     overlap_derivative: ArrayView2<'_, Real>,
     gamma_derivative: ArrayView2<'_, Real>,
 ) -> Result<GxtbMfxEq153FockCoordinateDerivative> {
-    let overlap_part = mfx_fock_matrix_eq153_overlap_derivative(
-        overlap,
-        density,
-        gamma,
-        overlap_derivative,
-    )?;
-    let gamma_part = mfx_fock_matrix_eq153_gamma_derivative(
-        overlap,
-        density,
-        gamma,
-        gamma_derivative,
-    )?;
+    let overlap_part =
+        mfx_fock_matrix_eq153_overlap_derivative(overlap, density, gamma, overlap_derivative)?;
+    let gamma_part =
+        mfx_fock_matrix_eq153_gamma_derivative(overlap, density, gamma, gamma_derivative)?;
     let fock_derivative = &overlap_part.fock_derivative + &gamma_part.fock_derivative;
 
     Ok(GxtbMfxEq153FockCoordinateDerivative {

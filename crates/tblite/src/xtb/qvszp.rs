@@ -18,7 +18,7 @@ use crate::integral::overlap::overlap_cgto;
 use crate::xtb::{gxtb_xtb_param_data, qvszp_basis_data, qvszp_ncoord_data, qvszp_param_data};
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, Array3, ArrayView2};
 
 /// Closed/source q-vSZP guarded square-root shift for the CN term.
 pub const QVSZP_EFFECTIVE_CHARGE_CN_SQRT_EPS: Real = 1.0e-12;
@@ -143,10 +143,34 @@ impl QvszpShellDescriptor {
                 "g-xTB q-vSZP descriptor normalization produced invalid self-overlap {self_overlap}"
             )));
         }
+
+        let derivative_cgto = Cgto {
+            angular: self.angular,
+            nprim: self.primitives.len(),
+            exponents: self
+                .primitives
+                .iter()
+                .map(|primitive| primitive.exponent)
+                .collect(),
+            coefficients: self
+                .primitives
+                .iter()
+                .map(|primitive| primitive.charge_coefficient)
+                .collect(),
+            gamma: 0.0,
+        };
+        let derivative_overlap =
+            2.0 * overlap_cgto(&derivative_cgto, &cgto, 0.0, &[0.0, 0.0, 0.0], 1.0e12)[[0, 0]];
+        if !derivative_overlap.is_finite() {
+            return Err(Error::InvalidInput(
+                "g-xTB q-vSZP descriptor normalization derivative is non-finite".to_string(),
+            ));
+        }
+
         Ok(QvszpDescriptorState {
             effective_charge,
             normalization: 1.0 / self_overlap.sqrt(),
-            normalization_derivative: 0.0,
+            normalization_derivative: -0.5 * derivative_overlap / self_overlap.powf(1.5),
         })
     }
 
@@ -168,6 +192,33 @@ impl QvszpShellDescriptor {
             state.effective_charge,
             state.normalization,
         )
+    }
+
+    /// Derivative of the materialized primitive coefficients with respect to `q_eff`.
+    ///
+    /// SI Eq. 27 makes the primitive coefficients linear in `q_eff`, but the
+    /// descriptor callback normalizes the contracted shell after the update.
+    /// Consequently the response has the two terms
+    /// `dN/dq_eff * (c0 + q_eff c1) + N * c1`.
+    pub fn materialized_coefficient_derivatives(
+        &self,
+        state: QvszpDescriptorState,
+    ) -> Result<Array1<Real>> {
+        state.validate()?;
+        let mut derivatives = Array1::zeros(self.primitives.len());
+        for (idx, primitive) in self.primitives.iter().enumerate() {
+            if !primitive.base_coefficient.is_finite() || !primitive.charge_coefficient.is_finite()
+            {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB q-vSZP coefficient derivative primitive {idx} contains a non-finite input"
+                )));
+            }
+            derivatives[idx] = state.normalization_derivative
+                * (primitive.base_coefficient
+                    + state.effective_charge * primitive.charge_coefficient)
+                + state.normalization * primitive.charge_coefficient;
+        }
+        Ok(derivatives)
     }
 
     pub fn materialized_shell(&self, state: QvszpDescriptorState) -> Result<QvszpAdaptedShell> {
@@ -1053,6 +1104,127 @@ pub fn parse_qvszp_basis_table(source: &str) -> Result<QvszpBasisTable> {
 pub fn qvszp_coordination_numbers(structure: &Structure) -> Result<Array1<Real>> {
     let translations = Array2::zeros((1, 3));
     qvszp_coordination_numbers_with_translations(structure, translations.view())
+}
+
+/// q-vSZP coordination numbers and Cartesian/strain derivatives.
+///
+/// The derivative layout follows the rest of tblite's CN infrastructure:
+/// `dcndr[cart, moved_atom, counted_atom] = d CN_counted_atom / d R_moved_atom_cart`.
+/// The strain tensor derivative stores `d CN_A / d epsilon_{row,col}` for the same
+/// explicit image set.  This is the geometry-side chain rule needed by q-vSZP
+/// basis-response gradients.
+pub fn qvszp_coordination_numbers_with_derivatives(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+) -> Result<(Array1<Real>, Array3<Real>, Array3<Real>)> {
+    const KN: Real = -3.75;
+    const EPS: Real = 1.0e-12;
+
+    if structure.natoms != structure.elements.len() || structure.natoms != structure.positions.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "q-vSZP CN derivatives need matching atom/element/position counts: natoms={}, elements={}, positions={}",
+            structure.natoms,
+            structure.elements.len(),
+            structure.positions.len()
+        )));
+    }
+    if translations.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "q-vSZP CN derivative translations must have 3 columns, got {}",
+            translations.ncols()
+        )));
+    }
+    if !translations.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(
+            "q-vSZP CN derivative translations contain non-finite values".to_string(),
+        ));
+    }
+
+    let mut radii = Vec::with_capacity(structure.natoms);
+    for (iat, element) in structure.elements.iter().enumerate() {
+        let atomic_number = element.atomic_number() as usize;
+        radii.push(
+            qvszp_coordination_covalent_radius(atomic_number).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "q-vSZP CN derivatives do not cover atom {iat} with atomic number {atomic_number}"
+                ))
+            })?,
+        );
+    }
+    for (iat, position) in structure.positions.iter().enumerate() {
+        if !position.x.is_finite() || !position.y.is_finite() || !position.z.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP CN derivative position for atom {iat} contains a non-finite value"
+            )));
+        }
+    }
+
+    let ntranslations = translations.nrows().max(1);
+    let mut coordination_numbers = Array1::zeros(structure.natoms);
+    let mut dcndr = Array3::<Real>::zeros((3, structure.natoms, structure.natoms));
+    let mut dcnd_l = Array3::<Real>::zeros((3, 3, structure.natoms));
+
+    for iat in 0..structure.natoms {
+        let pi = structure.positions[iat];
+        for jat in 0..=iat {
+            let pj = structure.positions[jat];
+            let covalent_radius = radii[iat] + radii[jat];
+            for itr in 0..ntranslations {
+                let translation = if translations.nrows() == 0 {
+                    [0.0, 0.0, 0.0]
+                } else {
+                    [
+                        translations[[itr, 0]],
+                        translations[[itr, 1]],
+                        translations[[itr, 2]],
+                    ]
+                };
+                let vector = [
+                    pi.x - pj.x - translation[0],
+                    pi.y - pj.y - translation[1],
+                    pi.z - pj.z - translation[2],
+                ];
+                let r2 = vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2];
+                if r2 < EPS {
+                    continue;
+                }
+                let distance = r2.sqrt();
+                let argument = (distance - covalent_radius) / covalent_radius;
+                let count = 0.5 * (1.0 + libm::erf(KN * argument));
+                let radial_derivative = KN / (std::f64::consts::PI.sqrt() * covalent_radius)
+                    * (-(KN * argument) * (KN * argument)).exp();
+
+                coordination_numbers[iat] += count;
+                if iat != jat {
+                    coordination_numbers[jat] += count;
+                }
+
+                let mut cartesian = [0.0; 3];
+                for cart in 0..3 {
+                    cartesian[cart] = radial_derivative * vector[cart] / distance;
+                    dcndr[[cart, iat, iat]] += cartesian[cart];
+                    dcndr[[cart, jat, iat]] -= cartesian[cart];
+                    if iat != jat {
+                        dcndr[[cart, iat, jat]] += cartesian[cart];
+                        dcndr[[cart, jat, jat]] -= cartesian[cart];
+                    }
+                }
+
+                for row in 0..3 {
+                    for col in 0..3 {
+                        let contribution = cartesian[row] * vector[col];
+                        dcnd_l[[row, col, iat]] += contribution;
+                        if iat != jat {
+                            dcnd_l[[row, col, jat]] += contribution;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok((coordination_numbers, dcndr, dcnd_l))
 }
 
 /// q-vSZP coordination numbers for an explicit periodic image set.
