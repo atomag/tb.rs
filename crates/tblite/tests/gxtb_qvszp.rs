@@ -1,18 +1,22 @@
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use ndarray::array;
+use ndarray::{array, Array2, Array3};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tblite::basis::r#type::Cgto;
 use tblite::multicharge::eeqbc2025::{Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2025SolveInput};
-use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
+use tblite::xtb::gxtb::{
+    gxtb_internal_coordination_numbers_with_derivatives, GxtbModel, GxtbPrescfInput,
+    GxtbRepulsionInput,
+};
 use tblite::xtb::gxtb_xtb_param_data;
 use tblite::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_basis_table,
     gxtb_qvszp_effective_charge_parameters, parse_qvszp_basis_table, qvszp_coordination_numbers,
-    qvszp_effective_charge, qvszp_effective_charge_derivatives, qvszp_effective_charges,
+    qvszp_coordination_numbers_with_derivatives, qvszp_effective_charge,
+    qvszp_effective_charge_derivatives, qvszp_effective_charges,
     qvszp_gxtb_contraction_coefficient, qvszp_gxtb_contraction_coefficients,
     qvszp_primitive_gaussian_normalization, qvszp_shell_normalization_factor,
     qvszp_standalone_scaling_factor, QvszpDescriptorState, QvszpEffectiveChargeParameters,
@@ -367,11 +371,7 @@ fn h0_qvszp_shells_scale_exponents_and_remove_polarization_functions() {
 
 #[test]
 fn h0_qvszp_coefficients_match_decoded_binary_primitive_normalization() {
-    let table = parse_qvszp_basis_table(
-        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
-            .expect("basisq_gxtb should be readable"),
-    )
-    .expect("parse g-xTB q-vSZP table");
+    let table = gxtb_qvszp_basis_table();
 
     let h0_h_neutral = table
         .gxtb_h0_element_shells(1, 0.0)
@@ -444,11 +444,7 @@ fn h0_qvszp_coefficients_match_decoded_binary_primitive_normalization() {
 
 #[test]
 fn h0_qvszp_descriptor_state_materializes_binary_callback_coefficients() {
-    let table = parse_qvszp_basis_table(
-        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
-            .expect("basisq_gxtb should be readable"),
-    )
-    .expect("parse g-xTB q-vSZP table");
+    let table = gxtb_qvszp_basis_table();
 
     let oxygen = table
         .gxtb_h0_element_shell_descriptors(8)
@@ -570,6 +566,52 @@ fn h0_qvszp_descriptor_state_materializes_binary_callback_coefficients() {
 }
 
 #[test]
+fn qvszp_descriptor_normalization_derivative_matches_central_difference() {
+    let table = gxtb_qvszp_basis_table();
+    let descriptors = table
+        .gxtb_element_shell_descriptors(8)
+        .expect("normal O q-vSZP descriptors");
+    let descriptor = &descriptors[1];
+    let qeff = -0.19;
+    let step = 1.0e-6;
+
+    let state = descriptor
+        .normalization_state(qeff)
+        .expect("normal descriptor state");
+    let derivative = descriptor
+        .materialized_coefficient_derivatives(state)
+        .expect("coefficient derivative");
+    let plus = descriptor
+        .materialized_coefficients(
+            descriptor
+                .normalization_state(qeff + step)
+                .expect("plus descriptor state"),
+        )
+        .expect("plus coefficients");
+    let minus = descriptor
+        .materialized_coefficients(
+            descriptor
+                .normalization_state(qeff - step)
+                .expect("minus descriptor state"),
+        )
+        .expect("minus coefficients");
+
+    assert!(
+        state.normalization_derivative.abs() > 1.0e-8,
+        "normalization response should be active for oxygen p descriptor"
+    );
+    for idx in 0..derivative.len() {
+        let numerical = (plus[idx] - minus[idx]) / (2.0 * step);
+        assert_close(
+            derivative[idx],
+            numerical,
+            2.0e-9,
+            &format!("q-vSZP normalized coefficient derivative primitive {idx}"),
+        );
+    }
+}
+
+#[test]
 fn standalone_scaling_factor_matches_ref_qvszp_fortran_expression() {
     let basis_file = workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb");
     let h = read_scaling_parameters(&basis_file, 1);
@@ -590,6 +632,338 @@ fn standalone_scaling_factor_matches_ref_qvszp_fortran_expression() {
             "case {idx} q-vSZP standalone scaling mismatch: actual={actual}, fortran={expected}"
         );
     }
+}
+
+#[test]
+fn gxtb_repulsion_eeqbc_gradient_and_sigma_match_central_difference_water() {
+    let bohr = 1.889_725_988_6;
+    let structure = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.9572 * bohr, 0.0, 0.0),
+            Point3::new(-0.2399872 * bohr, 0.927297 * bohr, 0.0),
+        ],
+    )
+    .unwrap();
+    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let components = model
+        .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+        .unwrap();
+    let (_, internal_dcndr, internal_dcnd_l) = gxtb_internal_coordination_numbers_with_derivatives(
+        &structure,
+        components.state.translations(),
+    )
+    .unwrap();
+    let mut cache = model.new_cache();
+    let charge_response = model
+        .eeqbc2025()
+        .solve_charges_with_derivatives(
+            Eeqbc2025SolveInput {
+                positions: components.state.positions(),
+                translations: components.state.translations(),
+                external_potential: None,
+                total_charge: structure.total_charge,
+            },
+            model.eeqbc2025_parameters(),
+            &mut cache.eeqbc2025,
+        )
+        .unwrap();
+
+    let mut gradient = Array2::<Real>::zeros((structure.natoms, 3));
+    let mut sigma = Array2::<Real>::zeros((3, 3));
+    let analytic_energy = model
+        .repulsion_gradient_sigma_from_pre_scf_state_with_derivatives(
+            &components.state,
+            internal_dcndr.view(),
+            internal_dcnd_l.view(),
+            charge_response.dqdr.view(),
+            charge_response.dqd_l.view(),
+            &mut cache,
+            &mut gradient,
+            &mut sigma,
+        )
+        .unwrap();
+    assert_close(
+        analytic_energy,
+        components.repulsion_energy,
+        1.0e-10,
+        "g-xTB repulsion derivative scalar",
+    );
+
+    let step = 1.0e-5;
+    for atom in 0..structure.natoms {
+        for cart in 0..3 {
+            let mut plus = structure.clone();
+            let mut minus = structure.clone();
+            plus.positions[atom][cart] += step;
+            minus.positions[atom][cart] -= step;
+
+            let plus_model = GxtbModel::from_gxtb_tables(&plus).unwrap();
+            let plus_components = plus_model
+                .prepare_finite_pre_scf_components_with_gxtb_defaults(&plus, 0.0)
+                .unwrap();
+            let minus_model = GxtbModel::from_gxtb_tables(&minus).unwrap();
+            let minus_components = minus_model
+                .prepare_finite_pre_scf_components_with_gxtb_defaults(&minus, 0.0)
+                .unwrap();
+
+            let numerical = (plus_components.repulsion_energy - minus_components.repulsion_energy)
+                / (2.0 * step);
+            let actual = gradient[[atom, cart]];
+            assert!(
+                (actual - numerical).abs() < 5.0e-6,
+                "g-xTB EEQBC repulsion gradient mismatch atom={atom} cart={cart}: analytic={actual:.16e} numerical={numerical:.16e}"
+            );
+        }
+    }
+
+    let strain_step = 1.0e-5;
+    for row in 0..3 {
+        for col in 0..3 {
+            let mut plus = structure.clone();
+            let mut minus = structure.clone();
+            for atom in 0..structure.natoms {
+                let value = structure.positions[atom][col];
+                plus.positions[atom][row] += strain_step * value;
+                minus.positions[atom][row] -= strain_step * value;
+            }
+            let plus_model = GxtbModel::from_gxtb_tables(&plus).unwrap();
+            let plus_components = plus_model
+                .prepare_finite_pre_scf_components_with_gxtb_defaults(&plus, 0.0)
+                .unwrap();
+            let minus_model = GxtbModel::from_gxtb_tables(&minus).unwrap();
+            let minus_components = minus_model
+                .prepare_finite_pre_scf_components_with_gxtb_defaults(&minus, 0.0)
+                .unwrap();
+
+            let numerical = (plus_components.repulsion_energy - minus_components.repulsion_energy)
+                / (2.0 * strain_step);
+            let actual = sigma[[row, col]];
+            assert!(
+                (actual - numerical).abs() < 8.0e-6,
+                "g-xTB EEQBC repulsion sigma mismatch row={row} col={col}: analytic={actual:.16e} numerical={numerical:.16e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn gxtb_repulsion_fixed_current_charge_gradient_matches_central_difference_water() {
+    let bohr = 1.889_725_988_6;
+    let structure = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.9572 * bohr, 0.0, 0.0),
+            Point3::new(-0.2399872 * bohr, 0.927297 * bohr, 0.0),
+        ],
+    )
+    .unwrap();
+    let charges = vec![-0.37, 0.18, 0.19];
+
+    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let components = model
+        .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+        .unwrap();
+    let (_, internal_dcndr, internal_dcnd_l) = gxtb_internal_coordination_numbers_with_derivatives(
+        &structure,
+        components.state.translations(),
+    )
+    .unwrap();
+
+    let mut cache = model.new_cache();
+    let mut gradient = Array2::<Real>::zeros((structure.natoms, 3));
+    let mut sigma = Array2::<Real>::zeros((3, 3));
+    let analytic_energy = model
+        .repulsion_gradient_sigma_from_pre_scf_state_fixed_charges(
+            &components.state,
+            internal_dcndr.view(),
+            internal_dcnd_l.view(),
+            &charges,
+            &mut cache,
+            &mut gradient,
+            &mut sigma,
+        )
+        .unwrap();
+
+    let mut scalar_cache = model.new_cache();
+    let scalar_energy = model
+        .repulsion_energy_from_pre_scf_state_with_charges(
+            &components.state,
+            &charges,
+            &mut scalar_cache,
+        )
+        .unwrap();
+    assert_close(
+        analytic_energy,
+        scalar_energy,
+        1.0e-10,
+        "Route B fixed-current-charge repulsion scalar",
+    );
+
+    let step = 1.0e-5;
+    for atom in 0..structure.natoms {
+        for cart in 0..3 {
+            let mut plus = structure.clone();
+            let mut minus = structure.clone();
+            plus.positions[atom][cart] += step;
+            minus.positions[atom][cart] -= step;
+
+            let plus_model = GxtbModel::from_gxtb_tables(&plus).unwrap();
+            let plus_components = plus_model
+                .prepare_finite_pre_scf_components_with_gxtb_defaults(&plus, 0.0)
+                .unwrap();
+            let mut plus_cache = plus_model.new_cache();
+            let plus_energy = plus_model
+                .repulsion_energy_from_pre_scf_state_with_charges(
+                    &plus_components.state,
+                    &charges,
+                    &mut plus_cache,
+                )
+                .unwrap();
+
+            let minus_model = GxtbModel::from_gxtb_tables(&minus).unwrap();
+            let minus_components = minus_model
+                .prepare_finite_pre_scf_components_with_gxtb_defaults(&minus, 0.0)
+                .unwrap();
+            let mut minus_cache = minus_model.new_cache();
+            let minus_energy = minus_model
+                .repulsion_energy_from_pre_scf_state_with_charges(
+                    &minus_components.state,
+                    &charges,
+                    &mut minus_cache,
+                )
+                .unwrap();
+
+            let numerical = (plus_energy - minus_energy) / (2.0 * step);
+            let actual = gradient[[atom, cart]];
+            assert!(
+                (actual - numerical).abs() < 5.0e-6,
+                "Route B fixed-current-charge repulsion gradient mismatch atom={atom} cart={cart}: analytic={actual:.16e} numerical={numerical:.16e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn gxtb_periodic_repulsion_fixed_charge_stress_matches_central_difference() {
+    let lattice = mctc::io::Lattice::new(nalgebra::Matrix3::new(
+        7.0, 0.0, 0.0, 0.0, 7.3, 0.0, 0.0, 0.0, 7.6,
+    ));
+    let mut structure = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen],
+        vec![Point3::new(1.1, 1.2, 1.3), Point3::new(2.0, 1.35, 1.25)],
+    )
+    .unwrap();
+    structure.lattice = Some(lattice);
+    structure.periodic = mctc::io::PeriodicBoundary::Bulk;
+
+    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let components = model
+        .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+        .unwrap();
+    let (_, internal_dcndr, internal_dcnd_l) = gxtb_internal_coordination_numbers_with_derivatives(
+        &structure,
+        components.state.translations(),
+    )
+    .unwrap();
+
+    let mut cache = model.new_cache();
+    let mut gradient = Array2::<Real>::zeros((structure.natoms, 3));
+    let mut sigma = Array2::<Real>::zeros((3, 3));
+    let zero_charge_cart = Array3::<Real>::zeros((3, structure.natoms, structure.natoms));
+    let zero_charge_strain = Array3::<Real>::zeros((3, 3, structure.natoms));
+    let analytic = model
+        .repulsion_gradient_sigma_from_pre_scf_state_with_derivatives(
+            &components.state,
+            internal_dcndr.view(),
+            internal_dcnd_l.view(),
+            zero_charge_cart.view(),
+            zero_charge_strain.view(),
+            &mut cache,
+            &mut gradient,
+            &mut sigma,
+        )
+        .unwrap();
+    assert_close(
+        analytic,
+        components.repulsion_energy,
+        1.0e-10,
+        "periodic fixed-charge repulsion scalar",
+    );
+
+    let step = 1.0e-5;
+    let mut plus = structure.clone();
+    let mut minus = structure.clone();
+    for atom in 0..structure.natoms {
+        plus.positions[atom][0] *= 1.0 + step;
+        minus.positions[atom][0] *= 1.0 - step;
+    }
+    let plus_lattice = mctc::io::Lattice::new(nalgebra::Matrix3::new(
+        7.0 * (1.0 + step),
+        0.0,
+        0.0,
+        0.0,
+        7.3,
+        0.0,
+        0.0,
+        0.0,
+        7.6,
+    ));
+    let minus_lattice = mctc::io::Lattice::new(nalgebra::Matrix3::new(
+        7.0 * (1.0 - step),
+        0.0,
+        0.0,
+        0.0,
+        7.3,
+        0.0,
+        0.0,
+        0.0,
+        7.6,
+    ));
+    plus.lattice = Some(plus_lattice);
+    minus.lattice = Some(minus_lattice);
+
+    let plus_model = GxtbModel::from_gxtb_tables(&plus).unwrap();
+    let plus_components = plus_model
+        .prepare_pre_scf_components_with_gxtb_defaults(&plus, 0.0)
+        .unwrap();
+    let mut plus_cache = plus_model.new_cache();
+    let plus_energy = plus_model
+        .repulsion_energy(
+            GxtbRepulsionInput {
+                positions: plus_components.state.positions(),
+                translations: plus_components.state.translations(),
+                coordination_numbers: plus_components.state.coordination_numbers().internal(),
+                charges: components.state.eeqbc_charges(),
+            },
+            &mut plus_cache,
+        )
+        .unwrap();
+    let minus_model = GxtbModel::from_gxtb_tables(&minus).unwrap();
+    let minus_components = minus_model
+        .prepare_pre_scf_components_with_gxtb_defaults(&minus, 0.0)
+        .unwrap();
+    let mut minus_cache = minus_model.new_cache();
+    let minus_energy = minus_model
+        .repulsion_energy(
+            GxtbRepulsionInput {
+                positions: minus_components.state.positions(),
+                translations: minus_components.state.translations(),
+                coordination_numbers: minus_components.state.coordination_numbers().internal(),
+                charges: components.state.eeqbc_charges(),
+            },
+            &mut minus_cache,
+        )
+        .unwrap();
+    let numerical = (plus_energy - minus_energy) / (2.0 * step);
+
+    assert!(
+        (sigma[[0, 0]] - numerical).abs() < 1.0e-5,
+        "periodic g-xTB repulsion stress mismatch: analytic={:.16e} numerical={numerical:.16e}",
+        sigma[[0, 0]]
+    );
 }
 
 fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
@@ -905,6 +1279,266 @@ fn qvszp_coordination_numbers_match_ref_ncoord_basq_water() {
             "atom {iat} q-vSZP CN mismatch: actual={actual}, expected={expected}"
         );
     }
+}
+
+#[test]
+fn qvszp_coordination_number_derivatives_match_central_difference() {
+    let structure = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+            Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+        ],
+    )
+    .unwrap();
+    let translations = array![[0.0, 0.0, 0.0]];
+    let (cn, dcndr, dcnd_l) =
+        qvszp_coordination_numbers_with_derivatives(&structure, translations.view())
+            .expect("q-vSZP CN derivatives");
+    let direct = qvszp_coordination_numbers(&structure).expect("q-vSZP CN");
+
+    assert_eq!(cn.len(), direct.len());
+    for atom in 0..structure.natoms {
+        assert_close(
+            cn[atom],
+            direct[atom],
+            1.0e-14,
+            "CN value from derivative API",
+        );
+    }
+
+    let step = 1.0e-5;
+    for &(moved_atom, direction, counted_atom) in &[(1usize, 0usize, 0usize), (0, 2, 1), (2, 1, 2)]
+    {
+        let mut plus = structure.clone();
+        let mut minus = structure.clone();
+        plus.positions[moved_atom][direction] += step;
+        minus.positions[moved_atom][direction] -= step;
+        let plus_cn = qvszp_coordination_numbers(&plus).expect("plus q-vSZP CN");
+        let minus_cn = qvszp_coordination_numbers(&minus).expect("minus q-vSZP CN");
+        let numerical = (plus_cn[counted_atom] - minus_cn[counted_atom]) / (2.0 * step);
+        assert_close(
+            dcndr[[direction, moved_atom, counted_atom]],
+            numerical,
+            2.0e-9,
+            &format!(
+                "q-vSZP dCN/dR moved={moved_atom} direction={direction} counted={counted_atom}"
+            ),
+        );
+    }
+
+    for counted_atom in 0..structure.natoms {
+        for row in 0..3 {
+            for col in 0..3 {
+                assert!(
+                    dcnd_l[[row, col, counted_atom]].is_finite(),
+                    "q-vSZP strain derivative must be finite"
+                );
+            }
+        }
+    }
+
+    for counted_atom in 0..structure.natoms {
+        for direction in 0..3 {
+            let total = (0..structure.natoms)
+                .map(|moved_atom| dcndr[[direction, moved_atom, counted_atom]])
+                .sum::<Real>();
+            assert_close(
+                total,
+                0.0,
+                1.0e-12,
+                &format!(
+                    "q-vSZP translational invariance counted={counted_atom} direction={direction}"
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn eeqbc_charge_derivatives_match_central_difference_water() {
+    let bohr = 1.8897259886;
+    let mut structure = Structure::new(
+        vec![
+            Element::from_symbol("O").unwrap(),
+            Element::from_symbol("H").unwrap(),
+            Element::from_symbol("H").unwrap(),
+        ],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.9572 * bohr, 0.0, 0.0),
+            Point3::new(-0.2399872 * bohr, 0.927297 * bohr, 0.0),
+        ],
+    )
+    .unwrap();
+
+    let model = Eeqbc2025Model::from_structure(&structure).unwrap();
+    let parameters = Eeqbc2025Parameters::gxtb_2025();
+    let translations = array![[0.0, 0.0, 0.0]];
+    let positions = structure_positions_array(&structure);
+
+    let mut cache = model.new_cache();
+    let response = model
+        .solve_charges_with_derivatives(
+            Eeqbc2025SolveInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                external_potential: None,
+                total_charge: 0.0,
+            },
+            &parameters,
+            &mut cache,
+        )
+        .unwrap();
+
+    for moved_atom in 0..structure.natoms {
+        for cart in 0..3 {
+            let step = 1.0e-5;
+            let saved = structure.positions[moved_atom][cart];
+            structure.positions[moved_atom][cart] = saved + step;
+            let plus = eeqbc_gxtb_charges(&structure);
+            structure.positions[moved_atom][cart] = saved - step;
+            let minus = eeqbc_gxtb_charges(&structure);
+            structure.positions[moved_atom][cart] = saved;
+
+            for atom in 0..structure.natoms {
+                let numerical = (plus[atom] - minus[atom]) / (2.0 * step);
+                let analytic = response.dqdr[[cart, moved_atom, atom]];
+                assert!(
+                    (analytic - numerical).abs() < 2.0e-6,
+                    "EEQBC charge response mismatch moved={moved_atom} cart={cart} atom={atom}: analytic={analytic:.16e} numerical={numerical:.16e}"
+                );
+            }
+            let charge_sum = (0..structure.natoms)
+                .map(|atom| response.dqdr[[cart, moved_atom, atom]])
+                .sum::<Real>();
+            assert!(
+                charge_sum.abs() < 2.0e-10,
+                "EEQBC response must conserve total charge"
+            );
+        }
+    }
+}
+
+#[test]
+fn qvszp_effective_charge_response_includes_eeqbc_charge_response() {
+    let bohr = 1.8897259886;
+    let mut structure = Structure::new(
+        vec![
+            Element::from_symbol("C").unwrap(),
+            Element::from_symbol("O").unwrap(),
+            Element::from_symbol("H").unwrap(),
+        ],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.18 * bohr, 0.03 * bohr, 0.0),
+            Point3::new(-0.65 * bohr, 0.84 * bohr, 0.0),
+        ],
+    )
+    .unwrap();
+
+    let model = Eeqbc2025Model::from_structure(&structure).unwrap();
+    let parameters = Eeqbc2025Parameters::gxtb_2025();
+    let translations = array![[0.0, 0.0, 0.0]];
+    let positions = structure_positions_array(&structure);
+    let mut cache = model.new_cache();
+    let eeqbc_response = model
+        .solve_charges_with_derivatives(
+            Eeqbc2025SolveInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                external_potential: None,
+                total_charge: 0.0,
+            },
+            &parameters,
+            &mut cache,
+        )
+        .unwrap();
+    let (qvszp_cn, qvszp_dcndr, _) =
+        qvszp_coordination_numbers_with_derivatives(&structure, translations.view()).unwrap();
+    let qvszp_parameters = gxtb_qvszp_effective_charge_parameters();
+
+    let moved_atom = 1;
+    let cart = 0;
+    let step = 1.0e-5;
+    let saved = structure.positions[moved_atom][cart];
+    structure.positions[moved_atom][cart] = saved + step;
+    let plus = qvszp_effective_charges_for_structure(&structure);
+    structure.positions[moved_atom][cart] = saved - step;
+    let minus = qvszp_effective_charges_for_structure(&structure);
+    structure.positions[moved_atom][cart] = saved;
+
+    for atom in 0..structure.natoms {
+        let atomic_number = structure.elements[atom].atomic_number() as usize;
+        let q = eeqbc_response.charges[atom];
+        let derivatives = qvszp_effective_charge_derivatives(
+            q,
+            qvszp_cn[atom],
+            q,
+            qvszp_parameters[atomic_number - 1],
+        )
+        .unwrap();
+        let analytic = (derivatives.charge + derivatives.eeqbc_charge)
+            * eeqbc_response.dqdr[[cart, moved_atom, atom]]
+            + derivatives.coordination_number * qvszp_dcndr[[cart, moved_atom, atom]];
+        let numerical = (plus[atom] - minus[atom]) / (2.0 * step);
+        assert!(
+            (analytic - numerical).abs() < 3.0e-6,
+            "q-vSZP effective-charge response mismatch atom={atom}: analytic={analytic:.16e} numerical={numerical:.16e}"
+        );
+    }
+}
+
+fn structure_positions_array(structure: &Structure) -> Array2<Real> {
+    let mut positions = Array2::<Real>::zeros((structure.natoms, 3));
+    for atom in 0..structure.natoms {
+        positions[[atom, 0]] = structure.positions[atom].x;
+        positions[[atom, 1]] = structure.positions[atom].y;
+        positions[[atom, 2]] = structure.positions[atom].z;
+    }
+    positions
+}
+
+fn eeqbc_gxtb_charges(structure: &Structure) -> Vec<Real> {
+    let model = Eeqbc2025Model::from_structure(structure).unwrap();
+    let parameters = Eeqbc2025Parameters::gxtb_2025();
+    let translations = array![[0.0, 0.0, 0.0]];
+    let positions = structure_positions_array(structure);
+    let mut cache = model.new_cache();
+    model
+        .solve_charges(
+            Eeqbc2025SolveInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                external_potential: None,
+                total_charge: 0.0,
+            },
+            &parameters,
+            &mut cache,
+        )
+        .unwrap();
+    cache.charges.to_vec()
+}
+
+fn qvszp_effective_charges_for_structure(structure: &Structure) -> Vec<Real> {
+    let charges = eeqbc_gxtb_charges(structure);
+    let cn = qvszp_coordination_numbers(structure).unwrap();
+    let parameters = gxtb_qvszp_effective_charge_parameters();
+    let atomic_numbers = structure
+        .elements
+        .iter()
+        .map(|element| element.atomic_number() as usize)
+        .collect::<Vec<_>>();
+    qvszp_effective_charges(
+        &atomic_numbers,
+        &charges,
+        cn.as_slice().unwrap(),
+        &charges,
+        &parameters,
+    )
+    .unwrap()
+    .to_vec()
 }
 
 #[test]

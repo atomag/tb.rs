@@ -9,14 +9,16 @@
 //! at the dense-Fock boundary where the SCC driver can supply the live density
 //! and shell-charge state consumed by the released implementation.
 
+use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
 use crate::error::{Error, Result};
+use crate::integral::multipole_grad::multipole_grad_cgto;
 use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
 use crate::xtb::gxtb_onecxints_data;
 use crate::xtb::gxtb_param_data;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
-use mctc::io::Structure;
+use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{
     s, Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView3, ArrayView4,
     ArrayViewMut1, ArrayViewMut2, ShapeBuilder,

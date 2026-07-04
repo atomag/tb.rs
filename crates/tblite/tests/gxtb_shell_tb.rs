@@ -6,6 +6,8 @@ use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
 use tblite::coulomb::shell::shell_coulomb_cache;
 use tblite::scf::build_integral_bundle_for_structure;
+use tblite::wavefunction::Wavefunction;
+use tblite::xtb::gxtb::gxtb_internal_coordination_numbers_with_derivatives;
 use tblite::xtb::gxtb_shell_tb::{
     gxtb_atom_shell_overlap_potential_to_fock, gxtb_tb1_discontinuity_derivative,
     gxtb_tb1_discontinuity_switch, gxtb_tb1_onsite_chemical_potential,
@@ -879,6 +881,115 @@ fn gxtb_tb4_energy_and_atom_potential_follow_si_eqs_140_143() {
             1.0e-14,
             "TB4 atom potential from SI Eq. 143",
         );
+    }
+}
+
+#[test]
+fn gxtb_shell_tb_fixed_charge_explicit_gradient_matches_central_difference_for_water() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let translations = Array2::<Real>::zeros((1, 3));
+    let (coordination_numbers, coordination_number_derivatives, _) =
+        gxtb_internal_coordination_numbers_with_derivatives(&structure, translations.view())
+            .expect("build g-xTB internal CN derivatives");
+
+    let runtime =
+        GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, coordination_numbers.as_slice())
+            .expect("build water g-xTB shell-TB runtime");
+    let atomic_charges: Array1<Real> = array![0.21, -0.11, -0.10];
+    let shell_charges: Array1<Real> = array![0.09, 0.12, -0.11, -0.10];
+
+    let gradient = runtime
+        .fixed_charge_explicit_gradient(
+            &structure,
+            &basis,
+            coordination_numbers.as_slice(),
+            coordination_number_derivatives.view(),
+            atomic_charges.view(),
+            shell_charges.view(),
+        )
+        .expect("build fixed-charge explicit shell-TB gradient");
+
+    let energy_at = |geometry: Structure| -> tblite::error::Result<tblite::xtb::gxtb_shell_tb::GxtbShellTbEnergy> {
+        let basis = water_qvszp_shell_shape_basis(&geometry);
+        let (cn, _, _) =
+            gxtb_internal_coordination_numbers_with_derivatives(&geometry, translations.view())?;
+        let mut runtime =
+            GxtbShellTbRuntime::from_gxtb_tables(&geometry, &basis, cn.as_slice())?;
+        let mut wfn = Wavefunction::default();
+        wfn.qat = vec![atomic_charges.clone()];
+        wfn.qsh = vec![shell_charges.clone()];
+        runtime.energy(&basis, &wfn)
+    };
+
+    let step = 1.0e-5;
+    for atom in 0..structure.natoms {
+        for dir in 0..3 {
+            let mut plus = structure.clone();
+            let mut minus = structure.clone();
+            match dir {
+                0 => {
+                    plus.positions[atom].x += step;
+                    minus.positions[atom].x -= step;
+                }
+                1 => {
+                    plus.positions[atom].y += step;
+                    minus.positions[atom].y -= step;
+                }
+                _ => {
+                    plus.positions[atom].z += step;
+                    minus.positions[atom].z -= step;
+                }
+            }
+
+            let e_plus = energy_at(plus).expect("plus shell-TB energy");
+            let e_minus = energy_at(minus).expect("minus shell-TB energy");
+            let numeric_e1_on =
+                (e_plus.first_order_onsite - e_minus.first_order_onsite) / (2.0 * step);
+            let numeric_e1_off =
+                (e_plus.first_order_offsite - e_minus.first_order_offsite) / (2.0 * step);
+            let numeric_e2 = (e_plus.second_order - e_minus.second_order) / (2.0 * step);
+            let numeric_e3 = (e_plus.third_order - e_minus.third_order) / (2.0 * step);
+            let numeric_e4 = (e_plus.fourth_order - e_minus.fourth_order) / (2.0 * step);
+            let numeric_total = (e_plus.total - e_minus.total) / (2.0 * step);
+
+            assert_close(
+                gradient.first_order_onsite[[atom, dir]],
+                numeric_e1_on,
+                5.0e-6,
+                "TB1 onsite fixed-charge gradient",
+            );
+            assert_close(
+                gradient.first_order_offsite[[atom, dir]],
+                numeric_e1_off,
+                5.0e-6,
+                "TB1 offsite fixed-charge gradient",
+            );
+            assert_close(
+                gradient.second_order[[atom, dir]],
+                numeric_e2,
+                5.0e-6,
+                "TB2 fixed-charge gradient",
+            );
+            assert_close(
+                gradient.third_order[[atom, dir]],
+                numeric_e3,
+                5.0e-6,
+                "TB3 fixed-charge gradient",
+            );
+            assert_close(
+                gradient.fourth_order[[atom, dir]],
+                numeric_e4,
+                1.0e-12,
+                "TB4 fixed-charge gradient",
+            );
+            assert_close(
+                gradient.total[[atom, dir]],
+                numeric_total,
+                1.5e-5,
+                "total shell-TB fixed-charge gradient",
+            );
+        }
     }
 }
 

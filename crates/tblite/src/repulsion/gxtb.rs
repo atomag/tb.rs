@@ -6,7 +6,7 @@
 //! Reference: `tblite/src/tblite/repulsion/gxtb.f90`
 
 use mctc::env::Real;
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView2, ArrayView3};
 
 /// g-xTB SI Eq. 53 quadratic effective-charge term weight for the decompiled binary path.
 ///
@@ -67,6 +67,128 @@ pub struct GxtbRepulsionCache {
     pub matrix: Array2<Real>,
     pub scaled_zeff: Array1<Real>,
     pub matvec: Array1<Real>,
+}
+
+/// Variational wiring choice for the charge-dependent g-xTB repulsion surface.
+///
+/// The SI defines the semi-classical repulsion scalar as an EEQBC-charge
+/// function (Route A). The released binary also exposes a current-charge
+/// `get_potential` hook (Route B candidate). Keep both routes explicit so
+/// energy, Fock-potential, and gradient tests can prove that no mixed,
+/// non-variational surface is enabled accidentally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbRepulsionVariationalRoute {
+    /// Do not add the recovered g-xTB charge-dependent repulsion scalar or its
+    /// SCF charge potential. This is useful for isolating electronic terms.
+    Disabled,
+    /// Preserve the historical recovery state: add the decompiled current-charge
+    /// atom potential during SCF but do not add the matching scalar. This is a
+    /// diagnostic binary-parity route, not a variational total-energy surface.
+    PotentialOnly,
+    /// Route A: add `E_rep(q_EEQBC)` as a pre-SCF classical scalar and do not
+    /// add a current-SCF-charge atom potential.
+    EeqbcPreScf,
+    /// Route B: add `E_rep(q_SCF)` and the matching current-SCF-charge atom
+    /// potential. The explicit nuclear derivative is evaluated at fixed SCF
+    /// charges; the charge/overlap response enters through the Lagrangian
+    /// potential and Pulay machinery.
+    ScfCurrentCharge,
+}
+
+impl GxtbRepulsionVariationalRoute {
+    pub fn includes_prescf_eeqbc_scalar(self) -> bool {
+        matches!(self, Self::EeqbcPreScf)
+    }
+
+    pub fn includes_scf_current_charge_potential(self) -> bool {
+        matches!(self, Self::PotentialOnly | Self::ScfCurrentCharge)
+    }
+
+    pub fn includes_scf_current_charge_scalar(self) -> bool {
+        matches!(self, Self::ScfCurrentCharge)
+    }
+
+    pub fn includes_final_fixed_charge_gradient(self) -> bool {
+        matches!(self, Self::ScfCurrentCharge)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::PotentialOnly => "potential-only",
+            Self::EeqbcPreScf => "route-a-eeqbc-prescf",
+            Self::ScfCurrentCharge => "route-b-scf-current-charge",
+        }
+    }
+
+    fn from_token(token: &str) -> Option<Self> {
+        let normalized = token.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "0" | "off" | "none" | "false" | "disabled" => Some(Self::Disabled),
+            "potential" | "potential-only" | "potential_only" | "legacy" | "diagnostic" => {
+                Some(Self::PotentialOnly)
+            }
+            "a" | "route-a" | "route_a" | "eeqbc" | "prescf" | "pre-scf" | "pre_scf" => {
+                Some(Self::EeqbcPreScf)
+            }
+            "b" | "route-b" | "route_b" | "scf" | "current" | "current-charge"
+            | "current_charge" => Some(Self::ScfCurrentCharge),
+            _ => None,
+        }
+    }
+
+    fn from_explicit_env_token(token: &str) -> Self {
+        Self::from_token(token).unwrap_or_else(|| {
+            panic!(
+                "invalid TB_GXTB_REPULSION_ROUTE value {token:?}; expected one of: off, potential-only, A/eeqbc, B/scf"
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static GXTB_REPULSION_ROUTE_OVERRIDE: std::cell::Cell<Option<GxtbRepulsionVariationalRoute>> =
+        std::cell::Cell::new(None);
+}
+
+#[cfg(test)]
+pub fn set_gxtb_repulsion_variational_route_for_tests(
+    route: Option<GxtbRepulsionVariationalRoute>,
+) {
+    GXTB_REPULSION_ROUTE_OVERRIDE.with(|slot| slot.set(route));
+}
+
+/// Select the recovered g-xTB repulsion route.
+///
+/// `TB_GXTB_REPULSION_ROUTE` accepts `off`, `potential-only`, `A`/`eeqbc`,
+/// and `B`/`scf`. The older `TB_GXTB_INCLUDE_REPULSION_SCALAR=1` switch maps
+/// to Route A when no explicit route is set.
+pub fn gxtb_repulsion_variational_route() -> GxtbRepulsionVariationalRoute {
+    #[cfg(test)]
+    {
+        if let Some(route) = GXTB_REPULSION_ROUTE_OVERRIDE.with(|slot| slot.get()) {
+            return route;
+        }
+    }
+
+    if let Ok(value) = std::env::var("TB_GXTB_REPULSION_ROUTE") {
+        return GxtbRepulsionVariationalRoute::from_explicit_env_token(&value);
+    }
+
+    if std::env::var("TB_GXTB_INCLUDE_REPULSION_SCALAR")
+        .map(|value| {
+            matches!(
+                value.as_str(),
+                "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"
+            )
+        })
+        .unwrap_or(false)
+    {
+        return GxtbRepulsionVariationalRoute::EeqbcPreScf;
+    }
+
+    GxtbRepulsionVariationalRoute::PotentialOnly
 }
 
 /// Element-wise charge dependence for the g-xTB repulsion effective charge.
@@ -263,6 +385,312 @@ pub fn repulsion_pair_kernel(distance: Real, pair: GxtbRepulsionPair) -> Real {
             .exp();
 
     inverse_kernel * damping
+}
+
+/// Evaluate the g-xTB repulsion pair kernel and its exact scalar derivatives.
+///
+/// Returns `(kernel, d_kernel/dR, d_kernel/dalpha)` for the already reduced
+/// pair damping exponent `alpha`.
+pub fn repulsion_pair_kernel_derivatives(
+    distance: Real,
+    pair: GxtbRepulsionPair,
+) -> (Real, Real, Real) {
+    assert!(distance > 0.0, "g-xTB repulsion distance must be positive");
+
+    let rinv = 1.0 / distance;
+    let rinv2 = rinv * rinv;
+    let scale = pair.inverse.scale;
+    let scaled_rinv = scale * rinv;
+    let scaled_rinv2 = scaled_rinv * scaled_rinv;
+    let scaled_rinv3 = scaled_rinv * scaled_rinv2;
+    let scaled_rinv4 = scaled_rinv2 * scaled_rinv2;
+    let shifted = distance + pair.r_offset;
+
+    let inverse_kernel = 1.0
+        + pair.inverse.first_order * rinv
+        + pair.inverse.second_order * scaled_rinv2
+        + pair.inverse.third_order * scaled_rinv3
+        + pair.inverse.fourth_order * scaled_rinv4;
+
+    let d_inverse_dr = -pair.inverse.first_order * rinv2
+        - 2.0 * pair.inverse.second_order * scale * scale * rinv2 * rinv
+        - 3.0 * pair.inverse.third_order * scale * scale * scale * rinv2 * rinv2
+        - 4.0 * pair.inverse.fourth_order * scale * scale * scale * scale * rinv2 * rinv2 * rinv;
+
+    let primary_power = shifted.powf(pair.damping.primary_exponent);
+    let secondary_power = shifted.powf(pair.damping.secondary_exponent);
+    let primary = (-pair.alpha * primary_power).exp();
+    let secondary = (-(pair.alpha * pair.damping.secondary_alpha_scale * secondary_power)).exp();
+    let damping = primary + pair.damping.secondary_weight * secondary;
+
+    let d_primary_dr = -pair.alpha
+        * pair.damping.primary_exponent
+        * shifted.powf(pair.damping.primary_exponent - 1.0)
+        * primary;
+    let d_secondary_dr = -pair.alpha
+        * pair.damping.secondary_alpha_scale
+        * pair.damping.secondary_exponent
+        * shifted.powf(pair.damping.secondary_exponent - 1.0)
+        * secondary;
+    let d_damping_dr = d_primary_dr + pair.damping.secondary_weight * d_secondary_dr;
+
+    let d_damping_dalpha = -primary_power * primary
+        - pair.damping.secondary_weight
+            * pair.damping.secondary_alpha_scale
+            * secondary_power
+            * secondary;
+
+    (
+        inverse_kernel * damping,
+        d_inverse_dr * damping + inverse_kernel * d_damping_dr,
+        inverse_kernel * d_damping_dalpha,
+    )
+}
+
+/// CN derivative of the atom-wise g-xTB repulsion damping exponent.
+pub fn coordination_dependent_alpha_derivative(rep_alpha: Real, rep_cn: Real, cn: Real) -> Real {
+    rep_alpha * rep_cn * 0.5 / (cn + 1.0e-12).sqrt()
+}
+
+/// Derivatives of the reduced pair exponent `ai*aj/(ai+aj)`.
+pub fn reduced_pair_alpha_derivatives(alpha_i: Real, alpha_j: Real) -> (Real, Real) {
+    let denominator = alpha_i + alpha_j;
+    assert!(
+        denominator != 0.0,
+        "g-xTB reduced alpha denominator is zero"
+    );
+    let denom2 = denominator * denominator;
+    (alpha_j * alpha_j / denom2, alpha_i * alpha_i / denom2)
+}
+
+fn add_atomic_adjoint_cartesian(
+    adjoint: &[Real],
+    derivatives: ArrayView3<'_, Real>,
+    gradient: &mut Array2<Real>,
+) {
+    if derivatives.is_empty() {
+        return;
+    }
+    let natoms = gradient.nrows().min(adjoint.len());
+    assert_eq!(
+        derivatives.shape()[0],
+        3,
+        "cartesian derivative axis must be 3"
+    );
+    assert!(
+        derivatives.shape()[1] >= natoms && derivatives.shape()[2] >= natoms,
+        "cartesian derivative tensor shape does not match atom count"
+    );
+    for moved_atom in 0..natoms {
+        for cart in 0..3 {
+            let mut value = 0.0;
+            for source_atom in 0..natoms {
+                value += adjoint[source_atom] * derivatives[[cart, moved_atom, source_atom]];
+            }
+            gradient[[moved_atom, cart]] += value;
+        }
+    }
+}
+
+fn add_atomic_adjoint_strain(
+    adjoint: &[Real],
+    derivatives: ArrayView3<'_, Real>,
+    sigma: &mut Array2<Real>,
+) {
+    if derivatives.is_empty() {
+        return;
+    }
+    let natoms = adjoint.len();
+    assert_eq!(
+        derivatives.shape()[0],
+        3,
+        "strain derivative row axis must be 3"
+    );
+    assert_eq!(
+        derivatives.shape()[1],
+        3,
+        "strain derivative col axis must be 3"
+    );
+    assert!(
+        derivatives.shape()[2] >= natoms,
+        "strain derivative tensor shape does not match atom count"
+    );
+    for row in 0..3 {
+        for col in 0..3 {
+            let mut value = 0.0;
+            for source_atom in 0..natoms {
+                value += adjoint[source_atom] * derivatives[[row, col, source_atom]];
+            }
+            sigma[[row, col]] += value;
+        }
+    }
+}
+
+/// Add the analytical coordinate and strain derivative of the g-xTB
+/// charge-dependent repulsion scalar.
+///
+/// The derivative follows the paper/SI Sec. 1.6 split:
+///
+/// * explicit pair-distance derivative of the inverse-polynomial/exponential
+///   repulsion kernel,
+/// * CN derivative of the atom-wise damping exponents,
+/// * and charge-response derivative of the effective nuclear charges.
+///
+/// The optional charge-response tensors can be zero-sized for fixed-charge
+/// component tests.
+#[allow(clippy::too_many_arguments)]
+pub fn repulsion_gradient_sigma(
+    positions: ArrayView2<'_, Real>,
+    element_ids: &[usize],
+    atomic_numbers: &[usize],
+    coordination_numbers: &[Real],
+    coordination_derivatives: ArrayView3<'_, Real>,
+    coordination_strain_derivatives: ArrayView3<'_, Real>,
+    charges: &[Real],
+    charge_derivatives: ArrayView3<'_, Real>,
+    charge_strain_derivatives: ArrayView3<'_, Real>,
+    rep_alpha: &[Real],
+    rep_cn: &[Real],
+    charge_law: GxtbRepulsionChargeLaw<'_>,
+    translations: ArrayView2<'_, Real>,
+    parameters: &GxtbRepulsionParameters,
+    cache: &mut GxtbRepulsionCache,
+    gradient: &mut Array2<Real>,
+    sigma: &mut Array2<Real>,
+) -> Real {
+    let natoms = positions.nrows();
+    assert_eq!(positions.ncols(), 3, "g-xTB positions must be natoms x 3");
+    assert_eq!(gradient.dim(), (natoms, 3), "gradient shape mismatch");
+    assert_eq!(sigma.dim(), (3, 3), "sigma shape mismatch");
+    assert_eq!(element_ids.len(), natoms, "missing element ids");
+    assert_eq!(atomic_numbers.len(), natoms, "missing atomic numbers");
+    assert_eq!(
+        coordination_numbers.len(),
+        natoms,
+        "missing coordination numbers"
+    );
+    assert_eq!(charges.len(), natoms, "missing repulsion charges");
+
+    update_repulsion_cache(
+        positions,
+        element_ids,
+        atomic_numbers,
+        coordination_numbers,
+        rep_alpha,
+        rep_cn,
+        translations,
+        parameters,
+        cache,
+    );
+    update_scaled_zeff_and_matvec(atomic_numbers, charge_law, charges, cache);
+    {
+        let GxtbRepulsionCache {
+            matrix,
+            scaled_zeff,
+            matvec,
+            ..
+        } = cache;
+        symmetric_matrix_vector_product(matrix, scaled_zeff, 1.0, matvec);
+    }
+
+    let mut energy = 0.0;
+    for iat in 0..natoms {
+        energy += 0.5 * cache.scaled_zeff[iat] * cache.matvec[iat];
+    }
+
+    let mut alpha_adjoint = vec![0.0; natoms];
+    let cutoff2 = parameters.cutoff * parameters.cutoff;
+    const EPSILON: Real = 1.0e-12;
+
+    for iat in 0..natoms {
+        let type_i = element_ids[iat];
+        for jat in 0..=iat {
+            let type_j = element_ids[jat];
+            let pair_parameters = parameters
+                .pairs
+                .get((type_j, type_i))
+                .copied()
+                .expect("missing g-xTB repulsion pair parameters");
+
+            for itr in 0..translations.nrows() {
+                let rij = [
+                    positions[[iat, 0]] - positions[[jat, 0]] - translations[[itr, 0]],
+                    positions[[iat, 1]] - positions[[jat, 1]] - translations[[itr, 1]],
+                    positions[[iat, 2]] - positions[[jat, 2]] - translations[[itr, 2]],
+                ];
+                let r2 = rij[0] * rij[0] + rij[1] * rij[1] + rij[2] * rij[2];
+                if r2 > cutoff2 || r2 < EPSILON {
+                    continue;
+                }
+                let distance = r2.sqrt();
+                let alpha_i = cache.atomic_alpha[iat];
+                let alpha_j = cache.atomic_alpha[jat];
+                let alpha = reduced_pair_alpha(alpha_i, alpha_j);
+                let pair = GxtbRepulsionPair {
+                    alpha,
+                    r_offset: pair_parameters.r_offset,
+                    inverse: pair_parameters.inverse,
+                    damping: pair_parameters.damping,
+                };
+                let (_, d_kernel_dr, d_kernel_dalpha) =
+                    repulsion_pair_kernel_derivatives(distance, pair);
+                let charge_factor = cache.scaled_zeff[iat] * cache.scaled_zeff[jat];
+
+                let prefactor = charge_factor * d_kernel_dr / distance;
+                let direction = [prefactor * rij[0], prefactor * rij[1], prefactor * rij[2]];
+
+                if iat != jat {
+                    for cart in 0..3 {
+                        gradient[[iat, cart]] += direction[cart];
+                        gradient[[jat, cart]] -= direction[cart];
+                    }
+                }
+
+                for row in 0..3 {
+                    for col in 0..3 {
+                        sigma[[row, col]] += direction[row] * rij[col];
+                    }
+                }
+
+                let pair_alpha_adjoint = charge_factor * d_kernel_dalpha;
+                let (dalpha_dai, dalpha_daj) = reduced_pair_alpha_derivatives(alpha_i, alpha_j);
+                alpha_adjoint[iat] += pair_alpha_adjoint * dalpha_dai;
+                alpha_adjoint[jat] += pair_alpha_adjoint * dalpha_daj;
+            }
+        }
+    }
+
+    let mut cn_adjoint = vec![0.0; natoms];
+    for iat in 0..natoms {
+        let element = atomic_numbers[iat]
+            .checked_sub(1)
+            .expect("atomic numbers are one-based");
+        let alpha0 = rep_alpha
+            .get(element)
+            .copied()
+            .expect("missing g-xTB repulsion alpha parameter");
+        let cn_scale = rep_cn
+            .get(element)
+            .copied()
+            .expect("missing g-xTB repulsion CN alpha-scale parameter");
+        cn_adjoint[iat] = alpha_adjoint[iat]
+            * coordination_dependent_alpha_derivative(alpha0, cn_scale, coordination_numbers[iat]);
+    }
+    add_atomic_adjoint_cartesian(&cn_adjoint, coordination_derivatives, gradient);
+    add_atomic_adjoint_strain(&cn_adjoint, coordination_strain_derivatives, sigma);
+
+    let mut charge_adjoint = vec![0.0; natoms];
+    for iat in 0..natoms {
+        let element = atomic_numbers[iat]
+            .checked_sub(1)
+            .expect("atomic numbers are one-based");
+        charge_adjoint[iat] = charge_law.scaled_effective_charge_derivative(element, charges[iat])
+            * cache.matvec[iat];
+    }
+    add_atomic_adjoint_cartesian(&charge_adjoint, charge_derivatives, gradient);
+    add_atomic_adjoint_strain(&charge_adjoint, charge_strain_derivatives, sigma);
+
+    energy
 }
 
 /// Fill the non-gradient g-xTB repulsion cache for a geometry.
@@ -496,15 +924,16 @@ pub fn repulsion_charge_potential(
 #[cfg(test)]
 mod tests {
     use super::{
-        coordination_dependent_alpha, reduced_pair_alpha, repulsion_charge_potential,
-        repulsion_energy, repulsion_energy_atomwise, repulsion_pair_kernel,
+        coordination_dependent_alpha, coordination_dependent_alpha_derivative, reduced_pair_alpha,
+        repulsion_charge_potential, repulsion_energy, repulsion_energy_atomwise,
+        repulsion_gradient_sigma, repulsion_pair_kernel, repulsion_pair_kernel_derivatives,
         scaled_effective_charges, update_repulsion_cache, GxtbRepulsionCache,
         GxtbRepulsionChargeLaw, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
         GxtbRepulsionPair, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
-        GXTB_REPULSION_EQ53_BINARY_INACTIVE_QUADRATIC_SCALE,
+        GxtbRepulsionVariationalRoute, GXTB_REPULSION_EQ53_BINARY_INACTIVE_QUADRATIC_SCALE,
     };
     use mctc::env::Real;
-    use ndarray::{array, Array2};
+    use ndarray::{array, Array2, Array3};
 
     #[test]
     fn scaled_effective_charges_match_decompiled_formula_and_zero_tail() {
@@ -799,5 +1228,233 @@ mod tests {
         let expected_o_potential: Real = 20.0 - rep_zeff[7] * rep_q[7] * matvec_o;
         assert!((potential[0] - expected_h_potential).abs() < 1.0e-14);
         assert!((potential[1] - expected_o_potential).abs() < 1.0e-14);
+    }
+    fn sample_pair_parameters() -> GxtbRepulsionPairParameters {
+        GxtbRepulsionPairParameters {
+            r_offset: 0.21,
+            inverse: GxtbRepulsionInverseKernel {
+                first_order: 0.31,
+                scale: 0.77,
+                second_order: 0.043,
+                third_order: -0.012,
+                fourth_order: 0.006,
+            },
+            damping: GxtbRepulsionDamping {
+                primary_exponent: 1.5,
+                secondary_exponent: 2.0,
+                secondary_alpha_scale: 0.73,
+                secondary_weight: 0.0046511298,
+            },
+        }
+    }
+
+    #[test]
+    fn repulsion_pair_kernel_derivatives_match_central_difference() {
+        let pair = GxtbRepulsionPair {
+            alpha: 0.81,
+            r_offset: sample_pair_parameters().r_offset,
+            inverse: sample_pair_parameters().inverse,
+            damping: sample_pair_parameters().damping,
+        };
+        let distance = 1.43;
+        let step = 1.0e-6;
+        let (_, d_dr, d_dalpha) = repulsion_pair_kernel_derivatives(distance, pair);
+
+        let fd_dr = (repulsion_pair_kernel(distance + step, pair)
+            - repulsion_pair_kernel(distance - step, pair))
+            / (2.0 * step);
+
+        let mut plus_alpha = pair;
+        plus_alpha.alpha += step;
+        let mut minus_alpha = pair;
+        minus_alpha.alpha -= step;
+        let fd_da = (repulsion_pair_kernel(distance, plus_alpha)
+            - repulsion_pair_kernel(distance, minus_alpha))
+            / (2.0 * step);
+
+        assert!(
+            (d_dr - fd_dr).abs() < 1.0e-8,
+            "repulsion radial derivative mismatch: analytic={d_dr:.16e} fd={fd_dr:.16e}"
+        );
+        assert!(
+            (d_dalpha - fd_da).abs() < 1.0e-8,
+            "repulsion alpha derivative mismatch: analytic={d_dalpha:.16e} fd={fd_da:.16e}"
+        );
+
+        let dalpha_dcn = coordination_dependent_alpha_derivative(1.2, 0.4, 2.3);
+        let fd_dalpha_dcn = (coordination_dependent_alpha(1.2, 0.4, 2.3 + step)
+            - coordination_dependent_alpha(1.2, 0.4, 2.3 - step))
+            / (2.0 * step);
+        assert!((dalpha_dcn - fd_dalpha_dcn).abs() < 1.0e-8);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid TB_GXTB_REPULSION_ROUTE")]
+    fn explicit_repulsion_route_rejects_unknown_token_instead_of_falling_back() {
+        GxtbRepulsionVariationalRoute::from_explicit_env_token("definitely-not-a-route");
+    }
+
+    #[test]
+    fn repulsion_gradient_and_sigma_match_fixed_charge_central_difference() {
+        let positions = array![[0.0, 0.0, 0.0], [1.37, 0.22, -0.09]];
+        let translations = array![[0.0, 0.0, 0.0]];
+        let element_ids = [0usize, 0usize];
+        let atomic_numbers = [1usize, 1usize];
+        let rep_alpha = [1.15];
+        let rep_cn = [0.28];
+        let coordination_numbers = [0.31, 0.47];
+        let charges = [0.18, -0.21];
+        let rep_zeff = [1.43];
+        let rep_q = [0.17];
+        let parameters = GxtbRepulsionParameters {
+            pairs: Array2::from_elem((1, 1), sample_pair_parameters()),
+            cutoff: 12.0,
+        };
+
+        let mut gradient = Array2::<Real>::zeros((2, 3));
+        let mut sigma = Array2::<Real>::zeros((3, 3));
+        let zero_cart = Array3::<Real>::zeros((3, 2, 2));
+        let zero_strain = Array3::<Real>::zeros((3, 3, 2));
+        let mut cache = GxtbRepulsionCache::new(2);
+        let energy = repulsion_gradient_sigma(
+            positions.view(),
+            &element_ids,
+            &atomic_numbers,
+            &coordination_numbers,
+            zero_cart.view(),
+            zero_strain.view(),
+            &charges,
+            zero_cart.view(),
+            zero_strain.view(),
+            &rep_alpha,
+            &rep_cn,
+            GxtbRepulsionChargeLaw::decompiled_linear(&rep_zeff, &rep_q),
+            translations.view(),
+            &parameters,
+            &mut cache,
+            &mut gradient,
+            &mut sigma,
+        );
+
+        let mut energy_cache = GxtbRepulsionCache::new(2);
+        update_repulsion_cache(
+            positions.view(),
+            &element_ids,
+            &atomic_numbers,
+            &coordination_numbers,
+            &rep_alpha,
+            &rep_cn,
+            translations.view(),
+            &parameters,
+            &mut energy_cache,
+        );
+        let scalar = repulsion_energy(
+            &atomic_numbers,
+            GxtbRepulsionChargeLaw::decompiled_linear(&rep_zeff, &rep_q),
+            &charges,
+            &mut energy_cache,
+        );
+        assert!((energy - scalar).abs() < 1.0e-12);
+
+        let step = 1.0e-5;
+        for cart in 0..3 {
+            let mut plus = positions.clone();
+            plus[[1, cart]] += step;
+            let mut minus = positions.clone();
+            minus[[1, cart]] -= step;
+            let mut plus_cache = GxtbRepulsionCache::new(2);
+            update_repulsion_cache(
+                plus.view(),
+                &element_ids,
+                &atomic_numbers,
+                &coordination_numbers,
+                &rep_alpha,
+                &rep_cn,
+                translations.view(),
+                &parameters,
+                &mut plus_cache,
+            );
+            let plus_energy = repulsion_energy(
+                &atomic_numbers,
+                GxtbRepulsionChargeLaw::decompiled_linear(&rep_zeff, &rep_q),
+                &charges,
+                &mut plus_cache,
+            );
+            let mut minus_cache = GxtbRepulsionCache::new(2);
+            update_repulsion_cache(
+                minus.view(),
+                &element_ids,
+                &atomic_numbers,
+                &coordination_numbers,
+                &rep_alpha,
+                &rep_cn,
+                translations.view(),
+                &parameters,
+                &mut minus_cache,
+            );
+            let minus_energy = repulsion_energy(
+                &atomic_numbers,
+                GxtbRepulsionChargeLaw::decompiled_linear(&rep_zeff, &rep_q),
+                &charges,
+                &mut minus_cache,
+            );
+            let fd = (plus_energy - minus_energy) / (2.0 * step);
+            assert!(
+                (gradient[[1, cart]] - fd).abs() < 1.0e-8,
+                "repulsion gradient mismatch cart={cart}: analytic={:.16e} fd={:.16e}",
+                gradient[[1, cart]],
+                fd
+            );
+        }
+
+        let strain_step = 1.0e-5;
+        let mut plus = positions.clone();
+        let mut minus = positions.clone();
+        for atom in 0..2 {
+            plus[[atom, 0]] *= 1.0 + strain_step;
+            minus[[atom, 0]] *= 1.0 - strain_step;
+        }
+        let mut plus_cache = GxtbRepulsionCache::new(2);
+        update_repulsion_cache(
+            plus.view(),
+            &element_ids,
+            &atomic_numbers,
+            &coordination_numbers,
+            &rep_alpha,
+            &rep_cn,
+            translations.view(),
+            &parameters,
+            &mut plus_cache,
+        );
+        let plus_energy = repulsion_energy(
+            &atomic_numbers,
+            GxtbRepulsionChargeLaw::decompiled_linear(&rep_zeff, &rep_q),
+            &charges,
+            &mut plus_cache,
+        );
+        let mut minus_cache = GxtbRepulsionCache::new(2);
+        update_repulsion_cache(
+            minus.view(),
+            &element_ids,
+            &atomic_numbers,
+            &coordination_numbers,
+            &rep_alpha,
+            &rep_cn,
+            translations.view(),
+            &parameters,
+            &mut minus_cache,
+        );
+        let minus_energy = repulsion_energy(
+            &atomic_numbers,
+            GxtbRepulsionChargeLaw::decompiled_linear(&rep_zeff, &rep_q),
+            &charges,
+            &mut minus_cache,
+        );
+        let fd_sigma_xx = (plus_energy - minus_energy) / (2.0 * strain_step);
+        assert!(
+            (sigma[[0, 0]] - fd_sigma_xx).abs() < 1.0e-8,
+            "repulsion sigma mismatch: analytic={:.16e} fd={fd_sigma_xx:.16e}",
+            sigma[[0, 0]]
+        );
     }
 }

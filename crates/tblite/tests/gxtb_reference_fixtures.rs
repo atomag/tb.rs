@@ -2544,6 +2544,171 @@ fn gxtb_multi_molecule_cycle1_scalar_source_producers_match_binary_fixtures() {
     }
 }
 
+fn deterministic_component_density(nao: usize) -> Array2<Real> {
+    let mut density = Array2::<Real>::zeros((nao, nao));
+    for row in 0..nao {
+        for col in row..nao {
+            let raw = ((17 * row + 29 * col + 5) % 31) as Real - 15.0;
+            let value = if row == col {
+                0.35 + 0.01 * raw
+            } else {
+                0.003 * raw / 15.0
+            };
+            density[[row, col]] = value;
+            density[[col, row]] = value;
+        }
+    }
+    density
+}
+
+fn assert_symmetric_matrix(matrix: &Array2<Real>, tolerance: Real, label: &str) {
+    assert_eq!(matrix.nrows(), matrix.ncols(), "{label} shape");
+    let mut max_diff = 0.0;
+    let mut max_pos = (0, 0);
+    for row in 0..matrix.nrows() {
+        for col in row + 1..matrix.ncols() {
+            let diff = (matrix[[row, col]] - matrix[[col, row]]).abs();
+            if diff > max_diff {
+                max_diff = diff;
+                max_pos = (row, col);
+            }
+        }
+    }
+    assert!(
+        max_diff <= tolerance,
+        "{label} not symmetric: max diff {max_diff:.16e} at {max_pos:?}"
+    );
+}
+
+#[test]
+fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
+    let root = gxtb_fixture_root("water");
+    let fixture: GxtbScalarCycle1Fixture = load_json(&root.join("component_cycle1_scalar.json"));
+    let structure = structure_from_scalar_cycle1_fixture(&fixture);
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let source = model
+        .qvszp_h0_source_generator_with_gxtb_defaults(&structure, 0.0)
+        .expect("build recovered q-vSZP/H0 source state");
+    let density = deterministic_component_density(source.acp_basis.nao);
+
+    let components = model
+        .fixed_density_electronic_component_set_from_pre_scf_state(
+            &structure,
+            &source.acp_basis,
+            &source.integrals,
+            &source.state,
+            &source.one_electron,
+            density.view(),
+        )
+        .expect("build fixed-density electronic component set");
+
+    let expected_energy = components.eeht.energy
+        + components.eacp.energy
+        + components.e1.energy
+        + components.e2.energy
+        + components.espin.energy
+        + components.eaes.energy
+        + components.e3.energy
+        + components.e4.energy
+        + components.emfx.energy
+        + components.eofx.energy;
+    assert_close(
+        components.total_energy,
+        expected_energy,
+        2.0e-12,
+        "g-xTB fixed-density named electronic energy sum",
+    );
+
+    let mut expected_fock = Array2::<Real>::zeros(components.total_fock[0].dim());
+    for fock in [
+        &components.eeht.fock[0],
+        &components.eacp.fock[0],
+        &components.e1.fock[0],
+        &components.e2.fock[0],
+        &components.espin.fock[0],
+        &components.eaes.fock[0],
+        &components.e3.fock[0],
+        &components.e4.fock[0],
+        &components.emfx.fock[0],
+        &components.eofx.fock[0],
+    ] {
+        expected_fock += fock;
+        assert_symmetric_matrix(fock, 2.0e-11, "g-xTB fixed-density component AO Fock");
+    }
+    assert_matrix_close(
+        &components.total_fock[0],
+        &expected_fock,
+        2.0e-11,
+        "g-xTB fixed-density named electronic Fock sum",
+    );
+
+    assert_eq!(components.e1.atom_potential.len(), structure.natoms);
+    assert_eq!(components.e1.shell_potential.len(), source.acp_basis.nsh);
+    assert_eq!(components.e1.ao_potential.len(), source.acp_basis.nao);
+    assert_eq!(
+        components.eaes.dipole_potential.dim(),
+        (3, structure.natoms)
+    );
+    assert_eq!(
+        components.eaes.quadrupole_potential_internal.dim(),
+        (6, structure.natoms)
+    );
+    assert!(components.emfx.fock[0]
+        .iter()
+        .any(|value| value.abs() > 1.0e-14));
+    assert!(components.eofx.fock[0]
+        .iter()
+        .any(|value| value.abs() > 1.0e-14));
+}
+
+#[test]
+fn gxtb_fixed_density_open_shell_component_set_exposes_spin_fock() {
+    let root = gxtb_fixture_root("water");
+    let fixture: GxtbScalarCycle1Fixture = load_json(&root.join("component_cycle1_scalar.json"));
+    let mut structure = structure_from_scalar_cycle1_fixture(&fixture);
+    structure.num_unpaired = 1;
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let source = model
+        .qvszp_h0_source_generator_with_gxtb_defaults(&structure, 0.0)
+        .expect("build recovered q-vSZP/H0 source state");
+    let alpha = deterministic_component_density(source.acp_basis.nao);
+    let beta = alpha.mapv(|value| 0.83 * value);
+    let density = vec![alpha, beta];
+
+    let components = model
+        .fixed_density_electronic_component_set_from_spin_densities_pre_scf_state(
+            &structure,
+            &source.acp_basis,
+            &source.integrals,
+            &source.state,
+            &source.one_electron,
+            &density,
+        )
+        .expect("build open-shell fixed-density electronic component set");
+
+    assert_eq!(components.total_fock.len(), 2);
+    assert_eq!(components.espin.fock.len(), 2);
+    assert!(components.espin.energy.abs() > 1.0e-12);
+    assert!(components.espin.fock[0]
+        .iter()
+        .any(|value| value.abs() > 1.0e-14));
+    let spin_sum = &components.espin.fock[0] + &components.espin.fock[1];
+    assert_matrix_close(
+        &spin_sum,
+        &Array2::<Real>::zeros(spin_sum.dim()),
+        2.0e-12,
+        "g-xTB open-shell spin alpha/beta Fock cancellation",
+    );
+
+    let h0_spin_sum = &components.eeht.fock[0] + &components.eeht.fock[1];
+    assert_matrix_close(
+        &h0_spin_sum,
+        &source.one_electron.h_eht,
+        2.0e-12,
+        "g-xTB open-shell EEHT half-Fock channels",
+    );
+}
+
 #[test]
 fn gxtb_one_center_local_shell_scalar_residual_state_dependent_multimolecule_delta_matches_binary()
 {

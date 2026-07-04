@@ -112,6 +112,10 @@ impl PreparedSinglepointScfState {
         self.multipole.as_ref()
     }
 
+    pub(crate) fn gxtb_aes(&self) -> Option<&GxtbAnisotropicElectrostatics> {
+        self.gxtb_aes.as_ref()
+    }
+
     /// Install paper-level pre-SCF g-xTB components for the next SCF prepare.
     ///
     /// When present, the SCF geometry consumes the prepared SI Eq. 15/SI Eq. 62

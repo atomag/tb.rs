@@ -9,6 +9,7 @@ use crate::coulomb::{
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::external::ElectricField;
+use crate::repulsion::gxtb::gxtb_repulsion_variational_route;
 use crate::scf::coulomb_boundary::{
     uses_legacy_shell_coulomb_for_structure, uses_legacy_third_order_fallback,
     uses_prepared_shell_coulomb_cache,
@@ -257,7 +258,10 @@ pub(crate) fn compute_scf_energy_fortran(
         e_aes += compute_gxtb_aes_energy(wfn, structure, gxtb_aes, multipole_input)?;
     }
     let debug_energy = std::env::var_os("TB_DEBUG_ENERGY").is_some();
-    let e_gxtb_repulsion = if hamiltonian.is_gxtb() && debug_energy {
+    let repulsion_route = gxtb_repulsion_variational_route();
+    let e_gxtb_repulsion = if hamiltonian.is_gxtb()
+        && (debug_energy || repulsion_route.includes_scf_current_charge_scalar())
+    {
         compute_gxtb_repulsion_energy(wfn, gxtb_pre_scf_components, gxtb_model, gxtb_model_cache)?
     } else {
         0.0
@@ -268,10 +272,14 @@ pub(crate) fn compute_scf_energy_fortran(
         0.0
     };
     let e_entropy = electronic_entropy_correction(wfn, kt);
-    // The closed g-xTB binary calls the decompiled repulsion get_potential path
-    // during SCC, but its printed electronic and total energies do not add the
-    // matching get_energy scalar. Keep the scalar available in debug output and
-    // isolated fixtures, while excluding it from public molecule energies.
+    let e_gxtb_repulsion_total = if repulsion_route.includes_scf_current_charge_scalar() {
+        e_gxtb_repulsion
+    } else {
+        0.0
+    };
+    // The recovered route selector keeps the non-variational binary diagnostic
+    // path (`potential-only`) separate from Route B, where the current-charge
+    // scalar and matching atom potential are both present.
     let total = e_electronic
         + e_coulomb
         + e_shell_tb
@@ -282,6 +290,7 @@ pub(crate) fn compute_scf_energy_fortran(
         + e_spin
         + e_gxtb_spin
         + e_gxtb_one_center_scalar
+        + e_gxtb_repulsion_total
         + e_field
         + e_aes
         + e_axc
@@ -289,7 +298,7 @@ pub(crate) fn compute_scf_energy_fortran(
 
     if debug_energy {
         eprintln!(
-            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_dense_fock={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_gxtb_spin={:.16e} e_gxtb_one_center_scalar={:.16e} e_gxtb_rep={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e}",
+            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_dense_fock={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_gxtb_spin={:.16e} e_gxtb_one_center_scalar={:.16e} e_gxtb_rep={:.16e} e_gxtb_rep_total={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e} rep_route={}",
             iter,
             total,
             e_electronic,
@@ -303,10 +312,12 @@ pub(crate) fn compute_scf_energy_fortran(
             e_gxtb_spin,
             e_gxtb_one_center_scalar,
             e_gxtb_repulsion,
+            e_gxtb_repulsion_total,
             e_field,
             e_aes,
             e_axc,
-            e_entropy
+            e_entropy,
+            repulsion_route.label()
         );
         if let Some(shell) = gxtb_shell_tb_energy {
             eprintln!(
