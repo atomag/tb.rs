@@ -237,7 +237,8 @@ impl GxtbExchangeTermWeights {
 /// This object composes SI Sec. 1.15 MFX and SI Sec. 1.16 OFX as one
 /// `DenseFockContribution`, matching the additive structure visible in the
 /// decompiled `get_kfock` caller. Table-backed production constructors also
-/// carry the recovered `get_kfock` Hadamard runtime.
+/// carry the recovered `get_kfock` Hadamard runtime; scalar ownership remains
+/// visible through both total and MFX/OFX-only diagnostic subtotals.
 #[derive(Debug, Clone)]
 pub struct GxtbMfxOfxDenseFock {
     mfx: GxtbMfxDenseFock,
@@ -400,14 +401,15 @@ impl GxtbMfxOfxDenseFock {
             input,
             self.term_weights.recovered_kfock_hadamard,
         )?;
-        let total = self.term_weights.mfx * e_mfx
-            + self.term_weights.ofx * e_ofx
+        let total_without_recovered_kfock = self.term_weights.mfx * e_mfx + self.term_weights.ofx * e_ofx;
+        let total = total_without_recovered_kfock
             + self.term_weights.recovered_kfock_hadamard * e_recovered;
         Ok(GxtbDenseExchangeEnergy {
             mfx: e_mfx,
             ofx: e_ofx,
             recovered_kfock_hadamard: e_recovered,
             total,
+            total_without_recovered_kfock,
         })
     }
 
@@ -1627,16 +1629,17 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
             input,
             self.term_weights.recovered_kfock_hadamard,
         )?;
-        let total = self.term_weights.mfx * e_mfx
-            + self.term_weights.ofx * e_ofx
+        let total_without_recovered_kfock = self.term_weights.mfx * e_mfx + self.term_weights.ofx * e_ofx;
+        let total = total_without_recovered_kfock
             + self.term_weights.recovered_kfock_hadamard * e_recovered;
         if std::env::var_os(GXTB_EXCHANGE_TRACE_ENV).is_some() {
             eprintln!(
-                "DBG_GXTB_EXCHANGE e_mfx={:.16e} e_ofx={:.16e} e_recovered_kfock_hadamard={:.16e} total={:.16e} weight_mfx={:.16e} weight_ofx={:.16e} weight_recovered={:.16e}",
+                "DBG_GXTB_EXCHANGE e_mfx={:.16e} e_ofx={:.16e} e_recovered_kfock_hadamard={:.16e} total={:.16e} total_without_recovered_kfock={:.16e} weight_mfx={:.16e} weight_ofx={:.16e} weight_recovered={:.16e}",
                 e_mfx,
                 e_ofx,
                 e_recovered,
                 total,
+                total_without_recovered_kfock,
                 self.term_weights.mfx,
                 self.term_weights.ofx,
                 self.term_weights.recovered_kfock_hadamard

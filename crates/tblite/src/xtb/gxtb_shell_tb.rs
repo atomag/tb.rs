@@ -703,7 +703,11 @@ impl GxtbShellTbRuntime {
         Ok(())
     }
 
-    /// Evaluate g-xTB shell/atom TB energies.
+    /// Evaluate recovered g-xTB shell/atom TB scalar energies.
+    ///
+    /// The fourth-order scalar follows the closed-binary shell-resolved runtime
+    /// ownership used by the potential path, rather than the atom-resolved SI
+    /// helper retained for paper-equation diagnostics.
     pub fn energy(&mut self, basis: &BasisSet, wfn: &Wavefunction) -> Result<GxtbShellTbEnergy> {
         let qsh = wfn.qsh.first().ok_or_else(|| {
             Error::InvalidInput("g-xTB shell TB needs charge-channel shell charges".to_string())
@@ -722,7 +726,9 @@ impl GxtbShellTbRuntime {
             .offsite_energy_from_potential(qsh.view(), offsite.view())?;
         let second_order = self.second_order_cache.energy(qsh)?;
         let third_order = self.third_order.energy(basis, qat.view(), qsh.view())?;
-        let fourth_order = self.fourth_order.energy(qat.view())?;
+        let fourth_order = self
+            .fourth_order
+            .binary_shell_resolved_energy(basis, qsh.view())?;
         Ok(GxtbShellTbEnergy {
             first_order_onsite,
             first_order_offsite,
