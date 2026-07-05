@@ -119,8 +119,19 @@ pub struct ScfMacrocycleTrace {
     pub source_dipoles: Vec<Array2<f64>>,
     /// Atom-centered quadrupoles in binary/Fortran packing used by the source-state AES producer.
     pub source_quadrupoles_fortran: Vec<Array2<f64>>,
+    /// Packed mixed-state vector used as this macrocycle's source.  For g-xTB
+    /// this is the shell/atom charge and multipole state consumed by the
+    /// potential builders after mixer `next/get`.
+    pub mixer_source_vector: Array1<f64>,
+    /// Packed mixed-state vector after density solve and Mulliken refresh.
+    pub mixer_output_vector: Array1<f64>,
+    /// Difference `mixer_output_vector - mixer_source_vector`, matching the
+    /// convergence vector handed to the mixer.
+    pub mixer_residual_vector: Array1<f64>,
     /// Raw physical AO Fock matrices before Fock-DIIS.
     pub raw_fock: Vec<Array2<f64>>,
+    /// Raw AO H1/KAO correction matrices, computed as `raw_fock - H0`.
+    pub raw_h1_delta_fock: Vec<Array2<f64>>,
     /// Physical AO Fock matrices after DIIS extrapolation and before level shift.
     pub diis_fock: Vec<Array2<f64>>,
     /// AO Fock matrices actually passed to the eigensolver.
@@ -145,6 +156,12 @@ pub struct ScfMacrocycleTrace {
     pub homo_lumo_gap: Option<f64>,
     /// Whether Fock-DIIS changed this macrocycle's physical Fock.
     pub diis_applied: bool,
+    /// Whether the Fock-DIIS coefficient guard accepted and applied coefficients.
+    pub diis_coefficients_accepted: bool,
+    /// Coefficients accepted by the Fock-DIIS guard for this macrocycle.
+    pub diis_coefficients: Option<Array1<f64>>,
+    /// Sum of absolute accepted Fock-DIIS coefficients.
+    pub diis_coeff_abs_sum: Option<f64>,
     /// Optional AO-MO virtual level shift applied after DIIS.
     pub level_shift: Option<f64>,
 }

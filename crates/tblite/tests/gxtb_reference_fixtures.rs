@@ -258,6 +258,15 @@ fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
     );
 }
 
+fn half_hadamard_trace(fock: &Array2<Real>, density: &Array2<Real>) -> Real {
+    assert_eq!(fock.dim(), density.dim(), "half trace dimensions");
+    0.5 * fock
+        .iter()
+        .zip(density.iter())
+        .map(|(f, p)| f * p)
+        .sum::<Real>()
+}
+
 fn assert_slice_close(actual: &[Real], expected: &[Real], tolerance: Real, label: &str) {
     assert_eq!(actual.len(), expected.len(), "{label} length");
     let mut max_diff = 0.0;
@@ -896,6 +905,55 @@ fn gxtb_water_d4srev_object_is_active_but_not_default_scf_wired() {
         (binary_wired - expected).abs() > 1.0e-4,
         "Rust D4S-rev object is intentionally not default-SCF-wired because its current energy is not parity-clean against the reference executable printout: rust={binary_wired}, printed={expected}"
     );
+}
+
+#[test]
+fn gxtb_d4srev_numerical_scalar_separates_dynamic_pair_from_printed_summary() {
+    let ctx = Context::default();
+    let cases: [(&str, fn() -> Structure); 2] = [
+        ("water", gxtb_water_structure_bohr),
+        ("methane", gxtb_methane_structure_bohr),
+    ];
+
+    for (name, build_structure) in cases {
+        let root = gxtb_fixture_root(name);
+        let fixture = load_fixture(&root.join("fixture.json"));
+        let reference = reference_run(&fixture, "reference");
+        let printed_dispersion = reference
+            .parsed
+            .dispersion_energy_hartree
+            .expect("cached g-xTB fixture should expose public dispersion line");
+        let mut wfn = Wavefunction::default();
+        wfn.qat = vec![Array1::from_vec(reference.parsed.mulliken_charges.clone())];
+
+        let structure = build_structure();
+        let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
+        let mut cache = ContainerCache::new();
+        d4.update(&structure, &mut cache)
+            .expect("update binary-wired D4S-rev cache");
+        let dynamic_pair = d4
+            .get_energy(&ctx, &structure, &mut cache, &wfn)
+            .expect("evaluate dynamic D4S-rev pair scalar");
+        let atm = d4
+            .get_engrad_nonsc(&ctx, &structure, &mut cache)
+            .expect("evaluate non-SCF D4S-rev ATM scalar");
+        let object_total = dynamic_pair + atm;
+
+        assert_close(
+            object_total,
+            dynamic_pair + atm,
+            1.0e-15,
+            "g-xTB D4S-rev object scalar must reassemble exactly from pair and ATM parts",
+        );
+        assert!(
+            dynamic_pair.abs() > 1.0e-3,
+            "{name}: dynamic D4S-rev pair should be observable at the active object boundary"
+        );
+        assert!(
+            (dynamic_pair - printed_dispersion).abs() > 1.0e-3,
+            "{name}: the active dynamic D4S-rev pair is not the tiny public summary dispersion line"
+        );
+    }
 }
 
 #[test]
@@ -2602,7 +2660,7 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
         )
         .expect("build fixed-density electronic component set");
 
-    let expected_energy = components.eeht.energy
+    let expected_energy_without_kfock = components.eeht.energy
         + components.eacp.energy
         + components.e1.energy
         + components.e2.energy
@@ -2613,10 +2671,17 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
         + components.emfx.energy
         + components.eofx.energy;
     assert_close(
+        components.total_energy_without_recovered_kfock,
+        expected_energy_without_kfock,
+        2.0e-12,
+        "g-xTB fixed-density paper-owned electronic energy sum",
+    );
+    let expected_energy = expected_energy_without_kfock + components.ekfock.energy;
+    assert_close(
         components.total_energy,
         expected_energy,
         2.0e-12,
-        "g-xTB fixed-density named electronic energy sum",
+        "g-xTB fixed-density named electronic energy sum with recovered KFOCK",
     );
 
     let mut expected_fock = Array2::<Real>::zeros(components.total_fock[0].dim());
@@ -2631,10 +2696,36 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
         &components.e4.fock[0],
         &components.emfx.fock[0],
         &components.eofx.fock[0],
+        &components.ekfock.fock[0],
+        &components.local_scalar_residual.fock[0],
     ] {
         expected_fock += fock;
         assert_symmetric_matrix(fock, 2.0e-11, "g-xTB fixed-density component AO Fock");
     }
+    assert_close(
+        components.local_scalar_residual.energy,
+        0.0,
+        0.0,
+        "g-xTB one-center local scalar residual is Fock-only at this recovered boundary",
+    );
+    let local_residual_half_trace =
+        half_hadamard_trace(&components.local_scalar_residual.fock[0], &density);
+    assert!(
+        components.local_scalar_residual.fock[0]
+            .iter()
+            .any(|value| value.abs() > 1.0e-14),
+        "g-xTB local scalar residual must participate in assembled AO Fock",
+    );
+    assert!(
+        local_residual_half_trace.abs() > 1.0e-12,
+        "g-xTB local scalar residual is intentionally zero-scalar but not zero-Fock"
+    );
+    assert_close(
+        components.ekfock.energy,
+        half_hadamard_trace(&components.ekfock.fock[0], &density),
+        2.0e-10,
+        "g-xTB recovered KFOCK scalar/Fock trace ownership",
+    );
     assert_matrix_close(
         &components.total_fock[0],
         &expected_fock,
@@ -2643,6 +2734,38 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
     );
 
     assert_eq!(components.e1.atom_potential.len(), structure.natoms);
+    assert!(
+        components
+            .e1
+            .atom_potential
+            .iter()
+            .all(|value| value.abs() <= 1.0e-14),
+        "g-xTB recovered E1 finite-source handoff must not own an atom H1 channel"
+    );
+    assert!(
+        components
+            .e1
+            .shell_potential
+            .iter()
+            .any(|value| value.abs() > 1.0e-14),
+        "g-xTB recovered E1 finite-source handoff must retain a shell H1 channel"
+    );
+    assert!(
+        components
+            .e3
+            .atom_potential
+            .iter()
+            .any(|value| value.abs() > 1.0e-14),
+        "g-xTB recovered E3 finite-source handoff must retain an atom H1 channel"
+    );
+    assert!(
+        components
+            .e3
+            .shell_potential
+            .iter()
+            .all(|value| value.abs() <= 1.0e-14),
+        "g-xTB recovered E3 finite-source handoff must not own a shell H1 channel"
+    );
     assert_eq!(components.e1.shell_potential.len(), source.acp_basis.nsh);
     assert_eq!(components.e1.ao_potential.len(), source.acp_basis.nao);
     assert_eq!(
@@ -2659,6 +2782,10 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
     assert!(components.eofx.fock[0]
         .iter()
         .any(|value| value.abs() > 1.0e-14));
+    assert!(components.ekfock.fock[0]
+        .iter()
+        .any(|value| value.abs() > 1.0e-14));
+    assert!(components.ekfock.energy.abs() > 1.0e-14);
 }
 
 #[test]

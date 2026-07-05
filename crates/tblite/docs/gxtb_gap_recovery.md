@@ -1,5 +1,29 @@
 # g-xTB released-binary gap recovery notes
 
+## Recovered electronic subtotal assembly
+
+The released `tblite_scf_iterator_mp_get_electronic_energy_` subtotal is now
+represented explicitly in the Rust SCF energy path.  Binary reverse and the
+upstream iterator source agree on this order:
+
+1. Accumulate an AO-resolved trace using only the base Hamiltonian matrix:
+   `eao(iao) += sum_spin sum_jao h0(jao, iao) * density(jao, iao, spin)`.
+2. Seed the atom energy slots with the electronic entropy contribution divided
+   uniformly over atoms.
+3. Reduce the AO trace into atom slots through `ao2at`.
+4. Add scalar contributions from Coulomb, dispersion, and interaction/container
+   objects after the trace.
+
+This means that the assembled `H1`/potential/KAO Fock state drives the next
+density but is not itself folded into the printed electronic subtotal trace.
+Its scalar ownership is held by the post-trace component/container energy
+hooks.  The Rust `ScfElectronicSubtotalAssembly` keeps this boundary explicit:
+`trace_total` is the released-binary H0-density trace, `seeded_trace_total`
+adds the entropy seed, and `total` adds the recovered post-trace component
+scalars.  This is a subtotal-ownership recovery, not a full molecular SCF
+parity claim.
+
+
 This note records the parity boundary after the initial public g-xTB wiring and
 the subsequent D4S-rev SCF-boundary repair.
 
@@ -16,6 +40,13 @@ The TB1 discontinuity gate is pinned to the released-binary constructor and
 kernel convention. `add_coulomb` passes `k_x=1.0`, `k_dis=0.025`, and
 `k_s=2/3`; the generic first-order kernel applies `0.5*k_dis` to the symmetric
 erf sum. This is therefore intentionally half-weighted in code.
+
+
+The H0/q-vSZP/ACP one-electron layer is parity-clean for the active finite
+one-electron fixtures. The promoted status is deliberately matrix-level:
+H0/EHT, ACP, and total one-electron finite fixtures are accepted at numerical
+noise against the released-binary fixture surface, but this does not imply full
+SCF or public molecular-energy parity.
 
 The recovered Rust D4S-rev object is evaluable, but using it as a default
 self-consistent SCF contribution is not released-binary parity-clean. The
@@ -163,16 +194,16 @@ The high-value gaps are now:
    per-iteration Fock/potential assembly under default and strict
    Coulomb-boundary modes instead of adding another scalar subtotal.
 
-3. Default dense `get_kfock` activation. The paper Eq. 153 and Eq. 159 dense
-   Fock boundaries are active, and the recovered finite `get_kfock` branch now
+3. Dense `get_kfock` source-stage activation. The paper Eq. 153 and Eq. 159
+   dense Fock boundaries are active, and the recovered finite `get_kfock` branch
    enters default D4-off SCF through `GXTB_KFOCK_HADAMARD_GATE = 1.0` with live
-   shell-charge source refresh. The fixed table-derived water replay still misses
-   AO `F(0,0)` by `-6.143850659936501e-4 Eh` (`expected - actual`), but that
-   residual belongs to the diagnostic constructor and must not be added back into
-   Rust output. The wired recovery covers the x86 `get_onsite_kmatrix_ ->
-   get_gons_` producer boundary, the charge-channel shell-charge Lambda source,
-   pre-line-3220 AO-cache product-source parity, onsite-RI/BO replay sources,
-   and post-cluster3 dense handoff.
+   shell-charge source refresh. The promoted boundary is source-stage/dense-Fock
+   handoff parity: the x86 `get_onsite_kmatrix_ -> get_gons_` producer, the
+   charge-channel shell-charge Lambda source, pre-line-3220 AO-cache
+   product-source parity, onsite-RI/BO replay sources, and post-cluster3 dense
+   handoff are wired. The fixed table-derived water replay still misses AO
+   `F(0,0)` by `-6.143850659936501e-4 Eh` (`expected - actual`); that residual
+   remains diagnostic and must not be added back into Rust output.
 
 4. Strict Coulomb-boundary promotion. The strict boundary is implemented as
    `TB_GXTB_STRICT_COULOMB_BOUNDARY`, but the 2026-06-30 acceptance recheck
@@ -212,3 +243,49 @@ The high-value gaps are now:
    accounting agree.
 6. Once finite closed-shell parity is accepted, widen to open-shell, PBC, D4S
    public SCF energy, gradients, and stress.
+
+## 2026-07-04 — shell-charge/source handoff and exchange ownership audit
+
+Status: the H0/q-vSZP/ACP finite one-electron surface remains parity-clean for the active fixtures, and the dense exchange source-stage recovery is promoted only at the component/source boundary.  Full molecular SCF parity remains gated by fixed-density electronic residuals and public molecular parity tests.
+
+The binary SCF driver computes shell charges from the current density inside the SCF iteration before forming the current atom charges and multipoles.  This fixes the ownership of the recovered g-xTB K-Fock source: the live charge-channel shell charges are an explicit source to the `get_kfock`-equivalent dense exchange hook.  Fixed-density parity probes must therefore use the shell charges stored in the binary restart state, not shell charges rederived by Rust from the restart density, whenever the restart file provides both objects.
+
+The exchange source ownership is AO-dense, not shell-potential-owned.  The recovered source-stage exchange stack contributes `EMFX + EOFX + EKFOCK(recovered)` with unit binary-parity weights.  The shell-potential exchange source remains zero for this recovered stack, so the final exchange handoff is the accumulated AO cache contribution; reintroducing the same source through the shell-potential channel would double count it.
+
+Promotion boundary: the shell-charge/source handoff and exchange ownership are production-wired and diagnostic-clean at the tested source boundary.  They are not a promotion of full g-xTB molecular energy parity, and they do not change the revD4 exclusion boundary.
+
+## 2026-07-05 — printed electronic subtotal and SCF macrocycle boundary
+
+Status: the binary-shaped printed electronic subtotal assembly is recovered at the hook/source-state boundary. The post-trace container scalar used by the printed SCF electronic subtotal is the direct `get_energy` container hook, evaluated on the post-diagonalization, post-density-update, post-Mulliken-refresh wavefunction state. The overlap-aware `get_energy_w_overlap` hook remains present for overlap-owned containers, but it is not the hook selected by `tblite_scf_iterator_mp_next_scf_` for the printed subtotal path.
+
+The recovered SCF macrocycle boundary is: mixed source state -> potential reset/build -> raw Fock/H1 and dense KAO assembly -> Fock-DIIS -> optional virtual level shift -> diagonalization -> occupation and density update -> Mulliken shell/atom/multipole refresh -> H0-only electronic trace -> entropy atom seeding -> post-trace scalar additions -> mixer residual/acceptance. This keeps Hamiltonian ownership and scalar ownership separate: the printed scalar trace is not a trace over the final assembled Fock.
+
+The level-shift projector requires a complete previous MO subspace. When a level shift is explicitly requested or automatic level shifting is enabled, range-limited eigensolver truncation is disabled so the next macrocycle has virtual projectors available. This is a recovery of the level-shift source-state requirement, not a default promotion of molecular SCF parity.
+
+Promotion boundary: container scalar hook/source-state ownership and SCF macrocycle ordering are production-wired and test-pinned. Full public molecular SCF parity, revD4, and repulsion-default promotion remain gated.
+
+
+## 2026-07-05 — per-object post-trace scalar hook ownership
+
+Status: the printed electronic subtotal now records the three direct post-trace object scalars separately: `coulomb%get_energy`, `dispersion%get_energy`, and `interactions%get_energy`. Binary disassembly of `tblite_scf_iterator_mp_next_scf_` shows these calls after density diagonalization, Mulliken shell/atom/multipole refresh, `get_electronic_energy`, and AO-to-atom reduction. The direct interaction-container hook is `container_list%get_energy`; `container_list%get_energy_w_overlap` and the exchange overlap scalar hook remain distinct overlap-aware routines and are not selected for this printed subtotal sequence.
+
+Recovered source state: all three printed post-trace object scalars use the accepted same-cycle wavefunction after the Mulliken refresh. Coulomb owns the shell/atom charge response, dispersion owns the same accepted wavefunction charge state for self-consistent dispersion paths, and interactions own the direct interaction container scalar with stabilizers excluded unless the SCF setting explicitly enables them.
+
+Promotion boundary: this closes the per-object hook/source-state audit surface only. It does not assert that the current Rust per-object scalars numerically equal the closed binary for every molecule, and it does not promote revD4, repulsion defaults, or full public molecular SCF parity.
+
+## 2026-07-05 — dynamic `next_scf.A` scalar-content ownership
+
+Status: the three dynamic object slots in `tblite_scf_iterator_mp_next_scf_.A` now have named scalar contents, not only object identities. Slot 0 is `dispersion`; its visible scalar hook owns the self-consistent DFT-revD4 two-body pair scalar, while the full object also owns the non-self-consistent ATM scalar. Slot 1 is `exchange`; its overlap-aware scalar hook owns the range-separated Mulliken Fock exchange, the onsite Fock-exchange correction, and the recovered finite KFOCK Hadamard branch. Slot 2 is `repulsion`; its direct scalar hook owns the charge-dependent semi-classical g-xTB repulsion.
+
+Recovered source state: all three dynamic slots consume the accepted same-cycle source after density update and Mulliken refresh. Dispersion and repulsion consume atomic charges. Exchange consumes the density matrix, overlap matrix, and shell charges. The parity probe now prints these source fingerprints and the scalar decomposition at binary restart density.
+
+Promotion boundary: dynamic scalar-content identity and source-array ownership are test-pinned. The numerical scalar contents are not fully parity-clean. In particular, the DFT-revD4 two-body pair replay and the current-charge repulsion replay expose remaining implementation/default-route differences, and full molecular SCF parity remains gated.
+
+
+## 2026-07-05 — dynamic-object numerical scalar closure
+
+Status: the fixed-density parity probe now reports numerical closure for the classified dynamic objects. Slot 0 reports the DFT-revD4 pair scalar, the non-SCF ATM scalar, the object reassembly residual, and the deltas against the public printed dispersion line. Slot 1 reports the MFX, OFX, and recovered KFOCK scalars together with an exact reassembly residual. Slot 2 reports the current-charge repulsion scalar and the current-minus-pre-SCF EEQBC delta.
+
+Recovered boundary: the exchange object is numerically closed at the recovered component surface: `exchange_total = EMFX + EOFX + EKFOCK`. The dispersion object is internally closed as `object_total = Epair + EATM`, but the public binary summary `dispersion energy` is not the same quantity as the active dynamic pair scalar. The repulsion object remains explicitly post-Mulliken-current-charge sourced, which is distinct from the pre-SCF EEQBC diagnostic route.
+
+Promotion boundary: this promotes numerical scalar auditability and exact internal object closure only. It does not promote revD4 numerical parity, public electronic subtotal parity, SCF parity, or any default route.

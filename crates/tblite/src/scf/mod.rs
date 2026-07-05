@@ -26,8 +26,27 @@ pub mod spin;
 pub(crate) mod subspace_solver;
 pub mod types;
 
+#[cfg(test)]
+pub(crate) mod test_env {
+    use std::sync::{Mutex, MutexGuard};
+
+    static GXTB_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn gxtb_env_guard() -> MutexGuard<'static, ()> {
+        GXTB_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 pub use convergence::{check_convergence, ConvergenceCriteria, ConvergenceStatus};
 pub use driver::scf_iterate;
+pub use energy::{
+    scf_dynamic_slot_source_fingerprints, scf_next_scf_dynamic_scalar_content_ownership,
+    scf_next_scf_dynamic_scalar_slots, ScfDynamicScalarContent, ScfDynamicScalarContentOwnership,
+    ScfDynamicSlotSourceFingerprint, ScfNextScfDynamicScalarSlot, ScfPostTracePotentialHook,
+    ScfPostTraceScalarHook, ScfPostTraceScalarObject, ScfPostTraceSourceArray,
+};
 pub use geometry::build_integral_bundle_for_structure;
 pub use info::{ScfInfo, ScfMacrocycleTrace};
 pub use mixer::{AdaptiveBroydenMixer, BroydenMixer, LinearMixer, Mixer, PulayMixer};

@@ -57,7 +57,7 @@ const CASES: &[OneCenterCase] = &[
         charge: 0,
         unpaired: 2,
         released_binary_total_hartree: -75.076_628_851_373,
-        active_gate_delta_hartree: -0.217_317_072_157,
+        active_gate_delta_hartree: -0.217_280_211_813,
         tolerance_hartree: 2.0e-5,
     },
     OneCenterCase {
@@ -66,7 +66,7 @@ const CASES: &[OneCenterCase] = &[
         charge: 1,
         unpaired: 0,
         released_binary_total_hartree: -162.070_575_675_486,
-        active_gate_delta_hartree: 0.0,
+        active_gate_delta_hartree: -0.001_280_442_226,
         tolerance_hartree: 2.0e-5,
     },
     OneCenterCase {
@@ -75,7 +75,7 @@ const CASES: &[OneCenterCase] = &[
         charge: -1,
         unpaired: 0,
         released_binary_total_hartree: -460.260_178_597_908,
-        active_gate_delta_hartree: -0.487_233_039_892,
+        active_gate_delta_hartree: -0.487_426_481_257,
         tolerance_hartree: 2.0e-5,
     },
 ];

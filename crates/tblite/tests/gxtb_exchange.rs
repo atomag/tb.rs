@@ -2919,10 +2919,16 @@ fn kfock_runtime_weighted_energy_matches_spin_pbc_fe3o4_cache_branch() {
         "weighted recovered get_kfock energy equals explicit Fe3O4 spin/PBC cache contraction",
     );
     assert_close(
+        energy.total_without_recovered_kfock,
+        0.0,
+        1.0e-14,
+        "zero MFX/OFX weights leave no paper-owned dense-exchange scalar",
+    );
+    assert_close(
         energy.total,
         expected_recovered,
         1.0e-10,
-        "zero MFX/OFX weights leave recovered Fe3O4 get_kfock branch as total energy",
+        "zero MFX/OFX weights leave recovered Fe3O4 get_kfock branch as the dense-exchange runtime scalar",
     );
     assert!(
         (alpha_cache - beta_cache)

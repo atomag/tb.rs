@@ -20,7 +20,6 @@ use crate::repulsion::gxtb::{
     GxtbRepulsionParameters,
 };
 use crate::scf::coulomb_boundary::uses_legacy_shell_coulomb_for_structure;
-use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
 use crate::scf::fock::{
     build_restricted_fock_upper_from_scratch_integrals_cached, prepare_shell_potential_for_fock,
 };
@@ -1210,13 +1209,20 @@ impl GxtbFixedDensityAoComponent {
 
 /// Fully split fixed-density electronic g-xTB component set.
 ///
-/// This is the paper-level comparison surface for SI Eq. 15 with revD4
+/// This is the fixed-density comparison surface for SI Eq. 15 with revD4
 /// deliberately excluded: EEHT, EACP, E1, E2, Espin, EAES, E3, E4, EMFX and
 /// EOFX are exposed with their energies, source potentials and AO Fock matrices.
-/// `total_fock` is the per-spin sum of those named electronic Fock matrices only.
-/// `local_scalar_residual` is a recovered binary scalar source that is useful for
-/// live-binary diagnostics, but it is not included in `total_energy` or
-/// `total_fock` because it has not been assigned to a paper component.
+/// The recovered binary `get_kfock` Hadamard branch is exposed separately as
+/// `ekfock`, because the released implementation inserts it at the dense KAO
+/// Fock handoff rather than through a shell-potential channel.  `total_energy`
+/// and `total_fock` now include the same recovered dense-exchange source; the
+/// paper-only scalar subtotal remains available as
+/// `total_energy_without_recovered_kfock`.  The one-center local scalar residual
+/// remains zero-scalar but participates in `total_fock`, matching its recovered
+/// AO-Fock-only ownership.  Local TB source ownership follows the recovered
+/// runtime boundary: first-order finite source is shell-lowered, third-order
+/// finite source is atom-lowered, and fourth-order scalar/potential are
+/// shell-resolved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbFixedDensityElectronicComponentSet {
     pub eeht: GxtbFixedDensityAoComponent,
@@ -1229,7 +1235,9 @@ pub struct GxtbFixedDensityElectronicComponentSet {
     pub e4: GxtbFixedDensityAoComponent,
     pub emfx: GxtbFixedDensityAoComponent,
     pub eofx: GxtbFixedDensityAoComponent,
+    pub ekfock: GxtbFixedDensityAoComponent,
     pub local_scalar_residual: GxtbFixedDensityAoComponent,
+    pub total_energy_without_recovered_kfock: Real,
     pub total_energy: Real,
     pub total_fock: Vec<Array2<Real>>,
 }
@@ -2622,9 +2630,9 @@ impl GxtbModel {
     /// Build the verified dense g-xTB exchange contribution.
     ///
     /// This composes SI Sec. 1.15 MFX and SI Sec. 1.16 OFX through the same
-    /// dense-Fock hook. The recovered `get_kfock` Hadamard onsite-FX/onsite-RI
-    /// branch is carried by the exchange term weights with an explicit `0.0`
-    /// default scale until the source-producer descriptors are fully wired.
+    /// dense-Fock hook. Table-backed constructors also attach the recovered
+    /// finite `get_kfock` Hadamard runtime, whose source-stage tensors are
+    /// refreshed from live shell charges when the recovered branch is active.
     pub fn mfx_ofx_dense_fock_from_pre_scf_state(
         &self,
         structure: &Structure,
@@ -2647,11 +2655,12 @@ impl GxtbModel {
 
     /// Build the verified dense g-xTB exchange contribution with defaults.
     ///
-    /// This is the current production-ready exchange constructor for the
+    /// This is the current production-ready D4-off exchange constructor for the
     /// recovered paper terms: MFX uses the x64-recovered default kernel and
-    /// reference-distance route, and OFX uses the recovered one-center table
-    /// scaled by `alpha = 0.15`. The recovered `get_kfock` Hadamard branch is
-    /// still present as the named zero-scale compatibility slot.
+    /// reference-distance route, OFX uses the recovered one-center table scaled
+    /// by `alpha = 0.15`, and the recovered finite `get_kfock` Hadamard branch
+    /// is attached with binary-parity weights and live shell-charge source
+    /// refresh.
     pub fn mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
         &self,
         structure: &Structure,
@@ -2823,6 +2832,10 @@ impl GxtbModel {
             e1_atom_potential.view_mut(),
             e1_shell_potential.view_mut(),
         )?;
+        // Closed-binary source ownership lowers the first-order onsite response
+        // through shell potentials at this finite fixed-density boundary.  The
+        // atom derivative is retained by the paper helper but not owned by H1.
+        e1_atom_potential.fill(0.0);
         let e1_offsite = runtime
             .first_order()
             .offsite_potential_from_kernel(basis, runtime.second_order_cache().amat())?;
@@ -2912,6 +2925,10 @@ impl GxtbModel {
             e3_atom_potential.view_mut(),
             e3_shell_potential.view_mut(),
         )?;
+        // The recovered finite-source branch applies the two-body third-order
+        // response through the atom channel.  Keep the shell derivative for
+        // equation-level diagnostics, but do not lower it into AO H1 here.
+        e3_shell_potential.fill(0.0);
         let e3 = gxtb_scalar_component(
             structure,
             basis,
@@ -2944,27 +2961,43 @@ impl GxtbModel {
             nspin,
         )?;
 
-        let dense_input = DenseFockInput {
+        let mut exchange =
+            self.mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(structure, basis, state)?;
+        let exchange_energy = exchange.component_energy_for_density_with_shell_charges(
             structure,
             basis,
-            overlap: &integrals.overlap,
-            density: &wfn.density[..nspin],
+            &integrals.overlap,
+            &wfn.density[..nspin],
             nspin,
-            charge_shell_charges: Some(qsh.view()),
-        };
-        let mut mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
-        let mut mfx_fock = (0..nspin)
-            .map(|_| Array2::<Real>::zeros((nao, nao)))
+            Some(qsh.view()),
+        )?;
+        let exchange_source = exchange.source_generator_for_density_with_shell_charges(
+            structure,
+            basis,
+            &integrals.overlap,
+            &wfn.density[..nspin],
+            nspin,
+            Some(qsh.view()),
+        )?;
+        let emfx_fock = exchange_source
+            .mfx_assemblies
+            .iter()
+            .map(|assembly| assembly.fock.clone())
             .collect::<Vec<_>>();
-        mfx.add_fock(dense_input, &mut mfx_fock)?;
-        let emfx = gxtb_fock_only_component(structure, basis, mfx.energy(dense_input)?, mfx_fock);
-
-        let mut ofx = GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
-        let mut ofx_fock = (0..nspin)
-            .map(|_| Array2::<Real>::zeros((nao, nao)))
+        let eofx_fock = exchange_source
+            .ofx_assemblies
+            .iter()
+            .map(|assembly| assembly.fock.clone())
             .collect::<Vec<_>>();
-        ofx.add_fock(dense_input, &mut ofx_fock)?;
-        let eofx = gxtb_fock_only_component(structure, basis, ofx.energy(dense_input)?, ofx_fock);
+        let ekfock_fock = exchange_source.recovered_kfock_hadamard.clone();
+        let emfx = gxtb_fock_only_component(structure, basis, exchange_energy.mfx, emfx_fock);
+        let eofx = gxtb_fock_only_component(structure, basis, exchange_energy.ofx, eofx_fock);
+        let ekfock = gxtb_fock_only_component(
+            structure,
+            basis,
+            exchange_energy.recovered_kfock_hadamard,
+            ekfock_fock,
+        );
 
         let residual = GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
             structure,
@@ -2982,7 +3015,7 @@ impl GxtbModel {
             nspin,
         )?;
 
-        let total_energy = eeht.energy
+        let total_energy_without_recovered_kfock = eeht.energy
             + eacp.energy
             + e1.energy
             + e2.energy
@@ -2992,9 +3025,21 @@ impl GxtbModel {
             + e4.energy
             + emfx.energy
             + eofx.energy;
+        let total_energy = total_energy_without_recovered_kfock + ekfock.energy;
         let total_fock = gxtb_sum_component_focks(
             &[
-                &eeht, &eacp, &e1, &e2, &espin, &eaes, &e3, &e4, &emfx, &eofx,
+                &eeht,
+                &eacp,
+                &e1,
+                &e2,
+                &espin,
+                &eaes,
+                &e3,
+                &e4,
+                &emfx,
+                &eofx,
+                &ekfock,
+                &local_scalar_residual,
             ],
             nspin,
             nao,
@@ -3011,7 +3056,9 @@ impl GxtbModel {
             e4,
             emfx,
             eofx,
+            ekfock,
             local_scalar_residual,
+            total_energy_without_recovered_kfock,
             total_energy,
             total_fock,
         })
@@ -4467,7 +4514,9 @@ mod tests {
         let expected_third_order = tb3
             .energy(&basis, wfn.qat[0].view(), wfn.qsh[0].view())
             .unwrap();
-        let expected_fourth_order = tb4.energy(wfn.qat[0].view()).unwrap();
+        let expected_fourth_order = tb4
+            .binary_shell_resolved_energy(&basis, wfn.qsh[0].view())
+            .unwrap();
 
         assert!(
             (energy.first_order_onsite - expected_onsite).abs() < 1.0e-12,
