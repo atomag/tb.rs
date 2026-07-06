@@ -175,7 +175,7 @@ pub fn tapered_cutoff_weight(r: f64, radius: f64, taper_radius: f64) -> f64 {
 ///
 /// # Arguments
 /// * `lat` - Lattice vectors [3, 3]
-/// * `rep` - Repetitions of lattice points to generate [3]
+/// * `rep` - Repetitions of lattice points to generate `[3]`.
 /// * `origin` - Include the origin in the generated lattice points
 ///
 /// # Returns
@@ -264,7 +264,7 @@ pub fn get_lattice_points_rep_3d(
 /// Create lattice points within a given cutoff
 ///
 /// # Arguments
-/// * `periodic` - Periodic dimensions [3]
+/// * `periodic` - Periodic dimensions `[3]`.
 /// * `lat` - Lattice vectors [3, 3]
 /// * `rthr` - Real space cutoff
 ///
@@ -398,7 +398,7 @@ pub fn lattice_translations_for_periodic_lattice(
 /// * `rthr` - Real space cutoff
 ///
 /// # Returns
-/// * Number of repetitions needed in each direction [3]
+/// * Number of repetitions needed in each direction `[3]`.
 pub fn get_translations(lat: ArrayView2<Real>, rthr: Real) -> [isize; 3] {
     let mut normx = [0.0; 3];
     let mut normy = [0.0; 3];
@@ -457,7 +457,7 @@ pub fn get_translations(lat: ArrayView2<Real>, rthr: Real) -> [isize; 3] {
 /// # Arguments
 /// * `xyz` - Atomic coordinates to wrap [3, nat] (modified in-place)
 /// * `lattice` - Lattice vectors [3, 3]
-/// * `periodic` - Periodic dimensions [3]
+/// * `periodic` - Periodic dimensions `[3]`.
 pub fn wrap_to_central_cell(
     xyz: &mut Array2<Real>,
     lattice: ArrayView2<Real>,

@@ -95,6 +95,35 @@ pub struct ConvergenceRecord {
     pub wall_time: Duration,
 }
 
+/// Trust-region augmented-Hessian trial record for one TRAH orbital step.
+#[derive(Debug, Clone)]
+pub struct ScfTrahStepRecord {
+    /// One-based SCF macrocycle index.
+    pub iteration: usize,
+    /// Zero-based same-macrocycle TRAH trial attempt.
+    pub attempt: usize,
+    /// Quadratic-model energy decrease predicted for this step.
+    pub predicted_reduction: f64,
+    /// Actual energy decrease observed after applying the trial step.
+    pub actual_reduction: f64,
+    /// Actual/predicted reduction ratio used by trust-region acceptance.
+    pub ratio: f64,
+    /// Trust radius used to solve this trial step.
+    pub trust_radius: f64,
+    /// Trust radius selected for the next trial or macrocycle.
+    pub next_trust_radius: f64,
+    /// Norm of the occupied-virtual gradient before the trial step.
+    pub previous_gradient_norm: f64,
+    /// Norm of the occupied-virtual gradient after the trial step.
+    pub trial_gradient_norm: f64,
+    /// Norm of the orbital-rotation trial step.
+    pub step_norm: f64,
+    /// Whether the micro solve hit the active trust-radius boundary.
+    pub trust_radius_hit: bool,
+    /// Whether this trial was accepted.
+    pub accepted: bool,
+}
+
 /// Binary-facing dry SCF macrocycle trace.
 ///
 /// The SCF driver temporarily stores Fock matrices in the wavefunction coefficient
@@ -212,6 +241,8 @@ pub struct ScfInfo {
     pub dipole_magnitude_history: Vec<f64>,
     /// Optional full dry SCF macrocycle trace snapshots.
     pub macrocycle_traces: Vec<ScfMacrocycleTrace>,
+    /// Per-trial TRAH trust-region diagnostics.
+    pub trah_step_history: Vec<ScfTrahStepRecord>,
 
     // Final results
     /// Final converged energy
@@ -243,6 +274,7 @@ impl ScfInfo {
             dipole_history: Vec::new(),
             dipole_magnitude_history: Vec::new(),
             macrocycle_traces: Vec::new(),
+            trah_step_history: Vec::new(),
             final_energy: None,
             final_homo: None,
             final_lumo: None,
@@ -312,6 +344,11 @@ impl ScfInfo {
     /// Record a full macrocycle trace snapshot.
     pub fn record_macrocycle_trace(&mut self, trace: ScfMacrocycleTrace) {
         self.macrocycle_traces.push(trace);
+    }
+
+    /// Record one TRAH trust-region trial.
+    pub fn record_trah_step(&mut self, record: ScfTrahStepRecord) {
+        self.trah_step_history.push(record);
     }
 
     /// Compute HOMO, LUMO, and HOMO-LUMO gap from wavefunction

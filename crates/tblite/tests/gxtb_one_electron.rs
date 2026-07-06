@@ -7,11 +7,12 @@ use nalgebra::Point3;
 use ndarray::{array, Array2};
 use serde::Deserialize;
 use tblite::basis::BasisSet;
+use tblite::multicharge::Eeqbc2025Parameters;
 use tblite::scf::build_integral_bundle_for_structure;
 use tblite::xtb::acp::{acp_scaled_projector_coefficient, AcpModel, AcpParameters};
 use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
 use tblite::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
-use tblite::xtb::qvszp::parse_qvszp_basis_table;
+use tblite::xtb::qvszp::gxtb_qvszp_basis_table;
 
 #[derive(Debug, Deserialize)]
 struct GxtbH0MatrixFixture {
@@ -89,14 +90,6 @@ fn matrix_from_rect_rows(
     Array2::from_shape_vec((nrows, ncols), values).unwrap()
 }
 
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|path| path.parent())
-        .expect("crates/tblite should be two levels below workspace root")
-        .to_path_buf()
-}
-
 fn water_fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/water")
 }
@@ -120,8 +113,31 @@ fn water_prescf_model_state_basis_and_integrals() -> (
     BasisSet,
     HamiltonianIntegrals,
 ) {
+    water_prescf_model_state_basis_and_integrals_with_eeqbc(Eeqbc2025Parameters::multicharge_2025())
+}
+
+fn legacy_embedded_eeqbc_water_prescf_model_state_basis_and_integrals() -> (
+    Structure,
+    GxtbModel,
+    tblite::xtb::gxtb::GxtbPreScfState,
+    BasisSet,
+    HamiltonianIntegrals,
+) {
+    water_prescf_model_state_basis_and_integrals_with_eeqbc(Eeqbc2025Parameters::gxtb_2025())
+}
+
+fn water_prescf_model_state_basis_and_integrals_with_eeqbc(
+    eeqbc2025_parameters: Eeqbc2025Parameters,
+) -> (
+    Structure,
+    GxtbModel,
+    tblite::xtb::gxtb::GxtbPreScfState,
+    BasisSet,
+    HamiltonianIntegrals,
+) {
     let structure = water_structure();
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = GxtbModel::from_gxtb_tables_with_eeqbc_parameters(&structure, eeqbc2025_parameters)
+        .expect("build g-xTB model");
     let positions = model
         .positions_from_structure(&structure)
         .expect("lower water positions");
@@ -157,11 +173,7 @@ fn water_prescf_model_state_basis_and_integrals() -> (
 }
 
 fn source_gxtb_qvszp_table() -> tblite::xtb::qvszp::QvszpBasisTable {
-    parse_qvszp_basis_table(
-        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
-            .expect("read source q-vSZP g-xTB basis table"),
-    )
-    .expect("parse source q-vSZP g-xTB basis table")
+    gxtb_qvszp_basis_table()
 }
 
 fn shell_selfenergy_from_cn(
@@ -276,7 +288,7 @@ fn gxtb_one_electron_matrix_assembles_eht_plus_acp_from_prescf_state() {
 fn gxtb_water_eht_h0_matrix_matches_binary_get_hamiltonian_fixture() {
     let fixture: GxtbH0MatrixFixture = load_json(&water_fixture_root().join("h0_matrix.json"));
     let (structure, model, state, basis, integrals) =
-        water_prescf_model_state_basis_and_integrals();
+        legacy_embedded_eeqbc_water_prescf_model_state_basis_and_integrals();
     assert_eq!(basis.nao(), fixture.nao);
 
     let table = source_gxtb_qvszp_table();
@@ -311,6 +323,51 @@ fn gxtb_water_eht_h0_matrix_matches_binary_get_hamiltonian_fixture() {
 }
 
 #[test]
+fn gxtb_public_eeqbc_route_rebuilds_distinct_one_electron_boundary() {
+    let fixture: GxtbH0MatrixFixture = load_json(&water_fixture_root().join("h0_matrix.json"));
+    let (structure, model, state, basis, integrals) =
+        water_prescf_model_state_basis_and_integrals();
+    assert_eq!(basis.nao(), fixture.nao);
+
+    let table = source_gxtb_qvszp_table();
+    let acp_basis = model
+        .qvszp_descriptor_basis_set_from_pre_scf_state(&structure, &table, &state)
+        .expect("lower q-vSZP descriptor basis for ACP");
+
+    let one_electron = model
+        .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
+            &structure, &basis, integrals, &acp_basis, &state,
+        )
+        .expect("assemble g-xTB one-electron matrix with public EEQBC route");
+
+    let legacy_binary_final_h0 = matrix_from_rows(
+        &fixture.hamiltonian,
+        fixture.nao,
+        "legacy binary g-xTB final H0 after get_hamiltonian",
+    );
+    let legacy_binary_preexisting_base = matrix_from_rows(
+        &fixture.preexisting_base_hamiltonian,
+        fixture.nao,
+        "legacy binary preexisting H0 accumulator",
+    );
+    let legacy_h_eht = &legacy_binary_final_h0 - &legacy_binary_preexisting_base;
+    let h0_delta = (&one_electron.h_eht - &legacy_h_eht)
+        .iter()
+        .fold(0.0, |acc: Real, value| acc.max(value.abs()));
+
+    assert!(
+        h0_delta > 1.0e-4,
+        "public multicharge EEQBC pre-SCF route should not silently replay the embedded-EEQBC legacy H0 fixture; delta={h0_delta:.3e}"
+    );
+    assert_matrix_close(
+        &(&one_electron.h_eht + &one_electron.h_acp),
+        &one_electron.hamiltonian,
+        3.0e-12,
+        "public-route one-electron boundary must recompose as H_EHT + H_ACP",
+    );
+}
+
+#[test]
 fn gxtb_water_acp_matrix_matches_binary_get_acp_fixture() {
     let fixture: GxtbAcpMatrixFixture = load_json(&water_fixture_root().join("acp_matrix.json"));
     let h0_fixture: GxtbH0MatrixFixture = load_json(&water_fixture_root().join("h0_matrix.json"));
@@ -319,7 +376,7 @@ fn gxtb_water_acp_matrix_matches_binary_get_acp_fixture() {
     assert_eq!(fixture.method, "gxtb");
 
     let (structure, model, state, basis, integrals) =
-        water_prescf_model_state_basis_and_integrals();
+        legacy_embedded_eeqbc_water_prescf_model_state_basis_and_integrals();
     assert_eq!(basis.nao(), fixture.nao);
     let table = source_gxtb_qvszp_table();
     let acp_basis = model

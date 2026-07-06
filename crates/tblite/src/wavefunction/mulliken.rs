@@ -11,7 +11,7 @@ use ndarray::{Array1, Array2, Array3};
 /// Compute shell-resolved Mulliken charges.
 ///
 /// `smat` is the overlap matrix [nao, nao], `pmat` is the density matrix [nao, nao, nspin].
-/// `n0sh` is the reference shell occupation [nsh].
+/// `n0sh` is the reference shell occupation `[nsh]`.
 /// Output `qsh` has shape [nsh, nspin] (converted to [charge, magnet] representation).
 pub fn get_mulliken_shell_charges(
     basis: &BasisSet,
@@ -165,8 +165,8 @@ pub fn get_mulliken_shell_multipoles(
 
 /// Compute molecular dipole moment from atomic charges and dipoles.
 ///
-/// `qat` has shape [nat], `dpat` has shape [3, nat].
-/// Returns dipole moment [3] in Cartesian coordinates.
+/// `qat` has shape `[nat]`, `dpat` has shape `[3, nat]`.
+/// Returns dipole moment `[3]` in Cartesian coordinates.
 pub fn get_molecular_dipole_moment(
     mol: &Structure,
     qat: &Array1<Real>,
@@ -188,8 +188,8 @@ pub fn get_molecular_dipole_moment(
 /// Compute molecular quadrupole moment from atomic charges, dipoles, and quadrupoles.
 ///
 /// Uses the traceless Cartesian quadrupole convention.
-/// `qat` shape [nat], `dpat` shape [3, nat], `qpat` shape [6, nat] (xx, xy, yy, xz, yz, zz).
-/// Returns quadrupole moment [6] in Cartesian order (xx, xy, xz, yy, yz, zz).
+/// `qat` shape `[nat]`, `dpat` shape `[3, nat]`, `qpat` shape `[6, nat]` (xx, xy, yy, xz, yz, zz).
+/// Returns quadrupole moment `[6]` in Cartesian order (xx, xy, xz, yy, yz, zz).
 pub fn get_molecular_quadrupole_moment(
     mol: &Structure,
     qat: &Array1<Real>,

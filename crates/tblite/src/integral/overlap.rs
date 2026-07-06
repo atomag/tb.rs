@@ -40,7 +40,7 @@ pub const SDIM: [usize; MAXL + 1] = [1, 4, 9, 16, 25, 36, 49];
 
 /// Angular momentum mapping for Cartesian Gaussians
 /// x (+1), y (-1), z (0) in [-1, 0, 1] sorting
-/// This is a flattened [3][84] array stored as [[usize; 84]; 3]
+/// This is a flattened `[3][84]` array stored as `[[usize; 84]; 3]`.
 #[rustfmt::skip]
 pub const LX: [[usize; 84]; 3] = [
     // x angular momentum component
@@ -487,7 +487,7 @@ pub fn overlap_3d(
 /// * `li` - Angular momentum of Gaussian i [lx, ly, lz]
 /// * `s1d` - 1D overlap integrals for each dimension
 /// * `s3d` - Output 3D overlap integral
-/// * `ds3d` - Output gradient [3]
+/// * `ds3d` - Output gradient `[3]`.
 pub fn overlap_grad_3d(
     rpj: &[Real; 3],
     rpi: &[Real; 3],

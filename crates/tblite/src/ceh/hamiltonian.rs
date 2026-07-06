@@ -45,7 +45,7 @@ pub struct CehHamiltonian {
     pub kcn: Array2<Real>,
     /// Electronegativity-weighted CN shift [mshell, ntyp]
     pub kcn_en: Array2<Real>,
-    /// Covalent radius for each element type [ntyp]
+    /// Covalent radius for each element type `[ntyp]`.
     pub rad: Array1<Real>,
     /// Reference occupation for each shell [mshell, ntyp]
     pub refocc: Array2<Real>,
@@ -58,11 +58,11 @@ pub struct CehHamiltonian {
 /// Scaled self-energy result with derivatives
 #[derive(Debug, Clone)]
 pub struct ScaledSelfEnergy {
-    /// Scaled self-energies [nsh]
+    /// Scaled self-energies `[nsh]`.
     pub values: Array1<Real>,
-    /// Derivative w.r.t. CN [nsh] (optional)
+    /// Derivative w.r.t. CN `[nsh]` (optional).
     pub dsedcn: Option<Array1<Real>>,
-    /// Derivative w.r.t. EN-weighted CN [nsh] (optional)
+    /// Derivative w.r.t. EN-weighted CN `[nsh]` (optional).
     pub dsedcn_en: Option<Array1<Real>>,
 }
 

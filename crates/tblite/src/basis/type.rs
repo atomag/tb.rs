@@ -131,19 +131,19 @@ pub struct BasisSet {
     pub min_alpha: Real,
 
     // Index mappings
-    /// Number of shells per species [ntyp]
+    /// Number of shells per species `[ntyp]`.
     pub nsh_id: Vec<usize>,
-    /// Number of shells per atom [nat]
+    /// Number of shells per atom `[nat]`.
     pub nsh_at: Vec<usize>,
-    /// Number of AOs per shell [nsh]
+    /// Number of AOs per shell `[nsh]`.
     pub nao_sh: Vec<usize>,
-    /// AO offset per shell [nsh]
+    /// AO offset per shell `[nsh]`.
     pub iao_sh: Vec<usize>,
-    /// Shell offset per atom [nat]
+    /// Shell offset per atom `[nat]`.
     pub ish_at: Vec<usize>,
-    /// Atomic number of each atom [nat]
+    /// Atomic number of each atom `[nat]`.
     pub atomic_numbers: Vec<usize>,
-    /// Basis type index for each atom [nat]
+    /// Basis type index for each atom `[nat]`.
     pub atom_types: Vec<usize>,
 
     // Shell mappings
@@ -151,11 +151,11 @@ pub struct BasisSet {
     pub sh2type: Vec<usize>,
 
     // Mappings
-    /// AO to atom mapping [nao]
+    /// AO to atom mapping `[nao]`.
     pub ao2at: Vec<usize>,
-    /// AO to shell mapping [nao]
+    /// AO to shell mapping `[nao]`.
     pub ao2sh: Vec<usize>,
-    /// Shell to atom mapping [nsh]
+    /// Shell to atom mapping `[nsh]`.
     pub sh2at: Vec<usize>,
 
     /// CGTOs per shell and species [mshell, ntyp]

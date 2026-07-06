@@ -1807,7 +1807,7 @@ pub struct CoreHamiltonian {
     pub shpoly4: Array2<Real>,
 
     // Atomic radii
-    /// Atomic radii for each element type [ntyp]
+    /// Atomic radii for each element type `[ntyp]`.
     pub rad: Array1<Real>,
 
     // Reference occupations
@@ -5531,7 +5531,7 @@ pub struct HamiltonianGradientResult {
     pub gradient: Array2<Real>,
     /// Electronic stress tensor [3, 3]
     pub sigma: Array2<Real>,
-    /// Derivative of the electronic energy with respect to coordination number [natoms]
+    /// Derivative of the electronic energy with respect to coordination number `[natoms]`.
     pub d_edcn: Array1<Real>,
 }
 

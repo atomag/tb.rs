@@ -54,6 +54,11 @@ pub fn eigenvalues(matrix: &Array2<Real>) -> Result<Array1<Real>> {
     algebra_lapack::eigenvalues(matrix).map_err(map_error)
 }
 
+/// Compute symmetric eigenvalues and eigenvectors.
+pub fn eigenvalues_eigenvectors(matrix: &Array2<Real>) -> Result<(Array1<Real>, Array2<Real>)> {
+    algebra_lapack::eigenvalues_eigenvectors(matrix).map_err(map_error)
+}
+
 /// Solve generalized symmetric eigenvalue problems via a fallback pair of calls.
 pub fn generalized_eigenvalues(
     hamiltonian: &Array2<Real>,

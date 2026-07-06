@@ -46,7 +46,7 @@ pub struct Gfn1Parameters {
     pub wexp: Real,
     /// Diagonal scaling per angular momentum (s, p, d, f, g)
     pub kdiag: [Real; 5],
-    /// Shell-dependent interaction matrix kshell[k][l]
+    /// Shell-dependent interaction matrix `kshell[k][l]`.
     pub kshell: [[Real; 3]; 3],
 
     // Element-specific repulsion parameters
@@ -70,7 +70,7 @@ pub struct Gfn1Parameters {
     pub refocc: Vec<Vec<Real>>,
 
     // Pair parameters (element Z x element Z)
-    /// Hamiltonian shell-pair scaling [i][j][shell_i][shell_j]
+    /// Hamiltonian shell-pair scaling `[i][j][shell_i][shell_j]`.
     pub hscale: Vec<Vec<Vec<Vec<Real>>>>,
     /// Sigma bond diatomic scaling
     pub ksig: Vec<Vec<Real>>,

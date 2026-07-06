@@ -7,16 +7,21 @@
 //! analysis documents and decompiler artifacts.
 
 use crate::basis::BasisSet;
+use crate::container::ContainerCache;
+use crate::context::Context;
 use crate::cutoff::bounded_lattice_translations_for_cutoff;
+use crate::disp::d4::D4Dispersion;
+use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::multicharge::eeqbc2025::{
     Eeqbc2025Cache, Eeqbc2025Input, Eeqbc2025Model, Eeqbc2025Parameters,
     Eeqbc2025PeriodicSolveInput, Eeqbc2025SolveInput,
 };
 use crate::repulsion::gxtb::{
-    repulsion_charge_potential, repulsion_energy, repulsion_energy_atomwise,
-    update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping,
-    GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
+    gxtb_repulsion_variational_route, repulsion_charge_potential, repulsion_energy,
+    repulsion_energy_atomwise, update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionChargeLaw,
+    GxtbRepulsionDamping, GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters,
+    GxtbRepulsionParameters,
 };
 use crate::scf::coulomb_boundary::uses_legacy_shell_coulomb_for_structure;
 use crate::scf::fock::{
@@ -32,7 +37,11 @@ use crate::xtb::gxtb_exchange::{
     GxtbExchangeSourceGeneratorOutput, GxtbMfxDenseFock, GxtbMfxKernelParameters,
     GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
 };
-use crate::xtb::gxtb_shell_tb::{GxtbShellTbEnergy, GxtbShellTbRuntime};
+use crate::xtb::gxtb_shell_tb::{
+    gxtb_atom_shell_overlap_potential_to_fock, GxtbOneCenterLocalShellScalarResidual,
+    GxtbShellTbEnergy, GxtbShellTbRuntime,
+};
+use crate::xtb::gxtb_spin::GxtbSpinPolarization;
 use crate::xtb::h0::{
     CoreHamiltonian, HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
 };
@@ -1026,11 +1035,62 @@ pub struct GxtbFixedDensityRecoveredFullFockReplay {
     pub assembly: GxtbFixedDensityComponentFockAssembly,
 }
 
+/// Named fixed-density AO component with its scalar, source potentials, and Fock matrices.
+#[derive(Debug, Clone)]
+pub struct GxtbFixedDensityAoComponent {
+    pub energy: Real,
+    pub atom_potential: Array1<Real>,
+    pub shell_potential: Array1<Real>,
+    pub prepared_shell_potential: Array1<Real>,
+    pub ao_potential: Array1<Real>,
+    pub dipole_potential: Array2<Real>,
+    pub quadrupole_potential_internal: Array2<Real>,
+    pub fock: Vec<Array2<Real>>,
+}
+
+impl GxtbFixedDensityAoComponent {
+    fn zero(structure: &Structure, basis: &BasisSet, nspin: usize) -> Self {
+        let spin_channels = nspin.max(1);
+        Self {
+            energy: 0.0,
+            atom_potential: Array1::zeros(structure.natoms),
+            shell_potential: Array1::zeros(basis.nsh),
+            prepared_shell_potential: Array1::zeros(basis.nsh),
+            ao_potential: Array1::zeros(basis.nao()),
+            dipole_potential: Array2::zeros((3, structure.natoms)),
+            quadrupole_potential_internal: Array2::zeros((6, structure.natoms)),
+            fock: (0..spin_channels)
+                .map(|_| Array2::zeros((basis.nao(), basis.nao())))
+                .collect(),
+        }
+    }
+}
+
+/// Full fixed-density electronic component surface used by recovery diagnostics.
+#[derive(Debug, Clone)]
+pub struct GxtbFixedDensityElectronicComponentSet {
+    pub eeht: GxtbFixedDensityAoComponent,
+    pub eacp: GxtbFixedDensityAoComponent,
+    pub e1: GxtbFixedDensityAoComponent,
+    pub e2: GxtbFixedDensityAoComponent,
+    pub espin: GxtbFixedDensityAoComponent,
+    pub eaes: GxtbFixedDensityAoComponent,
+    pub e3: GxtbFixedDensityAoComponent,
+    pub e4: GxtbFixedDensityAoComponent,
+    pub emfx: GxtbFixedDensityAoComponent,
+    pub eofx: GxtbFixedDensityAoComponent,
+    pub ekfock: GxtbFixedDensityAoComponent,
+    pub local_scalar_residual: GxtbFixedDensityAoComponent,
+    pub total_energy_without_recovered_kfock: Real,
+    pub total_energy: Real,
+    pub total_fock: Vec<Array2<Real>>,
+}
+
 /// Named finite g-xTB classical energy subtotal.
 ///
 /// Main-text Eq. 13 / SI Eq. 15 separates the frozen atomic increment and
 /// charge-dependent repulsion from the density-dependent SCF terms. The public
-/// calculator also evaluates the binary-wired D4S-rev object and any extra
+/// calculator also evaluates the binary-wired standard D4 object and any extra
 /// non-SCF interactions at this boundary; keeping the scalars named prevents
 /// fixture tests from inferring component meaning from one anonymous subtotal.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1041,8 +1101,7 @@ pub struct GxtbClassicalEnergyComponents {
     /// charge state. This is not the later SCF `wfn%qat` charge-state
     /// contribution captured by the isolated binary `get_energy` fixture.
     pub repulsion_energy: Real,
-    /// D4S-rev non-SCF contribution. Current binary wiring uses named zero
-    /// scales for SI Eq. 161 pair/ATM terms.
+    /// Binary-wired standard D4 non-SCF contribution.
     pub dispersion_energy: Real,
     /// Additional calculator-owned non-SCF interaction contribution.
     pub interaction_energy: Real,
@@ -1154,8 +1213,253 @@ pub struct GxtbModel {
     repulsion: GxtbRepulsionModel,
 }
 
+fn gxtb_matrix_dot(lhs: &Array2<Real>, rhs: &Array2<Real>) -> Result<Real> {
+    if lhs.dim() != rhs.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB fixed-density matrix dot shape mismatch: lhs {:?}, rhs {:?}",
+            lhs.dim(),
+            rhs.dim()
+        )));
+    }
+    Ok(lhs.iter().zip(rhs.iter()).map(|(a, b)| a * b).sum())
+}
+
+fn gxtb_total_density(density: &[Array2<Real>], nao: usize) -> Result<Array2<Real>> {
+    if density.is_empty() {
+        return Err(Error::InvalidInput(
+            "g-xTB fixed-density component set needs at least one density channel".to_string(),
+        ));
+    }
+    let mut total = Array2::<Real>::zeros((nao, nao));
+    for (ich, channel) in density.iter().enumerate() {
+        if channel.dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB fixed-density channel {ich} has shape {:?}, expected ({nao}, {nao})",
+                channel.dim()
+            )));
+        }
+        total += channel;
+    }
+    Ok(total)
+}
+
+fn gxtb_actual_charge_focks(charge_fock: &Array2<Real>, nspin: usize) -> Vec<Array2<Real>> {
+    if nspin >= 2 {
+        // Final/exposed component Focks are density derivatives with respect to
+        // each spin density, not the half-scaled pre-diagonalization matrices
+        // used by the unrestricted eigensolver staging.
+        vec![charge_fock.clone(), charge_fock.clone()]
+    } else {
+        vec![charge_fock.clone()]
+    }
+}
+
+fn gxtb_actual_magnetization_focks(
+    magnetization_fock: &Array2<Real>,
+    nspin: usize,
+) -> Vec<Array2<Real>> {
+    if nspin >= 2 {
+        // Rust stores the magnetization channel as charge magnetization,
+        // m = q_alpha - q_beta = population_beta - population_alpha.
+        // Therefore dE/dP_alpha is the overlap-lowered magnetization Fock and
+        // dE/dP_beta has the opposite sign.  No extra 1/2 belongs here; the
+        // 1/2 appears only in the solver's charge/magnet pre-diagonalization
+        // staging and is compensated at the eigenvalue boundary.
+        vec![
+            magnetization_fock.clone(),
+            magnetization_fock.mapv(|value| -value),
+        ]
+    } else {
+        vec![Array2::zeros(magnetization_fock.dim())]
+    }
+}
+
+fn gxtb_actual_one_electron_focks(matrix: &Array2<Real>, nspin: usize) -> Vec<Array2<Real>> {
+    if nspin >= 2 {
+        vec![matrix.clone(), matrix.clone()]
+    } else {
+        vec![matrix.clone()]
+    }
+}
+
+fn gxtb_lift_shell_potential_to_ao(
+    basis: &BasisSet,
+    prepared_shell: &Array1<Real>,
+) -> Array1<Real> {
+    let mut ao_potential = Array1::<Real>::zeros(basis.nao());
+    for ish in 0..basis.nsh.min(prepared_shell.len()) {
+        let start = basis.iao_sh[ish];
+        let nbf = basis.nao_sh[ish];
+        for local in 0..nbf {
+            let iao = start + local;
+            if iao < ao_potential.len() {
+                ao_potential[iao] = prepared_shell[ish];
+            }
+        }
+    }
+    ao_potential
+}
+
+fn gxtb_mirror_upper_to_lower(matrix: &mut Array2<Real>) {
+    let (rows, cols) = matrix.dim();
+    let n = rows.min(cols);
+    for row in 0..n {
+        for col in row + 1..n {
+            matrix[[col, row]] = matrix[[row, col]];
+        }
+    }
+}
+
+fn gxtb_component_fock_from_scratch(
+    structure: &Structure,
+    basis: &BasisSet,
+    integrals: &HamiltonianIntegrals,
+    potential: &ScfPotentialScratch,
+    ispin: usize,
+) -> Array2<Real> {
+    let nao = basis.nao();
+    let mut prepared = potential.clone();
+    prepare_shell_potential_for_fock(&mut prepared, basis, structure);
+    let zero_h0 = Array2::<Real>::zeros((nao, nao));
+    let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
+    let mut fock = Array2::<Real>::zeros((nao, nao));
+    build_restricted_fock_upper_from_scratch_integrals_cached(
+        &mut fock,
+        &zero_h0,
+        &integrals.overlap,
+        &prepared,
+        basis,
+        ispin,
+        1.0,
+        integrals,
+        &sparse_cache,
+    );
+    gxtb_mirror_upper_to_lower(&mut fock);
+    fock
+}
+
+fn gxtb_scalar_component(
+    structure: &Structure,
+    basis: &BasisSet,
+    integrals: &HamiltonianIntegrals,
+    energy: Real,
+    atom_potential: Array1<Real>,
+    shell_potential: Array1<Real>,
+    nspin: usize,
+) -> Result<GxtbFixedDensityAoComponent> {
+    let (prepared_shell_potential, ao_potential, charge_fock) =
+        gxtb_atom_shell_overlap_potential_to_fock(
+            structure,
+            basis,
+            integrals.overlap.view(),
+            atom_potential.view(),
+            shell_potential.view(),
+        )?;
+    Ok(GxtbFixedDensityAoComponent {
+        energy,
+        atom_potential,
+        shell_potential,
+        prepared_shell_potential,
+        ao_potential,
+        dipole_potential: Array2::zeros((3, structure.natoms)),
+        quadrupole_potential_internal: Array2::zeros((6, structure.natoms)),
+        fock: gxtb_actual_charge_focks(&charge_fock, nspin),
+    })
+}
+
+fn gxtb_component_from_scratch(
+    structure: &Structure,
+    basis: &BasisSet,
+    integrals: &HamiltonianIntegrals,
+    energy: Real,
+    potential: &ScfPotentialScratch,
+    ispin: usize,
+    nspin: usize,
+    charge_like: bool,
+) -> GxtbFixedDensityAoComponent {
+    let mut prepared = potential.clone();
+    prepare_shell_potential_for_fock(&mut prepared, basis, structure);
+    let raw_shell = potential.vsh.column(ispin).to_owned();
+    let prepared_shell = prepared.vsh.column(ispin).to_owned();
+    let ao_potential = gxtb_lift_shell_potential_to_ao(basis, &prepared_shell);
+    let base_fock = gxtb_component_fock_from_scratch(structure, basis, integrals, potential, ispin);
+    let fock = if charge_like {
+        gxtb_actual_charge_focks(&base_fock, nspin)
+    } else {
+        gxtb_actual_magnetization_focks(&base_fock, nspin)
+    };
+    GxtbFixedDensityAoComponent {
+        energy,
+        atom_potential: potential.vat.column(ispin).to_owned(),
+        shell_potential: raw_shell,
+        prepared_shell_potential: prepared_shell,
+        ao_potential,
+        dipole_potential: potential.vdp.index_axis(ndarray::Axis(2), ispin).to_owned(),
+        quadrupole_potential_internal: potential.vqp.index_axis(ndarray::Axis(2), ispin).to_owned(),
+        fock,
+    }
+}
+
+fn gxtb_fock_only_component(
+    structure: &Structure,
+    basis: &BasisSet,
+    energy: Real,
+    fock: Vec<Array2<Real>>,
+) -> GxtbFixedDensityAoComponent {
+    GxtbFixedDensityAoComponent {
+        energy,
+        atom_potential: Array1::zeros(structure.natoms),
+        shell_potential: Array1::zeros(basis.nsh),
+        prepared_shell_potential: Array1::zeros(basis.nsh),
+        ao_potential: Array1::zeros(basis.nao()),
+        dipole_potential: Array2::zeros((3, structure.natoms)),
+        quadrupole_potential_internal: Array2::zeros((6, structure.natoms)),
+        fock,
+    }
+}
+
+fn gxtb_sum_component_focks(
+    components: &[&GxtbFixedDensityAoComponent],
+    nspin: usize,
+    nao: usize,
+) -> Vec<Array2<Real>> {
+    let spin_channels = nspin.max(1);
+    let mut total = (0..spin_channels)
+        .map(|_| Array2::<Real>::zeros((nao, nao)))
+        .collect::<Vec<_>>();
+    for component in components {
+        for ispin in 0..spin_channels {
+            if let Some(source) = component.fock.get(ispin) {
+                total[ispin] += source;
+            }
+        }
+    }
+    total
+}
+
 impl GxtbModel {
     pub fn from_gxtb_tables(structure: &Structure) -> Result<Self> {
+        // The released g-xTB executable reads its pre-SCF EEQBC model from the
+        // external `.eeq` file.  That file is the upstream multicharge-2025
+        // table; the separate embedded `gxtb_2025` table is retained only as a
+        // recovered scalar helper and legacy object-fixture producer.
+        Self::from_gxtb_tables_with_eeqbc_parameters(
+            structure,
+            Eeqbc2025Parameters::multicharge_2025(),
+        )
+    }
+
+    /// Build the g-xTB model with an explicit EEQBC parameter producer.
+    ///
+    /// This is a recovery/diagnostic constructor, not a new theory variant:
+    /// the one-electron H0/ACP objects are unchanged, but the pre-SCF
+    /// q-vSZP/H0/ACP handoff depends on the EEQBC charge producer.  It lets
+    /// tests replay legacy closed-binary fixtures captured before the public
+    /// executable switched its default pre-SCF `.eeq` route to multicharge-2025.
+    pub fn from_gxtb_tables_with_eeqbc_parameters(
+        structure: &Structure,
+        eeqbc2025_parameters: Eeqbc2025Parameters,
+    ) -> Result<Self> {
         let atom_map = GxtbAtomMap::from_structure(structure)?;
         let eeqbc2025 = Eeqbc2025Model::from_structure(structure)?;
         let repulsion =
@@ -1164,7 +1468,7 @@ impl GxtbModel {
         Ok(Self {
             atom_map,
             eeqbc2025,
-            eeqbc2025_parameters: Eeqbc2025Parameters::gxtb_2025(),
+            eeqbc2025_parameters,
             repulsion,
         })
     }
@@ -1179,7 +1483,9 @@ impl GxtbModel {
         Ok(Self {
             atom_map,
             eeqbc2025,
-            eeqbc2025_parameters: Eeqbc2025Parameters::gxtb_2025(),
+            // Match the released executable's external `.eeq` pre-SCF charge
+            // producer; see `from_gxtb_tables`.
+            eeqbc2025_parameters: Eeqbc2025Parameters::multicharge_2025(),
             repulsion,
         })
     }
@@ -1574,12 +1880,12 @@ impl GxtbModel {
     /// Build the g-xTB pre-SCF state from a solved EEQBC cache.
     ///
     /// g-xTB SI Sec. 1.2 states that the q-vSZP charge input is predicted by
-    /// EEQBC.  This helper makes that production route explicit by feeding the
-    /// cached EEQBC charges into both `q_A` and `q_A^EEQBC` of the q-vSZP
-    /// effective-charge descriptor.  The other CN channels remain explicit
-    /// because SI Sec. 1.4 defines separate q-vSZP, internal, and D4S-rev
-    /// parametrizations; reusing the EEQBC CN for them would hide missing
-    /// producer work.
+    /// EEQBC.  The released executable first solves the external `.eeq`
+    /// EEQBC model, then feeds the printed `q` column into both `q_A` and
+    /// `q_A^EEQBC` of the q-vSZP descriptor.  The other CN channels remain
+    /// explicit because SI Sec. 1.4 defines separate q-vSZP, internal, and
+    /// D4S-rev parametrizations; reusing the EEQBC CN for them would hide
+    /// missing producer work.
     pub fn pre_scf_state_from_solved_eeqbc(
         &self,
         positions: ArrayView2<'_, Real>,
@@ -2173,6 +2479,418 @@ impl GxtbModel {
         Ok(wfn)
     }
 
+    pub(crate) fn fixed_density_wavefunction_from_density_channels(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        integrals: &HamiltonianIntegrals,
+        density: &[Array2<Real>],
+    ) -> Result<Wavefunction> {
+        let nao = basis.nao();
+        if density.is_empty() || density.len() > 2 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB fixed-density spin channel count must be one or two, got {}",
+                density.len()
+            )));
+        }
+        for (ispin, channel) in density.iter().enumerate() {
+            if channel.dim() != (nao, nao) {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB fixed-density channel {ispin} has shape {:?}, expected ({nao}, {nao})",
+                    channel.dim()
+                )));
+            }
+        }
+
+        let h0 = CoreHamiltonian::new_gxtb(structure, basis)?;
+        let target_electrons = reference_electron_count(&h0, basis, structure);
+        let mut wfn = Wavefunction::new(basis, structure)?;
+        if density.len() == 2 {
+            let spin = validate_spin_occupation_model(structure, target_electrons, true)?;
+            wfn.nuhf = spin.nuhf as Real;
+            wfn.initialize_occupation(target_electrons, 2);
+            wfn.nel = vec![spin.nalpha as Real, spin.nbeta as Real];
+        } else {
+            wfn.initialize_occupation(target_electrons, 1);
+        }
+        crate::scf::guess::initialize_reference_occupations(&mut wfn, &h0, basis, structure);
+        for (ispin, channel) in density.iter().enumerate() {
+            wfn.density[ispin].assign(channel);
+        }
+
+        let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
+        let projection_cache =
+            MullikenProjectionCache::from_basis(basis, basis.nsh(), structure.natoms);
+        wfn.refresh_mulliken_channels_from_integrals_precomputed(
+            integrals,
+            &sparse_cache,
+            &projection_cache,
+        );
+        Ok(wfn)
+    }
+
+    /// Build the full paper-level fixed-density electronic component set.
+    ///
+    /// revD4, classical increment/repulsion and container interactions are not
+    /// included. The returned components expose the comparison surface requested
+    /// for g-xTB recovery: `EEHT + EACP + E1 + E2 + Espin + EAES + E3 + E4 +
+    /// EMFX + EOFX`, each with source potentials and AO Fock matrices.
+    pub fn fixed_density_electronic_component_set_from_wavefunction_pre_scf_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        integrals: &HamiltonianIntegrals,
+        state: &GxtbPreScfState,
+        one_electron: &GxtbOneElectronHamiltonian,
+        wfn: &Wavefunction,
+    ) -> Result<GxtbFixedDensityElectronicComponentSet> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(state)?;
+
+        let nao = basis.nao();
+        let nspin = wfn.nspin.max(1);
+        if nspin > 2 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB fixed-density component set supports one or two spin channels, got {nspin}",
+            )));
+        }
+        if wfn.density.len() < nspin {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB fixed-density component set needs {nspin} density channels, got {}",
+                wfn.density.len()
+            )));
+        }
+        let density_total = gxtb_total_density(&wfn.density[..nspin], nao)?;
+        if one_electron.h_eht.dim() != (nao, nao)
+            || one_electron.h_acp.dim() != (nao, nao)
+            || one_electron.hamiltonian.dim() != (nao, nao)
+        {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB one-electron matrices must have shape ({nao}, {nao})"
+            )));
+        }
+
+        let eeht = gxtb_fock_only_component(
+            structure,
+            basis,
+            gxtb_matrix_dot(&one_electron.h_eht, &density_total)?,
+            gxtb_actual_one_electron_focks(&one_electron.h_eht, nspin),
+        );
+        let eacp = gxtb_fock_only_component(
+            structure,
+            basis,
+            gxtb_matrix_dot(&one_electron.h_acp, &density_total)?,
+            gxtb_actual_one_electron_focks(&one_electron.h_acp, nspin),
+        );
+
+        let qsh = wfn.qsh.first().ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB component set needs charge-channel shell charges".to_string(),
+            )
+        })?;
+        let qat = wfn.qat.first().ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB component set needs charge-channel atomic charges".to_string(),
+            )
+        })?;
+        if qsh.len() != basis.nsh || qat.len() != structure.natoms {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB component charge dimensions are qat={}, qsh={}, expected nat={}, nsh={}",
+                qat.len(),
+                qsh.len(),
+                structure.natoms,
+                basis.nsh
+            )));
+        }
+
+        let mut runtime = self.shell_tb_runtime_from_pre_scf_state(structure, basis, state)?;
+
+        let mut e1_atom_potential = Array1::<Real>::zeros(structure.natoms);
+        let mut e1_shell_potential = Array1::<Real>::zeros(basis.nsh);
+        runtime.first_order().accumulate_onsite_potential_into(
+            basis,
+            qat.view(),
+            qsh.view(),
+            e1_atom_potential.view_mut(),
+            e1_shell_potential.view_mut(),
+        )?;
+        // Closed-binary source ownership lowers the first-order onsite response
+        // through shell potentials at this finite fixed-density boundary.  The
+        // atom derivative is retained by the paper helper but not owned by H1.
+        e1_atom_potential.fill(0.0);
+        let e1_offsite = runtime
+            .first_order()
+            .offsite_potential_from_kernel(basis, runtime.second_order_cache().amat())?;
+        for ish in 0..basis.nsh {
+            e1_shell_potential[ish] += e1_offsite[ish];
+        }
+        let e1_energy = runtime
+            .first_order()
+            .onsite_energy(basis, qat.view(), qsh.view())?
+            + runtime
+                .first_order()
+                .offsite_energy_from_potential(qsh.view(), e1_offsite.view())?;
+        let e1 = gxtb_scalar_component(
+            structure,
+            basis,
+            integrals,
+            e1_energy,
+            e1_atom_potential,
+            e1_shell_potential,
+            nspin,
+        )?;
+
+        let mut e2_shell_potential = Array1::<Real>::zeros(basis.nsh);
+        runtime
+            .second_order_cache_mut()
+            .accumulate_potential_into(qsh, e2_shell_potential.view_mut())?;
+        let e2 = gxtb_scalar_component(
+            structure,
+            basis,
+            integrals,
+            runtime.second_order_cache_mut().energy(qsh)?,
+            Array1::zeros(structure.natoms),
+            e2_shell_potential,
+            nspin,
+        )?;
+
+        let mut spin_potential = ScfPotentialScratch::new(structure, basis, nspin.max(2));
+        let spin = GxtbSpinPolarization::from_gxtb_tables(structure, basis)?;
+        spin.add_potential_into(wfn, &mut spin_potential)?;
+        let espin = if nspin >= 2 {
+            gxtb_component_from_scratch(
+                structure,
+                basis,
+                integrals,
+                spin.energy(wfn)?,
+                &spin_potential,
+                1,
+                nspin,
+                false,
+            )
+        } else {
+            let mut component = GxtbFixedDensityAoComponent::zero(structure, basis, nspin);
+            component.energy = spin.energy(wfn)?;
+            component
+        };
+
+        let charges = qat.as_slice().ok_or_else(|| {
+            Error::InvalidInput("g-xTB component atomic charges are not contiguous".to_string())
+        })?;
+        let aes = GxtbAnisotropicElectrostatics::from_gxtb_tables(structure)?;
+        let mut aes_potential = ScfPotentialScratch::new(structure, basis, 1);
+        aes.accumulate_potential_into(
+            structure,
+            charges,
+            &wfn.dpat[0],
+            &wfn.qpat[0],
+            &mut aes_potential,
+            0,
+        )?;
+        let eaes = gxtb_component_from_scratch(
+            structure,
+            basis,
+            integrals,
+            aes.energy(structure, charges, &wfn.dpat[0], &wfn.qpat[0])?,
+            &aes_potential,
+            0,
+            nspin,
+            true,
+        );
+
+        let mut e3_atom_potential = Array1::<Real>::zeros(structure.natoms);
+        let mut e3_shell_potential = Array1::<Real>::zeros(basis.nsh);
+        runtime.third_order().accumulate_potential_into(
+            basis,
+            qat.view(),
+            qsh.view(),
+            e3_atom_potential.view_mut(),
+            e3_shell_potential.view_mut(),
+        )?;
+        // The recovered finite-source branch applies the two-body third-order
+        // response through the atom channel.  Keep the shell derivative for
+        // equation-level diagnostics, but do not lower it into AO H1 here.
+        e3_shell_potential.fill(0.0);
+        let e3 = gxtb_scalar_component(
+            structure,
+            basis,
+            integrals,
+            runtime
+                .third_order()
+                .energy(basis, qat.view(), qsh.view())?,
+            e3_atom_potential,
+            e3_shell_potential,
+            nspin,
+        )?;
+
+        let mut e4_shell_potential = Array1::<Real>::zeros(basis.nsh);
+        runtime
+            .fourth_order()
+            .accumulate_binary_shell_resolved_potential_into(
+                basis,
+                qsh.view(),
+                e4_shell_potential.view_mut(),
+            )?;
+        let e4 = gxtb_scalar_component(
+            structure,
+            basis,
+            integrals,
+            runtime
+                .fourth_order()
+                .binary_shell_resolved_energy(basis, qsh.view())?,
+            Array1::zeros(structure.natoms),
+            e4_shell_potential,
+            nspin,
+        )?;
+
+        let mut exchange =
+            self.mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(structure, basis, state)?;
+        let exchange_energy = exchange.component_energy_for_density_with_shell_charges(
+            structure,
+            basis,
+            &integrals.overlap,
+            &wfn.density[..nspin],
+            nspin,
+            Some(qsh.view()),
+        )?;
+        let exchange_source = exchange.source_generator_for_density_with_shell_charges(
+            structure,
+            basis,
+            &integrals.overlap,
+            &wfn.density[..nspin],
+            nspin,
+            Some(qsh.view()),
+        )?;
+        let emfx_fock = exchange_source
+            .mfx_assemblies
+            .iter()
+            .map(|assembly| assembly.fock.clone())
+            .collect::<Vec<_>>();
+        let eofx_fock = exchange_source
+            .ofx_assemblies
+            .iter()
+            .map(|assembly| assembly.fock.clone())
+            .collect::<Vec<_>>();
+        let ekfock_fock = exchange_source.recovered_kfock_hadamard.clone();
+        let emfx = gxtb_fock_only_component(structure, basis, exchange_energy.mfx, emfx_fock);
+        let eofx = gxtb_fock_only_component(structure, basis, exchange_energy.ofx, eofx_fock);
+        let ekfock = gxtb_fock_only_component(
+            structure,
+            basis,
+            exchange_energy.recovered_kfock_hadamard,
+            ekfock_fock,
+        );
+
+        let residual = GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
+            structure,
+            basis,
+            qat.view(),
+            qsh.view(),
+        )?;
+        let local_scalar_residual = gxtb_scalar_component(
+            structure,
+            basis,
+            integrals,
+            0.0,
+            residual.atom_potential,
+            residual.shell_potential,
+            nspin,
+        )?;
+
+        let total_energy_without_recovered_kfock = eeht.energy
+            + eacp.energy
+            + e1.energy
+            + e2.energy
+            + espin.energy
+            + eaes.energy
+            + e3.energy
+            + e4.energy
+            + emfx.energy
+            + eofx.energy;
+        let total_energy = total_energy_without_recovered_kfock + ekfock.energy;
+        let total_fock = gxtb_sum_component_focks(
+            &[
+                &eeht,
+                &eacp,
+                &e1,
+                &e2,
+                &espin,
+                &eaes,
+                &e3,
+                &e4,
+                &emfx,
+                &eofx,
+                &ekfock,
+                &local_scalar_residual,
+            ],
+            nspin,
+            nao,
+        );
+
+        Ok(GxtbFixedDensityElectronicComponentSet {
+            eeht,
+            eacp,
+            e1,
+            e2,
+            espin,
+            eaes,
+            e3,
+            e4,
+            emfx,
+            eofx,
+            ekfock,
+            local_scalar_residual,
+            total_energy_without_recovered_kfock,
+            total_energy,
+            total_fock,
+        })
+    }
+
+    /// Convenience wrapper for a restricted fixed-density matrix.
+    pub fn fixed_density_electronic_component_set_from_pre_scf_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        integrals: &HamiltonianIntegrals,
+        state: &GxtbPreScfState,
+        one_electron: &GxtbOneElectronHamiltonian,
+        density: ArrayView2<'_, Real>,
+    ) -> Result<GxtbFixedDensityElectronicComponentSet> {
+        let wfn =
+            self.fixed_density_wavefunction_from_density(structure, basis, integrals, density)?;
+        self.fixed_density_electronic_component_set_from_wavefunction_pre_scf_state(
+            structure,
+            basis,
+            integrals,
+            state,
+            one_electron,
+            &wfn,
+        )
+    }
+
+    /// Convenience wrapper for an unrestricted alpha/beta fixed-density pair.
+    pub fn fixed_density_electronic_component_set_from_spin_densities_pre_scf_state(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        integrals: &HamiltonianIntegrals,
+        state: &GxtbPreScfState,
+        one_electron: &GxtbOneElectronHamiltonian,
+        density: &[Array2<Real>],
+    ) -> Result<GxtbFixedDensityElectronicComponentSet> {
+        let wfn = self.fixed_density_wavefunction_from_density_channels(
+            structure, basis, integrals, density,
+        )?;
+        self.fixed_density_electronic_component_set_from_wavefunction_pre_scf_state(
+            structure,
+            basis,
+            integrals,
+            state,
+            one_electron,
+            &wfn,
+        )
+    }
+
     fn fixed_density_component_sources_from_wavefunction_source_state(
         &self,
         structure: &Structure,
@@ -2183,6 +2901,7 @@ impl GxtbModel {
         include_legacy_shell_coulomb_scalar: bool,
         include_repulsion_scalar: bool,
         include_aes_scalar: bool,
+        include_dispersion_potential: bool,
     ) -> Result<GxtbFixedDensityRecoveredComponentSources> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
@@ -2235,6 +2954,18 @@ impl GxtbModel {
         }
         potential.vdp.assign(&aes_potential.vdp);
         potential.vqp.assign(&aes_potential.vqp);
+
+        if include_dispersion_potential {
+            let ctx = Context::default();
+            let d4 = D4Dispersion::from_gxtb_binary_wired(structure);
+            let mut d4_cache = ContainerCache::new();
+            d4.update(structure, &mut d4_cache)?;
+            let mut d4_atom_potential = Array1::<Real>::zeros(structure.natoms);
+            d4.get_potential_into(&ctx, structure, &mut d4_cache, wfn, &mut d4_atom_potential)?;
+            for (iat, value) in d4_atom_potential.iter().copied().enumerate() {
+                potential.vat[[iat, 0]] += value;
+            }
+        }
 
         let mut exchange =
             self.mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(structure, basis, state)?;
@@ -2294,7 +3025,7 @@ impl GxtbModel {
         )?;
         let integrals = build_integral_bundle_for_structure(basis, structure)?;
         self.fixed_density_component_sources_from_wavefunction_source_state(
-            structure, basis, &integrals, state, &wfn, false, false, false,
+            structure, basis, &integrals, state, &wfn, false, false, false, false,
         )
     }
 
@@ -2309,7 +3040,15 @@ impl GxtbModel {
         let wfn =
             self.fixed_density_wavefunction_from_density(structure, basis, integrals, density)?;
         self.fixed_density_component_sources_from_wavefunction_source_state(
-            structure, basis, integrals, state, &wfn, true, true, true,
+            structure,
+            basis,
+            integrals,
+            state,
+            &wfn,
+            true,
+            gxtb_repulsion_variational_route().includes_scf_current_charge_potential(),
+            true,
+            true,
         )
     }
 
@@ -2362,7 +3101,15 @@ impl GxtbModel {
         wfn.qpat[0].assign(&quadrupoles_fortran);
 
         self.fixed_density_component_sources_from_wavefunction_source_state(
-            structure, basis, integrals, state, &wfn, true, true, true,
+            structure,
+            basis,
+            integrals,
+            state,
+            &wfn,
+            true,
+            gxtb_repulsion_variational_route().includes_scf_current_charge_potential(),
+            true,
+            true,
         )
     }
 
@@ -3449,8 +4196,9 @@ mod tests {
 
         let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference first-order shell TB");
-        let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
-            .expect("reference second-order shell TB");
+        let tb2 =
+            GxtbSecondOrderShellTb::from_gxtb_binary_wired_tables(&structure, &basis, &internal_cn)
+                .expect("reference second-order shell TB");
         let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference third-order shell TB");
         let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)
@@ -3557,8 +4305,9 @@ mod tests {
 
         let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference first-order shell TB");
-        let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
-            .expect("reference second-order shell TB");
+        let tb2 =
+            GxtbSecondOrderShellTb::from_gxtb_binary_wired_tables(&structure, &basis, &internal_cn)
+                .expect("reference second-order shell TB");
         let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference third-order shell TB");
         let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)

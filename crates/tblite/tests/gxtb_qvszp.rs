@@ -908,7 +908,7 @@ fn qvszp_coordination_numbers_match_ref_ncoord_basq_water() {
 }
 
 #[test]
-fn source_qvszp_prescf_qeff_matches_binary_get_qeff_water_fixture() {
+fn source_qvszp_prescf_handoff_matches_binary_water_fixture() {
     let structure = Structure::new(
         vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
         vec![
@@ -944,13 +944,46 @@ fn source_qvszp_prescf_qeff_matches_binary_get_qeff_water_fixture() {
         )
         .expect("build pre-SCF q-vSZP state from source-backed producers");
 
+    let expected_qvszp_charges = [-0.2902287581598819, 0.14511437907994093, 0.1451143790799409];
+    let expected_qvszp_cn = [1.0417325062067428, 0.5208662531033714, 0.5208662531033714];
     let expected_normal = [
-        -0.07690875892375719,
-        0.45338274732884193,
-        0.45338274732884193,
+        -0.025322003421983853,
+        0.43498530599784824,
+        0.4349853059978482,
     ];
-    let expected_h0 = [-0.03702146994098871, 0.3062218254099106, 0.3062218254099106];
+    let expected_h0 = [
+        -0.00917910333684939,
+        0.29136718277629103,
+        0.29136718277629103,
+    ];
 
+    for (iat, (&actual, &expected)) in state
+        .qvszp_charges()
+        .iter()
+        .zip(expected_qvszp_charges.iter())
+        .enumerate()
+    {
+        assert_close(
+            actual,
+            expected,
+            2.0e-14,
+            &format!("atom {iat} binary EEQBC q-vSZP charge handoff"),
+        );
+    }
+    for (iat, (&actual, &expected)) in state
+        .coordination_numbers()
+        .qvszp()
+        .iter()
+        .zip(expected_qvszp_cn.iter())
+        .enumerate()
+    {
+        assert_close(
+            actual,
+            expected,
+            2.0e-14,
+            &format!("atom {iat} binary q-vSZP CN channel"),
+        );
+    }
     for (iat, (&actual, &expected)) in state
         .qvszp_effective_charges()
         .iter()

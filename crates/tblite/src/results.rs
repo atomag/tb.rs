@@ -20,13 +20,13 @@ pub struct Results {
     pub density: Option<Array2<Real>>,
     /// HOMO-LUMO gap
     pub homo_lumo_gap: Option<Real>,
-    /// Dipole moment [3]
+    /// Dipole moment `[3]`.
     pub dipole: Option<[Real; 3]>,
     /// Gradient [natoms, 3]
     pub gradient: Option<Array2<Real>>,
     /// Stress tensor [3, 3]
     pub stress: Option<Array2<Real>>,
-    /// Potential [natoms]
+    /// Potential `[natoms]`.
     pub potential: Option<Vec<Real>>,
     /// Convergence info
     pub converged: bool,

@@ -10,6 +10,7 @@ use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::coulomb::shell::shell_coulomb_gradient_sigma_into_with_cache_and_scratch;
 use crate::error::{Error, Result};
 use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
+use crate::repulsion::gxtb::gxtb_repulsion_variational_route;
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::dense_fock::DenseFockInput;
 use crate::scf::driver::run_prepared_coulomb_scf;
@@ -24,7 +25,10 @@ use crate::scf::potential::{
 };
 use crate::scf::runtime::{PreparedSinglepointScfState, ScfScratch};
 use crate::scf::scc_potential::update_scc_potential_for_fock;
-use crate::scf::types::{InitialGuess, MixerSettings, ScfProgressCallback};
+use crate::scf::types::{
+    InitialGuess, MixerSettings, ScfAutoTrahSettings, ScfKdiisSettings, ScfProgressCallback,
+    ScfTrahSettings,
+};
 use crate::scf::ScfEigensolver;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
@@ -34,12 +38,22 @@ use crate::xtb::h0::{
     HamiltonianGradientWorkspace, HamiltonianSpinInputs,
 };
 use mctc::env::Real;
-use mctc::io::Structure;
+use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array3};
 use std::time::{Duration, Instant};
 
 const DEFAULT_ELECTRONIC_TEMPERATURE_AU: f64 = 300.0 * 3.166_808_578_545_117e-6;
 const GXTB_ELECTRONIC_TEMPERATURE_AU: f64 = 0.0;
+/// Opt-in gate for the WIP hard-PBC AutoTRAH policy.
+///
+/// Set this to a truthy value such as `1`, `true`, or `on` to allow the
+/// spin-polarized GFN2 periodic hard-metal policy to promote standard SCF into
+/// AutoTRAH. The gate is intentionally separate from manual API settings:
+/// callers that set `ScfAutoTrahSettings::enabled` or `ScfTrahSettings::enabled`
+/// have already opted into the experimental TRAH path.
+const TB_ENABLE_WIP_TRAH: &str = "TB_ENABLE_WIP_TRAH";
+/// Override that disables the hard-PBC AutoTRAH policy even when the WIP gate is set.
+const TB_DISABLE_HARD_PBC_TRAH_POLICY: &str = "TB_DISABLE_HARD_PBC_TRAH_POLICY";
 
 /// Perform a single-point energy calculation
 ///
@@ -362,6 +376,8 @@ fn xtb_singlepoint_with_runtime_impl(
         stress,
         converged: scf_result.converged,
         iterations: scf_result.iterations,
+        scf_trah_steps: scf_result.trah_steps,
+        scf_trah_accepted_steps: scf_result.trah_accepted_steps,
         solvation_energy: solvation_summary.energy,
         solvation_model: solvation_summary.model,
         solvation_energy_elec: solvation_summary.energy_elec,
@@ -400,6 +416,8 @@ fn debug_stage_result() -> SinglepointResult {
         stress: None,
         converged: false,
         iterations: 0,
+        scf_trah_steps: 0,
+        scf_trah_accepted_steps: 0,
         solvation_energy: None,
         solvation_model: None,
         solvation_energy_elec: None,
@@ -446,6 +464,8 @@ pub struct ScfResult {
     pub energy: Real,
     pub final_potential: ScfPotentialScratch,
     pub include_stabilizers: bool,
+    pub trah_steps: usize,
+    pub trah_accepted_steps: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -465,6 +485,10 @@ pub struct SinglepointResult {
     pub stress: Option<ndarray::Array2<Real>>,
     pub converged: bool,
     pub iterations: usize,
+    /// Number of TRAH trust-region trial records observed during SCF.
+    pub scf_trah_steps: usize,
+    /// Number of accepted TRAH trust-region trials observed during SCF.
+    pub scf_trah_accepted_steps: usize,
     /// Solvation energy contribution (Hartree)
     pub solvation_energy: Option<Real>,
     /// Solvation model name
@@ -821,6 +845,18 @@ pub struct AccuracySettings {
     /// Default is `false`; the legacy `TB_SCF_SYMMETRIZE_BLOCKS=1` env opt-in is still honored
     /// by the SCF driver.
     pub symmetrize_blocks: bool,
+    /// DIIS acceleration in occupied-virtual orbital-rotation space.
+    pub kdiis: ScfKdiisSettings,
+    /// WIP automatic switch monitor for trust-region augmented-Hessian SCF.
+    ///
+    /// This remains disabled by default. The hard-PBC GFN2 policy will not
+    /// auto-enable it unless `TB_ENABLE_WIP_TRAH` is set to a truthy value.
+    pub auto_trah: ScfAutoTrahSettings,
+    /// WIP trust-region augmented-Hessian orbital-rotation SCF controls.
+    ///
+    /// Direct enablement is treated as an explicit experimental opt-in by the
+    /// caller.
+    pub trah: ScfTrahSettings,
     /// Optional per-iteration SCF progress callback.
     pub scf_progress: Option<ScfProgressCallback>,
 }
@@ -843,6 +879,9 @@ impl Default for AccuracySettings {
             atom_energy_mode: AtomEnergyMode::Off,
             external_electric_field: None,
             symmetrize_blocks: false,
+            kdiis: ScfKdiisSettings::default(),
+            auto_trah: ScfAutoTrahSettings::default(),
+            trah: ScfTrahSettings::default(),
             scf_progress: None,
         }
     }
@@ -990,6 +1029,10 @@ fn run_scf(
     scf_settings.external_electric_field = accuracy.external_electric_field;
     scf_settings.symmetrize_blocks = accuracy.symmetrize_blocks;
     scf_settings.include_stabilizers = accuracy.include_stabilizers;
+    scf_settings.kdiis = accuracy.kdiis.clone();
+    scf_settings.auto_trah = accuracy.auto_trah;
+    scf_settings.trah = accuracy.trah;
+    apply_hard_pbc_trah_policy(mol, xtb_calc, &mut scf_settings);
     scf_settings.progress_callback = accuracy.scf_progress.clone();
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
     let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
@@ -999,7 +1042,7 @@ fn run_scf(
         coulomb_model.enable_periodic(mol, 1.0e-6)?;
     }
 
-    // g-xTB runtime preparation installs the binary-wired D4S-rev object and
+    // g-xTB runtime preparation installs the binary-wired D4 object and
     // initializes its cache. Passing the calculator's legacy dispersion slot
     // would bypass that prepared cache.
     let (scf_dispersion, scf_dispersion_cache) = if xtb_calc.h0.is_gxtb() {
@@ -1029,6 +1072,13 @@ fn run_scf(
 
     match scf_result {
         Ok(scf_result) => {
+            let trah_steps = scf_result.info.trah_step_history.len();
+            let trah_accepted_steps = scf_result
+                .info
+                .trah_step_history
+                .iter()
+                .filter(|record| record.accepted)
+                .count();
             *wfn = scf_result.wavefunction;
             wfn.kt = electronic_temperature;
             Ok(ScfResult {
@@ -1037,6 +1087,8 @@ fn run_scf(
                 energy: scf_result.energy,
                 final_potential: scf_result.final_potential,
                 include_stabilizers: accuracy.include_stabilizers,
+                trah_steps,
+                trah_accepted_steps,
             })
         }
         Err(err) => {
@@ -1058,6 +1110,81 @@ fn effective_electronic_temperature(xtb_calc: &XtbCalculator, accuracy: &Accurac
     } else {
         accuracy.electronic_temperature
     }
+}
+
+fn apply_hard_pbc_trah_policy(
+    mol: &Structure,
+    xtb_calc: &XtbCalculator,
+    settings: &mut crate::scf::types::ScfSettings,
+) {
+    if std::env::var_os(TB_DISABLE_HARD_PBC_TRAH_POLICY).is_some() {
+        return;
+    }
+    if !hard_pbc_gfn2_trah_policy_applies(mol, xtb_calc) {
+        return;
+    }
+
+    let explicitly_requested = settings.auto_trah.enabled || settings.trah.enabled;
+    if !explicitly_requested && !wip_trah_policy_enabled() {
+        return;
+    }
+
+    if !explicitly_requested {
+        settings.auto_trah.enabled = true;
+        settings.auto_trah.min_iterations = 5;
+        settings.auto_trah.interpolation_points = 3;
+        settings.auto_trah.trigger_decades = 100.0;
+        settings.trah.pseudo_random = true;
+    }
+
+    let defaults = ScfTrahSettings::default();
+    if (settings.trah.trust_radius - defaults.trust_radius).abs() <= f64::EPSILON {
+        settings.trah.trust_radius = 0.10;
+    }
+    settings.trah.max_reduced_dimension = settings.trah.max_reduced_dimension.max(32);
+    settings.trah.nstart = settings.trah.nstart.max(4);
+    settings.trah.tol_fac_micro = settings.trah.tol_fac_micro.min(0.05);
+    settings.trah.min_tol_micro = settings.trah.min_tol_micro.min(1.0e-6);
+}
+
+/// Return whether the WIP TRAH auto-promotion policy may run.
+///
+/// The current hard-PBC AutoTRAH implementation is kept behind this gate
+/// because convergence analysis on Fe3O4, Ce2O3, and MnO2 PBC systems showed
+/// false-convergence risk: accepted orbital rotations can be followed by exact
+/// zero density and energy deltas without an independent standard-SCF restart
+/// remaining at the same state.
+fn wip_trah_policy_enabled() -> bool {
+    std::env::var(TB_ENABLE_WIP_TRAH)
+        .map(|value| {
+            let value = value.trim().to_ascii_lowercase();
+            !(value.is_empty()
+                || value == "0"
+                || value == "false"
+                || value == "off"
+                || value == "no")
+        })
+        .unwrap_or(false)
+}
+
+fn hard_pbc_gfn2_trah_policy_applies(mol: &Structure, xtb_calc: &XtbCalculator) -> bool {
+    xtb_calc.h0.is_gfn2()
+        && mol.periodic != PeriodicBoundary::None
+        && xtb_calc.is_spin_polarized()
+        && structure_contains_hard_scf_metal(mol)
+}
+
+fn structure_contains_hard_scf_metal(mol: &Structure) -> bool {
+    mol.elements
+        .iter()
+        .any(|element| hard_scf_metal_atomic_number(element.atomic_number() as usize))
+}
+
+fn hard_scf_metal_atomic_number(z: usize) -> bool {
+    (21..=30).contains(&z)
+        || (39..=48).contains(&z)
+        || (57..=80).contains(&z)
+        || (89..=103).contains(&z)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1456,12 +1583,12 @@ pub(crate) fn set_gxtb_prescf_repulsion_scalar_for_tests(value: Option<bool>) {
     GXTB_PRESCF_REPULSION_SCALAR_OVERRIDE.with(|slot| slot.set(value));
 }
 
-fn gxtb_include_prescf_repulsion_scalar() -> bool {
+fn gxtb_prescf_repulsion_scalar_override() -> Option<bool> {
     #[cfg(test)]
     {
         let override_value = GXTB_PRESCF_REPULSION_SCALAR_OVERRIDE.with(|slot| slot.get());
         if let Some(value) = override_value {
-            return value;
+            return Some(value);
         }
     }
 
@@ -1472,7 +1599,7 @@ fn gxtb_include_prescf_repulsion_scalar() -> bool {
                 "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"
             )
         })
-        .unwrap_or(false)
+        .ok()
 }
 
 fn prepare_classical_prescf(
@@ -1501,12 +1628,13 @@ fn prepare_classical_prescf(
                 )
             })?;
             let atomic_increment_energy = components.atomic_increment_energy;
-            // Charge-dependent SI Sec. 1.6 repulsion is still unresolved at the
-            // final single-point scalar boundary. Keep the pre-SCF EEQBC
-            // repulsion component available for diagnostics and parity
-            // experiments, but exclude it by default to avoid double-counting
-            // against the current SCF charge-state path.
-            let include_repulsion_scalar = gxtb_include_prescf_repulsion_scalar();
+            // Charge-dependent SI Sec. 1.6 repulsion is a zeroth-order
+            // semi-classical object. The recovered production route evaluates
+            // it from the EEQBC pre-SCF charges and keeps the current-SCF-charge
+            // potential route available only as an explicit diagnostic.
+            let repulsion_route = gxtb_repulsion_variational_route();
+            let include_repulsion_scalar = gxtb_prescf_repulsion_scalar_override()
+                .unwrap_or_else(|| repulsion_route.includes_prescf_eeqbc_scalar());
             let mut total_energies = components.atomic_increment_energies.clone();
             if include_repulsion_scalar {
                 total_energies += &components.repulsion_energies;
@@ -2959,14 +3087,14 @@ mod runtime_guard_tests {
         assert!(gxtb_model_cache.is_some());
         assert!(dense_exchange.is_some());
         assert!(
-            gxtb_dispersion.is_none(),
-            "binary-parity SCF prep keeps g-xTB D4S-rev out of the default dispersion hook"
+            gxtb_dispersion.is_some(),
+            "recovered binary D4 dispersion should be installed in the default g-xTB SCF hook"
         );
-        assert!(gxtb_dispersion_cache.is_none());
+        assert!(gxtb_dispersion_cache.is_some());
     }
 
     #[test]
-    fn test_gxtb_classical_prescf_uses_prepared_atomic_increment_without_repulsion_double_count() {
+    fn test_gxtb_classical_prescf_includes_recovered_prescf_repulsion_by_default() {
         use crate::container::InteractionList;
         use crate::coulomb::effective::EffectiveCoulomb;
         use crate::disp::d4::D4Dispersion;
@@ -3014,17 +3142,21 @@ mod runtime_guard_tests {
         let mut dcache = crate::container::ContainerCache::new();
         calc.dispersion
             .update(&structure, &mut dcache)
-            .expect("update binary-wired D4S-rev dispersion");
+            .expect("update binary-wired D4 dispersion");
         let dispersion_energies = calc
             .dispersion
             .get_engrad_nonsc_energies(&ctx, &structure, &mut dcache)
-            .expect("evaluate binary-wired D4S-rev atomwise energies");
+            .expect("evaluate binary-wired D4 atomwise energies");
         assert!(
             dispersion_energies.sum().abs() > 1.0e-12,
-            "test must exercise active binary-wired D4S-rev dispersion"
+            "test must exercise active binary-wired D4 dispersion"
         );
-        let expected_classical = components.atomic_increment_energy + dispersion_energies.sum();
-        let expected_atomwise = &components.atomic_increment_energies + &dispersion_energies;
+        let expected_classical = components.atomic_increment_energy
+            + components.repulsion_energy
+            + dispersion_energies.sum();
+        let expected_atomwise = components.atomic_increment_energies.clone()
+            + &components.repulsion_energies
+            + &dispersion_energies;
         let mut runtime = build_singlepoint_runtime(
             &structure,
             &calc,
@@ -3038,7 +3170,7 @@ mod runtime_guard_tests {
 
         assert!(
             (actual_classical - expected_classical).abs() <= 1.0e-12,
-            "g-xTB classical pre-SCF energy must not double-count charge-dependent repulsion after the SCF wfn%qat repulsion hook: actual={actual_classical:.16e}, expected={expected_classical:.16e}"
+            "g-xTB classical pre-SCF energy must include the recovered EEQBC-charge-dependent repulsion scalar by default: actual={actual_classical:.16e}, expected={expected_classical:.16e}"
         );
         let cached_classical = runtime
             .classical_prescf
@@ -3143,6 +3275,39 @@ mod tests {
     use nalgebra::Point3;
     use ndarray::{Array1, Array2};
     use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+
+    static TRAH_ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+    fn with_trah_env<F>(enable_wip_trah: Option<&str>, disable_hard_pbc: bool, f: F)
+    where
+        F: FnOnce(),
+    {
+        let _guard = TRAH_ENV_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .expect("TRAH env test lock");
+        let old_enable = std::env::var_os("TB_ENABLE_WIP_TRAH");
+        let old_disable = std::env::var_os("TB_DISABLE_HARD_PBC_TRAH_POLICY");
+        match enable_wip_trah {
+            Some(value) => std::env::set_var("TB_ENABLE_WIP_TRAH", value),
+            None => std::env::remove_var("TB_ENABLE_WIP_TRAH"),
+        }
+        if disable_hard_pbc {
+            std::env::set_var("TB_DISABLE_HARD_PBC_TRAH_POLICY", "1");
+        } else {
+            std::env::remove_var("TB_DISABLE_HARD_PBC_TRAH_POLICY");
+        }
+        f();
+        match old_enable {
+            Some(value) => std::env::set_var("TB_ENABLE_WIP_TRAH", value),
+            None => std::env::remove_var("TB_ENABLE_WIP_TRAH"),
+        }
+        match old_disable {
+            Some(value) => std::env::set_var("TB_DISABLE_HARD_PBC_TRAH_POLICY", value),
+            None => std::env::remove_var("TB_DISABLE_HARD_PBC_TRAH_POLICY"),
+        }
+    }
 
     fn dense_fortran_style_qsh(
         wfn: &Wavefunction,
@@ -3317,6 +3482,89 @@ mod tests {
             positions.push(shifted);
         }
         Structure::new(elements, positions).expect("two-water structure")
+    }
+
+    fn read_periodic_parity_structure(filename: &str) -> Structure {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems");
+        path.push(filename);
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        assert_ne!(structure.periodic, mctc::io::PeriodicBoundary::None);
+        structure
+    }
+
+    #[test]
+    fn hard_pbc_gfn2_policy_keeps_autotrah_disabled_without_wip_gate() {
+        let mut structure = read_periodic_parity_structure("MnO2_pyrolusite.poscar");
+        structure.num_unpaired = 6;
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_spin_polarization(&structure);
+        let mut settings = crate::scf::types::ScfSettings::default();
+
+        with_trah_env(None, false, || {
+            apply_hard_pbc_trah_policy(&structure, &calc, &mut settings);
+        });
+
+        assert!(!settings.auto_trah.enabled);
+        assert!(!settings.trah.enabled);
+    }
+
+    #[test]
+    fn hard_pbc_gfn2_policy_uses_reproducible_trah_starts_when_wip_gate_is_enabled() {
+        let mut structure = read_periodic_parity_structure("MnO2_pyrolusite.poscar");
+        structure.num_unpaired = 6;
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_spin_polarization(&structure);
+        let mut settings = crate::scf::types::ScfSettings::default();
+
+        with_trah_env(Some("1"), false, || {
+            apply_hard_pbc_trah_policy(&structure, &calc, &mut settings);
+        });
+
+        assert!(settings.auto_trah.enabled);
+        assert!(settings.trah.pseudo_random);
+    }
+
+    #[test]
+    fn hard_pbc_gfn2_singlepoint_auto_enables_early_trah() {
+        let mut structure = read_periodic_parity_structure("MnO2_pyrolusite.poscar");
+        structure.num_unpaired = 6;
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_spin_polarization(&structure);
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+
+        let result = {
+            let mut result = None;
+            with_trah_env(Some("1"), false, || {
+                result = Some(
+                    xtb_singlepoint(
+                        &structure,
+                        &calc,
+                        &mut wfn,
+                        AccuracySettings {
+                            max_iterations: 8,
+                            ..AccuracySettings::default()
+                        },
+                    )
+                    .unwrap(),
+                );
+            });
+            result.expect("hard PBC AutoTRAH result")
+        };
+
+        assert!(!result.converged);
+        assert_eq!(result.iterations, 8);
+        assert!(
+            result.scf_trah_steps > 0,
+            "hard GFN2 PBC singlepoint should enter TRAH without explicit test-only settings"
+        );
+        assert!(
+            result.scf_trah_accepted_steps > 0,
+            "hard GFN2 PBC singlepoint should accept at least one TRAH step"
+        );
     }
 
     #[test]

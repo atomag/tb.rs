@@ -133,60 +133,60 @@ fn eeqbc2025_gxtb_parameters_match_binary_spot_values() {
 }
 
 #[test]
-fn eeqbc2025_water_state_and_charges_match_gxtb_binary_get_eeqbc_charges() {
+fn eeqbc2025_water_state_and_charges_match_released_gxtb_external_eeq_file() {
     let (structure, positions) = gxtb_water_structure_bohr();
     let translations = array![[0.0, 0.0, 0.0]];
-    let reference_charges = [-0.3334185522771004, 0.1667092761385502, 0.16670927613855022];
-    let reference_cn = [1.1375132005298265, 0.5687577376401636, 0.5687577376401636];
+    let reference_charges = [-0.2902287581598819, 0.14511437907994093, 0.1451143790799409];
+    let reference_cn = [1.2722404940104453, 0.6361389677945523, 0.6361389677945523];
     let reference_qloc = [
-        -0.35440109765250866,
-        0.17720054882625433,
-        0.17720054882625433,
+        -0.3963764353198371,
+        0.19818821765991854,
+        0.19818821765991854,
     ];
     let reference_cmat = array![
         [
-            5.168081610912371,
-            -2.5840408054561856,
-            -2.5840408054561856,
+            4.886672630154544,
+            -2.443336315077272,
+            -2.443336315077272,
             0.0
         ],
         [
-            -2.5840408054561856,
-            3.5161110409063903,
-            -0.9320702354502047,
+            -2.443336315077272,
+            3.8005653529100867,
+            -1.3572290378328147,
             0.0
         ],
         [
-            -2.5840408054561856,
-            -0.9320702354502047,
-            3.5161110409063903,
+            -2.443336315077272,
+            -1.3572290378328147,
+            3.8005653529100867,
             0.0
         ],
         [0.0, 0.0, 0.0, 1.0],
     ];
     let reference_xvec = array![
-        -10.164028101145854,
-        5.082014050572927,
-        5.082014050572927,
+        -3.5343800709342554,
+        1.7671900354671275,
+        1.7671900354671273,
         0.0
     ];
     let reference_amat = array![
         [
-            24.288283891444554,
-            -1.5007632929162524,
-            -1.5007632929162524,
+            9.726226190800215,
+            -1.4193941094394338,
+            -1.4193941094394338,
             1.0
         ],
         [
-            -1.5007632929162524,
-            37.198340170890134,
-            -0.32508876669220205,
+            -1.4193941094394338,
+            11.877085479917822,
+            -0.47338042662618024,
             1.0
         ],
         [
-            -1.5007632929162524,
-            -0.32508876669220205,
-            37.198340170890134,
+            -1.4193941094394338,
+            -0.47338042662618024,
+            11.877085479917822,
             1.0
         ],
         [1.0, 1.0, 1.0, 0.0],
@@ -202,7 +202,7 @@ fn eeqbc2025_water_state_and_charges_match_gxtb_binary_get_eeqbc_charges() {
                 external_potential: None,
                 total_charge: 0.0,
             },
-            &Eeqbc2025Parameters::gxtb_2025(),
+            &Eeqbc2025Parameters::multicharge_2025(),
             &mut cache,
         )
         .unwrap();
@@ -246,7 +246,7 @@ fn eeqbc2025_water_state_and_charges_match_gxtb_binary_get_eeqbc_charges() {
     {
         assert!(
             (actual - expected).abs() < 2.0e-12,
-            "g-xTB water EEQBC charge {idx}: actual={actual:.16e}, expected={expected:.16e}"
+            "released g-xTB water EEQBC charge {idx}: actual={actual:.16e}, expected={expected:.16e}"
         );
     }
 }

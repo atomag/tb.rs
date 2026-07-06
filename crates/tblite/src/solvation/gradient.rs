@@ -15,10 +15,10 @@ use super::data::{get_vdw_rad_bondi, get_vdw_rad_cosmo, get_vdw_rad_d3};
 /// Derivatives of Born radii
 ///
 /// Contains derivatives of Born radii with respect to atomic positions:
-/// dR_i/dr_j[k] for all atoms i, j and components k = (x, y, z)
+/// `dR_i/dr_j[k]` for all atoms i, j and components k = (x, y, z).
 #[derive(Debug, Clone)]
 pub struct BornRadiiDerivatives {
-    /// dR_i/dr_j[k] for all i, j, k
+    /// `dR_i/dr_j[k]` for all i, j, k.
     /// Shape: (natoms, natoms, 3)
     pub d_r_dr: Array3<Real>,
 }
@@ -73,10 +73,10 @@ impl BornRadiiDerivatives {
 /// Derivatives of surface area
 ///
 /// Contains derivatives of solvent-accessible surface areas with respect
-/// to atomic positions: dA_i/dr_j[k] for all atoms i, j and components k = (x, y, z)
+/// to atomic positions: `dA_i/dr_j[k]` for all atoms i, j and components k = (x, y, z).
 #[derive(Debug, Clone)]
 pub struct SurfaceDerivatives {
-    /// dA_i/dr_j[k] for all i, j, k
+    /// `dA_i/dr_j[k]` for all i, j, k.
     /// Shape: (natoms, natoms, 3)
     pub d_a_dr: Array3<Real>,
     /// Simplified area gradients for CDS (natoms, 3)
@@ -250,14 +250,14 @@ fn distance_vector_derivative(
 /// Then:
 /// dR_i/dr_k = -R_i^2 * d(1/R_i)/dr_k
 ///
-/// This function computes dR_i/dr_j[k] for all atoms i, j and components k.
+/// This function computes `dR_i/dr_j[k]` for all atoms i, j and components k.
 ///
 /// # Arguments
 /// * `structure` - Molecular structure
 /// * `born_params` - Born parameters including atomic radii and descreening settings
 ///
 /// # Returns
-/// BornRadiiDerivatives containing dR_i/dr_j[k]
+/// BornRadiiDerivatives containing `dR_i/dr_j[k]`.
 ///
 /// # Errors
 /// Returns error if structure is invalid
@@ -388,7 +388,7 @@ pub fn calculate_born_radii_derivatives(
 /// * `born_derivs` - Born radii derivatives
 ///
 /// # Returns
-/// SurfaceDerivatives containing dA_i/dr_j[k]
+/// SurfaceDerivatives containing `dA_i/dr_j[k]`.
 ///
 /// # Errors
 /// Returns error if dimensions don't match
@@ -430,7 +430,7 @@ pub fn calculate_surface_derivatives(
 /// * `born_radii` - Born radii for each atom
 ///
 /// # Returns
-/// SurfaceDerivatives containing dA_i/dr_j[k]
+/// SurfaceDerivatives containing `dA_i/dr_j[k]`.
 ///
 /// # Errors
 /// Returns error if dimensions don't match
@@ -553,7 +553,7 @@ pub fn check_translational_invariance(
 
 /// Derivative of Coulomb interaction 1/r with respect to position
 ///
-/// d(1/r_ij)/dR_i[k] = -(x_k) / r^3 where x_k is k-th component of r_ij
+/// `d(1/r_ij)/dR_i[k] = -(x_k) / r^3`, where `x_k` is k-th component of `r_ij`.
 ///
 /// # Arguments
 /// * `dx` - x component of r_ij

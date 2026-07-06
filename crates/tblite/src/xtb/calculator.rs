@@ -17,6 +17,7 @@ use crate::properties::{
 };
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
+use crate::scf::guess::reference_electron_count;
 use crate::scf::info::PotentialInfo;
 use crate::solvation::{
     CdsInput, ElectrostaticInput, MethodFamily, ShiftInput, SolvationInput, SolvationModelType,
@@ -94,7 +95,8 @@ impl XtbCalculator {
             .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)?;
         let basis = prepared.h0_basis;
         let h0 = CoreHamiltonian::new_gxtb(structure, &basis)?;
-        let spin_polarization = if structure.num_unpaired > 0 {
+        let target_electrons = reference_electron_count(&h0, &basis, structure);
+        let spin_polarization = if structure.num_unpaired > 0 || target_electrons % 2 == 1 {
             Some(SpinPolarization::new(structure, &basis))
         } else {
             None
@@ -128,7 +130,7 @@ impl XtbCalculator {
     /// This follows the same preparation as `CalculatorBuilder::gxtb`: solve
     /// EEQBC2025, derive the pre-SCF state, evaluate SI Eq. 15 atomic increments
     /// plus SI Sec. 1.6 repulsion, then evaluate the currently binary-wired
-    /// D4S-rev object and any calculator-owned non-SCF interactions.
+    /// D4 object and any calculator-owned non-SCF interactions.
     pub fn compute_gxtb_classical_energy_components(
         &self,
         structure: &Structure,
@@ -655,7 +657,7 @@ impl Calculator for XtbCalculator {
     fn compute_classical_energy(&self, structure: &Structure) -> Result<Real> {
         if matches!(self.method.as_str(), "g-xTB" | "gxtb") {
             // The default g-xTB dispersion object is the recovered binary-wired
-            // D4S-rev path. Evaluate it through the named component route so the
+            // standard D4 path. Evaluate it through the named component route so the
             // active pair/ATM branches remain visible in diagnostics.
             return Ok(self
                 .compute_gxtb_classical_energy_components(structure)?
@@ -745,7 +747,7 @@ impl Calculation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::calculator::CalculatorBuilder;
+    use crate::calculator::{Calculator, CalculatorBuilder};
     use crate::container::ContainerCache;
     use crate::context::Context;
     use crate::properties::{
@@ -806,6 +808,51 @@ mod tests {
         .with_lattice(lattice, PeriodicBoundary::Bulk);
         structure.num_unpaired = 4;
         structure
+    }
+
+    fn read_periodic_parity_structure(filename: &str) -> Structure {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems");
+        path.push(filename);
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        assert_ne!(
+            structure.periodic,
+            PeriodicBoundary::None,
+            "{filename} must be parsed as a periodic fixture"
+        );
+        structure
+    }
+
+    fn assert_converged_hard_pbc_case(label: &str, result: &SinglePointResult) {
+        eprintln!(
+            "{label} PBC total energy: {:.12}, scf: {:.12}, classical: {:.12}, converged: {}, iterations: {}",
+            result.energy,
+            result.scf_energy,
+            result.classical_energy,
+            result.converged,
+            result.iterations
+        );
+        assert!(
+            result.energy.is_finite(),
+            "{label} total energy is not finite"
+        );
+        assert!(
+            result.scf_energy.is_finite(),
+            "{label} SCF energy is not finite"
+        );
+        assert!(
+            result.classical_energy.is_finite(),
+            "{label} classical energy is not finite"
+        );
+        assert!(
+            result.converged,
+            "GFN2 SCF did not converge for {label} PBC within the configured hard-case iteration budget"
+        );
+        assert!(
+            result.iterations <= 250,
+            "{label} convergence should fit the default GFN2 iteration budget, got {} iterations",
+            result.iterations
+        );
     }
 
     #[test]
@@ -910,7 +957,7 @@ mod tests {
             .expect("compute named g-xTB classical components");
         assert!(
             expected_components.dispersion_energy.abs() > 1.0e-12,
-            "g-xTB calculator must use active binary-wired D4S-rev dispersion"
+            "g-xTB calculator must use active binary-wired D4 dispersion"
         );
         let expected_classical = expected_components.total_energy;
         let actual_classical = direct
@@ -948,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn test_gxtb_classical_energy_evaluates_d4srev_dispersion_object() {
+    fn test_gxtb_classical_energy_evaluates_binary_dispersion_object() {
         use crate::disp::d4::{
             d4_nonsc_atomwise_energy_call_count_for_tests, reset_d4_nonsc_call_counts_for_tests,
         };
@@ -978,14 +1025,14 @@ mod tests {
         let mut dcache = ContainerCache::new();
         calc.dispersion
             .update(&structure, &mut dcache)
-            .expect("update binary-wired D4S-rev dispersion");
+            .expect("update binary-wired D4 dispersion");
         let expected_dispersion = calc
             .dispersion
             .get_engrad_nonsc(&ctx, &structure, &mut dcache)
-            .expect("evaluate binary-wired D4S-rev dispersion");
+            .expect("evaluate binary-wired D4 dispersion");
         assert!(
             expected_dispersion.abs() > 1.0e-12,
-            "recovered binary-wired g-xTB D4S-rev dispersion must be active"
+            "recovered binary-wired g-xTB D4 dispersion must be active"
         );
         reset_d4_nonsc_call_counts_for_tests();
 
@@ -997,12 +1044,12 @@ mod tests {
 
         assert!(
             (actual - expected).abs() <= 1.0e-12,
-            "binary-wired g-xTB D4S-rev must contribute nonzero recovered pair/ATM energy: actual={actual:.16e}, expected={expected:.16e}"
+            "binary-wired g-xTB D4 must contribute nonzero recovered ATM energy: actual={actual:.16e}, expected={expected:.16e}"
         );
         assert_eq!(
             d4_nonsc_atomwise_energy_call_count_for_tests(),
             1,
-            "g-xTB classical energy must evaluate its active binary-wired D4S-rev object"
+            "g-xTB classical energy must evaluate its active binary-wired D4 object"
         );
     }
 
@@ -1038,7 +1085,7 @@ mod tests {
         assert!((components.repulsion_energy - prepared.repulsion_energy).abs() < 1.0e-12);
         assert!(
             components.dispersion_energy.abs() > 1.0e-12,
-            "binary-wired D4S-rev dispersion subtotal must be active"
+            "binary-wired D4 dispersion subtotal must be active"
         );
         assert_eq!(components.interaction_energy, 0.0);
         assert!(
@@ -1073,7 +1120,7 @@ mod tests {
             .expect("prepare finite g-xTB components");
         assert!(
             components.repulsion_energy.abs() > 1.0e-8,
-            "test must exercise a non-zero diagnostic pre-SCF repulsion component"
+            "test must exercise a non-zero pre-SCF repulsion component"
         );
         let calc = XtbCalculator::gxtb(&structure)
             .expect("build finite g-xTB calculator")
@@ -1083,9 +1130,11 @@ mod tests {
             .expect("compute named g-xTB classical components");
         assert!(
             summary.dispersion_energy.abs() > 1.0e-12,
-            "single-point pre-SCF classical energy must include active binary-wired D4S-rev dispersion"
+            "single-point pre-SCF classical energy must include active binary-wired D4 dispersion"
         );
-        let expected_classical = components.atomic_increment_energy + summary.dispersion_energy;
+        let expected_classical = components.atomic_increment_energy
+            + components.repulsion_energy
+            + summary.dispersion_energy;
 
         let result = calc
             .single_point(&structure, None)
@@ -1096,12 +1145,12 @@ mod tests {
         assert!(result.scf_energy.is_finite());
         assert!(
             (result.classical_energy - expected_classical).abs() <= 1.0e-12,
-            "g-xTB single-point classical energy must use prepared increment plus active D4S-rev without double-counting diagnostic pre-SCF repulsion"
+            "g-xTB single-point classical energy must use prepared increment, recovered pre-SCF repulsion, and active binary-wired dispersion"
         );
     }
 
     #[test]
-    fn test_gxtb_single_point_prescf_repulsion_scalar_gate_is_explicit() {
+    fn test_gxtb_single_point_legacy_repulsion_route_override_is_explicit() {
         use crate::xtb::singlepoint::set_gxtb_prescf_repulsion_scalar_for_tests;
 
         let structure = Structure::new(
@@ -1126,23 +1175,23 @@ mod tests {
         );
 
         set_gxtb_prescf_repulsion_scalar_for_tests(Some(false));
-        let default_result = calc
+        let potential_only_result = calc
             .single_point(&structure, None)
-            .expect("default finite g-xTB singlepoint should run");
+            .expect("legacy potential-only g-xTB singlepoint should run");
 
         set_gxtb_prescf_repulsion_scalar_for_tests(Some(true));
-        let gated_result = calc
+        let route_a_result = calc
             .single_point(&structure, None)
-            .expect("gated finite g-xTB singlepoint should run");
+            .expect("Route A finite g-xTB singlepoint should run");
         set_gxtb_prescf_repulsion_scalar_for_tests(None);
 
         assert!(
-            (gated_result.classical_energy
-                - default_result.classical_energy
+            (route_a_result.classical_energy
+                - potential_only_result.classical_energy
                 - components.repulsion_energy)
                 .abs()
                 <= 1.0e-12,
-            "explicit g-xTB repulsion scalar gate must add exactly the pre-SCF repulsion component"
+            "explicit g-xTB repulsion route override must add exactly the pre-SCF repulsion component"
         );
     }
 
@@ -1425,44 +1474,57 @@ mod tests {
     /// closed-shell neutral electron count, and transition-metal oxide bonding.
     #[test]
     fn test_gfn2_na_co_o_layered_pbc_converges() {
-        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        path.push("../../tests/parity_systems/NaCoO2_layered.poscar");
-        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        assert_ne!(structure.periodic, PeriodicBoundary::None);
+        let structure = read_periodic_parity_structure("NaCoO2_layered.poscar");
 
         let calc = CalculatorBuilder::gfn2(&structure).unwrap();
         let result = calc.single_point(&structure, None).unwrap();
 
-        eprintln!(
-            "NaCoO2 layered PBC total energy: {:.12}, scf: {:.12}, classical: {:.12}, converged: {}, iterations: {}",
-            result.energy,
-            result.scf_energy,
-            result.classical_energy,
-            result.converged,
-            result.iterations
-        );
+        assert_converged_hard_pbc_case("NaCoO2 layered", &result);
+    }
 
-        assert!(
-            result.energy.is_finite(),
-            "NaCoO2 total energy is not finite"
-        );
-        assert!(
-            result.scf_energy.is_finite(),
-            "NaCoO2 SCF energy is not finite"
-        );
-        assert!(
-            result.classical_energy.is_finite(),
-            "NaCoO2 classical energy is not finite"
-        );
-        assert!(
-            result.converged,
-            "GFN2 SCF did not converge for layered NaCoO2 PBC within the default iteration budget"
-        );
-        assert!(
-            result.iterations <= 250,
-            "NaCoO2 convergence should fit the default GFN2 iteration budget, got {} iterations",
-            result.iterations
-        );
+    /// Full GFN2 convergence coverage for the tracked magnetite primitive PBC case.
+    #[test]
+    fn test_gfn2_fe3o4_magnetite_pbc_spin_converges() {
+        let mut structure = read_periodic_parity_structure("Fe3O4_magnetite_primitive.poscar");
+        structure.num_unpaired = 4;
+
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_spin_polarization(&structure);
+        let result = calc.single_point(&structure, None).unwrap();
+
+        assert_eq!(result.wfn.nspin, 2);
+        assert_converged_hard_pbc_case("Fe3O4 magnetite", &result);
+    }
+
+    /// Full GFN2 convergence coverage for a compact A-type Ce2O3 PBC cell.
+    #[test]
+    fn test_gfn2_ce2o3_a_type_pbc_spin_converges() {
+        let mut structure = read_periodic_parity_structure("Ce2O3_a_type.poscar");
+        structure.num_unpaired = 2;
+
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_spin_polarization(&structure);
+        let result = calc.single_point(&structure, None).unwrap();
+
+        assert_eq!(result.wfn.nspin, 2);
+        assert_converged_hard_pbc_case("Ce2O3 A-type", &result);
+    }
+
+    /// Full GFN2 convergence coverage for pyrolusite MnO2 PBC.
+    #[test]
+    fn test_gfn2_mno2_pyrolusite_pbc_spin_converges() {
+        let mut structure = read_periodic_parity_structure("MnO2_pyrolusite.poscar");
+        structure.num_unpaired = 6;
+
+        let calc = XtbCalculator::new_gfn2(&structure)
+            .unwrap()
+            .with_spin_polarization(&structure);
+        let result = calc.single_point(&structure, None).unwrap();
+
+        assert_eq!(result.wfn.nspin, 2);
+        assert_converged_hard_pbc_case("MnO2 pyrolusite", &result);
     }
 
     /// Parity test: Atomic H from Fortran test_gfn2_xtb.f90::test_e_pse

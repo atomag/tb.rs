@@ -326,6 +326,56 @@ fn assert_symmetric(matrix: &Array2<Real>, tolerance: Real, label: &str) {
     }
 }
 
+fn shell_charges_from_density_reference_minus_population(
+    structure: &Structure,
+    basis: &BasisSet,
+    density: &Array2<Real>,
+    overlap: &Array2<Real>,
+) -> Array1<Real> {
+    assert_eq!(density.dim(), (basis.nao, basis.nao));
+    assert_eq!(overlap.dim(), (basis.nao, basis.nao));
+
+    let mut charges = Array1::zeros(basis.nsh);
+    for ish in 0..basis.nsh {
+        let iat = basis.sh2at[ish];
+        let z0 = structure.elements[iat].atomic_number() as usize - 1;
+        let local_shell = ish - basis.ish_at[iat];
+        let mut charge = gxtb_xtb_param_data::H0_REFERENCE_OCC[z0][local_shell];
+        let start = basis.iao_sh[ish];
+        let end = start + basis.nao_sh[ish];
+        for mu in start..end {
+            for nu in 0..basis.nao {
+                charge -= density[[mu, nu]] * overlap[[mu, nu]];
+            }
+        }
+        charges[ish] = charge;
+    }
+    charges
+}
+
+fn atom_charges_from_shell_charges(basis: &BasisSet, shell_charges: &Array1<Real>) -> Array1<Real> {
+    let mut charges = Array1::zeros(basis.nsh_at.len());
+    for ish in 0..basis.nsh {
+        charges[basis.sh2at[ish]] += shell_charges[ish];
+    }
+    charges
+}
+
+fn tb1_energy_from_density(
+    tb1: &GxtbFirstOrderShellTb,
+    structure: &Structure,
+    basis: &BasisSet,
+    density: &Array2<Real>,
+    overlap: &Array2<Real>,
+    kernel: &Array2<Real>,
+) -> Real {
+    let shell_charges =
+        shell_charges_from_density_reference_minus_population(structure, basis, density, overlap);
+    let atomic_charges = atom_charges_from_shell_charges(basis, &shell_charges);
+    tb1.energy_from_kernel(basis, atomic_charges.view(), shell_charges.view(), kernel)
+        .expect("TB1 density energy from recovered first-order kernel")
+}
+
 #[test]
 fn gxtb_tb2_shell_hardness_uses_decompiled_tables_and_si_eq_102() {
     assert_close(GXTB_TB2_GEXP, 1.0, 0.0, "g-xTB TB2 gexp");
@@ -533,6 +583,85 @@ fn gxtb_tb1_onsite_model_uses_paper_eqs_83_89_and_binary_sqrt_cn_scaling() {
 }
 
 #[test]
+fn gxtb_tb1_fock_is_density_derivative_of_recovered_first_order_energy() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let coordination_numbers = [1.42, 0.61, 0.74];
+    let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+        .expect("build recovered g-xTB first-order shell TB object");
+
+    let overlap = array![
+        [1.00, 0.04, 0.03, 0.02, 0.12, 0.10],
+        [0.04, 1.00, 0.01, 0.00, 0.05, 0.07],
+        [0.03, 0.01, 1.00, 0.02, 0.04, 0.03],
+        [0.02, 0.00, 0.02, 1.00, 0.06, 0.05],
+        [0.12, 0.05, 0.04, 0.06, 1.00, 0.04],
+        [0.10, 0.07, 0.03, 0.05, 0.04, 1.00],
+    ];
+    let density = array![
+        [1.18, 0.02, 0.01, 0.00, 0.02, 0.01],
+        [0.02, 1.20, 0.03, -0.02, 0.04, -0.01],
+        [0.01, 0.03, 1.23, 0.01, 0.02, 0.03],
+        [0.00, -0.02, 0.01, 1.24, -0.01, 0.02],
+        [0.02, 0.04, 0.02, -0.01, 0.73, 0.03],
+        [0.01, -0.01, 0.03, 0.02, 0.03, 0.70],
+    ];
+    let direction = array![
+        [0.07, -0.02, 0.03, 0.01, -0.01, 0.02],
+        [-0.02, -0.05, 0.04, -0.03, 0.01, -0.02],
+        [0.03, 0.04, 0.02, 0.05, -0.03, 0.01],
+        [0.01, -0.03, 0.05, -0.04, 0.02, 0.00],
+        [-0.01, 0.01, -0.03, 0.02, 0.03, 0.04],
+        [0.02, -0.02, 0.01, 0.00, 0.04, -0.06],
+    ];
+    let kernel = array![
+        [0.0, 0.10, 0.21, 0.19],
+        [0.10, 0.0, 0.37, 0.31],
+        [0.21, 0.37, 0.0, 0.24],
+        [0.19, 0.31, 0.24, 0.0],
+    ];
+
+    let shell_charges = shell_charges_from_density_reference_minus_population(
+        &structure, &basis, &density, &overlap,
+    );
+    let atomic_charges = atom_charges_from_shell_charges(&basis, &shell_charges);
+    let contribution = tb1
+        .fock_contribution_from_kernel(
+            &basis,
+            &structure,
+            overlap.view(),
+            atomic_charges.view(),
+            shell_charges.view(),
+            &kernel,
+        )
+        .expect("build first-order AO Fock contribution");
+
+    assert_symmetric(&contribution.fock, 1.0e-14, "recovered TB1 Fock matrix");
+
+    let epsilon = 1.0e-6;
+    let density_plus = &density + &(direction.mapv(|value| epsilon * value));
+    let density_minus = &density - &(direction.mapv(|value| epsilon * value));
+    let finite_difference =
+        (tb1_energy_from_density(&tb1, &structure, &basis, &density_plus, &overlap, &kernel)
+            - tb1_energy_from_density(&tb1, &structure, &basis, &density_minus, &overlap, &kernel))
+            / (2.0 * epsilon);
+
+    let analytic = contribution
+        .fock
+        .iter()
+        .zip(direction.iter())
+        .map(|(lhs, rhs)| lhs * rhs)
+        .sum::<Real>();
+
+    assert_close(
+        analytic,
+        finite_difference,
+        1.0e-8,
+        "recovered TB1 AO Fock must be the density derivative of SI Eqs. 83 and 86",
+    );
+}
+
+#[test]
 fn gxtb_tb2_model_builds_cn_scaled_effective_coulomb_matrix() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -627,6 +756,74 @@ fn gxtb_tb2_model_builds_cn_scaled_effective_coulomb_matrix() {
     let expected_energy = 0.5 * qsh.dot(&expected_potential);
     let actual_energy = cache.energy(&qsh).expect("evaluate TB2 energy");
     assert_close(actual_energy, expected_energy, 1.0e-14, "TB2 energy");
+}
+
+#[test]
+fn gxtb_tb2_binary_wired_effective_coulomb_disables_si_screening_denominator() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let coordination_numbers = [1.75, 0.55, 0.85];
+
+    let paper = GxtbSecondOrderShellTb::from_gxtb_paper_screened_tables(
+        &structure,
+        &basis,
+        &coordination_numbers,
+    )
+    .expect("build paper-screened TB2 object");
+    let binary = GxtbSecondOrderShellTb::from_gxtb_binary_wired_tables(
+        &structure,
+        &basis,
+        &coordination_numbers,
+    )
+    .expect("build closed-binary TB2 object");
+
+    assert_eq!(
+        paper.effective_coulomb().charge.hubbard_screening,
+        Some(GXTB_TB2_SCREENING_KX)
+    );
+    assert_eq!(binary.effective_coulomb().charge.hubbard_screening, None);
+
+    let paper_cache = shell_coulomb_cache(paper.effective_coulomb(), &structure, &basis)
+        .expect("build paper-screened TB2 shell kernel");
+    let binary_cache = shell_coulomb_cache(binary.effective_coulomb(), &structure, &basis)
+        .expect("build binary-wired TB2 shell kernel");
+
+    let oxygen_p = gxtb_tb2_shell_hardness(8, 1, coordination_numbers[0]).unwrap();
+    let hydrogen_1s = gxtb_tb2_shell_hardness(1, 0, coordination_numbers[1]).unwrap();
+    let pair_hubbard = harmonic_mean(oxygen_p, hydrogen_1s);
+    let r_oh = (structure.positions[1] - structure.positions[0]).norm();
+
+    let expected_paper = 1.0 / (r_oh + (-GXTB_TB2_SCREENING_KX * r_oh).exp() / pair_hubbard);
+    let expected_binary = 1.0 / (r_oh + 1.0 / pair_hubbard);
+
+    assert_close(
+        paper_cache.amat()[[2, 1]],
+        expected_paper,
+        1.0e-14,
+        "paper-screened O(p)-H(s) TB2 kernel",
+    );
+    assert_close(
+        binary_cache.amat()[[2, 1]],
+        expected_binary,
+        1.0e-14,
+        "closed-binary O(p)-H(s) TB2 kernel",
+    );
+    assert!(
+        (paper_cache.amat()[[2, 1]] - binary_cache.amat()[[2, 1]]).abs() > 1.0e-3,
+        "binary-wired and paper-screened TB2 kernels must be distinguishable"
+    );
+
+    let runtime = GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+        .expect("build default shell-TB runtime");
+    assert_eq!(
+        runtime
+            .second_order()
+            .effective_coulomb()
+            .charge
+            .hubbard_screening,
+        None,
+        "default g-xTB runtime must use the closed-binary TB2 effective Coulomb mode"
+    );
 }
 
 #[test]
@@ -878,6 +1075,136 @@ fn gxtb_tb4_energy_and_atom_potential_follow_si_eqs_140_143() {
             atomic_charges[iat].powi(3) * tb4.atom_hubbard_derivatives()[iat] / 6.0,
             1.0e-14,
             "TB4 atom potential from SI Eq. 143",
+        );
+    }
+}
+
+#[test]
+fn gxtb_tb4_binary_shell_resolved_path_uses_pg_tb4_kshell_scales() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let shell_charges: Array1<Real> = array![0.09, 0.12, -0.11, -0.10];
+    let atomic_charges = atom_charges_from_shell_charges(&basis, &shell_charges);
+    let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)
+        .expect("build g-xTB fourth-order object");
+
+    let expected_energy = (0..basis.nsh)
+        .map(|ish| {
+            let iat = basis.sh2at[ish];
+            let local_shell = ish - basis.ish_at[iat];
+            let derivative = GXTB_TB4_GLOBAL_SECOND_DERIVATIVE
+                * gxtb_xtb_param_data::TB4_KSHELL_GLOBAL[local_shell];
+            shell_charges[ish].powi(4) * derivative / 24.0
+        })
+        .sum::<Real>();
+    let actual_energy = tb4
+        .binary_shell_resolved_energy(&basis, shell_charges.view())
+        .expect("evaluate binary shell-resolved TB4 energy");
+    assert_close(
+        actual_energy,
+        expected_energy,
+        1.0e-14,
+        "binary shell-resolved TB4 energy",
+    );
+
+    let mut vsh = Array1::zeros(basis.nsh);
+    tb4.accumulate_binary_shell_resolved_potential_into(
+        &basis,
+        shell_charges.view(),
+        vsh.view_mut(),
+    )
+    .expect("accumulate binary shell-resolved TB4 potential");
+    for ish in 0..basis.nsh {
+        let iat = basis.sh2at[ish];
+        let local_shell = ish - basis.ish_at[iat];
+        let derivative =
+            GXTB_TB4_GLOBAL_SECOND_DERIVATIVE * gxtb_xtb_param_data::TB4_KSHELL_GLOBAL[local_shell];
+        assert_close(
+            vsh[ish],
+            shell_charges[ish].powi(3) * derivative / 6.0,
+            1.0e-14,
+            "binary shell-resolved TB4 shell potential",
+        );
+    }
+
+    let paper_atom_energy = tb4
+        .energy(atomic_charges.view())
+        .expect("evaluate source-theory atom TB4 energy");
+    assert!(
+        (paper_atom_energy - actual_energy).abs() > 1.0e-8,
+        "binary shell-resolved TB4 must remain distinct from the paper atom-resolved fixture"
+    );
+}
+
+#[test]
+fn gxtb_tb2_tb3_tb4_potentials_are_charge_derivatives_under_shell_to_atom_handoff() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let coordination_numbers = [1.75, 0.55, 0.85];
+    let tb2 = GxtbSecondOrderShellTb::from_gxtb_binary_wired_tables(
+        &structure,
+        &basis,
+        &coordination_numbers,
+    )
+    .expect("build binary-wired TB2 object");
+    let mut cache = shell_coulomb_cache(tb2.effective_coulomb(), &structure, &basis)
+        .expect("build binary-wired TB2 kernel");
+    let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+        .expect("build TB3 object");
+    let tb4 =
+        GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis).expect("build TB4 object");
+
+    let shell_charges: Array1<Real> = array![0.09, 0.12, -0.11, -0.10];
+    let atomic_charges = atom_charges_from_shell_charges(&basis, &shell_charges);
+
+    let mut prepared_shell_potential = Array1::zeros(basis.nsh);
+    cache
+        .accumulate_potential_into(&shell_charges, prepared_shell_potential.view_mut())
+        .expect("accumulate binary TB2 shell potential");
+
+    let mut tb3_atom = Array1::zeros(structure.natoms);
+    let mut tb3_shell = Array1::zeros(basis.nsh);
+    tb3.accumulate_potential_into(
+        &basis,
+        atomic_charges.view(),
+        shell_charges.view(),
+        tb3_atom.view_mut(),
+        tb3_shell.view_mut(),
+    )
+    .expect("accumulate TB3 atom/shell potentials");
+    prepared_shell_potential += &tb3_shell;
+
+    tb4.accumulate_binary_shell_resolved_potential_into(
+        &basis,
+        shell_charges.view(),
+        prepared_shell_potential.view_mut(),
+    )
+    .expect("accumulate binary TB4 shell potential");
+
+    let mut energy_at = |qsh: &Array1<Real>| -> Real {
+        let qat = atom_charges_from_shell_charges(&basis, qsh);
+        cache.energy(qsh).expect("evaluate TB2 energy")
+            + tb3
+                .energy(&basis, qat.view(), qsh.view())
+                .expect("evaluate TB3 energy")
+            + tb4
+                .binary_shell_resolved_energy(&basis, qsh.view())
+                .expect("evaluate binary TB4 energy")
+    };
+
+    let step = 1.0e-6;
+    for ish in 0..basis.nsh {
+        let mut plus = shell_charges.clone();
+        plus[ish] += step;
+        let mut minus = shell_charges.clone();
+        minus[ish] -= step;
+        let numeric = (energy_at(&plus) - energy_at(&minus)) / (2.0 * step);
+        let analytic = prepared_shell_potential[ish] + tb3_atom[basis.sh2at[ish]];
+        assert_close(
+            analytic,
+            numeric,
+            2.0e-8,
+            "TB2+TB3+binary-TB4 shell-to-atom handoff derivative",
         );
     }
 }

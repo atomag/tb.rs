@@ -1,0 +1,179 @@
+use crate::error::{Error, Result};
+use ndarray::{Array2, ArrayView2};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct OrbitalGradientStats {
+    pub rms: f64,
+    pub max_abs: f64,
+    pub frobenius: f64,
+}
+
+impl OrbitalGradientStats {
+    fn from_parts(sum_squares: f64, max_abs: f64, count: usize) -> Self {
+        let frobenius = sum_squares.sqrt();
+        let rms = if count == 0 {
+            0.0
+        } else {
+            (sum_squares / count as f64).sqrt()
+        };
+        Self {
+            rms,
+            max_abs,
+            frobenius,
+        }
+    }
+}
+
+pub(crate) fn commutator_orbital_gradient(
+    fock: ArrayView2<'_, f64>,
+    density: ArrayView2<'_, f64>,
+    overlap: ArrayView2<'_, f64>,
+) -> Result<Array2<f64>> {
+    validate_square_same_shape("orbital-gradient Fock", fock, overlap.nrows())?;
+    validate_square_same_shape("orbital-gradient density", density, overlap.nrows())?;
+    validate_square("orbital-gradient overlap", overlap)?;
+
+    let f_p_s = fock.dot(&density).dot(&overlap);
+    let s_p_f = overlap.dot(&density).dot(&fock);
+    Ok(f_p_s - s_p_f)
+}
+
+pub(crate) fn spin_orbital_gradient_stats(
+    focks: &[Array2<f64>],
+    densities: &[Array2<f64>],
+    overlap: ArrayView2<'_, f64>,
+    nspin: usize,
+) -> Result<OrbitalGradientStats> {
+    validate_square("orbital-gradient overlap", overlap)?;
+    let nspin = nspin.max(1);
+    if focks.len() < nspin || densities.len() < nspin {
+        return Err(Error::InvalidInput(format!(
+            "orbital-gradient stats need {nspin} spin channels, got focks={} densities={}",
+            focks.len(),
+            densities.len()
+        )));
+    }
+
+    let mut sum_squares = 0.0;
+    let mut max_abs = 0.0;
+    let mut count = 0usize;
+    for ispin in 0..nspin {
+        let gradient =
+            commutator_orbital_gradient(focks[ispin].view(), densities[ispin].view(), overlap)?;
+        let (channel_sum_squares, channel_max_abs, channel_count) = matrix_stats(gradient.view());
+        sum_squares += channel_sum_squares;
+        if channel_max_abs > max_abs {
+            max_abs = channel_max_abs;
+        }
+        count += channel_count;
+    }
+
+    Ok(OrbitalGradientStats::from_parts(
+        sum_squares,
+        max_abs,
+        count,
+    ))
+}
+
+fn matrix_stats(matrix: ArrayView2<'_, f64>) -> (f64, f64, usize) {
+    let mut sum_squares = 0.0;
+    let mut max_abs = 0.0;
+    for &value in matrix.iter() {
+        let abs = value.abs();
+        sum_squares += value * value;
+        if abs > max_abs {
+            max_abs = abs;
+        }
+    }
+    (sum_squares, max_abs, matrix.len())
+}
+
+fn validate_square(name: &str, matrix: ArrayView2<'_, f64>) -> Result<()> {
+    if matrix.nrows() != matrix.ncols() {
+        return Err(Error::InvalidInput(format!(
+            "{name} must be square, got {:?}",
+            matrix.dim()
+        )));
+    }
+    Ok(())
+}
+
+fn validate_square_same_shape(
+    name: &str,
+    matrix: ArrayView2<'_, f64>,
+    expected: usize,
+) -> Result<()> {
+    validate_square(name, matrix)?;
+    if matrix.nrows() != expected {
+        return Err(Error::InvalidInput(format!(
+            "{name} dimension {} does not match overlap dimension {expected}",
+            matrix.nrows()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::array;
+
+    fn identity2() -> Array2<f64> {
+        array![[1.0, 0.0], [0.0, 1.0]]
+    }
+
+    fn stats_from_matrix(matrix: ArrayView2<'_, f64>) -> OrbitalGradientStats {
+        let (sum_squares, max_abs, count) = matrix_stats(matrix);
+        OrbitalGradientStats::from_parts(sum_squares, max_abs, count)
+    }
+
+    #[test]
+    fn commutator_gradient_is_zero_for_stationary_density() {
+        let fock = array![[1.0, 0.0], [0.0, 2.0]];
+        let density = array![[2.0, 0.0], [0.0, 0.0]];
+        let overlap = identity2();
+
+        let gradient =
+            commutator_orbital_gradient(fock.view(), density.view(), overlap.view()).unwrap();
+        let stats = stats_from_matrix(gradient.view());
+
+        assert!(stats.max_abs < 1.0e-14);
+        assert!(stats.rms < 1.0e-14);
+        assert!(stats.frobenius < 1.0e-14);
+    }
+
+    #[test]
+    fn commutator_gradient_detects_nonstationary_density() {
+        let fock = array![[0.0, 1.0], [1.0, 0.0]];
+        let density = array![[1.0, 0.0], [0.0, 0.0]];
+        let overlap = identity2();
+
+        let gradient =
+            commutator_orbital_gradient(fock.view(), density.view(), overlap.view()).unwrap();
+        let stats = stats_from_matrix(gradient.view());
+
+        assert_eq!(gradient, array![[0.0, -1.0], [1.0, 0.0]]);
+        assert!((stats.max_abs - 1.0).abs() < 1.0e-14);
+        assert!((stats.rms - 0.5_f64.sqrt()).abs() < 1.0e-14);
+        assert!((stats.frobenius - 2.0_f64.sqrt()).abs() < 1.0e-14);
+    }
+
+    #[test]
+    fn spin_channel_stats_combine_rms_over_all_matrix_entries() {
+        let overlap = identity2();
+        let focks = vec![
+            array![[0.0, 1.0], [1.0, 0.0]],
+            array![[2.0, 0.0], [0.0, 3.0]],
+        ];
+        let densities = vec![
+            array![[1.0, 0.0], [0.0, 0.0]],
+            array![[0.0, 0.0], [0.0, 1.0]],
+        ];
+
+        let stats = spin_orbital_gradient_stats(&focks, &densities, overlap.view(), 2).unwrap();
+
+        assert!((stats.max_abs - 1.0).abs() < 1.0e-14);
+        assert!((stats.rms - 0.25_f64.sqrt()).abs() < 1.0e-14);
+        assert!((stats.frobenius - 2.0_f64.sqrt()).abs() < 1.0e-14);
+    }
+}

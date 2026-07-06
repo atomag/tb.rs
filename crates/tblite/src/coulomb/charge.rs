@@ -28,7 +28,7 @@ pub struct ChargeCoulomb {
     pub hubbard_screening: Option<Real>,
     /// 4D Hubbard parameter array [mshell, mshell, nid, nid]
     pub hubbard: Option<Array4<Real>>,
-    /// Atom type mapping for Hubbard lookup [nat]
+    /// Atom type mapping for Hubbard lookup `[nat]`.
     pub atom_types: Option<Vec<usize>>,
 }
 
@@ -419,7 +419,7 @@ impl ChargeCoulomb {
     ///          = sum_ab (q_a * q_b / r_ab^3) * r_ab_i * r_ab_j
     ///
     /// # Arguments
-    /// * `charges` - Atomic charges [n_atoms]
+    /// * `charges` - Atomic charges `[n_atoms]`.
     /// * `positions` - Atomic positions [n_atoms, 3]
     ///
     /// # Returns

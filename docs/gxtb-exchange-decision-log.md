@@ -7,8 +7,9 @@ changed back and forth without new paper, decompile, dump, or parity evidence.
 
 Chronology note: older entries below preserve the recovery trail. When they say
 a source producer, BO alias, AO-cache handoff, or gate change is still the next
-target, read that relative to the date of the entry. The current production
-gate decision is the 2026-07-02 entry below.
+target, read that relative to the date of the entry. The current whole-SCF
+production gate decision is the 2026-07-06 entry below; it supersedes the
+2026-07-02 active-gate decision for default SCF wiring.
 
 Rules:
 
@@ -23,7 +24,23 @@ Rules:
 - Keep raw generated C and temporary decompiler output outside production Rust;
   production code should consume reviewed semantic contracts.
 
+## 2026-07-06 Whole-SCF Promotion Update
+
+- `GXTB_KFOCK_HADAMARD_GATE` is deliberately `0.0` for default whole-SCF g-xTB
+  wiring. The released whole-SCF exchange surface is the SI MFX plus OFX Fock;
+  enabling the recovered `get_kfock` Hadamard replay in addition to OFX changes
+  the water SCF trajectory and duplicates onsite-exchange content.
+- Table-backed constructors still carry the recovered `get_kfock` replay state
+  for diagnostics. Explicit term weights may enable it for fixture validation,
+  but default source generators expose that branch as inactive metadata.
+- The recovered full-Fock DIIS policy and mixed source-state handoff now track
+  the closed-binary water convergence cycle count closely. This is not an
+  end-to-end total-energy parity claim: dense-Fock/source residual
+  reconciliation and unresolved fixture-source families remain open.
+
 ## 2026-07-02 Production Gate Decision
+
+Superseded for default whole-SCF wiring by the 2026-07-06 entry above.
 
 - `GXTB_KFOCK_HADAMARD_GATE` is deliberately active at `1.0` for the D4-off
   electronic g-xTB exchange path. The active route is the table-backed combined

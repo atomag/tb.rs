@@ -56,8 +56,8 @@ pub fn rot(x: &mut Array1<Real>, y: &mut Array1<Real>, c: Real, s: Real) {
 }
 
 /// Generate plane rotation: given (a, b), compute (c, s, r) such that
-/// [ c  s ] [ a ]   [ r ]
-/// [ -s c ] [ b ] = [ 0 ]
+/// `[ c  s ] [ a ]   [ r ]`
+/// `[ -s c ] [ b ] = [ 0 ]`
 pub fn rotg(a: Real, b: Real) -> (Real, Real, Real, Real) {
     let ro = (a * a + b * b).sqrt();
     let c = if ro == 0.0 { 1.0 } else { a / ro };

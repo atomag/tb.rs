@@ -23,7 +23,7 @@
 //! ## Reference
 //!
 //! See: J. Chem. Theory Comput. 2012, 8, 2, 527–541
-//! https://doi.org/10.1021/ct200866d
+//! <https://doi.org/10.1021/ct200866d>
 //!
 //! Reference: tblite/src/tblite/solvation/cm5.f90
 

@@ -128,7 +128,7 @@ impl<T> From<Container<T>> for Vec<T> {
     }
 }
 
-/// List of interaction containers (alias for Container<Box<dyn InteractionType>>)
+/// List of interaction containers (alias for `Container<Box<dyn InteractionType>>`).
 pub type InteractionList = Container<Box<dyn InteractionType>>;
 
 impl InteractionList {

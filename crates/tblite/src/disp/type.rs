@@ -178,6 +178,18 @@ pub trait DispersionType {
         Ok(())
     }
 
+    fn get_potential_response_into(
+        &self,
+        _ctx: &Context,
+        _structure: &Structure,
+        _cache: &mut ContainerCache,
+        _base_wavefunction: &Wavefunction,
+        _response_wavefunction: &Wavefunction,
+        _potential: &mut Array1<Real>,
+    ) -> Result<bool, crate::error::Error> {
+        Ok(false)
+    }
+
     fn get_results(
         &self,
         ctx: &Context,
