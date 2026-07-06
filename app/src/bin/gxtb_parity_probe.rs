@@ -170,6 +170,30 @@ fn run() -> Result<()> {
             "ntranslations={}",
             prepared_components.state.translations().nrows()
         );
+        println!(
+            "prescf_qvszp_charges={:?}",
+            prepared_components.state.qvszp_charges()
+        );
+        println!(
+            "prescf_eeqbc_charges={:?}",
+            prepared_components.state.eeqbc_charges()
+        );
+        println!(
+            "prescf_eeqbc_cn={:?}",
+            prepared_components.state.coordination_numbers().eeqbc()
+        );
+        println!(
+            "prescf_qvszp_cn={:?}",
+            prepared_components.state.coordination_numbers().qvszp()
+        );
+        println!(
+            "prescf_qvszp_qeff={:?}",
+            prepared_components.state.qvszp_effective_charges()
+        );
+        println!(
+            "prescf_h0_qvszp_qeff={:?}",
+            prepared_components.state.h0_qvszp_effective_charges()
+        );
         if options.trace_one_electron_matrices {
             print_gxtb_one_electron_matrix_audit(&prepared_components)?;
         }
@@ -1518,11 +1542,11 @@ fn print_xtbrestart_component_energy(
     }
 
     println!(
-        "xtbrestart_dynamic_slot0_scalar_d4srev_two_body_pair_hartree={:.16e}",
+        "xtbrestart_dynamic_slot0_scalar_binary_d4_two_body_pair_hartree={:.16e}",
         values.dynamic_dispersion_pair
     );
     println!(
-        "xtbrestart_dynamic_slot0_object_d4srev_atm_three_body_nonscf_hartree={:.16e}",
+        "xtbrestart_dynamic_slot0_object_binary_d4_atm_three_body_nonscf_hartree={:.16e}",
         values.dynamic_dispersion_atm_nonscf
     );
     println!(

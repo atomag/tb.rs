@@ -1,15 +1,13 @@
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use std::fs;
-use std::path::{Path, PathBuf};
 use tblite::xtb::gxtb_xtb_param_data;
 use tblite::xtb::h0::{
     gxtb_h0_angular_hscale, gxtb_h0_cn_shift, gxtb_h0_diatomic_scale, gxtb_h0_qvszp_exp_scale,
     gxtb_h0_radius, gxtb_h0_reference_occ, gxtb_h0_selfenergy, gxtb_h0_shell_count,
     gxtb_h0_shpoly2, gxtb_h0_shpoly4, CoreHamiltonian,
 };
-use tblite::xtb::qvszp::parse_qvszp_basis_table;
+use tblite::xtb::qvszp::gxtb_qvszp_basis_table;
 use tblite::xtb::spec::BondType;
 
 fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
@@ -245,11 +243,7 @@ fn gxtb_h0_diatomic_scale_uses_harmonic_means() {
 
 #[test]
 fn gxtb_h0_default_constructor_maps_real_qvszp_shells() {
-    let table = parse_qvszp_basis_table(
-        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
-            .expect("basisq_gxtb should be readable"),
-    )
-    .expect("parse real q-vSZP gxtb basis table");
+    let table = gxtb_qvszp_basis_table();
     let structure = Structure::new(
         vec![Element::Iron, Element::Oxygen],
         vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.8, 0.2, -0.1)],
@@ -357,11 +351,7 @@ fn gxtb_h0_default_constructor_maps_real_qvszp_shells() {
 
 #[test]
 fn gxtb_h0_default_constructor_uses_atom_specific_qvszp_basis_types() {
-    let table = parse_qvszp_basis_table(
-        &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
-            .expect("basisq_gxtb should be readable"),
-    )
-    .expect("parse real q-vSZP gxtb basis table");
+    let table = gxtb_qvszp_basis_table();
     let structure = Structure::new(
         vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
         vec![
@@ -405,12 +395,4 @@ fn gxtb_h0_default_constructor_uses_atom_specific_qvszp_basis_types() {
         1.0e-14,
         "oxygen p / second hydrogen s hscale",
     );
-}
-
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("crates/tblite should be two levels below workspace root")
-        .to_path_buf()
 }

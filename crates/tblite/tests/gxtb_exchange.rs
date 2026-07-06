@@ -2507,9 +2507,9 @@ fn kfock_onsite_fx_x6_is_live_descriptor_not_eq155_lambda0_table() {
     );
     assert_close(
         GXTB_KFOCK_HADAMARD_GATE,
-        1.0,
         0.0,
-        "active get_kfock Hadamard gate uses the recovered live Eq.155/159 shell-charge source instead of Eq.155 Lambda0 retuning",
+        0.0,
+        "diagnostic get_kfock Hadamard replay uses the recovered live Eq.155/159 shell-charge source but is not promoted into default whole-SCF",
     );
 }
 
@@ -3604,9 +3604,16 @@ fn kfock_table_onecenter_tensor_and_parameter_source_domain_cover_non_ho_shells(
     let mut contribution =
         GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
             .expect("build default non-H/O combined dense exchange");
+    let inactive = contribution.inactive_exchange_terms();
+    assert_eq!(
+        inactive.len(),
+        1,
+        "default non-H/O combined dense exchange should expose the diagnostic get_kfock replay as inactive metadata"
+    );
     assert!(
-        contribution.inactive_exchange_terms().is_empty(),
-        "default non-H/O combined dense exchange should carry the active recovered K-Fock runtime",
+        inactive[0].name.contains("get_kfock"),
+        "inactive metadata should name the diagnostic get_kfock replay branch: {:?}",
+        inactive
     );
     let qsh = Array1::zeros(basis.nsh);
     let densities = vec![density];
@@ -4169,9 +4176,9 @@ fn kfock_eq156_eq155_symv_inverted_live_x6_replays_water_fixture_with_d4_off() {
     );
     assert_close(
         GXTB_KFOCK_HADAMARD_GATE,
-        1.0,
         0.0,
-        "symv inversion and D4-off descriptor closure enable the production Hadamard gate",
+        0.0,
+        "symv inversion keeps the diagnostic get_kfock replay closed, but whole-SCF default must not duplicate SI OFX",
     );
 }
 
@@ -5178,7 +5185,7 @@ fn kfock_mfx_ofx_coordinate_gradient_assembly_matches_energy_central_difference(
 }
 
 #[test]
-fn kfock_production_gate_activation_proof_has_no_d4_off_descriptor_blockers() {
+fn kfock_diagnostic_gate_review_has_no_d4_off_descriptor_blockers() {
     let unresolved = gxtb_kfock_descriptor_producer_unresolved_tracklist();
 
     assert!(
@@ -5195,14 +5202,14 @@ fn kfock_production_gate_activation_proof_has_no_d4_off_descriptor_blockers() {
     );
     assert_close(
         GXTB_KFOCK_HADAMARD_GATE,
-        1.0,
         0.0,
-        "descriptor recovery is closed for D4-off exchange; the production gate constant is deliberately active",
+        0.0,
+        "descriptor recovery is closed for D4-off exchange, but the whole-SCF default keeps the duplicate get_kfock replay diagnostic-only",
     );
 }
 
 #[test]
-fn kfock_descriptor_producer_tracklist_has_no_hidden_default_gap() {
+fn kfock_descriptor_producer_tracklist_has_no_hidden_diagnostic_gap() {
     let tracklist = gxtb_kfock_descriptor_producer_tracklist();
     assert_eq!(
         tracklist.len(),
@@ -5285,9 +5292,9 @@ fn kfock_descriptor_producer_tracklist_has_no_hidden_default_gap() {
     );
     assert_close(
         GXTB_KFOCK_HADAMARD_GATE,
-        1.0,
         0.0,
-        "tracklist documents that D4-off descriptors are closed; Hadamard gate is deliberately active",
+        0.0,
+        "tracklist documents that D4-off descriptors are closed while the default Hadamard replay gate remains disabled",
     );
 }
 
@@ -5393,7 +5400,7 @@ fn kfock_released_binary_open_shell_spin_panel_tracks_transition_metal_fixture()
 }
 
 #[test]
-fn kfock_eq156_projection_records_live_x6_residual_not_gate_blocker() {
+fn kfock_eq156_projection_records_live_x6_residual_as_diagnostic_not_gate_blocker() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
     let structure = binary_water_structure();
@@ -5442,9 +5449,9 @@ fn kfock_eq156_projection_records_live_x6_residual_not_gate_blocker() {
     );
     assert_close(
         GXTB_KFOCK_HADAMARD_GATE,
-        1.0,
         0.0,
-        "remaining standalone Eq.156 projection residual does not block the active live-shell-charge K-Fock production path",
+        0.0,
+        "remaining standalone Eq.156 projection residual stays diagnostic and is not part of the default live-shell-charge exchange production path",
     );
 }
 
@@ -14561,10 +14568,10 @@ fn ofx_fock_matches_rendered_si_eq_159_for_single_atom_sp_shells() {
             .unwrap();
 
     for &(mu, nu, expected) in &[
-        (0, 1, 0.115_306_8),
-        (1, 2, 0.118_131_075),
-        (2, 3, 0.148_149_3),
-        (3, 0, 0.053_238_625),
+        (0, 1, 0.136_725_0),
+        (1, 2, 0.207_923_4),
+        (2, 3, 0.227_001_2),
+        (3, 0, 0.064_852_5),
     ] {
         assert_close(
             fock[[mu, nu]],

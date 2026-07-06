@@ -7,17 +7,21 @@
 //! analysis documents and decompiler artifacts.
 
 use crate::basis::BasisSet;
+use crate::container::ContainerCache;
+use crate::context::Context;
 use crate::cutoff::bounded_lattice_translations_for_cutoff;
+use crate::disp::d4::D4Dispersion;
+use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::multicharge::eeqbc2025::{
     Eeqbc2025Cache, Eeqbc2025Input, Eeqbc2025Model, Eeqbc2025Parameters,
     Eeqbc2025PeriodicSolveInput, Eeqbc2025SolveInput,
 };
 use crate::repulsion::gxtb::{
-    repulsion_charge_potential, repulsion_energy, repulsion_energy_atomwise,
-    repulsion_gradient_sigma, update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionChargeLaw,
-    GxtbRepulsionDamping, GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters,
-    GxtbRepulsionParameters,
+    gxtb_repulsion_variational_route, repulsion_charge_potential, repulsion_energy,
+    repulsion_energy_atomwise, repulsion_gradient_sigma, update_repulsion_cache,
+    GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
+    GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
 use crate::scf::coulomb_boundary::uses_legacy_shell_coulomb_for_structure;
 use crate::scf::fock::{
@@ -1402,10 +1406,10 @@ fn gxtb_total_density(density: &[Array2<Real>], nao: usize) -> Result<Array2<Rea
 
 fn gxtb_actual_charge_focks(charge_fock: &Array2<Real>, nspin: usize) -> Vec<Array2<Real>> {
     if nspin >= 2 {
-        vec![
-            charge_fock.mapv(|value| 0.5 * value),
-            charge_fock.mapv(|value| 0.5 * value),
-        ]
+        // Final/exposed component Focks are density derivatives with respect to
+        // each spin density, not the half-scaled pre-diagonalization matrices
+        // used by the unrestricted eigensolver staging.
+        vec![charge_fock.clone(), charge_fock.clone()]
     } else {
         vec![charge_fock.clone()]
     }
@@ -1416,9 +1420,15 @@ fn gxtb_actual_magnetization_focks(
     nspin: usize,
 ) -> Vec<Array2<Real>> {
     if nspin >= 2 {
+        // Rust stores the magnetization channel as charge magnetization,
+        // m = q_alpha - q_beta = population_beta - population_alpha.
+        // Therefore dE/dP_alpha is the overlap-lowered magnetization Fock and
+        // dE/dP_beta has the opposite sign.  No extra 1/2 belongs here; the
+        // 1/2 appears only in the solver's charge/magnet pre-diagonalization
+        // staging and is compensated at the eigenvalue boundary.
         vec![
-            magnetization_fock.mapv(|value| 0.5 * value),
-            magnetization_fock.mapv(|value| -0.5 * value),
+            magnetization_fock.clone(),
+            magnetization_fock.mapv(|value| -value),
         ]
     } else {
         vec![Array2::zeros(magnetization_fock.dim())]
@@ -1427,10 +1437,7 @@ fn gxtb_actual_magnetization_focks(
 
 fn gxtb_actual_one_electron_focks(matrix: &Array2<Real>, nspin: usize) -> Vec<Array2<Real>> {
     if nspin >= 2 {
-        vec![
-            matrix.mapv(|value| 0.5 * value),
-            matrix.mapv(|value| 0.5 * value),
-        ]
+        vec![matrix.clone(), matrix.clone()]
     } else {
         vec![matrix.clone()]
     }
@@ -1593,6 +1600,27 @@ fn gxtb_sum_component_focks(
 
 impl GxtbModel {
     pub fn from_gxtb_tables(structure: &Structure) -> Result<Self> {
+        // The released g-xTB executable reads its pre-SCF EEQBC model from the
+        // external `.eeq` file.  That file is the upstream multicharge-2025
+        // table; the separate embedded `gxtb_2025` table is retained only as a
+        // recovered scalar helper and legacy object-fixture producer.
+        Self::from_gxtb_tables_with_eeqbc_parameters(
+            structure,
+            Eeqbc2025Parameters::multicharge_2025(),
+        )
+    }
+
+    /// Build the g-xTB model with an explicit EEQBC parameter producer.
+    ///
+    /// This is a recovery/diagnostic constructor, not a new theory variant:
+    /// the one-electron H0/ACP objects are unchanged, but the pre-SCF
+    /// q-vSZP/H0/ACP handoff depends on the EEQBC charge producer.  It lets
+    /// tests replay legacy closed-binary fixtures captured before the public
+    /// executable switched its default pre-SCF `.eeq` route to multicharge-2025.
+    pub fn from_gxtb_tables_with_eeqbc_parameters(
+        structure: &Structure,
+        eeqbc2025_parameters: Eeqbc2025Parameters,
+    ) -> Result<Self> {
         let atom_map = GxtbAtomMap::from_structure(structure)?;
         let eeqbc2025 = Eeqbc2025Model::from_structure(structure)?;
         let repulsion =
@@ -1601,7 +1629,7 @@ impl GxtbModel {
         Ok(Self {
             atom_map,
             eeqbc2025,
-            eeqbc2025_parameters: Eeqbc2025Parameters::gxtb_2025(),
+            eeqbc2025_parameters,
             repulsion,
         })
     }
@@ -1616,7 +1644,9 @@ impl GxtbModel {
         Ok(Self {
             atom_map,
             eeqbc2025,
-            eeqbc2025_parameters: Eeqbc2025Parameters::gxtb_2025(),
+            // Match the released executable's external `.eeq` pre-SCF charge
+            // producer; see `from_gxtb_tables`.
+            eeqbc2025_parameters: Eeqbc2025Parameters::multicharge_2025(),
             repulsion,
         })
     }
@@ -2011,12 +2041,12 @@ impl GxtbModel {
     /// Build the g-xTB pre-SCF state from a solved EEQBC cache.
     ///
     /// g-xTB SI Sec. 1.2 states that the q-vSZP charge input is predicted by
-    /// EEQBC.  This helper makes that production route explicit by feeding the
-    /// cached EEQBC charges into both `q_A` and `q_A^EEQBC` of the q-vSZP
-    /// effective-charge descriptor.  The other CN channels remain explicit
-    /// because SI Sec. 1.4 defines separate q-vSZP, internal, and D4S-rev
-    /// parametrizations; reusing the EEQBC CN for them would hide missing
-    /// producer work.
+    /// EEQBC.  The released executable first solves the external `.eeq`
+    /// EEQBC model, then feeds the printed `q` column into both `q_A` and
+    /// `q_A^EEQBC` of the q-vSZP descriptor.  The other CN channels remain
+    /// explicit because SI Sec. 1.4 defines separate q-vSZP, internal, and
+    /// D4S-rev parametrizations; reusing the EEQBC CN for them would hide
+    /// missing producer work.
     pub fn pre_scf_state_from_solved_eeqbc(
         &self,
         positions: ArrayView2<'_, Real>,
@@ -2726,8 +2756,10 @@ impl GxtbModel {
         let target_electrons = reference_electron_count(&h0, basis, structure);
         let mut wfn = Wavefunction::new(basis, structure)?;
         if density.len() == 2 {
-            wfn.nuhf = structure.num_unpaired as Real;
+            let spin = validate_spin_occupation_model(structure, target_electrons, true)?;
+            wfn.nuhf = spin.nuhf as Real;
             wfn.initialize_occupation(target_electrons, 2);
+            wfn.nel = vec![spin.nalpha as Real, spin.nbeta as Real];
         } else {
             wfn.initialize_occupation(target_electrons, 1);
         }
@@ -3119,6 +3151,7 @@ impl GxtbModel {
         include_legacy_shell_coulomb_scalar: bool,
         include_repulsion_scalar: bool,
         include_aes_scalar: bool,
+        include_dispersion_potential: bool,
     ) -> Result<GxtbFixedDensityRecoveredComponentSources> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
@@ -3171,6 +3204,18 @@ impl GxtbModel {
         }
         potential.vdp.assign(&aes_potential.vdp);
         potential.vqp.assign(&aes_potential.vqp);
+
+        if include_dispersion_potential {
+            let ctx = Context::default();
+            let d4 = D4Dispersion::from_gxtb_binary_wired(structure);
+            let mut d4_cache = ContainerCache::new();
+            d4.update(structure, &mut d4_cache)?;
+            let mut d4_atom_potential = Array1::<Real>::zeros(structure.natoms);
+            d4.get_potential_into(&ctx, structure, &mut d4_cache, wfn, &mut d4_atom_potential)?;
+            for (iat, value) in d4_atom_potential.iter().copied().enumerate() {
+                potential.vat[[iat, 0]] += value;
+            }
+        }
 
         let mut exchange =
             self.mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(structure, basis, state)?;
@@ -3230,7 +3275,7 @@ impl GxtbModel {
         )?;
         let integrals = build_integral_bundle_for_structure(basis, structure)?;
         self.fixed_density_component_sources_from_wavefunction_source_state(
-            structure, basis, &integrals, state, &wfn, false, false, false,
+            structure, basis, &integrals, state, &wfn, false, false, false, false,
         )
     }
 
@@ -3245,7 +3290,15 @@ impl GxtbModel {
         let wfn =
             self.fixed_density_wavefunction_from_density(structure, basis, integrals, density)?;
         self.fixed_density_component_sources_from_wavefunction_source_state(
-            structure, basis, integrals, state, &wfn, true, true, true,
+            structure,
+            basis,
+            integrals,
+            state,
+            &wfn,
+            true,
+            gxtb_repulsion_variational_route().includes_scf_current_charge_potential(),
+            true,
+            true,
         )
     }
 
@@ -3298,7 +3351,15 @@ impl GxtbModel {
         wfn.qpat[0].assign(&quadrupoles_fortran);
 
         self.fixed_density_component_sources_from_wavefunction_source_state(
-            structure, basis, integrals, state, &wfn, true, true, true,
+            structure,
+            basis,
+            integrals,
+            state,
+            &wfn,
+            true,
+            gxtb_repulsion_variational_route().includes_scf_current_charge_potential(),
+            true,
+            true,
         )
     }
 
@@ -4385,8 +4446,9 @@ mod tests {
 
         let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference first-order shell TB");
-        let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
-            .expect("reference second-order shell TB");
+        let tb2 =
+            GxtbSecondOrderShellTb::from_gxtb_binary_wired_tables(&structure, &basis, &internal_cn)
+                .expect("reference second-order shell TB");
         let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference third-order shell TB");
         let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)
@@ -4493,8 +4555,9 @@ mod tests {
 
         let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference first-order shell TB");
-        let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
-            .expect("reference second-order shell TB");
+        let tb2 =
+            GxtbSecondOrderShellTb::from_gxtb_binary_wired_tables(&structure, &basis, &internal_cn)
+                .expect("reference second-order shell TB");
         let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference third-order shell TB");
         let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)

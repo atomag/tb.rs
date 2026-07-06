@@ -17,6 +17,7 @@ use crate::properties::{
 };
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
+use crate::scf::guess::reference_electron_count;
 use crate::scf::info::PotentialInfo;
 use crate::solvation::{
     CdsInput, ElectrostaticInput, MethodFamily, ShiftInput, SolvationInput, SolvationModelType,
@@ -94,7 +95,8 @@ impl XtbCalculator {
             .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)?;
         let basis = prepared.h0_basis;
         let h0 = CoreHamiltonian::new_gxtb(structure, &basis)?;
-        let spin_polarization = if structure.num_unpaired > 0 {
+        let target_electrons = reference_electron_count(&h0, &basis, structure);
+        let spin_polarization = if structure.num_unpaired > 0 || target_electrons % 2 == 1 {
             Some(SpinPolarization::new(structure, &basis))
         } else {
             None
@@ -128,7 +130,7 @@ impl XtbCalculator {
     /// This follows the same preparation as `CalculatorBuilder::gxtb`: solve
     /// EEQBC2025, derive the pre-SCF state, evaluate SI Eq. 15 atomic increments
     /// plus SI Sec. 1.6 repulsion, then evaluate the currently binary-wired
-    /// D4S-rev object and any calculator-owned non-SCF interactions.
+    /// D4 object and any calculator-owned non-SCF interactions.
     pub fn compute_gxtb_classical_energy_components(
         &self,
         structure: &Structure,
@@ -655,7 +657,7 @@ impl Calculator for XtbCalculator {
     fn compute_classical_energy(&self, structure: &Structure) -> Result<Real> {
         if matches!(self.method.as_str(), "g-xTB" | "gxtb") {
             // The default g-xTB dispersion object is the recovered binary-wired
-            // D4S-rev path. Evaluate it through the named component route so the
+            // standard D4 path. Evaluate it through the named component route so the
             // active pair/ATM branches remain visible in diagnostics.
             return Ok(self
                 .compute_gxtb_classical_energy_components(structure)?
@@ -910,7 +912,7 @@ mod tests {
             .expect("compute named g-xTB classical components");
         assert!(
             expected_components.dispersion_energy.abs() > 1.0e-12,
-            "g-xTB calculator must use active binary-wired D4S-rev dispersion"
+            "g-xTB calculator must use active binary-wired D4 dispersion"
         );
         let expected_classical = expected_components.total_energy;
         let actual_classical = direct
@@ -948,7 +950,7 @@ mod tests {
     }
 
     #[test]
-    fn test_gxtb_classical_energy_evaluates_d4srev_dispersion_object() {
+    fn test_gxtb_classical_energy_evaluates_binary_dispersion_object() {
         use crate::disp::d4::{
             d4_nonsc_atomwise_energy_call_count_for_tests, reset_d4_nonsc_call_counts_for_tests,
         };
@@ -978,14 +980,14 @@ mod tests {
         let mut dcache = ContainerCache::new();
         calc.dispersion
             .update(&structure, &mut dcache)
-            .expect("update binary-wired D4S-rev dispersion");
+            .expect("update binary-wired D4 dispersion");
         let expected_dispersion = calc
             .dispersion
             .get_engrad_nonsc(&ctx, &structure, &mut dcache)
-            .expect("evaluate binary-wired D4S-rev dispersion");
+            .expect("evaluate binary-wired D4 dispersion");
         assert!(
             expected_dispersion.abs() > 1.0e-12,
-            "recovered binary-wired g-xTB D4S-rev dispersion must be active"
+            "recovered binary-wired g-xTB D4 dispersion must be active"
         );
         reset_d4_nonsc_call_counts_for_tests();
 
@@ -997,12 +999,12 @@ mod tests {
 
         assert!(
             (actual - expected).abs() <= 1.0e-12,
-            "binary-wired g-xTB D4S-rev must contribute nonzero recovered pair/ATM energy: actual={actual:.16e}, expected={expected:.16e}"
+            "binary-wired g-xTB D4 must contribute nonzero recovered ATM energy: actual={actual:.16e}, expected={expected:.16e}"
         );
         assert_eq!(
             d4_nonsc_atomwise_energy_call_count_for_tests(),
             1,
-            "g-xTB classical energy must evaluate its active binary-wired D4S-rev object"
+            "g-xTB classical energy must evaluate its active binary-wired D4 object"
         );
     }
 
@@ -1038,7 +1040,7 @@ mod tests {
         assert!((components.repulsion_energy - prepared.repulsion_energy).abs() < 1.0e-12);
         assert!(
             components.dispersion_energy.abs() > 1.0e-12,
-            "binary-wired D4S-rev dispersion subtotal must be active"
+            "binary-wired D4 dispersion subtotal must be active"
         );
         assert_eq!(components.interaction_energy, 0.0);
         assert!(
@@ -1073,7 +1075,7 @@ mod tests {
             .expect("prepare finite g-xTB components");
         assert!(
             components.repulsion_energy.abs() > 1.0e-8,
-            "test must exercise a non-zero diagnostic pre-SCF repulsion component"
+            "test must exercise a non-zero pre-SCF repulsion component"
         );
         let calc = XtbCalculator::gxtb(&structure)
             .expect("build finite g-xTB calculator")
@@ -1083,9 +1085,11 @@ mod tests {
             .expect("compute named g-xTB classical components");
         assert!(
             summary.dispersion_energy.abs() > 1.0e-12,
-            "single-point pre-SCF classical energy must include active binary-wired D4S-rev dispersion"
+            "single-point pre-SCF classical energy must include active binary-wired D4 dispersion"
         );
-        let expected_classical = components.atomic_increment_energy + summary.dispersion_energy;
+        let expected_classical = components.atomic_increment_energy
+            + components.repulsion_energy
+            + summary.dispersion_energy;
 
         let result = calc
             .single_point(&structure, None)
@@ -1096,12 +1100,12 @@ mod tests {
         assert!(result.scf_energy.is_finite());
         assert!(
             (result.classical_energy - expected_classical).abs() <= 1.0e-12,
-            "g-xTB single-point classical energy must use prepared increment plus active D4S-rev without double-counting diagnostic pre-SCF repulsion"
+            "g-xTB single-point classical energy must use prepared increment, recovered pre-SCF repulsion, and active binary-wired dispersion"
         );
     }
 
     #[test]
-    fn test_gxtb_single_point_prescf_repulsion_scalar_gate_is_explicit() {
+    fn test_gxtb_single_point_legacy_repulsion_route_override_is_explicit() {
         use crate::xtb::singlepoint::set_gxtb_prescf_repulsion_scalar_for_tests;
 
         let structure = Structure::new(
@@ -1126,23 +1130,23 @@ mod tests {
         );
 
         set_gxtb_prescf_repulsion_scalar_for_tests(Some(false));
-        let default_result = calc
+        let potential_only_result = calc
             .single_point(&structure, None)
-            .expect("default finite g-xTB singlepoint should run");
+            .expect("legacy potential-only g-xTB singlepoint should run");
 
         set_gxtb_prescf_repulsion_scalar_for_tests(Some(true));
-        let gated_result = calc
+        let route_a_result = calc
             .single_point(&structure, None)
-            .expect("gated finite g-xTB singlepoint should run");
+            .expect("Route A finite g-xTB singlepoint should run");
         set_gxtb_prescf_repulsion_scalar_for_tests(None);
 
         assert!(
-            (gated_result.classical_energy
-                - default_result.classical_energy
+            (route_a_result.classical_energy
+                - potential_only_result.classical_energy
                 - components.repulsion_energy)
                 .abs()
                 <= 1.0e-12,
-            "explicit g-xTB repulsion scalar gate must add exactly the pre-SCF repulsion component"
+            "explicit g-xTB repulsion route override must add exactly the pre-SCF repulsion component"
         );
     }
 

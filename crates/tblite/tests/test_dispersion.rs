@@ -8,7 +8,9 @@ use tblite::container::ContainerCache;
 use tblite::context::Context;
 use tblite::disp::d4::{
     gxtb_d4srev_inactive_terms, gxtb_d4srev_runtime_terms, D4Dispersion, D4DispersionModel,
-    GXTB_D4SREV_A1, GXTB_D4SREV_A2, GXTB_D4SREV_BINARY_PAIR_SCALE,
+    GXTB_BINARY_D4_A1, GXTB_BINARY_D4_A2, GXTB_BINARY_D4_ALP, GXTB_BINARY_D4_CUTOFF_CN,
+    GXTB_BINARY_D4_CUTOFF_DISP2, GXTB_BINARY_D4_CUTOFF_DISP3, GXTB_BINARY_D4_S6, GXTB_BINARY_D4_S8,
+    GXTB_BINARY_D4_S9, GXTB_D4SREV_A1, GXTB_D4SREV_A2, GXTB_D4SREV_BINARY_PAIR_SCALE,
     GXTB_D4SREV_BINARY_THREE_BODY_SCALE, GXTB_D4SREV_S6, GXTB_D4SREV_S8, GXTB_D4SREV_S9,
 };
 use tblite::disp::r#type::DispersionType;
@@ -138,47 +140,32 @@ fn test_gxtb_d4srev_constructor_uses_decompiled_global_parameters() {
 }
 
 #[test]
-fn test_gxtb_binary_wired_d4srev_constructor_activates_recovered_terms() {
+fn test_gxtb_binary_wired_constructor_uses_recovered_standard_d4_parameters() {
     let mol = new_structure(&["H", "O"], &[[0.0, 0.0, 0.0], [1.8, 0.0, 0.0]]);
-    let d4srev = D4Dispersion::from_gxtb_binary_wired(&mol);
+    let d4 = D4Dispersion::from_gxtb_binary_wired(&mol);
 
-    assert_eq!(GXTB_D4SREV_BINARY_PAIR_SCALE, 1.0);
-    assert_eq!(GXTB_D4SREV_BINARY_THREE_BODY_SCALE, 1.0);
-    assert_eq!(
-        d4srev.params().s6,
-        GXTB_D4SREV_BINARY_PAIR_SCALE * GXTB_D4SREV_S6
-    );
-    assert_eq!(
-        d4srev.params().s8,
-        GXTB_D4SREV_BINARY_PAIR_SCALE * GXTB_D4SREV_S8
-    );
-    assert_eq!(
-        d4srev.param.s6,
-        GXTB_D4SREV_BINARY_PAIR_SCALE * GXTB_D4SREV_S6
-    );
-    assert_eq!(
-        d4srev.param.s8,
-        GXTB_D4SREV_BINARY_PAIR_SCALE * GXTB_D4SREV_S8
-    );
-    assert_eq!(
-        d4srev.param.s9,
-        GXTB_D4SREV_BINARY_THREE_BODY_SCALE * GXTB_D4SREV_S9
-    );
-    assert_eq!(d4srev.param.a1, GXTB_D4SREV_A1);
-    assert_eq!(d4srev.param.a2, GXTB_D4SREV_A2);
+    assert_eq!(d4.params().s6, GXTB_BINARY_D4_S6);
+    assert_eq!(d4.params().s8, GXTB_BINARY_D4_S8);
+    assert_eq!(d4.param.s6, GXTB_BINARY_D4_S6);
+    assert_eq!(d4.param.s8, GXTB_BINARY_D4_S8);
+    assert_eq!(d4.param.s9, GXTB_BINARY_D4_S9);
+    assert_eq!(d4.param.a1, GXTB_BINARY_D4_A1);
+    assert_eq!(d4.param.a2, GXTB_BINARY_D4_A2);
+    assert_eq!(d4.param.alp, GXTB_BINARY_D4_ALP);
+    assert_eq!(d4.cutoff.cn, GXTB_BINARY_D4_CUTOFF_CN);
+    assert_eq!(d4.cutoff.disp2, GXTB_BINARY_D4_CUTOFF_DISP2);
+    assert_eq!(d4.cutoff.disp3, GXTB_BINARY_D4_CUTOFF_DISP3);
 
-    match &d4srev.model {
-        D4DispersionModel::D4SRev(model) => {
-            assert_eq!(model.ncoup, mol.natoms);
-            assert_eq!(model.unique_vec, vec![1, 8]);
-            assert_eq!(model.ref_count, vec![2, 4]);
+    match &d4.model {
+        D4DispersionModel::D4(model) => {
+            assert_eq!(model.ref_count.len(), mol.natoms);
         }
-        other => panic!("expected binary-wired g-xTB D4S-rev model, got {other:?}"),
+        other => panic!("expected binary-wired g-xTB standard D4 model, got {other:?}"),
     }
 }
 
 #[test]
-fn test_gxtb_d4srev_runtime_terms_expose_active_eq_161_branches() {
+fn test_gxtb_d4srev_runtime_terms_expose_paper_eq_161_branches() {
     let runtime_terms = gxtb_d4srev_runtime_terms();
 
     assert_eq!(runtime_terms.len(), 2);
@@ -186,19 +173,19 @@ fn test_gxtb_d4srev_runtime_terms_expose_active_eq_161_branches() {
     assert_eq!(runtime_terms[0].equation, "g-xTB SI Eq. 161");
     assert_eq!(runtime_terms[0].scale, GXTB_D4SREV_BINARY_PAIR_SCALE);
     assert!(
-        runtime_terms[0].reason.contains("nonzero"),
-        "D4S-rev pair reason should identify recovered nonzero binary wiring"
+        runtime_terms[0].reason.contains("paper D4S-rev"),
+        "D4S-rev pair reason should identify the paper constructor path"
     );
     assert_eq!(runtime_terms[1].name, "d4srev_eq161_atm");
     assert_eq!(runtime_terms[1].equation, "g-xTB SI Eq. 161");
     assert_eq!(runtime_terms[1].scale, GXTB_D4SREV_BINARY_THREE_BODY_SCALE);
     assert!(
-        runtime_terms[1].reason.contains("nonzero"),
-        "D4S-rev ATM reason should identify recovered nonzero binary wiring"
+        runtime_terms[1].reason.contains("paper D4S-rev"),
+        "D4S-rev ATM reason should identify the paper constructor path"
     );
     assert!(
         gxtb_d4srev_inactive_terms().is_empty(),
-        "recovered binary-wired D4S-rev pair/ATM branches must no longer be reported inactive"
+        "paper D4S-rev pair/ATM branches must not be reported inactive"
     );
 }
 
