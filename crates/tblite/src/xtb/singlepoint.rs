@@ -1023,7 +1023,7 @@ fn run_scf(
         coulomb_model.enable_periodic(mol, 1.0e-6)?;
     }
 
-    // g-xTB runtime preparation installs the binary-wired D4S-rev object and
+    // g-xTB runtime preparation installs the binary-wired D4 object and
     // initializes its cache. Passing the calculator's legacy dispersion slot
     // would bypass that prepared cache.
     let (scf_dispersion, scf_dispersion_cache) = if xtb_calc.h0.is_gxtb() {
@@ -1523,11 +1523,10 @@ fn prepare_classical_prescf(
                 })?
                 .clone();
             let atomic_increment_energy = components.atomic_increment_energy;
-            // Charge-dependent SI Sec. 1.6 repulsion is still unresolved at the
-            // final single-point scalar boundary. Keep the pre-SCF EEQBC
-            // repulsion component available for diagnostics and parity
-            // experiments, but exclude it by default to avoid double-counting
-            // against the current SCF charge-state path.
+            // Charge-dependent SI Sec. 1.6 repulsion is a zeroth-order
+            // semi-classical object. The recovered production route evaluates
+            // it from the EEQBC pre-SCF charges and keeps the current-SCF-charge
+            // potential route available only as an explicit diagnostic.
             let repulsion_route = gxtb_repulsion_variational_route();
             let include_repulsion_scalar = gxtb_include_prescf_repulsion_scalar();
             let mut total_energies = components.atomic_increment_energies.clone();
@@ -4453,10 +4452,10 @@ mod runtime_guard_tests {
         assert!(gxtb_model_cache.is_some());
         assert!(dense_exchange.is_some());
         assert!(
-            gxtb_dispersion.is_none(),
-            "binary-parity SCF prep keeps g-xTB D4S-rev out of the default dispersion hook"
+            gxtb_dispersion.is_some(),
+            "recovered binary D4 dispersion should be installed in the default g-xTB SCF hook"
         );
-        assert!(gxtb_dispersion_cache.is_none());
+        assert!(gxtb_dispersion_cache.is_some());
     }
 
     #[test]
@@ -4606,7 +4605,7 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    fn test_gxtb_classical_prescf_uses_prepared_atomic_increment_without_repulsion_double_count() {
+    fn test_gxtb_classical_prescf_includes_recovered_prescf_repulsion_by_default() {
         use crate::container::InteractionList;
         use crate::coulomb::effective::EffectiveCoulomb;
         use crate::disp::d4::D4Dispersion;
@@ -4654,17 +4653,21 @@ mod runtime_guard_tests {
         let mut dcache = crate::container::ContainerCache::new();
         calc.dispersion
             .update(&structure, &mut dcache)
-            .expect("update binary-wired D4S-rev dispersion");
+            .expect("update binary-wired D4 dispersion");
         let dispersion_energies = calc
             .dispersion
             .get_engrad_nonsc_energies(&ctx, &structure, &mut dcache)
-            .expect("evaluate binary-wired D4S-rev atomwise energies");
+            .expect("evaluate binary-wired D4 atomwise energies");
         assert!(
             dispersion_energies.sum().abs() > 1.0e-12,
-            "test must exercise active binary-wired D4S-rev dispersion"
+            "test must exercise active binary-wired D4 dispersion"
         );
-        let expected_classical = components.atomic_increment_energy + dispersion_energies.sum();
-        let expected_atomwise = &components.atomic_increment_energies + &dispersion_energies;
+        let expected_classical = components.atomic_increment_energy
+            + components.repulsion_energy
+            + dispersion_energies.sum();
+        let expected_atomwise = components.atomic_increment_energies.clone()
+            + &components.repulsion_energies
+            + &dispersion_energies;
         let mut runtime = build_singlepoint_runtime(
             &structure,
             &calc,
@@ -4678,7 +4681,7 @@ mod runtime_guard_tests {
 
         assert!(
             (actual_classical - expected_classical).abs() <= 1.0e-12,
-            "g-xTB classical pre-SCF energy must not double-count charge-dependent repulsion after the SCF wfn%qat repulsion hook: actual={actual_classical:.16e}, expected={expected_classical:.16e}"
+            "g-xTB classical pre-SCF energy must include the recovered EEQBC-charge-dependent repulsion scalar by default: actual={actual_classical:.16e}, expected={expected_classical:.16e}"
         );
         let cached_classical = runtime
             .classical_prescf
@@ -4835,15 +4838,14 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    fn test_gxtb_component_toggle_relaxed_gradient_audit_uses_actual_state_without_default_promotion(
-    ) {
+    fn test_gxtb_component_toggle_relaxed_gradient_audit_uses_actual_state_with_route_a_default() {
         let old_experimental_gradient = std::env::var_os("TB_GXTB_EXPERIMENTAL_GRADIENT");
         let old_components = std::env::var_os(GXTB_GRADIENT_COMPONENTS_ENV);
         crate::repulsion::gxtb::set_gxtb_repulsion_variational_route_for_tests(None);
         assert_eq!(
             gxtb_repulsion_variational_route(),
-            crate::repulsion::gxtb::GxtbRepulsionVariationalRoute::PotentialOnly,
-            "the default route must stay conservative until a full relaxed-gradient audit is complete"
+            crate::repulsion::gxtb::GxtbRepulsionVariationalRoute::EeqbcPreScf,
+            "the recovered g-xTB default route must use the EEQBC pre-SCF repulsion scalar"
         );
 
         let structure = Structure::new(

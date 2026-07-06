@@ -162,8 +162,14 @@ pub fn set_gxtb_repulsion_variational_route_for_tests(
 /// Select the recovered g-xTB repulsion route.
 ///
 /// `TB_GXTB_REPULSION_ROUTE` accepts `off`, `potential-only`, `A`/`eeqbc`,
-/// and `B`/`scf`. The older `TB_GXTB_INCLUDE_REPULSION_SCALAR=1` switch maps
-/// to Route A when no explicit route is set.
+/// and `B`/`scf`. In the absence of an explicit override the recovered
+/// paper/binary-compatible Route A surface is active: the scalar is evaluated
+/// once from the EEQBC pre-SCF charges and no current-SCF-charge repulsion
+/// potential is added.
+///
+/// The older `TB_GXTB_INCLUDE_REPULSION_SCALAR` switch remains as a
+/// compatibility override: truthy values select Route A and falsey values select
+/// the historical diagnostic potential-only route.
 pub fn gxtb_repulsion_variational_route() -> GxtbRepulsionVariationalRoute {
     #[cfg(test)]
     {
@@ -176,19 +182,18 @@ pub fn gxtb_repulsion_variational_route() -> GxtbRepulsionVariationalRoute {
         return GxtbRepulsionVariationalRoute::from_explicit_env_token(&value);
     }
 
-    if std::env::var("TB_GXTB_INCLUDE_REPULSION_SCALAR")
-        .map(|value| {
-            matches!(
-                value.as_str(),
-                "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"
-            )
-        })
-        .unwrap_or(false)
-    {
-        return GxtbRepulsionVariationalRoute::EeqbcPreScf;
+    if let Ok(value) = std::env::var("TB_GXTB_INCLUDE_REPULSION_SCALAR") {
+        return if matches!(
+            value.as_str(),
+            "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"
+        ) {
+            GxtbRepulsionVariationalRoute::EeqbcPreScf
+        } else {
+            GxtbRepulsionVariationalRoute::PotentialOnly
+        };
     }
 
-    GxtbRepulsionVariationalRoute::PotentialOnly
+    GxtbRepulsionVariationalRoute::EeqbcPreScf
 }
 
 /// Element-wise charge dependence for the g-xTB repulsion effective charge.

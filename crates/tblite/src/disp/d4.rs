@@ -50,41 +50,42 @@ pub use dftd4::model::{
     dzeta, weight_cn, zeta, D4Model, D4QMod, D4SModel, DispersionModel, GxtbD4SRevModel,
 };
 
-/// g-xTB DFT-revD4 C6 scale, SI Sec. 1.17 Eq. 161.
-///
-/// Source-backed by the x64 `tblite_xtb_gxtb_mp_add_dispersion_` call to
-/// `tblite_disp_d4_mp_new_d4srev_dispersion_`.
+/// g-xTB paper DFT-revD4 C6 scale, SI Sec. 1.17 Eq. 161.
 pub const GXTB_D4SREV_S6: Real = 1.0;
-/// g-xTB DFT-revD4 C8 scale, SI Sec. 1.17 Eq. 161.
-///
-/// The closed x64 build also forwards a `0.0` through a legacy rational
-/// parameter slot before this fitted revD4 value. The Rust implementation
-/// evaluates the explicit Eq. 161 `s8` term directly, so this is the C8
-/// multiplier used by `D4Dispersion::from_gxtb`.
+/// g-xTB paper DFT-revD4 C8 scale, SI Sec. 1.17 Eq. 161.
 pub const GXTB_D4SREV_S8: Real = 8.530_249_686_8;
-/// g-xTB DFT-revD4 BJ damping parameter, SI Sec. 1.17 Eq. 170.
+/// g-xTB paper DFT-revD4 BJ damping parameter, SI Sec. 1.17 Eq. 170.
 pub const GXTB_D4SREV_A1: Real = 0.539_521_924_2;
-/// g-xTB DFT-revD4 has no `a2` shift in SI Sec. 1.17 Eq. 170.
+/// g-xTB paper DFT-revD4 has no `a2` shift in SI Sec. 1.17 Eq. 170.
 pub const GXTB_D4SREV_A2: Real = 0.0;
-/// g-xTB DFT-revD4 ATM scale, SI Sec. 1.17 Eq. 161.
-///
-/// If a future binary-state parity gate proves the released executable disables
-/// the ATM path for a specific mode, call `new_d4srev_dispersion` with `s9 = 0`
-/// at that call site. Keep the equation-level parameter nonzero here.
+/// g-xTB paper DFT-revD4 ATM scale, SI Sec. 1.17 Eq. 161.
 pub const GXTB_D4SREV_S9: Real = 1.826_410_691;
-/// Current released-binary wiring scale for the SI Eq. 161 two-body term.
-///
-/// The closed x64 `tblite_xtb_gxtb_mp_add_dispersion_` call forwards nonzero
-/// Eq. 161 pair constants into `tblite_disp_d4_mp_new_d4srev_dispersion_`, so
-/// binary-wired Rust must keep the two-body contribution active.
+
+/// Released x64 g-xTB binary-wired dispersion object: standard D4 `s6`.
+pub const GXTB_BINARY_D4_S6: Real = 1.0;
+/// Released x64 g-xTB binary-wired dispersion object: standard D4 `s8`.
+pub const GXTB_BINARY_D4_S8: Real = 0.304_294_728_0;
+/// Released x64 g-xTB binary-wired dispersion object: BJ `a1`.
+pub const GXTB_BINARY_D4_A1: Real = 1.215_462_729_2;
+/// Released x64 g-xTB binary-wired dispersion object: BJ `a2`.
+pub const GXTB_BINARY_D4_A2: Real = 0.0;
+/// Released x64 g-xTB binary-wired dispersion object: ATM scale `s9`.
+pub const GXTB_BINARY_D4_S9: Real = 1.75;
+/// Released x64 g-xTB binary-wired dispersion object: damping exponent.
+pub const GXTB_BINARY_D4_ALP: Real = 16.0;
+/// Released x64 g-xTB binary-wired dispersion object: CN cutoff.
+pub const GXTB_BINARY_D4_CUTOFF_CN: Real = 30.0;
+/// Released x64 g-xTB binary-wired dispersion object: two-body cutoff.
+pub const GXTB_BINARY_D4_CUTOFF_DISP2: Real = 60.0;
+/// Released x64 g-xTB binary-wired dispersion object: three-body cutoff.
+pub const GXTB_BINARY_D4_CUTOFF_DISP3: Real = 20.0;
+
+/// Legacy D4S-rev scale retained for paper-constructor diagnostics.
 pub const GXTB_D4SREV_BINARY_PAIR_SCALE: Real = 1.0;
-/// Current released-binary wiring scale for the SI Eq. 161 ATM term.
-///
-/// The same constructor call forwards a nonzero `s9`, hence the executable path
-/// activates the three-body ATM branch as well.
+/// Legacy D4S-rev scale retained for paper-constructor diagnostics.
 pub const GXTB_D4SREV_BINARY_THREE_BODY_SCALE: Real = 1.0;
 
-/// Runtime-visible g-xTB D4S-rev term and its executable-parity scale.
+/// Runtime-visible g-xTB D4S-rev paper term and scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbD4SRevRuntimeTerm {
     pub name: &'static str,
@@ -102,26 +103,22 @@ const GXTB_D4SREV_RUNTIME_TERMS: [GxtbD4SRevRuntimeTerm; 2] = [
         name: "d4srev_eq161_two_body",
         equation: "g-xTB SI Eq. 161",
         scale: GXTB_D4SREV_BINARY_PAIR_SCALE,
-        reason: "The released g-xTB executable forwards nonzero D4S-rev pair parameters; from_gxtb_binary_wired therefore keeps the pair contribution active for binary parity.",
+        reason: "The paper D4S-rev constructor keeps the two-body Eq. 161 contribution active; the released-binary parity path is represented by the separate standard-D4 constructor.",
     },
     GxtbD4SRevRuntimeTerm {
         name: "d4srev_eq161_atm",
         equation: "g-xTB SI Eq. 161",
         scale: GXTB_D4SREV_BINARY_THREE_BODY_SCALE,
-        reason: "The released g-xTB executable forwards a nonzero D4S-rev ATM scale; from_gxtb_binary_wired therefore keeps the ATM contribution active for binary parity.",
+        reason: "The paper D4S-rev constructor keeps the ATM Eq. 161 contribution active; the released-binary parity path is represented by the separate standard-D4 constructor.",
     },
 ];
 
-/// D4S-rev paper terms that are active in the recovered binary-wired path.
+/// D4S-rev paper terms that are active in the equation-level constructor.
 pub fn gxtb_d4srev_runtime_terms() -> &'static [GxtbD4SRevRuntimeTerm] {
     &GXTB_D4SREV_RUNTIME_TERMS
 }
 
-/// D4S-rev paper terms that remain zero-scaled in binary mode.
-///
-/// The recovered binary-wired D4S-rev path has no inactive Eq. 161 pair/ATM
-/// branch left. This function is retained so older diagnostics do not imply a
-/// missing contribution by failing to compile.
+/// D4S-rev paper terms that remain zero-scaled in the equation-level constructor.
 pub fn gxtb_d4srev_inactive_terms() -> &'static [GxtbD4SRevInactiveTerm] {
     &[]
 }
@@ -682,13 +679,12 @@ impl D4Dispersion {
         Self::new(D4Parameters::GFN1_XTB, structure, None)
     }
 
-    /// Create DFT-revD4 dispersion for the g-xTB Hamiltonian.
+    /// Create the equation-level DFT-revD4 dispersion object for the g-xTB paper
+    /// Hamiltonian.
     ///
-    /// Uses the SI Sec. 1.17 Eq. 161/Eq. 170 global parameters recovered from
-    /// the x64 g-xTB `add_dispersion` call site. The lower-level
-    /// `new_d4srev_dispersion` constructor stays available for explicit
-    /// zero-scaling when a parity mode needs to keep an implemented paper term
-    /// disabled by multiplying its scale by zero.
+    /// Keep this constructor separate from `from_gxtb_binary_wired`: reverse
+    /// engineering of the released executable shows that the binary wires a
+    /// standard D4 model, whereas the paper derivation uses DFT-revD4.
     pub fn from_gxtb(structure: &Structure) -> Self {
         Self::new_d4srev_dispersion(
             structure,
@@ -699,20 +695,33 @@ impl D4Dispersion {
         )
     }
 
-    /// Create DFT-revD4 dispersion for the currently observed g-xTB binary path.
+    /// Create the dispersion object used by the released x64 g-xTB executable.
     ///
-    /// This constructor is intentionally separate from `from_gxtb` so binary
-    /// call-site recovery can adjust executable-parity scales without changing
-    /// the equation-level paper constructor. The recovered released executable
-    /// forwards nonzero pair and ATM constants, so the scale constants are one.
+    /// Binary recovery shows the SCF setup calls `new_d4_dispersion`, not the
+    /// D4S-rev constructor. The fitted parameters are read from the executable's
+    /// global parameter table and rodata arguments at the constructor call site.
     pub fn from_gxtb_binary_wired(structure: &Structure) -> Self {
-        Self::new_d4srev_dispersion(
-            structure,
-            GXTB_D4SREV_BINARY_PAIR_SCALE * GXTB_D4SREV_S6,
-            GXTB_D4SREV_BINARY_PAIR_SCALE * GXTB_D4SREV_S8,
-            GXTB_D4SREV_A1,
-            GXTB_D4SREV_BINARY_THREE_BODY_SCALE * GXTB_D4SREV_S9,
-        )
+        let model = D4Model::new(structure, Some(D4QMod::Gfn2));
+        let param = RationalDampingParameters {
+            s6: GXTB_BINARY_D4_S6,
+            s8: GXTB_BINARY_D4_S8,
+            s9: GXTB_BINARY_D4_S9,
+            a1: GXTB_BINARY_D4_A1,
+            a2: GXTB_BINARY_D4_A2,
+            alp: GXTB_BINARY_D4_ALP,
+        };
+        let cutoff = RealspaceCutoff {
+            cn: GXTB_BINARY_D4_CUTOFF_CN,
+            disp2: GXTB_BINARY_D4_CUTOFF_DISP2,
+            disp3: GXTB_BINARY_D4_CUTOFF_DISP3,
+        };
+
+        Self {
+            params: D4Parameters::new(GXTB_BINARY_D4_S6, GXTB_BINARY_D4_S8, param),
+            model: D4DispersionModel::D4(model),
+            param,
+            cutoff,
+        }
     }
 
     //========================================================================
@@ -3981,11 +3990,64 @@ mod tests {
     }
 
     #[test]
+    fn test_gxtb_binary_wired_standard_d4_matches_closed_binary_q_zero_diatomics() {
+        use crate::wavefunction::Wavefunction;
+
+        const ANGSTROM_TO_BOHR: Real = 1.889_726_124_620_440_4;
+
+        let cases = [
+            (
+                Element::Argon,
+                4.0 * ANGSTROM_TO_BOHR,
+                -2.334_644_668_998_447_3e-4,
+            ),
+            (
+                Element::Neon,
+                3.0 * ANGSTROM_TO_BOHR,
+                -1.673_178_885_944_706e-4,
+            ),
+        ];
+
+        let ctx = Context::default();
+        for (element, distance, expected) in cases {
+            let structure = Structure::new(
+                vec![element, element],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(distance, 0.0, 0.0)],
+            )
+            .unwrap();
+            let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
+
+            assert!(matches!(&d4.model, D4DispersionModel::D4(_)));
+            assert_eq!(d4.param.s6, GXTB_BINARY_D4_S6);
+            assert_eq!(d4.param.s8, GXTB_BINARY_D4_S8);
+            assert_eq!(d4.param.s9, GXTB_BINARY_D4_S9);
+            assert_eq!(d4.param.a1, GXTB_BINARY_D4_A1);
+            assert_eq!(d4.param.a2, GXTB_BINARY_D4_A2);
+            assert_eq!(d4.param.alp, GXTB_BINARY_D4_ALP);
+            assert_eq!(d4.cutoff.cn, GXTB_BINARY_D4_CUTOFF_CN);
+            assert_eq!(d4.cutoff.disp2, GXTB_BINARY_D4_CUTOFF_DISP2);
+            assert_eq!(d4.cutoff.disp3, GXTB_BINARY_D4_CUTOFF_DISP3);
+
+            let mut wfn = Wavefunction::default();
+            wfn.qat = vec![Array1::from_vec(vec![0.0, 0.0])];
+            let mut cache = ContainerCache::new();
+            d4.update_with_cache(&structure, &mut cache).unwrap();
+            let energy = d4.get_energy(&ctx, &structure, &mut cache, &wfn).unwrap()
+                + d4.get_engrad_nonsc(&ctx, &structure, &mut cache).unwrap();
+
+            assert!(
+                (energy - expected).abs() < 1.0e-14,
+                "binary-wired standard D4 energy mismatch for {element:?}: got {energy:.16e}, expected {expected:.16e}"
+            );
+        }
+    }
+
+    #[test]
     fn test_gxtb_d4srev_source_reassembles_pair_potential_and_atm() {
         use crate::wavefunction::Wavefunction;
 
         let structure = charged_oxide_fragment_structure();
-        let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
+        let d4 = D4Dispersion::from_gxtb(&structure);
         let q = Array1::from_vec(vec![0.72, -0.43, -0.36, 0.05, 0.02]);
 
         let mut source_cache = ContainerCache::new();
@@ -4052,7 +4114,7 @@ mod tests {
     #[test]
     fn test_gxtb_d4srev_potential_is_charge_derivative_of_two_body_energy() {
         let structure = charged_oxide_fragment_structure();
-        let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
+        let d4 = D4Dispersion::from_gxtb(&structure);
         let q = Array1::from_vec(vec![0.62, -0.39, -0.32, 0.07, 0.02]);
 
         let mut cache = ContainerCache::new();
@@ -4090,7 +4152,7 @@ mod tests {
     #[test]
     fn test_gxtb_d4srev_atm_is_charge_independent_but_pair_path_is_not() {
         let structure = charged_oxide_fragment_structure();
-        let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
+        let d4 = D4Dispersion::from_gxtb(&structure);
         let q1 = Array1::from_vec(vec![0.55, -0.31, -0.27, 0.02, 0.01]);
         let q2 = Array1::from_vec(vec![0.20, -0.08, -0.05, -0.02, -0.05]);
 
@@ -4128,13 +4190,13 @@ mod tests {
 
         let q = Array1::from_vec(vec![0.62, 0.44, 0.51, -0.40, -0.31, -0.46, -0.40]);
 
-        let d4_pbc = D4Dispersion::from_gxtb_binary_wired(&pbc);
+        let d4_pbc = D4Dispersion::from_gxtb(&pbc);
         let mut pbc_cache = ContainerCache::new();
         let pbc_state = d4_pbc
             .d4srev_source_state_from_charge(&pbc, &mut pbc_cache, &q)
             .unwrap();
 
-        let d4_central = D4Dispersion::from_gxtb_binary_wired(&central);
+        let d4_central = D4Dispersion::from_gxtb(&central);
         let mut central_cache = ContainerCache::new();
         let central_state = d4_central
             .d4srev_source_state_from_charge(&central, &mut central_cache, &q)

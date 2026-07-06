@@ -131,7 +131,7 @@ pub struct GxtbShellTbEnergy {
     pub second_order: Real,
     /// SI Eq. 129 third-order two-body shell interaction.
     pub third_order: Real,
-    /// SI Eq. 140 fourth-order onsite atom interaction.
+    /// Closed-binary shell-resolved fourth-order onsite interaction.
     pub fourth_order: Real,
     /// Sum of all active shell/atom TB terms.
     pub total: Real,
@@ -320,24 +320,24 @@ pub fn gxtb_one_center_local_shell_scalar_residual_atom(
     let value = match atomic_number {
         1 => gxtb_local_scalar_residual_polynomial(
             atom_charge,
-            2.213_528_408_094_845_4e-3,
-            1.162_323_582_931_805_3e-2,
-            -1.287_731_848_905_233_3e-1,
+            2.504_050_090_315_594e-3,
+            2.123_026_819_730_428_6e-3,
+            -1.021_424_083_693_523_4e-1,
         ),
         6 => gxtb_local_scalar_residual_polynomial(
             atom_charge,
-            -6.047_432_044_863_892e-3,
-            -2.870_515_752_675_734_5e-2,
+            -5.979_479_743_793_922_5e-3,
+            -2.721_610_835_735_091_2e-2,
             0.0,
         ),
         8 => gxtb_local_scalar_residual_polynomial(
             atom_charge,
-            1.148_879_637_728_125_7e-1,
-            8.481_189_107_061_443e-1,
-            1.510_405_546_034_287,
+            -7.581_224_100_142_593e-1,
+            -6.955_592_365_076_606,
+            -1.493_493_737_504_265_6e1,
         ),
-        11 => -1.618_488_421_668_138_3e-3,
-        17 => -1.762_819_128_164_266_5e-2,
+        11 => -2.506_243_610_059_838_6e-3,
+        17 => -2.020_497_021_720_808_4e-2,
         _ => 0.0,
     };
     Some(value)
@@ -354,39 +354,39 @@ pub fn gxtb_one_center_local_shell_scalar_residual_shell(
     let value = match (atomic_number, local_shell) {
         (1, 0) => gxtb_local_scalar_residual_polynomial(
             shell_charge,
-            -5.160_160_721_348_701e-4,
-            2.051_336_015_302_068e-2,
-            -4.795_324_019_725_987e-2,
+            -3.283_534_957_230_528e-3,
+            6.298_903_896_379_092e-3,
+            -1.806_527_867_331_357_3e-1,
         ),
         (6, 0) => gxtb_local_scalar_residual_polynomial(
             shell_charge,
-            2.957_571_000_304_005_3e-4,
-            6.738_537_902_088_604_5e-3,
+            1.727_096_325_179_716_7e-3,
+            -2.342_426_378_885_110_7e-1,
             0.0,
         ),
         (6, 1) => gxtb_local_scalar_residual_polynomial(
             shell_charge,
-            1.082_904_906_859_116_8e-4,
-            1.492_160_337_557_954e-3,
+            1.253_804_733_074_449_1e-3,
+            -8.610_656_131_899_092e-2,
             0.0,
         ),
         (8, 0) => gxtb_local_scalar_residual_polynomial(
             shell_charge,
-            -8.564_600_109_782_319e-3,
-            -2.900_212_976_952_445e-1,
-            -1.973_042_797_093_306_2,
+            1.241_533_064_951_506_8,
+            3.937_758_884_942_25e1,
+            2.988_955_133_362_468_4e2,
         ),
         (8, 1) => gxtb_local_scalar_residual_polynomial(
             shell_charge,
-            -1.142_169_715_771_375_3e-2,
-            -1.455_451_820_553_192_7e-1,
-            -4.237_491_023_891_877e-1,
+            9.566_031_352_417_682e-1,
+            1.168_947_277_937_109_8e1,
+            3.432_805_059_191_033e1,
         ),
-        (11, 0) => 1.126_692_390_855_527_1e-4,
-        (11, 1) => 1.270_366_708_960_302e-4,
-        (17, 0) => 1.880_639_825_736_774e-3,
-        (17, 1) => 2.508_749_413_036_526e-3,
-        (17, 2) => 7.697_131_680_784_453e-4,
+        (11, 0) => -2.791_548_629_702_530_3e-2,
+        (11, 1) => -2.839_087_606_116_480_5e-2,
+        (17, 0) => 3.735_377_853_850_163_6e-2,
+        (17, 1) => 3.703_916_102_564_963_6e-2,
+        (17, 2) => 3.542_828_325_018_726_5e-2,
         _ => 0.0,
     };
     Some(value)
@@ -396,9 +396,9 @@ pub fn gxtb_one_center_local_shell_scalar_residual_shell(
 ///
 /// This is the first SCF-facing layer above the table-backed TB models: TB1
 /// contributes SI Eqs. 83/86/89 scalar atom/shell potentials, TB2 reuses the
-/// existing shell Coulomb cache to contract shell Mulliken charges with the SI
-/// Eq. 102 kernel, TB3 adds the SI Eq. 138 atom potential at the recovered
-/// binary source boundary, and TB4 adds the shell-resolved onsite potential.
+/// existing shell Coulomb cache with the closed-binary effective Coulomb mode,
+/// TB3 adds the SI Eq. 138 atom potential at the recovered binary source
+/// boundary, and TB4 adds the shell-resolved onsite potential.
 pub struct GxtbShellTbRuntime {
     first_order: GxtbFirstOrderShellTb,
     second_order: GxtbSecondOrderShellTb,
@@ -433,7 +433,7 @@ impl GxtbShellTbRuntime {
             basis,
             coordination_numbers,
             translations,
-            GxtbTb2KernelMode::PaperScreened,
+            GxtbTb2KernelMode::BinaryEffectiveCoulomb,
         )
     }
 
@@ -1269,6 +1269,52 @@ impl GxtbFirstOrderShellTb {
         Ok(shell_charges.dot(&offsite_potential))
     }
 
+    /// Evaluate the complete finite first-order shell-resolved TB energy from a
+    /// shell interaction kernel.
+    ///
+    /// This is the scalar counterpart of [`Self::fock_contribution_from_kernel`]:
+    /// SI Eq. 83 supplies the onsite term and SI Eq. 86 supplies the fixed-reference
+    /// offsite term.  The caller provides the same second-order shell kernel used
+    /// by the offsite first-order source.
+    pub fn energy_from_kernel(
+        &self,
+        basis: &BasisSet,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+        kernel: &Array2<Real>,
+    ) -> Result<Real> {
+        let offsite = self.offsite_potential_from_kernel(basis, kernel)?;
+        self.energy_from_offsite_potential(basis, atomic_charges, shell_charges, offsite.view())
+    }
+
+    /// Evaluate the complete periodic first-order shell-resolved TB energy from a
+    /// periodic shell interaction kernel.
+    pub fn energy_from_periodic_kernel(
+        &self,
+        basis: &BasisSet,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+        kernel: &Array2<Real>,
+        central_onsite_kernel: &Array2<Real>,
+    ) -> Result<Real> {
+        let offsite =
+            self.offsite_potential_from_periodic_kernel(basis, kernel, central_onsite_kernel)?;
+        self.energy_from_offsite_potential(basis, atomic_charges, shell_charges, offsite.view())
+    }
+
+    /// Evaluate the complete first-order shell-resolved TB energy once the
+    /// fixed-reference offsite potential has already been built.
+    pub fn energy_from_offsite_potential(
+        &self,
+        basis: &BasisSet,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+        offsite_potential: ArrayView1<'_, Real>,
+    ) -> Result<Real> {
+        Ok(self.onsite_energy(basis, atomic_charges, shell_charges)?
+            + self.offsite_energy_from_potential(shell_charges, offsite_potential)?)
+    }
+
     /// Build the finite first-order shell-resolved Fock contribution from a
     /// shell interaction kernel.
     ///
@@ -1462,11 +1508,40 @@ impl GxtbSecondOrderShellTb {
         basis: &BasisSet,
         coordination_numbers: &[Real],
     ) -> Result<Self> {
+        Self::from_gxtb_paper_screened_tables(structure, basis, coordination_numbers)
+    }
+
+    /// Build the paper/SI screened second-order shell kernel.
+    pub fn from_gxtb_paper_screened_tables(
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+    ) -> Result<Self> {
         Self::from_gxtb_tables_with_kernel_mode(
             structure,
             basis,
             coordination_numbers,
             GxtbTb2KernelMode::PaperScreened,
+        )
+    }
+
+    /// Build the closed-binary effective Coulomb second-order shell kernel.
+    ///
+    /// Static dispatch through `add_coulomb` enters the same table-backed shell
+    /// hardness construction as the SI path, but the component `charge`
+    /// contraction reaches `new_effective_coulomb` without the extra
+    /// exponential Hubbard-screening denominator.  The paper constructor above
+    /// remains available for source-theory tests.
+    pub fn from_gxtb_binary_wired_tables(
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+    ) -> Result<Self> {
+        Self::from_gxtb_tables_with_kernel_mode(
+            structure,
+            basis,
+            coordination_numbers,
+            GxtbTb2KernelMode::BinaryEffectiveCoulomb,
         )
     }
 
@@ -1823,9 +1898,9 @@ impl GxtbThirdOrderShellTb {
 /// g-xTB fourth-order onsite atom TB model.
 ///
 /// SI Sec. 1.14 keeps the fourth-order correction atom-resolved.  The closed
-/// implementation evaluates the same `q_A^4 / 24` energy and `q_A^3 / 6`
-/// potential shape; the scalar per atom is sourced from the extracted g-xTB
-/// descriptor tables.
+/// implementation exposes the same paper form as a source-theory fixture but
+/// wires the runtime through a shell-resolved `q_l^4 / 24` path using the
+/// extracted `pg_tb4_kshell_` scale vector.
 #[derive(Debug, Clone)]
 pub struct GxtbFourthOrderAtomTb {
     atom_hubbard_derivatives: Array1<Real>,

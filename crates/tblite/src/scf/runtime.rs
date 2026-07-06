@@ -259,18 +259,11 @@ impl PreparedSinglepointScfState {
                 let model = GxtbModel::from_gxtb_tables(structure)?;
                 self.gxtb_model_cache = Some(model.new_cache());
                 self.gxtb_model = Some(model);
-                // The released g-xTB executable constructs the D4S-rev machinery, but
-                // its public `--gxtb --sp --verbose` energy reports only a tiny
-                // non-self-consistent dispersion subtotal. Coupling the recovered
-                // Rust D4S-rev object through the SCF driver currently injects an
-                // O(1e-2 Eh) water term and is therefore not binary-parity clean.
-                //
-                // Keep the calculator-owned D4S-rev object available for named
-                // classical diagnostics and explicit tests, but leave the default
-                // SCF dispersion hook empty until the executable's public energy
-                // wiring is recovered.
-                self.gxtb_dispersion = None;
-                self.gxtb_dispersion_cache = None;
+                let dispersion = D4Dispersion::from_gxtb_binary_wired(structure);
+                let mut dispersion_cache = ContainerCache::new();
+                dispersion.update(structure, &mut dispersion_cache)?;
+                self.gxtb_dispersion = Some(dispersion);
+                self.gxtb_dispersion_cache = Some(dispersion_cache);
                 if self.dense_fock_auto_gxtb || self.dense_fock.is_none() {
                     self.dense_fock = Some(Box::new(
                         GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
@@ -838,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_gxtb_state_leaves_d4srev_scf_coupling_disabled_by_default() {
+    fn prepared_gxtb_state_installs_recovered_binary_dispersion_by_default() {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
             vec![
@@ -865,8 +858,8 @@ mod tests {
             .expect("prepare g-xTB state with default binary-parity SCF hooks");
 
         assert!(
-            prepared.gxtb_dispersion_for_tests().is_none(),
-            "released-binary parity keeps D4S-rev out of the default SCF hook; explicit tests may install it with set_gxtb_dispersion_for_tests"
+            prepared.gxtb_dispersion_for_tests().is_some(),
+            "recovered released-binary D4 dispersion should be installed in the default g-xTB SCF hook"
         );
     }
 

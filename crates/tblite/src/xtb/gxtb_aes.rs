@@ -217,6 +217,13 @@ impl GxtbAesTermWeights {
         }
     }
 
+    /// Self-consistent AES scope in the current g-xTB release: the energy can
+    /// retain all SI Eq. 116 channels, while the default Fock/potential path
+    /// contains charge-dipole, dipole-dipole, and charge-quadrupole terms only.
+    pub fn scf_active_defaults() -> Self {
+        Self::binary_parity_fock_defaults()
+    }
+
     /// Enable all five SI Eq. 116 paper terms. This is also the current
     /// binary-parity energy default.
     pub fn all_paper_terms() -> Self {
