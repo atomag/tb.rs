@@ -26,7 +26,7 @@ pub struct CehCoulomb {
     pub rcut: Real,
     /// Hubbard parameters [1, 1, ntyp, ntyp] for atom-resolved
     pub hubbard: Array4<Real>,
-    /// Atom type mapping [nat]
+    /// Atom type mapping `[nat]`.
     pub atom_types: Vec<usize>,
     /// Number of unique element types
     pub ntyp: usize,
@@ -504,7 +504,7 @@ impl CehCoulomb {
     /// For CEH, the shell-resolved matrix uses element-specific Hubbard
     /// parameters with arithmetic averaging.
     ///
-    /// Returns a vector of potentials indexed by shell [nsh].
+    /// Returns a vector of potentials indexed by shell `[nsh]`.
     pub fn compute_shell_resolved_potential(
         &self,
         structure: &Structure,

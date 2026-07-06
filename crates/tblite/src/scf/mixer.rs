@@ -1,6 +1,6 @@
 use crate::error::{Error, Result};
-use crate::lapack;
-use ndarray::{s, Array1, Array2};
+use crate::scf::diis::{solve_guarded_coefficients, DiisCoefficientSolver, DiisGuardConfig};
+use ndarray::{s, Array1};
 
 const BROYDEN_HISTORY_GROWTH_CHUNK: usize = 8;
 const BROYDEN_CACHE_RESIDENT_MIN_HISTORY: usize = 8;
@@ -652,9 +652,7 @@ pub struct PulayMixer {
     ridge_gap: f64,
     gap_temperature: f64,
     min_gap_factor: f64,
-    // Workspace for DIIS solve (avoid allocations)
-    b_workspace: Array2<f64>,
-    rhs_workspace: Array1<f64>,
+    coefficient_solver: DiisCoefficientSolver,
 }
 
 impl PulayMixer {
@@ -675,8 +673,7 @@ impl PulayMixer {
             ridge_gap: 1.0e-12,
             gap_temperature: 3000.0 * 3.166_811_563e-6,
             min_gap_factor: 0.2,
-            b_workspace: Array2::zeros((max_vectors + 1, max_vectors + 1)),
-            rhs_workspace: Array1::zeros(max_vectors + 1),
+            coefficient_solver: DiisCoefficientSolver::new(max_vectors),
         }
     }
 
@@ -692,56 +689,20 @@ impl PulayMixer {
             .clamp(self.min_gap_factor, 1.0)
     }
 
-    fn solve_diis_coefficients_with_ridge(&mut self, ridge: f64) -> Result<Array1<f64>> {
-        let n = self.errors.len();
-        let mut b = self.b_workspace.slice_mut(s![..n + 1, ..n + 1]);
-        b.fill(0.0);
-        for i in 0..n {
-            for j in 0..n {
-                b[[i, j]] = self.errors[i].dot(&self.errors[j]);
-            }
-            b[[i, i]] += ridge;
-        }
-        for i in 0..n {
-            b[[i, n]] = 1.0;
-            b[[n, i]] = 1.0;
-        }
-
-        let mut rhs = self.rhs_workspace.slice_mut(s![..n + 1]);
-        rhs.fill(0.0);
-        rhs[n] = 1.0;
-
-        // Drop mutable borrows before calling solve_linear
-        drop(b);
-        drop(rhs);
-        let coeffs = lapack::solve_linear(
-            &self.b_workspace.slice(s![..n + 1, ..n + 1]),
-            &self.rhs_workspace.slice(s![..n + 1]),
-        )?;
-        Ok(coeffs.slice(s![..n]).to_owned())
-    }
-
     fn solve_guarded_diis_coefficients(&mut self) -> Result<Array1<f64>> {
-        let coeffs = self.solve_diis_coefficients_with_ridge(0.0)?;
-        let abs_sum: f64 = coeffs.iter().map(|c| c.abs()).sum();
-        if abs_sum.is_finite() && abs_sum <= self.coeff_cap {
-            return Ok(coeffs);
-        }
-
-        let s = self.gap_factor();
-        let mut ridge = (self.ridge_gap * (1.0 - s).powi(2)).max(1.0e-14);
-        let cap = (16.0 + s * (self.coeff_cap - 16.0)).min(self.coeff_cap);
-        for _ in 0..4 {
-            let coeffs = self.solve_diis_coefficients_with_ridge(ridge)?;
-            let abs_sum: f64 = coeffs.iter().map(|c| c.abs()).sum();
-            if abs_sum.is_finite() && abs_sum <= cap {
-                return Ok(coeffs);
-            }
-            ridge *= 100.0;
-        }
-        Err(crate::error::Error::InvalidInput(
-            "DIIS coefficient guard rejected ill-conditioned history".to_string(),
-        ))
+        let gap_factor = self.gap_factor();
+        solve_guarded_coefficients(
+            &mut self.coefficient_solver,
+            &self.errors,
+            DiisGuardConfig {
+                coefficient_cap: self.coeff_cap,
+                gap_factor,
+                ridge_gap: self.ridge_gap,
+                ridge_attempts: 4,
+                continue_after_zero_ridge_error: false,
+                label: "DIIS",
+            },
+        )
     }
 
     fn commit_latest_error(&mut self) {
@@ -862,8 +823,7 @@ impl Mixer for PulayMixer {
         self.previous_error_norm = None;
         self.stagnation_count = 0;
         self.gap = None;
-        self.b_workspace.fill(0.0);
-        self.rhs_workspace.fill(0.0);
+        self.coefficient_solver.reset();
     }
 }
 

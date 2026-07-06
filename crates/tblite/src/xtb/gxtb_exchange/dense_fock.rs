@@ -174,15 +174,17 @@ pub struct GxtbInactiveExchangeTerm {
 const GXTB_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 1] = [GxtbInactiveExchangeTerm {
     name: "recovered get_kfock Hadamard clusters",
     scale: 0.0,
-    reason: "this MFX/OFX-only object was built without the recovered get_kfock runtime; table-backed production constructors carry the active runtime",
+    reason: "released whole-SCF default uses the SI MFX+OFX exchange surface; the recovered get_kfock Hadamard replay is retained only as an explicit diagnostic branch",
 }];
 const GXTB_NO_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 0] = [];
 
 impl GxtbExchangeTermWeights {
-    /// Default finite-runtime weights for SI Secs. 1.15-1.16 exchange.
+    /// Default released-runtime weights for SI Secs. 1.15-1.16 exchange.
     ///
-    /// MFX, OFX, and the recovered `get_kfock` Hadamard clusters are active on
-    /// constructors that carry the recovered runtime.
+    /// MFX and OFX are active in the default SCF Fock.  The recovered
+    /// `get_kfock` Hadamard replay branch remains explicitly constructible, but
+    /// is disabled here to avoid double-counting the OFX onsite exchange
+    /// surface during whole-SCF trajectories.
     pub fn binary_parity_defaults() -> Self {
         Self {
             mfx: 1.0,
@@ -229,9 +231,10 @@ impl GxtbExchangeTermWeights {
 /// Combined dense exchange contribution for the verified g-xTB paper terms.
 ///
 /// This object composes SI Sec. 1.15 MFX and SI Sec. 1.16 OFX as one
-/// `DenseFockContribution`, matching the additive structure visible in the
-/// decompiled `get_kfock` caller. Table-backed production constructors also
-/// carry the recovered `get_kfock` Hadamard runtime.
+/// `DenseFockContribution`.  Table-backed constructors also carry the recovered
+/// `get_kfock` Hadamard replay state so reverse-engineering fixtures can enable
+/// it explicitly; the released whole-SCF default keeps that replay branch at
+/// zero weight to prevent duplicate onsite-exchange contributions.
 #[derive(Debug, Clone)]
 pub struct GxtbMfxOfxDenseFock {
     mfx: GxtbMfxDenseFock,
@@ -411,9 +414,9 @@ impl GxtbMfxOfxDenseFock {
 
     /// Exchange branches omitted by this particular object.
     ///
-    /// Table-backed production constructors carry an active recovered K-Fock
-    /// runtime and return an empty list. MFX/OFX-only diagnostics keep the
-    /// omitted branch visible here.
+    /// Whole-SCF default constructors and MFX/OFX-only diagnostics both keep the
+    /// recovered K-Fock replay branch visible as inactive.  Explicit diagnostic
+    /// constructors with nonzero recovered K-Fock weight return an empty list.
     pub fn inactive_exchange_terms(&self) -> &'static [GxtbInactiveExchangeTerm] {
         if self.kfock.is_some() && self.term_weights.recovered_kfock_hadamard != 0.0 {
             &GXTB_NO_INACTIVE_EXCHANGE_TERMS

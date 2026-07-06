@@ -25,8 +25,8 @@ pub fn ofx_dual_density(
 /// The first matrix stores the off-diagonal same-atom correction
 /// `P_tilde[kappa,lambda] * Lambda[kappa,lambda] * P_tilde[kappa,lambda]`.
 /// The second matrix stores the rotational-invariance shell correction
-/// `((2l+1) delta[kappa,lambda] - 1)/(2l+1)
-///  * P_tilde[kappa,kappa] * Lambda[kappa,lambda] * P_tilde[lambda,lambda]`.
+/// `((2l+1) delta[kappa,lambda] - 1)/(2l+1)`
+/// `* P_tilde[kappa,kappa] * Lambda[kappa,lambda] * P_tilde[lambda,lambda]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbOfxEq155EnergyAssembly {
     pub offdiagonal_pair_energy_density: Array2<Real>,
@@ -485,14 +485,14 @@ pub fn ofx_fock_matrix_eq159_assembly(
 
                     if (ao_start..ao_end).contains(&mu) {
                         for lambda_ao in ao_start..ao_end {
-                            rotational_mu_lambda_term[[mu, nu]] += 0.25
+                            rotational_mu_lambda_term[[mu, nu]] += 0.5
                                 * overlap[[nu, mu]]
                                 * ofx_rotational_factor(angular, mu, lambda_ao)
                                 * lambda[[mu, lambda_ao]]
                                 * dual_density[[lambda_ao, lambda_ao]];
                         }
                         for kappa in ao_start..ao_end {
-                            rotational_mu_kappa_term[[mu, nu]] += 0.25
+                            rotational_mu_kappa_term[[mu, nu]] += 0.5
                                 * dual_density[[kappa, kappa]]
                                 * ofx_rotational_factor(angular, kappa, mu)
                                 * lambda[[kappa, mu]]
@@ -502,14 +502,14 @@ pub fn ofx_fock_matrix_eq159_assembly(
 
                     if (ao_start..ao_end).contains(&nu) {
                         for lambda_ao in ao_start..ao_end {
-                            rotational_nu_lambda_term[[mu, nu]] += 0.25
+                            rotational_nu_lambda_term[[mu, nu]] += 0.5
                                 * overlap[[nu, mu]]
                                 * ofx_rotational_factor(angular, nu, lambda_ao)
                                 * lambda[[nu, lambda_ao]]
                                 * dual_density[[lambda_ao, lambda_ao]];
                         }
                         for kappa in ao_start..ao_end {
-                            rotational_nu_kappa_term[[mu, nu]] += 0.25
+                            rotational_nu_kappa_term[[mu, nu]] += 0.5
                                 * dual_density[[kappa, kappa]]
                                 * ofx_rotational_factor(angular, kappa, nu)
                                 * lambda[[kappa, nu]]

@@ -255,18 +255,11 @@ impl PreparedSinglepointScfState {
                 let model = GxtbModel::from_gxtb_tables(structure)?;
                 self.gxtb_model_cache = Some(model.new_cache());
                 self.gxtb_model = Some(model);
-                // The released g-xTB executable constructs the D4S-rev machinery, but
-                // its public `--gxtb --sp --verbose` energy reports only a tiny
-                // non-self-consistent dispersion subtotal. Coupling the recovered
-                // Rust D4S-rev object through the SCF driver currently injects an
-                // O(1e-2 Eh) water term and is therefore not binary-parity clean.
-                //
-                // Keep the calculator-owned D4S-rev object available for named
-                // classical diagnostics and explicit tests, but leave the default
-                // SCF dispersion hook empty until the executable's public energy
-                // wiring is recovered.
-                self.gxtb_dispersion = None;
-                self.gxtb_dispersion_cache = None;
+                let dispersion = D4Dispersion::from_gxtb_binary_wired(structure);
+                let mut dispersion_cache = ContainerCache::new();
+                dispersion.update(structure, &mut dispersion_cache)?;
+                self.gxtb_dispersion = Some(dispersion);
+                self.gxtb_dispersion_cache = Some(dispersion_cache);
                 if self.dense_fock_auto_gxtb || self.dense_fock.is_none() {
                     self.dense_fock = Some(Box::new(
                         GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
@@ -576,8 +569,12 @@ pub(crate) struct ScfTimingSummary {
     pub(crate) mixer_set_time: Duration,
     pub(crate) mixer_diff_time: Duration,
     pub(crate) dipole_diagnostics_time: Duration,
+    pub(crate) trah_sigma_time: Duration,
+    pub(crate) trah_sigma_fock_time: Duration,
     pub(crate) fock_calls: usize,
     pub(crate) solver_calls: usize,
+    pub(crate) trah_sigma_calls: usize,
+    pub(crate) trah_sigma_fock_builds: usize,
 }
 
 impl ScfTimingSummary {
@@ -633,13 +630,25 @@ impl ScfTimingSummary {
         let mixer_diff_avg_ms = 1_000.0 * self.mixer_diff_time.as_secs_f64() / per_iter;
         let dipole_avg_ms = 1_000.0 * self.dipole_diagnostics_time.as_secs_f64() / per_iter;
         let solver_prepare_ms = 1_000.0 * self.eigensolver_prepare_time.as_secs_f64();
+        let trah_sigma_avg_ms = if self.trah_sigma_calls > 0 {
+            1_000.0 * self.trah_sigma_time.as_secs_f64() / self.trah_sigma_calls as f64
+        } else {
+            0.0
+        };
+        let trah_sigma_fock_avg_ms = if self.trah_sigma_fock_builds > 0 {
+            1_000.0 * self.trah_sigma_fock_time.as_secs_f64() / self.trah_sigma_fock_builds as f64
+        } else {
+            0.0
+        };
 
         eprintln!(
-            "DBG_SCF_TIMING iterations={} nspin={} fock_calls={} solver_calls={} total_loop_ms={:.3}",
+            "DBG_SCF_TIMING iterations={} nspin={} fock_calls={} solver_calls={} trah_sigma_calls={} trah_sigma_fock_builds={} total_loop_ms={:.3}",
             iterations,
             nspin,
             self.fock_calls,
             self.solver_calls,
+            self.trah_sigma_calls,
+            self.trah_sigma_fock_builds,
             1_000.0 * self.scf_loop_time.as_secs_f64()
         );
         eprintln!(
@@ -725,6 +734,18 @@ impl ScfTimingSummary {
             1_000.0 * self.dipole_diagnostics_time.as_secs_f64(),
             dipole_avg_ms,
             Self::pct(self.dipole_diagnostics_time, self.scf_loop_time)
+        );
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=trah.sigma total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            1_000.0 * self.trah_sigma_time.as_secs_f64(),
+            trah_sigma_avg_ms,
+            Self::pct(self.trah_sigma_time, self.scf_loop_time)
+        );
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=trah.sigma_fock_build total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            1_000.0 * self.trah_sigma_fock_time.as_secs_f64(),
+            trah_sigma_fock_avg_ms,
+            Self::pct(self.trah_sigma_fock_time, self.scf_loop_time)
         );
     }
 }
@@ -834,7 +855,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_gxtb_state_leaves_d4srev_scf_coupling_disabled_by_default() {
+    fn prepared_gxtb_state_installs_recovered_binary_dispersion_by_default() {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
             vec![
@@ -861,8 +882,8 @@ mod tests {
             .expect("prepare g-xTB state with default binary-parity SCF hooks");
 
         assert!(
-            prepared.gxtb_dispersion_for_tests().is_none(),
-            "released-binary parity keeps D4S-rev out of the default SCF hook; explicit tests may install it with set_gxtb_dispersion_for_tests"
+            prepared.gxtb_dispersion_for_tests().is_some(),
+            "recovered released-binary D4 dispersion should be installed in the default g-xTB SCF hook"
         );
     }
 

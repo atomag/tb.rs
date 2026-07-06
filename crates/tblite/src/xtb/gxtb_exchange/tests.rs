@@ -7,7 +7,7 @@ mod tests {
     use crate::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
-    use ndarray::{array, Array2, Array3};
+    use ndarray::{array, Array2, Array3, ArrayView2};
     use std::fs;
     use std::path::PathBuf;
 
@@ -50,6 +50,76 @@ mod tests {
             values.extend_from_slice(row);
         }
         Array2::from_shape_vec((n, n), values).unwrap()
+    }
+
+    fn matrix_inner(lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>) -> Real {
+        lhs.iter().zip(rhs.iter()).map(|(a, b)| a * b).sum()
+    }
+
+    fn oxygen_sp_exchange_test_inputs() -> (
+        Structure,
+        BasisSet,
+        Array2<Real>,
+        Array2<Real>,
+        Array2<Real>,
+        Array2<Real>,
+    ) {
+        let structure =
+            Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        let basis = BasisSet::from_atom_cgtos(
+            &structure,
+            vec![vec![
+                Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.4],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+                Cgto {
+                    angular: 1,
+                    nprim: 1,
+                    exponents: vec![0.8],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                },
+            ]],
+        )
+        .unwrap();
+        let overlap = array![
+            [1.0, 0.12, -0.04, 0.07],
+            [0.12, 1.0, 0.21, -0.16],
+            [-0.04, 0.21, 1.0, 0.19],
+            [0.07, -0.16, 0.19, 1.0]
+        ];
+        let density = array![
+            [0.8, 0.1, -0.2, 0.05],
+            [0.1, 0.6, 0.03, -0.04],
+            [-0.2, 0.03, 0.7, 0.08],
+            [0.05, -0.04, 0.08, 0.5]
+        ];
+        let gamma = array![
+            [0.7, 0.3, 0.35, 0.4],
+            [0.3, 0.6, 0.45, 0.5],
+            [0.35, 0.45, 0.65, 0.55],
+            [0.4, 0.5, 0.55, 0.75]
+        ];
+        let lambda = array![
+            [0.0, 0.4, 0.5, 0.6],
+            [0.4, 1.1, 0.2, 0.3],
+            [0.5, 0.2, 1.2, 0.25],
+            [0.6, 0.3, 0.25, 1.3]
+        ];
+        (structure, basis, overlap, density, gamma, lambda)
+    }
+
+    fn symmetric_exchange_density_direction() -> Array2<Real> {
+        array![
+            [0.03, -0.02, 0.01, 0.04],
+            [-0.02, -0.05, 0.025, -0.015],
+            [0.01, 0.025, 0.045, 0.035],
+            [0.04, -0.015, 0.035, -0.025]
+        ]
     }
 
     fn onecenter_shell_tensor_from_current_source_candidate(
@@ -485,6 +555,130 @@ mod tests {
     }
 
     #[test]
+    fn mfx_fock_is_density_derivative_of_si_eq_151_energy() {
+        let (_structure, _basis, overlap, density, gamma, _lambda) =
+            oxygen_sp_exchange_test_inputs();
+        let direction = symmetric_exchange_density_direction();
+        let eps = 1.0e-6;
+        let step = direction.mapv(|value| eps * value);
+        let density_plus = &density + &step;
+        let density_minus = &density - &step;
+
+        let fock = mfx_fock_matrix(overlap.view(), density.view(), gamma.view()).unwrap();
+        let analytic = matrix_inner(fock.view(), direction.view());
+
+        let fock_plus = mfx_fock_matrix(overlap.view(), density_plus.view(), gamma.view()).unwrap();
+        let fock_minus =
+            mfx_fock_matrix(overlap.view(), density_minus.view(), gamma.view()).unwrap();
+        let energy_plus = mfx_energy_from_fock(fock_plus.view(), density_plus.view()).unwrap();
+        let energy_minus = mfx_energy_from_fock(fock_minus.view(), density_minus.view()).unwrap();
+        let finite_difference = (energy_plus - energy_minus) / (2.0 * eps);
+
+        assert_close(
+            "SI Eq. 153 MFX Fock is dE/dP",
+            analytic,
+            finite_difference,
+            1.0e-8,
+        );
+    }
+
+    #[test]
+    fn ofx_fock_is_density_derivative_of_si_eq_155_energy() {
+        let (_structure, basis, overlap, density, _gamma, lambda) =
+            oxygen_sp_exchange_test_inputs();
+        let direction = symmetric_exchange_density_direction();
+        let eps = 1.0e-6;
+        let step = direction.mapv(|value| eps * value);
+        let density_plus = &density + &step;
+        let density_minus = &density - &step;
+
+        let dual_density = ofx_dual_density(overlap.view(), density.view()).unwrap();
+        let fock =
+            ofx_fock_from_dual_density(&basis, overlap.view(), dual_density.view(), lambda.view())
+                .unwrap();
+        let analytic = matrix_inner(fock.view(), direction.view());
+
+        let dual_plus = ofx_dual_density(overlap.view(), density_plus.view()).unwrap();
+        let dual_minus = ofx_dual_density(overlap.view(), density_minus.view()).unwrap();
+        let energy_plus =
+            ofx_energy_from_dual_density(&basis, dual_plus.view(), lambda.view()).unwrap();
+        let energy_minus =
+            ofx_energy_from_dual_density(&basis, dual_minus.view(), lambda.view()).unwrap();
+        let finite_difference = (energy_plus - energy_minus) / (2.0 * eps);
+
+        assert_close(
+            "SI Eq. 159 OFX Fock is dE/dP",
+            analytic,
+            finite_difference,
+            1.0e-8,
+        );
+    }
+
+    #[test]
+    fn combined_mfx_ofx_fock_is_density_derivative_of_exchange_energy() {
+        let (structure, basis, overlap, density, gamma, lambda) = oxygen_sp_exchange_test_inputs();
+        let direction = symmetric_exchange_density_direction();
+        let eps = 1.0e-6;
+        let step = direction.mapv(|value| eps * value);
+        let density_plus = &density + &step;
+        let density_minus = &density - &step;
+
+        let mut contribution = GxtbMfxOfxDenseFock::new(
+            GxtbMfxDenseFock::from_ao_gamma(gamma).unwrap(),
+            GxtbOfxDenseFock::from_lambda(lambda).unwrap(),
+        )
+        .unwrap();
+
+        let densities = vec![density.clone()];
+        let mut fock = vec![Array2::zeros((basis.nao, basis.nao))];
+        contribution
+            .add_fock(
+                DenseFockInput {
+                    structure: &structure,
+                    basis: &basis,
+                    overlap: &overlap,
+                    density: &densities,
+                    nspin: 1,
+                    charge_shell_charges: None,
+                },
+                &mut fock,
+            )
+            .unwrap();
+        let analytic = matrix_inner(fock[0].view(), direction.view());
+
+        let densities_plus = vec![density_plus];
+        let densities_minus = vec![density_minus];
+        let energy_plus = contribution
+            .energy(DenseFockInput {
+                structure: &structure,
+                basis: &basis,
+                overlap: &overlap,
+                density: &densities_plus,
+                nspin: 1,
+                charge_shell_charges: None,
+            })
+            .unwrap();
+        let energy_minus = contribution
+            .energy(DenseFockInput {
+                structure: &structure,
+                basis: &basis,
+                overlap: &overlap,
+                density: &densities_minus,
+                nspin: 1,
+                charge_shell_charges: None,
+            })
+            .unwrap();
+        let finite_difference = (energy_plus - energy_minus) / (2.0 * eps);
+
+        assert_close(
+            "combined MFX+OFX Fock is dE/dP",
+            analytic,
+            finite_difference,
+            1.0e-8,
+        );
+    }
+
+    #[test]
     fn recovered_kfock_dense_runtime_matches_binary_get_kfock_water_call2_cache() {
         let fixture = load_gxtb_kfock_fixture();
         let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
@@ -606,19 +800,19 @@ mod tests {
         assert!(
             inactive_terms[0]
                 .reason
-                .contains("MFX/OFX-only object"),
-            "inactive term reason should identify the explicitly isolated constructor"
+                .contains("MFX+OFX exchange surface"),
+            "inactive term reason should identify the released SCF exchange surface"
         );
         assert!(
             inactive_terms[0]
                 .reason
-                .contains("production constructors carry the active runtime"),
-            "inactive term reason should point callers to the table-backed active runtime"
+                .contains("explicit diagnostic branch"),
+            "inactive term reason should point callers to explicit diagnostics"
         );
     }
 
     #[test]
-    fn default_combined_exchange_source_generator_includes_active_recovered_kfock_branch() {
+    fn default_combined_exchange_source_generator_excludes_duplicate_recovered_kfock_branch() {
         let fixture = load_gxtb_kfock_fixture();
         let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
         let density = matrix_from_rows(&fixture.density, fixture.nao, "binary get_kfock density");
@@ -636,14 +830,15 @@ mod tests {
             0.0,
         );
         assert_close(
-            "active recovered get_kfock Hadamard gate",
+            "default recovered get_kfock Hadamard gate is inactive",
             GXTB_KFOCK_HADAMARD_GATE,
-            1.0,
+            0.0,
             0.0,
         );
-        assert!(
-            source_contribution.inactive_exchange_terms().is_empty(),
-            "table-backed production constructor should not expose inactive exchange terms"
+        assert_eq!(
+            source_contribution.inactive_exchange_terms().len(),
+            1,
+            "table-backed production constructor should expose the recovered K-Fock replay as inactive"
         );
 
         let sources = source_contribution
@@ -655,23 +850,25 @@ mod tests {
                 1,
                 Some(qsh.view()),
             )
-            .expect("source generator should include active recovered K-Fock branch");
+
+            .expect("source generator should build the released MFX/OFX exchange surface");
 
         assert_eq!(
             sources.recovered_kfock_hadamard.len(),
             1,
-            "source generator should expose one recovered K-Fock AO-cache channel",
+            "source generator should expose one recovered K-Fock AO-cache diagnostic channel",
         );
         assert!(
             sources.recovered_kfock_hadamard[0]
                 .iter()
-                .any(|value| value.abs() > 1.0e-14),
-            "active recovered K-Fock AO-cache source should be nonzero for the water fixture",
+                .all(|value| value.abs() <= 1.0e-14),
+            "default recovered K-Fock AO-cache source should remain inactive to avoid duplicate OFX",
         );
 
         let mut applied = vec![Array2::zeros((fixture.nao, fixture.nao))];
         gxtb_apply_exchange_sources_to_fock(&basis, &overlap, &sources, &mut applied, 1)
-            .expect("apply active exchange source generator");
+
+            .expect("apply default MFX/OFX exchange source generator");
 
         let mut direct = vec![Array2::zeros((fixture.nao, fixture.nao))];
         let mut direct_contribution =
@@ -689,10 +886,11 @@ mod tests {
                 },
                 &mut direct,
             )
-            .expect("direct default active exchange Fock");
+
+            .expect("direct default MFX/OFX exchange Fock");
 
         assert_matrix_close(
-            "active source generator reassembles the same Fock as direct dense exchange",
+            "default MFX/OFX source generator reassembles the same Fock as direct dense exchange",
             &applied[0],
             &direct[0],
             1.0e-12,
@@ -700,7 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn default_combined_exchange_refreshes_kfock_source_from_live_shell_charges() {
+    fn default_combined_exchange_keeps_diagnostic_kfock_source_refresh_available() {
         let fixture = load_gxtb_kfock_fixture();
         let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
         let density = matrix_from_rows(&fixture.density, fixture.nao, "binary get_kfock density");
@@ -712,7 +910,7 @@ mod tests {
                 .expect("build default g-xTB combined dense exchange");
         assert!(
             contribution.kfock.is_some(),
-            "default combined dense exchange should carry the recovered K-Fock replay runtime"
+            "default combined dense exchange should carry the recovered K-Fock replay runtime for explicit diagnostics"
         );
 
         let qsh = array![0.10, -0.25, 0.05, -0.15];

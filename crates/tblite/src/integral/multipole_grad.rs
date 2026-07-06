@@ -302,13 +302,13 @@ pub struct MultipoleGradH0Workspace {
     pub stmp: Vec<Real>,
     /// Overlap gradient in spherical basis [3][nao_j, nao_i]
     pub dstmp: Vec<Real>,
-    /// Dipole gradient (center i) in spherical basis [3][3][nao_j, nao_i]
+    /// Dipole gradient (center i) in spherical basis `[3][3][nao_j, nao_i]`.
     pub ddtmpi: Vec<Real>,
-    /// Dipole gradient (center j) in spherical basis [3][3][nao_j, nao_i]
+    /// Dipole gradient (center j) in spherical basis `[3][3][nao_j, nao_i]`.
     pub ddtmpj: Vec<Real>,
-    /// Quadrupole gradient (center i) in spherical basis [3][6][nao_j, nao_i]
+    /// Quadrupole gradient (center i) in spherical basis `[3][6][nao_j, nao_i]`.
     pub dqtmpi: Vec<Real>,
-    /// Quadrupole gradient (center j) in spherical basis [3][6][nao_j, nao_i]
+    /// Quadrupole gradient (center j) in spherical basis `[3][6][nao_j, nao_i]`.
     pub dqtmpj: Vec<Real>,
     // Cartesian work arrays
     s3d: Array2<Real>,

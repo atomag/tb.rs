@@ -8,10 +8,10 @@
 //! mixer used by the rest of tblite.
 
 use crate::error::{Error, Result};
-use crate::lapack;
+use crate::scf::diis::{solve_guarded_coefficients, DiisCoefficientSolver, DiisGuardConfig};
 #[cfg(test)]
 use crate::wavefunction::occupation::get_occupation;
-use ndarray::{s, Array1, Array2};
+use ndarray::{Array1, Array2};
 
 const HARTREE_PER_EV: f64 = 1.0 / 27.211_386_245_988;
 
@@ -238,8 +238,7 @@ pub(crate) struct FockDiisMixer {
     raw_focks: Vec<Array1<f64>>,
     errors: Vec<Array1<f64>>,
     previous_raw_fock: Option<Array1<f64>>,
-    b_workspace: Array2<f64>,
-    rhs_workspace: Array1<f64>,
+    coefficient_solver: DiisCoefficientSolver,
     gap: Option<f64>,
 }
 
@@ -257,10 +256,17 @@ impl FockDiisMixer {
             raw_focks: Vec::with_capacity(max_vectors),
             errors: Vec::with_capacity(max_vectors),
             previous_raw_fock: None,
-            b_workspace: Array2::zeros((max_vectors + 1, max_vectors + 1)),
-            rhs_workspace: Array1::zeros(max_vectors + 1),
+            coefficient_solver: DiisCoefficientSolver::new(max_vectors),
             gap: None,
         }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.raw_focks.clear();
+        self.errors.clear();
+        self.previous_raw_fock = None;
+        self.coefficient_solver.reset();
+        self.gap = None;
     }
 
     pub(crate) fn from_policy(nao: usize, nspin: usize, policy: &GxtbScfPolicy) -> Self {
@@ -327,55 +333,20 @@ impl FockDiisMixer {
         self.errors.push(error);
     }
 
-    fn solve_diis_coefficients_with_ridge(&mut self, ridge: f64) -> Result<Array1<f64>> {
-        let n = self.errors.len();
-        let mut b = self.b_workspace.slice_mut(s![..n + 1, ..n + 1]);
-        b.fill(0.0);
-        for i in 0..n {
-            for j in 0..n {
-                b[[i, j]] = self.errors[i].dot(&self.errors[j]);
-            }
-            b[[i, i]] += ridge;
-        }
-        for i in 0..n {
-            b[[i, n]] = 1.0;
-            b[[n, i]] = 1.0;
-        }
-
-        let mut rhs = self.rhs_workspace.slice_mut(s![..n + 1]);
-        rhs.fill(0.0);
-        rhs[n] = 1.0;
-        drop(b);
-        drop(rhs);
-        let coeffs = lapack::solve_linear(
-            &self.b_workspace.slice(s![..n + 1, ..n + 1]),
-            &self.rhs_workspace.slice(s![..n + 1]),
-        )?;
-        Ok(coeffs.slice(s![..n]).to_owned())
-    }
-
     fn solve_guarded_diis_coefficients(&mut self) -> Result<Array1<f64>> {
-        if let Ok(coeffs) = self.solve_diis_coefficients_with_ridge(0.0) {
-            let abs_sum: f64 = coeffs.iter().map(|c| c.abs()).sum();
-            if abs_sum.is_finite() && abs_sum <= self.settings.coeff_cap {
-                return Ok(coeffs);
-            }
-        }
-
-        let s = self.gap_factor();
-        let mut ridge = (self.settings.ridge_gap * (1.0 - s).powi(2)).max(1.0e-14);
-        let cap = (16.0 + s * (self.settings.coeff_cap - 16.0)).min(self.settings.coeff_cap);
-        for _ in 0..5 {
-            let coeffs = self.solve_diis_coefficients_with_ridge(ridge)?;
-            let abs_sum: f64 = coeffs.iter().map(|c| c.abs()).sum();
-            if abs_sum.is_finite() && abs_sum <= cap {
-                return Ok(coeffs);
-            }
-            ridge *= 100.0;
-        }
-        Err(Error::InvalidInput(
-            "Fock-DIIS coefficient guard rejected ill-conditioned history".to_string(),
-        ))
+        let gap_factor = self.gap_factor();
+        solve_guarded_coefficients(
+            &mut self.coefficient_solver,
+            &self.errors,
+            DiisGuardConfig {
+                coefficient_cap: self.settings.coeff_cap,
+                gap_factor,
+                ridge_gap: self.settings.ridge_gap,
+                ridge_attempts: 5,
+                continue_after_zero_ridge_error: true,
+                label: "Fock-DIIS",
+            },
+        )
     }
 }
 

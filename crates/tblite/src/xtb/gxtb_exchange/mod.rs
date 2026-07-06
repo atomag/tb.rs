@@ -45,15 +45,16 @@ const GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD: Real = f64::EPSILON;
 /// Recovered x64 `get_kfock` line-3283 scalar scatter-add literal.
 const GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR: Real = 0.25;
 
-/// Default runtime scale for recovered `get_kfock` Hadamard clusters.
+/// Default SCF scale for recovered `get_kfock` Hadamard clusters.
 ///
-/// SI Secs. 1.15-1.16 define the dense exchange Fock boundary through MFX
-/// Eqs. 151-153 and OFX Eqs. 155-159. The closed x64 implementation adds
-/// further `get_kfock` Hadamard helper clusters around onsite-FX/onsite-RI/BO
-/// source fields in the same exchange object. Those helper clusters are
-/// recovered and now use the same live shell-charge source supplied by the SCC
-/// dense-Fock hook.
-pub const GXTB_KFOCK_HADAMARD_GATE: Real = 1.0;
+/// SI Secs. 1.15-1.16 define the released source-theory dense exchange Fock
+/// boundary through MFX Eqs. 151-153 and OFX Eqs. 155-159.  The decompiled
+/// `get_kfock` Hadamard helper clusters remain recovered as an explicit
+/// diagnostic branch, but whole-SCF closed-binary trajectory probes show that
+/// enabling them in addition to OFX double-counts the onsite exchange surface
+/// and changes the convergence path.  Keep the branch available through explicit
+/// term weights, but do not promote it into the default SCF Fock.
+pub const GXTB_KFOCK_HADAMARD_GATE: Real = 0.0;
 /// Environment flag used by the parity probe to emit MFX/OFX scalar splits.
 pub const GXTB_EXCHANGE_TRACE_ENV: &str = "TB_DEBUG_GXTB_EXCHANGE";
 

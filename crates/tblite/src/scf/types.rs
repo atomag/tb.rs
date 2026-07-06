@@ -72,8 +72,189 @@ pub struct ScfSettings {
     pub symmetrize_blocks: bool,
     /// Include SCF-only stabilizer interactions in this SCF run.
     pub include_stabilizers: bool,
+    /// DIIS acceleration in occupied-virtual orbital-rotation space.
+    pub kdiis: ScfKdiisSettings,
+    /// WIP automatic switch monitor for trust-region augmented-Hessian SCF.
+    ///
+    /// The default is disabled. Enable only for targeted TRAH diagnostics.
+    pub auto_trah: ScfAutoTrahSettings,
+    /// WIP trust-region augmented-Hessian orbital-rotation SCF controls.
+    ///
+    /// The default is disabled. Direct enablement is an explicit experimental
+    /// opt-in by the caller.
+    pub trah: ScfTrahSettings,
     /// Optional callback for per-iteration SCF convergence progress.
     pub progress_callback: Option<ScfProgressCallback>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScfKdiisSettings {
+    /// Enable diagonalization-free KDIIS orbital-rotation updates.
+    pub enabled: bool,
+    /// Maximum number of KDIIS history vectors.
+    pub max_vectors: usize,
+    /// First one-based macrocycle on which KDIIS may replace diagonalization.
+    pub start_iteration: usize,
+    /// Maximum norm of a single KDIIS orbital-rotation step.
+    pub max_rotation_norm: f64,
+    /// Guard on the sum of absolute DIIS coefficients.
+    pub coefficient_cap: f64,
+    /// Ridge added to the KDIIS B matrix.
+    pub ridge: f64,
+    /// Minimum orbital-energy gap used by the diagonal preconditioner.
+    pub min_gap: f64,
+}
+
+impl Default for ScfKdiisSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_vectors: 8,
+            start_iteration: 3,
+            max_rotation_norm: 0.25,
+            coefficient_cap: 64.0,
+            ridge: 1.0e-14,
+            min_gap: 1.0e-6,
+        }
+    }
+}
+
+/// Automatic switch controls for trust-region augmented-Hessian SCF.
+///
+/// Status: WIP. AutoTRAH is currently an experimental convergence accelerator.
+/// Hard spin-polarized GFN2 periodic systems can exercise the implementation,
+/// but analysis on Fe3O4, Ce2O3, and MnO2 showed false-convergence risk when an
+/// accepted orbital rotation is followed by exact zero energy and density
+/// deltas without a stable standard-SCF restart. Keep this disabled for
+/// production unless the caller is deliberately running TRAH diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScfAutoTrahSettings {
+    /// Enable ORCA-style automatic TRAH activation monitoring.
+    ///
+    /// This is experimental and remains opt-in. The hard-PBC production policy
+    /// also requires the `TB_ENABLE_WIP_TRAH` environment gate before it may
+    /// auto-enable this setting.
+    pub enabled: bool,
+    /// First one-based macrocycle on which TRAH may be called.
+    pub min_iterations: usize,
+    /// Number of recent gradient samples used for the log-linear fit.
+    pub interpolation_points: usize,
+    /// Minimum decades of log10 gradient decrease expected over the fit window.
+    pub trigger_decades: f64,
+}
+
+impl Default for ScfAutoTrahSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            min_iterations: 20,
+            interpolation_points: 10,
+            trigger_decades: 1.125,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ScfTrahOrbitalUpdate {
+    /// Truncated Taylor expansion of the orbital-rotation exponential.
+    Taylor,
+    /// Cayley transform of the anti-symmetric orbital-rotation generator.
+    Cayley,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ScfTrahInactiveMOs {
+    /// Leave equal-occupation orbital subspaces in the rotated basis.
+    NotSet,
+    /// Canonicalize equal-occupation orbital subspaces after the rotation.
+    Canonical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ScfTrahPreconditioner {
+    /// Use no Davidson preconditioner beyond the raw residual direction.
+    None,
+    /// Use the diagonal orbital-gap Hessian approximation.
+    Diag,
+    /// Build an exact selected Hessian block from sigma vectors.
+    Full,
+}
+
+/// Trust-region augmented-Hessian orbital-rotation SCF controls.
+///
+/// Status: WIP. These controls expose the current ORCA-like TRAH experiment for
+/// targeted diagnostics and development. The implementation includes
+/// AO-basis sigma, trust-radius acceptance, retries, and Cayley rotations, but
+/// hard-PBC convergence behavior is not yet reliable enough to promote as a
+/// production default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScfTrahSettings {
+    /// Enable trust-region augmented-Hessian orbital-rotation updates from cycle start.
+    ///
+    /// This direct switch is an explicit caller opt-in to the WIP TRAH path.
+    pub enabled: bool,
+    /// Maximum reduced Davidson subspace dimension / micro-iteration count.
+    pub max_reduced_dimension: usize,
+    /// Number of Davidson start vectors.
+    pub nstart: usize,
+    /// Relative Davidson residual threshold multiplier.
+    pub tol_fac_micro: f64,
+    /// Minimum Davidson residual threshold.
+    pub min_tol_micro: f64,
+    /// Gradient norm below which unrestricted Newton-Raphson behavior is allowed.
+    pub quadratic_region_start: f64,
+    /// Initial orbital-rotation trust radius.
+    pub trust_radius: f64,
+    /// Lower bisection bound for augmented-Hessian gradient scaling.
+    pub alpha_min: f64,
+    /// Upper bisection bound for augmented-Hessian gradient scaling.
+    pub alpha_max: f64,
+    /// Orbital-gradient convergence target for TRAH.
+    pub gradient_tolerance: f64,
+    /// Accepted orbital-rotation step norm target for TRAH convergence.
+    pub step_tolerance: f64,
+    /// Minimum orbital-energy gap used by diagonal sigma/preconditioning.
+    pub min_gap: f64,
+    /// Add white noise to Davidson start vectors.
+    pub randomize: bool,
+    /// Use a deterministic pseudo-random sequence for Davidson start noise.
+    pub pseudo_random: bool,
+    /// Maximum absolute Davidson start-vector noise.
+    pub max_noise: f64,
+    /// Orbital update algorithm.
+    pub orbital_update: ScfTrahOrbitalUpdate,
+    /// Handling of equal-occupation inactive orbital subspaces.
+    pub inactive_mos: ScfTrahInactiveMOs,
+    /// Davidson residual preconditioner.
+    pub preconditioner: ScfTrahPreconditioner,
+    /// Maximum selected subspace dimension for the full preconditioner.
+    pub preconditioner_max_reduced_dimension: usize,
+}
+
+impl Default for ScfTrahSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_reduced_dimension: 24,
+            nstart: 2,
+            tol_fac_micro: 0.1,
+            min_tol_micro: 1.0e-2,
+            quadratic_region_start: 1.0e-4,
+            trust_radius: 0.4,
+            alpha_min: 0.1,
+            alpha_max: 1000.0,
+            gradient_tolerance: 1.0e-6,
+            step_tolerance: 1.0e-5,
+            min_gap: 1.0e-6,
+            randomize: true,
+            pseudo_random: false,
+            max_noise: 1.0e-2,
+            orbital_update: ScfTrahOrbitalUpdate::Cayley,
+            inactive_mos: ScfTrahInactiveMOs::Canonical,
+            preconditioner: ScfTrahPreconditioner::Diag,
+            preconditioner_max_reduced_dimension: 250,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -132,6 +313,9 @@ impl Default for ScfSettings {
             external_electric_field: None,
             symmetrize_blocks: false,
             include_stabilizers: false,
+            kdiis: ScfKdiisSettings::default(),
+            auto_trah: ScfAutoTrahSettings::default(),
+            trah: ScfTrahSettings::default(),
             progress_callback: None,
         }
     }
@@ -180,5 +364,33 @@ mod tests {
         let settings = ScfSettings::default();
 
         assert!(!settings.symmetrize_blocks);
+    }
+
+    #[test]
+    fn test_default_orbital_accelerators_are_opt_in() {
+        let settings = ScfSettings::default();
+
+        assert!(!settings.kdiis.enabled);
+        assert!(!settings.auto_trah.enabled);
+        assert!(!settings.trah.enabled);
+        assert_eq!(settings.auto_trah.min_iterations, 20);
+        assert_eq!(settings.auto_trah.interpolation_points, 10);
+        assert_eq!(settings.trah.max_reduced_dimension, 24);
+        assert_eq!(settings.trah.nstart, 2);
+        assert!((settings.trah.trust_radius - 0.4).abs() < f64::EPSILON);
+        assert!((settings.trah.step_tolerance - 1.0e-5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_default_trah_orca_like_extended_controls() {
+        let settings = ScfSettings::default();
+
+        assert!(settings.trah.randomize);
+        assert!(!settings.trah.pseudo_random);
+        assert!((settings.trah.max_noise - 1.0e-2).abs() < f64::EPSILON);
+        assert_eq!(settings.trah.orbital_update, ScfTrahOrbitalUpdate::Cayley);
+        assert_eq!(settings.trah.inactive_mos, ScfTrahInactiveMOs::Canonical);
+        assert_eq!(settings.trah.preconditioner, ScfTrahPreconditioner::Diag);
+        assert_eq!(settings.trah.preconditioner_max_reduced_dimension, 250);
     }
 }

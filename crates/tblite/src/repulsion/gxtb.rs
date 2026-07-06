@@ -69,6 +69,133 @@ pub struct GxtbRepulsionCache {
     pub matvec: Array1<Real>,
 }
 
+/// Variational wiring choice for the charge-dependent g-xTB repulsion surface.
+///
+/// The SI defines the semi-classical repulsion scalar as an EEQBC-charge
+/// function (Route A). The released binary also exposes a current-charge
+/// `get_potential` hook (Route B candidate). Keep both routes explicit so
+/// energy, Fock-potential, and gradient tests can prove that no mixed,
+/// non-variational surface is enabled accidentally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbRepulsionVariationalRoute {
+    /// Do not add the recovered g-xTB charge-dependent repulsion scalar or its
+    /// SCF charge potential. This is useful for isolating electronic terms.
+    Disabled,
+    /// Preserve the historical recovery state: add the decompiled current-charge
+    /// atom potential during SCF but do not add the matching scalar. This is a
+    /// diagnostic binary-parity route, not a variational total-energy surface.
+    PotentialOnly,
+    /// Route A: add `E_rep(q_EEQBC)` as a pre-SCF classical scalar and do not
+    /// add a current-SCF-charge atom potential.
+    EeqbcPreScf,
+    /// Route B: add `E_rep(q_SCF)` and the matching current-SCF-charge atom
+    /// potential. The explicit nuclear derivative is evaluated at fixed SCF
+    /// charges; the charge/overlap response enters through the Lagrangian
+    /// potential and Pulay machinery.
+    ScfCurrentCharge,
+}
+
+impl GxtbRepulsionVariationalRoute {
+    pub fn includes_prescf_eeqbc_scalar(self) -> bool {
+        matches!(self, Self::EeqbcPreScf)
+    }
+
+    pub fn includes_scf_current_charge_potential(self) -> bool {
+        matches!(self, Self::PotentialOnly | Self::ScfCurrentCharge)
+    }
+
+    pub fn includes_scf_current_charge_scalar(self) -> bool {
+        matches!(self, Self::ScfCurrentCharge)
+    }
+
+    pub fn includes_final_fixed_charge_gradient(self) -> bool {
+        matches!(self, Self::ScfCurrentCharge)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::PotentialOnly => "potential-only",
+            Self::EeqbcPreScf => "route-a-eeqbc-prescf",
+            Self::ScfCurrentCharge => "route-b-scf-current-charge",
+        }
+    }
+
+    fn from_token(token: &str) -> Option<Self> {
+        let normalized = token.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "0" | "off" | "none" | "false" | "disabled" => Some(Self::Disabled),
+            "potential" | "potential-only" | "potential_only" | "legacy" | "diagnostic" => {
+                Some(Self::PotentialOnly)
+            }
+            "a" | "route-a" | "route_a" | "eeqbc" | "prescf" | "pre-scf" | "pre_scf" => {
+                Some(Self::EeqbcPreScf)
+            }
+            "b" | "route-b" | "route_b" | "scf" | "current" | "current-charge"
+            | "current_charge" => Some(Self::ScfCurrentCharge),
+            _ => None,
+        }
+    }
+
+    fn from_explicit_env_token(token: &str) -> Self {
+        Self::from_token(token).unwrap_or_else(|| {
+            panic!(
+                "invalid TB_GXTB_REPULSION_ROUTE value {token:?}; expected one of: off, potential-only, A/eeqbc, B/scf"
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static GXTB_REPULSION_ROUTE_OVERRIDE: std::cell::Cell<Option<GxtbRepulsionVariationalRoute>> =
+        std::cell::Cell::new(None);
+}
+
+#[cfg(test)]
+pub fn set_gxtb_repulsion_variational_route_for_tests(
+    route: Option<GxtbRepulsionVariationalRoute>,
+) {
+    GXTB_REPULSION_ROUTE_OVERRIDE.with(|slot| slot.set(route));
+}
+
+/// Select the recovered g-xTB repulsion route.
+///
+/// `TB_GXTB_REPULSION_ROUTE` accepts `off`, `potential-only`, `A`/`eeqbc`,
+/// and `B`/`scf`. In the absence of an explicit override the recovered
+/// paper/binary-compatible Route A surface is active: the scalar is evaluated
+/// once from the EEQBC pre-SCF charges and no current-SCF-charge repulsion
+/// potential is added.
+///
+/// The older `TB_GXTB_INCLUDE_REPULSION_SCALAR` switch remains as a
+/// compatibility override: truthy values select Route A and falsey values select
+/// the historical diagnostic potential-only route.
+pub fn gxtb_repulsion_variational_route() -> GxtbRepulsionVariationalRoute {
+    #[cfg(test)]
+    {
+        if let Some(route) = GXTB_REPULSION_ROUTE_OVERRIDE.with(|slot| slot.get()) {
+            return route;
+        }
+    }
+
+    if let Ok(value) = std::env::var("TB_GXTB_REPULSION_ROUTE") {
+        return GxtbRepulsionVariationalRoute::from_explicit_env_token(&value);
+    }
+
+    if let Ok(value) = std::env::var("TB_GXTB_INCLUDE_REPULSION_SCALAR") {
+        return if matches!(
+            value.as_str(),
+            "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"
+        ) {
+            GxtbRepulsionVariationalRoute::EeqbcPreScf
+        } else {
+            GxtbRepulsionVariationalRoute::PotentialOnly
+        };
+    }
+
+    GxtbRepulsionVariationalRoute::EeqbcPreScf
+}
+
 /// Element-wise charge dependence for the g-xTB repulsion effective charge.
 ///
 /// The public paper/SI Eq. 53 defines a quadratic law,

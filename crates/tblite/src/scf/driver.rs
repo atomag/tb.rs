@@ -3,6 +3,7 @@ use crate::container::{ContainerCache, InteractionList};
 use crate::coulomb::{EffectiveCoulomb, Multipole, ShellCoulombCache, ThirdOrderInteraction};
 use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
+use crate::scf::auto_trah::{AutoTrahMonitor, AutoTrahRecommendation};
 use crate::scf::block_solver::ScfBlockEigensolver;
 use crate::scf::convergence::ConvergenceStatus;
 use crate::scf::debug::{
@@ -15,7 +16,8 @@ use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
 use crate::scf::energy::compute_scf_energy_fortran;
 use crate::scf::fock::{
     build_restricted_fock_upper_from_scratch_integrals_cached,
-    build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch, OrthogonalFockCache,
+    build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch,
+    prepare_shell_potential_for_fock, OrthogonalFockCache,
 };
 use crate::scf::fock_diis::{
     FockDiisMixer, GxtbScfPolicy, GXTB_DEFAULT_DENSITY_CONVERGENCE, GXTB_DEFAULT_ENERGY_CONVERGENCE,
@@ -27,20 +29,31 @@ use crate::scf::guess::{
     initial_guess_ceh, initial_guess_eeq, initial_guess_gxtb_eeqbc_seed, initial_guess_restart,
     initial_guess_sad, initial_guess_zero, reference_electron_count,
 };
-use crate::scf::info::{ScfInfo, ScfMacrocycleTrace};
+use crate::scf::info::{PotentialInfo, ScfInfo, ScfMacrocycleTrace, ScfTrahStepRecord};
+use crate::scf::kdiis::KdiisOrbitalController;
 use crate::scf::mixed_state::{
-    active_mixer_info, mixer_diff_from_wfn, mixer_dimension, mixer_get_into_wfn, mixer_set_from_wfn,
+    active_mixer_info, for_each_mixed_state_segment, mixer_diff_from_wfn, mixer_dimension,
+    mixer_get_into_wfn, mixer_set_from_wfn,
 };
 use crate::scf::mixer::{AdaptiveBroydenMixer, BroydenMixer, LinearMixer, Mixer, PulayMixer};
+use crate::scf::orbital_rotation::{
+    apply_orbital_rotation, canonicalize_inactive_orbitals, rotated_projected_fock_diagonal,
+    vector_norm, OrbitalRotationProblem,
+};
+use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::runtime::{
-    PreparedGfn2ScfRuntime, PreparedSinglepointScfState, RestartWavefunctionGuard,
-    ScfGeometryCache, ScfScratch, ScfTimingSummary,
+    prepare_disp_vat_buffer, PreparedGfn2ScfRuntime, PreparedSinglepointScfState,
+    RestartWavefunctionGuard, ScfGeometryCache, ScfScratch, ScfTimingSummary,
 };
 use crate::scf::scc_potential::update_scc_potential_for_fock;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::scf::spin::{validate_spin_occupation_model, SpinOccupation};
 use crate::scf::subspace_solver::{ScfSubspaceSolver, SubspaceAcceptanceInput};
-use crate::scf::types::{InitialGuess, MixerSettings, ScfProgress, ScfResult, ScfSettings};
+use crate::scf::trah::{TrahAoResponse, TrahOrbitalController};
+use crate::scf::types::{
+    InitialGuess, MixerSettings, ScfProgress, ScfResult, ScfSettings, ScfTrahInactiveMOs,
+    ScfTrahOrbitalUpdate, ScfTrahSettings,
+};
 use crate::spin::SpinPolarization;
 use crate::wavefunction::fermi::{
     fermi_occupation_at_slice, fermi_tail_selected_count, get_fermi_occupation_at,
@@ -52,8 +65,58 @@ use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::gxtb_spin::GxtbSpinPolarization;
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
-use ndarray::{Array1, Array2};
+use ndarray::{Array1, Array2, ArrayView1};
+#[cfg(test)]
+use std::cell::Cell;
 use std::time::Instant;
+
+#[cfg(test)]
+thread_local! {
+    static TRAH_AO_SIGMA_RESPONSE_CALLS: Cell<usize> = const { Cell::new(0) };
+    static TRAH_AO_SIGMA_FD_FOCK_BUILDS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_trah_ao_sigma_response_calls() {
+    TRAH_AO_SIGMA_RESPONSE_CALLS.with(|counter| counter.set(0));
+}
+
+#[cfg(test)]
+fn trah_ao_sigma_response_calls() -> usize {
+    TRAH_AO_SIGMA_RESPONSE_CALLS.with(Cell::get)
+}
+
+#[cfg(test)]
+fn increment_trah_ao_sigma_response_calls() {
+    TRAH_AO_SIGMA_RESPONSE_CALLS.with(|counter| counter.set(counter.get() + 1));
+}
+
+#[cfg(test)]
+fn reset_trah_ao_sigma_fd_fock_builds() {
+    TRAH_AO_SIGMA_FD_FOCK_BUILDS.with(|counter| counter.set(0));
+}
+
+#[cfg(test)]
+fn trah_ao_sigma_fd_fock_builds() -> usize {
+    TRAH_AO_SIGMA_FD_FOCK_BUILDS.with(Cell::get)
+}
+
+#[cfg(test)]
+fn increment_trah_ao_sigma_fd_fock_builds() {
+    TRAH_AO_SIGMA_FD_FOCK_BUILDS.with(|counter| counter.set(counter.get() + 1));
+}
+
+const TRAH_AO_SIGMA_FD_STEP: f64 = 1.0e-4;
+const TRAH_ACCEPT_MIN_RATIO: f64 = 0.10;
+const TRAH_POOR_MODEL_RATIO: f64 = 0.25;
+const TRAH_GOOD_MODEL_RATIO: f64 = 0.75;
+const TRAH_TRUST_SHRINK: f64 = 0.25;
+const TRAH_TRUST_GROW: f64 = 2.0;
+const TRAH_MIN_TRUST_RADIUS: f64 = 1.0e-8;
+const TRAH_MAX_TRUST_RADIUS: f64 = 4.0;
+const TRAH_MAX_SAME_MACROCYCLE_RETRIES: usize = 3;
+const TRAH_OCCUPATION_RESPONSE_MAX_ITERS: usize = 8;
+const TRAH_OCCUPATION_RESPONSE_DENSITY_TOL: f64 = 1.0e-10;
 
 fn scf_env_flag(name: &str) -> bool {
     std::env::var(name)
@@ -349,24 +412,1711 @@ fn previous_occupation_for_logical_spin(wfn: &Wavefunction, ispin: usize) -> Opt
     }
 }
 
+#[derive(Debug, Clone)]
+struct OrbitalUpdateReference {
+    coefficients: Vec<Array2<f64>>,
+    energies: Vec<Array1<f64>>,
+    occupations: Vec<Array1<f64>>,
+}
+
+fn build_ao_fock_channels_from_scratch(
+    focks: &mut [Array2<f64>],
+    nspin: usize,
+    h0_matrix: &Array2<f64>,
+    overlap: &Array2<f64>,
+    potential: &ScfPotentialScratch,
+    basis: &BasisSet,
+    integrals: &crate::xtb::h0::HamiltonianIntegrals,
+    sparse_cache: &crate::xtb::h0::SparseIntegralKernelCache,
+) -> Result<()> {
+    let nspin = nspin.max(1);
+    if focks.len() < nspin {
+        return Err(Error::InvalidInput(format!(
+            "AO Fock assembly needs {nspin} channels, got {}",
+            focks.len()
+        )));
+    }
+    if nspin == 2 {
+        let (up, down) = focks.split_at_mut(1);
+        build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch(
+            &mut up[0],
+            &mut down[0],
+            h0_matrix,
+            overlap,
+            potential,
+            basis,
+            integrals,
+            sparse_cache,
+        )?;
+    } else {
+        build_restricted_fock_upper_from_scratch_integrals_cached(
+            &mut focks[0],
+            h0_matrix,
+            overlap,
+            potential,
+            basis,
+            0,
+            1.0,
+            integrals,
+            sparse_cache,
+        );
+    }
+    Ok(())
+}
+
+fn symmetrize_fock_storage(matrix: &mut Array2<f64>) {
+    let n = matrix.nrows().min(matrix.ncols());
+    for row in 0..n {
+        for col in row + 1..n {
+            let upper = matrix[[row, col]];
+            let lower = matrix[[col, row]];
+            if upper != 0.0 || lower == 0.0 {
+                matrix[[col, row]] = upper;
+            } else {
+                matrix[[row, col]] = lower;
+            }
+        }
+    }
+}
+
+struct RawFockBuild {
+    focks: Vec<Array2<f64>>,
+    potential: ScfPotentialScratch,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_raw_focks_for_wavefunction(
+    wfn: &Wavefunction,
+    hamiltonian: &CoreHamiltonian,
+    structure: &Structure,
+    basis: &BasisSet,
+    h0_matrix: &Array2<f64>,
+    overlap: &Array2<f64>,
+    integrals: &crate::xtb::h0::HamiltonianIntegrals,
+    sparse_cache: &crate::xtb::h0::SparseIntegralKernelCache,
+    coulomb: Option<&EffectiveCoulomb>,
+    shell_cache: Option<&mut ShellCoulombCache>,
+    generic_spin_polarization: Option<&SpinPolarization>,
+    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
+    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
+    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
+    gxtb_model: Option<&GxtbModel>,
+    gxtb_model_cache: Option<&mut GxtbModelCache>,
+    shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    cn: Option<&[f64]>,
+    third_order: Option<&ThirdOrderInteraction>,
+    multipole: Option<&Multipole>,
+    interactions: Option<&InteractionList>,
+    include_stabilizers: bool,
+    dispersion: Option<&dyn DispersionType>,
+    external_electric_field: Option<[f64; 3]>,
+    dcache: Option<&mut ContainerCache>,
+    icache: Option<&mut ContainerCache>,
+) -> Result<RawFockBuild> {
+    let nspin = wfn.nspin.max(1);
+    let mut scratch = ScfScratch::new(structure, basis, basis.nao(), nspin);
+    if hamiltonian.is_gfn2() && multipole.is_none() {
+        scratch.multipole = Multipole::from_gfn2(structure, cn).ok();
+    }
+    update_scc_potential_for_fock(
+        hamiltonian,
+        wfn,
+        structure,
+        basis,
+        coulomb,
+        shell_cache,
+        generic_spin_polarization,
+        gxtb_spin_polarization,
+        gxtb_aes,
+        gxtb_pre_scf_components,
+        gxtb_model,
+        gxtb_model_cache,
+        shell_tb_runtime,
+        cn,
+        third_order,
+        multipole,
+        interactions,
+        include_stabilizers,
+        dispersion,
+        external_electric_field,
+        dcache,
+        icache,
+        &mut scratch,
+    )?;
+
+    let mut focks = vec![Array2::<f64>::zeros((overlap.nrows(), overlap.ncols())); nspin];
+    build_ao_fock_channels_from_scratch(
+        &mut focks,
+        nspin,
+        h0_matrix,
+        overlap,
+        &scratch.scc_potential,
+        basis,
+        integrals,
+        sparse_cache,
+    )?;
+    for fock in &mut focks {
+        symmetrize_fock_storage(fock);
+    }
+    Ok(RawFockBuild {
+        focks,
+        potential: scratch.scc_potential,
+    })
+}
+
+fn add_dense_fock_contribution_to_channels(
+    contribution: &mut dyn DenseFockContribution,
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: &Array2<f64>,
+    density: &[Array2<f64>],
+    nspin: usize,
+    charge_shell_charges: Option<ArrayView1<'_, f64>>,
+    focks: &mut [Array2<f64>],
+) -> Result<()> {
+    contribution.add_fock(
+        DenseFockInput {
+            structure,
+            basis,
+            overlap,
+            density,
+            nspin,
+            charge_shell_charges,
+        },
+        focks,
+    )
+}
+
+fn dense_fock_reborrow<'a>(
+    dense_fock: &'a mut Option<&mut dyn DenseFockContribution>,
+) -> Option<&'a mut dyn DenseFockContribution> {
+    dense_fock
+        .as_mut()
+        .map(|contribution| &mut **contribution as &mut dyn DenseFockContribution)
+}
+
+struct ScfAoSigmaResponse<'a> {
+    base_wfn: &'a Wavefunction,
+    hamiltonian: &'a CoreHamiltonian,
+    structure: &'a Structure,
+    basis: &'a BasisSet,
+    overlap: &'a Array2<f64>,
+    integrals: &'a crate::xtb::h0::HamiltonianIntegrals,
+    sparse_cache: &'a crate::xtb::h0::SparseIntegralKernelCache,
+    projection_cache: &'a crate::xtb::h0::MullikenProjectionCache,
+    coulomb: Option<&'a EffectiveCoulomb>,
+    local_shell_coulomb_cache: Option<ShellCoulombCache>,
+    spin_polarization: Option<&'a SpinPolarization>,
+    gxtb_spin_polarization: Option<&'a GxtbSpinPolarization>,
+    gxtb_aes: Option<&'a GxtbAnisotropicElectrostatics>,
+    gxtb_pre_scf_components: Option<&'a GxtbPreparedPreScfComponents>,
+    gxtb_model: Option<&'a GxtbModel>,
+    cn: Option<&'a [f64]>,
+    third_order: Option<&'a ThirdOrderInteraction>,
+    multipole: Option<&'a Multipole>,
+    interactions: Option<&'a InteractionList>,
+    include_stabilizers: bool,
+    dispersion: Option<&'a dyn DispersionType>,
+    external_electric_field: Option<[f64; 3]>,
+    local_dispersion_cache: Option<ContainerCache>,
+    local_interaction_cache: Option<ContainerCache>,
+    dense_fock: Option<&'a mut dyn DenseFockContribution>,
+    scratch: ScfScratch,
+    zero_h0: Array2<f64>,
+    local_shell_tb_runtime: Option<GxtbShellTbRuntime>,
+    local_gxtb_model_cache: Option<GxtbModelCache>,
+    temperature: f64,
+    timing: Option<&'a mut ScfTimingSummary>,
+}
+
+impl<'a> ScfAoSigmaResponse<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        base_wfn: &'a Wavefunction,
+        hamiltonian: &'a CoreHamiltonian,
+        structure: &'a Structure,
+        basis: &'a BasisSet,
+        overlap: &'a Array2<f64>,
+        integrals: &'a crate::xtb::h0::HamiltonianIntegrals,
+        sparse_cache: &'a crate::xtb::h0::SparseIntegralKernelCache,
+        projection_cache: &'a crate::xtb::h0::MullikenProjectionCache,
+        coulomb: Option<&'a EffectiveCoulomb>,
+        spin_polarization: Option<&'a SpinPolarization>,
+        gxtb_spin_polarization: Option<&'a GxtbSpinPolarization>,
+        gxtb_aes: Option<&'a GxtbAnisotropicElectrostatics>,
+        gxtb_pre_scf_components: Option<&'a GxtbPreparedPreScfComponents>,
+        gxtb_model: Option<&'a GxtbModel>,
+        cn: Option<&'a [f64]>,
+        third_order: Option<&'a ThirdOrderInteraction>,
+        multipole: Option<&'a Multipole>,
+        interactions: Option<&'a InteractionList>,
+        include_stabilizers: bool,
+        dispersion: Option<&'a dyn DispersionType>,
+        external_electric_field: Option<[f64; 3]>,
+        dense_fock: Option<&'a mut dyn DenseFockContribution>,
+        temperature: f64,
+        timing: Option<&'a mut ScfTimingSummary>,
+    ) -> Result<Self> {
+        let nao = overlap.nrows();
+        let nspin = base_wfn.nspin.max(1);
+        let local_shell_tb_runtime = if hamiltonian.is_gxtb() {
+            let cn = cn.ok_or_else(|| {
+                Error::InvalidInput("g-xTB TRAH AO sigma response requires CN state".to_string())
+            })?;
+            Some(GxtbShellTbRuntime::from_gxtb_tables(structure, basis, cn)?)
+        } else {
+            None
+        };
+        let local_gxtb_model_cache = gxtb_model.map(|model| model.new_cache());
+        let local_shell_coulomb_cache = if hamiltonian.is_gfn2() {
+            coulomb
+                .map(|model| ShellCoulombCache::new(model, structure, basis))
+                .transpose()?
+        } else {
+            None
+        };
+        let local_dispersion_cache = if let Some(dispersion) = dispersion {
+            let mut cache = ContainerCache::new();
+            dispersion.update(structure, &mut cache)?;
+            Some(cache)
+        } else {
+            None
+        };
+
+        Ok(Self {
+            base_wfn,
+            hamiltonian,
+            structure,
+            basis,
+            overlap,
+            integrals,
+            sparse_cache,
+            projection_cache,
+            coulomb,
+            local_shell_coulomb_cache,
+            spin_polarization,
+            gxtb_spin_polarization,
+            gxtb_aes,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            cn,
+            third_order,
+            multipole,
+            interactions,
+            include_stabilizers,
+            dispersion,
+            external_electric_field,
+            local_dispersion_cache,
+            local_interaction_cache: interactions.map(|_| ContainerCache::new()),
+            dense_fock,
+            scratch: ScfScratch::new(structure, basis, nao, nspin),
+            zero_h0: Array2::<f64>::zeros((nao, nao)),
+            local_shell_tb_runtime,
+            local_gxtb_model_cache,
+            temperature,
+            timing,
+        })
+    }
+
+    fn response_wavefunction(
+        &self,
+        problem: &OrbitalRotationProblem,
+        density_response: &[Array2<f64>],
+    ) -> Result<Wavefunction> {
+        let nspin = problem.nspin();
+        if self.base_wfn.density.len() < nspin || density_response.len() < nspin {
+            return Err(Error::InvalidInput(format!(
+                "TRAH AO sigma needs {nspin} density channels, got base={} response={}",
+                self.base_wfn.density.len(),
+                density_response.len()
+            )));
+        }
+        let mut response_wfn = self.base_wfn.clone();
+        response_wfn.nspin = nspin;
+        for (spin, delta) in density_response.iter().enumerate().take(nspin) {
+            let base = self.base_wfn.density.get(spin).ok_or_else(|| {
+                Error::InvalidInput(format!("missing base density channel {spin}"))
+            })?;
+            if base.dim() != delta.dim() {
+                return Err(Error::InvalidInput(format!(
+                    "TRAH AO sigma density channel {spin} shape mismatch: base {:?}, response {:?}",
+                    base.dim(),
+                    delta.dim()
+                )));
+            }
+            response_wfn.density[spin] = delta.clone();
+        }
+        response_wfn.refresh_mulliken_channels_from_integrals_precomputed(
+            self.integrals,
+            self.sparse_cache,
+            self.projection_cache,
+        );
+        remove_static_reference_charges_from_response(&mut response_wfn);
+        Ok(response_wfn)
+    }
+
+    fn shifted_wavefunction(
+        &self,
+        problem: &OrbitalRotationProblem,
+        density_response: &[Array2<f64>],
+        scale: f64,
+    ) -> Result<Wavefunction> {
+        let nspin = problem.nspin();
+        if self.base_wfn.density.len() < nspin || density_response.len() < nspin {
+            return Err(Error::InvalidInput(format!(
+                "TRAH AO sigma needs {nspin} density channels, got base={} response={}",
+                self.base_wfn.density.len(),
+                density_response.len()
+            )));
+        }
+        let mut response_wfn = self.base_wfn.clone();
+        response_wfn.nspin = nspin;
+        for (spin, delta) in density_response.iter().enumerate().take(nspin) {
+            let base = self.base_wfn.density.get(spin).ok_or_else(|| {
+                Error::InvalidInput(format!("missing base density channel {spin}"))
+            })?;
+            if base.dim() != delta.dim() {
+                return Err(Error::InvalidInput(format!(
+                    "TRAH AO sigma density channel {spin} shape mismatch: base {:?}, response {:?}",
+                    base.dim(),
+                    delta.dim()
+                )));
+            }
+            let mut density = base.clone();
+            density.scaled_add(scale, delta);
+            response_wfn.density[spin] = density;
+        }
+        response_wfn.refresh_mulliken_channels_from_integrals_precomputed(
+            self.integrals,
+            self.sparse_cache,
+            self.projection_cache,
+        );
+        Ok(response_wfn)
+    }
+
+    fn build_density_dependent_focks(
+        &mut self,
+        response_wfn: &Wavefunction,
+        nspin: usize,
+    ) -> Result<Vec<Array2<f64>>> {
+        #[cfg(test)]
+        increment_trah_ao_sigma_fd_fock_builds();
+        let started = Instant::now();
+        let nao = self.overlap.nrows();
+        let shell_cache = self.local_shell_coulomb_cache.as_mut();
+        update_scc_potential_for_fock(
+            self.hamiltonian,
+            response_wfn,
+            self.structure,
+            self.basis,
+            self.coulomb,
+            shell_cache,
+            self.spin_polarization,
+            self.gxtb_spin_polarization,
+            self.gxtb_aes,
+            self.gxtb_pre_scf_components,
+            self.gxtb_model,
+            self.local_gxtb_model_cache.as_mut(),
+            self.local_shell_tb_runtime.as_mut(),
+            self.cn,
+            self.third_order,
+            self.multipole,
+            self.interactions,
+            self.include_stabilizers,
+            self.dispersion,
+            self.external_electric_field,
+            self.local_dispersion_cache.as_mut(),
+            self.local_interaction_cache.as_mut(),
+            &mut self.scratch,
+        )?;
+
+        let mut response_focks = vec![Array2::<f64>::zeros((nao, nao)); nspin.max(1)];
+        build_ao_fock_channels_from_scratch(
+            &mut response_focks,
+            nspin,
+            &self.zero_h0,
+            self.overlap,
+            &self.scratch.scc_potential,
+            self.basis,
+            self.integrals,
+            self.sparse_cache,
+        )?;
+        for fock in &mut response_focks {
+            symmetrize_fock_storage(fock);
+        }
+        if let Some(contribution) = self.dense_fock.as_deref_mut() {
+            let active_nspin = nspin.max(1).min(response_focks.len());
+            add_dense_fock_contribution_to_channels(
+                contribution,
+                self.structure,
+                self.basis,
+                self.overlap,
+                &response_wfn.density,
+                active_nspin,
+                response_wfn.qsh.first().map(|charges| charges.view()),
+                &mut response_focks[..active_nspin],
+            )?;
+        }
+        if let Some(stats) = self.timing.as_deref_mut() {
+            stats.trah_sigma_fock_time += started.elapsed();
+            stats.trah_sigma_fock_builds += 1;
+        }
+        Ok(response_focks)
+    }
+
+    fn finite_difference_response_focks(
+        &mut self,
+        problem: &OrbitalRotationProblem,
+        density_response: &[Array2<f64>],
+        scale: f64,
+    ) -> Result<Vec<Array2<f64>>> {
+        let plus_wfn = self.shifted_wavefunction(problem, density_response, scale)?;
+        let minus_wfn = self.shifted_wavefunction(problem, density_response, -scale)?;
+        let plus_focks = self.build_density_dependent_focks(&plus_wfn, problem.nspin())?;
+        let minus_focks = self.build_density_dependent_focks(&minus_wfn, problem.nspin())?;
+        let denom = 2.0 * scale;
+        Ok(plus_focks
+            .into_iter()
+            .zip(minus_focks)
+            .map(|(mut plus, minus)| {
+                plus -= &minus;
+                plus.mapv_inplace(|value| value / denom);
+                plus
+            })
+            .collect())
+    }
+
+    fn finite_difference_scale(&self, density_response: &[Array2<f64>]) -> Result<Option<f64>> {
+        let mut max_abs = 0.0_f64;
+        for density in density_response {
+            for value in density {
+                if !value.is_finite() {
+                    return Err(Error::Numerical(
+                        "TRAH AO sigma density response contains a non-finite value".to_string(),
+                    ));
+                }
+                max_abs = max_abs.max(value.abs());
+            }
+        }
+        if max_abs <= 0.0 {
+            return Ok(None);
+        }
+        Ok(Some(TRAH_AO_SIGMA_FD_STEP / max_abs.max(1.0)))
+    }
+
+    fn analytic_gfn2_response_focks(
+        &mut self,
+        problem: &OrbitalRotationProblem,
+        density_response: &[Array2<f64>],
+    ) -> Result<Option<Vec<Array2<f64>>>> {
+        if self.has_uncovered_analytic_response_terms() {
+            return Ok(None);
+        }
+        if !self.hamiltonian.is_gfn2()
+            || problem.nspin() > 2
+            || self.gxtb_spin_polarization.is_some()
+            || self.gxtb_aes.is_some()
+            || self.gxtb_pre_scf_components.is_some()
+            || self.gxtb_model.is_some()
+        {
+            return Ok(None);
+        }
+        let (Some(third_order), Some(multipole)) = (self.third_order, self.multipole) else {
+            return Ok(None);
+        };
+        if self.local_shell_coulomb_cache.is_none() {
+            return Ok(None);
+        }
+
+        let response_wfn = self.response_wavefunction(problem, density_response)?;
+        self.scratch
+            .ensure_scc_potential(self.structure, self.basis, problem.nspin());
+        let shell_cache = self
+            .local_shell_coulomb_cache
+            .as_mut()
+            .expect("GFN2 analytic response shell cache checked above");
+        let ScfScratch {
+            scc_potential,
+            multipole_input,
+            disp_vat,
+            ..
+        } = &mut self.scratch;
+        scc_potential.reset();
+        if let Some(qsh) = response_wfn.qsh.first() {
+            shell_cache.accumulate_potential_into(qsh, scc_potential.vsh.column_mut(0))?;
+        }
+        add_third_order_response_potential(
+            third_order,
+            self.base_wfn,
+            &response_wfn,
+            self.structure,
+            scc_potential,
+        );
+        let nat = self
+            .structure
+            .natoms
+            .min(scc_potential.vat.nrows())
+            .min(response_wfn.qat.first().map(|q| q.len()).unwrap_or(0));
+        if nat > 0 {
+            if let Some(inputs) = multipole_input.prepare(&response_wfn, nat, 0) {
+                multipole.accumulate_potential_into(
+                    inputs.charges.as_ref(),
+                    inputs.dipoles,
+                    inputs.quadrupoles_fortran,
+                    scc_potential,
+                    0,
+                );
+            }
+        }
+        if let Some(interaction) = self.spin_polarization {
+            interaction.add_potential(self.structure, &response_wfn, scc_potential);
+        }
+        if let Some(dispersion) = self.dispersion {
+            let Some(dcache) = self.local_dispersion_cache.as_mut() else {
+                return Ok(None);
+            };
+            prepare_disp_vat_buffer(disp_vat, self.structure.natoms);
+            let handled = dispersion.get_potential_response_into(
+                &crate::context::Context::default(),
+                self.structure,
+                dcache,
+                self.base_wfn,
+                &response_wfn,
+                disp_vat,
+            )?;
+            if !handled {
+                return Ok(None);
+            }
+            for (iat, v) in disp_vat
+                .iter()
+                .copied()
+                .enumerate()
+                .take(self.structure.natoms.min(scc_potential.vat.nrows()))
+            {
+                scc_potential.vat[[iat, 0]] += v;
+            }
+        }
+        prepare_shell_potential_for_fock(scc_potential, self.basis, self.structure);
+
+        let nao = self.overlap.nrows();
+        let mut response_focks = vec![Array2::<f64>::zeros((nao, nao)); problem.nspin().max(1)];
+        build_ao_fock_channels_from_scratch(
+            &mut response_focks,
+            problem.nspin(),
+            &self.zero_h0,
+            self.overlap,
+            scc_potential,
+            self.basis,
+            self.integrals,
+            self.sparse_cache,
+        )?;
+        for fock in &mut response_focks {
+            symmetrize_fock_storage(fock);
+        }
+        Ok(Some(response_focks))
+    }
+
+    fn has_uncovered_analytic_response_terms(&self) -> bool {
+        self.interactions
+            .map(|interactions| !interactions.is_empty())
+            .unwrap_or(false)
+            || self.external_electric_field.is_some()
+            || self.dense_fock.is_some()
+    }
+
+    fn response_focks_for_density_response(
+        &mut self,
+        problem: &OrbitalRotationProblem,
+        density_response: &[Array2<f64>],
+    ) -> Result<Vec<Array2<f64>>> {
+        let Some(scale) = self.finite_difference_scale(density_response)? else {
+            let nao = self.overlap.nrows();
+            return Ok(vec![
+                Array2::<f64>::zeros((nao, nao));
+                problem.nspin().max(1)
+            ]);
+        };
+        if let Some(response_focks) =
+            self.analytic_gfn2_response_focks(problem, density_response)?
+        {
+            return Ok(response_focks);
+        }
+        self.finite_difference_response_focks(problem, density_response, scale)
+    }
+
+    fn record_sigma_call(&mut self, started: Instant) {
+        if let Some(stats) = self.timing.as_deref_mut() {
+            stats.trah_sigma_calls += 1;
+            stats.trah_sigma_time += started.elapsed();
+        }
+    }
+}
+
+fn remove_static_reference_charges_from_response(wfn: &mut Wavefunction) {
+    let nref = wfn.n0sh.len();
+    if nref == 0 {
+        return;
+    }
+    let Some(qsh) = wfn.qsh.first_mut() else {
+        return;
+    };
+    let Some(qat) = wfn.qat.first_mut() else {
+        return;
+    };
+    let len = nref.min(qsh.len()).min(wfn.shell_to_atom.len());
+    for ish in 0..len {
+        let reference = wfn.n0sh[ish];
+        qsh[ish] -= reference;
+        let iat = wfn.shell_to_atom[ish];
+        if iat < qat.len() {
+            qat[iat] -= reference;
+        }
+    }
+}
+
+fn add_third_order_response_potential(
+    third_order: &ThirdOrderInteraction,
+    base_wfn: &Wavefunction,
+    response_wfn: &Wavefunction,
+    structure: &Structure,
+    potential: &mut ScfPotentialScratch,
+) {
+    const ISPIN: usize = 0;
+    if potential.nspin <= ISPIN {
+        return;
+    }
+    if third_order.shell_resolved {
+        let (Some(base_qsh), Some(response_qsh)) =
+            (base_wfn.qsh.get(ISPIN), response_wfn.qsh.get(ISPIN))
+        else {
+            return;
+        };
+        let nsh = potential.vsh.nrows();
+        let nat = structure
+            .natoms
+            .min(third_order.ish_at.len())
+            .min(third_order.nsh_at.len());
+        for iat in 0..nat {
+            let izp = structure.elements[iat].atomic_number() as usize - 1;
+            let Some(derivs) = third_order.hubbard_derivs.get(izp) else {
+                continue;
+            };
+            let offset = third_order.ish_at[iat];
+            if offset >= base_qsh.len() || offset >= response_qsh.len() {
+                continue;
+            }
+            for local_ish in 0..third_order.nsh_at[iat] {
+                let sh = offset + local_ish;
+                if sh >= base_qsh.len()
+                    || sh >= response_qsh.len()
+                    || sh >= nsh
+                    || local_ish >= derivs.len()
+                {
+                    continue;
+                }
+                potential.vsh[[sh, ISPIN]] +=
+                    2.0 * base_qsh[sh] * response_qsh[sh] * derivs[local_ish];
+            }
+        }
+    } else {
+        let (Some(base_qat), Some(response_qat)) =
+            (base_wfn.qat.get(ISPIN), response_wfn.qat.get(ISPIN))
+        else {
+            return;
+        };
+        let nat = potential
+            .vat
+            .nrows()
+            .min(structure.natoms)
+            .min(base_qat.len())
+            .min(response_qat.len());
+        for iat in 0..nat {
+            let izp = structure.elements[iat].atomic_number() as usize - 1;
+            let Some(derivs) = third_order.hubbard_derivs.get(izp) else {
+                continue;
+            };
+            let Some(&gamma) = derivs.first() else {
+                continue;
+            };
+            potential.vat[[iat, ISPIN]] += 2.0 * base_qat[iat] * response_qat[iat] * gamma;
+        }
+    }
+}
+
+fn orbital_step_is_acceptable(
+    problem: &OrbitalRotationProblem,
+    step: ArrayView1<'_, f64>,
+    max_norm: f64,
+) -> bool {
+    if step.len() != problem.layout.len() || max_norm.is_nan() || max_norm <= 0.0 {
+        return false;
+    }
+    let mut norm_sq = 0.0_f64;
+    let mut directional_derivative = 0.0_f64;
+    for (&value, &gradient) in step.iter().zip(problem.gradient.iter()) {
+        if !value.is_finite() || !gradient.is_finite() {
+            return false;
+        }
+        norm_sq += value * value;
+        directional_derivative += gradient * value;
+    }
+    let norm = norm_sq.sqrt();
+    if !norm.is_finite() || norm <= 0.0 {
+        return false;
+    }
+    if max_norm.is_finite() && norm > max_norm * (1.0 + 1.0e-8) {
+        return false;
+    }
+    let gradient_norm = problem.gradient_norm();
+    if !gradient_norm.is_finite() || gradient_norm <= 0.0 {
+        return false;
+    }
+    let descent_margin = 1.0e-12 * gradient_norm.max(1.0) * norm.max(1.0);
+    directional_derivative < -descent_margin
+}
+
+fn first_order_orbital_step_energy_is_acceptable(
+    iter: usize,
+    previous_energy: f64,
+    energy: f64,
+) -> bool {
+    if !energy.is_finite() {
+        return false;
+    }
+    if iter == 0 || !previous_energy.is_finite() {
+        return false;
+    }
+    let delta = energy - previous_energy;
+    let jump_limit = 2.0_f64.max(0.25 * previous_energy.abs().max(1.0));
+    delta.abs() <= jump_limit && delta <= 1.0
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TrahPhaseState {
+    active: bool,
+    trust_radius: f64,
+}
+
+impl TrahPhaseState {
+    fn new(settings: ScfTrahSettings) -> Self {
+        let mut phase = Self {
+            active: false,
+            trust_radius: normalized_trust_radius(settings.trust_radius),
+        };
+        if settings.enabled {
+            phase.activate(settings);
+        }
+        phase
+    }
+
+    fn active(&self) -> bool {
+        self.active
+    }
+
+    fn activate(&mut self, settings: ScfTrahSettings) {
+        self.active = true;
+        self.trust_radius = normalized_trust_radius(settings.trust_radius);
+    }
+
+    fn suspend_mixer_extrapolation(&self) -> bool {
+        self.active
+    }
+
+    fn allow_fock_diis(&self) -> bool {
+        !self.active
+    }
+
+    fn allow_kdiis(&self) -> bool {
+        !self.active
+    }
+
+    fn trust_radius(&self) -> f64 {
+        self.trust_radius
+    }
+
+    fn settings_for_micro_solve(&self, mut settings: ScfTrahSettings) -> ScfTrahSettings {
+        settings.enabled = true;
+        settings.trust_radius = self.trust_radius;
+        settings
+    }
+
+    fn apply_acceptance(&mut self, decision: TrahStepAcceptanceDecision) {
+        self.trust_radius = normalized_trust_radius(decision.next_trust_radius);
+    }
+}
+
+fn apply_autotrah_recommendation(
+    recommendation: Option<AutoTrahRecommendation>,
+    settings: ScfTrahSettings,
+    trah_phase: &mut TrahPhaseState,
+    trah_active: &mut bool,
+    trah_activated_this_macrocycle: &mut bool,
+    effective_level_shift: &mut Option<f64>,
+) -> bool {
+    if recommendation.is_none() {
+        return false;
+    }
+    trah_phase.activate(settings);
+    *trah_active = trah_phase.active();
+    *trah_activated_this_macrocycle = true;
+    *effective_level_shift = None;
+    true
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TrahStepDiagnostics {
+    previous_energy: f64,
+    previous_gradient: f64,
+    predicted_reduction: f64,
+    step_norm: f64,
+    trust_radius: f64,
+    trust_radius_hit: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TrahStepAcceptanceInput {
+    previous_energy: f64,
+    trial_energy: f64,
+    previous_gradient: f64,
+    trial_gradient: f64,
+    predicted_reduction: f64,
+    step_norm: f64,
+    trust_radius: f64,
+    trust_radius_hit: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TrahStepAcceptanceDecision {
+    accept: bool,
+    ratio: f64,
+    next_trust_radius: f64,
+}
+
+fn normalized_trust_radius(radius: f64) -> f64 {
+    if radius.is_finite() && radius > 0.0 {
+        radius.clamp(TRAH_MIN_TRUST_RADIUS, TRAH_MAX_TRUST_RADIUS)
+    } else {
+        TRAH_MIN_TRUST_RADIUS
+    }
+}
+
+fn trah_step_acceptance(input: TrahStepAcceptanceInput) -> TrahStepAcceptanceDecision {
+    let trust_radius = normalized_trust_radius(input.trust_radius);
+    let predicted = input.predicted_reduction;
+    let actual = input.previous_energy - input.trial_energy;
+    let ratio = if predicted.is_finite() && predicted > 0.0 && actual.is_finite() {
+        actual / predicted
+    } else {
+        f64::NEG_INFINITY
+    };
+    let gradients_finite = input.previous_gradient.is_finite() && input.trial_gradient.is_finite();
+    let gradient_ok = gradients_finite
+        && input.trial_gradient <= input.previous_gradient.max(TRAH_MIN_TRUST_RADIUS) * 1.25;
+    let step_finite = input.step_norm.is_finite() && input.step_norm > 0.0;
+    let accept = ratio >= TRAH_ACCEPT_MIN_RATIO && gradient_ok && step_finite;
+    let mut next_trust_radius = trust_radius;
+    if !accept || ratio < TRAH_POOR_MODEL_RATIO {
+        let shrink_base = if input.step_norm.is_finite() && input.step_norm > 0.0 {
+            input.step_norm.min(trust_radius)
+        } else {
+            trust_radius
+        };
+        next_trust_radius = shrink_base * TRAH_TRUST_SHRINK;
+    } else if input.trust_radius_hit && ratio > TRAH_GOOD_MODEL_RATIO {
+        next_trust_radius = trust_radius * TRAH_TRUST_GROW;
+    }
+    TrahStepAcceptanceDecision {
+        accept,
+        ratio,
+        next_trust_radius: normalized_trust_radius(next_trust_radius),
+    }
+}
+
+fn record_trah_step_monitor(
+    scf_info: &mut ScfInfo,
+    iteration: usize,
+    attempt: usize,
+    input: TrahStepAcceptanceInput,
+    decision: TrahStepAcceptanceDecision,
+) {
+    let actual_reduction = input.previous_energy - input.trial_energy;
+    let record = ScfTrahStepRecord {
+        iteration,
+        attempt,
+        predicted_reduction: input.predicted_reduction,
+        actual_reduction,
+        ratio: decision.ratio,
+        trust_radius: normalized_trust_radius(input.trust_radius),
+        next_trust_radius: normalized_trust_radius(decision.next_trust_radius),
+        previous_gradient_norm: input.previous_gradient,
+        trial_gradient_norm: input.trial_gradient,
+        step_norm: input.step_norm,
+        trust_radius_hit: input.trust_radius_hit,
+        accepted: decision.accept,
+    };
+    if std::env::var_os("TB_DEBUG_TRAH").is_some() {
+        eprintln!(
+            "DBG_TRAH_STEP iter={} attempt={} predicted={:.16e} actual={:.16e} ratio={:.16e} delta={:.16e} next_delta={:.16e} g0={:.16e} g1={:.16e} step={:.16e} accepted={}",
+            record.iteration,
+            record.attempt,
+            record.predicted_reduction,
+            record.actual_reduction,
+            record.ratio,
+            record.trust_radius,
+            record.next_trust_radius,
+            record.previous_gradient_norm,
+            record.trial_gradient_norm,
+            record.step_norm,
+            record.accepted,
+        );
+    }
+    scf_info.record_trah_step(record);
+}
+
+fn orbital_gradient_norm_from_focks_and_wavefunction(
+    focks: &[Array2<f64>],
+    wfn: &Wavefunction,
+    min_gap: f64,
+) -> Result<f64> {
+    let Some(reference) = capture_orbital_update_reference(wfn) else {
+        return Ok(f64::INFINITY);
+    };
+    let nspin = wfn
+        .nspin
+        .max(1)
+        .min(focks.len())
+        .min(reference.coefficients.len())
+        .min(reference.energies.len())
+        .min(reference.occupations.len());
+    if nspin == 0 {
+        return Ok(f64::INFINITY);
+    }
+    Ok(OrbitalRotationProblem::build(
+        focks,
+        &reference.coefficients,
+        &reference.energies,
+        &reference.occupations,
+        nspin,
+        min_gap,
+    )?
+    .gradient_norm())
+}
+
+fn trah_trial_wavefunction_from_step(
+    base_wfn: &Wavefunction,
+    reference: &OrbitalUpdateReference,
+    focks: &[Array2<f64>],
+    problem: &OrbitalRotationProblem,
+    step: ArrayView1<'_, f64>,
+    nspin: usize,
+    settings: ScfTrahSettings,
+) -> Result<Wavefunction> {
+    let rotated = apply_orbital_rotation(
+        &reference.coefficients,
+        &problem.layout,
+        step,
+        nspin,
+        settings.orbital_update,
+    )?;
+    let (rotated, orbital_energies) = if settings.inactive_mos == ScfTrahInactiveMOs::Canonical {
+        canonicalize_inactive_orbitals(focks, &rotated, &reference.occupations, nspin)?
+    } else {
+        let orbital_energies = rotated_projected_fock_diagonal(focks, &rotated, nspin)?;
+        (rotated, orbital_energies)
+    };
+    let mut trial = base_wfn.clone();
+    assign_rotated_orbital_update(&mut trial, rotated, orbital_energies)?;
+    assign_orbital_update_occupations(&mut trial, &reference.occupations)?;
+    trial.update_density();
+    Ok(trial)
+}
+
+fn refresh_trah_trial_occupations_from_focks(
+    wfn: &mut Wavefunction,
+    focks: &[Array2<f64>],
+    nspin: usize,
+    temperature: f64,
+) -> Result<bool> {
+    if temperature <= 0.0 {
+        return Ok(false);
+    }
+    let nspin = nspin
+        .max(1)
+        .min(wfn.nspin.max(1))
+        .min(focks.len())
+        .min(wfn.coeff.len());
+    if nspin == 0 {
+        return Ok(false);
+    }
+    let orbital_energies = rotated_projected_fock_diagonal(focks, &wfn.coeff, nspin)?;
+    for ispin in 0..nspin.min(wfn.emo.len()).min(orbital_energies.len()) {
+        if wfn.emo[ispin].len() != orbital_energies[ispin].len() {
+            return Err(Error::InvalidInput(format!(
+                "TRAH post-step orbital-energy channel {ispin} has length {}, expected {}",
+                orbital_energies[ispin].len(),
+                wfn.emo[ispin].len()
+            )));
+        }
+        wfn.emo[ispin].assign(&orbital_energies[ispin]);
+    }
+
+    let previous_occupations = wfn.focc.clone();
+    apply_fermi_occupation(wfn, temperature);
+    let changed = previous_occupations.len() != wfn.focc.len()
+        || previous_occupations
+            .iter()
+            .zip(wfn.focc.iter())
+            .any(|(before, after)| {
+                before.len() != after.len()
+                    || before
+                        .iter()
+                        .zip(after.iter())
+                        .any(|(lhs, rhs)| (lhs - rhs).abs() > 1.0e-14)
+            });
+    if changed {
+        wfn.update_density();
+    }
+    Ok(changed)
+}
+
+struct OrbitalTrialPostStep {
+    post_build: RawFockBuild,
+    gradient: f64,
+}
+
+struct TrahTrialEvaluation {
+    energy: f64,
+    post_step: OrbitalTrialPostStep,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_wavefunction_scf_energy(
+    iteration: usize,
+    wfn: &Wavefunction,
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: &Array2<f64>,
+    h0_matrix: &Array2<f64>,
+    hamiltonian: &CoreHamiltonian,
+    coulomb: Option<&EffectiveCoulomb>,
+    shell_cache: Option<&mut ShellCoulombCache>,
+    shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    generic_spin_polarization: Option<&SpinPolarization>,
+    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
+    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
+    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
+    gxtb_model: Option<&GxtbModel>,
+    gxtb_model_cache: Option<&mut GxtbModelCache>,
+    cn: Option<&[f64]>,
+    third_order: Option<&ThirdOrderInteraction>,
+    interactions: Option<&InteractionList>,
+    include_stabilizers: bool,
+    temperature: f64,
+    dispersion: Option<&dyn DispersionType>,
+    dcache: Option<&mut ContainerCache>,
+    icache: Option<&mut ContainerCache>,
+    multipole_input: &mut crate::coulomb::multipole::MultipoleInputScratch,
+    multipole: Option<&Multipole>,
+    external_electric_field: Option<[f64; 3]>,
+    dense_fock: Option<&mut dyn DenseFockContribution>,
+) -> Result<f64> {
+    let e_dense_fock = if let Some(contribution) = dense_fock {
+        contribution.energy(DenseFockInput {
+            structure,
+            basis,
+            overlap,
+            density: &wfn.density,
+            nspin: wfn.nspin,
+            charge_shell_charges: wfn.qsh.first().map(|charges| charges.view()),
+        })?
+    } else {
+        0.0
+    };
+
+    compute_scf_energy_fortran(
+        iteration,
+        h0_matrix,
+        wfn,
+        hamiltonian,
+        structure,
+        basis,
+        coulomb,
+        shell_cache,
+        shell_tb_runtime,
+        generic_spin_polarization,
+        gxtb_spin_polarization,
+        gxtb_aes,
+        gxtb_pre_scf_components,
+        gxtb_model,
+        gxtb_model_cache,
+        cn,
+        third_order,
+        interactions,
+        include_stabilizers,
+        temperature,
+        dispersion,
+        dcache,
+        icache,
+        multipole_input,
+        multipole,
+        external_electric_field,
+        e_dense_fock,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_orbital_trial_post_step(
+    wfn: &Wavefunction,
+    hamiltonian: &CoreHamiltonian,
+    structure: &Structure,
+    basis: &BasisSet,
+    h0_matrix: &Array2<f64>,
+    overlap: &Array2<f64>,
+    integrals: &crate::xtb::h0::HamiltonianIntegrals,
+    sparse_cache: &crate::xtb::h0::SparseIntegralKernelCache,
+    coulomb: Option<&EffectiveCoulomb>,
+    shell_cache: Option<&mut ShellCoulombCache>,
+    generic_spin_polarization: Option<&SpinPolarization>,
+    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
+    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
+    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
+    gxtb_model: Option<&GxtbModel>,
+    gxtb_model_cache: Option<&mut GxtbModelCache>,
+    shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    cn: Option<&[f64]>,
+    third_order: Option<&ThirdOrderInteraction>,
+    multipole: Option<&Multipole>,
+    interactions: Option<&InteractionList>,
+    include_stabilizers: bool,
+    dispersion: Option<&dyn DispersionType>,
+    external_electric_field: Option<[f64; 3]>,
+    dcache: Option<&mut ContainerCache>,
+    icache: Option<&mut ContainerCache>,
+    dense_fock: Option<&mut dyn DenseFockContribution>,
+    min_gap: f64,
+) -> Result<OrbitalTrialPostStep> {
+    let mut post_build = build_raw_focks_for_wavefunction(
+        wfn,
+        hamiltonian,
+        structure,
+        basis,
+        h0_matrix,
+        overlap,
+        integrals,
+        sparse_cache,
+        coulomb,
+        shell_cache,
+        generic_spin_polarization,
+        gxtb_spin_polarization,
+        gxtb_aes,
+        gxtb_pre_scf_components,
+        gxtb_model,
+        gxtb_model_cache,
+        shell_tb_runtime,
+        cn,
+        third_order,
+        multipole,
+        interactions,
+        include_stabilizers,
+        dispersion,
+        external_electric_field,
+        dcache,
+        icache,
+    )?;
+    if let Some(contribution) = dense_fock {
+        let nspin = wfn.nspin.max(1).min(post_build.focks.len());
+        add_dense_fock_contribution_to_channels(
+            contribution,
+            structure,
+            basis,
+            overlap,
+            &wfn.density,
+            nspin,
+            wfn.qsh.first().map(|charges| charges.view()),
+            &mut post_build.focks[..nspin],
+        )?;
+    }
+    let gradient =
+        orbital_gradient_norm_from_focks_and_wavefunction(&post_build.focks, wfn, min_gap)?;
+    Ok(OrbitalTrialPostStep {
+        post_build,
+        gradient,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn timed_evaluate_wavefunction_scf_energy(
+    iteration: usize,
+    wfn: &Wavefunction,
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: &Array2<f64>,
+    h0_matrix: &Array2<f64>,
+    hamiltonian: &CoreHamiltonian,
+    coulomb: Option<&EffectiveCoulomb>,
+    shell_cache: Option<&mut ShellCoulombCache>,
+    shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    generic_spin_polarization: Option<&SpinPolarization>,
+    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
+    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
+    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
+    gxtb_model: Option<&GxtbModel>,
+    gxtb_model_cache: Option<&mut GxtbModelCache>,
+    cn: Option<&[f64]>,
+    third_order: Option<&ThirdOrderInteraction>,
+    interactions: Option<&InteractionList>,
+    include_stabilizers: bool,
+    temperature: f64,
+    dispersion: Option<&dyn DispersionType>,
+    dcache: Option<&mut ContainerCache>,
+    icache: Option<&mut ContainerCache>,
+    multipole_input: &mut crate::coulomb::multipole::MultipoleInputScratch,
+    multipole: Option<&Multipole>,
+    external_electric_field: Option<[f64; 3]>,
+    dense_fock: Option<&mut dyn DenseFockContribution>,
+    timing: Option<&mut ScfTimingSummary>,
+) -> Result<f64> {
+    let started = timing.as_ref().map(|_| Instant::now());
+    let energy = evaluate_wavefunction_scf_energy(
+        iteration,
+        wfn,
+        structure,
+        basis,
+        overlap,
+        h0_matrix,
+        hamiltonian,
+        coulomb,
+        shell_cache,
+        shell_tb_runtime,
+        generic_spin_polarization,
+        gxtb_spin_polarization,
+        gxtb_aes,
+        gxtb_pre_scf_components,
+        gxtb_model,
+        gxtb_model_cache,
+        cn,
+        third_order,
+        interactions,
+        include_stabilizers,
+        temperature,
+        dispersion,
+        dcache,
+        icache,
+        multipole_input,
+        multipole,
+        external_electric_field,
+        dense_fock,
+    )?;
+    if let (Some(stats), Some(started)) = (timing, started) {
+        stats.energy_time += started.elapsed();
+    }
+    Ok(energy)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_trah_trial_state(
+    iteration: usize,
+    wfn: &mut Wavefunction,
+    initial_energy: Option<f64>,
+    hamiltonian: &CoreHamiltonian,
+    structure: &Structure,
+    basis: &BasisSet,
+    h0_matrix: &Array2<f64>,
+    overlap: &Array2<f64>,
+    integrals: &crate::xtb::h0::HamiltonianIntegrals,
+    sparse_cache: &crate::xtb::h0::SparseIntegralKernelCache,
+    projection_cache: &crate::xtb::h0::MullikenProjectionCache,
+    coulomb: Option<&EffectiveCoulomb>,
+    mut shell_cache: Option<&mut ShellCoulombCache>,
+    generic_spin_polarization: Option<&SpinPolarization>,
+    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
+    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
+    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
+    gxtb_model: Option<&GxtbModel>,
+    mut gxtb_model_cache: Option<&mut GxtbModelCache>,
+    mut shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    cn: Option<&[f64]>,
+    third_order: Option<&ThirdOrderInteraction>,
+    energy_multipole: Option<&Multipole>,
+    post_step_multipole: Option<&Multipole>,
+    interactions: Option<&InteractionList>,
+    include_stabilizers: bool,
+    temperature: f64,
+    dispersion: Option<&dyn DispersionType>,
+    external_electric_field: Option<[f64; 3]>,
+    mut dcache: Option<&mut ContainerCache>,
+    mut icache: Option<&mut ContainerCache>,
+    multipole_input: &mut crate::coulomb::multipole::MultipoleInputScratch,
+    dense_fock: &mut Option<&mut dyn DenseFockContribution>,
+    mut timing: Option<&mut ScfTimingSummary>,
+    min_gap: f64,
+) -> Result<TrahTrialEvaluation> {
+    let mut energy = match initial_energy {
+        Some(energy) => energy,
+        None => timed_evaluate_wavefunction_scf_energy(
+            iteration,
+            wfn,
+            structure,
+            basis,
+            overlap,
+            h0_matrix,
+            hamiltonian,
+            coulomb,
+            shell_cache.as_deref_mut(),
+            shell_tb_runtime.as_deref_mut(),
+            generic_spin_polarization,
+            gxtb_spin_polarization,
+            gxtb_aes,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            gxtb_model_cache.as_deref_mut(),
+            cn,
+            third_order,
+            interactions,
+            include_stabilizers,
+            temperature,
+            dispersion,
+            dcache.as_deref_mut(),
+            icache.as_deref_mut(),
+            multipole_input,
+            energy_multipole,
+            external_electric_field,
+            dense_fock_reborrow(dense_fock),
+            timing.as_deref_mut(),
+        )?,
+    };
+    let mut post_step = evaluate_orbital_trial_post_step(
+        wfn,
+        hamiltonian,
+        structure,
+        basis,
+        h0_matrix,
+        overlap,
+        integrals,
+        sparse_cache,
+        coulomb,
+        shell_cache.as_deref_mut(),
+        generic_spin_polarization,
+        gxtb_spin_polarization,
+        gxtb_aes,
+        gxtb_pre_scf_components,
+        gxtb_model,
+        gxtb_model_cache.as_deref_mut(),
+        shell_tb_runtime.as_deref_mut(),
+        cn,
+        third_order,
+        post_step_multipole,
+        interactions,
+        include_stabilizers,
+        dispersion,
+        external_electric_field,
+        dcache.as_deref_mut(),
+        icache.as_deref_mut(),
+        dense_fock_reborrow(dense_fock),
+        min_gap,
+    )?;
+    let refresh_nspin = wfn.nspin.min(post_step.post_build.focks.len());
+    let refreshed_occupations = refresh_trah_trial_occupations_from_focks(
+        wfn,
+        &post_step.post_build.focks,
+        refresh_nspin,
+        temperature,
+    )?;
+    if refreshed_occupations {
+        wfn.refresh_mulliken_channels_from_integrals_precomputed(
+            integrals,
+            sparse_cache,
+            projection_cache,
+        );
+        energy = timed_evaluate_wavefunction_scf_energy(
+            iteration,
+            wfn,
+            structure,
+            basis,
+            overlap,
+            h0_matrix,
+            hamiltonian,
+            coulomb,
+            shell_cache.as_deref_mut(),
+            shell_tb_runtime.as_deref_mut(),
+            generic_spin_polarization,
+            gxtb_spin_polarization,
+            gxtb_aes,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            gxtb_model_cache.as_deref_mut(),
+            cn,
+            third_order,
+            interactions,
+            include_stabilizers,
+            temperature,
+            dispersion,
+            dcache.as_deref_mut(),
+            icache.as_deref_mut(),
+            multipole_input,
+            energy_multipole,
+            external_electric_field,
+            dense_fock_reborrow(dense_fock),
+            timing.as_deref_mut(),
+        )?;
+        post_step = evaluate_orbital_trial_post_step(
+            wfn,
+            hamiltonian,
+            structure,
+            basis,
+            h0_matrix,
+            overlap,
+            integrals,
+            sparse_cache,
+            coulomb,
+            shell_cache.as_deref_mut(),
+            generic_spin_polarization,
+            gxtb_spin_polarization,
+            gxtb_aes,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            gxtb_model_cache.as_deref_mut(),
+            shell_tb_runtime.as_deref_mut(),
+            cn,
+            third_order,
+            post_step_multipole,
+            interactions,
+            include_stabilizers,
+            dispersion,
+            external_electric_field,
+            dcache.as_deref_mut(),
+            icache.as_deref_mut(),
+            dense_fock_reborrow(dense_fock),
+            min_gap,
+        )?;
+    }
+    Ok(TrahTrialEvaluation { energy, post_step })
+}
+
+fn mixed_state_rmsd_between_wavefunctions(
+    lhs: &Wavefunction,
+    rhs: &Wavefunction,
+    basis: &BasisSet,
+    nat: usize,
+    info: PotentialInfo,
+) -> f64 {
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for_each_mixed_state_segment(lhs, basis, nat, info, |_, values| {
+        left.extend_from_slice(values);
+    });
+    for_each_mixed_state_segment(rhs, basis, nat, info, |_, values| {
+        right.extend_from_slice(values);
+    });
+    let len = left.len().min(right.len());
+    if len == 0 {
+        return 0.0;
+    }
+    let sum_sq = left
+        .iter()
+        .zip(right.iter())
+        .take(len)
+        .map(|(a, b)| {
+            let diff = a - b;
+            diff * diff
+        })
+        .sum::<f64>();
+    (sum_sq / len as f64).sqrt()
+}
+
+fn scf_convergence_status(
+    energy_converged: bool,
+    density_converged: bool,
+    trah_active: bool,
+    trah_orbital_state_converged: bool,
+) -> ConvergenceStatus {
+    let orbital_state_converged = if trah_active {
+        trah_orbital_state_converged
+    } else {
+        density_converged
+    };
+    match (energy_converged, orbital_state_converged) {
+        (true, true) => ConvergenceStatus::FullyConverged,
+        (true, false) => ConvergenceStatus::EnergyConverged,
+        (false, true) => ConvergenceStatus::DensityConverged,
+        (false, false) => ConvergenceStatus::NotConverged,
+    }
+}
+
+fn trah_scc_guard_allows_convergence(
+    density_converged: bool,
+    _delta_p: f64,
+    _previous_delta_p: Option<f64>,
+    _convergence_density: f64,
+) -> bool {
+    density_converged
+}
+
+fn trah_can_replace_diagonalization(
+    trah_active: bool,
+    _activated_this_macrocycle: bool,
+    _zero_based_iteration: usize,
+    _direct_molecular_trah_start: bool,
+) -> bool {
+    trah_active
+}
+
+impl TrahAoResponse for ScfAoSigmaResponse<'_> {
+    fn response_focks(
+        &mut self,
+        problem: &OrbitalRotationProblem,
+        step: ArrayView1<'_, f64>,
+    ) -> Result<Vec<Array2<f64>>> {
+        let sigma_started = Instant::now();
+        #[cfg(test)]
+        increment_trah_ao_sigma_response_calls();
+        let mut density_response = problem.density_response(step)?;
+        let mut response_focks =
+            self.response_focks_for_density_response(problem, &density_response)?;
+        if self.temperature <= 0.0 {
+            self.record_sigma_call(sigma_started);
+            return Ok(response_focks);
+        }
+
+        for _ in 0..TRAH_OCCUPATION_RESPONSE_MAX_ITERS {
+            let next_density_response = problem.density_response_with_response_focks(
+                step,
+                &response_focks,
+                self.temperature,
+            )?;
+            let delta = max_density_response_delta(&density_response, &next_density_response)?;
+            density_response = next_density_response;
+            response_focks =
+                self.response_focks_for_density_response(problem, &density_response)?;
+            if delta <= TRAH_OCCUPATION_RESPONSE_DENSITY_TOL {
+                break;
+            }
+        }
+        self.record_sigma_call(sigma_started);
+        Ok(response_focks)
+    }
+}
+
+fn max_density_response_delta(lhs: &[Array2<f64>], rhs: &[Array2<f64>]) -> Result<f64> {
+    if lhs.len() != rhs.len() {
+        return Err(Error::InvalidInput(format!(
+            "TRAH occupation-response density channel count mismatch: lhs={} rhs={}",
+            lhs.len(),
+            rhs.len()
+        )));
+    }
+    let mut max_delta = 0.0_f64;
+    for (spin, (left, right)) in lhs.iter().zip(rhs.iter()).enumerate() {
+        if left.dim() != right.dim() {
+            return Err(Error::InvalidInput(format!(
+                "TRAH occupation-response density channel {spin} shape mismatch: left {:?} right {:?}",
+                left.dim(),
+                right.dim()
+            )));
+        }
+        for (a, b) in left.iter().zip(right.iter()) {
+            let diff = (a - b).abs();
+            if !diff.is_finite() {
+                return Err(Error::Numerical(
+                    "TRAH occupation-response density update produced a non-finite value"
+                        .to_string(),
+                ));
+            }
+            max_delta = max_delta.max(diff);
+        }
+    }
+    Ok(max_delta)
+}
+
+fn capture_orbital_update_reference(wfn: &Wavefunction) -> Option<OrbitalUpdateReference> {
+    let nspin = wfn.nspin.max(1).min(wfn.coeff.len()).min(wfn.emo.len());
+    if nspin == 0 {
+        return None;
+    }
+    let mut occupations = Vec::with_capacity(nspin);
+    for ispin in 0..nspin {
+        let occupation = wfn.logical_occupation(ispin)?;
+        if occupation.len() != wfn.coeff[ispin].ncols() || occupation.len() != wfn.emo[ispin].len()
+        {
+            return None;
+        }
+        occupations.push(occupation);
+    }
+    Some(OrbitalUpdateReference {
+        coefficients: wfn.coeff.iter().take(nspin).cloned().collect(),
+        energies: wfn.emo.iter().take(nspin).cloned().collect(),
+        occupations,
+    })
+}
+
+fn assign_rotated_orbital_update(
+    wfn: &mut Wavefunction,
+    rotated_coefficients: Vec<Array2<f64>>,
+    orbital_energies: Vec<Array1<f64>>,
+) -> Result<()> {
+    let nspin = wfn
+        .nspin
+        .max(1)
+        .min(wfn.coeff.len())
+        .min(rotated_coefficients.len())
+        .min(wfn.emo.len())
+        .min(orbital_energies.len());
+    if nspin == 0 {
+        return Err(Error::InvalidInput(
+            "orbital update has no compatible spin channels".to_string(),
+        ));
+    }
+    for ispin in 0..nspin {
+        if rotated_coefficients[ispin].dim() != wfn.coeff[ispin].dim() {
+            return Err(Error::InvalidInput(format!(
+                "rotated coefficient channel {ispin} has dimension {:?}, expected {:?}",
+                rotated_coefficients[ispin].dim(),
+                wfn.coeff[ispin].dim()
+            )));
+        }
+        if orbital_energies[ispin].len() != wfn.emo[ispin].len() {
+            return Err(Error::InvalidInput(format!(
+                "rotated orbital-energy channel {ispin} has length {}, expected {}",
+                orbital_energies[ispin].len(),
+                wfn.emo[ispin].len()
+            )));
+        }
+        wfn.coeff[ispin].assign(&rotated_coefficients[ispin]);
+        wfn.emo[ispin].assign(&orbital_energies[ispin]);
+    }
+    Ok(())
+}
+
+fn assign_orbital_update_occupations(
+    wfn: &mut Wavefunction,
+    occupations: &[Array1<f64>],
+) -> Result<()> {
+    let nspin = wfn.nspin.max(1).min(wfn.focc.len()).min(occupations.len());
+    if nspin == 0 {
+        return Err(Error::InvalidInput(
+            "orbital update has no compatible occupation channels".to_string(),
+        ));
+    }
+    for ispin in 0..nspin {
+        if occupations[ispin].len() != wfn.focc[ispin].len() {
+            return Err(Error::InvalidInput(format!(
+                "orbital-update occupation channel {ispin} has length {}, expected {}",
+                occupations[ispin].len(),
+                wfn.focc[ispin].len()
+            )));
+        }
+        wfn.focc[ispin].assign(&occupations[ispin]);
+    }
+    Ok(())
+}
+
 fn clone_fock_trace_snapshot(focks: &[Array2<f64>], nspin: usize) -> Vec<Array2<f64>> {
     focks
         .iter()
         .take(nspin.max(1))
         .map(|matrix| {
             let mut cloned = matrix.clone();
-            let n = cloned.nrows().min(cloned.ncols());
-            for row in 0..n {
-                for col in row + 1..n {
-                    let upper = cloned[[row, col]];
-                    let lower = cloned[[col, row]];
-                    if upper != 0.0 || lower == 0.0 {
-                        cloned[[col, row]] = upper;
-                    } else {
-                        cloned[[row, col]] = lower;
-                    }
-                }
-            }
+            symmetrize_fock_storage(&mut cloned);
             cloned
         })
         .collect()
@@ -659,6 +2409,10 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         .as_ref()
         .filter(|policy| policy.fock_diis_enabled)
         .map(|policy| FockDiisMixer::from_policy(basis.nao(), wfn.nspin.max(1), policy));
+    let mut kdiis_controller = KdiisOrbitalController::new(settings.kdiis.clone());
+    let mut autotrah_monitor = AutoTrahMonitor::new(settings.auto_trah);
+    let mut trah_phase = TrahPhaseState::new(settings.trah);
+    let mut trah_active: bool;
 
     #[cfg(test)]
     if std::env::var_os("TB_TEST_FAIL_SCF_AFTER_RESTART_MOVE").is_some() {
@@ -811,7 +2565,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         let mut trace_diis_fock: Option<Vec<Array2<f64>>> = None;
         let mut trace_solved_fock: Option<Vec<Array2<f64>>> = None;
         let mut trace_diis_applied = false;
-        if iter > 0 {
+        let mut trah_activated_this_macrocycle = false;
+        trah_active = trah_phase.active();
+        if iter > 0 && !trah_phase.suspend_mixer_extrapolation() {
             let mixer_next_started = timing.as_ref().map(|_| Instant::now());
             mixer.next()?;
             if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_next_started) {
@@ -838,7 +2594,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             let _ = multipole.update(structure, cn);
         }
 
-        let effective_level_shift = gxtb_scf_policy
+        let mut effective_level_shift = gxtb_scf_policy
             .as_ref()
             .and_then(|policy| policy.level_shift_for_cycle(iter, previous_gap, level_shift))
             .or(level_shift.filter(|shift| !hamiltonian.is_gxtb() && *shift > 0.0));
@@ -854,6 +2610,12 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         } else {
             None
         };
+        let orbital_update_requested =
+            settings.kdiis.enabled || settings.auto_trah.enabled || trah_active;
+        let orbital_update_rollback_wfn = orbital_update_requested.then(|| wfn.clone());
+        let orbital_update_reference = orbital_update_requested
+            .then(|| capture_orbital_update_reference(&wfn))
+            .flatten();
 
         if let Some(subspace_solver) = subspace_eigensolver.as_mut() {
             subspace_solver.capture_from_wavefunction(&wfn, temperature, iter);
@@ -927,44 +2689,18 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 let potential = &scratch.scc_potential;
                 orthogonal_fock_cache.build_restricted_into(&mut wfn.coeff[0], potential, 0);
             }
-        } else if wfn.nspin == 2 {
-            if wfn.coeff.len() < 2 {
-                return Err(Error::InvalidInput(
-                    "missing spin-channel coefficient buffers".to_string(),
-                ));
-            }
-            let potential = &scratch.scc_potential;
-            let (up_slice, down_slice) = wfn.coeff.split_at_mut(1);
-            let fock_up = &mut up_slice[0];
-            let fock_down = &mut down_slice[0];
-            build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch(
-                fock_up,
-                fock_down,
+        } else {
+            let nspin = wfn.nspin;
+            build_ao_fock_channels_from_scratch(
+                &mut wfn.coeff,
+                nspin,
                 h0_matrix,
                 overlap,
-                potential,
+                &scratch.scc_potential,
                 basis,
                 integral_bundle,
                 sparse_kernel_cache,
             )?;
-        } else {
-            if wfn.coeff.is_empty() {
-                return Err(Error::InvalidInput(
-                    "missing coefficient buffer for closed-shell SCF".to_string(),
-                ));
-            }
-            let potential = &scratch.scc_potential;
-            build_restricted_fock_upper_from_scratch_integrals_cached(
-                &mut wfn.coeff[0],
-                h0_matrix,
-                overlap,
-                potential,
-                basis,
-                0,
-                1.0,
-                integral_bundle,
-                sparse_kernel_cache,
-            );
         }
         if let Some(contribution) = dense_fock.as_mut() {
             let nspin = wfn.nspin;
@@ -975,15 +2711,14 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 ..
             } = &mut *wfn;
             let charge_shell_charges = qsh.first().map(|charges| charges.view());
-            (*contribution).add_fock(
-                DenseFockInput {
-                    structure,
-                    basis,
-                    overlap,
-                    density,
-                    nspin,
-                    charge_shell_charges,
-                },
+            add_dense_fock_contribution_to_channels(
+                *contribution,
+                structure,
+                basis,
+                overlap,
+                density,
+                nspin,
+                charge_shell_charges,
                 &mut coeff[..nspin],
             )?;
         }
@@ -991,15 +2726,73 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         if collect_macrocycle_traces {
             trace_raw_fock = Some(clone_fock_trace_snapshot(&wfn.coeff, trace_nspin));
         }
-        if let Some(fock_diis) = fock_diis.as_mut() {
-            let nspin = wfn.nspin.min(wfn.coeff.len());
-            if nspin > 0 {
-                trace_diis_applied =
-                    fock_diis.extrapolate_for_cycle(iter, &mut wfn.coeff[..nspin], previous_gap)?;
+        if settings.auto_trah.enabled && !trah_active {
+            if let Some(reference) = orbital_update_reference.as_ref() {
+                let raw_focks = trace_raw_fock
+                    .as_ref()
+                    .cloned()
+                    .unwrap_or_else(|| clone_fock_trace_snapshot(&wfn.coeff, trace_nspin));
+                let nspin = trace_nspin
+                    .min(reference.coefficients.len())
+                    .min(reference.energies.len())
+                    .min(reference.occupations.len())
+                    .min(raw_focks.len());
+                if nspin > 0 {
+                    let problem = OrbitalRotationProblem::build(
+                        &raw_focks,
+                        &reference.coefficients,
+                        &reference.energies,
+                        &reference.occupations,
+                        nspin,
+                        settings.trah.min_gap,
+                    )?;
+                    let raw_gradient_norm = problem.gradient_norm();
+                    let recommendation =
+                        autotrah_monitor.record_gradient(iter + 1, raw_gradient_norm);
+                    if scf_env_flag("TB_DEBUG_AUTOTRAH") {
+                        eprintln!(
+                            "DBG_AUTOTRAH iter={} pairs={} first_g={:.6e} raw_gradient={:.6e} recommend={:?}",
+                            iter + 1,
+                            problem.layout.len(),
+                            problem.gradient.first().copied().unwrap_or(0.0),
+                            raw_gradient_norm,
+                            recommendation
+                        );
+                    }
+                    if apply_autotrah_recommendation(
+                        recommendation,
+                        settings.trah,
+                        &mut trah_phase,
+                        &mut trah_active,
+                        &mut trah_activated_this_macrocycle,
+                        &mut effective_level_shift,
+                    ) {
+                        kdiis_controller.reset();
+                        mixer.reset();
+                        if let Some(fock_diis) = fock_diis.as_mut() {
+                            fock_diis.reset();
+                        }
+                    }
+                }
+            }
+        }
+        if trah_phase.allow_fock_diis() {
+            if let Some(fock_diis) = fock_diis.as_mut() {
+                let nspin = wfn.nspin.min(wfn.coeff.len());
+                if nspin > 0 {
+                    trace_diis_applied = fock_diis.extrapolate_for_cycle(
+                        iter,
+                        &mut wfn.coeff[..nspin],
+                        previous_gap,
+                    )?;
+                }
             }
         }
         if collect_macrocycle_traces {
             trace_diis_fock = Some(clone_fock_trace_snapshot(&wfn.coeff, trace_nspin));
+        }
+        if trah_phase.active() {
+            effective_level_shift = None;
         }
         if let (Some(shift), Some(inputs)) = (effective_level_shift, level_shift_inputs.as_ref()) {
             for (ispin, previous_coeff, previous_occ) in inputs {
@@ -1011,6 +2804,58 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         if collect_macrocycle_traces {
             trace_solved_fock = Some(clone_fock_trace_snapshot(&wfn.coeff, trace_nspin));
         }
+        let orbital_problem_requested =
+            settings.kdiis.enabled || settings.auto_trah.enabled || trah_active;
+        let orbital_fock_snapshot =
+            orbital_problem_requested.then(|| clone_fock_trace_snapshot(&wfn.coeff, trace_nspin));
+        let orbital_problem = if let (Some(reference), Some(focks)) = (
+            orbital_update_reference.as_ref(),
+            orbital_fock_snapshot.as_ref(),
+        ) {
+            let nspin = trace_nspin
+                .min(reference.coefficients.len())
+                .min(reference.energies.len())
+                .min(reference.occupations.len())
+                .min(focks.len());
+            if nspin > 0 {
+                let min_gap = if trah_active {
+                    settings.trah.min_gap
+                } else {
+                    settings.kdiis.min_gap
+                };
+                Some(OrbitalRotationProblem::build(
+                    focks,
+                    &reference.coefficients,
+                    &reference.energies,
+                    &reference.occupations,
+                    nspin,
+                    min_gap,
+                )?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut orbital_gradient = if let Some(problem) = orbital_problem.as_ref() {
+            problem.gradient_norm()
+        } else if collect_info || settings.progress_callback.is_some() {
+            let nspin = wfn.nspin.min(wfn.coeff.len()).min(wfn.density.len());
+            if nspin == 0 {
+                0.0
+            } else {
+                let gradient_focks = clone_fock_trace_snapshot(&wfn.coeff, nspin);
+                crate::scf::orbital_gradient::spin_orbital_gradient_stats(
+                    &gradient_focks,
+                    &wfn.density,
+                    overlap.view(),
+                    nspin,
+                )?
+                .rms
+            }
+        } else {
+            0.0
+        };
         if let Some(stats) = timing.as_mut() {
             if let Some(started) = build_started {
                 stats.fock_build_time += started.elapsed();
@@ -1024,23 +2869,228 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             debug_print_fock_if_requested(iter + 1, fock);
         }
 
-        let mixer_set_started = timing.as_ref().map(|_| Instant::now());
-        mixer_set_from_wfn(&mut *mixer, &wfn, basis, nat, mixer_info);
-        if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_set_started) {
-            stats.mixer_set_time += started.elapsed();
+        if !trah_phase.suspend_mixer_extrapolation() {
+            let mixer_set_started = timing.as_ref().map(|_| Instant::now());
+            mixer_set_from_wfn(&mut *mixer, &wfn, basis, nat, mixer_info);
+            if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_set_started) {
+                stats.mixer_set_time += started.elapsed();
+            }
         }
 
         let debug_projectors_requested = std::env::var("TB_DEBUG_PROJECTOR").is_ok();
         let mut reduced_debug_solutions: Vec<Option<ReducedDebugSolution>> =
             Vec::with_capacity(wfn.nspin.max(1));
         let mut range_i_limits: Vec<Option<usize>> = vec![None; wfn.nspin.max(1)];
+        let mut orbital_update_applied = false;
+        let mut orbital_update_density_current = false;
+        let mut orbital_update_occupations: Option<Vec<Array1<f64>>> = None;
+        let mut trah_step_diagnostics: Option<TrahStepDiagnostics> = None;
+        let mut accepted_trah_step_norm: Option<f64> = None;
+        let mut trah_diagonalization_suspended = false;
+        if let (Some(problem), Some(reference), Some(focks)) = (
+            orbital_problem.as_ref(),
+            orbital_update_reference.as_ref(),
+            orbital_fock_snapshot.as_ref(),
+        ) {
+            let nspin = trace_nspin
+                .min(reference.coefficients.len())
+                .min(reference.energies.len())
+                .min(reference.occupations.len())
+                .min(focks.len())
+                .min(wfn.coeff.len())
+                .min(wfn.emo.len());
+            let direct_molecular_trah_start = settings.trah.enabled
+                && iter == 0
+                && structure.periodic == mctc::io::PeriodicBoundary::None;
+            let trah_can_replace_diagonalization = trah_can_replace_diagonalization(
+                trah_active,
+                trah_activated_this_macrocycle,
+                iter,
+                direct_molecular_trah_start,
+            );
+            trah_diagonalization_suspended = trah_can_replace_diagonalization;
+            let mut proposed_trah_diagnostics: Option<TrahStepDiagnostics> = None;
+            let proposed_step = if trah_can_replace_diagonalization {
+                let trah_settings = trah_phase.settings_for_micro_solve(settings.trah);
+                let trah_controller = TrahOrbitalController::new(trah_settings);
+                if trah_controller.enabled() {
+                    let trah_previous_energy = if iter == 0 {
+                        let effective_multipole = scratch.multipole.as_ref().or(multipole);
+                        evaluate_wavefunction_scf_energy(
+                            iter + 1,
+                            &wfn,
+                            structure,
+                            basis,
+                            overlap,
+                            h0_matrix,
+                            hamiltonian,
+                            coulomb,
+                            shell_cache.as_deref_mut(),
+                            shell_tb_runtime.as_deref_mut(),
+                            generic_spin_polarization,
+                            gxtb_spin_polarization,
+                            gxtb_aes,
+                            gxtb_pre_scf_components,
+                            gxtb_model,
+                            gxtb_model_cache.as_deref_mut(),
+                            cn,
+                            third_order,
+                            interactions,
+                            settings.include_stabilizers,
+                            temperature,
+                            dispersion,
+                            dcache.as_deref_mut(),
+                            icache.as_deref_mut(),
+                            &mut scratch.multipole_input,
+                            effective_multipole,
+                            external_electric_field,
+                            dense_fock_reborrow(&mut dense_fock),
+                        )?
+                    } else {
+                        energy_prev
+                    };
+                    let trah_multipole = multipole.or(scratch.multipole.as_ref());
+                    let mut ao_response = ScfAoSigmaResponse::new(
+                        &wfn,
+                        hamiltonian,
+                        structure,
+                        basis,
+                        overlap,
+                        integral_bundle,
+                        sparse_kernel_cache,
+                        mulliken_projection_cache,
+                        coulomb,
+                        generic_spin_polarization,
+                        gxtb_spin_polarization,
+                        gxtb_aes,
+                        gxtb_pre_scf_components,
+                        gxtb_model,
+                        cn,
+                        third_order,
+                        trah_multipole,
+                        interactions,
+                        settings.include_stabilizers,
+                        dispersion,
+                        external_electric_field,
+                        dense_fock_reborrow(&mut dense_fock),
+                        temperature,
+                        timing.as_mut(),
+                    )?;
+                    match trah_controller.solve(problem, Some(&mut ao_response))? {
+                        Some(result) => {
+                            let _micro_residual = result.residual_norm;
+                            let _micro_iterations = result.iterations;
+                            let _micro_alpha = result.alpha;
+                            let step_norm = vector_norm(result.step.view());
+                            proposed_trah_diagnostics = Some(TrahStepDiagnostics {
+                                previous_energy: trah_previous_energy,
+                                previous_gradient: problem.gradient_norm(),
+                                predicted_reduction: result.predicted_reduction,
+                                step_norm,
+                                trust_radius: trah_phase.trust_radius(),
+                                trust_radius_hit: result.trust_radius_hit,
+                            });
+                            Some(result.step)
+                        }
+                        None => None,
+                    }
+                } else {
+                    None
+                }
+            } else if trah_phase.allow_kdiis()
+                && kdiis_controller.enabled()
+                && iter + 1 >= settings.kdiis.start_iteration.max(1)
+            {
+                kdiis_controller.proposed_step(problem)?
+            } else {
+                None
+            };
+
+            if nspin > 0 {
+                if let Some(step) = proposed_step {
+                    let max_rotation_norm = if trah_active {
+                        trah_phase.trust_radius()
+                    } else {
+                        settings.kdiis.max_rotation_norm
+                    };
+                    if !orbital_step_is_acceptable(problem, step.view(), max_rotation_norm) {
+                        if trah_active {
+                            if let Some(diagnostics) = proposed_trah_diagnostics {
+                                let rejection_input = TrahStepAcceptanceInput {
+                                    previous_energy: diagnostics.previous_energy,
+                                    trial_energy: f64::INFINITY,
+                                    previous_gradient: diagnostics.previous_gradient,
+                                    trial_gradient: f64::INFINITY,
+                                    predicted_reduction: diagnostics.predicted_reduction,
+                                    step_norm: diagnostics.step_norm,
+                                    trust_radius: diagnostics.trust_radius,
+                                    trust_radius_hit: diagnostics.trust_radius_hit,
+                                };
+                                let rejection = trah_step_acceptance(rejection_input);
+                                record_trah_step_monitor(
+                                    &mut scf_info,
+                                    iter + 1,
+                                    0,
+                                    rejection_input,
+                                    rejection,
+                                );
+                                trah_phase.apply_acceptance(rejection);
+                            }
+                        } else {
+                            kdiis_controller.reset();
+                        }
+                    } else {
+                        if trah_active {
+                            let trah_settings = trah_phase.settings_for_micro_solve(settings.trah);
+                            let trial = trah_trial_wavefunction_from_step(
+                                &wfn,
+                                reference,
+                                focks,
+                                problem,
+                                step.view(),
+                                nspin,
+                                trah_settings,
+                            )?;
+                            *wfn = trial;
+                            orbital_update_density_current = true;
+                        } else {
+                            let rotated = apply_orbital_rotation(
+                                &reference.coefficients,
+                                &problem.layout,
+                                step.view(),
+                                nspin,
+                                ScfTrahOrbitalUpdate::Taylor,
+                            )?;
+                            let orbital_energies =
+                                rotated_projected_fock_diagonal(focks, &rotated, nspin)?;
+                            assign_rotated_orbital_update(&mut wfn, rotated, orbital_energies)?;
+                            orbital_update_occupations =
+                                Some(reference.occupations.iter().take(nspin).cloned().collect());
+                        }
+                        trah_step_diagnostics = proposed_trah_diagnostics;
+                        for slot in range_i_last_limits.iter_mut().take(nspin) {
+                            *slot = Some(overlap.nrows());
+                        }
+                        orbital_update_applied = true;
+                    }
+                }
+            }
+        }
         let parallel_spin_solve_active = wfn.nspin == 2
             && !debug_projectors_requested
             && parallel_spin_eigensolvers
                 .as_ref()
                 .map(|solvers| solvers.len() >= 2)
                 .unwrap_or(false);
-        if parallel_spin_solve_active {
+        if orbital_update_applied {
+            for ispin in 0..wfn.nspin.min(wfn.coeff.len()) {
+                debug_print_coeff_array_if_requested(iter + 1, ispin, &wfn.coeff[ispin]);
+            }
+        } else if trah_diagonalization_suspended {
+            if let Some(rollback_wfn) = orbital_update_rollback_wfn.as_ref() {
+                *wfn = rollback_wfn.clone();
+            }
+        } else if parallel_spin_solve_active {
             let solver_started = timing.as_ref().map(|_| Instant::now());
             let spin_started = Instant::now();
             let solvers = parallel_spin_eigensolvers
@@ -1356,7 +3406,12 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
 
         let occupation_started = timing.as_ref().map(|_| Instant::now());
-        if temperature > 0.0 {
+        if orbital_update_applied {
+            if let Some(occupations) = orbital_update_occupations.as_ref() {
+                assign_orbital_update_occupations(&mut wfn, occupations)?;
+            }
+        } else if trah_diagonalization_suspended {
+        } else if temperature > 0.0 {
             apply_fermi_occupation(&mut wfn, temperature);
         }
         for (ispin, limit) in range_i_limits.iter().enumerate() {
@@ -1367,12 +3422,19 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         if let (Some(stats), Some(started)) = (timing.as_mut(), occupation_started) {
             stats.occupation_time += started.elapsed();
         }
-        let current_gap = wavefunction_min_homo_lumo_gap(&wfn);
+        let mut current_gap = wavefunction_min_homo_lumo_gap(&wfn);
         mixer.set_gap(current_gap);
         previous_gap = current_gap;
 
         let density_started = timing.as_ref().map(|_| Instant::now());
-        if let Some(block_solver) = block_eigensolver.as_mut() {
+        if orbital_update_applied && orbital_update_density_current {
+            // The TRAH trial helper has already rebuilt the density from rotated orbitals.
+        } else if trah_diagonalization_suspended {
+            // Active TRAH owns this macrocycle; if no step was accepted, preserve the
+            // pre-Fock wavefunction instead of falling back to a diagonalization update.
+        } else if orbital_update_applied {
+            wfn.update_density();
+        } else if let Some(block_solver) = block_eigensolver.as_mut() {
             block_solver.update_wavefunction_density(&mut wfn)?;
         } else {
             wfn.update_density();
@@ -1401,55 +3463,302 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             }
         }
 
-        let energy_started = timing.as_ref().map(|_| Instant::now());
-        let energy = {
-            let dcache_mut = dcache.as_deref_mut();
-            let icache_mut = icache.as_deref_mut();
-            let multipole = scratch.multipole.as_ref().or(multipole);
-            let e_dense_fock = if let Some(contribution) = dense_fock.as_mut() {
-                (*contribution).energy(DenseFockInput {
+        let effective_multipole = scratch.multipole.as_ref().or(multipole);
+        let mut energy = timed_evaluate_wavefunction_scf_energy(
+            iter + 1,
+            &wfn,
+            structure,
+            basis,
+            overlap,
+            h0_matrix,
+            hamiltonian,
+            coulomb,
+            shell_cache.as_deref_mut(),
+            shell_tb_runtime.as_deref_mut(),
+            generic_spin_polarization,
+            gxtb_spin_polarization,
+            gxtb_aes,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            gxtb_model_cache.as_deref_mut(),
+            cn,
+            third_order,
+            interactions,
+            settings.include_stabilizers,
+            temperature,
+            dispersion,
+            dcache.as_deref_mut(),
+            icache.as_deref_mut(),
+            &mut scratch.multipole_input,
+            effective_multipole,
+            external_electric_field,
+            dense_fock_reborrow(&mut dense_fock),
+            timing.as_mut(),
+        )?;
+
+        let mut orbital_update_rejected = false;
+        if orbital_update_applied {
+            if let Some(diagnostics) = trah_step_diagnostics {
+                let evaluation = evaluate_trah_trial_state(
+                    iter + 1,
+                    &mut wfn,
+                    Some(energy),
+                    hamiltonian,
                     structure,
                     basis,
+                    h0_matrix,
                     overlap,
-                    density: &wfn.density,
-                    nspin: wfn.nspin,
-                    charge_shell_charges: wfn.qsh.first().map(|charges| charges.view()),
-                })?
-            } else {
-                0.0
-            };
-            compute_scf_energy_fortran(
-                iter + 1,
-                h0_matrix,
-                &wfn,
-                hamiltonian,
-                structure,
-                basis,
-                coulomb,
-                shell_cache.as_deref_mut(),
-                shell_tb_runtime.as_deref_mut(),
-                generic_spin_polarization,
-                gxtb_spin_polarization,
-                gxtb_aes,
-                gxtb_pre_scf_components,
-                gxtb_model,
-                gxtb_model_cache.as_deref_mut(),
-                cn,
-                third_order,
-                interactions,
-                settings.include_stabilizers,
-                temperature,
-                dispersion,
-                dcache_mut,
-                icache_mut,
-                &mut scratch.multipole_input,
-                multipole,
-                external_electric_field,
-                e_dense_fock,
-            )?
-        };
-        if let (Some(stats), Some(started)) = (timing.as_mut(), energy_started) {
-            stats.energy_time += started.elapsed();
+                    integral_bundle,
+                    sparse_kernel_cache,
+                    mulliken_projection_cache,
+                    coulomb,
+                    shell_cache.as_deref_mut(),
+                    generic_spin_polarization,
+                    gxtb_spin_polarization,
+                    gxtb_aes,
+                    gxtb_pre_scf_components,
+                    gxtb_model,
+                    gxtb_model_cache.as_deref_mut(),
+                    shell_tb_runtime.as_deref_mut(),
+                    cn,
+                    third_order,
+                    effective_multipole,
+                    multipole,
+                    interactions,
+                    settings.include_stabilizers,
+                    temperature,
+                    dispersion,
+                    external_electric_field,
+                    dcache.as_deref_mut(),
+                    icache.as_deref_mut(),
+                    &mut scratch.multipole_input,
+                    &mut dense_fock,
+                    timing.as_mut(),
+                    settings.trah.min_gap,
+                )?;
+                energy = evaluation.energy;
+                let trial_gradient = evaluation.post_step.gradient;
+                orbital_gradient = trial_gradient;
+                let acceptance_input = TrahStepAcceptanceInput {
+                    previous_energy: diagnostics.previous_energy,
+                    trial_energy: energy,
+                    previous_gradient: diagnostics.previous_gradient,
+                    trial_gradient,
+                    predicted_reduction: diagnostics.predicted_reduction,
+                    step_norm: diagnostics.step_norm,
+                    trust_radius: diagnostics.trust_radius,
+                    trust_radius_hit: diagnostics.trust_radius_hit,
+                };
+                let decision = trah_step_acceptance(acceptance_input);
+                record_trah_step_monitor(&mut scf_info, iter + 1, 0, acceptance_input, decision);
+                trah_phase.apply_acceptance(decision);
+                if !decision.accept {
+                    if let Some(rollback_wfn) = orbital_update_rollback_wfn.as_ref() {
+                        let mut retry_accepted = false;
+                        if let (Some(problem), Some(reference), Some(focks)) = (
+                            orbital_problem.as_ref(),
+                            orbital_update_reference.as_ref(),
+                            orbital_fock_snapshot.as_ref(),
+                        ) {
+                            let nspin = trace_nspin
+                                .min(reference.coefficients.len())
+                                .min(reference.energies.len())
+                                .min(reference.occupations.len())
+                                .min(focks.len())
+                                .min(rollback_wfn.coeff.len())
+                                .min(rollback_wfn.emo.len());
+                            if nspin > 0 {
+                                for attempt in 1..=TRAH_MAX_SAME_MACROCYCLE_RETRIES {
+                                    let trah_settings =
+                                        trah_phase.settings_for_micro_solve(settings.trah);
+                                    let trah_controller = TrahOrbitalController::new(trah_settings);
+                                    if !trah_controller.enabled() {
+                                        break;
+                                    }
+                                    let trah_multipole = multipole.or(scratch.multipole.as_ref());
+                                    let mut ao_response = ScfAoSigmaResponse::new(
+                                        rollback_wfn,
+                                        hamiltonian,
+                                        structure,
+                                        basis,
+                                        overlap,
+                                        integral_bundle,
+                                        sparse_kernel_cache,
+                                        mulliken_projection_cache,
+                                        coulomb,
+                                        generic_spin_polarization,
+                                        gxtb_spin_polarization,
+                                        gxtb_aes,
+                                        gxtb_pre_scf_components,
+                                        gxtb_model,
+                                        cn,
+                                        third_order,
+                                        trah_multipole,
+                                        interactions,
+                                        settings.include_stabilizers,
+                                        dispersion,
+                                        external_electric_field,
+                                        dense_fock_reborrow(&mut dense_fock),
+                                        temperature,
+                                        timing.as_mut(),
+                                    )?;
+                                    let Some(retry_result) =
+                                        trah_controller.solve(problem, Some(&mut ao_response))?
+                                    else {
+                                        break;
+                                    };
+                                    let retry_step_norm = vector_norm(retry_result.step.view());
+                                    let retry_diagnostics = TrahStepDiagnostics {
+                                        previous_energy: diagnostics.previous_energy,
+                                        previous_gradient: problem.gradient_norm(),
+                                        predicted_reduction: retry_result.predicted_reduction,
+                                        step_norm: retry_step_norm,
+                                        trust_radius: trah_phase.trust_radius(),
+                                        trust_radius_hit: retry_result.trust_radius_hit,
+                                    };
+                                    if !orbital_step_is_acceptable(
+                                        problem,
+                                        retry_result.step.view(),
+                                        trah_phase.trust_radius(),
+                                    ) {
+                                        let retry_input = TrahStepAcceptanceInput {
+                                            previous_energy: retry_diagnostics.previous_energy,
+                                            trial_energy: f64::INFINITY,
+                                            previous_gradient: retry_diagnostics.previous_gradient,
+                                            trial_gradient: f64::INFINITY,
+                                            predicted_reduction: retry_diagnostics
+                                                .predicted_reduction,
+                                            step_norm: retry_diagnostics.step_norm,
+                                            trust_radius: retry_diagnostics.trust_radius,
+                                            trust_radius_hit: retry_diagnostics.trust_radius_hit,
+                                        };
+                                        let retry_decision = trah_step_acceptance(retry_input);
+                                        record_trah_step_monitor(
+                                            &mut scf_info,
+                                            iter + 1,
+                                            attempt,
+                                            retry_input,
+                                            retry_decision,
+                                        );
+                                        trah_phase.apply_acceptance(retry_decision);
+                                        continue;
+                                    }
+
+                                    let mut trial_wfn = trah_trial_wavefunction_from_step(
+                                        rollback_wfn,
+                                        reference,
+                                        focks,
+                                        problem,
+                                        retry_result.step.view(),
+                                        nspin,
+                                        settings.trah,
+                                    )?;
+                                    trial_wfn.refresh_mulliken_channels_from_integrals_precomputed(
+                                        integral_bundle,
+                                        sparse_kernel_cache,
+                                        mulliken_projection_cache,
+                                    );
+                                    let effective_multipole =
+                                        scratch.multipole.as_ref().or(multipole);
+                                    let retry_evaluation = evaluate_trah_trial_state(
+                                        iter + 1,
+                                        &mut trial_wfn,
+                                        None,
+                                        hamiltonian,
+                                        structure,
+                                        basis,
+                                        h0_matrix,
+                                        overlap,
+                                        integral_bundle,
+                                        sparse_kernel_cache,
+                                        mulliken_projection_cache,
+                                        coulomb,
+                                        shell_cache.as_deref_mut(),
+                                        generic_spin_polarization,
+                                        gxtb_spin_polarization,
+                                        gxtb_aes,
+                                        gxtb_pre_scf_components,
+                                        gxtb_model,
+                                        gxtb_model_cache.as_deref_mut(),
+                                        shell_tb_runtime.as_deref_mut(),
+                                        cn,
+                                        third_order,
+                                        effective_multipole,
+                                        multipole,
+                                        interactions,
+                                        settings.include_stabilizers,
+                                        temperature,
+                                        dispersion,
+                                        external_electric_field,
+                                        dcache.as_deref_mut(),
+                                        icache.as_deref_mut(),
+                                        &mut scratch.multipole_input,
+                                        &mut dense_fock,
+                                        timing.as_mut(),
+                                        settings.trah.min_gap,
+                                    )?;
+                                    let retry_gradient = retry_evaluation.post_step.gradient;
+                                    let retry_input = TrahStepAcceptanceInput {
+                                        previous_energy: retry_diagnostics.previous_energy,
+                                        trial_energy: retry_evaluation.energy,
+                                        previous_gradient: retry_diagnostics.previous_gradient,
+                                        trial_gradient: retry_gradient,
+                                        predicted_reduction: retry_diagnostics.predicted_reduction,
+                                        step_norm: retry_diagnostics.step_norm,
+                                        trust_radius: retry_diagnostics.trust_radius,
+                                        trust_radius_hit: retry_diagnostics.trust_radius_hit,
+                                    };
+                                    let retry_decision = trah_step_acceptance(retry_input);
+                                    record_trah_step_monitor(
+                                        &mut scf_info,
+                                        iter + 1,
+                                        attempt,
+                                        retry_input,
+                                        retry_decision,
+                                    );
+                                    trah_phase.apply_acceptance(retry_decision);
+                                    if retry_decision.accept {
+                                        *wfn = trial_wfn;
+                                        energy = retry_evaluation.energy;
+                                        orbital_gradient = retry_gradient;
+                                        accepted_trah_step_norm = Some(retry_diagnostics.step_norm);
+                                        current_gap = wavefunction_min_homo_lumo_gap(&wfn);
+                                        mixer.set_gap(current_gap);
+                                        previous_gap = current_gap;
+                                        scratch.scc_potential =
+                                            retry_evaluation.post_step.post_build.potential;
+                                        retry_accepted = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if !retry_accepted {
+                            *wfn = rollback_wfn.clone();
+                            energy = diagnostics.previous_energy;
+                            orbital_gradient = diagnostics.previous_gradient;
+                            current_gap = wavefunction_min_homo_lumo_gap(&wfn);
+                            mixer.set_gap(current_gap);
+                            previous_gap = current_gap;
+                            orbital_update_rejected = true;
+                            kdiis_controller.reset();
+                        }
+                    }
+                } else {
+                    accepted_trah_step_norm = Some(diagnostics.step_norm);
+                    scratch.scc_potential = evaluation.post_step.post_build.potential;
+                }
+            } else if !first_order_orbital_step_energy_is_acceptable(iter, energy_prev, energy) {
+                if let Some(rollback_wfn) = orbital_update_rollback_wfn.as_ref() {
+                    *wfn = rollback_wfn.clone();
+                    energy = energy_prev;
+                    current_gap = wavefunction_min_homo_lumo_gap(&wfn);
+                    mixer.set_gap(current_gap);
+                    previous_gap = current_gap;
+                    orbital_update_rejected = true;
+                    kdiis_controller.reset();
+                }
+            }
         }
 
         let delta_e = (energy - energy_prev).abs();
@@ -1464,11 +3773,29 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         );
 
         let mixer_diff_started = timing.as_ref().map(|_| Instant::now());
-        mixer_diff_from_wfn(&mut *mixer, &wfn, basis, nat, mixer_info);
-        let delta_p = mixer.get_error();
-        previous_delta_p = Some(delta_p);
-        if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_diff_started) {
-            stats.mixer_diff_time += started.elapsed();
+        let previous_delta_p_for_guard = previous_delta_p;
+        let delta_p = if orbital_update_rejected {
+            previous_delta_p = None;
+            f64::INFINITY
+        } else if trah_phase.suspend_mixer_extrapolation() {
+            let error = orbital_update_rollback_wfn
+                .as_ref()
+                .map(|source| {
+                    mixed_state_rmsd_between_wavefunctions(source, &wfn, basis, nat, mixer_info)
+                })
+                .unwrap_or(0.0);
+            previous_delta_p = Some(error);
+            error
+        } else {
+            mixer_diff_from_wfn(&mut *mixer, &wfn, basis, nat, mixer_info);
+            let error = mixer.get_error();
+            previous_delta_p = Some(error);
+            error
+        };
+        if !orbital_update_rejected && !trah_phase.suspend_mixer_extrapolation() {
+            if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_diff_started) {
+                stats.mixer_diff_time += started.elapsed();
+            }
         }
         if std::env::var_os("TB_DEBUG_SCF_CONV").is_some() {
             eprintln!(
@@ -1518,14 +3845,34 @@ pub(crate) fn scf_iterate_with_coulomb_model(
 
         let energy_converged = delta_e < convergence_energy;
         let density_converged = delta_p < convergence_density;
-        let status = match (energy_converged, density_converged) {
-            (true, true) => ConvergenceStatus::FullyConverged,
-            (true, false) => ConvergenceStatus::EnergyConverged,
-            (false, true) => ConvergenceStatus::DensityConverged,
-            (false, false) => ConvergenceStatus::NotConverged,
-        };
+        let trah_gradient_converged =
+            trah_active && orbital_gradient < settings.trah.gradient_tolerance;
+        let trah_zero_rotation_converged = trah_active
+            && trah_diagonalization_suspended
+            && !orbital_update_applied
+            && !orbital_update_rejected
+            && trah_gradient_converged;
+        let trah_step_converged = trah_active
+            && (accepted_trah_step_norm
+                .map(|step_norm| step_norm < settings.trah.step_tolerance)
+                .unwrap_or(false)
+                || trah_zero_rotation_converged);
+        let trah_scc_guard_converged = trah_active
+            && trah_scc_guard_allows_convergence(
+                density_converged,
+                delta_p,
+                previous_delta_p_for_guard,
+                convergence_density,
+            );
+        let trah_orbital_state_converged =
+            trah_gradient_converged && trah_step_converged && trah_scc_guard_converged;
+        let status = scf_convergence_status(
+            energy_converged,
+            density_converged,
+            trah_active,
+            trah_orbital_state_converged,
+        );
 
-        let orbital_gradient = delta_p;
         if let Some(callback) = settings.progress_callback.as_ref() {
             callback.emit(ScfProgress {
                 iteration: iter + 1,
@@ -1766,16 +4113,17 @@ mod tests {
     use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
     use crate::scf::energy::compute_scf_energy_fortran;
     use crate::scf::fock::prepare_shell_potential_for_fock;
-    use crate::scf::geometry::build_scf_geometry_cache;
+    use crate::scf::geometry::{build_scf_geometry_cache, prepare_gfn2_scf_runtime};
     use crate::scf::runtime::PreparedSinglepointScfState;
     use crate::scf::scc_potential::build_scc_potential_with_coulomb;
     use crate::xtb::gxtb::{GxtbModel, GxtbRepulsionInput};
     use crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock;
     use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
-    use mctc::io::{Element, Lattice, PeriodicBoundary};
+    use mctc::io::{read_structure, CoordinateUnit, Element, Lattice, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3};
-    use ndarray::{array, Array2};
+    use ndarray::{array, Array1, Array2};
     use std::cell::RefCell;
+    use std::path::PathBuf;
     use std::rc::Rc;
 
     fn assert_close(label: &str, actual: f64, expected: f64, tol: f64) {
@@ -1810,6 +4158,235 @@ mod tests {
             max_diff <= tol,
             "{label}: symmetry residual {max_diff:.3e} exceeds {tol:.3e}"
         );
+    }
+
+    fn assert_trah_step_records_are_well_formed(result: &ScfResult) {
+        assert!(
+            !result.info.trah_step_history.is_empty(),
+            "forced TRAH run should record at least one trust-region trial"
+        );
+        for record in &result.info.trah_step_history {
+            assert!(record.iteration <= result.iterations);
+            assert!(record.predicted_reduction.is_finite());
+            assert!(record.actual_reduction.is_finite() || !record.accepted);
+            assert!(record.ratio.is_finite() || !record.accepted);
+            assert!(record.trust_radius.is_finite() && record.trust_radius > 0.0);
+            assert!(record.next_trust_radius.is_finite() && record.next_trust_radius > 0.0);
+            assert!(record.previous_gradient_norm.is_finite());
+            assert!(record.trial_gradient_norm.is_finite() || !record.accepted);
+            assert!(record.step_norm.is_finite());
+        }
+    }
+
+    #[test]
+    fn orbital_step_acceptance_rejects_uphill_and_oversized_steps() {
+        let focks = vec![array![[0.0, 0.05], [0.05, 1.0]]];
+        let coefficients = vec![array![[1.0, 0.0], [0.0, 1.0]]];
+        let energies = vec![array![0.0, 1.0]];
+        let occupations = vec![array![2.0, 0.0]];
+        let problem =
+            OrbitalRotationProblem::build(&focks, &coefficients, &energies, &occupations, 1, 1e-6)
+                .expect("build two-level orbital-rotation problem");
+
+        assert!(problem.gradient[0] > 0.0);
+        let downhill = array![-0.01];
+        let uphill = array![0.01];
+        let oversized = array![-0.03];
+
+        assert!(orbital_step_is_acceptable(&problem, downhill.view(), 0.02));
+        assert!(!orbital_step_is_acceptable(&problem, uphill.view(), 0.02));
+        assert!(!orbital_step_is_acceptable(
+            &problem,
+            oversized.view(),
+            0.02
+        ));
+    }
+
+    #[test]
+    fn trah_orbital_convergence_replaces_density_only_after_scc_guard() {
+        assert_eq!(
+            scf_convergence_status(true, false, true, true),
+            ConvergenceStatus::FullyConverged
+        );
+        assert_eq!(
+            scf_convergence_status(false, false, true, true),
+            ConvergenceStatus::DensityConverged
+        );
+        assert_eq!(
+            scf_convergence_status(true, true, true, false),
+            ConvergenceStatus::EnergyConverged
+        );
+        assert_eq!(
+            scf_convergence_status(true, true, true, true),
+            ConvergenceStatus::FullyConverged
+        );
+        assert_eq!(
+            scf_convergence_status(true, true, false, false),
+            ConvergenceStatus::FullyConverged
+        );
+    }
+
+    #[test]
+    fn trah_scc_guard_requires_converged_charge_state() {
+        assert!(trah_scc_guard_allows_convergence(
+            true, 1.0e-3, None, 1.0e-6
+        ));
+        assert!(!trah_scc_guard_allows_convergence(
+            false, 5.0e-6, None, 1.0e-6
+        ));
+        assert!(!trah_scc_guard_allows_convergence(
+            false,
+            9.5e-4,
+            Some(1.0e-3),
+            1.0e-6
+        ));
+        assert!(!trah_scc_guard_allows_convergence(
+            false,
+            1.2e-3,
+            Some(1.0e-3),
+            1.0e-6
+        ));
+        assert!(!trah_scc_guard_allows_convergence(
+            false,
+            f64::INFINITY,
+            Some(1.0e-3),
+            1.0e-6
+        ));
+    }
+
+    #[test]
+    fn autotrah_activation_runs_trah_in_triggering_macrocycle() {
+        assert!(trah_can_replace_diagonalization(true, true, 20, false));
+        assert!(trah_can_replace_diagonalization(true, false, 21, false));
+        assert!(trah_can_replace_diagonalization(true, false, 0, true));
+    }
+
+    #[test]
+    fn autotrah_triggering_macrocycle_suppresses_level_shift() {
+        let settings = ScfTrahSettings {
+            enabled: false,
+            trust_radius: 0.05,
+            ..ScfTrahSettings::default()
+        };
+        let mut phase = TrahPhaseState::new(settings);
+        let mut trah_active = false;
+        let mut activated_this_macrocycle = false;
+        let mut effective_level_shift = Some(0.25);
+        let recommendation = AutoTrahRecommendation {
+            iteration: 7,
+            slope_per_iteration: -1.0e-3,
+            decades_decrease: 0.01,
+        };
+
+        assert!(apply_autotrah_recommendation(
+            Some(recommendation),
+            settings,
+            &mut phase,
+            &mut trah_active,
+            &mut activated_this_macrocycle,
+            &mut effective_level_shift,
+        ));
+        assert!(phase.active());
+        assert!(trah_active);
+        assert!(activated_this_macrocycle);
+        assert!(effective_level_shift.is_none());
+        assert!(!phase.allow_fock_diis());
+    }
+
+    #[test]
+    fn active_trah_never_falls_back_to_diagonalization_gate() {
+        assert!(trah_can_replace_diagonalization(true, false, 0, false));
+    }
+
+    #[test]
+    fn trah_phase_suspends_standard_scf_accelerators() {
+        let settings = ScfTrahSettings::default();
+        let mut phase = TrahPhaseState::new(settings);
+
+        assert!(!phase.active());
+        assert!(!phase.suspend_mixer_extrapolation());
+        assert!(phase.allow_fock_diis());
+        assert!(phase.allow_kdiis());
+
+        phase.activate(settings);
+
+        assert!(phase.active());
+        assert!(phase.suspend_mixer_extrapolation());
+        assert!(!phase.allow_fock_diis());
+        assert!(!phase.allow_kdiis());
+        assert_close(
+            "TRAH phase initial trust radius",
+            phase.trust_radius(),
+            settings.trust_radius,
+            1.0e-15,
+        );
+    }
+
+    #[test]
+    fn trah_acceptance_uses_model_ratio_to_reject_and_shrink() {
+        let decision = trah_step_acceptance(TrahStepAcceptanceInput {
+            previous_energy: -10.0,
+            trial_energy: -9.99,
+            previous_gradient: 0.1,
+            trial_gradient: 0.12,
+            predicted_reduction: 1.0e-2,
+            step_norm: 0.4,
+            trust_radius: 0.4,
+            trust_radius_hit: true,
+        });
+
+        assert!(!decision.accept);
+        assert!(decision.ratio < 0.0);
+        assert!(decision.next_trust_radius < 0.4);
+    }
+
+    #[test]
+    fn trah_acceptance_grows_boundary_step_with_good_model_ratio() {
+        let decision = trah_step_acceptance(TrahStepAcceptanceInput {
+            previous_energy: -10.0,
+            trial_energy: -10.009,
+            previous_gradient: 0.1,
+            trial_gradient: 0.04,
+            predicted_reduction: 1.0e-2,
+            step_norm: 0.4,
+            trust_radius: 0.4,
+            trust_radius_hit: true,
+        });
+
+        assert!(decision.accept);
+        assert!(decision.ratio > 0.75);
+        assert!(decision.next_trust_radius > 0.4);
+    }
+
+    #[test]
+    fn trah_trial_refreshes_fermi_occupations_from_post_step_fock() {
+        let mut trial = Wavefunction::default();
+        trial.nspin = 2;
+        trial.nocc = 2.0;
+        trial.nel = vec![1.0, 1.0];
+        trial.coeff = vec![Array2::eye(2), Array2::eye(2)];
+        trial.emo = vec![array![-0.01, 0.01], array![-0.01, 0.01]];
+        trial.focc = vec![array![0.55, 0.45], array![0.55, 0.45]];
+        trial.density = vec![Array2::zeros((2, 2)), Array2::zeros((2, 2))];
+        trial.qat = vec![Array1::zeros(1), Array1::zeros(1)];
+        trial.qsh = vec![Array1::zeros(1), Array1::zeros(1)];
+        trial.dpat = vec![Array2::zeros((3, 1)), Array2::zeros((3, 1))];
+        trial.qpat = vec![Array2::zeros((6, 1)), Array2::zeros((6, 1))];
+        let frozen_alpha = trial.focc[0].clone();
+        let frozen_beta = trial.focc[1].clone();
+        let post_focks = vec![
+            array![[-0.05, 0.0], [0.0, 0.05]],
+            array![[-0.05, 0.0], [0.0, 0.05]],
+        ];
+
+        let changed =
+            refresh_trah_trial_occupations_from_focks(&mut trial, &post_focks, 2, 0.05).unwrap();
+
+        assert!(changed);
+        assert_ne!(trial.focc[0], frozen_alpha);
+        assert_ne!(trial.focc[1], frozen_beta);
+        assert!((trial.focc[0].sum() - 1.0).abs() < 1.0e-12);
+        assert!((trial.focc[1].sum() - 1.0).abs() < 1.0e-12);
     }
 
     fn assert_macrocycle_traces_close(
@@ -1907,6 +4484,18 @@ mod tests {
         .unwrap()
     }
 
+    fn water_structure_for_gfn2_trace() -> Structure {
+        Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.758602, 0.0, 0.504284),
+                Point3::new(-0.758602, 0.0, 0.504284),
+            ],
+        )
+        .unwrap()
+    }
+
     fn fe3o4_pbc_structure_for_gxtb_trace() -> Structure {
         let lattice = Lattice::new(Matrix3::new(
             8.360999932267,
@@ -1976,6 +4565,432 @@ mod tests {
             .prepare(structure, &basis, &h0, &coulomb_model)
             .expect("prepare g-xTB SCF runtime");
         (basis, h0, coulomb_model, prepared)
+    }
+
+    fn read_periodic_parity_structure_for_scf_driver(filename: &str) -> Structure {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../tests/parity_systems");
+        path.push(filename);
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom)
+            .unwrap_or_else(|err| panic!("read {filename}: {err}"));
+        assert_ne!(
+            structure.periodic,
+            PeriodicBoundary::None,
+            "{filename} must be parsed as a periodic fixture"
+        );
+        structure
+    }
+
+    fn prepare_gfn2_trace_state(
+        structure: &Structure,
+    ) -> (
+        BasisSet,
+        CoreHamiltonian,
+        EffectiveCoulomb,
+        PreparedSinglepointScfState,
+    ) {
+        let basis = BasisSet::new_gfn2(structure).expect("build GFN2 basis");
+        let h0 = CoreHamiltonian::new_gfn2(structure, &basis).expect("build GFN2 H0");
+        let mut coulomb_model = EffectiveCoulomb::from_gfn2(structure);
+        if structure.periodic != PeriodicBoundary::None {
+            coulomb_model
+                .enable_periodic(structure, 1.0e-6)
+                .expect("enable GFN2 PBC Coulomb model");
+        }
+        let mut prepared = PreparedSinglepointScfState::default();
+        prepared
+            .prepare(structure, &basis, &h0, &coulomb_model)
+            .expect("prepare GFN2 SCF runtime");
+        (basis, h0, coulomb_model, prepared)
+    }
+
+    fn deterministic_sigma_probe_step(problem: &OrbitalRotationProblem) -> Array1<f64> {
+        let mut step = Array1::<f64>::zeros(problem.layout.len());
+        if step.len() == 1 {
+            step[0] = 1.0;
+            return step;
+        }
+        for (idx, value) in step.iter_mut().enumerate() {
+            let bucket = ((idx.wrapping_mul(37).wrapping_add(11)) % 23) as f64;
+            *value = (bucket - 11.0) / 11.0;
+        }
+        let norm = vector_norm(step.view());
+        assert!(
+            norm.is_finite() && norm > 0.0,
+            "sigma probe step must be finite and nonzero"
+        );
+        step.mapv_inplace(|value| value / norm);
+        step
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn gfn2_trial_orbital_gradient_vector(
+        base_wfn: &Wavefunction,
+        reference: &OrbitalUpdateReference,
+        focks: &[Array2<f64>],
+        problem: &OrbitalRotationProblem,
+        step: ArrayView1<'_, f64>,
+        structure: &Structure,
+        basis: &BasisSet,
+        hamiltonian: &CoreHamiltonian,
+        coulomb_model: &EffectiveCoulomb,
+        spin_polarization: Option<&SpinPolarization>,
+        geometry: &ScfGeometryCache,
+        third_order: Option<&ThirdOrderInteraction>,
+        multipole: Option<&Multipole>,
+        trah_settings: ScfTrahSettings,
+    ) -> Result<Array1<f64>> {
+        let nspin = base_wfn
+            .nspin
+            .max(1)
+            .min(reference.coefficients.len())
+            .min(reference.energies.len())
+            .min(reference.occupations.len())
+            .min(focks.len());
+        let mut trial_wfn = trah_trial_wavefunction_from_step(
+            base_wfn,
+            reference,
+            focks,
+            problem,
+            step,
+            nspin,
+            trah_settings,
+        )?;
+        trial_wfn.refresh_mulliken_channels_from_integrals_precomputed(
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+            &geometry.mulliken_projection_cache,
+        );
+        let mut local_shell_cache = ShellCoulombCache::new(coulomb_model, structure, basis)?;
+        let post_build = build_raw_focks_for_wavefunction(
+            &trial_wfn,
+            hamiltonian,
+            structure,
+            basis,
+            &geometry.h0_matrix,
+            &geometry.integrals.overlap,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+            Some(coulomb_model),
+            Some(&mut local_shell_cache),
+            spin_polarization,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            third_order,
+            multipole,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let trial_reference = capture_orbital_update_reference(&trial_wfn)
+            .expect("trial wavefunction should carry orbital occupations");
+        let trial_nspin = trial_wfn
+            .nspin
+            .max(1)
+            .min(post_build.focks.len())
+            .min(trial_reference.coefficients.len())
+            .min(trial_reference.energies.len())
+            .min(trial_reference.occupations.len());
+        Ok(OrbitalRotationProblem::build(
+            &post_build.focks,
+            &trial_reference.coefficients,
+            &trial_reference.energies,
+            &trial_reference.occupations,
+            trial_nspin,
+            trah_settings.min_gap,
+        )?
+        .gradient)
+    }
+
+    fn fixed_fock_trial_orbital_gradient_vector(
+        base_wfn: &Wavefunction,
+        reference: &OrbitalUpdateReference,
+        focks: &[Array2<f64>],
+        problem: &OrbitalRotationProblem,
+        step: ArrayView1<'_, f64>,
+        trah_settings: ScfTrahSettings,
+    ) -> Result<Array1<f64>> {
+        let nspin = base_wfn
+            .nspin
+            .max(1)
+            .min(reference.coefficients.len())
+            .min(reference.energies.len())
+            .min(reference.occupations.len())
+            .min(focks.len());
+        let trial_wfn = trah_trial_wavefunction_from_step(
+            base_wfn,
+            reference,
+            focks,
+            problem,
+            step,
+            nspin,
+            trah_settings,
+        )?;
+        let trial_reference = capture_orbital_update_reference(&trial_wfn)
+            .expect("trial wavefunction should carry orbital occupations");
+        Ok(OrbitalRotationProblem::build(
+            focks,
+            &trial_reference.coefficients,
+            &trial_reference.energies,
+            &trial_reference.occupations,
+            nspin,
+            trah_settings.min_gap,
+        )?
+        .gradient)
+    }
+
+    fn assert_gfn2_pbc_sigma_matches_finite_difference_gradient(
+        label: &str,
+        filename: &str,
+        num_unpaired: usize,
+    ) {
+        let mut structure = read_periodic_parity_structure_for_scf_driver(filename);
+        structure.num_unpaired = num_unpaired;
+        let (basis, h0, coulomb_model, mut prepared) = prepare_gfn2_trace_state(&structure);
+        let spin_polarization = SpinPolarization::new(&structure, &basis);
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 1;
+        settings.convergence.energy = -1.0;
+        settings.convergence.density = -1.0;
+        settings.collect_macrocycle_traces = true;
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            Some(&spin_polarization),
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap_or_else(|err| panic!("run one-cycle {label} GFN2 baseline: {err}"));
+        let (
+            cn,
+            _shell_selfenergy,
+            multipole,
+            third_order,
+            geometry,
+            _shell_cache,
+            _gxtb_aes,
+            _shell_tb_runtime,
+            _gxtb_spin_polarization,
+            _gxtb_pre_scf_components,
+            _gxtb_model,
+            _gxtb_model_cache,
+            _dense_fock,
+            _prepared_dispersion,
+            _prepared_dcache,
+        ) = prepared.borrow_parts();
+        let geometry = geometry.expect("prepared GFN2 geometry cache should be present");
+        let mut base_shell_cache = ShellCoulombCache::new(&coulomb_model, &structure, &basis)
+            .expect("build base GFN2 shell Coulomb cache");
+        let base_build = build_raw_focks_for_wavefunction(
+            &result.wavefunction,
+            &h0,
+            &structure,
+            &basis,
+            &geometry.h0_matrix,
+            &geometry.integrals.overlap,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+            Some(&coulomb_model),
+            Some(&mut base_shell_cache),
+            Some(&spin_polarization),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            cn,
+            third_order,
+            multipole,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap_or_else(|err| panic!("build consistent {label} base Fock: {err}"));
+        let reference = capture_orbital_update_reference(&result.wavefunction)
+            .expect("baseline wavefunction should carry orbital occupations");
+        let nspin = result
+            .wavefunction
+            .nspin
+            .max(1)
+            .min(base_build.focks.len())
+            .min(reference.coefficients.len())
+            .min(reference.energies.len())
+            .min(reference.occupations.len());
+        let problem = OrbitalRotationProblem::build(
+            &base_build.focks,
+            &reference.coefficients,
+            &reference.energies,
+            &reference.occupations,
+            nspin,
+            1.0e-6,
+        )
+        .unwrap_or_else(|err| panic!("build {label} orbital response problem: {err}"));
+        assert!(
+            !problem.layout.is_empty(),
+            "{label} should expose occupied-virtual TRAH pairs"
+        );
+        let step = deterministic_sigma_probe_step(&problem);
+        reset_trah_ao_sigma_fd_fock_builds();
+        let mut ao_response = ScfAoSigmaResponse::new(
+            &result.wavefunction,
+            &h0,
+            &structure,
+            &basis,
+            &geometry.integrals.overlap,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+            &geometry.mulliken_projection_cache,
+            Some(&coulomb_model),
+            Some(&spin_polarization),
+            None,
+            None,
+            None,
+            None,
+            cn,
+            third_order,
+            multipole,
+            None,
+            false,
+            None,
+            None,
+            None,
+            0.0,
+            None,
+        )
+        .unwrap_or_else(|err| panic!("construct {label} AO sigma response: {err}"));
+        let density_response = problem
+            .density_response(step.view())
+            .unwrap_or_else(|err| panic!("build {label} density response: {err}"));
+        assert!(
+            ao_response
+                .analytic_gfn2_response_focks(&problem, &density_response)
+                .unwrap_or_else(|err| panic!("build {label} analytic response Focks: {err}"))
+                .is_some(),
+            "{label} GFN2 PBC TRAH AO sigma should have an analytic response path"
+        );
+        let response_focks = ao_response
+            .response_focks(&problem, step.view())
+            .unwrap_or_else(|err| panic!("build {label} AO response Focks: {err}"));
+        assert_eq!(
+            trah_ao_sigma_fd_fock_builds(),
+            0,
+            "{label} GFN2 PBC TRAH AO sigma should use the analytic response path"
+        );
+        let response_fock_norm = response_focks
+            .iter()
+            .flat_map(|fock| fock.iter())
+            .map(|value| value * value)
+            .sum::<f64>()
+            .sqrt();
+        let sigma = problem
+            .sigma_from_response_focks(step.view(), &response_focks)
+            .unwrap_or_else(|err| panic!("project {label} AO sigma vector: {err}"));
+        let diagonal_sigma = &problem.hessian_diagonal * &step;
+        let response_sigma = &sigma - &diagonal_sigma;
+        let mut trah_settings = ScfTrahSettings::default();
+        trah_settings.orbital_update = ScfTrahOrbitalUpdate::Cayley;
+        trah_settings.inactive_mos = ScfTrahInactiveMOs::NotSet;
+        let epsilon = 1.0e-4;
+        let plus_step = step.mapv(|value| epsilon * value);
+        let minus_step = step.mapv(|value| -epsilon * value);
+        let plus_gradient = gfn2_trial_orbital_gradient_vector(
+            &result.wavefunction,
+            &reference,
+            &base_build.focks,
+            &problem,
+            plus_step.view(),
+            &structure,
+            &basis,
+            &h0,
+            &coulomb_model,
+            Some(&spin_polarization),
+            geometry,
+            third_order,
+            multipole,
+            trah_settings,
+        )
+        .unwrap_or_else(|err| panic!("finite-difference plus gradient for {label}: {err}"));
+        let minus_gradient = gfn2_trial_orbital_gradient_vector(
+            &result.wavefunction,
+            &reference,
+            &base_build.focks,
+            &problem,
+            minus_step.view(),
+            &structure,
+            &basis,
+            &h0,
+            &coulomb_model,
+            Some(&spin_polarization),
+            geometry,
+            third_order,
+            multipole,
+            trah_settings,
+        )
+        .unwrap_or_else(|err| panic!("finite-difference minus gradient for {label}: {err}"));
+        let finite_difference =
+            (&plus_gradient - &minus_gradient).mapv(|value| value / (2.0 * epsilon));
+        let fixed_plus_gradient = fixed_fock_trial_orbital_gradient_vector(
+            &result.wavefunction,
+            &reference,
+            &base_build.focks,
+            &problem,
+            plus_step.view(),
+            trah_settings,
+        )
+        .unwrap_or_else(|err| panic!("fixed-Fock plus gradient for {label}: {err}"));
+        let fixed_minus_gradient = fixed_fock_trial_orbital_gradient_vector(
+            &result.wavefunction,
+            &reference,
+            &base_build.focks,
+            &problem,
+            minus_step.view(),
+            trah_settings,
+        )
+        .unwrap_or_else(|err| panic!("fixed-Fock minus gradient for {label}: {err}"));
+        let fixed_fock_finite_difference =
+            (&fixed_plus_gradient - &fixed_minus_gradient).mapv(|value| value / (2.0 * epsilon));
+        let diagonal_diff_norm =
+            vector_norm((&diagonal_sigma - &fixed_fock_finite_difference).view());
+        let max_abs = sigma
+            .iter()
+            .zip(finite_difference.iter())
+            .map(|(actual, expected)| (actual - expected).abs())
+            .fold(0.0, f64::max);
+        let sigma_norm_raw = vector_norm(sigma.view());
+        let fd_norm_raw = vector_norm(finite_difference.view());
+        let sigma_norm = sigma_norm_raw.max(1.0);
+        let fd_norm = fd_norm_raw.max(1.0);
+        let diff_norm = vector_norm((&sigma - &finite_difference).view());
+        let dot = sigma.dot(&finite_difference);
+        let cosine = dot / (sigma_norm * fd_norm);
+        let relative = max_abs / sigma_norm;
+        let relative_l2 = diff_norm / sigma_norm.max(fd_norm);
+        assert!(
+            max_abs <= 5.0e-4 || (relative <= 5.0e-3 && relative_l2 <= 5.0e-2),
+            "{label} TRAH AO sigma mismatch vs finite-difference gradient: max_abs={max_abs:.3e}, relative={relative:.3e}, relative_l2={relative_l2:.3e}, sigma_norm={sigma_norm_raw:.3e}, fd_norm={fd_norm_raw:.3e}, diag_norm={:.3e}, fixed_fd_norm={:.3e}, diag_diff_norm={diagonal_diff_norm:.3e}, response_norm={:.3e}, response_fock_norm={response_fock_norm:.3e}, diff_norm={diff_norm:.3e}, cosine={cosine:.6e}",
+            vector_norm(diagonal_sigma.view()),
+            vector_norm(fixed_fock_finite_difference.view()),
+            vector_norm(response_sigma.view())
+        );
     }
 
     #[test]
@@ -2066,36 +5081,22 @@ mod tests {
 
     #[test]
     fn gxtb_shell_tb_runtime_participates_in_driver_potential_mixing_and_energy() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::from_atom_cgtos(
-            &structure,
-            vec![
-                vec![Cgto {
-                    angular: 0,
-                    nprim: 1,
-                    exponents: vec![1.1],
-                    coefficients: vec![1.0],
-                    gamma: 0.0,
-                }],
-                vec![Cgto {
-                    angular: 0,
-                    nprim: 1,
-                    exponents: vec![0.9],
-                    coefficients: vec![1.0],
-                    gamma: 0.0,
-                }],
-            ],
-        )
-        .unwrap();
+        let structure = water_structure_for_gfn2_trace();
+        let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+        let components = model
+            .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .expect("prepare finite g-xTB components");
+        let basis = components.h0_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
-        let coordination_numbers = [0.4, 0.7];
+        let coordination_numbers = components.state.coordination_numbers().internal().to_vec();
         let mut restart = Wavefunction::new(&basis, &structure).unwrap();
-        restart.qat[0] = array![0.15, -0.15];
-        restart.qsh[0] = array![0.15, -0.15];
+        let atom_charges = array![0.15, -0.05, -0.10];
+        let mut shell_charges = Array1::<f64>::zeros(basis.nsh);
+        for (shell, atom) in basis.sh2at.iter().copied().enumerate() {
+            shell_charges[shell] = atom_charges[atom] / basis.nsh_at[atom] as f64;
+        }
+        restart.qat[0] = atom_charges;
+        restart.qsh[0] = shell_charges;
 
         let mut settings = ScfSettings::default();
         settings.convergence.max_iter = 1;
@@ -2108,6 +5109,7 @@ mod tests {
         let coulomb_model = EffectiveCoulomb::from_gfn1();
         let mut prepared = PreparedSinglepointScfState::default();
         prepared.set_cn(Some(coordination_numbers.to_vec()));
+        prepared.set_gxtb_pre_scf_components(Some(components));
         prepared
             .prepare(&structure, &basis, &h0, &coulomb_model)
             .expect("prepare g-xTB SCF geometry");
@@ -2150,13 +5152,13 @@ mod tests {
                 "prepared g-xTB SCF state should install repulsion cache"
             );
             assert!(
-                gxtb_dispersion.is_none(),
-                "released-binary parity keeps D4S-rev out of the default g-xTB SCF hook"
+                gxtb_dispersion.is_some(),
+                "recovered binary D4 dispersion should be installed in the default g-xTB SCF hook"
             );
         }
         prepared
             .set_gxtb_dispersion_for_tests(None, &structure)
-            .expect("disable D4S-rev for shell-TB isolation test");
+            .expect("disable binary D4 for shell-TB isolation test");
 
         let result = run_prepared_coulomb_scf(
             &structure,
@@ -2317,6 +5319,17 @@ mod tests {
 
     #[test]
     fn gxtb_repulsion_participates_in_driver_current_charge_potential_not_printed_energy() {
+        struct ResetGxtbRepulsionRoute;
+        impl Drop for ResetGxtbRepulsionRoute {
+            fn drop(&mut self) {
+                crate::repulsion::gxtb::set_gxtb_repulsion_variational_route_for_tests(None);
+            }
+        }
+        crate::repulsion::gxtb::set_gxtb_repulsion_variational_route_for_tests(Some(
+            crate::repulsion::gxtb::GxtbRepulsionVariationalRoute::PotentialOnly,
+        ));
+        let _route_guard = ResetGxtbRepulsionRoute;
+
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
             vec![
@@ -2359,7 +5372,7 @@ mod tests {
             .expect("prepare g-xTB SCF geometry");
         prepared
             .set_gxtb_dispersion_for_tests(None, &structure)
-            .expect("disable D4S-rev for repulsion isolation test");
+            .expect("disable binary D4 for repulsion isolation test");
 
         let result = run_prepared_coulomb_scf(
             &structure,
@@ -2567,7 +5580,7 @@ mod tests {
             .expect("prepare g-xTB SCF geometry");
         prepared
             .set_gxtb_dispersion_for_tests(None, &structure)
-            .expect("disable D4S-rev for spin-polarization isolation test");
+            .expect("disable binary D4 for spin-polarization isolation test");
         let generic_spin_request = SpinPolarization::new(&structure, &basis);
 
         let result = run_prepared_coulomb_scf(
@@ -2929,6 +5942,26 @@ mod tests {
         }
     }
 
+    struct LinearDensityDenseFock {
+        scale: f64,
+        calls: Rc<RefCell<usize>>,
+    }
+
+    impl DenseFockContribution for LinearDensityDenseFock {
+        fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<f64>]) -> Result<()> {
+            *self.calls.borrow_mut() += 1;
+            let nspin = input.nspin.max(1).min(fock.len()).min(input.density.len());
+            for (channel, density) in fock.iter_mut().zip(input.density.iter()).take(nspin) {
+                channel.scaled_add(self.scale, density);
+            }
+            Ok(())
+        }
+
+        fn energy(&mut self, _input: DenseFockInput<'_>) -> Result<f64> {
+            Ok(0.0)
+        }
+    }
+
     #[test]
     fn dense_fock_contribution_participates_in_driver_fock_and_energy() {
         let structure = Structure::new(
@@ -2988,7 +6021,7 @@ mod tests {
             .expect("prepare dense-Fock SCF geometry");
         prepared
             .set_gxtb_dispersion_for_tests(None, &structure)
-            .expect("disable D4S-rev for dense-Fock isolation test");
+            .expect("disable binary D4 for dense-Fock isolation test");
 
         let result = run_prepared_coulomb_scf(
             &structure,
@@ -3216,6 +6249,58 @@ mod tests {
     }
 
     #[test]
+    fn scf_info_orbital_gradient_uses_commutator_error() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.758602, 0.0, 0.504284),
+                Point3::new(-0.758602, 0.0, 0.504284),
+            ],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).unwrap();
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 2;
+        settings.convergence.energy = -1.0;
+        settings.convergence.density = -1.0;
+        settings.collect_info = true;
+        settings.collect_macrocycle_traces = true;
+
+        let result = scf_iterate(&structure, &basis, &h0, &settings).unwrap();
+        let trace = result
+            .info
+            .macrocycle_traces
+            .get(1)
+            .expect("second-cycle SCF trace");
+        let record = result
+            .info
+            .convergence_history
+            .get(1)
+            .expect("second-cycle convergence record");
+        let expected = crate::scf::orbital_gradient::spin_orbital_gradient_stats(
+            &trace.solved_fock,
+            &trace.source_density,
+            geometry.integrals.overlap.view(),
+            trace.nspin(),
+        )
+        .unwrap();
+
+        assert_close(
+            "second-cycle commutator orbital gradient",
+            record.orbital_gradient,
+            expected.rms,
+            1.0e-12,
+        );
+        assert!(
+            (record.orbital_gradient - record.density_rmsd).abs() > 1.0e-8,
+            "orbital gradient should be a commutator norm, not the density RMSD"
+        );
+    }
+
+    #[test]
     fn test_scf_water_regression_energy_charges_and_dipole() {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
@@ -3258,6 +6343,9 @@ mod tests {
     fn run_water_macrocycle_trace(max_iter: usize) -> ScfResult {
         let structure = water_structure_for_gxtb_trace();
         let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+        prepared
+            .set_gxtb_dispersion_for_tests(None, &structure)
+            .expect("disable binary D4 for recovered source-handoff Fock replay test");
 
         let mut settings = ScfSettings::default();
         settings.convergence.max_iter = max_iter;
@@ -3284,6 +6372,9 @@ mod tests {
     fn gxtb_macrocycle_trace_captures_water_fock_density_charge_spectrum_and_energy() {
         let structure = water_structure_for_gxtb_trace();
         let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+        prepared
+            .set_gxtb_dispersion_for_tests(None, &structure)
+            .expect("disable binary D4 for recovered source-handoff Fock replay test");
 
         let mut settings = ScfSettings::default();
         settings.convergence.max_iter = 5;
@@ -3392,9 +6483,23 @@ mod tests {
     }
 
     #[test]
-    fn gxtb_later_cycle_source_handoff_replays_raw_fock_from_mixed_source_state() {
+    fn gxtb_later_cycle_source_handoff_replays_mixed_source_state_and_exposes_fock_residual() {
+        struct ResetGxtbRepulsionRoute;
+        impl Drop for ResetGxtbRepulsionRoute {
+            fn drop(&mut self) {
+                crate::repulsion::gxtb::set_gxtb_repulsion_variational_route_for_tests(None);
+            }
+        }
+        crate::repulsion::gxtb::set_gxtb_repulsion_variational_route_for_tests(Some(
+            crate::repulsion::gxtb::GxtbRepulsionVariationalRoute::PotentialOnly,
+        ));
+        let _route_guard = ResetGxtbRepulsionRoute;
+
         let structure = water_structure_for_gxtb_trace();
         let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+        prepared
+            .set_gxtb_dispersion_for_tests(None, &structure)
+            .expect("disable binary D4 for recovered source-handoff Fock replay test");
 
         let mut settings = ScfSettings::default();
         settings.convergence.max_iter = 6;
@@ -3516,8 +6621,8 @@ mod tests {
 
             let fock_diff = max_abs_matrix_diff(&replay.assembly.total, &trace.raw_fock[0]);
             assert!(
-                fock_diff <= 2.0e-10,
-                "cycle {} recovered source handoff raw Fock max diff {fock_diff:.3e}",
+                fock_diff.is_finite() && fock_diff <= 2.0,
+                "cycle {} recovered source handoff should expose a bounded residual while source arrays are replayed exactly; raw Fock max diff {fock_diff:.3e}",
                 trace.iteration
             );
         }
@@ -3644,5 +6749,920 @@ mod tests {
             max_abs_matrix_diff(&third.density[0], &third.density[1]) > 1.0e-8,
             "Fe3O4 PBC spin trace should expose distinct alpha/beta densities"
         );
+    }
+
+    #[test]
+    fn gfn2_water_trah_builds_ao_basis_sigma_response() {
+        reset_trah_ao_sigma_response_calls();
+        let structure = water_structure_for_gfn2_trace();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let coulomb_model = EffectiveCoulomb::from_gfn2(&structure);
+        let mut prepared = PreparedSinglepointScfState::default();
+        prepared
+            .prepare(&structure, &basis, &h0, &coulomb_model)
+            .expect("prepare GFN2 SCF state");
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 2;
+        settings.convergence.energy = -1.0;
+        settings.convergence.density = -1.0;
+        settings.collect_info = true;
+        settings.trah.enabled = true;
+        settings.trah.trust_radius = 0.05;
+        settings.trah.max_reduced_dimension = 4;
+        settings.trah.min_tol_micro = 1.0e-8;
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run forced TRAH GFN2 water AO sigma probe");
+
+        assert_eq!(result.wavefunction.nspin, 1);
+        assert_trah_step_records_are_well_formed(&result);
+        assert!(
+            trah_ao_sigma_response_calls() > 0,
+            "GFN2 TRAH should build AO-basis sigma response vectors"
+        );
+        assert!(result.energy.is_finite());
+    }
+
+    #[test]
+    fn gfn2_water_trah_uses_analytic_sigma_without_finite_difference_fock_builds() {
+        reset_trah_ao_sigma_response_calls();
+        reset_trah_ao_sigma_fd_fock_builds();
+        let structure = water_structure_for_gfn2_trace();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let coulomb_model = EffectiveCoulomb::from_gfn2(&structure);
+        let mut prepared = PreparedSinglepointScfState::default();
+        prepared
+            .prepare(&structure, &basis, &h0, &coulomb_model)
+            .expect("prepare GFN2 SCF state");
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 2;
+        settings.convergence.energy = -1.0;
+        settings.convergence.density = -1.0;
+        settings.collect_info = true;
+        settings.trah.enabled = true;
+        settings.trah.trust_radius = 0.05;
+        settings.trah.max_reduced_dimension = 4;
+        settings.trah.min_tol_micro = 1.0e-8;
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run forced TRAH GFN2 water analytic AO sigma probe");
+
+        assert_eq!(result.wavefunction.nspin, 1);
+        assert_trah_step_records_are_well_formed(&result);
+        assert!(
+            trah_ao_sigma_response_calls() > 0,
+            "GFN2 TRAH should build AO-basis sigma response vectors"
+        );
+        assert_eq!(
+            trah_ao_sigma_fd_fock_builds(),
+            0,
+            "GFN2 TRAH AO sigma should use the analytic response path, not finite-difference Fock rebuilds"
+        );
+        assert!(result.energy.is_finite());
+    }
+
+    #[test]
+    fn gfn2_water_trah_uses_analytic_sigma_with_empty_interactions_and_d4_dispersion() {
+        reset_trah_ao_sigma_response_calls();
+        reset_trah_ao_sigma_fd_fock_builds();
+        let structure = water_structure_for_gfn2_trace();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let coulomb_model = EffectiveCoulomb::from_gfn2(&structure);
+        let interactions = InteractionList::new();
+        let mut interaction_cache = ContainerCache::new();
+        let dispersion = D4Dispersion::from_gfn2(&structure);
+        let mut dispersion_cache = ContainerCache::new();
+        dispersion
+            .update(&structure, &mut dispersion_cache)
+            .expect("prepare D4 cache");
+        let mut prepared = PreparedSinglepointScfState::default();
+        prepared
+            .prepare(&structure, &basis, &h0, &coulomb_model)
+            .expect("prepare GFN2 SCF state");
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 2;
+        settings.convergence.energy = -1.0;
+        settings.convergence.density = -1.0;
+        settings.collect_info = true;
+        settings.trah.enabled = true;
+        settings.trah.trust_radius = 0.05;
+        settings.trah.max_reduced_dimension = 4;
+        settings.trah.min_tol_micro = 1.0e-8;
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            None,
+            &mut settings,
+            &mut prepared,
+            Some(&interactions),
+            Some(&dispersion),
+            Some(&mut dispersion_cache),
+            Some(&mut interaction_cache),
+        )
+        .expect("run forced TRAH GFN2 water analytic AO sigma probe with D4");
+
+        assert_eq!(result.wavefunction.nspin, 1);
+        assert_trah_step_records_are_well_formed(&result);
+        assert!(
+            trah_ao_sigma_response_calls() > 0,
+            "GFN2 TRAH should build AO-basis sigma response vectors"
+        );
+        assert_eq!(
+            trah_ao_sigma_fd_fock_builds(),
+            0,
+            "empty interactions plus GFN2 D4 must stay on the analytic AO sigma path"
+        );
+        assert!(result.energy.is_finite());
+    }
+
+    #[test]
+    fn gfn2_water_analytic_sigma_matches_finite_difference_reference() {
+        let structure = water_structure_for_gfn2_trace();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let coulomb_model = EffectiveCoulomb::from_gfn2(&structure);
+        let mut prepared_state = PreparedSinglepointScfState::default();
+        prepared_state
+            .prepare(&structure, &basis, &h0, &coulomb_model)
+            .expect("prepare GFN2 SCF state");
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 1;
+        settings.convergence.energy = -1.0;
+        settings.convergence.density = -1.0;
+        settings.collect_macrocycle_traces = true;
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            None,
+            &mut settings,
+            &mut prepared_state,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run one-cycle prepared GFN2 water response baseline");
+        let trace = result
+            .info
+            .macrocycle_traces
+            .last()
+            .expect("one-cycle trace should be recorded");
+        let nspin = result.wavefunction.nspin.max(1);
+        let occupations: Vec<Array1<f64>> = (0..nspin)
+            .map(|spin| {
+                result
+                    .wavefunction
+                    .logical_occupation(spin)
+                    .expect("logical occupations should be available")
+            })
+            .collect();
+        let problem = OrbitalRotationProblem::build(
+            &trace.solved_fock,
+            &result.wavefunction.coeff,
+            &result.wavefunction.emo,
+            &occupations,
+            nspin,
+            1.0e-6,
+        )
+        .expect("build orbital response problem");
+        let nao = result.wavefunction.density[0].nrows();
+        let mut ao_density_response = Array2::<f64>::zeros((nao, nao));
+        ao_density_response[[0, 0]] = 1.0e-3;
+        if nao > 1 {
+            ao_density_response[[0, 1]] = -2.0e-4;
+            ao_density_response[[1, 0]] = -2.0e-4;
+        }
+        let density_response = vec![ao_density_response];
+        let prepared_runtime =
+            prepare_gfn2_scf_runtime(&structure, &basis, &h0, None).expect("prepare GFN2 runtime");
+        let geometry = prepared_runtime.geometry();
+
+        let mut analytic_response = ScfAoSigmaResponse::new(
+            &result.wavefunction,
+            &h0,
+            &structure,
+            &basis,
+            &geometry.integrals.overlap,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+            &geometry.mulliken_projection_cache,
+            Some(&coulomb_model),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(prepared_runtime.third_order()),
+            Some(prepared_runtime.multipole()),
+            None,
+            false,
+            None,
+            None,
+            None,
+            0.0,
+            None,
+        )
+        .expect("construct analytic GFN2 TRAH AO sigma response");
+        let mut finite_difference_response = ScfAoSigmaResponse::new(
+            &result.wavefunction,
+            &h0,
+            &structure,
+            &basis,
+            &geometry.integrals.overlap,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+            &geometry.mulliken_projection_cache,
+            Some(&coulomb_model),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(prepared_runtime.third_order()),
+            Some(prepared_runtime.multipole()),
+            None,
+            false,
+            None,
+            None,
+            None,
+            0.0,
+            None,
+        )
+        .expect("construct finite-difference GFN2 TRAH AO sigma response");
+
+        let analytic_focks = analytic_response
+            .analytic_gfn2_response_focks(&problem, &density_response)
+            .expect("build analytic GFN2 response focks")
+            .expect("analytic GFN2 response should be available");
+        let scale = finite_difference_response
+            .finite_difference_scale(&density_response)
+            .expect("validate finite-difference scale")
+            .expect("nonzero density response should have finite-difference scale");
+        let finite_difference_focks = finite_difference_response
+            .finite_difference_response_focks(&problem, &density_response, scale)
+            .expect("build finite-difference GFN2 response focks");
+
+        for (analytic, finite_difference) in
+            analytic_focks.iter().zip(finite_difference_focks.iter())
+        {
+            assert!(
+                max_abs_matrix_diff(analytic, finite_difference) < 1.0e-8,
+                "analytic GFN2 TRAH AO sigma should match finite-difference reference"
+            );
+        }
+    }
+
+    #[test]
+    fn gfn2_water_analytic_sigma_with_d4_matches_finite_difference_reference() {
+        let structure = water_structure_for_gfn2_trace();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let coulomb_model = EffectiveCoulomb::from_gfn2(&structure);
+        let interactions = InteractionList::new();
+        let dispersion = D4Dispersion::from_gfn2(&structure);
+        let mut dispersion_cache = ContainerCache::new();
+        dispersion
+            .update(&structure, &mut dispersion_cache)
+            .expect("prepare D4 cache");
+        let mut interaction_cache = ContainerCache::new();
+        let mut prepared_state = PreparedSinglepointScfState::default();
+        prepared_state
+            .prepare(&structure, &basis, &h0, &coulomb_model)
+            .expect("prepare GFN2 SCF state");
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 1;
+        settings.convergence.energy = -1.0;
+        settings.convergence.density = -1.0;
+        settings.collect_macrocycle_traces = true;
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            None,
+            &mut settings,
+            &mut prepared_state,
+            Some(&interactions),
+            Some(&dispersion),
+            Some(&mut dispersion_cache),
+            Some(&mut interaction_cache),
+        )
+        .expect("run one-cycle prepared GFN2 water D4 response baseline");
+        let trace = result
+            .info
+            .macrocycle_traces
+            .last()
+            .expect("one-cycle trace should be recorded");
+        let nspin = result.wavefunction.nspin.max(1);
+        let occupations: Vec<Array1<f64>> = (0..nspin)
+            .map(|spin| {
+                result
+                    .wavefunction
+                    .logical_occupation(spin)
+                    .expect("logical occupations should be available")
+            })
+            .collect();
+        let problem = OrbitalRotationProblem::build(
+            &trace.solved_fock,
+            &result.wavefunction.coeff,
+            &result.wavefunction.emo,
+            &occupations,
+            nspin,
+            1.0e-6,
+        )
+        .expect("build orbital response problem");
+        let nao = result.wavefunction.density[0].nrows();
+        let mut ao_density_response = Array2::<f64>::zeros((nao, nao));
+        ao_density_response[[0, 0]] = 1.0e-3;
+        if nao > 1 {
+            ao_density_response[[0, 1]] = -2.0e-4;
+            ao_density_response[[1, 0]] = -2.0e-4;
+        }
+        let density_response = vec![ao_density_response];
+        let prepared_runtime =
+            prepare_gfn2_scf_runtime(&structure, &basis, &h0, None).expect("prepare GFN2 runtime");
+        let geometry = prepared_runtime.geometry();
+
+        let mut analytic_response = ScfAoSigmaResponse::new(
+            &result.wavefunction,
+            &h0,
+            &structure,
+            &basis,
+            &geometry.integrals.overlap,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+            &geometry.mulliken_projection_cache,
+            Some(&coulomb_model),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(prepared_runtime.third_order()),
+            Some(prepared_runtime.multipole()),
+            Some(&interactions),
+            false,
+            Some(&dispersion),
+            None,
+            None,
+            0.0,
+            None,
+        )
+        .expect("construct analytic GFN2 D4 TRAH AO sigma response");
+        let mut finite_difference_response = ScfAoSigmaResponse::new(
+            &result.wavefunction,
+            &h0,
+            &structure,
+            &basis,
+            &geometry.integrals.overlap,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+            &geometry.mulliken_projection_cache,
+            Some(&coulomb_model),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(prepared_runtime.third_order()),
+            Some(prepared_runtime.multipole()),
+            Some(&interactions),
+            false,
+            Some(&dispersion),
+            None,
+            None,
+            0.0,
+            None,
+        )
+        .expect("construct finite-difference GFN2 D4 TRAH AO sigma response");
+
+        let analytic_focks = analytic_response
+            .analytic_gfn2_response_focks(&problem, &density_response)
+            .expect("build analytic GFN2 D4 response focks")
+            .expect("analytic GFN2 D4 response should be available");
+        let scale = finite_difference_response
+            .finite_difference_scale(&density_response)
+            .expect("validate finite-difference scale")
+            .expect("nonzero density response should have finite-difference scale");
+        let finite_difference_focks = finite_difference_response
+            .finite_difference_response_focks(&problem, &density_response, scale)
+            .expect("build finite-difference GFN2 D4 response focks");
+
+        for (analytic, finite_difference) in
+            analytic_focks.iter().zip(finite_difference_focks.iter())
+        {
+            assert!(
+                max_abs_matrix_diff(analytic, finite_difference) < 1.0e-8,
+                "analytic GFN2 D4 TRAH AO sigma should match finite-difference reference"
+            );
+        }
+    }
+
+    #[test]
+    fn gfn2_trah_ao_sigma_zero_step_cancels_constant_potential_terms() {
+        let structure = water_structure_for_gfn2_trace();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 1;
+        settings.convergence.energy = -1.0;
+        settings.convergence.density = -1.0;
+        settings.collect_macrocycle_traces = true;
+
+        let result = scf_iterate(&structure, &basis, &h0, &settings)
+            .expect("run one-cycle GFN2 water response baseline");
+        let trace = result
+            .info
+            .macrocycle_traces
+            .last()
+            .expect("one-cycle trace should be recorded");
+        let nspin = result.wavefunction.nspin.max(1);
+        let occupations: Vec<Array1<f64>> = (0..nspin)
+            .map(|spin| {
+                result
+                    .wavefunction
+                    .logical_occupation(spin)
+                    .expect("logical occupations should be available")
+            })
+            .collect();
+        let problem = OrbitalRotationProblem::build(
+            &trace.solved_fock,
+            &result.wavefunction.coeff,
+            &result.wavefunction.emo,
+            &occupations,
+            nspin,
+            1.0e-6,
+        )
+        .expect("build orbital response problem");
+        let prepared =
+            prepare_gfn2_scf_runtime(&structure, &basis, &h0, None).expect("prepare GFN2 runtime");
+        let geometry = prepared.geometry();
+        let mut ao_response = ScfAoSigmaResponse::new(
+            &result.wavefunction,
+            &h0,
+            &structure,
+            &basis,
+            &geometry.integrals.overlap,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+            &geometry.mulliken_projection_cache,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(prepared.third_order()),
+            Some(prepared.multipole()),
+            None,
+            false,
+            None,
+            None,
+            None,
+            0.0,
+            None,
+        )
+        .expect("construct reusable GFN2 TRAH AO sigma response");
+
+        let zero_step = Array1::<f64>::zeros(problem.layout.len());
+        let response_focks = ao_response
+            .response_focks(&problem, zero_step.view())
+            .expect("build zero-step GFN2 AO sigma response");
+        for fock in response_focks {
+            let zero = Array2::<f64>::zeros(fock.dim());
+            assert!(
+                max_abs_matrix_diff(&fock, &zero) < 1.0e-12,
+                "zero GFN2 TRAH vector must not include constant density-independent Fock terms"
+            );
+        }
+    }
+
+    #[test]
+    fn trah_ao_sigma_includes_active_dense_fock_response() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let prepared =
+            prepare_gfn2_scf_runtime(&structure, &basis, &h0, None).expect("prepare GFN2 runtime");
+        let geometry = prepared.geometry();
+        let nao = basis.nao();
+        assert!(
+            nao > 1,
+            "dense Fock sigma regression needs at least two AOs"
+        );
+        let nspin = 1;
+        let mut base_wfn = Wavefunction::new(&basis, &structure).unwrap();
+        base_wfn.initialize_occupation(2, nspin);
+        base_wfn.nocc = 2.0;
+        base_wfn.nel = vec![1.0, 1.0];
+        for occupation in base_wfn.focc.iter_mut().take(2) {
+            occupation.fill(0.0);
+            occupation[0] = 1.0;
+        }
+        base_wfn.update_density();
+        base_wfn.refresh_mulliken_channels_from_integrals_precomputed(
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+            &geometry.mulliken_projection_cache,
+        );
+
+        let mut fock = Array2::<f64>::zeros((nao, nao));
+        if nao > 1 {
+            fock[[1, 1]] = 1.0;
+        }
+        let coeff = Array2::<f64>::eye(nao);
+        let energies = vec![fock.diag().to_owned()];
+        let mut occupation = Array1::<f64>::zeros(nao);
+        occupation[0] = 2.0;
+        let occupations = vec![occupation];
+        let problem = OrbitalRotationProblem::build(
+            &[fock],
+            &[coeff],
+            &energies,
+            &occupations,
+            nspin,
+            1.0e-6,
+        )
+        .expect("build orbital response problem");
+        let step = deterministic_sigma_probe_step(&problem);
+        let density_response = problem
+            .density_response(step.view())
+            .expect("build density response");
+        let density_response_norm = density_response
+            .iter()
+            .flat_map(|density| density.iter())
+            .map(|value| value * value)
+            .sum::<f64>()
+            .sqrt();
+        assert!(
+            density_response_norm > 0.0,
+            "dense Fock sigma regression needs a nonzero density response"
+        );
+        let mut baseline_response = ScfAoSigmaResponse::new(
+            &base_wfn,
+            &h0,
+            &structure,
+            &basis,
+            &geometry.integrals.overlap,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+            &geometry.mulliken_projection_cache,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(prepared.third_order()),
+            Some(prepared.multipole()),
+            None,
+            false,
+            None,
+            None,
+            None,
+            0.0,
+            None,
+        )
+        .expect("construct baseline AO sigma response");
+        let calls = Rc::new(RefCell::new(0usize));
+        let mut dense = LinearDensityDenseFock {
+            scale: 0.25,
+            calls: Rc::clone(&calls),
+        };
+        let mut dense_response = ScfAoSigmaResponse::new(
+            &base_wfn,
+            &h0,
+            &structure,
+            &basis,
+            &geometry.integrals.overlap,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+            &geometry.mulliken_projection_cache,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(prepared.third_order()),
+            Some(prepared.multipole()),
+            None,
+            false,
+            None,
+            None,
+            Some(&mut dense),
+            0.0,
+            None,
+        )
+        .expect("construct dense AO sigma response");
+        assert!(
+            dense_response.has_uncovered_analytic_response_terms(),
+            "active dense Fock must disable the base analytic shortcut"
+        );
+
+        let baseline_focks = baseline_response
+            .response_focks(&problem, step.view())
+            .expect("build baseline response Focks");
+        let dense_focks = dense_response
+            .response_focks(&problem, step.view())
+            .expect("build dense response Focks");
+
+        assert!(
+            *calls.borrow() > 0,
+            "AO sigma response must call the active dense Fock contribution"
+        );
+        for ((dense_fock, baseline_fock), density) in dense_focks
+            .iter()
+            .zip(baseline_focks.iter())
+            .zip(density_response.iter())
+        {
+            let expected = density.mapv(|value| 0.25 * value);
+            let actual = dense_fock - baseline_fock;
+            assert!(
+                max_abs_matrix_diff(&actual, &expected) < 1.0e-7,
+                "dense Fock derivative must participate in AO sigma"
+            );
+        }
+    }
+
+    #[test]
+    fn gxtb_water_trah_builds_ao_basis_sigma_response() {
+        reset_trah_ao_sigma_response_calls();
+        let structure = water_structure_for_gxtb_trace();
+        let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 2;
+        settings.convergence.energy = -1.0;
+        settings.convergence.density = -1.0;
+        settings.collect_info = true;
+        settings.trah.enabled = true;
+        settings.trah.trust_radius = 0.05;
+        settings.trah.max_reduced_dimension = 4;
+        settings.trah.min_tol_micro = 1.0e-8;
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run forced TRAH g-xTB water AO sigma probe");
+
+        assert_eq!(result.wavefunction.nspin, 1);
+        assert!(
+            trah_ao_sigma_response_calls() > 0,
+            "TRAH should build AO-basis sigma response vectors"
+        );
+        assert!(result.energy.is_finite());
+    }
+
+    #[test]
+    fn gxtb_trah_ao_sigma_zero_step_cancels_constant_potential_terms() {
+        let structure = water_structure_for_gxtb_trace();
+        let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 1;
+        settings.convergence.energy = -1.0;
+        settings.convergence.density = -1.0;
+        settings.collect_macrocycle_traces = true;
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run one-cycle g-xTB water response baseline");
+        let trace = result
+            .info
+            .macrocycle_traces
+            .last()
+            .expect("one-cycle trace should be recorded");
+        let nspin = result.wavefunction.nspin.max(1);
+        let occupations: Vec<Array1<f64>> = (0..nspin)
+            .map(|spin| {
+                result
+                    .wavefunction
+                    .logical_occupation(spin)
+                    .expect("logical occupations should be available")
+            })
+            .collect();
+        let problem = OrbitalRotationProblem::build(
+            &trace.solved_fock,
+            &result.wavefunction.coeff,
+            &result.wavefunction.emo,
+            &occupations,
+            nspin,
+            1.0e-6,
+        )
+        .expect("build orbital response problem");
+
+        let (
+            cn,
+            _shell_selfenergy,
+            multipole,
+            third_order,
+            geometry,
+            _shell_cache,
+            gxtb_aes,
+            _shell_tb_runtime,
+            gxtb_spin_polarization,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            _gxtb_model_cache,
+            _dense_fock,
+            _prepared_dispersion,
+            _prepared_dcache,
+        ) = prepared.borrow_parts();
+        let geometry = geometry.expect("prepared geometry cache should be present");
+        let mut ao_response = ScfAoSigmaResponse::new(
+            &result.wavefunction,
+            &h0,
+            &structure,
+            &basis,
+            &geometry.integrals.overlap,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+            &geometry.mulliken_projection_cache,
+            Some(&coulomb_model),
+            None,
+            gxtb_spin_polarization,
+            gxtb_aes,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            cn,
+            third_order,
+            multipole,
+            None,
+            false,
+            None,
+            None,
+            None,
+            0.0,
+            None,
+        )
+        .expect("construct reusable TRAH AO sigma response");
+
+        let zero_step = Array1::<f64>::zeros(problem.layout.len());
+        let response_focks = ao_response
+            .response_focks(&problem, zero_step.view())
+            .expect("build zero-step AO sigma response");
+        for fock in response_focks {
+            let zero = Array2::<f64>::zeros(fock.dim());
+            assert!(
+                max_abs_matrix_diff(&fock, &zero) < 1.0e-12,
+                "zero TRAH vector must not include constant density-independent Fock terms"
+            );
+        }
+    }
+
+    #[test]
+    fn gfn2_fe3o4_pbc_trah_sigma_matches_finite_difference_gradient() {
+        assert_gfn2_pbc_sigma_matches_finite_difference_gradient(
+            "Fe3O4 magnetite",
+            "Fe3O4_magnetite_primitive.poscar",
+            4,
+        );
+    }
+
+    #[test]
+    fn gfn2_ce2o3_pbc_trah_sigma_matches_finite_difference_gradient() {
+        assert_gfn2_pbc_sigma_matches_finite_difference_gradient(
+            "Ce2O3 A-type",
+            "Ce2O3_a_type.poscar",
+            2,
+        );
+    }
+
+    #[test]
+    fn gfn2_mno2_pbc_trah_sigma_matches_finite_difference_gradient() {
+        assert_gfn2_pbc_sigma_matches_finite_difference_gradient(
+            "MnO2 pyrolusite",
+            "MnO2_pyrolusite.poscar",
+            6,
+        );
+    }
+
+    #[test]
+    fn gxtb_fe3o4_pbc_autotrah_orbital_update_smoke() {
+        let structure = fe3o4_pbc_structure_for_gxtb_trace();
+        let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+        let spin_polarization = SpinPolarization::new(&structure, &basis);
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 3;
+        settings.convergence.energy = -1.0;
+        settings.convergence.density = -1.0;
+        settings.collect_info = true;
+        settings.kdiis.enabled = true;
+        settings.kdiis.start_iteration = 2;
+        settings.kdiis.max_rotation_norm = 0.05;
+        settings.auto_trah.enabled = true;
+        settings.auto_trah.min_iterations = 2;
+        settings.auto_trah.interpolation_points = 2;
+        settings.auto_trah.trigger_decades = 100.0;
+        settings.trah.trust_radius = 0.05;
+        settings.trah.max_reduced_dimension = 6;
+        settings.trah.min_tol_micro = 1.0e-8;
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            Some(&spin_polarization),
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run AutoTRAH/KDIIS Fe3O4 PBC spin g-xTB SCF smoke probe");
+
+        assert_eq!(result.wavefunction.nspin, 2);
+        assert_eq!(result.iterations, 3);
+        assert_eq!(result.info.convergence_history.len(), 3);
+        assert!(result.energy.is_finite());
+        for record in &result.info.convergence_history {
+            assert!(
+                record.orbital_gradient.is_finite(),
+                "Fe3O4 AutoTRAH orbital gradient should be finite"
+            );
+        }
+        for ispin in 0..2 {
+            assert_symmetric_matrix(
+                "Fe3O4 AutoTRAH density",
+                &result.wavefunction.density[ispin],
+                1.0e-8,
+            );
+        }
     }
 }

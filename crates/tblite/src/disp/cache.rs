@@ -20,7 +20,7 @@ pub struct DispersionCache {
     pub dgwdq: Array3<Real>,
     /// Potential vectors [mref, nat, nref]
     pub vvec: Array3<Real>,
-    /// Coordination numbers for each atom [nat]
+    /// Coordination numbers for each atom `[nat]`.
     pub cn: Array2<Real>,
     /// Derivative of CN w.r.t. positions [3, nat, nat]
     pub dcndr: Array3<Real>,
