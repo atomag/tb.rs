@@ -81,6 +81,9 @@ pub const GXTB_AES_EQ116_BINARY_INACTIVE_DIPOLE_QUADRUPOLE_FOCK_SCALE: Real = 0.
 pub const GXTB_AES_EQ116_BINARY_INACTIVE_QUADRUPOLE_QUADRUPOLE_FOCK_SCALE: Real = 0.0;
 
 const FORTRAN_TO_INTERNAL_QPAT_INDEX: [usize; 6] = [0, 1, 3, 2, 4, 5];
+// `xtb_aespot_mp_setvsdq_` returns VQ in descriptor order
+// (xx, yy, zz, xy, xz, yz), distinct from the internal integral order.
+const SETVSDQ_SHAPE_TO_BINARY_QPAT_INDEX: [usize; 6] = [0, 3, 1, 4, 5, 2];
 /// Runtime-visible g-xTB AES Fock term that is implemented but zero-scaled.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbAesInactiveFockTerm {
@@ -1311,7 +1314,7 @@ fn accumulate_setvsdq_source_to_target(
     let scalar_shape = quadrupole_scalar_shape(source_to_target);
     let trace_shape = [1.0, 0.0, 1.0, 0.0, 0.0, 1.0];
     for component in 0..6 {
-        let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
+        let mapped = SETVSDQ_SHAPE_TO_BINARY_QPAT_INDEX[component];
         potential.vqp[[mapped, target_atom, ispin]] -= source_charge
             * qtheta
             * (1.5 * scalar_shape[component] - 0.5 * pair.r2 * trace_shape[component]);
@@ -1723,6 +1726,138 @@ mod tests {
     }
 
     #[test]
+    fn setvsdq_buffers_match_released_xtb_gfn2_water_cycle1_qat_only() {
+        let coords = [
+            [0.0, 0.0, 0.0],
+            [1.433_550_017_589_315_4, 0.0, 0.952_958_649_028_094_1],
+            [-1.433_550_017_589_315_4, 0.0, 0.952_958_649_028_094_1],
+        ];
+        let charges = [
+            -0.667_977_642_184_531_5,
+            0.333_988_821_092_265_6,
+            0.333_988_821_092_265_6,
+        ];
+        let sd = [
+            [0.0, 0.032_396_456_943_477_06, 0.032_396_456_943_477_06],
+            [0.032_396_456_943_477_06, 0.0, 0.024_354_741_634_768_63],
+            [0.032_396_456_943_477_06, 0.024_354_741_634_768_63, 0.0],
+        ];
+        let sq = [
+            [0.0, 0.011_466_519_418_633_615, 0.011_466_519_418_633_615],
+            [0.011_466_519_418_633_615, 0.0, 0.003_768_202_694_674_006_7],
+            [0.011_466_519_418_633_615, 0.003_768_202_694_674_006_7, 0.0],
+        ];
+
+        let mut potential = ScfPotentialScratch {
+            nspin: 1,
+            nat: 3,
+            nsh: 0,
+            nao: 0,
+            vat: Array2::zeros((3, 1)),
+            vsh: Array2::zeros((0, 1)),
+            vdp: Array3::zeros((3, 3, 1)),
+            vqp: Array3::zeros((6, 3, 1)),
+        };
+        let weights = GxtbAesTermWeights {
+            charge_dipole: 1.0,
+            dipole_dipole: 0.0,
+            charge_quadrupole: 1.0,
+            dipole_quadrupole: 0.0,
+            quadrupole_quadrupole: 0.0,
+        };
+
+        for target in 0..3 {
+            for source in 0..3 {
+                if source == target {
+                    continue;
+                }
+                let source_to_target = [
+                    coords[target][0] - coords[source][0],
+                    coords[target][1] - coords[source][1],
+                    coords[target][2] - coords[source][2],
+                ];
+                let r2 = dot3(source_to_target, source_to_target);
+                let distance = r2.sqrt();
+                let pair = AesPair {
+                    vec: source_to_target,
+                    distance,
+                    reference_distance: distance,
+                    r2,
+                    damping: GxtbAesDampingValues {
+                        f3: sd[source][target] * distance * r2,
+                        f5: sq[source][target] * distance * r2 * r2,
+                        f7: 0.0,
+                        f9: 0.0,
+                    },
+                };
+                accumulate_setvsdq_source_to_target(
+                    pair,
+                    source_to_target,
+                    coords[target],
+                    charges[source],
+                    [0.0; 3],
+                    [0.0; 6],
+                    &mut potential,
+                    weights,
+                    0,
+                    target,
+                );
+            }
+        }
+
+        let expected_vs = [0.0, 0.081_381_437_757_555_55, 0.081_381_437_757_555_55];
+        let expected_vd = [
+            [1.153_049_228_786_359_5e-19, 0.0, -0.020_622_128_965_261_204],
+            [-0.043_111_357_414_679_73, 0.0, -0.073_738_125_769_832_41],
+            [0.043_111_357_414_679_73, 0.0, -0.073_738_125_769_832_41],
+        ];
+        let expected_vq = [
+            [
+                -0.012_262_669_432_938_13,
+                0.011_348_119_408_941_893,
+                0.000_914_550_023_996_228_7,
+                0.0,
+                -6.213_905_171_397_331e-19,
+                0.0,
+            ],
+            [
+                0.001_917_160_054_533_316,
+                -0.006_175_364_719_739_49,
+                0.004_258_204_665_206_179,
+                0.0,
+                0.031_390_750_460_290_454,
+                0.0,
+            ],
+            [
+                0.001_917_160_054_533_316,
+                -0.006_175_364_719_739_49,
+                0.004_258_204_665_206_179,
+                0.0,
+                -0.031_390_750_460_290_454,
+                0.0,
+            ],
+        ];
+
+        for atom in 0..3 {
+            assert_close(potential.vat[[atom, 0]], expected_vs[atom], 1.0e-14);
+            for axis in 0..3 {
+                assert_close(
+                    potential.vdp[[axis, atom, 0]],
+                    expected_vd[atom][axis],
+                    1.0e-14,
+                );
+            }
+            for component in 0..6 {
+                assert_close(
+                    potential.vqp[[component, atom, 0]],
+                    expected_vq[atom][component],
+                    1.0e-14,
+                );
+            }
+        }
+    }
+
+    #[test]
     fn setvsdq_buffers_match_global_origin_gfn2_eqs_23_to_25_without_axc() {
         let _guard = AES_ENV_LOCK.lock().unwrap();
 
@@ -1832,7 +1967,7 @@ mod tests {
             ];
             let trace_shape = [1.0, 0.0, 1.0, 0.0, 0.0, 1.0];
             for component in 0..6 {
-                let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
+                let mapped = SETVSDQ_SHAPE_TO_BINARY_QPAT_INDEX[component];
                 vqp[target_atom][mapped] -= source_charge
                     * qtheta
                     * (1.5 * scalar_shape[component] - 0.5 * r2 * trace_shape[component]);
