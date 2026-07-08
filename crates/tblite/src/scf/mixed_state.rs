@@ -6,8 +6,7 @@ use crate::scf::info::{PotentialInfo, Resolution};
 use crate::scf::mixer::Mixer;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
-#[cfg(test)]
-use ndarray::Array1;
+use ndarray::{s, Array1};
 
 pub(crate) fn active_mixer_info(
     coulomb: Option<&EffectiveCoulomb>,
@@ -71,6 +70,28 @@ pub(crate) fn mixed_state_len(
     info: PotentialInfo,
 ) -> usize {
     mixed_state_layout(basis, nat, info, wfn.nspin.max(1)).len()
+}
+
+pub(crate) fn mixed_state_vector_from_wfn(
+    wfn: &Wavefunction,
+    basis: &BasisSet,
+    nat: usize,
+    info: PotentialInfo,
+) -> Array1<f64> {
+    let mut vector = Array1::<f64>::zeros(mixer_dimension(basis, nat, info));
+    for_each_mixed_state_segment(wfn, basis, nat, info, |offset, values| {
+        let end = offset + values.len();
+        if end <= vector.len() {
+            for (slot, value) in vector
+                .slice_mut(s![offset..end])
+                .iter_mut()
+                .zip(values.iter().copied())
+            {
+                *slot = value;
+            }
+        }
+    });
+    vector
 }
 
 pub(crate) fn mixer_set_from_wfn(

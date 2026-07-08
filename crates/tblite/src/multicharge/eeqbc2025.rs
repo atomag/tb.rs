@@ -18,7 +18,7 @@ use crate::lapack;
 use mctc::data::{pauling_en, vdw_pair_radius};
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{s, Array1, Array2, Array3, ArrayView1, ArrayView2};
 
 const SELF_DISTANCE_EPS2: Real = 1.0e-12;
 const EEQBC_EPS: Real = 1.490_116_119_384_765_6e-8;
@@ -76,6 +76,19 @@ pub struct Eeqbc2025PeriodicSolveInput<'a> {
 pub struct Eeqbc2025State {
     pub coordination_numbers: Array1<Real>,
     pub local_charges: Array1<Real>,
+}
+
+/// Analytic finite-system EEQBC2025 charge response.
+///
+/// The derivative layout follows the gradient infrastructure used by the CN
+/// producers: `dqdr[cart, moved_atom, charge_atom]` stores
+/// `d q_charge_atom / d R_moved_atom_cart`, and `dqd_l[row, col, atom]` stores
+/// the affine strain derivative.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Eeqbc2025ChargeDerivatives {
+    pub charges: Array1<Real>,
+    pub dqdr: Array3<Real>,
+    pub dqd_l: Array3<Real>,
 }
 
 /// Element-wise EEQBC2025 parameters from `ref/multicharge`.
@@ -415,6 +428,113 @@ impl Eeqbc2025Model {
         Ok(())
     }
 
+    /// Solve the finite EEQBC2025 constrained charge system and its analytic
+    /// coordinate/strain response.
+    ///
+    /// For a fixed total charge, the linear system is `A y = x`, with the
+    /// atomic charges in the first `N` entries of `y`. Differentiating the
+    /// solved system gives
+    ///
+    /// `dy = A^{-1} (dx - dA y)`.
+    ///
+    /// This is the EEQBC side of the q-vSZP relaxed basis response in g-xTB:
+    /// the q-vSZP effective charge depends on the pre-SCF EEQBC charge, so the
+    /// basis descriptor gradient needs `dq_EEQBC / dR` rather than a frozen
+    /// descriptor replay.
+    pub fn solve_charges_with_derivatives(
+        &self,
+        input: Eeqbc2025SolveInput<'_>,
+        parameters: &Eeqbc2025Parameters,
+        cache: &mut Eeqbc2025Cache,
+    ) -> Result<Eeqbc2025ChargeDerivatives> {
+        self.validate_solve_input(&input, parameters)?;
+        let state = self.coordination_state(
+            Eeqbc2025StateInput {
+                positions: input.positions,
+                translations: input.translations,
+                total_charge: input.total_charge,
+            },
+            parameters,
+        )?;
+
+        self.assemble_validated(
+            input.positions,
+            state.coordination_numbers.as_slice().ok_or_else(|| {
+                Error::InvalidInput("EEQBC2025 coordination state is not contiguous".to_string())
+            })?,
+            state.local_charges.as_slice().ok_or_else(|| {
+                Error::InvalidInput("EEQBC2025 local charge state is not contiguous".to_string())
+            })?,
+            input.external_potential,
+            input.total_charge,
+            parameters,
+            cache,
+        )?;
+
+        let solution = lapack::solve_linear(&cache.amat, &cache.xvec)?;
+        for iat in 0..self.natoms() {
+            cache.charges[iat] = solution[iat];
+        }
+
+        let (dcndr, dqlocdr, dcnd_l, dqlocd_l) =
+            self.coordination_state_derivatives(input.positions, input.translations, parameters)?;
+
+        let natoms = self.natoms();
+        let mut dqdr = Array3::<Real>::zeros((3, natoms, natoms));
+        let mut dqd_l = Array3::<Real>::zeros((3, 3, natoms));
+
+        let solution_slice = solution.as_slice().ok_or_else(|| {
+            Error::InvalidInput("EEQBC2025 charge-response solution is not contiguous".to_string())
+        })?;
+
+        for moved_atom in 0..natoms {
+            for cart in 0..3 {
+                let dcn = dcndr.slice(s![cart, moved_atom, ..]);
+                let dqloc = dqlocdr.slice(s![cart, moved_atom, ..]);
+                let response = self.solve_charge_response_direction(
+                    input.positions,
+                    parameters,
+                    cache,
+                    solution_slice,
+                    dcn,
+                    dqloc,
+                    EeqbcDerivativeDirection::Cartesian {
+                        atom: moved_atom,
+                        cart,
+                    },
+                )?;
+                for iat in 0..natoms {
+                    dqdr[[cart, moved_atom, iat]] = response[iat];
+                }
+            }
+        }
+
+        for row in 0..3 {
+            for col in 0..3 {
+                let dcn = dcnd_l.slice(s![row, col, ..]);
+                let dqloc = dqlocd_l.slice(s![row, col, ..]);
+                let response = self.solve_charge_response_direction(
+                    input.positions,
+                    parameters,
+                    cache,
+                    solution_slice,
+                    dcn,
+                    dqloc,
+                    EeqbcDerivativeDirection::Strain { row, col },
+                )?;
+                for iat in 0..natoms {
+                    dqd_l[[row, col, iat]] = response[iat];
+                }
+            }
+        }
+
+        Ok(Eeqbc2025ChargeDerivatives {
+            charges: cache.charges.clone(),
+            dqdr,
+            dqd_l,
+        })
+    }
+
     /// Solve the periodic EEQBC2025 constrained charge system.
     ///
     /// This mirrors the `any(mol%periodic)` path in `ref/multicharge`, using
@@ -726,6 +846,223 @@ impl Eeqbc2025Model {
         Ok(coordination_numbers)
     }
 
+    fn coordination_state_derivatives(
+        &self,
+        positions: ArrayView2<'_, Real>,
+        translations: ArrayView2<'_, Real>,
+        parameters: &Eeqbc2025Parameters,
+    ) -> Result<(Array3<Real>, Array3<Real>, Array3<Real>, Array3<Real>)> {
+        let (dcndr, dcnd_l) =
+            self.accumulate_coordination_derivatives(positions, translations, parameters, false)?;
+        let (dqlocdr, dqlocd_l) =
+            self.accumulate_coordination_derivatives(positions, translations, parameters, true)?;
+        Ok((dcndr, dqlocdr, dcnd_l, dqlocd_l))
+    }
+
+    fn accumulate_coordination_derivatives(
+        &self,
+        positions: ArrayView2<'_, Real>,
+        translations: ArrayView2<'_, Real>,
+        parameters: &Eeqbc2025Parameters,
+        electronegativity_weighted: bool,
+    ) -> Result<(Array3<Real>, Array3<Real>)> {
+        let natoms = self.natoms();
+        let mut derivatives = Array3::<Real>::zeros((3, natoms, natoms));
+        let mut strain_derivatives = Array3::<Real>::zeros((3, 3, natoms));
+        let cutoff2 = parameters.global.coordination_cutoff * parameters.global.coordination_cutoff;
+        let sqrt_pi = std::f64::consts::PI.sqrt();
+
+        for iat in 0..natoms {
+            let izp = self.atomic_numbers[iat];
+            let ipar = parameters.element(izp)?;
+            for jat in 0..=iat {
+                let jzp = self.atomic_numbers[jat];
+                let jpar = parameters.element(jzp)?;
+                let den = if electronegativity_weighted {
+                    eeqbc_normalized_pauling(jzp) - eeqbc_normalized_pauling(izp)
+                } else {
+                    1.0
+                };
+                let directed_factor = if electronegativity_weighted {
+                    -1.0
+                } else {
+                    1.0
+                };
+                let covalent_radius = ipar.covalent_radius + jpar.covalent_radius;
+                let covalent_scale = covalent_radius.powf(parameters.global.coordination_norm_exp);
+
+                for translation in translation_iter(translations) {
+                    let vector = [
+                        positions[[iat, 0]] - positions[[jat, 0]] - translation[0],
+                        positions[[iat, 1]] - positions[[jat, 1]] - translation[1],
+                        positions[[iat, 2]] - positions[[jat, 2]] - translation[2],
+                    ];
+                    let r2 = vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2];
+                    if r2 > cutoff2 || r2 < SELF_DISTANCE_EPS2 {
+                        continue;
+                    }
+                    let distance = r2.sqrt();
+                    let argument = -parameters.global.coordination_steepness
+                        * (distance - covalent_radius)
+                        / covalent_scale;
+                    let radial = den * (-parameters.global.coordination_steepness)
+                        / (sqrt_pi * covalent_scale)
+                        * (-(argument * argument)).exp();
+
+                    let mut cartesian = [0.0; 3];
+                    for cart in 0..3 {
+                        cartesian[cart] = radial * vector[cart] / distance;
+                        derivatives[[cart, iat, iat]] += cartesian[cart];
+                        derivatives[[cart, jat, iat]] -= cartesian[cart];
+                        if iat != jat {
+                            let value = directed_factor * cartesian[cart];
+                            derivatives[[cart, iat, jat]] += value;
+                            derivatives[[cart, jat, jat]] -= value;
+                        }
+                    }
+
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            let contribution = cartesian[row] * vector[col];
+                            strain_derivatives[[row, col, iat]] += contribution;
+                            if iat != jat {
+                                strain_derivatives[[row, col, jat]] +=
+                                    directed_factor * contribution;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok((derivatives, strain_derivatives))
+    }
+
+    fn solve_charge_response_direction(
+        &self,
+        positions: ArrayView2<'_, Real>,
+        parameters: &Eeqbc2025Parameters,
+        cache: &Eeqbc2025Cache,
+        solution: &[Real],
+        dcn: ArrayView1<'_, Real>,
+        dqloc: ArrayView1<'_, Real>,
+        direction: EeqbcDerivativeDirection,
+    ) -> Result<Array1<Real>> {
+        let natoms = self.natoms();
+        let mut atom_parameters = Vec::with_capacity(natoms);
+        let mut radii = Vec::with_capacity(natoms);
+        let mut dradii = Vec::with_capacity(natoms);
+        let mut hardness = Vec::with_capacity(natoms);
+        let mut dhardness = Vec::with_capacity(natoms);
+        let mut xtmp = Array1::<Real>::zeros(natoms + 1);
+        let mut dxtmp = Array1::<Real>::zeros(natoms + 1);
+
+        for iat in 0..natoms {
+            let params = parameters.element(self.atomic_numbers[iat])?;
+            let cn = cache.coordination_numbers[iat];
+            let qloc = cache.local_charges[iat];
+            let radius = eeqbc_effective_radius(params, parameters.global, cn, iat)?;
+            let dradius = -params.radius * parameters.global.radius_cn_scale
+                / params
+                    .average_coordination_number
+                    .powf(parameters.global.coordination_norm_exp)
+                * dcn[iat];
+            let eta = params.hardness + params.hardness_charge * qloc;
+            let deta = params.hardness_charge * dqloc[iat];
+            let chi = cache.potential[iat];
+            let dchi = params.electronegativity_cn * dcn[iat]
+                + params.electronegativity_charge * dqloc[iat];
+
+            atom_parameters.push(params);
+            radii.push(radius);
+            dradii.push(dradius);
+            hardness.push(eta);
+            dhardness.push(deta);
+            xtmp[iat] = chi;
+            dxtmp[iat] = dchi;
+        }
+        xtmp[natoms] = cache.total_charge;
+
+        let mut dcmat = Array2::<Real>::zeros((natoms + 1, natoms + 1));
+        for iat in 0..natoms {
+            for jat in 0..iat {
+                let distance_derivative =
+                    finite_pair_distance_derivative(positions, iat, jat, direction)?;
+                if distance_derivative == 0.0 {
+                    continue;
+                }
+                let distance = finite_pair_distance(positions, iat, jat)?;
+                let rvdw = eeqbc_pair_vdw_radius(
+                    self.atomic_numbers[iat],
+                    self.atomic_numbers[jat],
+                    atom_parameters[iat],
+                    atom_parameters[jat],
+                )?;
+                let dcapacity = eeqbc_bond_capacity_radial_derivative(
+                    atom_parameters[iat],
+                    atom_parameters[jat],
+                    parameters.global,
+                    distance,
+                    rvdw,
+                ) * distance_derivative;
+                dcmat[[jat, iat]] -= dcapacity;
+                dcmat[[iat, jat]] -= dcapacity;
+                dcmat[[iat, iat]] += dcapacity;
+                dcmat[[jat, jat]] += dcapacity;
+            }
+        }
+
+        let mut damat = Array2::<Real>::zeros((natoms + 1, natoms + 1));
+        for iat in 0..natoms {
+            for jat in 0..iat {
+                let distance = finite_pair_distance(positions, iat, jat)?;
+                let distance_derivative =
+                    finite_pair_distance_derivative(positions, iat, jat, direction)?;
+                let gam2 = 1.0 / (radii[iat] * radii[iat] + radii[jat] * radii[jat]);
+                let beta = gam2.sqrt();
+                let argument = beta * distance;
+                let exp_argument = (-(argument * argument)).exp();
+                let coulomb = libm::erf(argument) / distance;
+                let dcoulomb_dr = 2.0 / std::f64::consts::PI.sqrt() * exp_argument * beta
+                    / distance
+                    - libm::erf(argument) / (distance * distance);
+                let dcoulomb_dri =
+                    2.0 / std::f64::consts::PI.sqrt() * exp_argument * (-radii[iat] * beta.powi(3));
+                let dcoulomb_drj =
+                    2.0 / std::f64::consts::PI.sqrt() * exp_argument * (-radii[jat] * beta.powi(3));
+                let dcoulomb = dcoulomb_dr * distance_derivative
+                    + dcoulomb_dri * dradii[iat]
+                    + dcoulomb_drj * dradii[jat];
+                let daij = dcmat[[jat, iat]] * coulomb + cache.cmat[[jat, iat]] * dcoulomb;
+                damat[[jat, iat]] = daij;
+                damat[[iat, jat]] = daij;
+            }
+
+            let diag = hardness[iat] + (2.0 / std::f64::consts::PI).sqrt() / radii[iat];
+            let ddiag = dhardness[iat]
+                - (2.0 / std::f64::consts::PI).sqrt() * dradii[iat] / (radii[iat] * radii[iat]);
+            damat[[iat, iat]] = dcmat[[iat, iat]] * diag + cache.cmat[[iat, iat]] * ddiag;
+        }
+
+        let mut dxvec = Array1::<Real>::zeros(natoms + 1);
+        for iat in 0..=natoms {
+            let mut value = 0.0;
+            for jat in 0..=natoms {
+                value += dcmat[[iat, jat]] * xtmp[jat] + cache.cmat[[iat, jat]] * dxtmp[jat];
+            }
+            dxvec[iat] = value;
+        }
+
+        let mut rhs = dxvec;
+        for iat in 0..=natoms {
+            for jat in 0..=natoms {
+                rhs[iat] -= damat[[iat, jat]] * solution[jat];
+            }
+        }
+
+        lapack::solve_linear(&cache.amat, &rhs)
+    }
+
     fn validate_input(&self, input: &Eeqbc2025Input<'_>) -> Result<()> {
         self.validate_geometry(
             input.positions,
@@ -895,6 +1232,53 @@ impl Eeqbc2025Model {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum EeqbcDerivativeDirection {
+    Cartesian { atom: usize, cart: usize },
+    Strain { row: usize, col: usize },
+}
+
+fn finite_pair_distance_derivative(
+    positions: ArrayView2<'_, Real>,
+    iat: usize,
+    jat: usize,
+    direction: EeqbcDerivativeDirection,
+) -> Result<Real> {
+    let vector = position_difference(positions, iat, jat);
+    let distance = norm(vector);
+    if distance <= 0.0 || !distance.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "EEQBC2025 derivative encountered invalid finite pair distance for atoms {iat}-{jat}"
+        )));
+    }
+
+    Ok(match direction {
+        EeqbcDerivativeDirection::Cartesian { atom, cart } => {
+            if atom == iat {
+                vector[cart] / distance
+            } else if atom == jat {
+                -vector[cart] / distance
+            } else {
+                0.0
+            }
+        }
+        EeqbcDerivativeDirection::Strain { row, col } => vector[row] * vector[col] / distance,
+    })
+}
+
+fn eeqbc_bond_capacity_radial_derivative(
+    lhs: Eeqbc2025ElementParameters,
+    rhs: Eeqbc2025ElementParameters,
+    global: Eeqbc2025GlobalParameters,
+    distance: Real,
+    vdw_radius: Real,
+) -> Real {
+    let argument = -global.bond_capacity_decay * (distance - vdw_radius) / vdw_radius;
+    (lhs.capacitance * rhs.capacitance).sqrt() / std::f64::consts::PI.sqrt()
+        * (-(argument * argument)).exp()
+        * (-global.bond_capacity_decay / vdw_radius)
 }
 
 fn validate_total_charge(total_charge: Real) -> Result<()> {

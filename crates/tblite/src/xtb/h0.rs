@@ -8,11 +8,12 @@
 use crate::adjlist::AdjacencyList;
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
-use crate::ceh::diat_trafo::diat_trafo;
+use crate::ceh::diat_trafo::{diat_trafo, diat_trafo_grad};
 use crate::cutoff::{lattice_points_for_structure_cutoff, lattice_translations_for_cutoff};
 use crate::integral::multipole::{multipole_cgto_into, MultipoleCgtoWorkspace};
 use crate::integral::multipole_grad::{
-    multipole_grad_cgto_h0_weighted_contract_spd_into, MultipoleGradH0DirectWorkspace,
+    multipole_grad_cgto, multipole_grad_cgto_h0_weighted_contract_spd_into,
+    MultipoleGradH0DirectWorkspace,
 };
 use crate::integral::overlap::{
     form_product, horizontal_shift, overlap_1d, overlap_cgto, LMAP, LX, MAXL, MAXL2, MLAO, MSAO,
@@ -27,7 +28,7 @@ use crate::xtb::{gfn2_basis_data, gfn2_h0_data, gxtb_param_data, gxtb_xtb_param_
 use mctc::data::{atomic_radius, covalent_radius_full, pauling_en};
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, Structure};
-use ndarray::{Array1, Array2, Array4, ArrayView2};
+use ndarray::{Array1, Array2, Array3, Array4, ArrayView2};
 use std::mem::size_of;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -3007,6 +3008,36 @@ impl CoreHamiltonian {
         }
     }
 
+    fn shell_polynomial_radial_derivative(
+        &self,
+        element_type: usize,
+        shell: usize,
+        d_sqrt_arg_dr: Real,
+        d_linear_arg_dr: Real,
+        d_quadratic_arg_dr: Real,
+    ) -> Real {
+        match std::env::var("TB_GXTB_H0_SHPOLY_MODE").ok().as_deref() {
+            Some("none") | Some("off") => 0.0,
+            Some("paper_linear") | Some("linear_only") => {
+                self.get_shpoly(element_type, shell) * d_linear_arg_dr
+            }
+            Some("sqrt_only") => self.get_shpoly(element_type, shell) * d_sqrt_arg_dr,
+            Some("sqrt_linear") => {
+                self.get_shpoly(element_type, shell) * d_sqrt_arg_dr
+                    + self.get_shpoly2(element_type, shell) * d_linear_arg_dr
+            }
+            Some("linear_quad") => {
+                self.get_shpoly(element_type, shell) * d_linear_arg_dr
+                    + self.get_shpoly4(element_type, shell) * d_quadratic_arg_dr
+            }
+            _ => {
+                self.get_shpoly(element_type, shell) * d_sqrt_arg_dr
+                    + self.get_shpoly2(element_type, shell) * d_linear_arg_dr
+                    + self.get_shpoly4(element_type, shell) * d_quadratic_arg_dr
+            }
+        }
+    }
+
     /// Build Hamiltonian matrix from overlap and parameters
     pub fn build_hamiltonian(
         &self,
@@ -4840,6 +4871,167 @@ fn prepare_h0_direct_weights_with_spin<S: H0SpinContraction>(
 }
 
 #[allow(clippy::too_many_arguments)]
+
+fn gxtb_h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
+    atom_range: Range<usize>,
+    h0: &CoreHamiltonian,
+    nat: usize,
+    structure: &Structure,
+    basis: &BasisSet,
+    context: &HamiltonianDerivativeContext,
+    atom_type_indices: &[usize],
+    shell_pair_screening_cutoff2: &[Real],
+    spin: &S,
+    charge_xmat: HamiltonianMatrixInput<'_>,
+    shell_selfenergy: &[Real],
+    dsedcn: &[Real],
+    collect_timing: bool,
+) -> Result<H0GradientPartial> {
+    let mut partial = H0GradientPartial::new(nat, collect_timing);
+
+    for iat in atom_range {
+        let type_i = atom_type_indices[iat];
+        let is = basis.ish_at[iat];
+        let nsh_i = basis.nsh_at[iat];
+
+        for &pair in context.atom_pairs_for_atom(iat) {
+            let (jat, vec) = context.atom_pair_vector(structure, iat, pair);
+            let type_j = atom_type_indices[jat];
+            let js = basis.ish_at[jat];
+            let nsh_j = basis.nsh_at[jat];
+            let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+            let distance = r2.sqrt();
+
+            if distance <= 1.0e-14 {
+                continue;
+            }
+
+            let rad_sum = (h0.rad[type_j] + h0.rad[type_i]).max(1.0e-12);
+            let sqrt_arg = (distance / rad_sum).sqrt();
+            let linear_arg = distance / rad_sum;
+            let quadratic_arg = distance * distance / rad_sum;
+            let d_sqrt_arg_dr = if sqrt_arg.abs() > 1.0e-16 {
+                0.5 / (rad_sum * sqrt_arg)
+            } else {
+                0.0
+            };
+            let d_linear_arg_dr = 1.0 / rad_sum;
+            let d_quadratic_arg_dr = 2.0 * distance / rad_sum;
+
+            let overlap_block = gxtb_diatomic_scaled_overlap_block_with_raw_gradient(
+                basis, iat, jat, type_i, type_j, r2, &vec, h0,
+            )?;
+            let block_overlap = &overlap_block.scaled_overlap;
+            let block_doverlap = &overlap_block.scaled_doverlap;
+            let raw_doverlap = &overlap_block.raw_doverlap;
+
+            for local_ish in 0..nsh_i {
+                let ish = is + local_ish;
+                let ii = basis.iao_sh[ish];
+                let nao_i = basis.nao_sh[ish];
+                let iaosh = SMAP[local_ish];
+
+                for local_jsh in 0..nsh_j {
+                    let jsh = js + local_jsh;
+
+                    if r2 > shell_pair_screening_cutoff2[shell_pair_key(basis.nsh, jsh, ish)] {
+                        continue;
+                    }
+
+                    let jj = basis.iao_sh[jsh];
+                    let nao_j = basis.nao_sh[jsh];
+                    let jaosh = SMAP[local_jsh];
+
+                    if collect_timing {
+                        partial.timing.shell_pairs += 1;
+                    }
+
+                    debug_assert!(local_jsh < h0.mshell && local_ish < h0.mshell);
+                    let hscale = h0.hscale[[local_jsh, local_ish, type_j, type_i]];
+                    let shpolyi = h0.shell_polynomial_value(
+                        type_i,
+                        local_ish,
+                        sqrt_arg,
+                        linear_arg,
+                        quadratic_arg,
+                    );
+                    let shpolyj = h0.shell_polynomial_value(
+                        type_j,
+                        local_jsh,
+                        sqrt_arg,
+                        linear_arg,
+                        quadratic_arg,
+                    );
+                    let dshpolyi_dr = h0.shell_polynomial_radial_derivative(
+                        type_i,
+                        local_ish,
+                        d_sqrt_arg_dr,
+                        d_linear_arg_dr,
+                        d_quadratic_arg_dr,
+                    );
+                    let dshpolyj_dr = h0.shell_polynomial_radial_derivative(
+                        type_j,
+                        local_jsh,
+                        d_sqrt_arg_dr,
+                        d_linear_arg_dr,
+                        d_quadratic_arg_dr,
+                    );
+
+                    let shpoly = shpolyi * shpolyj;
+                    let dshpoly_dr = dshpolyi_dr * shpolyj + shpolyi * dshpolyj_dr;
+                    let hs = hscale * shpoly;
+                    let dhs_dr = hscale * dshpoly_dr;
+                    let hij = 0.5 * (shell_selfenergy[ish] + shell_selfenergy[jsh]) * hs;
+                    let dhij_dr = 0.5 * (shell_selfenergy[ish] + shell_selfenergy[jsh]) * dhs_dr;
+                    let dhdcni = dsedcn[ish] * hs;
+                    let dhdcnj = dsedcn[jsh] * hs;
+
+                    let mut d_g = [0.0; 3];
+                    let mut dcni = 0.0;
+                    let mut dcnj = 0.0;
+
+                    for mu in 0..nao_i {
+                        for nu in 0..nao_j {
+                            let row = jj + nu;
+                            let col = ii + mu;
+                            let (density, overlap_force) =
+                                spin.density_and_overlap_force_at(row, col);
+                            let scalar_potential = charge_xmat.value(row, col);
+
+                            // g-xTB splits the one-electron Lagrangian at this boundary:
+                            // the Pulay and Mulliken-potential terms contract the raw AO
+                            // overlap derivative dS, while only the EHT Hamiltonian term
+                            // contracts the diatomic-frame-scaled derivative dS^sc.
+                            let raw_overlap_force = overlap_force - 2.0 * scalar_potential;
+                            let scaled_h0_force = 2.0 * density * hij;
+                            let scaled_overlap = block_overlap[[jaosh + nu, iaosh + mu]];
+
+                            dcni += 2.0 * density * scaled_overlap * dhdcni;
+                            dcnj += 2.0 * density * scaled_overlap * dhdcnj;
+
+                            for dir in 0..3 {
+                                let dscaled = block_doverlap[[dir, jaosh + nu, iaosh + mu]];
+                                let draw = raw_doverlap[[dir, jaosh + nu, iaosh + mu]];
+                                let dhij = dhij_dr * vec[dir] / distance;
+                                d_g[dir] += raw_overlap_force * draw
+                                    + scaled_h0_force * dscaled
+                                    + 2.0 * density * scaled_overlap * dhij;
+                            }
+                        }
+                    }
+
+                    partial.d_edcn[iat] += dcni;
+                    partial.d_edcn[jat] += dcnj;
+                    partial.add_gradient_pair(iat, jat, &d_g);
+                    partial.add_sigma_pair(&vec, &d_g);
+                }
+            }
+        }
+    }
+
+    Ok(partial)
+}
+
 fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
     atom_range: Range<usize>,
     h0: &CoreHamiltonian,
@@ -4857,6 +5049,24 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
     dsedcn: &[Real],
     collect_timing: bool,
 ) -> Result<H0GradientPartial> {
+    if h0.is_gxtb() {
+        return gxtb_h0_gradient_partial_for_range_with_spin(
+            atom_range,
+            h0,
+            nat,
+            structure,
+            basis,
+            context,
+            atom_type_indices,
+            shell_pair_screening_cutoff2,
+            spin,
+            charge_xmat,
+            shell_selfenergy,
+            dsedcn,
+            collect_timing,
+        );
+    }
+
     let mut partial = H0GradientPartial::new(nat, collect_timing);
     let mut multipole_grad_direct_workspaces = H0MultipoleGradDirectWorkspaceCache::default();
 
@@ -5131,6 +5341,456 @@ fn gxtb_diatomic_scaled_overlap_block(
         nsh_i,
     );
     Ok(block_overlap)
+}
+
+fn gxtb_diatomic_scaled_overlap_basis_derivative_block(
+    basis: &BasisSet,
+    iat: usize,
+    jat: usize,
+    type_i: usize,
+    type_j: usize,
+    r2: Real,
+    rvec: &[Real; 3],
+    h0: &CoreHamiltonian,
+    target_atom: usize,
+    derivative_cgtos: &[Vec<Cgto>],
+) -> Result<Array2<Real>> {
+    let ntyp_basis = basis.nsh_id.len().max(1);
+    let is = basis.ish_at[iat];
+    let js = basis.ish_at[jat];
+    let nsh_i = basis.nsh_at[iat];
+    let nsh_j = basis.nsh_at[jat];
+    if nsh_i >= SMAP.len() || nsh_j >= SMAP.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB q-vSZP diatomic basis derivative supports up to {} contiguous angular shells, got atoms {iat}/{jat} with {nsh_i}/{nsh_j}",
+            SMAP.len() - 1
+        )));
+    }
+
+    let mut block_derivative = Array2::zeros((SMAP[nsh_j], SMAP[nsh_i]));
+    for local_ish in 0..nsh_i {
+        let ish = is + local_ish;
+        let ish_type = basis.sh2type[ish];
+        let idx_i = local_ish * ntyp_basis + ish_type;
+        let cgto_i = basis
+            .cgtos
+            .get(idx_i)
+            .and_then(|shells| shells.first())
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "missing CGTO for g-xTB H0 q-vSZP derivative column shell: atom={iat} shell={local_ish} type={ish_type}"
+                ))
+            })?;
+        let dcgto_i = if iat == target_atom {
+            Some(
+                derivative_cgtos
+                    .get(iat)
+                    .and_then(|shells| shells.get(local_ish))
+                    .ok_or_else(|| {
+                        Error::InvalidInput(format!(
+                    "missing g-xTB q-vSZP derivative CGTO for column atom={iat} shell={local_ish}"
+                ))
+                    })?,
+            )
+        } else {
+            None
+        };
+        let iaosh = SMAP[local_ish];
+        let nao_i = basis.nao_sh[ish];
+
+        for local_jsh in 0..nsh_j {
+            let jsh = js + local_jsh;
+            let jsh_type = basis.sh2type[jsh];
+            let idx_j = local_jsh * ntyp_basis + jsh_type;
+            let cgto_j = basis
+                .cgtos
+                .get(idx_j)
+                .and_then(|shells| shells.first())
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "missing CGTO for g-xTB H0 q-vSZP derivative row shell: atom={jat} shell={local_jsh} type={jsh_type}"
+                    ))
+                })?;
+            let dcgto_j = if jat == target_atom {
+                Some(
+                    derivative_cgtos
+                        .get(jat)
+                        .and_then(|shells| shells.get(local_jsh))
+                        .ok_or_else(|| {
+                            Error::InvalidInput(format!(
+                        "missing g-xTB q-vSZP derivative CGTO for row atom={jat} shell={local_jsh}"
+                    ))
+                        })?,
+                )
+            } else {
+                None
+            };
+            let jaosh = SMAP[local_jsh];
+            let nao_j = basis.nao_sh[jsh];
+
+            if let Some(dcgto_i) = dcgto_i {
+                let ds = overlap_cgto(cgto_j, dcgto_i, r2, rvec, basis.intcut);
+                for mu in 0..nao_i {
+                    for nu in 0..nao_j {
+                        block_derivative[[jaosh + nu, iaosh + mu]] += ds[[nu, mu]];
+                    }
+                }
+            }
+            if let Some(dcgto_j) = dcgto_j {
+                let ds = overlap_cgto(dcgto_j, cgto_i, r2, rvec, basis.intcut);
+                for mu in 0..nao_i {
+                    for nu in 0..nao_j {
+                        block_derivative[[jaosh + nu, iaosh + mu]] += ds[[nu, mu]];
+                    }
+                }
+            }
+        }
+    }
+
+    let transform_vec = gxtb_h0_diatomic_transform_vec(rvec);
+    diat_trafo(
+        &mut block_derivative,
+        &transform_vec,
+        h0.get_diatomic_scale(type_j, type_i, BondType::Sigma),
+        h0.get_diatomic_scale(type_j, type_i, BondType::Pi),
+        h0.get_diatomic_scale(type_j, type_i, BondType::Delta),
+        nsh_j,
+        nsh_i,
+    );
+    Ok(block_derivative)
+}
+
+pub(crate) fn gxtb_h0_qvszp_basis_derivative_hamiltonian(
+    h0: &CoreHamiltonian,
+    structure: &Structure,
+    basis: &BasisSet,
+    shell_selfenergy: &[Real],
+    target_atom: usize,
+    derivative_cgtos: &[Vec<Cgto>],
+) -> Result<Array2<Real>> {
+    if structure.periodic != mctc::io::PeriodicBoundary::None {
+        return Err(Error::InvalidInput(
+            "g-xTB H0 q-vSZP basis derivative is recovered for finite molecules only".to_string(),
+        ));
+    }
+    if target_atom >= structure.natoms || derivative_cgtos.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB H0 q-vSZP basis derivative target {target_atom} or derivative CGTO atom count {} is inconsistent with {} atoms",
+            derivative_cgtos.len(),
+            structure.natoms
+        )));
+    }
+    if shell_selfenergy.len() != basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB H0 q-vSZP derivative needs {} shell self-energies, got {}",
+            basis.nsh,
+            shell_selfenergy.len()
+        )));
+    }
+
+    let mut atom_type_indices = Vec::new();
+    prepare_atom_type_indices(structure, basis, h0, &mut atom_type_indices)?;
+
+    let cutoff = basis.realspace_cutoff(None);
+    let cutoff2 = cutoff * cutoff;
+    let ntyp_basis = basis.nsh_id.len().max(1);
+    let mut hamiltonian = Array2::zeros((basis.nao(), basis.nao()));
+
+    for iat in 0..structure.natoms {
+        let type_i = atom_type_indices[iat];
+        let is = basis.ish_at[iat];
+        let nsh_i = basis.nsh_at[iat];
+        let pos_i = structure.positions[iat];
+
+        for jat in 0..structure.natoms {
+            if iat != target_atom && jat != target_atom {
+                continue;
+            }
+            let type_j = atom_type_indices[jat];
+            let js = basis.ish_at[jat];
+            let nsh_j = basis.nsh_at[jat];
+            let pos_j = structure.positions[jat];
+
+            let dx = pos_i.x - pos_j.x;
+            let dy = pos_i.y - pos_j.y;
+            let dz = pos_i.z - pos_j.z;
+            let r2 = dx * dx + dy * dy + dz * dz;
+            if r2 > cutoff2 {
+                continue;
+            }
+            let distance = r2.sqrt();
+            let rvec = [dx, dy, dz];
+            let is_onsite = iat == jat;
+            let scaled_derivative = if !is_onsite {
+                Some(gxtb_diatomic_scaled_overlap_basis_derivative_block(
+                    basis,
+                    iat,
+                    jat,
+                    type_i,
+                    type_j,
+                    r2,
+                    &rvec,
+                    h0,
+                    target_atom,
+                    derivative_cgtos,
+                )?)
+            } else {
+                None
+            };
+
+            for local_ish in 0..nsh_i {
+                let ish = is + local_ish;
+                let iao_i = basis.iao_sh[ish];
+                let nao_i = basis.nao_sh[ish];
+                let se_i = shell_selfenergy[ish];
+                let ish_type = basis.sh2type[ish];
+                let idx_i = local_ish * ntyp_basis + ish_type;
+                let cgto_i = basis
+                    .cgtos
+                    .get(idx_i)
+                    .and_then(|shells| shells.first())
+                    .ok_or_else(|| {
+                        Error::InvalidInput(format!(
+                            "missing CGTO for g-xTB H0 q-vSZP derivative column shell: atom={iat} shell={local_ish}"
+                        ))
+                    })?;
+
+                for local_jsh in 0..nsh_j {
+                    let jsh = js + local_jsh;
+                    let iao_j = basis.iao_sh[jsh];
+                    let nao_j = basis.nao_sh[jsh];
+                    let se_j = shell_selfenergy[jsh];
+                    let mut hij = 0.5 * (se_i + se_j);
+
+                    if !is_onsite {
+                        let hscale = h0.get_hscale(type_j, type_i, local_jsh, local_ish);
+                        let rad_i = h0.rad[type_i];
+                        let rad_j = h0.rad[type_j];
+                        let rad_sum = (rad_i + rad_j).max(1.0e-12);
+                        let (sqrt_arg, linear_arg, quadratic_arg) =
+                            CoreHamiltonian::shell_polynomial_factors(distance, rad_sum);
+                        let shpoly_i = h0.shell_polynomial_value(
+                            type_i,
+                            local_ish,
+                            sqrt_arg,
+                            linear_arg,
+                            quadratic_arg,
+                        );
+                        let shpoly_j = h0.shell_polynomial_value(
+                            type_j,
+                            local_jsh,
+                            sqrt_arg,
+                            linear_arg,
+                            quadratic_arg,
+                        );
+                        hij *= hscale * shpoly_i * shpoly_j;
+                    }
+                    if hij == 0.0 {
+                        continue;
+                    }
+
+                    if let Some(scaled_derivative) = scaled_derivative.as_ref() {
+                        let row_offset = SMAP[local_jsh];
+                        let col_offset = SMAP[local_ish];
+                        for mu in 0..nao_i {
+                            for nu in 0..nao_j {
+                                let row = iao_j + nu;
+                                let col = iao_i + mu;
+                                hamiltonian[[row, col]] +=
+                                    hij * scaled_derivative[[row_offset + nu, col_offset + mu]];
+                            }
+                        }
+                    } else {
+                        let jsh_type = basis.sh2type[jsh];
+                        let idx_j = local_jsh * ntyp_basis + jsh_type;
+                        let cgto_j = basis
+                            .cgtos
+                            .get(idx_j)
+                            .and_then(|shells| shells.first())
+                            .ok_or_else(|| {
+                                Error::InvalidInput(format!(
+                                    "missing CGTO for g-xTB H0 q-vSZP derivative row shell: atom={jat} shell={local_jsh}"
+                                ))
+                            })?;
+                        let dcgto_i = if iat == target_atom {
+                            Some(derivative_cgtos[iat].get(local_ish).ok_or_else(|| {
+                                Error::InvalidInput(format!(
+                                    "missing H0 q-vSZP derivative CGTO for atom {iat} shell {local_ish}"
+                                ))
+                            })?)
+                        } else {
+                            None
+                        };
+                        let dcgto_j = if jat == target_atom {
+                            Some(derivative_cgtos[jat].get(local_jsh).ok_or_else(|| {
+                                Error::InvalidInput(format!(
+                                    "missing H0 q-vSZP derivative CGTO for atom {jat} shell {local_jsh}"
+                                ))
+                            })?)
+                        } else {
+                            None
+                        };
+
+                        if let Some(dcgto_i) = dcgto_i {
+                            let ds = overlap_cgto(cgto_j, dcgto_i, r2, &rvec, basis.intcut);
+                            for mu in 0..nao_i {
+                                for nu in 0..nao_j {
+                                    let row = iao_j + nu;
+                                    let col = iao_i + mu;
+                                    hamiltonian[[row, col]] += hij * ds[[nu, mu]];
+                                }
+                            }
+                        }
+                        if let Some(dcgto_j) = dcgto_j {
+                            let ds = overlap_cgto(dcgto_j, cgto_i, r2, &rvec, basis.intcut);
+                            for mu in 0..nao_i {
+                                for nu in 0..nao_j {
+                                    let row = iao_j + nu;
+                                    let col = iao_i + mu;
+                                    hamiltonian[[row, col]] += hij * ds[[nu, mu]];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok((&hamiltonian + &hamiltonian.t()) * 0.5)
+}
+
+#[derive(Debug, Clone)]
+struct GxtbDiatomicOverlapGradientBlock {
+    scaled_overlap: Array2<Real>,
+    scaled_doverlap: Array3<Real>,
+    raw_doverlap: Array3<Real>,
+}
+
+#[cfg(test)]
+fn gxtb_diatomic_scaled_overlap_block_with_gradient(
+    basis: &BasisSet,
+    iat: usize,
+    jat: usize,
+    type_i: usize,
+    type_j: usize,
+    r2: Real,
+    rvec: &[Real; 3],
+    h0: &CoreHamiltonian,
+) -> Result<(Array2<Real>, Array3<Real>)> {
+    let block = gxtb_diatomic_scaled_overlap_block_with_raw_gradient(
+        basis, iat, jat, type_i, type_j, r2, rvec, h0,
+    )?;
+    Ok((block.scaled_overlap, block.scaled_doverlap))
+}
+
+fn gxtb_diatomic_scaled_overlap_block_with_raw_gradient(
+    basis: &BasisSet,
+    iat: usize,
+    jat: usize,
+    type_i: usize,
+    type_j: usize,
+    r2: Real,
+    rvec: &[Real; 3],
+    h0: &CoreHamiltonian,
+) -> Result<GxtbDiatomicOverlapGradientBlock> {
+    let ntyp_basis = basis.nsh_id.len().max(1);
+    let is = basis.ish_at[iat];
+    let js = basis.ish_at[jat];
+    let nsh_i = basis.nsh_at[iat];
+    let nsh_j = basis.nsh_at[jat];
+    if nsh_i >= SMAP.len() || nsh_j >= SMAP.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB diatomic H0 gradient transform supports up to {} contiguous angular shells, got atoms {iat}/{jat} with {nsh_i}/{nsh_j}",
+            SMAP.len() - 1
+        )));
+    }
+
+    let mut block_overlap = Array2::zeros((SMAP[nsh_j], SMAP[nsh_i]));
+    let mut block_doverlap = Array3::zeros((3, SMAP[nsh_j], SMAP[nsh_i]));
+
+    for local_ish in 0..nsh_i {
+        let ish = is + local_ish;
+        let ish_type = basis.sh2type[ish];
+        let idx_i = local_ish * ntyp_basis + ish_type;
+        let cgto_i = basis
+            .cgtos
+            .get(idx_i)
+            .and_then(|shells| shells.first())
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "missing CGTO for g-xTB H0 gradient column shell: atom={iat} shell={local_ish} type={ish_type}"
+                ))
+            })?;
+        if cgto_i.angular != local_ish {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB diatomic H0 gradient transform needs shell index to match angular momentum on atom {iat}: shell {local_ish} has l={}",
+                cgto_i.angular
+            )));
+        }
+        let iaosh = SMAP[local_ish];
+        let nao_i = basis.nao_sh[ish];
+
+        for local_jsh in 0..nsh_j {
+            let jsh = js + local_jsh;
+            let jsh_type = basis.sh2type[jsh];
+            let idx_j = local_jsh * ntyp_basis + jsh_type;
+            let cgto_j = basis
+                .cgtos
+                .get(idx_j)
+                .and_then(|shells| shells.first())
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "missing CGTO for g-xTB H0 gradient row shell: atom={jat} shell={local_jsh} type={jsh_type}"
+                    ))
+                })?;
+            if cgto_j.angular != local_jsh {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB diatomic H0 gradient transform needs shell index to match angular momentum on atom {jat}: shell {local_jsh} has l={}",
+                    cgto_j.angular
+                )));
+            }
+            let jaosh = SMAP[local_jsh];
+            let nao_j = basis.nao_sh[jsh];
+
+            let (stmp, _dtmp, _qtmp, dstmp, _ddtmp, _qdtmp, _dqtmp, _qqtmp) =
+                multipole_grad_cgto(cgto_j, cgto_i, r2, rvec, basis.intcut);
+            if stmp.nrows() != nao_j || stmp.ncols() != nao_i {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB H0 overlap-gradient shape mismatch for atom pair {iat}/{jat} shells {local_ish}/{local_jsh}: basis expects {nao_j}x{nao_i}, kernel returned {}x{}",
+                    stmp.nrows(),
+                    stmp.ncols()
+                )));
+            }
+
+            for mu in 0..nao_i {
+                for nu in 0..nao_j {
+                    block_overlap[[jaosh + nu, iaosh + mu]] = stmp[[nu, mu]];
+                    for dir in 0..3 {
+                        block_doverlap[[dir, jaosh + nu, iaosh + mu]] = dstmp[dir][[nu, mu]];
+                    }
+                }
+            }
+        }
+    }
+
+    let mut scaled_doverlap = block_doverlap.clone();
+    let transform_vec = gxtb_h0_diatomic_transform_vec(rvec);
+    diat_trafo_grad(
+        &mut block_overlap,
+        &mut scaled_doverlap,
+        &transform_vec,
+        h0.get_diatomic_scale(type_j, type_i, BondType::Sigma),
+        h0.get_diatomic_scale(type_j, type_i, BondType::Pi),
+        h0.get_diatomic_scale(type_j, type_i, BondType::Delta),
+        nsh_j,
+        nsh_i,
+    );
+    Ok(GxtbDiatomicOverlapGradientBlock {
+        scaled_overlap: block_overlap,
+        scaled_doverlap,
+        raw_doverlap: block_doverlap,
+    })
 }
 
 /// One shell-pair block contribution from the recovered binary-style g-xTB H0 pair traversal.
@@ -7050,6 +7710,339 @@ mod tests {
         assert!(
             best.max_abs_error < 3.0e-12,
             "current H0-adapted q-vSZP source-block lowering does not reproduce binary water source blocks; best={best:?}"
+        );
+    }
+
+    fn gxtb_h0_pair_gradient_test_model(z_axis: bool) -> (Structure, BasisSet, CoreHamiltonian) {
+        let h_pos = if z_axis {
+            Point3::new(0.0, 0.0, 1.45)
+        } else {
+            Point3::new(0.62, -0.31, 1.18)
+        };
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), h_pos],
+        )
+        .unwrap();
+        let basis = BasisSet::from_atom_cgtos(
+            &structure,
+            vec![
+                vec![
+                    Cgto {
+                        angular: 0,
+                        nprim: 2,
+                        exponents: vec![5.20, 1.15],
+                        coefficients: vec![0.68, 0.42],
+                        gamma: 0.0,
+                    },
+                    Cgto {
+                        angular: 1,
+                        nprim: 2,
+                        exponents: vec![3.10, 0.82],
+                        coefficients: vec![0.61, 0.37],
+                        gamma: 0.0,
+                    },
+                ],
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 2,
+                    exponents: vec![1.30, 0.32],
+                    coefficients: vec![0.79, 0.31],
+                    gamma: 0.0,
+                }],
+            ],
+        )
+        .unwrap();
+
+        let zmax = Element::Oxygen.atomic_number() as usize + 1;
+        let mut selfenergy = vec![vec![]; zmax];
+        let mut kcn = vec![vec![]; zmax];
+        let mut kq1 = vec![vec![]; zmax];
+        let mut kq2 = vec![vec![]; zmax];
+        let mut hscale = vec![vec![vec![vec![1.0; 2]; 2]; zmax]; zmax];
+        let mut shpoly = vec![vec![]; zmax];
+        let mut shpoly2 = vec![vec![]; zmax];
+        let mut shpoly4 = vec![vec![]; zmax];
+        let mut refocc = vec![vec![]; zmax];
+        let mut ksig = vec![vec![1.0; zmax]; zmax];
+        let mut kpi = vec![vec![1.0; zmax]; zmax];
+        let mut kdel = vec![vec![1.0; zmax]; zmax];
+
+        let o = Element::Oxygen.atomic_number() as usize;
+        let h = Element::Hydrogen.atomic_number() as usize;
+        selfenergy[o] = vec![-0.62, -0.27];
+        selfenergy[h] = vec![-0.41];
+        kcn[o] = vec![0.0, 0.0];
+        kcn[h] = vec![0.0];
+        kq1[o] = vec![0.0, 0.0];
+        kq1[h] = vec![0.0];
+        kq2[o] = vec![0.0, 0.0];
+        kq2[h] = vec![0.0];
+        shpoly[o] = vec![0.08, -0.03];
+        shpoly[h] = vec![0.05];
+        shpoly2[o] = vec![-0.02, 0.04];
+        shpoly2[h] = vec![0.01];
+        shpoly4[o] = vec![0.015, -0.006];
+        shpoly4[h] = vec![-0.004];
+        refocc[o] = vec![2.0, 4.0];
+        refocc[h] = vec![1.0];
+
+        for &za in &[o, h] {
+            for &zb in &[o, h] {
+                hscale[za][zb] = vec![vec![1.05, 0.91], vec![1.12, 0.83]];
+                ksig[za][zb] = 1.27;
+                kpi[za][zb] = 0.76;
+                kdel[za][zb] = 1.03;
+            }
+        }
+
+        let h0 = CoreHamiltonian::new_gxtb_from_tables(
+            &structure,
+            &basis,
+            GxtbH0ParameterTables {
+                selfenergy: &selfenergy,
+                kcn: &kcn,
+                kq1: &kq1,
+                kq2: &kq2,
+                hscale: &hscale,
+                shpoly: &shpoly,
+                shpoly2: &shpoly2,
+                shpoly4: &shpoly4,
+                refocc: &refocc,
+                ksig: &ksig,
+                kpi: &kpi,
+                kdel: &kdel,
+                angular_shell_values: true,
+            },
+        )
+        .unwrap();
+
+        (structure, basis, h0)
+    }
+
+    fn gxtb_scaled_overlap_block_for_structure(
+        structure: &Structure,
+        basis: &BasisSet,
+        h0: &CoreHamiltonian,
+        iat: usize,
+        jat: usize,
+    ) -> Array2<Real> {
+        let pi = structure.positions[iat];
+        let pj = structure.positions[jat];
+        let rvec = [pi.x - pj.x, pi.y - pj.y, pi.z - pj.z];
+        let r2 = rvec[0] * rvec[0] + rvec[1] * rvec[1] + rvec[2] * rvec[2];
+        let type_i = h0
+            .element_map
+            .iter()
+            .position(|&element| element == structure.elements[iat])
+            .unwrap();
+        let type_j = h0
+            .element_map
+            .iter()
+            .position(|&element| element == structure.elements[jat])
+            .unwrap();
+        gxtb_diatomic_scaled_overlap_block(basis, iat, jat, type_i, type_j, r2, &rvec, h0).unwrap()
+    }
+
+    fn assert_gxtb_scaled_overlap_gradient_matches_central_difference(z_axis: bool) {
+        let (structure, basis, h0) = gxtb_h0_pair_gradient_test_model(z_axis);
+        let iat = 1;
+        let jat = 0;
+        let pi = structure.positions[iat];
+        let pj = structure.positions[jat];
+        let rvec = [pi.x - pj.x, pi.y - pj.y, pi.z - pj.z];
+        let r2 = rvec[0] * rvec[0] + rvec[1] * rvec[1] + rvec[2] * rvec[2];
+        let type_i = h0
+            .element_map
+            .iter()
+            .position(|&element| element == structure.elements[iat])
+            .unwrap();
+        let type_j = h0
+            .element_map
+            .iter()
+            .position(|&element| element == structure.elements[jat])
+            .unwrap();
+
+        let (reference, analytic) = gxtb_diatomic_scaled_overlap_block_with_gradient(
+            &basis, iat, jat, type_i, type_j, r2, &rvec, &h0,
+        )
+        .unwrap();
+
+        let step = 1.0e-5;
+        let mut max_error: Real = 0.0;
+        let mut max_reference: Real = 0.0;
+        for dir in 0..3 {
+            let mut plus = structure.clone();
+            let mut minus = structure.clone();
+            plus.positions[iat][dir] += step;
+            minus.positions[iat][dir] -= step;
+            let plus_block = gxtb_scaled_overlap_block_for_structure(&plus, &basis, &h0, iat, jat);
+            let minus_block =
+                gxtb_scaled_overlap_block_for_structure(&minus, &basis, &h0, iat, jat);
+
+            for row in 0..reference.nrows() {
+                for col in 0..reference.ncols() {
+                    let numerical =
+                        (plus_block[[row, col]] - minus_block[[row, col]]) / (2.0 * step);
+                    let exact = analytic[[dir, row, col]];
+                    max_error = max_error.max((exact - numerical).abs());
+                    max_reference = max_reference.max(numerical.abs());
+                }
+            }
+        }
+
+        assert!(
+            max_error < 2.0e-6,
+            "g-xTB diatomic-frame overlap gradient mismatch: z_axis={z_axis}, max_error={max_error:.3e}, max_reference={max_reference:.3e}"
+        );
+    }
+
+    #[test]
+    fn test_gxtb_h0_diatomic_scaled_overlap_gradient_matches_central_difference_hcno_pair() {
+        assert_gxtb_scaled_overlap_gradient_matches_central_difference(false);
+    }
+
+    #[test]
+    fn test_gxtb_h0_diatomic_scaled_overlap_gradient_handles_z_axis_singularity() {
+        assert_gxtb_scaled_overlap_gradient_matches_central_difference(true);
+    }
+
+    fn gxtb_h0_test_shell_selfenergy(
+        structure: &Structure,
+        basis: &BasisSet,
+        h0: &CoreHamiltonian,
+    ) -> Vec<Real> {
+        let mut values = vec![0.0; basis.nsh];
+        for atom in 0..structure.natoms {
+            let type_idx = h0
+                .element_map
+                .iter()
+                .position(|&element| element == structure.elements[atom])
+                .unwrap();
+            let is = basis.ish_at[atom];
+            for local_shell in 0..basis.nsh_at[atom] {
+                values[is + local_shell] = h0.get_selfenergy(type_idx, local_shell);
+            }
+        }
+        values
+    }
+
+    fn gxtb_h0_pulay_test_density_xmat(nao: usize) -> (Array2<Real>, Array2<Real>) {
+        let mut density = Array2::zeros((nao, nao));
+        let mut xmat = Array2::zeros((nao, nao));
+        for row in 0..nao {
+            for col in row..nao {
+                let delta = if row == col { 1.0 } else { 0.0 };
+                let p = 0.011 * (1 + row + 3 * col) as Real + 0.17 * delta;
+                let w = -0.019 * (2 + 5 * row + col) as Real + 0.23 * delta;
+                density[[row, col]] = p;
+                density[[col, row]] = p;
+                xmat[[row, col]] = w;
+                xmat[[col, row]] = w;
+            }
+        }
+        (density, xmat)
+    }
+
+    fn gxtb_h0_fixed_basis_lagrangian_scalar(
+        structure: &Structure,
+        basis: &BasisSet,
+        h0: &CoreHamiltonian,
+        shell_selfenergy: &[Real],
+        density: &Array2<Real>,
+        xmat: &Array2<Real>,
+    ) -> Real {
+        let assembly = h0
+            .build_h0_dense_reference_impl(
+                structure,
+                basis,
+                Some(shell_selfenergy),
+                None,
+                true,
+                None,
+                None,
+            )
+            .expect("assemble displaced g-xTB H0/S block");
+        let mut value = 0.0;
+        for row in 0..basis.nao {
+            for col in 0..basis.nao {
+                value += density[[row, col]] * assembly.hamiltonian[[row, col]];
+                value -= xmat[[row, col]] * assembly.overlap[[row, col]];
+            }
+        }
+        value
+    }
+
+    #[test]
+    fn test_gxtb_h0_pulay_lagrangian_uses_raw_overlap_derivative() {
+        let (structure, basis, h0) = gxtb_h0_pair_gradient_test_model(false);
+        let shell_selfenergy = gxtb_h0_test_shell_selfenergy(&structure, &basis, &h0);
+        let dsedcn = vec![0.0; basis.nsh];
+        let (density, xmat) = gxtb_h0_pulay_test_density_xmat(basis.nao);
+        let spin_inputs = HamiltonianSpinInputs::restricted(&density, &xmat);
+        let potential = Potential::new(&structure, &basis, 1, false);
+        let potential_view = FinalizedScfPotential::from_owned(&potential);
+        let context = build_hamiltonian_derivative_context_with_cutoff(
+            &structure,
+            &basis,
+            basis.realspace_cutoff(None),
+        )
+        .expect("build H0 derivative context");
+
+        let mut gradient = Array2::zeros((structure.natoms, 3));
+        let mut sigma = Array2::zeros((3, 3));
+        let mut d_edcn = Array1::zeros(structure.natoms);
+        let mut workspace = HamiltonianGradientWorkspace::default();
+        h0.get_hamiltonian_gradient_into(
+            &structure,
+            &context,
+            &basis,
+            &spin_inputs,
+            &potential_view,
+            &shell_selfenergy,
+            &dsedcn,
+            &mut d_edcn,
+            &mut gradient,
+            &mut sigma,
+            &mut workspace,
+        )
+        .expect("evaluate analytical H0/Pulay gradient");
+
+        let step = 1.0e-5;
+        let mut max_error: Real = 0.0;
+        let mut max_reference: Real = 0.0;
+        for atom in 0..structure.natoms {
+            for cart in 0..3 {
+                let mut plus = structure.clone();
+                let mut minus = structure.clone();
+                plus.positions[atom][cart] += step;
+                minus.positions[atom][cart] -= step;
+                let eplus = gxtb_h0_fixed_basis_lagrangian_scalar(
+                    &plus,
+                    &basis,
+                    &h0,
+                    &shell_selfenergy,
+                    &density,
+                    &xmat,
+                );
+                let eminus = gxtb_h0_fixed_basis_lagrangian_scalar(
+                    &minus,
+                    &basis,
+                    &h0,
+                    &shell_selfenergy,
+                    &density,
+                    &xmat,
+                );
+                let numerical = (eplus - eminus) / (2.0 * step);
+                let analytic = gradient[[atom, cart]];
+                max_error = max_error.max((analytic - numerical).abs());
+                max_reference = max_reference.max(numerical.abs());
+            }
+        }
+
+        assert!(
+            max_error < 1.0e-6,
+            "g-xTB H0/Pulay Lagrangian mismatch: max_error={max_error:.3e}, max_reference={max_reference:.3e}, gradient={gradient:?}"
         );
     }
 

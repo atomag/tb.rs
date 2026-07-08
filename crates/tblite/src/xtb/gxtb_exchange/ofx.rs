@@ -20,6 +20,24 @@ pub fn ofx_dual_density(
     Ok((density.dot(&overlap) + overlap.dot(&density)) * 0.5)
 }
 
+/// Directional derivative of the OFX dual-density matrix from SI Eq. 156.
+///
+/// With fixed density `P`, `dP_tilde = 1/2 * (P dS + dS P)`.
+pub fn ofx_dual_density_derivative(
+    density: ArrayView2<'_, Real>,
+    overlap_derivative: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    let shape = density.dim();
+    if shape.0 != shape.1 || overlap_derivative.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "OFX dual-density derivative needs square density/dS matrices with the same shape, got {:?} and {:?}",
+            density.dim(),
+            overlap_derivative.dim()
+        )));
+    }
+    Ok((density.dot(&overlap_derivative) + overlap_derivative.dot(&density)) * 0.5)
+}
+
 /// Dense SI Eq. 155 onsite-correction energy assembly.
 ///
 /// The first matrix stores the off-diagonal same-atom correction
