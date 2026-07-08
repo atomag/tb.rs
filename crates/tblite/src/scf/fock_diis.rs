@@ -8,6 +8,7 @@
 //! mixer used by the rest of tblite.
 
 use crate::error::{Error, Result};
+use crate::scf::convergence::ConvergenceStatus;
 use crate::scf::diis::{solve_guarded_coefficients, DiisCoefficientSolver, DiisGuardConfig};
 #[cfg(test)]
 use crate::wavefunction::occupation::get_occupation;
@@ -27,6 +28,44 @@ pub(crate) const GXTB_DEFAULT_DENSITY_CONVERGENCE: f64 = 2.0e-5;
 /// metallic PBC/spin cases such as Fe/O magnetite probes without altering normal
 /// molecular g-xTB calculations.  The shift magnitude remains selectable.
 pub(crate) const GXTB_SMALL_GAP_TRIGGER_HARTREE: f64 = 0.02 * HARTREE_PER_EV;
+
+/// Return whether the g-xTB density/mixer residual is active for this printed
+/// one-based macrocycle.
+///
+/// The released tblite iterator's convergence helper stores a zero density
+/// error on the first printed row and only applies the density threshold when
+/// `iteration > 1`.  Keeping this gate explicit prevents one-cycle probes from
+/// falsely failing the binary's printed convergence policy.
+pub(crate) const fn gxtb_density_convergence_is_enforced(one_based_cycle: usize) -> bool {
+    one_based_cycle > 1
+}
+
+/// Binary-shaped convergence classification for the g-xTB SCF driver.
+///
+/// `delta_e` is treated by magnitude, while `delta_p` is ignored for the first
+/// one-based macrocycle and compared strictly afterwards.  The strict comparison
+/// matches the binary disassembly: equality with a threshold is still reported
+/// as not converged.
+pub(crate) fn gxtb_convergence_status_for_cycle(
+    one_based_cycle: usize,
+    delta_e: f64,
+    delta_p: f64,
+    energy_threshold: f64,
+    density_threshold: f64,
+) -> ConvergenceStatus {
+    let energy_converged = delta_e.abs() < energy_threshold;
+    let density_converged = if gxtb_density_convergence_is_enforced(one_based_cycle) {
+        delta_p < density_threshold
+    } else {
+        true
+    };
+    match (energy_converged, density_converged) {
+        (true, true) => ConvergenceStatus::FullyConverged,
+        (true, false) => ConvergenceStatus::EnergyConverged,
+        (false, true) => ConvergenceStatus::DensityConverged,
+        (false, false) => ConvergenceStatus::NotConverged,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct GxtbScfPolicy {
@@ -395,6 +434,80 @@ mod tests {
 
     fn mat2(a00: f64, a01: f64, a10: f64, a11: f64) -> Array2<f64> {
         Array2::from_shape_vec((2, 2), vec![a00, a01, a10, a11]).unwrap()
+    }
+
+    #[test]
+    fn gxtb_convergence_policy_ignores_density_on_first_macrocycle_like_binary() {
+        assert!(!gxtb_density_convergence_is_enforced(1));
+        assert_eq!(
+            gxtb_convergence_status_for_cycle(
+                1,
+                0.5 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                1.0,
+                GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                GXTB_DEFAULT_DENSITY_CONVERGENCE,
+            ),
+            ConvergenceStatus::FullyConverged
+        );
+        assert_eq!(
+            gxtb_convergence_status_for_cycle(
+                1,
+                2.0 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                1.0,
+                GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                GXTB_DEFAULT_DENSITY_CONVERGENCE,
+            ),
+            ConvergenceStatus::DensityConverged
+        );
+    }
+
+    #[test]
+    fn gxtb_convergence_policy_enforces_density_from_second_macrocycle() {
+        assert!(gxtb_density_convergence_is_enforced(2));
+        assert_eq!(
+            gxtb_convergence_status_for_cycle(
+                2,
+                0.5 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                10.0 * GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                GXTB_DEFAULT_DENSITY_CONVERGENCE,
+            ),
+            ConvergenceStatus::EnergyConverged
+        );
+        assert_eq!(
+            gxtb_convergence_status_for_cycle(
+                2,
+                2.0 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                10.0 * GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                GXTB_DEFAULT_DENSITY_CONVERGENCE,
+            ),
+            ConvergenceStatus::NotConverged
+        );
+    }
+
+    #[test]
+    fn gxtb_convergence_policy_uses_strict_thresholds() {
+        assert_eq!(
+            gxtb_convergence_status_for_cycle(
+                2,
+                GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                0.5 * GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                GXTB_DEFAULT_DENSITY_CONVERGENCE,
+            ),
+            ConvergenceStatus::DensityConverged
+        );
+        assert_eq!(
+            gxtb_convergence_status_for_cycle(
+                2,
+                0.5 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                GXTB_DEFAULT_DENSITY_CONVERGENCE,
+            ),
+            ConvergenceStatus::EnergyConverged
+        );
     }
 
     #[test]

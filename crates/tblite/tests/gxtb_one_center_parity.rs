@@ -3,8 +3,9 @@
 //! These tests encode the single-atom/ion reference executable targets that
 //! isolate local shell terms, first-order TB, spin-polarization, and one-center
 //! Fock accounting. The released-binary scalar references are retained here,
-//! while the active-gate delta records the explicit recovered K-Fock production
-//! decision.
+//! while the active-gate delta records the current staged production decision.
+//! One-center/H0/ACP/MFX/OFX residual recovery stays behind the AES `VS/VD/VQ`
+//! parity horizon, so these deltas intentionally pin the non-residual default.
 
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
@@ -30,7 +31,7 @@ const CASES: &[OneCenterCase] = &[
         charge: 0,
         unpaired: 1,
         released_binary_total_hartree: -0.496_262_080_384,
-        active_gate_delta_hartree: -0.029_894_684_441,
+        active_gate_delta_hartree: 0.0,
         tolerance_hartree: 2.0e-5,
     },
     OneCenterCase {
@@ -39,7 +40,7 @@ const CASES: &[OneCenterCase] = &[
         charge: 1,
         unpaired: 0,
         released_binary_total_hartree: 0.003_320_676_551,
-        active_gate_delta_hartree: 0.0,
+        active_gate_delta_hartree: -0.003_757_785_422,
         tolerance_hartree: 2.0e-5,
     },
     OneCenterCase {
@@ -48,7 +49,7 @@ const CASES: &[OneCenterCase] = &[
         charge: -1,
         unpaired: 0,
         released_binary_total_hartree: -0.493_143_065_460,
-        active_gate_delta_hartree: -0.119_578_737_764,
+        active_gate_delta_hartree: -0.003_757_785_423,
         tolerance_hartree: 2.0e-5,
     },
     OneCenterCase {
@@ -57,7 +58,7 @@ const CASES: &[OneCenterCase] = &[
         charge: 0,
         unpaired: 2,
         released_binary_total_hartree: -75.076_628_851_373,
-        active_gate_delta_hartree: -0.217_280_211_813,
+        active_gate_delta_hartree: 0.000_036_860_343,
         tolerance_hartree: 2.0e-5,
     },
     OneCenterCase {
@@ -66,7 +67,7 @@ const CASES: &[OneCenterCase] = &[
         charge: 1,
         unpaired: 0,
         released_binary_total_hartree: -162.070_575_675_486,
-        active_gate_delta_hartree: -0.001_280_442_226,
+        active_gate_delta_hartree: -0.003_842_782_714,
         tolerance_hartree: 2.0e-5,
     },
     OneCenterCase {
@@ -75,7 +76,7 @@ const CASES: &[OneCenterCase] = &[
         charge: -1,
         unpaired: 0,
         released_binary_total_hartree: -460.260_178_597_908,
-        active_gate_delta_hartree: -0.487_426_481_257,
+        active_gate_delta_hartree: -0.004_769_309_292,
         tolerance_hartree: 2.0e-5,
     },
 ];

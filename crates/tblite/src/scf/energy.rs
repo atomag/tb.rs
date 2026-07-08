@@ -274,6 +274,60 @@ impl ScfPostTraceSourceArray {
     }
 }
 
+/// Paper-level state class consumed by a recovered g-xTB scalar or printed
+/// component layer.
+///
+/// The SI writes the total energy as a function of \(\rho_0\), \(\delta\rho\),
+/// \(\rho\), and \(\psi\).  Keeping the four source classes explicit is a
+/// guardrail for restart replay: a component may be scalar-compatible while
+/// still being sourced from the wrong state class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScfTheoryStateClass {
+    /// Neutral reference-density state \(\rho_0\).
+    ReferenceDensityRho0,
+    /// Density-fluctuation state \(\delta\rho\), represented by Mulliken
+    /// atomic/shell charges and multipoles.
+    DensityFluctuationDeltaRho,
+    /// Total valence density \(\rho\), including charge-dependent full-density
+    /// corrections such as self-consistent DFT-revD4.
+    TotalDensityRho,
+    /// Orbital/wavefunction state \(\psi\), including density-matrix based
+    /// exchange terms.
+    OrbitalWavefunctionPsi,
+}
+
+impl ScfTheoryStateClass {
+    pub const fn paper_symbol(self) -> &'static str {
+        match self {
+            Self::ReferenceDensityRho0 => "rho0",
+            Self::DensityFluctuationDeltaRho => "delta-rho",
+            Self::TotalDensityRho => "rho",
+            Self::OrbitalWavefunctionPsi => "psi",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ReferenceDensityRho0 => "reference-density-rho0",
+            Self::DensityFluctuationDeltaRho => "density-fluctuation-delta-rho",
+            Self::TotalDensityRho => "total-density-rho",
+            Self::OrbitalWavefunctionPsi => "orbital-wavefunction-psi",
+        }
+    }
+}
+
+const STATE_DELTA_RHO: &[ScfTheoryStateClass] = &[ScfTheoryStateClass::DensityFluctuationDeltaRho];
+const STATE_RHO: &[ScfTheoryStateClass] = &[ScfTheoryStateClass::TotalDensityRho];
+const STATE_PSI: &[ScfTheoryStateClass] = &[ScfTheoryStateClass::OrbitalWavefunctionPsi];
+const STATE_RHO0_DELTA_RHO: &[ScfTheoryStateClass] = &[
+    ScfTheoryStateClass::ReferenceDensityRho0,
+    ScfTheoryStateClass::DensityFluctuationDeltaRho,
+];
+const STATE_PSI_DELTA_RHO: &[ScfTheoryStateClass] = &[
+    ScfTheoryStateClass::OrbitalWavefunctionPsi,
+    ScfTheoryStateClass::DensityFluctuationDeltaRho,
+];
+
 /// Binary-recovered ownership record for one post-trace scalar object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScfPostTraceObjectScalarOwnership {
@@ -393,6 +447,15 @@ impl ScfDynamicScalarContent {
             Self::GxtbChargeDependentRepulsion => "SI Sec. 1.6 charge-dependent repulsion",
         }
     }
+
+    pub const fn state_classes(self) -> &'static [ScfTheoryStateClass] {
+        match self {
+            Self::D4SRevTwoBodyPair | Self::D4SRevAtmThreeBody => STATE_RHO,
+            Self::MullikenFockExchange | Self::OnsiteFockExchange => STATE_PSI,
+            Self::RecoveredKfockHadamard => STATE_PSI_DELTA_RHO,
+            Self::GxtbChargeDependentRepulsion => STATE_RHO0_DELTA_RHO,
+        }
+    }
 }
 
 /// Concrete scalar contents recovered for one dynamic `next_scf.A` object slot.
@@ -422,6 +485,140 @@ const DYNAMIC_CONTENT_EXCHANGE: &[ScfDynamicScalarContent] = &[
 ];
 const DYNAMIC_CONTENT_REPULSION: &[ScfDynamicScalarContent] =
     &[ScfDynamicScalarContent::GxtbChargeDependentRepulsion];
+
+/// Printed component layer requested by the current g-xTB recovery plan.
+///
+/// These entries reconcile the public stdout summaries with the dynamic
+/// `next_scf` object layer.  Several public lines are aggregate summaries, not
+/// one-to-one post-trace scalar callbacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbPrintedComponentLayer {
+    /// Public anisotropic electrostatics aggregate.
+    AesSummary,
+    /// Public dispersion summary line printed outside the dynamic post-trace hook.
+    D4Summary,
+    /// Dynamic self-consistent DFT-revD4 pair term carried by the dispersion object.
+    D4DynamicPair,
+    /// Public exchange aggregate.
+    ExchangeSummary,
+    /// First-order shell-resolved tight-binding layer.
+    Es1,
+    /// Combined second- and third-order shell-resolved tight-binding layer.
+    Es2Es3,
+    /// Recovered one-center residual correction table / same-center residual layer.
+    OneCenterResidual,
+}
+
+impl GxtbPrintedComponentLayer {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AesSummary => "aes-summary",
+            Self::D4Summary => "d4-summary",
+            Self::D4DynamicPair => "d4-dynamic-pair",
+            Self::ExchangeSummary => "exchange-summary",
+            Self::Es1 => "es1",
+            Self::Es2Es3 => "es2+3",
+            Self::OneCenterResidual => "one-center-residual",
+        }
+    }
+}
+
+/// Shell-charge source phase for printed component replay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbShellChargePhase {
+    /// The line is not directly sourced from shell Mulliken charges.
+    NotShellChargeSourced,
+    /// Shell charges are reconstructed from the accepted AO density after the
+    /// density update: q_lA = p_lA(P S) - p_lA^0.
+    AcceptedDensityMullikenRefresh,
+}
+
+impl GxtbShellChargePhase {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotShellChargeSourced => "not-shell-charge-sourced",
+            Self::AcceptedDensityMullikenRefresh => "accepted-density-mulliken-refresh",
+        }
+    }
+}
+
+/// Source and dynamic-object ownership for one printed component layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbPrintedComponentLayerSpec {
+    pub layer: GxtbPrintedComponentLayer,
+    pub label: &'static str,
+    pub state_classes: &'static [ScfTheoryStateClass],
+    pub dynamic_scalar_contents: &'static [ScfDynamicScalarContent],
+    pub shell_charge_phase: GxtbShellChargePhase,
+}
+
+const NO_DYNAMIC_SCALAR_CONTENT: &[ScfDynamicScalarContent] = &[];
+const PRINTED_LAYER_D4_PAIR_CONTENTS: &[ScfDynamicScalarContent] =
+    &[ScfDynamicScalarContent::D4SRevTwoBodyPair];
+const PRINTED_LAYER_D4_OBJECT_CONTENTS: &[ScfDynamicScalarContent] = &[
+    ScfDynamicScalarContent::D4SRevTwoBodyPair,
+    ScfDynamicScalarContent::D4SRevAtmThreeBody,
+];
+const PRINTED_LAYER_EXCHANGE_CONTENTS: &[ScfDynamicScalarContent] = &[
+    ScfDynamicScalarContent::MullikenFockExchange,
+    ScfDynamicScalarContent::OnsiteFockExchange,
+    ScfDynamicScalarContent::RecoveredKfockHadamard,
+];
+
+/// Recovered printed g-xTB component layer ordering and source-state ownership.
+pub const fn gxtb_printed_component_layers() -> [GxtbPrintedComponentLayerSpec; 7] {
+    [
+        GxtbPrintedComponentLayerSpec {
+            layer: GxtbPrintedComponentLayer::AesSummary,
+            label: "AES summary",
+            state_classes: STATE_DELTA_RHO,
+            dynamic_scalar_contents: NO_DYNAMIC_SCALAR_CONTENT,
+            shell_charge_phase: GxtbShellChargePhase::NotShellChargeSourced,
+        },
+        GxtbPrintedComponentLayerSpec {
+            layer: GxtbPrintedComponentLayer::D4Summary,
+            label: "D4 summary",
+            state_classes: STATE_RHO,
+            dynamic_scalar_contents: PRINTED_LAYER_D4_OBJECT_CONTENTS,
+            shell_charge_phase: GxtbShellChargePhase::NotShellChargeSourced,
+        },
+        GxtbPrintedComponentLayerSpec {
+            layer: GxtbPrintedComponentLayer::D4DynamicPair,
+            label: "D4 dynamic pair",
+            state_classes: STATE_RHO,
+            dynamic_scalar_contents: PRINTED_LAYER_D4_PAIR_CONTENTS,
+            shell_charge_phase: GxtbShellChargePhase::NotShellChargeSourced,
+        },
+        GxtbPrintedComponentLayerSpec {
+            layer: GxtbPrintedComponentLayer::ExchangeSummary,
+            label: "exchange summary",
+            state_classes: STATE_PSI,
+            dynamic_scalar_contents: PRINTED_LAYER_EXCHANGE_CONTENTS,
+            shell_charge_phase: GxtbShellChargePhase::NotShellChargeSourced,
+        },
+        GxtbPrintedComponentLayerSpec {
+            layer: GxtbPrintedComponentLayer::Es1,
+            label: "ES1",
+            state_classes: STATE_RHO0_DELTA_RHO,
+            dynamic_scalar_contents: NO_DYNAMIC_SCALAR_CONTENT,
+            shell_charge_phase: GxtbShellChargePhase::AcceptedDensityMullikenRefresh,
+        },
+        GxtbPrintedComponentLayerSpec {
+            layer: GxtbPrintedComponentLayer::Es2Es3,
+            label: "ES2+3",
+            state_classes: STATE_DELTA_RHO,
+            dynamic_scalar_contents: NO_DYNAMIC_SCALAR_CONTENT,
+            shell_charge_phase: GxtbShellChargePhase::AcceptedDensityMullikenRefresh,
+        },
+        GxtbPrintedComponentLayerSpec {
+            layer: GxtbPrintedComponentLayer::OneCenterResidual,
+            label: "one-center residual",
+            state_classes: STATE_PSI_DELTA_RHO,
+            dynamic_scalar_contents: NO_DYNAMIC_SCALAR_CONTENT,
+            shell_charge_phase: GxtbShellChargePhase::AcceptedDensityMullikenRefresh,
+        },
+    ]
+}
 
 /// Binary-recovered scalar contents of the three dynamic object slots in
 /// `tblite_scf_iterator_mp_next_scf_.A`.
@@ -1464,6 +1661,152 @@ mod tests {
         assert!(contents[2].object_contents[0]
             .paper_boundary()
             .contains("charge-dependent repulsion"));
+    }
+
+    #[test]
+    fn gxtb_dynamic_scalar_contents_have_paper_state_owner_classes() {
+        assert_eq!(
+            ScfDynamicScalarContent::D4SRevTwoBodyPair.state_classes(),
+            &[ScfTheoryStateClass::TotalDensityRho]
+        );
+        assert_eq!(
+            ScfDynamicScalarContent::D4SRevAtmThreeBody.state_classes(),
+            &[ScfTheoryStateClass::TotalDensityRho]
+        );
+        assert_eq!(
+            ScfDynamicScalarContent::MullikenFockExchange.state_classes(),
+            &[ScfTheoryStateClass::OrbitalWavefunctionPsi]
+        );
+        assert_eq!(
+            ScfDynamicScalarContent::OnsiteFockExchange.state_classes(),
+            &[ScfTheoryStateClass::OrbitalWavefunctionPsi]
+        );
+        assert_eq!(
+            ScfDynamicScalarContent::RecoveredKfockHadamard.state_classes(),
+            &[
+                ScfTheoryStateClass::OrbitalWavefunctionPsi,
+                ScfTheoryStateClass::DensityFluctuationDeltaRho,
+            ]
+        );
+        assert_eq!(
+            ScfDynamicScalarContent::GxtbChargeDependentRepulsion.state_classes(),
+            &[
+                ScfTheoryStateClass::ReferenceDensityRho0,
+                ScfTheoryStateClass::DensityFluctuationDeltaRho,
+            ]
+        );
+    }
+
+    #[test]
+    fn gxtb_printed_component_layers_reconcile_requested_summary_surface() {
+        let layers = gxtb_printed_component_layers();
+        assert_eq!(layers.len(), 7);
+
+        let order = layers.iter().map(|entry| entry.layer).collect::<Vec<_>>();
+        assert_eq!(
+            order,
+            vec![
+                GxtbPrintedComponentLayer::AesSummary,
+                GxtbPrintedComponentLayer::D4Summary,
+                GxtbPrintedComponentLayer::D4DynamicPair,
+                GxtbPrintedComponentLayer::ExchangeSummary,
+                GxtbPrintedComponentLayer::Es1,
+                GxtbPrintedComponentLayer::Es2Es3,
+                GxtbPrintedComponentLayer::OneCenterResidual,
+            ]
+        );
+
+        let d4 = layers
+            .iter()
+            .find(|entry| entry.layer == GxtbPrintedComponentLayer::D4Summary)
+            .unwrap();
+        assert_eq!(d4.state_classes, &[ScfTheoryStateClass::TotalDensityRho]);
+        assert_eq!(
+            d4.dynamic_scalar_contents,
+            &[
+                ScfDynamicScalarContent::D4SRevTwoBodyPair,
+                ScfDynamicScalarContent::D4SRevAtmThreeBody,
+            ]
+        );
+        assert_eq!(
+            d4.shell_charge_phase,
+            GxtbShellChargePhase::NotShellChargeSourced
+        );
+
+        let exchange = layers
+            .iter()
+            .find(|entry| entry.layer == GxtbPrintedComponentLayer::ExchangeSummary)
+            .unwrap();
+        assert_eq!(
+            exchange.state_classes,
+            &[ScfTheoryStateClass::OrbitalWavefunctionPsi]
+        );
+        assert_eq!(
+            exchange.dynamic_scalar_contents,
+            &[
+                ScfDynamicScalarContent::MullikenFockExchange,
+                ScfDynamicScalarContent::OnsiteFockExchange,
+                ScfDynamicScalarContent::RecoveredKfockHadamard,
+            ]
+        );
+        assert_eq!(
+            exchange.shell_charge_phase,
+            GxtbShellChargePhase::NotShellChargeSourced
+        );
+
+        let es1 = layers
+            .iter()
+            .find(|entry| entry.layer == GxtbPrintedComponentLayer::Es1)
+            .unwrap();
+        assert_eq!(
+            es1.state_classes,
+            &[
+                ScfTheoryStateClass::ReferenceDensityRho0,
+                ScfTheoryStateClass::DensityFluctuationDeltaRho,
+            ]
+        );
+        assert_eq!(
+            es1.shell_charge_phase,
+            GxtbShellChargePhase::AcceptedDensityMullikenRefresh
+        );
+
+        let es23 = layers
+            .iter()
+            .find(|entry| entry.layer == GxtbPrintedComponentLayer::Es2Es3)
+            .unwrap();
+        assert_eq!(
+            es23.state_classes,
+            &[ScfTheoryStateClass::DensityFluctuationDeltaRho]
+        );
+        assert_eq!(
+            es23.shell_charge_phase,
+            GxtbShellChargePhase::AcceptedDensityMullikenRefresh
+        );
+
+        let one_center = layers
+            .iter()
+            .find(|entry| entry.layer == GxtbPrintedComponentLayer::OneCenterResidual)
+            .unwrap();
+        assert_eq!(
+            one_center.state_classes,
+            &[
+                ScfTheoryStateClass::OrbitalWavefunctionPsi,
+                ScfTheoryStateClass::DensityFluctuationDeltaRho,
+            ]
+        );
+        assert_eq!(
+            one_center.shell_charge_phase,
+            GxtbShellChargePhase::AcceptedDensityMullikenRefresh
+        );
+
+        assert_eq!(
+            ScfTheoryStateClass::ReferenceDensityRho0.paper_symbol(),
+            "rho0"
+        );
+        assert_eq!(
+            ScfTheoryStateClass::TotalDensityRho.label(),
+            "total-density-rho"
+        );
     }
 
     #[test]

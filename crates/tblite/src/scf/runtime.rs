@@ -500,11 +500,13 @@ fn validate_gxtb_pre_scf_components_for_geometry(
         )));
     }
     if components.one_electron.h_eht.dim() != prepared_dim
+        || components.one_electron.h_h1_anisotropy.dim() != prepared_dim
         || components.one_electron.h_acp.dim() != prepared_dim
     {
         return Err(Error::InvalidInput(format!(
-            "g-xTB prepared one-electron component dimensions H_EHT={:?}, H_ACP={:?} do not match Hamiltonian dimensions {:?}",
+            "g-xTB prepared one-electron component dimensions H_EHT={:?}, H_H1_aniso={:?}, H_ACP={:?} do not match Hamiltonian dimensions {:?}",
             components.one_electron.h_eht.dim(),
+            components.one_electron.h_h1_anisotropy.dim(),
             components.one_electron.h_acp.dim(),
             prepared_dim
         )));
@@ -515,6 +517,11 @@ fn validate_gxtb_pre_scf_components_for_geometry(
 
 pub(crate) struct ScfScratch {
     pub(crate) scc_potential: ScfPotentialScratch,
+    /// g-xTB AES scalar/vector/tensor potential kept in the binary call-site
+    /// source shape.  The released `scf_` code feeds these `setvsdq_` buffers
+    /// directly to `addanisotropich1_`; they must not be folded into the generic
+    /// shell SCC potential or shell-prepared before the Fock loop.
+    pub(crate) gxtb_aes_potential: ScfPotentialScratch,
     pub(crate) multipole_input: MultipoleInputScratch,
     pub(crate) disp_vat: Array1<f64>,
     /// Owned cache for GFN2 multipole matrices.
@@ -524,8 +531,10 @@ pub(crate) struct ScfScratch {
 
 impl ScfScratch {
     pub(crate) fn new(structure: &Structure, basis: &BasisSet, _nao: usize, nspin: usize) -> Self {
+        let target_nspin = nspin.max(1);
         Self {
-            scc_potential: ScfPotentialScratch::new(structure, basis, nspin.max(1)),
+            scc_potential: ScfPotentialScratch::new(structure, basis, target_nspin),
+            gxtb_aes_potential: ScfPotentialScratch::new(structure, basis, target_nspin),
             multipole_input: MultipoleInputScratch::default(),
             disp_vat: Array1::zeros(structure.natoms),
             multipole: None,
@@ -545,6 +554,22 @@ impl ScfScratch {
             || self.scc_potential.nspin != target_nspin
         {
             self.scc_potential = ScfPotentialScratch::new(structure, basis, target_nspin);
+        }
+    }
+
+    pub(crate) fn ensure_gxtb_aes_potential(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        nspin: usize,
+    ) {
+        let target_nspin = nspin.max(1);
+        if self.gxtb_aes_potential.nat != structure.natoms
+            || self.gxtb_aes_potential.nsh != basis.nsh
+            || self.gxtb_aes_potential.nao != basis.nao
+            || self.gxtb_aes_potential.nspin != target_nspin
+        {
+            self.gxtb_aes_potential = ScfPotentialScratch::new(structure, basis, target_nspin);
         }
     }
 }

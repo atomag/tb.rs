@@ -289,3 +289,16 @@ Status: the fixed-density parity probe now reports numerical closure for the cla
 Recovered boundary: the exchange object is numerically closed at the recovered component surface: `exchange_total = EMFX + EOFX + EKFOCK`. The dispersion object is internally closed as `object_total = Epair + EATM`, but the public binary summary `dispersion energy` is not the same quantity as the active dynamic pair scalar. The repulsion object remains explicitly post-Mulliken-current-charge sourced, which is distinct from the pre-SCF EEQBC diagnostic route.
 
 Promotion boundary: this promotes numerical scalar auditability and exact internal object closure only. It does not promote revD4 numerical parity, public electronic subtotal parity, SCF parity, or any default route.
+
+
+## 2026-07-06 — DIIS/convergence policy, state-class replay, and printed-layer ledger
+
+Status: the g-xTB convergence policy is now separated from the generic SCC convergence check. Binary reverse of `tblite_scf_iterator_mp_check_convergence_` shows the energy test is the magnitude of the energy change against the printed `1.0e-6 Eh` threshold, while the density/mixer residual is compared against the printed `2.0e-5 e` threshold only when the one-based iteration counter is greater than one. Equality with either threshold is still non-converged. The Rust driver now routes g-xTB convergence through this explicit policy and leaves the non-g-xTB path unchanged.
+
+Recovered source-state ledger: the four paper state classes are now explicit in code: `rho0`, `delta-rho`, `rho`, and `psi`. Dynamic scalar contents and the requested printed component layer are tagged by the state classes they consume. DFT-revD4 is classified as a total-density (`rho`) term even when its practical hook receives Mulliken charges, because the g-xTB SI treats DFT-revD4 as a full-density dispersion replacement rather than a reference-state difference. MFX and OFX are classified as orbital/wavefunction (`psi`) terms, while the recovered KFOCK branch is tagged as `psi + delta-rho` until the one-center residual is fully separated.
+
+Printed-layer reconciliation: the component ledger now names the recovery surface requested for this stage: AES summary, public D4 summary, dynamic D4 pair, exchange summary, ES1, ES2+3, and one-center residual. This is intentionally an ownership ledger, not a numerical promotion of those summaries. It prevents the next dense-Fock pass from moving a scalar residual across state-class boundaries.
+
+Promotion boundary: DIIS/convergence policy and the state/printed-layer ledger are production-wired and test-pinned. Full molecular SCF parity remains gated. Fixed-density water still shows that restart-derived shell charges, density-derived shell charges, public D4 summary, dynamic D4 pair, and current-charge repulsion are not yet a single reconciled source-state replay.
+
+Next recovery target: do not chase dense-Fock residuals yet. First reverse and replay the public D4 summary source, then the ES1/ES2+3 shell-charge phase, then the one-center residual/KFOCK split. Only after those scalar/source-state surfaces are numerically stable should remaining dense-Fock matrix residuals be promoted.

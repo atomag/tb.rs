@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
@@ -10,9 +11,40 @@ use tblite::basis::BasisSet;
 use tblite::multicharge::Eeqbc2025Parameters;
 use tblite::scf::build_integral_bundle_for_structure;
 use tblite::xtb::acp::{acp_scaled_projector_coefficient, AcpModel, AcpParameters};
-use tblite::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
+use tblite::xtb::gxtb::{GxtbModel, GxtbOneElectronResponseReplaySource, GxtbPrescfInput};
 use tblite::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use tblite::xtb::qvszp::gxtb_qvszp_basis_table;
+
+static GXTB_ONE_ELECTRON_ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn gxtb_one_electron_env_lock() -> MutexGuard<'static, ()> {
+    GXTB_ONE_ELECTRON_ENV_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct EnvVarGuard {
+    key: &'static str,
+    old_value: Option<std::ffi::OsString>,
+}
+
+impl EnvVarGuard {
+    fn set(key: &'static str, value: &str) -> Self {
+        let old_value = std::env::var_os(key);
+        std::env::set_var(key, value);
+        Self { key, old_value }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        match self.old_value.take() {
+            Some(value) => std::env::set_var(self.key, value),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct GxtbH0MatrixFixture {
@@ -58,6 +90,10 @@ fn assert_matrix_close(
         actual[[max_pos.0, max_pos.1]],
         expected[[max_pos.0, max_pos.1]]
     );
+}
+
+fn matrix_max_abs(matrix: &Array2<Real>) -> Real {
+    matrix.iter().map(|value| value.abs()).fold(0.0, Real::max)
 }
 
 fn load_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> T {
@@ -197,7 +233,9 @@ fn shell_selfenergy_from_cn(
 }
 
 #[test]
-fn gxtb_one_electron_matrix_assembles_eht_plus_acp_from_prescf_state() {
+fn gxtb_one_electron_matrix_assembles_eht_h1_anisotropy_plus_acp_from_prescf_state() {
+    let _env_lock = gxtb_one_electron_env_lock();
+
     let (structure, model, state, basis, integrals) =
         water_prescf_model_state_basis_and_integrals();
 
@@ -225,7 +263,7 @@ fn gxtb_one_electron_matrix_assembles_eht_plus_acp_from_prescf_state() {
     let expected_acp = model
         .acp_hamiltonian_from_pre_scf_state(&structure, &basis, &state)
         .expect("assemble paper ACP matrix");
-    let expected_total = &expected_eht + &expected_acp;
+    let expected_total = &(&expected_eht + &one_electron.h_h1_anisotropy) + &expected_acp;
 
     assert_matrix_close(
         &one_electron.h_eht,
@@ -243,7 +281,7 @@ fn gxtb_one_electron_matrix_assembles_eht_plus_acp_from_prescf_state() {
         &one_electron.hamiltonian,
         &expected_total,
         3.0e-12,
-        "g-xTB Eq. 15 one-electron H_EHT + H_ACP",
+        "g-xTB Eq. 15 one-electron H_EHT + H_H1_aniso + H_ACP",
     );
 
     let density = Array2::from_shape_fn(one_electron.hamiltonian.dim(), |(row, col)| {
@@ -257,6 +295,7 @@ fn gxtb_one_electron_matrix_assembles_eht_plus_acp_from_prescf_state() {
         .energy(density.view())
         .expect("contract g-xTB one-electron energy");
     let expected_eht_energy = (&expected_eht * &density).sum();
+    let expected_h1_energy = (&one_electron.h_h1_anisotropy * &density).sum();
     let expected_acp_energy = (&expected_acp * &density).sum();
 
     assert!(
@@ -265,15 +304,21 @@ fn gxtb_one_electron_matrix_assembles_eht_plus_acp_from_prescf_state() {
         energy.e_eht
     );
     assert!(
+        (energy.e_h1_anisotropy - expected_h1_energy).abs() < 3.0e-12,
+        "E_H1_anisotropy mismatch: actual={}, expected={expected_h1_energy}",
+        energy.e_h1_anisotropy
+    );
+    assert!(
         (energy.e_acp - expected_acp_energy).abs() < 3.0e-12,
         "E_ACP mismatch: actual={}, expected={expected_acp_energy}",
         energy.e_acp
     );
     assert!(
-        (energy.total - (expected_eht_energy + expected_acp_energy)).abs() < 3.0e-12,
+        (energy.total - (expected_eht_energy + expected_h1_energy + expected_acp_energy)).abs()
+            < 3.0e-12,
         "one-electron total mismatch: actual={}, expected={}",
         energy.total,
-        expected_eht_energy + expected_acp_energy
+        expected_eht_energy + expected_h1_energy + expected_acp_energy
     );
 
     let mut malformed = one_electron.clone();
@@ -286,6 +331,9 @@ fn gxtb_one_electron_matrix_assembles_eht_plus_acp_from_prescf_state() {
 
 #[test]
 fn gxtb_water_eht_h0_matrix_matches_binary_get_hamiltonian_fixture() {
+    let _env_lock = gxtb_one_electron_env_lock();
+    let _h0_mode = EnvVarGuard::set("TB_GXTB_H0_SHPOLY_MODE", "binary_recovered");
+
     let fixture: GxtbH0MatrixFixture = load_json(&water_fixture_root().join("h0_matrix.json"));
     let (structure, model, state, basis, integrals) =
         legacy_embedded_eeqbc_water_prescf_model_state_basis_and_integrals();
@@ -324,6 +372,8 @@ fn gxtb_water_eht_h0_matrix_matches_binary_get_hamiltonian_fixture() {
 
 #[test]
 fn gxtb_public_eeqbc_route_rebuilds_distinct_one_electron_boundary() {
+    let _env_lock = gxtb_one_electron_env_lock();
+
     let fixture: GxtbH0MatrixFixture = load_json(&water_fixture_root().join("h0_matrix.json"));
     let (structure, model, state, basis, integrals) =
         water_prescf_model_state_basis_and_integrals();
@@ -360,15 +410,18 @@ fn gxtb_public_eeqbc_route_rebuilds_distinct_one_electron_boundary() {
         "public multicharge EEQBC pre-SCF route should not silently replay the embedded-EEQBC legacy H0 fixture; delta={h0_delta:.3e}"
     );
     assert_matrix_close(
-        &(&one_electron.h_eht + &one_electron.h_acp),
+        &(&(&one_electron.h_eht + &one_electron.h_h1_anisotropy) + &one_electron.h_acp),
         &one_electron.hamiltonian,
         3.0e-12,
-        "public-route one-electron boundary must recompose as H_EHT + H_ACP",
+        "public-route one-electron boundary must recompose as H_EHT + H_H1_aniso + H_ACP",
     );
 }
 
 #[test]
 fn gxtb_water_acp_matrix_matches_binary_get_acp_fixture() {
+    let _env_lock = gxtb_one_electron_env_lock();
+    let _h0_mode = EnvVarGuard::set("TB_GXTB_H0_SHPOLY_MODE", "binary_recovered");
+
     let fixture: GxtbAcpMatrixFixture = load_json(&water_fixture_root().join("acp_matrix.json"));
     let h0_fixture: GxtbH0MatrixFixture = load_json(&water_fixture_root().join("h0_matrix.json"));
     assert_eq!(fixture.schema_version, 1);
@@ -401,7 +454,8 @@ fn gxtb_water_acp_matrix_matches_binary_get_acp_fixture() {
         "binary g-xTB preexisting H0 base",
     );
     let expected_h_eht = &binary_final_h0 - &binary_base;
-    let expected_one_electron = &expected_h_eht + &expected_h_acp;
+    let expected_one_electron =
+        &(&expected_h_eht + &one_electron.h_h1_anisotropy) + &expected_h_acp;
     let acp_parameters = AcpParameters::from_gxtb_tables();
     let acp_model = AcpModel::new(acp_parameters.clone()).expect("build ACP model");
     let overlap = acp_model
@@ -469,7 +523,7 @@ fn gxtb_water_acp_matrix_matches_binary_get_acp_fixture() {
         &one_electron.hamiltonian,
         &expected_one_electron,
         3.0e-12,
-        "g-xTB binary component-gated H_EHT + H_ACP",
+        "g-xTB binary component-gated H_EHT + H_H1_aniso + H_ACP",
     );
 }
 
@@ -506,5 +560,284 @@ fn gxtb_water_one_electron_matrix_matches_binary_h0_fixture() {
         &expected_one_electron,
         3.0e-12,
         "g-xTB binary H_EHT + H_ACP",
+    );
+}
+
+#[test]
+fn gxtb_one_electron_response_replays_qvszp_acp_eht_at_accepted_atom_charges() {
+    let _env_lock = gxtb_one_electron_env_lock();
+
+    let structure = water_structure();
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build public g-xTB model");
+    let prepared = model
+        .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+        .expect("prepare public g-xTB pre-SCF components");
+
+    // Approximate accepted-density water charges reconstructed from the standalone
+    // binary's printed shell populations.  This is not a fixture tolerance target;
+    // it is a stable non-EEQBC state for exercising the recovered response path.
+    let accepted_atom_charges = [-0.6916, 0.3458, 0.3458];
+    let replay = model
+        .one_electron_response_replay_from_atom_charges(
+            &structure,
+            &prepared.state,
+            &accepted_atom_charges,
+            GxtbOneElectronResponseReplaySource::AcceptedDensityMullikenAtomCharges,
+        )
+        .expect("replay one-electron source at accepted-density atom charges");
+
+    assert_eq!(
+        replay.source.label(),
+        "accepted_density_mulliken_atom_charges"
+    );
+    assert_eq!(replay.state.qvszp_charges(), &accepted_atom_charges);
+    assert_eq!(replay.state.eeqbc_charges(), &accepted_atom_charges);
+    assert_eq!(
+        replay.state.coordination_numbers().qvszp(),
+        prepared.state.coordination_numbers().qvszp(),
+        "accepted-density replay must keep q-vSZP CN fixed"
+    );
+    assert_eq!(
+        replay.state.coordination_numbers().internal(),
+        prepared.state.coordination_numbers().internal(),
+        "accepted-density replay must keep internal H0/ACP CN fixed"
+    );
+    assert_eq!(
+        replay.one_electron.hamiltonian.dim(),
+        prepared.one_electron.hamiltonian.dim(),
+        "accepted-density replay must preserve AO matrix dimensions"
+    );
+
+    let qeff_delta = replay
+        .state
+        .qvszp_effective_charges()
+        .iter()
+        .zip(prepared.state.qvszp_effective_charges())
+        .map(|(after, before)| (after - before).abs())
+        .fold(0.0, Real::max);
+    let h0_qeff_delta = replay
+        .state
+        .h0_qvszp_effective_charges()
+        .iter()
+        .zip(prepared.state.h0_qvszp_effective_charges())
+        .map(|(after, before)| (after - before).abs())
+        .fold(0.0, Real::max);
+    assert!(
+        qeff_delta > 1.0e-3,
+        "normal q-vSZP effective-charge response should move for accepted charges; delta={qeff_delta:.3e}"
+    );
+    assert!(
+        h0_qeff_delta > 1.0e-3,
+        "H0 q-vSZP effective-charge response should move for accepted charges; delta={h0_qeff_delta:.3e}"
+    );
+
+    let delta_eht = &replay.one_electron.h_eht - &prepared.one_electron.h_eht;
+    let delta_acp = &replay.one_electron.h_acp - &prepared.one_electron.h_acp;
+    let delta_total = &replay.one_electron.hamiltonian - &prepared.one_electron.hamiltonian;
+    let max_abs =
+        |matrix: &Array2<Real>| matrix.iter().map(|value| value.abs()).fold(0.0, Real::max);
+    assert!(
+        max_abs(&delta_eht) > 1.0e-8,
+        "EHT/H0 matrix should expose q-vSZP effective-charge and Eq. 65/67 response"
+    );
+    assert!(
+        max_abs(&delta_acp) > 1.0e-10,
+        "ACP matrix should expose descriptor-basis/CN-scaled projector response"
+    );
+    assert!(
+        max_abs(&delta_total) > 1.0e-8,
+        "total one-electron matrix should change under accepted-density replay"
+    );
+
+    assert_matrix_close(
+        &(&(&replay.one_electron.h_eht + &replay.one_electron.h_h1_anisotropy)
+            + &replay.one_electron.h_acp),
+        &replay.one_electron.hamiltonian,
+        3.0e-12,
+        "accepted-density one-electron replay recomposition",
+    );
+}
+
+#[test]
+fn gxtb_one_electron_response_separates_qvszp_and_eeqbc_charge_sources() {
+    let _env_lock = gxtb_one_electron_env_lock();
+
+    let structure = water_structure();
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build public g-xTB model");
+    let prepared = model
+        .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+        .expect("prepare public g-xTB pre-SCF components");
+
+    // Deliberately use a non-EEQBC accepted-density charge phase. The split mirrors
+    // SI Sec. 1.2 Eq. 28, where q_A and q_A^EEQBC are distinct source channels.
+    let accepted_atom_charges = [-0.6916, 0.3458, 0.3458];
+
+    let qvszp_only = model
+        .one_electron_response_replay_from_charge_sources(
+            &structure,
+            &prepared.state,
+            &accepted_atom_charges,
+            prepared.state.eeqbc_charges(),
+            GxtbOneElectronResponseReplaySource::AcceptedDensityQvszpChargeOnly,
+        )
+        .expect("replay accepted charges only in q-vSZP q_A channel");
+    let eeqbc_only = model
+        .one_electron_response_replay_from_charge_sources(
+            &structure,
+            &prepared.state,
+            prepared.state.qvszp_charges(),
+            &accepted_atom_charges,
+            GxtbOneElectronResponseReplaySource::AcceptedDensityEeqbcDescriptorChargeOnly,
+        )
+        .expect("replay accepted charges only in q_A^EEQBC descriptor channel");
+    let both_channels = model
+        .one_electron_response_replay_from_atom_charges(
+            &structure,
+            &prepared.state,
+            &accepted_atom_charges,
+            GxtbOneElectronResponseReplaySource::AcceptedDensityMullikenAtomCharges,
+        )
+        .expect("replay accepted charges in both q-vSZP source channels");
+
+    assert_eq!(
+        qvszp_only.source.label(),
+        "accepted_density_qvszp_charge_only"
+    );
+    assert_eq!(
+        eeqbc_only.source.label(),
+        "accepted_density_eeqbc_descriptor_charge_only"
+    );
+    assert_eq!(
+        both_channels.source.label(),
+        "accepted_density_mulliken_atom_charges"
+    );
+
+    assert_eq!(qvszp_only.state.qvszp_charges(), &accepted_atom_charges);
+    assert_eq!(
+        qvszp_only.state.eeqbc_charges(),
+        prepared.state.eeqbc_charges(),
+        "q-vSZP-only replay must leave the EEQBC descriptor channel at pre-SCF source"
+    );
+    assert_eq!(
+        eeqbc_only.state.qvszp_charges(),
+        prepared.state.qvszp_charges(),
+        "EEQBC-descriptor-only replay must leave the ordinary q-vSZP q_A channel at pre-SCF source"
+    );
+    assert_eq!(eeqbc_only.state.eeqbc_charges(), &accepted_atom_charges);
+    assert_eq!(both_channels.state.qvszp_charges(), &accepted_atom_charges);
+    assert_eq!(both_channels.state.eeqbc_charges(), &accepted_atom_charges);
+
+    let qvszp_qeff_delta = qvszp_only
+        .state
+        .qvszp_effective_charges()
+        .iter()
+        .zip(prepared.state.qvszp_effective_charges())
+        .map(|(after, before)| (after - before).abs())
+        .fold(0.0, Real::max);
+    let eeqbc_qeff_delta = eeqbc_only
+        .state
+        .qvszp_effective_charges()
+        .iter()
+        .zip(prepared.state.qvszp_effective_charges())
+        .map(|(after, before)| (after - before).abs())
+        .fold(0.0, Real::max);
+
+    assert!(
+        qvszp_qeff_delta > 1.0e-4,
+        "ordinary q_A source split should move q-vSZP effective charges; delta={qvszp_qeff_delta:.3e}"
+    );
+    assert!(
+        eeqbc_qeff_delta > 1.0e-6,
+        "q_A^EEQBC descriptor source split should move q-vSZP effective charges; delta={eeqbc_qeff_delta:.3e}"
+    );
+
+    let total_delta_qvszp =
+        &qvszp_only.one_electron.hamiltonian - &prepared.one_electron.hamiltonian;
+    let total_delta_eeqbc =
+        &eeqbc_only.one_electron.hamiltonian - &prepared.one_electron.hamiltonian;
+    let total_delta_both =
+        &both_channels.one_electron.hamiltonian - &prepared.one_electron.hamiltonian;
+    assert!(
+        matrix_max_abs(&total_delta_qvszp) > 1.0e-8,
+        "q_A channel split should expose a one-electron matrix response"
+    );
+    assert!(
+        matrix_max_abs(&total_delta_eeqbc) > 1.0e-10,
+        "q_A^EEQBC channel split should expose a one-electron matrix response"
+    );
+    assert!(
+        matrix_max_abs(&total_delta_both) > 1.0e-8,
+        "both-channel accepted-density replay should expose a one-electron matrix response"
+    );
+    let both_minus_qvszp =
+        &both_channels.one_electron.hamiltonian - &qvszp_only.one_electron.hamiltonian;
+    assert!(
+        matrix_max_abs(&both_minus_qvszp) > 1.0e-10,
+        "q_A^EEQBC descriptor channel should be distinguishable from q_A-only replay"
+    );
+}
+
+#[test]
+fn gxtb_acp_response_separates_descriptor_basis_and_cn_coefficient_source() {
+    let _env_lock = gxtb_one_electron_env_lock();
+
+    let structure = water_structure();
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build public g-xTB model");
+    let prepared = model
+        .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+        .expect("prepare public g-xTB pre-SCF components");
+
+    let default_acp = model
+        .acp_hamiltonian_from_basis_and_coordination_numbers(
+            &structure,
+            &prepared.acp_basis,
+            prepared.state.coordination_numbers().internal(),
+        )
+        .expect("assemble ACP with default internal CN coefficient source");
+    assert_matrix_close(
+        &default_acp,
+        &prepared.one_electron.h_acp,
+        3.0e-12,
+        "default ACP CN-source helper should reproduce prepared ACP",
+    );
+
+    // Isolate SI Sec. 1.8 Eq. 80 CN coefficient source: descriptor AO/projector
+    // basis is fixed, while only the CN-dependent coefficient prefactor changes.
+    let shifted_internal_cn: Vec<Real> = prepared
+        .state
+        .coordination_numbers()
+        .internal()
+        .iter()
+        .map(|cn| cn + 0.25)
+        .collect();
+    let cn_shifted_acp = model
+        .acp_hamiltonian_from_basis_and_coordination_numbers(
+            &structure,
+            &prepared.acp_basis,
+            &shifted_internal_cn,
+        )
+        .expect("assemble ACP with shifted CN coefficient source");
+    let cn_only_delta = &cn_shifted_acp - &default_acp;
+    assert!(
+        matrix_max_abs(&cn_only_delta) <= 1.0e-14,
+        "ACP Eq. 80 CN coefficient source is present but inactive for the recovered public table because k_ACP,CN is zero"
+    );
+
+    // Isolate the descriptor-basis source: change q-vSZP descriptor charges at fixed
+    // CN channels and compare the resulting ACP matrix to the pre-SCF matrix.
+    let accepted_atom_charges = [-0.6916, 0.3458, 0.3458];
+    let descriptor_replay = model
+        .one_electron_response_replay_from_charge_sources(
+            &structure,
+            &prepared.state,
+            &accepted_atom_charges,
+            prepared.state.eeqbc_charges(),
+            GxtbOneElectronResponseReplaySource::AcceptedDensityQvszpChargeOnly,
+        )
+        .expect("replay ACP descriptor-basis source at accepted q_A charges");
+    let descriptor_delta = &descriptor_replay.one_electron.h_acp - &default_acp;
+    assert!(
+        matrix_max_abs(&descriptor_delta) > 1.0e-10,
+        "ACP descriptor-basis source should be separately visible at fixed CN"
     );
 }

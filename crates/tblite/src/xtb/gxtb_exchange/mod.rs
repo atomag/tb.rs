@@ -47,6 +47,15 @@ const GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD: Real = f64::EPSILON;
 /// Recovered x64 `get_kfock` line-3283 scalar scatter-add literal.
 const GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR: Real = 0.25;
 
+/// Environment override for the default MFX exchange weight.
+pub const GXTB_EXCHANGE_WEIGHT_MFX_ENV: &str = "TB_GXTB_EXCHANGE_WEIGHT_MFX";
+/// Environment override for the default OFX exchange weight.
+pub const GXTB_EXCHANGE_WEIGHT_OFX_ENV: &str = "TB_GXTB_EXCHANGE_WEIGHT_OFX";
+/// Environment override for the recovered KFOCK exchange weight.
+pub const GXTB_EXCHANGE_WEIGHT_KFOCK_ENV: &str = "TB_GXTB_EXCHANGE_WEIGHT_KFOCK";
+/// Environment selector for the recovered KFOCK one-center source.
+pub const GXTB_KFOCK_SOURCE_ENV: &str = "TB_GXTB_KFOCK_SOURCE";
+
 /// Default SCF scale for recovered `get_kfock` Hadamard clusters.
 ///
 /// SI Secs. 1.15-1.16 define the released source-theory dense exchange Fock

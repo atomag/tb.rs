@@ -761,7 +761,7 @@ fn gxtb_tb2_model_builds_cn_scaled_effective_coulomb_matrix() {
 }
 
 #[test]
-fn gxtb_tb2_binary_wired_effective_coulomb_disables_si_screening_denominator() {
+fn gxtb_tb2_modes_distinguish_paper_screened_and_binary_effective_kernels() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let coordination_numbers = [1.75, 0.55, 0.85];
@@ -823,8 +823,8 @@ fn gxtb_tb2_binary_wired_effective_coulomb_disables_si_screening_denominator() {
             .effective_coulomb()
             .charge
             .hubbard_screening,
-        None,
-        "default g-xTB runtime must use the closed-binary TB2 effective Coulomb mode"
+        Some(GXTB_TB2_SCREENING_KX),
+        "finite default g-xTB runtime must use the recovered paper-screened TB2 mode"
     );
 }
 

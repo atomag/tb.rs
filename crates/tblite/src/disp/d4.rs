@@ -679,29 +679,25 @@ impl D4Dispersion {
         Self::new(D4Parameters::GFN1_XTB, structure, None)
     }
 
-    /// Create the equation-level DFT-revD4 dispersion object for the g-xTB paper
-    /// Hamiltonian.
+    /// Create the recovered DFT-revD4 dispersion object used by g-xTB.
     ///
-    /// Keep this constructor separate from `from_gxtb_binary_wired`: reverse
-    /// engineering of the released executable shows that the binary wires a
-    /// standard D4 model, whereas the paper derivation uses DFT-revD4.
+    /// The standalone g-xTB binary wires the generic `new_d4_dispersion` route
+    /// with charge model selector 3.  That selector activates the g-xTB
+    /// reference charges/polarizabilities and SI tanh charge scaling; the
+    /// damping has `a2 = 0`, as required by the g-xTB SI modified BJ form.
     pub fn from_gxtb(structure: &Structure) -> Self {
-        Self::new_d4srev_dispersion(
-            structure,
-            GXTB_D4SREV_S6,
-            GXTB_D4SREV_S8,
-            GXTB_D4SREV_A1,
-            GXTB_D4SREV_S9,
-        )
+        Self::from_gxtb_binary_wired(structure)
     }
 
-    /// Create the dispersion object used by the released x64 g-xTB executable.
+    /// Create the dispersion object used by the released x64 standalone g-xTB
+    /// executable.
     ///
-    /// Binary recovery shows the SCF setup calls `new_d4_dispersion`, not the
-    /// D4S-rev constructor. The fitted parameters are read from the executable's
-    /// global parameter table and rodata arguments at the constructor call site.
+    /// Binary recovery shows the SCF setup calls `new_d4_dispersion` with
+    /// qmod=3, not the GFN2-xTB D4 reference family.  qmod=3 maps to the
+    /// g-xTB-specific reference charges, tanh polarizability scaling, and
+    /// no-`a2` damping.
     pub fn from_gxtb_binary_wired(structure: &Structure) -> Self {
-        let model = D4Model::new(structure, Some(D4QMod::Gfn2));
+        let model = D4Model::new(structure, Some(D4QMod::Gxtb));
         let param = RationalDampingParameters {
             s6: GXTB_BINARY_D4_S6,
             s8: GXTB_BINARY_D4_S8,
@@ -4295,7 +4291,11 @@ mod tests {
 
         assert_eq!(
             source.gwvec.shape(),
-            &[d4.get_max_ref(), structure.natoms, structure.natoms]
+            &[
+                d4.get_max_ref(),
+                structure.natoms,
+                d4.model.as_model().ncoup()
+            ]
         );
         assert_eq!(source.dgwdq.shape(), source.gwvec.shape());
         assert_eq!(source.c6.shape(), &[structure.natoms, structure.natoms]);
@@ -4440,7 +4440,7 @@ mod tests {
             .d4srev_source_state_from_charge(&central, &mut central_cache, &q)
             .unwrap();
 
-        assert_eq!(pbc_state.gwvec.shape()[2], pbc.natoms);
+        assert_eq!(pbc_state.gwvec.shape()[2], d4_pbc.model.as_model().ncoup());
         assert!(pbc_state.two_body_energy.is_finite());
         assert!(pbc_state.atm_energy.is_finite());
         assert!(

@@ -39,11 +39,12 @@ use crate::xtb::gxtb_exchange::{
 };
 use crate::xtb::gxtb_shell_tb::{
     gxtb_atom_shell_overlap_potential_to_fock, GxtbOneCenterLocalShellScalarResidual,
-    GxtbShellTbEnergy, GxtbShellTbRuntime,
+    GxtbShellTbEnergy, GxtbShellTbRuntime, GxtbTb1DiscontinuityMode, GxtbTb2KernelMode,
 };
 use crate::xtb::gxtb_spin::GxtbSpinPolarization;
 use crate::xtb::h0::{
-    CoreHamiltonian, HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
+    apply_gxtb_h0_binary_anisotropy_field, gxtb_h0_binary_anisotropy_field, CoreHamiltonian,
+    HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
 };
 use crate::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charges, gxtb_qvszp_basis_table,
@@ -1070,15 +1071,21 @@ impl GxtbModelCache {
 ///
 /// SI Eq. 15 separates `E_EHT` and `E_ACP`, while SI Eq. 62 states that the
 /// one-electron reference operator is represented by `Tr(H0 o P) ~= E_EHT +
-/// E_ACP`. Keeping both matrices explicit lets later parity work inspect H0 and
-/// ACP independently while the SCF layer consumes their sum.
+/// E_ACP`.  Earlier recovery kept an H0 vector-loop `addanisotropich1_`
+/// specialization visible here for audit.  The actual two `scf_` call sites
+/// recovered from the released binary now map to the AES `setvsdq_`
+/// scalar/vector/tensor buffers and are applied in the loop Fock builder.
+/// `h_h1_anisotropy` therefore remains an explicit diagnostic slot rather than
+/// a promoted live source by default.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbOneElectronHamiltonian {
     /// Extended-Hueckel reference Hamiltonian from SI Sec. 1.7 Eq. 64.
     pub h_eht: Array2<Real>,
+    /// Recovered binary `addanisotropich1_` one-electron H0 anisotropy matrix.
+    pub h_h1_anisotropy: Array2<Real>,
     /// Atomic correction potential from SI Sec. 1.8 Eqs. 75c and 78c.
     pub h_acp: Array2<Real>,
-    /// Combined one-electron matrix `H_EHT + H_ACP`.
+    /// Combined one-electron matrix `H_EHT + H_H1_aniso + H_ACP`.
     pub hamiltonian: Array2<Real>,
 }
 
@@ -1099,7 +1106,7 @@ pub struct GxtbPreparedPreScfComponents {
     pub acp_basis: BasisSet,
     /// H0-basis one-electron integrals used to assemble `H_EHT`.
     pub integrals: HamiltonianIntegrals,
-    /// Paper-level `H_EHT + H_ACP` component matrix.
+    /// Paper-level `H_EHT + H_H1_aniso + H_ACP` component matrix.
     pub one_electron: GxtbOneElectronHamiltonian,
     /// Atom-resolved main-text Eq. 13 / SI Eq. 15 frozen-core increments.
     pub atomic_increment_energies: Array1<Real>,
@@ -1109,6 +1116,66 @@ pub struct GxtbPreparedPreScfComponents {
     pub atomic_increment_energy: Real,
     /// SI Sec. 1.6 charge-dependent g-xTB repulsion sum from the pre-SCF EEQBC state.
     pub repulsion_energy: Real,
+}
+
+/// Source used for one-electron response replay at a fixed geometry/CN boundary.
+///
+/// Recovery ledger, 2026-07:
+/// - Recovered: q-vSZP effective-charge response from the SI Sec. 1.2 descriptor,
+///   the distinct H0-scaled q-vSZP descriptor for SI Sec. 1.7, ACP CN scaling from
+///   SI Sec. 1.8 Eq. 80, and EHT shell-energy/CN plus shell-polynomial response
+///   from SI Sec. 1.7 Eqs. 65-67.
+/// - Not promoted: dynamic rebasing of the live SCF AO basis/overlap.  The paper
+///   defines the production q-vSZP descriptor from the EEQBC pre-SCF charge model,
+///   so accepted-density replay is a parity/audit surface unless a binary fixture
+///   proves that the released executable rebuilds the one-electron basis inside
+///   the SCF loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbOneElectronResponseReplaySource {
+    /// Production pre-SCF source: EEQBC charges feed both q_A and q_A^EEQBC.
+    PreScfEeqbc,
+    /// Audit source: accepted Mulliken charges replace only the q-vSZP `q_A`
+    /// descriptor in SI Sec. 1.2 Eq. 28; `q_A^EEQBC` remains the pre-SCF EEQBC
+    /// source. This isolates the ordinary q-vSZP charge response.
+    AcceptedDensityQvszpChargeOnly,
+    /// Audit source: accepted Mulliken charges replace only the `q_A^EEQBC`
+    /// descriptor in the CN-charge product of SI Sec. 1.2 Eq. 28; the ordinary
+    /// q-vSZP `q_A` source remains pre-SCF EEQBC.
+    AcceptedDensityEeqbcDescriptorChargeOnly,
+    /// Fixed-density audit source: accepted Mulliken atom charges feed both
+    /// `q_A` and `q_A^EEQBC` to expose the complete one-electron response at the
+    /// same density.
+    AcceptedDensityMullikenAtomCharges,
+}
+
+impl GxtbOneElectronResponseReplaySource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PreScfEeqbc => "prescf_eeqbc",
+            Self::AcceptedDensityQvszpChargeOnly => "accepted_density_qvszp_charge_only",
+            Self::AcceptedDensityEeqbcDescriptorChargeOnly => {
+                "accepted_density_eeqbc_descriptor_charge_only"
+            }
+            Self::AcceptedDensityMullikenAtomCharges => "accepted_density_mulliken_atom_charges",
+        }
+    }
+}
+
+/// Replayed q-vSZP/EHT/ACP one-electron boundary for a selected atom-charge state.
+///
+/// This keeps the geometry-derived CN channels fixed and changes only the charge
+/// source used by the q-vSZP effective-charge descriptors.  It is intentionally
+/// separate from `GxtbPreparedPreScfComponents` so tests and parity probes can
+/// compare pre-SCF and accepted-density sources without silently changing the live
+/// calculator semantics.
+#[derive(Debug, Clone)]
+pub struct GxtbOneElectronResponseReplay {
+    pub source: GxtbOneElectronResponseReplaySource,
+    pub state: GxtbPreScfState,
+    pub h0_basis: BasisSet,
+    pub acp_basis: BasisSet,
+    pub integrals: HamiltonianIntegrals,
+    pub one_electron: GxtbOneElectronHamiltonian,
 }
 
 /// Recovered q-vSZP/H0 source-generator boundary.
@@ -1250,9 +1317,10 @@ pub struct GxtbFixedDensityElectronicComponentSet {
 ///
 /// Main-text Eq. 13 / SI Eq. 15 separates the frozen atomic increment and
 /// charge-dependent repulsion from the density-dependent SCF terms. The public
-/// calculator also evaluates the binary-wired standard D4 object and any extra
-/// non-SCF interactions at this boundary; keeping the scalars named prevents
-/// fixture tests from inferring component meaning from one anonymous subtotal.
+/// calculator also evaluates only non-SCF dispersion/interactions at this
+/// boundary; the accepted-density D4 summary is recovered separately from the
+/// wavefunction state. Keeping the scalars named prevents fixture tests from
+/// inferring component meaning from one anonymous subtotal.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbClassicalEnergyComponents {
     /// Main-text Eq. 13 / SI Eq. 15 frozen-core atomic increment.
@@ -1261,7 +1329,9 @@ pub struct GxtbClassicalEnergyComponents {
     /// charge state. This is not the later SCF `wfn%qat` charge-state
     /// contribution captured by the isolated binary `get_energy` fixture.
     pub repulsion_energy: Real,
-    /// Binary-wired standard D4 non-SCF contribution.
+    /// Non-SCF D4 hook contribution. In g-xTB this is the charge-independent
+    /// ATM path; the full printed D4 summary replays the accepted-density pair
+    /// term separately.
     pub dispersion_energy: Real,
     /// Additional calculator-owned non-SCF interaction contribution.
     pub interaction_energy: Real,
@@ -1311,24 +1381,30 @@ impl GxtbClassicalEnergyComponents {
 pub struct GxtbOneElectronEnergy {
     /// `E_EHT = Tr(H_EHT o P)` from SI Sec. 1.7 Eq. 63.
     pub e_eht: Real,
+    /// `E_H1_aniso = Tr(H_H1_aniso o P)` from the recovered binary H0 addend.
+    pub e_h1_anisotropy: Real,
     /// `E_ACP = Tr(H_ACP o P)` from SI Sec. 1.8 Eq. 75c.
     pub e_acp: Real,
-    /// Combined one-electron contribution `E_EHT + E_ACP`.
+    /// Combined one-electron contribution `E_EHT + E_H1_aniso + E_ACP`.
     pub total: Real,
 }
 
 impl GxtbOneElectronHamiltonian {
-    /// Contract `H_EHT` and `H_ACP` with an AO density matrix.
+    /// Contract `H_EHT`, recovered H1-anisotropy, and `H_ACP` with an AO density matrix.
     ///
-    /// The SI writes both one-electron energies as Hadamard trace contractions,
-    /// `Tr(H o P)`.  This helper keeps the two Eq. 15 components visible while
-    /// returning their combined one-electron contribution for later SCF wiring.
+    /// The SI writes one-electron energies as Hadamard trace contractions,
+    /// `Tr(H o P)`.  This helper keeps the Eq. 15 components and the recovered
+    /// binary-only H0 anisotropy surface visible while returning their combined
+    /// one-electron contribution for later SCF wiring.
     pub fn energy(&self, density: ArrayView2<'_, Real>) -> Result<GxtbOneElectronEnergy> {
-        if self.h_eht.dim() != self.hamiltonian.dim() || self.h_acp.dim() != self.hamiltonian.dim()
+        if self.h_eht.dim() != self.hamiltonian.dim()
+            || self.h_h1_anisotropy.dim() != self.hamiltonian.dim()
+            || self.h_acp.dim() != self.hamiltonian.dim()
         {
             return Err(Error::InvalidInput(format!(
-                "g-xTB one-electron component dimensions H_EHT={:?}, H_ACP={:?} do not match Hamiltonian dimensions {:?}",
+                "g-xTB one-electron component dimensions H_EHT={:?}, H_H1_aniso={:?}, H_ACP={:?} do not match Hamiltonian dimensions {:?}",
                 self.h_eht.dim(),
+                self.h_h1_anisotropy.dim(),
                 self.h_acp.dim(),
                 self.hamiltonian.dim()
             )));
@@ -1347,11 +1423,13 @@ impl GxtbOneElectronHamiltonian {
         }
 
         let e_eht = hadamard_trace(self.h_eht.view(), density);
+        let e_h1_anisotropy = hadamard_trace(self.h_h1_anisotropy.view(), density);
         let e_acp = hadamard_trace(self.h_acp.view(), density);
         Ok(GxtbOneElectronEnergy {
             e_eht,
+            e_h1_anisotropy,
             e_acp,
-            total: e_eht + e_acp,
+            total: e_eht + e_h1_anisotropy + e_acp,
         })
     }
 }
@@ -1362,6 +1440,20 @@ fn hadamard_trace(matrix: ArrayView2<'_, Real>, density: ArrayView2<'_, Real>) -
         .zip(density.iter())
         .map(|(matrix, density)| matrix * density)
         .sum()
+}
+
+/// Runtime scale for the diagnostic H0 anisotropic-H1 matrix.
+///
+/// Default `0.0` keeps the earlier H0 vector-loop specialization diagnostic-only.
+/// The recovered live `scf_` call sites are AES `setvsdq_` replays and are wired
+/// through the Fock builder.  The environment switch remains available for audit
+/// scans: `TB_GXTB_H0_H1_ANISOTROPY_SCALE=1` restores the old addend, while `-1`
+/// audits the opposite sign.  No fixture-specific branches are allowed here.
+fn gxtb_h0_h1_anisotropy_scale_from_env() -> Real {
+    std::env::var("TB_GXTB_H0_H1_ANISOTROPY_SCALE")
+        .ok()
+        .and_then(|value| value.parse::<Real>().ok())
+        .unwrap_or(0.0)
 }
 
 /// g-xTB model shell for a fixed element sequence.
@@ -1789,6 +1881,167 @@ impl GxtbModel {
             h0_shell_selfenergy,
             one_electron: prepared.one_electron,
         })
+    }
+
+    /// Replay the one-electron q-vSZP/H0/ACP source at fixed geometry and CNs.
+    ///
+    /// The live calculator builds `H_EHT + H_ACP` from the pre-SCF EEQBC state.
+    /// Static x64 call-path recovery confirms that `scf_` initializes q-vSZP,
+    /// overlap/H0, and ACP before the SCF loop and then iterates Fock/potential
+    /// updates without calling the one-electron producers again.  Therefore this
+    /// helper is a fixed-source replay surface, not a live dynamic-basis update.
+    ///
+    /// The two charge vectors are intentionally separate: SI Sec. 1.2 Eq. 28 has
+    /// an ordinary q-vSZP charge channel `q_A` and a `q_A^EEQBC` CN-charge product
+    /// channel.  The production binary feeds the solved EEQBC vector to both;
+    /// accepted-density audits can now vary each source independently.
+    pub fn one_electron_response_replay_from_charge_sources(
+        &self,
+        structure: &Structure,
+        template_state: &GxtbPreScfState,
+        qvszp_charges: &[Real],
+        eeqbc_descriptor_charges: &[Real],
+        source: GxtbOneElectronResponseReplaySource,
+    ) -> Result<GxtbOneElectronResponseReplay> {
+        self.atom_map.validate_structure(structure)?;
+        self.validate_pre_scf_state(template_state)?;
+        validate_atom_vector(
+            "one-electron response q-vSZP q_A charges",
+            qvszp_charges,
+            self.atom_map.natoms(),
+        )?;
+        validate_atom_vector(
+            "one-electron response q_A^EEQBC descriptor charges",
+            eeqbc_descriptor_charges,
+            self.atom_map.natoms(),
+        )?;
+
+        let state = self.pre_scf_state(
+            template_state.positions(),
+            template_state.translations(),
+            GxtbCoordinationNumberInput {
+                eeqbc: template_state.coordination_numbers().eeqbc(),
+                qvszp: template_state.coordination_numbers().qvszp(),
+                internal: template_state.coordination_numbers().internal(),
+                d4s_rev: template_state.coordination_numbers().d4s_rev(),
+            },
+            qvszp_charges,
+            eeqbc_descriptor_charges,
+        )?;
+        let h0_basis =
+            self.h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)?;
+        let acp_basis = self
+            .qvszp_descriptor_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)?;
+        let integrals = build_integral_bundle_for_structure(&h0_basis, structure)?;
+        let translations = state.translations().to_owned();
+        let one_electron = self
+            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
+                structure,
+                &h0_basis,
+                integrals.clone(),
+                &acp_basis,
+                &state,
+                translations.view(),
+            )?;
+
+        Ok(GxtbOneElectronResponseReplay {
+            source,
+            state,
+            h0_basis,
+            acp_basis,
+            integrals,
+            one_electron,
+        })
+    }
+
+    /// Replay the one-electron source by feeding the same atom-charge vector to
+    /// both q-vSZP descriptor charge channels.
+    pub fn one_electron_response_replay_from_atom_charges(
+        &self,
+        structure: &Structure,
+        template_state: &GxtbPreScfState,
+        atom_charges: &[Real],
+        source: GxtbOneElectronResponseReplaySource,
+    ) -> Result<GxtbOneElectronResponseReplay> {
+        self.one_electron_response_replay_from_charge_sources(
+            structure,
+            template_state,
+            atom_charges,
+            atom_charges,
+            source,
+        )
+    }
+
+    /// Replay the one-electron source using the accepted SCF atom-charge vector.
+    pub fn one_electron_response_replay_from_wavefunction(
+        &self,
+        structure: &Structure,
+        template_state: &GxtbPreScfState,
+        wfn: &Wavefunction,
+    ) -> Result<GxtbOneElectronResponseReplay> {
+        let atom_charges = wfn.qat.first().ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB accepted-density one-electron replay requires atom charges".to_string(),
+            )
+        })?;
+        let atom_charges = atom_charges.as_slice().ok_or_else(|| {
+            Error::InvalidInput("g-xTB accepted atom-charge array is not contiguous".to_string())
+        })?;
+        self.one_electron_response_replay_from_atom_charges(
+            structure,
+            template_state,
+            atom_charges,
+            GxtbOneElectronResponseReplaySource::AcceptedDensityMullikenAtomCharges,
+        )
+    }
+
+    /// Replay q-vSZP one-electron response with separate `q_A` and
+    /// `q_A^EEQBC` accepted-density substitutions.
+    ///
+    /// This is the source-split comparison requested after dynamic rebasing was
+    /// rejected by the binary call path.  The returned order is stable:
+    /// q-vSZP charge only, EEQBC descriptor charge only, then both channels.
+    pub fn one_electron_response_replay_charge_source_split_from_wavefunction(
+        &self,
+        structure: &Structure,
+        template_state: &GxtbPreScfState,
+        wfn: &Wavefunction,
+    ) -> Result<Vec<GxtbOneElectronResponseReplay>> {
+        let atom_charges = wfn.qat.first().ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB accepted-density one-electron source split requires atom charges"
+                    .to_string(),
+            )
+        })?;
+        let atom_charges = atom_charges.as_slice().ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB accepted atom-charge array is not contiguous for source split".to_string(),
+            )
+        })?;
+
+        Ok(vec![
+            self.one_electron_response_replay_from_charge_sources(
+                structure,
+                template_state,
+                atom_charges,
+                template_state.eeqbc_charges(),
+                GxtbOneElectronResponseReplaySource::AcceptedDensityQvszpChargeOnly,
+            )?,
+            self.one_electron_response_replay_from_charge_sources(
+                structure,
+                template_state,
+                template_state.qvszp_charges(),
+                atom_charges,
+                GxtbOneElectronResponseReplaySource::AcceptedDensityEeqbcDescriptorChargeOnly,
+            )?,
+            self.one_electron_response_replay_from_charge_sources(
+                structure,
+                template_state,
+                atom_charges,
+                atom_charges,
+                GxtbOneElectronResponseReplaySource::AcceptedDensityMullikenAtomCharges,
+            )?,
+        ])
     }
 
     /// Prepare g-xTB pre-SCF components for a caller-supplied image set.
@@ -3148,6 +3401,7 @@ impl GxtbModel {
         state: &GxtbPreScfState,
         wfn: &Wavefunction,
         include_legacy_shell_coulomb_scalar: bool,
+        include_one_center_residual_scalar: bool,
         include_repulsion_scalar: bool,
         include_aes_scalar: bool,
         include_dispersion_potential: bool,
@@ -3165,9 +3419,28 @@ impl GxtbModel {
                 }
             }
         }
-        let mut shell_tb_runtime =
-            self.shell_tb_runtime_from_pre_scf_state(structure, basis, state)?;
+        let mut shell_tb_runtime = if include_one_center_residual_scalar {
+            GxtbShellTbRuntime::from_gxtb_tables_with_translations_and_modes(
+                structure,
+                basis,
+                state.coordination_numbers().internal(),
+                state.translations(),
+                GxtbTb1DiscontinuityMode::BinaryHalf,
+                GxtbTb2KernelMode::BinaryEffectiveCoulomb,
+            )?
+        } else {
+            self.shell_tb_runtime_from_pre_scf_state(structure, basis, state)?
+        };
         shell_tb_runtime.add_potential_into(structure, basis, wfn, &mut potential)?;
+        if include_one_center_residual_scalar {
+            let residual = GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
+                structure,
+                basis,
+                wfn.qat[0].view(),
+                wfn.qsh[0].view(),
+            )?;
+            residual.accumulate_into(&mut potential)?;
+        }
 
         let charges = wfn.qat[0].as_slice().ok_or_else(|| {
             Error::InvalidInput("g-xTB fixed-density atom charges are not contiguous".to_string())
@@ -3274,7 +3547,7 @@ impl GxtbModel {
         )?;
         let integrals = build_integral_bundle_for_structure(basis, structure)?;
         self.fixed_density_component_sources_from_wavefunction_source_state(
-            structure, basis, &integrals, state, &wfn, false, false, false, false,
+            structure, basis, &integrals, state, &wfn, false, true, false, false, false,
         )
     }
 
@@ -3295,6 +3568,7 @@ impl GxtbModel {
             state,
             &wfn,
             true,
+            false,
             gxtb_repulsion_variational_route().includes_scf_current_charge_potential(),
             true,
             true,
@@ -3356,6 +3630,7 @@ impl GxtbModel {
             state,
             &wfn,
             true,
+            false,
             gxtb_repulsion_variational_route().includes_scf_current_charge_potential(),
             true,
             true,
@@ -3517,6 +3792,36 @@ impl GxtbModel {
         )
     }
 
+    /// Build the g-xTB ACP matrix with a caller-supplied CN coefficient source.
+    ///
+    /// Recovery ledger, 2026-07:
+    /// ACP owns two fixed-source one-electron surfaces after the binary dynamic
+    /// rebase check: the q-vSZP descriptor basis that supplies the AO/projector
+    /// overlaps, and the SI Sec. 1.8 Eq. 80 CN coefficient scaling.  This helper
+    /// varies only the CN coefficient source while holding the descriptor basis
+    /// fixed, so parity probes can distinguish ACP-basis response from ACP-CN
+    /// response without modifying live SCF semantics.
+    pub fn acp_hamiltonian_from_basis_and_coordination_numbers(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+    ) -> Result<Array2<Real>> {
+        self.atom_map.validate_structure(structure)?;
+        validate_cn_channel(
+            "ACP coefficient coordination numbers",
+            coordination_numbers,
+            self.atom_map.natoms(),
+        )?;
+        Ok(
+            AcpModel::new(AcpParameters::from_gxtb_tables())?.hamiltonian(
+                structure,
+                basis,
+                coordination_numbers,
+            )?,
+        )
+    }
+
     /// Build the g-xTB ACP matrix using a caller-supplied periodic image set.
     ///
     /// This public binary-facing route keeps finite molecules on the SI Eq. 78c
@@ -3665,6 +3970,12 @@ impl GxtbModel {
         let h0 = CoreHamiltonian::new_gxtb(structure, h0_basis)?;
         let shell_selfenergy =
             gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, structure, state)?;
+        let h1_anisotropy_scale = gxtb_h0_h1_anisotropy_scale_from_env();
+        let h0_dipole_dense = if h1_anisotropy_scale != 0.0 {
+            Some(integrals.materialize_dipole_dense(h0_basis.nao()))
+        } else {
+            None
+        };
         // Binary recovery note:
         // The closed `tblite_xtb_h0::get_hamiltonian` producer builds overlap
         // integrals and H0 in one adjacency traversal.  Keep the paper-facing
@@ -3691,6 +4002,24 @@ impl GxtbModel {
             )?
             .hamiltonian
         };
+        let mut h_h1_anisotropy = Array2::zeros(h_eht.dim());
+        if let Some(dipole) = h0_dipole_dense.as_ref() {
+            // Diagnostic-only H0 vector-loop replay.  The actual recovered
+            // `scf_` `addanisotropich1_` call sites consume AES `setvsdq_`
+            // scalar/vector/tensor buffers and are applied after SCC potential
+            // assembly.  This block is retained for controlled sign/weight scans
+            // without folding an unowned source into TB1-TB4, ACP, or MFX/OFX.
+            let field = gxtb_h0_binary_anisotropy_field(structure, translations.view())?;
+            apply_gxtb_h0_binary_anisotropy_field(
+                &mut h_h1_anisotropy,
+                h0_basis,
+                field.view(),
+                dipole,
+            )?;
+            if h1_anisotropy_scale != 1.0 {
+                h_h1_anisotropy *= h1_anisotropy_scale;
+            }
+        }
         let h_acp = self.acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
             structure,
             acp_basis,
@@ -3698,17 +4027,19 @@ impl GxtbModel {
             translations.view(),
             acp_contraction,
         )?;
-        if h_eht.dim() != h_acp.dim() {
+        if h_eht.dim() != h_h1_anisotropy.dim() || h_eht.dim() != h_acp.dim() {
             return Err(Error::InvalidInput(format!(
-                "g-xTB one-electron H0 dimensions {:?} do not match ACP dimensions {:?}",
+                "g-xTB one-electron H0 dimensions {:?}, H1-anisotropy dimensions {:?}, and ACP dimensions {:?} do not match",
                 h_eht.dim(),
+                h_h1_anisotropy.dim(),
                 h_acp.dim()
             )));
         }
-        let hamiltonian = &h_eht + &h_acp;
+        let hamiltonian = &(&h_eht + &h_h1_anisotropy) + &h_acp;
 
         Ok(GxtbOneElectronHamiltonian {
             h_eht,
+            h_h1_anisotropy,
             h_acp,
             hamiltonian,
         })
@@ -3863,8 +4194,8 @@ mod tests {
     use crate::wavefunction::Wavefunction;
     use crate::xtb::acp::GxtbPbcAcpContraction;
     use crate::xtb::gxtb_shell_tb::{
-        GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbOneCenterLocalShellScalarResidual,
-        GxtbSecondOrderShellTb, GxtbThirdOrderShellTb,
+        GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb,
+        GxtbTb1DiscontinuityMode, GxtbThirdOrderShellTb,
     };
     use crate::xtb::gxtb_xtb_param_data;
     use crate::xtb::qvszp::{
@@ -4443,11 +4774,19 @@ mod tests {
             )
             .expect("add g-xTB shell TB potential");
 
-        let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
-            .expect("reference first-order shell TB");
-        let tb2 =
-            GxtbSecondOrderShellTb::from_gxtb_binary_wired_tables(&structure, &basis, &internal_cn)
-                .expect("reference second-order shell TB");
+        let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables_with_discontinuity_mode(
+            &structure,
+            &basis,
+            &internal_cn,
+            GxtbTb1DiscontinuityMode::PaperFull,
+        )
+        .expect("reference first-order shell TB");
+        let tb2 = GxtbSecondOrderShellTb::from_gxtb_paper_screened_tables(
+            &structure,
+            &basis,
+            &internal_cn,
+        )
+        .expect("reference second-order shell TB");
         let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference third-order shell TB");
         let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)
@@ -4482,22 +4821,13 @@ mod tests {
             tb3_shell.view_mut(),
         )
         .expect("third-order atom potential");
+        expected_vsh -= &tb3_shell;
         tb4.accumulate_binary_shell_resolved_potential_into(
             &basis,
             wfn.qsh[0].view(),
             expected_vsh.view_mut(),
         )
         .expect("fourth-order shell-resolved potential");
-        let residual = GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
-            &structure,
-            &basis,
-            wfn.qat[0].view(),
-            wfn.qsh[0].view(),
-        )
-        .expect("local scalar residual");
-        expected_vat += &residual.atom_potential;
-        expected_vsh += &residual.shell_potential;
-
         for iat in 0..structure.natoms {
             assert!(
                 (potential.vat[[iat, 0]] - expected_vat[iat]).abs() < 1.0e-12,
@@ -4552,11 +4882,19 @@ mod tests {
             .shell_tb_energy_from_pre_scf_state(&structure, &basis, &state, &wfn, &mut runtime)
             .expect("evaluate g-xTB shell TB energy");
 
-        let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
-            .expect("reference first-order shell TB");
-        let tb2 =
-            GxtbSecondOrderShellTb::from_gxtb_binary_wired_tables(&structure, &basis, &internal_cn)
-                .expect("reference second-order shell TB");
+        let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables_with_discontinuity_mode(
+            &structure,
+            &basis,
+            &internal_cn,
+            GxtbTb1DiscontinuityMode::PaperFull,
+        )
+        .expect("reference first-order shell TB");
+        let tb2 = GxtbSecondOrderShellTb::from_gxtb_paper_screened_tables(
+            &structure,
+            &basis,
+            &internal_cn,
+        )
+        .expect("reference second-order shell TB");
         let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference third-order shell TB");
         let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)

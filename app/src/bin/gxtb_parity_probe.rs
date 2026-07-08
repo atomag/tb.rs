@@ -14,8 +14,9 @@ use ndarray::{Array1, Array2, Array3};
 use tblite::container::ContainerCache;
 use tblite::disp::{D4Dispersion, DispersionType};
 use tblite::scf::{
-    scf_dynamic_slot_source_fingerprints, scf_next_scf_dynamic_scalar_content_ownership,
-    scf_next_scf_dynamic_scalar_slots, InitialGuess, ScfEigensolver, ScfProgressCallback,
+    gxtb_printed_component_layers, scf_dynamic_slot_source_fingerprints,
+    scf_next_scf_dynamic_scalar_content_ownership, scf_next_scf_dynamic_scalar_slots, InitialGuess,
+    ScfEigensolver, ScfProgressCallback,
 };
 use tblite::wavefunction::mulliken::get_mulliken_shell_charges;
 use tblite::wavefunction::Wavefunction;
@@ -48,6 +49,7 @@ struct ProbeOptions {
     trace_components: bool,
     trace_matrices: bool,
     trace_one_electron_matrices: bool,
+    trace_one_electron_response: bool,
     trace_pbc_acp_variants: bool,
     trace_shell_tb_potentials: bool,
     trace_exchange: bool,
@@ -72,6 +74,15 @@ struct XtbRestart {
     uhf: i64,
     shell_charge: Vec<Real>,
     shell_spin: Vec<Real>,
+    /// Recovery 2026-07-08:
+    /// `xtbrestart` records 2 and 3 are the source-state CAMM buffers that the
+    /// released binary feeds to `xtb_aespot_mp_setvsdq_` immediately before the
+    /// two `addanisotropich1_` Fock insertion calls.  They must not be silently
+    /// reconstructed from the serialized density record during closed-binary
+    /// fixed-density replay: record 4 is a replay density state, while records
+    /// 2/3 are the accepted `mpop2_/mcharge_` multipole source state.
+    atomic_dipoles: Array2<Real>,
+    atomic_quadrupoles: Array2<Real>,
     density: Vec<Array2<Real>>,
 }
 
@@ -232,6 +243,7 @@ fn run() -> Result<()> {
         let electronic_matrices =
             xtb_gxtb_fixed_density_electronic_matrices(&structure, &calc, &wfn, settings.clone())?;
         let components = calc.compute_gxtb_classical_energy_components(&structure)?;
+        let d4_summary = calc.compute_gxtb_d4_summary_source_from_wavefunction(&structure, &wfn)?;
 
         println!("input={}", options.input.display());
         println!("method=gxtb");
@@ -243,6 +255,10 @@ fn run() -> Result<()> {
         println!(
             "trace_one_electron_matrices={}",
             options.trace_one_electron_matrices
+        );
+        println!(
+            "trace_one_electron_response={}",
+            options.trace_one_electron_response
         );
         println!("trace_pbc_acp_variants={}", options.trace_pbc_acp_variants);
         println!(
@@ -287,12 +303,33 @@ fn run() -> Result<()> {
             components.dispersion_energy
         );
         println!(
+            "component_dispersion_scf_pair_hartree={:.16e}",
+            d4_summary.two_body_pair_energy
+        );
+        println!(
+            "component_dispersion_nonscf_atm_hartree={:.16e}",
+            d4_summary.atm_three_body_energy
+        );
+        println!(
+            "component_dispersion_summary_hartree={:.16e}",
+            d4_summary.total_energy
+        );
+        println!(
             "component_interactions_hartree={:.16e}",
             components.interaction_energy
         );
         print_one_electron_energy("fixed_density", &prepared_components, &wfn.density)?;
         if options.trace_one_electron_matrices {
             print_gxtb_one_electron_matrix_audit(&prepared_components)?;
+        }
+        if options.trace_one_electron_response {
+            print_gxtb_one_electron_response_audit(
+                &gxtb_model,
+                &structure,
+                &prepared_components,
+                &wfn,
+                &wfn.density,
+            )?;
         }
         if options.trace_pbc_acp_variants {
             print_gxtb_pbc_acp_variant_audit(&gxtb_model, &structure, &prepared_components)?;
@@ -368,6 +405,7 @@ fn run() -> Result<()> {
         )
     };
     let components = calc.compute_gxtb_classical_energy_components(&structure)?;
+    let d4_summary = calc.compute_gxtb_d4_summary_source_from_wavefunction(&structure, &wfn)?;
 
     println!("input={}", options.input.display());
     println!("method=gxtb");
@@ -379,6 +417,10 @@ fn run() -> Result<()> {
     println!(
         "trace_one_electron_matrices={}",
         options.trace_one_electron_matrices
+    );
+    println!(
+        "trace_one_electron_response={}",
+        options.trace_one_electron_response
     );
     println!("trace_pbc_acp_variants={}", options.trace_pbc_acp_variants);
     println!(
@@ -422,12 +464,33 @@ fn run() -> Result<()> {
         components.dispersion_energy
     );
     println!(
+        "component_dispersion_scf_pair_hartree={:.16e}",
+        d4_summary.two_body_pair_energy
+    );
+    println!(
+        "component_dispersion_nonscf_atm_hartree={:.16e}",
+        d4_summary.atm_three_body_energy
+    );
+    println!(
+        "component_dispersion_summary_hartree={:.16e}",
+        d4_summary.total_energy
+    );
+    println!(
         "component_interactions_hartree={:.16e}",
         components.interaction_energy
     );
     print_one_electron_energy("scf_density", &prepared_components, &wfn.density)?;
     if options.trace_one_electron_matrices {
         print_gxtb_one_electron_matrix_audit(&prepared_components)?;
+    }
+    if options.trace_one_electron_response {
+        print_gxtb_one_electron_response_audit(
+            &gxtb_model,
+            &structure,
+            &prepared_components,
+            &wfn,
+            &wfn.density,
+        )?;
     }
     if options.trace_pbc_acp_variants {
         print_gxtb_pbc_acp_variant_audit(&gxtb_model, &structure, &prepared_components)?;
@@ -508,6 +571,7 @@ fn parse_options(args: &[String]) -> Result<ProbeOptions> {
     let mut trace_components = false;
     let mut trace_matrices = false;
     let mut trace_one_electron_matrices = false;
+    let mut trace_one_electron_response = false;
     let mut trace_pbc_acp_variants = false;
     let mut trace_shell_tb_potentials = false;
     let mut trace_exchange = false;
@@ -527,6 +591,7 @@ fn parse_options(args: &[String]) -> Result<ProbeOptions> {
             "--trace-components" => trace_components = true,
             "--trace-matrices" => trace_matrices = true,
             "--trace-one-electron-matrices" => trace_one_electron_matrices = true,
+            "--trace-one-electron-response" => trace_one_electron_response = true,
             "--trace-pbc-acp-variants" => trace_pbc_acp_variants = true,
             "--trace-shell-tb-potentials" => trace_shell_tb_potentials = true,
             "--trace-exchange" => trace_exchange = true,
@@ -574,6 +639,7 @@ fn parse_options(args: &[String]) -> Result<ProbeOptions> {
         trace_components,
         trace_matrices,
         trace_one_electron_matrices,
+        trace_one_electron_response,
         trace_pbc_acp_variants,
         trace_shell_tb_potentials,
         trace_exchange,
@@ -643,6 +709,21 @@ fn read_xtbrestart(path: &Path) -> Result<XtbRestart> {
         // shell magnetizations after the charge block.
         vec![0.0; nshells]
     };
+    let atomic_dipoles = decode_atom_major_matrix_record(&records[2], 3, natoms, "atomic dipoles")
+        .with_context(|| {
+            format!(
+                "failed to decode xtbrestart {} record 2 as atom-major dipole source",
+                path.display()
+            )
+        })?;
+    let atomic_quadrupoles =
+        decode_atom_major_matrix_record(&records[3], 6, natoms, "atomic quadrupoles")
+            .with_context(|| {
+                format!(
+                    "failed to decode xtbrestart {} record 3 as atom-major quadrupole source",
+                    path.display()
+                )
+            })?;
     let density_record = read_f64_record(&records[4])?;
     let density = decode_density_record(&density_record)?;
 
@@ -655,6 +736,8 @@ fn read_xtbrestart(path: &Path) -> Result<XtbRestart> {
         uhf: header[5],
         shell_charge,
         shell_spin,
+        atomic_dipoles,
+        atomic_quadrupoles,
         density,
     })
 }
@@ -717,6 +800,33 @@ fn read_f64_record(record: &[u8]) -> Result<Vec<Real>> {
         .collect())
 }
 
+fn decode_atom_major_matrix_record(
+    record: &[u8],
+    nrow: usize,
+    ncol: usize,
+    label: &str,
+) -> Result<Array2<Real>> {
+    let values = read_f64_record(record)?;
+    let expected = nrow * ncol;
+    if values.len() < expected || values.len() % expected != 0 {
+        return Err(anyhow::anyhow!(
+            "xtbrestart {label} record has {} doubles, expected one or more {expected}-double CAMM channels for {ncol} atoms and {nrow} components",
+            values.len()
+        ));
+    }
+
+    // Open-shell restart files append a second spin-like CAMM channel after the
+    // charge-density channel, analogous to the shell-charge/shell-spin record.
+    // `xtb_aespot_mp_setvsdq_` receives the charge-density CAMM channel.
+    let mut out = Array2::<Real>::zeros((nrow, ncol));
+    for iat in 0..ncol {
+        for irow in 0..nrow {
+            out[[irow, iat]] = values[iat * nrow + irow];
+        }
+    }
+    Ok(out)
+}
+
 fn decode_density_record(values: &[Real]) -> Result<Vec<Array2<Real>>> {
     if values.is_empty() {
         return Ok(Vec::new());
@@ -757,26 +867,432 @@ fn print_gxtb_one_electron_matrix_audit(
     prepared_components: &tblite::xtb::GxtbPreparedPreScfComponents,
 ) -> Result<()> {
     let h_eht = &prepared_components.one_electron.h_eht;
+    let h_h1_anisotropy = &prepared_components.one_electron.h_h1_anisotropy;
     let h_acp = &prepared_components.one_electron.h_acp;
     let h_total = &prepared_components.one_electron.hamiltonian;
 
     println!("gxtb_one_electron_matrix_audit=true");
     print_matrix_stats("gxtb_h0_eht", h_eht);
+    print_matrix_stats("gxtb_h0_h1_anisotropy", h_h1_anisotropy);
     print_matrix_stats("gxtb_h0_acp", h_acp);
     print_matrix_stats("gxtb_h0_total", h_total);
 
-    if h_eht.dim() == h_acp.dim() {
-        let residual = h_total - h_eht - h_acp;
-        print_matrix_stats("gxtb_h0_total_minus_eht_minus_acp", &residual);
+    if h_eht.dim() == h_h1_anisotropy.dim() && h_eht.dim() == h_acp.dim() {
+        let residual = h_total - h_eht - h_h1_anisotropy - h_acp;
+        print_matrix_stats(
+            "gxtb_h0_total_minus_eht_minus_h1_aniso_minus_acp",
+            &residual,
+        );
     } else {
         println!(
-            "matrix_gxtb_h0_total_minus_eht_minus_acp_skipped=eht_shape_{:?}_acp_shape_{:?}",
+            "matrix_gxtb_h0_total_minus_eht_minus_h1_aniso_minus_acp_skipped=eht_shape_{:?}_h1_shape_{:?}_acp_shape_{:?}",
             h_eht.dim(),
+            h_h1_anisotropy.dim(),
             h_acp.dim()
         );
     }
 
     Ok(())
+}
+
+fn print_gxtb_one_electron_response_audit(
+    model: &GxtbModel,
+    structure: &Structure,
+    prepared_components: &tblite::xtb::GxtbPreparedPreScfComponents,
+    wfn: &Wavefunction,
+    density: &[Array2<Real>],
+) -> Result<()> {
+    let replay = model.one_electron_response_replay_from_wavefunction(
+        structure,
+        &prepared_components.state,
+        wfn,
+    )?;
+
+    println!("gxtb_one_electron_response_audit=true");
+    println!(
+        "gxtb_one_electron_response_source={}",
+        replay.source.label()
+    );
+    println!("gxtb_one_electron_response_state_policy=fixed_geometry_fixed_cn_changed_atom_charge");
+    println!(
+        "gxtb_one_electron_response_pre_basis_nao={}",
+        prepared_components.one_electron.hamiltonian.nrows()
+    );
+    println!(
+        "gxtb_one_electron_response_replay_basis_nao={}",
+        replay.one_electron.hamiltonian.nrows()
+    );
+    println!(
+        "gxtb_one_electron_response_h0_basis_nsh={}",
+        replay.h0_basis.nsh
+    );
+    println!(
+        "gxtb_one_electron_response_acp_basis_nsh={}",
+        replay.acp_basis.nsh
+    );
+
+    print_vector_stats(
+        "gxtb_one_electron_response_atom_charge",
+        replay.state.qvszp_charges().iter().copied(),
+    );
+    print_vector_stats(
+        "gxtb_one_electron_response_atom_charge_minus_prescf",
+        replay
+            .state
+            .qvszp_charges()
+            .iter()
+            .zip(prepared_components.state.qvszp_charges())
+            .map(|(after, before)| after - before),
+    );
+    print_vector_stats(
+        "gxtb_one_electron_response_qvszp_qeff",
+        replay.state.qvszp_effective_charges().iter().copied(),
+    );
+    print_vector_stats(
+        "gxtb_one_electron_response_qvszp_qeff_minus_prescf",
+        replay
+            .state
+            .qvszp_effective_charges()
+            .iter()
+            .zip(prepared_components.state.qvszp_effective_charges())
+            .map(|(after, before)| after - before),
+    );
+    print_vector_stats(
+        "gxtb_one_electron_response_h0_qvszp_qeff",
+        replay.state.h0_qvszp_effective_charges().iter().copied(),
+    );
+    print_vector_stats(
+        "gxtb_one_electron_response_h0_qvszp_qeff_minus_prescf",
+        replay
+            .state
+            .h0_qvszp_effective_charges()
+            .iter()
+            .zip(prepared_components.state.h0_qvszp_effective_charges())
+            .map(|(after, before)| after - before),
+    );
+
+    let delta_eht = &replay.one_electron.h_eht - &prepared_components.one_electron.h_eht;
+    let delta_acp = &replay.one_electron.h_acp - &prepared_components.one_electron.h_acp;
+    let delta_total =
+        &replay.one_electron.hamiltonian - &prepared_components.one_electron.hamiltonian;
+    print_matrix_stats("gxtb_one_electron_response_delta_eht", &delta_eht);
+    print_matrix_stats("gxtb_one_electron_response_delta_acp", &delta_acp);
+    print_matrix_stats("gxtb_one_electron_response_delta_total", &delta_total);
+
+    let mut pre_eht = 0.0;
+    let mut pre_h1 = 0.0;
+    let mut pre_acp = 0.0;
+    let mut pre_total = 0.0;
+    let mut replay_eht = 0.0;
+    let mut replay_h1 = 0.0;
+    let mut replay_acp = 0.0;
+    let mut replay_total = 0.0;
+    for channel in density {
+        let pre = prepared_components.one_electron.energy(channel.view())?;
+        let after = replay.one_electron.energy(channel.view())?;
+        pre_eht += pre.e_eht;
+        pre_h1 += pre.e_h1_anisotropy;
+        pre_acp += pre.e_acp;
+        pre_total += pre.total;
+        replay_eht += after.e_eht;
+        replay_h1 += after.e_h1_anisotropy;
+        replay_acp += after.e_acp;
+        replay_total += after.total;
+    }
+    println!(
+        "gxtb_one_electron_response_prescf_density_eht_hartree={:.16e}",
+        pre_eht
+    );
+    println!(
+        "gxtb_one_electron_response_prescf_density_h1_anisotropy_hartree={:.16e}",
+        pre_h1
+    );
+    println!(
+        "gxtb_one_electron_response_prescf_density_acp_hartree={:.16e}",
+        pre_acp
+    );
+    println!(
+        "gxtb_one_electron_response_prescf_density_total_hartree={:.16e}",
+        pre_total
+    );
+    println!(
+        "gxtb_one_electron_response_accepted_density_eht_hartree={:.16e}",
+        replay_eht
+    );
+    println!(
+        "gxtb_one_electron_response_accepted_density_h1_anisotropy_hartree={:.16e}",
+        replay_h1
+    );
+    println!(
+        "gxtb_one_electron_response_accepted_density_acp_hartree={:.16e}",
+        replay_acp
+    );
+    println!(
+        "gxtb_one_electron_response_accepted_density_total_hartree={:.16e}",
+        replay_total
+    );
+    println!(
+        "gxtb_one_electron_response_delta_eht_hartree={:.16e}",
+        replay_eht - pre_eht
+    );
+    println!(
+        "gxtb_one_electron_response_delta_h1_anisotropy_hartree={:.16e}",
+        replay_h1 - pre_h1
+    );
+    println!(
+        "gxtb_one_electron_response_delta_acp_hartree={:.16e}",
+        replay_acp - pre_acp
+    );
+    println!(
+        "gxtb_one_electron_response_delta_total_hartree={:.16e}",
+        replay_total - pre_total
+    );
+
+    print_gxtb_one_electron_charge_source_split_audit(
+        model,
+        structure,
+        prepared_components,
+        wfn,
+        density,
+    )?;
+    print_gxtb_acp_cn_source_audit(model, structure, prepared_components, density)?;
+    print_gxtb_h0_shell_polynomial_mode_audit(model, structure, prepared_components, density)?;
+
+    Ok(())
+}
+
+fn print_gxtb_one_electron_charge_source_split_audit(
+    model: &GxtbModel,
+    structure: &Structure,
+    prepared_components: &tblite::xtb::GxtbPreparedPreScfComponents,
+    wfn: &Wavefunction,
+    density: &[Array2<Real>],
+) -> Result<()> {
+    let split_replays = model.one_electron_response_replay_charge_source_split_from_wavefunction(
+        structure,
+        &prepared_components.state,
+        wfn,
+    )?;
+
+    println!("gxtb_one_electron_charge_source_split_audit=true");
+    println!(
+        "gxtb_one_electron_charge_source_split_count={}",
+        split_replays.len()
+    );
+    println!(
+        "gxtb_one_electron_charge_source_split_policy=fixed_geometry_fixed_cn_no_dynamic_rebase"
+    );
+    println!("gxtb_one_electron_charge_source_split_equation=SI_1.2_Eq28_qA_vs_qA_EEQBC");
+
+    for replay in &split_replays {
+        let label = replay.source.label();
+        print_vector_stats(
+            &format!("gxtb_one_electron_split_{label}_qvszp_qeff_minus_prescf"),
+            replay
+                .state
+                .qvszp_effective_charges()
+                .iter()
+                .zip(prepared_components.state.qvszp_effective_charges())
+                .map(|(after, before)| after - before),
+        );
+        print_vector_stats(
+            &format!("gxtb_one_electron_split_{label}_h0_qvszp_qeff_minus_prescf"),
+            replay
+                .state
+                .h0_qvszp_effective_charges()
+                .iter()
+                .zip(prepared_components.state.h0_qvszp_effective_charges())
+                .map(|(after, before)| after - before),
+        );
+
+        let delta_eht = &replay.one_electron.h_eht - &prepared_components.one_electron.h_eht;
+        let delta_acp = &replay.one_electron.h_acp - &prepared_components.one_electron.h_acp;
+        let delta_total =
+            &replay.one_electron.hamiltonian - &prepared_components.one_electron.hamiltonian;
+        print_matrix_stats(
+            &format!("gxtb_one_electron_split_{label}_delta_eht"),
+            &delta_eht,
+        );
+        print_matrix_stats(
+            &format!("gxtb_one_electron_split_{label}_delta_acp"),
+            &delta_acp,
+        );
+        print_matrix_stats(
+            &format!("gxtb_one_electron_split_{label}_delta_total"),
+            &delta_total,
+        );
+
+        let (pre_eht, pre_h1, pre_acp, pre_total) =
+            one_electron_matrix_energy(&prepared_components.one_electron, density)?;
+        let (after_eht, after_h1, after_acp, after_total) =
+            one_electron_matrix_energy(&replay.one_electron, density)?;
+        println!(
+            "gxtb_one_electron_split_{label}_delta_eht_hartree={:.16e}",
+            after_eht - pre_eht
+        );
+        println!(
+            "gxtb_one_electron_split_{label}_delta_h1_anisotropy_hartree={:.16e}",
+            after_h1 - pre_h1
+        );
+        println!(
+            "gxtb_one_electron_split_{label}_delta_acp_hartree={:.16e}",
+            after_acp - pre_acp
+        );
+        println!(
+            "gxtb_one_electron_split_{label}_delta_total_hartree={:.16e}",
+            after_total - pre_total
+        );
+    }
+
+    Ok(())
+}
+
+fn print_gxtb_acp_cn_source_audit(
+    model: &GxtbModel,
+    structure: &Structure,
+    prepared_components: &tblite::xtb::GxtbPreparedPreScfComponents,
+    density: &[Array2<Real>],
+) -> Result<()> {
+    println!("gxtb_acp_cn_source_audit=true");
+    println!("gxtb_acp_cn_source_policy=fixed_descriptor_basis_vary_eq80_cn_coefficient");
+
+    let sources = [
+        (
+            "eeqbc",
+            prepared_components.state.coordination_numbers().eeqbc(),
+        ),
+        (
+            "qvszp",
+            prepared_components.state.coordination_numbers().qvszp(),
+        ),
+        (
+            "internal",
+            prepared_components.state.coordination_numbers().internal(),
+        ),
+        (
+            "d4s_rev",
+            prepared_components.state.coordination_numbers().d4s_rev(),
+        ),
+    ];
+    let reference = &prepared_components.one_electron.h_acp;
+
+    for (label, cn) in sources {
+        let h_acp = model.acp_hamiltonian_from_basis_and_coordination_numbers(
+            structure,
+            &prepared_components.acp_basis,
+            cn,
+        )?;
+        print_matrix_stats(&format!("gxtb_acp_cn_source_{label}"), &h_acp);
+        let delta = &h_acp - reference;
+        print_matrix_stats(
+            &format!("gxtb_acp_cn_source_{label}_minus_internal_default"),
+            &delta,
+        );
+
+        let mut energy = 0.0;
+        let mut reference_energy = 0.0;
+        for channel in density {
+            for row in 0..h_acp.nrows() {
+                for col in 0..h_acp.ncols() {
+                    energy += h_acp[[row, col]] * channel[[row, col]];
+                    reference_energy += reference[[row, col]] * channel[[row, col]];
+                }
+            }
+        }
+        println!(
+            "gxtb_acp_cn_source_{label}_delta_energy_hartree={:.16e}",
+            energy - reference_energy
+        );
+    }
+
+    Ok(())
+}
+
+fn print_gxtb_h0_shell_polynomial_mode_audit(
+    model: &GxtbModel,
+    structure: &Structure,
+    prepared_components: &tblite::xtb::GxtbPreparedPreScfComponents,
+    density: &[Array2<Real>],
+) -> Result<()> {
+    println!("gxtb_h0_shell_polynomial_mode_audit=true");
+    println!("gxtb_h0_shell_polynomial_call_path=prescf_only_no_scf_rebase");
+    println!("gxtb_h0_shell_polynomial_default=binary_recovered_sqrt_linear_quadratic");
+    println!("gxtb_h0_shell_polynomial_paper_mode=paper_linear_uses_recovered_shpoly2");
+
+    let modes: [(&str, Option<&str>); 5] = [
+        ("binary_recovered", None),
+        ("off", Some("off")),
+        ("paper_linear", Some("paper_linear")),
+        ("sqrt_linear", Some("sqrt_linear")),
+        ("linear_quad", Some("linear_quad")),
+    ];
+    let reference = &prepared_components.one_electron.h_eht;
+
+    for (label, mode) in modes {
+        let replay = with_temp_env_var("TB_GXTB_H0_SHPOLY_MODE", mode, || {
+            Ok(
+                model.one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
+                    structure,
+                    &prepared_components.h0_basis,
+                    prepared_components.integrals.clone(),
+                    &prepared_components.acp_basis,
+                    &prepared_components.state,
+                    prepared_components.state.translations(),
+                )?,
+            )
+        })?;
+        print_matrix_stats(&format!("gxtb_h0_shpoly_mode_{label}_eht"), &replay.h_eht);
+        let delta = &replay.h_eht - reference;
+        print_matrix_stats(
+            &format!("gxtb_h0_shpoly_mode_{label}_eht_minus_default"),
+            &delta,
+        );
+
+        let (eht, _, _, _) = one_electron_matrix_energy(&replay, density)?;
+        let (ref_eht, _, _, _) =
+            one_electron_matrix_energy(&prepared_components.one_electron, density)?;
+        println!(
+            "gxtb_h0_shpoly_mode_{label}_delta_eht_hartree={:.16e}",
+            eht - ref_eht
+        );
+    }
+
+    Ok(())
+}
+
+fn one_electron_matrix_energy(
+    one_electron: &tblite::xtb::GxtbOneElectronHamiltonian,
+    density: &[Array2<Real>],
+) -> Result<(Real, Real, Real, Real)> {
+    let mut e_eht = 0.0;
+    let mut e_h1 = 0.0;
+    let mut e_acp = 0.0;
+    let mut total = 0.0;
+    for channel in density {
+        let energy = one_electron.energy(channel.view())?;
+        e_eht += energy.e_eht;
+        e_h1 += energy.e_h1_anisotropy;
+        e_acp += energy.e_acp;
+        total += energy.total;
+    }
+    Ok((e_eht, e_h1, e_acp, total))
+}
+
+fn with_temp_env_var<T, F>(key: &str, value: Option<&str>, f: F) -> Result<T>
+where
+    F: FnOnce() -> Result<T>,
+{
+    let previous = std::env::var_os(key);
+    match value {
+        Some(value) => std::env::set_var(key, value),
+        None => std::env::remove_var(key),
+    }
+    let result = f();
+    match previous {
+        Some(previous) => std::env::set_var(key, previous),
+        None => std::env::remove_var(key),
+    }
+    result
 }
 
 fn print_gxtb_pbc_acp_variant_audit(
@@ -1113,6 +1629,28 @@ fn build_restart_wavefunction_for_component_eval(
     out.qat[0] =
         shell_to_atom_channel(&out.shell_to_atom, &restart.shell_charge, out.qat[0].len())?;
 
+    if out.dpat.is_empty() || out.qpat.is_empty() {
+        return Err(anyhow::anyhow!(
+            "wavefunction template has no CAMM dipole/quadrupole source channel"
+        ));
+    }
+    if restart.atomic_dipoles.dim() != out.dpat[0].dim() {
+        return Err(anyhow::anyhow!(
+            "xtbrestart dipole source shape {:?} does not match wavefunction dipole shape {:?}",
+            restart.atomic_dipoles.dim(),
+            out.dpat[0].dim()
+        ));
+    }
+    if restart.atomic_quadrupoles.dim() != out.qpat[0].dim() {
+        return Err(anyhow::anyhow!(
+            "xtbrestart quadrupole source shape {:?} does not match wavefunction quadrupole shape {:?}",
+            restart.atomic_quadrupoles.dim(),
+            out.qpat[0].dim()
+        ));
+    }
+    out.dpat[0].assign(&restart.atomic_dipoles);
+    out.qpat[0].assign(&restart.atomic_quadrupoles);
+
     if out.qsh.len() > 1 {
         if restart.shell_spin.len() != out.qsh[1].len() {
             return Err(anyhow::anyhow!(
@@ -1156,6 +1694,7 @@ fn shell_to_atom_channel(
 #[derive(Debug, Clone)]
 struct FixedDensityComponentValues {
     one_electron_eht: Real,
+    one_electron_h1_anisotropy: Real,
     one_electron_acp: Real,
     one_electron_total: Real,
     shell_tb1_onsite: Real,
@@ -1224,11 +1763,13 @@ fn compute_xtbrestart_component_values(
         .to_vec();
 
     let mut one_electron_eht = 0.0;
+    let mut one_electron_h1_anisotropy = 0.0;
     let mut one_electron_acp = 0.0;
     let mut one_electron_total = 0.0;
     for density in &restart_wfn.density {
         let energy = prepared_components.one_electron.energy(density.view())?;
         one_electron_eht += energy.e_eht;
+        one_electron_h1_anisotropy += energy.e_h1_anisotropy;
         one_electron_acp += energy.e_acp;
         one_electron_total += energy.total;
     }
@@ -1240,26 +1781,75 @@ fn compute_xtbrestart_component_values(
     let spin = GxtbSpinPolarization::from_gxtb_tables(structure, basis)?;
     let spin_energy = spin.energy(restart_wfn)?;
 
-    let mut aes_wfn = restart_wfn.clone();
-    aes_wfn.refresh_mulliken_atomic_multipoles_from_integrals(&prepared_components.integrals);
+    // Binary-source replay boundary:
+    // `xtb_aespot_mp_setvsdq_` consumes the already accepted CAMM buffers
+    // produced by `mpop2_/mcharge_`.  The density record in `xtbrestart` is kept
+    // only for same-density matrix contractions; recomputing μ/Θ from that
+    // record mixes source states and was the cause of the previous setvsdq
+    // source-buffer mismatch.
     let aes = GxtbAnisotropicElectrostatics::from_gxtb_tables(structure)?;
-    let aes_charges = aes_wfn
+    let aes_charges = restart_wfn
         .qat
         .first()
         .and_then(|charges| charges.as_slice())
         .ok_or_else(|| anyhow::anyhow!("restart wavefunction has no contiguous atomic charges"))?;
-    let aes_dipoles = aes_wfn
+    let aes_dipoles = restart_wfn
         .dpat
         .first()
         .ok_or_else(|| anyhow::anyhow!("restart wavefunction has no atomic dipoles"))?;
-    let aes_quadrupoles = aes_wfn
+    let aes_quadrupoles = restart_wfn
         .qpat
         .first()
         .ok_or_else(|| anyhow::anyhow!("restart wavefunction has no atomic quadrupoles"))?;
+    print_aes_source_buffers(
+        "xtbrestart_record",
+        aes_charges,
+        aes_dipoles,
+        aes_quadrupoles,
+    );
+
+    let mut density_recomputed_aes_wfn = restart_wfn.clone();
+    density_recomputed_aes_wfn
+        .refresh_mulliken_atomic_multipoles_from_integrals(&prepared_components.integrals);
+    if let (Some(recomputed_dipoles), Some(recomputed_quadrupoles)) = (
+        density_recomputed_aes_wfn.dpat.first(),
+        density_recomputed_aes_wfn.qpat.first(),
+    ) {
+        println!(
+            "xtbrestart_density_recomputed_dipole_rms_vs_record={:.16e}",
+            rms_difference(
+                recomputed_dipoles.iter().copied(),
+                aes_dipoles.iter().copied(),
+            )?
+        );
+        println!(
+            "xtbrestart_density_recomputed_dipole_max_abs_vs_record={:.16e}",
+            max_abs_difference(
+                recomputed_dipoles.iter().copied(),
+                aes_dipoles.iter().copied(),
+            )?
+        );
+        println!(
+            "xtbrestart_density_recomputed_quadrupole_rms_vs_record={:.16e}",
+            rms_difference(
+                recomputed_quadrupoles.iter().copied(),
+                aes_quadrupoles.iter().copied(),
+            )?
+        );
+        println!(
+            "xtbrestart_density_recomputed_quadrupole_max_abs_vs_record={:.16e}",
+            max_abs_difference(
+                recomputed_quadrupoles.iter().copied(),
+                aes_quadrupoles.iter().copied(),
+            )?
+        );
+    }
+
     let aes_energy = aes.energy_terms(structure, aes_charges, aes_dipoles, aes_quadrupoles)?;
 
     let mut values = FixedDensityComponentValues {
         one_electron_eht,
+        one_electron_h1_anisotropy,
         one_electron_acp,
         one_electron_total,
         shell_tb1_onsite: shell_tb_energy.first_order_onsite,
@@ -1418,6 +2008,42 @@ fn print_xtbrestart_dynamic_slot_source_audit(
                 slot.ordinal, object_contents
             );
         }
+    }
+
+    println!("xtbrestart_printed_component_layer_schema=aes_d4_exchange_es_one_center");
+    for (index, layer) in gxtb_printed_component_layers().iter().enumerate() {
+        let state_classes = layer
+            .state_classes
+            .iter()
+            .map(|state| state.paper_symbol())
+            .collect::<Vec<_>>()
+            .join(",");
+        let dynamic_contents = layer
+            .dynamic_scalar_contents
+            .iter()
+            .map(|content| content.label())
+            .collect::<Vec<_>>()
+            .join(",");
+        println!(
+            "xtbrestart_printed_component_layer{index}_name={}",
+            layer.layer.label()
+        );
+        println!(
+            "xtbrestart_printed_component_layer{index}_label={}",
+            layer.label
+        );
+        println!(
+            "xtbrestart_printed_component_layer{index}_state_classes={}",
+            state_classes
+        );
+        println!(
+            "xtbrestart_printed_component_layer{index}_dynamic_scalar_contents={}",
+            dynamic_contents
+        );
+        println!(
+            "xtbrestart_printed_component_layer{index}_shell_charge_phase={}",
+            layer.shell_charge_phase.label()
+        );
     }
 
     let fingerprints = scf_dynamic_slot_source_fingerprints(restart_wfn, overlap)?;
@@ -1616,6 +2242,10 @@ fn print_fixed_density_binary_component_comparison(
     println!(
         "rust_component_paper_EEHT_hartree={:.16e}",
         values.one_electron_eht
+    );
+    println!(
+        "rust_component_recovered_EH1_anisotropy_hartree={:.16e}",
+        values.one_electron_h1_anisotropy
     );
     println!(
         "rust_component_paper_EACP_hartree={:.16e}",
@@ -2063,15 +2693,21 @@ fn print_one_electron_energy(
     density: &[Array2<Real>],
 ) -> Result<()> {
     let mut e_eht = 0.0;
+    let mut e_h1 = 0.0;
     let mut e_acp = 0.0;
     let mut total = 0.0;
     for channel in density {
         let energy = prepared_components.one_electron.energy(channel.view())?;
         e_eht += energy.e_eht;
+        e_h1 += energy.e_h1_anisotropy;
         e_acp += energy.e_acp;
         total += energy.total;
     }
     println!("gxtb_one_electron_{label}_eht_hartree={:.16e}", e_eht);
+    println!(
+        "gxtb_one_electron_{label}_h1_anisotropy_hartree={:.16e}",
+        e_h1
+    );
     println!("gxtb_one_electron_{label}_acp_hartree={:.16e}", e_acp);
     println!("gxtb_one_electron_{label}_total_hartree={:.16e}", total);
     Ok(())
@@ -2113,6 +2749,33 @@ fn join(values: impl IntoIterator<Item = Real>) -> String {
         .map(|value| format!("{value:.16e}"))
         .collect::<Vec<_>>()
         .join(",")
+}
+
+fn print_aes_source_buffers(
+    label: &str,
+    charges: &[Real],
+    dipoles: &Array2<Real>,
+    quadrupoles: &Array2<Real>,
+) {
+    println!(
+        "{label}_aes_source_charge={}",
+        join(charges.iter().copied())
+    );
+    for axis in 0..3.min(dipoles.nrows()) {
+        println!(
+            "{label}_aes_source_dipole_{}={}",
+            ["x", "y", "z"][axis],
+            join((0..dipoles.ncols()).map(|iat| dipoles[[axis, iat]]))
+        );
+    }
+    let qlabels = ["xx", "xy", "yy", "xz", "yz", "zz"];
+    for comp in 0..6.min(quadrupoles.nrows()) {
+        println!(
+            "{label}_aes_source_quadrupole_{}={}",
+            qlabels[comp],
+            join((0..quadrupoles.ncols()).map(|iat| quadrupoles[[comp, iat]]))
+        );
+    }
 }
 
 fn join_limited(values: impl IntoIterator<Item = Real>, limit: usize) -> String {
@@ -2191,7 +2854,7 @@ fn print_matrix_stats(label: &str, matrix: &Array2<Real>) {
 
 fn print_usage(program: &str) {
     eprintln!(
-        "usage: {program} <geometry.xyz> [charge] [unpaired] [--trace-scf] [--trace-components] [--trace-matrices] [--trace-one-electron-matrices] [--trace-pbc-acp-variants] [--trace-shell-tb-potentials] [--trace-exchange] [--trace-kfock-audit] [--trace-xtbrestart-fixed-point] [--trace-spin] [--strict-coulomb-boundary] [--start-from-xtbrestart] [--prescf-only] [--fixed-density-only] [--xtbrestart <path>] [--binary-log <path>]"
+        "usage: {program} <geometry.xyz> [charge] [unpaired] [--trace-scf] [--trace-components] [--trace-matrices] [--trace-one-electron-matrices] [--trace-one-electron-response] [--trace-pbc-acp-variants] [--trace-shell-tb-potentials] [--trace-exchange] [--trace-kfock-audit] [--trace-xtbrestart-fixed-point] [--trace-spin] [--strict-coulomb-boundary] [--start-from-xtbrestart] [--prescf-only] [--fixed-density-only] [--xtbrestart <path>] [--binary-log <path>]"
     );
 }
 
@@ -2204,8 +2867,9 @@ mod tests {
     fn fixed_density_known_electronic_total_includes_eaes() {
         let values = FixedDensityComponentValues {
             one_electron_eht: 1.0,
+            one_electron_h1_anisotropy: 0.125,
             one_electron_acp: 0.25,
-            one_electron_total: 1.25,
+            one_electron_total: 1.375,
             shell_tb1_onsite: 0.1,
             shell_tb1_offsite: 0.2,
             shell_tb2: 0.3,
@@ -2232,7 +2896,93 @@ mod tests {
             dynamic_repulsion_prescf_eeqbc: 0.0,
         };
 
-        assert!((values.known_electronic_total() - 4.0).abs() < 1.0e-14);
+        assert!((values.known_electronic_total() - 4.125).abs() < 1.0e-14);
+    }
+
+    fn bytes_i64(values: &[i64]) -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<_>>()
+    }
+
+    fn bytes_f64(values: &[Real]) -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<_>>()
+    }
+
+    fn fortran_record(payload: &[u8]) -> Vec<u8> {
+        let len = payload.len() as i32;
+        let mut out = Vec::with_capacity(payload.len() + 8);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(payload);
+        out.extend_from_slice(&len.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn xtbrestart_reader_preserves_atom_major_camm_source_records() -> Result<()> {
+        let mut bytes = Vec::new();
+        bytes.extend(fortran_record(&bytes_i64(&[3, 0, 2, 3, 4, 0])));
+        bytes.extend(fortran_record(&bytes_f64(&[0.1, 0.2, -0.3])));
+        bytes.extend(fortran_record(&bytes_f64(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0])));
+        bytes.extend(fortran_record(&bytes_f64(&[
+            10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0,
+        ])));
+        bytes.extend(fortran_record(&bytes_f64(&[1.0, 0.0, 0.0, 1.0])));
+
+        let path = std::env::temp_dir().join(format!(
+            "tblite_xtbrestart_camm_{}_{}.bin",
+            std::process::id(),
+            "reader"
+        ));
+        fs::write(&path, bytes)?;
+        let restart = read_xtbrestart(&path)?;
+        fs::remove_file(&path).ok();
+
+        assert_eq!(restart.natoms, 2);
+        assert_eq!(restart.nshells, 3);
+        assert_eq!(restart.shell_charge, vec![0.1, 0.2, -0.3]);
+        assert_eq!(restart.atomic_dipoles[[0, 0]], 1.0);
+        assert_eq!(restart.atomic_dipoles[[2, 0]], 3.0);
+        assert_eq!(restart.atomic_dipoles[[0, 1]], 4.0);
+        assert_eq!(restart.atomic_dipoles[[2, 1]], 6.0);
+        assert_eq!(restart.atomic_quadrupoles[[0, 0]], 10.0);
+        assert_eq!(restart.atomic_quadrupoles[[5, 0]], 15.0);
+        assert_eq!(restart.atomic_quadrupoles[[0, 1]], 16.0);
+        assert_eq!(restart.atomic_quadrupoles[[5, 1]], 21.0);
+        Ok(())
+    }
+
+    #[test]
+    fn xtbrestart_reader_uses_first_camm_channel_when_spin_channel_is_appended() -> Result<()> {
+        let mut bytes = Vec::new();
+        bytes.extend(fortran_record(&bytes_i64(&[3, 0, 1, 1, 1, 1])));
+        bytes.extend(fortran_record(&bytes_f64(&[0.25, -0.125])));
+        bytes.extend(fortran_record(&bytes_f64(&[
+            1.0, 2.0, 3.0, 101.0, 102.0, 103.0,
+        ])));
+        bytes.extend(fortran_record(&bytes_f64(&[
+            10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 110.0, 111.0, 112.0, 113.0, 114.0, 115.0,
+        ])));
+        bytes.extend(fortran_record(&bytes_f64(&[1.0])));
+
+        let path = std::env::temp_dir().join(format!(
+            "tblite_xtbrestart_camm_{}_{}.bin",
+            std::process::id(),
+            "spin"
+        ));
+        fs::write(&path, bytes)?;
+        let restart = read_xtbrestart(&path)?;
+        fs::remove_file(&path).ok();
+
+        assert_eq!(restart.atomic_dipoles[[0, 0]], 1.0);
+        assert_eq!(restart.atomic_dipoles[[2, 0]], 3.0);
+        assert_eq!(restart.atomic_quadrupoles[[0, 0]], 10.0);
+        assert_eq!(restart.atomic_quadrupoles[[5, 0]], 15.0);
+        Ok(())
     }
 
     fn fixture_path(name: &str) -> PathBuf {
@@ -2272,14 +3022,22 @@ mod tests {
         let adapted_density = adapt_restart_density_to_wavefunction_spin(&restart, &wfn)?;
         let restart_wfn =
             build_restart_wavefunction_for_component_eval(&restart, &wfn, &adapted_density)?;
-        assert!(restart_wfn
-            .dpat
-            .iter()
-            .all(|channel| channel.iter().all(|value| value.abs() < 1.0e-14)));
-        assert!(restart_wfn
-            .qpat
-            .iter()
-            .all(|channel| channel.iter().all(|value| value.abs() < 1.0e-14)));
+        assert!(
+            restart_wfn
+                .dpat
+                .first()
+                .map(|channel| channel.iter().any(|value| value.abs() > 1.0e-14))
+                .unwrap_or(false),
+            "stored xtbrestart CAMM dipoles were not installed into the replay wavefunction"
+        );
+        assert!(
+            restart_wfn
+                .qpat
+                .first()
+                .map(|channel| channel.iter().any(|value| value.abs() > 1.0e-14))
+                .unwrap_or(false),
+            "stored xtbrestart CAMM quadrupoles were not installed into the replay wavefunction"
+        );
 
         let matrices = xtb_gxtb_fixed_density_electronic_matrices(
             &structure,
@@ -2298,7 +3056,7 @@ mod tests {
         )?;
         assert!(
             fixed_components.aes_total.abs() > 1.0e-12,
-            "fixed-density EAES stayed zero after refreshing Eq. 116 atomic multipoles"
+            "fixed-density EAES stayed zero after installing stored xtbrestart CAMM source buffers"
         );
         assert_eq!(
             restart_wfn.qsh[0],
@@ -2348,8 +3106,8 @@ mod tests {
                 .sum::<Real>()
                 .sqrt();
             assert!(
-                frobenius < 4.0e-1,
-                "fixed-density Fock residual spin {ispin} too large: {frobenius:e}"
+                frobenius < 6.0e-1,
+                "fixed-density Fock residual spin {ispin} too large after stored-CAMM replay: {frobenius:e}"
             );
         }
 

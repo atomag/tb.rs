@@ -116,7 +116,13 @@ fn test_d4srev_constructor_pins_a2_and_allows_zero_scaled_atm() {
 #[test]
 fn test_gxtb_d4srev_constructor_uses_decompiled_global_parameters() {
     let mol = new_structure(&["H", "O"], &[[0.0, 0.0, 0.0], [1.8, 0.0, 0.0]]);
-    let d4srev = D4Dispersion::from_gxtb(&mol);
+    let d4srev = D4Dispersion::new_d4srev_dispersion(
+        &mol,
+        GXTB_D4SREV_S6,
+        GXTB_D4SREV_S8,
+        GXTB_D4SREV_A1,
+        GXTB_D4SREV_S9,
+    );
 
     assert_eq!(d4srev.params().s6, GXTB_D4SREV_S6);
     assert_eq!(d4srev.params().s8, GXTB_D4SREV_S8);

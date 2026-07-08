@@ -70,6 +70,10 @@ fn run() -> Result<()> {
         &prepared.one_electron.h_eht,
     )?;
     write_matrix(
+        &out_dir.join("rust_h_h1_anisotropy_default.txt"),
+        &prepared.one_electron.h_h1_anisotropy,
+    )?;
+    write_matrix(
         &out_dir.join("rust_h_acp_default.txt"),
         &prepared.one_electron.h_acp,
     )?;
@@ -106,7 +110,8 @@ fn run() -> Result<()> {
             translations,
             contraction,
         )?;
-        let h_total = &prepared.one_electron.h_eht + &h_acp;
+        let h_total =
+            &(&prepared.one_electron.h_eht + &prepared.one_electron.h_h1_anisotropy) + &h_acp;
         write_matrix(&out_dir.join(format!("rust_h_acp_{label}.txt")), &h_acp)?;
         write_matrix(&out_dir.join(format!("rust_h_total_{label}.txt")), &h_total)?;
     }

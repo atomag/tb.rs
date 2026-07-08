@@ -1,4 +1,4 @@
-use dftd4::model::{dzeta_tanh, zeta_tanh, GxtbD4SRevModel};
+use dftd4::model::{dzeta_tanh, zeta_tanh, D4Model, D4QMod, GxtbD4SRevModel};
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 
@@ -83,4 +83,38 @@ fn gxtb_d4srev_model_uses_extracted_h_o_reference_tables() {
     assert_close(model.wf[0][1], 4.395535714, 1.0e-12);
     assert_close(model.wf[1][0], 4.395535714, 1.0e-12);
     assert_close(model.wf[1][1], 6.0, 1.0e-14);
+}
+
+#[test]
+fn standard_d4_gxtb_qmod_uses_gxtb_tanh_reference_family() {
+    let structure = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen],
+        vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.8, 0.0, 0.0)],
+    )
+    .unwrap();
+
+    let standard = D4Model::new(&structure, Some(D4QMod::Gxtb));
+    let reference = GxtbD4SRevModel::new(&structure);
+
+    // Both recovered routes are backed by the same closed-binary
+    // set_refq_gxtb/set_refalpha_gxtb tables.  The standard model is the
+    // standalone executable's ncoup=1 route; the D4SRev model keeps the
+    // pair-coupled reference-weight surface for equation-level audits.
+    assert_eq!(standard.unique_vec, reference.unique_vec);
+    for species in 0..standard.unique_vec.len() {
+        for iref in 0..standard.ref_count[species] {
+            assert_close(
+                standard.q[iref][species],
+                reference.q[iref][species],
+                1.0e-15,
+            );
+            for iw in 0..23 {
+                assert_close(
+                    standard.aiw[iw][iref][species],
+                    reference.aiw[iw][iref][species],
+                    1.0e-12,
+                );
+            }
+        }
+    }
 }

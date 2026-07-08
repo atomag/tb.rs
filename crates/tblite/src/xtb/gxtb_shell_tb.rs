@@ -3,10 +3,13 @@
 //! The g-xTB SI Sec. 1.9 defines shell Mulliken populations, first-order
 //! shell IPEA shifts, and the second-order shell interaction.  SI Secs. 1.13
 //! and 1.14 add the third-order two-body shell term and fourth-order onsite
-//! atom term.  The closed x86_64 `tblite_xtb_gxtb::add_coulomb` slice supplies
-//! the same TB1/TB2/TB3/TB4 tables and binary literals used here.  Production
-//! Fock assembly still flows through the existing atom/shell potential
-//! infrastructure.
+//! atom term.  Recovery note (2026-07-07): the paper Fock expression for
+//! TB3 contains both shell- and atom-resolved potentials (SI Eqs. 136-138).
+//! Under the Rust partial-charge convention, binary comparison rejects the
+//! literal same-sign shell insertion and selects a sign-corrected shell channel
+//! (`TB_GXTB_TB3_SHELL_FOCK_SCALE=-1`).  H2S/SO2/SF6 then collapse the
+//! second-row/hypervalent loop divergence while scalar binary fixtures remain
+//! component ledgers rather than live-loop Fock contracts.
 
 use crate::basis::BasisSet;
 use crate::coulomb::charge::ChargeCoulomb;
@@ -89,6 +92,74 @@ pub const GXTB_TB3_CONSTRUCTOR_RANGE: Real = 2.3;
 /// positive stabilizer Γ^(4), not the per-element TB3 Hubbard derivative table.
 pub const GXTB_TB4_GLOBAL_SECOND_DERIVATIVE: Real = 0.036;
 
+/// Runtime audit switch for the third-order shell part of SI Eq. 136.
+///
+/// Binary/Rust loop comparison on H2S/SO2/SF6 rejects the literal
+/// same-sign SI insertion (`+1`) and promotes the Rust charge-convention
+/// corrected shell insertion (`-1`) as the live default.  The env var remains
+/// an audit hook for replaying atom-only (`0`) or literal-paper (`+1`) modes.
+pub const GXTB_TB3_SHELL_FOCK_SCALE_ENV: &str = "TB_GXTB_TB3_SHELL_FOCK_SCALE";
+
+/// Runtime switch for the fourth-order stabilizer ownership.
+///
+/// `binary-shell` replays the closed-binary `fourthorder_get_potential` shell
+/// writer.  `paper-atom` follows SI Eq. 143 and is the candidate live-loop
+/// stabilizer for hypervalent charge response.
+pub const GXTB_TB4_MODE_ENV: &str = "TB_GXTB_TB4_MODE";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbFourthOrderRuntimeMode {
+    BinaryShellResolved,
+    PaperAtomResolved,
+}
+
+fn gxtb_tb3_shell_fock_scale_from_env() -> Result<Real> {
+    match std::env::var(GXTB_TB3_SHELL_FOCK_SCALE_ENV) {
+        Ok(value) => value.parse::<Real>().map_err(|err| {
+            Error::InvalidInput(format!(
+                "invalid {GXTB_TB3_SHELL_FOCK_SCALE_ENV} value '{value}': {err}"
+            ))
+        }),
+        Err(std::env::VarError::NotPresent) => Ok(-1.0),
+        Err(err) => Err(Error::InvalidInput(format!(
+            "invalid {GXTB_TB3_SHELL_FOCK_SCALE_ENV}: {err}"
+        ))),
+    }
+}
+
+fn gxtb_tb4_runtime_mode_from_env() -> Result<GxtbFourthOrderRuntimeMode> {
+    match std::env::var(GXTB_TB4_MODE_ENV) {
+        Ok(value) => match value.as_str() {
+            "binary" | "binary-shell" | "shell" => {
+                Ok(GxtbFourthOrderRuntimeMode::BinaryShellResolved)
+            }
+            "paper" | "paper-atom" | "atom" => Ok(GxtbFourthOrderRuntimeMode::PaperAtomResolved),
+            _ => Err(Error::InvalidInput(format!(
+                "invalid {GXTB_TB4_MODE_ENV} value '{value}'; expected binary-shell or paper-atom"
+            ))),
+        },
+        Err(std::env::VarError::NotPresent) => Ok(GxtbFourthOrderRuntimeMode::BinaryShellResolved),
+        Err(err) => Err(Error::InvalidInput(format!(
+            "invalid {GXTB_TB4_MODE_ENV}: {err}"
+        ))),
+    }
+}
+
+/// Selects the g-xTB first-order charge-discontinuity gate semantics.
+///
+/// The SI Eq. 83b form uses the full symmetric error-function gate.  The
+/// closed-binary cycle-input scalar source, however, applies the same literals
+/// through a generic half-weighted symmetric gate.  Keeping the distinction
+/// explicit avoids mixing paper-owned live SCF response with closed-binary seed
+/// replay fixtures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbTb1DiscontinuityMode {
+    /// SI Eq. 83b full gate: `1 + k_dis * (erf_- + erf_+)`.
+    PaperFull,
+    /// Closed-binary seed/component gate: `1 + 0.5*k_dis*(erf_- + erf_+)`.
+    BinaryHalf,
+}
+
 /// Selects the g-xTB second-order shell Coulomb kernel semantics.
 ///
 /// The paper-aligned mode follows the SI screened shell interaction.  The
@@ -103,6 +174,49 @@ pub enum GxtbTb2KernelMode {
     /// Closed-binary component mode: effective Coulomb with no additional
     /// `hubbard_screening` term in the `charge` potential builder.
     BinaryEffectiveCoulomb,
+}
+
+/// Optional audit override for the live g-xTB second-order shell kernel.
+///
+/// Accepted values are `paper`, `paper-screened`, `screened`, `binary`,
+/// `binary-effective`, and `effective`.  The default is intentionally
+/// structure-dependent: finite molecules follow the SI screened kernel, while
+/// periodic systems keep the closed-binary effective-Coulomb replay recovered
+/// from the Fe3O4/PBC component dump.
+pub const GXTB_TB2_KERNEL_ENV: &str = "TB_GXTB_TB2_KERNEL";
+
+impl GxtbTb2KernelMode {
+    fn from_env_value(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "paper" | "paper-screened" | "paper_screened" | "screened" => Some(Self::PaperScreened),
+            "binary" | "binary-effective" | "binary_effective" | "effective" => {
+                Some(Self::BinaryEffectiveCoulomb)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn structure_default_gxtb_tb2_kernel_mode(structure: &Structure) -> GxtbTb2KernelMode {
+    if structure.periodic == PeriodicBoundary::None {
+        GxtbTb2KernelMode::PaperScreened
+    } else {
+        GxtbTb2KernelMode::BinaryEffectiveCoulomb
+    }
+}
+
+fn default_gxtb_tb2_kernel_mode(structure: &Structure) -> Result<GxtbTb2KernelMode> {
+    if let Ok(value) = std::env::var(GXTB_TB2_KERNEL_ENV) {
+        if let Some(mode) = GxtbTb2KernelMode::from_env_value(&value) {
+            return Ok(mode);
+        }
+
+        return Err(Error::InvalidInput(format!(
+            "invalid {GXTB_TB2_KERNEL_ENV} value '{value}'; expected paper, paper-screened, screened, binary, binary-effective, or effective"
+        )));
+    }
+
+    Ok(structure_default_gxtb_tb2_kernel_mode(structure))
 }
 
 /// Selects third-order g-xTB Fock semantics.
@@ -396,8 +510,9 @@ pub fn gxtb_one_center_local_shell_scalar_residual_shell(
 ///
 /// This is the first SCF-facing layer above the table-backed TB models: TB1
 /// contributes SI Eqs. 83/86/89 scalar atom/shell potentials, TB2 reuses the
-/// existing shell Coulomb cache with the closed-binary effective Coulomb mode,
-/// TB3 adds the SI Eq. 138 atom potential at the recovered binary source
+/// existing shell Coulomb cache with the SI screened kernel for finite molecules
+/// and the recovered binary-effective kernel for periodic replay, TB3 adds the
+/// SI Eq. 138 atom potential at the recovered binary source
 /// boundary, and TB4 adds the shell-resolved onsite potential.
 pub struct GxtbShellTbRuntime {
     first_order: GxtbFirstOrderShellTb,
@@ -428,12 +543,13 @@ impl GxtbShellTbRuntime {
         coordination_numbers: &[Real],
         translations: ArrayView2<'_, Real>,
     ) -> Result<Self> {
+        let tb2_kernel_mode = default_gxtb_tb2_kernel_mode(structure)?;
         Self::from_gxtb_tables_with_translations_and_tb2_kernel_mode(
             structure,
             basis,
             coordination_numbers,
             translations,
-            GxtbTb2KernelMode::BinaryEffectiveCoulomb,
+            tb2_kernel_mode,
         )
     }
 
@@ -444,8 +560,30 @@ impl GxtbShellTbRuntime {
         translations: ArrayView2<'_, Real>,
         tb2_kernel_mode: GxtbTb2KernelMode,
     ) -> Result<Self> {
-        let first_order =
-            GxtbFirstOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
+        Self::from_gxtb_tables_with_translations_and_modes(
+            structure,
+            basis,
+            coordination_numbers,
+            translations,
+            GxtbTb1DiscontinuityMode::PaperFull,
+            tb2_kernel_mode,
+        )
+    }
+
+    pub fn from_gxtb_tables_with_translations_and_modes(
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        translations: ArrayView2<'_, Real>,
+        tb1_discontinuity_mode: GxtbTb1DiscontinuityMode,
+        tb2_kernel_mode: GxtbTb2KernelMode,
+    ) -> Result<Self> {
+        let first_order = GxtbFirstOrderShellTb::from_gxtb_tables_with_discontinuity_mode(
+            structure,
+            basis,
+            coordination_numbers,
+            tb1_discontinuity_mode,
+        )?;
         let second_order = GxtbSecondOrderShellTb::from_gxtb_tables_with_kernel_mode(
             structure,
             basis,
@@ -576,27 +714,38 @@ impl GxtbShellTbRuntime {
 
         self.second_order_cache
             .accumulate_potential_into(qsh, potential.vsh.column_mut(0))?;
+        let tb3_shell_scale = gxtb_tb3_shell_fock_scale_from_env()?;
+        let mut tb3_atom = Array1::zeros(qat.len());
         let mut tb3_shell = Array1::zeros(basis.nsh);
         self.third_order.accumulate_potential_into(
             basis,
             qat.view(),
             qsh.view(),
-            potential.vat.column_mut(0),
+            tb3_atom.view_mut(),
             tb3_shell.view_mut(),
         )?;
-        self.fourth_order
-            .accumulate_binary_shell_resolved_potential_into(
-                basis,
-                qsh.view(),
-                potential.vsh.column_mut(0),
-            )?;
-        let local_residual = GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
-            structure,
-            basis,
-            qat.view(),
-            qsh.view(),
-        )?;
-        local_residual.accumulate_into(potential)?;
+        for iat in 0..tb3_atom.len().min(potential.vat.nrows()) {
+            potential.vat[[iat, 0]] += tb3_atom[iat];
+        }
+        if tb3_shell_scale != 0.0 {
+            for ish in 0..tb3_shell.len().min(potential.vsh.nrows()) {
+                potential.vsh[[ish, 0]] += tb3_shell_scale * tb3_shell[ish];
+            }
+        }
+        match gxtb_tb4_runtime_mode_from_env()? {
+            GxtbFourthOrderRuntimeMode::BinaryShellResolved => {
+                self.fourth_order
+                    .accumulate_binary_shell_resolved_potential_into(
+                        basis,
+                        qsh.view(),
+                        potential.vsh.column_mut(0),
+                    )?;
+            }
+            GxtbFourthOrderRuntimeMode::PaperAtomResolved => {
+                self.fourth_order
+                    .accumulate_potential_into(qat.view(), potential.vat.column_mut(0))?;
+            }
+        }
         Ok(())
     }
 
@@ -664,28 +813,38 @@ impl GxtbShellTbRuntime {
             atom_delta.view_mut(),
             shell_delta.view_mut(),
         )?;
-        shell_delta.fill(0.0);
+        let tb3_shell_scale = gxtb_tb3_shell_fock_scale_from_env()?;
+        if tb3_shell_scale == 0.0 {
+            shell_delta.fill(0.0);
+        } else {
+            shell_delta.mapv_inplace(|value| value * tb3_shell_scale);
+        }
         add_component(
-            "tb3_twobody_atom_source",
+            "tb3_twobody_atom_source_with_optional_shell_audit",
             &atom_delta,
             &shell_delta,
             potential,
         );
 
-        let atom_delta = Array1::zeros(atomic_charges.len());
+        let mut atom_delta = Array1::zeros(atomic_charges.len());
         let mut shell_delta = Array1::zeros(basis.nsh);
-        self.fourth_order
-            .accumulate_binary_shell_resolved_potential_into(
-                basis,
-                shell_charges.view(),
-                shell_delta.view_mut(),
-            )?;
-        add_component(
-            "tb4_onsite_shell_source",
-            &atom_delta,
-            &shell_delta,
-            potential,
-        );
+        let tb4_label = match gxtb_tb4_runtime_mode_from_env()? {
+            GxtbFourthOrderRuntimeMode::BinaryShellResolved => {
+                self.fourth_order
+                    .accumulate_binary_shell_resolved_potential_into(
+                        basis,
+                        shell_charges.view(),
+                        shell_delta.view_mut(),
+                    )?;
+                "tb4_binary_shell_source"
+            }
+            GxtbFourthOrderRuntimeMode::PaperAtomResolved => {
+                self.fourth_order
+                    .accumulate_potential_into(atomic_charges.view(), atom_delta.view_mut())?;
+                "tb4_paper_atom_source"
+            }
+        };
+        add_component(tb4_label, &atom_delta, &shell_delta, potential);
 
         let local_residual = GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
             structure,
@@ -693,11 +852,10 @@ impl GxtbShellTbRuntime {
             atomic_charges.view(),
             shell_charges.view(),
         )?;
-        add_component(
-            "one_center_local_shell_residual",
+        trace_shell_tb_potential_component(
+            "one_center_local_shell_residual_diagnostic_only",
             &local_residual.atom_potential,
             &local_residual.shell_potential,
-            potential,
         );
 
         Ok(())
@@ -726,9 +884,14 @@ impl GxtbShellTbRuntime {
             .offsite_energy_from_potential(qsh.view(), offsite.view())?;
         let second_order = self.second_order_cache.energy(qsh)?;
         let third_order = self.third_order.energy(basis, qat.view(), qsh.view())?;
-        let fourth_order = self
-            .fourth_order
-            .binary_shell_resolved_energy(basis, qsh.view())?;
+        let fourth_order = match gxtb_tb4_runtime_mode_from_env()? {
+            GxtbFourthOrderRuntimeMode::BinaryShellResolved => self
+                .fourth_order
+                .binary_shell_resolved_energy(basis, qsh.view())?,
+            GxtbFourthOrderRuntimeMode::PaperAtomResolved => {
+                self.fourth_order.energy(qat.view())?
+            }
+        };
         Ok(GxtbShellTbEnergy {
             first_order_onsite,
             first_order_offsite,
@@ -787,7 +950,10 @@ impl GxtbShellTbRuntime {
 
         for iat in 0..structure.natoms {
             let z = structure.elements[iat].atomic_number() as usize;
-            let switch = gxtb_tb1_discontinuity_switch(atomic_charges[iat]);
+            let switch = gxtb_tb1_discontinuity_switch_with_mode(
+                self.first_order.discontinuity_mode(),
+                atomic_charges[iat],
+            );
             let start = basis.ish_at[iat];
             for local_shell in 0..basis.nsh_at[iat] {
                 let ish = start + local_shell;
@@ -1045,6 +1211,7 @@ impl GxtbShellTbRuntime {
 pub struct GxtbFirstOrderShellTb {
     onsite_chemical_potential: Array1<Real>,
     reference_shell_charge: Array1<Real>,
+    discontinuity_mode: GxtbTb1DiscontinuityMode,
 }
 
 impl GxtbFirstOrderShellTb {
@@ -1059,6 +1226,20 @@ impl GxtbFirstOrderShellTb {
         structure: &Structure,
         basis: &BasisSet,
         coordination_numbers: &[Real],
+    ) -> Result<Self> {
+        Self::from_gxtb_tables_with_discontinuity_mode(
+            structure,
+            basis,
+            coordination_numbers,
+            GxtbTb1DiscontinuityMode::BinaryHalf,
+        )
+    }
+
+    pub fn from_gxtb_tables_with_discontinuity_mode(
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        discontinuity_mode: GxtbTb1DiscontinuityMode,
     ) -> Result<Self> {
         validate_gxtb_shell_tb_inputs("TB1", structure, basis, coordination_numbers)?;
 
@@ -1089,6 +1270,7 @@ impl GxtbFirstOrderShellTb {
         Ok(Self {
             onsite_chemical_potential,
             reference_shell_charge,
+            discontinuity_mode,
         })
     }
 
@@ -1098,6 +1280,10 @@ impl GxtbFirstOrderShellTb {
 
     pub fn reference_shell_charge(&self) -> &Array1<Real> {
         &self.reference_shell_charge
+    }
+
+    pub fn discontinuity_mode(&self) -> GxtbTb1DiscontinuityMode {
+        self.discontinuity_mode
     }
 
     /// Evaluate the SI Eq. 83 onsite first-order shell energy.
@@ -1113,7 +1299,10 @@ impl GxtbFirstOrderShellTb {
         for ish in 0..basis.nsh {
             let iat = basis.sh2at[ish];
             energy += self.onsite_chemical_potential[ish]
-                * gxtb_tb1_discontinuity_switch(atomic_charges[iat])
+                * gxtb_tb1_discontinuity_switch_with_mode(
+                    self.discontinuity_mode,
+                    atomic_charges[iat],
+                )
                 * shell_charges[ish];
         }
         Ok(energy)
@@ -1150,8 +1339,14 @@ impl GxtbFirstOrderShellTb {
         }
 
         for iat in 0..atomic_charges.len() {
-            let switch = gxtb_tb1_discontinuity_switch(atomic_charges[iat]);
-            let derivative = gxtb_tb1_discontinuity_derivative(atomic_charges[iat]);
+            let switch = gxtb_tb1_discontinuity_switch_with_mode(
+                self.discontinuity_mode,
+                atomic_charges[iat],
+            );
+            let derivative = gxtb_tb1_discontinuity_derivative_with_mode(
+                self.discontinuity_mode,
+                atomic_charges[iat],
+            );
             let mut atom_derivative = 0.0;
             let start = basis.ish_at[iat];
             for shell in 0..basis.nsh_at[iat] {
@@ -2080,22 +2275,57 @@ pub fn gxtb_tb1_reference_shell_charge(atomic_number: usize, shell: usize) -> Op
 /// Closed-binary first-order discontinuity switch `f^(1)(q_A)`.
 ///
 /// `add_coulomb` passes `k_x = 1.0`, `k_dis = 0.025`, and `k_s = 2/3` to
-/// `new_onsite_firstorder_`; the generic energy/potential implementation then
-/// evaluates the half-weighted symmetric erf gate below.
+/// `new_onsite_firstorder_`; the generic closed-binary energy/potential
+/// implementation evaluates the half-weighted symmetric erf gate below.
 pub fn gxtb_tb1_discontinuity_switch(charge: Real) -> Real {
+    gxtb_tb1_discontinuity_switch_with_mode(GxtbTb1DiscontinuityMode::BinaryHalf, charge)
+}
+
+/// Paper/SI Eq. 83b first-order discontinuity switch.
+pub fn gxtb_tb1_paper_discontinuity_switch(charge: Real) -> Real {
+    gxtb_tb1_discontinuity_switch_with_mode(GxtbTb1DiscontinuityMode::PaperFull, charge)
+}
+
+pub fn gxtb_tb1_discontinuity_switch_with_mode(
+    mode: GxtbTb1DiscontinuityMode,
+    charge: Real,
+) -> Real {
     let minus = (charge - GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
     let plus = (charge + GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
-    1.0 + 0.5 * GXTB_TB1_DAMPING_STRENGTH * (libm::erf(minus) + libm::erf(plus))
+    1.0 + gxtb_tb1_discontinuity_weight(mode)
+        * GXTB_TB1_DAMPING_STRENGTH
+        * (libm::erf(minus) + libm::erf(plus))
 }
 
 /// Derivative `df^(1)(q_A)/dq_A` used by the atom-wide term in SI Eq. 89.
 pub fn gxtb_tb1_discontinuity_derivative(charge: Real) -> Real {
+    gxtb_tb1_discontinuity_derivative_with_mode(GxtbTb1DiscontinuityMode::BinaryHalf, charge)
+}
+
+/// Paper/SI Eq. 89 first-order discontinuity derivative.
+pub fn gxtb_tb1_paper_discontinuity_derivative(charge: Real) -> Real {
+    gxtb_tb1_discontinuity_derivative_with_mode(GxtbTb1DiscontinuityMode::PaperFull, charge)
+}
+
+pub fn gxtb_tb1_discontinuity_derivative_with_mode(
+    mode: GxtbTb1DiscontinuityMode,
+    charge: Real,
+) -> Real {
     let minus = (charge - GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
     let plus = (charge + GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
-    0.5 * GXTB_TB1_DAMPING_STRENGTH
+    gxtb_tb1_discontinuity_weight(mode)
+        * GXTB_TB1_DAMPING_STRENGTH
         * GXTB_TB1_ERF_SCALE
         * GXTB_TB1_TWO_OVER_SQRT_PI
         * ((-minus * minus).exp() + (-plus * plus).exp())
+}
+
+#[inline]
+fn gxtb_tb1_discontinuity_weight(mode: GxtbTb1DiscontinuityMode) -> Real {
+    match mode {
+        GxtbTb1DiscontinuityMode::PaperFull => 1.0,
+        GxtbTb1DiscontinuityMode::BinaryHalf => 0.5,
+    }
 }
 
 pub fn gxtb_tb2_base_shell_hardness(atomic_number: usize, shell: usize) -> Option<Real> {
@@ -2807,7 +3037,7 @@ mod tests {
     use super::*;
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
-    use ndarray::array;
+    use ndarray::{array, Array2};
 
     fn h2_structure() -> Structure {
         Structure::new(
@@ -2815,6 +3045,57 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn gxtb_tb2_finite_default_uses_paper_screened_kernel() {
+        let structure = h2_structure();
+
+        assert_eq!(
+            structure_default_gxtb_tb2_kernel_mode(&structure),
+            GxtbTb2KernelMode::PaperScreened
+        );
+    }
+
+    #[test]
+    fn gxtb_tb2_periodic_default_keeps_binary_effective_kernel() {
+        let mut structure = h2_structure();
+        structure.periodic = PeriodicBoundary::Bulk;
+
+        assert_eq!(
+            structure_default_gxtb_tb2_kernel_mode(&structure),
+            GxtbTb2KernelMode::BinaryEffectiveCoulomb
+        );
+    }
+
+    #[test]
+    fn gxtb_shell_tb_live_runtime_uses_paper_tb1_and_tb2_semantics() {
+        let structure = h2_structure();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let coordination_numbers = [0.25, 0.25];
+        let translations = Array2::zeros((1, 3));
+        let runtime = GxtbShellTbRuntime::from_gxtb_tables_with_translations_and_tb2_kernel_mode(
+            &structure,
+            &basis,
+            &coordination_numbers,
+            translations.view(),
+            GxtbTb2KernelMode::PaperScreened,
+        )
+        .expect("build finite g-xTB shell-TB runtime");
+
+        assert_eq!(
+            runtime.first_order.discontinuity_mode(),
+            GxtbTb1DiscontinuityMode::PaperFull
+        );
+        assert!(
+            runtime
+                .second_order
+                .effective_coulomb()
+                .charge
+                .hubbard_screening
+                .is_some(),
+            "live finite g-xTB TB2 runtime must retain SI Eq. 101 exponential screening"
+        );
     }
 
     #[test]

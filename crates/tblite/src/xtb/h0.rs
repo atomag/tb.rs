@@ -28,7 +28,7 @@ use crate::xtb::{gfn2_basis_data, gfn2_h0_data, gxtb_param_data, gxtb_xtb_param_
 use mctc::data::{atomic_radius, covalent_radius_full, pauling_en};
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, Structure};
-use ndarray::{Array1, Array2, Array3, Array4, ArrayView2};
+use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2};
 use std::mem::size_of;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -1832,6 +1832,47 @@ enum CoreMethod {
     Gxtb,
 }
 
+/// g-xTB H0 shell-polynomial mode.
+///
+/// Recovery ledger, 2026-07:
+/// - `BinaryRecovered` matches the closed generic-H0 worker contract: the
+///   historical square-root slot, the recovered linear `get_shpoly2` slot, and
+///   the recovered quadratic `get_shpoly4` slot are all accepted.
+/// - `PaperLinear` is the equation-audit projection of SI Sec. 1.7 Eq. 67. The
+///   actual g-xTB coefficient source for that printed first-order term is the
+///   recovered `get_shpoly2` accessor, not the legacy square-root `shpoly` slot.
+/// - The mode is intentionally H0-local. The binary `scf_` call graph builds
+///   q-vSZP, overlap, H0, and ACP before the SCF loop; charge-response work must
+///   therefore compare these modes as fixed-source one-electron surfaces, not as
+///   live dynamic-basis updates.
+/// - The combined recovered generic-H0 worker replay is audit-selectable through
+///   `TB_GXTB_H0_SHPOLY_MODE=binary_recovered`. The default stays on the
+///   convergence-preserving square-root source until the full H0 residual is the
+///   active recovery target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GxtbH0ShellPolynomialMode {
+    BinaryRecovered,
+    Off,
+    PaperLinear,
+    SqrtOnly,
+    SqrtLinear,
+    LinearQuadratic,
+}
+
+impl GxtbH0ShellPolynomialMode {
+    fn from_env() -> Self {
+        match std::env::var("TB_GXTB_H0_SHPOLY_MODE").ok().as_deref() {
+            Some("binary") | Some("binary_recovered") => Self::BinaryRecovered,
+            Some("none") | Some("off") => Self::Off,
+            Some("paper_linear") | Some("linear_only") => Self::PaperLinear,
+            Some("sqrt_only") => Self::SqrtOnly,
+            Some("sqrt_linear") => Self::SqrtLinear,
+            Some("linear_quad") => Self::LinearQuadratic,
+            _ => Self::SqrtOnly,
+        }
+    }
+}
+
 struct H0ParameterTables<'a> {
     method: CoreMethod,
     selfenergy: &'a [Vec<Real>],
@@ -2118,9 +2159,10 @@ pub fn gxtb_h0_binary_anisotropy_reference_distance(
 ///
 /// `F_A += scale_AB * 0.5 * (1 + erf(-1.5 * (R_AB - R0_AB))) * R_AB`,
 ///
-/// with `R0_AB` supplied by `get_rvdw`.  This is an opt-in binary-parity
-/// correction to the H0 matrix.  It is intentionally separate from the
-/// paper-facing Eq. 64 EHT path.
+/// with `R0_AB` supplied by `get_rvdw`.  The released `scf_` loop applies the
+/// resulting field through `addanisotropich1_`; Rust keeps it as a distinct
+/// H0-source anisotropic-H1 matrix so it is not confused with TB1-TB4, ACP, or
+/// dense exchange.
 pub fn gxtb_h0_binary_anisotropy_field(
     structure: &Structure,
     translations: ArrayView2<'_, Real>,
@@ -2244,63 +2286,312 @@ fn h0_ao_atom_map(basis: &BasisSet, natoms: usize) -> Result<Vec<usize>> {
     Ok(ao_atom)
 }
 
-/// Apply the recovered binary H0 CN-gradient dipole field to an H0 matrix.
+/// Matrix sources for the recovered closed-binary `addanisotropich1_` operator.
 ///
-/// This reproduces the closed binary's Fe3O4/PBC local field addend when used
-/// with the H0-basis dipole integrals.  It is intentionally not called by the
-/// default paper-level EHT assembly.
+/// Binary recovery note.  The released g-xTB `scf_` loop calls
+/// `xtb_aespot_mp_setvsdq_` to build scalar, dipole/vector, and
+/// quadrupole/tensor atom potentials, then calls `addanisotropich1_` immediately
+/// before DIIS/solve.  The operator itself contains three consecutive AO-pair
+/// loops and all three use the same symmetric half-sum rule:
+///
+/// `H_ij += 0.5 * (V_A + V_B) * I_ij`, `i in A`, `j in B`.
+///
+/// The vector and quadrupole loops apply this component-wise with three dipole
+/// and six quadrupole integral matrices.  The static H0 vector wrapper below is
+/// retained as a matrix-level audit specialization only; the two live `scf_`
+/// call sites recovered in this pass use the AES `setvsdq_` buffers.
+#[derive(Clone, Copy)]
+pub struct GxtbAddAnisotropicH1MatrixSources<'a> {
+    pub scalar_potential: Option<ArrayView1<'a, Real>>,
+    pub scalar_integral: Option<ArrayView2<'a, Real>>,
+    pub vector_potential: Option<ArrayView2<'a, Real>>,
+    pub vector_integrals: Option<&'a [Array2<Real>; 3]>,
+    pub quadrupole_potential: Option<ArrayView2<'a, Real>>,
+    pub quadrupole_integrals: Option<&'a [Array2<Real>; 6]>,
+}
+
+impl<'a> Default for GxtbAddAnisotropicH1MatrixSources<'a> {
+    fn default() -> Self {
+        Self {
+            scalar_potential: None,
+            scalar_integral: None,
+            vector_potential: None,
+            vector_integrals: None,
+            quadrupole_potential: None,
+            quadrupole_integrals: None,
+        }
+    }
+}
+
+pub const GXTB_ADDANISOTROPICH1_CALL_SECOND_SPIN_BLOCK: u64 = 0x588058;
+pub const GXTB_ADDANISOTROPICH1_CALL_FIRST_SPIN_BLOCK: u64 = 0x58811d;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbAddAnisotropicH1SpinTarget {
+    FirstSpinBlock,
+    SecondSpinBlock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbAddAnisotropicH1ScfCallSite {
+    pub call_address: u64,
+    pub spin_target: GxtbAddAnisotropicH1SpinTarget,
+    pub condition: &'static str,
+    pub packed_target_offset_words: &'static str,
+    pub source_scalar: &'static str,
+    pub source_vector: &'static str,
+    pub source_quadrupole: &'static str,
+}
+
+/// Return the recovered `scf_` call-site order for the two
+/// `addanisotropich1_` invocations.
+///
+/// Reverse-engineering ledger.  Both calls pass identical `setvsdq_` scalar,
+/// dipole, and quadrupole buffers (`VS`, `VD`, `VQ`) and identical AO-pair
+/// integral/list arguments.  They differ only by packed output Fock block:
+/// `0x588058` is guarded by `nspin > 1` and writes the second spin block
+/// (`target + ndim`); `0x58811d` is unconditional and writes the first block
+/// (`target`).  The binary therefore replays one physical anisotropic Fock
+/// source into all spin blocks; it does not expose two distinct physics terms.
+pub fn gxtb_addanisotropich1_recovered_scf_call_sites(
+    nspin: usize,
+) -> Vec<GxtbAddAnisotropicH1ScfCallSite> {
+    let mut calls = Vec::with_capacity(nspin.max(1).min(2));
+    if nspin > 1 {
+        calls.push(GxtbAddAnisotropicH1ScfCallSite {
+            call_address: GXTB_ADDANISOTROPICH1_CALL_SECOND_SPIN_BLOCK,
+            spin_target: GxtbAddAnisotropicH1SpinTarget::SecondSpinBlock,
+            condition: "bascom_mp_nspin_ > 1",
+            packed_target_offset_words: "ndim",
+            source_scalar: "VS from xtb_aespot_mp_setvsdq_",
+            source_vector: "VD from xtb_aespot_mp_setvsdq_",
+            source_quadrupole: "VQ from xtb_aespot_mp_setvsdq_",
+        });
+    }
+    calls.push(GxtbAddAnisotropicH1ScfCallSite {
+        call_address: GXTB_ADDANISOTROPICH1_CALL_FIRST_SPIN_BLOCK,
+        spin_target: GxtbAddAnisotropicH1SpinTarget::FirstSpinBlock,
+        condition: "unconditional",
+        packed_target_offset_words: "0",
+        source_scalar: "VS from xtb_aespot_mp_setvsdq_",
+        source_vector: "VD from xtb_aespot_mp_setvsdq_",
+        source_quadrupole: "VQ from xtb_aespot_mp_setvsdq_",
+    });
+    calls
+}
+
+/// Apply the recovered closed-binary `addanisotropich1_` scalar/vector/tensor AO loop.
+///
+/// This is intentionally source-neutral: the caller decides whether the scalar,
+/// vector, or quadrupole potentials are H0, AES, ACP-response, or another
+/// one-electron source.  The binary operator itself only sees atom-indexed
+/// potentials and AO-pair integral blocks and applies the half-sum contraction.
+pub fn apply_gxtb_addanisotropich1_matrix(
+    hamiltonian: &mut Array2<Real>,
+    basis: &BasisSet,
+    sources: GxtbAddAnisotropicH1MatrixSources<'_>,
+) -> Result<()> {
+    let nao = basis.nao();
+    if hamiltonian.dim() != (nao, nao) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB addanisotropich1 expected Hamiltonian dimensions ({nao}, {nao}), got {:?}",
+            hamiltonian.dim()
+        )));
+    }
+
+    let inferred_natoms = sources
+        .scalar_potential
+        .as_ref()
+        .map(|potential| potential.len())
+        .or_else(|| {
+            sources
+                .vector_potential
+                .as_ref()
+                .map(|potential| potential.nrows())
+        })
+        .or_else(|| {
+            sources
+                .quadrupole_potential
+                .as_ref()
+                .map(|potential| potential.nrows())
+        })
+        .unwrap_or_else(|| basis.nsh_at.len());
+
+    if let Some(potential) = sources.scalar_potential.as_ref() {
+        if potential.len() != inferred_natoms {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB addanisotropich1 scalar potential has {} atoms but expected {inferred_natoms}",
+                potential.len()
+            )));
+        }
+        if !potential.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(
+                "g-xTB addanisotropich1 scalar potential contains non-finite values".to_string(),
+            ));
+        }
+    }
+    match (
+        sources.scalar_potential.as_ref(),
+        sources.scalar_integral.as_ref(),
+    ) {
+        (Some(_), Some(integral)) => {
+            if integral.dim() != (nao, nao) {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB addanisotropich1 scalar integral expected dimensions ({nao}, {nao}), got {:?}",
+                    integral.dim()
+                )));
+            }
+        }
+        (None, None) => {}
+        _ => {
+            return Err(Error::InvalidInput(
+                "g-xTB addanisotropich1 scalar potential and scalar integral must be supplied together"
+                    .to_string(),
+            ));
+        }
+    }
+
+    if let Some(potential) = sources.vector_potential.as_ref() {
+        if potential.dim() != (inferred_natoms, 3) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB addanisotropich1 vector potential expected dimensions ({inferred_natoms}, 3), got {:?}",
+                potential.dim()
+            )));
+        }
+        if !potential.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(
+                "g-xTB addanisotropich1 vector potential contains non-finite values".to_string(),
+            ));
+        }
+    }
+    match (
+        sources.vector_potential.as_ref(),
+        sources.vector_integrals.as_ref(),
+    ) {
+        (Some(_), Some(integrals)) => {
+            for (component, matrix) in integrals.iter().enumerate() {
+                if matrix.dim() != (nao, nao) {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB addanisotropich1 vector integral[{component}] expected dimensions ({nao}, {nao}), got {:?}",
+                        matrix.dim()
+                    )));
+                }
+            }
+        }
+        (None, None) => {}
+        _ => {
+            return Err(Error::InvalidInput(
+                "g-xTB addanisotropich1 vector potential and vector integrals must be supplied together"
+                    .to_string(),
+            ));
+        }
+    }
+
+    if let Some(potential) = sources.quadrupole_potential.as_ref() {
+        if potential.dim() != (inferred_natoms, 6) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB addanisotropich1 quadrupole potential expected dimensions ({inferred_natoms}, 6), got {:?}",
+                potential.dim()
+            )));
+        }
+        if !potential.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(
+                "g-xTB addanisotropich1 quadrupole potential contains non-finite values"
+                    .to_string(),
+            ));
+        }
+    }
+    match (
+        sources.quadrupole_potential.as_ref(),
+        sources.quadrupole_integrals.as_ref(),
+    ) {
+        (Some(_), Some(integrals)) => {
+            for (component, matrix) in integrals.iter().enumerate() {
+                if matrix.dim() != (nao, nao) {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB addanisotropich1 quadrupole integral[{component}] expected dimensions ({nao}, {nao}), got {:?}",
+                        matrix.dim()
+                    )));
+                }
+            }
+        }
+        (None, None) => {}
+        _ => {
+            return Err(Error::InvalidInput(
+                "g-xTB addanisotropich1 quadrupole potential and quadrupole integrals must be supplied together"
+                    .to_string(),
+            ));
+        }
+    }
+
+    let ao_atom = h0_ao_atom_map(basis, inferred_natoms)?;
+    for row in 0..nao {
+        let row_atom = ao_atom[row];
+        for col in 0..nao {
+            let col_atom = ao_atom[col];
+            let mut correction = 0.0;
+
+            if let (Some(potential), Some(integral)) = (
+                sources.scalar_potential.as_ref(),
+                sources.scalar_integral.as_ref(),
+            ) {
+                correction +=
+                    0.5 * (potential[row_atom] + potential[col_atom]) * integral[[row, col]];
+            }
+
+            if let (Some(potential), Some(integrals)) = (
+                sources.vector_potential.as_ref(),
+                sources.vector_integrals.as_ref(),
+            ) {
+                for component in 0..3 {
+                    correction += 0.5
+                        * (potential[[row_atom, component]] + potential[[col_atom, component]])
+                        * integrals[component][[row, col]];
+                }
+            }
+
+            if let (Some(potential), Some(integrals)) = (
+                sources.quadrupole_potential.as_ref(),
+                sources.quadrupole_integrals.as_ref(),
+            ) {
+                for component in 0..6 {
+                    correction += 0.5
+                        * (potential[[row_atom, component]] + potential[[col_atom, component]])
+                        * integrals[component][[row, col]];
+                }
+            }
+
+            hamiltonian[[row, col]] += correction;
+        }
+    }
+
+    // The Fortran code writes through a packed/symmetric AO-pair index.  We run
+    // over dense row/column matrices in Rust and explicitly restore symmetry.
+    let symmetrized = (&*hamiltonian + &hamiltonian.t()) * 0.5;
+    *hamiltonian = symmetrized;
+    Ok(())
+}
+
+/// Apply a recovered binary vector-loop specialization to an H0 matrix.
+///
+/// This is retained as an audit/probe route for the H0 CN-gradient dipole field.
+/// The actual two `scf_` call sites recovered from the released binary consume
+/// AES `setvsdq_` scalar/vector/tensor buffers rather than this static H0 field.
 pub fn apply_gxtb_h0_binary_anisotropy_field(
     hamiltonian: &mut Array2<Real>,
     basis: &BasisSet,
     field: ArrayView2<'_, Real>,
     dipole: &[Array2<Real>; 3],
 ) -> Result<()> {
-    let nao = basis.nao();
-    if hamiltonian.dim() != (nao, nao) {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB H0 anisotropy field correction expected Hamiltonian dimensions ({nao}, {nao}), got {:?}",
-            hamiltonian.dim()
-        )));
-    }
-    if field.ncols() != 3 {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB H0 anisotropy field must have three Cartesian columns, got {}",
-            field.ncols()
-        )));
-    }
-    if !field.iter().all(|value| value.is_finite()) {
-        return Err(Error::InvalidInput(
-            "g-xTB H0 anisotropy field contains non-finite values".to_string(),
-        ));
-    }
-    for (component, matrix) in dipole.iter().enumerate() {
-        if matrix.dim() != (nao, nao) {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB H0 anisotropy field correction expected dipole[{component}] dimensions ({nao}, {nao}), got {:?}",
-                matrix.dim()
-            )));
-        }
-    }
-
-    let ao_atom = h0_ao_atom_map(basis, field.nrows())?;
-    for row in 0..nao {
-        let row_atom = ao_atom[row];
-        for col in 0..nao {
-            let col_atom = ao_atom[col];
-            let mut correction = 0.0;
-            for component in 0..3 {
-                correction += 0.5
-                    * (field[[col_atom, component]] * dipole[component][[row, col]]
-                        + field[[row_atom, component]] * dipole[component][[col, row]]);
-            }
-            hamiltonian[[row, col]] += correction;
-        }
-    }
-
-    // Keep symmetry deterministic after adding the two-origin form.
-    let symmetrized = (&*hamiltonian + &hamiltonian.t()) * 0.5;
-    *hamiltonian = symmetrized;
-    Ok(())
+    apply_gxtb_addanisotropich1_matrix(
+        hamiltonian,
+        basis,
+        GxtbAddAnisotropicH1MatrixSources {
+            vector_potential: Some(field),
+            vector_integrals: Some(dipole),
+            ..Default::default()
+        },
+    )
 }
 
 #[inline]
@@ -2978,6 +3269,14 @@ impl CoreHamiltonian {
         )
     }
 
+    // Recovery ledger, 2026-07:
+    /// EHT/H0 response owns two independent surfaces: shell levels shifted by
+    /// internal CN (SI Eq. 65) and the shell-polynomial distance gate (SI Eq. 67).
+    /// The binary call path initializes this layer before SCF and does not rebase
+    /// it after density refresh. The recovered generic-H0 square-root/linear/
+    /// quadratic replay is explicit audit mode; the default keeps the
+    /// convergence-preserving square-root source while AES `VS/VD/VQ` recovery is
+    /// the active target.
     fn shell_polynomial_value(
         &self,
         element_type: usize,
@@ -2986,21 +3285,42 @@ impl CoreHamiltonian {
         linear_arg: Real,
         quadratic_arg: Real,
     ) -> Real {
-        match std::env::var("TB_GXTB_H0_SHPOLY_MODE").ok().as_deref() {
-            Some("none") | Some("off") => 1.0,
-            Some("paper_linear") | Some("linear_only") => {
-                1.0 + self.get_shpoly(element_type, shell) * linear_arg
+        self.shell_polynomial_value_with_mode(
+            GxtbH0ShellPolynomialMode::from_env(),
+            element_type,
+            shell,
+            sqrt_arg,
+            linear_arg,
+            quadratic_arg,
+        )
+    }
+
+    fn shell_polynomial_value_with_mode(
+        &self,
+        mode: GxtbH0ShellPolynomialMode,
+        element_type: usize,
+        shell: usize,
+        sqrt_arg: Real,
+        linear_arg: Real,
+        quadratic_arg: Real,
+    ) -> Real {
+        match mode {
+            GxtbH0ShellPolynomialMode::Off => 1.0,
+            GxtbH0ShellPolynomialMode::PaperLinear => {
+                1.0 + self.get_shpoly2(element_type, shell) * linear_arg
             }
-            Some("sqrt_only") => 1.0 + self.get_shpoly(element_type, shell) * sqrt_arg,
-            Some("sqrt_linear") => {
+            GxtbH0ShellPolynomialMode::SqrtOnly => {
+                1.0 + self.get_shpoly(element_type, shell) * sqrt_arg
+            }
+            GxtbH0ShellPolynomialMode::SqrtLinear => {
                 1.0 + self.get_shpoly(element_type, shell) * sqrt_arg
                     + self.get_shpoly2(element_type, shell) * linear_arg
             }
-            Some("linear_quad") => {
-                1.0 + self.get_shpoly(element_type, shell) * linear_arg
+            GxtbH0ShellPolynomialMode::LinearQuadratic => {
+                1.0 + self.get_shpoly2(element_type, shell) * linear_arg
                     + self.get_shpoly4(element_type, shell) * quadratic_arg
             }
-            _ => {
+            GxtbH0ShellPolynomialMode::BinaryRecovered => {
                 1.0 + self.get_shpoly(element_type, shell) * sqrt_arg
                     + self.get_shpoly2(element_type, shell) * linear_arg
                     + self.get_shpoly4(element_type, shell) * quadratic_arg
@@ -3016,21 +3336,42 @@ impl CoreHamiltonian {
         d_linear_arg_dr: Real,
         d_quadratic_arg_dr: Real,
     ) -> Real {
-        match std::env::var("TB_GXTB_H0_SHPOLY_MODE").ok().as_deref() {
-            Some("none") | Some("off") => 0.0,
-            Some("paper_linear") | Some("linear_only") => {
-                self.get_shpoly(element_type, shell) * d_linear_arg_dr
+        self.shell_polynomial_radial_derivative_with_mode(
+            GxtbH0ShellPolynomialMode::from_env(),
+            element_type,
+            shell,
+            d_sqrt_arg_dr,
+            d_linear_arg_dr,
+            d_quadratic_arg_dr,
+        )
+    }
+
+    fn shell_polynomial_radial_derivative_with_mode(
+        &self,
+        mode: GxtbH0ShellPolynomialMode,
+        element_type: usize,
+        shell: usize,
+        d_sqrt_arg_dr: Real,
+        d_linear_arg_dr: Real,
+        d_quadratic_arg_dr: Real,
+    ) -> Real {
+        match mode {
+            GxtbH0ShellPolynomialMode::Off => 0.0,
+            GxtbH0ShellPolynomialMode::PaperLinear => {
+                self.get_shpoly2(element_type, shell) * d_linear_arg_dr
             }
-            Some("sqrt_only") => self.get_shpoly(element_type, shell) * d_sqrt_arg_dr,
-            Some("sqrt_linear") => {
+            GxtbH0ShellPolynomialMode::SqrtOnly => {
+                self.get_shpoly(element_type, shell) * d_sqrt_arg_dr
+            }
+            GxtbH0ShellPolynomialMode::SqrtLinear => {
                 self.get_shpoly(element_type, shell) * d_sqrt_arg_dr
                     + self.get_shpoly2(element_type, shell) * d_linear_arg_dr
             }
-            Some("linear_quad") => {
-                self.get_shpoly(element_type, shell) * d_linear_arg_dr
+            GxtbH0ShellPolynomialMode::LinearQuadratic => {
+                self.get_shpoly2(element_type, shell) * d_linear_arg_dr
                     + self.get_shpoly4(element_type, shell) * d_quadratic_arg_dr
             }
-            _ => {
+            GxtbH0ShellPolynomialMode::BinaryRecovered => {
                 self.get_shpoly(element_type, shell) * d_sqrt_arg_dr
                     + self.get_shpoly2(element_type, shell) * d_linear_arg_dr
                     + self.get_shpoly4(element_type, shell) * d_quadratic_arg_dr
@@ -6554,7 +6895,7 @@ mod tests {
     use mctc::data::atomic_radius;
     use mctc::io::{read_structure, CoordinateUnit, Element, Lattice, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3};
-    use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+    use ndarray::{array, Array1, Array2, ArrayView1, ArrayView2};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -7204,6 +7545,10 @@ mod tests {
 
     #[test]
     fn test_gxtb_hamiltonian_uses_linear_shell_polynomial_distance() {
+        let _env_lock = crate::scf::test_env::gxtb_env_guard();
+        let _h0_mode =
+            crate::scf::test_env::EnvVarGuard::set("TB_GXTB_H0_SHPOLY_MODE", "sqrt_linear");
+
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
@@ -7253,7 +7598,43 @@ mod tests {
     }
 
     #[test]
+    fn test_gxtb_h0_paper_linear_mode_uses_recovered_shpoly2_source() {
+        let mut h0 =
+            CoreHamiltonian::new_gfn2(&Structure::default(), &BasisSet::default()).unwrap();
+        h0.method = CoreMethod::Gxtb;
+        h0.ntyp = 1;
+        h0.mshell = 1;
+        h0.shpoly = Array2::from_elem((1, 1), 100.0);
+        h0.shpoly2 = Array2::from_elem((1, 1), 0.5);
+        h0.shpoly4 = Array2::from_elem((1, 1), 7.0);
+
+        let value = h0.shell_polynomial_value_with_mode(
+            GxtbH0ShellPolynomialMode::PaperLinear,
+            0,
+            0,
+            3.0,
+            2.0,
+            11.0,
+        );
+        let derivative = h0.shell_polynomial_radial_derivative_with_mode(
+            GxtbH0ShellPolynomialMode::PaperLinear,
+            0,
+            0,
+            13.0,
+            17.0,
+            19.0,
+        );
+
+        assert!((value - 2.0).abs() < 1.0e-14);
+        assert!((derivative - 8.5).abs() < 1.0e-14);
+    }
+
+    #[test]
     fn test_gxtb_hamiltonian_uses_quadratic_shell_polynomial_slot() {
+        let _env_lock = crate::scf::test_env::gxtb_env_guard();
+        let _h0_mode =
+            crate::scf::test_env::EnvVarGuard::set("TB_GXTB_H0_SHPOLY_MODE", "linear_quad");
+
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0)],
@@ -11669,5 +12050,229 @@ mod tests {
             frob < 2.0e-14 && max_abs < 2.0e-15,
             "direct binary component sum does not reassemble H1-H0: frob={frob:e} max={max_abs:e} imax={imax:?}"
         );
+    }
+    #[test]
+    fn gxtb_addanisotropich1_matrix_replays_recovered_binary_three_loop_contract() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Helium],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::from_atom_cgtos(
+            &structure,
+            vec![
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.0],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.2],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+            ],
+        )
+        .unwrap();
+
+        let scalar_potential = array![0.4, -0.25];
+        let scalar_integral = array![[1.0, 0.11], [0.11, 1.0]];
+        let vector_potential = array![[0.3, -0.4, 0.5], [-0.2, 0.7, -0.6]];
+        let vector_integrals = [
+            array![[0.0, 0.21], [0.21, 0.0]],
+            array![[0.0, -0.13], [-0.13, 0.0]],
+            array![[0.0, 0.08], [0.08, 0.0]],
+        ];
+        let quadrupole_potential = array![
+            [0.10, -0.20, 0.30, -0.40, 0.50, -0.60],
+            [-0.05, 0.15, -0.25, 0.35, -0.45, 0.55]
+        ];
+        let quadrupole_integrals = [
+            array![[0.0, 0.031], [0.031, 0.0]],
+            array![[0.0, -0.027], [-0.027, 0.0]],
+            array![[0.0, 0.019], [0.019, 0.0]],
+            array![[0.0, -0.011], [-0.011, 0.0]],
+            array![[0.0, 0.007], [0.007, 0.0]],
+            array![[0.0, -0.005], [-0.005, 0.0]],
+        ];
+
+        let mut actual = Array2::zeros((basis.nao(), basis.nao()));
+        apply_gxtb_addanisotropich1_matrix(
+            &mut actual,
+            &basis,
+            GxtbAddAnisotropicH1MatrixSources {
+                scalar_potential: Some(scalar_potential.view()),
+                scalar_integral: Some(scalar_integral.view()),
+                vector_potential: Some(vector_potential.view()),
+                vector_integrals: Some(&vector_integrals),
+                quadrupole_potential: Some(quadrupole_potential.view()),
+                quadrupole_integrals: Some(&quadrupole_integrals),
+            },
+        )
+        .unwrap();
+
+        // The decompiled addanisotropich1_ loops are atom-pair half-sum
+        // contractions.  This expected matrix deliberately replays the three
+        // loops independently rather than relying on any H0-specific shortcut.
+        let ao_atom = [0usize, 1usize];
+        let mut expected = Array2::zeros((basis.nao(), basis.nao()));
+        for row in 0..basis.nao() {
+            for col in 0..basis.nao() {
+                let row_atom = ao_atom[row];
+                let col_atom = ao_atom[col];
+                let mut value = 0.5
+                    * (scalar_potential[row_atom] + scalar_potential[col_atom])
+                    * scalar_integral[[row, col]];
+                for component in 0..3 {
+                    value += 0.5
+                        * (vector_potential[[row_atom, component]]
+                            + vector_potential[[col_atom, component]])
+                        * vector_integrals[component][[row, col]];
+                }
+                for component in 0..6 {
+                    value += 0.5
+                        * (quadrupole_potential[[row_atom, component]]
+                            + quadrupole_potential[[col_atom, component]])
+                        * quadrupole_integrals[component][[row, col]];
+                }
+                expected[[row, col]] = value;
+            }
+        }
+        expected = (&expected + &expected.t()) * 0.5;
+
+        for ((row, col), value) in actual.indexed_iter() {
+            assert!(
+                (value - expected[[row, col]]).abs() <= 1.0e-15,
+                "addanisotropich1 loop replay mismatch at ({row}, {col}): got {value:.16e}, expected {:.16e}",
+                expected[[row, col]]
+            );
+        }
+    }
+
+    #[test]
+    fn gxtb_addanisotropich1_scf_callsites_are_spin_block_replays_not_distinct_sources() {
+        let closed = gxtb_addanisotropich1_recovered_scf_call_sites(1);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(
+            closed[0].call_address,
+            GXTB_ADDANISOTROPICH1_CALL_FIRST_SPIN_BLOCK
+        );
+        assert_eq!(
+            closed[0].spin_target,
+            GxtbAddAnisotropicH1SpinTarget::FirstSpinBlock
+        );
+        assert_eq!(closed[0].condition, "unconditional");
+        assert_eq!(closed[0].packed_target_offset_words, "0");
+        assert!(closed[0].source_scalar.contains("setvsdq"));
+        assert!(closed[0].source_vector.contains("setvsdq"));
+        assert!(closed[0].source_quadrupole.contains("setvsdq"));
+
+        let open = gxtb_addanisotropich1_recovered_scf_call_sites(2);
+        assert_eq!(open.len(), 2);
+        assert_eq!(
+            open[0].call_address,
+            GXTB_ADDANISOTROPICH1_CALL_SECOND_SPIN_BLOCK
+        );
+        assert_eq!(
+            open[0].spin_target,
+            GxtbAddAnisotropicH1SpinTarget::SecondSpinBlock
+        );
+        assert_eq!(open[0].condition, "bascom_mp_nspin_ > 1");
+        assert_eq!(open[0].packed_target_offset_words, "ndim");
+        assert_eq!(
+            open[1].call_address,
+            GXTB_ADDANISOTROPICH1_CALL_FIRST_SPIN_BLOCK
+        );
+        assert_eq!(
+            open[1].spin_target,
+            GxtbAddAnisotropicH1SpinTarget::FirstSpinBlock
+        );
+
+        assert_eq!(open[0].source_scalar, open[1].source_scalar);
+        assert_eq!(open[0].source_vector, open[1].source_vector);
+        assert_eq!(open[0].source_quadrupole, open[1].source_quadrupole);
+    }
+
+    #[test]
+    fn gxtb_h0_binary_anisotropy_wrapper_is_the_vector_addanisotropich1_loop() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Helium],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::from_atom_cgtos(
+            &structure,
+            vec![
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.0],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.2],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+            ],
+        )
+        .unwrap();
+
+        let field = array![[0.3, -0.4, 0.5], [-0.2, 0.7, -0.6]];
+        let dipole = [
+            array![[0.0, 0.21], [0.21, 0.0]],
+            array![[0.0, -0.13], [-0.13, 0.0]],
+            array![[0.0, 0.08], [0.08, 0.0]],
+        ];
+
+        let mut wrapper = Array2::zeros((basis.nao(), basis.nao()));
+        apply_gxtb_h0_binary_anisotropy_field(&mut wrapper, &basis, field.view(), &dipole).unwrap();
+
+        let mut generic = Array2::zeros((basis.nao(), basis.nao()));
+        apply_gxtb_addanisotropich1_matrix(
+            &mut generic,
+            &basis,
+            GxtbAddAnisotropicH1MatrixSources {
+                vector_potential: Some(field.view()),
+                vector_integrals: Some(&dipole),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        for ((row, col), value) in wrapper.indexed_iter() {
+            assert!(
+                (value - generic[[row, col]]).abs() <= 1.0e-15,
+                "H0 H1 wrapper should be the vector addanisotropich1 loop at ({row}, {col})"
+            );
+        }
+    }
+
+    #[test]
+    fn gxtb_h0_diatomic_scale_uses_binary_harmonic_sigma_pi_delta_average() {
+        let carbon = 6usize;
+        let sulfur = 16usize;
+        for bond_type in [BondType::Sigma, BondType::Pi, BondType::Delta] {
+            let channel = gxtb_diatomic_channel(bond_type);
+            let lhs = gxtb_xtb_param_data::H0_DIAT_SCALE[carbon - 1][channel];
+            let rhs = gxtb_xtb_param_data::H0_DIAT_SCALE[sulfur - 1][channel];
+            let expected = if lhs == 0.0 || rhs == 0.0 {
+                0.0
+            } else {
+                2.0 / (1.0 / lhs + 1.0 / rhs)
+            };
+            let actual = gxtb_h0_diatomic_scale(carbon, sulfur, bond_type).unwrap();
+            assert!(
+                (actual - expected).abs() <= 1.0e-15,
+                "H0 diatomic-frame {bond_type:?} scale should use the recovered harmonic mean"
+            );
+        }
     }
 }

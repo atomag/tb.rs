@@ -8,9 +8,10 @@ use tblite::integral::overlap::overlap_cgto;
 use tblite::scf::build_integral_bundle_for_structure;
 use tblite::xtb::acp::{
     acp_energy, acp_energy_cn_derivative_from_weighted_overlap, acp_hamiltonian_from_overlap,
-    acp_hamiltonian_from_weighted_overlap, acp_scaled_projector_coefficient,
-    acp_scaled_projector_coefficient_cn_derivative, AcpChannelParameters, AcpElementParameters,
-    AcpGlobalParameters, AcpModel, AcpParameters, GxtbPbcAcpContraction,
+    acp_hamiltonian_from_weighted_overlap, acp_primitive_gaussian_normalization,
+    acp_scaled_projector_coefficient, acp_scaled_projector_coefficient_cn_derivative,
+    AcpChannelParameters, AcpElementParameters, AcpGlobalParameters, AcpModel, AcpParameters,
+    GxtbPbcAcpContraction,
 };
 use tblite::xtb::gxtb::{
     gxtb_internal_coordination_numbers_with_derivatives, GxtbCoordinationNumberInput, GxtbModel,
@@ -368,6 +369,66 @@ fn gxtb_acp_parameters_match_extracted_x64_binary_tables() {
 }
 
 #[test]
+fn gxtb_acp_projector_normalization_and_channel_ordering_match_binary_operator() {
+    let parameters = AcpParameters::from_gxtb_tables();
+
+    // Channel order is not a cosmetic detail: the closed binary copies NACPs,
+    // angular channel IDs, exponents, and signed levels in order into
+    // tblite_acp_type::new_acp.  Duplicated p channels for H/O are therefore a
+    // real projector ordering surface, not a table simplification opportunity.
+    let hydrogen = &parameters.elements[0];
+    assert_eq!(
+        hydrogen
+            .channels
+            .iter()
+            .map(|channel| channel.angular)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 2, 1],
+        "hydrogen must preserve the duplicated p-channel order recovered from the binary",
+    );
+    let oxygen = &parameters.elements[7];
+    assert_eq!(
+        oxygen
+            .channels
+            .iter()
+            .map(|channel| channel.angular)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 2, 1],
+        "oxygen must preserve the duplicated p-channel order recovered from the binary",
+    );
+    let sulfur = &parameters.elements[15];
+    assert_eq!(
+        sulfur
+            .channels
+            .iter()
+            .map(|channel| channel.angular)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 2, 3],
+        "sulfur must preserve the s/p/d/f channel order recovered from the binary",
+    );
+
+    let channel = sulfur.channels[3];
+    let d_fact: Real = 15.0; // (2*l-1)!! for l=3.
+    let expected = (2.0 * channel.exponent / std::f64::consts::PI).powf(0.75)
+        * (4.0 * channel.exponent).powf(0.5 * channel.angular as Real)
+        / d_fact.sqrt();
+    let actual = acp_primitive_gaussian_normalization(channel.angular, channel.exponent).unwrap();
+    assert_close(
+        actual,
+        expected,
+        1.0e-14,
+        "decompiled set_acp_prim_ primitive Gaussian normalization for sulfur f projector",
+    );
+
+    assert_close(
+        parameters.global.coefficient_cn_scale,
+        0.0,
+        0.0,
+        "current public g-xTB table keeps ACP CN coefficient response algorithmically present but inactive",
+    );
+}
+
+#[test]
 fn gxtb_h0_adjacent_tables_match_extracted_x64_binary_sentinels() {
     assert_eq!(gxtb_xtb_param_data::NSHELL[0], 1);
     assert_eq!(gxtb_xtb_param_data::NSHELL[25], 3);
@@ -610,11 +671,13 @@ fn finite_acp_projector_source_reassembles_h0_addition_for_charged_and_oxide_fix
             1.0e-10,
             &format!("{label} H_ACP from finite projector source"),
         );
+        let expected_one_electron =
+            &(&one_electron.h_eht + &one_electron.h_h1_anisotropy) + &one_electron.h_acp;
         assert_matrix_close(
             &one_electron.hamiltonian,
-            &(&one_electron.h_eht + &one_electron.h_acp),
+            &expected_one_electron,
             1.0e-12,
-            &format!("{label} H_EHT + H_ACP addition"),
+            &format!("{label} H_EHT + H_H1_anisotropy + H_ACP addition"),
         );
         assert!(
             one_electron.h_acp.iter().any(|value| value.abs() > 1.0e-12),

@@ -109,6 +109,10 @@ impl D4SModel {
                         reference::set_refq_eeqbc(&mut q_tmp, atomic_num);
                         reference::set_refalpha_eeqbc(&mut aiw_tmp, base.ga, base.gc, atomic_num);
                     }
+                    D4QMod::Gxtb => {
+                        reference::set_refq_gxtb(&mut q_tmp, atomic_num);
+                        reference::set_refalpha_gxtb(&mut aiw_tmp, atomic_num);
+                    }
                     D4QMod::Eeq => {
                         reference::set_refq_eeq(&mut q_tmp, atomic_num);
                         reference::set_refalpha_eeq(&mut aiw_tmp, base.ga, base.gc, atomic_num);

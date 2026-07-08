@@ -50,6 +50,7 @@ pub use gfn2::Gfn2Parameters;
 pub use gxtb::{
     GxtbAtomMap, GxtbElementRepulsionParameters, GxtbFixedDensityAoComponent,
     GxtbFixedDensityElectronicComponentSet, GxtbModel, GxtbModelCache, GxtbOneElectronHamiltonian,
+    GxtbOneElectronResponseReplay, GxtbOneElectronResponseReplaySource,
     GxtbPreparedPreScfComponents, GxtbRepulsionInput, GxtbRepulsionModel,
 };
 pub use gxtb_shell_tb::{

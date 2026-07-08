@@ -66,7 +66,7 @@ pub const GXTB_AES_DIPOLE_RESPONSE_TABLE_TO_SCALE_INTERCEPT: Real =
 
 /// SI Eq. 116 dipole-quadrupole Fock derivative weight for the released binary path.
 ///
-/// The full finite-system derivative is implemented in `accumulate_pair_potential`.
+/// The full finite-system derivative is retained in the audit-only moment derivative path.
 /// SI Sec. 1.11.2 and current closed-binary `get_potential` evidence keep this
 /// Fock term inactive, so binary-compatible production multiplies it by zero
 /// instead of deleting the paper equation from the code.
@@ -74,14 +74,13 @@ pub const GXTB_AES_EQ116_BINARY_INACTIVE_DIPOLE_QUADRUPOLE_FOCK_SCALE: Real = 0.
 
 /// SI Eq. 116 quadrupole-quadrupole Fock derivative weight for the released binary path.
 ///
-/// The full finite-system derivative is implemented in `accumulate_pair_potential`.
+/// The full finite-system derivative is retained in the audit-only moment derivative path.
 /// SI Sec. 1.11.2 and current closed-binary `get_potential` evidence keep this
 /// Fock term inactive, so binary-compatible production multiplies it by zero
 /// instead of deleting the paper equation from the code.
 pub const GXTB_AES_EQ116_BINARY_INACTIVE_QUADRUPOLE_QUADRUPOLE_FOCK_SCALE: Real = 0.0;
 
 const FORTRAN_TO_INTERNAL_QPAT_INDEX: [usize; 6] = [0, 1, 3, 2, 4, 5];
-
 /// Runtime-visible g-xTB AES Fock term that is implemented but zero-scaled.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbAesInactiveFockTerm {
@@ -536,14 +535,11 @@ impl GxtbAnisotropicElectrostatics {
         Ok(())
     }
 
-    /// Accumulate the current g-xTB AES Fock-matrix scope into SCF potential
-    /// channels.
+    /// Accumulate the atom-centered AES moment derivative of the scalar energy.
     ///
-    /// The full finite-system SI Eq. 116 derivative is implemented. The
-    /// binary-parity default keeps only charge-dipole, dipole-dipole, and
-    /// charge-quadrupole active by multiplying the DQ/QQ Fock weights by zero;
-    /// callers can enable the paper DQ/QQ potential terms explicitly with
-    /// [`GxtbAnisotropicElectrostatics::with_fock_term_weights`].
+    /// This is the correct path for fixed-density component derivatives and
+    /// gradient response: it differentiates the CAMM scalar energy with respect
+    /// to atomic charge, dipole, and quadrupole moments.
     pub fn accumulate_potential_into(
         &self,
         structure: &Structure,
@@ -552,6 +548,58 @@ impl GxtbAnisotropicElectrostatics {
         quadrupoles: &Array2<Real>,
         potential: &mut ScfPotentialScratch,
         ispin: usize,
+    ) -> Result<()> {
+        self.accumulate_potential_into_with_source(
+            structure,
+            charges,
+            dipoles,
+            quadrupoles,
+            potential,
+            ispin,
+            false,
+        )
+    }
+
+    /// Accumulate the released-binary `xtb_aespot_mp_setvsdq_` buffers.
+    ///
+    /// The SCF loop materializes global-origin `V^S`, `V^D`, and `V^Q` AES
+    /// descriptor buffers and lets `addanisotropich1_` insert them into the AO
+    /// Fock matrix. This is distinct from differentiating the atom-centered
+    /// multipole energy with respect to CAMM moments.
+    ///
+    /// The active g-xTB Fock scope is the q-μ, μ-μ, and q-Θ block. The paper
+    /// μ-Θ/Θ-Θ scalar energy remains available in `energy_terms`, while the
+    /// current released binary does not pass μ-Θ/Θ-Θ Fock buffers through
+    /// `setvsdq_`.
+    pub fn accumulate_setvsdq_potential_into(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+        potential: &mut ScfPotentialScratch,
+        ispin: usize,
+    ) -> Result<()> {
+        self.accumulate_potential_into_with_source(
+            structure,
+            charges,
+            dipoles,
+            quadrupoles,
+            potential,
+            ispin,
+            true,
+        )
+    }
+
+    fn accumulate_potential_into_with_source(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+        potential: &mut ScfPotentialScratch,
+        ispin: usize,
+        setvsdq_source: bool,
     ) -> Result<()> {
         validate_finite_structure(structure)?;
         if ispin >= potential.nspin {
@@ -568,37 +616,53 @@ impl GxtbAnisotropicElectrostatics {
                     if iat == jat && is_zero_translation(translations.view(), itrans) {
                         continue;
                     }
-                    let pair = self.pair_geometry_with_translation(
-                        structure,
-                        iat,
-                        jat,
-                        [
-                            translations[[itrans, 0]],
-                            translations[[itrans, 1]],
-                            translations[[itrans, 2]],
-                        ],
-                    )?;
+                    let translation = [
+                        translations[[itrans, 0]],
+                        translations[[itrans, 1]],
+                        translations[[itrans, 2]],
+                    ];
+                    let pair =
+                        self.pair_geometry_with_translation(structure, iat, jat, translation)?;
                     let fock_weights = if iat == jat {
                         scale_aes_weights(self.fock_weights, 0.5)
                     } else {
                         self.fock_weights
                     };
-                    accumulate_pair_potential(
-                        pair,
-                        charges[iat],
-                        charges[jat],
-                        dipole_at(dipoles, iat),
-                        dipole_at(dipoles, jat),
-                        quadrupole_at(quadrupoles, iat),
-                        quadrupole_at(quadrupoles, jat),
-                        potential,
-                        fock_weights,
-                        self.dipole_response_scale[iat],
-                        self.dipole_response_scale[jat],
-                        ispin,
-                        iat,
-                        jat,
-                    );
+                    if setvsdq_source {
+                        accumulate_pair_setvsdq_potential(
+                            pair,
+                            position_at(structure, iat),
+                            translated_position_at(structure, jat, translation),
+                            charges[iat],
+                            charges[jat],
+                            dipole_at(dipoles, iat),
+                            dipole_at(dipoles, jat),
+                            quadrupole_at(quadrupoles, iat),
+                            quadrupole_at(quadrupoles, jat),
+                            potential,
+                            fock_weights,
+                            ispin,
+                            iat,
+                            jat,
+                        );
+                    } else {
+                        accumulate_pair_moment_derivative_potential(
+                            pair,
+                            charges[iat],
+                            charges[jat],
+                            dipole_at(dipoles, iat),
+                            dipole_at(dipoles, jat),
+                            quadrupole_at(quadrupoles, iat),
+                            quadrupole_at(quadrupoles, jat),
+                            potential,
+                            fock_weights,
+                            self.dipole_response_scale[iat],
+                            self.dipole_response_scale[jat],
+                            ispin,
+                            iat,
+                            jat,
+                        );
+                    }
                 }
             }
         }
@@ -1138,7 +1202,123 @@ fn quadrupole_scalar_dual(q: [Real; 6], v: [Dual3; 3]) -> Dual3 {
     dot3_dual_dual(v, qv)
 }
 
-fn accumulate_pair_potential(
+fn position_at(structure: &Structure, iat: usize) -> [Real; 3] {
+    let r = structure.positions[iat];
+    [r.x, r.y, r.z]
+}
+
+fn translated_position_at(structure: &Structure, iat: usize, translation: [Real; 3]) -> [Real; 3] {
+    let r = structure.positions[iat];
+    [
+        r.x + translation[0],
+        r.y + translation[1],
+        r.z + translation[2],
+    ]
+}
+
+/// Recovered default producer for the binary `xtb_aespot_mp_setvsdq_` source.
+///
+/// `addanisotropich1_` consumes global-origin `V^S`, `V^D`, and `V^Q` buffers
+/// through the half-sum AO-pair operator. Therefore the producer must use the
+/// global-origin rearrangement of the AES potential (GFN2 SI Eqs. 23--25), not
+/// atom-centered derivatives with respect to CAMM descriptors. g-xTB retains
+/// only q-μ, μ-μ, and q-Θ in the Fock path; μ-Θ and Θ-Θ are scalar-only in the
+/// released implementation.
+#[allow(clippy::too_many_arguments)]
+fn accumulate_pair_setvsdq_potential(
+    pair: AesPair,
+    position_i: [Real; 3],
+    position_j: [Real; 3],
+    qi: Real,
+    qj: Real,
+    mui: [Real; 3],
+    muj: [Real; 3],
+    theta_i: [Real; 6],
+    theta_j: [Real; 6],
+    potential: &mut ScfPotentialScratch,
+    fock_weights: GxtbAesTermWeights,
+    ispin: usize,
+    iat: usize,
+    jat: usize,
+) {
+    accumulate_setvsdq_source_to_target(
+        pair,
+        pair.vec,
+        position_j,
+        qi,
+        mui,
+        theta_i,
+        potential,
+        fock_weights,
+        ispin,
+        jat,
+    );
+
+    let reverse_vec = [-pair.vec[0], -pair.vec[1], -pair.vec[2]];
+    accumulate_setvsdq_source_to_target(
+        pair,
+        reverse_vec,
+        position_i,
+        qj,
+        muj,
+        theta_j,
+        potential,
+        fock_weights,
+        ispin,
+        iat,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_setvsdq_source_to_target(
+    pair: AesPair,
+    source_to_target: [Real; 3],
+    target_position: [Real; 3],
+    source_charge: Real,
+    source_dipole: [Real; 3],
+    source_quadrupole: [Real; 6],
+    potential: &mut ScfPotentialScratch,
+    fock_weights: GxtbAesTermWeights,
+    ispin: usize,
+    target_atom: usize,
+) {
+    let r3 = pair.distance * pair.r2;
+    let r5 = r3 * pair.r2;
+    let qmu = fock_weights.charge_dipole * pair.damping.f3 / r3;
+    let mumu = fock_weights.dipole_dipole * pair.damping.f5 / r5;
+    let qtheta = fock_weights.charge_quadrupole * pair.damping.f5 / r5;
+
+    let rc_mu = dot3(target_position, source_dipole);
+    let r_mu = dot3(source_to_target, source_dipole);
+    let rc_r = dot3(target_position, source_to_target);
+    let rc2 = dot3(target_position, target_position);
+    let theta_rr = quadrupole_scalar(source_quadrupole, source_to_target);
+
+    potential.vat[[target_atom, ispin]] += mumu * (pair.r2 * rc_mu - 3.0 * rc_r * r_mu)
+        - qmu * (source_charge * rc_r + r_mu)
+        - qtheta * theta_rr
+        + source_charge * qtheta * (0.5 * rc2 * pair.r2 - 1.5 * rc_r * rc_r);
+
+    for axis in 0..3 {
+        potential.vdp[[axis, target_atom, ispin]] += mumu
+            * (3.0 * source_to_target[axis] * r_mu - source_dipole[axis] * pair.r2)
+            + qmu * source_charge * source_to_target[axis]
+            + source_charge
+                * qtheta
+                * (-target_position[axis] * pair.r2 + 3.0 * source_to_target[axis] * rc_r);
+    }
+
+    let scalar_shape = quadrupole_scalar_shape(source_to_target);
+    let trace_shape = [1.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    for component in 0..6 {
+        let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
+        potential.vqp[[mapped, target_atom, ispin]] -= source_charge
+            * qtheta
+            * (1.5 * scalar_shape[component] - 0.5 * pair.r2 * trace_shape[component]);
+    }
+}
+
+fn accumulate_pair_moment_derivative_potential(
     pair: AesPair,
     qi: Real,
     qj: Real,
@@ -1486,6 +1666,8 @@ mod tests {
     use nalgebra::{Matrix3, Point3};
     use ndarray::{array, Array2, Array3};
 
+    static AES_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn assert_close(actual: f64, expected: f64, tol: f64) {
         assert!(
             (actual - expected).abs() <= tol,
@@ -1541,55 +1723,46 @@ mod tests {
     }
 
     #[test]
-    fn binary_water_cycle1_vdp_replays_dipole_response_scaled_aes_source() {
-        let a_to_bohr: Real = 1.889_726_125_46;
+    fn setvsdq_buffers_match_global_origin_gfn2_eqs_23_to_25_without_axc() {
+        let _guard = AES_ENV_LOCK.lock().unwrap();
+
         let structure = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(0.758_602 * a_to_bohr, 0.0, 0.504_284 * a_to_bohr),
-                Point3::new(-0.758_602 * a_to_bohr, 0.0, 0.504_284 * a_to_bohr),
-            ],
+            vec![Element::Oxygen, Element::Hydrogen],
+            vec![Point3::new(0.3, -0.2, 0.5), Point3::new(1.7, 0.4, -0.1)],
+        )
+        .unwrap();
+        let reference_distances = Array2::from_shape_vec((2, 2), vec![0.0, 1.1, 1.1, 0.0])
+            .expect("reference distance matrix");
+        let model = GxtbAnisotropicElectrostatics::from_reference_distances(
+            reference_distances,
+            GxtbAesDampingParameters::gxtb_2025_defaults(),
+            GxtbAesTermWeights::binary_parity_defaults(),
         )
         .unwrap();
 
-        let model = GxtbAnisotropicElectrostatics::from_gxtb_tables(&structure).unwrap();
-        assert_close(
-            model.dipole_response_scales()[0],
-            GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_O,
-            1.0e-15,
-        );
-        assert_close(
-            model.dipole_response_scales()[1],
-            GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_H,
-            1.0e-15,
-        );
-        assert_close(
-            model.dipole_response_scales()[2],
-            GXTB_AES_BINARY_DIPOLE_RESPONSE_SCALE_H,
-            1.0e-15,
-        );
-
-        let charges = [
-            -0.333_418_552_277_100_4,
-            0.166_709_276_138_550_2,
-            0.166_709_276_138_550_22,
+        let charges = [0.31, -0.27];
+        let dipoles = array![[0.18, -0.11], [-0.07, 0.16], [0.05, 0.09]];
+        let quadrupoles = array![
+            [0.21, -0.14],
+            [0.03, 0.08],
+            [-0.11, 0.19],
+            [0.07, -0.05],
+            [-0.04, 0.06],
+            [-0.10, -0.05],
         ];
-        let dipoles = Array2::zeros((3, 3));
-        let quadrupoles = Array2::zeros((6, 3));
         let mut potential = ScfPotentialScratch {
             nspin: 1,
-            nat: 3,
+            nat: 2,
             nsh: 0,
             nao: 0,
-            vat: Array2::zeros((3, 1)),
+            vat: Array2::zeros((2, 1)),
             vsh: Array2::zeros((0, 1)),
-            vdp: Array3::zeros((3, 3, 1)),
-            vqp: Array3::zeros((6, 3, 1)),
+            vdp: Array3::zeros((3, 2, 1)),
+            vqp: Array3::zeros((6, 2, 1)),
         };
 
         model
-            .accumulate_potential_into(
+            .accumulate_setvsdq_potential_into(
                 &structure,
                 &charges,
                 &dipoles,
@@ -1599,49 +1772,125 @@ mod tests {
             )
             .unwrap();
 
-        let expected_vdp = [
-            -4.428_785_328_268_562e-19,
-            0.0,
-            0.004_378_973_456_769_738,
-            0.022_669_931_917_480_12,
-            0.0,
-            0.026_133_703_450_693_664,
-            -0.022_669_931_917_480_124,
-            0.0,
-            0.026_133_703_450_693_664,
-        ];
-        for iat in 0..3 {
+        fn manual_qscalar(q: [Real; 6], v: [Real; 3]) -> Real {
+            q[0] * v[0] * v[0]
+                + 2.0 * q[1] * v[0] * v[1]
+                + q[2] * v[1] * v[1]
+                + 2.0 * q[3] * v[0] * v[2]
+                + 2.0 * q[4] * v[1] * v[2]
+                + q[5] * v[2] * v[2]
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn manual_source_to_target(
+            source_to_target: [Real; 3],
+            target_position: [Real; 3],
+            source_charge: Real,
+            source_dipole: [Real; 3],
+            source_quadrupole: [Real; 6],
+            damping: GxtbAesDampingValues,
+            weights: GxtbAesTermWeights,
+            target_atom: usize,
+            vat: &mut [Real; 2],
+            vdp: &mut [[Real; 3]; 2],
+            vqp: &mut [[Real; 6]; 2],
+        ) {
+            let r2 = dot3(source_to_target, source_to_target);
+            let r = r2.sqrt();
+            let r3 = r * r2;
+            let r5 = r3 * r2;
+            let qmu = weights.charge_dipole * damping.f3 / r3;
+            let mumu = weights.dipole_dipole * damping.f5 / r5;
+            let qtheta = weights.charge_quadrupole * damping.f5 / r5;
+            let rc_mu = dot3(target_position, source_dipole);
+            let r_mu = dot3(source_to_target, source_dipole);
+            let rc_r = dot3(target_position, source_to_target);
+            let rc2 = dot3(target_position, target_position);
+            let theta_rr = manual_qscalar(source_quadrupole, source_to_target);
+
+            vat[target_atom] += mumu * (r2 * rc_mu - 3.0 * rc_r * r_mu)
+                - qmu * (source_charge * rc_r + r_mu)
+                - qtheta * theta_rr
+                + source_charge * qtheta * (0.5 * rc2 * r2 - 1.5 * rc_r * rc_r);
+
             for axis in 0..3 {
-                let expected = expected_vdp[axis + 3 * iat];
-                assert_close(potential.vdp[[axis, iat, 0]], expected, 1.0e-11);
+                vdp[target_atom][axis] += mumu
+                    * (3.0 * source_to_target[axis] * r_mu - source_dipole[axis] * r2)
+                    + qmu * source_charge * source_to_target[axis]
+                    + source_charge
+                        * qtheta
+                        * (-target_position[axis] * r2 + 3.0 * source_to_target[axis] * rc_r);
+            }
+
+            let scalar_shape = [
+                source_to_target[0] * source_to_target[0],
+                2.0 * source_to_target[0] * source_to_target[1],
+                source_to_target[1] * source_to_target[1],
+                2.0 * source_to_target[0] * source_to_target[2],
+                2.0 * source_to_target[1] * source_to_target[2],
+                source_to_target[2] * source_to_target[2],
+            ];
+            let trace_shape = [1.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+            for component in 0..6 {
+                let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
+                vqp[target_atom][mapped] -= source_charge
+                    * qtheta
+                    * (1.5 * scalar_shape[component] - 0.5 * r2 * trace_shape[component]);
             }
         }
 
-        let expected_vqp = [
-            0.001_698_190_785_250_235_7,
-            0.0,
-            0.0,
-            -1.879_645_046_736_089_6e-19,
-            0.0,
-            0.000_750_427_760_183_758_3,
-            -0.000_700_932_538_177_281_6,
-            0.0,
-            0.0,
-            -0.002_257_759_515_395_766_7,
-            0.0,
-            -0.000_750_427_760_183_758_2,
-            -0.000_700_932_538_177_281_8,
-            0.0,
-            0.0,
-            0.002_257_759_515_395_766_7,
-            0.0,
-            -0.000_750_427_760_183_758_2,
-        ];
-        for iat in 0..3 {
+        let ri = [0.3, -0.2, 0.5];
+        let rj = [1.7, 0.4, -0.1];
+        let rij = [rj[0] - ri[0], rj[1] - ri[1], rj[2] - ri[2]];
+        let distance = dot3(rij, rij).sqrt();
+        let damping = GxtbAesDampingParameters::gxtb_2025_defaults().damping_values(distance, 1.1);
+        let weights = GxtbAesTermWeights::binary_parity_defaults();
+
+        let mut expected_vat = [0.0; 2];
+        let mut expected_vdp = [[0.0; 3]; 2];
+        let mut expected_vqp = [[0.0; 6]; 2];
+        manual_source_to_target(
+            rij,
+            rj,
+            charges[0],
+            dipole_at(&dipoles, 0),
+            quadrupole_at(&quadrupoles, 0),
+            damping,
+            weights,
+            1,
+            &mut expected_vat,
+            &mut expected_vdp,
+            &mut expected_vqp,
+        );
+        manual_source_to_target(
+            [-rij[0], -rij[1], -rij[2]],
+            ri,
+            charges[1],
+            dipole_at(&dipoles, 1),
+            quadrupole_at(&quadrupoles, 1),
+            damping,
+            weights,
+            0,
+            &mut expected_vat,
+            &mut expected_vdp,
+            &mut expected_vqp,
+        );
+
+        for atom in 0..2 {
+            assert_close(potential.vat[[atom, 0]], expected_vat[atom], 1.0e-14);
+            for axis in 0..3 {
+                assert_close(
+                    potential.vdp[[axis, atom, 0]],
+                    expected_vdp[atom][axis],
+                    1.0e-14,
+                );
+            }
             for component in 0..6 {
-                let expected = expected_vqp[component + 6 * iat];
-                let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
-                assert_close(potential.vqp[[mapped, iat, 0]], expected, 1.0e-11);
+                assert_close(
+                    potential.vqp[[component, atom, 0]],
+                    expected_vqp[atom][component],
+                    1.0e-14,
+                );
             }
         }
     }
@@ -2016,7 +2265,9 @@ mod tests {
     }
 
     #[test]
-    fn high_order_aes_potential_matches_full_eq_116_finite_difference_when_enabled() {
+    fn legacy_moment_derivative_audit_path_matches_full_eq_116_finite_difference_when_enabled() {
+        let _guard = AES_ENV_LOCK.lock().unwrap();
+
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.7, 0.4, -0.2)],

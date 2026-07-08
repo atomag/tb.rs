@@ -215,9 +215,9 @@ pub fn build_scc_potential_with_coulomb(
         interaction.add_potential_into(wfn, potential)?;
     }
     if hamiltonian.is_gxtb() {
-        let interaction = gxtb_aes
-            .ok_or_else(|| Error::InvalidInput("missing prepared g-xTB AES model".to_string()))?;
-        add_gxtb_aes_potential_terms(wfn, structure, interaction, potential, multipole_input)?;
+        if let Some(interaction) = gxtb_aes {
+            add_gxtb_aes_potential_terms(wfn, structure, interaction, potential, multipole_input)?;
+        }
     }
 
     Ok(())
@@ -284,6 +284,34 @@ pub(crate) fn add_gxtb_aes_potential_terms(
     )
 }
 
+pub(crate) fn add_gxtb_aes_setvsdq_potential_terms(
+    wfn: &Wavefunction,
+    structure: &Structure,
+    model: &GxtbAnisotropicElectrostatics,
+    potential: &mut ScfPotentialScratch,
+    multipole_input: &mut MultipoleInputScratch,
+) -> Result<()> {
+    let ispin = 0usize;
+    let nat = structure
+        .natoms
+        .min(potential.vat.nrows())
+        .min(wfn.qat.get(ispin).map(|q| q.len()).unwrap_or(0));
+    if nat == 0 {
+        return Ok(());
+    }
+    let Some(inputs) = multipole_input.prepare(wfn, nat, ispin) else {
+        return Ok(());
+    };
+    model.accumulate_setvsdq_potential_into(
+        structure,
+        inputs.charges.as_ref(),
+        inputs.dipoles,
+        inputs.quadrupoles_fortran,
+        potential,
+        ispin,
+    )
+}
+
 pub(crate) fn update_scc_potential_for_fock(
     hamiltonian: &CoreHamiltonian,
     wfn: &Wavefunction,
@@ -310,26 +338,52 @@ pub(crate) fn update_scc_potential_for_fock(
     scratch: &mut ScfScratch,
 ) -> Result<()> {
     scratch.ensure_scc_potential(structure, basis, wfn.nspin.max(1));
+    scratch.ensure_gxtb_aes_potential(structure, basis, wfn.nspin.max(1));
+    let split_gxtb_aes_callsite = hamiltonian.is_gxtb()
+        && gxtb_aes.is_some()
+        && std::env::var_os("TB_GXTB_AES_LEGACY_SCC_PATH").is_none();
     let multipole = scratch.multipole.as_ref().or(multipole);
+
+    {
+        let scc_potential = &mut scratch.scc_potential;
+        let multipole_input = &mut scratch.multipole_input;
+        build_scc_potential_with_coulomb(
+            hamiltonian,
+            wfn,
+            structure,
+            basis,
+            coulomb,
+            shell_cache,
+            spin_polarization,
+            gxtb_spin_polarization,
+            if split_gxtb_aes_callsite {
+                None
+            } else {
+                gxtb_aes
+            },
+            cn,
+            third_order,
+            multipole,
+            scc_potential,
+            multipole_input,
+        )?;
+    }
+
+    scratch.gxtb_aes_potential.reset();
+    if split_gxtb_aes_callsite {
+        if let Some(interaction) = gxtb_aes {
+            add_gxtb_aes_setvsdq_potential_terms(
+                wfn,
+                structure,
+                interaction,
+                &mut scratch.gxtb_aes_potential,
+                &mut scratch.multipole_input,
+            )?;
+        }
+    }
+
     let scc_potential = &mut scratch.scc_potential;
-    let multipole_input = &mut scratch.multipole_input;
     let disp_vat = &mut scratch.disp_vat;
-    build_scc_potential_with_coulomb(
-        hamiltonian,
-        wfn,
-        structure,
-        basis,
-        coulomb,
-        shell_cache,
-        spin_polarization,
-        gxtb_spin_polarization,
-        gxtb_aes,
-        cn,
-        third_order,
-        multipole,
-        scc_potential,
-        multipole_input,
-    )?;
     if let Some(runtime) = shell_tb_runtime {
         runtime.add_potential_into(structure, basis, wfn, scc_potential)?;
     }
