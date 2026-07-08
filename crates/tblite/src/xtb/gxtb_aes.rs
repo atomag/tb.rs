@@ -18,6 +18,7 @@ use crate::xtb::{gxtb_param_data, gxtb_xtb_param_data};
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::Array2;
+use std::ops::{Add, Div, Mul, Neg, Sub};
 
 const GXTB_AES_K3: Real = 0.340_591_019_1;
 const GXTB_AES_K5: Real = 0.169_131_061_4;
@@ -443,6 +444,98 @@ impl GxtbAnisotropicElectrostatics {
             .total())
     }
 
+    /// Add the explicit fixed-moment nuclear derivative of SI Eq. 116.
+    ///
+    /// This is the coordinate derivative of the AES pair kernels and damping
+    /// functions at fixed atomic charge, dipole, and quadrupole moments. The
+    /// remaining fixed-density derivative pieces, i.e. the AO overlap/dipole/
+    /// quadrupole integral derivatives of the CAMMs, enter through the usual
+    /// scalar, dipole, and quadrupole potential channels in the Hamiltonian
+    /// gradient.
+    pub fn gradient_sigma_into(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+    ) -> Result<()> {
+        validate_finite_structure(structure)?;
+        if gradient.dim() != (structure.natoms, 3) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB AES gradient buffer has shape {:?}, expected ({}, 3)",
+                gradient.dim(),
+                structure.natoms
+            )));
+        }
+        if sigma.dim() != (3, 3) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB AES sigma buffer has shape {:?}, expected (3, 3)",
+                sigma.dim()
+            )));
+        }
+        let nat = self.validated_natoms(structure, charges, dipoles, quadrupoles)?;
+        if nat == 0 {
+            return Ok(());
+        }
+
+        let translations =
+            aes_lattice_translations(structure, GXTB_AES_PERIODIC_TRANSLATION_CUTOFF)?;
+        for iat in 0..nat {
+            for jat in iat..nat {
+                for itrans in 0..translations.nrows() {
+                    if iat == jat && is_zero_translation(translations.view(), itrans) {
+                        continue;
+                    }
+                    let pair = self.pair_geometry_with_translation(
+                        structure,
+                        iat,
+                        jat,
+                        [
+                            translations[[itrans, 0]],
+                            translations[[itrans, 1]],
+                            translations[[itrans, 2]],
+                        ],
+                    )?;
+                    let weights = if iat == jat {
+                        scale_aes_weights(self.energy_weights, 0.5)
+                    } else {
+                        self.energy_weights
+                    };
+                    let vector_gradient = aes_pair_vector_gradient(
+                        pair,
+                        charges[iat],
+                        charges[jat],
+                        dipole_at(dipoles, iat),
+                        dipole_at(dipoles, jat),
+                        quadrupole_at(quadrupoles, iat),
+                        quadrupole_at(quadrupoles, jat),
+                        weights,
+                        self.damping,
+                    );
+
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            sigma[[row, col]] += vector_gradient[row] * pair.vec[col];
+                        }
+                    }
+
+                    // R_ij = R_j + T - R_i.  For a same-atom periodic image the
+                    // two coordinate derivatives cancel exactly, so only the
+                    // strain derivative above survives.
+                    if iat != jat {
+                        for axis in 0..3 {
+                            gradient[[iat, axis]] -= vector_gradient[axis];
+                            gradient[[jat, axis]] += vector_gradient[axis];
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Accumulate the current g-xTB AES Fock-matrix scope into SCF potential
     /// channels.
     ///
@@ -561,12 +654,12 @@ impl GxtbAnisotropicElectrostatics {
             )));
         }
         let distance = r2.sqrt();
-        let damping = self
-            .damping
-            .damping_values(distance, self.reference_distances[[iat, jat]]);
+        let reference_distance = self.reference_distances[[iat, jat]];
+        let damping = self.damping.damping_values(distance, reference_distance);
         Ok(AesPair {
             vec,
             distance,
+            reference_distance,
             r2,
             damping,
         })
@@ -649,8 +742,223 @@ pub fn gxtb_aes_dipole_response_scale_from_table_value(table_value: Real) -> Rea
 struct AesPair {
     vec: [Real; 3],
     distance: Real,
+    reference_distance: Real,
     r2: Real,
     damping: GxtbAesDampingValues,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Dual3 {
+    value: Real,
+    derivative: [Real; 3],
+}
+
+impl Dual3 {
+    fn variable(value: Real, axis: usize) -> Self {
+        let mut derivative = [0.0; 3];
+        derivative[axis] = 1.0;
+        Self { value, derivative }
+    }
+
+    fn sqrt(self) -> Self {
+        let value = self.value.sqrt();
+        let scale = 0.5 / value;
+        Self {
+            value,
+            derivative: [
+                self.derivative[0] * scale,
+                self.derivative[1] * scale,
+                self.derivative[2] * scale,
+            ],
+        }
+    }
+
+    fn erf(self) -> Self {
+        let value = libm::erf(self.value);
+        let scale = 2.0 / std::f64::consts::PI.sqrt() * libm::exp(-self.value * self.value);
+        Self {
+            value,
+            derivative: [
+                self.derivative[0] * scale,
+                self.derivative[1] * scale,
+                self.derivative[2] * scale,
+            ],
+        }
+    }
+}
+
+impl Add for Dual3 {
+    type Output = Dual3;
+
+    fn add(self, rhs: Dual3) -> Dual3 {
+        Dual3 {
+            value: self.value + rhs.value,
+            derivative: [
+                self.derivative[0] + rhs.derivative[0],
+                self.derivative[1] + rhs.derivative[1],
+                self.derivative[2] + rhs.derivative[2],
+            ],
+        }
+    }
+}
+
+impl Add<Real> for Dual3 {
+    type Output = Dual3;
+
+    fn add(self, rhs: Real) -> Dual3 {
+        Dual3 {
+            value: self.value + rhs,
+            derivative: self.derivative,
+        }
+    }
+}
+
+impl Add<Dual3> for Real {
+    type Output = Dual3;
+
+    fn add(self, rhs: Dual3) -> Dual3 {
+        rhs + self
+    }
+}
+
+impl Sub for Dual3 {
+    type Output = Dual3;
+
+    fn sub(self, rhs: Dual3) -> Dual3 {
+        Dual3 {
+            value: self.value - rhs.value,
+            derivative: [
+                self.derivative[0] - rhs.derivative[0],
+                self.derivative[1] - rhs.derivative[1],
+                self.derivative[2] - rhs.derivative[2],
+            ],
+        }
+    }
+}
+
+impl Sub<Real> for Dual3 {
+    type Output = Dual3;
+
+    fn sub(self, rhs: Real) -> Dual3 {
+        Dual3 {
+            value: self.value - rhs,
+            derivative: self.derivative,
+        }
+    }
+}
+
+impl Sub<Dual3> for Real {
+    type Output = Dual3;
+
+    fn sub(self, rhs: Dual3) -> Dual3 {
+        Dual3 {
+            value: self - rhs.value,
+            derivative: [-rhs.derivative[0], -rhs.derivative[1], -rhs.derivative[2]],
+        }
+    }
+}
+
+impl Mul for Dual3 {
+    type Output = Dual3;
+
+    fn mul(self, rhs: Dual3) -> Dual3 {
+        Dual3 {
+            value: self.value * rhs.value,
+            derivative: [
+                self.derivative[0] * rhs.value + self.value * rhs.derivative[0],
+                self.derivative[1] * rhs.value + self.value * rhs.derivative[1],
+                self.derivative[2] * rhs.value + self.value * rhs.derivative[2],
+            ],
+        }
+    }
+}
+
+impl Mul<Real> for Dual3 {
+    type Output = Dual3;
+
+    fn mul(self, rhs: Real) -> Dual3 {
+        Dual3 {
+            value: self.value * rhs,
+            derivative: [
+                self.derivative[0] * rhs,
+                self.derivative[1] * rhs,
+                self.derivative[2] * rhs,
+            ],
+        }
+    }
+}
+
+impl Mul<Dual3> for Real {
+    type Output = Dual3;
+
+    fn mul(self, rhs: Dual3) -> Dual3 {
+        rhs * self
+    }
+}
+
+impl Div for Dual3 {
+    type Output = Dual3;
+
+    fn div(self, rhs: Dual3) -> Dual3 {
+        let inv = 1.0 / rhs.value;
+        let inv2 = inv * inv;
+        Dual3 {
+            value: self.value * inv,
+            derivative: [
+                (self.derivative[0] * rhs.value - self.value * rhs.derivative[0]) * inv2,
+                (self.derivative[1] * rhs.value - self.value * rhs.derivative[1]) * inv2,
+                (self.derivative[2] * rhs.value - self.value * rhs.derivative[2]) * inv2,
+            ],
+        }
+    }
+}
+
+impl Div<Real> for Dual3 {
+    type Output = Dual3;
+
+    fn div(self, rhs: Real) -> Dual3 {
+        Dual3 {
+            value: self.value / rhs,
+            derivative: [
+                self.derivative[0] / rhs,
+                self.derivative[1] / rhs,
+                self.derivative[2] / rhs,
+            ],
+        }
+    }
+}
+
+impl Div<Dual3> for Real {
+    type Output = Dual3;
+
+    fn div(self, rhs: Dual3) -> Dual3 {
+        let inv = 1.0 / rhs.value;
+        let value = self * inv;
+        let scale = -self * inv * inv;
+        Dual3 {
+            value,
+            derivative: [
+                scale * rhs.derivative[0],
+                scale * rhs.derivative[1],
+                scale * rhs.derivative[2],
+            ],
+        }
+    }
+}
+
+impl Neg for Dual3 {
+    type Output = Dual3;
+
+    fn neg(self) -> Dual3 {
+        Dual3 {
+            value: -self.value,
+            derivative: [
+                -self.derivative[0],
+                -self.derivative[1],
+                -self.derivative[2],
+            ],
+        }
+    }
 }
 
 fn aes_pair_paper_terms(
@@ -696,6 +1004,138 @@ fn aes_pair_paper_terms(
         dipole_quadrupole,
         quadrupole_quadrupole,
     }
+}
+
+fn aes_pair_vector_gradient(
+    pair: AesPair,
+    qi: Real,
+    qj: Real,
+    mui: [Real; 3],
+    muj: [Real; 3],
+    theta_i: [Real; 6],
+    theta_j: [Real; 6],
+    weights: GxtbAesTermWeights,
+    damping: GxtbAesDampingParameters,
+) -> [Real; 3] {
+    aes_pair_weighted_dual_energy(pair, qi, qj, mui, muj, theta_i, theta_j, weights, damping)
+        .derivative
+}
+
+fn aes_pair_weighted_dual_energy(
+    pair: AesPair,
+    qi: Real,
+    qj: Real,
+    mui: [Real; 3],
+    muj: [Real; 3],
+    theta_i: [Real; 6],
+    theta_j: [Real; 6],
+    weights: GxtbAesTermWeights,
+    damping: GxtbAesDampingParameters,
+) -> Dual3 {
+    let rvec = [
+        Dual3::variable(pair.vec[0], 0),
+        Dual3::variable(pair.vec[1], 1),
+        Dual3::variable(pair.vec[2], 2),
+    ];
+    let r2 = dot3_dual_dual(rvec, rvec);
+    let r = r2.sqrt();
+    let r3 = r * r2;
+    let r5 = r3 * r2;
+    let r7 = r5 * r2;
+    let r9 = r7 * r2;
+
+    let f3 = aes_damping_value_dual(
+        damping.k3,
+        damping.k3s,
+        r,
+        pair.reference_distance,
+        pair.damping.f3,
+    );
+    let f5 = aes_damping_value_dual(
+        damping.k5,
+        damping.k5s,
+        r,
+        pair.reference_distance,
+        pair.damping.f5,
+    );
+    let f7 = aes_damping_value_dual(
+        damping.k7,
+        damping.k7s,
+        r,
+        pair.reference_distance,
+        pair.damping.f7,
+    );
+    let f9 = aes_damping_value_dual(
+        damping.k9,
+        damping.k9s,
+        r,
+        pair.reference_distance,
+        pair.damping.f9,
+    );
+
+    let r_mui = dot3_dual_real(rvec, mui);
+    let r_muj = dot3_dual_real(rvec, muj);
+    let ti_rr = quadrupole_scalar_dual(theta_i, rvec);
+    let tj_rr = quadrupole_scalar_dual(theta_j, rvec);
+    let ti_r = quadrupole_vector_contract_dual(theta_i, rvec);
+    let tj_r = quadrupole_vector_contract_dual(theta_j, rvec);
+    let ti_muj = dot3_dual_real(ti_r, muj);
+    let tj_mui = dot3_dual_real(tj_r, mui);
+    let ti_tj_rr = dot3_dual_dual(ti_r, tj_r);
+    let ti_tj_trace = quadrupole_trace_product(theta_i, theta_j);
+    let r4 = r2 * r2;
+
+    let charge_dipole = f3 * (qj * r_mui - qi * r_muj) / r3 * weights.charge_dipole;
+    let dipole_dipole =
+        f5 * (r2 * dot3(mui, muj) - 3.0 * r_mui * r_muj) / r5 * weights.dipole_dipole;
+    let charge_quadrupole = f5 * (qj * ti_rr + qi * tj_rr) / r5 * weights.charge_quadrupole;
+    let dq_i = 5.0 * ti_rr * r_muj - 2.0 * ti_muj * r2;
+    let dq_j = 5.0 * r_mui * tj_rr - 2.0 * tj_mui * r2;
+    let dipole_quadrupole = -f7 * (dq_i - dq_j) / r7 * weights.dipole_quadrupole;
+    let quadrupole_quadrupole =
+        f9 * (35.0 * ti_rr * tj_rr - 20.0 * ti_tj_rr * r2 + 3.0 * ti_tj_trace * r4) / (3.0 * r9)
+            * weights.quadrupole_quadrupole;
+
+    charge_dipole + dipole_dipole + charge_quadrupole + dipole_quadrupole + quadrupole_quadrupole
+}
+
+fn aes_damping_value_dual(
+    k: Real,
+    ks: Real,
+    distance: Dual3,
+    reference_distance: Real,
+    value_at_reference_pair: Real,
+) -> Dual3 {
+    let argument = (distance - reference_distance) * (-ks);
+    let value = 0.5 * k * (1.0 - argument.erf());
+    // Preserve the scalar value already used by the production energy path.
+    // This keeps gradient tests focused on the derivative while preventing any
+    // last-bit drift between the real and dual damping evaluations.
+    Dual3 {
+        value: value_at_reference_pair,
+        derivative: value.derivative,
+    }
+}
+
+fn dot3_dual_real(lhs: [Dual3; 3], rhs: [Real; 3]) -> Dual3 {
+    lhs[0] * rhs[0] + lhs[1] * rhs[1] + lhs[2] * rhs[2]
+}
+
+fn dot3_dual_dual(lhs: [Dual3; 3], rhs: [Dual3; 3]) -> Dual3 {
+    lhs[0] * rhs[0] + lhs[1] * rhs[1] + lhs[2] * rhs[2]
+}
+
+fn quadrupole_vector_contract_dual(q: [Real; 6], v: [Dual3; 3]) -> [Dual3; 3] {
+    [
+        q[0] * v[0] + q[1] * v[1] + q[3] * v[2],
+        q[1] * v[0] + q[2] * v[1] + q[4] * v[2],
+        q[3] * v[0] + q[4] * v[1] + q[5] * v[2],
+    ]
+}
+
+fn quadrupole_scalar_dual(q: [Real; 6], v: [Dual3; 3]) -> Dual3 {
+    let qv = quadrupole_vector_contract_dual(q, v);
+    dot3_dual_dual(v, qv)
 }
 
 fn accumulate_pair_potential(
@@ -1412,6 +1852,167 @@ mod tests {
             inactive_terms[1].reason.contains("zero multiplier"),
             "inactive AES QQ reason should identify the zero multiplier"
         );
+    }
+
+    fn shifted_structure(
+        structure: &Structure,
+        atom: usize,
+        axis: usize,
+        displacement: Real,
+    ) -> Structure {
+        let mut shifted = structure.clone();
+        match axis {
+            0 => shifted.positions[atom].x += displacement,
+            1 => shifted.positions[atom].y += displacement,
+            2 => shifted.positions[atom].z += displacement,
+            _ => unreachable!("axis must be cartesian"),
+        }
+        shifted
+    }
+
+    fn assert_aes_fixed_moment_gradient_matches_central_difference(
+        weights: GxtbAesTermWeights,
+        tolerance: Real,
+    ) {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Fluorine],
+            vec![
+                Point3::new(-0.3, 0.2, 0.1),
+                Point3::new(1.4, -0.5, 0.8),
+                Point3::new(-0.7, 1.1, -0.9),
+            ],
+        )
+        .unwrap();
+        let reference_distances = Array2::from_shape_vec(
+            (3, 3),
+            vec![
+                0.0, 1.1, 1.4, //
+                1.1, 0.0, 1.2, //
+                1.4, 1.2, 0.0,
+            ],
+        )
+        .expect("reference distance matrix");
+        let charges = [0.31, -0.27, -0.08];
+        let dipoles = array![
+            [0.18, -0.11, 0.07],
+            [-0.07, 0.16, -0.13],
+            [0.05, 0.09, 0.22]
+        ];
+        let quadrupoles = array![
+            [0.21, -0.14, 0.09],
+            [0.03, 0.08, -0.02],
+            [-0.11, 0.19, 0.04],
+            [0.07, -0.05, 0.12],
+            [-0.04, 0.06, -0.08],
+            [-0.10, -0.05, 0.01],
+        ];
+        let model = GxtbAnisotropicElectrostatics::from_reference_distances(
+            reference_distances,
+            GxtbAesDampingParameters::gxtb_2025_defaults(),
+            weights,
+        )
+        .unwrap();
+
+        let mut gradient = Array2::zeros((structure.natoms, 3));
+        let mut sigma = Array2::zeros((3, 3));
+        model
+            .gradient_sigma_into(
+                &structure,
+                &charges,
+                &dipoles,
+                &quadrupoles,
+                &mut gradient,
+                &mut sigma,
+            )
+            .unwrap();
+
+        let step = 1.0e-6;
+        let energy = |test_structure: &Structure| -> Real {
+            model
+                .energy(test_structure, &charges, &dipoles, &quadrupoles)
+                .unwrap()
+        };
+        let mut max_error: Real = 0.0;
+        for atom in 0..structure.natoms {
+            for axis in 0..3 {
+                let plus = shifted_structure(&structure, atom, axis, step);
+                let minus = shifted_structure(&structure, atom, axis, -step);
+                let expected = (energy(&plus) - energy(&minus)) / (2.0 * step);
+                let error = (gradient[[atom, axis]] - expected).abs();
+                max_error = max_error.max(error);
+                assert!(
+                    error <= tolerance,
+                    "AES fixed-moment gradient mismatch atom={atom} axis={axis}: analytic={:.16e} finite_difference={:.16e} error={:.3e} max_error={:.3e} weights={weights:?}",
+                    gradient[[atom, axis]],
+                    expected,
+                    error,
+                    max_error
+                );
+            }
+        }
+
+        for axis in 0..3 {
+            let net: Real = (0..structure.natoms)
+                .map(|atom| gradient[[atom, axis]])
+                .sum();
+            assert!(
+                net.abs() <= 1.0e-10,
+                "finite AES gradient must conserve translation on axis {axis}, got {net:.16e}"
+            );
+        }
+    }
+
+    #[test]
+    fn aes_fixed_moment_full_eq116_gradient_matches_energy_central_difference() {
+        assert_aes_fixed_moment_gradient_matches_central_difference(
+            GxtbAesTermWeights::all_paper_terms(),
+            2.0e-8,
+        );
+    }
+
+    #[test]
+    fn aes_fixed_moment_component_gradients_match_energy_central_difference() {
+        let components = [
+            GxtbAesTermWeights {
+                charge_dipole: 1.0,
+                dipole_dipole: 0.0,
+                charge_quadrupole: 0.0,
+                dipole_quadrupole: 0.0,
+                quadrupole_quadrupole: 0.0,
+            },
+            GxtbAesTermWeights {
+                charge_dipole: 0.0,
+                dipole_dipole: 1.0,
+                charge_quadrupole: 0.0,
+                dipole_quadrupole: 0.0,
+                quadrupole_quadrupole: 0.0,
+            },
+            GxtbAesTermWeights {
+                charge_dipole: 0.0,
+                dipole_dipole: 0.0,
+                charge_quadrupole: 1.0,
+                dipole_quadrupole: 0.0,
+                quadrupole_quadrupole: 0.0,
+            },
+            GxtbAesTermWeights {
+                charge_dipole: 0.0,
+                dipole_dipole: 0.0,
+                charge_quadrupole: 0.0,
+                dipole_quadrupole: 1.0,
+                quadrupole_quadrupole: 0.0,
+            },
+            GxtbAesTermWeights {
+                charge_dipole: 0.0,
+                dipole_dipole: 0.0,
+                charge_quadrupole: 0.0,
+                dipole_quadrupole: 0.0,
+                quadrupole_quadrupole: 1.0,
+            },
+        ];
+
+        for weights in components {
+            assert_aes_fixed_moment_gradient_matches_central_difference(weights, 4.0e-8);
+        }
     }
 
     #[test]

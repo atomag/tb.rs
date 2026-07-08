@@ -29,7 +29,7 @@ Rules:
 - `GXTB_KFOCK_HADAMARD_GATE` is deliberately `0.0` for default whole-SCF g-xTB
   wiring. The released whole-SCF exchange surface is the SI MFX plus OFX Fock;
   enabling the recovered `get_kfock` Hadamard replay in addition to OFX changes
-  the water SCF trajectory and duplicates onsite-exchange content.
+  the closed-binary SCF trajectory and duplicates onsite-exchange content.
 - Table-backed constructors still carry the recovered `get_kfock` replay state
   for diagnostics. Explicit term weights may enable it for fixture validation,
   but default source generators expose that branch as inactive metadata.
@@ -41,7 +41,6 @@ Rules:
 ## 2026-07-02 Production Gate Decision
 
 Superseded for default whole-SCF wiring by the 2026-07-06 entry above.
-
 - `GXTB_KFOCK_HADAMARD_GATE` is deliberately active at `1.0` for the D4-off
   electronic g-xTB exchange path. The active route is the table-backed combined
   exchange constructor carrying `GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges`.

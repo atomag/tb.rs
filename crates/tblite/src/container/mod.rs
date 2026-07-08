@@ -131,7 +131,37 @@ impl<T> From<Container<T>> for Vec<T> {
 /// List of interaction containers (alias for `Container<Box<dyn InteractionType>>`).
 pub type InteractionList = Container<Box<dyn InteractionType>>;
 
+/// Scalar callback selected by recovered binary SCF post-trace objects.
+///
+/// The same two vtable slots are used by the direct interaction container and
+/// by the classified dynamic `next_scf.A` objects. Keeping one enum avoids the
+/// previous duplicate hook vocabulary in `container` and `scf::energy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScfContainerScalarHook {
+    /// Direct scalar callback (`%get_energy`, vtable slot +0x18).
+    DirectEnergy,
+    /// Overlap-aware scalar callback (`%get_energy_w_overlap`, vtable slot +0x20).
+    EnergyWithOverlap,
+}
+
+impl ScfContainerScalarHook {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DirectEnergy => "direct-energy",
+            Self::EnergyWithOverlap => "energy-with-overlap",
+        }
+    }
+}
+
 impl InteractionList {
+    /// Binary-recovered hook used by `tblite_scf_iterator_mp_next_scf_` for the
+    /// printed electronic subtotal. The overlap-aware hook exists in the closed
+    /// binary, but the `next_scf` path calls the direct energy hook after the
+    /// new density and Mulliken source state have been accepted.
+    pub(crate) const fn printed_electronic_subtotal_scalar_hook() -> ScfContainerScalarHook {
+        ScfContainerScalarHook::DirectEnergy
+    }
+
     fn require_cache_list<'a>(
         &self,
         cache: &'a mut ContainerCache,
@@ -202,6 +232,12 @@ impl InteractionList {
         self.get_energy_for_scf(ctx, structure, cache, wavefunction, true)
     }
 
+    /// Add container scalars to the printed SCF electronic subtotal.
+    ///
+    /// The released binary also contains overlap-aware container callbacks, but
+    /// `next_scf` dispatches the direct `get_energy` hook here.  The wavefunction
+    /// supplied by the SCF driver is the post-diagonalization, post-Mulliken
+    /// accepted source state for the macrocycle.
     pub fn get_energy_for_scf(
         &self,
         ctx: &Context,
@@ -549,6 +585,32 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].label.as_deref(), Some("a"));
         assert_eq!(results[1].label.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn scf_printed_subtotal_uses_direct_container_energy_hook() {
+        assert_eq!(
+            InteractionList::printed_electronic_subtotal_scalar_hook(),
+            ScfContainerScalarHook::DirectEnergy
+        );
+
+        let structure = test_structure();
+        let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
+        let wavefunction = Wavefunction::new(&basis, &structure).unwrap();
+        let ctx = Context::default();
+        let mut cache = ContainerCache::new();
+        let mut interactions = InteractionList::new();
+        interactions.push(Box::new(DummyInteraction {
+            label: "printed-subtotal",
+            potential: 0.0,
+            energy: 7.5,
+            role: InteractionRole::Hamiltonian,
+        }));
+
+        let energy = interactions
+            .get_energy_for_scf(&ctx, &structure, &mut cache, &wavefunction, false)
+            .unwrap();
+        assert_eq!(energy, 7.5);
     }
 
     #[test]

@@ -62,12 +62,10 @@ mod tests {
     use crate::xtb::calculator::XtbCalculator;
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
-    use std::sync::{Mutex, MutexGuard};
-
-    static STRICT_ENV_LOCK: Mutex<()> = Mutex::new(());
+    use std::sync::MutexGuard;
 
     fn strict_env_guard() -> MutexGuard<'static, ()> {
-        let guard = STRICT_ENV_LOCK.lock().expect("strict env mutex poisoned");
+        let guard = crate::scf::test_env::gxtb_env_guard();
         std::env::remove_var(strict_gxtb_coulomb_boundary_env());
         guard
     }

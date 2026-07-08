@@ -7,6 +7,7 @@
 #[derive(Debug, Clone)]
 pub struct GxtbMfxDenseFock {
     gamma: Array2<Real>,
+    gradient_parameters: Option<GxtbMfxKernelParameters>,
 }
 
 impl GxtbMfxDenseFock {
@@ -17,7 +18,10 @@ impl GxtbMfxDenseFock {
                 gamma.dim()
             )));
         }
-        Ok(Self { gamma })
+        Ok(Self {
+            gamma,
+            gradient_parameters: None,
+        })
     }
 
     /// Build dense Mulliken Fock exchange from the recovered g-xTB shell tables.
@@ -35,7 +39,9 @@ impl GxtbMfxDenseFock {
     ) -> Result<Self> {
         let gamma =
             gxtb_mfx_ao_gamma_from_tables(structure, basis, reference_distances, parameters)?;
-        Self::from_ao_gamma(gamma)
+        let mut this = Self::from_ao_gamma(gamma)?;
+        this.gradient_parameters = Some(parameters);
+        Ok(this)
     }
 
     /// Build dense Mulliken Fock exchange with recovered g-xTB defaults.
@@ -298,10 +304,8 @@ impl GxtbMfxOfxDenseFock {
         let mfx =
             GxtbMfxDenseFock::from_gxtb_tables(structure, basis, reference_distances, parameters)?;
         let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(basis, mfx.gamma())?;
-        let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(
-            structure, basis,
-        )?
-        .with_parameter_table(parameter_table);
+        let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(structure, basis)?
+            .with_parameter_table(parameter_table);
         Self::with_optional_kfock(
             mfx,
             GxtbOfxDenseFock::from_gxtb_tables(structure, basis, fock_exchange_fraction)?,
@@ -321,10 +325,8 @@ impl GxtbMfxOfxDenseFock {
     ) -> Result<Self> {
         let mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
         let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(basis, mfx.gamma())?;
-        let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(
-            structure, basis,
-        )?
-        .with_parameter_table(parameter_table);
+        let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(structure, basis)?
+            .with_parameter_table(parameter_table);
         Self::with_optional_kfock(
             mfx,
             GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
@@ -401,14 +403,15 @@ impl GxtbMfxOfxDenseFock {
             input,
             self.term_weights.recovered_kfock_hadamard,
         )?;
-        let total = self.term_weights.mfx * e_mfx
-            + self.term_weights.ofx * e_ofx
+        let total_without_recovered_kfock = self.term_weights.mfx * e_mfx + self.term_weights.ofx * e_ofx;
+        let total = total_without_recovered_kfock
             + self.term_weights.recovered_kfock_hadamard * e_recovered;
         Ok(GxtbDenseExchangeEnergy {
             mfx: e_mfx,
             ofx: e_ofx,
             recovered_kfock_hadamard: e_recovered,
             total,
+            total_without_recovered_kfock,
         })
     }
 
@@ -423,6 +426,195 @@ impl GxtbMfxOfxDenseFock {
         } else {
             &GXTB_INACTIVE_EXCHANGE_TERMS
         }
+    }
+
+    /// Evaluate the recovered explicit MFX/OFX fixed-density nuclear derivative.
+    ///
+    /// This public diagnostic mirrors the final-gradient dense-Fock hook for
+    /// SI Secs. 1.15-1.16. It intentionally returns only the MFX/OFX paper
+    /// terms; the separately recovered `get_kfock` Hadamard clusters are not
+    /// part of this derivative surface.
+    pub fn mfx_ofx_gradient_sigma_for_density(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: &Array2<Real>,
+        density: &[Array2<Real>],
+        nspin: usize,
+    ) -> Result<(Array2<Real>, Array2<Real>)> {
+        let mut gradient = Array2::zeros((structure.natoms, 3));
+        let mut sigma = Array2::zeros((3, 3));
+        add_mfx_ofx_gradient_sigma_for_input(
+            &self.mfx,
+            &self.ofx,
+            DenseFockInput {
+                structure,
+                basis,
+                overlap,
+                density,
+                nspin,
+                charge_shell_charges: None,
+            },
+            &mut gradient,
+            &mut sigma,
+            self.term_weights.mfx,
+            self.term_weights.ofx,
+        )?;
+        Ok((gradient, sigma))
+    }
+
+    /// Evaluate the complete active dense-exchange gradient surface.
+    ///
+    /// This includes the paper MFX/OFX terms and, when this object carries an
+    /// active recovered runtime, the decompile-backed `get_kfock` Hadamard
+    /// clusters.  The latter needs the live charge-channel shell charges used by
+    /// the SCF dense-Fock hook.
+    pub fn exchange_gradient_sigma_for_density_with_shell_charges(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: &Array2<Real>,
+        density: &[Array2<Real>],
+        nspin: usize,
+        charge_shell_charges: Option<ArrayView1<'_, Real>>,
+    ) -> Result<(Array2<Real>, Array2<Real>)> {
+        let mut gradient = Array2::zeros((structure.natoms, 3));
+        let mut sigma = Array2::zeros((3, 3));
+        let input = DenseFockInput {
+            structure,
+            basis,
+            overlap,
+            density,
+            nspin,
+            charge_shell_charges,
+        };
+        add_mfx_ofx_gradient_sigma_for_input(
+            &self.mfx,
+            &self.ofx,
+            input,
+            &mut gradient,
+            &mut sigma,
+            self.term_weights.mfx,
+            self.term_weights.ofx,
+        )?;
+        add_recovered_kfock_hadamard_gradient_sigma_for_input(
+            self.kfock.as_mut(),
+            input,
+            &mut gradient,
+            &mut sigma,
+            self.term_weights.recovered_kfock_hadamard,
+        )?;
+        Ok((gradient, sigma))
+    }
+
+    /// Directional derivative of the active dense-exchange scalar with respect
+    /// to a supplied AO-overlap source derivative.
+    ///
+    /// This is the q-vSZP basis-response counterpart of the nuclear-gradient
+    /// hook: geometry and MFX gamma tables are held fixed, while the overlap
+    /// matrix inside MFX, OFX, and the recovered `get_kfock` Hadamard clusters
+    /// is differentiated analytically.
+    pub(crate) fn overlap_directional_derivative_for_density_with_shell_charges(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: &Array2<Real>,
+        density: &[Array2<Real>],
+        nspin: usize,
+        charge_shell_charges: Option<ArrayView1<'_, Real>>,
+        overlap_derivative: &Array2<Real>,
+    ) -> Result<Real> {
+        let nao = basis.nao();
+        if overlap.dim() != (nao, nao) || overlap_derivative.dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB exchange overlap directional derivative needs overlap/dS shape ({nao},{nao}), got {:?} and {:?}",
+                overlap.dim(),
+                overlap_derivative.dim()
+            )));
+        }
+        if density.len() < nspin {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB exchange overlap directional derivative requested {nspin} spin channels but only {} are available",
+                density.len()
+            )));
+        }
+
+        let input = DenseFockInput {
+            structure,
+            basis,
+            overlap,
+            density,
+            nspin,
+            charge_shell_charges,
+        };
+        let zero_gamma_derivative = Array2::<Real>::zeros((nao, nao));
+        let zero_lambda_derivative = Array2::<Real>::zeros((nao, nao));
+        let mut directional_derivative = 0.0;
+
+        if self.term_weights.recovered_kfock_hadamard != 0.0 {
+            let Some(kfock) = self.kfock.as_mut() else {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB recovered get_kfock Hadamard overlap derivative needs recovered runtime state; got scale {}",
+                    self.term_weights.recovered_kfock_hadamard
+                )));
+            };
+            kfock.refresh_live_shell_charge_source_from_input(input, true)?;
+        }
+
+        for spin in 0..nspin {
+            let channel_density = density[spin].view();
+            if channel_density.dim() != (nao, nao) {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB exchange overlap directional derivative density channel {spin} has shape {:?}, expected ({nao},{nao})",
+                    channel_density.dim()
+                )));
+            }
+
+            if self.term_weights.mfx != 0.0 {
+                let mfx_derivative = mfx_fock_matrix_eq153_coordinate_derivative(
+                    overlap.view(),
+                    channel_density,
+                    self.mfx.gamma.view(),
+                    overlap_derivative.view(),
+                    zero_gamma_derivative.view(),
+                )?;
+                directional_derivative += self.term_weights.mfx
+                    * mfx_energy_from_fock(mfx_derivative.fock_derivative.view(), channel_density)?;
+            }
+
+            if self.term_weights.ofx != 0.0 {
+                let dual_density = ofx_dual_density(overlap.view(), channel_density)?;
+                let dual_derivative =
+                    ofx_dual_density_derivative(channel_density, overlap_derivative.view())?;
+                directional_derivative += self.term_weights.ofx
+                    * ofx_energy_eq155_directional_derivative(
+                        basis,
+                        dual_density.view(),
+                        dual_derivative.view(),
+                        self.ofx.lambda(),
+                        zero_lambda_derivative.view(),
+                    )?;
+            }
+
+            if self.term_weights.recovered_kfock_hadamard != 0.0 {
+                let fock_derivative = recovered_kfock_hadamard_directional_fock_derivative(
+                    self.kfock.as_ref().ok_or_else(|| {
+                        Error::InvalidInput(
+                            "g-xTB recovered get_kfock Hadamard overlap derivative lost runtime state"
+                                .to_string(),
+                        )
+                    })?,
+                    input,
+                    channel_density,
+                    overlap_derivative.view(),
+                    zero_gamma_derivative.view(),
+                )?;
+                directional_derivative += self.term_weights.recovered_kfock_hadamard
+                    * mfx_energy_from_fock(fock_derivative.view(), channel_density)?;
+            }
+        }
+
+        Ok(directional_derivative)
     }
 
     /// Evaluate the recovered exchange source generator for explicit density channels.
@@ -605,14 +797,12 @@ pub fn gxtb_exchange_source_generator_from_ao_tables(
                 density[spin].dim()
             )));
         }
-        let mfx =
-            mfx_fock_matrix_eq153_assembly(overlap.view(), density[spin].view(), gamma)?;
+        let mfx = mfx_fock_matrix_eq153_assembly(overlap.view(), density[spin].view(), gamma)?;
         let dual_density = ofx_dual_density(overlap.view(), density[spin].view())?;
         let ofx =
             ofx_fock_matrix_eq159_assembly(basis, overlap.view(), dual_density.view(), lambda)?;
 
-        let mut kao =
-            mfx.fock.mapv(|value| term_weights.mfx * value);
+        let mut kao = mfx.fock.mapv(|value| term_weights.mfx * value);
         kao += &ofx.fock.mapv(|value| term_weights.ofx * value);
 
         mfx_assemblies.push(mfx);
@@ -681,12 +871,743 @@ pub fn gxtb_apply_exchange_sources_to_fock(
                 let sh_nu = basis.ao2sh[nu];
                 fock[spin][[mu, nu]] -= 0.5
                     * overlap[[mu, nu]]
-                    * (sources.vsh_exchange[[sh_mu, spin]]
-                        + sources.vsh_exchange[[sh_nu, spin]]);
+                    * (sources.vsh_exchange[[sh_mu, spin]] + sources.vsh_exchange[[sh_nu, spin]]);
             }
         }
     }
     Ok(())
+}
+
+fn add_mfx_ofx_gradient_sigma_for_input(
+    mfx: &GxtbMfxDenseFock,
+    ofx: &GxtbOfxDenseFock,
+    input: DenseFockInput<'_>,
+    gradient: &mut Array2<Real>,
+    sigma: &mut Array2<Real>,
+    mfx_scale: Real,
+    ofx_scale: Real,
+) -> Result<()> {
+    if mfx_scale == 0.0 && ofx_scale == 0.0 {
+        return Ok(());
+    }
+
+    let nat = input.structure.natoms;
+    let nao = input.basis.nao();
+    if gradient.dim() != (nat, 3) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX/OFX gradient target has shape {:?}, expected ({nat},3)",
+            gradient.dim()
+        )));
+    }
+    if sigma.dim() != (3, 3) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX/OFX sigma target has shape {:?}, expected (3,3)",
+            sigma.dim()
+        )));
+    }
+    if input.structure.periodic != PeriodicBoundary::None {
+        return Err(Error::InvalidInput(
+            "g-xTB MFX/OFX analytical gradients are currently recovered for finite molecules only"
+                .to_string(),
+        ));
+    }
+    if input.basis.nsh_at.len() != nat || input.basis.ish_at.len() != nat {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX/OFX structure/basis atom count mismatch: {} atoms, {} shell-count entries, {} shell-offset entries",
+            nat,
+            input.basis.nsh_at.len(),
+            input.basis.ish_at.len()
+        )));
+    }
+    if input.overlap.dim() != (nao, nao)
+        || mfx.gamma.dim() != (nao, nao)
+        || ofx.lambda().dim() != (nao, nao)
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX/OFX gradient needs overlap/gamma/lambda shapes ({nao},{nao}), got {:?}, {:?}, {:?}",
+            input.overlap.dim(),
+            mfx.gamma.dim(),
+            ofx.lambda().dim()
+        )));
+    }
+    if input.nspin > input.density.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX/OFX gradient requested {} spin channels but only {} density matrices are available",
+            input.nspin,
+            input.density.len()
+        )));
+    }
+    for spin in 0..input.nspin {
+        if input.density[spin].dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB MFX/OFX gradient density channel {spin} has shape {:?}, expected ({nao},{nao})",
+                input.density[spin].dim()
+            )));
+        }
+    }
+
+    let gradient_parameters = if mfx_scale == 0.0 {
+        GxtbMfxKernelParameters::gxtb_2025_defaults()
+    } else {
+        mfx.gradient_parameters.ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB MFX gradient needs the table-backed SI Eq. 149 kernel parameters"
+                    .to_string(),
+            )
+        })?
+    };
+    let reference_distances = if mfx_scale == 0.0 {
+        Array2::zeros((nat, nat))
+    } else {
+        gxtb_mfx_reference_distances_from_tables(input.structure)?
+    };
+
+    let mut shell_hubbard = vec![0.0; input.basis.nsh];
+    let mut average_exponent = vec![0.0; input.basis.nsh];
+    if mfx_scale != 0.0 {
+        for ish in 0..input.basis.nsh {
+            let iat = input.basis.sh2at[ish];
+            let local_shell = ish - input.basis.ish_at[iat];
+            let atomic_number = input.structure.elements[iat].atomic_number() as usize;
+            shell_hubbard[ish] = gxtb_mfx_shell_hardness(atomic_number, local_shell).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "missing g-xTB MFX shell hardness for Z={atomic_number}, local shell {local_shell}"
+                ))
+            })?;
+            average_exponent[ish] =
+                gxtb_mfx_average_exponent(atomic_number, local_shell).ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "missing g-xTB MFX averaging exponent for Z={atomic_number}, local shell {local_shell}"
+                    ))
+                })?;
+        }
+    }
+
+    let zero_lambda_derivative = Array2::zeros((nao, nao));
+
+    for iat in 0..nat {
+        for jat in 0..iat {
+            let vector = [
+                input.structure.positions[iat][0] - input.structure.positions[jat][0],
+                input.structure.positions[iat][1] - input.structure.positions[jat][1],
+                input.structure.positions[iat][2] - input.structure.positions[jat][2],
+            ];
+            let r2 = vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2];
+            if r2 <= 1.0e-24 {
+                continue;
+            }
+            let distance = r2.sqrt();
+            let mut pair_derivative = [0.0; 3];
+
+            for direction in 0..3 {
+                let overlap_derivative = exchange_overlap_derivative_pair_matrix(
+                    input.basis,
+                    iat,
+                    jat,
+                    r2,
+                    &vector,
+                    direction,
+                )?;
+                let gamma_derivative = if mfx_scale == 0.0 {
+                    Array2::zeros((nao, nao))
+                } else {
+                    mfx_gamma_derivative_pair_matrix(
+                        input.basis,
+                        iat,
+                        jat,
+                        distance,
+                        &vector,
+                        direction,
+                        reference_distances[[iat, jat]],
+                        &shell_hubbard,
+                        &average_exponent,
+                        gradient_parameters,
+                    )?
+                };
+
+                let mut directional_derivative = 0.0;
+                for spin in 0..input.nspin {
+                    let density = input.density[spin].view();
+
+                    if mfx_scale != 0.0 {
+                        let mfx_derivative = mfx_fock_matrix_eq153_coordinate_derivative(
+                            input.overlap.view(),
+                            density,
+                            mfx.gamma.view(),
+                            overlap_derivative.view(),
+                            gamma_derivative.view(),
+                        )?;
+                        directional_derivative += mfx_scale
+                            * mfx_energy_from_fock(mfx_derivative.fock_derivative.view(), density)?;
+                    }
+
+                    if ofx_scale != 0.0 {
+                        let dual_density = ofx_dual_density(input.overlap.view(), density)?;
+                        let dual_derivative =
+                            ofx_dual_density_derivative(density, overlap_derivative.view())?;
+                        directional_derivative += ofx_scale
+                            * ofx_energy_eq155_directional_derivative(
+                                input.basis,
+                                dual_density.view(),
+                                dual_derivative.view(),
+                                ofx.lambda(),
+                                zero_lambda_derivative.view(),
+                            )?;
+                    }
+                }
+
+                pair_derivative[direction] = directional_derivative;
+                gradient[[iat, direction]] += directional_derivative;
+                gradient[[jat, direction]] -= directional_derivative;
+            }
+
+            for alpha in 0..3 {
+                for beta in 0..3 {
+                    sigma[[alpha, beta]] += 0.5
+                        * (vector[alpha] * pair_derivative[beta]
+                            + pair_derivative[alpha] * vector[beta]);
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn recovered_kfock_product_source_directional_derivative_from_parameter_tables(
+    basis: &BasisSet,
+    source_family: &GxtbKfockGeneralSourceProducerSourceFamily,
+    source_family_derivative: &GxtbKfockGeneralSourceProducerSourceFamily,
+    parameter_table: &GxtbParameterTable,
+    parameter_table_derivative: &GxtbParameterTable,
+) -> Result<Array2<Real>> {
+    let expected = (basis.nsh, basis.nsh);
+    if parameter_table.dim() != expected || parameter_table_derivative.dim() != expected {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB recovered get_kfock product-source derivative needs parameter tables {:?}, got {:?} and {:?}",
+            expected,
+            parameter_table.dim(),
+            parameter_table_derivative.dim()
+        )));
+    }
+    if source_family.density_overlap_product.dim() != (basis.nao, basis.nao)
+        || source_family_derivative.density_overlap_product.dim() != (basis.nao, basis.nao)
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB recovered get_kfock product-source derivative needs AO source matrices ({},{}), got {:?} and {:?}",
+            basis.nao,
+            basis.nao,
+            source_family.density_overlap_product.dim(),
+            source_family_derivative.density_overlap_product.dim()
+        )));
+    }
+
+    let mut derivative = Array2::<Real>::zeros((basis.nao, basis.nao));
+    for col_shell in 0..basis.nsh {
+        let col_start = basis.iao_sh[col_shell];
+        let col_end = col_start + basis.nao_sh[col_shell];
+        for row_shell in 0..basis.nsh {
+            let row_start = basis.iao_sh[row_shell];
+            let row_end = row_start + basis.nao_sh[row_shell];
+
+            let c_ps = parameter_table.density_overlap_product[[row_shell, col_shell]];
+            let c_sps =
+                parameter_table.half_overlap_density_overlap_product[[row_shell, col_shell]];
+            let c_p = parameter_table.density[[row_shell, col_shell]];
+            let dc_ps = parameter_table_derivative.density_overlap_product[[row_shell, col_shell]];
+            let dc_sps = parameter_table_derivative.half_overlap_density_overlap_product
+                [[row_shell, col_shell]];
+            let dc_p = parameter_table_derivative.density[[row_shell, col_shell]];
+
+            for coeff in [c_ps, c_sps, c_p, dc_ps, dc_sps, dc_p] {
+                if !coeff.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB recovered get_kfock product-source derivative coefficient ({row_shell},{col_shell}) is invalid: {coeff}"
+                    )));
+                }
+            }
+
+            for mu in row_start..row_end {
+                for nu in col_start..col_end {
+                    derivative[[mu, nu]] = dc_ps * source_family.density_overlap_product[[mu, nu]]
+                        + c_ps * source_family_derivative.density_overlap_product[[mu, nu]]
+                        + dc_sps * source_family.half_overlap_density_overlap_product[[mu, nu]]
+                        + c_sps
+                            * source_family_derivative.half_overlap_density_overlap_product
+                                [[mu, nu]]
+                        + dc_p * source_family.density[[mu, nu]]
+                        + c_p * source_family_derivative.density[[mu, nu]];
+                }
+            }
+        }
+    }
+
+    Ok(derivative)
+}
+
+fn recovered_kfock_source_stage_overlap_derivative(
+    basis: &BasisSet,
+    density: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    overlap_derivative: ArrayView2<'_, Real>,
+    onecenter_shell_tensor: ArrayView3<'_, Real>,
+    one_based_column: usize,
+) -> Result<GxtbKfockRecoveredSourceStage> {
+    let density_overlap_derivative = density.dot(&overlap_derivative);
+    let density_overlap = density.dot(&overlap);
+    let density_overlap_product_derivative =
+        &(&density_overlap_derivative * &overlap) + &(&density_overlap * &overlap_derivative);
+
+    let onsite_fx_inputs = GxtbKfockOnsiteFxInputVectors {
+        density_column_source: Array1::zeros(basis.nao),
+        density_overlap_diagonal_source: gxtb_get_kfock_density_overlap_diagonal_source(
+            density_overlap_derivative.view(),
+        )?,
+        product_row_sum_source: gxtb_get_kfock_product_row_sum_source(
+            density_overlap_product_derivative.view(),
+        )?,
+    };
+    let current_atom = gxtb_current_atom_from_one_based_ao_column(
+        basis,
+        one_based_column,
+        "get_kfock overlap-derivative source stage",
+    )?;
+    let onsite_fx_vectors = gxtb_kfock_onsite_fx_vectors_from_inputs_onecenter(
+        &onsite_fx_inputs,
+        basis,
+        onecenter_shell_tensor,
+        current_atom,
+    )?;
+
+    Ok(GxtbKfockRecoveredSourceStage {
+        source_column_count: density.ncols(),
+        one_based_column,
+        density_overlap_after_line1468: density_overlap_derivative,
+        density_overlap_product: density_overlap_product_derivative,
+        onsite_fx_inputs,
+        onsite_fx_vectors,
+    })
+}
+
+fn gxtb_kfock_general_source_family_overlap_derivative(
+    basis: &BasisSet,
+    density: ArrayView2<'_, Real>,
+    overlap: ArrayView2<'_, Real>,
+    overlap_derivative: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockGeneralSourceProducerSourceFamily> {
+    validate_ofx_matrix_inputs(
+        basis,
+        "g-xTB recovered get_kfock source-family derivative",
+        density,
+        overlap,
+    )?;
+    if overlap_derivative.dim() != (basis.nao, basis.nao) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB recovered get_kfock source-family derivative needs dS shape ({},{}), got {:?}",
+            basis.nao,
+            basis.nao,
+            overlap_derivative.dim()
+        )));
+    }
+
+    let density_overlap_product = density.dot(&overlap_derivative);
+    let overlap_density_product = overlap.dot(&density);
+    let overlap_density_product_derivative = overlap_derivative.dot(&density);
+    let half_overlap_density_overlap_product = (&overlap_density_product_derivative.dot(&overlap)
+        + &overlap_density_product.dot(&overlap_derivative))
+        * 0.5;
+
+    Ok(GxtbKfockGeneralSourceProducerSourceFamily {
+        density_overlap_product,
+        half_overlap_density_overlap_product,
+        density: Array2::<Real>::zeros((basis.nao, basis.nao)),
+    })
+}
+
+fn zero_gxtb_parameter_table(basis: &BasisSet) -> GxtbParameterTable {
+    GxtbParameterTable {
+        density_overlap_product: Array2::<Real>::zeros((basis.nsh, basis.nsh)),
+        half_overlap_density_overlap_product: Array2::<Real>::zeros((basis.nsh, basis.nsh)),
+        density: Array2::<Real>::zeros((basis.nsh, basis.nsh)),
+        max_abs_fit_residual: 0.0,
+        max_abs_fit_residual_row: 0,
+        max_abs_fit_residual_col: 0,
+    }
+}
+
+fn recovered_kfock_hadamard_directional_fock_derivative(
+    kfock: &GxtbKfockDenseFock,
+    input: DenseFockInput<'_>,
+    density: ArrayView2<'_, Real>,
+    overlap_derivative: ArrayView2<'_, Real>,
+    gamma_derivative: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    if kfock.onecenter_shell_tensor_source
+        == GxtbKfockOnecenterShellTensorSource::Eq156DualDensityChargeSourceWindow
+    {
+        return Err(Error::InvalidInput(
+            "g-xTB recovered get_kfock analytical derivative for Eq.156 dynamic one-center source is not yet recovered"
+                .to_string(),
+        ));
+    }
+
+    let replay =
+        kfock.replay_for_density(input.structure, input.basis, input.overlap.view(), density)?;
+    let source_family_derivative = gxtb_kfock_general_source_family_overlap_derivative(
+        input.basis,
+        density,
+        input.overlap.view(),
+        overlap_derivative,
+    )?;
+    let source_stage_derivative = recovered_kfock_source_stage_overlap_derivative(
+        input.basis,
+        density,
+        input.overlap.view(),
+        overlap_derivative,
+        kfock.onecenter_shell_tensor.view(),
+        replay.source_stage.one_based_column,
+    )?;
+
+    let parameter_table = if let Some(parameter_table) = kfock.parameter_table() {
+        parameter_table.clone()
+    } else {
+        gxtb_kfock_default_parameter_table(input.structure, input.basis)?
+    };
+    let parameter_table_derivative = if kfock.parameter_table().is_some() {
+        gxtb_kfock_parameter_table_from_ao_gamma(input.basis, gamma_derivative)?
+    } else {
+        zero_gxtb_parameter_table(input.basis)
+    };
+
+    let product_source_derivative =
+        recovered_kfock_product_source_directional_derivative_from_parameter_tables(
+            input.basis,
+            &replay.source_producer_source_family,
+            &source_family_derivative,
+            &parameter_table,
+            &parameter_table_derivative,
+        )?;
+
+    let left = overlap_derivative
+        .dot(&replay.dense_exchange_product_source)
+        .dot(input.overlap);
+    let middle = input
+        .overlap
+        .dot(&product_source_derivative)
+        .dot(input.overlap);
+    let right = input
+        .overlap
+        .dot(&replay.dense_exchange_product_source)
+        .dot(&overlap_derivative);
+    let mut derivative = left + middle + right;
+
+    for row in 0..input.basis.nao {
+        let scale = replay
+            .source_stage
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal[row];
+        let scale_derivative = source_stage_derivative
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal[row];
+        if !scale.is_finite() || !scale_derivative.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB recovered get_kfock late row scale derivative at row {row} is invalid: scale={scale}, dscale={scale_derivative}"
+            )));
+        }
+        for col in 0..input.basis.nao {
+            derivative[[row, col]] += 0.5
+                * (scale_derivative * input.overlap[[row, col]]
+                    + scale * overlap_derivative[[row, col]]);
+        }
+    }
+
+    let scatter_indices = gxtb_kfock_default_ao_cache_scatter_indices(input.basis.nao)?;
+    {
+        let target_len = derivative.len();
+        let target_slice = derivative.as_slice_memory_order_mut().ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB recovered get_kfock derivative target must be contiguous".to_string(),
+            )
+        })?;
+        let scatter_target =
+            ArrayViewMut1::from_shape((target_len,), target_slice).map_err(|err| {
+                Error::InvalidInput(format!(
+                    "g-xTB recovered get_kfock derivative scatter target view failed: {err}"
+                ))
+            })?;
+        gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+            scatter_target,
+            source_stage_derivative
+                .onsite_fx_vectors
+                .onsite_fx_product_row_sum
+                .view(),
+            &scatter_indices,
+        )?;
+    }
+
+    gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(derivative.view_mut(), 0.5)?;
+    Ok(derivative)
+}
+
+fn add_recovered_kfock_hadamard_gradient_sigma_for_input(
+    kfock: Option<&mut GxtbKfockDenseFock>,
+    input: DenseFockInput<'_>,
+    gradient: &mut Array2<Real>,
+    sigma: &mut Array2<Real>,
+    scale: Real,
+) -> Result<()> {
+    let Some(kfock) = kfock else {
+        if scale == 0.0 {
+            return Ok(());
+        }
+        return Err(Error::InvalidInput(format!(
+            "g-xTB recovered get_kfock Hadamard gradient needs recovered runtime state; got scale {scale}"
+        )));
+    };
+    if scale == 0.0 {
+        return Ok(());
+    }
+
+    kfock.refresh_live_shell_charge_source_from_input(input, true)?;
+    kfock.validate_input(input, None)?;
+
+    let nat = input.structure.natoms;
+    let nao = input.basis.nao();
+    if gradient.dim() != (nat, 3) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB recovered get_kfock gradient target has shape {:?}, expected ({nat},3)",
+            gradient.dim()
+        )));
+    }
+    if sigma.dim() != (3, 3) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB recovered get_kfock sigma target has shape {:?}, expected (3,3)",
+            sigma.dim()
+        )));
+    }
+    if input.structure.periodic != PeriodicBoundary::None {
+        return Err(Error::InvalidInput(
+            "g-xTB recovered get_kfock Hadamard gradients are currently recovered for finite molecules only"
+                .to_string(),
+        ));
+    }
+    if input.overlap.dim() != (nao, nao) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB recovered get_kfock gradient needs overlap shape ({nao},{nao}), got {:?}",
+            input.overlap.dim()
+        )));
+    }
+
+    let gradient_parameters = GxtbMfxKernelParameters::gxtb_2025_defaults();
+    let reference_distances = gxtb_mfx_reference_distances_from_tables(input.structure)?;
+    let mut shell_hubbard = vec![0.0; input.basis.nsh];
+    let mut average_exponent = vec![0.0; input.basis.nsh];
+    for ish in 0..input.basis.nsh {
+        let iat = input.basis.sh2at[ish];
+        let local_shell = ish - input.basis.ish_at[iat];
+        let atomic_number = input.structure.elements[iat].atomic_number() as usize;
+        shell_hubbard[ish] =
+            gxtb_mfx_shell_hardness(atomic_number, local_shell).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                "missing g-xTB MFX shell hardness for Z={atomic_number}, local shell {local_shell}"
+            ))
+            })?;
+        average_exponent[ish] =
+            gxtb_mfx_average_exponent(atomic_number, local_shell).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "missing g-xTB MFX averaging exponent for Z={atomic_number}, local shell {local_shell}"
+                ))
+            })?;
+    }
+
+    for iat in 0..nat {
+        for jat in 0..iat {
+            let vector = [
+                input.structure.positions[iat][0] - input.structure.positions[jat][0],
+                input.structure.positions[iat][1] - input.structure.positions[jat][1],
+                input.structure.positions[iat][2] - input.structure.positions[jat][2],
+            ];
+            let r2 = vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2];
+            if r2 <= 1.0e-24 {
+                continue;
+            }
+            let distance = r2.sqrt();
+            let mut pair_derivative = [0.0; 3];
+
+            for direction in 0..3 {
+                let overlap_derivative = exchange_overlap_derivative_pair_matrix(
+                    input.basis,
+                    iat,
+                    jat,
+                    r2,
+                    &vector,
+                    direction,
+                )?;
+                let gamma_derivative = mfx_gamma_derivative_pair_matrix(
+                    input.basis,
+                    iat,
+                    jat,
+                    distance,
+                    &vector,
+                    direction,
+                    reference_distances[[iat, jat]],
+                    &shell_hubbard,
+                    &average_exponent,
+                    gradient_parameters,
+                )?;
+
+                let mut directional_derivative = 0.0;
+                for spin in 0..input.nspin {
+                    let fock_derivative = recovered_kfock_hadamard_directional_fock_derivative(
+                        kfock,
+                        input,
+                        input.density[spin].view(),
+                        overlap_derivative.view(),
+                        gamma_derivative.view(),
+                    )?;
+                    directional_derivative += scale
+                        * mfx_energy_from_fock(fock_derivative.view(), input.density[spin].view())?;
+                }
+
+                pair_derivative[direction] = directional_derivative;
+                gradient[[iat, direction]] += directional_derivative;
+                gradient[[jat, direction]] -= directional_derivative;
+            }
+
+            for alpha in 0..3 {
+                for beta in 0..3 {
+                    sigma[[alpha, beta]] += pair_derivative[alpha] * vector[beta];
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn exchange_overlap_derivative_pair_matrix(
+    basis: &BasisSet,
+    iat: usize,
+    jat: usize,
+    r2: Real,
+    vector: &[Real; 3],
+    direction: usize,
+) -> Result<Array2<Real>> {
+    let nao = basis.nao();
+    let mut derivative = Array2::zeros((nao, nao));
+    let ish0 = basis.ish_at[iat];
+    let jsh0 = basis.ish_at[jat];
+
+    for local_i in 0..basis.nsh_at[iat] {
+        let ish = ish0 + local_i;
+        let cgto_i = gxtb_exchange_cgto_for_shell(basis, iat, ish)?;
+        let iao0 = basis.iao_sh[ish];
+        let ni = basis.nao_sh[ish];
+
+        for local_j in 0..basis.nsh_at[jat] {
+            let jsh = jsh0 + local_j;
+            let cgto_j = gxtb_exchange_cgto_for_shell(basis, jat, jsh)?;
+            let jao0 = basis.iao_sh[jsh];
+            let nj = basis.nao_sh[jsh];
+
+            let (_, _, _, dstmp, _, _, _, _) =
+                multipole_grad_cgto(cgto_j, cgto_i, r2, vector, basis.intcut);
+
+            for nu in 0..nj {
+                for mu in 0..ni {
+                    let value = dstmp[direction][[nu, mu]];
+                    derivative[[jao0 + nu, iao0 + mu]] = value;
+                    derivative[[iao0 + mu, jao0 + nu]] = value;
+                }
+            }
+        }
+    }
+
+    Ok(derivative)
+}
+
+fn mfx_gamma_derivative_pair_matrix(
+    basis: &BasisSet,
+    iat: usize,
+    jat: usize,
+    distance: Real,
+    vector: &[Real; 3],
+    direction: usize,
+    reference_distance: Real,
+    shell_hubbard: &[Real],
+    average_exponent: &[Real],
+    parameters: GxtbMfxKernelParameters,
+) -> Result<Array2<Real>> {
+    let nao = basis.nao();
+    let mut derivative = Array2::zeros((nao, nao));
+    let component_scale = vector[direction] / distance;
+    let ish0 = basis.ish_at[iat];
+    let jsh0 = basis.ish_at[jat];
+
+    for local_i in 0..basis.nsh_at[iat] {
+        let ish = ish0 + local_i;
+        let iao0 = basis.iao_sh[ish];
+        let ni = basis.nao_sh[ish];
+
+        for local_j in 0..basis.nsh_at[jat] {
+            let jsh = jsh0 + local_j;
+            let jao0 = basis.iao_sh[jsh];
+            let nj = basis.nao_sh[jsh];
+            let xi = mfx_pair_average_exponent(average_exponent[ish], average_exponent[jsh])?;
+            let radial_derivative = mfx_screened_gamma_radial_derivative(
+                distance,
+                reference_distance,
+                shell_hubbard[ish],
+                shell_hubbard[jsh],
+                xi,
+                parameters,
+            )?;
+            let value = radial_derivative * component_scale;
+
+            for mu in 0..ni {
+                for nu in 0..nj {
+                    derivative[[iao0 + mu, jao0 + nu]] = value;
+                    derivative[[jao0 + nu, iao0 + mu]] = value;
+                }
+            }
+        }
+    }
+
+    Ok(derivative)
+}
+
+fn gxtb_exchange_cgto_for_shell<'a>(
+    basis: &'a BasisSet,
+    atom: usize,
+    shell: usize,
+) -> Result<&'a Cgto> {
+    let local_shell = shell - basis.ish_at[atom];
+    let atom_type =
+        basis.atom_types.get(atom).copied().ok_or_else(|| {
+            Error::InvalidInput(format!("missing g-xTB basis type for atom {atom}"))
+        })?;
+    let shell_type = basis.sh2type.get(shell).copied().ok_or_else(|| {
+        Error::InvalidInput(format!("missing g-xTB basis shell type for shell {shell}"))
+    })?;
+    let ntypes = basis.nsh_id.len().max(1);
+    let index = local_shell
+        .checked_mul(ntypes)
+        .and_then(|base| base.checked_add(shell_type))
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "overflow while locating g-xTB CGTO for atom {atom}, shell {shell}"
+            ))
+        })?;
+
+    basis
+        .cgtos
+        .get(index)
+        .and_then(|by_type| by_type.first())
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "missing g-xTB CGTO for atom {atom}, shell {shell}, local shell {local_shell}, shell type {shell_type}, atom type {atom_type}, index {index}"
+            ))
+        })
 }
 
 impl DenseFockContribution for GxtbMfxOfxDenseFock {
@@ -710,22 +1631,47 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
             input,
             self.term_weights.recovered_kfock_hadamard,
         )?;
-        let total = self.term_weights.mfx * e_mfx
-            + self.term_weights.ofx * e_ofx
+        let total_without_recovered_kfock = self.term_weights.mfx * e_mfx + self.term_weights.ofx * e_ofx;
+        let total = total_without_recovered_kfock
             + self.term_weights.recovered_kfock_hadamard * e_recovered;
         if std::env::var_os(GXTB_EXCHANGE_TRACE_ENV).is_some() {
             eprintln!(
-                "DBG_GXTB_EXCHANGE e_mfx={:.16e} e_ofx={:.16e} e_recovered_kfock_hadamard={:.16e} total={:.16e} weight_mfx={:.16e} weight_ofx={:.16e} weight_recovered={:.16e}",
+                "DBG_GXTB_EXCHANGE e_mfx={:.16e} e_ofx={:.16e} e_recovered_kfock_hadamard={:.16e} total={:.16e} total_without_recovered_kfock={:.16e} weight_mfx={:.16e} weight_ofx={:.16e} weight_recovered={:.16e}",
                 e_mfx,
                 e_ofx,
                 e_recovered,
                 total,
+                total_without_recovered_kfock,
                 self.term_weights.mfx,
                 self.term_weights.ofx,
                 self.term_weights.recovered_kfock_hadamard
             );
         }
         Ok(total)
+    }
+
+    fn add_gradient_sigma(
+        &mut self,
+        input: DenseFockInput<'_>,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+    ) -> Result<()> {
+        add_mfx_ofx_gradient_sigma_for_input(
+            &self.mfx,
+            &self.ofx,
+            input,
+            gradient,
+            sigma,
+            self.term_weights.mfx,
+            self.term_weights.ofx,
+        )?;
+        add_recovered_kfock_hadamard_gradient_sigma_for_input(
+            self.kfock.as_mut(),
+            input,
+            gradient,
+            sigma,
+            self.term_weights.recovered_kfock_hadamard,
+        )
     }
 }
 

@@ -19,9 +19,9 @@ use crate::multicharge::eeqbc2025::{
 };
 use crate::repulsion::gxtb::{
     gxtb_repulsion_variational_route, repulsion_charge_potential, repulsion_energy,
-    repulsion_energy_atomwise, update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionChargeLaw,
-    GxtbRepulsionDamping, GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters,
-    GxtbRepulsionParameters,
+    repulsion_energy_atomwise, repulsion_gradient_sigma, update_repulsion_cache,
+    GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
+    GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
 use crate::scf::coulomb_boundary::uses_legacy_shell_coulomb_for_structure;
 use crate::scf::fock::{
@@ -54,7 +54,7 @@ use crate::{scf::potential::ScfPotentialScratch, wavefunction::Wavefunction};
 use mctc::data::{covalent_radius_full, electronegativity};
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, ArrayView3};
 
 const DEFAULT_REPULSION_CUTOFF: Real = 25.0;
 const REPULSION_PRIMARY_EXPONENT: Real = 1.5;
@@ -795,9 +795,145 @@ pub fn gxtb_internal_coordination_numbers(
     Ok(coordination_numbers)
 }
 
+/// Internal g-xTB coordination numbers and their Cartesian/strain derivatives.
+///
+/// This is the derivative companion to [`gxtb_internal_coordination_numbers`].
+/// It follows the same recovered executable convention and the same
+/// `(3, nat, nat)`/`(3, 3, nat)` derivative layout used by the tblite final
+/// derivative chain rule.
+pub fn gxtb_internal_coordination_numbers_with_derivatives(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+) -> Result<(Vec<Real>, Array3<Real>, Array3<Real>)> {
+    if structure.natoms != structure.elements.len() || structure.natoms != structure.positions.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB internal CN derivative needs matching atom/element/position counts: natoms={}, elements={}, positions={}",
+            structure.natoms,
+            structure.elements.len(),
+            structure.positions.len()
+        )));
+    }
+    if translations.ncols() != 3 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB internal CN derivative translations must have 3 columns, got {}",
+            translations.ncols()
+        )));
+    }
+    if !translations.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(
+            "g-xTB internal CN derivative translations contain non-finite values".to_string(),
+        ));
+    }
+
+    let mut radii = Vec::with_capacity(structure.natoms);
+    for (iat, element) in structure.elements.iter().enumerate() {
+        let atomic_number = element.atomic_number() as usize;
+        let radius = crate::xtb::gxtb_xtb_param_data::CN_RCOV
+            .get(atomic_number.checked_sub(1).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB internal CN derivative requires one-based atomic numbers, got {atomic_number} at atom {iat}"
+                ))
+            })?)
+            .copied()
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB internal CN derivative does not cover atom {iat} with atomic number {atomic_number}"
+                ))
+            })?;
+        if !radius.is_finite() || radius <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB internal CN derivative covalent radius for atom {iat} with Z={atomic_number} is invalid: {radius}"
+            )));
+        }
+        radii.push(radius);
+    }
+    for (iat, position) in structure.positions.iter().enumerate() {
+        if !position.x.is_finite() || !position.y.is_finite() || !position.z.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB internal CN derivative position for atom {iat} contains a non-finite value"
+            )));
+        }
+    }
+
+    let n = structure.natoms;
+    let cutoff2 = INTERNAL_CN_CUTOFF * INTERNAL_CN_CUTOFF;
+    let ntranslations = translations.nrows().max(1);
+    let mut cn = vec![0.0; n];
+    let mut dcndr = Array3::zeros((3, n, n));
+    let mut dcnd_l = Array3::zeros((3, 3, n));
+
+    for iat in 0..n {
+        let position_i = structure.positions[iat];
+        for jat in 0..=iat {
+            let position_j = structure.positions[jat];
+            let covalent_radius = radii[iat] + radii[jat];
+            for itr in 0..ntranslations {
+                let translation = if translations.nrows() == 0 {
+                    [0.0, 0.0, 0.0]
+                } else {
+                    [
+                        translations[[itr, 0]],
+                        translations[[itr, 1]],
+                        translations[[itr, 2]],
+                    ]
+                };
+                let dx = position_i.x - position_j.x - translation[0];
+                let dy = position_i.y - position_j.y - translation[1];
+                let dz = position_i.z - position_j.z - translation[2];
+                let r2 = dx * dx + dy * dy + dz * dz;
+                if r2 > cutoff2 || r2 < INTERNAL_CN_EPSILON {
+                    continue;
+                }
+
+                let r = r2.sqrt();
+                let count = gxtb_internal_erf_count(r, covalent_radius);
+                let dcn_dr = gxtb_internal_erf_count_derivative(r, covalent_radius);
+                let countd = if r > 1.0e-10 {
+                    [dcn_dr * dx / r, dcn_dr * dy / r, dcn_dr * dz / r]
+                } else {
+                    [0.0; 3]
+                };
+
+                cn[iat] += count;
+                if iat != jat {
+                    cn[jat] += count;
+                }
+
+                for cart in 0..3 {
+                    dcndr[[cart, iat, iat]] += countd[cart];
+                    dcndr[[cart, jat, jat]] -= countd[cart];
+                    dcndr[[cart, iat, jat]] += countd[cart];
+                    dcndr[[cart, jat, iat]] -= countd[cart];
+                }
+
+                let rij = [dx, dy, dz];
+                for row in 0..3 {
+                    for col in 0..3 {
+                        let sigma = countd[row] * rij[col];
+                        dcnd_l[[row, col, iat]] += sigma;
+                        if iat != jat {
+                            dcnd_l[[row, col, jat]] += sigma;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok((cn, dcndr, dcnd_l))
+}
+
 #[inline]
 fn gxtb_internal_erf_count(distance: Real, covalent_radius: Real) -> Real {
     0.5 * (1.0 + libm::erf(-INTERNAL_CN_KCN * (distance - covalent_radius) / covalent_radius))
+}
+
+#[inline]
+fn gxtb_internal_erf_count_derivative(distance: Real, covalent_radius: Real) -> Real {
+    let argument = -INTERNAL_CN_KCN * (distance - covalent_radius) / covalent_radius;
+    -INTERNAL_CN_KCN / (core::f64::consts::PI.sqrt() * covalent_radius)
+        * libm::exp(-(argument * argument))
 }
 
 /// D4S-rev coordination numbers for self-consistent DFT-revD4.
@@ -1035,8 +1171,17 @@ pub struct GxtbFixedDensityRecoveredFullFockReplay {
     pub assembly: GxtbFixedDensityComponentFockAssembly,
 }
 
-/// Named fixed-density AO component with its scalar, source potentials, and Fock matrices.
-#[derive(Debug, Clone)]
+/// AO-space contribution for one named fixed-density electronic component.
+///
+/// The scalar `atom_potential` and `shell_potential` fields are the raw
+/// pre-Fock source channels. `prepared_shell_potential` is after atom-to-shell
+/// spreading, and `ao_potential` is the shell potential lifted to the AO basis.
+/// Multipole and dense-exchange components leave the scalar arrays zero unless
+/// the corresponding source channel is part of that component. `fock` contains
+/// the actual per-spin AO Fock matrices inserted into the SCF equation; for an
+/// unrestricted up/down calculation charge-like components are therefore stored
+/// with the same half-scaling used by the production Fock builder.
+#[derive(Debug, Clone, PartialEq)]
 pub struct GxtbFixedDensityAoComponent {
     pub energy: Real,
     pub atom_potential: Array1<Real>,
@@ -1066,8 +1211,23 @@ impl GxtbFixedDensityAoComponent {
     }
 }
 
-/// Full fixed-density electronic component surface used by recovery diagnostics.
-#[derive(Debug, Clone)]
+/// Fully split fixed-density electronic g-xTB component set.
+///
+/// This is the fixed-density comparison surface for SI Eq. 15 with revD4
+/// deliberately excluded: EEHT, EACP, E1, E2, Espin, EAES, E3, E4, EMFX and
+/// EOFX are exposed with their energies, source potentials and AO Fock matrices.
+/// The recovered binary `get_kfock` Hadamard branch is exposed separately as
+/// `ekfock`, because the released implementation inserts it at the dense KAO
+/// Fock handoff rather than through a shell-potential channel.  `total_energy`
+/// and `total_fock` now include the same recovered dense-exchange source; the
+/// paper-only scalar subtotal remains available as
+/// `total_energy_without_recovered_kfock`.  The one-center local scalar residual
+/// remains zero-scalar but participates in `total_fock`, matching its recovered
+/// AO-Fock-only ownership.  Local TB source ownership follows the recovered
+/// runtime boundary: first-order finite source is shell-lowered, third-order
+/// finite source is atom-lowered, and fourth-order scalar/potential are
+/// shell-resolved.
+#[derive(Debug, Clone, PartialEq)]
 pub struct GxtbFixedDensityElectronicComponentSet {
     pub eeht: GxtbFixedDensityAoComponent,
     pub eacp: GxtbFixedDensityAoComponent,
@@ -2198,6 +2358,94 @@ impl GxtbModel {
         self.repulsion_energy(state.repulsion_input(), cache)
     }
 
+    pub fn repulsion_energy_from_pre_scf_state_with_charges(
+        &self,
+        state: &GxtbPreScfState,
+        charges: &[Real],
+        cache: &mut GxtbModelCache,
+    ) -> Result<Real> {
+        self.validate_pre_scf_state(state)?;
+        self.repulsion_energy(
+            GxtbRepulsionInput {
+                positions: state.positions(),
+                translations: state.translations(),
+                coordination_numbers: state.coordination_numbers().internal(),
+                charges,
+            },
+            cache,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn repulsion_gradient_sigma_from_pre_scf_state_fixed_charges(
+        &self,
+        state: &GxtbPreScfState,
+        coordination_derivatives: ArrayView3<'_, Real>,
+        coordination_strain_derivatives: ArrayView3<'_, Real>,
+        charges: &[Real],
+        cache: &mut GxtbModelCache,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+    ) -> Result<Real> {
+        self.validate_pre_scf_state(state)?;
+        let natoms = self.atom_map.natoms();
+        let zero_charge_derivatives = Array3::<Real>::zeros((3, natoms, natoms));
+        let zero_charge_strain_derivatives = Array3::<Real>::zeros((3, 3, natoms));
+        Ok(repulsion_gradient_sigma(
+            state.positions(),
+            self.atom_map.element_ids(),
+            self.atom_map.atomic_numbers(),
+            state.coordination_numbers().internal(),
+            coordination_derivatives,
+            coordination_strain_derivatives,
+            charges,
+            zero_charge_derivatives.view(),
+            zero_charge_strain_derivatives.view(),
+            self.repulsion.element.rep_alpha.as_slice(),
+            self.repulsion.element.rep_cn.as_slice(),
+            self.repulsion.element.charge_law(),
+            state.translations(),
+            &self.repulsion.parameters,
+            &mut cache.repulsion,
+            gradient,
+            sigma,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn repulsion_gradient_sigma_from_pre_scf_state_with_derivatives(
+        &self,
+        state: &GxtbPreScfState,
+        coordination_derivatives: ArrayView3<'_, Real>,
+        coordination_strain_derivatives: ArrayView3<'_, Real>,
+        charge_derivatives: ArrayView3<'_, Real>,
+        charge_strain_derivatives: ArrayView3<'_, Real>,
+        cache: &mut GxtbModelCache,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+    ) -> Result<Real> {
+        self.validate_pre_scf_state(state)?;
+        Ok(repulsion_gradient_sigma(
+            state.positions(),
+            self.atom_map.element_ids(),
+            self.atom_map.atomic_numbers(),
+            state.coordination_numbers().internal(),
+            coordination_derivatives,
+            coordination_strain_derivatives,
+            state.eeqbc_charges(),
+            charge_derivatives,
+            charge_strain_derivatives,
+            self.repulsion.element.rep_alpha.as_slice(),
+            self.repulsion.element.rep_cn.as_slice(),
+            self.repulsion.element.charge_law(),
+            state.translations(),
+            &self.repulsion.parameters,
+            &mut cache.repulsion,
+            gradient,
+            sigma,
+        ))
+    }
+
     /// Add the g-xTB repulsion charge potential using pre-SCF geometry/CN state.
     ///
     /// The closed `get_potential` path uses the same internal CN channel as
@@ -2411,9 +2659,9 @@ impl GxtbModel {
     /// Build the verified dense g-xTB exchange contribution.
     ///
     /// This composes SI Sec. 1.15 MFX and SI Sec. 1.16 OFX through the same
-    /// dense-Fock hook. The recovered `get_kfock` Hadamard onsite-FX/onsite-RI
-    /// branch is carried by the exchange term weights with an explicit `0.0`
-    /// default scale until the source-producer descriptors are fully wired.
+    /// dense-Fock hook. Table-backed constructors also attach the recovered
+    /// finite `get_kfock` Hadamard runtime, whose source-stage tensors are
+    /// refreshed from live shell charges when the recovered branch is active.
     pub fn mfx_ofx_dense_fock_from_pre_scf_state(
         &self,
         structure: &Structure,
@@ -2436,11 +2684,12 @@ impl GxtbModel {
 
     /// Build the verified dense g-xTB exchange contribution with defaults.
     ///
-    /// This is the current production-ready exchange constructor for the
+    /// This is the current production-ready D4-off exchange constructor for the
     /// recovered paper terms: MFX uses the x64-recovered default kernel and
-    /// reference-distance route, and OFX uses the recovered one-center table
-    /// scaled by `alpha = 0.15`. The recovered `get_kfock` Hadamard branch is
-    /// still present as the named zero-scale compatibility slot.
+    /// reference-distance route, OFX uses the recovered one-center table scaled
+    /// by `alpha = 0.15`, and the recovered finite `get_kfock` Hadamard branch
+    /// is attached with binary-parity weights and live shell-charge source
+    /// refresh.
     pub fn mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
         &self,
         structure: &Structure,
@@ -2452,7 +2701,7 @@ impl GxtbModel {
         GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
     }
 
-    fn fixed_density_wavefunction_from_density(
+    pub(crate) fn fixed_density_wavefunction_from_density(
         &self,
         structure: &Structure,
         basis: &BasisSet,
@@ -3546,7 +3795,7 @@ impl GxtbModel {
     }
 }
 
-fn gxtb_h0_shell_selfenergy_from_internal_cn(
+pub(crate) fn gxtb_h0_shell_selfenergy_from_internal_cn(
     h0: &CoreHamiltonian,
     basis: &BasisSet,
     structure: &Structure,
@@ -4327,7 +4576,9 @@ mod tests {
         let expected_third_order = tb3
             .energy(&basis, wfn.qat[0].view(), wfn.qsh[0].view())
             .unwrap();
-        let expected_fourth_order = tb4.energy(wfn.qat[0].view()).unwrap();
+        let expected_fourth_order = tb4
+            .binary_shell_resolved_energy(&basis, wfn.qsh[0].view())
+            .unwrap();
 
         assert!(
             (energy.first_order_onsite - expected_onsite).abs() < 1.0e-12,

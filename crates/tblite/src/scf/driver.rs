@@ -32,8 +32,8 @@ use crate::scf::guess::{
 use crate::scf::info::{PotentialInfo, ScfInfo, ScfMacrocycleTrace, ScfTrahStepRecord};
 use crate::scf::kdiis::KdiisOrbitalController;
 use crate::scf::mixed_state::{
-    active_mixer_info, for_each_mixed_state_segment, mixer_diff_from_wfn, mixer_dimension,
-    mixer_get_into_wfn, mixer_set_from_wfn,
+    active_mixer_info, for_each_mixed_state_segment, mixed_state_vector_from_wfn,
+    mixer_diff_from_wfn, mixer_dimension, mixer_get_into_wfn, mixer_set_from_wfn,
 };
 use crate::scf::mixer::{AdaptiveBroydenMixer, BroydenMixer, LinearMixer, Mixer, PulayMixer};
 use crate::scf::orbital_rotation::{
@@ -149,7 +149,24 @@ fn print_macrocycle_matrix_jsonl(trace: &ScfMacrocycleTrace) {
         Some(value) => eprint!("{:.17e}", value),
         None => eprint!("null"),
     }
+    eprint!(
+        ",\"diis_coefficients_accepted\":{}",
+        trace.diis_coefficients_accepted
+    );
+    eprint!(",\"diis_coeff_abs_sum\":");
+    match trace.diis_coeff_abs_sum {
+        Some(value) => eprint!("{:.17e}", value),
+        None => eprint!("null"),
+    }
     print_matrix_channels_json("source_density", &trace.source_density);
+    print_vector_json("mixer_source_vector", &trace.mixer_source_vector);
+    print_vector_json("mixer_output_vector", &trace.mixer_output_vector);
+    print_vector_json("mixer_residual_vector", &trace.mixer_residual_vector);
+    if let Some(coefficients) = trace.diis_coefficients.as_ref() {
+        print_vector_json("diis_coefficients", coefficients);
+    } else {
+        eprint!(",\"diis_coefficients\":null");
+    }
     print_vector_channels_json("source_atomic_charges", &trace.source_atomic_charges);
     print_vector_channels_json("source_shell_charges", &trace.source_shell_charges);
     print_matrix_channels_json("source_dipoles", &trace.source_dipoles);
@@ -158,6 +175,7 @@ fn print_macrocycle_matrix_jsonl(trace: &ScfMacrocycleTrace) {
         &trace.source_quadrupoles_fortran,
     );
     print_matrix_channels_json("raw_fock", &trace.raw_fock);
+    print_matrix_channels_json("raw_h1_delta_fock", &trace.raw_h1_delta_fock);
     print_matrix_channels_json("diis_fock", &trace.diis_fock);
     print_matrix_channels_json("solved_fock", &trace.solved_fock);
     print_matrix_channels_json("density", &trace.density);
@@ -193,6 +211,17 @@ fn print_matrix_channels_json(name: &str, channels: &[Array2<f64>]) {
         eprint!("]}}");
     }
     eprint!("]");
+}
+
+fn print_vector_json(name: &str, vector: &Array1<f64>) {
+    eprint!(",\"{}\":{{\"len\":{},\"values\":[", name, vector.len());
+    for (idx, value) in vector.iter().enumerate() {
+        if idx > 0 {
+            eprint!(",");
+        }
+        eprint!("{:.17e}", value);
+    }
+    eprint!("]}}");
 }
 
 fn print_vector_channels_json(name: &str, channels: &[Array1<f64>]) {
@@ -403,8 +432,14 @@ fn apply_virtual_level_shift(
 fn previous_occupation_for_logical_spin(wfn: &Wavefunction, ispin: usize) -> Option<Vec<f64>> {
     if wfn.nspin == 1 {
         let alpha = wfn.focc.first()?;
-        let beta = wfn.focc.get(1)?;
-        Some(alpha.iter().zip(beta.iter()).map(|(a, b)| a + b).collect())
+        if let Some(beta) = wfn.focc.get(1) {
+            Some(alpha.iter().zip(beta.iter()).map(|(a, b)| a + b).collect())
+        } else {
+            // Restricted g-xTB stores one spatial occupation vector.  The AO-MO
+            // level-shift projector needs the logical closed-shell occupation,
+            // i.e. twice the stored per-spin occupation.
+            Some(alpha.iter().map(|value| 2.0 * value).collect())
+        }
     } else {
         wfn.focc
             .get(ispin)
@@ -2122,6 +2157,23 @@ fn clone_fock_trace_snapshot(focks: &[Array2<f64>], nspin: usize) -> Vec<Array2<
         .collect()
 }
 
+fn clone_raw_h1_delta_trace_snapshot(
+    focks: &[Array2<f64>],
+    h0: &Array2<f64>,
+    nspin: usize,
+) -> Vec<Array2<f64>> {
+    clone_fock_trace_snapshot(focks, nspin)
+        .into_iter()
+        .map(|fock| {
+            if fock.dim() == h0.dim() {
+                fock - h0
+            } else {
+                fock
+            }
+        })
+        .collect()
+}
+
 /// Run SCF iterations
 pub fn scf_iterate(
     structure: &Structure,
@@ -2309,6 +2361,14 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         settings.temperature
     };
     let gxtb_scf_policy = hamiltonian.is_gxtb().then(GxtbScfPolicy::from_env);
+    let level_shift_projection_requested = level_shift
+        .filter(|shift| shift.is_finite() && *shift > 0.0)
+        .is_some()
+        || gxtb_scf_policy
+            .as_ref()
+            .and_then(|policy| policy.automatic_level_shift)
+            .filter(|shift| shift.is_finite() && *shift > 0.0)
+            .is_some();
     let eigensolver_algorithm = settings.eigensolver;
     let build_xmat = settings.build_xmat;
     let collect_info = settings.collect_info;
@@ -2561,10 +2621,16 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         let mut trace_source_shell_charges: Option<Vec<Array1<f64>>> = None;
         let mut trace_source_dipoles: Option<Vec<Array2<f64>>> = None;
         let mut trace_source_quadrupoles_fortran: Option<Vec<Array2<f64>>> = None;
+        let mut trace_mixer_source_vector: Option<Array1<f64>> = None;
+        let mut trace_mixer_output_vector: Option<Array1<f64>> = None;
+        let mut trace_mixer_residual_vector: Option<Array1<f64>> = None;
         let mut trace_raw_fock: Option<Vec<Array2<f64>>> = None;
+        let mut trace_raw_h1_delta_fock: Option<Vec<Array2<f64>>> = None;
         let mut trace_diis_fock: Option<Vec<Array2<f64>>> = None;
         let mut trace_solved_fock: Option<Vec<Array2<f64>>> = None;
         let mut trace_diis_applied = false;
+        let mut trace_diis_coefficients: Option<Array1<f64>> = None;
+        let mut trace_diis_coefficients_accepted = false;
         let mut trah_activated_this_macrocycle = false;
         trah_active = trah_phase.active();
         if iter > 0 && !trah_phase.suspend_mixer_extrapolation() {
@@ -2630,6 +2696,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             trace_source_dipoles = Some(wfn.dpat.iter().take(source_nspin).cloned().collect());
             trace_source_quadrupoles_fortran =
                 Some(wfn.qpat.iter().take(source_nspin).cloned().collect());
+            trace_mixer_source_vector =
+                Some(mixed_state_vector_from_wfn(&wfn, basis, nat, mixer_info));
         }
 
         let build_started = timing.as_ref().map(|_| Instant::now());
@@ -2725,6 +2793,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         let trace_nspin = wfn.nspin.min(wfn.coeff.len()).max(1);
         if collect_macrocycle_traces {
             trace_raw_fock = Some(clone_fock_trace_snapshot(&wfn.coeff, trace_nspin));
+            trace_raw_h1_delta_fock = Some(clone_raw_h1_delta_trace_snapshot(
+                &wfn.coeff,
+                h0_matrix,
+                trace_nspin,
+            ));
         }
         if settings.auto_trah.enabled && !trah_active {
             if let Some(reference) = orbital_update_reference.as_ref() {
@@ -2785,6 +2858,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                         &mut wfn.coeff[..nspin],
                         previous_gap,
                     )?;
+                    trace_diis_coefficients_accepted = fock_diis.last_coefficients_accepted();
+                    trace_diis_coefficients = fock_diis.last_coefficients().cloned();
                 }
             }
         }
@@ -3171,7 +3246,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 } else {
                     eigensolver_algorithm
                         .supports_index_range()
-                        .then(|| {
+                        .then(|| !level_shift_projection_requested)
+                        .filter(|enabled| *enabled)
+                        .map(|_| {
                             let ncols = overlap.nrows();
                             let baseline = range_i_initial_iu(
                                 nocc_target,
@@ -3772,6 +3849,17 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             "pre_mix",
         );
 
+        if collect_macrocycle_traces {
+            let output = mixed_state_vector_from_wfn(&wfn, basis, nat, mixer_info);
+            let residual = trace_mixer_source_vector
+                .as_ref()
+                .filter(|source| source.len() == output.len())
+                .map(|source| &output - source)
+                .unwrap_or_else(|| Array1::<f64>::zeros(output.len()));
+            trace_mixer_output_vector = Some(output);
+            trace_mixer_residual_vector = Some(residual);
+        }
+
         let mixer_diff_started = timing.as_ref().map(|_| Instant::now());
         let previous_delta_p_for_guard = previous_delta_p;
         let delta_p = if orbital_update_rejected {
@@ -3814,7 +3902,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 source_shell_charges: trace_source_shell_charges.unwrap_or_default(),
                 source_dipoles: trace_source_dipoles.unwrap_or_default(),
                 source_quadrupoles_fortran: trace_source_quadrupoles_fortran.unwrap_or_default(),
+                mixer_source_vector: trace_mixer_source_vector.unwrap_or_default(),
+                mixer_output_vector: trace_mixer_output_vector.unwrap_or_default(),
+                mixer_residual_vector: trace_mixer_residual_vector.unwrap_or_default(),
                 raw_fock: trace_raw_fock.unwrap_or_default(),
+                raw_h1_delta_fock: trace_raw_h1_delta_fock.unwrap_or_default(),
                 diis_fock: trace_diis_fock.unwrap_or_default(),
                 solved_fock: trace_solved_fock.unwrap_or_default(),
                 density: wfn.density.iter().take(wfn.nspin.max(1)).cloned().collect(),
@@ -3827,6 +3919,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 density_rmsd: delta_p,
                 homo_lumo_gap: current_gap,
                 diis_applied: trace_diis_applied,
+                diis_coefficients_accepted: trace_diis_coefficients_accepted,
+                diis_coeff_abs_sum: trace_diis_coefficients
+                    .as_ref()
+                    .map(|coefficients| coefficients.iter().map(|value| value.abs()).sum()),
+                diis_coefficients: trace_diis_coefficients,
                 level_shift: effective_level_shift,
             };
             if scf_env_flag("TB_SCF_TRACE_MACROCYCLE_MATRICES_JSONL") {
@@ -4125,6 +4222,51 @@ mod tests {
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::rc::Rc;
+    use std::sync::MutexGuard;
+
+    struct GxtbAutoLevelShiftEnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        saved_auto: Option<String>,
+        saved_gap: Option<String>,
+    }
+
+    impl GxtbAutoLevelShiftEnvGuard {
+        fn clear() -> Self {
+            let guard = Self::lock_and_save();
+            std::env::remove_var("TB_GXTB_AUTO_LEVEL_SHIFT");
+            std::env::remove_var("TB_GXTB_SMALL_GAP_EV");
+            guard
+        }
+
+        fn set(auto: &str, gap: &str) -> Self {
+            let guard = Self::lock_and_save();
+            std::env::set_var("TB_GXTB_AUTO_LEVEL_SHIFT", auto);
+            std::env::set_var("TB_GXTB_SMALL_GAP_EV", gap);
+            guard
+        }
+
+        fn lock_and_save() -> Self {
+            let lock = crate::scf::test_env::gxtb_env_guard();
+            Self {
+                _lock: lock,
+                saved_auto: std::env::var("TB_GXTB_AUTO_LEVEL_SHIFT").ok(),
+                saved_gap: std::env::var("TB_GXTB_SMALL_GAP_EV").ok(),
+            }
+        }
+    }
+
+    impl Drop for GxtbAutoLevelShiftEnvGuard {
+        fn drop(&mut self) {
+            match self.saved_auto.take() {
+                Some(value) => std::env::set_var("TB_GXTB_AUTO_LEVEL_SHIFT", value),
+                None => std::env::remove_var("TB_GXTB_AUTO_LEVEL_SHIFT"),
+            }
+            match self.saved_gap.take() {
+                Some(value) => std::env::set_var("TB_GXTB_SMALL_GAP_EV", value),
+                None => std::env::remove_var("TB_GXTB_SMALL_GAP_EV"),
+            }
+        }
+    }
 
     fn assert_close(label: &str, actual: f64, expected: f64, tol: f64) {
         let diff = (actual - expected).abs();
@@ -4397,6 +4539,10 @@ mod tests {
     ) {
         assert_eq!(lhs.iteration, rhs.iteration, "{label} iteration");
         assert_eq!(lhs.diis_applied, rhs.diis_applied, "{label} DIIS flag");
+        assert_eq!(
+            lhs.diis_coefficients_accepted, rhs.diis_coefficients_accepted,
+            "{label} DIIS coefficient acceptance flag"
+        );
         assert_eq!(lhs.level_shift, rhs.level_shift, "{label} level shift");
         assert_close(label, lhs.energy, rhs.energy, tol);
         assert_close(label, lhs.delta_energy, rhs.delta_energy, tol);
@@ -4405,6 +4551,57 @@ mod tests {
             (Some(a), Some(b)) => assert_close(label, a, b, tol),
             (None, None) => {}
             other => panic!("{label} HOMO-LUMO gap mismatch: {other:?}"),
+        }
+
+        match (lhs.diis_coeff_abs_sum, rhs.diis_coeff_abs_sum) {
+            (Some(a), Some(b)) => assert_close(label, a, b, tol),
+            (None, None) => {}
+            other => panic!("{label} DIIS coefficient abs-sum mismatch: {other:?}"),
+        }
+        match (&lhs.diis_coefficients, &rhs.diis_coefficients) {
+            (Some(a), Some(b)) => {
+                assert_eq!(a.len(), b.len(), "{label} DIIS coefficient length");
+                let diff = a
+                    .iter()
+                    .zip(b.iter())
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0, f64::max);
+                assert!(
+                    diff <= tol,
+                    "{label} DIIS coefficient max diff {diff:.3e} exceeds {tol:.3e}"
+                );
+            }
+            (None, None) => {}
+            other => panic!("{label} DIIS coefficient mismatch: {other:?}"),
+        }
+
+        for (left, right, name) in [
+            (
+                &lhs.mixer_source_vector,
+                &rhs.mixer_source_vector,
+                "mixer_source_vector",
+            ),
+            (
+                &lhs.mixer_output_vector,
+                &rhs.mixer_output_vector,
+                "mixer_output_vector",
+            ),
+            (
+                &lhs.mixer_residual_vector,
+                &rhs.mixer_residual_vector,
+                "mixer_residual_vector",
+            ),
+        ] {
+            assert_eq!(left.len(), right.len(), "{label} {name} length");
+            let diff = left
+                .iter()
+                .zip(right.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                diff <= tol,
+                "{label} {name} max diff {diff:.3e} exceeds {tol:.3e}"
+            );
         }
 
         let matrix_groups = [
@@ -4416,6 +4613,11 @@ mod tests {
                 "source_quadrupoles_fortran",
             ),
             (&lhs.raw_fock, &rhs.raw_fock, "raw_fock"),
+            (
+                &lhs.raw_h1_delta_fock,
+                &rhs.raw_h1_delta_fock,
+                "raw_h1_delta_fock",
+            ),
             (&lhs.diis_fock, &rhs.diis_fock, "diis_fock"),
             (&lhs.solved_fock, &rhs.solved_fock, "solved_fock"),
             (&lhs.density, &rhs.density, "density"),
@@ -4494,6 +4696,13 @@ mod tests {
             ],
         )
         .unwrap()
+    }
+
+    fn water_cation_structure_for_gxtb_trace() -> Structure {
+        let mut structure = water_structure_for_gxtb_trace();
+        structure.total_charge = 1.0;
+        structure.num_unpaired = 1;
+        structure
     }
 
     fn fe3o4_pbc_structure_for_gxtb_trace() -> Structure {
@@ -6369,6 +6578,321 @@ mod tests {
     }
 
     #[test]
+    fn gxtb_first_macrocycle_source_state_is_eeqbc_seed_before_update() {
+        let structure = water_structure_for_gxtb_trace();
+        let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+        prepared
+            .set_gxtb_dispersion_for_tests(None, &structure)
+            .expect("disable binary D4 for recovered source-handoff Fock replay test");
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 2;
+        settings.collect_info = false;
+        settings.collect_macrocycle_traces = true;
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run traced g-xTB water SCF");
+
+        let first = result
+            .info
+            .macrocycle_traces
+            .first()
+            .expect("expected first macrocycle trace");
+        assert!(
+            first.source_density[0].iter().all(|value| value.abs() < 1.0e-14),
+            "first g-xTB macrocycle must start from the EEQBC charge seed before any accepted density"
+        );
+
+        let (
+            _cn,
+            _shell_selfenergy,
+            _multipole,
+            _third_order,
+            _geometry,
+            _shell_cache,
+            _gxtb_aes,
+            _shell_tb_runtime,
+            _gxtb_spin_polarization,
+            components,
+            _model,
+            _gxtb_model_cache,
+            _dense_fock,
+            _prepared_dispersion,
+            _prepared_dcache,
+        ) = prepared.borrow_parts();
+        let components = components.expect("prepared g-xTB trace state keeps pre-SCF components");
+        for (iat, (actual, expected)) in first.source_atomic_charges[0]
+            .iter()
+            .zip(components.state.eeqbc_charges().iter())
+            .enumerate()
+        {
+            assert_close(
+                &format!("first macrocycle EEQBC seed atom {iat}"),
+                *actual,
+                *expected,
+                1.0e-14,
+            );
+        }
+
+        let mut shell_charge_sums = vec![0.0; structure.natoms];
+        for (ish, &charge) in first.source_shell_charges[0].iter().enumerate() {
+            shell_charge_sums[basis.sh2at[ish]] += charge;
+        }
+        for (iat, (&shell_sum, &atomic_charge)) in shell_charge_sums
+            .iter()
+            .zip(first.source_atomic_charges[0].iter())
+            .enumerate()
+        {
+            assert_close(
+                &format!("first macrocycle shell seed sums to atom charge {iat}"),
+                shell_sum,
+                atomic_charge,
+                1.0e-14,
+            );
+        }
+    }
+
+    #[test]
+    fn gxtb_explicit_level_shift_is_after_diis_and_before_eigensolve() {
+        let structure = water_structure_for_gxtb_trace();
+        let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+        prepared
+            .set_gxtb_dispersion_for_tests(None, &structure)
+            .expect("disable binary D4 for recovered source-handoff Fock replay test");
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 4;
+        settings.collect_info = false;
+        settings.collect_macrocycle_traces = true;
+        settings.level_shift = Some(0.20);
+
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run traced g-xTB water SCF with explicit level shift");
+
+        assert!(
+            result.info.macrocycle_traces.len() >= 3,
+            "level-shift order test requires at least three macrocycles"
+        );
+        let first = &result.info.macrocycle_traces[0];
+        assert!(first.level_shift.is_none());
+        assert!(!first.diis_applied);
+        assert!(
+            max_abs_matrix_diff(&first.diis_fock[0], &first.solved_fock[0]) < 1.0e-14,
+            "first macrocycle has no level shift and must solve the DIIS-stage Fock unchanged"
+        );
+
+        let second = &result.info.macrocycle_traces[1];
+        assert_eq!(second.level_shift, Some(0.20));
+        assert!(
+            !second.diis_applied,
+            "second macrocycle has history but not DIIS yet"
+        );
+        assert!(
+            max_abs_matrix_diff(&second.diis_fock[0], &second.solved_fock[0]) > 1.0e-10,
+            "explicit level shift must modify the Fock passed to the eigensolver"
+        );
+
+        let third = &result.info.macrocycle_traces[2];
+        assert_eq!(third.level_shift, Some(0.20));
+        assert!(
+            third.diis_applied,
+            "third macrocycle is the first recovered Fock-DIIS cycle"
+        );
+        assert!(
+            max_abs_matrix_diff(&third.raw_fock[0], &third.diis_fock[0]) > 1.0e-10,
+            "Fock-DIIS must act before the level-shift stage"
+        );
+        assert!(
+            max_abs_matrix_diff(&third.diis_fock[0], &third.solved_fock[0]) > 1.0e-10,
+            "level shift must act after Fock-DIIS and before diagonalization"
+        );
+    }
+
+    #[test]
+    fn gxtb_water_cation_macrocycle_trace_pins_driver_parity_surface() {
+        // Force the small-gap branch active for this open-shell cation so the
+        // test pins the recovered activation order independent of the current
+        // approximate gap.
+        let _guard = GxtbAutoLevelShiftEnvGuard::set("0.15", "1000.0");
+
+        let structure = water_cation_structure_for_gxtb_trace();
+        let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 5;
+        settings.collect_info = false;
+        settings.collect_macrocycle_traces = true;
+
+        let spin_probe = SpinPolarization::new(&structure, &basis);
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            Some(&coulomb_model),
+            Some(&spin_probe),
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("run traced open-shell g-xTB water cation SCF");
+
+        assert!(
+            result.info.macrocycle_traces.len() >= 3,
+            "water-cation driver parity target must expose at least three macrocycles"
+        );
+        assert_eq!(
+            result.wavefunction.nspin, 2,
+            "water cation is an unrestricted target"
+        );
+
+        let (
+            _cn,
+            _shell_selfenergy,
+            _multipole,
+            _third_order,
+            geometry,
+            _shell_cache,
+            _gxtb_aes,
+            _shell_tb_runtime,
+            _gxtb_spin_polarization,
+            _components,
+            _model,
+            _gxtb_model_cache,
+            _dense_fock,
+            _prepared_dispersion,
+            _prepared_dcache,
+        ) = prepared.borrow_parts();
+        let geometry = geometry.expect("prepared g-xTB water-cation trace keeps geometry cache");
+
+        let first = &result.info.macrocycle_traces[0];
+        assert!(
+            first.level_shift.is_none(),
+            "first macrocycle cannot use previous-gap level shift"
+        );
+        assert!(
+            first.source_density.iter().all(|density| density.iter().all(|value| value.abs() < 1.0e-14)),
+            "first water-cation macrocycle must begin from the hidden EEQBC charge seed with zero density"
+        );
+        assert_eq!(
+            first.mixer_source_vector.len(),
+            first.mixer_output_vector.len()
+        );
+        assert_eq!(
+            first.mixer_source_vector.len(),
+            first.mixer_residual_vector.len()
+        );
+        assert!(
+            first
+                .mixer_source_vector
+                .iter()
+                .any(|value| value.abs() > 1.0e-12),
+            "the first packed mixer source vector must contain the nonzero EEQBC charge seed"
+        );
+
+        for trace in &result.info.macrocycle_traces {
+            assert_eq!(trace.raw_fock.len(), 2);
+            assert_eq!(trace.raw_h1_delta_fock.len(), 2);
+            assert_eq!(trace.diis_fock.len(), 2);
+            assert_eq!(trace.solved_fock.len(), 2);
+            for ispin in 0..2 {
+                let reconstructed_h0 = &trace.raw_fock[ispin] - &trace.raw_h1_delta_fock[ispin];
+                let diff = max_abs_matrix_diff(&reconstructed_h0, &geometry.h0_matrix);
+                assert!(
+                    diff <= 1.0e-10,
+                    "cycle {} spin {ispin} raw_fock - raw_h1_delta_fock must recover hidden H0; max diff {diff:.3e}",
+                    trace.iteration
+                );
+            }
+
+            assert_eq!(
+                trace.mixer_source_vector.len(),
+                trace.mixer_output_vector.len()
+            );
+            assert_eq!(
+                trace.mixer_source_vector.len(),
+                trace.mixer_residual_vector.len()
+            );
+            for ((source, output), residual) in trace
+                .mixer_source_vector
+                .iter()
+                .zip(trace.mixer_output_vector.iter())
+                .zip(trace.mixer_residual_vector.iter())
+            {
+                assert!((*output - *source - *residual).abs() < 1.0e-12);
+            }
+        }
+
+        let second = &result.info.macrocycle_traces[1];
+        assert_eq!(
+            second.level_shift,
+            Some(0.15),
+            "forced small-gap branch must activate level shift after the first cycle"
+        );
+        assert!(
+            max_abs_matrix_diff(&second.diis_fock[0], &second.solved_fock[0]) > 1.0e-10
+                || max_abs_matrix_diff(&second.diis_fock[1], &second.solved_fock[1]) > 1.0e-10,
+            "level shift must change the eigensolver Fock for the open-shell water cation"
+        );
+
+        let accepted = result
+            .info
+            .macrocycle_traces
+            .iter()
+            .filter(|trace| trace.diis_coefficients_accepted)
+            .collect::<Vec<_>>();
+        assert!(
+            !accepted.is_empty(),
+            "water-cation trace should expose at least one accepted Fock-DIIS coefficient set"
+        );
+        for trace in accepted {
+            let coeffs = trace
+                .diis_coefficients
+                .as_ref()
+                .expect("accepted DIIS trace should store coefficients");
+            let sum: f64 = coeffs.iter().sum();
+            assert!((sum - 1.0).abs() < 1.0e-10);
+            let abs_sum: f64 = coeffs.iter().map(|value| value.abs()).sum();
+            assert!(
+                abs_sum.is_finite() && abs_sum <= 64.0,
+                "accepted Fock-DIIS coefficients must satisfy the recovered guard"
+            );
+            assert_close(
+                "stored DIIS coefficient abs sum",
+                trace.diis_coeff_abs_sum.unwrap(),
+                abs_sum,
+                1.0e-12,
+            );
+        }
+    }
+
+    #[test]
     fn gxtb_macrocycle_trace_captures_water_fock_density_charge_spectrum_and_energy() {
         let structure = water_structure_for_gxtb_trace();
         let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
@@ -6484,6 +7008,8 @@ mod tests {
 
     #[test]
     fn gxtb_later_cycle_source_handoff_replays_mixed_source_state_and_exposes_fock_residual() {
+        let _env_guard = GxtbAutoLevelShiftEnvGuard::clear();
+
         struct ResetGxtbRepulsionRoute;
         impl Drop for ResetGxtbRepulsionRoute {
             fn drop(&mut self) {

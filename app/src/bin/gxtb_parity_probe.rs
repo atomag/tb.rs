@@ -11,7 +11,12 @@ use anyhow::{Context, Result};
 use mctc::env::Real;
 use mctc::io::{read_structure, CoordinateUnit, Structure};
 use ndarray::{Array1, Array2, Array3};
-use tblite::scf::{InitialGuess, ScfEigensolver, ScfProgressCallback};
+use tblite::container::ContainerCache;
+use tblite::disp::{D4Dispersion, DispersionType};
+use tblite::scf::{
+    scf_dynamic_slot_source_fingerprints, scf_next_scf_dynamic_scalar_content_ownership,
+    scf_next_scf_dynamic_scalar_slots, InitialGuess, ScfEigensolver, ScfProgressCallback,
+};
 use tblite::wavefunction::mulliken::get_mulliken_shell_charges;
 use tblite::wavefunction::Wavefunction;
 use tblite::xtb::acp::GxtbPbcAcpContraction;
@@ -29,7 +34,8 @@ use tblite::xtb::singlepoint::{
     xtb_gxtb_fixed_density_electronic_matrices, xtb_singlepoint,
     xtb_singlepoint_with_electronic_matrices, AccuracySettings,
 };
-use tblite::xtb::GxtbModel;
+use tblite::xtb::{GxtbModel, GxtbModelCache, GxtbRepulsionInput};
+use tblite::Context as TbliteContext;
 
 const STRICT_GXTB_COULOMB_BOUNDARY_ENV: &str = "TB_GXTB_STRICT_COULOMB_BOUNDARY";
 
@@ -1025,6 +1031,7 @@ fn print_xtbrestart_report(
             print_one_electron_energy("xtbrestart_density", prepared_components, &adapted_density)?;
             let restart_wfn =
                 build_restart_wavefunction_for_component_eval(restart, wfn, &adapted_density)?;
+            print_xtbrestart_dynamic_slot_source_audit(&restart_wfn, overlap)?;
             let component_values = print_xtbrestart_component_energy(
                 structure,
                 prepared_components,
@@ -1168,7 +1175,13 @@ struct FixedDensityComponentValues {
     exchange_ofx: Real,
     exchange_recovered_kfock_hadamard: Real,
     exchange_total: Real,
+    exchange_total_without_recovered_kfock: Real,
     exchange_available: bool,
+    dynamic_dispersion_pair: Real,
+    dynamic_dispersion_atm_nonscf: Real,
+    dynamic_dispersion_object_total: Real,
+    dynamic_repulsion_current_charge: Real,
+    dynamic_repulsion_prescf_eeqbc: Real,
 }
 
 impl FixedDensityComponentValues {
@@ -1178,6 +1191,14 @@ impl FixedDensityComponentValues {
             + self.spin
             + self.aes_total
             + self.exchange_total
+    }
+
+    fn known_electronic_without_recovered_kfock(&self) -> Real {
+        self.one_electron_total
+            + self.shell_tb_total
+            + self.spin
+            + self.aes_total
+            + self.exchange_total_without_recovered_kfock
     }
 }
 
@@ -1258,27 +1279,180 @@ fn compute_xtbrestart_component_values(
         exchange_ofx: 0.0,
         exchange_recovered_kfock_hadamard: 0.0,
         exchange_total: 0.0,
+        exchange_total_without_recovered_kfock: 0.0,
         exchange_available: false,
+        dynamic_dispersion_pair: 0.0,
+        dynamic_dispersion_atm_nonscf: 0.0,
+        dynamic_dispersion_object_total: 0.0,
+        dynamic_repulsion_current_charge: 0.0,
+        dynamic_repulsion_prescf_eeqbc: prepared_components.repulsion_energy,
     };
+
+    let d4_dispersion = D4Dispersion::from_gxtb_binary_wired(structure);
+    let mut d4_cache = ContainerCache::new();
+    d4_dispersion.update(structure, &mut d4_cache)?;
+    values.dynamic_dispersion_pair = d4_dispersion.get_energy(
+        &TbliteContext::default(),
+        structure,
+        &mut d4_cache,
+        restart_wfn,
+    )?;
+    values.dynamic_dispersion_atm_nonscf =
+        d4_dispersion.get_engrad_nonsc(&TbliteContext::default(), structure, &mut d4_cache)?;
+    values.dynamic_dispersion_object_total =
+        values.dynamic_dispersion_pair + values.dynamic_dispersion_atm_nonscf;
+
+    let gxtb_model = GxtbModel::from_gxtb_tables(structure)?;
+    let mut gxtb_cache = GxtbModelCache::new(structure.natoms);
+    let current_atom_charges = restart_wfn
+        .qat
+        .first()
+        .and_then(|charges| charges.as_slice())
+        .ok_or_else(|| anyhow::anyhow!("restart wavefunction has no contiguous atom charges"))?;
+    values.dynamic_repulsion_current_charge = gxtb_model.repulsion_energy(
+        GxtbRepulsionInput {
+            positions: prepared_components.state.positions(),
+            translations: prepared_components.state.translations(),
+            coordination_numbers: prepared_components.state.coordination_numbers().internal(),
+            charges: current_atom_charges,
+        },
+        &mut gxtb_cache,
+    )?;
 
     if let Some(overlap) = overlap {
         let mut dense_exchange =
             GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
-        let exchange_energy = dense_exchange.component_energy_for_density(
+        let charge_shell_charges = restart_wfn.qsh.first().ok_or_else(|| {
+            anyhow::anyhow!(
+                "restart wavefunction has no charge-channel shell charges for recovered K-Fock exchange"
+            )
+        })?;
+        let exchange_energy = dense_exchange.component_energy_for_density_with_shell_charges(
             structure,
             basis,
             overlap,
             &restart_wfn.density,
             restart_wfn.nspin,
+            Some(charge_shell_charges.view()),
         )?;
         values.exchange_mfx = exchange_energy.mfx;
         values.exchange_ofx = exchange_energy.ofx;
         values.exchange_recovered_kfock_hadamard = exchange_energy.recovered_kfock_hadamard;
         values.exchange_total = exchange_energy.total;
+        values.exchange_total_without_recovered_kfock =
+            exchange_energy.total_without_recovered_kfock;
         values.exchange_available = true;
     }
 
     Ok(values)
+}
+
+fn print_xtbrestart_dynamic_slot_source_audit(
+    restart_wfn: &Wavefunction,
+    overlap: Option<&Array2<Real>>,
+) -> Result<()> {
+    println!("xtbrestart_dynamic_slot_schema=next_scf.A_dynamic_dispersion_exchange_repulsion");
+    let slots = scf_next_scf_dynamic_scalar_slots();
+    let scalar_contents = scf_next_scf_dynamic_scalar_content_ownership();
+    for slot in slots.iter() {
+        let source_arrays = slot
+            .source_arrays
+            .iter()
+            .map(|source| source.label())
+            .collect::<Vec<_>>()
+            .join(",");
+        println!(
+            "xtbrestart_dynamic_slot{}_object={}",
+            slot.ordinal,
+            slot.object.label()
+        );
+        println!(
+            "xtbrestart_dynamic_slot{}_scalar_hook={}",
+            slot.ordinal,
+            slot.scalar_hook.label()
+        );
+        println!(
+            "xtbrestart_dynamic_slot{}_potential_hook={}",
+            slot.ordinal,
+            slot.potential_hook.label()
+        );
+        println!(
+            "xtbrestart_dynamic_slot{}_object_arg_offset=0x{:x}",
+            slot.ordinal, slot.object_argument_offset
+        );
+        println!(
+            "xtbrestart_dynamic_slot{}_cache_arg_offset=0x{:x}",
+            slot.ordinal, slot.cache_argument_offset
+        );
+        println!(
+            "xtbrestart_dynamic_slot{}_source_state={}",
+            slot.ordinal,
+            slot.source_state.label()
+        );
+        println!(
+            "xtbrestart_dynamic_slot{}_source_arrays={}",
+            slot.ordinal, source_arrays
+        );
+        if let Some(contents) = scalar_contents
+            .iter()
+            .find(|contents| contents.slot_ordinal == slot.ordinal)
+        {
+            let hook_contents = contents
+                .scalar_hook_contents
+                .iter()
+                .map(|content| content.label())
+                .collect::<Vec<_>>()
+                .join(",");
+            let object_contents = contents
+                .object_contents
+                .iter()
+                .map(|content| content.label())
+                .collect::<Vec<_>>()
+                .join(",");
+            println!(
+                "xtbrestart_dynamic_slot{}_scalar_hook_contents={}",
+                slot.ordinal, hook_contents
+            );
+            println!(
+                "xtbrestart_dynamic_slot{}_object_contents={}",
+                slot.ordinal, object_contents
+            );
+        }
+    }
+
+    let fingerprints = scf_dynamic_slot_source_fingerprints(restart_wfn, overlap)?;
+    for (index, fingerprint) in fingerprints.iter().enumerate() {
+        println!(
+            "xtbrestart_dynamic_slot{}_fingerprint_object={}",
+            index,
+            fingerprint.object.label()
+        );
+        print_optional_real(
+            &format!("xtbrestart_dynamic_slot{index}_density_sum"),
+            fingerprint.density_sum,
+        );
+        print_optional_real(
+            &format!("xtbrestart_dynamic_slot{index}_overlap_trace"),
+            fingerprint.overlap_trace,
+        );
+        print_optional_real(
+            &format!("xtbrestart_dynamic_slot{index}_atom_charge_sum"),
+            fingerprint.atom_charge_sum,
+        );
+        print_optional_real(
+            &format!("xtbrestart_dynamic_slot{index}_shell_charge_sum"),
+            fingerprint.shell_charge_sum,
+        );
+    }
+
+    Ok(())
+}
+
+fn print_optional_real(label: &str, value: Option<Real>) {
+    match value {
+        Some(value) => println!("{label}={value:.16e}"),
+        None => println!("{label}=nan"),
+    }
 }
 
 fn print_xtbrestart_component_energy(
@@ -1359,13 +1533,60 @@ fn print_xtbrestart_component_energy(
             "xtbrestart_component_exchange_total_hartree={:.16e}",
             values.exchange_total
         );
+        println!(
+            "xtbrestart_component_exchange_total_without_recovered_kfock_hartree={:.16e}",
+            values.exchange_total_without_recovered_kfock
+        );
     } else {
         println!("xtbrestart_component_exchange_skipped=no_overlap_matrix_available");
     }
 
     println!(
+        "xtbrestart_dynamic_slot0_scalar_binary_d4_two_body_pair_hartree={:.16e}",
+        values.dynamic_dispersion_pair
+    );
+    println!(
+        "xtbrestart_dynamic_slot0_object_binary_d4_atm_three_body_nonscf_hartree={:.16e}",
+        values.dynamic_dispersion_atm_nonscf
+    );
+    println!(
+        "xtbrestart_dynamic_slot0_object_total_hartree={:.16e}",
+        values.dynamic_dispersion_object_total
+    );
+    if values.exchange_available {
+        println!(
+            "xtbrestart_dynamic_slot1_scalar_mfx_hartree={:.16e}",
+            values.exchange_mfx
+        );
+        println!(
+            "xtbrestart_dynamic_slot1_scalar_ofx_hartree={:.16e}",
+            values.exchange_ofx
+        );
+        println!(
+            "xtbrestart_dynamic_slot1_scalar_recovered_kfock_hadamard_hartree={:.16e}",
+            values.exchange_recovered_kfock_hadamard
+        );
+        println!(
+            "xtbrestart_dynamic_slot1_scalar_total_hartree={:.16e}",
+            values.exchange_total
+        );
+    }
+    println!(
+        "xtbrestart_dynamic_slot2_scalar_gxtb_charge_dependent_repulsion_hartree={:.16e}",
+        values.dynamic_repulsion_current_charge
+    );
+    println!(
+        "xtbrestart_dynamic_slot2_prescf_eeqbc_repulsion_hartree={:.16e}",
+        values.dynamic_repulsion_prescf_eeqbc
+    );
+
+    println!(
         "xtbrestart_component_known_electronic_total_hartree={:.16e}",
         values.known_electronic_total()
+    );
+    println!(
+        "xtbrestart_component_known_electronic_without_recovered_kfock_hartree={:.16e}",
+        values.known_electronic_without_recovered_kfock()
     );
 
     Ok(values)
@@ -1379,7 +1600,7 @@ fn print_fixed_density_binary_component_comparison(
     let reference = read_binary_component_reference(binary_log)?;
     println!("binary_component_log={}", binary_log.display());
     println!("binary_component_schema=xtb_gxtb_verbose_printed_subset");
-    println!("paper_component_schema=Eincr,Erep,ErevD4,EEHT,EACP,E1,E2,Espin,EAES,E3,E4,EMFX,EOFX");
+    println!("paper_component_schema=Eincr,Erep,ErevD4,EEHT,EACP,E1,E2,Espin,EAES,E3,E4,EMFX,EOFX,EKFOCK(recovered)");
     println!(
         "rust_component_paper_Eincr_hartree={:.16e}",
         classical_components.atomic_increment_energy
@@ -1424,6 +1645,22 @@ fn print_fixed_density_binary_component_comparison(
         "rust_component_paper_EOFX_hartree={:.16e}",
         values.exchange_ofx
     );
+    println!(
+        "rust_component_recovered_EKFOCK_hadamard_hartree={:.16e}",
+        values.exchange_recovered_kfock_hadamard
+    );
+    println!(
+        "rust_component_exchange_total_hartree={:.16e}",
+        values.exchange_total
+    );
+    println!(
+        "rust_component_diagnostic_KFOCK_fock_trace_hartree={:.16e}",
+        values.exchange_recovered_kfock_hadamard
+    );
+    println!(
+        "rust_component_diagnostic_dense_exchange_without_recovered_kfock_hartree={:.16e}",
+        values.exchange_total_without_recovered_kfock
+    );
 
     print_optional_reference(
         "binary_component_core_increment_hartree",
@@ -1447,14 +1684,55 @@ fn print_fixed_density_binary_component_comparison(
             "compare_component_dispersion_delta_hartree={:.16e}",
             classical_components.dispersion_energy - binary_dispersion
         );
+        println!(
+            "compare_dynamic_slot0_pair_vs_binary_printed_dispersion_delta_hartree={:.16e}",
+            values.dynamic_dispersion_pair - binary_dispersion
+        );
+        println!(
+            "compare_dynamic_slot0_atm_vs_binary_printed_dispersion_delta_hartree={:.16e}",
+            values.dynamic_dispersion_atm_nonscf - binary_dispersion
+        );
+        println!(
+            "compare_dynamic_slot0_object_total_vs_binary_printed_dispersion_delta_hartree={:.16e}",
+            values.dynamic_dispersion_object_total - binary_dispersion
+        );
     } else {
         println!("compare_component_dispersion_delta_hartree=nan");
+        println!("compare_dynamic_slot0_pair_vs_binary_printed_dispersion_delta_hartree=nan");
+        println!("compare_dynamic_slot0_atm_vs_binary_printed_dispersion_delta_hartree=nan");
+        println!(
+            "compare_dynamic_slot0_object_total_vs_binary_printed_dispersion_delta_hartree=nan"
+        );
     }
+    println!(
+        "compare_dynamic_slot0_object_reassembly_delta_hartree={:.16e}",
+        values.dynamic_dispersion_object_total
+            - (values.dynamic_dispersion_pair + values.dynamic_dispersion_atm_nonscf)
+    );
+    println!(
+        "compare_dynamic_slot1_exchange_reassembly_delta_hartree={:.16e}",
+        values.exchange_total
+            - (values.exchange_mfx
+                + values.exchange_ofx
+                + values.exchange_recovered_kfock_hadamard)
+    );
+    println!(
+        "compare_dynamic_slot2_current_minus_prescf_repulsion_delta_hartree={:.16e}",
+        values.dynamic_repulsion_current_charge - values.dynamic_repulsion_prescf_eeqbc
+    );
+    println!(
+        "dynamic_scalar_numerical_boundary_note=slot0_dynamic_pair_is_not_the_public_summary_dispersion_scalar;slot1_reassembles_mfx_ofx_kfock;slot2_uses_post_mulliken_atom_charges"
+    );
 
     let rust_known_electronic = values.known_electronic_total();
+    let rust_known_electronic_without_kfock = values.known_electronic_without_recovered_kfock();
     println!(
         "rust_component_known_electronic_total_hartree={:.16e}",
         rust_known_electronic
+    );
+    println!(
+        "rust_component_known_electronic_without_recovered_kfock_hartree={:.16e}",
+        rust_known_electronic_without_kfock
     );
     if let Some(binary_electronic) = reference.electronic {
         println!(
@@ -1462,12 +1740,24 @@ fn print_fixed_density_binary_component_comparison(
             rust_known_electronic - binary_electronic
         );
         println!(
+            "compare_component_known_electronic_without_recovered_kfock_delta_hartree={:.16e}",
+            rust_known_electronic_without_kfock - binary_electronic
+        );
+        println!(
             "compare_component_unassigned_electronic_residual_hartree={:.16e}",
             binary_electronic - rust_known_electronic
         );
+        println!(
+            "compare_component_unassigned_electronic_without_recovered_kfock_residual_hartree={:.16e}",
+            binary_electronic - rust_known_electronic_without_kfock
+        );
     } else {
         println!("compare_component_known_electronic_delta_hartree=nan");
+        println!("compare_component_known_electronic_without_recovered_kfock_delta_hartree=nan");
         println!("compare_component_unassigned_electronic_residual_hartree=nan");
+        println!(
+            "compare_component_unassigned_electronic_without_recovered_kfock_residual_hartree=nan"
+        );
     }
 
     let rust_reconstructed_printed_total = classical_components.atomic_increment_energy
@@ -1500,7 +1790,7 @@ fn print_fixed_density_binary_component_comparison(
     }
 
     println!(
-        "compare_component_note=xtb_gxtb_binary_log_exposes_core_increment_dispersion_electronic_total_only; detailed Rust electronic pieces are compared against the binary electronic subtotal"
+        "compare_component_note=xtb_gxtb_binary_log_exposes_core_increment_dispersion_electronic_total_only; detailed Rust electronic pieces are compared against the binary electronic subtotal; KFOCK is reported with and without recovered scalar ownership"
     );
 
     Ok(())
@@ -1933,7 +2223,13 @@ mod tests {
             exchange_ofx: 0.7,
             exchange_recovered_kfock_hadamard: 0.0,
             exchange_total: 1.3,
+            exchange_total_without_recovered_kfock: 1.3,
             exchange_available: true,
+            dynamic_dispersion_pair: 0.0,
+            dynamic_dispersion_atm_nonscf: 0.0,
+            dynamic_dispersion_object_total: 0.0,
+            dynamic_repulsion_current_charge: 0.0,
+            dynamic_repulsion_prescf_eeqbc: 0.0,
         };
 
         assert!((values.known_electronic_total() - 4.0).abs() < 1.0e-14);

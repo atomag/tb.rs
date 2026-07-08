@@ -18,11 +18,12 @@
 
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
+use crate::integral::multipole_grad::multipole_grad_cgto;
 use crate::integral::overlap::{overlap_cgto, MAXL, MSAO};
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::{Error, Real, Result};
 use mctc::io::{PeriodicBoundary, Structure};
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView2, ArrayView3};
 
 /// Global atomic correction potential parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -244,6 +245,128 @@ impl AcpModel {
         })
     }
 
+    /// Fixed-density finite-molecule ACP nuclear gradient.
+    ///
+    /// This differentiates the recovered finite ACP product
+    /// `E_ACP = Tr[P S_ACP diag(c_ACP(CN)) S_ACP^T]` at fixed density.
+    /// The explicit projector-overlap derivative is accumulated on the AO and
+    /// auxiliary centers, while the CN-dependent coefficient derivative is
+    /// applied through the supplied `dCN/dR` tensor with layout
+    /// `[cartesian, moved_atom, cn_atom]`.
+    pub fn fixed_density_gradient(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        density: ArrayView2<'_, Real>,
+        coordination_number_derivatives: ArrayView3<'_, Real>,
+    ) -> Result<Array2<Real>> {
+        self.validate_inputs(structure, basis, coordination_numbers)?;
+        if density.nrows() != basis.nao || density.ncols() != basis.nao {
+            return Err(Error::InvalidInput(format!(
+                "ACP fixed-density gradient needs a {}x{} density matrix, got {:?}",
+                basis.nao,
+                basis.nao,
+                density.dim()
+            )));
+        }
+        if coordination_number_derivatives.dim() != (3, structure.natoms, structure.natoms) {
+            return Err(Error::InvalidInput(format!(
+                "ACP fixed-density gradient needs dCN/dR with shape (3, {}, {}), got {:?}",
+                structure.natoms,
+                structure.natoms,
+                coordination_number_derivatives.dim()
+            )));
+        }
+
+        let source = self.projector_source(structure, basis, coordination_numbers)?;
+        let projected = density.dot(&source.overlap);
+        let mut gradient = Array2::zeros((structure.natoms, 3));
+
+        let ntypes = basis.nsh_id.len().max(1);
+        let mut aux_offset = 0usize;
+        for aux_atom in 0..structure.natoms {
+            let element =
+                self.element_parameters(structure.elements[aux_atom].atomic_number() as usize)?;
+            for channel in &element.channels {
+                let aux_cgto = Cgto {
+                    angular: channel.angular,
+                    nprim: 1,
+                    exponents: vec![channel.exponent],
+                    coefficients: vec![acp_primitive_gaussian_normalization(
+                        channel.angular,
+                        channel.exponent,
+                    )?],
+                    gamma: 0.0,
+                };
+                let naux_channel = MSAO[channel.angular];
+
+                for ao_atom in 0..structure.natoms {
+                    let shell_start = basis.ish_at[ao_atom];
+                    let nshell = basis.nsh_at[ao_atom];
+                    let vec = position_difference(structure, ao_atom, aux_atom);
+                    let r2 = dot(vec, vec);
+
+                    for local_shell in 0..nshell {
+                        let global_shell = shell_start + local_shell;
+                        let shell_type = basis.sh2type[global_shell];
+                        let cgto_index = local_shell * ntypes + shell_type;
+                        let ao_cgto = basis
+                            .cgtos
+                            .get(cgto_index)
+                            .and_then(|cgtos| cgtos.first())
+                            .ok_or_else(|| {
+                                Error::InvalidInput(format!(
+                                    "missing AO CGTO for ACP gradient atom {ao_atom} shell {local_shell}"
+                                ))
+                            })?;
+                        let (_s, _d, _q, dstmp, _dd_i, _dd_j, _dq_i, _dq_j) =
+                            multipole_grad_cgto(&aux_cgto, ao_cgto, r2, &vec, basis.intcut);
+                        let ao_offset = basis.iao_sh[global_shell];
+                        let nao_shell = basis.nao_sh[global_shell];
+
+                        for aux_func in 0..naux_channel {
+                            let aux_col = aux_offset + aux_func;
+                            let weight = source.weights[aux_col];
+                            for ao_func in 0..nao_shell {
+                                let ao_row = ao_offset + ao_func;
+                                let prefactor = 2.0 * weight * projected[[ao_row, aux_col]];
+                                for dir in 0..3 {
+                                    let d_overlap = dstmp[dir][[aux_func, ao_func]];
+                                    gradient[[ao_atom, dir]] += prefactor * d_overlap;
+                                    gradient[[aux_atom, dir]] -= prefactor * d_overlap;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                aux_offset += naux_channel;
+            }
+        }
+
+        let weight_derivatives = self.auxiliary_weight_cn_derivatives(structure)?;
+        let d_edcn = acp_energy_cn_derivative_from_weighted_overlap(
+            source.overlap.view(),
+            weight_derivatives.view(),
+            density,
+        )?;
+        for moved_atom in 0..structure.natoms {
+            for cn_atom in 0..structure.natoms {
+                let response = d_edcn[cn_atom];
+                if response.abs() <= 0.0 {
+                    continue;
+                }
+                for dir in 0..3 {
+                    gradient[[moved_atom, dir]] +=
+                        response * coordination_number_derivatives[[dir, moved_atom, cn_atom]];
+                }
+            }
+        }
+
+        Ok(gradient)
+    }
+
     /// Build the periodic ACP Hamiltonian from an explicit lattice-image set.
     ///
     /// The default is the paper-faithful Gamma-point hypothesis: first form the
@@ -392,6 +515,87 @@ impl AcpModel {
         }
 
         Ok(overlap)
+    }
+
+    /// Derivative of the AO-by-auxiliary ACP overlap with respect to the
+    /// q-vSZP effective-charge descriptor of one AO atom.
+    ///
+    /// The auxiliary projectors and CN-dependent diagonal levels are held fixed.
+    /// Only the contracted AO CGTO coefficients of `atom` are differentiated.
+    pub(crate) fn overlap_matrix_basis_derivative_for_atom(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        atom: usize,
+        derivative_cgtos: &[Cgto],
+    ) -> Result<Array2<Real>> {
+        self.validate_inputs(structure, basis, coordination_numbers)?;
+        if atom >= structure.natoms {
+            return Err(Error::InvalidInput(format!(
+                "ACP q-vSZP basis derivative atom {atom} out of range for {} atoms",
+                structure.natoms
+            )));
+        }
+        if derivative_cgtos.len() != basis.nsh_at[atom] {
+            return Err(Error::InvalidInput(format!(
+                "ACP q-vSZP basis derivative atom {atom} needs {} derivative shells, got {}",
+                basis.nsh_at[atom],
+                derivative_cgtos.len()
+            )));
+        }
+
+        let naux = self.auxiliary_count(structure)?;
+        let mut derivative = Array2::zeros((basis.nao, naux));
+        if naux == 0 {
+            return Ok(derivative);
+        }
+
+        let shell_start = basis.ish_at[atom];
+        let nshell = basis.nsh_at[atom];
+        let mut aux_offset = 0usize;
+        for aux_atom in 0..structure.natoms {
+            let element =
+                self.element_parameters(structure.elements[aux_atom].atomic_number() as usize)?;
+            for channel in &element.channels {
+                let aux_cgto = Cgto {
+                    angular: channel.angular,
+                    nprim: 1,
+                    exponents: vec![channel.exponent],
+                    coefficients: vec![acp_primitive_gaussian_normalization(
+                        channel.angular,
+                        channel.exponent,
+                    )?],
+                    gamma: 0.0,
+                };
+                let naux_channel = MSAO[channel.angular];
+                let vec = position_difference(structure, atom, aux_atom);
+                let r2 = dot(vec, vec);
+
+                for local_shell in 0..nshell {
+                    let global_shell = shell_start + local_shell;
+                    let ao_cgto = derivative_cgtos.get(local_shell).ok_or_else(|| {
+                        Error::InvalidInput(format!(
+                            "missing ACP q-vSZP basis derivative CGTO for atom {atom} shell {local_shell}"
+                        ))
+                    })?;
+                    let block = overlap_cgto(&aux_cgto, ao_cgto, r2, &vec, basis.intcut);
+                    let ao_offset = basis.iao_sh[global_shell];
+                    let nao_shell = basis.nao_sh[global_shell];
+
+                    for aux_func in 0..naux_channel {
+                        for ao_func in 0..nao_shell {
+                            derivative[[ao_offset + ao_func, aux_offset + aux_func]] =
+                                block[[aux_func, ao_func]];
+                        }
+                    }
+                }
+
+                aux_offset += naux_channel;
+            }
+        }
+
+        Ok(derivative)
     }
 
     fn hamiltonian_from_lattice_summed_overlap(

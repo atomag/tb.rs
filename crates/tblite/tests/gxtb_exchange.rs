@@ -8,6 +8,7 @@ use nalgebra::{Matrix3, Point3};
 use ndarray::{array, Array1, Array2, Array3, Array4, ArrayView1};
 use tblite::basis::r#type::Cgto;
 use tblite::basis::BasisSet;
+use tblite::integral::overlap::compute_overlap;
 use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
 use tblite::xtb::gxtb_exchange::{
     gxtb_apply_exchange_sources_to_fock, gxtb_atom_hadamard_add, gxtb_bocorr_damping_matrix,
@@ -206,7 +207,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_source_field_scaled_column_daxpy, mfx_average, mfx_energy_from_fock,
     mfx_fock_matrix_compact, mfx_fock_matrix_eq153_assembly,
     mfx_fock_matrix_eq153_coordinate_derivative, mfx_fock_matrix_eq153_gamma_derivative,
-    mfx_fock_matrix_eq153_overlap_derivative, mfx_screened_gamma, ofx_dual_density,
+    mfx_fock_matrix_eq153_overlap_derivative, mfx_screened_gamma,
+    mfx_screened_gamma_radial_derivative, ofx_dual_density,
     ofx_energy_eq155_directional_derivative, ofx_energy_from_dual_density,
     ofx_fock_from_dual_density, ofx_fock_matrix_eq159_assembly, GxtbEq155OnsiteExchangeShellClass,
     GxtbExchangeFockSourceRoutine, GxtbExchangeTermWeights, GxtbGetGonsOutputViewsMut,
@@ -2917,10 +2919,16 @@ fn kfock_runtime_weighted_energy_matches_spin_pbc_fe3o4_cache_branch() {
         "weighted recovered get_kfock energy equals explicit Fe3O4 spin/PBC cache contraction",
     );
     assert_close(
+        energy.total_without_recovered_kfock,
+        0.0,
+        1.0e-14,
+        "zero MFX/OFX weights leave no paper-owned dense-exchange scalar",
+    );
+    assert_close(
         energy.total,
         expected_recovered,
         1.0e-10,
-        "zero MFX/OFX weights leave recovered Fe3O4 get_kfock branch as total energy",
+        "zero MFX/OFX weights leave recovered Fe3O4 get_kfock branch as the dense-exchange runtime scalar",
     );
     assert!(
         (alpha_cache - beta_cache)
@@ -4756,6 +4764,292 @@ fn kfock_released_binary_fecl2_internal_alpha_beta_spin_descriptor_parity() {
         2.0e-9,
         "FeCl2 internal alpha/beta Fe atom magnetization",
     );
+}
+
+#[test]
+fn mfx_screened_gamma_radial_derivative_matches_central_difference() {
+    let parameters = GxtbMfxKernelParameters::gxtb_2025_defaults();
+    let distance = 2.15;
+    let reference_distance = 3.4;
+    let shell_u_i = 0.73;
+    let shell_u_j = 0.51;
+    let xi = 1.37;
+    let step = 1.0e-6;
+
+    let analytic = mfx_screened_gamma_radial_derivative(
+        distance,
+        reference_distance,
+        shell_u_i,
+        shell_u_j,
+        xi,
+        parameters,
+    )
+    .expect("SI Eq. 149 radial derivative");
+    let plus = mfx_screened_gamma(
+        distance + step,
+        reference_distance,
+        shell_u_i,
+        shell_u_j,
+        xi,
+        parameters,
+    )
+    .expect("SI Eq. 149 plus");
+    let minus = mfx_screened_gamma(
+        distance - step,
+        reference_distance,
+        shell_u_i,
+        shell_u_j,
+        xi,
+        parameters,
+    )
+    .expect("SI Eq. 149 minus");
+    let numerical = (plus - minus) / (2.0 * step);
+
+    assert_close(
+        analytic,
+        numerical,
+        2.0e-10,
+        "SI Eq. 149 MFX gamma radial derivative",
+    );
+}
+
+fn mfx_ofx_component_energy_for_overlap(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: &Array2<Real>,
+    densities: &[Array2<Real>],
+) -> Real {
+    let mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis).expect("MFX");
+    let ofx = GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis).expect("OFX");
+    let mut exchange = GxtbMfxOfxDenseFock::new(mfx, ofx).expect("MFX+OFX");
+    exchange
+        .component_energy_for_density(structure, basis, overlap, densities, densities.len())
+        .expect("MFX/OFX energy")
+        .total
+}
+
+fn recovered_kfock_only_exchange(structure: &Structure, basis: &BasisSet) -> GxtbMfxOfxDenseFock {
+    let mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
+        .expect("MFX table object");
+    let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(basis, mfx.gamma())
+        .expect("KFOCK parameter table");
+    let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(structure, basis)
+        .expect("live KFOCK runtime")
+        .with_parameter_table(parameter_table);
+    let ofx = GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
+        .expect("OFX table object");
+    GxtbMfxOfxDenseFock::with_recovered_kfock_runtime(
+        mfx,
+        ofx,
+        kfock,
+        GxtbExchangeTermWeights {
+            mfx: 0.0,
+            ofx: 0.0,
+            recovered_kfock_hadamard: 1.0,
+        },
+    )
+    .expect("recovered KFOCK-only exchange object")
+}
+
+fn recovered_kfock_component_energy_for_overlap(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: &Array2<Real>,
+    densities: &[Array2<Real>],
+    shell_charges: ArrayView1<'_, Real>,
+) -> Real {
+    let mut exchange = recovered_kfock_only_exchange(structure, basis);
+    exchange
+        .component_energy_for_density_with_shell_charges(
+            structure,
+            basis,
+            overlap,
+            densities,
+            densities.len(),
+            Some(shell_charges),
+        )
+        .expect("recovered KFOCK energy")
+        .total
+}
+
+#[test]
+fn recovered_get_kfock_hadamard_gradient_matches_energy_central_difference() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let nao = basis.nao();
+    let overlap = compute_overlap(&basis, &structure, None).expect("base overlap");
+    let density = synthetic_symmetric_matrix(nao, 0.47, -0.004);
+    let densities = vec![density];
+    let shell_charges = Array1::from_iter(
+        (0..basis.nsh).map(|ish| 0.03 * (ish as Real + 1.0) - 0.02 * (ish as Real % 2.0)),
+    );
+
+    let mut exchange = recovered_kfock_only_exchange(&structure, &basis);
+    let (gradient, sigma) = exchange
+        .exchange_gradient_sigma_for_density_with_shell_charges(
+            &structure,
+            &basis,
+            &overlap,
+            &densities,
+            1,
+            Some(shell_charges.view()),
+        )
+        .expect("complete recovered KFOCK gradient");
+
+    let step = 1.0e-5;
+    for &(atom, direction) in &[(1usize, 0usize), (1, 1), (1, 2), (0, 2)] {
+        let mut plus_structure = structure.clone();
+        let mut minus_structure = structure.clone();
+        plus_structure.positions[atom][direction] += step;
+        minus_structure.positions[atom][direction] -= step;
+
+        let plus_overlap = compute_overlap(&basis, &plus_structure, None).expect("plus overlap");
+        let minus_overlap = compute_overlap(&basis, &minus_structure, None).expect("minus overlap");
+        let plus_energy = recovered_kfock_component_energy_for_overlap(
+            &plus_structure,
+            &basis,
+            &plus_overlap,
+            &densities,
+            shell_charges.view(),
+        );
+        let minus_energy = recovered_kfock_component_energy_for_overlap(
+            &minus_structure,
+            &basis,
+            &minus_overlap,
+            &densities,
+            shell_charges.view(),
+        );
+        let numerical = (plus_energy - minus_energy) / (2.0 * step);
+        assert_close(
+            gradient[[atom, direction]],
+            numerical,
+            2.0e-7,
+            &format!("recovered get_kfock Hadamard gradient atom {atom} direction {direction}"),
+        );
+    }
+
+    for row in 0..3 {
+        for col in 0..3 {
+            let mut plus_structure = structure.clone();
+            let mut minus_structure = structure.clone();
+            for atom in 0..structure.natoms {
+                let displacement = step * structure.positions[atom][col];
+                plus_structure.positions[atom][row] += displacement;
+                minus_structure.positions[atom][row] -= displacement;
+            }
+            let plus_overlap =
+                compute_overlap(&basis, &plus_structure, None).expect("plus strain overlap");
+            let minus_overlap =
+                compute_overlap(&basis, &minus_structure, None).expect("minus strain overlap");
+            let plus_energy = recovered_kfock_component_energy_for_overlap(
+                &plus_structure,
+                &basis,
+                &plus_overlap,
+                &densities,
+                shell_charges.view(),
+            );
+            let minus_energy = recovered_kfock_component_energy_for_overlap(
+                &minus_structure,
+                &basis,
+                &minus_overlap,
+                &densities,
+                shell_charges.view(),
+            );
+            let numerical = (plus_energy - minus_energy) / (2.0 * step);
+            assert_close(
+                sigma[[row, col]],
+                numerical,
+                2.0e-7,
+                &format!("recovered get_kfock Hadamard sigma {row},{col}"),
+            );
+        }
+    }
+
+    for direction in 0..3 {
+        let total = (0..structure.natoms)
+            .map(|atom| gradient[[atom, direction]])
+            .sum::<Real>();
+        assert_close(
+            total,
+            0.0,
+            5.0e-9,
+            &format!("recovered KFOCK translational invariance direction {direction}"),
+        );
+    }
+}
+
+#[test]
+fn relaxed_mfx_ofx_gradient_matches_actual_overlap_central_difference() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let nao = basis.nao();
+    let overlap = compute_overlap(&basis, &structure, None).expect("base overlap");
+    let density = synthetic_symmetric_matrix(nao, 0.58, -0.003);
+    let densities = vec![density];
+
+    let mfx =
+        GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).expect("MFX");
+    let ofx =
+        GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).expect("OFX");
+    let mut exchange = GxtbMfxOfxDenseFock::new(mfx, ofx).expect("MFX+OFX");
+    let (gradient, sigma) = exchange
+        .mfx_ofx_gradient_sigma_for_density(&structure, &basis, &overlap, &densities, 1)
+        .expect("MFX/OFX gradient");
+
+    let step = 1.0e-5;
+    for &(atom, direction) in &[(1usize, 0usize), (1, 1), (1, 2), (0, 2)] {
+        let mut plus_structure = structure.clone();
+        let mut minus_structure = structure.clone();
+        plus_structure.positions[atom][direction] += step;
+        minus_structure.positions[atom][direction] -= step;
+
+        let plus_overlap = compute_overlap(&basis, &plus_structure, None).expect("plus overlap");
+        let minus_overlap = compute_overlap(&basis, &minus_structure, None).expect("minus overlap");
+        let plus_energy = mfx_ofx_component_energy_for_overlap(
+            &plus_structure,
+            &basis,
+            &plus_overlap,
+            &densities,
+        );
+        let minus_energy = mfx_ofx_component_energy_for_overlap(
+            &minus_structure,
+            &basis,
+            &minus_overlap,
+            &densities,
+        );
+        let numerical = (plus_energy - minus_energy) / (2.0 * step);
+        assert_close(
+            gradient[[atom, direction]],
+            numerical,
+            5.0e-5,
+            &format!("relaxed MFX/OFX gradient atom {atom} direction {direction}"),
+        );
+    }
+
+    let mut row_sum = [0.0; 3];
+    for atom in 0..structure.natoms {
+        for direction in 0..3 {
+            row_sum[direction] += gradient[[atom, direction]];
+        }
+    }
+    for direction in 0..3 {
+        assert_close(
+            row_sum[direction],
+            0.0,
+            1.0e-10,
+            &format!("MFX/OFX translational invariance direction {direction}"),
+        );
+    }
+    for alpha in 0..3 {
+        for beta in 0..3 {
+            assert_close(
+                sigma[[alpha, beta]],
+                sigma[[beta, alpha]],
+                1.0e-12,
+                &format!("MFX/OFX sigma symmetry {alpha},{beta}"),
+            );
+        }
+    }
 }
 
 #[test]

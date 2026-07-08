@@ -836,8 +836,8 @@ fn gxtb_public_water_scf_convergence_follows_binary_full_fock_policy_without_dup
         "public g-xTB water should converge under the recovered full-Fock DIIS policy"
     );
     assert!(
-        result.iterations.abs_diff(expected_cycles) <= 1,
-        "water SCF convergence-cycle policy should stay within one closed-binary macrocycle without the duplicate recovered KFOCK branch: rust={}, closed={}",
+        result.iterations >= expected_cycles && result.iterations <= expected_cycles + 1,
+        "water SCF convergence-cycle policy should track the closed binary trace without the duplicate recovered KFOCK branch: rust={}, closed={}",
         result.iterations,
         expected_cycles
     );

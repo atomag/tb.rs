@@ -7,12 +7,14 @@ use tblite::basis::BasisSet;
 use tblite::integral::overlap::overlap_cgto;
 use tblite::scf::build_integral_bundle_for_structure;
 use tblite::xtb::acp::{
-    acp_energy_cn_derivative_from_weighted_overlap, acp_hamiltonian_from_overlap,
+    acp_energy, acp_energy_cn_derivative_from_weighted_overlap, acp_hamiltonian_from_overlap,
     acp_hamiltonian_from_weighted_overlap, acp_scaled_projector_coefficient,
     acp_scaled_projector_coefficient_cn_derivative, AcpChannelParameters, AcpElementParameters,
     AcpGlobalParameters, AcpModel, AcpParameters, GxtbPbcAcpContraction,
 };
-use tblite::xtb::gxtb::{GxtbCoordinationNumberInput, GxtbModel};
+use tblite::xtb::gxtb::{
+    gxtb_internal_coordination_numbers_with_derivatives, GxtbCoordinationNumberInput, GxtbModel,
+};
 use tblite::xtb::gxtb_xtb_param_data;
 use tblite::xtb::qvszp::qvszp_primitive_gaussian_normalization;
 
@@ -619,6 +621,65 @@ fn finite_acp_projector_source_reassembles_h0_addition_for_charged_and_oxide_fix
             "{label} finite ACP branch should produce a nonzero H_ACP"
         );
     }
+}
+
+#[test]
+fn acp_fixed_density_gradient_matches_central_difference_for_charged_water() {
+    let structure = charged_water_structure();
+    let basis = acp_recovery_basis(&structure);
+    let model = AcpModel::new(AcpParameters::from_gxtb_tables()).unwrap();
+    let translations = array![[0.0, 0.0, 0.0]];
+    let (coordination_numbers, dcndr, _) =
+        gxtb_internal_coordination_numbers_with_derivatives(&structure, translations.view())
+            .unwrap();
+
+    let mut density = Array2::zeros((basis.nao(), basis.nao()));
+    for row in 0..basis.nao() {
+        density[[row, row]] = 0.4 + 0.05 * row as Real;
+        for col in 0..row {
+            let value = 0.01 * (row + col + 1) as Real;
+            density[[row, col]] = value;
+            density[[col, row]] = value;
+        }
+    }
+
+    let analytic = model
+        .fixed_density_gradient(
+            &structure,
+            &basis,
+            &coordination_numbers,
+            density.view(),
+            dcndr.view(),
+        )
+        .unwrap();
+
+    let energy_at = |displaced: Structure| -> Real {
+        let (cn, _, _) =
+            gxtb_internal_coordination_numbers_with_derivatives(&displaced, translations.view())
+                .unwrap();
+        let hamiltonian = model.hamiltonian(&displaced, &basis, &cn).unwrap();
+        acp_energy(hamiltonian.view(), density.view()).unwrap()
+    };
+
+    let step = 1.0e-5;
+    let mut max_error: Real = 0.0;
+    let mut max_reference: Real = 0.0;
+    for atom in 0..structure.natoms {
+        for dir in 0..3 {
+            let mut plus = structure.clone();
+            let mut minus = structure.clone();
+            plus.positions[atom][dir] += step;
+            minus.positions[atom][dir] -= step;
+            let numeric = (energy_at(plus) - energy_at(minus)) / (2.0 * step);
+            max_error = max_error.max((analytic[[atom, dir]] - numeric).abs());
+            max_reference = max_reference.max(numeric.abs());
+        }
+    }
+
+    assert!(
+        max_error < 5.0e-5,
+        "ACP fixed-density gradient mismatch: max_error={max_error:.3e}, max_reference={max_reference:.3e}"
+    );
 }
 
 #[test]

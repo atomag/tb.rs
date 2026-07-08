@@ -1,15 +1,20 @@
-/// Named scalar pieces of the g-xTB dense exchange energy.
+/// Named scalar pieces of the g-xTB dense exchange boundary.
 ///
 /// The public parity probe needs to compare the binary restart density against
 /// the Rust SCF density without exposing the crate-internal dense-Fock driver
-/// input type.  This value mirrors the runtime trace printed by
-/// [`GXTB_EXCHANGE_TRACE_ENV`].
+/// input type.  `mfx` and `ofx` are the paper-owned SI Secs. 1.15-1.16 scalar
+/// energies.  `recovered_kfock_hadamard` is the diagnostic
+/// `0.5 * Tr(P K_recovered)` contraction of the binary-recovered AO-Fock
+/// helper.  `total` preserves the runtime scalar used by the dense-Fock driver,
+/// while `total_without_recovered_kfock` gives the paper MFX/OFX subtotal used
+/// to audit scalar ownership against binary fixed-density output.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbDenseExchangeEnergy {
     pub mfx: Real,
     pub ofx: Real,
     pub recovered_kfock_hadamard: Real,
     pub total: Real,
+    pub total_without_recovered_kfock: Real,
 }
 
 /// Matrix-difference summary for binary `get_kfock` AO-cache gates.

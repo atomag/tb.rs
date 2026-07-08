@@ -239,6 +239,8 @@ pub(crate) struct FockDiisMixer {
     errors: Vec<Array1<f64>>,
     previous_raw_fock: Option<Array1<f64>>,
     coefficient_solver: DiisCoefficientSolver,
+    last_coefficients: Option<Array1<f64>>,
+    last_coefficients_accepted: bool,
     gap: Option<f64>,
 }
 
@@ -257,6 +259,8 @@ impl FockDiisMixer {
             errors: Vec::with_capacity(max_vectors),
             previous_raw_fock: None,
             coefficient_solver: DiisCoefficientSolver::new(max_vectors),
+            last_coefficients: None,
+            last_coefficients_accepted: false,
             gap: None,
         }
     }
@@ -266,11 +270,21 @@ impl FockDiisMixer {
         self.errors.clear();
         self.previous_raw_fock = None;
         self.coefficient_solver.reset();
+        self.last_coefficients = None;
+        self.last_coefficients_accepted = false;
         self.gap = None;
     }
 
     pub(crate) fn from_policy(nao: usize, nspin: usize, policy: &GxtbScfPolicy) -> Self {
         Self::new(nao, nspin, FockDiisSettings::from_policy(policy))
+    }
+
+    pub(crate) fn last_coefficients(&self) -> Option<&Array1<f64>> {
+        self.last_coefficients.as_ref()
+    }
+
+    pub(crate) fn last_coefficients_accepted(&self) -> bool {
+        self.last_coefficients_accepted
     }
 
     pub(crate) fn extrapolate_for_cycle(
@@ -280,6 +294,8 @@ impl FockDiisMixer {
         gap: Option<f64>,
     ) -> Result<bool> {
         self.gap = gap;
+        self.last_coefficients = None;
+        self.last_coefficients_accepted = false;
         let current = pack_spin_major_column_major_fock(focks, self.nspin)?;
         let Some(previous) = self.previous_raw_fock.as_ref() else {
             self.previous_raw_fock = Some(current);
@@ -309,6 +325,8 @@ impl FockDiisMixer {
             mixed = &((1.0 - self.settings.damping) * &current) + &(self.settings.damping * &mixed);
         }
         unpack_spin_major_column_major_fock(&mixed, focks, self.nspin)?;
+        self.last_coefficients = Some(coeffs);
+        self.last_coefficients_accepted = true;
         Ok(true)
     }
 
@@ -399,6 +417,27 @@ mod tests {
         unpack_spin_major_column_major_fock(&packed, &mut unpacked, 2).unwrap();
         assert_eq!(unpacked[0], alpha);
         assert_eq!(unpacked[1], beta);
+    }
+
+    #[test]
+    fn fock_diis_residual_is_consecutive_raw_fock_delta_in_binary_layout() {
+        let policy = GxtbScfPolicy {
+            fock_diis_start_cycle: 99,
+            fock_diis_max_vectors: 4,
+            ..GxtbScfPolicy::recovered_default()
+        };
+        let mut mixer = FockDiisMixer::from_policy(2, 1, &policy);
+        let mut f0 = vec![mat2(1.0, 2.0, 3.0, 4.0)];
+        let mut f1 = vec![mat2(1.5, -1.0, 2.5, 6.0)];
+
+        assert!(!mixer.extrapolate_for_cycle(0, &mut f0, None).unwrap());
+        assert!(!mixer.extrapolate_for_cycle(1, &mut f1, None).unwrap());
+
+        let p0 = pack_spin_major_column_major_fock(&[mat2(1.0, 2.0, 3.0, 4.0)], 1).unwrap();
+        let p1 = pack_spin_major_column_major_fock(&[mat2(1.5, -1.0, 2.5, 6.0)], 1).unwrap();
+        let expected = &p1 - &p0;
+        assert_eq!(mixer.errors.len(), 1);
+        assert_eq!(mixer.errors[0], expected);
     }
 
     #[test]
