@@ -83,6 +83,26 @@ pub struct XtbCalculator {
     pub spin_polarization: Option<SpinPolarization>,
 }
 
+/// Recovered source split for the g-xTB printed D4 summary.
+///
+/// The g-xTB paper treats DFT-revD4 as a full-density, self-consistent
+/// replacement for the non-local correlation term rather than as a
+/// `rho0 + delta-rho` partition.  The executable's D4 summary line therefore
+/// has to be replayed from the accepted atom-charge state: self-consistent
+/// pairwise D4 plus the non-self-consistent ATM hook.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbD4SummarySource {
+    /// Charge-dependent two-body pair contribution evaluated with accepted
+    /// atom charges.
+    pub two_body_pair_energy: Real,
+
+    /// Charge-independent three-body ATM contribution from the non-SCF hook.
+    pub atm_three_body_energy: Real,
+
+    /// Printed D4 summary source: `two_body_pair_energy + atm_three_body_energy`.
+    pub total_energy: Real,
+}
+
 impl XtbCalculator {
     /// Create a g-xTB calculator.
     ///
@@ -113,7 +133,7 @@ impl XtbCalculator {
             h0,
             coulomb: EffectiveCoulomb::from_gfn1(),
             repulsion: EffectiveRepulsion::from_gfn1_structure(&gfn1_params, structure),
-            dispersion: Box::new(D4Dispersion::from_gxtb_binary_wired(structure)),
+            dispersion: Box::new(D4Dispersion::from_gxtb(structure)),
             halogen: None,
             max_iter: 250,
             mixer_damping: 0.4,
@@ -129,8 +149,10 @@ impl XtbCalculator {
     ///
     /// This follows the same preparation as `CalculatorBuilder::gxtb`: solve
     /// EEQBC2025, derive the pre-SCF state, evaluate SI Eq. 15 atomic increments
-    /// plus SI Sec. 1.6 repulsion, then evaluate the currently binary-wired
-    /// D4 object and any calculator-owned non-SCF interactions.
+    /// plus SI Sec. 1.6 repulsion, then evaluate only the non-SCF dispersion hook
+    /// and any calculator-owned non-SCF interactions.  The accepted-density D4
+    /// summary is recovered separately by
+    /// `compute_gxtb_d4_summary_source_from_wavefunction`.
     pub fn compute_gxtb_classical_energy_components(
         &self,
         structure: &Structure,
@@ -164,6 +186,52 @@ impl XtbCalculator {
             dispersion_energy,
             interaction_energy,
         )
+    }
+
+    /// Replay the source used by the g-xTB D4 summary line.
+    ///
+    /// The classical component route deliberately reports only non-SCF
+    /// contributions.  The DFT-revD4 summary in g-xTB is instead a full-density
+    /// quantity: its pairwise term depends on accepted atom charges from the
+    /// current wavefunction, while the ATM term remains charge-independent.
+    pub fn compute_gxtb_d4_summary_source_from_wavefunction(
+        &self,
+        structure: &Structure,
+        wavefunction: &Wavefunction,
+    ) -> Result<GxtbD4SummarySource> {
+        if !matches!(self.method.as_str(), "g-xTB" | "gxtb") {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB D4 summary source requested from {} calculator",
+                self.method
+            )));
+        }
+
+        let ctx = Context::default();
+        let mut dcache = ContainerCache::new();
+        self.dispersion.update(structure, &mut dcache)?;
+        let two_body_pair_energy =
+            self.dispersion
+                .get_energy(&ctx, structure, &mut dcache, wavefunction)?;
+        let atm_three_body_energy =
+            self.dispersion
+                .get_engrad_nonsc(&ctx, structure, &mut dcache)?;
+        Ok(GxtbD4SummarySource {
+            two_body_pair_energy,
+            atm_three_body_energy,
+            total_energy: two_body_pair_energy + atm_three_body_energy,
+        })
+    }
+
+    /// Convenience scalar wrapper around
+    /// `compute_gxtb_d4_summary_source_from_wavefunction`.
+    pub fn compute_gxtb_d4_summary_energy_from_wavefunction(
+        &self,
+        structure: &Structure,
+        wavefunction: &Wavefunction,
+    ) -> Result<Real> {
+        Ok(self
+            .compute_gxtb_d4_summary_source_from_wavefunction(structure, wavefunction)?
+            .total_energy)
     }
 
     /// Create a new GFN2-xTB calculator

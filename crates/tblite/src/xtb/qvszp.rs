@@ -717,6 +717,11 @@ pub fn gxtb_qvszp_basis_table() -> QvszpBasisTable {
 /// checked open reference implementation in `ref/qvSZP/src/write_output.f90`
 /// and the ARM64 helper both compute
 /// `k0*(q - k1*q^2) + k2*(sqrt(CN + 1e-12) - 1e-6) + k3*CN*q_EEQBC`.
+/// Recovery ledger, 2026-07:
+/// This function is the recovered q-vSZP effective-charge descriptor used by
+/// both normal q-vSZP and the H0-scaled q-vSZP basis.  It is a pre-SCF/descriptor
+/// source by default; accepted-density calls must go through an explicit replay
+/// helper so live SCF does not silently rebase the AO overlap.
 pub fn qvszp_effective_charge(
     charge: Real,
     coordination_number: Real,

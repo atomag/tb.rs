@@ -871,6 +871,10 @@ impl AcpModel {
 ///
 /// Implements g-xTB SI Eq. 80:
 /// `c_ACP = c_ACP,0 * (1 + k_ACP,CN * CN_A / CN_avg,A)`.
+/// Recovery ledger, 2026-07:
+/// This is the SI Eq. 80 ACP coefficient response.  It is CN-driven rather than
+/// density-matrix driven; accepted-density replay changes ACP through the
+/// descriptor basis while holding this internal-CN projector scale fixed.
 pub fn acp_scaled_projector_coefficient(
     coefficient: Real,
     coordination_number: Real,
@@ -1137,7 +1141,12 @@ fn validate_channel(atomic_number: usize, channel: &AcpChannelParameters) -> Res
     Ok(())
 }
 
-fn acp_primitive_gaussian_normalization(angular: usize, exponent: Real) -> Result<Real> {
+/// Primitive normalization recovered from the binary `set_acp_prim_` helper.
+///
+/// The decompiled routine computes `(2*xi/pi)^(3/4) * sqrt((4*xi)^l / (2l-1)!!)`
+/// for the auxiliary Gaussian before the signed ACP channel level is applied as
+/// the diagonal weight in `H_ACP = S_ACP diag(c_ACP) S_ACP^T`.
+pub fn acp_primitive_gaussian_normalization(angular: usize, exponent: Real) -> Result<Real> {
     const DFACT: [Real; 8] = [1.0, 1.0, 3.0, 15.0, 105.0, 945.0, 10395.0, 135135.0];
     if angular >= DFACT.len() {
         return Err(Error::InvalidInput(format!(

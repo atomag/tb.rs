@@ -5,6 +5,7 @@
 //! This module defines the D4Model struct, which calculates atomic polarizabilities
 //! and dispersion coefficients (C6, C8) based on coordination numbers and partial charges.
 
+use crate::model::d4srev::{dzeta_tanh, zeta_tanh};
 use crate::model::r#type::DispersionModel;
 use crate::param::elements::{get_effective_charge, get_hardness, get_r4r2_val};
 use mctc::env::Real;
@@ -20,6 +21,8 @@ pub enum D4QMod {
     Gfn2,
     /// Bond-Capacity Electronegativity equilibration charges (EEQBC)
     EeqBc,
+    /// g-xTB self-consistent DFT-revD4 Mulliken charges with tanh polarizability scaling
+    Gxtb,
 }
 
 /// D4 dispersion model
@@ -27,6 +30,8 @@ pub enum D4QMod {
 pub struct D4Model {
     /// Number of atoms coupled by pairwise parameters
     pub ncoup: usize,
+    /// Reference charge/polarizability scaling family.
+    pub qmod: D4QMod,
     /// Charge scaling height
     pub ga: Real,
     /// Charge scaling steepness
@@ -83,6 +88,7 @@ impl D4Model {
         // Initialize fields - using Fortran-compatible names
         let mut model = Self {
             ncoup: 1,
+            qmod,
             ga: Self::GA_DEFAULT,
             gc: Self::GC_DEFAULT,
             wf: Self::WF_DEFAULT,
@@ -159,6 +165,10 @@ impl D4Model {
                     reference::set_refq_eeqbc(&mut q_tmp, atomic_num);
                     reference::set_refalpha_eeqbc(&mut aiw_tmp, model.ga, model.gc, atomic_num);
                 }
+                D4QMod::Gxtb => {
+                    reference::set_refq_gxtb(&mut q_tmp, atomic_num);
+                    reference::set_refalpha_gxtb(&mut aiw_tmp, atomic_num);
+                }
                 _ => {
                     reference::set_refq_eeq(&mut q_tmp, atomic_num);
                     reference::set_refalpha_eeq(&mut aiw_tmp, model.ga, model.gc, atomic_num);
@@ -215,6 +225,32 @@ impl D4Model {
                     }
                 }
             }
+        }
+    }
+
+    /// Charge-dependent scaling of a reference polarizability and its
+    /// derivative with respect to the molecular atom charge.
+    ///
+    /// Standard D4 variants use the historical effective-charge shift
+    /// `q -> q + Z_eff`.  The g-xTB DFT-revD4 branch follows the SI
+    /// tanh-ratio directly in Mulliken charge space.
+    fn charge_scaling(&self, species_idx: usize, iref: usize, q_atom: Real) -> (Real, Real) {
+        if self.qmod == D4QMod::Gxtb {
+            let element_idx = self.unique_vec[species_idx] as usize - 1;
+            let [aa, ba, ca, da] = crate::model::d4srev_data::TANH_PARAMS[element_idx];
+            let q_ref = self.q[iref][species_idx];
+            let z = zeta_tanh(aa, ba, ca, da, q_ref, q_atom);
+            let dz = dzeta_tanh(aa, ba, ca, da, q_ref, q_atom);
+            (z, dz)
+        } else {
+            let zi = self.zeff[species_idx];
+            let gi = self.eta[species_idx] * self.gc;
+            let q_ref = self.q[iref][species_idx] + zi;
+            let q_mod = q_atom + zi;
+            (
+                zeta(self.ga, gi, q_ref, q_mod),
+                dzeta(self.ga, gi, q_ref, q_mod),
+            )
         }
     }
 
@@ -298,9 +334,6 @@ impl D4Model {
                     continue;
                 }
 
-                let zi = self.zeff[izp];
-                let gi = self.eta[izp] * self.gc;
-
                 let mut norm = 0.0;
                 let mut dnorm = 0.0;
 
@@ -354,12 +387,9 @@ impl D4Model {
                         dgwk = 0.0;
                     }
 
-                    // Apply charge scaling
-                    let q_ref = self.q[iref][izp] + zi;
-                    let q_mod = q[iat] + zi;
-
-                    let z = zeta(self.ga, gi, q_ref, q_mod);
-                    let dz = dzeta(self.ga, gi, q_ref, q_mod);
+                    // Apply charge scaling.  g-xTB DFT-revD4 uses the SI tanh
+                    // scaling directly in Mulliken charge space.
+                    let (z, dz) = self.charge_scaling(izp, iref, q[iat]);
 
                     gwvec[[iref, iat]] = gwk * z;
                     gwdcn[[iref, iat]] = dgwk * z;
@@ -375,9 +405,6 @@ impl D4Model {
                 if izp >= nid {
                     continue;
                 }
-
-                let zi = self.zeff[izp];
-                let gi = self.eta[izp] * self.gc;
 
                 let mut norm = 0.0;
 
@@ -421,10 +448,8 @@ impl D4Model {
                         }
                     }
 
-                    // Apply charge scaling
-                    let q_ref = self.q[iref][izp] + zi;
-                    let q_mod = q[iat] + zi;
-                    let z = zeta(self.ga, gi, q_ref, q_mod);
+                    // Apply charge scaling.
+                    let (z, _) = self.charge_scaling(izp, iref, q[iat]);
 
                     gwvec[[iref, iat]] = gwk * z;
                 }
@@ -742,8 +767,6 @@ impl DispersionModel for D4Model {
                     continue;
                 }
 
-                let zi = self.zeff[izp];
-                let gi = self.eta[izp] * self.gc;
                 let mut norm = 0.0;
                 let mut dnorm = 0.0;
                 let nref_i = self.ref_count[izp];
@@ -787,10 +810,7 @@ impl DispersionModel for D4Model {
                         };
                     }
 
-                    let q_ref = self.q[iref][izp] + zi;
-                    let q_mod = q[iat] + zi;
-                    let z = zeta(self.ga, gi, q_ref, q_mod);
-                    let dz = dzeta(self.ga, gi, q_ref, q_mod);
+                    let (z, dz) = self.charge_scaling(izp, iref, q[iat]);
 
                     gwvec[[iref, iat, 0]] = gwk * z;
                     gwdq[[iref, iat, 0]] = gwk * dz;
@@ -811,8 +831,6 @@ impl DispersionModel for D4Model {
                     continue;
                 }
 
-                let zi = self.zeff[izp];
-                let gi = self.eta[izp] * self.gc;
                 let mut norm = 0.0;
                 let nref_i = self.ref_count[izp];
 
@@ -850,9 +868,7 @@ impl DispersionModel for D4Model {
                         };
                     }
 
-                    let q_ref = self.q[iref][izp] + zi;
-                    let q_mod = q[iat] + zi;
-                    let z = zeta(self.ga, gi, q_ref, q_mod);
+                    let (z, _) = self.charge_scaling(izp, iref, q[iat]);
 
                     gwvec[[iref, iat, 0]] = gwk * z;
                 }
@@ -1036,13 +1052,14 @@ const FREQ: [Real; 23] = [
 pub mod reference {
     use mctc::env::Real;
 
+    use crate::model::d4srev_data;
     use crate::param::elements::{get_effective_charge, get_hardness};
     use crate::reference_data::{
         ALPHAIW, ASCALE, CLSH, CLSQ, HCOUNT, REFCN, REFCOVCN, REFH, REFN, REFQ, REFSYS, SECAIW,
         SSCALE,
     };
 
-    use super::zeta;
+    use super::{zeta, zeta_tanh};
 
     #[inline]
     fn valid_atomic_num(atomic_num: u8) -> Option<usize> {
@@ -1128,6 +1145,24 @@ pub mod reference {
         set_refq_eeq(q, atomic_num);
     }
 
+    /// Set g-xTB DFT-revD4 reference charges (Fortran: set_refq_gxtb_num).
+    pub fn set_refq_gxtb(q: &mut [Real], atomic_num: u8) {
+        q.fill(0.0);
+        let Some(num) = valid_atomic_num(atomic_num) else {
+            return;
+        };
+        if num == 0 || num > d4srev_data::SUPPORTED_MAX_ELEM {
+            return;
+        }
+        let element_idx = num - 1;
+        let nref = get_nref(atomic_num)
+            .min(q.len())
+            .min(d4srev_data::REFN[element_idx]);
+        for ir in 0..nref {
+            q[ir] = d4srev_data::GXTBQ[element_idx][ir];
+        }
+    }
+
     /// Set reference polarizabilities for EEQ model (Fortran: set_refalpha_eeq_num)
     pub fn set_refalpha_eeq(alpha: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8) {
         for row in alpha.iter_mut() {
@@ -1188,6 +1223,47 @@ pub mod reference {
             let qmod = REFH[ir][num] + iz;
 
             let z = zeta(ga, hard * gc, iz, qmod);
+            let sec_scale = SSCALE[isec];
+            let ascale = ASCALE[ir][num];
+            let hcount = HCOUNT[ir][num];
+
+            for k in 0..23 {
+                let aiw = sec_scale * SECAIW[k][isec] * z;
+                let val = ascale * (ALPHAIW[k][ir][num] - hcount * aiw);
+                alpha[ir - 1][k] = val.max(0.0);
+            }
+        }
+    }
+
+    /// Set g-xTB DFT-revD4 reference polarizabilities
+    /// (Fortran: set_refalpha_gxtb_num).
+    pub fn set_refalpha_gxtb(alpha: &mut [Vec<Real>], atomic_num: u8) {
+        for row in alpha.iter_mut() {
+            for v in row.iter_mut() {
+                *v = 0.0;
+            }
+        }
+
+        let Some(num) = valid_atomic_num(atomic_num) else {
+            return;
+        };
+        if num == 0 || num > d4srev_data::SUPPORTED_MAX_ELEM {
+            return;
+        }
+        let element_idx = num - 1;
+        let nref = get_nref(atomic_num)
+            .min(alpha.len())
+            .min(d4srev_data::REFN[element_idx]);
+
+        for ir in 1..=nref {
+            let isec = REFSYS[ir][num];
+            if isec == 0 || isec > d4srev_data::SUPPORTED_MAX_ELEM {
+                continue;
+            }
+
+            let secondary_idx = isec - 1;
+            let [aa, ba, ca, da] = d4srev_data::TANH_PARAMS[secondary_idx];
+            let z = zeta_tanh(aa, ba, ca, da, 0.0, d4srev_data::GXTBH[element_idx][ir - 1]);
             let sec_scale = SSCALE[isec];
             let ascale = ASCALE[ir][num];
             let hcount = HCOUNT[ir][num];

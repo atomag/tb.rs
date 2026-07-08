@@ -15,12 +15,14 @@ use crate::scf::debug::{
 use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
 use crate::scf::energy::compute_scf_energy_fortran;
 use crate::scf::fock::{
+    apply_gxtb_aes_addanisotropich1_call_sites,
     build_restricted_fock_upper_from_scratch_integrals_cached,
     build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch,
     prepare_shell_potential_for_fock, OrthogonalFockCache,
 };
 use crate::scf::fock_diis::{
-    FockDiisMixer, GxtbScfPolicy, GXTB_DEFAULT_DENSITY_CONVERGENCE, GXTB_DEFAULT_ENERGY_CONVERGENCE,
+    gxtb_convergence_status_for_cycle, FockDiisMixer, GxtbScfPolicy,
+    GXTB_DEFAULT_DENSITY_CONVERGENCE, GXTB_DEFAULT_ENERGY_CONVERGENCE,
 };
 use crate::scf::geometry::{
     build_scf_geometry_cache, compute_wavefunction_dipole, prepare_gfn2_scf_runtime,
@@ -2770,6 +2772,17 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 sparse_kernel_cache,
             )?;
         }
+        if hamiltonian.is_gxtb() && gxtb_aes.is_some() {
+            let nspin = wfn.nspin.min(wfn.coeff.len());
+            if nspin > 0 {
+                apply_gxtb_aes_addanisotropich1_call_sites(
+                    &mut wfn.coeff[..nspin],
+                    &scratch.gxtb_aes_potential,
+                    basis,
+                    integral_bundle,
+                )?;
+            }
+        }
         if let Some(contribution) = dense_fock.as_mut() {
             let nspin = wfn.nspin;
             let Wavefunction {
@@ -3940,8 +3953,27 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             "post_mix",
         );
 
-        let energy_converged = delta_e < convergence_energy;
-        let density_converged = delta_p < convergence_density;
+        let base_status = if hamiltonian.is_gxtb() {
+            gxtb_convergence_status_for_cycle(
+                iter + 1,
+                delta_e,
+                delta_p,
+                convergence_energy,
+                convergence_density,
+            )
+        } else {
+            let energy_converged = delta_e < convergence_energy;
+            let density_converged = delta_p < convergence_density;
+            scf_convergence_status(energy_converged, density_converged, false, false)
+        };
+        let energy_converged = matches!(
+            base_status,
+            ConvergenceStatus::FullyConverged | ConvergenceStatus::EnergyConverged
+        );
+        let density_converged = matches!(
+            base_status,
+            ConvergenceStatus::FullyConverged | ConvergenceStatus::DensityConverged
+        );
         let trah_gradient_converged =
             trah_active && orbital_gradient < settings.trah.gradient_tolerance;
         let trah_zero_rotation_converged = trah_active
@@ -5290,6 +5322,8 @@ mod tests {
 
     #[test]
     fn gxtb_shell_tb_runtime_participates_in_driver_potential_mixing_and_energy() {
+        let _env_lock = crate::scf::test_env::gxtb_env_guard();
+
         let structure = water_structure_for_gfn2_trace();
         let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
         let components = model
@@ -5399,7 +5433,7 @@ mod tests {
             None,
             None,
             None,
-            Some(&gxtb_aes),
+            None,
             Some(&coordination_numbers),
             None,
             None,
@@ -5415,38 +5449,6 @@ mod tests {
                 &mut expected_scratch.scc_potential,
             )
             .unwrap();
-        {
-            let (
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                gxtb_pre_scf_components,
-                gxtb_model,
-                gxtb_model_cache,
-                _,
-                _,
-                _,
-            ) = prepared.borrow_parts();
-            if let (Some(components), Some(model), Some(cache)) =
-                (gxtb_pre_scf_components, gxtb_model, gxtb_model_cache)
-            {
-                let mut vat = expected_scratch.scc_potential.vat.column_mut(0);
-                model
-                    .repulsion_charge_potential_from_pre_scf_state_with_charges(
-                        &components.state,
-                        restart.qat[0].as_slice().unwrap(),
-                        cache,
-                        vat.as_slice_mut().unwrap(),
-                    )
-                    .unwrap();
-            }
-        }
         prepare_shell_potential_for_fock(&mut expected_scratch.scc_potential, &basis, &structure);
 
         for ish in 0..basis.nsh {
@@ -5613,7 +5615,7 @@ mod tests {
             None,
             None,
             None,
-            Some(&gxtb_aes),
+            None,
             Some(&coordination_numbers),
             None,
             None,

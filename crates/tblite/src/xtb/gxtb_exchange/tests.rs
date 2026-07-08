@@ -899,6 +899,21 @@ mod tests {
 
     #[test]
     fn default_combined_exchange_keeps_diagnostic_kfock_source_refresh_available() {
+        struct RestoreKfockSource(Option<std::ffi::OsString>);
+        impl Drop for RestoreKfockSource {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var(GXTB_KFOCK_SOURCE_ENV, value),
+                    None => std::env::remove_var(GXTB_KFOCK_SOURCE_ENV),
+                }
+            }
+        }
+
+        let _env_lock = crate::scf::test_env::gxtb_env_guard();
+        let _restore_kfock_source =
+            RestoreKfockSource(std::env::var_os(GXTB_KFOCK_SOURCE_ENV));
+        std::env::set_var(GXTB_KFOCK_SOURCE_ENV, "shell");
+
         let fixture = load_gxtb_kfock_fixture();
         let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
         let density = matrix_from_rows(&fixture.density, fixture.nao, "binary get_kfock density");

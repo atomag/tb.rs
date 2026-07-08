@@ -193,9 +193,12 @@ impl GxtbExchangeTermWeights {
     /// surface during whole-SCF trajectories.
     pub fn binary_parity_defaults() -> Self {
         Self {
-            mfx: 1.0,
-            ofx: 1.0,
-            recovered_kfock_hadamard: GXTB_KFOCK_HADAMARD_GATE,
+            mfx: gxtb_exchange_weight_from_env(GXTB_EXCHANGE_WEIGHT_MFX_ENV, 1.0),
+            ofx: gxtb_exchange_weight_from_env(GXTB_EXCHANGE_WEIGHT_OFX_ENV, 1.0),
+            recovered_kfock_hadamard: gxtb_exchange_weight_from_env(
+                GXTB_EXCHANGE_WEIGHT_KFOCK_ENV,
+                GXTB_KFOCK_HADAMARD_GATE,
+            ),
         }
     }
 
@@ -231,6 +234,44 @@ impl GxtbExchangeTermWeights {
             )));
         }
         Ok(())
+    }
+}
+
+fn gxtb_exchange_weight_from_env(name: &str, default: Real) -> Real {
+    let Some(raw) = std::env::var_os(name) else {
+        return default;
+    };
+    let value = raw.to_string_lossy();
+    value.parse::<Real>().unwrap_or(default)
+}
+
+/// Recovered one-center source route for the KFOCK replay branch.
+///
+/// Paper ownership points to the total-density dual matrix of SI Eq. 156.
+/// The historical shell-charge route remains available for binary audit by
+/// setting `TB_GXTB_KFOCK_SOURCE=shell`.
+fn gxtb_kfock_runtime_with_default_source(
+    structure: &Structure,
+    basis: &BasisSet,
+) -> Result<GxtbKfockDenseFock> {
+    match std::env::var(GXTB_KFOCK_SOURCE_ENV) {
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "eq156" | "dual" | "dual_density" | "dual-density" => {
+                GxtbKfockDenseFock::from_gxtb_tables_with_eq156_dual_density_charge_source(
+                    structure,
+                    basis,
+                )
+            }
+            "shell" | "qsh" | "live_shell" | "live_shell_charges" => {
+                GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(structure, basis)
+            }
+            other => Err(Error::InvalidInput(format!(
+                "unknown g-xTB KFOCK source selector '{other}'; expected eq156 or shell"
+            ))),
+        },
+        Err(_) => GxtbKfockDenseFock::from_gxtb_tables_with_eq156_dual_density_charge_source(
+            structure, basis,
+        ),
     }
 }
 
@@ -304,7 +345,7 @@ impl GxtbMfxOfxDenseFock {
         let mfx =
             GxtbMfxDenseFock::from_gxtb_tables(structure, basis, reference_distances, parameters)?;
         let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(basis, mfx.gamma())?;
-        let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(structure, basis)?
+        let kfock = gxtb_kfock_runtime_with_default_source(structure, basis)?
             .with_parameter_table(parameter_table);
         Self::with_optional_kfock(
             mfx,
@@ -325,7 +366,7 @@ impl GxtbMfxOfxDenseFock {
     ) -> Result<Self> {
         let mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
         let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(basis, mfx.gamma())?;
-        let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(structure, basis)?
+        let kfock = gxtb_kfock_runtime_with_default_source(structure, basis)?
             .with_parameter_table(parameter_table);
         Self::with_optional_kfock(
             mfx,

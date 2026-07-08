@@ -3,9 +3,15 @@ use crate::error::{Error, Result};
 use crate::scf::potential::{Potential, ScfPotentialScratch};
 use crate::scf::scc_potential::build_scc_potential;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals, SparseIntegralKernelCache};
+use crate::xtb::h0::{
+    apply_gxtb_addanisotropich1_matrix, gxtb_addanisotropich1_recovered_scf_call_sites,
+    CoreHamiltonian, GxtbAddAnisotropicH1MatrixSources, GxtbAddAnisotropicH1SpinTarget,
+    HamiltonianIntegrals, SparseIntegralKernelCache,
+};
 use mctc::io::Structure;
 use ndarray::Array2;
+
+const TB_GXTB_AES_ADDANISOTROPICH1_SCALE: &str = "TB_GXTB_AES_ADDANISOTROPICH1_SCALE";
 
 #[cfg(test)]
 pub(crate) fn build_fock_matrix(
@@ -59,6 +65,101 @@ pub(crate) fn build_fock_matrix_into(
     );
 
     Ok(())
+}
+
+/// Apply the two recovered `scf_` call sites of the closed-binary
+/// `addanisotropich1_` operator for g-xTB AES.
+///
+/// Binary recovery ledger.  The real call sites do not consume the static H0
+/// anisotropy probe field.  `scf_` calls `xtb_aespot_mp_setvsdq_`, receives
+/// three atom-indexed buffers (`VS`, `VD`, `VQ`), and then calls
+/// `addanisotropich1_` twice immediately before DIIS/solve.  For unrestricted
+/// runs the conditional call writes the second packed spin block first; the
+/// unconditional call then writes the first packed spin block.  Both calls use
+/// the same charge-channel `VS/VD/VQ` buffers, so this helper deliberately
+/// applies the same correction to every live spin Fock block and ignores any
+/// magnetization channel in `ScfPotentialScratch`.
+///
+/// The live replay remains diagnostic-gated until exact numeric `VS`, `VD`,
+/// and `VQ` buffer parity is proven.  Set
+/// `TB_GXTB_AES_ADDANISOTROPICH1_SCALE=1` to enable the recovered call-site
+/// replay during binary-origin scans.
+pub(crate) fn apply_gxtb_aes_addanisotropich1_call_sites(
+    focks: &mut [Array2<f64>],
+    potential: &ScfPotentialScratch,
+    basis: &BasisSet,
+    integrals: &HamiltonianIntegrals,
+) -> Result<usize> {
+    let replay_scale = gxtb_aes_addanisotropich1_scale_from_env();
+    if replay_scale == 0.0 {
+        return Ok(0);
+    }
+    if focks.is_empty() || potential.nspin == 0 || potential.vat.ncols() == 0 {
+        return Ok(0);
+    }
+
+    let nao = basis.nao();
+    let nat = basis.nsh_at.len().min(potential.nat);
+    if nat == 0 {
+        return Ok(0);
+    }
+    for (idx, fock) in focks.iter().enumerate() {
+        if fock.dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB AES addanisotropich1 call-site Fock block {idx} has dimensions {:?}, expected ({nao}, {nao})",
+                fock.dim()
+            )));
+        }
+    }
+
+    let scalar = potential.vat.column(0);
+    let vector = Array2::from_shape_fn((nat, 3), |(iat, component)| {
+        potential.vdp[[component, iat, 0]]
+    });
+    let quadrupole = Array2::from_shape_fn((nat, 6), |(iat, component)| {
+        potential.vqp[[component, iat, 0]]
+    });
+    let dipole = integrals.materialize_dipole_dense(nao);
+    let quadrupole_integrals = integrals.materialize_quadrupole_dense(nao);
+
+    let mut correction = Array2::zeros((nao, nao));
+    apply_gxtb_addanisotropich1_matrix(
+        &mut correction,
+        basis,
+        GxtbAddAnisotropicH1MatrixSources {
+            scalar_potential: Some(scalar),
+            scalar_integral: Some(integrals.overlap.view()),
+            vector_potential: Some(vector.view()),
+            vector_integrals: Some(&dipole),
+            quadrupole_potential: Some(quadrupole.view()),
+            quadrupole_integrals: Some(&quadrupole_integrals),
+        },
+    )?;
+
+    let active_nspin = focks.len().min(potential.nspin.max(1));
+    let call_sites = gxtb_addanisotropich1_recovered_scf_call_sites(active_nspin);
+    for call_site in &call_sites {
+        let spin_index = match call_site.spin_target {
+            GxtbAddAnisotropicH1SpinTarget::FirstSpinBlock => 0usize,
+            GxtbAddAnisotropicH1SpinTarget::SecondSpinBlock => 1usize,
+        };
+        if let Some(fock) = focks.get_mut(spin_index) {
+            for row in 0..nao {
+                for col in row..nao {
+                    fock[[row, col]] += replay_scale * correction[[row, col]];
+                }
+            }
+        }
+    }
+
+    Ok(call_sites.len())
+}
+
+fn gxtb_aes_addanisotropich1_scale_from_env() -> f64 {
+    std::env::var(TB_GXTB_AES_ADDANISOTROPICH1_SCALE)
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .unwrap_or(0.0)
 }
 
 /// Apply Coulomb potential from atomic charges
@@ -1527,11 +1628,123 @@ mod tests {
     use crate::scf::spin::validate_spin_occupation_model;
     use crate::wavefunction::magnet_to_updown_3;
     use crate::wavefunction::Wavefunction;
-    use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals, SparseIntegralKernelCache};
+    use crate::xtb::h0::{
+        apply_gxtb_addanisotropich1_matrix, CoreHamiltonian, GxtbAddAnisotropicH1MatrixSources,
+        HamiltonianIntegrals, SparseIntegralKernelCache,
+    };
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;
     use ndarray::{s, Array2, Array3};
     use std::path::PathBuf;
+
+    #[test]
+    fn gxtb_aes_addanisotropich1_callsite_replays_same_charge_source_into_spin_blocks() {
+        struct RestoreAesReplayScale(Option<std::ffi::OsString>);
+        impl Drop for RestoreAesReplayScale {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(value) => {
+                        std::env::set_var(TB_GXTB_AES_ADDANISOTROPICH1_SCALE, value);
+                    }
+                    None => {
+                        std::env::remove_var(TB_GXTB_AES_ADDANISOTROPICH1_SCALE);
+                    }
+                }
+            }
+        }
+
+        let _restore = RestoreAesReplayScale(std::env::var_os(TB_GXTB_AES_ADDANISOTROPICH1_SCALE));
+        std::env::set_var(TB_GXTB_AES_ADDANISOTROPICH1_SCALE, "1");
+
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Helium],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
+        let nao = basis.nao();
+
+        let mut potential = ScfPotentialScratch::new(&structure, &basis, 2);
+        potential.vat[[0, 0]] = 0.20;
+        potential.vat[[1, 0]] = -0.15;
+        potential.vdp[[0, 0, 0]] = 0.03;
+        potential.vdp[[1, 0, 0]] = -0.04;
+        potential.vdp[[2, 0, 0]] = 0.05;
+        potential.vdp[[0, 1, 0]] = -0.02;
+        potential.vdp[[1, 1, 0]] = 0.07;
+        potential.vdp[[2, 1, 0]] = -0.06;
+        for component in 0..6 {
+            potential.vqp[[component, 0, 0]] = 0.01 * (component as f64 + 1.0);
+            potential.vqp[[component, 1, 0]] = -0.006 * (component as f64 + 1.0);
+        }
+
+        // The recovered binary call sites use the charge-channel setvsdq buffers
+        // for both spin blocks.  Deliberately poison channel 1 to catch any
+        // accidental magnetization/source-spin replay.
+        for iat in 0..structure.natoms {
+            potential.vat[[iat, 1]] = 1.0e6 + iat as f64;
+            for component in 0..3 {
+                potential.vdp[[component, iat, 1]] = -1.0e6 - component as f64;
+            }
+            for component in 0..6 {
+                potential.vqp[[component, iat, 1]] = 2.0e6 + component as f64;
+            }
+        }
+
+        let mut focks = vec![
+            Array2::from_elem((nao, nao), 0.5),
+            Array2::from_elem((nao, nao), -0.25),
+        ];
+        let before = focks.clone();
+        let applied =
+            apply_gxtb_aes_addanisotropich1_call_sites(&mut focks, &potential, &basis, &integrals)
+                .unwrap();
+        assert_eq!(applied, 2, "open-shell binary replay has two call sites");
+
+        let scalar = potential.vat.column(0);
+        let vector = Array2::from_shape_fn((structure.natoms, 3), |(iat, component)| {
+            potential.vdp[[component, iat, 0]]
+        });
+        let quadrupole = Array2::from_shape_fn((structure.natoms, 6), |(iat, component)| {
+            potential.vqp[[component, iat, 0]]
+        });
+        let dipole = integrals.materialize_dipole_dense(nao);
+        let quadrupole_integrals = integrals.materialize_quadrupole_dense(nao);
+        let mut expected_correction = Array2::zeros((nao, nao));
+        apply_gxtb_addanisotropich1_matrix(
+            &mut expected_correction,
+            &basis,
+            GxtbAddAnisotropicH1MatrixSources {
+                scalar_potential: Some(scalar),
+                scalar_integral: Some(integrals.overlap.view()),
+                vector_potential: Some(vector.view()),
+                vector_integrals: Some(&dipole),
+                quadrupole_potential: Some(quadrupole.view()),
+                quadrupole_integrals: Some(&quadrupole_integrals),
+            },
+        )
+        .unwrap();
+
+        for ispin in 0..2 {
+            for row in 0..nao {
+                for col in row..nao {
+                    let delta = focks[ispin][[row, col]] - before[ispin][[row, col]];
+                    assert!(
+                        (delta - expected_correction[[row, col]]).abs() < 1.0e-12,
+                        "spin {ispin} upper call-site correction mismatch at ({row}, {col})"
+                    );
+                }
+                for col in 0..row {
+                    assert_eq!(
+                        focks[ispin][[row, col]],
+                        before[ispin][[row, col]],
+                        "packed call-site replay must not mutate lower triangle"
+                    );
+                }
+            }
+        }
+    }
 
     fn assert_upper_restricted_builder_matches_sparse_fock(
         structure: &Structure,
