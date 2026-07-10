@@ -643,6 +643,84 @@ impl HamiltonianIntegrals {
         dense
     }
 
+    /// Materialize the AO-side multipole descriptors in the global origin
+    /// convention used by the recovered closed-binary `addanisotropich1_`
+    /// replay.
+    ///
+    /// Sparse multipole blocks are stored in the atom-centered convention used
+    /// by the CAMM/Mulliken moment builder: for each AO pair the origin is the
+    /// column AO atom.  The `setvsdq_` potential buffers recovered from g-xTB
+    /// are already global-origin descriptor potentials.  Replaying
+    /// `addanisotropich1_` therefore requires shifting the AO descriptors to
+    /// the same global-origin convention without changing the stored local
+    /// integrals consumed by CAMM construction.
+    ///
+    /// The quadrupole channel keeps the internal packed traceless descriptor
+    /// ordering `[xx, xy, xz, yy, yz, zz]`, matching the packed values stored
+    /// in `multipole_values`.
+    pub fn materialize_global_origin_multipoles_dense(
+        &self,
+        basis: &BasisSet,
+        structure: &Structure,
+    ) -> Result<([Array2<Real>; 3], [Array2<Real>; 6])> {
+        let nao = basis.nao();
+        if self.overlap.dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "global-origin multipole materialization overlap shape mismatch: got {:?}, expected ({nao}, {nao})",
+                self.overlap.dim()
+            )));
+        }
+        let ao_atom = h0_ao_atom_map(basis, structure.natoms)?;
+        let mut dipole = std::array::from_fn(|_| Array2::zeros((nao, nao)));
+        let mut quadrupole = std::array::from_fn(|_| Array2::zeros((nao, nao)));
+
+        for block in &self.multipole_blocks {
+            for row_offset in 0..block.span.nrows {
+                let row = block.span.row_start + row_offset;
+                for col_offset in 0..block.span.ncols {
+                    let col = block.span.col_start + col_offset;
+                    let col_atom = ao_atom[col];
+                    let position = structure.positions[col_atom];
+                    let r = [position.x, position.y, position.z];
+                    let s = self.overlap[[row, col]];
+
+                    let d_local = [
+                        self.dipole_value(block, 0, row_offset, col_offset),
+                        self.dipole_value(block, 1, row_offset, col_offset),
+                        self.dipole_value(block, 2, row_offset, col_offset),
+                    ];
+                    for component in 0..3 {
+                        dipole[component][[row, col]] += d_local[component] + r[component] * s;
+                    }
+
+                    let qxx_shift = 2.0 * r[0] * d_local[0] + r[0] * r[0] * s;
+                    let qxy_shift = r[0] * d_local[1] + r[1] * d_local[0] + r[0] * r[1] * s;
+                    let qxz_shift = r[0] * d_local[2] + r[2] * d_local[0] + r[0] * r[2] * s;
+                    let qyy_shift = 2.0 * r[1] * d_local[1] + r[1] * r[1] * s;
+                    let qyz_shift = r[1] * d_local[2] + r[2] * d_local[1] + r[1] * r[2] * s;
+                    let qzz_shift = 2.0 * r[2] * d_local[2] + r[2] * r[2] * s;
+                    let trace_shift = 0.5 * (qxx_shift + qyy_shift + qzz_shift);
+                    let q_shift = [
+                        1.5 * qxx_shift - trace_shift,
+                        1.5 * qxy_shift,
+                        1.5 * qxz_shift,
+                        1.5 * qyy_shift - trace_shift,
+                        1.5 * qyz_shift,
+                        1.5 * qzz_shift - trace_shift,
+                    ];
+
+                    for component in 0..6 {
+                        quadrupole[component][[row, col]] += self
+                            .quadrupole_value(block, component, row_offset, col_offset)
+                            + q_shift[component];
+                    }
+                }
+            }
+        }
+
+        Ok((dipole, quadrupole))
+    }
+
     pub(crate) fn debug_sparse_summary_if_requested(&self, label: &str) {
         if std::env::var_os("TB_DEBUG_SPARSE_INTS").is_none() {
             return;
@@ -1845,10 +1923,10 @@ enum CoreMethod {
 ///   q-vSZP, overlap, H0, and ACP before the SCF loop; charge-response work must
 ///   therefore compare these modes as fixed-source one-electron surfaces, not as
 ///   live dynamic-basis updates.
-/// - The combined recovered generic-H0 worker replay is audit-selectable through
-///   `TB_GXTB_H0_SHPOLY_MODE=binary_recovered`. The default stays on the
-///   convergence-preserving square-root source until the full H0 residual is the
-///   active recovery target.
+/// - The combined recovered generic-H0 worker replay is the production default:
+///   `new_gxtb_h0spec` exposes `get_shpoly2` and `get_shpoly4` as live slots in
+///   addition to the historical square-root slot.  The other modes remain
+///   equation-audit/archaeology controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GxtbH0ShellPolynomialMode {
     BinaryRecovered,
@@ -1868,7 +1946,7 @@ impl GxtbH0ShellPolynomialMode {
             Some("sqrt_only") => Self::SqrtOnly,
             Some("sqrt_linear") => Self::SqrtLinear,
             Some("linear_quad") => Self::LinearQuadratic,
-            _ => Self::SqrtOnly,
+            _ => Self::BinaryRecovered,
         }
     }
 }
@@ -3274,9 +3352,8 @@ impl CoreHamiltonian {
     /// internal CN (SI Eq. 65) and the shell-polynomial distance gate (SI Eq. 67).
     /// The binary call path initializes this layer before SCF and does not rebase
     /// it after density refresh. The recovered generic-H0 square-root/linear/
-    /// quadratic replay is explicit audit mode; the default keeps the
-    /// convergence-preserving square-root source while AES `VS/VD/VQ` recovery is
-    /// the active target.
+    /// quadratic replay is now the production default because `new_gxtb_h0spec`
+    /// exposes both `get_shpoly2` and `get_shpoly4` as live generic-H0 slots.
     fn shell_polynomial_value(
         &self,
         element_type: usize,
@@ -6960,6 +7037,92 @@ mod tests {
     }
 
     #[test]
+    fn test_global_origin_multipole_materialization_shifts_column_origin_descriptors() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.2, -0.3, 0.4), Point3::new(1.1, 0.5, -0.7)],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let nao = basis.nao();
+        assert_eq!(nao, 2, "test assumes one s AO per hydrogen");
+
+        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 0.21, 0.34, 1.2]).unwrap();
+        let dipole = [
+            Array2::from_shape_vec((2, 2), vec![0.01, 0.02, -0.03, 0.04]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![0.05, -0.06, 0.07, -0.08]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![-0.09, 0.10, 0.11, -0.12]).unwrap(),
+        ];
+        let quadrupole = [
+            Array2::from_shape_vec((2, 2), vec![0.13, -0.14, 0.15, -0.16]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![0.17, 0.18, -0.19, -0.20]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![-0.21, 0.22, 0.23, -0.24]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![0.25, -0.26, 0.27, -0.28]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![-0.29, 0.30, 0.31, -0.32]).unwrap(),
+            Array2::from_shape_vec((2, 2), vec![0.33, -0.34, 0.35, -0.36]).unwrap(),
+        ];
+        let integrals = HamiltonianIntegrals::from_dense(
+            &basis,
+            overlap.clone(),
+            dipole.clone(),
+            quadrupole.clone(),
+        );
+
+        let local_dipole = integrals.materialize_dipole_dense(nao);
+        let local_quadrupole = integrals.materialize_quadrupole_dense(nao);
+        let (global_dipole, global_quadrupole) = integrals
+            .materialize_global_origin_multipoles_dense(&basis, &structure)
+            .unwrap();
+        let ao_atom = h0_ao_atom_map(&basis, structure.natoms).unwrap();
+
+        for row in 0..nao {
+            for col in 0..nao {
+                let atom = ao_atom[col];
+                let position = structure.positions[atom];
+                let r = [position.x, position.y, position.z];
+                let s = overlap[[row, col]];
+                let d = [
+                    local_dipole[0][[row, col]],
+                    local_dipole[1][[row, col]],
+                    local_dipole[2][[row, col]],
+                ];
+
+                for component in 0..3 {
+                    let expected = d[component] + r[component] * s;
+                    assert!(
+                        (global_dipole[component][[row, col]] - expected).abs() < 1.0e-12,
+                        "global dipole component {component} mismatch at ({row}, {col})"
+                    );
+                }
+
+                let qxx_shift = 2.0 * r[0] * d[0] + r[0] * r[0] * s;
+                let qxy_shift = r[0] * d[1] + r[1] * d[0] + r[0] * r[1] * s;
+                let qxz_shift = r[0] * d[2] + r[2] * d[0] + r[0] * r[2] * s;
+                let qyy_shift = 2.0 * r[1] * d[1] + r[1] * r[1] * s;
+                let qyz_shift = r[1] * d[2] + r[2] * d[1] + r[1] * r[2] * s;
+                let qzz_shift = 2.0 * r[2] * d[2] + r[2] * r[2] * s;
+                let trace_shift = 0.5 * (qxx_shift + qyy_shift + qzz_shift);
+                let q_shift = [
+                    1.5 * qxx_shift - trace_shift,
+                    1.5 * qxy_shift,
+                    1.5 * qxz_shift,
+                    1.5 * qyy_shift - trace_shift,
+                    1.5 * qyz_shift,
+                    1.5 * qzz_shift - trace_shift,
+                ];
+
+                for component in 0..6 {
+                    let expected = local_quadrupole[component][[row, col]] + q_shift[component];
+                    assert!(
+                        (global_quadrupole[component][[row, col]] - expected).abs() < 1.0e-12,
+                        "global quadrupole component {component} mismatch at ({row}, {col})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn test_gfn2_rad_matches_atomic_radius_table() {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Oxygen],
@@ -7627,6 +7790,42 @@ mod tests {
 
         assert!((value - 2.0).abs() < 1.0e-14);
         assert!((derivative - 8.5).abs() < 1.0e-14);
+    }
+
+    #[test]
+    fn test_gxtb_h0_default_shell_polynomial_uses_recovered_generic_binary_slots() {
+        let _env_lock = crate::scf::test_env::gxtb_env_guard();
+        let old_mode = std::env::var_os("TB_GXTB_H0_SHPOLY_MODE");
+        std::env::remove_var("TB_GXTB_H0_SHPOLY_MODE");
+
+        let mut h0 =
+            CoreHamiltonian::new_gfn2(&Structure::default(), &BasisSet::default()).unwrap();
+        h0.method = CoreMethod::Gxtb;
+        h0.ntyp = 1;
+        h0.mshell = 1;
+        h0.shpoly = Array2::from_elem((1, 1), 0.25);
+        h0.shpoly2 = Array2::from_elem((1, 1), 0.5);
+        h0.shpoly4 = Array2::from_elem((1, 1), 0.125);
+
+        let value = h0.shell_polynomial_value(0, 0, 4.0, 2.0, 3.0);
+        let derivative = h0.shell_polynomial_radial_derivative(0, 0, 11.0, 13.0, 17.0);
+
+        match old_mode {
+            Some(value) => std::env::set_var("TB_GXTB_H0_SHPOLY_MODE", value),
+            None => std::env::remove_var("TB_GXTB_H0_SHPOLY_MODE"),
+        }
+
+        let expected_value = 1.0 + 0.25 * 4.0 + 0.5 * 2.0 + 0.125 * 3.0;
+        let expected_derivative = 0.25 * 11.0 + 0.5 * 13.0 + 0.125 * 17.0;
+
+        assert!(
+            (value - expected_value).abs() < 1.0e-14,
+            "default g-xTB H0 shell polynomial must consume the recovered sqrt, linear, and quadratic binary slots"
+        );
+        assert!(
+            (derivative - expected_derivative).abs() < 1.0e-14,
+            "default g-xTB H0 shell-polynomial derivative must consume the same recovered binary slots"
+        );
     }
 
     #[test]
@@ -10723,6 +10922,7 @@ mod tests {
 
     #[test]
     fn fe3o4_fixed_density_component_focks_reassemble_selected_runtime_fock() {
+        let _env_lock = crate::scf::test_env::gxtb_env_guard();
         let fixture = fe3o4_fixed_density_fock_fixture();
         let wfn = make_wavefunction_for_density(&fixture, &[fixture.density_total.clone()]);
         let mut runtime = crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations(
@@ -10779,6 +10979,11 @@ mod tests {
                 tb1_onsite_potential.vsh.column_mut(0),
             )
             .unwrap();
+        let tb1_atom_scale =
+            crate::xtb::gxtb_shell_tb::gxtb_tb1_atom_derivative_scale_from_env().unwrap();
+        for iat in 0..tb1_atom.len() {
+            tb1_onsite_potential.vat[[iat, 0]] += tb1_atom_scale * tb1_atom[iat];
+        }
         component_sum += &fock_from_prepared_potential(&fixture, tb1_onsite_potential, 0);
 
         let mut tb1_offsite_potential =
@@ -10811,6 +11016,11 @@ mod tests {
                 tb3_shell.view_mut(),
             )
             .unwrap();
+        let tb3_shell_scale =
+            crate::xtb::gxtb_shell_tb::gxtb_tb3_shell_fock_scale_from_env().unwrap();
+        for ish in 0..tb3_shell.len() {
+            tb3_potential.vsh[[ish, 0]] += tb3_shell_scale * tb3_shell[ish];
+        }
         component_sum += &fock_from_prepared_potential(&fixture, tb3_potential, 0);
 
         let mut tb4_potential = ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
@@ -10833,7 +11043,11 @@ mod tests {
             qsh.view(),
         )
         .unwrap()
-        .accumulate_into(&mut residual_potential)
+        .accumulate_scaled_into(
+            &mut residual_potential,
+            crate::xtb::gxtb_shell_tb::gxtb_one_center_local_shell_residual_scale_from_env(1)
+                .unwrap(),
+        )
         .unwrap();
         component_sum += &fock_from_prepared_potential(&fixture, residual_potential, 0);
         let mut aes_binary_potential =

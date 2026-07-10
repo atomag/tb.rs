@@ -2903,6 +2903,8 @@ fn kfock_runtime_weighted_energy_matches_spin_pbc_fe3o4_cache_branch() {
             mfx: 0.0,
             ofx: 0.0,
             recovered_kfock_hadamard: 1.0,
+            same_center_mfx: 1.0,
+            open_shell_same_center_mfx: 1.0,
         },
     )
     .unwrap();
@@ -4846,6 +4848,8 @@ fn recovered_kfock_only_exchange(structure: &Structure, basis: &BasisSet) -> Gxt
             mfx: 0.0,
             ofx: 0.0,
             recovered_kfock_hadamard: 1.0,
+            same_center_mfx: 1.0,
+            open_shell_same_center_mfx: 1.0,
         },
     )
     .expect("recovered KFOCK-only exchange object")

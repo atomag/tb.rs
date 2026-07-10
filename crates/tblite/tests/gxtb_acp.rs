@@ -687,6 +687,55 @@ fn finite_acp_projector_source_reassembles_h0_addition_for_charged_and_oxide_fix
 }
 
 #[test]
+fn gxtb_acp_default_eq80_source_is_generic_binary_cn_zero_scale() {
+    let cases = vec![
+        ("charged water", charged_water_structure()),
+        ("finite FeO2 oxide", oxide_fragment_structure()),
+    ];
+
+    for (label, structure) in cases {
+        let basis = acp_recovery_basis(&structure);
+        let parameters = AcpParameters::from_gxtb_tables();
+        assert_eq!(
+            parameters.global.coefficient_cn_scale, 0.0,
+            "{label}: released g-xTB ACP Eq.80 CN coefficient scale is binary-zero by default"
+        );
+        let model = AcpModel::new(parameters).unwrap();
+
+        let low_cn = vec![0.5; structure.natoms];
+        let high_cn = vec![3.5; structure.natoms];
+        let low_source = model.projector_source(&structure, &basis, &low_cn).unwrap();
+        let high_source = model
+            .projector_source(&structure, &basis, &high_cn)
+            .unwrap();
+
+        assert_matrix_close(
+            &low_source.hamiltonian,
+            &high_source.hamiltonian,
+            1.0e-12,
+            &format!(
+                "{label} ACP H matrix must be independent of CN when binary Eq.80 scale is zero"
+            ),
+        );
+
+        let reconstructed = acp_hamiltonian_from_weighted_overlap(
+            low_source.overlap.view(),
+            low_source
+                .weights
+                .as_slice()
+                .expect("ACP test weights are contiguous"),
+        )
+        .unwrap();
+        assert_matrix_close(
+            &low_source.hamiltonian,
+            &reconstructed,
+            1.0e-12,
+            &format!("{label} ACP Eq.78 contraction"),
+        );
+    }
+}
+
+#[test]
 fn acp_fixed_density_gradient_matches_central_difference_for_charged_water() {
     let structure = charged_water_structure();
     let basis = acp_recovery_basis(&structure);

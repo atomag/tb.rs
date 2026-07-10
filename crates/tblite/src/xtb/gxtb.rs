@@ -25,7 +25,8 @@ use crate::repulsion::gxtb::{
 };
 use crate::scf::coulomb_boundary::uses_legacy_shell_coulomb_for_structure;
 use crate::scf::fock::{
-    build_restricted_fock_upper_from_scratch_integrals_cached, prepare_shell_potential_for_fock,
+    build_restricted_fock_upper_from_scratch_integrals_cached,
+    gxtb_aes_addanisotropich1_scale_from_env, prepare_shell_potential_for_fock,
 };
 use crate::scf::geometry::build_integral_bundle_for_structure;
 use crate::scf::guess::{initial_guess_gxtb_eeqbc_seed, reference_electron_count};
@@ -38,12 +39,15 @@ use crate::xtb::gxtb_exchange::{
     GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
 };
 use crate::xtb::gxtb_shell_tb::{
-    gxtb_atom_shell_overlap_potential_to_fock, GxtbOneCenterLocalShellScalarResidual,
-    GxtbShellTbEnergy, GxtbShellTbRuntime, GxtbTb1DiscontinuityMode, GxtbTb2KernelMode,
+    gxtb_atom_shell_overlap_potential_to_fock, gxtb_one_center_local_shell_residual_scale_from_env,
+    gxtb_tb1_atom_derivative_scale_from_env, gxtb_tb3_shell_fock_scale_from_env,
+    GxtbOneCenterLocalShellScalarResidual, GxtbShellTbEnergy, GxtbShellTbRuntime,
+    GxtbTb1DiscontinuityMode, GxtbTb2KernelMode,
 };
 use crate::xtb::gxtb_spin::GxtbSpinPolarization;
 use crate::xtb::h0::{
-    apply_gxtb_h0_binary_anisotropy_field, gxtb_h0_binary_anisotropy_field, CoreHamiltonian,
+    apply_gxtb_addanisotropich1_matrix, apply_gxtb_h0_binary_anisotropy_field,
+    gxtb_h0_binary_anisotropy_field, CoreHamiltonian, GxtbAddAnisotropicH1MatrixSources,
     HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
 };
 use crate::xtb::qvszp::{
@@ -1289,8 +1293,10 @@ impl GxtbFixedDensityAoComponent {
 /// and `total_fock` now include the same recovered dense-exchange source; the
 /// paper-only scalar subtotal remains available as
 /// `total_energy_without_recovered_kfock`.  The one-center local scalar residual
-/// remains zero-scalar but participates in `total_fock`, matching its recovered
-/// AO-Fock-only ownership.  Local TB source ownership follows the recovered
+/// participates only through the same global runtime scale used by
+/// `GxtbShellTbRuntime::add_potential_into`; closed-shell finite molecules keep
+/// the default-zero ownership, while explicit open-shell diagnostics may enable
+/// the small recovered source.  Local TB source ownership follows the recovered
 /// runtime boundary: first-order finite source is shell-lowered, third-order
 /// finite source is atom-lowered, and fourth-order scalar/potential are
 /// shell-resolved.
@@ -1650,6 +1656,93 @@ fn gxtb_component_from_scratch(
         quadrupole_potential_internal: potential.vqp.index_axis(ndarray::Axis(2), ispin).to_owned(),
         fock,
     }
+}
+
+fn gxtb_component_from_potential_with_explicit_focks(
+    structure: &Structure,
+    basis: &BasisSet,
+    energy: Real,
+    potential: &ScfPotentialScratch,
+    ispin: usize,
+    fock: Vec<Array2<Real>>,
+) -> GxtbFixedDensityAoComponent {
+    let mut prepared = potential.clone();
+    prepare_shell_potential_for_fock(&mut prepared, basis, structure);
+    let raw_shell = potential.vsh.column(ispin).to_owned();
+    let prepared_shell = prepared.vsh.column(ispin).to_owned();
+    let ao_potential = gxtb_lift_shell_potential_to_ao(basis, &prepared_shell);
+    GxtbFixedDensityAoComponent {
+        energy,
+        atom_potential: potential.vat.column(ispin).to_owned(),
+        shell_potential: raw_shell,
+        prepared_shell_potential: prepared_shell,
+        ao_potential,
+        dipole_potential: potential.vdp.index_axis(ndarray::Axis(2), ispin).to_owned(),
+        quadrupole_potential_internal: potential.vqp.index_axis(ndarray::Axis(2), ispin).to_owned(),
+        fock,
+    }
+}
+
+fn gxtb_apply_aes_addanisotropich1_component_focks(
+    structure: &Structure,
+    basis: &BasisSet,
+    integrals: &HamiltonianIntegrals,
+    potential: &ScfPotentialScratch,
+    focks: &mut [Array2<Real>],
+) -> Result<()> {
+    let replay_scale = gxtb_aes_addanisotropich1_scale_from_env();
+    if replay_scale == 0.0 || focks.is_empty() || potential.nspin == 0 || potential.vat.ncols() == 0
+    {
+        return Ok(());
+    }
+
+    let nao = basis.nao();
+    let nat = basis.nsh_at.len().min(potential.nat);
+    if nat == 0 {
+        return Ok(());
+    }
+    for (idx, fock) in focks.iter().enumerate() {
+        if fock.dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB AES addanisotropich1 component Fock block {idx} has dimensions {:?}, expected ({nao}, {nao})",
+                fock.dim()
+            )));
+        }
+    }
+
+    let scalar = potential.vat.column(0);
+    let vector = Array2::from_shape_fn((nat, 3), |(iat, component)| {
+        potential.vdp[[component, iat, 0]]
+    });
+    let quadrupole = Array2::from_shape_fn((nat, 6), |(iat, component)| {
+        potential.vqp[[component, iat, 0]]
+    });
+    let (dipole, quadrupole_integrals) =
+        integrals.materialize_global_origin_multipoles_dense(basis, structure)?;
+
+    let mut correction = Array2::<Real>::zeros((nao, nao));
+    apply_gxtb_addanisotropich1_matrix(
+        &mut correction,
+        basis,
+        GxtbAddAnisotropicH1MatrixSources {
+            scalar_potential: Some(scalar),
+            scalar_integral: Some(integrals.overlap.view()),
+            vector_potential: Some(vector.view()),
+            vector_integrals: Some(&dipole),
+            quadrupole_potential: Some(quadrupole.view()),
+            quadrupole_integrals: Some(&quadrupole_integrals),
+        },
+    )?;
+
+    for fock in focks.iter_mut() {
+        for row in 0..nao {
+            for col in row..nao {
+                fock[[row, col]] += replay_scale * correction[[row, col]];
+            }
+        }
+        gxtb_mirror_upper_to_lower(fock);
+    }
+    Ok(())
 }
 
 fn gxtb_fock_only_component(
@@ -3046,6 +3139,33 @@ impl GxtbModel {
         one_electron: &GxtbOneElectronHamiltonian,
         wfn: &Wavefunction,
     ) -> Result<GxtbFixedDensityElectronicComponentSet> {
+        self.fixed_density_electronic_component_set_from_wavefunction_pre_scf_state_with_aes_component_path(
+            structure,
+            basis,
+            integrals,
+            state,
+            one_electron,
+            wfn,
+            std::env::var_os("TB_GXTB_AES_LEGACY_SCC_PATH").is_none(),
+        )
+    }
+
+    /// Internal component builder with an explicit AES AO-Fock source.
+    ///
+    /// The live component surface follows `setvsdq_` plus
+    /// `addanisotropich1_`. The q-vSZP basis-response adjoint temporarily uses
+    /// the established SCC AES lowering until the global-origin H1 basis
+    /// derivative is recovered.
+    pub(crate) fn fixed_density_electronic_component_set_from_wavefunction_pre_scf_state_with_aes_component_path(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        integrals: &HamiltonianIntegrals,
+        state: &GxtbPreScfState,
+        one_electron: &GxtbOneElectronHamiltonian,
+        wfn: &Wavefunction,
+        use_setvsdq_aes_component: bool,
+    ) -> Result<GxtbFixedDensityElectronicComponentSet> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
 
@@ -3116,10 +3236,12 @@ impl GxtbModel {
             e1_atom_potential.view_mut(),
             e1_shell_potential.view_mut(),
         )?;
-        // Closed-binary source ownership lowers the first-order onsite response
-        // through shell potentials at this finite fixed-density boundary.  The
-        // atom derivative is retained by the paper helper but not owned by H1.
-        e1_atom_potential.fill(0.0);
+        let tb1_atom_scale = gxtb_tb1_atom_derivative_scale_from_env()?;
+        if tb1_atom_scale != 1.0 {
+            for value in e1_atom_potential.iter_mut() {
+                *value *= tb1_atom_scale;
+            }
+        }
         let e1_offsite = runtime
             .first_order()
             .offsite_potential_from_kernel(basis, runtime.second_order_cache().amat())?;
@@ -3180,25 +3302,57 @@ impl GxtbModel {
             Error::InvalidInput("g-xTB component atomic charges are not contiguous".to_string())
         })?;
         let aes = GxtbAnisotropicElectrostatics::from_gxtb_tables(structure)?;
-        let mut aes_potential = ScfPotentialScratch::new(structure, basis, 1);
-        aes.accumulate_potential_into(
-            structure,
-            charges,
-            &wfn.dpat[0],
-            &wfn.qpat[0],
-            &mut aes_potential,
-            0,
-        )?;
-        let eaes = gxtb_component_from_scratch(
-            structure,
-            basis,
-            integrals,
-            aes.energy(structure, charges, &wfn.dpat[0], &wfn.qpat[0])?,
-            &aes_potential,
-            0,
-            nspin,
-            true,
-        );
+        let mut aes_potential = ScfPotentialScratch::new(structure, basis, nspin);
+        let aes_energy = aes.energy(structure, charges, &wfn.dpat[0], &wfn.qpat[0])?;
+        let mut eaes = if !use_setvsdq_aes_component {
+            aes.accumulate_potential_into(
+                structure,
+                charges,
+                &wfn.dpat[0],
+                &wfn.qpat[0],
+                &mut aes_potential,
+                0,
+            )?;
+            gxtb_component_from_scratch(
+                structure,
+                basis,
+                integrals,
+                aes_energy,
+                &aes_potential,
+                0,
+                nspin,
+                true,
+            )
+        } else {
+            aes.accumulate_setvsdq_potential_into(
+                structure,
+                charges,
+                &wfn.dpat[0],
+                &wfn.qpat[0],
+                &mut aes_potential,
+                0,
+            )?;
+            let zero_focks = (0..nspin.max(1))
+                .map(|_| Array2::<Real>::zeros((nao, nao)))
+                .collect::<Vec<_>>();
+            gxtb_component_from_potential_with_explicit_focks(
+                structure,
+                basis,
+                aes_energy,
+                &aes_potential,
+                0,
+                zero_focks,
+            )
+        };
+        if use_setvsdq_aes_component {
+            gxtb_apply_aes_addanisotropich1_component_focks(
+                structure,
+                basis,
+                integrals,
+                &aes_potential,
+                &mut eaes.fock,
+            )?;
+        }
 
         let mut e3_atom_potential = Array1::<Real>::zeros(structure.natoms);
         let mut e3_shell_potential = Array1::<Real>::zeros(basis.nsh);
@@ -3209,10 +3363,12 @@ impl GxtbModel {
             e3_atom_potential.view_mut(),
             e3_shell_potential.view_mut(),
         )?;
-        // The recovered finite-source branch applies the two-body third-order
-        // response through the atom channel.  Keep the shell derivative for
-        // equation-level diagnostics, but do not lower it into AO H1 here.
-        e3_shell_potential.fill(0.0);
+        let tb3_shell_scale = gxtb_tb3_shell_fock_scale_from_env()?;
+        if tb3_shell_scale != 1.0 {
+            for value in e3_shell_potential.iter_mut() {
+                *value *= tb3_shell_scale;
+            }
+        }
         let e3 = gxtb_scalar_component(
             structure,
             basis,
@@ -3289,13 +3445,18 @@ impl GxtbModel {
             qat.view(),
             qsh.view(),
         )?;
+        let local_residual_scale = gxtb_one_center_local_shell_residual_scale_from_env(nspin)?;
         let local_scalar_residual = gxtb_scalar_component(
             structure,
             basis,
             integrals,
-            0.0,
-            residual.atom_potential,
-            residual.shell_potential,
+            local_residual_scale * residual.energy(),
+            residual
+                .atom_potential
+                .mapv(|value| local_residual_scale * value),
+            residual
+                .shell_potential
+                .mapv(|value| local_residual_scale * value),
             nspin,
         )?;
 
@@ -4195,7 +4356,8 @@ mod tests {
     use crate::xtb::acp::GxtbPbcAcpContraction;
     use crate::xtb::gxtb_shell_tb::{
         GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb,
-        GxtbTb1DiscontinuityMode, GxtbThirdOrderShellTb,
+        GxtbTb1DiscontinuityMode, GxtbThirdOrderShellTb, GXTB_TB1_ATOM_DERIVATIVE_SCALE_DEFAULT,
+        GXTB_TB3_SHELL_FOCK_SCALE_DEFAULT,
     };
     use crate::xtb::gxtb_xtb_param_data;
     use crate::xtb::qvszp::{
@@ -4805,6 +4967,7 @@ mod tests {
             expected_vsh.view_mut(),
         )
         .unwrap();
+        expected_vat += &(tb1_atom * GXTB_TB1_ATOM_DERIVATIVE_SCALE_DEFAULT);
         let offsite = tb1
             .offsite_potential_from_kernel(&basis, tb2_cache.amat())
             .expect("first-order offsite shell potential");
@@ -4821,7 +4984,7 @@ mod tests {
             tb3_shell.view_mut(),
         )
         .expect("third-order atom potential");
-        expected_vsh -= &tb3_shell;
+        expected_vsh += &(tb3_shell * GXTB_TB3_SHELL_FOCK_SCALE_DEFAULT);
         tb4.accumulate_binary_shell_resolved_potential_into(
             &basis,
             wfn.qsh[0].view(),

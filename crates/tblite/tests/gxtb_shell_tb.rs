@@ -9,14 +9,17 @@ use tblite::scf::build_integral_bundle_for_structure;
 use tblite::wavefunction::Wavefunction;
 use tblite::xtb::gxtb::gxtb_internal_coordination_numbers_with_derivatives;
 use tblite::xtb::gxtb_shell_tb::{
-    gxtb_atom_shell_overlap_potential_to_fock, gxtb_tb1_discontinuity_derivative,
-    gxtb_tb1_discontinuity_switch, gxtb_tb1_onsite_chemical_potential,
-    gxtb_tb1_reference_shell_charge, gxtb_tb2_base_shell_hardness, gxtb_tb2_shell_hardness,
-    GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbShellTbRuntime,
-    GxtbThirdOrderShellTb, GXTB_TB1_CHARGE_OFFSET, GXTB_TB1_CN_SQRT_EPS, GXTB_TB1_CN_SQRT_SHIFT,
-    GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE, GXTB_TB2_AVERAGE_MODE, GXTB_TB2_CN_SQRT_EPS,
-    GXTB_TB2_CN_SQRT_SHIFT, GXTB_TB2_GEXP, GXTB_TB2_SCREENING_KX, GXTB_TB3_CONSTRUCTOR_RANGE,
-    GXTB_TB3_KERNEL_STRENGTH, GXTB_TB3_SCREENING_EXPONENT, GXTB_TB4_GLOBAL_SECOND_DERIVATIVE,
+    gxtb_atom_shell_overlap_potential_to_fock,
+    gxtb_one_center_local_shell_scalar_residual_energy_from_basis,
+    gxtb_tb1_discontinuity_derivative, gxtb_tb1_discontinuity_switch,
+    gxtb_tb1_onsite_chemical_potential, gxtb_tb1_reference_shell_charge,
+    gxtb_tb2_base_shell_hardness, gxtb_tb2_shell_hardness, GxtbFirstOrderShellTb,
+    GxtbFourthOrderAtomTb, GxtbOneCenterLocalShellScalarResidual, GxtbSecondOrderShellTb,
+    GxtbShellTbRuntime, GxtbThirdOrderShellTb, GXTB_TB1_CHARGE_OFFSET, GXTB_TB1_CN_SQRT_EPS,
+    GXTB_TB1_CN_SQRT_SHIFT, GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE, GXTB_TB2_AVERAGE_MODE,
+    GXTB_TB2_CN_SQRT_EPS, GXTB_TB2_CN_SQRT_SHIFT, GXTB_TB2_GEXP, GXTB_TB2_SCREENING_KX,
+    GXTB_TB3_CONSTRUCTOR_RANGE, GXTB_TB3_KERNEL_STRENGTH, GXTB_TB3_SCREENING_EXPONENT,
+    GXTB_TB4_GLOBAL_SECOND_DERIVATIVE,
 };
 use tblite::xtb::gxtb_xtb_param_data;
 
@@ -1136,6 +1139,87 @@ fn gxtb_tb4_binary_shell_resolved_path_uses_pg_tb4_kshell_scales() {
         (paper_atom_energy - actual_energy).abs() > 1.0e-8,
         "binary shell-resolved TB4 must remain distinct from the paper atom-resolved fixture"
     );
+}
+
+#[test]
+fn gxtb_one_center_local_shell_residual_energy_is_potential_primitive() {
+    let structure = water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let atom_charges: Array1<Real> = array![0.21, -0.11, -0.10];
+    let shell_charges: Array1<Real> = array![0.09, 0.12, -0.11, -0.10];
+
+    let residual = GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
+        &structure,
+        &basis,
+        atom_charges.view(),
+        shell_charges.view(),
+    )
+    .expect("build local shell residual");
+    let direct_energy = gxtb_one_center_local_shell_scalar_residual_energy_from_basis(
+        &basis,
+        atom_charges.view(),
+        shell_charges.view(),
+    )
+    .expect("evaluate residual energy");
+    assert_close(
+        residual.energy(),
+        direct_energy,
+        1.0e-14,
+        "local residual energy helper",
+    );
+
+    let step = 1.0e-6;
+    for iat in 0..atom_charges.len() {
+        let mut plus = atom_charges.clone();
+        let mut minus = atom_charges.clone();
+        plus[iat] += step;
+        minus[iat] -= step;
+        let numeric = (gxtb_one_center_local_shell_scalar_residual_energy_from_basis(
+            &basis,
+            plus.view(),
+            shell_charges.view(),
+        )
+        .unwrap()
+            - gxtb_one_center_local_shell_scalar_residual_energy_from_basis(
+                &basis,
+                minus.view(),
+                shell_charges.view(),
+            )
+            .unwrap())
+            / (2.0 * step);
+        assert_close(
+            numeric,
+            residual.atom_potential[iat],
+            2.0e-8,
+            "local residual atom-potential derivative",
+        );
+    }
+
+    for ish in 0..shell_charges.len() {
+        let mut plus = shell_charges.clone();
+        let mut minus = shell_charges.clone();
+        plus[ish] += step;
+        minus[ish] -= step;
+        let numeric = (gxtb_one_center_local_shell_scalar_residual_energy_from_basis(
+            &basis,
+            atom_charges.view(),
+            plus.view(),
+        )
+        .unwrap()
+            - gxtb_one_center_local_shell_scalar_residual_energy_from_basis(
+                &basis,
+                atom_charges.view(),
+                minus.view(),
+            )
+            .unwrap())
+            / (2.0 * step);
+        assert_close(
+            numeric,
+            residual.shell_potential[ish],
+            2.0e-8,
+            "local residual shell-potential derivative",
+        );
+    }
 }
 
 #[test]

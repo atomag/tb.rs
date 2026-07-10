@@ -2778,6 +2778,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 apply_gxtb_aes_addanisotropich1_call_sites(
                     &mut wfn.coeff[..nspin],
                     &scratch.gxtb_aes_potential,
+                    structure,
                     basis,
                     integral_bundle,
                 )?;

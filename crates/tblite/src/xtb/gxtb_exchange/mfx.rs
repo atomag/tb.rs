@@ -1358,6 +1358,14 @@ pub fn mfx_fock_matrix_eq153_coordinate_derivative(
     })
 }
 
+/// Same-center/offsite split of the SI Eq. 152 MFX scalar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbMfxSameCenterEnergyPartition {
+    pub same_center: Real,
+    pub offsite: Real,
+    pub total: Real,
+}
+
 /// Evaluate `1/2 Tr(F_MFX o P)` from SI Eq. 152.
 pub fn mfx_energy_from_fock(
     fock: ArrayView2<'_, Real>,
@@ -1376,4 +1384,51 @@ pub fn mfx_energy_from_fock(
             .zip(density.iter())
             .map(|(f, p)| f * p)
             .sum::<Real>())
+}
+
+/// Partition the SI Eq. 152 MFX scalar into same-atom and inter-atom AO blocks.
+///
+/// The released dense exchange handoff has two one-center surfaces: the
+/// Mulliken-approximated same-center block already present in SI Eq. 153 and the
+/// SI Eq. 155/159 onsite correction.  This helper keeps that boundary explicit
+/// without changing the underlying MFX matrix.
+pub fn mfx_energy_from_fock_partitioned_by_atom(
+    basis: &BasisSet,
+    fock: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+) -> Result<GxtbMfxSameCenterEnergyPartition> {
+    let shape = fock.dim();
+    if shape.0 != shape.1 || density.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "MFX same-center split needs same square Fock/density shapes, got {:?} and {:?}",
+            fock.dim(),
+            density.dim()
+        )));
+    }
+    if basis.nao != shape.0 || basis.ao2at.len() != basis.nao {
+        return Err(Error::InvalidInput(format!(
+            "MFX same-center split needs basis AO mapping for {} AOs, got nao={} and ao2at={}",
+            shape.0,
+            basis.nao,
+            basis.ao2at.len()
+        )));
+    }
+
+    let mut same_center = 0.0;
+    let mut offsite = 0.0;
+    for mu in 0..basis.nao {
+        for nu in 0..basis.nao {
+            let contribution = 0.5 * fock[[mu, nu]] * density[[mu, nu]];
+            if basis.ao2at[mu] == basis.ao2at[nu] {
+                same_center += contribution;
+            } else {
+                offsite += contribution;
+            }
+        }
+    }
+    Ok(GxtbMfxSameCenterEnergyPartition {
+        same_center,
+        offsite,
+        total: same_center + offsite,
+    })
 }

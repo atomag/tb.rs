@@ -26,6 +26,7 @@ use tblite::xtb::gxtb_shell_tb::{
 };
 use tblite::xtb::gxtb_spin::GxtbSpinPolarization;
 use tblite::xtb::h0::CoreHamiltonian;
+use tblite::xtb::singlepoint::{xtb_gxtb_fixed_density_electronic_matrices, AccuracySettings};
 
 const MCTC_BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
 static GXTB_REFERENCE_ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -46,6 +47,12 @@ impl EnvVarGuard {
     fn set(key: &'static str, value: &str) -> Self {
         let old_value = std::env::var_os(key);
         std::env::set_var(key, value);
+        Self { key, old_value }
+    }
+
+    fn remove(key: &'static str) -> Self {
+        let old_value = std::env::var_os(key);
+        std::env::remove_var(key);
         Self { key, old_value }
     }
 }
@@ -359,6 +366,53 @@ fn assert_matrix_close(
         actual[[max_pos.0, max_pos.1]],
         expected[[max_pos.0, max_pos.1]]
     );
+}
+
+fn matrix_frobenius_norm(matrix: &Array2<Real>) -> Real {
+    matrix
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>()
+        .sqrt()
+}
+
+fn assert_matrix_relative_close(
+    actual: &Array2<Real>,
+    expected: &Array2<Real>,
+    tolerance: Real,
+    label: &str,
+) {
+    assert_eq!(actual.dim(), expected.dim(), "{label} dimensions");
+    let delta = actual - expected;
+    let numerator = matrix_frobenius_norm(&delta);
+    let denominator = matrix_frobenius_norm(expected).max(1.0e-30);
+    let relative = numerator / denominator;
+    assert!(
+        relative <= tolerance,
+        "{label}: relative Frobenius {relative:.16e} > {tolerance:.1e}, absolute delta {numerator:.16e}, reference {denominator:.16e}"
+    );
+}
+
+fn gxtb_dynamic_split_fock(
+    components: &tblite::xtb::GxtbFixedDensityElectronicComponentSet,
+    ispin: usize,
+) -> Array2<Real> {
+    let mut out = Array2::<Real>::zeros(components.total_fock[ispin].dim());
+    for fock in [
+        &components.e1.fock[ispin],
+        &components.e2.fock[ispin],
+        &components.espin.fock[ispin],
+        &components.eaes.fock[ispin],
+        &components.e3.fock[ispin],
+        &components.e4.fock[ispin],
+        &components.emfx.fock[ispin],
+        &components.eofx.fock[ispin],
+        &components.ekfock.fock[ispin],
+        &components.local_scalar_residual.fock[ispin],
+    ] {
+        out += fock;
+    }
+    out
 }
 
 fn average_h_over_s(
@@ -3025,19 +3079,21 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
         components.local_scalar_residual.energy,
         0.0,
         0.0,
-        "g-xTB one-center local scalar residual is Fock-only at this recovered boundary",
+        "closed-shell g-xTB local residual follows the live default-zero source ownership",
     );
     let local_residual_half_trace =
         half_hadamard_trace(&components.local_scalar_residual.fock[0], &density);
     assert!(
         components.local_scalar_residual.fock[0]
             .iter()
-            .any(|value| value.abs() > 1.0e-14),
-        "g-xTB local scalar residual must participate in assembled AO Fock",
+            .all(|value| value.abs() <= 1.0e-14),
+        "closed-shell local residual must not enter the split when the runtime scale is zero",
     );
-    assert!(
-        local_residual_half_trace.abs() > 1.0e-12,
-        "g-xTB local scalar residual is intentionally zero-scalar but not zero-Fock"
+    assert_close(
+        local_residual_half_trace,
+        0.0,
+        1.0e-14,
+        "closed-shell local residual Fock trace must match default-zero runtime ownership",
     );
     assert_close(
         components.ekfock.energy,
@@ -3059,7 +3115,7 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
             .atom_potential
             .iter()
             .all(|value| value.abs() <= 1.0e-14),
-        "g-xTB recovered E1 finite-source handoff must not own an atom H1 channel"
+        "g-xTB E1 Eq. 89 atom derivative must remain gated until a binary source owner is recovered"
     );
     assert!(
         components
@@ -3067,7 +3123,7 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
             .shell_potential
             .iter()
             .any(|value| value.abs() > 1.0e-14),
-        "g-xTB recovered E1 finite-source handoff must retain a shell H1 channel"
+        "g-xTB recovered E1 Eq. 89 handoff must retain the shell-local H1 channel"
     );
     assert!(
         components
@@ -3082,8 +3138,8 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
             .e3
             .shell_potential
             .iter()
-            .all(|value| value.abs() <= 1.0e-14),
-        "g-xTB recovered E3 finite-source handoff must not own a shell H1 channel"
+            .any(|value| value.abs() > 1.0e-14),
+        "g-xTB recovered E3 SI Eqs. 136-138 handoff must retain the shell H1 channel"
     );
     assert_eq!(components.e1.shell_potential.len(), source.acp_basis.nsh);
     assert_eq!(components.e1.ao_potential.len(), source.acp_basis.nao);
@@ -3112,6 +3168,156 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
     assert!(
         components.ekfock.energy.abs() <= 1.0e-14,
         "default fixed-density component accounting must leave recovered diagnostic get_kfock scalar inactive"
+    );
+}
+
+#[test]
+fn gxtb_fixed_density_assembled_electronic_boundary_matches_named_dynamic_split_for_methane() {
+    let _env_lock = gxtb_reference_env_lock();
+    let _classical_hooks = EnvVarGuard::remove("TB_GXTB_FIXED_DENSITY_INCLUDE_CLASSICAL_DYNAMIC");
+
+    let structure = gxtb_methane_structure_bohr();
+    let calc = XtbCalculator::gxtb(&structure)
+        .expect("build direct g-xTB methane")
+        .with_max_iter(1);
+    let result = calc
+        .single_point(&structure, None)
+        .expect("run one prepared methane SCF iteration");
+    let wfn = result.wfn;
+
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let source = model
+        .qvszp_h0_source_generator_with_gxtb_defaults(&structure, structure.total_charge)
+        .expect("build recovered q-vSZP/H0 source state");
+
+    let components = model
+        .fixed_density_electronic_component_set_from_wavefunction_pre_scf_state(
+            &structure,
+            &source.acp_basis,
+            &source.integrals,
+            &source.state,
+            &source.one_electron,
+            &wfn,
+        )
+        .expect("build named fixed-density electronic component set");
+
+    let matrices = xtb_gxtb_fixed_density_electronic_matrices(
+        &structure,
+        &calc,
+        &wfn,
+        AccuracySettings::default(),
+    )
+    .expect("build electronic-only fixed-density matrices");
+    let assembled = matrices
+        .hamiltonian
+        .expect("fixed-density matrix collection must include Hamiltonian");
+
+    assert_eq!(assembled.len(), components.total_fock.len());
+    for ispin in 0..assembled.len() {
+        let split_dynamic = gxtb_dynamic_split_fock(&components, ispin);
+        let assembled_dynamic = &assembled[ispin] - &source.one_electron.hamiltonian;
+        assert_matrix_relative_close(
+            &split_dynamic,
+            &assembled_dynamic,
+            1.0e-12,
+            "g-xTB fixed-density electronic dynamic split must reconstruct assembled electronic Fock",
+        );
+    }
+
+    let _classical_hooks = EnvVarGuard::set("TB_GXTB_FIXED_DENSITY_INCLUDE_CLASSICAL_DYNAMIC", "1");
+    let full_live_matrices = xtb_gxtb_fixed_density_electronic_matrices(
+        &structure,
+        &calc,
+        &wfn,
+        AccuracySettings::default(),
+    )
+    .expect("build full-live fixed-density matrices with archaeology hook");
+    let full_live = full_live_matrices
+        .hamiltonian
+        .expect("full-live matrix collection must include Hamiltonian");
+    let full_live_dynamic = &full_live[0] - &source.one_electron.hamiltonian;
+    let split_dynamic = gxtb_dynamic_split_fock(&components, 0);
+    let hook_delta = &full_live_dynamic - &split_dynamic;
+    assert!(
+        matrix_frobenius_norm(&hook_delta) > 1.0e-6,
+        "archaeology full-live source mix must expose the classical atom-potential hook that is outside F_shell+F_AES+F_exchange+F_spin"
+    );
+}
+
+#[test]
+fn gxtb_fixed_density_aes_component_uses_live_setvsdq_source_by_default() {
+    let _env_lock = gxtb_reference_env_lock();
+    let root = gxtb_fixture_root("water");
+    let fixture: GxtbScalarCycle1Fixture = load_json(&root.join("component_cycle1_scalar.json"));
+    let structure = structure_from_scalar_cycle1_fixture(&fixture);
+    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let source = model
+        .qvszp_h0_source_generator_with_gxtb_defaults(&structure, 0.0)
+        .expect("build recovered q-vSZP/H0 source state");
+    let density = deterministic_component_density(source.acp_basis.nao);
+
+    let default_components = {
+        let _legacy = EnvVarGuard::remove("TB_GXTB_AES_LEGACY_SCC_PATH");
+        model
+            .fixed_density_electronic_component_set_from_pre_scf_state(
+                &structure,
+                &source.acp_basis,
+                &source.integrals,
+                &source.state,
+                &source.one_electron,
+                density.view(),
+            )
+            .expect("build default fixed-density component set")
+    };
+
+    let legacy_components = {
+        let _legacy = EnvVarGuard::set("TB_GXTB_AES_LEGACY_SCC_PATH", "1");
+        model
+            .fixed_density_electronic_component_set_from_pre_scf_state(
+                &structure,
+                &source.acp_basis,
+                &source.integrals,
+                &source.state,
+                &source.one_electron,
+                density.view(),
+            )
+            .expect("build legacy-AES fixed-density component set")
+    };
+
+    assert_close(
+        default_components.eaes.energy,
+        legacy_components.eaes.energy,
+        1.0e-12,
+        "g-xTB AES scalar energy is shared by live setvsdq and legacy SCC source states",
+    );
+
+    let default_max = default_components.eaes.fock[0]
+        .iter()
+        .fold(0.0_f64, |acc, value| acc.max(value.abs()));
+    let legacy_max = legacy_components.eaes.fock[0]
+        .iter()
+        .fold(0.0_f64, |acc, value| acc.max(value.abs()));
+    assert!(
+        default_max > 1.0e-12,
+        "default g-xTB AES setvsdq/addanisotropich1 component must own a nonzero AO Fock"
+    );
+    assert!(
+        legacy_max > 1.0e-12,
+        "legacy g-xTB AES SCC component must own a nonzero AO Fock"
+    );
+
+    let source_delta = default_components.eaes.fock[0]
+        .iter()
+        .zip(legacy_components.eaes.fock[0].iter())
+        .fold(0.0_f64, |acc, (left, right)| acc.max((left - right).abs()));
+    assert!(
+        source_delta > 1.0e-8,
+        "default g-xTB AES component must follow the live setvsdq/addanisotropich1 source, not the legacy SCC lowering"
+    );
+    assert_symmetric_matrix(
+        &default_components.eaes.fock[0],
+        2.0e-11,
+        "default g-xTB AES setvsdq/addanisotropich1 component AO Fock",
     );
 }
 

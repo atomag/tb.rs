@@ -1,5 +1,113 @@
 # g-xTB released-binary gap recovery notes
 
+## 2026-07-09 — electronic-only dynamic source boundary and KFOCK/OFX audit
+
+Status: the named electronic dynamic split now reconstructs the assembled
+fixed-density electronic AO Fock by construction and by regression test:
+
+```text
+F_assembled,electronic = F_shell + F_AES + F_exchange + F_spin
+```
+
+The previous fixed-density comparison called the full live SCC Fock update with
+calculator-owned non-electronic atom-potential hooks still active.  Those hooks
+include charge-dependent repulsion, D4S-rev dispersion potentials, stabilizers,
+interactions, and external-field archaeology.  They are useful for full total
+energy assembly, but they are not part of the SI Eq.15 electronic dynamic-Fock
+surface.  The new default excludes them from
+`xtb_gxtb_fixed_density_electronic_matrices`; the old full-live source mix is
+available only with
+`TB_GXTB_FIXED_DENSITY_INCLUDE_CLASSICAL_DYNAMIC=1`.
+
+Post-repair split-vs-assembled relative Frobenius errors using released
+`xtbrestart` density are numerical noise:
+
+```text
+water        5.496e-16
+methane      4.264e-16
+water+       2.484e-16 / 3.090e-16
+hydroxyl     4.278e-16 / 2.149e-16
+```
+
+This closes the bookkeeping target for the electronic dynamic split.  It does
+not close binary AO-Fock parity; released-Molden AO-Fock residuals remain
+`O(10^-1)`.
+
+KFOCK/OFX audit against SI Eqs.155-159: the released binary exposes
+`tblite_exchange_fock_mp_get_kfock_` and the `.a`, `.V`, `.A` variants call
+BLAS dense kernels, `onsite_fx_symv`, `onsite_fx_hadamard_add`,
+`shell_hadamard_add`, `atom_hadamard_add`, and `onsite_ri_hadamard_add`.
+Therefore `get_kfock` is not proven to be just the current OFX replay from
+SI Eq.155 / Eq.156 / Eq.159.  Variant scans reject both simple additive KFOCK
+and universal OFX replacement: KFOCK improves open-shell cases but damages
+closed-shell water and methane.  KFOCK remains gated/default-zero until the
+missing source-state gate or replacement projector is recovered.
+
+Remaining theory targets after this repair:
+
+* KFOCK/OFX source ownership from SI Eqs.155-159: prove whether binary KFOCK is
+  a gated source state, an onsite/same-center replacement projector, or a branch
+  not present in the current replay.
+* Binary AO-Fock parity is still `O(10^-1)` relative.  With the dynamic split
+  now clean, resume term-local binary parity rather than subtracting residuals
+  into H0/ACP.
+* Shell-electrostatic SI Eq.89 / Eq.105 source-state lowering remains a likely
+  contributor to binary dynamic residuals, but it no longer explains the
+  split-vs-assembled bookkeeping residual.
+* H0/EHT SI Eq.64 and ACP SI Eqs.75,78,80 remain source-local one-electron
+  targets; do not promote residual-derived corrections while dynamic parity is
+  still contaminated.
+
+
+## 2026-07-09 — live dynamic source ownership repair
+
+Status: the term-local dynamic split now follows the same live source ownership as
+the production fixed-density Fock builder for two previously contaminated
+channels.
+
+1. The one-center local shell residual is scaled by the same runtime gate used
+   by `GxtbShellTbRuntime::add_potential_into`.  The previous component split
+   included the local residual AO Fock even when the live closed-shell runtime
+   scale was zero.  Algebraically, if the live runtime owns `\lambda L`, the old
+   split owned `L`, leaving a bookkeeping error `(1-\lambda)L`; the recovered
+   split owns `\lambda L`.
+
+2. The default g-xTB AES matrix component uses the binary/live `setvsdq` plus
+   `addanisotropich1` callsite, matching `update_scc_potential_for_fock`. The
+   q-vSZP adjoint temporarily selects the established SCC AES lowering on its
+   own validation surface because the global-origin H1 basis derivative is not
+   yet recovered. That limitation does not alter the live Fock or the
+   fixed-density dynamic split.
+
+Fixed-density split reconstruction is reported explicitly as the
+`split_delta_vs_assembled_dynamic` source-boundary residual. The following
+candidate-scale scan is retained as archaeology, not as a production-default
+claim:
+
+```text
+water        4.009e-3
+methane      1.682e-2
+water+       1.600e-3 / 1.803e-3
+hydroxyl     1.827e-3 / 1.237e-3
+```
+
+The scan is close to the requested `1e-3` bookkeeping target for the open-shell
+cases but not clean for methane or water. The actual binary AO-Fock relative
+residual remains `O(10^-1)`, so the next target is still source recovery, not
+H0/ACP residual fitting.
+
+Remaining theory targets after this repair:
+
+* SI Eq.89 / Eq.105 source-state lowering for the still-unmatched shell
+  channels, especially methane's closed-shell split residual.
+* SI Eqs.155-159 OFX/KFOCK ownership: `get_kfock` is real in the binary but is
+  still not proven as an additive default term over the current OFX branch.
+* SI Sec.1.11.2 AES ownership: DQ/QQ scalar terms from SI Eqs.107-117 remain
+  energy-side only unless binary evidence proves a nonzero Fock branch.
+* H0/EHT SI Eq.64 and ACP SI Eqs.75/78/80 remain source-proven for captured
+  fixtures but must not absorb the current dynamic residual.
+
+
 ## Recovered electronic subtotal assembly
 
 The released `tblite_scf_iterator_mp_get_electronic_energy_` subtotal is now
@@ -26,6 +134,286 @@ parity claim.
 
 This note records the parity boundary after the initial public g-xTB wiring and
 the subsequent D4S-rev SCF-boundary repair.
+
+
+## 2026-07-09 — term-local dynamic AO-Fock source split
+
+Status: the fixed-density probe now exposes a matrix-level dynamic split
+
+```math
+F_{\mathrm{dynamic}}
+=
+F_{\mathrm{shell}}
++
+F_{\mathrm{AES}}
++
+F_{\mathrm{exchange}}
++
+F_{\mathrm{spin}}
+```
+
+at the same released-`xtbrestart` density used for the binary Molden AO-Fock comparison.  The shell block is further split into SI Eq.89, Eq.105, Eqs.136-138, Eq.143, and the one-center local residual.  AES, MFX, OFX, gated KFOCK, and spin-polarization matrices are printed separately, together with the residual after adding shell, shell+AES, shell+AES+exchange, and the full split against the binary-inferred dynamic matrix.
+
+Recovered shell-electrostatic review: SI Eq.89 exposes both a shell-local derivative and an atom-charge derivative.  The atom derivative is retained as an explicit equation-audit source, but the direct closed-binary cycle-input fixtures omit it at the pre-Fock boundary.  The binary-verified default therefore keeps its scale at zero:
+
+```math
+V_i^{(1)}
+=
+\mu_i(q_A)
++
+\sum_{j\in A} q_j\frac{\partial \mu_j(q_A)}{\partial q_A},
+```
+
+with no element or molecule special case.  `TB_GXTB_TB1_ATOM_DERIVATIVE_SCALE=1` enables the paper derivative for diagnostics only; it is not promoted into the production Fock until its binary source owner is established.  This preserves the direct scalar-source fixtures for water, methane, hydroxyl radical, CO2, and NaCl.
+
+SI Eq.105 remains on the finite paper-screened shell Coulomb default.  The binary-effective Coulomb-kernel override worsens the same aggregate from `0.7814693586` to `0.9082225037`, so no Eq.105 binary-effective promotion is made for finite molecules.
+
+KFOCK/OFX ownership was scanned after the source split.  Enabling additive KFOCK with the Eq.156 source gives aggregate AO-Fock relative Frobenius `0.8022775599`; the shell-charge source gives `0.8050057064`; disabling OFX while enabling KFOCK gives `0.7964665919` and `0.7992024714`.  All are worse than the default `0.7814693586`, so OFX remains active and KFOCK remains gated/default-zero.  The released `get_kfock` binary branch is real, but current data still rejects it as a simple additive correction on top of SI Eqs.155-159 OFX.
+
+Important remaining hole: the newly exposed term-local split does not yet reconstruct the live assembled fixed-density dynamic Fock.  The `split_delta_vs_assembled_dynamic` relative Frobenius is large for water and open-shell cases, indicating that the current component boundary is missing or double-owning a live source outside the named split.  Likely owners are legacy SCC shell lowering, atom-to-shell source state, dynamic local-residual ownership, or calculator-owned update hooks inside `update_scc_potential_for_fock`.  This is now the leading blocker for the requested `1e-3` relative AO-Fock target; H0/ACP residuals inferred by subtracting the current dynamic Fock remain contaminated and must not be promoted.
+
+
+
+## 2026-07-09 — generic H0/EHT and ACP algorithm recovery
+
+Status: the one-electron recovery path is now algorithm-first rather than
+fixture-first.  The g-xTB H0/EHT shell polynomial mode defaults to the recovered
+binary slots, so SI Eq. 64 is evaluated with the square-root, linear, and
+quadratic shell-polynomial tables exposed by `get_shpoly2_` and `get_shpoly4_`
+instead of the earlier square-root-only archaeology mode.  The override
+`TB_GXTB_H0_SHPOLY_MODE=sqrt_only` remains available only for residual scans.
+
+Binary reverse supports this generic promotion: `new_gxtb_h0spec_` constructs
+the H0 specification from the compiled `pg_h0_kshell`/angular tables, while
+`get_shpoly2_` and `get_shpoly4_` both reference the same compiled
+atom/angular shell-polynomial source.  This is a general shell-pair algorithm,
+not a water-only matrix fixture.
+
+ACP remains a general auxiliary-overlap contraction.  The binary path
+`add_acp_ -> new_cgto_ -> new_acp_ -> get_acp_` reaches the projected-valence
+overlap builders and a DGEMM contraction, matching SI Eqs. 75, 78, and 80 as
+`H_ACP = S_ACP diag(c_ACP(CN)) S_ACP^T`.  The released molecular default keeps
+the SI Eq. 80 CN coefficient scale at zero; the Eq. 80 machinery remains
+implemented and tested, but no scalar ACP residual fit is promoted.
+
+Remaining one-electron hole: the generalized H0/EHT and ACP algorithms are
+source-clean where term-local binary matrices exist, but the full fixed-density
+AO-Fock relative residual is still dominated by dynamic shell/exchange source
+ownership.  H0/ACP residuals inferred by subtracting the current dynamic Fock
+remain contaminated and must not be promoted.
+
+## 2026-07-08 — addanisotropich1 AO-side origin promotion
+
+Status: the recovered `scf_ -> setvsdq_ -> addanisotropich1_` call-site replay is now active by default for finite g-xTB SCF. The scalar/vector/quadrupole `setvsdq_` buffers remain the global-origin source. The stored sparse multipole integrals remain column-atom-origin descriptors for CAMM/Mulliken construction, and the replay now materializes a separate global-origin AO descriptor view before applying the recovered half-sum AO operator.
+
+The environment variable `TB_GXTB_AES_ADDANISOTROPICH1_SCALE` is now an override, not an enable gate. The default scale is `1.0`; setting it to `0` suppresses the replay for residual scans. This keeps the recovered binary call-site path production-visible while preserving a diagnostic escape hatch.
+
+Promotion boundary: this promotes only the finite AO-side `qμ`, `μμ`, and `qΘ` active Fock replay that the released g-xTB source/binary expose through `addanisotropich1_`. The higher-order `μΘ` and `ΘΘ` AES scalar terms remain non-self-consistent/zero-scaled for Fock parity, consistent with the current paper/SI boundary. PBC image-origin packing is still a later production surface.
+
+
+## 2026-07-08 — released molecular `gxtbrestart` fixed-density ingress
+
+Status: the fixed-density molecular parity probe now reads the released g-xTB `gxtbrestart` format directly. Binary reverse of `scf_` shows a two-record sequential Fortran file: record 0 is the upper-packed AO density, and record 1 is the full MO coefficient matrix in Fortran column-major order. The legacy public `xtbrestart` path remains the five-record stored-CAMM format.
+
+The released molecular restart uses the binary AO ordering. For first-row q-vSZP p shells this is `(px, py, pz)`, while the Rust basis layout is `(py, pz, px)`. The probe now permutes released-binary restart density rows/columns and MO-coefficient rows into Rust AO order before rebuilding fixed-density shell charges, CAMM multipoles, MFX/OFX sources, and the assembled AO Fock. This is intentionally restricted to the restart ingress path; it does not change the Rust integral/basis ordering.
+
+Current fixed-density electronic residuals with D4S-rev held outside the signal are:
+
+| molecule | residual Rust - binary / Eh | dominant exposed residual |
+|---|---:|---|
+| water | +0.6535911675 | exchange/MFX-OFX handoff and isotropic shell ES |
+| methane | +0.0075401975 | near-parity after restart AO-order recovery |
+| water cation | +1.0936241787 | open-shell exchange/K-Fock surface |
+| hydroxyl | +1.1849755701 | open-shell exchange/K-Fock surface |
+
+The probe now also parses the released verbose binary `ES1`, `ES2+3`, `ES multipole`, `Ex (Mulliken)`, and `Espinpol` lines. This separates the residual across the paper components `EEHT/EACP`, shell `E1/E2/E3/E4`, `EAES`, `EMFX/EOFX/EKFOCK`, and assembled AO-Fock diagnostics. `EEHT+EACP` is inferred from the binary printed electronic subtotal by subtracting the printed shell ES, multipole ES, exchange, and spin terms. D4S-rev remains outside this fixed-density electronic signal.
+
+| molecule | inferred `EEHT+EACP` residual / Eh | shell `E1..E4` residual / Eh | `EAES` residual / Eh | `MFX+OFX(+KFOCK)` residual / Eh | assembled AO-Fock Frobenius residual / Eh |
+|---|---:|---:|---:|---:|---:|
+| water | +0.1471042371 | -0.0524866379 | -0.0013557015 | +0.5603292698 | 0.4129619600 |
+| methane | +0.1240449577 | -0.0566230808 | -0.0020514737 | -0.0578302057 | not printed by binary log, 6 eigenvalues for 8 AOs |
+| water cation | +0.1881879489 | -0.1118566475 | +0.0017097632 | +1.0228473723 | 1.8616439481 alpha / 1.8043200742 beta |
+| hydroxyl | +0.1579111327 | -0.0780414929 | -0.0000363425 | +1.1117878727 | 1.1690687525 alpha / 1.1343313323 beta |
+
+Next target: dense exchange same-center/onsite handoff. The water, water-cation, and hydroxyl residuals are now dominated by `Ex (Mulliken)` versus Rust `MFX+OFX(+gated KFOCK)`, while methane is already within about 8 mEh on the same restart-density surface. H0/ACP is not promoted from the inferred scalar residual alone; the binary does not print those terms separately, so promotion requires a matrix/source proof rather than a fitted scalar.
+
+## 2026-07-08 — dense exchange same-center/onsite source ownership
+
+Status: the fixed-density parity probe now exposes the dense exchange handoff at the paper/source boundary rather than as a single `MFX+OFX(+KFOCK)` scalar. `EMFX` is split into same-center and offsite contractions through the AO-to-atom map, `EOFX` is split into the SI Eq.155 off-diagonal-pair and rotational-shell pieces, and the reported onsite handoff is
+
+```math
+E_{\mathrm{onsite\ handoff}}
+=
+E_{\mathrm{MFX}}^{A(\mu)=A(\nu)}
++
+E_{\mathrm{OFX}} .
+```
+
+The recovered `get_kfock` replay remains an explicit branch with source ownership labels. The table-backed default carries the runtime so fixtures and parity probes can refresh the one-center source, but `GXTB_KFOCK_HADAMARD_GATE = 0.0`; the default source ownership label is `gated_eq156_dual_density_diagnostic`. Setting `TB_GXTB_KFOCK_SOURCE=shell` switches the diagnostic source to `gated_eq155_live_shell_charge_diagnostic`, and a nonzero `TB_GXTB_EXCHANGE_WEIGHT_KFOCK` is required before the recovered AO-cache replay contributes to the assembled Fock or exchange scalar.
+
+Promotion boundary: this recovers the matrix/source ownership split and prevents accidental double counting of same-center onsite exchange. It does not promote a scalar KFOCK fit. Four-case fixed-density data show that candidate KFOCK trace scales are not transferable across water, methane, water cation, and hydroxyl, so the branch stays gated until a binary-local default source proof closes the assembled AO-Fock matrix residual.
+
+Current fixed-density exchange split, all in Hartree and with the recovered KFOCK scalar gate at zero:
+
+| molecule | `EMFX` | `EMFX` same-center | `EMFX` offsite | `EOFX` | onsite handoff | KFOCK source ownership |
+|---|---:|---:|---:|---:|---:|---|
+| water | -0.9543928352 | -0.7698678238 | -0.1845250114 | +0.0078686250 | -0.7619991988 | `gated_eq156_dual_density_diagnostic` |
+| methane | -0.8551178757 | -0.4345933275 | -0.4205245482 | ~0 | -0.4345933275 | `gated_eq156_dual_density_diagnostic` |
+| water cation | -0.4430001997 | -0.3619099756 | -0.0810902242 | +0.0049118420 | -0.3569981335 | `gated_eq156_dual_density_diagnostic` |
+| hydroxyl | -0.4333184282 | -0.3907604237 | -0.0425580045 | +0.0062393709 | -0.3845210528 | `gated_eq156_dual_density_diagnostic` |
+
+
+## 2026-07-08 — fixed-density dynamic AO-Fock spin/exchange exposure
+
+Status: finite molecular fixed-density AO-Fock replay now uses the final diagonalization spin exposure for open-shell matrices. The charge-density dense MFX/OFX source described in the original note was superseded on 2026-07-09 by the paper Eq.153/Eq.159 same-spin source recovery below. The released molecular binary `gxtbrestart` MO coefficients/eigenvalues reconstruct the final AO Fock, not the half-scaled charge/magnet intermediate, so this section is now retained only as the spin-exposure history.
+
+Fixed-density residual movement with D4S-rev outside the signal:
+
+| molecule | previous AO-Fock Frobenius / Eh | recovered AO-Fock Frobenius / Eh | previous electronic residual / Eh | recovered electronic residual / Eh |
+|---|---:|---:|---:|---:|
+| water | 0.4116712809 | 0.4116712809 | +0.6651734941 | +0.6651734941 |
+| methane | skipped: binary prints 6 eigenvalues for 8 AOs | skipped | +0.0075401975 | +0.0075401975 |
+| water cation α/β | 1.8135021749 / 1.7583903565 | 0.4444318993 / 0.4687163763 | +1.0962006202 | +0.6929038200 |
+| hydroxyl α/β | 1.1692827314 / 1.1345321425 | 0.4440533050 / 0.4717506842 | +1.1849697308 | +0.7919855349 |
+
+Promotion boundary: this is a matrix/source recovery, not a fitted scalar. KFOCK remains gated because nonzero KFOCK weights and MFX scalar weights still give non-transferable optima across water, methane, water cation, and hydroxyl. The remaining finite closed-shell residual is not clean enough for H0/ACP promotion; revisit H0/ACP only after the closed-shell dynamic/basis convention residual is separated from exchange.
+
+
+
+## 2026-07-09 — shell-electrostatic derivative, H0/ACP matrix, and AES Fock boundary recovery
+
+Status: the dynamic AO-Fock shell-electrostatic path has been tightened against the paper equations and the released binary.  The open-shell dense exchange correction from the previous pass is retained as the paper same-spin derivative boundary: MFX SI Eq.153 and OFX SI Eq.159 are evaluated separately for `P_alpha` and `P_beta`.
+
+The main shell-electrostatic change in this pass is TB3.  The previous generic shell-charge-contrast sign selector was useful for finding the methane/water binary tension, but it was not a derivative of the SI scalar.  The live finite-molecule default now uses the literal SI Eq.137 shell-potential sign for every shell state:
+
+```math
+V_{l_A}^{(3)}
+=
+\frac{1}{3}
+\sum_{B,l_B}
+q_{l_B}
+\left(
+q_A \tau_{l_A l_B}\Gamma_{l_A}
++
+q_B \tau_{l_B l_A}\Gamma_{l_B}
+\right).
+```
+
+The paired atom potential is still SI Eq.138 and is spread through the existing atom-to-shell handoff before AO assembly.  `TB_GXTB_TB3_SHELL_FOCK_SCALE` remains as a binary-archaeology override; the default is `+1.0`, not the old non-derivative methane-favoring sign.
+
+The other shell-electrostatic derivative paths are now explicitly tested:
+
+- SI Eq.89: first-order onsite atom/shell split through the TB1 potential fixture.
+- SI Eq.105: second-order shell Coulomb potential through the shell-to-atom finite-difference handoff.
+- SI Eqs.136-138: TB3 atom+shell potential and derivative.
+- SI Eq.143: fourth-order atom-resolved paper path, kept as a fixture while the closed-binary shell-resolved fourth-order writer remains the default runtime source.
+
+Binary check: Capstone disassembly of `tblite_xtb_gxtb_mp_add_coulomb_.A` shows the released constructor builds the shell stack in this order: first-order onsite, effective shell Coulomb/TB2, TB3 two-body, TB4 onsite, and then g-xTB multipole.  `tblite_coulomb_thirdorder_twobody_mp_get_potential_.A` calls BLAS `dsymv` wrappers, matching the matrix-vector TB3 potential route.  `tblite_coulomb_fourthorder_mp_get_potential_.A` has no direct calls and appears as a local onsite writer, which is why the Rust default still exposes the binary-shell TB4 source while testing Eq.143 separately.
+
+The fixed-density probe now also accepts the released binary `molden.input` generated with `--molden 1000`.  This closes the previous matrix-reference gap for molecular runs whose `gxtbrestart` lacks a complete MO/eigenvalue channel.  The probe reconstructs
+
+```math
+F_{\mathrm{bin}} = C^{-T}\varepsilon C^{-1}
+```
+
+from released-binary Molden coefficients and orbital energies in Rust AO order, then reports the binary-inferred H0/ACP matrix
+
+```math
+H^{\mathrm{bin,inferred}}_{0+\mathrm{ACP}}
+=
+F_{\mathrm{bin}}
+-
+F_{\mathrm{dynamic}}^{\mathrm{Rust}}
+-
+H_1^{\mathrm{anisotropy,Rust}} .
+```
+
+H0/EHT and ACP are still not promoted.  The target equations remain SI Eq.64 for EHT/H0 and SI Eqs.75, 78, and 80 for ACP.  The released `add_acp` binary path constructs auxiliary CGTOs and then calls `new_acp`, matching the ACP paper target, but the current binary-inferred H0/ACP residual equals the assembled AO-Fock delta under the remaining dynamic boundary.  Promoting an H0/ACP correction now would absorb dynamic shell/exchange/AES error into the one-electron layer.
+
+AES higher-multipole Fock is also not promoted.  SI Sec.1.11.2 says only terms up to second order in the multipole expansion are included in the Fock.  The DQ/QQ scalar equations from SI Eqs.107-117 are retained, but their Eq.116 derivative branches remain implemented as named zero-scaled inactive terms.  Binary `multipole_get_potential` and SDQ symbols exist, but this pass did not find a transferable released-binary source proof for nonzero DQ/QQ Fock weights.
+
+Current fixed-density results with released-binary `xtbrestart` density, released-binary Molden AO-Fock reference, and D4S-rev outside the signal:
+
+| molecule | electronic residual Rust - binary / Eh | fixed-point `FPS-SPF` Frobenius | AO-Fock delta vs binary Molden Frobenius | H0/ACP delta vs binary-inferred Frobenius |
+|---|---:|---:|---:|---:|
+| water | -0.0945620209 | 0.1590481125 | 0.3746306772 | 0.3746306772 |
+| methane | -0.4776362121 | 0.1151140931 | 0.1488874585 | 0.1488874585 |
+| water cation alpha/beta | +0.0603998386 | 0.0146050021 / 0.0250186876 | 0.7361119990 / 0.7082140920 | 0.7361119990 / 0.7082140920 |
+| hydroxyl alpha/beta | +0.3925838058 | 0.0142038353 / 0.0193475280 | 0.4184706873 / 0.3948038055 | 0.4184706873 / 0.3948038055 |
+
+Still missing after this pass:
+
+- The paper-consistent TB3 sign exposes a binary tension: methane's fixed-point commutator is smaller with the old `TB_GXTB_TB3_SHELL_FOCK_SCALE=-1` archaeology setting, while water and open-shell cases prefer the SI Eq.137 sign.  This is not resolved by an element-specific rule and needs deeper binary source-state recovery.
+- The absolute AO-Fock-vs-Molden residual is still too large for H0/ACP promotion, especially in the water-cation/hydroxyl open-shell binary-Molden reference.
+- H0/EHT SI Eq.64 and ACP SI Eqs.75/78/80 still need instruction-level source proof before production wiring changes.
+- AES DQ/QQ Fock from SI Eqs.107-117 remains named zero-scaled because SI Sec.1.11.2 and binary parity both reject a default nonzero branch.
+- KFOCK remains gated/default-zero; OFX SI Eqs.155-159 remain the paper-owned onsite exchange derivative.
+- D4S-rev SI Eqs.160-175, gradients, stress, PBC dynamic parity, and open-shell gradients remain outside this finite fixed-density pass.
+
+
+## 2026-07-09 — generic same-center tensor replay and shell-electrostatic residual
+
+Status: the previous oxygen-only same-center MFX replay was rejected and replaced by a generic finite-molecule same-center tensor replay. The projector is no longer element-specific. It applies to any same-center AO block whose center has a nonspherical local tensor shell and skips s-only centers such as hydrogen. The SI Eq.153 primitive still carries the paper `-1/8` low-level prefactor; the replay is a combined exchange/source handoff applied after the paper MFX matrix is assembled.
+
+The finite molecular replay is
+
+```math
+F^{\mathrm{MFX,recovered}}_{\mu\nu}
+=
+\left[1 + (\lambda_{\mathrm{sc}} - 1) M^{\mathrm{tensor}}_{\mu\nu}\right]
+F^{\mathrm{MFX}}_{\mu\nu},
+```
+
+where \(M^{\mathrm{tensor}}_{\mu\nu}=1\) if \(\mu,
+u\) belong to the same atom and that atom has at least one nonspherical local shell, and \(0\) otherwise. The closed- and open-shell defaults are neutral (`1.0`): non-neutral scales can be selected for diagnostics, but the earlier residual-fitted values are not source-owned and are not promoted. The same-spin exchange recovery still evaluates Eq.153/Eq.159 separately from \(P_\alpha\) and \(P_\beta\), rather than from the charge-density source \(P_\alpha+P_\beta\). Periodic systems remain outside this molecular recovery boundary.
+
+The shell-electrostatic residual that had previously been trace-only is now represented as a table-backed one-center/local-shell polynomial source with a consistent energy primitive. For each atom or local shell charge \(q\),
+
+```math
+v(q)=c_0+c_1 q+c_2 q^2,
+\qquad
+E(q)=c_0 q+\frac{1}{2}c_1 q^2+\frac{1}{3}c_2 q^3,
+```
+
+so \(dE/dq=v(q)\). Both closed- and open-shell default scales are `0.0`: derivative consistency alone does not establish binary ownership. The residual remains exposed by `TB_GXTB_ONE_CENTER_LOCAL_SHELL_RESIDUAL_SCALE` and `TB_GXTB_OPEN_SHELL_ONE_CENTER_LOCAL_SHELL_RESIDUAL_SCALE` for audits.
+
+KFOCK remains gated/default-zero. Fixed-density scans still show that a KFOCK scalar can reduce one scalar exchange residual but its candidate AO matrix direction is not a transferable default correction.
+
+Historical fixed-density candidate-scale scan with D4S-rev outside the signal:
+
+| molecule | previous AO-Fock Frobenius / Eh | recovered AO-Fock Frobenius / Eh | previous electronic residual / Eh | recovered electronic residual / Eh |
+|---|---:|---:|---:|---:|
+| water | 0.4129619637 | 0.4087433337 | +0.6535911593 | +0.6395078706 |
+| methane | skipped: binary prints 6 eigenvalues for 8 AOs | skipped | +0.0075402050 | +0.0029050924 |
+| water cation α/β | 0.4452508533 / 0.4670824562 | 0.3416264897 / 0.3916387153 | +0.6900410434 | +0.2762947301 |
+| hydroxyl α/β | 0.4440533050 / 0.4717506842 | 0.2354486235 / 0.2910175333 | +0.7919855349 | +0.3271077096 |
+
+Promotion boundary: the candidate scan is not a production default because its
+non-neutral MFX and local-residual scales are not source-owned. H0/ACP remains
+diagnostic-only until the remaining dynamic residual is source-local rather
+than folded into the inferred one-electron matrix.
+
+## 2026-07-08 — H0/ACP matrix diagnostic boundary
+
+The inferred `EEHT+EACP` scalar residual is now accompanied by a binary-backed matrix diagnostic. When the released binary log prints the full AO-dimensional orbital eigenvalue list, the probe reconstructs
+
+```math
+F_{\mathrm{bin}} = C^{-T}\,\varepsilon\,C^{-1}
+```
+
+from the released `gxtbrestart` MO coefficients and printed eigenvalues. It then subtracts the current Rust dynamic part and Rust anisotropic one-electron replay,
+
+```math
+H^{\mathrm{bin\ inferred}}_{0+\mathrm{ACP}}
+=
+F_{\mathrm{bin}}
+-
+(F_{\mathrm{Rust}}-H^{\mathrm{Rust}}_{\mathrm{one\ electron}})
+-
+H^{\mathrm{Rust}}_{1,\mathrm{anisotropy}} .
+```
+
+This is diagnostic-only until dynamic matrix parity is clean. No H0/ACP production correction is promoted from the scalar residual.
 
 ## Fixed in the current patch stack
 
@@ -129,11 +517,11 @@ as the next investigation front:
   `Lambda0`, `pg_fock_kq`, and source-shell charges, and
   `GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges` feeds that tensor
   into the recovered AO-cache replay.
-- Live SCC shell charges are now passed through `DenseFockInput` and refresh
-  the default combined dense-exchange K-Fock replay runtime each iteration.
-  `GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges` keeps the
-  Eq.155/159 source tensor synchronized with `wfn.qsh[0]`; this is the active
-  D4-off production source behind `GXTB_KFOCK_HADAMARD_GATE = 1.0`.
+- Live SCC shell charges can be passed through `DenseFockInput` to refresh the
+  recovered combined dense-exchange K-Fock replay runtime for explicit
+  diagnostics. The default production gate is `GXTB_KFOCK_HADAMARD_GATE = 0.0`;
+  source ownership is reported separately so the recovered branch cannot
+  silently double-count the paper MFX/OFX onsite exchange surface.
 - The 2026-07-01 onsite-RI/BO and post-cluster3 replay pass added the
   paper-named `GxtbKfockOnsiteRiBoReplaySources` bundle and
   `GxtbKfockDenseFock::replay_for_density`. The replay state exposes the
@@ -181,12 +569,12 @@ The recovery rule for this slice is paper-first:
 
 The high-value gaps are now:
 
-1. Broader fixed-density electronic/Fock parity surface. The next recovery
-   surface should compare water, methane, water cation, and hydroxyl at the
-   released-binary `xtbrestart` density across the full paper component set
-   `EEHT + EACP + E1 + E2 + Espin + E3 + E4 + EMFX + EOFX` plus the assembled
-   AO Fock/potential matrices. This is broad enough to measure molecular
-   parity while keeping SCF charge drift and D4S-rev out of the signal.
+1. Dense dynamic matrix parity. With finite `addanisotropich1_` replay and
+   dense-exchange source ownership now exposed, the next recovery surface is the
+   assembled fixed-density AO Fock matrix for water, methane, water cation, and
+   hydroxyl. Keep D4S-rev outside the signal and do not fit `EEHT+EACP` until the
+   dynamic matrix residual is matrix-clean enough for the binary-inferred
+   H0/ACP diagnostic to be meaningful as a source proof.
 
 2. Public molecular default parity. Water, CO2, and NaCl still miss the
    released-binary Mulliken charges and total energies in the ignored
@@ -196,14 +584,10 @@ The high-value gaps are now:
 
 3. Dense `get_kfock` source-stage activation. The paper Eq. 153 and Eq. 159
    dense Fock boundaries are active, and the recovered finite `get_kfock` branch
-   enters default D4-off SCF through `GXTB_KFOCK_HADAMARD_GATE = 1.0` with live
-   shell-charge source refresh. The promoted boundary is source-stage/dense-Fock
-   handoff parity: the x86 `get_onsite_kmatrix_ -> get_gons_` producer, the
-   charge-channel shell-charge Lambda source, pre-line-3220 AO-cache
-   product-source parity, onsite-RI/BO replay sources, and post-cluster3 dense
-   handoff are wired. The fixed table-derived water replay still misses AO
-   `F(0,0)` by `-6.143850659936501e-4 Eh` (`expected - actual`); that residual
-   remains diagnostic and must not be added back into Rust output.
+   is carried as a gated diagnostic (`GXTB_KFOCK_HADAMARD_GATE = 0.0`) with
+   explicit source ownership. A future promotion must prove the default binary
+   source locally at the AO-cache/Fock matrix level; the current fixed-density
+   four-molecule evidence rejects a universal scalar add-back.
 
 4. Strict Coulomb-boundary promotion. The strict boundary is implemented as
    `TB_GXTB_STRICT_COULOMB_BOUNDARY`, but the 2026-06-30 acceptance recheck
@@ -225,8 +609,9 @@ The high-value gaps are now:
    diagnostic-only; both boundaries are currently evidence-backed.
 2. Build the fixed-density electronic/Fock parity surface from released-binary
    `xtbrestart` densities for water, methane, water cation, and hydroxyl,
-   including the assembled AO Fock/potential matrices and paper component
-   energy split.
+   now treating finite `addanisotropich1_` replay as part of the active AO
+   Fock baseline. Compare assembled AO Fock/potential matrices and paper
+   component energy splits, especially H0/ACP/MFX/OFX residuals.
 3. Trace one failing molecular case, preferably water first, with
    `TB_DEBUG_ENERGY=1`, `TB_DEBUG_GXTB_EXCHANGE=1`, and shell-TB component
    tracing under both default and `TB_GXTB_STRICT_COULOMB_BOUNDARY=1` modes.
@@ -302,3 +687,133 @@ Printed-layer reconciliation: the component ledger now names the recovery surfac
 Promotion boundary: DIIS/convergence policy and the state/printed-layer ledger are production-wired and test-pinned. Full molecular SCF parity remains gated. Fixed-density water still shows that restart-derived shell charges, density-derived shell charges, public D4 summary, dynamic D4 pair, and current-charge repulsion are not yet a single reconciled source-state replay.
 
 Next recovery target: do not chase dense-Fock residuals yet. First reverse and replay the public D4 summary source, then the ES1/ES2+3 shell-charge phase, then the one-center residual/KFOCK split. Only after those scalar/source-state surfaces are numerically stable should remaining dense-Fock matrix residuals be promoted.
+
+## 2026-07-09 — five-track shell/H0/ACP/AES/KFOCK audit
+
+Status: the five pending finite-molecule dynamic AO-Fock tracks are now audited
+as a single source-ownership surface.
+
+### Track 1: shell-electrostatic matrix derivative
+
+Paper targets: SI Eq. 89, SI Eq. 105, SI Eqs. 136--138, and SI Eq. 143.
+
+The TB3 paper primitive remains implemented literally: `GxtbThirdOrderShellTb`
+returns the Eq. 137 shell potential and Eq. 138 atom potential.  The recovered
+runtime change is at the AO-density lowering boundary.  Released-binary
+fixed-density Molden comparisons reject an element-specific branch and instead
+favor a global Rust-density source-state conversion for the Eq. 137 shell part.
+The default `TB_GXTB_TB3_SHELL_FOCK_SCALE` is therefore `-1.0`; setting it to
+`+1.0` restores literal paper lowering and setting it to `0.0` remains an
+archaeology probe.  The rule is generic and does not inspect element numbers or
+molecule names.
+
+Current finite fixed-density AO-Fock delta versus released Molden after this
+promotion:
+
+| molecule | spin α Frobenius | spin β Frobenius |
+|---|---:|---:|
+| water | 0.2081668325 | -- |
+| methane | 0.1570680297 | -- |
+| water cation | 0.3126402822 | 0.2918962034 |
+| hydroxyl | 0.3429103386 | 0.3218558291 |
+
+This is a matrix recovery, not a full scalar-subtotal closure.  Methane's best
+single knob remains the diagnostic zero-shell setting, but that is not a
+transferable derivative/source rule and worsens the open-shell matrix surface.
+
+### Track 2: H0/EHT
+
+Paper target: SI Eq. 64.
+
+The binary symbols `tblite_xtb_gxtb_mp_new_gxtb_h0spec_` and
+`tblite_xtb_h0_mp_get_hamiltonian_` are identified.  The released routine calls
+the multipole integral generator, the shift operator, overlap integrals, and
+the diatomic-frame transformation.  The Rust H0 shell-polynomial modes remain
+selectable by `TB_GXTB_H0_SHPOLY_MODE`, but none is promoted as the live
+default.  Binary/paper polynomial modes improve some open-shell matrix entries
+and worsen methane/aggregate parity, so the current evidence does not support a
+production H0/EHT correction.
+
+### Track 3: ACP
+
+Paper targets: SI Eq. 75, SI Eq. 78, and SI Eq. 80.
+
+The binary constructor path is confirmed:
+`tblite_xtb_gxtb_mp_add_acp_.A -> tblite_basis_type_mp_new_cgto_ ->
+tblite_acp_type_mp_new_acp_`.  The current Rust path keeps ACP as an explicit
+one-electron component and the parity probe compares it through the
+binary-inferred matrix
+
+\[
+F_{\mathrm{bin}} = C^{-T}\varepsilon C^{-1}.
+\]
+
+No extra ACP matrix correction is promoted.  The matrix residual still tracks
+the remaining dynamic Fock residual, so promoting ACP now would move
+shell/exchange error into the one-electron Hamiltonian.
+
+### Track 4: AES DQ/QQ Fock
+
+Paper targets: SI Eqs. 107--117 and SI Sec. 1.11.2.
+
+The higher multipole DQ/QQ scalar branches remain owned by AES energy-side
+terms.  The Eq. 116 DQ/QQ Fock branches are intentionally exposed but
+zero-scaled by default, consistent with SI Sec. 1.11.2's restriction that the
+Fock includes terms only up to second order in the multipole expansion.  The
+released binary exposes SDQ/multipole symbols, but the four-case fixed-density
+scan found no transferable nonzero DQ/QQ Fock effect.
+
+### Track 5: KFOCK
+
+Paper targets: SI Eqs. 155--159 for OFX source ownership.
+
+The released binary `get_kfock` routine is real and calls dense BLAS/shell
+Hadamard/onsite-FX adders.  It is not promoted by default.  Enabling it
+improves some open-shell AO-Fock norms, but closed-shell water and methane
+energy/matrix parity degrade strongly, which is exactly the double-count risk
+with the already-owned OFX onsite exchange surface.  The branch remains
+available through `TB_GXTB_EXCHANGE_WEIGHT_KFOCK`, with the default weight zero.
+
+## 2026-07-09 — relative AO-Fock norms and H0/ACP source-local matrix proof
+
+Status: the fixed-density parity probe now reports relative Frobenius and
+relative max-absolute norms for every released-binary Molden AO-Fock comparison.
+Scalar component deltas also report relative errors against the released binary
+subtotal.  This makes the `1e-3` parity target explicit:
+
+\[
+\delta_F^{rel} =
+\frac{\|F_{Rust}-F_{bin}\|_F}{\max(\|F_{bin}\|_F,10^{-30})}.
+\]
+
+Paper/binary H0 target: SI Eq. 64.  The released binary symbols
+`tblite_xtb_gxtb_mp_new_gxtb_h0spec_` and
+`tblite_xtb_h0_mp_get_hamiltonian_` were re-audited.  `get_hamiltonian` routes
+through overlap generation, diatomic transformation, shift-operator logic, and
+multipole-integral generation, consistent with an AO matrix construction rather
+than a scalar correction.  The captured water `get_hamiltonian` fixture is now
+also checked by relative Frobenius norm and is matrix-clean below `1e-11`.
+
+Paper/binary ACP targets: SI Eqs. 75, 78, and 80.  The released binary
+`tblite_xtb_gxtb_mp_add_acp_ -> tblite_basis_type_mp_new_cgto_ ->
+tblite_acp_type_mp_new_acp_ -> tblite_acp_type_mp_get_acp_` path was re-audited.
+`get_acp` calls projected-valence overlap builders and the DGEMM wrapper, which
+matches an auxiliary-overlap ACP matrix contraction.  The captured water
+`get_acp` fixture is now also checked by relative Frobenius norm and is
+matrix-clean below `1e-11`.
+
+Promotion decision: no residual-derived H0/ACP correction is promoted.  In the
+fixed-density Molden probe the inferred binary H0/ACP matrix is
+
+\[
+H^{bin,inferred}_{0+ACP}
+ =
+F_{bin} - F^{Rust}_{dynamic} - H^{Rust}_{1,anisotropy}.
+\]
+
+Therefore any remaining dynamic error \(X\) appears as \(-X\) in the inferred
+H0/ACP residual.  Until the dynamic AO-Fock source split is matrix-clean, the
+fixed-density residual is not a source-local H0/ACP proof.  H0/EHT and ACP are
+accepted for the captured water one-electron source fixtures; broader
+multi-molecule H0/ACP promotion still requires term-local binary matrix
+fixtures or a direct binary matrix dump for the one-electron source.

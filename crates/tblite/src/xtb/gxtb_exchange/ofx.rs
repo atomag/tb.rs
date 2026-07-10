@@ -682,6 +682,9 @@ impl DenseFockContribution for GxtbOfxDenseFock {
                     self.lambda.dim()
                 )));
             }
+        }
+
+        for spin in 0..input.nspin {
             let dual_density = ofx_dual_density(input.overlap.view(), input.density[spin].view())?;
             let delta = ofx_fock_from_dual_density(
                 input.basis,

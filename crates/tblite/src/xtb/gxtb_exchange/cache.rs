@@ -11,7 +11,12 @@
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbDenseExchangeEnergy {
     pub mfx: Real,
+    pub mfx_same_center: Real,
+    pub mfx_offsite: Real,
     pub ofx: Real,
+    pub ofx_offdiagonal_pair: Real,
+    pub ofx_rotational_shell: Real,
+    pub same_center_onsite_handoff: Real,
     pub recovered_kfock_hadamard: Real,
     pub total: Real,
     pub total_without_recovered_kfock: Real,

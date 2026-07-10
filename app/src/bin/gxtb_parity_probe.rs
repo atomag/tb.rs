@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use mctc::env::Real;
 use mctc::io::{read_structure, CoordinateUnit, Structure};
+use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, Array3};
+use tblite::basis::BasisSet;
 use tblite::container::ContainerCache;
 use tblite::disp::{D4Dispersion, DispersionType};
 use tblite::scf::{
@@ -31,14 +33,19 @@ use tblite::xtb::gxtb_exchange::{
 };
 use tblite::xtb::gxtb_shell_tb::{GxtbShellTbRuntime, GXTB_SHELL_TB_POTENTIAL_TRACE_ENV};
 use tblite::xtb::gxtb_spin::{GxtbSpinPolarization, GXTB_SPIN_TRACE_ENV};
+use tblite::xtb::h0::HamiltonianIntegrals;
 use tblite::xtb::singlepoint::{
     xtb_gxtb_fixed_density_electronic_matrices, xtb_singlepoint,
     xtb_singlepoint_with_electronic_matrices, AccuracySettings,
 };
-use tblite::xtb::{GxtbModel, GxtbModelCache, GxtbRepulsionInput};
+use tblite::xtb::{
+    GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet, GxtbModel, GxtbModelCache,
+    GxtbRepulsionInput,
+};
 use tblite::Context as TbliteContext;
 
 const STRICT_GXTB_COULOMB_BOUNDARY_ENV: &str = "TB_GXTB_STRICT_COULOMB_BOUNDARY";
+const AUTO_EV: Real = 27.211386245988;
 
 #[derive(Debug, Clone)]
 struct ProbeOptions {
@@ -62,10 +69,36 @@ struct ProbeOptions {
     fixed_density_only: bool,
     xtbrestart: Option<PathBuf>,
     binary_log: Option<PathBuf>,
+    binary_molden: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XtbRestartSourceKind {
+    /// Legacy/public `xtbrestart`: header, shell charges, stored CAMM source
+    /// buffers, and full AO density matrices.
+    StoredCammRecords,
+    /// Released g-xTB `gxtbrestart`: upper-packed AO density followed by the
+    /// full MO coefficient matrix.  Shell charges and CAMM buffers are not
+    /// stored and must be reconstructed from the fixed density before replay.
+    GxtbDensityRestart,
+}
+
+impl XtbRestartSourceKind {
+    fn label(self) -> &'static str {
+        match self {
+            XtbRestartSourceKind::StoredCammRecords => "stored_camm_records",
+            XtbRestartSourceKind::GxtbDensityRestart => "gxtb_density_restart",
+        }
+    }
+
+    fn has_explicit_sources(self) -> bool {
+        matches!(self, XtbRestartSourceKind::StoredCammRecords)
+    }
 }
 
 #[derive(Debug, Clone)]
 struct XtbRestart {
+    source_kind: XtbRestartSourceKind,
     version: i64,
     method: i64,
     natoms: usize,
@@ -81,9 +114,14 @@ struct XtbRestart {
     /// reconstructed from the serialized density record during closed-binary
     /// fixed-density replay: record 4 is a replay density state, while records
     /// 2/3 are the accepted `mpop2_/mcharge_` multipole source state.
+    ///
+    /// The released molecular `gxtbrestart` has no corresponding explicit CAMM
+    /// records.  For that format these arrays are initialized to zero and
+    /// replaced by density-derived Mulliken sources in the fixed-density replay.
     atomic_dipoles: Array2<Real>,
     atomic_quadrupoles: Array2<Real>,
     density: Vec<Array2<Real>>,
+    mo_coefficients: Vec<Array2<Real>>,
 }
 
 fn main() {
@@ -226,20 +264,26 @@ fn run() -> Result<()> {
             .xtbrestart
             .as_ref()
             .expect("validated xtbrestart path");
-        let restart = read_xtbrestart(path)?;
+        let restart = read_restart_for_probe(path, &structure, &calc)?;
         wfn.nuhf = options.unpaired as Real;
         let nspin = if options.unpaired > 0 { 2 } else { 1 };
         wfn.initialize_occupation(structure.nelectrons(), nspin);
         initialize_reference_occupations_for_probe(&mut wfn, &calc, &structure);
         let adapted_density = adapt_restart_density_to_wavefunction_spin(&restart, &wfn)?;
-        wfn = build_restart_wavefunction_for_component_eval(&restart, &wfn, &adapted_density)?;
+        wfn = build_restart_wavefunction_for_component_eval(
+            &restart,
+            &wfn,
+            &adapted_density,
+            &calc.basis,
+            Some(&prepared_components.integrals),
+        )?;
     }
     if options.fixed_density_only {
         let path = options
             .xtbrestart
             .as_ref()
             .expect("validated xtbrestart path");
-        let restart = read_xtbrestart(path)?;
+        let restart = read_restart_for_probe(path, &structure, &calc)?;
         let electronic_matrices =
             xtb_gxtb_fixed_density_electronic_matrices(&structure, &calc, &wfn, settings.clone())?;
         let components = calc.compute_gxtb_classical_energy_components(&structure)?;
@@ -281,6 +325,7 @@ fn run() -> Result<()> {
         println!("fixed_density_only={}", options.fixed_density_only);
         println!("xtbrestart_present={}", options.xtbrestart.is_some());
         println!("binary_log_present={}", options.binary_log.is_some());
+        println!("binary_molden_present={}", options.binary_molden.is_some());
         println!("natoms={}", structure.natoms);
         println!("nao={}", calc.nao());
         println!("nsh={}", calc.nsh());
@@ -371,6 +416,7 @@ fn run() -> Result<()> {
             options.trace_kfock_audit,
             options.trace_xtbrestart_fixed_point,
             options.binary_log.as_deref(),
+            options.binary_molden.as_deref(),
         )?;
         return Ok(());
     }
@@ -442,6 +488,7 @@ fn run() -> Result<()> {
     println!("prescf_only={}", options.prescf_only);
     println!("fixed_density_only={}", options.fixed_density_only);
     println!("xtbrestart_present={}", options.xtbrestart.is_some());
+    println!("binary_molden_present={}", options.binary_molden.is_some());
     println!("natoms={}", structure.natoms);
     println!("nao={}", calc.nao());
     println!("nsh={}", calc.nsh());
@@ -528,7 +575,7 @@ fn run() -> Result<()> {
     }
 
     if let Some(path) = options.xtbrestart.as_ref() {
-        let restart = read_xtbrestart(path)?;
+        let restart = read_restart_for_probe(path, &structure, &calc)?;
         let overlap = electronic_matrices
             .as_ref()
             .map(|matrices| &matrices.overlap);
@@ -548,6 +595,7 @@ fn run() -> Result<()> {
             options.trace_kfock_audit,
             options.trace_xtbrestart_fixed_point,
             options.binary_log.as_deref(),
+            options.binary_molden.as_deref(),
         )?;
     }
 
@@ -584,6 +632,7 @@ fn parse_options(args: &[String]) -> Result<ProbeOptions> {
     let mut fixed_density_only = false;
     let mut xtbrestart = None;
     let mut binary_log = None;
+    let mut binary_molden = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -615,6 +664,13 @@ fn parse_options(args: &[String]) -> Result<ProbeOptions> {
                     .get(i)
                     .ok_or_else(|| anyhow::anyhow!("--binary-log requires a path"))?;
                 binary_log = Some(PathBuf::from(path));
+            }
+            "--binary-molden" => {
+                i += 1;
+                let path = args
+                    .get(i)
+                    .ok_or_else(|| anyhow::anyhow!("--binary-molden requires a path"))?;
+                binary_molden = Some(PathBuf::from(path));
             }
             flag if flag.starts_with("--") => {
                 return Err(anyhow::anyhow!("unknown g-xTB probe flag `{flag}`"));
@@ -652,6 +708,7 @@ fn parse_options(args: &[String]) -> Result<ProbeOptions> {
         fixed_density_only,
         xtbrestart,
         binary_log,
+        binary_molden,
     })
 }
 
@@ -668,12 +725,30 @@ where
     }
 }
 
+fn read_restart_for_probe(
+    path: &Path,
+    structure: &Structure,
+    calc: &XtbCalculator,
+) -> Result<XtbRestart> {
+    let records = read_fortran_records(path)
+        .with_context(|| format!("failed to read restart {}", path.display()))?;
+    if records.len() == 2 {
+        return decode_gxtbrestart_records(path, &records, structure, calc);
+    }
+    decode_legacy_xtbrestart_records(path, &records)
+}
+
+#[cfg(test)]
 fn read_xtbrestart(path: &Path) -> Result<XtbRestart> {
     let records = read_fortran_records(path)
         .with_context(|| format!("failed to read xtbrestart {}", path.display()))?;
+    decode_legacy_xtbrestart_records(path, &records)
+}
+
+fn decode_legacy_xtbrestart_records(path: &Path, records: &[Vec<u8>]) -> Result<XtbRestart> {
     if records.len() < 5 {
         return Err(anyhow::anyhow!(
-            "xtbrestart {} has {} Fortran records, expected at least 5",
+            "legacy xtbrestart {} has {} Fortran records, expected at least 5; released molecular g-xTB restart files should be read with read_restart_for_probe so the two-record gxtbrestart density format can be decoded",
             path.display(),
             records.len()
         ));
@@ -728,6 +803,7 @@ fn read_xtbrestart(path: &Path) -> Result<XtbRestart> {
     let density = decode_density_record(&density_record)?;
 
     Ok(XtbRestart {
+        source_kind: XtbRestartSourceKind::StoredCammRecords,
         version: header[0],
         method: header[1],
         natoms,
@@ -739,6 +815,99 @@ fn read_xtbrestart(path: &Path) -> Result<XtbRestart> {
         atomic_dipoles,
         atomic_quadrupoles,
         density,
+        mo_coefficients: Vec::new(),
+    })
+}
+
+fn decode_gxtbrestart_records(
+    path: &Path,
+    records: &[Vec<u8>],
+    structure: &Structure,
+    calc: &XtbCalculator,
+) -> Result<XtbRestart> {
+    if records.len() != 2 {
+        return Err(anyhow::anyhow!(
+            "gxtbrestart {} has {} Fortran records, expected exactly 2",
+            path.display(),
+            records.len()
+        ));
+    }
+
+    let nao = calc.nao();
+    let nshells = calc.nsh();
+    let binary_to_rust_ao = gxtb_binary_to_rust_ao_order(&calc.basis);
+    let density_record = read_f64_record(&records[0])?;
+    let density = decode_upper_packed_density_record(&density_record, nao)
+        .with_context(|| {
+            format!(
+                "failed to decode released g-xTB {} record 0 as upper-packed AO density for nao={nao}",
+                path.display()
+            )
+        })?
+        .into_iter()
+        .map(|density| {
+            reorder_square_binary_ao_to_rust(
+                &density,
+                &binary_to_rust_ao,
+                "released gxtbrestart density",
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let coeff_record = read_f64_record(&records[1])?;
+    let per_spin_coeff = nao
+        .checked_mul(nao)
+        .ok_or_else(|| anyhow::anyhow!("AO count {nao} overflows coefficient matrix size"))?;
+    if per_spin_coeff == 0 || coeff_record.len() % per_spin_coeff != 0 {
+        return Err(anyhow::anyhow!(
+            "gxtbrestart {} coefficient record has {} doubles, expected a positive multiple of nao^2={}",
+            path.display(),
+            coeff_record.len(),
+            per_spin_coeff
+        ));
+    }
+    let coeff_channels = coeff_record.len() / per_spin_coeff;
+    if coeff_channels != density.len() && coeff_channels != 1 {
+        return Err(anyhow::anyhow!(
+            "gxtbrestart {} has {} density channel(s) but {} coefficient channel(s)",
+            path.display(),
+            density.len(),
+            coeff_channels
+        ));
+    }
+
+    let mut mo_coefficients = Vec::with_capacity(coeff_channels);
+    for ispin in 0..coeff_channels {
+        let mut coeff = Array2::<Real>::zeros((nao, nao));
+        let offset = ispin * per_spin_coeff;
+        // The released binary writes Fortran column-major MO coefficients in
+        // released-binary AO order: C(row, col) is record[col * nao + row].
+        for col in 0..nao {
+            for row in 0..nao {
+                coeff[[row, col]] = coeff_record[offset + col * nao + row];
+            }
+        }
+        mo_coefficients.push(reorder_coeff_rows_binary_ao_to_rust(
+            &coeff,
+            &binary_to_rust_ao,
+            "released gxtbrestart MO coefficients",
+        )?);
+    }
+
+    Ok(XtbRestart {
+        source_kind: XtbRestartSourceKind::GxtbDensityRestart,
+        version: 0,
+        method: 0,
+        natoms: structure.natoms,
+        nshells,
+        nelec: structure.nelectrons() as i64,
+        uhf: structure.num_unpaired as i64,
+        shell_charge: vec![0.0; nshells],
+        shell_spin: vec![0.0; nshells],
+        atomic_dipoles: Array2::zeros((3, structure.natoms)),
+        atomic_quadrupoles: Array2::zeros((6, structure.natoms)),
+        density,
+        mo_coefficients,
     })
 }
 
@@ -857,6 +1026,127 @@ fn decode_density_record(values: &[Real]) -> Result<Vec<Array2<Real>>> {
         "xtbrestart density record with {} doubles cannot be decoded as 1 or 2 square AO matrices",
         values.len()
     ))
+}
+
+fn decode_upper_packed_density_record(values: &[Real], nao: usize) -> Result<Vec<Array2<Real>>> {
+    let packed = nao
+        .checked_mul(nao + 1)
+        .and_then(|value| value.checked_div(2))
+        .ok_or_else(|| anyhow::anyhow!("AO count {nao} overflows packed density size"))?;
+    if packed == 0 || values.len() % packed != 0 {
+        return Err(anyhow::anyhow!(
+            "upper-packed gxtbrestart density has {} doubles, expected a positive multiple of nao*(nao+1)/2={packed}",
+            values.len()
+        ));
+    }
+
+    let nspin = values.len() / packed;
+    if nspin == 0 || nspin > 2 {
+        return Err(anyhow::anyhow!(
+            "upper-packed gxtbrestart density decodes to {nspin} channel(s); expected 1 or 2"
+        ));
+    }
+
+    let mut matrices = Vec::with_capacity(nspin);
+    for ispin in 0..nspin {
+        let mut density = Array2::<Real>::zeros((nao, nao));
+        let mut cursor = ispin * packed;
+        for col in 0..nao {
+            for row in 0..=col {
+                let value = values[cursor];
+                density[[row, col]] = value;
+                density[[col, row]] = value;
+                cursor += 1;
+            }
+        }
+        matrices.push(density);
+    }
+
+    Ok(matrices)
+}
+
+fn gxtb_binary_to_rust_ao_order(basis: &BasisSet) -> Vec<usize> {
+    let mut binary_to_rust = (0..basis.nao).collect::<Vec<_>>();
+    for ish in 0..basis.nsh {
+        let offset = basis.iao_sh.get(ish).copied().unwrap_or(0);
+        let nfunc = basis.nao_sh.get(ish).copied().unwrap_or(0);
+        if nfunc == 3 && offset + 2 < binary_to_rust.len() {
+            // Released g-xTB serializes Cartesian p shells as (px, py, pz).
+            // The Rust q-vSZP AO layout keeps the same shell but uses
+            // (py, pz, px).  This row/column permutation is visible directly
+            // from the released-binary water `gxtbrestart` MO coefficients:
+            // C^{-T}C^{-1} matches the Rust overlap only after this local
+            // p-shell rotation.
+            binary_to_rust[offset] = offset + 2;
+            binary_to_rust[offset + 1] = offset;
+            binary_to_rust[offset + 2] = offset + 1;
+        }
+    }
+    binary_to_rust
+}
+
+fn validate_binary_to_rust_ao_order(map: &[usize], nao: usize, label: &str) -> Result<()> {
+    if map.len() != nao {
+        return Err(anyhow::anyhow!(
+            "{label} AO permutation length {} does not match AO count {nao}",
+            map.len()
+        ));
+    }
+    let mut seen = vec![false; nao];
+    for (binary, &rust) in map.iter().enumerate() {
+        if rust >= nao {
+            return Err(anyhow::anyhow!(
+                "{label} AO permutation maps binary AO {binary} to out-of-range Rust AO {rust}"
+            ));
+        }
+        if seen[rust] {
+            return Err(anyhow::anyhow!(
+                "{label} AO permutation maps multiple binary AOs to Rust AO {rust}"
+            ));
+        }
+        seen[rust] = true;
+    }
+    Ok(())
+}
+
+fn reorder_square_binary_ao_to_rust(
+    matrix: &Array2<Real>,
+    binary_to_rust: &[usize],
+    label: &str,
+) -> Result<Array2<Real>> {
+    let (nrow, ncol) = matrix.dim();
+    if nrow != ncol {
+        return Err(anyhow::anyhow!(
+            "{label} matrix is not square: shape {nrow}x{ncol}"
+        ));
+    }
+    validate_binary_to_rust_ao_order(binary_to_rust, nrow, label)?;
+    let mut out = Array2::<Real>::zeros((nrow, ncol));
+    for binary_row in 0..nrow {
+        let rust_row = binary_to_rust[binary_row];
+        for binary_col in 0..ncol {
+            let rust_col = binary_to_rust[binary_col];
+            out[[rust_row, rust_col]] = matrix[[binary_row, binary_col]];
+        }
+    }
+    Ok(out)
+}
+
+fn reorder_coeff_rows_binary_ao_to_rust(
+    coeff: &Array2<Real>,
+    binary_to_rust: &[usize],
+    label: &str,
+) -> Result<Array2<Real>> {
+    let (nrow, ncol) = coeff.dim();
+    validate_binary_to_rust_ao_order(binary_to_rust, nrow, label)?;
+    let mut out = Array2::<Real>::zeros((nrow, ncol));
+    for binary_row in 0..nrow {
+        let rust_row = binary_to_rust[binary_row];
+        for col in 0..ncol {
+            out[[rust_row, col]] = coeff[[binary_row, col]];
+        }
+    }
+    Ok(out)
 }
 
 fn integer_square_root(value: usize) -> usize {
@@ -1445,8 +1735,10 @@ fn print_xtbrestart_report(
     trace_kfock_audit: bool,
     trace_xtbrestart_fixed_point: bool,
     binary_log: Option<&Path>,
+    binary_molden: Option<&Path>,
 ) -> Result<()> {
     println!("xtbrestart_path={}", path.display());
+    println!("xtbrestart_source_kind={}", restart.source_kind.label());
     println!("xtbrestart_version={}", restart.version);
     println!("xtbrestart_method={}", restart.method);
     println!("xtbrestart_natoms={}", restart.natoms);
@@ -1454,43 +1746,52 @@ fn print_xtbrestart_report(
     println!("xtbrestart_nelec={}", restart.nelec);
     println!("xtbrestart_uhf={}", restart.uhf);
     println!("xtbrestart_density_spins={}", restart.density.len());
+    println!(
+        "xtbrestart_mo_coefficient_spins={}",
+        restart.mo_coefficients.len()
+    );
     if let Some(first_density) = restart.density.first() {
         println!("xtbrestart_density_nao={}", first_density.nrows());
     }
-    println!(
-        "xtbrestart_qsh_charge={}",
-        join(restart.shell_charge.iter().copied())
-    );
-    println!(
-        "xtbrestart_qsh_spin={}",
-        join(restart.shell_spin.iter().copied())
-    );
+    if restart.source_kind.has_explicit_sources() {
+        println!(
+            "xtbrestart_qsh_charge={}",
+            join(restart.shell_charge.iter().copied())
+        );
+        println!(
+            "xtbrestart_qsh_spin={}",
+            join(restart.shell_spin.iter().copied())
+        );
 
-    if let Some(qsh) = wfn.qsh.first() {
-        println!(
-            "xtbrestart_qsh_charge_rms_vs_scf={:.16e}",
-            rms_difference(qsh.iter().copied(), restart.shell_charge.iter().copied())?
-        );
-        println!(
-            "xtbrestart_qsh_charge_maxabs_vs_scf={:.16e}",
-            max_abs_difference(qsh.iter().copied(), restart.shell_charge.iter().copied())?
-        );
-    }
-    if wfn.qsh.len() > 1 {
-        println!(
-            "xtbrestart_qsh_spin_rms_vs_scf={:.16e}",
-            rms_difference(
-                wfn.qsh[1].iter().copied(),
-                restart.shell_spin.iter().copied()
-            )?
-        );
-        println!(
-            "xtbrestart_qsh_spin_maxabs_vs_scf={:.16e}",
-            max_abs_difference(
-                wfn.qsh[1].iter().copied(),
-                restart.shell_spin.iter().copied()
-            )?
-        );
+        if let Some(qsh) = wfn.qsh.first() {
+            println!(
+                "xtbrestart_qsh_charge_rms_vs_scf={:.16e}",
+                rms_difference(qsh.iter().copied(), restart.shell_charge.iter().copied())?
+            );
+            println!(
+                "xtbrestart_qsh_charge_maxabs_vs_scf={:.16e}",
+                max_abs_difference(qsh.iter().copied(), restart.shell_charge.iter().copied())?
+            );
+        }
+        if wfn.qsh.len() > 1 {
+            println!(
+                "xtbrestart_qsh_spin_rms_vs_scf={:.16e}",
+                rms_difference(
+                    wfn.qsh[1].iter().copied(),
+                    restart.shell_spin.iter().copied()
+                )?
+            );
+            println!(
+                "xtbrestart_qsh_spin_maxabs_vs_scf={:.16e}",
+                max_abs_difference(
+                    wfn.qsh[1].iter().copied(),
+                    restart.shell_spin.iter().copied()
+                )?
+            );
+        }
+    } else {
+        println!("xtbrestart_qsh_source=not_serialized_reconstructed_from_density");
+        println!("xtbrestart_camm_source=not_serialized_reconstructed_from_density");
     }
 
     for (ispin, density) in restart.density.iter().enumerate() {
@@ -1511,14 +1812,21 @@ fn print_xtbrestart_report(
                 "xtbrestart_density_derived_qsh_charge={}",
                 join(charge.iter().copied())
             );
-            println!(
-                "xtbrestart_density_derived_qsh_charge_rms_vs_restart={:.16e}",
-                rms_difference(charge.iter().copied(), restart.shell_charge.iter().copied())?
-            );
-            println!(
-                "xtbrestart_density_derived_qsh_charge_maxabs_vs_restart={:.16e}",
-                max_abs_difference(charge.iter().copied(), restart.shell_charge.iter().copied())?
-            );
+            if restart.source_kind.has_explicit_sources() {
+                println!(
+                    "xtbrestart_density_derived_qsh_charge_rms_vs_restart={:.16e}",
+                    rms_difference(charge.iter().copied(), restart.shell_charge.iter().copied())?
+                );
+                println!(
+                    "xtbrestart_density_derived_qsh_charge_maxabs_vs_restart={:.16e}",
+                    max_abs_difference(
+                        charge.iter().copied(),
+                        restart.shell_charge.iter().copied()
+                    )?
+                );
+            } else {
+                println!("xtbrestart_density_derived_qsh_charge_source=reconstructed_from_gxtbrestart_density");
+            }
         }
         if derived_qsh.ncols() > 1 {
             let spin = derived_qsh.column(1).to_owned();
@@ -1526,14 +1834,18 @@ fn print_xtbrestart_report(
                 "xtbrestart_density_derived_qsh_spin={}",
                 join(spin.iter().copied())
             );
-            println!(
-                "xtbrestart_density_derived_qsh_spin_rms_vs_restart={:.16e}",
-                rms_difference(spin.iter().copied(), restart.shell_spin.iter().copied())?
-            );
-            println!(
-                "xtbrestart_density_derived_qsh_spin_maxabs_vs_restart={:.16e}",
-                max_abs_difference(spin.iter().copied(), restart.shell_spin.iter().copied())?
-            );
+            if restart.source_kind.has_explicit_sources() {
+                println!(
+                    "xtbrestart_density_derived_qsh_spin_rms_vs_restart={:.16e}",
+                    rms_difference(spin.iter().copied(), restart.shell_spin.iter().copied())?
+                );
+                println!(
+                    "xtbrestart_density_derived_qsh_spin_maxabs_vs_restart={:.16e}",
+                    max_abs_difference(spin.iter().copied(), restart.shell_spin.iter().copied())?
+                );
+            } else {
+                println!("xtbrestart_density_derived_qsh_spin_source=reconstructed_from_gxtbrestart_density");
+            }
         }
         for (ispin, density) in adapted_density.iter().enumerate() {
             if density.dim() == overlap.dim() {
@@ -1545,9 +1857,29 @@ fn print_xtbrestart_report(
     if let Some(first) = adapted_density.first() {
         if first.dim() == (calc.nao(), calc.nao()) {
             print_one_electron_energy("xtbrestart_density", prepared_components, &adapted_density)?;
-            let restart_wfn =
-                build_restart_wavefunction_for_component_eval(restart, wfn, &adapted_density)?;
+            let restart_wfn = build_restart_wavefunction_for_component_eval(
+                restart,
+                wfn,
+                &adapted_density,
+                &calc.basis,
+                Some(&prepared_components.integrals),
+            )?;
             print_xtbrestart_dynamic_slot_source_audit(&restart_wfn, overlap)?;
+            let gxtb_model_for_components = GxtbModel::from_gxtb_tables(structure)?;
+            let component_set = gxtb_model_for_components
+                .fixed_density_electronic_component_set_from_wavefunction_pre_scf_state(
+                    structure,
+                    &calc.basis,
+                    &prepared_components.integrals,
+                    &prepared_components.state,
+                    &prepared_components.one_electron,
+                    &restart_wfn,
+                )?;
+            print_xtbrestart_dynamic_matrix_source_split(
+                &component_set,
+                &prepared_components.one_electron,
+                hamiltonian,
+            )?;
             let component_values = print_xtbrestart_component_energy(
                 structure,
                 prepared_components,
@@ -1564,6 +1896,21 @@ fn print_xtbrestart_report(
                 } else {
                     println!(
                         "binary_component_comparison_skipped=no_fixed_density_classical_components"
+                    );
+                }
+                if let Some(hamiltonian) = hamiltonian {
+                    print_xtbrestart_binary_mo_fock_comparison(
+                        binary_log,
+                        binary_molden,
+                        restart,
+                        &calc.basis,
+                        hamiltonian,
+                        &prepared_components.one_electron,
+                        Some(&component_set),
+                    )?;
+                } else {
+                    println!(
+                        "xtbrestart_binary_mo_fock_comparison_skipped=no_assembled_rust_hamiltonian"
                     );
                 }
             }
@@ -1609,6 +1956,8 @@ fn build_restart_wavefunction_for_component_eval(
     restart: &XtbRestart,
     template: &Wavefunction,
     adapted_density: &[Array2<Real>],
+    basis: &BasisSet,
+    integrals: Option<&HamiltonianIntegrals>,
 ) -> Result<Wavefunction> {
     let mut out = template.clone();
     out.density = adapted_density.to_vec();
@@ -1618,50 +1967,121 @@ fn build_restart_wavefunction_for_component_eval(
             "wavefunction template has no shell/atom charge channel"
         ));
     }
-    if restart.shell_charge.len() != out.qsh[0].len() {
-        return Err(anyhow::anyhow!(
-            "xtbrestart shell charge length {} does not match wavefunction shell count {}",
-            restart.shell_charge.len(),
-            out.qsh[0].len()
-        ));
-    }
-    out.qsh[0] = Array1::from_vec(restart.shell_charge.clone());
-    out.qat[0] =
-        shell_to_atom_channel(&out.shell_to_atom, &restart.shell_charge, out.qat[0].len())?;
-
     if out.dpat.is_empty() || out.qpat.is_empty() {
         return Err(anyhow::anyhow!(
             "wavefunction template has no CAMM dipole/quadrupole source channel"
         ));
     }
-    if restart.atomic_dipoles.dim() != out.dpat[0].dim() {
-        return Err(anyhow::anyhow!(
-            "xtbrestart dipole source shape {:?} does not match wavefunction dipole shape {:?}",
-            restart.atomic_dipoles.dim(),
-            out.dpat[0].dim()
-        ));
-    }
-    if restart.atomic_quadrupoles.dim() != out.qpat[0].dim() {
-        return Err(anyhow::anyhow!(
-            "xtbrestart quadrupole source shape {:?} does not match wavefunction quadrupole shape {:?}",
-            restart.atomic_quadrupoles.dim(),
-            out.qpat[0].dim()
-        ));
-    }
-    out.dpat[0].assign(&restart.atomic_dipoles);
-    out.qpat[0].assign(&restart.atomic_quadrupoles);
 
-    if out.qsh.len() > 1 {
-        if restart.shell_spin.len() != out.qsh[1].len() {
-            return Err(anyhow::anyhow!(
-                "xtbrestart shell spin length {} does not match wavefunction shell count {}",
-                restart.shell_spin.len(),
-                out.qsh[1].len()
-            ));
+    if !restart.mo_coefficients.is_empty() {
+        if out.coeff.len() < restart.mo_coefficients.len() {
+            out.coeff
+                .resize_with(restart.mo_coefficients.len(), || Array2::zeros((0, 0)));
         }
-        out.qsh[1] = Array1::from_vec(restart.shell_spin.clone());
-        out.qat[1] =
-            shell_to_atom_channel(&out.shell_to_atom, &restart.shell_spin, out.qat[1].len())?;
+        for (target, source) in out.coeff.iter_mut().zip(restart.mo_coefficients.iter()) {
+            if target.dim() == source.dim() {
+                target.assign(source);
+            }
+        }
+    }
+
+    match restart.source_kind {
+        XtbRestartSourceKind::StoredCammRecords => {
+            if restart.shell_charge.len() != out.qsh[0].len() {
+                return Err(anyhow::anyhow!(
+                    "xtbrestart shell charge length {} does not match wavefunction shell count {}",
+                    restart.shell_charge.len(),
+                    out.qsh[0].len()
+                ));
+            }
+            out.qsh[0] = Array1::from_vec(restart.shell_charge.clone());
+            out.qat[0] =
+                shell_to_atom_channel(&out.shell_to_atom, &restart.shell_charge, out.qat[0].len())?;
+
+            if restart.atomic_dipoles.dim() != out.dpat[0].dim() {
+                return Err(anyhow::anyhow!(
+                    "xtbrestart dipole source shape {:?} does not match wavefunction dipole shape {:?}",
+                    restart.atomic_dipoles.dim(),
+                    out.dpat[0].dim()
+                ));
+            }
+            if restart.atomic_quadrupoles.dim() != out.qpat[0].dim() {
+                return Err(anyhow::anyhow!(
+                    "xtbrestart quadrupole source shape {:?} does not match wavefunction quadrupole shape {:?}",
+                    restart.atomic_quadrupoles.dim(),
+                    out.qpat[0].dim()
+                ));
+            }
+            out.dpat[0].assign(&restart.atomic_dipoles);
+            out.qpat[0].assign(&restart.atomic_quadrupoles);
+
+            if out.qsh.len() > 1 {
+                if restart.shell_spin.len() != out.qsh[1].len() {
+                    return Err(anyhow::anyhow!(
+                        "xtbrestart shell spin length {} does not match wavefunction shell count {}",
+                        restart.shell_spin.len(),
+                        out.qsh[1].len()
+                    ));
+                }
+                out.qsh[1] = Array1::from_vec(restart.shell_spin.clone());
+                out.qat[1] = shell_to_atom_channel(
+                    &out.shell_to_atom,
+                    &restart.shell_spin,
+                    out.qat[1].len(),
+                )?;
+            }
+        }
+        XtbRestartSourceKind::GxtbDensityRestart => {
+            let integrals = integrals.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "released gxtbrestart fixed-density replay requires Hamiltonian integrals to reconstruct Mulliken shell charges and CAMM sources"
+                )
+            })?;
+            let pmat = densities_to_array3(adapted_density)?;
+            let derived_qsh = get_mulliken_shell_charges(
+                basis,
+                &integrals.overlap,
+                &pmat,
+                &Array1::from_vec(out.n0sh.clone()),
+            );
+            if derived_qsh.ncols() == 0 {
+                return Err(anyhow::anyhow!(
+                    "failed to derive Mulliken shell charges from released gxtbrestart density"
+                ));
+            }
+            if derived_qsh.nrows() != out.qsh[0].len() {
+                return Err(anyhow::anyhow!(
+                    "derived gxtbrestart shell charge length {} does not match wavefunction shell count {}",
+                    derived_qsh.nrows(),
+                    out.qsh[0].len()
+                ));
+            }
+            out.qsh[0] = derived_qsh.column(0).to_owned();
+            out.qat[0] = shell_to_atom_channel(
+                &out.shell_to_atom,
+                out.qsh[0].as_slice().ok_or_else(|| {
+                    anyhow::anyhow!("derived charge-channel qsh is not contiguous")
+                })?,
+                out.qat[0].len(),
+            )?;
+
+            if out.qsh.len() > 1 {
+                if derived_qsh.ncols() > 1 {
+                    out.qsh[1] = derived_qsh.column(1).to_owned();
+                } else {
+                    out.qsh[1].fill(0.0);
+                }
+                out.qat[1] = shell_to_atom_channel(
+                    &out.shell_to_atom,
+                    out.qsh[1].as_slice().ok_or_else(|| {
+                        anyhow::anyhow!("derived spin-channel qsh is not contiguous")
+                    })?,
+                    out.qat[1].len(),
+                )?;
+            }
+
+            out.refresh_mulliken_atomic_multipoles_from_integrals(integrals);
+        }
     }
 
     Ok(out)
@@ -1702,6 +2122,7 @@ struct FixedDensityComponentValues {
     shell_tb2: Real,
     shell_tb3: Real,
     shell_tb4: Real,
+    shell_tb_one_center_local_residual: Real,
     shell_tb_total: Real,
     spin: Real,
     aes_charge_dipole: Real,
@@ -1711,10 +2132,16 @@ struct FixedDensityComponentValues {
     aes_quadrupole_quadrupole: Real,
     aes_total: Real,
     exchange_mfx: Real,
+    exchange_mfx_same_center: Real,
+    exchange_mfx_offsite: Real,
     exchange_ofx: Real,
+    exchange_ofx_offdiagonal_pair: Real,
+    exchange_ofx_rotational_shell: Real,
+    exchange_same_center_onsite_handoff: Real,
     exchange_recovered_kfock_hadamard: Real,
     exchange_total: Real,
     exchange_total_without_recovered_kfock: Real,
+    exchange_kfock_source_ownership: String,
     exchange_available: bool,
     dynamic_dispersion_pair: Real,
     dynamic_dispersion_atm_nonscf: Real,
@@ -1747,6 +2174,12 @@ struct BinaryComponentReference {
     dispersion: Option<Real>,
     electronic: Option<Real>,
     total: Option<Real>,
+    es1: Option<Real>,
+    es23: Option<Real>,
+    es_multipole: Option<Real>,
+    es_total: Option<Real>,
+    exchange_mulliken: Option<Real>,
+    spin_polarization: Option<Real>,
 }
 
 fn compute_xtbrestart_component_values(
@@ -1857,6 +2290,7 @@ fn compute_xtbrestart_component_values(
         shell_tb2: shell_tb_energy.second_order,
         shell_tb3: shell_tb_energy.third_order,
         shell_tb4: shell_tb_energy.fourth_order,
+        shell_tb_one_center_local_residual: shell_tb_energy.one_center_local_residual,
         shell_tb_total: shell_tb_energy.total,
         spin: spin_energy,
         aes_charge_dipole: aes_energy.charge_dipole,
@@ -1866,10 +2300,16 @@ fn compute_xtbrestart_component_values(
         aes_quadrupole_quadrupole: aes_energy.quadrupole_quadrupole,
         aes_total: aes_energy.total(),
         exchange_mfx: 0.0,
+        exchange_mfx_same_center: 0.0,
+        exchange_mfx_offsite: 0.0,
         exchange_ofx: 0.0,
+        exchange_ofx_offdiagonal_pair: 0.0,
+        exchange_ofx_rotational_shell: 0.0,
+        exchange_same_center_onsite_handoff: 0.0,
         exchange_recovered_kfock_hadamard: 0.0,
         exchange_total: 0.0,
         exchange_total_without_recovered_kfock: 0.0,
+        exchange_kfock_source_ownership: "unavailable_no_overlap_matrix".to_string(),
         exchange_available: false,
         dynamic_dispersion_pair: 0.0,
         dynamic_dispersion_atm_nonscf: 0.0,
@@ -1926,11 +2366,20 @@ fn compute_xtbrestart_component_values(
             Some(charge_shell_charges.view()),
         )?;
         values.exchange_mfx = exchange_energy.mfx;
+        values.exchange_mfx_same_center = exchange_energy.mfx_same_center;
+        values.exchange_mfx_offsite = exchange_energy.mfx_offsite;
         values.exchange_ofx = exchange_energy.ofx;
+        values.exchange_ofx_offdiagonal_pair = exchange_energy.ofx_offdiagonal_pair;
+        values.exchange_ofx_rotational_shell = exchange_energy.ofx_rotational_shell;
+        values.exchange_same_center_onsite_handoff = exchange_energy.same_center_onsite_handoff;
         values.exchange_recovered_kfock_hadamard = exchange_energy.recovered_kfock_hadamard;
         values.exchange_total = exchange_energy.total;
         values.exchange_total_without_recovered_kfock =
             exchange_energy.total_without_recovered_kfock;
+        values.exchange_kfock_source_ownership = dense_exchange
+            .recovered_kfock_source_ownership()
+            .label()
+            .to_string();
         values.exchange_available = true;
     }
 
@@ -2074,6 +2523,161 @@ fn print_xtbrestart_dynamic_slot_source_audit(
     Ok(())
 }
 
+fn component_fock_or_zero(
+    component: &GxtbFixedDensityAoComponent,
+    ispin: usize,
+    nao: usize,
+) -> Array2<Real> {
+    component
+        .fock
+        .get(ispin)
+        .cloned()
+        .unwrap_or_else(|| Array2::zeros((nao, nao)))
+}
+
+fn sum_component_focks_for_spin(
+    components: &[&GxtbFixedDensityAoComponent],
+    ispin: usize,
+    nao: usize,
+) -> Array2<Real> {
+    let mut out = Array2::<Real>::zeros((nao, nao));
+    for component in components {
+        if let Some(matrix) = component.fock.get(ispin) {
+            out += matrix;
+        }
+    }
+    out
+}
+
+fn dynamic_matrix_terms_for_spin(
+    components: &GxtbFixedDensityElectronicComponentSet,
+    ispin: usize,
+    nao: usize,
+) -> (
+    Array2<Real>,
+    Array2<Real>,
+    Array2<Real>,
+    Array2<Real>,
+    Array2<Real>,
+) {
+    let shell = sum_component_focks_for_spin(
+        &[
+            &components.e1,
+            &components.e2,
+            &components.e3,
+            &components.e4,
+            &components.local_scalar_residual,
+        ],
+        ispin,
+        nao,
+    );
+    let aes = component_fock_or_zero(&components.eaes, ispin, nao);
+    let exchange = sum_component_focks_for_spin(
+        &[&components.emfx, &components.eofx, &components.ekfock],
+        ispin,
+        nao,
+    );
+    let spin = component_fock_or_zero(&components.espin, ispin, nao);
+    let dynamic = &(&shell + &aes) + &(&exchange + &spin);
+    (shell, aes, exchange, spin, dynamic)
+}
+
+fn print_xtbrestart_dynamic_matrix_source_split(
+    components: &GxtbFixedDensityElectronicComponentSet,
+    one_electron: &tblite::xtb::GxtbOneElectronHamiltonian,
+    assembled_hamiltonian: Option<&[Array2<Real>]>,
+) -> Result<()> {
+    let nspin = components.total_fock.len().max(
+        assembled_hamiltonian
+            .map(|focks| focks.len())
+            .unwrap_or(0)
+            .max(1),
+    );
+    let nao = one_electron.hamiltonian.nrows();
+    println!("xtbrestart_dynamic_matrix_split_schema=F_dynamic=F_shell+F_AES+F_exchange+F_spin");
+    println!("xtbrestart_dynamic_matrix_assembled_boundary=electronic_only_default_classical_hooks_gated_by_TB_GXTB_FIXED_DENSITY_INCLUDE_CLASSICAL_DYNAMIC");
+    println!("xtbrestart_dynamic_matrix_split_shell_schema=E1_eq89+E2_eq105+E3_eq136_138+E4_eq143_binary_shell+local_residual");
+    println!("xtbrestart_dynamic_matrix_split_exchange_schema=MFX_eq153+OFX_eq155_159+gated_KFOCK");
+    for ispin in 0..nspin {
+        let e1 = component_fock_or_zero(&components.e1, ispin, nao);
+        let e2 = component_fock_or_zero(&components.e2, ispin, nao);
+        let e3 = component_fock_or_zero(&components.e3, ispin, nao);
+        let e4 = component_fock_or_zero(&components.e4, ispin, nao);
+        let local = component_fock_or_zero(&components.local_scalar_residual, ispin, nao);
+        let mfx = component_fock_or_zero(&components.emfx, ispin, nao);
+        let ofx = component_fock_or_zero(&components.eofx, ispin, nao);
+        let kfock = component_fock_or_zero(&components.ekfock, ispin, nao);
+        let (shell, aes, exchange, spin, dynamic) =
+            dynamic_matrix_terms_for_spin(components, ispin, nao);
+
+        print_matrix_stats(
+            &format!("xtbrestart_dynamic_matrix_shell_e1_eq89_spin{ispin}"),
+            &e1,
+        );
+        print_matrix_stats(
+            &format!("xtbrestart_dynamic_matrix_shell_e2_eq105_spin{ispin}"),
+            &e2,
+        );
+        print_matrix_stats(
+            &format!("xtbrestart_dynamic_matrix_shell_e3_eq136_138_spin{ispin}"),
+            &e3,
+        );
+        print_matrix_stats(
+            &format!("xtbrestart_dynamic_matrix_shell_e4_eq143_spin{ispin}"),
+            &e4,
+        );
+        print_matrix_stats(
+            &format!("xtbrestart_dynamic_matrix_shell_local_residual_spin{ispin}"),
+            &local,
+        );
+        print_matrix_stats(
+            &format!("xtbrestart_dynamic_matrix_shell_total_spin{ispin}"),
+            &shell,
+        );
+        print_matrix_stats(
+            &format!("xtbrestart_dynamic_matrix_aes_total_spin{ispin}"),
+            &aes,
+        );
+        print_matrix_stats(
+            &format!("xtbrestart_dynamic_matrix_exchange_mfx_spin{ispin}"),
+            &mfx,
+        );
+        print_matrix_stats(
+            &format!("xtbrestart_dynamic_matrix_exchange_ofx_spin{ispin}"),
+            &ofx,
+        );
+        print_matrix_stats(
+            &format!("xtbrestart_dynamic_matrix_exchange_kfock_spin{ispin}"),
+            &kfock,
+        );
+        print_matrix_stats(
+            &format!("xtbrestart_dynamic_matrix_exchange_total_spin{ispin}"),
+            &exchange,
+        );
+        print_matrix_stats(
+            &format!("xtbrestart_dynamic_matrix_spin_total_spin{ispin}"),
+            &spin,
+        );
+        print_matrix_stats(
+            &format!("xtbrestart_dynamic_matrix_total_split_spin{ispin}"),
+            &dynamic,
+        );
+
+        if let Some(assembled) = assembled_hamiltonian.and_then(|focks| focks.get(ispin)) {
+            if assembled.dim() == (nao, nao) && one_electron.hamiltonian.dim() == (nao, nao) {
+                let assembled_dynamic = assembled - &one_electron.hamiltonian;
+                let delta = &dynamic - &assembled_dynamic;
+                let label = format!(
+                    "xtbrestart_dynamic_matrix_split_delta_vs_assembled_dynamic_spin{ispin}"
+                );
+                print_matrix_stats(&label, &delta);
+                print_matrix_delta_relative_stats(&label, &delta, &assembled_dynamic);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn print_optional_real(label: &str, value: Option<Real>) {
     match value {
         Some(value) => println!("{label}={value:.16e}"),
@@ -2109,6 +2713,10 @@ fn print_xtbrestart_component_energy(
     println!(
         "xtbrestart_component_shell_tb4_hartree={:.16e}",
         values.shell_tb4
+    );
+    println!(
+        "xtbrestart_component_shell_tb_one_center_local_residual_hartree={:.16e}",
+        values.shell_tb_one_center_local_residual
     );
     println!(
         "xtbrestart_component_shell_tb_total_hartree={:.16e}",
@@ -2148,12 +2756,36 @@ fn print_xtbrestart_component_energy(
             values.exchange_mfx
         );
         println!(
+            "xtbrestart_component_exchange_mfx_same_center_hartree={:.16e}",
+            values.exchange_mfx_same_center
+        );
+        println!(
+            "xtbrestart_component_exchange_mfx_offsite_hartree={:.16e}",
+            values.exchange_mfx_offsite
+        );
+        println!(
             "xtbrestart_component_exchange_ofx_hartree={:.16e}",
             values.exchange_ofx
         );
         println!(
+            "xtbrestart_component_exchange_ofx_offdiagonal_pair_hartree={:.16e}",
+            values.exchange_ofx_offdiagonal_pair
+        );
+        println!(
+            "xtbrestart_component_exchange_ofx_rotational_shell_hartree={:.16e}",
+            values.exchange_ofx_rotational_shell
+        );
+        println!(
+            "xtbrestart_component_exchange_same_center_onsite_handoff_hartree={:.16e}",
+            values.exchange_same_center_onsite_handoff
+        );
+        println!(
             "xtbrestart_component_exchange_recovered_kfock_hadamard_hartree={:.16e}",
             values.exchange_recovered_kfock_hadamard
+        );
+        println!(
+            "xtbrestart_component_exchange_kfock_source_ownership={}",
+            values.exchange_kfock_source_ownership
         );
         println!(
             "xtbrestart_component_exchange_total_hartree={:.16e}",
@@ -2189,8 +2821,16 @@ fn print_xtbrestart_component_energy(
             values.exchange_ofx
         );
         println!(
+            "xtbrestart_dynamic_slot1_scalar_same_center_onsite_handoff_hartree={:.16e}",
+            values.exchange_same_center_onsite_handoff
+        );
+        println!(
             "xtbrestart_dynamic_slot1_scalar_recovered_kfock_hadamard_hartree={:.16e}",
             values.exchange_recovered_kfock_hadamard
+        );
+        println!(
+            "xtbrestart_dynamic_slot1_kfock_source_ownership={}",
+            values.exchange_kfock_source_ownership
         );
         println!(
             "xtbrestart_dynamic_slot1_scalar_total_hartree={:.16e}",
@@ -2226,7 +2866,7 @@ fn print_fixed_density_binary_component_comparison(
     let reference = read_binary_component_reference(binary_log)?;
     println!("binary_component_log={}", binary_log.display());
     println!("binary_component_schema=xtb_gxtb_verbose_printed_subset");
-    println!("paper_component_schema=Eincr,Erep,ErevD4,EEHT,EACP,E1,E2,Espin,EAES,E3,E4,EMFX,EOFX,EKFOCK(recovered)");
+    println!("paper_component_schema=Eincr,Erep,ErevD4,EEHT,EACP,E1,E2,Espin,EAES,E3,E4,EMFX(same_center+offsite),EOFX(offdiagonal_pair+rotational_shell),EKFOCK(recovered_gated)");
     println!(
         "rust_component_paper_Eincr_hartree={:.16e}",
         classical_components.atomic_increment_energy
@@ -2268,16 +2908,44 @@ fn print_fixed_density_binary_component_comparison(
     println!("rust_component_paper_E3_hartree={:.16e}", values.shell_tb3);
     println!("rust_component_paper_E4_hartree={:.16e}", values.shell_tb4);
     println!(
+        "rust_component_shell_tb_one_center_local_residual_hartree={:.16e}",
+        values.shell_tb_one_center_local_residual
+    );
+    println!(
         "rust_component_paper_EMFX_hartree={:.16e}",
         values.exchange_mfx
+    );
+    println!(
+        "rust_component_paper_EMFX_same_center_hartree={:.16e}",
+        values.exchange_mfx_same_center
+    );
+    println!(
+        "rust_component_paper_EMFX_offsite_hartree={:.16e}",
+        values.exchange_mfx_offsite
     );
     println!(
         "rust_component_paper_EOFX_hartree={:.16e}",
         values.exchange_ofx
     );
     println!(
+        "rust_component_paper_EOFX_offdiagonal_pair_hartree={:.16e}",
+        values.exchange_ofx_offdiagonal_pair
+    );
+    println!(
+        "rust_component_paper_EOFX_rotational_shell_hartree={:.16e}",
+        values.exchange_ofx_rotational_shell
+    );
+    println!(
+        "rust_component_same_center_onsite_handoff_hartree={:.16e}",
+        values.exchange_same_center_onsite_handoff
+    );
+    println!(
         "rust_component_recovered_EKFOCK_hadamard_hartree={:.16e}",
         values.exchange_recovered_kfock_hadamard
+    );
+    println!(
+        "rust_component_recovered_EKFOCK_source_ownership={}",
+        values.exchange_kfock_source_ownership
     );
     println!(
         "rust_component_exchange_total_hartree={:.16e}",
@@ -2299,6 +2967,100 @@ fn print_fixed_density_binary_component_comparison(
     print_optional_reference("binary_component_dispersion_hartree", reference.dispersion);
     print_optional_reference("binary_component_electronic_hartree", reference.electronic);
     print_optional_reference("binary_component_total_hartree", reference.total);
+    print_optional_reference("binary_component_es1_hartree", reference.es1);
+    print_optional_reference("binary_component_es23_hartree", reference.es23);
+    print_optional_reference(
+        "binary_component_es_multipole_hartree",
+        reference.es_multipole,
+    );
+    print_optional_reference("binary_component_es_total_hartree", reference.es_total);
+    print_optional_reference(
+        "binary_component_exchange_mulliken_hartree",
+        reference.exchange_mulliken,
+    );
+    print_optional_reference(
+        "binary_component_spin_polarization_hartree",
+        reference.spin_polarization,
+    );
+
+    let rust_eht_acp = values.one_electron_eht + values.one_electron_acp;
+    println!(
+        "rust_component_paper_EEHT_EACP_hartree={:.16e}",
+        rust_eht_acp
+    );
+    if let (
+        Some(binary_electronic),
+        Some(es1),
+        Some(es23),
+        Some(es_multipole),
+        Some(exchange_mulliken),
+        Some(spin_polarization),
+    ) = (
+        reference.electronic,
+        reference.es1,
+        reference.es23,
+        reference.es_multipole,
+        reference.exchange_mulliken,
+        reference.spin_polarization,
+    ) {
+        let inferred_binary_eht_acp =
+            binary_electronic - (es1 + es23 + es_multipole + exchange_mulliken + spin_polarization);
+        println!(
+            "binary_component_inferred_EEHT_EACP_hartree={:.16e}",
+            inferred_binary_eht_acp
+        );
+        let delta = rust_eht_acp - inferred_binary_eht_acp;
+        println!(
+            "compare_component_eht_acp_vs_binary_inferred_delta_hartree={:.16e}",
+            delta
+        );
+        print_scalar_delta_relative_stats(
+            "compare_component_eht_acp_vs_binary_inferred_delta_hartree",
+            delta,
+            inferred_binary_eht_acp,
+        );
+    } else {
+        println!("binary_component_inferred_EEHT_EACP_hartree=nan");
+        println!("compare_component_eht_acp_vs_binary_inferred_delta_hartree=nan");
+    }
+
+    if let (Some(es1), Some(es23)) = (reference.es1, reference.es23) {
+        println!(
+            "compare_component_shell_tb_total_vs_binary_es1_es23_delta_hartree={:.16e}",
+            values.shell_tb_total - (es1 + es23)
+        );
+    } else {
+        println!("compare_component_shell_tb_total_vs_binary_es1_es23_delta_hartree=nan");
+    }
+    if let Some(es_multipole) = reference.es_multipole {
+        println!(
+            "compare_component_aes_total_vs_binary_es_multipole_delta_hartree={:.16e}",
+            values.aes_total - es_multipole
+        );
+    } else {
+        println!("compare_component_aes_total_vs_binary_es_multipole_delta_hartree=nan");
+    }
+    if let Some(exchange_mulliken) = reference.exchange_mulliken {
+        println!(
+            "compare_component_exchange_total_vs_binary_ex_mulliken_delta_hartree={:.16e}",
+            values.exchange_total - exchange_mulliken
+        );
+        println!(
+            "compare_component_mfx_ofx_without_kfock_vs_binary_ex_mulliken_delta_hartree={:.16e}",
+            values.exchange_total_without_recovered_kfock - exchange_mulliken
+        );
+    } else {
+        println!("compare_component_exchange_total_vs_binary_ex_mulliken_delta_hartree=nan");
+        println!("compare_component_mfx_ofx_without_kfock_vs_binary_ex_mulliken_delta_hartree=nan");
+    }
+    if let Some(spin_polarization) = reference.spin_polarization {
+        println!(
+            "compare_component_spin_vs_binary_espinpol_delta_hartree={:.16e}",
+            values.spin - spin_polarization
+        );
+    } else {
+        println!("compare_component_spin_vs_binary_espinpol_delta_hartree=nan");
+    }
 
     if let Some(binary_core) = reference.core_increment {
         println!(
@@ -2351,7 +3113,7 @@ fn print_fixed_density_binary_component_comparison(
         values.dynamic_repulsion_current_charge - values.dynamic_repulsion_prescf_eeqbc
     );
     println!(
-        "dynamic_scalar_numerical_boundary_note=slot0_dynamic_pair_is_not_the_public_summary_dispersion_scalar;slot1_reassembles_mfx_ofx_kfock;slot2_uses_post_mulliken_atom_charges"
+        "dynamic_scalar_numerical_boundary_note=slot0_dynamic_pair_is_not_the_public_summary_dispersion_scalar;slot1_reassembles_mfx_ofx_and_gated_kfock_with_explicit_source_ownership;slot2_uses_post_mulliken_atom_charges"
     );
 
     let rust_known_electronic = values.known_electronic_total();
@@ -2365,13 +3127,25 @@ fn print_fixed_density_binary_component_comparison(
         rust_known_electronic_without_kfock
     );
     if let Some(binary_electronic) = reference.electronic {
+        let known_delta = rust_known_electronic - binary_electronic;
+        let known_without_kfock_delta = rust_known_electronic_without_kfock - binary_electronic;
         println!(
             "compare_component_known_electronic_delta_hartree={:.16e}",
-            rust_known_electronic - binary_electronic
+            known_delta
+        );
+        print_scalar_delta_relative_stats(
+            "compare_component_known_electronic_delta_hartree",
+            known_delta,
+            binary_electronic,
         );
         println!(
             "compare_component_known_electronic_without_recovered_kfock_delta_hartree={:.16e}",
-            rust_known_electronic_without_kfock - binary_electronic
+            known_without_kfock_delta
+        );
+        print_scalar_delta_relative_stats(
+            "compare_component_known_electronic_without_recovered_kfock_delta_hartree",
+            known_without_kfock_delta,
+            binary_electronic,
         );
         println!(
             "compare_component_unassigned_electronic_residual_hartree={:.16e}",
@@ -2406,13 +3180,25 @@ fn print_fixed_density_binary_component_comparison(
     );
 
     if let Some(binary_total) = reference.total {
+        let total_no_repulsion_delta = rust_reconstructed_printed_total - binary_total;
+        let total_with_repulsion_delta = rust_reconstructed_with_repulsion - binary_total;
         println!(
             "compare_total_no_repulsion_delta_hartree={:.16e}",
-            rust_reconstructed_printed_total - binary_total
+            total_no_repulsion_delta
+        );
+        print_scalar_delta_relative_stats(
+            "compare_total_no_repulsion_delta_hartree",
+            total_no_repulsion_delta,
+            binary_total,
         );
         println!(
             "compare_total_with_repulsion_delta_hartree={:.16e}",
-            rust_reconstructed_with_repulsion - binary_total
+            total_with_repulsion_delta
+        );
+        print_scalar_delta_relative_stats(
+            "compare_total_with_repulsion_delta_hartree",
+            total_with_repulsion_delta,
+            binary_total,
         );
     } else {
         println!("compare_total_no_repulsion_delta_hartree=nan");
@@ -2420,7 +3206,7 @@ fn print_fixed_density_binary_component_comparison(
     }
 
     println!(
-        "compare_component_note=xtb_gxtb_binary_log_exposes_core_increment_dispersion_electronic_total_only; detailed Rust electronic pieces are compared against the binary electronic subtotal; KFOCK is reported with and without recovered scalar ownership"
+        "compare_component_note=xtb_gxtb_binary_log_exposes_core_increment_dispersion_electronic_total_only; detailed Rust electronic pieces are compared against the binary electronic subtotal; KFOCK is reported with explicit source ownership and with/without recovered scalar ownership"
     );
 
     Ok(())
@@ -2439,13 +3225,30 @@ fn read_binary_component_reference(path: &Path) -> Result<BinaryComponentReferen
     let mut reference = BinaryComponentReference::default();
     for line in text.lines() {
         let lower = line.to_ascii_lowercase();
-        if lower.contains("core increment energy") {
+        let trimmed = lower.trim_start();
+        if lower.contains("core increment energy") || trimmed.starts_with("atomic core increments")
+        {
             reference.core_increment = first_float_in_line(line);
-        } else if lower.contains("dispersion energy") {
+        } else if trimmed.starts_with("es1") {
+            reference.es1 = first_float_in_line(line);
+        } else if trimmed.starts_with("es2+3") {
+            reference.es23 = first_float_in_line(line);
+        } else if trimmed.starts_with("es multipole") {
+            reference.es_multipole = first_float_in_line(line);
+        } else if trimmed.starts_with("es total") {
+            reference.es_total = first_float_in_line(line);
+        } else if trimmed.starts_with("ex (mulliken)") {
+            reference.exchange_mulliken = first_float_in_line(line);
+        } else if trimmed.starts_with("espinpol") {
+            reference.spin_polarization = first_float_in_line(line);
+        } else if lower.contains("dispersion energy") || trimmed.starts_with("dispersion") {
             reference.dispersion = first_float_in_line(line);
-        } else if lower.contains("electronic energy") {
+        } else if lower.contains("electronic energy") || trimmed.starts_with("electronic") {
             reference.electronic = first_float_in_line(line);
-        } else if lower.contains("total energy") && !lower.contains("::") {
+        } else if (lower.contains("total energy") || trimmed.starts_with("total"))
+            && !lower.contains("::")
+            && !trimmed.starts_with("total wbo")
+        {
             if let Some(value) = first_float_in_line(line) {
                 reference.total = Some(value);
             }
@@ -2466,6 +3269,452 @@ fn first_float_in_line(line: &str) -> Option<Real> {
             cleaned.parse::<Real>().ok()
         })
         .next()
+}
+
+#[derive(Debug, Clone)]
+struct BinaryMoFockReference {
+    source: &'static str,
+    coefficients: Vec<Array2<Real>>,
+    eigenvalues: Vec<Vec<Real>>,
+}
+
+fn read_binary_molden_mo_reference(path: &Path, basis: &BasisSet) -> Result<BinaryMoFockReference> {
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("failed to read binary Molden file {}", path.display()))?;
+    let nao = basis.nao;
+    let binary_to_rust = gxtb_binary_to_rust_ao_order(basis);
+    validate_binary_to_rust_ao_order(&binary_to_rust, nao, "binary Molden AO")?;
+
+    let mut alpha_blocks: Vec<(Real, Vec<Real>)> = Vec::new();
+    let mut beta_blocks: Vec<(Real, Vec<Real>)> = Vec::new();
+    let mut current_energy: Option<Real> = None;
+    let mut current_spin = 0usize;
+    let mut current_coeff = vec![0.0; nao];
+    let mut in_mo = false;
+    let mut have_coeff = false;
+
+    let flush_block = |energy: &mut Option<Real>,
+                       spin: usize,
+                       coeff: &mut Vec<Real>,
+                       have_coeff: &mut bool,
+                       alpha: &mut Vec<(Real, Vec<Real>)>,
+                       beta: &mut Vec<(Real, Vec<Real>)>|
+     -> Result<()> {
+        if !*have_coeff && energy.is_none() {
+            return Ok(());
+        }
+        let Some(energy_value) = energy.take() else {
+            return Err(anyhow::anyhow!(
+                "Molden MO block in {} has coefficients but no Ene= line",
+                path.display()
+            ));
+        };
+        if coeff.len() != nao {
+            return Err(anyhow::anyhow!(
+                "Molden MO block in {} has {} coefficients, expected {nao}",
+                path.display(),
+                coeff.len()
+            ));
+        }
+        let rust_coeff = coeff.clone();
+        match spin {
+            0 => alpha.push((energy_value, rust_coeff)),
+            1 => beta.push((energy_value, rust_coeff)),
+            _ => {
+                return Err(anyhow::anyhow!(
+                    "Molden MO block in {} has unsupported spin index {spin}",
+                    path.display()
+                ))
+            }
+        }
+        coeff.fill(0.0);
+        *have_coeff = false;
+        Ok(())
+    };
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.eq_ignore_ascii_case("[MO]") {
+            in_mo = true;
+            continue;
+        }
+        if !in_mo || line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            break;
+        }
+        if line.starts_with("Sym=") || line.starts_with("Sym =") {
+            flush_block(
+                &mut current_energy,
+                current_spin,
+                &mut current_coeff,
+                &mut have_coeff,
+                &mut alpha_blocks,
+                &mut beta_blocks,
+            )?;
+            current_spin = 0;
+            continue;
+        }
+        if line.starts_with("Ene=") || line.starts_with("Ene =") {
+            let energy = floats_in_line(line)
+                .first()
+                .copied()
+                .ok_or_else(|| anyhow::anyhow!("failed to parse Molden Ene= line `{line}`"))?;
+            current_energy = Some(energy);
+            continue;
+        }
+        if line.starts_with("Spin=") || line.starts_with("Spin =") {
+            let lower = line.to_ascii_lowercase();
+            current_spin = if lower.contains("beta") { 1 } else { 0 };
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(index_token) = parts.next() else {
+            continue;
+        };
+        let Some(value_token) = parts.next() else {
+            continue;
+        };
+        if let Ok(binary_index_1) = index_token.parse::<usize>() {
+            if binary_index_1 == 0 || binary_index_1 > nao {
+                return Err(anyhow::anyhow!(
+                    "Molden coefficient AO index {binary_index_1} outside 1..={nao}"
+                ));
+            }
+            let value = value_token
+                .replace('D', "E")
+                .replace('d', "e")
+                .parse::<Real>()
+                .with_context(|| {
+                    format!("failed to parse Molden coefficient value `{value_token}`")
+                })?;
+            let rust_index = binary_to_rust[binary_index_1 - 1];
+            current_coeff[rust_index] = value;
+            have_coeff = true;
+        }
+    }
+    flush_block(
+        &mut current_energy,
+        current_spin,
+        &mut current_coeff,
+        &mut have_coeff,
+        &mut alpha_blocks,
+        &mut beta_blocks,
+    )?;
+
+    let mut coefficients = Vec::new();
+    let mut eigenvalues = Vec::new();
+    let mut push_channel = |blocks: Vec<(Real, Vec<Real>)>| -> Result<()> {
+        if blocks.is_empty() {
+            return Ok(());
+        }
+        if blocks.len() != nao {
+            return Err(anyhow::anyhow!(
+                "Molden file {} printed {} orbitals for a {}-AO basis; rerun xtb with a larger --molden threshold",
+                path.display(),
+                blocks.len(),
+                nao
+            ));
+        }
+        let mut coeff = Array2::<Real>::zeros((nao, nao));
+        let mut energies = Vec::with_capacity(nao);
+        for (imo, (energy, column)) in blocks.into_iter().enumerate() {
+            energies.push(energy);
+            for row in 0..nao {
+                coeff[[row, imo]] = column[row];
+            }
+        }
+        coefficients.push(coeff);
+        eigenvalues.push(energies);
+        Ok(())
+    };
+    push_channel(alpha_blocks)?;
+    push_channel(beta_blocks)?;
+
+    if coefficients.is_empty() {
+        return Err(anyhow::anyhow!(
+            "Molden file {} did not contain any [MO] coefficient blocks",
+            path.display()
+        ));
+    }
+
+    Ok(BinaryMoFockReference {
+        source: "released_binary_molden_coefficients_and_energies",
+        coefficients,
+        eigenvalues,
+    })
+}
+
+fn print_xtbrestart_binary_mo_fock_comparison(
+    binary_log: &Path,
+    binary_molden: Option<&Path>,
+    restart: &XtbRestart,
+    basis: &BasisSet,
+    hamiltonian: &[Array2<Real>],
+    one_electron: &tblite::xtb::GxtbOneElectronHamiltonian,
+    component_set: Option<&GxtbFixedDensityElectronicComponentSet>,
+) -> Result<()> {
+    let reference = if let Some(path) = binary_molden {
+        Some(read_binary_molden_mo_reference(path, basis)?)
+    } else if !restart.mo_coefficients.is_empty() {
+        Some(BinaryMoFockReference {
+            source: "released_gxtbrestart_coefficients_and_printed_binary_eigenvalues",
+            coefficients: restart.mo_coefficients.clone(),
+            eigenvalues: read_binary_mo_eigenvalues_hartree(binary_log)?,
+        })
+    } else {
+        None
+    };
+    let Some(reference) = reference else {
+        println!(
+            "xtbrestart_binary_mo_fock_comparison_skipped=no_common_mo_or_hamiltonian_channel"
+        );
+        return Ok(());
+    };
+
+    let nspin = reference.coefficients.len().min(hamiltonian.len());
+    if nspin == 0 {
+        println!(
+            "xtbrestart_binary_mo_fock_comparison_skipped=no_common_mo_or_hamiltonian_channel"
+        );
+        return Ok(());
+    }
+
+    let nao = reference.coefficients[0].nrows();
+    println!(
+        "xtbrestart_binary_mo_fock_reference=F_CepsCinv_from_{}",
+        reference.source
+    );
+    println!("xtbrestart_binary_h0_acp_matrix_reference=F_binary_from_CepsCinv_minus_rust_dynamic_minus_rust_H1_anisotropy");
+    println!("xtbrestart_binary_h0_acp_matrix_promotion_status=diagnostic_only_until_dynamic_matrix_parity_clean");
+    println!(
+        "xtbrestart_binary_mo_fock_channels_available={}",
+        reference.eigenvalues.len()
+    );
+    for ispin in 0..nspin {
+        let coeff = &reference.coefficients[ispin];
+        let fock = &hamiltonian[ispin];
+        if coeff.dim() != (nao, nao) || fock.dim() != (nao, nao) {
+            println!(
+                "xtbrestart_binary_mo_fock_spin{ispin}_skipped=coeff_shape_{:?}_fock_shape_{:?}_nao_{}",
+                coeff.dim(),
+                fock.dim(),
+                nao
+            );
+            continue;
+        }
+        let Some(energies) = reference.eigenvalues.get(ispin) else {
+            println!(
+                "xtbrestart_binary_mo_fock_spin{ispin}_skipped=missing_printed_eigenvalue_channel"
+            );
+            continue;
+        };
+        println!(
+            "xtbrestart_binary_mo_fock_spin{ispin}_eigenvalue_count={}",
+            energies.len()
+        );
+        if energies.len() != nao {
+            println!(
+                "xtbrestart_binary_mo_fock_spin{ispin}_skipped=eigenvalue_count_{}_does_not_match_nao_{}",
+                energies.len(),
+                nao
+            );
+            continue;
+        }
+
+        let binary_fock = binary_fock_from_mo_coefficients(coeff, energies)
+            .with_context(|| format!("failed to reconstruct binary MO Fock channel {ispin}"))?;
+        let delta = fock - &binary_fock;
+        print_matrix_stats(
+            &format!("xtbrestart_binary_mo_fock_spin{ispin}"),
+            &binary_fock,
+        );
+        let fock_delta_label =
+            format!("xtbrestart_assembled_ao_fock_delta_vs_binary_mo_spin{ispin}");
+        print_matrix_stats(&fock_delta_label, &delta);
+        print_matrix_delta_relative_stats(&fock_delta_label, &delta, &binary_fock);
+
+        if let Some(components) = component_set {
+            if one_electron.hamiltonian.dim() == (nao, nao) {
+                let (shell, aes, exchange, spin, dynamic) =
+                    dynamic_matrix_terms_for_spin(components, ispin, nao);
+                let binary_inferred_dynamic = &binary_fock - &one_electron.hamiltonian;
+                let dynamic_delta = &dynamic - &binary_inferred_dynamic;
+                let dynamic_label =
+                    format!("xtbrestart_dynamic_matrix_split_delta_vs_binary_dynamic_spin{ispin}");
+                print_matrix_stats(&dynamic_label, &dynamic_delta);
+                print_matrix_delta_relative_stats(
+                    &dynamic_label,
+                    &dynamic_delta,
+                    &binary_inferred_dynamic,
+                );
+
+                let residual_after_shell = &binary_inferred_dynamic - &shell;
+                print_matrix_stats(
+                    &format!("xtbrestart_binary_dynamic_residual_after_shell_spin{ispin}"),
+                    &residual_after_shell,
+                );
+                print_matrix_delta_relative_stats(
+                    &format!("xtbrestart_binary_dynamic_residual_after_shell_spin{ispin}"),
+                    &residual_after_shell,
+                    &binary_inferred_dynamic,
+                );
+                let residual_after_shell_aes = &residual_after_shell - &aes;
+                print_matrix_stats(
+                    &format!("xtbrestart_binary_dynamic_residual_after_shell_aes_spin{ispin}"),
+                    &residual_after_shell_aes,
+                );
+                print_matrix_delta_relative_stats(
+                    &format!("xtbrestart_binary_dynamic_residual_after_shell_aes_spin{ispin}"),
+                    &residual_after_shell_aes,
+                    &binary_inferred_dynamic,
+                );
+                let residual_after_shell_aes_exchange = &residual_after_shell_aes - &exchange;
+                print_matrix_stats(
+                    &format!(
+                        "xtbrestart_binary_dynamic_residual_after_shell_aes_exchange_spin{ispin}"
+                    ),
+                    &residual_after_shell_aes_exchange,
+                );
+                print_matrix_delta_relative_stats(
+                    &format!(
+                        "xtbrestart_binary_dynamic_residual_after_shell_aes_exchange_spin{ispin}"
+                    ),
+                    &residual_after_shell_aes_exchange,
+                    &binary_inferred_dynamic,
+                );
+                let residual_after_all_dynamic = &residual_after_shell_aes_exchange - &spin;
+                print_matrix_stats(
+                    &format!("xtbrestart_binary_dynamic_residual_after_all_split_spin{ispin}"),
+                    &residual_after_all_dynamic,
+                );
+                print_matrix_delta_relative_stats(
+                    &format!("xtbrestart_binary_dynamic_residual_after_all_split_spin{ispin}"),
+                    &residual_after_all_dynamic,
+                    &binary_inferred_dynamic,
+                );
+            }
+        }
+
+        if one_electron.hamiltonian.dim() == (nao, nao)
+            && one_electron.h_eht.dim() == (nao, nao)
+            && one_electron.h_acp.dim() == (nao, nao)
+            && one_electron.h_h1_anisotropy.dim() == (nao, nao)
+        {
+            let rust_one_electron_total = &one_electron.hamiltonian;
+            let rust_h0_acp = &one_electron.h_eht + &one_electron.h_acp;
+            let rust_dynamic_given_current_components = fock - rust_one_electron_total;
+            let binary_inferred_one_electron =
+                &binary_fock - &rust_dynamic_given_current_components;
+            let binary_inferred_h0_acp =
+                &binary_inferred_one_electron - &one_electron.h_h1_anisotropy;
+            let one_electron_delta = rust_one_electron_total - &binary_inferred_one_electron;
+            let h0_acp_delta = &rust_h0_acp - &binary_inferred_h0_acp;
+            print_matrix_stats(
+                &format!("xtbrestart_binary_inferred_one_electron_spin{ispin}_given_rust_dynamic"),
+                &binary_inferred_one_electron,
+            );
+            print_matrix_stats(
+                &format!("xtbrestart_rust_one_electron_delta_vs_binary_inferred_spin{ispin}"),
+                &one_electron_delta,
+            );
+            print_matrix_delta_relative_stats(
+                &format!("xtbrestart_rust_one_electron_delta_vs_binary_inferred_spin{ispin}"),
+                &one_electron_delta,
+                &binary_inferred_one_electron,
+            );
+            print_matrix_stats(
+                &format!("xtbrestart_binary_inferred_h0_acp_spin{ispin}_given_rust_dynamic_h1"),
+                &binary_inferred_h0_acp,
+            );
+            print_matrix_stats(
+                &format!("xtbrestart_rust_h0_acp_delta_vs_binary_inferred_spin{ispin}"),
+                &h0_acp_delta,
+            );
+            print_matrix_delta_relative_stats(
+                &format!("xtbrestart_rust_h0_acp_delta_vs_binary_inferred_spin{ispin}"),
+                &h0_acp_delta,
+                &binary_inferred_h0_acp,
+            );
+        } else {
+            println!(
+                "xtbrestart_binary_h0_acp_spin{ispin}_skipped=one_electron_shape_{:?}_eht_{:?}_acp_{:?}_h1_{:?}_nao_{}",
+                one_electron.hamiltonian.dim(),
+                one_electron.h_eht.dim(),
+                one_electron.h_acp.dim(),
+                one_electron.h_h1_anisotropy.dim(),
+                nao
+            );
+        }
+    }
+
+    Ok(())
+}
+
+fn read_binary_mo_eigenvalues_hartree(path: &Path) -> Result<Vec<Vec<Real>>> {
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("failed to read binary eigenvalue log {}", path.display()))?;
+    let mut channels = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("eps") {
+            let energies = floats_in_line(line)
+                .into_iter()
+                .map(|energy_ev| energy_ev / AUTO_EV)
+                .collect::<Vec<_>>();
+            channels.push(energies);
+        }
+    }
+    Ok(channels)
+}
+
+fn binary_fock_from_mo_coefficients(
+    coefficients: &Array2<Real>,
+    orbital_energies: &[Real],
+) -> Result<Array2<Real>> {
+    let (nrow, ncol) = coefficients.dim();
+    if nrow != ncol {
+        return Err(anyhow::anyhow!(
+            "MO coefficient matrix is not square: shape {nrow}x{ncol}"
+        ));
+    }
+    if orbital_energies.len() != nrow {
+        return Err(anyhow::anyhow!(
+            "MO eigenvalue count {} does not match coefficient dimension {nrow}",
+            orbital_energies.len()
+        ));
+    }
+
+    let c = DMatrix::<Real>::from_fn(nrow, ncol, |row, col| coefficients[[row, col]]);
+    let c_inv = c
+        .try_inverse()
+        .ok_or_else(|| anyhow::anyhow!("released gxtbrestart MO coefficient matrix is singular"))?;
+    let eps = DMatrix::<Real>::from_diagonal(&nalgebra::DVector::from_iterator(
+        nrow,
+        orbital_energies.iter().copied(),
+    ));
+    let fock = c_inv.transpose() * eps * c_inv;
+    let mut out = Array2::<Real>::zeros((nrow, ncol));
+    for row in 0..nrow {
+        for col in 0..ncol {
+            out[[row, col]] = fock[(row, col)];
+        }
+    }
+    Ok(out)
+}
+
+fn floats_in_line(line: &str) -> Vec<Real> {
+    line.split(|ch: char| ch.is_whitespace() || ch == '=' || ch == ':' || ch == '|')
+        .filter_map(|token| {
+            let cleaned = token
+                .trim_matches(|ch: char| {
+                    ch == ',' || ch == ';' || ch == '(' || ch == ')' || ch == '[' || ch == ']'
+                })
+                .replace('D', "E")
+                .replace('d', "e");
+            cleaned.parse::<Real>().ok()
+        })
+        .collect()
 }
 
 fn print_xtbrestart_fixed_point_residual(
@@ -2814,14 +4063,16 @@ fn print_vector_stats(label: &str, values: impl IntoIterator<Item = Real>) {
     );
 }
 
-fn print_matrix_stats(label: &str, matrix: &Array2<Real>) {
-    let (nrow, ncol) = matrix.dim();
-    let frobenius = matrix
+fn matrix_frobenius_norm(matrix: &Array2<Real>) -> Real {
+    matrix
         .iter()
         .map(|value| value * value)
         .sum::<Real>()
-        .sqrt();
-    let max_abs = matrix.iter().fold(
+        .sqrt()
+}
+
+fn matrix_max_abs_norm(matrix: &Array2<Real>) -> Real {
+    matrix.iter().fold(
         0.0,
         |acc, value| {
             if value.abs() > acc {
@@ -2830,7 +4081,18 @@ fn print_matrix_stats(label: &str, matrix: &Array2<Real>) {
                 acc
             }
         },
-    );
+    )
+}
+
+fn safe_relative_norm(numerator: Real, denominator: Real) -> Real {
+    const FLOOR: Real = 1.0e-30;
+    numerator / denominator.abs().max(FLOOR)
+}
+
+fn print_matrix_stats(label: &str, matrix: &Array2<Real>) {
+    let (nrow, ncol) = matrix.dim();
+    let frobenius = matrix_frobenius_norm(matrix);
+    let max_abs = matrix_max_abs_norm(matrix);
     let trace = if nrow == ncol {
         (0..nrow).map(|idx| matrix[[idx, idx]]).sum::<Real>()
     } else {
@@ -2852,9 +4114,47 @@ fn print_matrix_stats(label: &str, matrix: &Array2<Real>) {
     }
 }
 
+fn print_matrix_delta_relative_stats(label: &str, delta: &Array2<Real>, reference: &Array2<Real>) {
+    if delta.dim() != reference.dim() {
+        println!(
+            "matrix_{label}_relative_frobenius_skipped=delta_shape_{:?}_reference_shape_{:?}",
+            delta.dim(),
+            reference.dim()
+        );
+        return;
+    }
+    let delta_frobenius = matrix_frobenius_norm(delta);
+    let reference_frobenius = matrix_frobenius_norm(reference);
+    let delta_max_abs = matrix_max_abs_norm(delta);
+    let reference_max_abs = matrix_max_abs_norm(reference);
+    println!(
+        "matrix_{label}_reference_frobenius={:.16e}",
+        reference_frobenius
+    );
+    println!(
+        "matrix_{label}_relative_frobenius={:.16e}",
+        safe_relative_norm(delta_frobenius, reference_frobenius)
+    );
+    println!(
+        "matrix_{label}_reference_max_abs={:.16e}",
+        reference_max_abs
+    );
+    println!(
+        "matrix_{label}_relative_max_abs={:.16e}",
+        safe_relative_norm(delta_max_abs, reference_max_abs)
+    );
+}
+
+fn print_scalar_delta_relative_stats(label: &str, delta: Real, reference: Real) {
+    println!(
+        "{label}_relative={:.16e}",
+        safe_relative_norm(delta.abs(), reference)
+    );
+}
+
 fn print_usage(program: &str) {
     eprintln!(
-        "usage: {program} <geometry.xyz> [charge] [unpaired] [--trace-scf] [--trace-components] [--trace-matrices] [--trace-one-electron-matrices] [--trace-one-electron-response] [--trace-pbc-acp-variants] [--trace-shell-tb-potentials] [--trace-exchange] [--trace-kfock-audit] [--trace-xtbrestart-fixed-point] [--trace-spin] [--strict-coulomb-boundary] [--start-from-xtbrestart] [--prescf-only] [--fixed-density-only] [--xtbrestart <path>] [--binary-log <path>]"
+        "usage: {program} <geometry.xyz> [charge] [unpaired] [--trace-scf] [--trace-components] [--trace-matrices] [--trace-one-electron-matrices] [--trace-one-electron-response] [--trace-pbc-acp-variants] [--trace-shell-tb-potentials] [--trace-exchange] [--trace-kfock-audit] [--trace-xtbrestart-fixed-point] [--trace-spin] [--strict-coulomb-boundary] [--start-from-xtbrestart] [--prescf-only] [--fixed-density-only] [--xtbrestart <path>] [--binary-log <path>] [--binary-molden <path>]"
     );
 }
 
@@ -2862,6 +4162,112 @@ fn print_usage(program: &str) {
 mod tests {
     use super::*;
     use tblite::wavefunction::mulliken::get_mulliken_shell_charges;
+
+    #[test]
+    fn binary_mo_fock_reconstruction_uses_c_inverse_eigenvalue_form() {
+        let coeff = Array2::from_shape_vec((2, 2), vec![1.0, 0.0, 0.0, 1.0]).unwrap();
+        let fock = binary_fock_from_mo_coefficients(&coeff, &[-0.5, 0.25]).unwrap();
+        assert!((fock[[0, 0]] + 0.5).abs() < 1.0e-12);
+        assert!((fock[[1, 1]] - 0.25).abs() < 1.0e-12);
+        assert!(fock[[0, 1]].abs() < 1.0e-12);
+        assert!(fock[[1, 0]].abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn relative_matrix_norm_uses_frobenius_reference_floor() {
+        let reference = Array2::from_shape_vec((2, 2), vec![3.0, 4.0, 0.0, 0.0]).unwrap();
+        let delta = Array2::from_shape_vec((2, 2), vec![0.0, 0.3, 0.4, 0.0]).unwrap();
+
+        let relative = safe_relative_norm(
+            matrix_frobenius_norm(&delta),
+            matrix_frobenius_norm(&reference),
+        );
+        assert!((relative - 0.1).abs() < 1.0e-14);
+
+        let zero_reference = Array2::<Real>::zeros((2, 2));
+        let floor_relative = safe_relative_norm(
+            matrix_frobenius_norm(&delta),
+            matrix_frobenius_norm(&zero_reference),
+        );
+        assert!(floor_relative.is_finite());
+        assert!(floor_relative > 1.0e20);
+    }
+
+    #[test]
+    fn binary_eps_line_parser_keeps_fortran_exponents() {
+        let values = floats_in_line(" eps  :      -34.8169   -13.8464    1.25D+00");
+        assert_eq!(values.len(), 3);
+        assert!((values[0] + 34.8169).abs() < 1.0e-12);
+        assert!((values[1] + 13.8464).abs() < 1.0e-12);
+        assert!((values[2] - 1.25).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn binary_molden_parser_provides_full_matrix_reference_in_rust_ao_order() -> Result<()> {
+        use mctc::io::Element;
+        use nalgebra::Point3;
+
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.0, 0.0, 1.8),
+                Point3::new(1.7, 0.0, -0.5),
+            ],
+        )?;
+        let basis = BasisSet::new_gfn2(&structure)?;
+        let binary_to_rust = gxtb_binary_to_rust_ao_order(&basis);
+        let nao = basis.nao;
+        let mut content = String::from("[Molden Format]\n[MO]\n");
+        let mut energies = Vec::with_capacity(nao);
+        for imo in 0..nao {
+            let energy = -0.5 + 0.125 * imo as Real;
+            energies.push(energy);
+            content.push_str(&format!("Sym= A{}\n", imo + 1));
+            content.push_str(&format!("Ene= {:.16e}\n", energy));
+            content.push_str("Spin= Alpha\n");
+            for iao in 0..nao {
+                let value = if iao == imo { 1.0 } else { 0.0 };
+                content.push_str(&format!("{:5} {:.16e}\n", iao + 1, value));
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "tblite_gxtb_molden_parser_{}_{}.molden",
+            std::process::id(),
+            nao
+        ));
+        fs::write(&path, content)?;
+        let reference = read_binary_molden_mo_reference(&path, &basis)?;
+        fs::remove_file(&path).ok();
+
+        assert_eq!(
+            reference.source,
+            "released_binary_molden_coefficients_and_energies"
+        );
+        assert_eq!(reference.coefficients.len(), 1);
+        assert_eq!(reference.eigenvalues[0], energies);
+        assert_eq!(reference.coefficients[0].dim(), (nao, nao));
+        for binary_row in 0..nao {
+            let rust_row = binary_to_rust[binary_row];
+            assert!(
+                (reference.coefficients[0][[rust_row, binary_row]] - 1.0).abs() < 1.0e-14,
+                "binary AO row {binary_row} was not moved to Rust row {rust_row}"
+            );
+        }
+
+        let fock = binary_fock_from_mo_coefficients(
+            &reference.coefficients[0],
+            &reference.eigenvalues[0],
+        )?;
+        for (imo, energy) in energies.iter().copied().enumerate() {
+            let rust_row = binary_to_rust[imo];
+            assert!(
+                (fock[[rust_row, rust_row]] - energy).abs() < 1.0e-12,
+                "MO-derived Fock diagonal at Rust row {rust_row} did not retain energy {energy}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn fixed_density_known_electronic_total_includes_eaes() {
@@ -2875,6 +4281,7 @@ mod tests {
             shell_tb2: 0.3,
             shell_tb3: 0.4,
             shell_tb4: 0.5,
+            shell_tb_one_center_local_residual: 0.0,
             shell_tb_total: 1.5,
             spin: -0.2,
             aes_charge_dipole: 0.01,
@@ -2884,10 +4291,16 @@ mod tests {
             aes_quadrupole_quadrupole: 0.05,
             aes_total: 0.15,
             exchange_mfx: 0.6,
+            exchange_mfx_same_center: 0.2,
+            exchange_mfx_offsite: 0.4,
             exchange_ofx: 0.7,
+            exchange_ofx_offdiagonal_pair: 0.3,
+            exchange_ofx_rotational_shell: 0.4,
+            exchange_same_center_onsite_handoff: 0.9,
             exchange_recovered_kfock_hadamard: 0.0,
             exchange_total: 1.3,
             exchange_total_without_recovered_kfock: 1.3,
+            exchange_kfock_source_ownership: "gated_eq156_dual_density_diagnostic".to_string(),
             exchange_available: true,
             dynamic_dispersion_pair: 0.0,
             dynamic_dispersion_atm_nonscf: 0.0,
@@ -2920,6 +4333,57 @@ mod tests {
         out.extend_from_slice(payload);
         out.extend_from_slice(&len.to_le_bytes());
         out
+    }
+
+    #[test]
+    fn gxtbrestart_binary_p_shell_reorder_maps_px_py_pz_into_rust_layout() -> Result<()> {
+        let binary_to_rust = vec![0usize, 3, 1, 2, 4];
+        let mut binary = Array2::<Real>::zeros((5, 5));
+        for i in 0..5 {
+            for j in 0..5 {
+                binary[[i, j]] = 10.0 * i as Real + j as Real;
+            }
+        }
+        let rust = reorder_square_binary_ao_to_rust(
+            &binary,
+            &binary_to_rust,
+            "test binary-to-rust AO order",
+        )?;
+        assert_eq!(rust[[3, 0]], binary[[1, 0]]);
+        assert_eq!(rust[[1, 4]], binary[[2, 4]]);
+        assert_eq!(rust[[2, 3]], binary[[3, 1]]);
+
+        let coeff = reorder_coeff_rows_binary_ao_to_rust(
+            &binary,
+            &binary_to_rust,
+            "test binary-to-rust coefficient order",
+        )?;
+        assert_eq!(coeff[[3, 2]], binary[[1, 2]]);
+        assert_eq!(coeff[[1, 2]], binary[[2, 2]]);
+        assert_eq!(coeff[[2, 2]], binary[[3, 2]]);
+        Ok(())
+    }
+
+    #[test]
+    fn gxtbrestart_reader_decodes_upper_packed_density_channels() -> Result<()> {
+        let density = decode_upper_packed_density_record(&[1.0, 0.2, 2.0, 0.3, 0.4, 3.0], 3)?;
+        assert_eq!(density.len(), 1);
+        assert_eq!(density[0].dim(), (3, 3));
+        assert_eq!(density[0][[0, 0]], 1.0);
+        assert_eq!(density[0][[0, 1]], 0.2);
+        assert_eq!(density[0][[1, 0]], 0.2);
+        assert_eq!(density[0][[1, 1]], 2.0);
+        assert_eq!(density[0][[0, 2]], 0.3);
+        assert_eq!(density[0][[1, 2]], 0.4);
+        assert_eq!(density[0][[2, 2]], 3.0);
+
+        let density = decode_upper_packed_density_record(&[1.0, 0.2, 2.0, 9.0, 8.0, 7.0], 2)?;
+        assert_eq!(density.len(), 2);
+        assert_eq!(density[0][[0, 1]], 0.2);
+        assert_eq!(density[1][[0, 0]], 9.0);
+        assert_eq!(density[1][[0, 1]], 8.0);
+        assert_eq!(density[1][[1, 1]], 7.0);
+        Ok(())
     }
 
     #[test]
@@ -3020,8 +4484,13 @@ mod tests {
         wfn.initialize_occupation(structure.nelectrons(), 2);
         initialize_reference_occupations_for_probe(&mut wfn, &calc, &structure);
         let adapted_density = adapt_restart_density_to_wavefunction_spin(&restart, &wfn)?;
-        let restart_wfn =
-            build_restart_wavefunction_for_component_eval(&restart, &wfn, &adapted_density)?;
+        let restart_wfn = build_restart_wavefunction_for_component_eval(
+            &restart,
+            &wfn,
+            &adapted_density,
+            &calc.basis,
+            None,
+        )?;
         assert!(
             restart_wfn
                 .dpat

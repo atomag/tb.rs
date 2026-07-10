@@ -96,6 +96,24 @@ fn matrix_max_abs(matrix: &Array2<Real>) -> Real {
     matrix.iter().map(|value| value.abs()).fold(0.0, Real::max)
 }
 
+fn matrix_frobenius(matrix: &Array2<Real>) -> Real {
+    matrix
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>()
+        .sqrt()
+}
+
+fn matrix_relative_frobenius_delta(actual: &Array2<Real>, expected: &Array2<Real>) -> Real {
+    assert_eq!(
+        actual.dim(),
+        expected.dim(),
+        "relative Frobenius dimensions"
+    );
+    let delta = actual - expected;
+    matrix_frobenius(&delta) / matrix_frobenius(expected).abs().max(1.0e-30)
+}
+
 fn load_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> T {
     let payload = fs::read_to_string(path).unwrap();
     serde_json::from_str(&payload).unwrap()
@@ -524,6 +542,53 @@ fn gxtb_water_acp_matrix_matches_binary_get_acp_fixture() {
         &expected_one_electron,
         3.0e-12,
         "g-xTB binary component-gated H_EHT + H_H1_aniso + H_ACP",
+    );
+}
+
+#[test]
+fn gxtb_water_h0_eht_and_acp_binary_fixture_relative_norms_are_matrix_clean() {
+    let _env_lock = gxtb_one_electron_env_lock();
+    let _h0_mode = EnvVarGuard::set("TB_GXTB_H0_SHPOLY_MODE", "binary_recovered");
+
+    let h0_fixture: GxtbH0MatrixFixture = load_json(&water_fixture_root().join("h0_matrix.json"));
+    let acp_fixture: GxtbAcpMatrixFixture =
+        load_json(&water_fixture_root().join("acp_matrix.json"));
+    let (structure, model, state, basis, integrals) =
+        legacy_embedded_eeqbc_water_prescf_model_state_basis_and_integrals();
+    let table = source_gxtb_qvszp_table();
+    let acp_basis = model
+        .qvszp_descriptor_basis_set_from_pre_scf_state(&structure, &table, &state)
+        .expect("lower q-vSZP descriptor basis for ACP");
+
+    let one_electron = model
+        .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
+            &structure, &basis, integrals, &acp_basis, &state,
+        )
+        .expect("assemble g-xTB one-electron matrix");
+
+    let binary_final_h0 = matrix_from_rows(
+        &h0_fixture.hamiltonian,
+        h0_fixture.nao,
+        "binary g-xTB final H0 after get_hamiltonian",
+    );
+    let binary_preexisting_base = matrix_from_rows(
+        &h0_fixture.preexisting_base_hamiltonian,
+        h0_fixture.nao,
+        "binary preexisting H0 accumulator",
+    );
+    let binary_eht = &binary_final_h0 - &binary_preexisting_base;
+    let binary_acp = matrix_from_rows(&acp_fixture.h_acp, acp_fixture.nao, "binary g-xTB H_ACP");
+
+    let eht_rel = matrix_relative_frobenius_delta(&one_electron.h_eht, &binary_eht);
+    let acp_rel = matrix_relative_frobenius_delta(&one_electron.h_acp, &binary_acp);
+
+    assert!(
+        eht_rel < 1.0e-11,
+        "H0/EHT SI Eq.64 binary fixture relative Frobenius delta too large: {eht_rel:.3e}"
+    );
+    assert!(
+        acp_rel < 1.0e-11,
+        "ACP SI Eq.75/78/80 binary fixture relative Frobenius delta too large: {acp_rel:.3e}"
     );
 }
 

@@ -1849,6 +1849,10 @@ mod tests {
     fn post_trace_breakdown_uses_direct_scalars_and_accepted_source_state() {
         let _env_guard = crate::scf::test_env::gxtb_env_guard();
         std::env::remove_var(crate::scf::coulomb_boundary::strict_gxtb_coulomb_boundary_env());
+        std::env::set_var(
+            crate::scf::coulomb_boundary::legacy_gxtb_coulomb_fallback_env(),
+            "1",
+        );
 
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
