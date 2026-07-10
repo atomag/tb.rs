@@ -80,13 +80,14 @@ pub(crate) fn build_fock_matrix_into(
 /// applies the same correction to every live spin Fock block and ignores any
 /// magnetization channel in `ScfPotentialScratch`.
 ///
-/// The live replay remains diagnostic-gated until exact numeric `VS`, `VD`,
-/// and `VQ` buffer parity is proven.  Set
-/// `TB_GXTB_AES_ADDANISOTROPICH1_SCALE=1` to enable the recovered call-site
-/// replay during binary-origin scans.
+/// The live replay is default-on because the `setvsdq_` source and the
+/// three-loop AO half-sum insertion have binary parity.  Set
+/// `TB_GXTB_AES_ADDANISOTROPICH1_SCALE=0` to disable the replay for diagnostic
+/// ablation, or to any other finite value for binary-origin scale scans.
 pub(crate) fn apply_gxtb_aes_addanisotropich1_call_sites(
     focks: &mut [Array2<f64>],
     potential: &ScfPotentialScratch,
+    structure: &Structure,
     basis: &BasisSet,
     integrals: &HamiltonianIntegrals,
 ) -> Result<usize> {
@@ -119,8 +120,8 @@ pub(crate) fn apply_gxtb_aes_addanisotropich1_call_sites(
     let quadrupole = Array2::from_shape_fn((nat, 6), |(iat, component)| {
         potential.vqp[[component, iat, 0]]
     });
-    let dipole = integrals.materialize_dipole_dense(nao);
-    let quadrupole_integrals = integrals.materialize_quadrupole_dense(nao);
+    let (dipole, quadrupole_integrals) =
+        integrals.materialize_global_origin_multipoles_dense(basis, structure)?;
 
     let mut correction = Array2::zeros((nao, nao));
     apply_gxtb_addanisotropich1_matrix(
@@ -155,11 +156,19 @@ pub(crate) fn apply_gxtb_aes_addanisotropich1_call_sites(
     Ok(call_sites.len())
 }
 
-fn gxtb_aes_addanisotropich1_scale_from_env() -> f64 {
-    std::env::var(TB_GXTB_AES_ADDANISOTROPICH1_SCALE)
-        .ok()
+pub(crate) fn gxtb_aes_addanisotropich1_scale_from_env() -> f64 {
+    gxtb_aes_addanisotropich1_scale_from_value(
+        std::env::var(TB_GXTB_AES_ADDANISOTROPICH1_SCALE)
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn gxtb_aes_addanisotropich1_scale_from_value(value: Option<&str>) -> f64 {
+    value
         .and_then(|value| value.parse::<f64>().ok())
-        .unwrap_or(0.0)
+        .filter(|value| value.is_finite())
+        .unwrap_or(1.0)
 }
 
 /// Apply Coulomb potential from atomic charges
@@ -1634,28 +1643,23 @@ mod tests {
     };
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;
-    use ndarray::{s, Array2, Array3};
+    use ndarray::{arr2, s, Array2, Array3};
     use std::path::PathBuf;
 
     #[test]
-    fn gxtb_aes_addanisotropich1_callsite_replays_same_charge_source_into_spin_blocks() {
-        struct RestoreAesReplayScale(Option<std::ffi::OsString>);
-        impl Drop for RestoreAesReplayScale {
-            fn drop(&mut self) {
-                match &self.0 {
-                    Some(value) => {
-                        std::env::set_var(TB_GXTB_AES_ADDANISOTROPICH1_SCALE, value);
-                    }
-                    None => {
-                        std::env::remove_var(TB_GXTB_AES_ADDANISOTROPICH1_SCALE);
-                    }
-                }
-            }
-        }
+    fn gxtb_aes_addanisotropich1_scale_parser_defaults_to_binary_replay() {
+        assert_eq!(gxtb_aes_addanisotropich1_scale_from_value(None), 1.0);
+        assert_eq!(gxtb_aes_addanisotropich1_scale_from_value(Some("")), 1.0);
+        assert_eq!(gxtb_aes_addanisotropich1_scale_from_value(Some("nan")), 1.0);
+        assert_eq!(gxtb_aes_addanisotropich1_scale_from_value(Some("0")), 0.0);
+        assert_eq!(
+            gxtb_aes_addanisotropich1_scale_from_value(Some("0.25")),
+            0.25
+        );
+    }
 
-        let _restore = RestoreAesReplayScale(std::env::var_os(TB_GXTB_AES_ADDANISOTROPICH1_SCALE));
-        std::env::set_var(TB_GXTB_AES_ADDANISOTROPICH1_SCALE, "1");
-
+    #[test]
+    fn gxtb_aes_addanisotropich1_callsite_replays_same_charge_source_into_spin_blocks_by_default() {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Helium],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
@@ -1697,9 +1701,10 @@ mod tests {
             Array2::from_elem((nao, nao), -0.25),
         ];
         let before = focks.clone();
-        let applied =
-            apply_gxtb_aes_addanisotropich1_call_sites(&mut focks, &potential, &basis, &integrals)
-                .unwrap();
+        let applied = apply_gxtb_aes_addanisotropich1_call_sites(
+            &mut focks, &potential, &structure, &basis, &integrals,
+        )
+        .unwrap();
         assert_eq!(applied, 2, "open-shell binary replay has two call sites");
 
         let scalar = potential.vat.column(0);
@@ -1709,8 +1714,9 @@ mod tests {
         let quadrupole = Array2::from_shape_fn((structure.natoms, 6), |(iat, component)| {
             potential.vqp[[component, iat, 0]]
         });
-        let dipole = integrals.materialize_dipole_dense(nao);
-        let quadrupole_integrals = integrals.materialize_quadrupole_dense(nao);
+        let (dipole, quadrupole_integrals) = integrals
+            .materialize_global_origin_multipoles_dense(&basis, &structure)
+            .unwrap();
         let mut expected_correction = Array2::zeros((nao, nao));
         apply_gxtb_addanisotropich1_matrix(
             &mut expected_correction,
@@ -3039,6 +3045,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn final_fock_spin_exposure_uses_charge_plus_minus_magnet_without_half_scaling() {
+        let charge0 = arr2(&[[1.0, 2.0], [3.0, 4.0]]);
+        let magnet0 = arr2(&[[0.25, -0.5], [0.75, -1.0]]);
+        let mut charge = charge0.clone();
+        let mut magnet = magnet0.clone();
+
+        charge_magnetization_to_exposed_updown_in_place(&mut charge, &mut magnet);
+
+        let expected_alpha = &charge0 + &magnet0;
+        let expected_beta = &charge0 - &magnet0;
+
+        for i in 0..2 {
+            for j in 0..2 {
+                assert!(
+                    (charge[[i, j]] - expected_alpha[[i, j]]).abs() < 1.0e-14,
+                    "alpha exposure mismatch at ({i},{j})"
+                );
+                assert!(
+                    (magnet[[i, j]] - expected_beta[[i, j]]).abs() < 1.0e-14,
+                    "beta exposure mismatch at ({i},{j})"
+                );
+            }
+        }
+
+        assert!(
+            (charge[[0, 0]] - 0.5 * expected_alpha[[0, 0]]).abs() > 1.0e-12,
+            "final spin AO Fock exposure must not retain the half-scaled charge/magnet intermediate"
+        );
     }
 
     #[test]

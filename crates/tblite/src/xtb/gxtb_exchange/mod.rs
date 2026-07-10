@@ -53,8 +53,28 @@ pub const GXTB_EXCHANGE_WEIGHT_MFX_ENV: &str = "TB_GXTB_EXCHANGE_WEIGHT_MFX";
 pub const GXTB_EXCHANGE_WEIGHT_OFX_ENV: &str = "TB_GXTB_EXCHANGE_WEIGHT_OFX";
 /// Environment override for the recovered KFOCK exchange weight.
 pub const GXTB_EXCHANGE_WEIGHT_KFOCK_ENV: &str = "TB_GXTB_EXCHANGE_WEIGHT_KFOCK";
+/// Environment override for the finite same-center MFX tensor replay scale.
+pub const GXTB_EXCHANGE_SAME_CENTER_MFX_SCALE_ENV: &str = "TB_GXTB_EXCHANGE_SAME_CENTER_MFX_SCALE";
+/// Environment override for the finite open-shell same-center MFX tensor replay scale.
+pub const GXTB_EXCHANGE_OPEN_SHELL_SAME_CENTER_MFX_SCALE_ENV: &str =
+    "TB_GXTB_EXCHANGE_OPEN_SHELL_SAME_CENTER_MFX_SCALE";
 /// Environment selector for the recovered KFOCK one-center source.
 pub const GXTB_KFOCK_SOURCE_ENV: &str = "TB_GXTB_KFOCK_SOURCE";
+
+/// Default finite same-center MFX tensor replay scale.
+///
+/// The paper Eq.153 MFX matrix remains the low-level primitive.  The recovered
+/// replay is element-generic: it can rescale every finite same-center AO block
+/// through a single tensor-shape control, but the default remains neutral until
+/// the remaining onsite tensor is source-local rather than fitted.
+pub const GXTB_SAME_CENTER_MFX_SCALE_DEFAULT: Real = 1.0;
+/// Default finite open-shell same-center MFX tensor replay scale.
+///
+/// The finite open-shell source now follows the paper same-spin derivative:
+/// MFX Eq.153 and OFX Eq.159 are evaluated separately for alpha and beta
+/// density channels.  This generic tensor replay remains opt-in until a
+/// source-owned binary matrix establishes a non-neutral scale.
+pub const GXTB_OPEN_SHELL_SAME_CENTER_MFX_SCALE_DEFAULT: Real = 1.0;
 
 /// Default SCF scale for recovered `get_kfock` Hadamard clusters.
 ///

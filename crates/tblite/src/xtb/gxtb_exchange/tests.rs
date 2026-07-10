@@ -746,6 +746,8 @@ mod tests {
                 mfx: 0.0,
                 ofx: 0.0,
                 recovered_kfock_hadamard: 1.0,
+                same_center_mfx: 1.0,
+                open_shell_same_center_mfx: 1.0,
             },
         )
         .expect("build explicit recovered get_kfock combined exchange runtime");
@@ -996,4 +998,533 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn mfx_energy_partition_splits_same_center_and_offsite_blocks() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::from_atom_cgtos(
+            &structure,
+            vec![
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.1],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![0.9],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+            ],
+        )
+        .unwrap();
+        let overlap = array![[1.0, 0.2], [0.2, 1.0]];
+        let density = array![[0.8, 0.1], [0.1, 0.4]];
+        let gamma = array![[0.7, 0.3], [0.3, 0.6]];
+        let fock = mfx_fock_matrix(overlap.view(), density.view(), gamma.view()).unwrap();
+
+        let partition =
+            mfx_energy_from_fock_partitioned_by_atom(&basis, fock.view(), density.view())
+                .unwrap();
+        let expected_same_center =
+            0.5 * fock[[0, 0]] * density[[0, 0]] + 0.5 * fock[[1, 1]] * density[[1, 1]];
+        let expected_offsite =
+            0.5 * fock[[0, 1]] * density[[0, 1]] + 0.5 * fock[[1, 0]] * density[[1, 0]];
+        let expected_total = mfx_energy_from_fock(fock.view(), density.view()).unwrap();
+
+        assert_close(
+            "MFX same-center partition",
+            partition.same_center,
+            expected_same_center,
+            1.0e-14,
+        );
+        assert_close(
+            "MFX offsite partition",
+            partition.offsite,
+            expected_offsite,
+            1.0e-14,
+        );
+        assert_close(
+            "MFX total partition",
+            partition.total,
+            expected_total,
+            1.0e-14,
+        );
+    }
+
+    #[test]
+    fn combined_exchange_component_energy_reports_same_center_onsite_handoff() {
+        let (structure, basis, overlap, density, gamma, lambda) =
+            oxygen_sp_exchange_test_inputs();
+        let densities = vec![density.clone()];
+        let mut contribution = GxtbMfxOfxDenseFock::new(
+            GxtbMfxDenseFock::from_ao_gamma(gamma.clone()).unwrap(),
+            GxtbOfxDenseFock::from_lambda(lambda.clone()).unwrap(),
+        )
+        .unwrap();
+
+        let energy = contribution
+            .component_energy_for_density(&structure, &basis, &overlap, &densities, 1)
+            .unwrap();
+
+        let mfx_fock = mfx_fock_matrix(overlap.view(), density.view(), gamma.view()).unwrap();
+        let mfx_partition =
+            mfx_energy_from_fock_partitioned_by_atom(&basis, mfx_fock.view(), density.view())
+                .unwrap();
+        let dual_density = ofx_dual_density(overlap.view(), density.view()).unwrap();
+        let ofx_assembly =
+            ofx_energy_eq155_assembly(&basis, dual_density.view(), lambda.view()).unwrap();
+
+        assert_close(
+            "combined exchange MFX partition total",
+            energy.mfx,
+            mfx_partition.total,
+            1.0e-14,
+        );
+        assert_close(
+            "combined exchange MFX same-center",
+            energy.mfx_same_center,
+            mfx_partition.same_center,
+            1.0e-14,
+        );
+        assert_close(
+            "combined exchange MFX offsite",
+            energy.mfx_offsite,
+            mfx_partition.offsite,
+            1.0e-14,
+        );
+        assert_close(
+            "combined exchange OFX offdiagonal pair",
+            energy.ofx_offdiagonal_pair,
+            ofx_assembly.offdiagonal_pair_energy,
+            1.0e-14,
+        );
+        assert_close(
+            "combined exchange OFX rotational shell",
+            energy.ofx_rotational_shell,
+            ofx_assembly.rotational_shell_energy,
+            1.0e-14,
+        );
+        assert_close(
+            "combined exchange OFX total",
+            energy.ofx,
+            ofx_assembly.total,
+            1.0e-14,
+        );
+        assert_close(
+            "combined exchange same-center/onsite handoff",
+            energy.same_center_onsite_handoff,
+            mfx_partition.same_center + ofx_assembly.total,
+            1.0e-14,
+        );
+        assert_close(
+            "combined exchange total without recovered KFOCK",
+            energy.total_without_recovered_kfock,
+            mfx_partition.total + ofx_assembly.total,
+            1.0e-14,
+        );
+    }
+
+    #[test]
+    fn open_shell_dense_exchange_uses_spin_resolved_sources_per_eq153_eq159() {
+        let (structure, basis, overlap, alpha_density, gamma, lambda) =
+            oxygen_sp_exchange_test_inputs();
+        let beta_density = alpha_density.mapv(|value| 0.35 * value);
+        let densities = vec![alpha_density.clone(), beta_density.clone()];
+
+        let mut contribution = GxtbMfxOfxDenseFock::with_term_weights(
+            GxtbMfxDenseFock::from_ao_gamma(gamma.clone()).unwrap(),
+            GxtbOfxDenseFock::from_lambda(lambda.clone()).unwrap(),
+            GxtbExchangeTermWeights::mfx_ofx_only(),
+        )
+        .unwrap();
+        let mut fock = vec![
+            Array2::zeros(alpha_density.dim()),
+            Array2::zeros(beta_density.dim()),
+        ];
+        contribution
+            .add_fock(
+                DenseFockInput {
+                    structure: &structure,
+                    basis: &basis,
+                    overlap: &overlap,
+                    density: &densities,
+                    nspin: 2,
+                    charge_shell_charges: None,
+                },
+                &mut fock,
+            )
+            .unwrap();
+
+        let mfx_alpha = mfx_fock_matrix(overlap.view(), alpha_density.view(), gamma.view()).unwrap();
+        let dual_alpha = ofx_dual_density(overlap.view(), alpha_density.view()).unwrap();
+        let ofx_alpha =
+            ofx_fock_from_dual_density(&basis, overlap.view(), dual_alpha.view(), lambda.view())
+                .unwrap();
+        let expected_alpha = &mfx_alpha + &ofx_alpha;
+
+        let mfx_beta = mfx_fock_matrix(overlap.view(), beta_density.view(), gamma.view()).unwrap();
+        let dual_beta = ofx_dual_density(overlap.view(), beta_density.view()).unwrap();
+        let ofx_beta =
+            ofx_fock_from_dual_density(&basis, overlap.view(), dual_beta.view(), lambda.view())
+                .unwrap();
+        let expected_beta = &mfx_beta + &ofx_beta;
+
+        assert_matrix_close(
+            "open-shell alpha exchange uses same-spin Eq.153/Eq.159 source",
+            &fock[0],
+            &expected_alpha,
+            1.0e-14,
+        );
+        assert_matrix_close(
+            "open-shell beta exchange uses same-spin Eq.153/Eq.159 source",
+            &fock[1],
+            &expected_beta,
+            1.0e-14,
+        );
+
+        let energy = contribution
+            .component_energy_for_density(&structure, &basis, &overlap, &densities, 2)
+            .unwrap();
+        let expected_mfx = mfx_energy_from_fock(mfx_alpha.view(), alpha_density.view()).unwrap()
+            + mfx_energy_from_fock(mfx_beta.view(), beta_density.view()).unwrap();
+        let ofx_alpha_energy =
+            ofx_energy_eq155_assembly(&basis, dual_alpha.view(), lambda.view())
+                .unwrap()
+                .total;
+        let ofx_beta_energy =
+            ofx_energy_eq155_assembly(&basis, dual_beta.view(), lambda.view())
+                .unwrap()
+                .total;
+
+        assert_close(
+            "open-shell MFX energy uses same-spin source sum",
+            energy.mfx,
+            expected_mfx,
+            1.0e-14,
+        );
+        assert_close(
+            "open-shell OFX energy uses same-spin source sum",
+            energy.ofx,
+            ofx_alpha_energy + ofx_beta_energy,
+            1.0e-14,
+        );
+    }
+
+    #[test]
+    fn combined_exchange_can_scale_finite_same_center_mfx_handoff() {
+        let (structure, basis, overlap, density, gamma, lambda) =
+            oxygen_sp_exchange_test_inputs();
+        let densities = vec![density.clone()];
+        let mut contribution = GxtbMfxOfxDenseFock::with_term_weights(
+            GxtbMfxDenseFock::from_ao_gamma(gamma.clone()).unwrap(),
+            GxtbOfxDenseFock::from_lambda(lambda.clone()).unwrap(),
+            GxtbExchangeTermWeights {
+                mfx: 1.0,
+                ofx: 1.0,
+                recovered_kfock_hadamard: 0.0,
+                same_center_mfx: 1.75,
+                open_shell_same_center_mfx: 1.0,
+            },
+        )
+        .unwrap();
+
+        let mut fock = vec![Array2::zeros(density.dim())];
+        contribution
+            .add_fock(
+                DenseFockInput {
+                    structure: &structure,
+                    basis: &basis,
+                    overlap: &overlap,
+                    density: &densities,
+                    nspin: 1,
+                    charge_shell_charges: None,
+                },
+                &mut fock,
+            )
+            .unwrap();
+
+        let mfx_fock = mfx_fock_matrix(overlap.view(), density.view(), gamma.view()).unwrap();
+        let dual_density = ofx_dual_density(overlap.view(), density.view()).unwrap();
+        let ofx_fock =
+            ofx_fock_from_dual_density(&basis, overlap.view(), dual_density.view(), lambda.view())
+                .unwrap();
+        let expected_fock = mfx_fock.mapv(|value| 1.75 * value) + ofx_fock;
+        assert_matrix_close(
+            "finite same-center MFX handoff scale",
+            &fock[0],
+            &expected_fock,
+            1.0e-14,
+        );
+
+        let energy = contribution
+            .component_energy_for_density(&structure, &basis, &overlap, &densities, 1)
+            .unwrap();
+        let expected_mfx = mfx_energy_from_fock(mfx_fock.view(), density.view()).unwrap() * 1.75;
+        assert_close(
+            "finite same-center scaled MFX energy",
+            energy.mfx,
+            expected_mfx,
+            1.0e-14,
+        );
+        assert_close(
+            "finite same-center scaled total",
+            energy.total_without_recovered_kfock,
+            expected_mfx + ofx_energy_from_dual_density(&basis, dual_density.view(), lambda.view()).unwrap(),
+            1.0e-14,
+        );
+    }
+
+
+    #[test]
+    fn same_center_mfx_tensor_scale_is_generic_and_skips_s_only_centers() {
+        let structure = Structure::new(
+            vec![Element::Carbon, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.7, 0.0, 0.0)],
+        )
+        .unwrap();
+        let basis = BasisSet::from_atom_cgtos(
+            &structure,
+            vec![
+                vec![
+                    Cgto {
+                        angular: 0,
+                        nprim: 1,
+                        exponents: vec![1.2],
+                        coefficients: vec![1.0],
+                        gamma: 0.0,
+                    },
+                    Cgto {
+                        angular: 1,
+                        nprim: 1,
+                        exponents: vec![0.7],
+                        coefficients: vec![1.0],
+                        gamma: 0.0,
+                    },
+                ],
+                vec![Cgto {
+                    angular: 0,
+                    nprim: 1,
+                    exponents: vec![1.0],
+                    coefficients: vec![1.0],
+                    gamma: 0.0,
+                }],
+            ],
+        )
+        .unwrap();
+
+        let overlap = array![
+            [1.0, 0.11, -0.04, 0.03, 0.02],
+            [0.11, 1.0, 0.05, -0.02, 0.07],
+            [-0.04, 0.05, 1.0, 0.06, -0.03],
+            [0.03, -0.02, 0.06, 1.0, 0.04],
+            [0.02, 0.07, -0.03, 0.04, 1.0],
+        ];
+        let density = array![
+            [1.15, 0.08, -0.02, 0.03, 0.04],
+            [0.08, 0.72, 0.06, -0.01, -0.05],
+            [-0.02, 0.06, 0.68, 0.07, 0.02],
+            [0.03, -0.01, 0.07, 0.65, -0.03],
+            [0.04, -0.05, 0.02, -0.03, 0.91],
+        ];
+        let gamma = Array2::from_shape_fn((basis.nao, basis.nao), |(i, j)| {
+            0.2 + 0.01 * (i + j) as Real
+        });
+        let lambda = Array2::<Real>::zeros((basis.nao, basis.nao));
+        let densities = vec![density.clone()];
+        let mut contribution = GxtbMfxOfxDenseFock::with_term_weights(
+            GxtbMfxDenseFock::from_ao_gamma(gamma.clone()).unwrap(),
+            GxtbOfxDenseFock::from_lambda(lambda).unwrap(),
+            GxtbExchangeTermWeights {
+                mfx: 1.0,
+                ofx: 1.0,
+                recovered_kfock_hadamard: 0.0,
+                same_center_mfx: 1.6,
+                open_shell_same_center_mfx: 1.0,
+            },
+        )
+        .unwrap();
+
+        let mut actual = vec![Array2::zeros(density.dim())];
+        contribution
+            .add_fock(
+                DenseFockInput {
+                    structure: &structure,
+                    basis: &basis,
+                    overlap: &overlap,
+                    density: &densities,
+                    nspin: 1,
+                    charge_shell_charges: None,
+                },
+                &mut actual,
+            )
+            .unwrap();
+
+        let base = mfx_fock_matrix(overlap.view(), density.view(), gamma.view()).unwrap();
+        let mut expected = base.clone();
+        for mu in 0..basis.nao {
+            let atom_mu = basis.ao2at[mu];
+            let tensor_center = (basis.ish_at[atom_mu]..basis.ish_at[atom_mu] + basis.nsh_at[atom_mu])
+                .any(|ish| basis.nao_sh[ish] > 1);
+            if !tensor_center {
+                continue;
+            }
+            for nu in 0..basis.nao {
+                if basis.ao2at[nu] == atom_mu {
+                    expected[[mu, nu]] *= 1.6;
+                }
+            }
+        }
+
+        assert_matrix_close(
+            "generic same-center tensor scale applies to nonspherical centers only",
+            &actual[0],
+            &expected,
+            1.0e-14,
+        );
+        assert_close(
+            "s-only hydrogen center is not rescaled",
+            actual[0][[4, 4]],
+            base[[4, 4]],
+            1.0e-14,
+        );
+        assert!((actual[0][[0, 0]] - base[[0, 0]]).abs() > 1.0e-12);
+    }
+
+    #[test]
+    fn open_shell_same_center_scale_uses_spin_resolved_focks() {
+        let (structure, basis, overlap, alpha_density, gamma, lambda) =
+            oxygen_sp_exchange_test_inputs();
+        let beta_density = alpha_density.mapv(|value| 0.35 * value);
+        let densities = vec![alpha_density.clone(), beta_density.clone()];
+
+        let mut contribution = GxtbMfxOfxDenseFock::with_term_weights(
+            GxtbMfxDenseFock::from_ao_gamma(gamma.clone()).unwrap(),
+            GxtbOfxDenseFock::from_lambda(lambda.clone()).unwrap(),
+            GxtbExchangeTermWeights {
+                mfx: 1.0,
+                ofx: 1.0,
+                recovered_kfock_hadamard: 0.0,
+                same_center_mfx: 1.0,
+                open_shell_same_center_mfx: 1.5,
+            },
+        )
+        .unwrap();
+
+        let mut fock = vec![
+            Array2::zeros(alpha_density.dim()),
+            Array2::zeros(beta_density.dim()),
+        ];
+        contribution
+            .add_fock(
+                DenseFockInput {
+                    structure: &structure,
+                    basis: &basis,
+                    overlap: &overlap,
+                    density: &densities,
+                    nspin: 2,
+                    charge_shell_charges: None,
+                },
+                &mut fock,
+            )
+            .unwrap();
+
+        let mut mfx_alpha =
+            mfx_fock_matrix(overlap.view(), alpha_density.view(), gamma.view()).unwrap();
+        gxtb_apply_same_center_mfx_scale(&structure, &basis, &mut mfx_alpha, 1.5).unwrap();
+        let dual_alpha = ofx_dual_density(overlap.view(), alpha_density.view()).unwrap();
+        let ofx_alpha =
+            ofx_fock_from_dual_density(&basis, overlap.view(), dual_alpha.view(), lambda.view())
+                .unwrap();
+        let expected_alpha = &mfx_alpha + &ofx_alpha;
+
+        let mut mfx_beta =
+            mfx_fock_matrix(overlap.view(), beta_density.view(), gamma.view()).unwrap();
+        gxtb_apply_same_center_mfx_scale(&structure, &basis, &mut mfx_beta, 1.5).unwrap();
+        let dual_beta = ofx_dual_density(overlap.view(), beta_density.view()).unwrap();
+        let ofx_beta =
+            ofx_fock_from_dual_density(&basis, overlap.view(), dual_beta.view(), lambda.view())
+                .unwrap();
+        let expected_beta = &mfx_beta + &ofx_beta;
+
+        assert_matrix_close(
+            "open-shell alpha same-center exchange handoff",
+            &fock[0],
+            &expected_alpha,
+            1.0e-14,
+        );
+        assert_matrix_close(
+            "open-shell beta same-center exchange handoff",
+            &fock[1],
+            &expected_beta,
+            1.0e-14,
+        );
+
+        let energy = contribution
+            .component_energy_for_density(&structure, &basis, &overlap, &densities, 2)
+            .unwrap();
+        let expected_mfx =
+            mfx_energy_from_fock(mfx_alpha.view(), alpha_density.view()).unwrap()
+                + mfx_energy_from_fock(mfx_beta.view(), beta_density.view()).unwrap();
+        assert_close(
+            "open-shell same-center scaled MFX energy",
+            energy.mfx,
+            expected_mfx,
+            1.0e-14,
+        );
+    }
+
+    #[test]
+    fn default_combined_exchange_reports_gated_kfock_source_ownership() {
+        struct RestoreEnv(&'static str, Option<std::ffi::OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                match self.1.take() {
+                    Some(value) => std::env::set_var(self.0, value),
+                    None => std::env::remove_var(self.0),
+                }
+            }
+        }
+
+        let _env_lock = crate::scf::test_env::gxtb_env_guard();
+        let _restore_source = RestoreEnv(GXTB_KFOCK_SOURCE_ENV, std::env::var_os(GXTB_KFOCK_SOURCE_ENV));
+        let _restore_weight =
+            RestoreEnv(GXTB_EXCHANGE_WEIGHT_KFOCK_ENV, std::env::var_os(GXTB_EXCHANGE_WEIGHT_KFOCK_ENV));
+        std::env::remove_var(GXTB_KFOCK_SOURCE_ENV);
+        std::env::remove_var(GXTB_EXCHANGE_WEIGHT_KFOCK_ENV);
+
+        let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
+        let contribution =
+            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+                .expect("build default g-xTB combined exchange");
+        assert_close(
+            "default KFOCK gate",
+            contribution.term_weights().recovered_kfock_hadamard,
+            0.0,
+            0.0,
+        );
+        assert_eq!(
+            contribution.recovered_kfock_source_ownership().label(),
+            "gated_eq156_dual_density_diagnostic"
+        );
+
+        std::env::set_var(GXTB_KFOCK_SOURCE_ENV, "shell");
+        let shell_source_contribution =
+            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+                .expect("build shell-source g-xTB combined exchange");
+        assert_eq!(
+            shell_source_contribution
+                .recovered_kfock_source_ownership()
+                .label(),
+            "gated_eq155_live_shell_charge_diagnostic"
+        );
+    }
+
 }

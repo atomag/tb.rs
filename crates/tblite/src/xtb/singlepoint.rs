@@ -22,7 +22,6 @@ use crate::scf::fock::{
     apply_gxtb_aes_addanisotropich1_call_sites,
     build_final_fock_matrices_from_scratch_integrals_cached,
     build_restricted_fock_upper_from_scratch_integrals_cached,
-    build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch,
 };
 use crate::scf::guess::reference_electron_count;
 use crate::scf::potential::{
@@ -143,6 +142,19 @@ pub fn xtb_singlepoint_with_electronic_matrices(
     Ok((result, matrices))
 }
 
+fn gxtb_fixed_density_include_classical_dynamic_hooks() -> bool {
+    std::env::var("TB_GXTB_FIXED_DENSITY_INCLUDE_CLASSICAL_DYNAMIC")
+        .map(|value| {
+            let value = value.trim().to_ascii_lowercase();
+            !(value.is_empty()
+                || value == "0"
+                || value == "false"
+                || value == "off"
+                || value == "no")
+        })
+        .unwrap_or(false)
+}
+
 /// Build the g-xTB Fock matrices at an already supplied density without
 /// performing an SCF macro-iteration.
 ///
@@ -179,6 +191,18 @@ pub fn xtb_gxtb_fixed_density_electronic_matrices(
     if mol.periodic != mctc::io::PeriodicBoundary::None {
         coulomb_model.enable_periodic(mol, 1.0e-6)?;
     }
+
+    // The fixed-density parity matrix is an *electronic* dynamic-Fock boundary.
+    // It must reconstruct
+    //
+    //   F_dynamic = F_shell + F_AES + F_exchange + F_spin
+    //
+    // and therefore excludes calculator-owned classical atom-potential hooks
+    // (charge-dependent repulsion, D4S-rev potential, stabilizers/interactions,
+    // and external-field archaeology) unless the recovery switch below is set.
+    // Keeping the old full-live source mix available is useful for binary
+    // archaeology, but it is not the SI Eq. 15 electronic comparison surface.
+    let include_classical_dynamic_hooks = gxtb_fixed_density_include_classical_dynamic_hooks();
 
     let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
     {
@@ -217,40 +241,68 @@ pub fn xtb_gxtb_fixed_density_electronic_matrices(
             None,
             gxtb_spin_polarization,
             gxtb_aes,
-            gxtb_pre_scf_components,
-            gxtb_model,
-            gxtb_model_cache.as_deref_mut(),
+            if include_classical_dynamic_hooks {
+                gxtb_pre_scf_components
+            } else {
+                None
+            },
+            if include_classical_dynamic_hooks {
+                gxtb_model
+            } else {
+                None
+            },
+            if include_classical_dynamic_hooks {
+                gxtb_model_cache.as_deref_mut()
+            } else {
+                None
+            },
             shell_tb_runtime.as_deref_mut(),
             cn,
             third_order,
             multipole,
-            Some(&xtb_calc.interactions),
-            accuracy.include_stabilizers,
-            gxtb_dispersion,
-            accuracy.external_electric_field,
-            gxtb_dispersion_cache.as_deref_mut(),
-            Some(&mut interaction_cache),
+            if include_classical_dynamic_hooks {
+                Some(&xtb_calc.interactions)
+            } else {
+                None
+            },
+            include_classical_dynamic_hooks && accuracy.include_stabilizers,
+            if include_classical_dynamic_hooks {
+                gxtb_dispersion
+            } else {
+                None
+            },
+            if include_classical_dynamic_hooks {
+                accuracy.external_electric_field
+            } else {
+                None
+            },
+            if include_classical_dynamic_hooks {
+                gxtb_dispersion_cache.as_deref_mut()
+            } else {
+                None
+            },
+            if include_classical_dynamic_hooks {
+                Some(&mut interaction_cache)
+            } else {
+                None
+            },
             &mut scratch,
         )?;
 
-        let mut fock = (0..nspin)
-            .map(|_| Array2::<Real>::zeros((nao, nao)))
-            .collect::<Vec<_>>();
-        if nspin == 2 {
-            let (up, down) = fock.split_at_mut(1);
-            build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch(
-                &mut up[0],
-                &mut down[0],
+        let mut fock = if nspin == 2 {
+            build_final_fock_matrices_from_scratch_integrals_cached(
+                nspin,
                 &geometry.h0_matrix,
                 &geometry.integrals.overlap,
                 &scratch.scc_potential,
                 &xtb_calc.basis,
                 &geometry.integrals,
                 &geometry.sparse_kernel_cache,
-            )?;
+            )?
         } else {
+            let mut fock = Array2::<Real>::zeros((nao, nao));
             build_restricted_fock_upper_from_scratch_integrals_cached(
-                &mut fock[0],
+                &mut fock,
                 &geometry.h0_matrix,
                 &geometry.integrals.overlap,
                 &scratch.scc_potential,
@@ -260,12 +312,14 @@ pub fn xtb_gxtb_fixed_density_electronic_matrices(
                 &geometry.integrals,
                 &geometry.sparse_kernel_cache,
             );
-        }
+            vec![fock]
+        };
 
         if xtb_calc.h0.is_gxtb() && gxtb_aes.is_some() {
             apply_gxtb_aes_addanisotropich1_call_sites(
                 &mut fock[..nspin],
                 &scratch.gxtb_aes_potential,
+                mol,
                 &xtb_calc.basis,
                 &geometry.integrals,
             )?;
@@ -3164,13 +3218,14 @@ fn gxtb_qvszp_total_electronic_lagrangian_scalar_from_effective_charges(
         &density_channels,
     )?;
     let component_set = model
-        .fixed_density_electronic_component_set_from_wavefunction_pre_scf_state(
+        .fixed_density_electronic_component_set_from_wavefunction_pre_scf_state_with_aes_component_path(
             mol,
             &h0_basis,
             &integrals,
             &state,
             &one_electron,
             &wfn,
+            false,
         )?;
 
     let electronic_energy = component_set.total_energy;
@@ -3241,13 +3296,14 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         &density_channels,
     )?;
     let component_set = model
-        .fixed_density_electronic_component_set_from_wavefunction_pre_scf_state(
+        .fixed_density_electronic_component_set_from_wavefunction_pre_scf_state_with_aes_component_path(
             mol,
             &h0_basis,
             &integrals,
             &state,
             &one_electron,
             &wfn,
+            false,
         )?;
 
     let normal_derivative_cgtos = qvszp_descriptor_derivative_cgtos(mol, qeff, false)?;

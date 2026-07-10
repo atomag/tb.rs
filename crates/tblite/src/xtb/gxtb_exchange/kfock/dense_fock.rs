@@ -230,6 +230,18 @@ impl GxtbKfockDenseFock {
         self.onecenter_shell_tensor.view()
     }
 
+    pub fn onecenter_shell_tensor_source_label(&self) -> &'static str {
+        match self.onecenter_shell_tensor_source {
+            GxtbKfockOnecenterShellTensorSource::Fixed => "fixed_onecenter_tensor",
+            GxtbKfockOnecenterShellTensorSource::Eq155ChargeScaledLiveShellCharges => {
+                "eq155_live_shell_charge_scaled"
+            }
+            GxtbKfockOnecenterShellTensorSource::Eq156DualDensityChargeSourceWindow => {
+                "eq156_dual_density_charge_source_window"
+            }
+        }
+    }
+
     fn refresh_live_shell_charge_source_from_input(
         &mut self,
         input: DenseFockInput<'_>,

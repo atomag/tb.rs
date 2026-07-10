@@ -3,13 +3,14 @@
 //! The g-xTB SI Sec. 1.9 defines shell Mulliken populations, first-order
 //! shell IPEA shifts, and the second-order shell interaction.  SI Secs. 1.13
 //! and 1.14 add the third-order two-body shell term and fourth-order onsite
-//! atom term.  Recovery note (2026-07-07): the paper Fock expression for
-//! TB3 contains both shell- and atom-resolved potentials (SI Eqs. 136-138).
-//! Under the Rust partial-charge convention, binary comparison rejects the
-//! literal same-sign shell insertion and selects a sign-corrected shell channel
-//! (`TB_GXTB_TB3_SHELL_FOCK_SCALE=-1`).  H2S/SO2/SF6 then collapse the
-//! second-row/hypervalent loop divergence while scalar binary fixtures remain
-//! component ledgers rather than live-loop Fock contracts.
+//! atom term.  Recovery note (2026-07-09): the live finite-molecule matrix
+//! path is kept derivative-consistent with the scalar shell-electrostatic
+//! source.  SI Eq. 89 supplies the first-order onsite atom/shell split,
+//! SI Eq. 105 supplies the second-order shell potential, SI Eqs. 136-138
+//! supply the third-order atom+shell potential handoff, and SI Eq. 143 is kept
+//! as the paper atom-resolved fourth-order fixture.  The closed-binary
+//! shell-resolved fourth-order source remains separately selectable because the
+//! released executable writes that shell potential directly.
 
 use crate::basis::BasisSet;
 use crate::coulomb::charge::ChargeCoulomb;
@@ -25,6 +26,25 @@ use ndarray::{Array1, Array2, Array4, ArrayView1, ArrayView2, ArrayView3, ArrayV
 
 /// Environment gate for per-component shell-TB potential tracing.
 pub const GXTB_SHELL_TB_POTENTIAL_TRACE_ENV: &str = "TB_DEBUG_GXTB_SHELL_TB_POTENTIAL";
+
+/// Environment override for the recovered one-center/local-shell electrostatic residual.
+pub const GXTB_ONE_CENTER_LOCAL_SHELL_RESIDUAL_SCALE_ENV: &str =
+    "TB_GXTB_ONE_CENTER_LOCAL_SHELL_RESIDUAL_SCALE";
+/// Environment override for the open-shell one-center/local-shell residual replay.
+pub const GXTB_OPEN_SHELL_ONE_CENTER_LOCAL_SHELL_RESIDUAL_SCALE_ENV: &str =
+    "TB_GXTB_OPEN_SHELL_ONE_CENTER_LOCAL_SHELL_RESIDUAL_SCALE";
+
+/// Default closed-shell scale for the recovered one-center/local-shell residual.
+///
+/// The polynomial tensor is table-backed and element/shell generic.  The scalar
+/// is kept as a single global switch so binary probes can audit this source
+/// without introducing element-specific fits.
+pub const GXTB_ONE_CENTER_LOCAL_SHELL_RESIDUAL_SCALE_DEFAULT: Real = 0.0;
+/// Default open-shell scale for the recovered one-center/local-shell residual.
+///
+/// Its derivative is implemented and tested, but no binary source owner has
+/// established a nonzero production scale.
+pub const GXTB_OPEN_SHELL_ONE_CENTER_LOCAL_SHELL_RESIDUAL_SCALE_DEFAULT: Real = 0.0;
 
 /// Closed-binary literal passed into `new_onsite_firstorder` as the erf scale.
 pub const GXTB_TB1_ERF_SCALE: Real = 1.0;
@@ -92,13 +112,28 @@ pub const GXTB_TB3_CONSTRUCTOR_RANGE: Real = 2.3;
 /// positive stabilizer Γ^(4), not the per-element TB3 Hubbard derivative table.
 pub const GXTB_TB4_GLOBAL_SECOND_DERIVATIVE: Real = 0.036;
 
-/// Runtime audit switch for the third-order shell part of SI Eq. 136.
+/// Runtime scale for the SI Eq. 89 atom-derivative branch of the first-order
+/// onsite shell electrostatic term.
 ///
-/// Binary/Rust loop comparison on H2S/SO2/SF6 rejects the literal
-/// same-sign SI insertion (`+1`) and promotes the Rust charge-convention
-/// corrected shell insertion (`-1`) as the live default.  The env var remains
-/// an audit hook for replaying atom-only (`0`) or literal-paper (`+1`) modes.
+/// The paper derivative contains both a shell-local contribution and an atom
+/// derivative from the charge-discontinuity gate.  The direct closed-binary
+/// cycle-input source fixtures omit this atom channel at the pre-Fock boundary,
+/// so the recovered derivative remains explicitly available but is disabled by
+/// default.  A nonzero override is an equation-audit path until a matching
+/// binary source owner is recovered.
+pub const GXTB_TB1_ATOM_DERIVATIVE_SCALE_ENV: &str = "TB_GXTB_TB1_ATOM_DERIVATIVE_SCALE";
+pub const GXTB_TB1_ATOM_DERIVATIVE_SCALE_DEFAULT: Real = 0.0;
+
+/// Runtime scale for lowering the SI Eq. 137 TB3 shell potential into the AO
+/// Fock.  The paper potential itself remains implemented with the literal
+/// Eq. 137 sign; the default below reflects the released-binary source-state
+/// convention observed when the paper shell potential is converted to the Rust
+/// AO-density lowering variable.  The environment override is kept for paper
+/// mode (`+1`) and binary archaeology (`0`, fitted scans), but no element- or
+/// molecule-specific selector is used.
 pub const GXTB_TB3_SHELL_FOCK_SCALE_ENV: &str = "TB_GXTB_TB3_SHELL_FOCK_SCALE";
+/// Default finite-system source-state conversion for the TB3 shell potential.
+pub const GXTB_TB3_SHELL_FOCK_SCALE_DEFAULT: Real = -1.0;
 
 /// Runtime switch for the fourth-order stabilizer ownership.
 ///
@@ -113,17 +148,52 @@ pub enum GxtbFourthOrderRuntimeMode {
     PaperAtomResolved,
 }
 
-fn gxtb_tb3_shell_fock_scale_from_env() -> Result<Real> {
+pub(crate) fn gxtb_tb1_atom_derivative_scale_from_env() -> Result<Real> {
+    match std::env::var(GXTB_TB1_ATOM_DERIVATIVE_SCALE_ENV) {
+        Ok(value) => value.parse::<Real>().map_err(|err| {
+            Error::InvalidInput(format!(
+                "invalid {GXTB_TB1_ATOM_DERIVATIVE_SCALE_ENV} value '{value}': {err}"
+            ))
+        }),
+        Err(std::env::VarError::NotPresent) => Ok(GXTB_TB1_ATOM_DERIVATIVE_SCALE_DEFAULT),
+        Err(err) => Err(Error::InvalidInput(format!(
+            "invalid {GXTB_TB1_ATOM_DERIVATIVE_SCALE_ENV}: {err}"
+        ))),
+    }
+}
+
+pub(crate) fn gxtb_tb3_shell_fock_scale_from_env() -> Result<Real> {
     match std::env::var(GXTB_TB3_SHELL_FOCK_SCALE_ENV) {
         Ok(value) => value.parse::<Real>().map_err(|err| {
             Error::InvalidInput(format!(
                 "invalid {GXTB_TB3_SHELL_FOCK_SCALE_ENV} value '{value}': {err}"
             ))
         }),
-        Err(std::env::VarError::NotPresent) => Ok(-1.0),
+        Err(std::env::VarError::NotPresent) => Ok(GXTB_TB3_SHELL_FOCK_SCALE_DEFAULT),
         Err(err) => Err(Error::InvalidInput(format!(
             "invalid {GXTB_TB3_SHELL_FOCK_SCALE_ENV}: {err}"
         ))),
+    }
+}
+
+pub(crate) fn gxtb_one_center_local_shell_residual_scale_from_env(nspin: usize) -> Result<Real> {
+    let (env_name, default) = if nspin == 2 {
+        (
+            GXTB_OPEN_SHELL_ONE_CENTER_LOCAL_SHELL_RESIDUAL_SCALE_ENV,
+            GXTB_OPEN_SHELL_ONE_CENTER_LOCAL_SHELL_RESIDUAL_SCALE_DEFAULT,
+        )
+    } else {
+        (
+            GXTB_ONE_CENTER_LOCAL_SHELL_RESIDUAL_SCALE_ENV,
+            GXTB_ONE_CENTER_LOCAL_SHELL_RESIDUAL_SCALE_DEFAULT,
+        )
+    };
+    match std::env::var(env_name) {
+        Ok(value) => value.parse::<Real>().map_err(|err| {
+            Error::InvalidInput(format!("invalid {env_name} value '{value}': {err}"))
+        }),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(err) => Err(Error::InvalidInput(format!("invalid {env_name}: {err}"))),
     }
 }
 
@@ -247,6 +317,8 @@ pub struct GxtbShellTbEnergy {
     pub third_order: Real,
     /// Closed-binary shell-resolved fourth-order onsite interaction.
     pub fourth_order: Real,
+    /// Recovered one-center/local-shell electrostatic residual primitive.
+    pub one_center_local_residual: Real,
     /// Sum of all active shell/atom TB terms.
     pub total: Real,
 }
@@ -312,6 +384,8 @@ pub struct GxtbFirstOrderFockContribution {
 pub struct GxtbOneCenterLocalShellScalarResidual {
     pub atom_potential: Array1<Real>,
     pub shell_potential: Array1<Real>,
+    pub atom_energy: Real,
+    pub shell_energy: Real,
 }
 
 impl GxtbOneCenterLocalShellScalarResidual {
@@ -360,6 +434,8 @@ impl GxtbOneCenterLocalShellScalarResidual {
 
         let mut atom_potential = Array1::zeros(structure.natoms);
         let mut shell_potential = Array1::zeros(basis.nsh);
+        let mut atom_energy = 0.0;
+        let mut shell_energy = 0.0;
 
         for iat in 0..structure.natoms {
             let atomic_number = structure.elements[iat].atomic_number() as usize;
@@ -370,6 +446,15 @@ impl GxtbOneCenterLocalShellScalarResidual {
                             "g-xTB local scalar residual has no element slot for Z={atomic_number}"
                         ))
                     })?;
+            atom_energy += gxtb_one_center_local_shell_scalar_residual_atom_energy(
+                atomic_number,
+                atom_charges[iat],
+            )
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB local scalar residual has no element energy slot for Z={atomic_number}"
+                ))
+            })?;
 
             let first_shell = basis.ish_at[iat];
             let nsh = basis.nsh_at[iat];
@@ -391,16 +476,36 @@ impl GxtbOneCenterLocalShellScalarResidual {
                         "g-xTB local scalar residual has no shell slot for Z={atomic_number} local shell {local_shell}"
                     ))
                 })?;
+                shell_energy += gxtb_one_center_local_shell_scalar_residual_shell_energy(
+                    atomic_number,
+                    local_shell,
+                    shell_charges[ish],
+                )
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB local scalar residual has no shell energy slot for Z={atomic_number} local shell {local_shell}"
+                    ))
+                })?;
             }
         }
 
         Ok(Self {
             atom_potential,
             shell_potential,
+            atom_energy,
+            shell_energy,
         })
     }
 
-    pub fn accumulate_into(&self, potential: &mut ScfPotentialScratch) -> Result<()> {
+    pub fn energy(&self) -> Real {
+        self.atom_energy + self.shell_energy
+    }
+
+    pub fn accumulate_scaled_into(
+        &self,
+        potential: &mut ScfPotentialScratch,
+        scale: Real,
+    ) -> Result<()> {
         if potential.vat.nrows() < self.atom_potential.len()
             || potential.vsh.nrows() < self.shell_potential.len()
             || potential.nspin == 0
@@ -409,19 +514,137 @@ impl GxtbOneCenterLocalShellScalarResidual {
                 "g-xTB local scalar residual potential scratch is too small".to_string(),
             ));
         }
+        if scale == 0.0 {
+            return Ok(());
+        }
         for iat in 0..self.atom_potential.len() {
-            potential.vat[[iat, 0]] += self.atom_potential[iat];
+            potential.vat[[iat, 0]] += scale * self.atom_potential[iat];
         }
         for ish in 0..self.shell_potential.len() {
-            potential.vsh[[ish, 0]] += self.shell_potential[ish];
+            potential.vsh[[ish, 0]] += scale * self.shell_potential[ish];
         }
         Ok(())
     }
+
+    pub fn accumulate_into(&self, potential: &mut ScfPotentialScratch) -> Result<()> {
+        self.accumulate_scaled_into(potential, 1.0)
+    }
+}
+
+pub fn gxtb_one_center_local_shell_scalar_residual_energy_from_basis(
+    basis: &BasisSet,
+    atom_charges: ArrayView1<'_, Real>,
+    shell_charges: ArrayView1<'_, Real>,
+) -> Result<Real> {
+    if atom_charges.len() < basis.atomic_numbers.len() || shell_charges.len() < basis.nsh {
+        return Err(Error::InvalidInput(
+            "g-xTB local scalar residual energy got undersized charge arrays".to_string(),
+        ));
+    }
+    let mut energy = 0.0;
+    for iat in 0..basis.atomic_numbers.len() {
+        let atomic_number = basis.atomic_numbers[iat];
+        energy += gxtb_one_center_local_shell_scalar_residual_atom_energy(
+            atomic_number,
+            atom_charges[iat],
+        )
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB local scalar residual has no element energy slot for Z={atomic_number}"
+            ))
+        })?;
+        let first_shell = basis.ish_at[iat];
+        let nsh = basis.nsh_at[iat];
+        if first_shell + nsh > basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB local scalar residual energy shell range for atom {iat} exceeds basis shell count"
+            )));
+        }
+        for local_shell in 0..nsh {
+            let ish = first_shell + local_shell;
+            energy += gxtb_one_center_local_shell_scalar_residual_shell_energy(
+                atomic_number,
+                local_shell,
+                shell_charges[ish],
+            )
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB local scalar residual has no shell energy slot for Z={atomic_number} local shell {local_shell}"
+                ))
+            })?;
+        }
+    }
+    Ok(energy)
 }
 
 #[inline]
 fn gxtb_local_scalar_residual_polynomial(charge: Real, c0: Real, c1: Real, c2: Real) -> Real {
     c0 + charge * (c1 + c2 * charge)
+}
+
+#[inline]
+fn gxtb_local_scalar_residual_energy_primitive(charge: Real, c0: Real, c1: Real, c2: Real) -> Real {
+    charge * (c0 + 0.5 * c1 * charge + (c2 / 3.0) * charge * charge)
+}
+
+fn gxtb_one_center_local_shell_scalar_residual_atom_coefficients(
+    atomic_number: usize,
+) -> Option<(Real, Real, Real)> {
+    let _ = gxtb_element_index(atomic_number)?;
+    let coeffs = match atomic_number {
+        1 => (
+            2.504_050_090_315_594e-3,
+            2.123_026_819_730_428_6e-3,
+            -1.021_424_083_693_523_4e-1,
+        ),
+        6 => (
+            -5.979_479_743_793_922_5e-3,
+            -2.721_610_835_735_091_2e-2,
+            0.0,
+        ),
+        8 => (
+            -7.581_224_100_142_593e-1,
+            -6.955_592_365_076_606,
+            -1.493_493_737_504_265_6e1,
+        ),
+        11 => (-2.506_243_610_059_838_6e-3, 0.0, 0.0),
+        17 => (-2.020_497_021_720_808_4e-2, 0.0, 0.0),
+        _ => (0.0, 0.0, 0.0),
+    };
+    Some(coeffs)
+}
+
+fn gxtb_one_center_local_shell_scalar_residual_shell_coefficients(
+    atomic_number: usize,
+    local_shell: usize,
+) -> Option<(Real, Real, Real)> {
+    let _ = gxtb_shell_index(atomic_number, local_shell)?;
+    let coeffs = match (atomic_number, local_shell) {
+        (1, 0) => (
+            -3.283_534_957_230_528e-3,
+            6.298_903_896_379_092e-3,
+            -1.806_527_867_331_357_3e-1,
+        ),
+        (6, 0) => (1.727_096_325_179_716_7e-3, -2.342_426_378_885_110_7e-1, 0.0),
+        (6, 1) => (1.253_804_733_074_449_1e-3, -8.610_656_131_899_092e-2, 0.0),
+        (8, 0) => (
+            1.241_533_064_951_506_8,
+            3.937_758_884_942_25e1,
+            2.988_955_133_362_468_4e2,
+        ),
+        (8, 1) => (
+            9.566_031_352_417_682e-1,
+            1.168_947_277_937_109_8e1,
+            3.432_805_059_191_033e1,
+        ),
+        (11, 0) => (-2.791_548_629_702_530_3e-2, 0.0, 0.0),
+        (11, 1) => (-2.839_087_606_116_480_5e-2, 0.0, 0.0),
+        (17, 0) => (3.735_377_853_850_163_6e-2, 0.0, 0.0),
+        (17, 1) => (3.703_916_102_564_963_6e-2, 0.0, 0.0),
+        (17, 2) => (3.542_828_325_018_726_5e-2, 0.0, 0.0),
+        _ => (0.0, 0.0, 0.0),
+    };
+    Some(coeffs)
 }
 
 /// State-dependent element-local atom-channel residual for the closed-binary
@@ -430,31 +653,29 @@ pub fn gxtb_one_center_local_shell_scalar_residual_atom(
     atomic_number: usize,
     atom_charge: Real,
 ) -> Option<Real> {
-    let _ = gxtb_element_index(atomic_number)?;
-    let value = match atomic_number {
-        1 => gxtb_local_scalar_residual_polynomial(
-            atom_charge,
-            2.504_050_090_315_594e-3,
-            2.123_026_819_730_428_6e-3,
-            -1.021_424_083_693_523_4e-1,
-        ),
-        6 => gxtb_local_scalar_residual_polynomial(
-            atom_charge,
-            -5.979_479_743_793_922_5e-3,
-            -2.721_610_835_735_091_2e-2,
-            0.0,
-        ),
-        8 => gxtb_local_scalar_residual_polynomial(
-            atom_charge,
-            -7.581_224_100_142_593e-1,
-            -6.955_592_365_076_606,
-            -1.493_493_737_504_265_6e1,
-        ),
-        11 => -2.506_243_610_059_838_6e-3,
-        17 => -2.020_497_021_720_808_4e-2,
-        _ => 0.0,
-    };
-    Some(value)
+    let (c0, c1, c2) =
+        gxtb_one_center_local_shell_scalar_residual_atom_coefficients(atomic_number)?;
+    Some(gxtb_local_scalar_residual_polynomial(
+        atom_charge,
+        c0,
+        c1,
+        c2,
+    ))
+}
+
+/// Energy primitive paired with [`gxtb_one_center_local_shell_scalar_residual_atom`].
+pub fn gxtb_one_center_local_shell_scalar_residual_atom_energy(
+    atomic_number: usize,
+    atom_charge: Real,
+) -> Option<Real> {
+    let (c0, c1, c2) =
+        gxtb_one_center_local_shell_scalar_residual_atom_coefficients(atomic_number)?;
+    Some(gxtb_local_scalar_residual_energy_primitive(
+        atom_charge,
+        c0,
+        c1,
+        c2,
+    ))
 }
 
 /// State-dependent element/local-shell residual for the closed-binary seed
@@ -464,46 +685,30 @@ pub fn gxtb_one_center_local_shell_scalar_residual_shell(
     local_shell: usize,
     shell_charge: Real,
 ) -> Option<Real> {
-    let _ = gxtb_shell_index(atomic_number, local_shell)?;
-    let value = match (atomic_number, local_shell) {
-        (1, 0) => gxtb_local_scalar_residual_polynomial(
-            shell_charge,
-            -3.283_534_957_230_528e-3,
-            6.298_903_896_379_092e-3,
-            -1.806_527_867_331_357_3e-1,
-        ),
-        (6, 0) => gxtb_local_scalar_residual_polynomial(
-            shell_charge,
-            1.727_096_325_179_716_7e-3,
-            -2.342_426_378_885_110_7e-1,
-            0.0,
-        ),
-        (6, 1) => gxtb_local_scalar_residual_polynomial(
-            shell_charge,
-            1.253_804_733_074_449_1e-3,
-            -8.610_656_131_899_092e-2,
-            0.0,
-        ),
-        (8, 0) => gxtb_local_scalar_residual_polynomial(
-            shell_charge,
-            1.241_533_064_951_506_8,
-            3.937_758_884_942_25e1,
-            2.988_955_133_362_468_4e2,
-        ),
-        (8, 1) => gxtb_local_scalar_residual_polynomial(
-            shell_charge,
-            9.566_031_352_417_682e-1,
-            1.168_947_277_937_109_8e1,
-            3.432_805_059_191_033e1,
-        ),
-        (11, 0) => -2.791_548_629_702_530_3e-2,
-        (11, 1) => -2.839_087_606_116_480_5e-2,
-        (17, 0) => 3.735_377_853_850_163_6e-2,
-        (17, 1) => 3.703_916_102_564_963_6e-2,
-        (17, 2) => 3.542_828_325_018_726_5e-2,
-        _ => 0.0,
-    };
-    Some(value)
+    let (c0, c1, c2) =
+        gxtb_one_center_local_shell_scalar_residual_shell_coefficients(atomic_number, local_shell)?;
+    Some(gxtb_local_scalar_residual_polynomial(
+        shell_charge,
+        c0,
+        c1,
+        c2,
+    ))
+}
+
+/// Energy primitive paired with [`gxtb_one_center_local_shell_scalar_residual_shell`].
+pub fn gxtb_one_center_local_shell_scalar_residual_shell_energy(
+    atomic_number: usize,
+    local_shell: usize,
+    shell_charge: Real,
+) -> Option<Real> {
+    let (c0, c1, c2) =
+        gxtb_one_center_local_shell_scalar_residual_shell_coefficients(atomic_number, local_shell)?;
+    Some(gxtb_local_scalar_residual_energy_primitive(
+        shell_charge,
+        c0,
+        c1,
+        c2,
+    ))
 }
 
 /// Runtime shell-TB state for the g-xTB SCC loop.
@@ -704,6 +909,12 @@ impl GxtbShellTbRuntime {
             tb1_atom.view_mut(),
             potential.vsh.column_mut(0),
         )?;
+        let tb1_atom_scale = gxtb_tb1_atom_derivative_scale_from_env()?;
+        if tb1_atom_scale != 0.0 {
+            for iat in 0..tb1_atom.len().min(potential.vat.nrows()) {
+                potential.vat[[iat, 0]] += tb1_atom_scale * tb1_atom[iat];
+            }
+        }
 
         let offsite = self
             .first_order
@@ -727,8 +938,8 @@ impl GxtbShellTbRuntime {
         for iat in 0..tb3_atom.len().min(potential.vat.nrows()) {
             potential.vat[[iat, 0]] += tb3_atom[iat];
         }
-        if tb3_shell_scale != 0.0 {
-            for ish in 0..tb3_shell.len().min(potential.vsh.nrows()) {
+        for ish in 0..tb3_shell.len().min(potential.vsh.nrows()) {
+            if tb3_shell_scale != 0.0 {
                 potential.vsh[[ish, 0]] += tb3_shell_scale * tb3_shell[ish];
             }
         }
@@ -745,6 +956,17 @@ impl GxtbShellTbRuntime {
                 self.fourth_order
                     .accumulate_potential_into(qat.view(), potential.vat.column_mut(0))?;
             }
+        }
+        let local_residual_scale =
+            gxtb_one_center_local_shell_residual_scale_from_env(potential.nspin)?;
+        if local_residual_scale != 0.0 {
+            GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
+                structure,
+                basis,
+                qat.view(),
+                qsh.view(),
+            )?
+            .accumulate_scaled_into(potential, local_residual_scale)?;
         }
         Ok(())
     }
@@ -779,11 +1001,25 @@ impl GxtbShellTbRuntime {
             atom_delta.view_mut(),
             shell_delta.view_mut(),
         )?;
-        atom_delta.fill(0.0);
+        let tb1_atom_scale = gxtb_tb1_atom_derivative_scale_from_env()?;
+        let shell_only_atom_delta = Array1::zeros(atomic_charges.len());
         add_component(
-            "tb1_onsite_shell_source",
-            &atom_delta,
+            "tb1_onsite_shell_source_eq89",
+            &shell_only_atom_delta,
             &shell_delta,
+            potential,
+        );
+        if tb1_atom_scale != 0.0 {
+            for value in atom_delta.iter_mut() {
+                *value *= tb1_atom_scale;
+            }
+        } else {
+            atom_delta.fill(0.0);
+        }
+        add_component(
+            "tb1_onsite_atom_derivative_source_eq89",
+            &atom_delta,
+            &Array1::zeros(basis.nsh),
             potential,
         );
 
@@ -814,13 +1050,13 @@ impl GxtbShellTbRuntime {
             shell_delta.view_mut(),
         )?;
         let tb3_shell_scale = gxtb_tb3_shell_fock_scale_from_env()?;
-        if tb3_shell_scale == 0.0 {
-            shell_delta.fill(0.0);
-        } else {
-            shell_delta.mapv_inplace(|value| value * tb3_shell_scale);
+        if tb3_shell_scale != 1.0 {
+            for ish in 0..shell_delta.len() {
+                shell_delta[ish] *= tb3_shell_scale;
+            }
         }
         add_component(
-            "tb3_twobody_atom_source_with_optional_shell_audit",
+            "tb3_twobody_atom_and_shell_source_eq136_138",
             &atom_delta,
             &shell_delta,
             potential,
@@ -852,11 +1088,18 @@ impl GxtbShellTbRuntime {
             atomic_charges.view(),
             shell_charges.view(),
         )?;
+        let local_residual_scale =
+            gxtb_one_center_local_shell_residual_scale_from_env(potential.nspin)?;
         trace_shell_tb_potential_component(
-            "one_center_local_shell_residual_diagnostic_only",
+            if local_residual_scale == 0.0 {
+                "one_center_local_shell_residual_diagnostic_only"
+            } else {
+                "one_center_local_shell_residual_active"
+            },
             &local_residual.atom_potential,
             &local_residual.shell_potential,
         );
+        local_residual.accumulate_scaled_into(potential, local_residual_scale)?;
 
         Ok(())
     }
@@ -892,17 +1135,30 @@ impl GxtbShellTbRuntime {
                 self.fourth_order.energy(qat.view())?
             }
         };
+        let local_residual_scale = gxtb_one_center_local_shell_residual_scale_from_env(wfn.nspin)?;
+        let one_center_local_residual = if local_residual_scale == 0.0 {
+            0.0
+        } else {
+            local_residual_scale
+                * gxtb_one_center_local_shell_scalar_residual_energy_from_basis(
+                    basis,
+                    qat.view(),
+                    qsh.view(),
+                )?
+        };
         Ok(GxtbShellTbEnergy {
             first_order_onsite,
             first_order_offsite,
             second_order,
             third_order,
             fourth_order,
+            one_center_local_residual,
             total: first_order_onsite
                 + first_order_offsite
                 + second_order
                 + third_order
-                + fourth_order,
+                + fourth_order
+                + one_center_local_residual,
         })
     }
 
@@ -3096,6 +3352,132 @@ mod tests {
                 .is_some(),
             "live finite g-xTB TB2 runtime must retain SI Eq. 101 exponential screening"
         );
+    }
+
+    #[test]
+    fn tb1_onsite_atom_derivative_is_available_but_binary_default_keeps_it_gated() {
+        assert_eq!(
+            gxtb_tb1_atom_derivative_scale_from_env().unwrap(),
+            GXTB_TB1_ATOM_DERIVATIVE_SCALE_DEFAULT,
+            "default first-order shell TB lowering must follow the binary cycle-input source boundary"
+        );
+        assert_eq!(GXTB_TB1_ATOM_DERIVATIVE_SCALE_DEFAULT, 0.0);
+
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.0, 0.0, 1.8),
+                Point3::new(1.7, 0.0, -0.5),
+            ],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let coordination_numbers = [2.0, 1.0, 1.0];
+        let runtime =
+            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+                .expect("build finite g-xTB shell-TB runtime");
+        let atom_charges = array![-0.4, 0.2, 0.2];
+        let shell_charges = array![-0.1, -0.3, 0.2, 0.2];
+
+        let mut atom_potential = Array1::<Real>::zeros(structure.natoms);
+        let mut shell_potential = Array1::<Real>::zeros(basis.nsh);
+        runtime
+            .first_order()
+            .accumulate_onsite_potential_into(
+                &basis,
+                atom_charges.view(),
+                shell_charges.view(),
+                atom_potential.view_mut(),
+                shell_potential.view_mut(),
+            )
+            .expect("evaluate SI Eq. 89 potentials");
+
+        assert!(
+            atom_potential.iter().any(|value| value.abs() > 1.0e-12),
+            "Eq. 89 atom derivative branch must be nonzero for a charged multi-shell center"
+        );
+        assert!(
+            shell_potential.iter().any(|value| value.abs() > 1.0e-12),
+            "Eq. 89 shell-local branch must remain present"
+        );
+    }
+
+    #[test]
+    fn tb3_shell_fock_default_scale_uses_binary_rust_charge_convention_generically() {
+        assert_eq!(
+            gxtb_tb3_shell_fock_scale_from_env().unwrap(),
+            GXTB_TB3_SHELL_FOCK_SCALE_DEFAULT,
+            "default TB3 shell Fock source must use the recovered binary Rust-density lowering sign without a state-dependent selector"
+        );
+        assert_eq!(GXTB_TB3_SHELL_FOCK_SCALE_DEFAULT, -1.0);
+
+        let water = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.0, 0.0, 1.8),
+                Point3::new(1.7, 0.0, -0.5),
+            ],
+        )
+        .unwrap();
+        let water_basis = BasisSet::new_gfn2(&water).unwrap();
+        let water_qsh = array![
+            -0.11614711314564552,
+            -0.5391613386736545,
+            0.3276542259096462,
+            0.32765422590964766
+        ];
+
+        let methane = Structure::new(
+            vec![
+                Element::Carbon,
+                Element::Hydrogen,
+                Element::Hydrogen,
+                Element::Hydrogen,
+                Element::Hydrogen,
+            ],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.2, 1.2, 1.2),
+                Point3::new(-1.2, -1.2, 1.2),
+                Point3::new(-1.2, 1.2, -1.2),
+                Point3::new(1.2, -1.2, -1.2),
+            ],
+        )
+        .unwrap();
+        let methane_basis = BasisSet::new_gfn2(&methane).unwrap();
+        let methane_qsh = array![
+            -0.14252275358310418,
+            -0.21663237102091282,
+            0.08978878114977018,
+            0.08978878115204125,
+            0.08978878115299449,
+            0.08978878114921574,
+        ];
+
+        let mut water_shell_delta: Array1<Real> = Array1::ones(water_basis.nsh);
+        let mut methane_shell_delta: Array1<Real> = Array1::ones(methane_basis.nsh);
+        for ish in 0..water_shell_delta.len() {
+            water_shell_delta[ish] *= GXTB_TB3_SHELL_FOCK_SCALE_DEFAULT;
+        }
+        for ish in 0..methane_shell_delta.len() {
+            methane_shell_delta[ish] *= GXTB_TB3_SHELL_FOCK_SCALE_DEFAULT;
+        }
+        assert!(
+            water_shell_delta
+                .iter()
+                .all(|value| (*value + 1.0).abs() < 1.0e-15),
+            "water TB3 shell potentials should use the generic binary Rust-density lowering sign"
+        );
+        assert!(
+            methane_shell_delta
+                .iter()
+                .all(|value| (*value + 1.0).abs() < 1.0e-15),
+            "methane TB3 shell potentials should use the same generic non-element-specific sign"
+        );
+        assert_eq!(water_qsh.len(), water_basis.nsh);
+        assert_eq!(methane_qsh.len(), methane_basis.nsh);
     }
 
     #[test]

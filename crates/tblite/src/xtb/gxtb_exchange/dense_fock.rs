@@ -128,6 +128,9 @@ impl DenseFockContribution for GxtbMfxDenseFock {
                     self.gamma.dim()
                 )));
             }
+        }
+
+        for spin in 0..input.nspin {
             let delta = mfx_fock_matrix(
                 input.overlap.view(),
                 input.density[spin].view(),
@@ -163,6 +166,8 @@ pub struct GxtbExchangeTermWeights {
     pub mfx: Real,
     pub ofx: Real,
     pub recovered_kfock_hadamard: Real,
+    pub same_center_mfx: Real,
+    pub open_shell_same_center_mfx: Real,
 }
 
 /// Runtime-visible exchange term that is implemented or recovered but disabled.
@@ -184,6 +189,39 @@ const GXTB_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 1] = [GxtbInactiv
 }];
 const GXTB_NO_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 0] = [];
 
+/// Ownership state for the recovered `get_kfock` Hadamard replay branch.
+///
+/// The released SCF path owns dense exchange through SI Eq. 153 MFX and SI
+/// Eq.155/159 OFX.  The decompile-backed `get_kfock` clusters are therefore a
+/// gated diagnostic unless the caller supplies a non-zero recovered branch
+/// weight explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbRecoveredKfockSourceOwnership {
+    MissingRuntime,
+    GatedFixedTensorDiagnostic,
+    GatedEq155LiveShellChargeDiagnostic,
+    GatedEq156DualDensityDiagnostic,
+    ActiveFixedTensorReplay,
+    ActiveEq155LiveShellChargeReplay,
+    ActiveEq156DualDensityReplay,
+}
+
+impl GxtbRecoveredKfockSourceOwnership {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MissingRuntime => "missing_runtime",
+            Self::GatedFixedTensorDiagnostic => "gated_fixed_tensor_diagnostic",
+            Self::GatedEq155LiveShellChargeDiagnostic => {
+                "gated_eq155_live_shell_charge_diagnostic"
+            }
+            Self::GatedEq156DualDensityDiagnostic => "gated_eq156_dual_density_diagnostic",
+            Self::ActiveFixedTensorReplay => "active_fixed_tensor_replay",
+            Self::ActiveEq155LiveShellChargeReplay => "active_eq155_live_shell_charge_replay",
+            Self::ActiveEq156DualDensityReplay => "active_eq156_dual_density_replay",
+        }
+    }
+}
+
 impl GxtbExchangeTermWeights {
     /// Default released-runtime weights for SI Secs. 1.15-1.16 exchange.
     ///
@@ -199,6 +237,14 @@ impl GxtbExchangeTermWeights {
                 GXTB_EXCHANGE_WEIGHT_KFOCK_ENV,
                 GXTB_KFOCK_HADAMARD_GATE,
             ),
+            same_center_mfx: gxtb_exchange_weight_from_env(
+                GXTB_EXCHANGE_SAME_CENTER_MFX_SCALE_ENV,
+                GXTB_SAME_CENTER_MFX_SCALE_DEFAULT,
+            ),
+            open_shell_same_center_mfx: gxtb_exchange_weight_from_env(
+                GXTB_EXCHANGE_OPEN_SHELL_SAME_CENTER_MFX_SCALE_ENV,
+                GXTB_OPEN_SHELL_SAME_CENTER_MFX_SCALE_DEFAULT,
+            ),
         }
     }
 
@@ -209,6 +255,8 @@ impl GxtbExchangeTermWeights {
             mfx: 1.0,
             ofx: 1.0,
             recovered_kfock_hadamard: 0.0,
+            same_center_mfx: 1.0,
+            open_shell_same_center_mfx: 1.0,
         }
     }
 
@@ -219,6 +267,11 @@ impl GxtbExchangeTermWeights {
             (
                 "recovered get_kfock Hadamard",
                 self.recovered_kfock_hadamard,
+            ),
+            ("same-center MFX", self.same_center_mfx),
+            (
+                "open-shell same-center MFX",
+                self.open_shell_same_center_mfx,
             ),
         ] {
             if !value.is_finite() {
@@ -243,6 +296,82 @@ fn gxtb_exchange_weight_from_env(name: &str, default: Real) -> Real {
     };
     let value = raw.to_string_lossy();
     value.parse::<Real>().unwrap_or(default)
+}
+
+fn gxtb_same_center_mfx_scale_for_input(
+    input: DenseFockInput<'_>,
+    term_weights: GxtbExchangeTermWeights,
+) -> Real {
+    if input.structure.periodic != PeriodicBoundary::None {
+        return 1.0;
+    }
+    if input.nspin == 2 {
+        term_weights.open_shell_same_center_mfx
+    } else {
+        term_weights.same_center_mfx
+    }
+}
+
+fn gxtb_center_has_same_center_mfx_tensor(basis: &BasisSet, atom: usize) -> bool {
+    if atom >= basis.ish_at.len() || atom >= basis.nsh_at.len() {
+        return false;
+    }
+    let first_shell = basis.ish_at[atom];
+    let nshell = basis.nsh_at[atom];
+    (first_shell..first_shell + nshell).any(|ish| basis.nao_sh.get(ish).copied().unwrap_or(1) > 1)
+}
+
+fn gxtb_apply_same_center_mfx_scale(
+    structure: &Structure,
+    basis: &BasisSet,
+    fock: &mut Array2<Real>,
+    scale: Real,
+) -> Result<()> {
+    if scale == 1.0 {
+        return Ok(());
+    }
+    if structure.elements.len() != structure.natoms || basis.ao2at.len() != basis.nao {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB same-center MFX scaling needs {} structure elements and {} AO atom mappings, got {} and {}",
+            structure.natoms,
+            basis.nao,
+            structure.elements.len(),
+            basis.ao2at.len()
+        )));
+    }
+    if fock.dim() != (basis.nao, basis.nao) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB same-center MFX scaling needs Fock shape ({},{}), got {:?}",
+            basis.nao,
+            basis.nao,
+            fock.dim()
+        )));
+    }
+
+    for mu in 0..basis.nao {
+        let atom_mu = basis.ao2at[mu];
+        if atom_mu >= structure.natoms || !gxtb_center_has_same_center_mfx_tensor(basis, atom_mu) {
+            continue;
+        }
+        for nu in 0..basis.nao {
+            if basis.ao2at[nu] == atom_mu {
+                fock[[mu, nu]] *= scale;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn gxtb_scaled_mfx_fock_for_density(
+    input: DenseFockInput<'_>,
+    gamma: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+    term_weights: GxtbExchangeTermWeights,
+) -> Result<Array2<Real>> {
+    let mut fock = mfx_fock_matrix(input.overlap.view(), density, gamma)?;
+    let same_center_scale = gxtb_same_center_mfx_scale_for_input(input, term_weights);
+    gxtb_apply_same_center_mfx_scale(input.structure, input.basis, &mut fock, same_center_scale)?;
+    Ok(fock)
 }
 
 /// Recovered one-center source route for the KFOCK replay branch.
@@ -388,6 +517,35 @@ impl GxtbMfxOfxDenseFock {
         self.term_weights
     }
 
+    pub fn recovered_kfock_source_ownership(&self) -> GxtbRecoveredKfockSourceOwnership {
+        let Some(kfock) = self.kfock.as_ref() else {
+            return GxtbRecoveredKfockSourceOwnership::MissingRuntime;
+        };
+        let active = self.term_weights.recovered_kfock_hadamard != 0.0;
+        match (active, kfock.onecenter_shell_tensor_source_label()) {
+            (false, "fixed_onecenter_tensor") => {
+                GxtbRecoveredKfockSourceOwnership::GatedFixedTensorDiagnostic
+            }
+            (false, "eq155_live_shell_charge_scaled") => {
+                GxtbRecoveredKfockSourceOwnership::GatedEq155LiveShellChargeDiagnostic
+            }
+            (false, "eq156_dual_density_charge_source_window") => {
+                GxtbRecoveredKfockSourceOwnership::GatedEq156DualDensityDiagnostic
+            }
+            (true, "fixed_onecenter_tensor") => {
+                GxtbRecoveredKfockSourceOwnership::ActiveFixedTensorReplay
+            }
+            (true, "eq155_live_shell_charge_scaled") => {
+                GxtbRecoveredKfockSourceOwnership::ActiveEq155LiveShellChargeReplay
+            }
+            (true, "eq156_dual_density_charge_source_window") => {
+                GxtbRecoveredKfockSourceOwnership::ActiveEq156DualDensityReplay
+            }
+            _ if active => GxtbRecoveredKfockSourceOwnership::ActiveFixedTensorReplay,
+            _ => GxtbRecoveredKfockSourceOwnership::GatedFixedTensorDiagnostic,
+        }
+    }
+
     /// Evaluate named MFX/OFX scalar pieces for an explicit AO density.
     ///
     /// This is a diagnostics-only public wrapper around the same internal
@@ -437,19 +595,54 @@ impl GxtbMfxOfxDenseFock {
         &mut self,
         input: DenseFockInput<'_>,
     ) -> Result<GxtbDenseExchangeEnergy> {
-        let e_mfx = self.mfx.energy(input)?;
-        let e_ofx = self.ofx.energy(input)?;
+        let mut e_mfx = 0.0;
+        let mut e_mfx_same_center = 0.0;
+        let mut e_mfx_offsite = 0.0;
+        let mut e_ofx = 0.0;
+        let mut e_ofx_offdiagonal_pair = 0.0;
+        let mut e_ofx_rotational_shell = 0.0;
+
+        {
+            for spin in 0..input.nspin {
+                let density = input.density[spin].view();
+                let mfx_fock = gxtb_scaled_mfx_fock_for_density(
+                    input,
+                    self.mfx.gamma.view(),
+                    density,
+                    self.term_weights,
+                )?;
+                let mfx_partition =
+                    mfx_energy_from_fock_partitioned_by_atom(input.basis, mfx_fock.view(), density)?;
+                e_mfx += mfx_partition.total;
+                e_mfx_same_center += mfx_partition.same_center;
+                e_mfx_offsite += mfx_partition.offsite;
+
+                let dual_density = ofx_dual_density(input.overlap.view(), density)?;
+                let ofx_assembly =
+                    ofx_energy_eq155_assembly(input.basis, dual_density.view(), self.ofx.lambda())?;
+                e_ofx += ofx_assembly.total;
+                e_ofx_offdiagonal_pair += ofx_assembly.offdiagonal_pair_energy;
+                e_ofx_rotational_shell += ofx_assembly.rotational_shell_energy;
+            }
+        }
+
         let e_recovered = recovered_kfock_hadamard_energy(
             self.kfock.as_mut(),
             input,
             self.term_weights.recovered_kfock_hadamard,
         )?;
-        let total_without_recovered_kfock = self.term_weights.mfx * e_mfx + self.term_weights.ofx * e_ofx;
+        let total_without_recovered_kfock =
+            self.term_weights.mfx * e_mfx + self.term_weights.ofx * e_ofx;
         let total = total_without_recovered_kfock
             + self.term_weights.recovered_kfock_hadamard * e_recovered;
         Ok(GxtbDenseExchangeEnergy {
             mfx: e_mfx,
+            mfx_same_center: e_mfx_same_center,
+            mfx_offsite: e_mfx_offsite,
             ofx: e_ofx,
+            ofx_offdiagonal_pair: e_ofx_offdiagonal_pair,
+            ofx_rotational_shell: e_ofx_rotational_shell,
+            same_center_onsite_handoff: e_mfx_same_center + e_ofx,
             recovered_kfock_hadamard: e_recovered,
             total,
             total_without_recovered_kfock,
@@ -715,6 +908,10 @@ impl GxtbMfxOfxDenseFock {
                 mfx: self.term_weights.mfx,
                 ofx: self.term_weights.ofx,
                 recovered_kfock_hadamard: 0.0,
+                same_center_mfx: self.term_weights.same_center_mfx,
+                open_shell_same_center_mfx: self
+                    .term_weights
+                    .open_shell_same_center_mfx,
             },
         )?;
         let scale = self.term_weights.recovered_kfock_hadamard;
@@ -838,19 +1035,42 @@ pub fn gxtb_exchange_source_generator_from_ao_tables(
                 density[spin].dim()
             )));
         }
-        let mfx = mfx_fock_matrix_eq153_assembly(overlap.view(), density[spin].view(), gamma)?;
-        let dual_density = ofx_dual_density(overlap.view(), density[spin].view())?;
-        let ofx =
-            ofx_fock_matrix_eq159_assembly(basis, overlap.view(), dual_density.view(), lambda)?;
+    }
 
-        let mut kao = mfx.fock.mapv(|value| term_weights.mfx * value);
-        kao += &ofx.fock.mapv(|value| term_weights.ofx * value);
+    let source_input = DenseFockInput {
+        structure,
+        basis,
+        overlap,
+        density,
+        nspin,
+        charge_shell_charges: None,
+    };
+    let same_center_scale =
+        gxtb_same_center_mfx_scale_for_input(source_input, term_weights);
 
-        mfx_assemblies.push(mfx);
-        ofx_dual_density_sources.push(dual_density);
-        ofx_assemblies.push(ofx);
-        recovered_kfock_hadamard.push(Array2::zeros((nao, nao)));
-        kao_exchange.push(kao);
+    {
+        for spin in 0..nspin {
+            let mut mfx =
+                mfx_fock_matrix_eq153_assembly(overlap.view(), density[spin].view(), gamma)?;
+            gxtb_apply_same_center_mfx_scale(
+                structure,
+                basis,
+                &mut mfx.fock,
+                same_center_scale,
+            )?;
+            let dual_density = ofx_dual_density(overlap.view(), density[spin].view())?;
+            let ofx =
+                ofx_fock_matrix_eq159_assembly(basis, overlap.view(), dual_density.view(), lambda)?;
+
+            let mut kao = mfx.fock.mapv(|value| term_weights.mfx * value);
+            kao += &ofx.fock.mapv(|value| term_weights.ofx * value);
+
+            mfx_assemblies.push(mfx);
+            ofx_dual_density_sources.push(dual_density);
+            ofx_assemblies.push(ofx);
+            recovered_kfock_hadamard.push(Array2::zeros((nao, nao)));
+            kao_exchange.push(kao);
+        }
     }
 
     Ok(GxtbExchangeSourceGeneratorOutput {
@@ -1651,9 +1871,60 @@ fn gxtb_exchange_cgto_for_shell<'a>(
         })
 }
 
+fn add_scaled_gxtb_mfx_contribution(
+    mfx: &GxtbMfxDenseFock,
+    input: DenseFockInput<'_>,
+    fock: &mut [Array2<Real>],
+    term_weights: GxtbExchangeTermWeights,
+) -> Result<()> {
+    if term_weights.mfx == 0.0 {
+        return Ok(());
+    }
+    mfx.validate_input(input, Some(fock.len()))?;
+    for spin in 0..input.nspin {
+        if fock[spin].dim() != mfx.gamma.dim() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB scaled MFX Fock channel {spin} shape {:?} does not match AO gamma shape {:?}",
+                fock[spin].dim(),
+                mfx.gamma.dim()
+            )));
+        }
+    }
+
+    for spin in 0..input.nspin {
+        let delta = gxtb_scaled_mfx_fock_for_density(
+            input,
+            mfx.gamma.view(),
+            input.density[spin].view(),
+            term_weights,
+        )?;
+        fock[spin] += &delta.mapv(|value| term_weights.mfx * value);
+    }
+    Ok(())
+}
+
+fn gxtb_mfx_energy_for_input(
+    mfx: &GxtbMfxDenseFock,
+    input: DenseFockInput<'_>,
+    term_weights: GxtbExchangeTermWeights,
+) -> Result<Real> {
+    mfx.validate_input(input, None)?;
+    let mut energy = 0.0;
+    for spin in 0..input.nspin {
+        let fock = gxtb_scaled_mfx_fock_for_density(
+            input,
+            mfx.gamma.view(),
+            input.density[spin].view(),
+            term_weights,
+        )?;
+        energy += mfx_energy_from_fock(fock.view(), input.density[spin].view())?;
+    }
+    Ok(energy)
+}
+
 impl DenseFockContribution for GxtbMfxOfxDenseFock {
     fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<Real>]) -> Result<()> {
-        add_scaled_dense_fock_contribution(&mut self.mfx, input, fock, self.term_weights.mfx)?;
+        add_scaled_gxtb_mfx_contribution(&self.mfx, input, fock, self.term_weights)?;
         add_scaled_dense_fock_contribution(&mut self.ofx, input, fock, self.term_weights.ofx)?;
         add_scaled_recovered_kfock_hadamard_contribution(
             self.kfock.as_mut(),
@@ -1665,7 +1936,7 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
     }
 
     fn energy(&mut self, input: DenseFockInput<'_>) -> Result<Real> {
-        let e_mfx = self.mfx.energy(input)?;
+        let e_mfx = gxtb_mfx_energy_for_input(&self.mfx, input, self.term_weights)?;
         let e_ofx = self.ofx.energy(input)?;
         let e_recovered = recovered_kfock_hadamard_energy(
             self.kfock.as_mut(),
