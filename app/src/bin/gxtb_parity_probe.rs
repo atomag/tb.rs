@@ -27,9 +27,10 @@ use tblite::xtb::calculator::XtbCalculator;
 use tblite::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use tblite::xtb::gxtb_exchange::{
     gxtb_fock_charge_exchange_scaling_by_atom_shell,
-    gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage, gxtb_kfock_hadamard_add_aliases,
-    gxtb_kfock_pre_stage_symmetric_factor, GxtbKfockCluster1ScaleFields, GxtbMfxOfxDenseFock,
-    GXTB_EXCHANGE_TRACE_ENV,
+    gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage,
+    gxtb_get_kfock_third_onsite_ri_propagation_from_shell_charges_for_nspin,
+    gxtb_kfock_hadamard_add_aliases, gxtb_kfock_pre_stage_symmetric_factor,
+    GxtbKfockCluster1ScaleFields, GxtbMfxOfxDenseFock, GXTB_EXCHANGE_TRACE_ENV,
 };
 use tblite::xtb::gxtb_shell_tb::{GxtbShellTbRuntime, GXTB_SHELL_TB_POTENTIAL_TRACE_ENV};
 use tblite::xtb::gxtb_spin::{GxtbSpinPolarization, GXTB_SPIN_TRACE_ENV};
@@ -1903,7 +1904,11 @@ fn print_xtbrestart_report(
                         binary_log,
                         binary_molden,
                         restart,
+                        structure,
                         &calc.basis,
+                        overlap,
+                        &adapted_density,
+                        restart_wfn.qsh.first(),
                         hamiltonian,
                         &prepared_components.one_electron,
                         Some(&component_set),
@@ -3450,7 +3455,11 @@ fn print_xtbrestart_binary_mo_fock_comparison(
     binary_log: &Path,
     binary_molden: Option<&Path>,
     restart: &XtbRestart,
+    structure: &Structure,
     basis: &BasisSet,
+    overlap: Option<&Array2<Real>>,
+    densities: &[Array2<Real>],
+    shell_charges: Option<&Array1<Real>>,
     hamiltonian: &[Array2<Real>],
     one_electron: &tblite::xtb::GxtbOneElectronHamiltonian,
     component_set: Option<&GxtbFixedDensityElectronicComponentSet>,
@@ -3534,6 +3543,71 @@ fn print_xtbrestart_binary_mo_fock_comparison(
             format!("xtbrestart_assembled_ao_fock_delta_vs_binary_mo_spin{ispin}");
         print_matrix_stats(&fock_delta_label, &delta);
         print_matrix_delta_relative_stats(&fock_delta_label, &delta, &binary_fock);
+
+        // Exact binary-parity replay surface for the third onsite-RI helper.
+        //
+        // The source is the fixed-density wavefunction shell-charge channel
+        // accepted by the surrounding component evaluation.  This deliberately
+        // bypasses the rejected rank-4 table approximation and keeps shell and
+        // atom/BO Hadamard branches outside the replay.
+        if let (Some(overlap), Some(density), Some(shell_charges)) =
+            (overlap, densities.get(ispin), shell_charges)
+        {
+            if overlap.dim() == (nao, nao)
+                && density.dim() == (nao, nao)
+                && shell_charges.len() == basis.nsh
+            {
+                match gxtb_get_kfock_third_onsite_ri_propagation_from_shell_charges_for_nspin(
+                    structure,
+                    basis,
+                    overlap.view(),
+                    density.view(),
+                    shell_charges.view(),
+                    densities.len(),
+                ) {
+                    Ok(ri) => {
+                        println!(
+                            "xtbrestart_third_onsite_ri_source_spin{ispin}=exact_fixed_density_shell_charges"
+                        );
+                        let ri_label =
+                            format!("xtbrestart_third_onsite_ri_exact_ao_fock_delta_spin{ispin}");
+                        print_matrix_stats(&ri_label, &ri.ao_fock_delta);
+
+                        let plus_fock = fock + &ri.ao_fock_delta;
+                        let plus_delta = &plus_fock - &binary_fock;
+                        let plus_label = format!(
+                            "xtbrestart_assembled_ao_fock_plus_exact_third_onsite_ri_delta_vs_binary_mo_spin{ispin}"
+                        );
+                        print_matrix_stats(&plus_label, &plus_delta);
+                        print_matrix_delta_relative_stats(&plus_label, &plus_delta, &binary_fock);
+
+                        let minus_fock = fock - &ri.ao_fock_delta;
+                        let minus_delta = &minus_fock - &binary_fock;
+                        let minus_label = format!(
+                            "xtbrestart_assembled_ao_fock_minus_exact_third_onsite_ri_delta_vs_binary_mo_spin{ispin}"
+                        );
+                        print_matrix_stats(&minus_label, &minus_delta);
+                        print_matrix_delta_relative_stats(&minus_label, &minus_delta, &binary_fock);
+                    }
+                    Err(err) => println!(
+                        "xtbrestart_third_onsite_ri_exact_parity_spin{ispin}_skipped={err}"
+                    ),
+                }
+            } else {
+                println!(
+                    "xtbrestart_third_onsite_ri_exact_parity_spin{ispin}_skipped=overlap_shape_{:?}_density_shape_{:?}_shell_charges_{}_nao_{}_nsh_{}",
+                    overlap.dim(),
+                    density.dim(),
+                    shell_charges.len(),
+                    nao,
+                    basis.nsh
+                );
+            }
+        } else {
+            println!(
+                "xtbrestart_third_onsite_ri_exact_parity_spin{ispin}_skipped=no_overlap_density_or_shell_charge_channel"
+            );
+        }
 
         if let Some(components) = component_set {
             if one_electron.hamiltonian.dim() == (nao, nao) {

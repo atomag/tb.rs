@@ -23,9 +23,10 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_bocorr_kmatrix_architecture_scale_descriptor_contract,
     gxtb_get_bocorr_kmatrix_finite_dispatch_contract,
     gxtb_get_bocorr_kmatrix_periodic_dispatch_contract, gxtb_get_gons_angular_normalization,
-    gxtb_get_gons_completed_source_fields, gxtb_get_gons_semantic_operations,
-    gxtb_get_gons_source_loads, gxtb_get_gons_source_products, gxtb_get_gons_store_destinations,
-    gxtb_get_gons_wrapper_contract, gxtb_get_gons_write_completed_source_fields,
+    gxtb_get_gons_completed_source_fields, gxtb_get_gons_released_cache_fields_from_shell_charges,
+    gxtb_get_gons_semantic_operations, gxtb_get_gons_source_loads, gxtb_get_gons_source_products,
+    gxtb_get_gons_store_destinations, gxtb_get_gons_wrapper_contract,
+    gxtb_get_gons_write_completed_source_fields,
     gxtb_get_gons_zero_and_write_completed_source_fields, gxtb_get_kfock_ao_fock_cache_delta,
     gxtb_get_kfock_ao_fock_cache_delta_summary,
     gxtb_get_kfock_apply_cluster2_post_hadamard_copy_and_zero,
@@ -106,11 +107,16 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_get_kfock_post_cluster3_worker_update_from_x64_descriptor_fields,
     gxtb_get_kfock_product_row_sum_source,
     gxtb_get_kfock_recover_dense_exchange_product_source_from_loop_entry,
+    gxtb_get_kfock_replay_post_third_onsite_ri_sequence,
     gxtb_get_kfock_shell_hadamard_worker_argument_contracts,
     gxtb_get_kfock_shell_scale_arg4_descriptor_from_square_prefix_layout,
     gxtb_get_kfock_shell_scale_arg4_roles, gxtb_get_kfock_shell_scale_arg4_view,
-    gxtb_get_kfock_source_setup_events, gxtb_get_kfock_working_ao_fock_delta_contract,
-    gxtb_get_onsite_kmatrix_get_gons_call_contract, gxtb_kfock_alias_inputs_from_descriptors,
+    gxtb_get_kfock_source_setup_events, gxtb_get_kfock_spin_scale,
+    gxtb_get_kfock_spin_scale_placement, gxtb_get_kfock_third_onsite_ri_propagation_from_cache290,
+    gxtb_get_kfock_third_onsite_ri_propagation_from_cache290_for_nspin,
+    gxtb_get_kfock_third_onsite_ri_propagation_from_shell_charges,
+    gxtb_get_kfock_working_ao_fock_delta_contract, gxtb_get_onsite_kmatrix_get_gons_call_contract,
+    gxtb_kfock_alias_inputs_from_descriptors,
     gxtb_kfock_ao_cache_from_eq156_dual_density_charge_source,
     gxtb_kfock_ao_cache_from_onecenter_tensor,
     gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table,
@@ -237,10 +243,11 @@ use tblite::xtb::gxtb_exchange::{
     GxtbKfockPostCluster3AoCacheMutation, GxtbKfockPostCluster3SymmetricSourceFields,
     GxtbKfockPostCluster3WorkerSliceDescriptorInput,
     GxtbKfockPostCluster3WorkerX64DescriptorFields,
-    GxtbKfockPostCluster3WorkerX64FullDescriptorFields, GxtbKfockRecoveredDescriptor,
-    GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredPreWorkerStage, GxtbKfockRecoveredSourceStage,
-    GxtbKfockRecoveredStackArg, GxtbKfockShellHadamardTerm, GxtbKfockShellScaleArg4DescriptorInput,
-    GxtbKfockSourceFactorDescriptorInput, GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
+    GxtbKfockPostCluster3WorkerX64FullDescriptorFields, GxtbKfockPostThirdOnsiteRiSequenceInput,
+    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredPreWorkerStage,
+    GxtbKfockRecoveredSourceStage, GxtbKfockRecoveredStackArg, GxtbKfockShellHadamardTerm,
+    GxtbKfockShellScaleArg4DescriptorInput, GxtbKfockSourceFactorDescriptorInput,
+    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
     GxtbKfockThreeClusterDescriptorFoldOutput, GxtbKfockThreeClusterPostWorkerFoldOutput,
     GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock,
     GxtbNewExchangeFockAtomPairFieldRole, GxtbOfxDenseFock, GxtbOfxEq156Eq155SymvAtomSampleSet,
@@ -5428,7 +5435,7 @@ fn kfock_eq156_projection_records_live_x6_residual_as_diagnostic_not_gate_blocke
     }
     assert_close(
         max_tensor_delta,
-        3.121_465_893_312_699_3e-3,
+        4.633_697_474_371_634e-3,
         1.0e-14,
         "remaining water binary live-x6 delta after universal Eq.156 shell-pair projection",
     );
@@ -5447,7 +5454,7 @@ fn kfock_eq156_projection_records_live_x6_residual_as_diagnostic_not_gate_blocke
     }
     assert_close(
         max_cache_delta,
-        2.394_857_228_936_314_6e-3,
+        3.915_175_300_142_404e-3,
         1.0e-12,
         "remaining water binary AO-cache delta after universal Eq.156 shell-pair projection",
     );
@@ -14409,7 +14416,7 @@ fn gxtb_onecenter_exchange_integrals_match_x64_table() {
     );
     assert_close(
         gxtb_onecenter_exchange_integral(8, 1, 1).unwrap(),
-        0.054_713_6,
+        0.039_991_1,
         1.0e-16,
         "O one-center exchange Lambda0(p,p')",
     );
@@ -14485,13 +14492,13 @@ fn gxtb_ofx_lambda_builder_scales_onecenter_table_by_alpha() {
     );
     assert_close(
         lambda[[1, 2]],
-        0.15 * 0.054_713_6,
+        0.15 * 0.039_991_1,
         1.0e-16,
         "O Lambda(px,py) = alpha * Lambda0(p,p')",
     );
     assert_close(
         lambda[[2, 2]],
-        0.15 * 0.054_713_6,
+        0.15 * 0.039_991_1,
         1.0e-16,
         "O Lambda(py,py) uses shell-resolved p,p' channel for SI Eq. 155",
     );
@@ -15874,7 +15881,7 @@ fn get_onsite_kmatrix_x86_wrapper_exposes_live_onsite_fx_x6_producer() {
     );
     assert_eq!(
         contract.stack_args[1].producer_role,
-        "public get_gons output 1; live onsite-FX x6 consumed by get_kfock"
+        "rank-3 charge-scaled Lambda^q[t,s,A]"
     );
 
     assert_eq!(contract.runtime_descriptor.data_offset, "arg3 + 0x308");
@@ -29383,5 +29390,666 @@ fn bocorr_periodic_images_sum_offsite_and_self_image_terms() {
         self_1,
         1.0e-15,
         "periodic BO self-image damping for atom 1 skips only central self",
+    );
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbRecoveredPostThirdOnsiteRiFixture {
+    scalars: GxtbRecoveredPostThirdOnsiteRiScalars,
+    matrices: GxtbRecoveredPostThirdOnsiteRiMatrices,
+    vectors: GxtbRecoveredPostThirdOnsiteRiVectors,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbRecoveredPostThirdOnsiteRiScalars {
+    third_onsite_ri_prefactor: Real,
+    pre_dsymm_daxpy_prefactor: Real,
+    dsymm_alpha: Real,
+    dsymm_beta: Real,
+    dgemm_alpha: Real,
+    dgemm_beta: Real,
+    post_dgemm_daxpy_prefactor: Real,
+    scatter_prefactor: Real,
+    final_worker_scale: Real,
+    final_symmetric_pair_prefactor: Real,
+    onsite_ri_pp_tensor_coefficient: Real,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbRecoveredPostThirdOnsiteRiMatrices {
+    overlap: Vec<Vec<Real>>,
+    density_source_cluster3: Vec<Vec<Real>>,
+    cluster3_target_before_onsite_ri: Vec<Vec<Real>>,
+    cluster3_target_after_onsite_ri: Vec<Vec<Real>>,
+    pre_dsymm_accumulator_base: Vec<Vec<Real>>,
+    pre_dsymm_accumulator_after_daxpy: Vec<Vec<Real>>,
+    post_dsymm_accumulator: Vec<Vec<Real>>,
+    ao_cache_entry_before_dgemm: Vec<Vec<Real>>,
+    ao_cache_after_dgemm: Vec<Vec<Real>>,
+    ao_cache_before_final_worker: Vec<Vec<Real>>,
+    ao_fock_after_final_worker: Vec<Vec<Real>>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GxtbRecoveredPostThirdOnsiteRiVectors {
+    source_setup_density_column: Vec<Real>,
+    late_density_overlap_diagonal: Vec<Real>,
+    late_product_row_sum: Vec<Real>,
+}
+
+fn replay_recovered_post_third_fixture(
+    fixture: &GxtbRecoveredPostThirdOnsiteRiFixture,
+    cluster3_target: ndarray::ArrayView2<'_, Real>,
+) -> tblite::Result<tblite::xtb::gxtb_exchange::GxtbKfockPostThirdOnsiteRiSequence> {
+    let overlap = matrix_from_rows(&fixture.matrices.overlap, "post-third overlap");
+    let cbase = matrix_from_rows(
+        &fixture.matrices.pre_dsymm_accumulator_base,
+        "post-third Cbase",
+    );
+    let dbase = matrix_from_rows(
+        &fixture.matrices.ao_cache_entry_before_dgemm,
+        "post-third Dbase",
+    );
+    gxtb_get_kfock_replay_post_third_onsite_ri_sequence(GxtbKfockPostThirdOnsiteRiSequenceInput {
+        overlap: overlap.view(),
+        cluster3_target_after_onsite_ri: cluster3_target,
+        pre_dsymm_accumulator_base: cbase.view(),
+        ao_cache_entry_before_dgemm: dbase.view(),
+        source_setup_density_column: ArrayView1::from(&fixture.vectors.source_setup_density_column),
+        late_density_overlap_diagonal: ArrayView1::from(
+            &fixture.vectors.late_density_overlap_diagonal,
+        ),
+        late_product_row_sum: ArrayView1::from(&fixture.vectors.late_product_row_sum),
+        final_worker_scale: fixture.scalars.final_worker_scale,
+    })
+}
+
+#[test]
+fn get_gons_released_cache_fields_match_live_water_capture() {
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let shell_charges = array![
+        -0.119_224_094_802_420_13,
+        -0.538_534_789_824_053_6,
+        0.0,
+        0.0
+    ];
+
+    let fields = gxtb_get_gons_released_cache_fields_from_shell_charges(
+        &structure,
+        &basis,
+        shell_charges.view(),
+    )
+    .unwrap();
+
+    assert_eq!(fields.cache_1a0_charge_scaled_lambda.dim(), (2, 2, 3));
+    assert_eq!(fields.cache_290_rotational_same_shell_scale.dim(), (2, 3));
+    assert_eq!(fields.cache_218_charge_derivative.dim(), (2, 2, 4));
+    assert_eq!(
+        fields
+            .cache_2f0_rotational_same_shell_charge_derivative
+            .dim(),
+        (2, 4)
+    );
+
+    for (actual, expected, label) in [
+        (
+            fields.cache_1a0_charge_scaled_lambda[[0, 1, 0]],
+            0.029_692_426_157_670_378,
+            "cache+0x1a0 O(s,p)",
+        ),
+        (
+            fields.cache_1a0_charge_scaled_lambda[[1, 0, 0]],
+            0.029_692_426_157_670_378,
+            "cache+0x1a0 O(p,s)",
+        ),
+        (
+            fields.cache_1a0_charge_scaled_lambda[[1, 1, 0]],
+            0.007_775_434_387_249_949_5,
+            "cache+0x1a0 O(p,p)",
+        ),
+        (
+            fields.cache_290_rotational_same_shell_scale[[1, 0]],
+            0.001_295_905_731_208_324_8,
+            "cache+0x290 O(p)",
+        ),
+        (
+            fields.cache_218_charge_derivative[[0, 1, 0]],
+            -0.013_455_741_75,
+            "cache+0x218 d O(s,p)/d q_s",
+        ),
+        (
+            fields.cache_218_charge_derivative[[0, 1, 1]],
+            -0.006_727_870_875,
+            "cache+0x218 d O(s,p)/d q_p",
+        ),
+        (
+            fields.cache_218_charge_derivative[[1, 1, 1]],
+            -0.003_299_265_750_000_000_5,
+            "cache+0x218 d O(p,p)/d q_p",
+        ),
+        (
+            fields.cache_2f0_rotational_same_shell_charge_derivative[[1, 1]],
+            -0.000_549_877_625,
+            "cache+0x2f0 d G_p/d q_p",
+        ),
+    ] {
+        assert_close(actual, expected, 3.0e-16, label);
+    }
+
+    assert_close(
+        fields.cache_290_rotational_same_shell_scale[[0, 0]],
+        0.0,
+        0.0,
+        "cache+0x290 keeps s-shell slot wrapper-zeroed",
+    );
+    assert_close(
+        fields.cache_2f0_rotational_same_shell_charge_derivative[[0, 0]],
+        0.0,
+        0.0,
+        "cache+0x2f0 keeps s-shell slot wrapper-zeroed",
+    );
+}
+
+#[test]
+fn get_gons_released_cache_derivatives_match_finite_differences() {
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let shell_charges = array![-0.12, -0.54, 0.01, -0.02];
+    let step = 1.0e-6;
+
+    for differentiated_shell in 0..basis.nsh {
+        let mut plus_charges = shell_charges.clone();
+        let mut minus_charges = shell_charges.clone();
+        plus_charges[differentiated_shell] += step;
+        minus_charges[differentiated_shell] -= step;
+        let plus = gxtb_get_gons_released_cache_fields_from_shell_charges(
+            &structure,
+            &basis,
+            plus_charges.view(),
+        )
+        .unwrap();
+        let minus = gxtb_get_gons_released_cache_fields_from_shell_charges(
+            &structure,
+            &basis,
+            minus_charges.view(),
+        )
+        .unwrap();
+        let analytic = gxtb_get_gons_released_cache_fields_from_shell_charges(
+            &structure,
+            &basis,
+            shell_charges.view(),
+        )
+        .unwrap();
+
+        for atom in 0..structure.natoms {
+            for target in 0..basis.nsh_at[atom] {
+                for source in 0..basis.nsh_at[atom] {
+                    let finite_difference = (plus.cache_1a0_charge_scaled_lambda
+                        [[target, source, atom]]
+                        - minus.cache_1a0_charge_scaled_lambda[[target, source, atom]])
+                        / (2.0 * step);
+                    assert_close(
+                        finite_difference,
+                        analytic.cache_218_charge_derivative
+                            [[target, source, differentiated_shell]],
+                        2.0e-11,
+                        "cache+0x218 finite difference",
+                    );
+                }
+            }
+        }
+
+        for atom in 0..structure.natoms {
+            for local_shell in 0..basis.nsh_at[atom] {
+                let finite_difference = (plus.cache_290_rotational_same_shell_scale
+                    [[local_shell, atom]]
+                    - minus.cache_290_rotational_same_shell_scale[[local_shell, atom]])
+                    / (2.0 * step);
+                assert_close(
+                    finite_difference,
+                    analytic.cache_2f0_rotational_same_shell_charge_derivative
+                        [[local_shell, differentiated_shell]],
+                    2.0e-12,
+                    "cache+0x2f0 finite difference",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cache290_third_onsite_ri_expands_only_same_shell_blocks_and_propagates() {
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let overlap = compute_overlap(&basis, &structure, None).unwrap();
+    let shell_charges = array![-0.12, -0.54, 0.01, -0.02];
+    let mut density = Array2::<Real>::zeros((basis.nao, basis.nao));
+    for mu in 0..basis.nao {
+        for nu in 0..basis.nao {
+            density[[mu, nu]] = 0.01 * ((mu + 1) * (nu + 1)) as Real;
+        }
+    }
+
+    let fields = gxtb_get_gons_released_cache_fields_from_shell_charges(
+        &structure,
+        &basis,
+        shell_charges.view(),
+    )
+    .unwrap();
+    let propagated = gxtb_get_kfock_third_onsite_ri_propagation_from_cache290(
+        &basis,
+        overlap.view(),
+        density.view(),
+        fields.cache_290_rotational_same_shell_scale.view(),
+    )
+    .unwrap();
+
+    let mut expected_delta = Array2::<Real>::zeros((basis.nao, basis.nao));
+    let g_p = fields.cache_290_rotational_same_shell_scale[[1, 0]];
+    for mu in 1..4 {
+        for nu in 1..4 {
+            expected_delta[[mu, nu]] = -2.0 * g_p * density[[mu, nu]];
+        }
+    }
+    assert_matrix_close(
+        propagated.cluster3_target_delta.view(),
+        expected_delta.view(),
+        2.0e-16,
+        "cache+0x290 same-shell AO expansion",
+    );
+
+    let transformed = overlap.dot(&expected_delta).dot(&overlap);
+    let expected_fock = -0.0625 * (&transformed + &transformed.t());
+    assert_matrix_close(
+        propagated.ao_fock_delta.view(),
+        expected_fock.view(),
+        2.0e-15,
+        "cache+0x290 post-third propagation",
+    );
+
+    let direct = gxtb_get_kfock_third_onsite_ri_propagation_from_shell_charges(
+        &structure,
+        &basis,
+        overlap.view(),
+        density.view(),
+        shell_charges.view(),
+    )
+    .unwrap();
+    assert_matrix_close(
+        direct.cluster3_target_delta.view(),
+        propagated.cluster3_target_delta.view(),
+        0.0,
+        "released get_gons producer to third onsite-RI helper",
+    );
+    assert_matrix_close(
+        direct.ao_fock_delta.view(),
+        propagated.ao_fock_delta.view(),
+        0.0,
+        "released get_gons producer to post-third handoff",
+    );
+}
+
+#[test]
+fn post_third_onsite_ri_sequence_matches_released_binary_capture() {
+    let fixture: GxtbRecoveredPostThirdOnsiteRiFixture =
+        load_json(gxtb_fixture_root("water").join("post_third_onsite_ri_x64.json"));
+
+    for (actual, expected, label) in [
+        (
+            fixture.scalars.third_onsite_ri_prefactor,
+            -2.0,
+            "third onsite-RI prefactor",
+        ),
+        (
+            fixture.scalars.pre_dsymm_daxpy_prefactor,
+            0.25,
+            "pre-DSYMM DAXPY prefactor",
+        ),
+        (fixture.scalars.dsymm_alpha, 0.5, "DSYMM alpha"),
+        (fixture.scalars.dsymm_beta, 1.0, "DSYMM beta"),
+        (fixture.scalars.dgemm_alpha, 1.0, "DGEMM alpha"),
+        (fixture.scalars.dgemm_beta, 1.0, "DGEMM beta"),
+        (
+            fixture.scalars.post_dgemm_daxpy_prefactor,
+            0.5,
+            "late DAXPY prefactor",
+        ),
+        (
+            fixture.scalars.scatter_prefactor,
+            0.25,
+            "diagonal scatter prefactor",
+        ),
+        (
+            fixture.scalars.final_worker_scale,
+            0.5,
+            "final worker scale",
+        ),
+        (
+            fixture.scalars.final_symmetric_pair_prefactor,
+            -0.125,
+            "final symmetric-pair prefactor",
+        ),
+    ] {
+        assert_close(actual, expected, 0.0, label);
+    }
+
+    let b_before = matrix_from_rows(
+        &fixture.matrices.cluster3_target_before_onsite_ri,
+        "cluster-3 target before onsite-RI",
+    );
+    let b_after = matrix_from_rows(
+        &fixture.matrices.cluster3_target_after_onsite_ri,
+        "cluster-3 target after onsite-RI",
+    );
+    let replay = replay_recovered_post_third_fixture(&fixture, b_after.view()).unwrap();
+
+    for (actual, expected_rows, label) in [
+        (
+            replay.pre_dsymm_accumulator_after_daxpy.view(),
+            &fixture.matrices.pre_dsymm_accumulator_after_daxpy,
+            "released pre-DSYMM DAXPY",
+        ),
+        (
+            replay.post_dsymm_accumulator.view(),
+            &fixture.matrices.post_dsymm_accumulator,
+            "released accumulated DSYMM",
+        ),
+        (
+            replay.ao_cache_after_dgemm.view(),
+            &fixture.matrices.ao_cache_after_dgemm,
+            "released accumulated DGEMM",
+        ),
+        (
+            replay.ao_cache_before_final_worker.view(),
+            &fixture.matrices.ao_cache_before_final_worker,
+            "released late DAXPY and scatter",
+        ),
+        (
+            replay.ao_fock_after_final_worker.view(),
+            &fixture.matrices.ao_fock_after_final_worker,
+            "released final symmetric worker",
+        ),
+    ] {
+        let expected = matrix_from_rows(expected_rows, label);
+        assert_matrix_close(actual, expected.view(), 2.0e-14, label);
+    }
+
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let overlap = matrix_from_rows(&fixture.matrices.overlap, "captured overlap");
+    let density = matrix_from_rows(
+        &fixture.matrices.density_source_cluster3,
+        "captured cluster-3 density",
+    );
+    let mut cache_290 = Array2::<Real>::zeros((2, 3));
+    cache_290[[1, 0]] = fixture.scalars.onsite_ri_pp_tensor_coefficient;
+    let isolated = gxtb_get_kfock_third_onsite_ri_propagation_from_cache290(
+        &basis,
+        overlap.view(),
+        density.view(),
+        cache_290.view(),
+    )
+    .unwrap();
+    let observed_delta_b = &b_after - &b_before;
+    assert_matrix_close(
+        isolated.cluster3_target_delta.view(),
+        observed_delta_b.view(),
+        2.0e-15,
+        "captured cache+0x290 third onsite-RI helper delta",
+    );
+
+    let replay_before = replay_recovered_post_third_fixture(&fixture, b_before.view()).unwrap();
+    let observed_final_delta =
+        &replay.ao_fock_after_final_worker - &replay_before.ao_fock_after_final_worker;
+    assert_matrix_close(
+        isolated.ao_fock_delta.view(),
+        observed_final_delta.view(),
+        2.0e-14,
+        "captured cache+0x290 through post-third dense sequence",
+    );
+}
+
+#[test]
+fn get_kfock_spin_scale_placement_matches_released_x64_branch_and_workers() {
+    #[derive(Debug, serde::Deserialize)]
+    struct CapturedOutput {
+        ao_fock: Vec<Real>,
+        shell_potential: Vec<Real>,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct RestrictedCapture {
+        nspin: usize,
+        selected_spin_scale: Real,
+        original: CapturedOutput,
+        forced_unit_scale: CapturedOutput,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct OpenShellCapture {
+        nspin: usize,
+        selected_spin_scale: Real,
+        original: CapturedOutput,
+        forced_half_scale: CapturedOutput,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct Fixture {
+        restricted_water: RestrictedCapture,
+        open_shell_water_cation: OpenShellCapture,
+    }
+
+    let fixture: Fixture =
+        load_json(gxtb_fixture_root("water").join("get_kfock_spin_scale_x64.json"));
+
+    assert!(
+        gxtb_get_kfock_spin_scale(0).is_err(),
+        "a zero-slice density descriptor is invalid"
+    );
+
+    let restricted = gxtb_get_kfock_spin_scale_placement(fixture.restricted_water.nspin).unwrap();
+    assert_close(
+        restricted.spin_scale,
+        fixture.restricted_water.selected_spin_scale,
+        0.0,
+        "released restricted spin scale",
+    );
+    assert_close(
+        restricted.shell_worker_direct_scale,
+        0.5,
+        0.0,
+        "restricted shell direct scale",
+    );
+    assert_close(
+        restricted.shell_worker_quarter_scale,
+        0.125,
+        0.0,
+        "restricted shell quarter scale",
+    );
+    assert_close(
+        restricted.ao_worker_positive_quarter_scale,
+        0.125,
+        0.0,
+        "restricted AO positive-quarter scale",
+    );
+    assert_close(
+        restricted.ao_worker_negative_half_scale,
+        -0.25,
+        0.0,
+        "restricted AO negative-half scale",
+    );
+    assert_close(
+        restricted.ao_worker_negative_quarter_scale,
+        -0.125,
+        0.0,
+        "restricted AO negative-quarter scale",
+    );
+
+    let open = gxtb_get_kfock_spin_scale_placement(fixture.open_shell_water_cation.nspin).unwrap();
+    assert_close(
+        open.spin_scale,
+        fixture.open_shell_water_cation.selected_spin_scale,
+        0.0,
+        "released open-shell spin scale",
+    );
+    assert_close(
+        open.shell_worker_direct_scale,
+        1.0,
+        0.0,
+        "open-shell shell direct scale",
+    );
+    assert_close(
+        open.shell_worker_quarter_scale,
+        0.25,
+        0.0,
+        "open-shell shell quarter scale",
+    );
+    assert_close(
+        open.ao_worker_positive_quarter_scale,
+        0.25,
+        0.0,
+        "open-shell AO positive-quarter scale",
+    );
+    assert_close(
+        open.ao_worker_negative_half_scale,
+        -0.5,
+        0.0,
+        "open-shell AO negative-half scale",
+    );
+    assert_close(
+        open.ao_worker_negative_quarter_scale,
+        -0.25,
+        0.0,
+        "open-shell AO negative-quarter scale",
+    );
+
+    for (index, (&actual, &reference)) in fixture
+        .restricted_water
+        .forced_unit_scale
+        .ao_fock
+        .iter()
+        .zip(&fixture.restricted_water.original.ao_fock)
+        .enumerate()
+    {
+        assert_close(
+            actual,
+            2.0 * reference,
+            2.0e-15,
+            &format!("released restricted AO scale mutation {index}"),
+        );
+    }
+    for (index, (&actual, &reference)) in fixture
+        .restricted_water
+        .forced_unit_scale
+        .shell_potential
+        .iter()
+        .zip(&fixture.restricted_water.original.shell_potential)
+        .enumerate()
+    {
+        assert_close(
+            actual,
+            2.0 * reference,
+            2.0e-15,
+            &format!("released restricted shell scale mutation {index}"),
+        );
+    }
+    for (index, (&actual, &reference)) in fixture
+        .open_shell_water_cation
+        .forced_half_scale
+        .ao_fock
+        .iter()
+        .zip(&fixture.open_shell_water_cation.original.ao_fock)
+        .enumerate()
+    {
+        assert_close(
+            actual,
+            0.5 * reference,
+            2.0e-15,
+            &format!("released open-shell AO scale mutation {index}"),
+        );
+    }
+    for (index, (&actual, &reference)) in fixture
+        .open_shell_water_cation
+        .forced_half_scale
+        .shell_potential
+        .iter()
+        .zip(&fixture.open_shell_water_cation.original.shell_potential)
+        .enumerate()
+    {
+        assert_close(
+            actual,
+            0.5 * reference,
+            2.0e-15,
+            &format!("released open-shell shell scale mutation {index}"),
+        );
+    }
+}
+
+#[test]
+fn get_kfock_spin_scale_preserves_restricted_open_shell_density_representation() {
+    let structure = binary_water_structure();
+    let basis = water_qvszp_shell_shape_basis(&structure);
+    let overlap = compute_overlap(&basis, &structure, None).unwrap();
+    let shell_charges = array![-0.12, -0.54, 0.01, -0.02];
+    let fields = gxtb_get_gons_released_cache_fields_from_shell_charges(
+        &structure,
+        &basis,
+        shell_charges.view(),
+    )
+    .unwrap();
+
+    let mut restricted_total_density = Array2::<Real>::zeros((basis.nao, basis.nao));
+    for mu in 0..basis.nao {
+        for nu in 0..basis.nao {
+            restricted_total_density[[mu, nu]] =
+                0.01 * ((mu + 1) * (nu + 2) + (nu + 1) * (mu + 2)) as Real;
+        }
+    }
+    let same_spin_density = 0.5 * &restricted_total_density;
+
+    let restricted = gxtb_get_kfock_third_onsite_ri_propagation_from_cache290_for_nspin(
+        &basis,
+        overlap.view(),
+        restricted_total_density.view(),
+        fields.cache_290_rotational_same_shell_scale.view(),
+        1,
+    )
+    .unwrap();
+    let open = gxtb_get_kfock_third_onsite_ri_propagation_from_cache290_for_nspin(
+        &basis,
+        overlap.view(),
+        same_spin_density.view(),
+        fields.cache_290_rotational_same_shell_scale.view(),
+        2,
+    )
+    .unwrap();
+
+    assert_matrix_close(
+        restricted.cluster3_target_delta.view(),
+        (2.0 * &open.cluster3_target_delta).view(),
+        2.0e-16,
+        "restricted total-density helper delta versus same-spin helper delta",
+    );
+    assert_matrix_close(
+        restricted.ao_fock_delta.view(),
+        open.ao_fock_delta.view(),
+        2.0e-15,
+        "restricted/open-shell representation-invariant post-third Fock",
+    );
+
+    let open_same_density = gxtb_get_kfock_third_onsite_ri_propagation_from_cache290_for_nspin(
+        &basis,
+        overlap.view(),
+        restricted_total_density.view(),
+        fields.cache_290_rotational_same_shell_scale.view(),
+        2,
+    )
+    .unwrap();
+    assert_matrix_close(
+        open_same_density.ao_fock_delta.view(),
+        (2.0 * &restricted.ao_fock_delta).view(),
+        2.0e-15,
+        "unit finalizer doubles the one-half finalizer for equal source density",
     );
 }

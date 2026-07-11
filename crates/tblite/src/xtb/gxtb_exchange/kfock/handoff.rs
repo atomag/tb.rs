@@ -88,6 +88,434 @@ pub fn gxtb_get_kfock_apply_observed_post_cluster3_dsymm_dgemm_update(
     })
 }
 
+/// Complete released-binary handoff after the third onsite-RI helper.
+///
+/// The released active x86-64 path executes this exact matrix chain after the
+/// third `onsite_ri_hadamard_add` call:
+///
+/// `C0 = Cbase + 1/4 * S * diag(u)`
+///
+/// `C1 = C0 + 1/2 * S * B`
+///
+/// `D1 = Dbase + C1 * S`
+///
+/// `D3 = D1 + 1/2 * S * diag(w) + 1/4 * diag(v)`
+///
+/// `F = -(s_spin/4) * (D3 + D3^T)`.
+///
+/// The released descriptor branch selects `s_spin = 1/2` for one stored
+/// density slice and `s_spin = 1` for two or more same-spin slices.  The
+/// scalar is not consumed by any upstream helper or BLAS stage: it is passed
+/// only to the final AO and shell-response workers.
+///
+/// Here `B` is the complete cluster-3 Hadamard target *after* its onsite-RI
+/// update.  This boundary does not relabel any shell or atom/BO contribution:
+/// those earlier helper branches remain upstream state already present in `B`.
+/// The explicit inputs therefore recover the post-third storage algorithm
+/// without expanding OFX ownership.
+#[derive(Debug, Clone, Copy)]
+pub struct GxtbKfockPostThirdOnsiteRiSequenceInput<'a> {
+    pub overlap: ArrayView2<'a, Real>,
+    pub cluster3_target_after_onsite_ri: ArrayView2<'a, Real>,
+    pub pre_dsymm_accumulator_base: ArrayView2<'a, Real>,
+    pub ao_cache_entry_before_dgemm: ArrayView2<'a, Real>,
+    pub source_setup_density_column: ArrayView1<'a, Real>,
+    pub late_density_overlap_diagonal: ArrayView1<'a, Real>,
+    pub late_product_row_sum: ArrayView1<'a, Real>,
+    pub final_worker_scale: Real,
+}
+
+/// Term-local states of the recovered post-third-onsite-RI handoff.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockPostThirdOnsiteRiSequence {
+    pub cluster3_target_after_onsite_ri: Array2<Real>,
+    pub pre_dsymm_accumulator_after_daxpy: Array2<Real>,
+    pub post_dsymm_accumulator: Array2<Real>,
+    pub ao_cache_after_dgemm: Array2<Real>,
+    pub ao_cache_after_late_daxpy: Array2<Real>,
+    pub ao_cache_before_final_worker: Array2<Real>,
+    pub ao_fock_after_final_worker: Array2<Real>,
+}
+
+/// Isolated propagation of the third onsite-RI helper through the recovered
+/// DSYMM/DGEMM/final-worker path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbKfockThirdOnsiteRiPropagation {
+    /// `Delta B_RI,3 = -2 * (T_RI o P)`.
+    pub cluster3_target_delta: Array2<Real>,
+    /// `-(s_spin/8) * [S DeltaB S + (S DeltaB S)^T]`.
+    pub ao_fock_delta: Array2<Real>,
+}
+
+/// Scalar family derived from the released `get_kfock_.A` spin branch.
+///
+/// The descriptor extent is read at `0x1bcefa8`; the selected scalar is stored
+/// at `[rbp-0x828]`.  Static x86-64 data-flow has exactly two consumers:
+///
+/// * the shell-response worker at `0x1bd2412`, which receives `s_spin` and
+///   forms both `s_spin` and `s_spin/4` coefficients;
+/// * the AO final worker at `0x1bd1db9`, which forms `s_spin/4`,
+///   `-s_spin/2`, and `-s_spin/4`.
+///
+/// No shell/atom/BO, onsite-RI, onsite-FX, DSYMM, or DGEMM helper consumes the
+/// scalar before those two finalizers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbKfockSpinScalePlacement {
+    pub nspin: usize,
+    pub spin_scale: Real,
+    pub shell_worker_direct_scale: Real,
+    pub shell_worker_quarter_scale: Real,
+    pub ao_worker_positive_quarter_scale: Real,
+    pub ao_worker_negative_half_scale: Real,
+    pub ao_worker_negative_quarter_scale: Real,
+}
+
+/// Recover the released same-spin descriptor normalization.
+///
+/// A one-slice restricted descriptor stores the total closed-shell density and
+/// is lowered by `1/2`.  A descriptor with two or more slices already stores
+/// same-spin densities and is used with unit scale.
+pub fn gxtb_get_kfock_spin_scale(nspin: usize) -> Result<Real> {
+    match nspin {
+        0 => Err(Error::InvalidInput(
+            "g-xTB exchange requires at least one density spin slice".to_string(),
+        )),
+        1 => Ok(0.5),
+        _ => Ok(1.0),
+    }
+}
+
+/// Return every coefficient derived from the released `get_kfock_.A`
+/// descriptor-selected spin scalar.
+pub fn gxtb_get_kfock_spin_scale_placement(nspin: usize) -> Result<GxtbKfockSpinScalePlacement> {
+    let spin_scale = gxtb_get_kfock_spin_scale(nspin)?;
+    Ok(GxtbKfockSpinScalePlacement {
+        nspin,
+        spin_scale,
+        shell_worker_direct_scale: spin_scale,
+        shell_worker_quarter_scale: 0.25 * spin_scale,
+        ao_worker_positive_quarter_scale: 0.25 * spin_scale,
+        ao_worker_negative_half_scale: -0.5 * spin_scale,
+        ao_worker_negative_quarter_scale: -0.25 * spin_scale,
+    })
+}
+
+fn validate_post_third_onsite_ri_sequence_input(
+    input: GxtbKfockPostThirdOnsiteRiSequenceInput<'_>,
+) -> Result<usize> {
+    let shape = input.overlap.dim();
+    if input.overlap.nrows() != input.overlap.ncols() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB post-third-onsite-RI handoff needs square overlap, got {shape:?}"
+        )));
+    }
+    for (label, matrix) in [
+        (
+            "cluster-3 target after onsite-RI",
+            input.cluster3_target_after_onsite_ri,
+        ),
+        (
+            "pre-DSYMM accumulator base",
+            input.pre_dsymm_accumulator_base,
+        ),
+        (
+            "AO-cache entry before DGEMM",
+            input.ao_cache_entry_before_dgemm,
+        ),
+    ] {
+        if matrix.dim() != shape {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB post-third-onsite-RI {label} shape {:?} must match overlap shape {shape:?}",
+                matrix.dim()
+            )));
+        }
+        for ((row, col), &value) in matrix.indexed_iter() {
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB post-third-onsite-RI {label} ({row},{col}) must be finite, got {value}"
+                )));
+            }
+        }
+    }
+    for ((row, col), &value) in input.overlap.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB post-third-onsite-RI overlap ({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    let nao = shape.0;
+    for (label, vector) in [
+        (
+            "source-setup density-column vector iStack_520",
+            input.source_setup_density_column,
+        ),
+        (
+            "late density-overlap-diagonal vector iStack_580",
+            input.late_density_overlap_diagonal,
+        ),
+        (
+            "late product-row-sum vector iStack_5e0",
+            input.late_product_row_sum,
+        ),
+    ] {
+        if vector.len() != nao {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB post-third-onsite-RI {label} length {} must match AO extent {nao}",
+                vector.len()
+            )));
+        }
+        for (slot, &value) in vector.iter().enumerate() {
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB post-third-onsite-RI {label} slot {slot} must be finite, got {value}"
+                )));
+            }
+        }
+    }
+    if !input.final_worker_scale.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB post-third-onsite-RI final worker scale must be finite, got {}",
+            input.final_worker_scale
+        )));
+    }
+    Ok(nao)
+}
+
+/// Replay the complete released-x64 post-third-onsite-RI matrix sequence.
+///
+/// The implementation composes the already recovered DAXPY and accumulated
+/// DSYMM/DGEMM primitives, then performs the descriptor-resolved diagonal
+/// scatter and final symmetric worker.  The released finite branch supplies
+/// `final_worker_scale = 0.5`, giving `-1/8 * (D3 + D3^T)`.
+pub fn gxtb_get_kfock_replay_post_third_onsite_ri_sequence(
+    input: GxtbKfockPostThirdOnsiteRiSequenceInput<'_>,
+) -> Result<GxtbKfockPostThirdOnsiteRiSequence> {
+    let nao = validate_post_third_onsite_ri_sequence_input(input)?;
+
+    let mut pre_dsymm_accumulator_after_daxpy = input.pre_dsymm_accumulator_base.to_owned();
+    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+        &mut pre_dsymm_accumulator_after_daxpy,
+        input.overlap,
+        input.source_setup_density_column,
+    )?;
+
+    let dense_update = gxtb_get_kfock_apply_observed_post_cluster3_dsymm_dgemm_update(
+        input.overlap,
+        input.cluster3_target_after_onsite_ri,
+        pre_dsymm_accumulator_after_daxpy.view(),
+        input.ao_cache_entry_before_dgemm,
+    )?;
+
+    let mut ao_cache_after_late_daxpy = dense_update.loop_entry_after_dgemm.clone();
+    gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_update(
+        &mut ao_cache_after_late_daxpy,
+        input.overlap,
+        input.late_density_overlap_diagonal,
+    )?;
+
+    let mut ao_cache_before_final_worker = ao_cache_after_late_daxpy.clone();
+    for ao in 0..nao {
+        ao_cache_before_final_worker[[ao, ao]] +=
+            GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR * input.late_product_row_sum[ao];
+    }
+
+    let mut ao_fock_after_final_worker = Array2::<Real>::zeros((nao, nao));
+    let pair_prefactor = -0.25 * input.final_worker_scale;
+    for mu in 0..nao {
+        for nu in 0..nao {
+            ao_fock_after_final_worker[[mu, nu]] = pair_prefactor
+                * (ao_cache_before_final_worker[[mu, nu]] + ao_cache_before_final_worker[[nu, mu]]);
+        }
+    }
+
+    Ok(GxtbKfockPostThirdOnsiteRiSequence {
+        cluster3_target_after_onsite_ri: input.cluster3_target_after_onsite_ri.to_owned(),
+        pre_dsymm_accumulator_after_daxpy,
+        post_dsymm_accumulator: dense_update.source_accumulator_after_dsymm,
+        ao_cache_after_dgemm: dense_update.loop_entry_after_dgemm,
+        ao_cache_after_late_daxpy,
+        ao_cache_before_final_worker,
+        ao_fock_after_final_worker,
+    })
+}
+
+/// Propagate an already isolated cluster-3 helper delta through the recovered
+/// DSYMM/DGEMM and final symmetric worker with an explicit released spin
+/// scalar.
+///
+/// Terms independent of the cluster-3 target cancel.  The DSYMM/DGEMM handoff
+/// gives `Delta D = (1/2) S DeltaB S`, while the final worker gives
+/// `Delta F = -(s_spin/4) (Delta D + Delta D^T)`.  Consequently,
+///
+/// `Delta F = -(s_spin/8) * [S DeltaB S + (S DeltaB S)^T]`.
+pub fn gxtb_get_kfock_propagate_cluster3_target_delta_with_spin_scale(
+    overlap: ArrayView2<'_, Real>,
+    cluster3_target_delta: ArrayView2<'_, Real>,
+    spin_scale: Real,
+) -> Result<Array2<Real>> {
+    let shape = overlap.dim();
+    if overlap.nrows() != overlap.ncols() || cluster3_target_delta.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB cluster-3 target-delta propagation needs matching square matrices, got overlap {shape:?} and delta {:?}",
+            cluster3_target_delta.dim()
+        )));
+    }
+    if !spin_scale.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB cluster-3 target-delta propagation needs a finite spin scale, got {spin_scale}"
+        )));
+    }
+
+    let transformed = overlap.dot(&cluster3_target_delta).dot(&overlap);
+    let pair_prefactor = -0.125 * spin_scale;
+    let mut ao_fock_delta = Array2::<Real>::zeros(shape);
+    for mu in 0..shape.0 {
+        for nu in 0..shape.1 {
+            ao_fock_delta[[mu, nu]] =
+                pair_prefactor * (transformed[[mu, nu]] + transformed[[nu, mu]]);
+        }
+    }
+    Ok(ao_fock_delta)
+}
+
+/// Restricted one-slice compatibility wrapper.
+///
+/// The released one-slice descriptor selects `s_spin = 1/2`, yielding
+/// `Delta F = -1/16 * [S DeltaB S + (S DeltaB S)^T]`.
+pub fn gxtb_get_kfock_propagate_cluster3_target_delta(
+    overlap: ArrayView2<'_, Real>,
+    cluster3_target_delta: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    gxtb_get_kfock_propagate_cluster3_target_delta_with_spin_scale(
+        overlap,
+        cluster3_target_delta,
+        gxtb_get_kfock_spin_scale(1)?,
+    )
+}
+
+/// Expand the released rank-2 `cache+0x290` response over same-shell AO blocks
+/// and propagate that third onsite-RI delta through the recovered dense handoff
+/// with an explicit final-worker spin scalar.
+///
+/// This API deliberately accepts no shell-Hadamard scale and no atom/BO scale.
+/// Its ownership is limited to the third onsite-RI helper.
+pub fn gxtb_get_kfock_third_onsite_ri_propagation_from_cache290_with_spin_scale(
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+    cache_290: ArrayView2<'_, Real>,
+    spin_scale: Real,
+) -> Result<GxtbKfockThirdOnsiteRiPropagation> {
+    validate_ofx_matrix_inputs(
+        basis,
+        "g-xTB third onsite-RI cache+0x290 propagation",
+        overlap,
+        density,
+    )?;
+
+    let shell_scales = gxtb_get_gons_cache290_shell_scales(basis, cache_290)?;
+    let shell_scale_slice = shell_scales.as_slice().ok_or_else(|| {
+        Error::InvalidInput("g-xTB cache+0x290 global shell scale is not contiguous".to_string())
+    })?;
+
+    let mut cluster3_target_delta = Array2::<Real>::zeros((basis.nao, basis.nao));
+    gxtb_onsite_ri_hadamard_add(
+        &mut cluster3_target_delta,
+        density,
+        basis,
+        shell_scale_slice,
+        -2.0,
+    )?;
+    let ao_fock_delta = gxtb_get_kfock_propagate_cluster3_target_delta_with_spin_scale(
+        overlap,
+        cluster3_target_delta.view(),
+        spin_scale,
+    )?;
+
+    Ok(GxtbKfockThirdOnsiteRiPropagation {
+        cluster3_target_delta,
+        ao_fock_delta,
+    })
+}
+
+/// Descriptor-aware third onsite-RI propagation.
+///
+/// This is the binary-faithful diagnostic entry point: `nspin = 1` selects the
+/// restricted `1/2` finalizer, while `nspin >= 2` selects the unit finalizer.
+pub fn gxtb_get_kfock_third_onsite_ri_propagation_from_cache290_for_nspin(
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+    cache_290: ArrayView2<'_, Real>,
+    nspin: usize,
+) -> Result<GxtbKfockThirdOnsiteRiPropagation> {
+    gxtb_get_kfock_third_onsite_ri_propagation_from_cache290_with_spin_scale(
+        basis,
+        overlap,
+        density,
+        cache_290,
+        gxtb_get_kfock_spin_scale(nspin)?,
+    )
+}
+
+/// Restricted one-slice compatibility wrapper.
+pub fn gxtb_get_kfock_third_onsite_ri_propagation_from_cache290(
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+    cache_290: ArrayView2<'_, Real>,
+) -> Result<GxtbKfockThirdOnsiteRiPropagation> {
+    gxtb_get_kfock_third_onsite_ri_propagation_from_cache290_for_nspin(
+        basis, overlap, density, cache_290, 1,
+    )
+}
+
+/// Construct `cache+0x290` from the released `get_gons` producer and propagate
+/// the resulting third onsite-RI contribution for a specific descriptor spin
+/// extent.
+///
+/// The shell charges enter only through the exact symmetric target/source
+/// charge scaling of `get_gons`; shell and atom/BO KFOCK branches remain
+/// outside this function.
+pub fn gxtb_get_kfock_third_onsite_ri_propagation_from_shell_charges_for_nspin(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+    shell_charges: ArrayView1<'_, Real>,
+    nspin: usize,
+) -> Result<GxtbKfockThirdOnsiteRiPropagation> {
+    let cache_fields =
+        gxtb_get_gons_released_cache_fields_from_shell_charges(structure, basis, shell_charges)?;
+    gxtb_get_kfock_third_onsite_ri_propagation_from_cache290_for_nspin(
+        basis,
+        overlap,
+        density,
+        cache_fields.cache_290_rotational_same_shell_scale.view(),
+        nspin,
+    )
+}
+
+/// Restricted one-slice compatibility wrapper.
+pub fn gxtb_get_kfock_third_onsite_ri_propagation_from_shell_charges(
+    structure: &Structure,
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+    shell_charges: ArrayView1<'_, Real>,
+) -> Result<GxtbKfockThirdOnsiteRiPropagation> {
+    gxtb_get_kfock_third_onsite_ri_propagation_from_shell_charges_for_nspin(
+        structure,
+        basis,
+        overlap,
+        density,
+        shell_charges,
+        1,
+    )
+}
+
 /// Source fields produced by the recovered post-cluster3 `var_4a0h` sequence.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockPostCluster3SymmetricSourceFields {
@@ -489,8 +917,7 @@ pub fn gxtb_kfock_dense_loop_entry_global_source_producer_sym(
     source_stage: &GxtbKfockRecoveredSourceStage,
     dense_exchange_product_scratch: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
-    let source_family =
-        gxtb_kfock_general_source_producer_source_family(basis, density, overlap)?;
+    let source_family = gxtb_kfock_general_source_producer_source_family(basis, density, overlap)?;
     let product_source = gxtb_kfock_global_upstream_element_shell_source_producer_product_source(
         structure,
         basis,
@@ -826,9 +1253,7 @@ impl GxtbParameterTable {
     }
 }
 
-impl From<GxtbKfockGeneralSourceProducerShellPairCoefficients>
-    for GxtbParameterTable
-{
+impl From<GxtbKfockGeneralSourceProducerShellPairCoefficients> for GxtbParameterTable {
     fn from(coefficients: GxtbKfockGeneralSourceProducerShellPairCoefficients) -> Self {
         Self {
             density_overlap_product: coefficients.density_overlap_product,
@@ -939,7 +1364,6 @@ pub struct GxtbKfockGlobalSourceProducerElementShellRule {
     pub coefficient: Real,
     pub evidence: &'static str,
 }
-
 
 /// Recovery status for one descriptor producer in the exchange handoff tracklist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1324,8 +1748,8 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
 ];
 
 /// Descriptor-producer recovery tracklist for the D4-off g-xTB exchange path.
-pub fn gxtb_kfock_descriptor_producer_tracklist(
-) -> &'static [GxtbKfockDescriptorProducerTrackItem] {
+pub fn gxtb_kfock_descriptor_producer_tracklist() -> &'static [GxtbKfockDescriptorProducerTrackItem]
+{
     GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST
 }
 
@@ -1345,7 +1769,6 @@ pub fn gxtb_kfock_descriptor_producer_unresolved_tracklist(
         })
         .collect()
 }
-
 
 const GXTB_KFOCK_GLOBAL_UPSTREAM_HO_SOURCE_PRODUCER_RULES:
     &[GxtbKfockGlobalSourceProducerElementShellRule] = &[
@@ -1663,13 +2086,8 @@ pub fn gxtb_kfock_global_upstream_element_shell_source_producer_product_source(
     basis: &BasisSet,
     source_family: &GxtbKfockGeneralSourceProducerSourceFamily,
 ) -> Result<Array2<Real>> {
-    let parameter_table =
-        gxtb_kfock_default_parameter_table(structure, basis)?;
-    gxtb_kfock_product_source_from_parameter_table(
-        basis,
-        source_family,
-        &parameter_table,
-    )
+    let parameter_table = gxtb_kfock_default_parameter_table(structure, basis)?;
+    gxtb_kfock_product_source_from_parameter_table(basis, source_family, &parameter_table)
 }
 
 /// Recovered dense-exchange source-producer state for one loop-entry observation.
@@ -2081,11 +2499,7 @@ pub fn gxtb_kfock_eq153_gamma_density_product_source_from_ao_gamma(
     let source_family =
         gxtb_kfock_eq153_eq159_source_producer_source_family(basis, density, overlap)?;
     let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(basis, gamma)?;
-    gxtb_kfock_product_source_from_parameter_table(
-        basis,
-        &source_family.general,
-        &parameter_table,
-    )
+    gxtb_kfock_product_source_from_parameter_table(basis, &source_family.general, &parameter_table)
 }
 
 /// Apply a recovered source-producer parameter table to produce line-3220 `X`.
@@ -2205,18 +2619,11 @@ pub fn gxtb_kfock_recover_general_source_producer_from_loop_entry(
             overlap,
             dense_exchange_loop_entry,
         )?;
-    let parameter_table = gxtb_kfock_recover_parameter_table(
-        basis,
-        &source_family,
-        required_product_source.view(),
-    )?;
+    let parameter_table =
+        gxtb_kfock_recover_parameter_table(basis, &source_family, required_product_source.view())?;
     let coefficients = parameter_table.to_shell_pair_coefficients();
     let produced_product_source =
-        gxtb_kfock_product_source_from_parameter_table(
-            basis,
-            &source_family,
-            &parameter_table,
-        )?;
+        gxtb_kfock_product_source_from_parameter_table(basis, &source_family, &parameter_table)?;
     let product_source_residual = &required_product_source - &produced_product_source;
     let (
         max_abs_product_source_residual,
