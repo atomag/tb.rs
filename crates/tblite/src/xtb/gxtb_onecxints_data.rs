@@ -14,7 +14,13 @@ pub const MAX_ELEM: usize = 103;
 pub const N_CHANNELS: usize = 10;
 pub const MAX_ANGULAR: usize = 4;
 
-pub const LIDX: [usize; 16] = [0, 0, 0, 0, 1, 2, 3, 4, 2, 5, 6, 7, 3, 6, 8, 9];
+/// Zero-based channel map corresponding exactly to the released Fortran
+/// `lidx(0:3, 0:3)` payload
+/// `[1,2,3,4, 2,5,6,7, 3,6,8,9, 4,7,9,10]`.
+///
+/// With column-major indexing `lhs + 4 * rhs`, the channels are
+/// `ss, sp, sd, sf, pp', pd, pf, dd', df, ff'`.
+pub const LIDX: [usize; 16] = [0, 1, 2, 3, 1, 4, 5, 6, 2, 5, 7, 8, 3, 6, 8, 9];
 
 pub const ONECENTER_EXCHANGE_INTEGRALS: [[Real; N_CHANNELS]; MAX_ELEM] = [
     [

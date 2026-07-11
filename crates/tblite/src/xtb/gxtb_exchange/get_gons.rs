@@ -30,14 +30,13 @@ pub struct GxtbGetGonsCompletedSourceFields {
     pub normalized_negative_scaled_lhs_auxiliary: Option<Array2<Real>>,
 }
 
-/// Paper-named onsite-FX Lambda fields produced by the recovered `get_gons` path.
+/// Compatibility scalar fields for one source column of the recovered `get_gons` path.
 ///
-/// The fixed SI Eq. 155 table is `lambda0`. The x86 wrapper evidence shows that
-/// the live onsite-FX `x6` producer does not retune that table; it combines
-/// `lambda0`, the MFX/OFX exchange fraction `alpha`, `pg_fock_kq`, and a
-/// runtime charge-channel shell source into
-/// `alpha * lambda0 * (1 - pg_fock_kq * q_shell)`. Eq. 159 then consumes this
-/// Lambda-family field in the onsite-FX Fock builder.
+/// The released producer is symmetric in the target and source shell charge
+/// responses. This lower-level type is retained for tests of the finite scalar
+/// store primitive, but it is not the exact rank-3/rank-2 cache contract. Use
+/// [`gxtb_get_gons_released_cache_fields_from_shell_charges`] for production
+/// replay of `cache+0x1a0`, `cache+0x290`, `cache+0x218`, and `cache+0x2f0`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbOfxEq155ChargeScaledLambdaFields {
     pub source_products: GxtbGetGonsSourceProducts,
@@ -47,18 +46,42 @@ pub struct GxtbOfxEq155ChargeScaledLambdaFields {
     pub eq159_normalized_negative_charge_derivative_lambda: Option<Array2<Real>>,
 }
 
-/// Tensor-level SI Eq.155/159 outputs from the recovered `get_gons` producer.
+/// Legacy rank-3 source-window lowering retained for recovery diagnostics.
 ///
-/// Each tensor uses the one-center layout `(local_target_shell, local_source_shell, atom)`.
-/// The normalized tensors keep the wrapper-zeroed value `0.0` for `s` shells,
-/// matching the recovered `get_gons` branch that skips normalized stores for
-/// `l = 0`.
+/// The released cache uses rank-3 full fields and rank-2 diagonal rotational
+/// reductions. Consequently, the two `normalized_*` rank-3 tensors below are
+/// not aliases of `cache+0x290` or `cache+0x2f0`. New code should use
+/// [`GxtbGetGonsReleasedCacheFields`] instead.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbOfxEq155GetGonsOnecenterTensors {
     pub eq155_charge_scaled_lambda: Array3<Real>,
     pub eq159_negative_charge_derivative_lambda: Array3<Real>,
     pub eq159_normalized_charge_scaled_lambda: Array3<Real>,
     pub eq159_normalized_negative_charge_derivative_lambda: Array3<Real>,
+}
+
+/// Exact four-output cache contract of the released `get_gons` worker.
+///
+/// The logical layouts are recovered from the active x86-64 worker:
+///
+/// * `cache_1a0_charge_scaled_lambda[t,s,A]` has shape
+///   `(max_local_shells, max_local_shells, natoms)`;
+/// * `cache_290_rotational_same_shell_scale[l,A]` has shape
+///   `(max_local_shells, natoms)`;
+/// * `cache_218_charge_derivative[t,s,r]` has shape
+///   `(max_local_shells, max_local_shells, nshells)`, where `r` is the
+///   differentiated global shell;
+/// * `cache_2f0_rotational_same_shell_charge_derivative[l,r]` has shape
+///   `(max_local_shells, nshells)`.
+///
+/// The two rank-2 outputs are diagonal `l=l'` reductions and are wrapper-zeroed
+/// for `s` shells.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbGetGonsReleasedCacheFields {
+    pub cache_1a0_charge_scaled_lambda: Array3<Real>,
+    pub cache_290_rotational_same_shell_scale: Array2<Real>,
+    pub cache_218_charge_derivative: Array3<Real>,
+    pub cache_2f0_rotational_same_shell_charge_derivative: Array2<Real>,
 }
 
 /// First differential of the SI Eq.155/159 one-center tensor with respect to its source window.
@@ -319,25 +342,25 @@ const GXTB_GET_ONSITE_KMATRIX_STACK_ARGS: [GxtbGetOnsiteKmatrixGetGonsStackArg; 
         get_gons_arg: "arg_10h",
         stack_offset: "rsp + 0x08",
         source_expression: "cache + 0x1a0",
-        producer_role: "public get_gons output 1; live onsite-FX x6 consumed by get_kfock",
+        producer_role: "rank-3 charge-scaled Lambda^q[t,s,A]",
     },
     GxtbGetOnsiteKmatrixGetGonsStackArg {
         get_gons_arg: "arg_18h",
         stack_offset: "rsp + 0x10",
         source_expression: "cache + 0x290",
-        producer_role: "public get_gons output 2",
+        producer_role: "rank-2 l>0 diagonal rotational scale Lambda^q[l,l,A]/(4l+2); third onsite-RI source",
     },
     GxtbGetOnsiteKmatrixGetGonsStackArg {
         get_gons_arg: "arg_20h",
         stack_offset: "rsp + 0x18",
         source_expression: "cache + 0x218",
-        producer_role: "public get_gons output 3",
+        producer_role: "rank-3 shell-charge derivative d Lambda^q[t,s,A] / d q_r",
     },
     GxtbGetOnsiteKmatrixGetGonsStackArg {
         get_gons_arg: "arg_28h",
         stack_offset: "rsp + 0x20",
         source_expression: "cache + 0x2f0",
-        producer_role: "public get_gons output 4",
+        producer_role: "rank-2 l>0 derivative of the cache+0x290 rotational scale",
     },
 ];
 
@@ -1108,6 +1131,195 @@ pub fn gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges(
         basis,
         charge_source_window.view(),
     )
+}
+
+
+/// Construct the exact four released-cache outputs of `get_gons`.
+///
+/// For local target shell `t`, source shell `s`, and atom `A`, the active
+/// binary evaluates
+///
+/// `Lambda_q[t,s,A] = alpha * Lambda0[t,s,A]
+///     * (1 - 1/2 * (kq[t,A] * q[t,A] + kq[s,A] * q[s,A]))`.
+///
+/// The full shell-charge derivative is
+///
+/// `d Lambda_q[t,s,A] / d q[r] = -alpha * Lambda0[t,s,A] / 2
+///     * (kq[t,A] delta[r,tA] + kq[s,A] delta[r,sA])`.
+///
+/// For `l>0`, the worker additionally emits the diagonal rotational reduction
+///
+/// `G[l,A] = Lambda_q[l,l,A] / (4*l + 2)`
+///
+/// and its shell-charge derivative. The wrapper leaves both rank-2 outputs
+/// zero for `s` shells.
+pub fn gxtb_get_gons_released_cache_fields_from_shell_charges_with_exchange_fraction(
+    structure: &Structure,
+    basis: &BasisSet,
+    shell_charges: ArrayView1<'_, Real>,
+    exchange_fraction: Real,
+) -> Result<GxtbGetGonsReleasedCacheFields> {
+    if shell_charges.len() != basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB released get_gons cache producer needs {} shell charges, got {}",
+            basis.nsh,
+            shell_charges.len()
+        )));
+    }
+    if !exchange_fraction.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB released get_gons exchange fraction must be finite, got {exchange_fraction}"
+        )));
+    }
+    for (shell, &charge) in shell_charges.iter().enumerate() {
+        if !charge.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB released get_gons shell charge {shell} must be finite, got {charge}"
+            )));
+        }
+    }
+
+    let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
+    let charge_exchange_scale = gxtb_fock_charge_exchange_scaling_by_atom_shell(basis)?;
+    let (max_local_shells, _, natoms) = lambda0.dim();
+    let expected_scale_shape = (max_local_shells, natoms);
+    if charge_exchange_scale.dim() != expected_scale_shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB released get_gons pg_fock_kq shape {:?} must match {:?}",
+            charge_exchange_scale.dim(),
+            expected_scale_shape
+        )));
+    }
+
+    let mut cache_1a0_charge_scaled_lambda =
+        Array3::<Real>::zeros((max_local_shells, max_local_shells, natoms));
+    let mut cache_290_rotational_same_shell_scale =
+        Array2::<Real>::zeros((max_local_shells, natoms));
+    let mut cache_218_charge_derivative =
+        Array3::<Real>::zeros((max_local_shells, max_local_shells, basis.nsh));
+    let mut cache_2f0_rotational_same_shell_charge_derivative =
+        Array2::<Real>::zeros((max_local_shells, basis.nsh));
+
+    for atom in 0..natoms {
+        let shell_start = basis.ish_at[atom];
+        let nlocal = basis.nsh_at[atom];
+
+        for local_target in 0..nlocal {
+            let target_shell = shell_start + local_target;
+            let target_charge = shell_charges[target_shell];
+            let target_scale = charge_exchange_scale[[local_target, atom]];
+            if !target_scale.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB released get_gons pg_fock_kq({local_target},{atom}) must be finite, got {target_scale}"
+                )));
+            }
+
+            for local_source in 0..nlocal {
+                let source_shell = shell_start + local_source;
+                let source_charge = shell_charges[source_shell];
+                let source_scale = charge_exchange_scale[[local_source, atom]];
+                let fixed_lambda0 = lambda0[[local_target, local_source, atom]];
+                if !source_scale.is_finite() || !fixed_lambda0.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB released get_gons non-finite source at atom {atom}, target {local_target}, source {local_source}: kq={source_scale}, Lambda0={fixed_lambda0}"
+                    )));
+                }
+
+                let charge_factor = 1.0
+                    - 0.5
+                        * (target_scale * target_charge + source_scale * source_charge);
+                let prefactor = exchange_fraction * fixed_lambda0;
+                cache_1a0_charge_scaled_lambda[[local_target, local_source, atom]] =
+                    prefactor * charge_factor;
+
+                let derivative_prefactor = -0.5 * prefactor;
+                cache_218_charge_derivative
+                    [[local_target, local_source, target_shell]] +=
+                    derivative_prefactor * target_scale;
+                cache_218_charge_derivative
+                    [[local_target, local_source, source_shell]] +=
+                    derivative_prefactor * source_scale;
+            }
+        }
+
+        for local_shell in 0..nlocal {
+            let shell = shell_start + local_shell;
+            let angular = gxtb_get_gons_shell_angular_momentum(basis, shell)?;
+            if angular == 0 {
+                continue;
+            }
+
+            let denominator = (4 * angular + 2) as Real;
+            let diagonal_lambda0 = lambda0[[local_shell, local_shell, atom]];
+            let scale = charge_exchange_scale[[local_shell, atom]];
+            let charge = shell_charges[shell];
+            let diagonal_charge_scaled = exchange_fraction
+                * diagonal_lambda0
+                * (1.0 - scale * charge);
+
+            cache_290_rotational_same_shell_scale[[local_shell, atom]] =
+                diagonal_charge_scaled / denominator;
+            cache_2f0_rotational_same_shell_charge_derivative[[local_shell, shell]] =
+                -exchange_fraction * scale * diagonal_lambda0 / denominator;
+        }
+    }
+
+    Ok(GxtbGetGonsReleasedCacheFields {
+        cache_1a0_charge_scaled_lambda,
+        cache_290_rotational_same_shell_scale,
+        cache_218_charge_derivative,
+        cache_2f0_rotational_same_shell_charge_derivative,
+    })
+}
+
+/// Construct the exact released `get_gons` cache fields using the model's base
+/// Fock-exchange fraction `alpha`.
+pub fn gxtb_get_gons_released_cache_fields_from_shell_charges(
+    structure: &Structure,
+    basis: &BasisSet,
+    shell_charges: ArrayView1<'_, Real>,
+) -> Result<GxtbGetGonsReleasedCacheFields> {
+    gxtb_get_gons_released_cache_fields_from_shell_charges_with_exchange_fraction(
+        structure,
+        basis,
+        shell_charges,
+        GXTB_MFX_FOCK_EXCHANGE_FRACTION,
+    )
+}
+
+/// Flatten the released rank-2 `cache+0x290` descriptor into global shell order.
+///
+/// The returned vector is the exact scalar field consumed by the third
+/// `onsite_ri_hadamard_add` call. It contains no shell-Hadamard or atom/BO
+/// scaling branch.
+pub fn gxtb_get_gons_cache290_shell_scales(
+    basis: &BasisSet,
+    cache_290: ArrayView2<'_, Real>,
+) -> Result<Array1<Real>> {
+    let max_local_shells = basis.nsh_at.iter().copied().max().unwrap_or(0);
+    let expected_shape = (max_local_shells, basis.nsh_at.len());
+    if cache_290.dim() != expected_shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB cache+0x290 shell-scale descriptor needs shape {:?}, got {:?}",
+            expected_shape,
+            cache_290.dim()
+        )));
+    }
+
+    let mut shell_scales = Array1::<Real>::zeros(basis.nsh);
+    for atom in 0..basis.nsh_at.len() {
+        let shell_start = basis.ish_at[atom];
+        for local_shell in 0..basis.nsh_at[atom] {
+            let value = cache_290[[local_shell, atom]];
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB cache+0x290 value ({local_shell},{atom}) must be finite, got {value}"
+                )));
+            }
+            shell_scales[shell_start + local_shell] = value;
+        }
+    }
+    Ok(shell_scales)
 }
 
 /// Write the recovered finite `get_gons` source fields into explicit outputs.
