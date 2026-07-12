@@ -170,6 +170,15 @@ pub struct GxtbExchangeTermWeights {
     pub open_shell_same_center_mfx: Real,
 }
 
+/// Exclusive owner of the range-separated dense exchange surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbExchangeOwner {
+    /// Paper SI Eq. 153 MFX plus SI Eq. 159 OFX.
+    PaperMfxOfx,
+    /// Released `get_kfock` cache written through the final worker descriptor.
+    ReleasedKfock,
+}
+
 /// Runtime-visible exchange term that is implemented or recovered but disabled.
 ///
 /// This is intentionally small metadata, not a replacement for tests. It keeps
@@ -183,18 +192,18 @@ pub struct GxtbInactiveExchangeTerm {
 }
 
 const GXTB_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 1] = [GxtbInactiveExchangeTerm {
-    name: "recovered get_kfock Hadamard clusters",
+    name: "released get_kfock exchange owner",
     scale: 0.0,
-    reason: "released whole-SCF default uses the SI MFX+OFX exchange surface; the recovered get_kfock Hadamard replay is retained only as an explicit diagnostic branch",
+    reason: "the explicit paper MFX+OFX diagnostic owner is selected",
 }];
 const GXTB_NO_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 0] = [];
 
 /// Ownership state for the recovered `get_kfock` Hadamard replay branch.
 ///
-/// The released SCF path owns dense exchange through SI Eq. 153 MFX and SI
-/// Eq.155/159 OFX.  The decompile-backed `get_kfock` clusters are therefore a
-/// gated diagnostic unless the caller supplies a non-zero recovered branch
-/// weight explicitly.
+/// This enum reports both active and gated source states. The released default
+/// selects the decompile-backed `get_kfock` owner exclusively; the paper
+/// SI Eq. 153 MFX plus SI Eq. 155/159 OFX path remains an explicit diagnostic
+/// owner selected through term weights.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GxtbRecoveredKfockSourceOwnership {
     MissingRuntime,
@@ -223,16 +232,14 @@ impl GxtbRecoveredKfockSourceOwnership {
 }
 
 impl GxtbExchangeTermWeights {
-    /// Default released-runtime weights for SI Secs. 1.15-1.16 exchange.
+    /// Default released-runtime weights for exclusive whole-exchange ownership.
     ///
-    /// MFX and OFX are active in the default SCF Fock.  The recovered
-    /// `get_kfock` Hadamard replay branch remains explicitly constructible, but
-    /// is disabled here to avoid double-counting the OFX onsite exchange
-    /// surface during whole-SCF trajectories.
+    /// The released `get_kfock` cache owns the combined MFX/OFX surface. The
+    /// paper MFX+OFX path remains available through [`Self::mfx_ofx_only`].
     pub fn binary_parity_defaults() -> Self {
         Self {
-            mfx: gxtb_exchange_weight_from_env(GXTB_EXCHANGE_WEIGHT_MFX_ENV, 1.0),
-            ofx: gxtb_exchange_weight_from_env(GXTB_EXCHANGE_WEIGHT_OFX_ENV, 1.0),
+            mfx: gxtb_exchange_weight_from_env(GXTB_EXCHANGE_WEIGHT_MFX_ENV, 0.0),
+            ofx: gxtb_exchange_weight_from_env(GXTB_EXCHANGE_WEIGHT_OFX_ENV, 0.0),
             recovered_kfock_hadamard: gxtb_exchange_weight_from_env(
                 GXTB_EXCHANGE_WEIGHT_KFOCK_ENV,
                 GXTB_KFOCK_HADAMARD_GATE,
@@ -260,6 +267,24 @@ impl GxtbExchangeTermWeights {
         }
     }
 
+    /// Determine the active exchange owner after validating exclusivity.
+    pub fn owner(self) -> Result<Option<GxtbExchangeOwner>> {
+        let paper_active = self.mfx != 0.0 || self.ofx != 0.0;
+        let released_active = self.recovered_kfock_hadamard != 0.0;
+        if paper_active && released_active {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB exchange ownership is exclusive: paper MFX/OFX weights ({}, {}) cannot be combined with released KFOCK weight {}",
+                self.mfx, self.ofx, self.recovered_kfock_hadamard
+            )));
+        }
+        Ok(match (paper_active, released_active) {
+            (true, false) => Some(GxtbExchangeOwner::PaperMfxOfx),
+            (false, true) => Some(GxtbExchangeOwner::ReleasedKfock),
+            (false, false) => None,
+            (true, true) => unreachable!(),
+        })
+    }
+
     fn validate(self, has_recovered_kfock_runtime: bool) -> Result<()> {
         for (name, value) in [
             ("MFX", self.mfx),
@@ -280,6 +305,7 @@ impl GxtbExchangeTermWeights {
                 )));
             }
         }
+        self.owner()?;
         if self.recovered_kfock_hadamard != 0.0 && !has_recovered_kfock_runtime {
             return Err(Error::InvalidInput(format!(
                 "g-xTB recovered get_kfock Hadamard exchange needs recovered runtime state; got scale {}",
@@ -515,6 +541,11 @@ impl GxtbMfxOfxDenseFock {
 
     pub fn term_weights(&self) -> GxtbExchangeTermWeights {
         self.term_weights
+    }
+
+    /// Active exclusive exchange owner for this runtime.
+    pub fn exchange_owner(&self) -> Result<Option<GxtbExchangeOwner>> {
+        self.term_weights.owner()
     }
 
     pub fn recovered_kfock_source_ownership(&self) -> GxtbRecoveredKfockSourceOwnership {
@@ -1503,31 +1534,95 @@ fn recovered_kfock_hadamard_directional_fock_derivative(
     overlap_derivative: ArrayView2<'_, Real>,
     gamma_derivative: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
-    if kfock.onecenter_shell_tensor_source
-        == GxtbKfockOnecenterShellTensorSource::Eq156DualDensityChargeSourceWindow
-    {
-        return Err(Error::InvalidInput(
-            "g-xTB recovered get_kfock analytical derivative for Eq.156 dynamic one-center source is not yet recovered"
-                .to_string(),
-        ));
-    }
-
-    let replay =
-        kfock.replay_for_density(input.structure, input.basis, input.overlap.view(), density)?;
+    let replay = kfock.replay_for_density_with_nspin(
+        input.structure,
+        input.basis,
+        input.overlap.view(),
+        density,
+        input.nspin,
+    )?;
     let source_family_derivative = gxtb_kfock_general_source_family_overlap_derivative(
         input.basis,
         density,
         input.overlap.view(),
         overlap_derivative,
     )?;
-    let source_stage_derivative = recovered_kfock_source_stage_overlap_derivative(
+    let dynamic_onecenter_shell_tensor =
+        if kfock.onecenter_shell_tensor_source
+            == GxtbKfockOnecenterShellTensorSource::Eq156DualDensityChargeSourceWindow
+        {
+            Some(gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+                input.structure,
+                input.basis,
+                input.overlap.view(),
+                density,
+            )?)
+        } else {
+            None
+        };
+    let live_onecenter_shell_tensor = dynamic_onecenter_shell_tensor
+        .as_ref()
+        .map(|tensor| tensor.view())
+        .unwrap_or_else(|| kfock.onecenter_shell_tensor.view());
+    let mut source_stage_derivative = recovered_kfock_source_stage_overlap_derivative(
         input.basis,
         density,
         input.overlap.view(),
         overlap_derivative,
-        kfock.onecenter_shell_tensor.view(),
+        live_onecenter_shell_tensor,
         replay.source_stage.one_based_column,
     )?;
+
+    // The released Eq.156 owner rebuilds the one-center get_gons tensor from
+    // the dual density for every density/overlap state.  Its overlap
+    // differential is therefore an additional source-stage term:
+    //
+    //   d(Lambda x) = Lambda dx + dLambda x.
+    //
+    // `recovered_kfock_source_stage_overlap_derivative` supplies the first
+    // term.  The block below supplies the second through the already recovered
+    // Eq.156 source-window and Eq.155 get_gons derivatives.
+    if kfock.onecenter_shell_tensor_source
+        == GxtbKfockOnecenterShellTensorSource::Eq156DualDensityChargeSourceWindow
+    {
+        let source_window_derivative =
+            gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative(
+                input.basis,
+                input.overlap.view(),
+                density,
+                overlap_derivative,
+            )?;
+        let onecenter_tensor_derivative =
+            gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_window_derivative(
+                input.structure,
+                input.basis,
+                source_window_derivative
+                    .get_gons_shell_pair_charge_source_window_derivative
+                    .view(),
+            )?
+            .eq155_charge_scaled_lambda_derivative;
+        let current_atom = gxtb_current_atom_from_one_based_ao_column(
+            input.basis,
+            replay.source_stage.one_based_column,
+            "get_kfock Eq.156 one-center overlap derivative",
+        )?;
+        let tensor_source_vectors = gxtb_kfock_onsite_fx_vectors_from_inputs_onecenter(
+            &replay.source_stage.onsite_fx_inputs,
+            input.basis,
+            onecenter_tensor_derivative.view(),
+            current_atom,
+        )?;
+        source_stage_derivative
+            .onsite_fx_vectors
+            .onsite_fx_density_column += &tensor_source_vectors.onsite_fx_density_column;
+        source_stage_derivative
+            .onsite_fx_vectors
+            .onsite_fx_density_overlap_diagonal +=
+            &tensor_source_vectors.onsite_fx_density_overlap_diagonal;
+        source_stage_derivative
+            .onsite_fx_vectors
+            .onsite_fx_product_row_sum += &tensor_source_vectors.onsite_fx_product_row_sum;
+    }
 
     let parameter_table = if let Some(parameter_table) = kfock.parameter_table() {
         parameter_table.clone()
@@ -1606,7 +1701,10 @@ fn recovered_kfock_hadamard_directional_fock_derivative(
         )?;
     }
 
-    gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(derivative.view_mut(), 0.5)?;
+    gxtb_get_kfock_post_cluster3_worker_apply_symmetric_matrix_update(
+        derivative.view_mut(),
+        gxtb_get_kfock_spin_scale(input.nspin)?,
+    )?;
     Ok(derivative)
 }
 
@@ -1815,14 +1913,21 @@ fn mfx_gamma_derivative_pair_matrix(
             let jao0 = basis.iao_sh[jsh];
             let nj = basis.nao_sh[jsh];
             let xi = mfx_pair_average_exponent(average_exponent[ish], average_exponent[jsh])?;
-            let radial_derivative = mfx_screened_gamma_radial_derivative(
-                distance,
-                reference_distance,
+            let effective_hardness = gxtb_mfx_effective_pair_hardness(
                 shell_hubbard[ish],
                 shell_hubbard[jsh],
                 xi,
-                parameters,
+                local_i,
+                local_j,
+                false,
             )?;
+            let radial_derivative =
+                mfx_screened_gamma_radial_derivative_from_effective_hardness(
+                    distance,
+                    reference_distance,
+                    effective_hardness,
+                    parameters,
+                )?;
             let value = radial_derivative * component_scale;
 
             for mu in 0..ni {

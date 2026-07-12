@@ -3508,10 +3508,10 @@ fn validate_gxtb_kfock_complete_hadamard_source(
 pub fn gxtb_kfock_complete_sources_from_callsite<'a>(
     sources: &'a GxtbKfockHadamardCallsiteSourceMatrices,
 ) -> Result<GxtbKfockHadamardCompleteSourceInputs<'a>> {
-    let shape = sources.cluster1_density_overlap.dim();
+    let shape = sources.cluster1_overlap_density.dim();
     validate_gxtb_kfock_complete_hadamard_source(
         "cluster-1 callsite var_760",
-        sources.cluster1_density_overlap.view(),
+        sources.cluster1_overlap_density.view(),
         shape,
     )?;
     validate_gxtb_kfock_complete_hadamard_source(
@@ -4584,7 +4584,7 @@ pub fn gxtb_kfock_observed_onsite_target_update(
 ///
 /// SI Sec. 1.16 defines the onsite Fock-exchange and rotational-invariance
 /// corrections. The finite `get_kfock` helper clusters consume three recovered
-/// `P * S`-style source families derived from density and overlap, then apply
+/// `S * P`/`0.5 * S * P * S`/`P` source families derived from density and overlap, then apply
 /// the observed onsite-FX and onsite-RI helper pair. This wrapper names that
 /// paper/source boundary and keeps the recovered cluster selector as provenance
 /// for which density/overlap source family is consumed.
@@ -4603,7 +4603,7 @@ pub fn gxtb_kfock_observed_onsite_from_sources(
         overlap,
     )?;
     let source = match source_family {
-        GxtbKfockHadamardClusterKind::Cluster1 => sources.cluster1_density_overlap.view(),
+        GxtbKfockHadamardClusterKind::Cluster1 => sources.cluster1_overlap_density.view(),
         GxtbKfockHadamardClusterKind::Cluster2 => sources.cluster2_overlap_density_overlap.view(),
         GxtbKfockHadamardClusterKind::Cluster3 => sources.cluster3_density.view(),
     };

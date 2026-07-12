@@ -32,7 +32,7 @@ pub struct GxtbKfockSpinResolvedAoCache {
 /// Paper-named local-correction sources recovered for the finite `get_kfock` path.
 ///
 /// The source families are the SI Eq. 153/159 density/overlap roles observed at
-/// the helper callsites: cluster 1 uses `P*S`, cluster 2 uses `0.5*S*P*S`, and
+/// the helper callsites: cluster 1 uses `S*P`, cluster 2 uses `0.5*S*P*S`, and
 /// cluster 3 uses `P`. The scale fields keep the SI Sec. 1.16 local correction
 /// objects together: finite atom BO damping plus onsite-FX and onsite-RI tensors.
 /// This is a replay/source contract; the table-backed combined exchange runtime
@@ -361,7 +361,9 @@ impl GxtbKfockDenseFock {
         Ok(())
     }
 
-    /// Replay one spin channel of the recovered finite dense `get_kfock` path.
+    /// Replay one restricted spin channel of the recovered finite dense `get_kfock` path.
+    ///
+    /// This compatibility wrapper uses the released one-channel normalization.
     pub fn replay_for_density(
         &self,
         structure: &Structure,
@@ -369,6 +371,19 @@ impl GxtbKfockDenseFock {
         overlap: ArrayView2<'_, Real>,
         density: ArrayView2<'_, Real>,
     ) -> Result<GxtbKfockDenseReplayForDensity> {
+        self.replay_for_density_with_nspin(structure, basis, overlap, density, 1)
+    }
+
+    /// Replay one spin channel with the released restricted/unrestricted normalization.
+    pub fn replay_for_density_with_nspin(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: ArrayView2<'_, Real>,
+        density: ArrayView2<'_, Real>,
+        nspin: usize,
+    ) -> Result<GxtbKfockDenseReplayForDensity> {
+        let spin_scale = gxtb_get_kfock_spin_scale(nspin)?;
         let nao = basis.nao();
         let onsite_ri_bo_sources =
             gxtb_kfock_onsite_ri_bo_replay_sources_from_density_overlap(
@@ -429,7 +444,7 @@ impl GxtbKfockDenseFock {
             overlap,
             &source_stage,
             &scatter_indices,
-            0.5,
+            spin_scale,
         )?;
         Ok(GxtbKfockDenseReplayForDensity {
             onsite_ri_bo_sources,
@@ -441,7 +456,7 @@ impl GxtbKfockDenseFock {
         })
     }
 
-    /// Replay one spin channel of the recovered finite dense `get_kfock` AO cache.
+    /// Replay one restricted spin channel of the recovered finite dense `get_kfock` AO cache.
     pub fn fock_matrix_for_density(
         &self,
         structure: &Structure,
@@ -449,8 +464,20 @@ impl GxtbKfockDenseFock {
         overlap: ArrayView2<'_, Real>,
         density: ArrayView2<'_, Real>,
     ) -> Result<Array2<Real>> {
+        self.fock_matrix_for_density_with_nspin(structure, basis, overlap, density, 1)
+    }
+
+    /// Replay one spin channel with the released restricted/unrestricted normalization.
+    pub fn fock_matrix_for_density_with_nspin(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: ArrayView2<'_, Real>,
+        density: ArrayView2<'_, Real>,
+        nspin: usize,
+    ) -> Result<Array2<Real>> {
         Ok(self
-            .replay_for_density(structure, basis, overlap, density)?
+            .replay_for_density_with_nspin(structure, basis, overlap, density, nspin)?
             .post_cluster3
             .final_cache)
     }
@@ -584,11 +611,12 @@ impl DenseFockContribution for GxtbKfockDenseFock {
                     input.overlap.dim()
                 )));
             }
-            let delta = self.fock_matrix_for_density(
+            let delta = self.fock_matrix_for_density_with_nspin(
                 input.structure,
                 input.basis,
                 input.overlap.view(),
                 input.density[spin].view(),
+                input.nspin,
             )?;
             fock[spin] += &delta;
         }
@@ -600,11 +628,12 @@ impl DenseFockContribution for GxtbKfockDenseFock {
         self.validate_input(input, None)?;
         let mut energy = 0.0;
         for spin in 0..input.nspin {
-            let fock = self.fock_matrix_for_density(
+            let fock = self.fock_matrix_for_density_with_nspin(
                 input.structure,
                 input.basis,
                 input.overlap.view(),
                 input.density[spin].view(),
+                input.nspin,
             )?;
             energy += mfx_energy_from_fock(fock.view(), input.density[spin].view())?;
         }
@@ -653,8 +682,10 @@ pub fn gxtb_kfock_spin_resolved_ao_cache_from_onecenter_tensor_and_parameter_tab
         onecenter_shell_tensor,
         parameter_table,
     )?;
-    let alpha = runtime.fock_matrix_for_density(structure, basis, overlap, alpha_density)?;
-    let beta = runtime.fock_matrix_for_density(structure, basis, overlap, beta_density)?;
+    let alpha =
+        runtime.fock_matrix_for_density_with_nspin(structure, basis, overlap, alpha_density, 2)?;
+    let beta =
+        runtime.fock_matrix_for_density_with_nspin(structure, basis, overlap, beta_density, 2)?;
     Ok(GxtbKfockSpinResolvedAoCache { alpha, beta })
 }
 
