@@ -1285,8 +1285,9 @@ impl GxtbFixedDensityAoComponent {
 /// Fully split fixed-density electronic g-xTB component set.
 ///
 /// This is the fixed-density comparison surface for SI Eq. 15 with revD4
-/// deliberately excluded: EEHT, EACP, E1, E2, Espin, EAES, E3, E4, EMFX and
-/// EOFX are exposed with their energies, source potentials and AO Fock matrices.
+/// deliberately excluded: EEHT, EACP, E1, E2, Espin, EAES, E3, E4, EMFX,
+/// EOFX, and the released KFOCK owner are exposed with their energies, source
+/// potentials and AO Fock matrices.
 /// The recovered binary `get_kfock` Hadamard branch is exposed separately as
 /// `ekfock`, because the released implementation inserts it at the dense KAO
 /// Fock handoff rather than through a shell-potential channel.  `total_energy`
@@ -3129,7 +3130,9 @@ impl GxtbModel {
     /// revD4, classical increment/repulsion and container interactions are not
     /// included. The returned components expose the comparison surface requested
     /// for g-xTB recovery: `EEHT + EACP + E1 + E2 + Espin + EAES + E3 + E4 +
-    /// EMFX + EOFX`, each with source potentials and AO Fock matrices.
+    /// EMFX + EOFX + EKFOCK`, each with source potentials and AO Fock matrices.
+    /// The exclusive-owner weights make the paper MFX/OFX pair diagnostic-only
+    /// when the released KFOCK owner is active.
     pub fn fixed_density_electronic_component_set_from_wavefunction_pre_scf_state(
         &self,
         structure: &Structure,
@@ -3419,23 +3422,34 @@ impl GxtbModel {
             nspin,
             Some(qsh.view()),
         )?;
+        let exchange_weights = exchange.term_weights();
         let emfx_fock = exchange_source
             .mfx_assemblies
             .iter()
-            .map(|assembly| assembly.fock.clone())
+            .map(|assembly| assembly.fock.mapv(|value| exchange_weights.mfx * value))
             .collect::<Vec<_>>();
         let eofx_fock = exchange_source
             .ofx_assemblies
             .iter()
-            .map(|assembly| assembly.fock.clone())
+            .map(|assembly| assembly.fock.mapv(|value| exchange_weights.ofx * value))
             .collect::<Vec<_>>();
         let ekfock_fock = exchange_source.recovered_kfock_hadamard.clone();
-        let emfx = gxtb_fock_only_component(structure, basis, exchange_energy.mfx, emfx_fock);
-        let eofx = gxtb_fock_only_component(structure, basis, exchange_energy.ofx, eofx_fock);
+        let emfx = gxtb_fock_only_component(
+            structure,
+            basis,
+            exchange_weights.mfx * exchange_energy.mfx,
+            emfx_fock,
+        );
+        let eofx = gxtb_fock_only_component(
+            structure,
+            basis,
+            exchange_weights.ofx * exchange_energy.ofx,
+            eofx_fock,
+        );
         let ekfock = gxtb_fock_only_component(
             structure,
             basis,
-            exchange_energy.recovered_kfock_hadamard,
+            exchange_weights.recovered_kfock_hadamard * exchange_energy.recovered_kfock_hadamard,
             ekfock_fock,
         );
 
@@ -3594,12 +3608,29 @@ impl GxtbModel {
         };
         shell_tb_runtime.add_potential_into(structure, basis, wfn, &mut potential)?;
         if include_one_center_residual_scalar {
-            let residual = GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
-                structure,
-                basis,
-                wfn.qat[0].view(),
-                wfn.qsh[0].view(),
-            )?;
+            let mut residual =
+                GxtbOneCenterLocalShellScalarResidual::from_gxtb_tables_with_charges(
+                    structure,
+                    basis,
+                    wfn.qat[0].view(),
+                    wfn.qsh[0].view(),
+                )?;
+            // The calibrated legacy residual was recovered while the exact
+            // Eq. 89 atom descriptor was gated. Descriptor tracing proves that
+            // the released first-order writer retains that channel, so remove
+            // the now-owned contribution from the diagnostic residual remainder.
+            let mut owned_tb1_atom = Array1::<Real>::zeros(structure.natoms);
+            let mut ignored_tb1_shell = Array1::<Real>::zeros(basis.nsh);
+            shell_tb_runtime
+                .first_order()
+                .accumulate_onsite_potential_into(
+                    basis,
+                    wfn.qat[0].view(),
+                    wfn.qsh[0].view(),
+                    owned_tb1_atom.view_mut(),
+                    ignored_tb1_shell.view_mut(),
+                )?;
+            residual.atom_potential -= &owned_tb1_atom;
             residual.accumulate_into(&mut potential)?;
         }
 

@@ -3114,8 +3114,8 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
             .e1
             .atom_potential
             .iter()
-            .all(|value| value.abs() <= 1.0e-14),
-        "g-xTB E1 Eq. 89 atom derivative must remain gated until a binary source owner is recovered"
+            .any(|value| value.abs() > 1.0e-14),
+        "g-xTB E1 Eq. 89 atom derivative must survive the binary-owned atom descriptor"
     );
     assert!(
         components
@@ -3151,23 +3151,27 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
         components.eaes.quadrupole_potential_internal.dim(),
         (6, structure.natoms)
     );
-    assert!(components.emfx.fock[0]
-        .iter()
-        .any(|value| value.abs() > 1.0e-14));
-    assert!(components.eofx.fock[0]
-        .iter()
-        .any(|value| value.abs() > 1.0e-14));
     assert!(
-        components
-            .ekfock
-            .fock[0]
+        components.emfx.fock[0]
             .iter()
             .all(|value| value.abs() <= 1.0e-14),
-        "default fixed-density component accounting must not duplicate the recovered diagnostic get_kfock branch"
+        "released get_kfock ownership must exclude the paper MFX Fock subtotal"
     );
     assert!(
-        components.ekfock.energy.abs() <= 1.0e-14,
-        "default fixed-density component accounting must leave recovered diagnostic get_kfock scalar inactive"
+        components.eofx.fock[0]
+            .iter()
+            .all(|value| value.abs() <= 1.0e-14),
+        "released get_kfock ownership must exclude the paper OFX Fock subtotal"
+    );
+    assert!(
+        components.ekfock.fock[0]
+            .iter()
+            .any(|value| value.abs() > 1.0e-14),
+        "released get_kfock ownership must provide the active exchange Fock subtotal"
+    );
+    assert!(
+        components.ekfock.energy.abs() > 1.0e-14,
+        "released get_kfock ownership must provide the active exchange scalar"
     );
 }
 

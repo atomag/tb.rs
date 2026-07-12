@@ -6,8 +6,9 @@
 pub struct GxtbMfxKernelParameters {
     pub fock_exchange_fraction: Real,
     pub range_separation: Real,
-    pub screening_k1: Real,
-    pub screening_k2: Real,
+    pub screening_intercept: Real,
+    pub screening_reference_distance_slope: Real,
+    pub radial_power: Real,
 }
 
 /// Atom-ordered Fock-exchange constructor tables recovered from `add_exchange`.
@@ -53,7 +54,11 @@ impl GxtbMfxKernelParameters {
     /// remains an explicit caller input until the descriptor source for the
     /// default reference-distance matrix is fully mapped.
     pub fn gxtb_2025_defaults() -> Self {
-        Self::with_gxtb_2025_range_defaults(GXTB_MFX_SCREENING_K1, GXTB_MFX_SCREENING_K2)
+        Self::with_gxtb_2025_range_defaults(
+            GXTB_MFX_SCREENING_INTERCEPT,
+            GXTB_MFX_SCREENING_REFERENCE_DISTANCE_SLOPE,
+            GXTB_MFX_RADIAL_POWER,
+        )
     }
 
     /// Use the recovered g-xTB range defaults and explicit SI Eq. 149 screening constants.
@@ -64,12 +69,17 @@ impl GxtbMfxKernelParameters {
     /// in object slots `0x30`, `0x38`, and `0x40`; the scalar
     /// `get_gmulliken_0d` path then evaluates
     /// `alpha + (1 - alpha) * erf(omega * R_AB)`, matching SI Eq. 149.
-    pub fn with_gxtb_2025_range_defaults(screening_k1: Real, screening_k2: Real) -> Self {
+    pub fn with_gxtb_2025_range_defaults(
+        screening_intercept: Real,
+        screening_reference_distance_slope: Real,
+        radial_power: Real,
+    ) -> Self {
         Self {
             fock_exchange_fraction: GXTB_MFX_FOCK_EXCHANGE_FRACTION,
             range_separation: GXTB_MFX_RANGE_SEPARATION,
-            screening_k1,
-            screening_k2,
+            screening_intercept,
+            screening_reference_distance_slope,
+            radial_power,
         }
     }
 
@@ -89,10 +99,18 @@ impl GxtbMfxKernelParameters {
                 self.range_separation
             )));
         }
-        if !self.screening_k1.is_finite() || !self.screening_k2.is_finite() {
+        if !self.screening_intercept.is_finite()
+            || !self.screening_reference_distance_slope.is_finite()
+        {
             return Err(Error::InvalidInput(format!(
-                "g-xTB MFX screening constants must be finite, got k1={} and k2={}",
-                self.screening_k1, self.screening_k2
+                "g-xTB MFX screening constants must be finite, got intercept={} and reference-distance slope={}",
+                self.screening_intercept, self.screening_reference_distance_slope
+            )));
+        }
+        if !self.radial_power.is_finite() || self.radial_power <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB MFX radial power must be finite and positive, got {}",
+                self.radial_power
             )));
         }
         Ok(())
@@ -683,7 +701,115 @@ pub fn gxtb_bocorr_damping_matrix_periodic_images(
     Ok(damping)
 }
 
-/// Screened range-separated Mulliken Fock kernel from g-xTB SI Eq. 149.
+/// Effective shell-pair hardness used by the released `get_gmulliken_0d` scalar producer.
+///
+/// The constructor has a central-image same-atom/same-shell branch and a general
+/// angularly scaled branch. `local_shell_i` and `local_shell_j` are zero-based
+/// s/p/d/f shell indices. The diagonal branch is selected only for the central
+/// image of the same physical shell.
+pub fn gxtb_mfx_effective_pair_hardness(
+    shell_hubbard_i: Real,
+    shell_hubbard_j: Real,
+    xi: Real,
+    local_shell_i: usize,
+    local_shell_j: usize,
+    same_atom_same_shell_central_image: bool,
+) -> Result<Real> {
+    if !shell_hubbard_i.is_finite() || shell_hubbard_i <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX shell Hubbard U_i must be finite and positive, got {shell_hubbard_i}"
+        )));
+    }
+    if !shell_hubbard_j.is_finite() || shell_hubbard_j <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX shell Hubbard U_j must be finite and positive, got {shell_hubbard_j}"
+        )));
+    }
+    if !xi.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX averaging exponent must be finite, got {xi}"
+        )));
+    }
+    let angular_i = *GXTB_MFX_ANGULAR_HARDNESS_SCALE
+        .get(local_shell_i)
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB MFX local shell index {local_shell_i} exceeds the recovered s/p/d/f angular scale table"
+            ))
+        })?;
+    let angular_j = *GXTB_MFX_ANGULAR_HARDNESS_SCALE
+        .get(local_shell_j)
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB MFX local shell index {local_shell_j} exceeds the recovered s/p/d/f angular scale table"
+            ))
+        })?;
+
+    let effective = if same_atom_same_shell_central_image {
+        GXTB_MFX_SAME_ATOM_SAME_SHELL_SCALE * shell_hubbard_i
+    } else {
+        let average = mfx_average(shell_hubbard_i, shell_hubbard_j, xi);
+        average * (angular_i * angular_j).sqrt()
+    };
+    if !effective.is_finite() || effective <= 0.0 {
+        return Err(Error::Numerical(format!(
+            "g-xTB MFX effective shell-pair hardness is invalid: {effective}"
+        )));
+    }
+    Ok(effective)
+}
+
+/// Evaluate the recovered range-separated scalar kernel from an effective pair hardness.
+pub fn mfx_screened_gamma_from_effective_hardness(
+    distance: Real,
+    reference_distance: Real,
+    effective_hardness: Real,
+    parameters: GxtbMfxKernelParameters,
+) -> Result<Real> {
+    parameters.validate()?;
+    if !distance.is_finite() || distance < 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX distance must be finite and non-negative, got {distance}"
+        )));
+    }
+    if !reference_distance.is_finite() || reference_distance < 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX reference distance must be finite and non-negative, got {reference_distance}"
+        )));
+    }
+    if !effective_hardness.is_finite() || effective_hardness <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX effective hardness must be finite and positive, got {effective_hardness}"
+        )));
+    }
+
+    let numerator = parameters.fock_exchange_fraction
+        + (1.0 - parameters.fock_exchange_fraction)
+            * libm::erf(parameters.range_separation * distance);
+    let beta = parameters.screening_intercept
+        + parameters.screening_reference_distance_slope * reference_distance;
+    let screened_inverse_hardness = (-beta * distance).exp() / effective_hardness;
+    let denominator = if parameters.radial_power == 1.0 {
+        distance + screened_inverse_hardness
+    } else {
+        (distance.powf(parameters.radial_power)
+            + screened_inverse_hardness.powf(parameters.radial_power))
+        .powf(1.0 / parameters.radial_power)
+    };
+    if !denominator.is_finite() || denominator <= 0.0 {
+        return Err(Error::Numerical(format!(
+            "g-xTB MFX recovered radial denominator is invalid: {denominator}"
+        )));
+    }
+    Ok(numerator / denominator)
+}
+
+/// Screened range-separated Mulliken Fock kernel using the paper SI Eq. 150 pair average.
+///
+/// This compatibility surface treats the generalized average as the effective
+/// pair hardness. Production table construction additionally applies the
+/// released constructor's angular and central-shell transformations through
+/// [`gxtb_mfx_effective_pair_hardness`].
 pub fn mfx_screened_gamma(
     distance: Real,
     reference_distance: Real,
@@ -692,17 +818,6 @@ pub fn mfx_screened_gamma(
     xi: Real,
     parameters: GxtbMfxKernelParameters,
 ) -> Result<Real> {
-    parameters.validate()?;
-    if !distance.is_finite() || distance < 0.0 {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB MFX distance must be finite and non-negative, got {distance}"
-        )));
-    }
-    if !reference_distance.is_finite() || reference_distance < 0.0 {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB MFX reference distance must be finite and non-negative, got {reference_distance}"
-        )));
-    }
     if !shell_hubbard_i.is_finite() || shell_hubbard_i <= 0.0 {
         return Err(Error::InvalidInput(format!(
             "g-xTB MFX shell Hubbard U_i must be finite and positive, got {shell_hubbard_i}"
@@ -718,45 +833,20 @@ pub fn mfx_screened_gamma(
             "g-xTB MFX averaging exponent must be finite, got {xi}"
         )));
     }
-
     let averaged_hubbard = mfx_average(shell_hubbard_i, shell_hubbard_j, xi);
-    if !averaged_hubbard.is_finite() || averaged_hubbard <= 0.0 {
-        return Err(Error::Numerical(format!(
-            "g-xTB MFX SI Eq. 150 average is invalid: {averaged_hubbard}"
-        )));
-    }
-
-    let range_factor = parameters.fock_exchange_fraction
-        + (1.0 - parameters.fock_exchange_fraction)
-            * libm::erf(parameters.range_separation * distance);
-    let screening = (-(parameters.screening_k1 + parameters.screening_k2 * reference_distance)
-        * distance)
-        .exp();
-    // SI Eq. 149 uses the inverse averaged shell hardness in the screened
-    // range-separated denominator, `R_AB + eta_tilde^{-1} exp(...)`.  The x64
-    // `get_gmulliken_0d` scalar path confirms this with an explicit
-    // reciprocal (`vdivsd 1.0, eta_tilde`) before applying the exponential
-    // screening factor.
-    let denominator = distance + (screening / averaged_hubbard);
-    if !denominator.is_finite() || denominator <= 0.0 {
-        return Err(Error::Numerical(format!(
-            "g-xTB MFX SI Eq. 149 denominator is invalid: {denominator}"
-        )));
-    }
-    Ok(range_factor / denominator)
+    mfx_screened_gamma_from_effective_hardness(
+        distance,
+        reference_distance,
+        averaged_hubbard,
+        parameters,
+    )
 }
 
-/// Radial derivative of SI Eq. 149 with respect to the interatomic distance.
-///
-/// This differentiates the active g-xTB kernel used by [`mfx_screened_gamma`]
-/// while holding the shell Hubbard parameters, averaging exponent, and recovered
-/// reference distance fixed.
-pub fn mfx_screened_gamma_radial_derivative(
+/// Radial derivative of the recovered scalar kernel for an effective pair hardness.
+pub fn mfx_screened_gamma_radial_derivative_from_effective_hardness(
     distance: Real,
     reference_distance: Real,
-    shell_hubbard_i: Real,
-    shell_hubbard_j: Real,
-    xi: Real,
+    effective_hardness: Real,
     parameters: GxtbMfxKernelParameters,
 ) -> Result<Real> {
     parameters.validate()?;
@@ -770,6 +860,63 @@ pub fn mfx_screened_gamma_radial_derivative(
             "g-xTB MFX reference distance must be finite and non-negative, got {reference_distance}"
         )));
     }
+    if !effective_hardness.is_finite() || effective_hardness <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX effective hardness must be finite and positive, got {effective_hardness}"
+        )));
+    }
+
+    let omega_r = parameters.range_separation * distance;
+    let numerator = parameters.fock_exchange_fraction
+        + (1.0 - parameters.fock_exchange_fraction) * libm::erf(omega_r);
+    let dnumerator = (1.0 - parameters.fock_exchange_fraction)
+        * 2.0
+        * parameters.range_separation
+        / std::f64::consts::PI.sqrt()
+        * (-(omega_r * omega_r)).exp();
+
+    let beta = parameters.screening_intercept
+        + parameters.screening_reference_distance_slope * reference_distance;
+    let q = (-beta * distance).exp() / effective_hardness;
+    let (denominator, ddenominator) = if parameters.radial_power == 1.0 {
+        (distance + q, 1.0 - beta * q)
+    } else {
+        let p = parameters.radial_power;
+        let sum = distance.powf(p) + q.powf(p);
+        if distance == 0.0 && p < 1.0 {
+            return Err(Error::InvalidInput(
+                "g-xTB MFX radial derivative at R=0 requires radial power >= 1".to_string(),
+            ));
+        }
+        let radial_term = if distance == 0.0 && p > 1.0 {
+            0.0
+        } else {
+            distance.powf(p - 1.0)
+        };
+        let derivative_sum_term = radial_term - beta * q.powf(p);
+        (
+            sum.powf(1.0 / p),
+            sum.powf(1.0 / p - 1.0) * derivative_sum_term,
+        )
+    };
+    if !denominator.is_finite() || denominator <= 0.0 || !ddenominator.is_finite() {
+        return Err(Error::Numerical(format!(
+            "g-xTB MFX recovered radial derivative denominator is invalid: D={denominator}, dD={ddenominator}"
+        )));
+    }
+    Ok((dnumerator * denominator - numerator * ddenominator)
+        / (denominator * denominator))
+}
+
+/// Radial derivative of the paper-average compatibility kernel.
+pub fn mfx_screened_gamma_radial_derivative(
+    distance: Real,
+    reference_distance: Real,
+    shell_hubbard_i: Real,
+    shell_hubbard_j: Real,
+    xi: Real,
+    parameters: GxtbMfxKernelParameters,
+) -> Result<Real> {
     if !shell_hubbard_i.is_finite() || shell_hubbard_i <= 0.0 {
         return Err(Error::InvalidInput(format!(
             "g-xTB MFX shell Hubbard U_i must be finite and positive, got {shell_hubbard_i}"
@@ -785,31 +932,13 @@ pub fn mfx_screened_gamma_radial_derivative(
             "g-xTB MFX averaging exponent must be finite, got {xi}"
         )));
     }
-
     let averaged_hubbard = mfx_average(shell_hubbard_i, shell_hubbard_j, xi);
-    if !averaged_hubbard.is_finite() || averaged_hubbard <= 0.0 {
-        return Err(Error::Numerical(format!(
-            "g-xTB MFX SI Eq. 150 average is invalid: {averaged_hubbard}"
-        )));
-    }
-
-    let omega_r = parameters.range_separation * distance;
-    let range_factor = parameters.fock_exchange_fraction
-        + (1.0 - parameters.fock_exchange_fraction) * libm::erf(omega_r);
-    let drange = (1.0 - parameters.fock_exchange_fraction) * 2.0 * parameters.range_separation
-        / std::f64::consts::PI.sqrt()
-        * (-(omega_r * omega_r)).exp();
-
-    let screening_exponent = parameters.screening_k1 + parameters.screening_k2 * reference_distance;
-    let screening = (-(screening_exponent) * distance).exp();
-    let denominator = distance + screening / averaged_hubbard;
-    if !denominator.is_finite() || denominator <= 0.0 {
-        return Err(Error::Numerical(format!(
-            "g-xTB MFX SI Eq. 149 denominator is invalid: {denominator}"
-        )));
-    }
-    let ddenominator = 1.0 - screening_exponent * screening / averaged_hubbard;
-    Ok((drange * denominator - range_factor * ddenominator) / (denominator * denominator))
+    mfx_screened_gamma_radial_derivative_from_effective_hardness(
+        distance,
+        reference_distance,
+        averaged_hubbard,
+        parameters,
+    )
 }
 
 /// Build an AO-expanded `gamma^MFX` matrix from the real g-xTB shell tables.
@@ -857,13 +986,21 @@ pub fn gxtb_mfx_ao_gamma_from_tables(
             let jao_start = basis.iao_sh[jsh];
             let jao_end = jao_start + basis.nao_sh[jsh];
             let distance = atom_distance(structure, iat, jat)?;
+            let local_i = ish - basis.ish_at[iat];
+            let local_j = jsh - basis.ish_at[jat];
             let xi = mfx_pair_average_exponent(average_exponent[ish], average_exponent[jsh])?;
-            let value = mfx_screened_gamma(
-                distance,
-                reference_distances[[iat, jat]],
+            let effective_hardness = gxtb_mfx_effective_pair_hardness(
                 shell_hubbard[ish],
                 shell_hubbard[jsh],
                 xi,
+                local_i,
+                local_j,
+                iat == jat && local_i == local_j,
+            )?;
+            let value = mfx_screened_gamma_from_effective_hardness(
+                distance,
+                reference_distances[[iat, jat]],
+                effective_hardness,
                 parameters,
             )?;
             for iao in iao_start..iao_end {
@@ -943,24 +1080,37 @@ pub fn gxtb_mfx_ao_gamma_from_tables_periodic_images(
             let jao_start = basis.iao_sh[jsh];
             let jao_end = jao_start + basis.nao_sh[jsh];
             let rj = structure.positions[jat];
+            let local_i = ish - basis.ish_at[iat];
+            let local_j = jsh - basis.ish_at[jat];
             let xi = mfx_pair_average_exponent(average_exponent[ish], average_exponent[jsh])?;
             let mut value = 0.0;
             for itrans in 0..translations.nrows() {
-                let dx = ri.x - (rj.x + translations[[itrans, 0]]);
-                let dy = ri.y - (rj.y + translations[[itrans, 1]]);
-                let dz = ri.z - (rj.z + translations[[itrans, 2]]);
+                let tx = translations[[itrans, 0]];
+                let ty = translations[[itrans, 1]];
+                let tz = translations[[itrans, 2]];
+                let dx = ri.x - (rj.x + tx);
+                let dy = ri.y - (rj.y + ty);
+                let dz = ri.z - (rj.z + tz);
                 let distance = (dx * dx + dy * dy + dz * dz).sqrt();
                 if !distance.is_finite() {
                     return Err(Error::InvalidInput(format!(
                         "g-xTB periodic MFX atom-pair/image distance ({iat},{jat},{itrans}) is not finite"
                     )));
                 }
-                value += mfx_screened_gamma(
-                    distance,
-                    reference_distances[[iat, jat]],
+                let central_same_shell =
+                    iat == jat && local_i == local_j && tx == 0.0 && ty == 0.0 && tz == 0.0;
+                let effective_hardness = gxtb_mfx_effective_pair_hardness(
                     shell_hubbard[ish],
                     shell_hubbard[jsh],
                     xi,
+                    local_i,
+                    local_j,
+                    central_same_shell,
+                )?;
+                value += mfx_screened_gamma_from_effective_hardness(
+                    distance,
+                    reference_distances[[iat, jat]],
+                    effective_hardness,
                     parameters,
                 )?;
             }

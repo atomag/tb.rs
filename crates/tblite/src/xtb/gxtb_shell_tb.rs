@@ -115,14 +115,12 @@ pub const GXTB_TB4_GLOBAL_SECOND_DERIVATIVE: Real = 0.036;
 /// Runtime scale for the SI Eq. 89 atom-derivative branch of the first-order
 /// onsite shell electrostatic term.
 ///
-/// The paper derivative contains both a shell-local contribution and an atom
-/// derivative from the charge-discontinuity gate.  The direct closed-binary
-/// cycle-input source fixtures omit this atom channel at the pre-Fock boundary,
-/// so the recovered derivative remains explicitly available but is disabled by
-/// default.  A nonzero override is an equation-audit path until a matching
-/// binary source owner is recovered.
+/// Descriptor-level tracing shows that `firstorder_get_potential` writes this
+/// atom channel into the shared potential object, subsequent Coulomb terms add
+/// to the same descriptor, and `add_vat_to_vsh` spreads the retained value to
+/// every shell on the atom before AO overlap lowering.
 pub const GXTB_TB1_ATOM_DERIVATIVE_SCALE_ENV: &str = "TB_GXTB_TB1_ATOM_DERIVATIVE_SCALE";
-pub const GXTB_TB1_ATOM_DERIVATIVE_SCALE_DEFAULT: Real = 0.0;
+pub const GXTB_TB1_ATOM_DERIVATIVE_SCALE_DEFAULT: Real = 1.0;
 
 /// Runtime scale for lowering the SI Eq. 137 TB3 shell potential into the AO
 /// Fock.  The paper potential itself remains implemented with the literal
@@ -3355,13 +3353,13 @@ mod tests {
     }
 
     #[test]
-    fn tb1_onsite_atom_derivative_is_available_but_binary_default_keeps_it_gated() {
+    fn tb1_onsite_atom_derivative_is_enabled_by_binary_descriptor_ownership() {
         assert_eq!(
             gxtb_tb1_atom_derivative_scale_from_env().unwrap(),
             GXTB_TB1_ATOM_DERIVATIVE_SCALE_DEFAULT,
-            "default first-order shell TB lowering must follow the binary cycle-input source boundary"
+            "default first-order shell TB lowering must retain the binary Eq. 89 atom descriptor"
         );
-        assert_eq!(GXTB_TB1_ATOM_DERIVATIVE_SCALE_DEFAULT, 0.0);
+        assert_eq!(GXTB_TB1_ATOM_DERIVATIVE_SCALE_DEFAULT, 1.0);
 
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],

@@ -188,7 +188,8 @@ use tblite::xtb::gxtb_exchange::{
     gxtb_kfock_worker_store_offdiag_source_slice, gxtb_kfock_worker_store_same_source_slice,
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_ao_gamma_from_tables_periodic_images,
     gxtb_mfx_atom_parameters_from_tables, gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius,
-    gxtb_mfx_coefficient_scale, gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
+    gxtb_mfx_coefficient_scale, gxtb_mfx_effective_pair_hardness,
+    gxtb_mfx_reference_distances_from_tables, gxtb_mfx_shell_hardness,
     gxtb_new_exchange_fock_atom_pair_field_fill_contracts,
     gxtb_ofx_eq155_charge_scaled_lambda_fields,
     gxtb_ofx_eq155_eq159_onecenter_tensor_from_direct_s_row_and_symv_samples,
@@ -214,8 +215,8 @@ use tblite::xtb::gxtb_exchange::{
     mfx_fock_matrix_compact, mfx_fock_matrix_eq153_assembly,
     mfx_fock_matrix_eq153_coordinate_derivative, mfx_fock_matrix_eq153_gamma_derivative,
     mfx_fock_matrix_eq153_overlap_derivative, mfx_screened_gamma,
-    mfx_screened_gamma_radial_derivative, ofx_dual_density,
-    ofx_energy_eq155_directional_derivative, ofx_energy_from_dual_density,
+    mfx_screened_gamma_from_effective_hardness, mfx_screened_gamma_radial_derivative,
+    ofx_dual_density, ofx_energy_eq155_directional_derivative, ofx_energy_from_dual_density,
     ofx_fock_from_dual_density, ofx_fock_matrix_eq159_assembly, GxtbEq155OnsiteExchangeShellClass,
     GxtbExchangeFockSourceRoutine, GxtbExchangeTermWeights, GxtbGetGonsOutputViewsMut,
     GxtbKfockAtomHadamardTerm, GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput,
@@ -773,6 +774,20 @@ fn matrix_from_callsite_descriptor_prefix(
         })
         .collect::<Vec<_>>();
     Array2::from_shape_vec((rows, cols), values).unwrap()
+}
+
+fn logical_matrix_from_fortran_callsite_descriptor_prefix(
+    descriptor: &GxtbMfxGetKfockCallsiteDescriptor,
+    rows: usize,
+    cols: usize,
+    name: &str,
+) -> Array2<Real> {
+    // Debugger payloads preserve Fortran column-major storage.  The low-level
+    // row-major materializer above therefore returns the transpose of the
+    // logical matrix used by the recovered Rust implementation.
+    matrix_from_callsite_descriptor_prefix(descriptor, rows, cols, name)
+        .reversed_axes()
+        .to_owned()
 }
 
 fn callsite_descriptor_base_hex<'a>(
@@ -2150,8 +2165,9 @@ fn mfx_screened_gamma_matches_si_eq_149() {
     let parameters = GxtbMfxKernelParameters {
         fock_exchange_fraction: 0.22,
         range_separation: 0.35,
-        screening_k1: 0.44,
-        screening_k2: 0.07,
+        screening_intercept: 0.44,
+        screening_reference_distance_slope: 0.07,
+        radial_power: 1.0,
     };
     let distance = 1.7804493814764855;
     let reference_distance = 1.65;
@@ -2165,7 +2181,8 @@ fn mfx_screened_gamma_matches_si_eq_149() {
         + (1.0 - parameters.fock_exchange_fraction)
             * libm::erf(parameters.range_separation * distance))
         / (distance
-            + (-(parameters.screening_k1 + parameters.screening_k2 * reference_distance)
+            + (-(parameters.screening_intercept
+                + parameters.screening_reference_distance_slope * reference_distance)
                 * distance)
                 .exp()
                 / avg);
@@ -2185,7 +2202,7 @@ fn mfx_screened_gamma_matches_si_eq_149() {
 
 #[test]
 fn mfx_kernel_range_defaults_match_x64_add_exchange_constructor() {
-    let parameters = GxtbMfxKernelParameters::with_gxtb_2025_range_defaults(1.23, -0.04);
+    let parameters = GxtbMfxKernelParameters::with_gxtb_2025_range_defaults(1.23, -0.04, 1.0);
 
     assert_close(
         parameters.fock_exchange_fraction,
@@ -2206,13 +2223,13 @@ fn mfx_kernel_range_defaults_match_x64_add_exchange_constructor() {
         "x64 add_exchange omega / range separation",
     );
     assert_close(
-        parameters.screening_k1,
+        parameters.screening_intercept,
         1.23,
         0.0,
         "caller-supplied SI Eq. 149 k_MFX,1",
     );
     assert_close(
-        parameters.screening_k2,
+        parameters.screening_reference_distance_slope,
         -0.04,
         0.0,
         "caller-supplied SI Eq. 149 k_MFX,2",
@@ -2236,21 +2253,28 @@ fn mfx_kernel_defaults_match_x64_get_gmulliken_screening_slots() {
         "x64 add_exchange slot 0x38 / SI Eq. 149 omega",
     );
     assert_close(
-        parameters.screening_k1,
-        0.018511538388678535,
-        1.0e-18,
-        "x64 new_exchange_fock slot 0x320 / SI Eq. 149 k_MFX,1",
+        parameters.screening_intercept,
+        -0.2960502355,
+        1.0e-14,
+        "x64 new_exchange_fock slot 0x318 / recovered screening intercept",
     );
     assert_close(
-        parameters.screening_k2,
+        parameters.screening_reference_distance_slope,
+        0.018511538388678535,
+        1.0e-18,
+        "x64 new_exchange_fock slot 0x320 / recovered R0 slope",
+    );
+    assert_close(
+        parameters.radial_power,
         1.0,
         0.0,
-        "x64 new_exchange_fock slot 0x328 / SI Eq. 149 k_MFX,2",
+        "x64 new_exchange_fock slot 0x328 / generalized radial power",
     );
 
     let distance = 1.7804493814764855;
     let reference_distance = 1.65;
-    let expected_screening = libm::exp(-(0.018511538388678535 + reference_distance) * distance);
+    let expected_screening =
+        libm::exp(-(-0.2960502355 + 0.018511538388678535 * reference_distance) * distance);
     let expected_range = 0.15 + 0.85 * libm::erf(0.2 * distance);
     let averaged_hubbard = mfx_average(
         gxtb_mfx_shell_hardness(8, 1).unwrap(),
@@ -2277,23 +2301,175 @@ fn mfx_kernel_defaults_match_x64_get_gmulliken_screening_slots() {
 }
 
 #[test]
+fn recovered_get_gmulliken_scalar_producer_matches_spdf_periodic_table_panel() {
+    let parameters = GxtbMfxKernelParameters::gxtb_2025_defaults();
+    let cases: &[(usize, &[&[Real]])] = &[
+        (1, &[&[0.3306734082415171]]),
+        (
+            6,
+            &[
+                &[0.22464510832841703, 0.05856021026018089],
+                &[0.05856021026018089, 0.23346882515475190],
+            ],
+        ),
+        (
+            13,
+            &[
+                &[
+                    0.14552124762514046,
+                    0.03783160754296305,
+                    0.00111665163497506,
+                ],
+                &[
+                    0.03783160754296305,
+                    0.15041937899174990,
+                    0.00789977921887495,
+                ],
+                &[
+                    0.00111665163497506,
+                    0.00789977921887495,
+                    0.00221673495676221,
+                ],
+            ],
+        ),
+        (
+            26,
+            &[
+                &[
+                    0.11587918836553190,
+                    0.02300433834253285,
+                    0.04825237067050522,
+                ],
+                &[
+                    0.02300433834253285,
+                    0.06984489320110843,
+                    0.26489164723535010,
+                ],
+                &[
+                    0.04825237067050522,
+                    0.26489164723535010,
+                    0.30729286420436785,
+                ],
+            ],
+        ),
+        (
+            92,
+            &[
+                &[
+                    0.12291786108038545,
+                    0.00631064442491453,
+                    0.01852468100389842,
+                    0.04349553102000391,
+                ],
+                &[
+                    0.00631064442491453,
+                    0.01371669827350783,
+                    0.03754217540654373,
+                    0.04687132826662790,
+                ],
+                &[
+                    0.01852468100389842,
+                    0.03754217540654373,
+                    0.04269795657723087,
+                    0.18126989697706690,
+                ],
+                &[
+                    0.04349553102000391,
+                    0.04687132826662790,
+                    0.18126989697706690,
+                    0.23539372942202080,
+                ],
+            ],
+        ),
+        (
+            103,
+            &[
+                &[
+                    0.06439793125142419,
+                    0.01271173439301962,
+                    0.01759730346543539,
+                    0.04733782849540043,
+                ],
+                &[
+                    0.01271173439301962,
+                    0.04048103393760030,
+                    0.09441719357061826,
+                    0.13604033319226172,
+                ],
+                &[
+                    0.01759730346543539,
+                    0.09441719357061826,
+                    0.07354293199548541,
+                    0.35770733533575300,
+                ],
+                &[
+                    0.04733782849540043,
+                    0.13604033319226172,
+                    0.35770733533575300,
+                    0.53218834227389200,
+                ],
+            ],
+        ),
+    ];
+
+    for &(atomic_number, expected) in cases {
+        for (local_i, expected_row) in expected.iter().enumerate() {
+            for (local_j, &reference) in expected_row.iter().enumerate() {
+                let ui = gxtb_mfx_shell_hardness(atomic_number, local_i).unwrap();
+                let uj = gxtb_mfx_shell_hardness(atomic_number, local_j).unwrap();
+                let xi = gxtb_mfx_average_exponent(atomic_number, local_i)
+                    .unwrap()
+                    .max(gxtb_mfx_average_exponent(atomic_number, local_j).unwrap());
+                let effective = gxtb_mfx_effective_pair_hardness(
+                    ui,
+                    uj,
+                    xi,
+                    local_i,
+                    local_j,
+                    local_i == local_j,
+                )
+                .unwrap();
+                let actual =
+                    mfx_screened_gamma_from_effective_hardness(0.0, 0.0, effective, parameters)
+                        .unwrap();
+                assert_close(
+                    actual,
+                    reference,
+                    2.0e-14,
+                    &format!(
+                        "released onsite gamma for Z={atomic_number}, shells ({local_i},{local_j})"
+                    ),
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn gxtb_mfx_ao_gamma_from_tables_expands_shell_pairs_to_ao_pairs() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let reference_distances = array![[0.0, 1.65, 1.65], [1.65, 0.0, 1.8], [1.65, 1.8, 0.0]];
-    let parameters = GxtbMfxKernelParameters::with_gxtb_2025_range_defaults(0.44, 0.07);
+    let parameters = GxtbMfxKernelParameters::with_gxtb_2025_range_defaults(0.44, 0.07, 1.0);
 
     let gamma =
         gxtb_mfx_ao_gamma_from_tables(&structure, &basis, reference_distances.view(), parameters)
             .unwrap();
 
     let oxygen_p_hydrogen_distance = (1.4_f64 * 1.4 + 1.1_f64 * 1.1).sqrt();
-    let oxygen_p_hydrogen = mfx_screened_gamma(
-        oxygen_p_hydrogen_distance,
-        1.65,
+    let oxygen_p_hydrogen_hardness = gxtb_mfx_effective_pair_hardness(
         gxtb_mfx_shell_hardness(8, 1).unwrap(),
         gxtb_mfx_shell_hardness(1, 0).unwrap(),
         1.0,
+        1,
+        0,
+        false,
+    )
+    .unwrap();
+    let oxygen_p_hydrogen = mfx_screened_gamma_from_effective_hardness(
+        oxygen_p_hydrogen_distance,
+        1.65,
+        oxygen_p_hydrogen_hardness,
         parameters,
     )
     .unwrap();
@@ -2322,15 +2498,18 @@ fn gxtb_mfx_ao_gamma_from_tables_expands_shell_pairs_to_ao_pairs() {
         "symmetric H(1s)-O(p_x) AO-expanded gamma",
     );
 
-    let oxygen_sp_onsite = mfx_screened_gamma(
-        0.0,
-        0.0,
+    let oxygen_sp_hardness = gxtb_mfx_effective_pair_hardness(
         gxtb_mfx_shell_hardness(8, 0).unwrap(),
         gxtb_mfx_shell_hardness(8, 1).unwrap(),
         1.0,
-        parameters,
+        0,
+        1,
+        false,
     )
     .unwrap();
+    let oxygen_sp_onsite =
+        mfx_screened_gamma_from_effective_hardness(0.0, 0.0, oxygen_sp_hardness, parameters)
+            .unwrap();
     assert_close(
         gamma[[0, 1]],
         oxygen_sp_onsite,
@@ -2514,9 +2693,9 @@ fn kfock_onsite_fx_x6_is_live_descriptor_not_eq155_lambda0_table() {
     );
     assert_close(
         GXTB_KFOCK_HADAMARD_GATE,
+        1.0,
         0.0,
-        0.0,
-        "diagnostic get_kfock Hadamard replay uses the recovered live Eq.155/159 shell-charge source but is not promoted into default whole-SCF",
+        "released get_kfock replay is the default exclusive whole-SCF exchange owner",
     );
 }
 
@@ -2662,7 +2841,8 @@ fn kfock_spin_resolved_product_source_path_runs_for_pbc_fe3o4() {
         onecenter.clone(),
         parameter_table.clone(),
     )
-    .unwrap();
+    .unwrap()
+        * 2.0;
     let beta_single = gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table(
         &structure,
         &basis,
@@ -2671,7 +2851,8 @@ fn kfock_spin_resolved_product_source_path_runs_for_pbc_fe3o4() {
         onecenter,
         parameter_table,
     )
-    .unwrap();
+    .unwrap()
+        * 2.0;
 
     assert_matrix_close(
         spin_cache.alpha.view(),
@@ -2893,9 +3074,9 @@ fn kfock_runtime_weighted_energy_matches_spin_pbc_fe3o4_cache_branch() {
         parameter_table.clone(),
     )
     .unwrap();
-    let expected_recovered = mfx_energy_from_fock(alpha_cache.view(), alpha_density.view())
-        .unwrap()
-        + mfx_energy_from_fock(beta_cache.view(), beta_density.view()).unwrap();
+    let expected_recovered = 2.0
+        * (mfx_energy_from_fock(alpha_cache.view(), alpha_density.view()).unwrap()
+            + mfx_energy_from_fock(beta_cache.view(), beta_density.view()).unwrap());
 
     let kfock = GxtbKfockDenseFock::from_onecenter_shell_tensor_and_parameter_table(
         onecenter,
@@ -3470,13 +3651,18 @@ fn kfock_water_ao_fock_cache_fixture_records_current_exchange_gap() {
         "the fixture must remain a hard non-SCF gate until hidden get_kfock parity is recovered; got max_abs={:.16e}",
         summary.max_abs
     );
+    assert!(
+        summary.max_abs < 5.0e-2,
+        "the recovered scalar producer and SP source should reduce the historical water cache residual below 0.05; got {:.16e}",
+        summary.max_abs
+    );
     assert_eq!(summary.max_row, 0);
     assert_eq!(summary.max_col, 0);
     assert_close(
         summary.expected_at_max - summary.actual_at_max,
-        -1.080_562_189_711_868_3e-1,
+        -3.991_948_685_855_934e-2,
         5.0e-13,
-        "water get_kfock AO-cache fixture current residual at F(0,0)",
+        "water get_kfock AO-cache fixture recovered-source residual at F(0,0)",
     );
 
     let delta = gxtb_get_kfock_ao_fock_cache_delta(actual.view(), expected.view()).unwrap();
@@ -3614,14 +3800,9 @@ fn kfock_table_onecenter_tensor_and_parameter_source_domain_cover_non_ho_shells(
         GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
             .expect("build default non-H/O combined dense exchange");
     let inactive = contribution.inactive_exchange_terms();
-    assert_eq!(
-        inactive.len(),
-        1,
-        "default non-H/O combined dense exchange should expose the diagnostic get_kfock replay as inactive metadata"
-    );
     assert!(
-        inactive[0].name.contains("get_kfock"),
-        "inactive metadata should name the diagnostic get_kfock replay branch: {:?}",
+        inactive.is_empty(),
+        "released get_kfock owner should leave no inactive exchange branch in the default runtime: {:?}",
         inactive
     );
     let qsh = Array1::zeros(basis.nsh);
@@ -4185,9 +4366,9 @@ fn kfock_eq156_eq155_symv_inverted_live_x6_replays_water_fixture_with_d4_off() {
     );
     assert_close(
         GXTB_KFOCK_HADAMARD_GATE,
+        1.0,
         0.0,
-        0.0,
-        "symv inversion keeps the diagnostic get_kfock replay closed, but whole-SCF default must not duplicate SI OFX",
+        "symv inversion closes the released KFOCK owner while paper OFX remains mutually exclusive",
     );
 }
 
@@ -5213,9 +5394,9 @@ fn kfock_diagnostic_gate_review_has_no_d4_off_descriptor_blockers() {
     );
     assert_close(
         GXTB_KFOCK_HADAMARD_GATE,
+        1.0,
         0.0,
-        0.0,
-        "descriptor recovery is closed for D4-off exchange, but the whole-SCF default keeps the duplicate get_kfock replay diagnostic-only",
+        "descriptor recovery is closed for the default released KFOCK exchange owner",
     );
 }
 
@@ -5303,9 +5484,9 @@ fn kfock_descriptor_producer_tracklist_has_no_hidden_diagnostic_gap() {
     );
     assert_close(
         GXTB_KFOCK_HADAMARD_GATE,
+        1.0,
         0.0,
-        0.0,
-        "tracklist documents that D4-off descriptors are closed while the default Hadamard replay gate remains disabled",
+        "tracklist documents that D4-off descriptors are closed and the released KFOCK owner is enabled",
     );
 }
 
@@ -5460,9 +5641,9 @@ fn kfock_eq156_projection_records_live_x6_residual_as_diagnostic_not_gate_blocke
     );
     assert_close(
         GXTB_KFOCK_HADAMARD_GATE,
+        1.0,
         0.0,
-        0.0,
-        "remaining standalone Eq.156 projection residual stays diagnostic and is not part of the default live-shell-charge exchange production path",
+        "the live-shell-charge released KFOCK owner is enabled; the remaining projection residual stays explicitly tested",
     );
 }
 
@@ -5562,14 +5743,14 @@ fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
         replay
             .onsite_ri_bo_sources
             .source_families
-            .cluster1_density_overlap
+            .cluster1_overlap_density
             .view(),
         expected_sources
             .source_families
-            .cluster1_density_overlap
+            .cluster1_overlap_density
             .view(),
         0.0,
-        "cluster-1 onsite-RI/BO P*S source",
+        "cluster-1 onsite-RI/BO S*P source",
     );
     assert_matrix_close(
         replay
@@ -6924,6 +7105,72 @@ fn kfock_water_fixture_preserves_shell_scale_callsite_arg4_evidence() {
 }
 
 #[test]
+fn recovered_x64_cluster1_sources_are_sp_and_reject_ps_orientation() {
+    #[derive(Debug, serde::Deserialize)]
+    struct Fixture {
+        cases: Vec<Case>,
+    }
+    #[derive(Debug, serde::Deserialize)]
+    struct Case {
+        system: String,
+        spin: usize,
+        nspin: usize,
+        #[serde(rename = "P")]
+        density: Vec<Vec<Real>>,
+        #[serde(rename = "S")]
+        overlap: Vec<Vec<Real>>,
+        cluster1_source: Vec<Vec<Real>>,
+    }
+
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/gxtb/kfock_source_recovery/released_x64.json");
+    let fixture: Fixture = load_json(path);
+    assert_eq!(fixture.cases.len(), 6);
+
+    for case in fixture.cases {
+        let density = matrix_from_rows(&case.density, "released KFOCK density");
+        let overlap = matrix_from_rows(&case.overlap, "released KFOCK overlap");
+        let expected = matrix_from_rows(&case.cluster1_source, "released cluster-1 source");
+        let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+            density.view(),
+            overlap.view(),
+        )
+        .unwrap();
+
+        assert_matrix_close(
+            sources.cluster1_overlap_density.view(),
+            expected.view(),
+            2.0e-15,
+            &format!(
+                "{} spin {} released cluster-1 S*P source",
+                case.system, case.spin
+            ),
+        );
+
+        let old_ps = density.dot(&overlap);
+        let max_old_error = old_ps
+            .iter()
+            .zip(expected.iter())
+            .map(|(actual, expected)| (actual - expected).abs())
+            .fold(0.0_f64, Real::max);
+        assert!(
+            max_old_error > 1.0e-2,
+            "{} spin {} old P*S source must remain detectably wrong; max error={max_old_error:e}",
+            case.system,
+            case.spin
+        );
+
+        let expected_scale = if case.nspin == 1 { 0.5 } else { 1.0 };
+        assert_close(
+            gxtb_get_kfock_spin_scale(case.nspin).unwrap(),
+            expected_scale,
+            0.0,
+            &format!("{} spin {} final worker spin scale", case.system, case.spin),
+        );
+    }
+}
+
+#[test]
 fn kfock_shell_sources_density_overlap_match_snapshots() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -6934,13 +7181,13 @@ fn kfock_shell_sources_density_overlap_match_snapshots() {
     let sources = gxtb_kfock_shell_sources_from_density_overlap(density.view(), overlap.view())
         .expect("build binary-observed shell callsite source matrices");
 
-    let expected_cluster1 = density.dot(&overlap);
+    let expected_cluster1 = overlap.dot(&density);
     let expected_cluster2 = overlap.dot(&density).dot(&overlap) * 0.5;
     assert_matrix_close(
-        sources.cluster1_density_overlap.view(),
+        sources.cluster1_overlap_density.view(),
         expected_cluster1.view(),
         1.0e-14,
-        "cluster1 shell source is D*S",
+        "cluster1 shell source is S*D",
     );
     assert_matrix_close(
         sources.cluster2_overlap_density_overlap.view(),
@@ -6962,12 +7209,12 @@ fn kfock_shell_sources_density_overlap_match_snapshots() {
         .expect("curated fixture should preserve shell-helper callsite snapshots");
     for snapshot in snapshots {
         let expected = match snapshot.cluster.as_str() {
-            "cluster1" => sources.cluster1_density_overlap.view(),
+            "cluster1" => sources.cluster1_overlap_density.view(),
             "cluster2" => sources.cluster2_overlap_density_overlap.view(),
             "cluster3" => sources.cluster3_density.view(),
             other => panic!("unexpected shell callsite cluster {other}"),
         };
-        let actual = matrix_from_callsite_descriptor_prefix(
+        let actual = logical_matrix_from_fortran_callsite_descriptor_prefix(
             &snapshot.source_arg5_descriptor,
             nao,
             nao,
@@ -7056,12 +7303,12 @@ fn kfock_onsite_hadamard_callsite_source_x7_matches_density_overlap_producers() 
         );
 
         let expected = match cluster {
-            "cluster1" => sources.cluster1_density_overlap.view(),
+            "cluster1" => sources.cluster1_overlap_density.view(),
             "cluster2" => sources.cluster2_overlap_density_overlap.view(),
             "cluster3" => sources.cluster3_density.view(),
             other => panic!("unexpected onsite callsite cluster {other}"),
         };
-        let actual = matrix_from_callsite_descriptor_prefix(
+        let actual = logical_matrix_from_fortran_callsite_descriptor_prefix(
             &snapshot.source_descriptor,
             nao,
             nao,
@@ -7180,7 +7427,7 @@ fn kfock_hadamard_complete_sources_from_callsite_sources_use_binary_sources() {
 }
 
 #[test]
-fn kfock_atom_source_x7_matches_cluster1_density_overlap() {
+fn kfock_atom_source_x7_fortran_payload_matches_cluster1_overlap_density() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
     let density = matrix_from_rows(&fixture.density, "MFX binary density");
@@ -7224,11 +7471,16 @@ fn kfock_atom_source_x7_matches_cluster1_density_overlap() {
         nao,
         "cluster1 atom source x7",
     );
+    // The debugger records the Fortran column-major payload as a linear
+    // sequence, while `matrix_from_callsite_descriptor_prefix` materializes it
+    // in Rust row-major order.  The raw debugger matrix is therefore the
+    // transpose of the logical Fortran source.  This is exactly the distinction
+    // that previously made the binary SP source appear as PS.
     assert_matrix_close(
         actual.view(),
-        sources.cluster1_density_overlap.view(),
+        sources.cluster1_overlap_density.t(),
         1.0e-13,
-        "cluster1 atom binary source x7 descriptor",
+        "cluster1 atom binary source x7 Fortran descriptor",
     );
 
     let onsite_snapshots = fixture
@@ -7432,13 +7684,13 @@ fn kfock_cluster1_atom_bo_hadamard_density_overlap_matches_delta() {
         .find(|snapshot| snapshot.phase.as_deref() == Some("after"))
         .expect("cluster1 atom helper after snapshot missing");
 
-    let mut actual = matrix_from_callsite_descriptor_prefix(
+    let mut actual = logical_matrix_from_fortran_callsite_descriptor_prefix(
         &before.target_stack_descriptor,
         fixture.nao,
         fixture.nao,
         "cluster1 atom target before",
     );
-    let expected = matrix_from_callsite_descriptor_prefix(
+    let expected = logical_matrix_from_fortran_callsite_descriptor_prefix(
         &after.target_stack_descriptor,
         fixture.nao,
         fixture.nao,
@@ -7521,14 +7773,14 @@ fn kfock_cluster1_bo_then_onsite_corr_density_overlap_matches_delta() {
         .expect("cluster1 onsite-RI after snapshot missing");
 
     assert_matrix_close(
-        matrix_from_callsite_descriptor_prefix(
+        logical_matrix_from_fortran_callsite_descriptor_prefix(
             &atom_after.target_stack_descriptor,
             fixture.nao,
             fixture.nao,
             "cluster1 atom target after",
         )
         .view(),
-        matrix_from_callsite_descriptor_prefix(
+        logical_matrix_from_fortran_callsite_descriptor_prefix(
             &fx_before.target_stack_descriptor,
             fixture.nao,
             fixture.nao,
@@ -7539,13 +7791,13 @@ fn kfock_cluster1_bo_then_onsite_corr_density_overlap_matches_delta() {
         "cluster1 atom BO after target feeds onsite-FX before target",
     );
 
-    let mut actual = matrix_from_callsite_descriptor_prefix(
+    let mut actual = logical_matrix_from_fortran_callsite_descriptor_prefix(
         &atom_before.target_stack_descriptor,
         fixture.nao,
         fixture.nao,
         "cluster1 local correction target before atom BO",
     );
-    let expected = matrix_from_callsite_descriptor_prefix(
+    let expected = logical_matrix_from_fortran_callsite_descriptor_prefix(
         &ri_after.target_stack_descriptor,
         fixture.nao,
         fixture.nao,
@@ -9808,13 +10060,13 @@ fn kfock_observed_onsite_corr_density_overlap_sources_replays_delta() {
             2,
             &format!("{cluster} onsite-RI secondary shell-scale matrix"),
         );
-        let mut actual = matrix_from_callsite_descriptor_prefix(
+        let mut actual = logical_matrix_from_fortran_callsite_descriptor_prefix(
             &fx_before.target_stack_descriptor,
             nao,
             nao,
             &format!("{cluster} onsite correction target before FX"),
         );
-        let expected = matrix_from_callsite_descriptor_prefix(
+        let expected = logical_matrix_from_fortran_callsite_descriptor_prefix(
             &ri_after.target_stack_descriptor,
             nao,
             nao,
@@ -9917,14 +10169,14 @@ fn kfock_observed_bo_onsite_density_overlap_sources_replays_delta() {
         );
         let mut actual = if source_family == GxtbKfockHadamardClusterKind::Cluster1 {
             assert_matrix_close(
-                matrix_from_callsite_descriptor_prefix(
+                logical_matrix_from_fortran_callsite_descriptor_prefix(
                     &cluster1_atom_after.target_stack_descriptor,
                     nao,
                     nao,
                     "cluster1 atom target after",
                 )
                 .view(),
-                matrix_from_callsite_descriptor_prefix(
+                logical_matrix_from_fortran_callsite_descriptor_prefix(
                     &fx_before.target_stack_descriptor,
                     nao,
                     nao,
@@ -9934,21 +10186,21 @@ fn kfock_observed_bo_onsite_density_overlap_sources_replays_delta() {
                 0.0,
                 "cluster1 BO after target feeds onsite-FX before target",
             );
-            matrix_from_callsite_descriptor_prefix(
+            logical_matrix_from_fortran_callsite_descriptor_prefix(
                 &cluster1_atom_before.target_stack_descriptor,
                 nao,
                 nao,
                 "cluster1 local correction target before atom BO",
             )
         } else {
-            matrix_from_callsite_descriptor_prefix(
+            logical_matrix_from_fortran_callsite_descriptor_prefix(
                 &fx_before.target_stack_descriptor,
                 nao,
                 nao,
                 &format!("{cluster} local correction target before onsite-FX"),
             )
         };
-        let expected = matrix_from_callsite_descriptor_prefix(
+        let expected = logical_matrix_from_fortran_callsite_descriptor_prefix(
             &ri_after.target_stack_descriptor,
             nao,
             nao,
@@ -10021,13 +10273,13 @@ fn kfock_cluster1_onsite_corr_density_overlap_matches_delta() {
         })
         .expect("cluster1 onsite-RI after snapshot missing");
 
-    let mut actual = matrix_from_callsite_descriptor_prefix(
+    let mut actual = logical_matrix_from_fortran_callsite_descriptor_prefix(
         &fx.target_stack_descriptor,
         fixture.nao,
         fixture.nao,
         "cluster1 onsite correction target before FX",
     );
-    let expected = matrix_from_callsite_descriptor_prefix(
+    let expected = logical_matrix_from_fortran_callsite_descriptor_prefix(
         &ri_after.target_stack_descriptor,
         fixture.nao,
         fixture.nao,
@@ -10087,13 +10339,13 @@ fn kfock_cluster1_onsite_fx_hadamard_density_overlap_matches_delta() {
         })
         .expect("cluster1 onsite-RI before snapshot missing");
 
-    let mut actual = matrix_from_callsite_descriptor_prefix(
+    let mut actual = logical_matrix_from_fortran_callsite_descriptor_prefix(
         &fx.target_stack_descriptor,
         fixture.nao,
         fixture.nao,
         "cluster1 onsite-FX target before",
     );
-    let expected = matrix_from_callsite_descriptor_prefix(
+    let expected = logical_matrix_from_fortran_callsite_descriptor_prefix(
         &ri.target_stack_descriptor,
         fixture.nao,
         fixture.nao,
@@ -14601,8 +14853,9 @@ fn mfx_dense_fock_can_be_constructed_from_gxtb_tables_and_prescf_state() {
     let parameters = GxtbMfxKernelParameters {
         fock_exchange_fraction: 0.22,
         range_separation: 0.35,
-        screening_k1: 0.44,
-        screening_k2: 0.07,
+        screening_intercept: 0.44,
+        screening_reference_distance_slope: 0.07,
+        radial_power: 1.0,
     };
 
     let expected_gamma =
@@ -17367,14 +17620,14 @@ fn kfock_product_residual_rejects_bo_onsite_target() {
         );
         let target_before = if source_family == GxtbKfockHadamardClusterKind::Cluster1 {
             assert_matrix_close(
-                matrix_from_callsite_descriptor_prefix(
+                logical_matrix_from_fortran_callsite_descriptor_prefix(
                     &cluster1_atom_after.target_stack_descriptor,
                     nao,
                     nao,
                     "cluster1 atom target after",
                 )
                 .view(),
-                matrix_from_callsite_descriptor_prefix(
+                logical_matrix_from_fortran_callsite_descriptor_prefix(
                     &fx_before.target_stack_descriptor,
                     nao,
                     nao,
@@ -17384,21 +17637,21 @@ fn kfock_product_residual_rejects_bo_onsite_target() {
                 0.0,
                 "cluster1 BO after target feeds onsite-FX before target",
             );
-            matrix_from_callsite_descriptor_prefix(
+            logical_matrix_from_fortran_callsite_descriptor_prefix(
                 &cluster1_atom_before.target_stack_descriptor,
                 nao,
                 nao,
                 "cluster1 local correction target before atom BO",
             )
         } else {
-            matrix_from_callsite_descriptor_prefix(
+            logical_matrix_from_fortran_callsite_descriptor_prefix(
                 &fx_before.target_stack_descriptor,
                 nao,
                 nao,
                 &format!("{cluster} local correction target before onsite-FX"),
             )
         };
-        let expected_target = matrix_from_callsite_descriptor_prefix(
+        let expected_target = logical_matrix_from_fortran_callsite_descriptor_prefix(
             &ri_after.target_stack_descriptor,
             nao,
             nao,
@@ -21100,6 +21353,15 @@ fn kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
         );
     });
 
+    assert!(
+        log.contains("## 2026-07-12 Released KFOCK Exclusive-Owner Promotion"),
+        "decision log must record the current released KFOCK production-owner decision"
+    );
+    assert!(
+        log.contains("production gate decision is the 2026-07-12 entry"),
+        "decision-log chronology must identify the current production-owner decision"
+    );
+
     let rows = [
         (GxtbKfockHadamardClusterKind::Cluster1, "cluster1"),
         (GxtbKfockHadamardClusterKind::Cluster2, "cluster2"),
@@ -22512,7 +22774,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
         alias_inputs
             .density_overlap_source_matrix
             .expect("cluster1 alias source"),
-        callsite_sources.cluster1_density_overlap.view(),
+        callsite_sources.cluster1_overlap_density.view(),
         0.0,
         "cluster1 BO/onsite alias closure source",
     );
@@ -22578,7 +22840,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     let mut expected = Array2::zeros((basis.nao, basis.nao));
     gxtb_shell_hadamard_add(
         &mut expected,
-        callsite_sources.cluster1_density_overlap.view(),
+        callsite_sources.cluster1_overlap_density.view(),
         &basis,
         shell_scale.view(),
         0.17,
@@ -22586,7 +22848,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     .unwrap();
     gxtb_atom_hadamard_add(
         &mut expected,
-        callsite_sources.cluster1_density_overlap.view(),
+        callsite_sources.cluster1_overlap_density.view(),
         &basis,
         atom_scale.view(),
         -0.19,
@@ -22594,7 +22856,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     .unwrap();
     gxtb_onsite_fx_tensor_hadamard_add(
         &mut expected,
-        callsite_sources.cluster1_density_overlap.view(),
+        callsite_sources.cluster1_overlap_density.view(),
         &basis,
         fx_tensor.view(),
         0.23,
@@ -22602,7 +22864,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     .unwrap();
     gxtb_onsite_ri_tensor_hadamard_add(
         &mut expected,
-        callsite_sources.cluster1_density_overlap.view(),
+        callsite_sources.cluster1_overlap_density.view(),
         &basis,
         ri_tensor.view(),
         -0.29,
@@ -29011,21 +29273,21 @@ fn mfx_ofx_dense_fock_default_constructor_uses_recovered_exchange_tables() {
     );
     assert_close(
         direct.term_weights().mfx,
-        1.0,
         0.0,
-        "combined dense exchange keeps SI Sec. 1.15 MFX active",
+        0.0,
+        "released get_kfock owner excludes the paper MFX runtime path",
     );
     assert_close(
         direct.term_weights().ofx,
-        1.0,
         0.0,
-        "combined dense exchange keeps SI Sec. 1.16 OFX active",
+        0.0,
+        "released get_kfock owner excludes the paper OFX runtime path",
     );
     assert_close(
         direct.term_weights().recovered_kfock_hadamard,
         GXTB_KFOCK_HADAMARD_GATE,
-        0.0,
-        "recovered get_kfock Hadamard correction follows the diagnostic default gate in the table-backed constructor",
+        1.0,
+        "recovered get_kfock exchange follows the released-owner default in the table-backed constructor",
     );
 
     let model = GxtbModel::from_gxtb_tables(&structure).unwrap();

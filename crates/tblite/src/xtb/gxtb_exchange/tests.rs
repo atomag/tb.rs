@@ -779,7 +779,33 @@ mod tests {
     }
 
     #[test]
-    fn mfx_ofx_only_constructor_exposes_inactive_recovered_kfock_branch() {
+    fn exchange_owner_is_exclusive_for_paper_and_released_paths() {
+        assert_eq!(
+            GxtbExchangeTermWeights::mfx_ofx_only().owner().unwrap(),
+            Some(GxtbExchangeOwner::PaperMfxOfx)
+        );
+        assert_eq!(
+            GxtbExchangeTermWeights::binary_parity_defaults()
+                .owner()
+                .unwrap(),
+            Some(GxtbExchangeOwner::ReleasedKfock)
+        );
+
+        let mixed = GxtbExchangeTermWeights {
+            mfx: 1.0,
+            ofx: 1.0,
+            recovered_kfock_hadamard: 1.0,
+            same_center_mfx: 1.0,
+            open_shell_same_center_mfx: 1.0,
+        };
+        assert!(
+            mixed.owner().is_err(),
+            "paper MFX/OFX and released KFOCK must never be additive owners"
+        );
+    }
+
+    #[test]
+    fn mfx_ofx_only_constructor_exposes_inactive_released_kfock_owner() {
         let contribution = GxtbMfxOfxDenseFock::new(
             GxtbMfxDenseFock::from_ao_gamma(array![[0.7]]).unwrap(),
             GxtbOfxDenseFock::from_lambda(array![[0.0]]).unwrap(),
@@ -791,7 +817,7 @@ mod tests {
         assert_eq!(inactive_terms.len(), 1);
         assert_eq!(
             inactive_terms[0].name,
-            "recovered get_kfock Hadamard clusters"
+            "released get_kfock exchange owner"
         );
         assert_close(
             "inactive get_kfock Hadamard scale",
@@ -802,19 +828,13 @@ mod tests {
         assert!(
             inactive_terms[0]
                 .reason
-                .contains("MFX+OFX exchange surface"),
-            "inactive term reason should identify the released SCF exchange surface"
-        );
-        assert!(
-            inactive_terms[0]
-                .reason
-                .contains("explicit diagnostic branch"),
-            "inactive term reason should point callers to explicit diagnostics"
+                .contains("paper MFX+OFX diagnostic owner"),
+            "inactive term reason should identify the selected paper owner"
         );
     }
 
     #[test]
-    fn default_combined_exchange_source_generator_excludes_duplicate_recovered_kfock_branch() {
+    fn default_combined_exchange_source_generator_selects_released_kfock_owner() {
         let fixture = load_gxtb_kfock_fixture();
         let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
         let density = matrix_from_rows(&fixture.density, fixture.nao, "binary get_kfock density");
@@ -832,15 +852,15 @@ mod tests {
             0.0,
         );
         assert_close(
-            "default recovered get_kfock Hadamard gate is inactive",
+            "default released get_kfock exchange owner is active",
             GXTB_KFOCK_HADAMARD_GATE,
-            0.0,
+            1.0,
             0.0,
         );
         assert_eq!(
             source_contribution.inactive_exchange_terms().len(),
-            1,
-            "table-backed production constructor should expose the recovered K-Fock replay as inactive"
+            0,
+            "table-backed production constructor should activate the released KFOCK owner"
         );
 
         let sources = source_contribution
@@ -853,24 +873,24 @@ mod tests {
                 Some(qsh.view()),
             )
 
-            .expect("source generator should build the released MFX/OFX exchange surface");
+            .expect("source generator should build the released KFOCK exchange surface");
 
         assert_eq!(
             sources.recovered_kfock_hadamard.len(),
             1,
-            "source generator should expose one recovered K-Fock AO-cache diagnostic channel",
+            "source generator should expose one released KFOCK AO-cache owner channel",
         );
         assert!(
             sources.recovered_kfock_hadamard[0]
                 .iter()
-                .all(|value| value.abs() <= 1.0e-14),
-            "default recovered K-Fock AO-cache source should remain inactive to avoid duplicate OFX",
+                .any(|value| value.abs() > 1.0e-12),
+            "default released KFOCK AO-cache owner should be active",
         );
 
         let mut applied = vec![Array2::zeros((fixture.nao, fixture.nao))];
         gxtb_apply_exchange_sources_to_fock(&basis, &overlap, &sources, &mut applied, 1)
 
-            .expect("apply default MFX/OFX exchange source generator");
+            .expect("apply default released KFOCK exchange source generator");
 
         let mut direct = vec![Array2::zeros((fixture.nao, fixture.nao))];
         let mut direct_contribution =
@@ -889,10 +909,10 @@ mod tests {
                 &mut direct,
             )
 
-            .expect("direct default MFX/OFX exchange Fock");
+            .expect("direct default released KFOCK exchange Fock");
 
         assert_matrix_close(
-            "default MFX/OFX source generator reassembles the same Fock as direct dense exchange",
+            "default released KFOCK source generator reassembles the same Fock as direct dense exchange",
             &applied[0],
             &direct[0],
             1.0e-12,
@@ -1482,7 +1502,7 @@ mod tests {
     }
 
     #[test]
-    fn default_combined_exchange_reports_gated_kfock_source_ownership() {
+    fn default_combined_exchange_reports_active_exclusive_kfock_source_ownership() {
         struct RestoreEnv(&'static str, Option<std::ffi::OsString>);
         impl Drop for RestoreEnv {
             fn drop(&mut self) {
@@ -1505,14 +1525,22 @@ mod tests {
             GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build default g-xTB combined exchange");
         assert_close(
-            "default KFOCK gate",
+            "default KFOCK owner weight",
             contribution.term_weights().recovered_kfock_hadamard,
-            0.0,
+            1.0,
             0.0,
         );
         assert_eq!(
+            contribution.exchange_owner().unwrap(),
+            Some(GxtbExchangeOwner::ReleasedKfock)
+        );
+        assert_eq!(
             contribution.recovered_kfock_source_ownership().label(),
-            "gated_eq156_dual_density_diagnostic"
+            "active_eq156_dual_density_replay"
+        );
+        assert!(
+            contribution.inactive_exchange_terms().is_empty(),
+            "released KFOCK owner leaves no inactive exchange term"
         );
 
         std::env::set_var(GXTB_KFOCK_SOURCE_ENV, "shell");
@@ -1523,7 +1551,11 @@ mod tests {
             shell_source_contribution
                 .recovered_kfock_source_ownership()
                 .label(),
-            "gated_eq155_live_shell_charge_diagnostic"
+            "active_eq155_live_shell_charge_replay"
+        );
+        assert_eq!(
+            shell_source_contribution.exchange_owner().unwrap(),
+            Some(GxtbExchangeOwner::ReleasedKfock)
         );
     }
 

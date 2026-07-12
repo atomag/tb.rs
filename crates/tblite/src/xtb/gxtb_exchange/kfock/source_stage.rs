@@ -67,7 +67,7 @@ pub struct GxtbKfockRecoveredPreWorkerStage {
 /// remain separate producer targets until their callsites are captured.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockShellCallsiteSourceArg5Matrices {
-    pub cluster1_density_overlap: Array2<Real>,
+    pub cluster1_overlap_density: Array2<Real>,
     pub cluster2_overlap_density_overlap: Array2<Real>,
     pub cluster3_density: Array2<Real>,
 }
@@ -867,7 +867,7 @@ pub fn gxtb_kfock_pre_stage_density_overlap_s(
 ///
 /// The ARM64 water call-2 shell callsite snapshots identify the three source
 /// matrices passed in visible register `x4`:
-/// - cluster 1 (`var_760`): `density * overlap`;
+/// - cluster 1 (`var_760`): `overlap * density`;
 /// - cluster 2 (`iStack_b00`): `0.5 * overlap * density * overlap`;
 /// - cluster 3 (`iStack_aa0`): `density`.
 ///
@@ -880,14 +880,14 @@ pub fn gxtb_kfock_shell_sources_from_density_overlap(
 ) -> Result<GxtbKfockShellCallsiteSourceArg5Matrices> {
     validate_gxtb_get_kfock_shell_callsite_source_inputs(density_spin_slice, overlap)?;
 
-    let cluster1_density_overlap = density_spin_slice.dot(&overlap);
+    let cluster1_overlap_density = overlap.dot(&density_spin_slice);
     let overlap_density = overlap.dot(&density_spin_slice);
     let cluster2_overlap_density_overlap = overlap_density.dot(&overlap) * 0.5;
     let cluster3_density = density_spin_slice.to_owned();
 
     validate_gxtb_get_kfock_shell_callsite_source_output(
         "cluster1 var_760",
-        cluster1_density_overlap.view(),
+        cluster1_overlap_density.view(),
     )?;
     validate_gxtb_get_kfock_shell_callsite_source_output(
         "cluster2 iStack_b00",
@@ -899,7 +899,7 @@ pub fn gxtb_kfock_shell_sources_from_density_overlap(
     )?;
 
     Ok(GxtbKfockShellCallsiteSourceArg5Matrices {
-        cluster1_density_overlap,
+        cluster1_overlap_density,
         cluster2_overlap_density_overlap,
         cluster3_density,
     })
@@ -921,7 +921,7 @@ pub fn gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
 ///
 /// The x64 finite branch aliases BO, onsite-FX, and onsite-RI helper sources
 /// through the same three density/overlap source families used by the shell
-/// helper callsites: cluster 1 consumes `P*S`, cluster 2 consumes
+/// helper callsites: cluster 1 consumes `S*P`, cluster 2 consumes
 /// `0.5*S*P*S`, and cluster 3 consumes `P`. This wrapper owns those matrices
 /// so callers can build `GxtbKfockHadamardAliasInputs` without borrowing
 /// transient source-family temporaries.
@@ -935,7 +935,7 @@ impl GxtbKfockHadamardAliasClosure {
     pub fn as_alias_inputs(&self) -> GxtbKfockHadamardAliasInputs<'_> {
         GxtbKfockHadamardAliasInputs {
             density_overlap_source_matrix: Some(
-                self.source_matrices.cluster1_density_overlap.view(),
+                self.source_matrices.cluster1_overlap_density.view(),
             ),
             cluster2_current_exchange_source: Some(
                 self.source_matrices
@@ -962,7 +962,7 @@ pub fn gxtb_get_kfock_hadamard_alias_closure_from_density_overlap(
 /// Apply the cluster-1 atom BO-correction Hadamard update from density/overlap.
 ///
 /// This wires the paper/source-level pieces already recovered for finite
-/// `get_kfock`: the cluster-1 atom source is `P * S`, and the atom-pair scale
+/// `get_kfock`: the cluster-1 atom source is `S * P`, and the atom-pair scale
 /// is the finite BO-correction matrix from the decompiled `get_gbocorr_0d`
 /// branch. Decompile provenance: the ARM64 helper call passes those payloads in
 /// `x7` and `x6`; the x64 literal prefactor is `__NLITPACK_2.0.3.a = -4.0`.
@@ -989,7 +989,7 @@ pub fn gxtb_kfock_cluster1_bo_from_density_overlap(
 
     gxtb_atom_hadamard_add(
         target,
-        sources.cluster1_density_overlap.view(),
+        sources.cluster1_overlap_density.view(),
         basis,
         atom_bond_order_scale.view(),
         prefactor,
@@ -1001,7 +1001,7 @@ pub fn gxtb_kfock_cluster1_bo_from_density_overlap(
 /// SI Sec. 1.16 defines the onsite correction for Mulliken-approximated Fock
 /// exchange. This bridge composes the recovered finite `get_kfock` helper
 /// boundary without collapsing it into the table-backed rank-4 tensor path: the
-/// cluster-1 source is `P * S`, and the caller supplies the one-center scale
+/// cluster-1 source is `S * P`, and the caller supplies the one-center scale
 /// matrix observed at the helper boundary. Decompile provenance: ARM64 passes
 /// the source in `x7`, the scale matrix in `x6`, and the helper uses the
 /// recovered `0.5` onsite-FX literal.
@@ -1019,7 +1019,7 @@ pub fn gxtb_kfock_cluster1_onsite_fx_from_density_overlap(
     )?;
     gxtb_get_kfock_apply_onsite_fx_observed_sp_target_update(
         target,
-        sources.cluster1_density_overlap.view(),
+        sources.cluster1_overlap_density.view(),
         onecenter_scale_matrix,
         basis,
         current_atom,
@@ -1030,7 +1030,7 @@ pub fn gxtb_kfock_cluster1_onsite_fx_from_density_overlap(
 ///
 /// SI Sec. 1.16 uses the rotational-invariance correction in the onsite Fock
 /// exchange term. This bridge composes only the recovered finite `get_kfock`
-/// helper boundary: the cluster-1 source is `P * S`, and the caller supplies the
+/// helper boundary: the cluster-1 source is `S * P`, and the caller supplies the
 /// one-center shell-scale matrix observed at the helper boundary. Decompile
 /// provenance: ARM64 passes the source in `x7`, the small shell-scale matrix in
 /// `x6`, and the helper uses the recovered `-2.0` onsite-RI literal.
@@ -1048,7 +1048,7 @@ pub fn gxtb_kfock_cluster1_onsite_ri_from_density_overlap(
     )?;
     gxtb_get_kfock_apply_onsite_ri_observed_p_diagonal_target_update(
         target,
-        sources.cluster1_density_overlap.view(),
+        sources.cluster1_overlap_density.view(),
         shell_scale_matrix,
         basis,
         current_atom,
@@ -1060,7 +1060,7 @@ pub fn gxtb_kfock_cluster1_onsite_ri_from_density_overlap(
 /// SI Sec. 1.16 combines the onsite Fock-exchange correction with the
 /// rotational-invariance correction. The recovered finite `get_kfock` cluster-1
 /// sequence applies the onsite-FX helper first and the onsite-RI helper second
-/// to the same `P * S` source family. The two scale matrices remain explicit
+/// to the same `S * P` source family. The two scale matrices remain explicit
 /// because the observed helper operands are still separate from the
 /// table-backed rank-4 tensor paths.
 pub fn gxtb_kfock_cluster1_onsite_from_density_overlap(
@@ -1078,7 +1078,7 @@ pub fn gxtb_kfock_cluster1_onsite_from_density_overlap(
     )?;
     gxtb_kfock_observed_onsite_target_update(
         target,
-        sources.cluster1_density_overlap.view(),
+        sources.cluster1_overlap_density.view(),
         onecenter_scale_matrix,
         shell_scale_matrix,
         basis,
@@ -1091,7 +1091,7 @@ pub fn gxtb_kfock_cluster1_onsite_from_density_overlap(
 /// The recovered finite `get_kfock` cluster-1 local correction sequence first
 /// applies the atom-pair bond-order correction and then the SI Sec. 1.16 onsite
 /// exchange-correction helpers. This wrapper keeps that order explicit while
-/// reusing the same density/overlap-derived `P * S` source family. The BO scale
+/// reusing the same density/overlap-derived `S * P` source family. The BO scale
 /// comes from the table-backed finite `get_gbocorr_0d` wrapper; the onsite-FX
 /// and onsite-RI scale matrices remain caller-supplied observed operands until
 /// the broader source-producer branch is fully recovered.

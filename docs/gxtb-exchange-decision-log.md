@@ -8,8 +8,8 @@ changed back and forth without new paper, decompile, dump, or parity evidence.
 Chronology note: older entries below preserve the recovery trail. When they say
 a source producer, BO alias, AO-cache handoff, or gate change is still the next
 target, read that relative to the date of the entry. The current whole-SCF
-production gate decision is the 2026-07-06 entry below; it supersedes the
-2026-07-02 active-gate decision for default SCF wiring.
+production gate decision is the 2026-07-12 entry below; it supersedes the
+2026-07-06 zero-gate decision for default SCF wiring.
 
 Rules:
 
@@ -23,6 +23,34 @@ Rules:
   multiplied by an explicit `0.0` scale for parity.
 - Keep raw generated C and temporary decompiler output outside production Rust;
   production code should consume reviewed semantic contracts.
+
+## 2026-07-12 Released KFOCK Exclusive-Owner Promotion
+
+- `GXTB_KFOCK_HADAMARD_GATE` is active at `1.0` for default whole-SCF g-xTB
+  wiring. The released `get_kfock` AO cache is the exclusive production owner
+  of the combined exchange surface; paper SI Eq. 153 MFX plus Eq. 159 OFX stays
+  available through the explicit `mfx_ofx_only` diagnostic owner. Mixed nonzero
+  paper and released-owner weights are rejected to prevent double counting.
+- The promotion is backed by the released-x64 source fixture and regression
+  panels for restricted/open-shell spin normalization, Eq. 156 dynamic
+  one-center overlap derivatives, the cluster-1 `S*P` orientation, and the
+  recovered scalar MFX producer across s/p/d/f shell classes.
+- The scalar MFX constructor now applies the binary-proven angular hardness and
+  central same-shell transformations before evaluating its generalized radial
+  denominator. Its analytical radial and coordinate derivatives use that same
+  effective hardness rather than the earlier paper-average compatibility path.
+- The one-center active-owner decision record is updated rather than hidden:
+  current Rust-minus-released scalar residuals are H doublet `-0.022878983179`,
+  H+ singlet `-0.003757785422`, H- singlet `+0.070062985982`, O triplet
+  `-0.197637062341`, Na+ singlet `-0.003842782697`, and Cl- singlet
+  `+0.184919050935` Eh. These are recovery diagnostics, not runtime correction
+  terms or a claim of final one-center parity.
+- Descriptor tracing also promotes the SI Eq. 89 first-order onsite atom
+  derivative. The legacy one-center residual subtracts this newly owned atom
+  potential so enabling the exact writer does not duplicate its contribution.
+- This supersedes the 2026-07-06 zero-gate ownership decision. Older entries
+  remain below as recovery history; their statements that released KFOCK is a
+  diagnostic-only branch are no longer the production policy.
 
 ## 2026-07-06 Whole-SCF Promotion Update
 

@@ -31,6 +31,28 @@ Principles:
   why the weight is zero for binary parity. Do not replace those terms with
   simplified placeholders.
 
+## Status Update: 2026-07-12 Released Exchange Owner
+
+- The released `get_kfock` cache is now the exclusive default exchange owner.
+  `GXTB_KFOCK_HADAMARD_GATE = 1.0`, while paper MFX/OFX remains available as an
+  explicit diagnostic owner; mixed nonzero ownership is rejected.
+- Released-x64 fixture coverage now pins the scalar MFX producer across s/p/d/f
+  shells, cluster-1 `S*P` orientation, restricted/open-shell spin scaling, and
+  the Eq. 156 dynamic one-center overlap derivative. The SI Eq. 89 atom
+  descriptor is active, with its contribution removed from the legacy local
+  residual remainder where that diagnostic is requested.
+- The immediate recovery target is no longer KFOCK activation. Re-run the
+  released `xtbrestart` panel at fixed density and compare the assembled
+  `EEHT + EACP + E1 + E2 + Espin + EAES + E3 + E4 + EKFOCK` energy and AO
+  Fock/potential matrices for water, methane, water cation, and hydroxyl. Keep
+  the zero-weight EMFX/EOFX diagnostic matrices in the report, but do not add
+  them to the released-owner subtotal.
+- Use that panel to localize the next residual before changing SCF policy. The
+  strongest next candidates are the one-center scalar/source ownership and
+  AES/H0 source lowering; only after fixed-density matrices are aligned should
+  recovery return to per-iteration SCF charge drift, strict Coulomb ownership,
+  and the public D4S-rev energy gate.
+
 ## Status Update: 2026-06-30 Recheck
 
 Component recovery status: the previous shell-TB/writeback, dense finite
