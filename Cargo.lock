@@ -365,7 +365,7 @@ dependencies = [
  "mctc",
  "nalgebra",
  "ndarray",
- "tblite",
+ "tb",
 ]
 
 [[package]]
@@ -383,21 +383,6 @@ dependencies = [
 name = "tb"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "clap",
- "dftd4",
- "mctc",
- "nalgebra",
- "ndarray",
- "serde_json",
- "stda",
- "tblite",
-]
-
-[[package]]
-name = "tblite"
-version = "0.1.0"
-dependencies = [
  "algebra",
  "dftd4",
  "libm",
@@ -407,6 +392,20 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "tb-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "mctc",
+ "nalgebra",
+ "ndarray",
+ "serde_json",
+ "stda",
+ "tb",
 ]
 
 [[package]]

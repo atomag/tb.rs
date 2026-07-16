@@ -1,0 +1,163 @@
+{
+  "schema": "gxtb-o12-periodic-case-v1",
+  "case": "ce2o3_a_type",
+  "class": "heavy_periodic_spin_f_shell",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "input": {
+    "path": "tests/parity_systems/Ce2O3_a_type.poscar",
+    "sha256": "02f23f26d2b6b494377a8f77ce12f1febb08f0e645a7acf70b1dce7e2787a5a1",
+    "periodic": "bulk",
+    "charge": 0,
+    "unpaired_electrons": 2,
+    "released_cli_arguments": [
+      "--uhf",
+      "2"
+    ],
+    "comment": "Ce2O3 A-type P-3m1 hP5 divergence-amplifying magnetic f-shell cell",
+    "atomic_numbers": [
+      58,
+      58,
+      8,
+      8,
+      8
+    ],
+    "atom_symbols": [
+      "Ce",
+      "Ce",
+      "O",
+      "O",
+      "O"
+    ],
+    "lattice_angstrom": [
+      3.89,
+      0.0,
+      0.0,
+      -1.945,
+      3.3686911458404676,
+      0.0,
+      0.0,
+      0.0,
+      6.1
+    ],
+    "cartesian_positions_angstrom": [
+      0.0,
+      2.2457940972269784,
+      1.4945,
+      1.945,
+      1.1228970486134892,
+      4.6055,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      2.2457940972269784,
+      3.965,
+      1.945,
+      1.1228970486134892,
+      2.135
+    ]
+  },
+  "released": {
+    "scf_cycles": 62,
+    "total_energy_hartree": -1176.84869888855,
+    "atomic_charge": [
+      0.23060920126781337,
+      -1.411279284296874,
+      0.6293706273118422,
+      1.4002734552207303,
+      -0.8489739995035082
+    ],
+    "shell_charge": [
+      0.371225406511158,
+      -0.7197929040848932,
+      0.40414198379260147,
+      0.17503471504894708,
+      -0.001031174688132075,
+      -0.46513449682568064,
+      -0.8232588866602741,
+      -0.12185472612278714,
+      0.39800892934917087,
+      0.23136169796267136,
+      0.3354866210178149,
+      1.0647868342029154,
+      0.21699525154276977,
+      -1.065969251046278
+    ],
+    "spin_atomic_population": [
+      -0.8628818744320949,
+      -0.656369054046388,
+      -0.08383948740696168,
+      -0.4453904864165792,
+      0.04848090230202584
+    ],
+    "spin_shell_population": [
+      0.00006002718338338209,
+      0.00005503543779428188,
+      -0.3118500897932063,
+      -0.5511468472600662,
+      0.0005072704483297663,
+      -0.0015769697754179912,
+      -0.31142011388746793,
+      -0.34387924083183186,
+      -0.009415642521091616,
+      -0.07442384488587006,
+      -0.01120280768641857,
+      -0.4341876787301606,
+      0.021106772242611926,
+      0.027374130059413915
+    ],
+    "atomic_gradient_hartree_per_bohr": [
+      0.36441180300512,
+      -0.3194225181284,
+      -0.4135459799442,
+      0.095576718519538,
+      1.1129659206529,
+      0.59720375802809,
+      -0.26329635542227,
+      -0.39211794692234,
+      0.1717709840517,
+      -0.1770352234113,
+      -0.90542476821689,
+      -0.7533281857405,
+      -0.019656942691091,
+      0.50399931261468,
+      0.39789942360491
+    ],
+    "raw_lattice_gradient_hartree_per_bohr": [
+      0.79778377557243,
+      0.66400894442184,
+      2.418160325688,
+      0.15165291373167,
+      1.196896975646,
+      2.7218560593745,
+      0.69640351558348,
+      1.4170707637448,
+      -2.9066084696521
+    ]
+  },
+  "stress_contract": {
+    "status": "public_lattice_conversion_closed_o12_5",
+    "authoritative_source": "reference/gradlatt"
+  },
+  "capture": {
+    "container": "gxtb-o12-x86-native",
+    "architecture": "x86_64",
+    "emulator": "colima-qemu",
+    "omp_num_threads": 1,
+    "ptrace": true,
+    "privileged": true,
+    "security_confinement": "disabled",
+    "final_state_pc": "0x12235ee",
+    "final_state_cycle": 62,
+    "gdb_script": "var/gxtb_recovery/o12_periodic/capture_final_state.gdb",
+    "gdb_script_sha256": "b0e6514c267d0c0fd0078e7f32729b40d450047e7dcc62ad2fa0cf63c78ce417",
+    "raw_evidence_sha256": {
+      "energy": "ba66b5044a19c7b9a57cc3bbbd87e9ae8bf31649555338ed94f36c9f90dd567c",
+      "gradient": "02db3c2609789e96c93c0dd1bd041513d2765bc33dbfd5ba0f59baf36a648793",
+      "gradlatt": "8fb8921da308a38ccb4a424df32e085ef7a942dac55842e6b2e20e70e5cdd230",
+      "final_state.json": "6c9c565deecb0786e208870165177487741519666909a210952568e574b535f3",
+      "gdb.log": "0835dd60adeb0bbab9e50052e9e34fa180185b4cdbc89fa3dad1f85235866996",
+      "Ce2O3_a_type.engrad": "f7849abaa1b8c9756358155f27c15f6a0ccbfc0ad2db3afc5d17af60f1d16ee3"
+    }
+  }
+}

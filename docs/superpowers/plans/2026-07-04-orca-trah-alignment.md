@@ -13,9 +13,9 @@
 ### Task 1: Fractional Occupation AO Sigma
 
 **Files:**
-- Modify: `crates/tblite/src/scf/orbital_rotation.rs`
-- Modify: `crates/tblite/src/scf/driver.rs`
-- Test: `crates/tblite/src/scf/orbital_rotation.rs`
+- Modify: `crates/tb/src/scf/orbital_rotation.rs`
+- Modify: `crates/tb/src/scf/driver.rs`
+- Test: `crates/tb/src/scf/orbital_rotation.rs`
 
 - [x] Add a failing regression test proving finite-temperature density response uses `diag(C^T deltaF C)`, not only `diag(F kappa - kappa F)`.
 - [x] Implement a projected-response-Fock occupation response helper.
@@ -25,8 +25,8 @@
 ### Task 2: AutoTRAH Same-Macrocycle Switch
 
 **Files:**
-- Modify: `crates/tblite/src/scf/driver.rs`
-- Test: `crates/tblite/src/scf/driver.rs`
+- Modify: `crates/tb/src/scf/driver.rs`
+- Test: `crates/tb/src/scf/driver.rs`
 
 - [x] Add a failing regression test that AutoTRAH suppresses level shift on the triggering macrocycle.
 - [x] Build the AutoTRAH monitor problem from the raw current Fock before Fock DIIS and level shift.
@@ -36,8 +36,8 @@
 ### Task 3: Active SCF Terms In AO Sigma
 
 **Files:**
-- Modify: `crates/tblite/src/scf/driver.rs`
-- Test: `crates/tblite/src/scf/driver.rs`
+- Modify: `crates/tb/src/scf/driver.rs`
+- Test: `crates/tb/src/scf/driver.rs`
 
 - [x] Add a failing regression test that `ScfAoSigmaResponse` includes dense Fock response terms.
 - [x] Thread interactions, stabilizers, dispersion, external field, local caches, and dense Fock into the response builder.
@@ -47,8 +47,8 @@
 ### Task 4: TRAH Convergence Guard
 
 **Files:**
-- Modify: `crates/tblite/src/scf/driver.rs`
-- Test: `crates/tblite/src/scf/driver.rs`
+- Modify: `crates/tb/src/scf/driver.rs`
+- Test: `crates/tb/src/scf/driver.rs`
 
 - [x] Replace plateau/10x-density tolerance acceptance with strict density-converged requirement.
 - [x] Update tests to prove unconverged SCC density cannot pass TRAH convergence.
@@ -57,9 +57,9 @@
 ### Task 5: Verification And Review
 
 **Files:**
-- Review: `crates/tblite/src/scf/orbital_rotation.rs`
-- Review: `crates/tblite/src/scf/driver.rs`
-- Review: `crates/tblite/src/scf/types.rs`
+- Review: `crates/tb/src/scf/orbital_rotation.rs`
+- Review: `crates/tb/src/scf/driver.rs`
+- Review: `crates/tb/src/scf/types.rs`
 
 - [x] Re-read ORCA SCF/TRAH manual anchors.
 - [x] Run all relevant targeted tests.

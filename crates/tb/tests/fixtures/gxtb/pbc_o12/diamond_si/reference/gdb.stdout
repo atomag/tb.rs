@@ -1,0 +1,10 @@
+Reading symbols from /work/ref/xtb-gxtb/gxtb_x64/bin/xtb...
+Breakpoint 1 at 0x12247b9
+0x0000000000400c6e in _start () at ../sysdeps/x86_64/start.S:58
+
+This GDB supports auto-downloading debuginfo from the following URLs:
+  <https://debuginfod.ubuntu.com>
+Debuginfod has been disabled.
+To make this setting permanent, add 'set debuginfod enabled off' to .gdbinit.
+warning: 58	../sysdeps/x86_64/start.S: No such file or directory
+[Inferior 1 (process 49162) exited normally]

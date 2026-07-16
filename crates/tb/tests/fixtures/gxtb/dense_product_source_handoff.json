@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "ticket": "O6.4",
+  "binary": "ref/xtb-gxtb/gxtb_x64/bin/xtb",
+  "binary_build_id": "15e0fb5348c1333ef6ec3bcbf45c344861cacbec",
+  "public_get_kfock_call": 1,
+  "restart_required": true,
+  "handoff_address": "0x1bd19b5",
+  "descriptor": "rbp-0x8d0",
+  "cases": [
+    {
+      "name": "water",
+      "nao": 6,
+      "nspin": 1,
+      "current_shared_route_max_abs": 0.008115590901432837,
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/o6_4_water_product_source.gdb.txt",
+      "transcript_sha256": "1a503ed2c35f414d92c340d61c0eafe481dcf466f7c4d99fe47b042f29e279c9"
+    },
+    {
+      "name": "methane",
+      "nao": 8,
+      "nspin": 1,
+      "current_shared_route_max_abs": 0.0006312402334099077,
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/o6_4_methane_product_source.gdb.txt",
+      "transcript_sha256": "f86c1a6b7cf9cfd9caa8290274f09187e9499501540ba7343612bc1eb5601b58"
+    },
+    {
+      "name": "water_cation",
+      "nao": 6,
+      "nspin": 2,
+      "current_shared_route_max_abs": 0.003168674855966263,
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/o6_4_water_cation_product_source.gdb.txt",
+      "transcript_sha256": "429d2a3b2cd8c8fc68ab39e8cf99753ceb76602ab5e1ef8cd79797b62f2b9382"
+    },
+    {
+      "name": "hydroxyl_radical",
+      "nao": 5,
+      "nspin": 2,
+      "current_shared_route_max_abs": 0.0031380013646373286,
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/o6_4_hydroxyl_radical_product_source.gdb.txt",
+      "transcript_sha256": "8039e15e1447b114b9af2f2a449b28dbb6ecaf977c311db222fce4b05d2451ed"
+    },
+    {
+      "name": "so2",
+      "nao": 17,
+      "nspin": 2,
+      "current_shared_route_max_abs": 0.003080325110967338,
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/o6_4_so2_product_source.gdb.txt",
+      "transcript_sha256": "3cf6d35a147119b0273b5ded415404df761d9f407ef9d069e46f4686f0078ac0"
+    },
+    {
+      "name": "sf6",
+      "nao": 33,
+      "nspin": 2,
+      "current_shared_route_max_abs": 0.0023677021433656312,
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/o6_4_sf6_product_source.gdb.txt",
+      "transcript_sha256": "282435ee3309df54e1ef5cd5a5091b2e49cff5cc20f3e45e3a53c50185cd19a0"
+    }
+  ]
+}

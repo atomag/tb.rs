@@ -21,7 +21,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = ROOT_DIR / "tests" / "parity_systems"
 FORTRAN_SOURCE_DIR = ROOT_DIR / "ref" / "tblite"
 DEFAULT_FORTRAN_BUILD_DIR = FORTRAN_SOURCE_DIR / "build"
-RUST_BIN = ROOT_DIR / "target" / "release" / "parity_properties"
+RUST_BIN = ROOT_DIR / "target" / "release" / "examples" / "parity_properties"
 TIME_BIN = Path("/usr/bin/time")
 REPORT_DIR = ROOT_DIR / "reports"
 DEFAULT_REPORT_FILE = REPORT_DIR / "parity_matrix.md"
@@ -107,11 +107,11 @@ def ensure_rust_binary() -> None:
             "build",
             "-q",
             "-p",
-            "tb",
+            "tb-cli",
             "--release",
             "--features",
             "parity-tools",
-            "--bin",
+            "--example",
             "parity_properties",
         ],
         env=env,

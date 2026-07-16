@@ -1,6 +1,6 @@
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, SymmetricEigen};
-use tblite::properties::{
+use tb::properties::{
     ExcitationMethod, ExcitationRequest, PropertyResult, TransitionResponse,
     TransitionResponseMethod, TransitionResponseRequest,
 };
@@ -248,7 +248,7 @@ fn request(nstates: usize) -> ExcitationRequest {
     }
 }
 
-fn spectrum(structure: &Structure, nstates: usize) -> tblite::properties::ExcitationSpectrum {
+fn spectrum(structure: &Structure, nstates: usize) -> tb::properties::ExcitationSpectrum {
     let result = stda::compute_spectrum(structure, request(nstates)).unwrap();
     let PropertyResult::Excitations(spectrum) = result else {
         panic!("expected excitation spectrum");
@@ -278,7 +278,7 @@ fn response(
 }
 
 fn sos_isotropic_from_spectrum(
-    spectrum: &tblite::properties::ExcitationSpectrum,
+    spectrum: &tb::properties::ExcitationSpectrum,
     frequency_ev: f64,
 ) -> f64 {
     const EV_PER_HARTREE: f64 = 27.211_395_70;

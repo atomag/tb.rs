@@ -2,7 +2,7 @@
 """Generate Rust review artifacts from g-xTB decompile slice reports.
 
 Generated files stay under tmp/decomp/rust by default. They are reference
-artifacts for manual, safe production ports into crates/tblite using the
+artifacts for manual, safe production ports into crates/tb using the
 project's established data structures and tests.
 """
 
@@ -89,7 +89,7 @@ def header(report: dict[str, Any], json_path: Path, source_path: Path | None) ->
     helper_count = report.get("helper_count", "unknown")
     return [
         "// Generated review artifact for g-xTB decompile slices.",
-        "// Keep generated references under tmp/decomp/rust; production ports belong in crates/tblite.",
+        "// Keep generated references under tmp/decomp/rust; production ports belong in crates/tb.",
         f"// Slice name: {name}",
         f"// Helper calls: {helper_count}",
         f"// Source slice JSON: {repo_relative(json_path)}",

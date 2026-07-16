@@ -3,10 +3,10 @@ use mctc::env::Real;
 use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};
 
-use tblite::cutoff::lattice_translations_for_cutoff;
-use tblite::error::{Error, Result};
-use tblite::integral::overlap::{overlap_cgto_cartesian, Basis as OverlapBasis, MLAO, MSAO};
-use tblite::properties::{
+use tb::cutoff::lattice_translations_for_cutoff;
+use tb::error::{Error, Result};
+use tb::integral::overlap::{overlap_cgto_cartesian, Basis as OverlapBasis, MLAO, MSAO};
+use tb::properties::{
     ExcitationMethod, ExcitationRequest, ExcitationSpectrum, ExcitedState, FrequencyPolarizability,
     OrbitalSpin, OrbitalTransition, TransitionResponse, TransitionResponseMethod,
     TransitionResponseRequest,

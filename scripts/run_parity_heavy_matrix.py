@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parents[1]
 FORTRAN_BUILD_DIR = ROOT_DIR / "tblite" / "build_debug"
 FORTRAN_BIN = FORTRAN_BUILD_DIR / "app" / "tblite"
-RUST_BIN = ROOT_DIR / "target" / "debug" / "parity_properties"
+RUST_BIN = ROOT_DIR / "target" / "debug" / "examples" / "parity_properties"
 REPORT_DIR = ROOT_DIR / "reports"
 REPORT_FILE = REPORT_DIR / "heavy_parity_matrix.md"
 
@@ -102,10 +102,10 @@ def main() -> int:
             "build",
             "-q",
             "-p",
-            "tb",
+            "tb-cli",
             "--features",
             "parity-tools",
-            "--bin",
+            "--example",
             "parity_properties",
         ],
         env=env,

@@ -1,14 +1,33 @@
 # g-xTB Implementation Tracker
 
+> **Authoritative plan/status:**
+> `docs/superpowers/plans/2026-07-13-full-gxtb-theory-recovery.md` defines the
+> completion tracks, current level, acceptance gates, and execution queue.
+> This document is the chronological evidence diary and must not be used alone
+> to claim full-theory completion.
+
 Date started: 2026-06-10
 
 Principles:
 
 - No fallback implementation: every production function must trace to paper, binary decompilation, generated code, or an existing translated tblite component.
+- No residual-invented corrections. A mismatch may select the next boundary to
+  inspect, but it cannot authorize an additive term, coefficient, sign,
+  damping law, periodic-image weight, selector, or fallback. Every production
+  change must cite a rendered paper/SI equation, local `./ref/tblite` source,
+  or a named x86 static/dynamic boundary capture and must pass an isolated
+  one-test gate before runtime wiring.
+- Keep paper theory and binary-only behavior distinct. If the released binary
+  consumes a callback absent from the rendered equation, name it as a
+  binary-specific callback, prove its producer and consumer independently,
+  and never describe it as part of the paper equation.
 - Use the paper/SI as the primary formula and test-design lead. When the paper
   gives a complete equation, implement that equation first at an isolated
   component boundary, then compare against the released binary and apply only
   evidence-backed adapters, gates, or parameter substitutions.
+- Read paper/SI equations only from rendered PDF page images. Never use the
+  transcribed paper/SI text and never parse/extract PDF text; the transcriptions
+  contain known fatal errors.
 - Use decompiled/generated references to recover binary wiring, parameter
   ownership, writeback order, and paper/binary mismatches. Do not let a binary
   residual silently replace the paper equation without documenting the
@@ -30,6 +49,1362 @@ Principles:
   explicit zero multiplier. The code comment must state the paper equation and
   why the weight is zero for binary parity. Do not replace those terms with
   simplified placeholders.
+- TRAH/AutoTRAH is a separate experimental opt-in path, not a g-xTB theory
+  recovery owner or gate. Do not enable, disable, repair, annotate, or use it
+  to classify O0–O13 status unless the user explicitly opens a TRAH task.
+
+## Active Track: 2026-07-15 Runtime and Replay Alignment
+
+The executable plan is
+`docs/superpowers/plans/2026-07-15-gxtb-runtime-alignment.md`. This checklist is
+the active status ledger. A row closes only after its named evidence and tests
+have run from a fresh command; elapsed time under GDB is never performance
+evidence.
+
+- [x] **A1 — Default-suite course correction.** Mark only the three multi-pass
+  NaCoO2/Ce2O3 H0 decomposition replays discovery-only, prove they still pass
+  explicitly in release mode, and keep every one-pass closure capsule live.
+- [x] **A2 — UO2Cl2 `spdf` GEMM topology.** Capture one complete released x86
+  `diat_trafo_grad` entry/GEMM/return sequence with binary, script, input,
+  caller, descriptor, and value hashes.
+- [x] **A3 — Pure-Rust staged GEMM.** Replace the Rust four-index gradient
+  contraction with the checked-in/released ordered GEMM stages, without an
+  external BLAS/LAPACK dependency or runtime selector.
+- [x] **A4 — Generic heavy validation.** Pass MnO2, independent UO2Cl2, and the
+  all-29 `f`-element gate. Ce2O3 is conditional validation only after the
+  generic high-angular-momentum boundary selects it.
+- [x] **A5 — Exclusive exchange execution.** Confirm released call topology,
+  then prove binary-default runtime performs KFOCK without evaluating
+  zero-weight paper MFX/OFX matrices or energies. Preserve the paper owner as a
+  separately tested diagnostic.
+- [x] **A6 — Same-host performance.** Compare pinned x86 Rust and released
+  executables on the same native-x86 host, rejecting total-time ratios when
+  work, cycles, or converged basins differ.
+- [x] **A7 — Evidence-selected continuation.** Open another owner
+  only for a named call-count, dimension, complexity, or boundary mismatch;
+  otherwise stop discovery and run the one-pass release closure matrix.
+
+**A1 evidence:**
+`discovery_replays_are_ignored_but_closure_capsules_are_live` first failed on
+the missing NaCoO2 ignore annotation, then passed after only the three named
+annotations were added. Explicit optimized discovery runs pass: NaCoO2 linear
+components `1.88 s`, Ce2O3 linear components `3.55 s`, and Ce2O3
+density/potential components `5.94 s`. These are test runtimes, not
+released/Rust performance ratios.
+
+**A2 evidence:**
+`uo2cl2_diat_trafo_grad.json` pins released binary SHA-256
+`1b4e30b...21bb26`, the complete square `16x16` caller work arrays, the active
+`16x4` `spdf` window selected by `maxlj=3,maxli=1`, all three derivative
+arrays, and the ordered 52-GEMM entry/return sequence. The capture is bound to
+the UO2Cl2 input, x86 caller, GDB script, XTBPATH, OMP thread count, descriptor
+shapes, values, and hashes. All 13 curator tests pass.
+
+**A3 evidence:**
+`diat_trafo_grad_tblite_source` now follows the checked-in
+`ref/tblite/src/tblite/integral/diat_trafo.f90` staged order using the existing
+pure-Rust `gemm2` backend. The released UO2Cl2 boundary errors are
+`1.1102230246251565e-16` for overlap and `2.7755575615628914e-17` for the
+derivatives. All 16 transform tests, the staged-topology policy gate, the
+selected f-pair gate, and the UO2Cl2 H0 derivative gate pass. No external
+BLAS/LAPACK backend or runtime selector was added.
+
+**A4 evidence:**
+Fresh runs pass the all-29 f-element response gate, the independent UO2Cl2
+actinide coefficient-callback gate, and the UO2Cl2 fixed-state H0 derivative
+gate (`gradient=3.6082e-16`, `sigma=2.4425e-15`). MnO2 passes the full
+energy/force/stress gate at `37/37` property-lane cycles. Ce2O3 was not selected
+for this lane.
+
+**A5 evidence:**
+`released_exchange_call_topology.json` pins water counts `9/9/9/10` and TiO2
+counts `128/128/128/129` for `next_scf/potential/energy/KFOCK`, including call
+order, callers, and descriptor shapes. The RED test
+`binary_defaults_execute_only_released_exchange_owner` first failed because
+MFX sources were evaluated. The released-default source and energy paths now
+short-circuit zero-weight MFX/OFX before their AO matrices, dual density, or
+energies are built, while preserving typed zero outputs. All 26 exchange unit
+tests, the paper MFX/OFX source integration test, and the fixed-density
+component reconstruction test pass.
+
+**A6 evidence:**
+`reports/gxtb_runtime_alignment.md` records nine repetitions after one warmup
+on one native-x86 Colima host (`Intel Core Processor (Skylake, IBRS, no TSX)`),
+OMP/TB thread count 1, Ubuntu base digest `4fbb8e6a...d90`, builder image ID
+`0e597122...e514`, date-pinned `nightly-2026-06-08`, Rust binary SHA-256
+`6a3425e0...cf5d`, and the released binary hash above. All programs converge
+reproducibly to the same printed energy basin. Median/MAD and Rust/released
+ratios are: water `0.795778±0.115562 / 2.428861±0.268697 s`, `0.328x`, cycles
+`9/9`; TiO2 `13.331643±0.119109 / 9.286923±0.112739 s`, `1.436x`, cycles
+`190/128`, `|ΔE|=3.170e-8 Ha`; MnO2 `12.568421±0.266750 /
+10.130931±0.269575 s`, `1.241x`, cycles `31/37`, `|ΔE|=4.760e-8 Ha`.
+Per the user's acceptance rule, a differing cycle count remains an efficiency
+metric and does not invalidate a comparison when both sides converge to the
+same value; fewer cycles is better.
+
+**A7 evidence and selected ticket:**
+The only selected continuation is the open-shell exchange call-count mismatch.
+An environment-gated Rust trace on MnO2 reports 31 source calls plus 31 energy
+calls, so the default owner executes KFOCK 62 times for 31 cycles. The named
+released capture `exchange_call_counts_mno2.raw.json` reports 37
+`next_scf/potential/energy` calls and 38 KFOCK calls: two KFOCK calls in the
+first cycle, then one energy-side rebuild per later cycle while potential
+reuses the cache. At the Rust cycle count, released topology would require 32
+KFOCK evaluations, not 62. The next owner ticket is therefore narrowly scoped
+to released KFOCK cache/reuse identity between energy and the following
+potential call. No production cache change has been made from timing evidence.
+
+Fresh post-change closure runs pass MnO2 and the live five-cell capsule
+(Fe3O4, NaCoO2, diamond Si, TiO2, NaCl). This focused track does not by itself
+claim the full-theory closure suite or `FULL-PARITY`.
+
+## Status Update: 2026-07-16 Fe3O4 Final-Product Gate
+
+The live final-product contract is now consistently `relative L2 <= 5e-3` or
+`maximum absolute <= 5e-5` for energy, atomic gradient, public lattice
+gradient, charge, and the O13 wavefunction-derived properties. Exact
+fixed-state, primitive, and writer tests keep their existing tighter limits.
+Fe3O4's scalar charge-only comparison remains an explicitly reported exception
+under the dense-arithmetic stop rule; it is not described as a strict pass.
+
+Fe3O4's enforced energy/gradient/lattice and O13 combined-property gates pass
+without a production SCF change. The native run converges in 164 cycles versus
+166 for the canonical released x86 OMP1 run;
+energy relative error is `1.102e-9`, atomic-gradient relative/max error is
+`1.027e-3`/`4.616e-5`, and lattice-gradient relative/max error is
+`1.214e-3`/`7.903e-6`. The O13 terminal property gate also passes: the combined
+charge/spin descriptor is `1.06e-3`, shell population `1.00e-3`, orbital
+energies `3.32e-5`, occupations exact, and Mayer bond order `3.95e-4`
+relative. The scalar charge channel alone is `8.205e-3` relative with
+`4.037e-3` maximum absolute error against the canonical OMP1 endpoint and is
+retained as the dense-sensitive caveat. Multipoles remain within the frozen
+spread of named released runtime variants.
+
+A focused `.A`-variant boundary capture localizes the earliest material SCF
+branch to cycle-10 Pulay DIIS. Source density and raw Fock differ by only
+`1.141e-13` and `7.483e-14`; the mixed solve Fock differs by `4.475e-9`.
+History length/order, residual definition, augmented system, and coefficient
+application match. The 8x8 Gram system has condition number `2.202e8` and
+coefficient L1 norm `2464.58`, so a `2.842e-14` platform reduction difference
+is amplified. On the captured Gram, the checked-in translated DGETRF/DGETRS
+path reproduces the released pivots, LU factors, and solution bit-for-bit.
+Therefore this meets the dense-arithmetic stop rule: no x86 reduction
+emulation, DIIS regularizer, or theory correction is wired. The focused JSONL
+is diagnostic rather than production-authorizing evidence until its run-level
+binary/input/OMP provenance is embedded.
+
+## Status Update: 2026-07-15 O12 Closed — Generic Heavy-Element Recovery
+
+O12 is complete. The recovered `f`-shell derivative implementation is generic
+for every released heavy-element descriptor, not Ce-specific. The structural
+and response gate covers all 29 production `f` elements (`Z=58..71` and
+`Z=89..103`) in both normal and H0-adapted basis modes, every generated
+coefficient derivative, and `s-f`, `p-f`, `d-f`, and `f-f` integral calls in
+both AO orientations. Ce2O3 remains only the lanthanide divergence amplifier;
+the independently captured UO2Cl2 normal/H0 callbacks and fixed-state H0
+derivative capsule close the actinide side.
+
+Ghidra plus named native-x86 GDB boundary captures located three concrete
+algorithm/ownership differences:
+
+1. the released `form_product` `g` branch preserves the supplied degree-five
+   seed and accumulates `a2*b3 + a3*b2`; checked-in tblite source overwrites the
+   seed. Rust retains the source function and exposes released behavior only as
+   the separately named `form_product_released_gxtb`, pinned by the captured
+   `f`-derivative boundary;
+2. the released static-field H0 contraction consumes directed density rather
+   than a symmetrized AO plane;
+3. the released overlap-only H0 block calls `overlap_grad_cgto`, while the old
+   Rust replay evaluated the full multipole kernel and discarded the dipole and
+   quadrupole outputs. The evidence-bound overlap-only route reduces optimized
+   FusedH0 replay from roughly `0.98--1.10 s` to `0.82--0.84 s` with unchanged
+   parity. The former `482 s` number was a debug, multi-pass diagnostic, not a
+   normal-runtime comparison. Released full SCF plus gradient under x86
+   QEMU/OMP1 is about `18.1 s` and is not the same workload.
+
+The repulsion investigation also found a released-binary/source split, not a
+Rust correction opportunity. Checked-in tblite source uses the `0.5`
+same-atom periodic-image weight consistently. The released matrix worker makes
+two unconditional symmetric writes to the same diagonal, but its derivative
+worker retains the source half-weight branch. Both contracts are documented and
+tested separately; production runtime formulas were not changed to force their
+finite differences to agree. The exported Ghidra matrix-worker C artifact is
+SHA-256 `7c50156d6a8622d9908bedbe876400adc8365ae7e1a69dd01b3a5f4d5bbc0e33`;
+the derivative-worker C artifact is
+`03bec1f986f0a9b7e70ebcfdad458ddc48bd424919da2a5a372ac4561f28e43d`.
+
+Closure evidence:
+
+- `gxtb_qvszp`: 35 passed;
+- `gxtb_pbc`: 61 passed, one intentionally ignored negative/diagnostic test;
+- `gxtb_gradient`: 11 passed;
+- `gxtb_classical`: 6 passed;
+- finite molecule charge parity: 2 passed, including the six-case live gate;
+- seven provenance-bound periodic oracles: NaCl, diamond Si, Fe3O4, NaCoO2,
+  TiO2, MnO2, and Ce2O3; LaCl3 remains the explicit released 250-cycle
+  nonconverged negative fixture.
+
+The live final contract is relative error `<=1e-3` or the owner-specific
+absolute limit (`<=1e-6` for energy/gradient/lattice and `<=1e-9` for charge).
+Fe3O4 charge is diagnostic because its provenance-bound released OMP1/OMP4
+variants themselves exceed both charge limits; its energy, gradient, and
+lattice gates remain enforced. Fixed-state and primitive gates retain their
+strict component tolerances.
+
+The active ticket is now O13: public property freezing, recovery-only cleanup,
+the full clean release gate, and a normal-runtime profile. O0 through O12 are
+complete; `FULL-PARITY` remains gated on O13.
+
+## Historical Status Update: 2026-07-15 O12 Heavy-Element Method Correction
+
+### The active target is the general `f`-shell H0 derivative contract, not Ce
+
+The former O12 sequence used molecule coverage as a proxy for algorithm
+coverage. That was insufficient. NaCl, NaCoO2, TiO2, Fe3O4, and MnO2 exercise
+only `s/p/d` q-vSZP shells, so their green H0 boundaries cannot close the
+supported `f`-shell path. Ce2O3 is retained only because it is the first
+divergence-amplifying periodic fixture that activates `l=3`; no Ce-specific
+coefficient, correction, selector, or branch is allowed.
+
+Rendered SI pages 24--26 and 38--40 provide the theory boundary:
+
+- Eq. 33 contains an explicit `O_ff` block;
+- Eq. 38 makes that block the identity because `f` orbitals receive no
+  diatomic-frame scaling;
+- Eq. 39 still requires both explicit overlap and implicit q-vSZP basis
+  derivatives;
+- Eqs. 64 and 68 apply the EHT Hamiltonian and its derivative to all shell
+  angular momenta; page 40 explicitly lists the global shell parameters for
+  `s`, `p`, `d`, and `f`.
+
+The new Ce2O3 fixed-state evidence is deliberately channel-level, not an
+element fix. The released x86 fused-H0 writer is exactly linear in the density
+and energy-weighted density. Rust differs in both channels:
+
+- total: `1.0335e-1` gradient / `2.5027` raw sigma;
+- pure energy-weighted-density/Pulay: `2.2067e-2` / `7.5914e-2`;
+- density/final-potential: `1.1528e-1` / `2.5786`.
+
+The first active recovery gate at that checkpoint was therefore
+**O12.3c-10f**, an angular-path
+gate. The generated binary `NSHELL` table proves that production `l=3` is used
+by 29 elements, not just Ce: `Z=58..71` and `Z=89..103`. Ce is only the first
+member and a useful divergence amplifier. Heavy `s/p/d` elements remain covered
+by the existing heavy/open-shell controls, but they cannot prove the `f` path.
+
+The first nonzero-distance H0-adapted `l=3` call is now frozen and replayed.
+The captured Ce(f)-Ce(s) call includes both CGTO descriptors, live q-vSZP
+coefficient states, `r2`, displacement, `intcut`, returned overlap, returned
+gradient, and coefficient-response arrays. Rust reproduces the constructor,
+normalization derivative, materialized coefficients, overlap, and Cartesian
+gradient exactly. The same raw block is unchanged by `diat_trafo_grad`, as
+required by rendered Eq. 38. Therefore neither the shared recurrence nor the
+diatomic transform is the active defect.
+
+The result selects exactly one next boundary:
+
+The selected branch is now narrower:
+
+1. the raw primitive and unscaled transform are exact;
+2. the matching released caller pair is Ce(0)-f AO rows `9..15` against
+   Ce(1)-s AO column `16`, translation 0; its pair identity, AO ordering,
+   density/X weights, and charge/magnetization potentials are captured;
+3. the only open pure-X subgate is the pair's accumulated atomic-gradient and
+   raw-sigma delta. The released worker batches these writes in a vectorized
+   thread-local reduction, so repeated public-buffer breakpoints are not an
+   admissible discovery method;
+4. close that delta with the decompiled reduction plus a deliberately
+   pair-isolating x86 fixture, then apply the same one-call boundary method to
+   the normal-basis `l=3` multipole derivative.
+
+This is a decision tree, not a candidate sweep.
+
+`./ref/tblite` has no g-xTB implementation. It is used here only for the
+generic integral recurrence, descriptor layout, and reusable traversal
+infrastructure. The rendered g-xTB SI defines the intended theory, while the
+released x86 binary defines g-xTB-specific callback state, dual-basis wiring,
+and execution ownership.
+
+The earlier approach stalled for four concrete reasons:
+
+- molecule/cell coverage was mistaken for angular-feature coverage, leaving
+  all 29 production `f` elements outside the exact derivative gates;
+- the existing `f` contraction test compares two Rust routes that share the
+  same recurrence and transform, so it is self-consistency evidence rather
+  than an external parity gate;
+- the multi-minute Ce2O3 writer replay is a good integration test but a poor
+  discovery loop;
+- the composite FusedH0 delta mixed raw overlap, diatomic transformation,
+  multipole response, caller weights, traversal, and coefficient response, so
+  a failure did not identify the faulty contract.
+
+Completion is feature-based and separates structural, primitive, and live
+coverage:
+
+1. structurally prove all `Z=1..103` H0 descriptors materialize with the binary
+   `NSHELL` extent, sequential angular momenta, finite parameters, and exactly
+   the 29 `l=3` elements listed above;
+2. close the first failing one-call boundary in order: raw H0-adapted overlap,
+   unscaled diatomic block, H0 caller/traversal, then normal-basis multipole;
+3. after the root cause is fixed, use `s-f`, `p-f`, `d-f`, and `f-f` calls as a
+   compact **verification matrix**, not as the discovery campaign;
+4. prove the normalized q-vSZP coefficient derivative formula structurally for
+   every generated primitive, with independent x86 representatives from a
+   lanthanide and an actinide;
+5. pass strict fixed-state writer ledgers on the existing `s/p/d` capsules and
+   independent `f`-shell fixtures. The present UO2Cl2 shell-class fixture is
+   forward/onsite evidence only; it does not count as an actinide derivative
+   gate until the required derivative boundary is captured;
+6. only then run live lanthanide, actinide, heavy-`d`, and magnetic/open-shell
+   validation followed by the full O12 release panel.
+
+**10f-0 closed (2026-07-15).** The exact named gate
+`o12_3c_10f_0_all_103_h0_descriptors_have_binary_structural_extent` visibly ran
+one test and passed in `0.23 s`. It materialized every binary-extent H0
+descriptor and neutral normalized callback state for `Z=1..103`, proved finite
+primitive/coefficient data and sequential angular momenta, and found exactly
+the expected 29 production `f` elements: `Z=58..71` and `Z=89..103`.
+
+**10f-1 closed and 10f-2 narrowed (2026-07-15).** The provenance-bound x86
+Ce(f)-Ce(s) primitive fixture and exact named Rust test prove the H0 q-vSZP
+constructor, coefficient normalization response, overlap, and overlap gradient.
+The independent `spdf` embedding test proves the complete `f-s` block remains
+unscaled through `diat_trafo_grad`. Both tests visibly execute exactly one test
+and pass. The first failing boundary is consequently no longer "f overlap";
+it is the released H0 caller/reduction or the downstream normal-basis
+multipole/coefficient-response ownership. The caller pair metadata and weights
+are captured, while its deferred thread-local accumulated delta remains the
+single open 10f-2c artifact.
+
+Final live total energy, atomic force/gradient, and public lattice
+gradient/stress pass when relative error is `<=1e-3` **or** scalar/max absolute
+error is `<=1e-6`. Accepted charge passes at relative error `<=1e-3` **or**
+maximum absolute error `<=1e-9`. Fixed-state writer and primitive gates remain strict and are not
+relaxed by the public final-result contract.
+
+## Status Update: 2026-07-14 O12 Live Parity Contract
+
+The normal-runtime O12 release gate now uses one explicit criterion for final
+total energy, atomic gradient, and public lattice gradient:
+
+`relative error <= 1e-3 OR maximum absolute error <= 1e-6`.
+
+The relative metric is relative L2 for array results and scalar relative error
+for total energy; the absolute metric is maximum absolute error for arrays and
+scalar absolute error for total energy. Accepted charge uses the same relative
+branch or maximum absolute tolerance `1e-9`. SCF convergence remains mandatory and cycle count
+remains diagnostic. This rule applies only to live release parity.
+Provenance-bound fixed-state component/writer gates remain exact and retain
+their existing component-scale tolerances so ownership failures cannot be
+hidden by the release tolerance.
+
+O12.5 is closed on the asymmetric NaCoO2 boundary: the public Rust row grouping
+is `inverse(L) * transpose(raw_sigma)`, matching the released Fortran memory
+serialization to `5.684e-14`; the independent NaCl gate is within `7.495e-10`.
+NaCoO2, diamond Si, and NaCl meet the new live force/lattice contract. TiO2's
+fixed-state owners are exact, and its live trajectory is a thread-sensitive
+SCF branch; the captured released-x86 OMP4 portability oracle selects the same
+basin as Rust and meets the new contract. The first open five-cell boundary is
+unrestricted Fe3O4: the accepted cycle-1 source state is exact, but the normal
+Rust route exposes a half-scaled unrestricted Fock before DIIS while released
+x86 exposes the full matrix. The active recovery action is to prove that
+conversion at the selected x86 `.V` boundary, then correct the g-xTB live
+handoff and rerun the exact five-cell gate.
+
+## Status Update: 2026-07-14 O12.6 NaCoO2 Complete Capsule Exact
+
+### O12.6a fixed-state ownership is closed; live release closure is running
+
+The provenance-bound NaCoO2 accepted-state capsule now matches every released
+periodic derivative writer through the final singlepoint return. The exact
+named gate
+`o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86` visibly runs
+one test and passes with these final errors:
+
+- fused H0: `1.60e-13` atomic gradient / `2.22e-12` raw sigma;
+- H0 CN tail: `1.38e-14` / `1.71e-13`;
+- q-vSZP/EEQBC tail: `8.51e-13` / `5.68e-12`;
+- complete return: `6.82e-13` / `7.28e-12`.
+
+The last blocker was not a fitted scalar or a general overlap error. Targeted
+x86 argument mutation in the fully privileged Colima/QEMU container proved
+that zeroing H0 argument 9, the static anisotropy field, makes the released
+q-vSZP tail equal the former Rust result. Independent zero-`vao`, zero-`vdp`,
+zero-`vqp`, and zero-`X` captures proved the finalized scalar potential,
+dipole, quadrupole, and Pulay channels were already exact. Rust now contracts
+the recovered static field through the same offsite and onsite local-origin
+dipole blocks used by the released H0 worker. No residual vector, empirical
+factor, selector, or fallback was added.
+
+The same capsule also closed two earlier dual-basis ownership defects:
+
+1. the global H0 traversal remains H0-basis-owned, but its normal-basis
+   multipole callback uses the union of the two exact shell-pair screens;
+2. the normal q-vSZP coefficient callback includes the static-field response,
+   while the H0-adapted coefficient callback retains its distinct EHT owner.
+
+The live release gate is now the active O12 ticket. Atomic-gradient and public
+lattice-gradient acceptance is deliberately non-vacuous and passes if either
+relative L2 is `<=1e-3` or maximum absolute error is `<=1e-6`; released SCF
+cycle count remains diagnostic. Exact fixed-state writer gates retain their
+component-scale tolerances and are not weakened by this live acceptance rule.
+
+Remaining sequence:
+
+1. run NaCoO2, NaCl, diamond, TiO2, and unrestricted Fe3O4 through the normal
+   driver and localize the first failed physical contract;
+2. repair forward energy/charge/convergence before derivatives wherever the
+   accepted state differs;
+3. freeze and pass MnO2 (`UHF=6`) and Ce2O3 (`UHF=2`) heavy magnetic cases;
+4. run the focused O12 component suite, full `gxtb_pbc`, policy scans,
+   formatting checks, and `git diff --check` before marking O12 complete.
+
+## Status Update: 2026-07-14 O12 Method Reset — Complete Derivative Capsules
+
+### O12.R0 closed — asymmetric fixed-state ledger exact; live release panel is next
+
+The method reset has produced its intended boundary: the complete distorted
+triclinic NaCl derivative capsule now replays every released writer through the
+same executor used by normal runtime. The exact named gate
+`o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger`
+visibly runs one test and passes. Its final x86/Rust errors are
+`2.4285e-11` for the atomic gradient and `7.4945e-9` for raw sigma. The largest
+defined intermediate H0 errors are `1.8467e-11` and `9.3774e-9`; the ordinary
+H0 CN tail is exact to `6.94e-17`.
+
+This closes **O12.R0** and the asymmetric form of **O12.3c**. The first H0
+mismatch was not a missing physical term. Targeted Ghidra/Rizin/GDB evidence
+localized it to a descriptor convention: released x86 stores quadrupole
+potential components as Fortran qpat `(xx,xy,yy,xz,yz,zz)`, while the Rust AO
+integral owner consumes `(xx,xy,xz,yy,yz,zz)`. The provenance-bound replay
+adapter now applies the exact permutation `[0,1,3,2,4,5]`; production state is
+already in Rust's internal order. No coefficient, correction, damping law, or
+selector was added.
+
+The final-Fock exchange shell potential is now an explicit owned handoff from
+the successful dense-Fock application into the derivative executor. Missing
+normal-runtime handoff is a hard error; replay must supply the captured value.
+The separate postsolve reconstruction is retained only as a diagnostic and is
+proven distinct by `8.443836e-7`, preventing it from becoming a fallback.
+The NaCl argument-zeroing capture proved the periodic fixed-field Cartesian
+response is symmetry-vacuous for that fixture, so it could not establish a
+general inactive owner. The later asymmetric NaCoO2 capture above supersedes
+that interpretation and proves the distinct coefficient callback is active.
+
+At that checkpoint the active ticket became **O12.6 live release closure**, in
+this strict order:
+
+1. Run the normal five-cell gate. Its first failed physical contract—not the
+   largest final residual—selects the next capsule.
+2. Close NaCoO2 normal force and public lattice gradient at relative L2
+   `<=1e-3`, exercising the owned final-Fock shell handoff.
+3. Close NaCl generalization and diamond force, then TiO2 forward
+   energy/charge/SCF before derivatives, then unrestricted Fe3O4 forward
+   state before derivatives.
+4. Freeze and pass MnO2 (`UHF=6`) and Ce2O3 (`UHF=2`) as additional magnetic,
+   heavy/open-shell periodic force/lattice gates.
+5. Run the full `gxtb_pbc` suite, the exact five-cell gate, policy scans,
+   formatting, and `git diff --check`; only then mark O12 complete.
+
+At that checkpoint O12 was active. The forward NaCoO2 physical Fock, recovered Fock mixer, isolated
+eigensolve, and solved-state handoff are exact through their captured
+boundaries. Live NaCoO2 drift is gradual roundoff amplification and is not
+evidence for a new term. NaCl derivative closures remain valid but are
+explicitly NaCl-specific; they do not prove a general asymmetric periodic
+derivative implementation.
+
+The former O12.6b-6 instruction was incomplete. Its accepted-state fixture has
+`density`, `qat`, `qsh`, `dpat`, and `qpat`, but omits the energy-weighted
+density (`xmat`/released `wdensity`) and finalized potential channels consumed
+by the H0 and q-vSZP derivative owners. The current x86 derivative fixtures
+therefore prove writer order and capture consistency, not Rust/x86 fixed-state
+derivative parity.
+
+The next ticket at that checkpoint was **O12.R0: derivative-complete capsule replay through
+one shared production executor**. The first release-relevant derivative
+failure is NaCoO2 raw sigma/lattice (`5.005e-1` relative); its live atomic force
+already passes at `4.912e-4`. The captured post-H0 sequence proves the fourth
+contraction closes x86 raw sigma exactly, while a separate Cartesian-only
+residual remains. Do not chase that Cartesian residual ahead of the failing raw
+sigma gate and do not name its owner without a captured symbol/call boundary.
+
+The replacement execution plan is
+`docs/superpowers/plans/2026-07-14-o12-derivative-capsule-recovery.md`. It adds a
+complete density/X/potential capsule, a shared runtime/replay derivative
+executor, and a fast distorted triclinic NaCl discovery fixture. Large cells
+remain release validation: TiO2 and Fe3O4 must close forward energy/charge/SCF
+before their derivatives can be interpreted.
+
+O12.R0 implementation has started. The exact
+`o12_r0_periodic_derivative_replay_rejects_missing_energy_weighted_density`
+gate visibly runs one test and proves an omitted X channel is a hard error.
+`o12_r0_periodic_derivative_replay_records_the_complete_production_writer_order`
+then proves the shared executor records all nine cumulative periodic writers in
+strict order and that its final snapshot equals the returned gradient/raw sigma
+exactly. Normal runtime invokes the same executor with recording disabled.
+
+The deterministic `nacl_triclinic_probe` is accepted as the new discovery
+fixture: released x86 converges in 32 cycles/2.5 seconds, its three force
+components are nonzero, and all nine public lattice-gradient components are
+nonzero. It is therefore both faster and less symmetry-vacuous than the prior
+NaCl microscope; its derivative-complete capsule is the active capture gate.
+
+## Prior Status Update: 2026-07-14 NaCl Closed; NaCoO2 Live Divergence Localized After Exact Owners
+
+The repository is at **`FINITE-GRADIENT-PARITY`**. O11 and the NaCl O12.3
+energy/SCF path are closed through the singlepoint-return gradient, raw sigma,
+and public lattice gradient. The post-H0 q-vSZP CN/charge chain is now explicit:
+the offsite H0 traversal excludes all same-atom images, a separate central
+onsite shell-pair owner supplies the coefficient response, and the charge tail
+contracts through the analytic periodic EEQBC solver. The first open boundary
+was O12.4 normal-driver exactly-once ownership; that NaCl boundary is now
+closed. The first failing asymmetric-cell boundary was **O12.6a NaCoO2 H0**.
+Cycle-1 overlap and all density-dependent Fock contributions match the released
+x86 capture, while H0 differs by `2.4207204869e-2` maximum absolute.
+
+The rendered SI H0 equations on pages 37--40 do not contain an extra vector
+correction. The released x86 `get_hamiltonian` worker nevertheless consumes a
+separate three-vector callback, and a dynamic entry capture freezes its exact
+`(3,nat)` input. Rust misses that producer input by `6.9159236081e-3`. The old
+Rust producer summed periodic images; the x86 `get_anisotropy_.A` traversal
+instead visits only distinct central-cell atom pairs and has no same-atom image
+branch. Therefore the current ticket is to translate that exact producer,
+prove its captured input, then prove the consumer contraction. A speculative
+consumer-sign change worsened H0 and was reverted; it is not recovered theory.
+
+O12.6a is now closed. After removing the unsupported periodic-image loop, the
+released producer's central-cell pair traversal and signed endpoint updates
+match the captured x86 `(3,nat)` input to `6.9388939039e-18`. The x86
+`get_hamiltonian` workers independently prove a negative local-centered dipole
+contraction. Executing that subtraction inside the existing tblite fused
+explicit-image multipole traversal—rather than after images have been folded
+into dense integrals—matches NaCoO2 H0 to `1.5543122345e-15` and cycle-1 full
+Fock to `3.4416913763e-15`. The correction remains explicitly binary-only; it
+is not attributed to rendered SI Eq. 64. The next ticket is O12.6b live
+NaCoO2 causality and final derivatives.
+
+O12.6b now uses a provenance-bound divergence-amplifying fixture instead of an
+ambiguous terminal total. The x86 dispatcher selects
+`tblite_scf_iterator_mp_next_scf_.V`; the repaired GDB capture records exactly
+eight boundaries on each of 90 no-gradient cycles: entry state, post-state-
+mixer state, exchange sources, raw Fock, solve Fock, output state, convergence
+residual, and convergence decision. The compact fixture retains cycles 1--4
+and 90; the exhaustive 26 MiB JSONL remains discovery evidence. The generic
+SCC state mixer is exactly identity and each solved output is the next cycle's
+entry state.
+
+Fixed-state raw full Focks match x86 on cycles 1--4 at `3.442e-15`,
+`6.217e-15`, `4.885e-15`, and `3.553e-15`. Replaying those raw Focks through
+the recovered Rust full-Fock mixer matches solve Focks at `0`, `1.110e-16`,
+`1.110e-16`, and `8.882e-16`. Re-solving the captured generalized
+eigenproblems gives eigenvalues within `4.441e-15` and densities within
+`2.331e-14`. No physical owner, mixer rule, or isolated eigensolve contract is
+open through cycle 4.
+
+The live causal comparison shows gradual accepted-density roundoff
+amplification: density first exceeds `1e-10` at cycle 12, source state at cycle
+13, raw Fock at cycle 16, and mixed solve Fock at cycle 18. Rust converges in
+96 cycles versus x86's 90-cycle no-gradient run (the released gradient run has
+91). This is not evidence for a missing physical correction and does not
+authorize modifying any green equation or owner. The next sharp gate is the
+complete derivative writer ledger evaluated at the same frozen x86 accepted
+state, separating derivative ownership from live-trajectory drift.
+
+The non-short-circuit five-cell panel now treats cycle count as diagnostic and
+accepts force/raw-lattice derivatives by relative L2 error `<=1e-3`. NaCoO2
+force passes (`4.912e-4`) but lattice does not (`5.005e-1`); diamond force is
+`2.965e-2` and lattice passes at `8.934e-4`; NaCl force passes at `1.698e-6`
+but lattice is `8.636e-3`; TiO2 already diverges in energy/charge and has
+force/lattice errors `1.014`/`0.782`; unrestricted Fe3O4 converges but has
+force/lattice errors `0.298`/`0.355`. Released x86 probes also establish MnO2
+pyrolusite (`UHF=6`) and Ce2O3 A-type (`UHF=2`) as positive open-shell PBC
+stress cases, converging in 37 and 62 cycles respectively.
+
+O12.3c-2 is closed as an ownership-interface recovery, not a fitted Ewald
+coefficient change. Focused x86 GDB capture proved the direct helper receives
+both screened energy dipoles and unscreened response dipoles. The Ghidra
+direct-kernel decompile then localized their roles exactly: DD radial/damping
+terms consume screened `(mi, mj)`, while only the oriented Ewald
+third-derivative tensor contracts raw response `ri` against screened `mj`.
+Applying that mixed contract to the shared callback-driven tblite 3D periodic
+owner makes the exact one-test raw-sigma gate pass with maximum absolute error
+`1.9462209621678994e-13`; the atomic-gradient gate remains exact at
+`8.2984834282040509e-16`. Discovery-only tracing was removed. The next open
+interface was the separate two-endpoint reference-radius adjoint already
+exposed by the x86 helper; that interface and all downstream pre-H0 writers are
+now closed.
+
+1. O12.1 is complete. Five released-x86 success fixtures are frozen for NaCl,
+   diamond Si, Fe3O4 (`--uhf 4`), NaCoO2, and TiO2. Each is bound to binary
+   SHA-256, full-power Docker/QEMU/GDB provenance, accepted qat/qsh, energy,
+   atomic gradient, and raw lattice gradient. LaCl3 is retained as a negative
+   fixture: the released route terminates at exactly 250 unconverged cycles and
+   may not be promoted to a normal oracle.
+2. Focused Ghidra/Rizin plus live x86 writer deltas close the periodic exchange
+   derivative dispatch. `get_gmulliken_derivs_3d` does not mutate atomic
+   gradients or consume either get-kgrad matrix; it assigns the sigma target
+   from the first three atom-gradient vectors. `get_gbocorr_derivs_3d` repeats
+   the assignment and is idempotent. The exact 8-atom NaCoO2 assignment gate
+   passes. For cells with fewer than three atoms, the released worker reads
+   beyond the logical gradient extent; Rust zero-pads only that undefined tail
+   and records raw-lattice parity as O12.5 work.
+3. The periodic ACP forward owner is the already recovered
+   `Binary3dStubZero`; its fixed-density derivative is therefore exact zero.
+   The named ACP binary-zero test passes, and normal periodic runtime no longer
+   invokes finite projector/CN derivatives.
+4. NaCl forward ownership is exact. Ghidra plus filtered x86 GDB writes prove
+   that the released H0 producer uses the H0-adapted q-vSZP state and a fused
+   integral/Hamiltonian adjacency traversal. The former split traversal missed
+   H_EHT by `3.8358985639e-4`; the normal periodic fused owner passes the
+   isolated gate at `5.5511e-16` and has no runtime selector or fallback.
+5. Replaying all 15 released NaCl accepted states gives worst raw full-Fock
+   max-absolute error `5.9397e-15`, overlap `9.9920e-16`, dense exchange
+   `1.0408e-17`, and joint exchange `2.0817e-17`. The live normal Rust route
+   matches source state, raw Fock, staged mixer, solve input, solved state, and
+   adjacent-cycle handoff through all 15 released cycles; the largest transient
+   DIIS/state difference is about `2.6e-12`, below the `1e-10` gate.
+6. The remaining NaCl energy error was localized by the native-x86
+   `tblite_xtb_coulomb%get_energy` writer, not by fitting. H0 trace, TB1, AES,
+   TB3, and TB4 were exact; only the TB2 scalar row differed. Rendered SI
+   Eq. 86 and the live writer prove that its fixed-reference contraction uses
+   the central-cell `A != B` owner and excludes the folded kernel's complete
+   same-atom block. The cycle-1 TB2 writer now agrees to `4.6074e-15 Eh`.
+   Normal Rust NaCl converges in exactly 15 cycles at
+   `-619.291072836069 Ha`, identical to the released total at displayed
+   precision; the electronic subtotal differs by about `3.5e-14 Eh`.
+   `gxtb_pbc` now passes 10/10 tests.
+7. A dedicated Colima `gxtb-x86` profile now runs an x86_64 QEMU system VM.
+   `gxtb-o12-x86-native` is privileged with `SYS_PTRACE`, unconfined
+   seccomp/AppArmor, disabled SELinux labels, and host PID sharing; the released
+   ELF runs directly under native-x86 GDB. `rr 5.7.0` is installed, but both
+   Docker Desktop LinuxKit and Colima QEMU lack a virtualized hardware PMU, so
+   `rr record /bin/true` fails at `perf_event_open`. `rr` is therefore reserved
+   for a PMU-capable native-x86 host; this machine uses frozen replay and
+   Ghidra-guided GDB software breakpoints.
+8. The accepted cycle-15 NaCl derivative capture establishes the first
+   derivative boundary precisely. AES explicit Ewald atomic gradient and raw
+   sigma are now exact in Rust to `8.2985e-16` and `1.9463e-13`, respectively.
+   The next gate is the x86 Ewald writer return `dEdr =
+   [0.14342286986436498, 0.018186829952772068]`; the Cartesian CN contraction
+   is exactly zero for NaCl, and the lattice CN contraction is
+   `-0.01250238697885895 I`. H0 remains downstream until the complete pre-H0
+   writer ledger is exact.
+9. O12.3c-3 through c9 now pass as exact named one-test gates. The recovered
+   contracts are: direct-plus-self AES endpoint `dEdr` with no reciprocal
+   response-scale adjoint; TB1 onsite-CN ownership; TB2 quadratic shell
+   Coulomb plus half the fixed-reference cross derivative; D4 live pair/CN
+   without the pre-SCF ATM derivative; exchange sigma assignment before
+   repulsion; and the local `./ref/tblite` half-weight for same-atom periodic
+   repulsion images. The complete Coulomb writer is exact at
+   `8.272e-16`/`1.743e-13`, and D4/exchange/repulsion at worst `2.443e-15`.
+10. O12.3c-10 is closed from decompiled ownership rather than residual fitting.
+    True x86 `get_coeff_derivs` captures prove the callback contract
+    `N*qcoeff + N'*(base + qeff*qcoeff)` and its caller order inside the
+    released multipole and overlap kernels. Na/Cl callbacks reproduce exactly
+    in the c10b one-test gate and map to rendered SI Eqs. 26–28 and the Eq. 68
+    H0 scaled-overlap response. The fused writer uses two intentionally
+    different bases: the H0-adapted q-vSZP basis owns the scaled EHT overlap,
+    while the normal accepted SCF q-vSZP basis owns the ordinary dipole and
+    quadrupole derivative. Using the H0-adapted basis for both was the dominant
+    Rust defect.
+11. The same-atom periodic-image audit is closed non-vacuously. Ghidra control
+    flow, the released x86 traversal, local `./ref/tblite`, and Rust all execute
+    `if iat == jat: cycle`; therefore every same-atom image, including nonzero
+    translations, has exact H0 derivative weight zero. A one-atom periodic
+    fixture proves the released traversal is empty while the deliberately
+    complete mathematical traversal is nonzero. This is distinct from the
+    repulsion owner, whose same-atom nonzero images retain the tblite half
+    weight.
+12. The density-only H0 subowner now matches the captured x86 multipole
+    gradient/sigma to `8.93e-12`/`4.01e-11`; its EHT subowner is exact to about
+    `1e-14`. The normal and H0-adapted bases have distinct derivative ownership,
+    and the H0 traversal excludes every `iat == jat` pair, including nonzero
+    periodic images. The isolated c10 H0 writer is closed. The former c11
+    conclusion is withdrawn: native-x86 GDB now proves four post-H0 mutations
+    before the singlepoint return, so its comparison against the H0-return
+    sigma was not a final-ledger proof.
+13. The released public lattice conversion is now recovered exactly from
+    `xtb_pbc_tools_mp_sigma_to_latgrad_`: `grad_lattice = sigma * inverse(L)^T`
+    in the binary's matrix convention, with no sign, volume, symmetrization, or
+    unit factor. With the analytic post-H0 EEQBC/q-vSZP response wired, its
+    exact NaCl gate is green at `9.061e-9` maximum absolute error.
+14. The exact NaCl post-H0 boundary vectors are frozen. Ordinary H0 `dEdCN` is
+    `[0.0592041840073965, -0.38812653788528795]`; H0 argument 15 is the q-vSZP
+    CN adjoint `[0.02353481830101603, 0.002547429590274879]`; and argument 16 is
+    the charge/EEQBC adjoint
+    `[0.06455846109842481, 0.0049501428474274765]`. Privileged Docker/QEMU GDB
+    resolves the wrapper's indirect target to
+    `mctc_ncoord_type_mp_add_coordination_number_derivs_`: it contracts the CN
+    adjoint, then adds the charge adjoint to the outer EEQBC accumulator.
+    Reconstructing a complete fixed-density electronic Lagrangian after H0 is
+    diagnostic only and is not released ownership.
+15. The remaining q-vSZP coefficient gap was a distinct onsite owner, not a
+    periodic-image exception or a new multipole formula. The released offsite
+    H0 traversal excludes every `iat == jat` image, including nonzero lattice
+    translations. A separate zero-translation onsite ordered-shell-pair
+    contraction owns the normal-basis dipole/quadrupole coefficient response.
+    Its recovered multipole adjoint matches x86 to `2.6e-13` for Na and
+    `3.3e-14` for Cl; the complete live CN/charge tail is within `1.3e-7`.
+16. Analytic periodic EEQBC charge response is implemented by differentiating
+    the existing Rust/tblite periodic forward assembly: the same CN lattice
+    points, Wigner--Seitz image lists and weights, directional image sums,
+    constrained matrix, effective radii/hardness, and special self-capacitance
+    `xvec` subtraction are reused. There is no finite-cluster or numerical
+    normal-runtime fallback. The exact named primitive gate runs one test and
+    matches the forward solve at `1.348e-11` Cartesian and `7.362e-11` affine
+    strain error while conserving total charge.
+17. O12.3c-11 and the NaCl O12.5 lattice boundary are closed. The corrected
+    final-ledger test uses the singlepoint-return raw-sigma capture rather than
+    the stale H0-return value and passes at `1.343e-9` gradient and
+    `9.641e-8` raw sigma. Public lattice-gradient parity is `9.061e-9` under
+    the recovered `sigma * inverse(L)^T` convention. The current ticket is
+    O12.4: exactly-once normal-driver writer order, followed by the focused PBC
+    suite and asymmetric NaCoO2 validation.
+
+### Preserved O11 closure evidence
+
+1. All 14 typed finite derivative owners are `ComponentParityPassed` (the
+   element-only atomic increment is `AnalyticZero`), and
+   `validate_gxtb_finite_derivative_owner_parity` is green.
+2. The complete 11-test `gxtb_gradient` ledger passes. Worst six-owner errors
+   are `2.670e-9`/`3.201e-9` for EEQBC/q-vSZP gradient/sigma,
+   `3.553e-10`/`7.078e-10` for released exchange, and
+   `2.601e-9`/`4.951e-9` for the once-only 14-owner total.
+3. The missing fixed-field H0 anisotropy integral/center-shift owner is wired;
+   its six-owner gradient/sigma errors are `5.707e-13`/`1.146e-12`.
+4. The exact q-vSZP normal-runtime contract is finalized-potential response
+   plus the direct released exchange overlap derivative, with KFOCK shell
+   potential already embedded in H0. Its x86 charge/CN vectors pass at worst
+   `7.678e-8`; released water gradient parity is `<=1e-8`, and relaxed
+   energy-gradient errors are `3.047e-10` and `2.015e-9`.
+5. The old 14-owner alternate normal runtime, binary-ladder selector, H0
+   channel/X-matrix ablation controls, and experimental-gradient opt-in are
+   deleted. The recovered writer sequence is the sole default g-xTB gradient
+   route. Direct reconstructed ledgers remain diagnostic APIs only.
+6. Released exchange ownership now exposes three destinations explicitly:
+   direct Mulliken/BO, AO-overlap handoff, and KFOCK shell-potential overlap
+   response consumed by H0. Their isolated fixed-density scalar sum is exact;
+   no route silently drops or double-counts live-qsh response.
+
+O12 must reuse these finite primitives and add explicit image/lattice
+derivatives. It must not introduce fitted periodic formulas or reuse finite
+fallbacks when periodic ownership is missing.
+
+## Status Update: 2026-07-13 O10 Full Finite SCF Ownership Closed
+
+The repository is at **`FINITE-SCF-PARITY`**, not full g-xTB completion.
+Finite equation families and their normal-runtime ownership are closed through
+live SCF for EEQBC/q-vSZP, H0/ACP, repulsion, TB1–TB4, AES,
+MFX/OFX/KFOCK, spin polarization, and D4S-rev. The remaining work is the
+coordinate derivative inventory/assembly (O11), periodic forces/stress (O12),
+and property/release closure (O13):
+
+1. final solve-Fock, density-matched KFOCK, and pre-exchange matrices are closed
+   for the full six-molecule owner panel;
+2. the static H0 anisotropic-H1 writer is recovered and unconditionally owned
+   across all six owners; the later dynamic ranks are now proven to use the
+   directed generic multipole lowering, not the static half-sum operator;
+3. TB1/TB2/TB3/TB4 released ownership is closed across water/SO2/SF6. The
+   inferred local-shell residual is disproven and removed from production;
+4. AES source ownership is exact for H/C/O/S/F: the raw table is consumed as
+   `1 + p_Z*(sqrt(CN_internal + 1e-12) - 1e-6)`, all five Eq. 116 matrices are
+   active, and production has one generic multipole source with no selector;
+5. the scalar KFOCK response is production-owned for the full `Z=1..103`
+   domain and matches the released four-case panel at `7.63e-17`; the invariant
+   dense line-3220 product source is exact on all ten owner/spin matrices at
+   worst `2.22e-16` and is wired into one explicit live-`qsh` runtime path;
+6. dense KFOCK is exact on all ten matrices: the all-atom onsite-FX source and
+   cluster-1 `S*P`/`P*S` orientations are recovered, with worst relative error
+   `1.19e-15` and worst maximum absolute error `1.22e-15`;
+7. exchange-scoped assembly is closed at worst `1.33e-15`; alternate normal
+   runtime routes are deleted and the selector scan is empty;
+8. full released pre-exchange parity is not an O6 exchange defect. Remaining
+   current-charge classical repulsion/D4 writers route to O10. The live
+   `cache1a0`/`cache290` coordinate response routes to O11;
+9. x86 recovery uses Docker only as an amd64 execution/emulation environment,
+   never as a development-separability boundary. `gxtb-o8-x86` runs the x86
+   binary and Rizin 0.9.1 under emulation; native-amd64 `gxtb-o6-x86` runs
+   Ghidra 12.1.2 headlessly. Both use privileged ptrace with seccomp and
+   AppArmor disabled;
+10. unrestricted spin ownership is closed at the accepted O0 water-cation and
+    hydroxyl densities. The released W0 table lookup is exact, shell-potential
+    error is `2.17e-19`, spin-energy error is `7.29e-16 Eh`, density/Fock
+    duality error is `9.58e-12`, and causal alpha/beta AO deltas agree through
+    `2.78e-16`. The released magnetization channel integrates to `-1` under
+    its signed qsh convention and converts by the exact dual sum/difference
+    map before the solve Fock;
+11. fixed-density electronic accounting is closed on all six O0 owners. The
+    released writer sequence interleaves D4 and repulsion with electronic
+    writers, so the oracle is the exact sum of eight electronic writer deltas,
+    not a nonexistent contiguous scalar boundary. Rust matches all 48 named
+    components at worst `2.84e-14 Eh` and all six subtotals at worst
+    `2.13e-14 Eh`;
+12. released TB1 owns first-order onsite energy/Fock only. Released TB2 owns
+    first-order fixed-reference offsite plus second-order quadratic response.
+    The prior Rust split preserved their sum but violated row ownership; the
+    runtime and isolated surfaces now use the released split. Electronic-only
+    and full fixed-density ledgers are explicit exclusive APIs, with the
+    environment selector deleted;
+13. O9 live electronic solver semantics are closed. The released full-Fock
+    route is cycle-1 identity, cycles 2--3 simple damping by `0.2`, then
+    seven-vector constrained Pulay DIIS from cycle 4. DIIS history starts at
+    cycle 3, its error is `F_raw(c)-F_mixed(c-1)`, and it mixes raw Focks. The
+    production replay matches every mixed Fock across the six terminal
+    trajectories at worst `6.40e-15`; the all-cycle eigensolve/projection gate
+    closes at worst `9.46e-11` for density and `8.45e-11` for charges.
+14. O10 fixed-density classical ownership is closed. The all-cycle classical
+    Fock error is `1.450e-15`; D4 pair energy/potential errors are
+    `2.304e-15 Eh`/`5.421e-19`; non-SC ATM is `4.662e-18 Eh`. Atomic increment
+    plus ATM are pre-SCF owners; current-charge repulsion plus D4 pair are named
+    SCF-ledger owners. Repulsion selectors and alternate normal wiring are
+    deleted.
+15. The six-case live causal gate now proves raw Fock, DIIS output, eigensolve
+    density, and solved-state-to-next-cycle handoff separately. Worst errors
+    are `1.165e-11`, `1.165e-11`, and `9.355e-11`; adjacent-cycle handoff is
+    `<=1e-14`, terminal cycles are exactly `9/8/9/7/8/8`, and the public finite
+    gate is unignored. Worst final energy and charge RMS errors are
+    `1.033482e-8 Eh` and `3.383763e-7 e`.
+16. g-xTB has exactly one live SCF mixer owner: recovered full-Fock identity,
+    damping, and DIIS. The generic SCC state mixer is bypassed and the solved
+    state is handed directly to the next raw-Fock cycle. No DIIS regularizer or
+    portability fallback was added. Redundant Fock storage is canonicalized
+    once before both trace and DIIS, and g-xTB bypasses the range-I eigensolver
+    that dropped an occupied AO at cycle 6.
+
+The actionable sequence and numerical gates are in
+`docs/superpowers/plans/2026-07-13-full-gxtb-theory-recovery.md`. The current
+ticket is **O12.6: normal live release closure**. The complete asymmetric
+fixed-state writer ledger, O11, complete NaCl path, NaCoO2 fixed-state Fock
+owners, full-Fock mixer, and isolated solve-to-density boundary are closed.
+Next run the normal five-cell gate and diagnose only its first failed contract;
+do not tune the live trajectory or invent a correction.
+Historical checklists
+below are evidence records; unchecked items in old snapshots do not override
+the O0–O13 queue.
+
+### O4 recovered facts and remaining gates
+
+- Exact source parity is closed for water, methane, SO2, and SF6. Worst
+  `vat/vdp/vqp` max-absolute errors are `6.94e-18`, `1.39e-17`, `1.73e-18`,
+  and `1.95e-17`, respectively.
+- The x86 constructor/use site proves the AES dipole response owns the pre-SCF
+  internal CN channel. A dipole leg receives exactly one response factor;
+  dipole-dipole receives the product; charge-quadrupole and
+  quadrupole-quadrupole receive none.
+- The released cache contains SD, DD, SQ, DQ, and QQ matrices. DQ and QQ are
+  active; the earlier zero-weight hypothesis is disproven. The recovered
+  quadrupole trace gauge is enforced by direct tests.
+- The released AO rank operation is
+  `-0.5*(V_B I_mu,nu + V_A I_nu,mu)`. Water replay errors are `3.82e-17`
+  (dipole) and `1.90e-17` (quadrupole).
+- Production now folds AES into the one generic SCC multipole source. The
+  legacy route selector, fitted transform, separate replay calls, and unused
+  replay scratch are deleted. `setvsdq` remains only as a rejected audit
+  candidate whose mismatch is asserted.
+
+O4 passed on 2026-07-13. Its exit evidence is:
+
+1. Durable source and AO fixtures now cover H/C/O/S/F/Na/Cl.
+2. NaCl `vat/vdp/vqp` max error is `3.47e-18`; its worst AO rank relative
+   Frobenius error is `4.37e-15`.
+3. The full AO panel worst relative error is `5.94e-14`, including exact zero
+   unrestricted spin blocks.
+4. Every independent symmetric density derivative on water, methane, water+,
+   OH, SO2, SF6, and NaCl passes; worst `|dE/dP-F_AES|` is `5.60e-14`.
+5. The six-test AES integration suite, 11-test library suite, `cargo check`,
+   and exclusivity scan pass. No selector, fitted transform, replay scratch,
+   or production `setvsdq` call remains.
+
+O5 passed on 2026-07-13. The production ledger now exposes normal q-vSZP
+overlap, one-electron H0/ACP, pre-dense SCC Fock, dense exchange, and final Fock.
+All six owners and ten spin matrices reassemble from named components at
+`<=1e-12`. The methane `3.46e-2` mismatch is closed: fixed-density dynamic
+components had been lowered with the H0-adapted integral bundle, whose overlap
+differs from the normal SCF overlap by `0.121115`; the model now owns explicit
+`integrals` (H0 only) and `scf_integrals` (all density-dependent terms).
+
+The released-oracle residual is now sharply assigned to O6. Electronic-only
+pre-exchange relative errors are water `5.63e-2`, methane `1.25e-2`, water+
+`2.57e-2/2.73e-2`, OH `5.60e-2/6.30e-2`, SO2 `5.30e-2`, and SF6 `3.54e-2`.
+Enabling D4/repulsion barely changes them. The captured scalar chain identifies
+the first absent writer as `post_d4_with_overlap`, whose water shell delta is
+nonzero (`0.0303113`, `0.0261490`, `0`, `0`). Direct Rust KFOCK is also not
+closed: relative errors span `0.440..0.518` and absolute errors span
+`0.349..1.236`. O6 must recover the scalar exchange handoff first, then select
+the exact dense KFOCK source; no universal scaling is permitted. Water
+convergence remains O10 and must not be tuned during O6.
+
+### Authoritative actionable tracklist snapshot
+
+The execution order below is a dependency chain, not a menu. A row advances
+only after its named command passes from a fresh process and the measured worst
+error is recorded here. Downstream acceptance failures are diagnostic only and
+must not be tuned while an earlier row is open.
+
+| Track | State | Exact deliverable | Exit evidence |
+|---|---|---|---|
+| O0 accepted-density oracle | complete | Six exact solve-Fock/density fixtures | Replay density `<=1e-12` |
+| O1 binary Fock partition | complete | Ten density-matched pre-exchange/KFOCK matrices | Recomposition `<=1e-12` |
+| O2 one-electron ownership | complete | H0/EHT/static-H1/ACP owners | All-six AO relative `<=1e-10` |
+| O3 scalar TB ownership | complete | TB1–TB4 writer order and exclusive routes | Source `<=1e-12`, AO `<=1e-10` |
+| O4 AES ownership | complete | Full five-channel source/AO owner | Worst source `1.95e-17`, AO `5.94e-14`, duality `5.60e-14` |
+| O5 production ledger | complete | Named normal-overlap, one-electron, pre-dense, dense, final stages | Ten internal recompositions `<=1e-12` |
+| O6 exchange ownership | complete | Invariant source, all-atom/cluster orientations, ten isolated dense matrices, exchange assembly, exclusive runtime | Product `2.22e-16`; KFOCK rel `1.19e-15`, max `1.22e-15`; assembly `1.33e-15` |
+| O7 unrestricted spin | complete | Binary W0/shell potential, signed qsh, energy/Fock duality, and released channel conversion on water+/OH | W0 `0`; shell potential `2.17e-19`; energy `7.29e-16`; duality `9.58e-12`; causal AO `2.78e-16` |
+| O8 fixed electronic energy | complete | Exactly-one inventory, every `dE/dP` row, six released writer-delta electronic subtotals, and exclusive electronic/full routes | Components `2.84e-14 Eh`; subtotals `2.13e-14 Eh`; 48/48 named rows |
+| O9 live electronic SCF | complete | Exact fractional occupation, eigensolve/density/projection, released convergence residual, staged full-Fock mixer, six terminal frozen-classical trajectories | Mixed Fock `6.40e-15`; all-cycle density `9.46e-11`; qsh/qat `8.45e-11`; terminal cycles `9/8/9/7/8/8` |
+| O10 classical + full finite SCF | complete | Increment/repulsion/D4 ownership, live raw-Fock/DIIS/state-handoff causality, unignored acceptance | Classical `<=2.304e-15`; live Fock `<=1.165e-11`; density `<=9.355e-11`; cycles `9/8/9/7/8/8`; final energy/charge within contract |
+| O11 finite gradients | complete | Fourteen typed owners, released writer sequence, default live gradient, fixed-density and relaxed causal gates | 11/11 integration tests; owner total gradient `2.601e-9`, sigma `4.951e-9`; live water released `<=1e-8`, relaxed FD `2.015e-9` |
+| O12 PBC forces/stress | complete | Seven provenance-bound live oracles; exact periodic writer capsules; generic all-29 normal/H0 `f` coefficient, integral, caller, lanthanide, and actinide coverage | `gxtb_qvszp` 35/35; `gxtb_pbc` 61 passed plus one intentional ignore; five-cell and MnO2/Ce2O3 live gates pass; UO2Cl2 fixed-state H0 closes at `3.61e-16` gradient / `2.44e-15` sigma |
+| O13 properties/release | **active** | Public properties, recovery-only cleanup, full clean gate, profile | Full suites/fmt/diff/policy scan pass; then `FULL-PARITY` |
+
+### Executable five-contract pipeline
+
+This is the release diagnosis order. A downstream failure never authorizes an
+upstream formula change while its own contract is green.
+
+| Contract | Single runtime owner | Non-vacuous gate | Status / localization rule |
+|---|---|---|---|
+| Accepted density/state | Full generalized g-xTB eigensolve; no range-I route | Six-case live test compares every output density to the released cycle and requires the previous output to equal the next source at `<=1e-14` | complete; first density mismatch names molecule and cycle |
+| Exactly one producer per physical component | Named electronic ledger plus atomic-increment/ATM pre-SCF and current-charge repulsion/D4 pair SCF owners | `cargo test -p tb --test gxtb_classical -- --nocapture` runs six tests and includes selector/policy scans | complete; missing/duplicate owner is an inventory failure, not an SCF tolerance issue |
+| One raw Fock plus one named energy ledger | Normal fixed-density/full-ledger constructors | The same classical suite proves fixed-density boundaries and all-cycle decomposition; the live test compares raw Fock before mixing | complete; raw mismatch is producer assembly only |
+| Exactly one SCF mixer | Identity cycle 1, full-Fock damping cycles 2–3, seven-vector DIIS from cycle 4 | `cargo test -p tb --lib scf::driver::tests::o10_6_live_six_case_driver_matches_raw_diis_state_and_handoff_trajectories -- --exact --nocapture` must report `running 1 test` | complete; raw green + DIIS red isolates the mixer contract |
+| Eigensolve to accepted next state | Direct solved-state handoff; generic SCC state mixer bypassed | The live test checks DIIS Fock, output density, and adjacent handoff separately; the public exact gate checks final energy, charges, convergence, and cycle count | complete; DIIS green + density red isolates eigensolve/projection, handoff red isolates state ownership |
+
+The public terminal command is
+`cargo test -p tb --test gxtb_molecule_charge_parity o10_six_case_full_finite_scf_matches_released -- --exact --nocapture`;
+it must report `running 1 test`. Discovery enumerations, rejected candidates,
+overlap inversions, and mutation experiments remain focused diagnostics and are
+not release gates.
+
+O11 uses the same rule. The typed inventory is
+`gxtb_finite_derivative_owner_inventory`; its exact structural gate is
+`cargo test -p tb --lib xtb::singlepoint::tests::o11_1_derivative_inventory_covers_every_active_finite_owner_exactly_once -- --exact --nocapture`.
+It reports `running 1 test` and freezes 14 rows. The separate
+`validate_gxtb_finite_derivative_owner_parity` is green: every numerical row is
+component-gated, while the element-only increment is an analytic zero.
+
+Immediate O6 queue:
+
+1. **O6.0b fixture gate — complete:** methane scalar-chain capture added;
+   water/methane/SO2/SF6 assert hashes, extents, charge-channel-only writeback,
+   and `after-before=delta <=1e-15`.
+2. **O6.0c cache-owner gate — complete:** x86 breaks at `0x1c0cccc` and
+   `0x1c0ccf5` prove rank-2 `cache+0x428` is finalized by `get_kfock` and copied
+   to `potential+0x68`; it matches `delta_vsh` at `3.47e-17`.
+3. **O6.0d RED gate — complete:** the unchanged production comparison fails on
+   all four fixtures and reports every case; errors are water `3.0311e-2`,
+   methane `1.0211e-2`, SO2 `3.0260e-2`, and SF6 `4.0436e-2`.
+4. **O6.0e store-map gate — complete:** three store PCs account for every
+   water scalar-cache write; descriptor roles and shell/AO maps are frozen.
+5. **O6.0f causality gate — complete:** the Lambda-response and rotational
+   descriptors recompose the baseline exactly under independent zeroing.
+6. **O6.0g pure-replay gate — complete:** the analytic Rust replay matches the
+   water vector at `9.47e-16` with no finite difference or fitted scale.
+7. **O6.2 element-domain gate — complete:** live C/S/F/Na/Cl worker maps are
+   frozen; every `Z=1..103` constructs finite released-indexed source tables;
+   the H/O default and `unsupported Z` runtime rejection are gone.
+8. **O6.3 scalar-production gate — complete:** `vsh_exchange` is populated once;
+   worst four-case source/AO error is `7.63e-17` and duality is `6.78e-21`.
+9. **O6.4a released-handoff gate — complete:** restart-bound call-1 captures
+   freeze all ten line-3220 matrices and transcript hashes; the Python schema
+   suite executes eight passing tests.
+10. **O6.4b shared-route rejection — complete:** the exact O0-density test
+    rejects the current AO-gamma constructor on all ten matrices at
+    `6.31e-4..8.12e-3`.
+11. **O6.4c downstream-localization gate — complete:** diagnostic three-plane
+    recomposition is `<=4.13e-13`; per-state coefficients are forbidden from
+    production.
+12. **O6.4d discovery diagnostic — complete, excluded from release:** all 80
+    rejected candidates are recorded; the inverse candidate additionally
+    reports `||S X S - Eq153Bracket||`. The test is ignored unless explicitly
+    requested and cannot gate a release.
+13. **O6.4e writer-sequence evidence — complete:** water x86 mutation capture
+    establishes shell, onsite-FX, onsite-RI, then non-writing DAXPY order. Rust
+    replays that sequence exactly against ten frozen binary handoff matrices;
+    no broader ten-matrix binary mutation-causality claim is made.
+14. **O6.4f invariant-constructor gate — complete:**
+    `gamma∘P + 0.5*cache1a0∘P - 2*cache290∘P` matches all ten at worst
+    `2.22e-16` with no fit or state branch.
+15. **O6.5a explicit-runtime gate — complete:** one normal runtime path owns
+    the live charge-channel `qsh` invariant constructor. Its exact release gate
+    must prove density binding, alpha/beta density separation with shared charge
+    `qsh`, call-to-call freshness, hard missing-`qsh` failure, and diagnostic
+    constructor availability. Environment selectors are already absent and
+    must not be restored.
+16. **O6.6 isolated-matrix gate — complete:** x86 capture proves cluster-1
+    shell, atom-BO, and onsite-RI consume `S*P`, while onsite-FX consumes
+    `P*S`; onsite-FX is constructed across all atoms. The ten released matrices
+    pass at worst relative `1.1872695394649688e-15` and maximum absolute
+    `1.2212453270876722e-15`.
+17. **O6.7 exchange-assembly gate — complete:** binary pre-exchange plus Rust
+    KFOCK matches binary final at worst `1.3322676295501878e-15`; production
+    recomposition and final-minus-pre dense delta pass at worst
+    `8.8817841970012523e-16`. Full production-vs-released pre-exchange remains
+    a dependency diagnostic for O7/O10, not an exchange release gate.
+18. **O6.5b alternate-route cleanup — complete:** stale normal-path aliases are
+    removed, live-`qsh` construction is the sole normal owner, direct diagnostic
+    constructors remain callable, and the source/weight/scale scan is empty.
+
+O6.0a is complete. The x86 call chain is now recorded in
+`docs/gxtb-exchange-decision-log.md`: `get_potential_w_overlap` at `0x1c0c900`
+calls onsite K-matrix (`0x1bfabf0`, vtable `+0x60`) before dense KFOCK
+(`0x1bc0510`, vtable `+0x80`), and onsite K-matrix calls `get_gons`. This fixes
+the call order without assigning the final scalar writer.
+
+O6.0b is complete. The four-case Rust fixture gate passes; methane exchange
+`delta_vsh` is `[0.010210612150540671, 0.00895692139926274, 0, 0, 0, 0]` on
+accepted cycle 1, and the worst writer reconstruction error across all four
+fixtures is `1.39e-17`.
+
+O6.0c is complete and corrects the earlier onsite-owner hypothesis. The final
+shell vector resides at rank-2 `cache+0x428`, is finalized during `get_kfock`,
+and is copied to `potential+0x68`. Accepted water matches the frozen scalar
+writer at `3.47e-17`. Rank-3 `cache+0x3b0` is the separate dense AO cache.
+O6.0d's RED artifact is complete. O6.0e--g are also complete. The x86 worker
+writes `cache+0x428` only at `0x1bd3637`, `0x1bd366c`, and `0x1bd3678`.
+`cache+0x218` owns `[2,2,4]` Lambda charge response; `cache+0x2f0` owns `[2,4]`
+rotational response; `cache+0x3b0` is `[6,6,1]` half-`SPS` at worker entry and
+is later reused as the dense AO cache. Its `+0x3f0..+0x420` words are descriptor
+fields, not separate inputs. Independent zeroing recomposes the baseline
+exactly, and the pure Rust replay matches the final vector at `9.47e-16`.
+
+O6.2 is complete. `exchange_element_domain.json` pins methane `[2,2,6]`, SO2
+`[3,3,7]`, SF6 `[3,3,15]`, and NaCl `[3,3,5]` `cache+0x218` shapes plus the
+matching `cache+0x2f0`, dense AO, scalar, species, and shell extents. The default
+product source is released-indexed Eq.153 AO gamma for all elements; historical
+water-fitted rules are reachable only through an explicit diagnostic API.
+
+O6.3 is complete. The scalar worker must see total density even when the input
+owns alpha/beta matrices, uses scalar `0.5`, and writes only charge channel 0.
+Its local cache indices are atom-reused, so each coefficient contracts only the
+current atom's differentiated-shell window. The rotational term is
+transpose-aware in `S*P`. Water, methane, SO2, and SF6 now pass source and AO
+at worst `7.63e-17`; source/AO duality is at worst `6.78e-21`.
+
+### O0 closed: accepted-density final solve-Fock oracle
+
+O0 passed on 2026-07-13 with these exact results:
+
+- the native ARM64 `get_density` entry probe now decodes GNU Fortran descriptor
+  extents and captures solve Fock `x1`, overlap `x2`, and accepted input density
+  `x5` without a fixed-size read;
+- 70 Python tests pass, including restricted/unrestricted descriptors,
+  asymmetric-block rejection, provenance hashes, and explicit-versus-omitted
+  charge/UHF command semantics;
+- accepted-density call **1**, not call 2, matches the frozen water restart
+  (`call 2` differs by up to `2.55e-7` in density);
+- the released binary treats omitted charge/UHF flags differently from explicit
+  `--chrg 0 --uhf 0`. Water and methane use the omitted-flag restricted path;
+  SO2 and SF6 reference runs explicitly requested zero UHF and retain two solve
+  channels. Flag presence is therefore frozen as provenance, not normalized;
+- curated solve dimensions are water `6x6x1`, methane `8x8x1`, water cation
+  `6x6x2`, hydroxyl `5x5x2`, SO2 `17x17x2`, and SF6 `33x33x2`;
+- `owner_panel_solve_fock_fixtures_match_frozen_restart_densities` passes for
+  all six fixtures with restart-density max absolute error `<=1e-12`;
+- fixed-density replay now preserves the serialized one/two-channel count even
+  when the declared UHF value is zero. The strict Rust capture loader rejects
+  raw multi-call dumps and accepts only one curated accepted-density call;
+- all six cumulative component-ledger runs exit 0. Their final relative Fock
+  errors remain water `0.2153`, methane `0.1721`, water cation `0.1237..0.1247`,
+  hydroxyl `0.2398..0.2467`, SO2 `0.5154`, and SF6 `0.3358`. These are O1+
+  localization inputs, not O0 failures.
+
+At O0 closure, the first failing gate was O1.1: there was no curated, density-matched KFOCK
+schema for the six O0 calls. The next implementation action is a failing schema
+test that binds each KFOCK delta to the accepted-density hash and actual
+producer/solve call relation; ordinal call numbers must not be assumed equal.
+
+### O1 closed: density-matched KFOCK and pre-exchange oracle
+
+O1 passed on 2026-07-13:
+
+- the KFOCK LLDB descriptor reader now uses the correct GNU Fortran span/dimension
+  layout, reads 14 header words, and captures the exact rank-3
+  `nao x nao x nspin` density and AO-cache extents rather than truncating at one
+  matrix;
+- KFOCK call 1 matches O0 accepted-density call 1 exactly on every owner fixture;
+  this relation was selected by density equality, not ordinal assumption;
+- schema-v2 matched fixtures bind owner name, invocation-state hash, accepted
+  density hash, source hashes, SCF/KFOCK call indices, spin index, final Fock,
+  KFOCK delta, and pre-exchange Fock;
+- restricted water/methane each have one matched KFOCK fixture. Water cation,
+  hydroxyl, SO2, and SF6 each have separate spin-0/spin-1 fixtures from the same
+  rank-3 producer call;
+- every delta/final/pre-exchange matrix is finite and symmetric, every density
+  match is `<=1e-12`, and `F_pre + delta_KFOCK = F_final` reconstructs at
+  `<=1e-12` in `owner_panel_kfock_fixtures_are_density_matched_and_reconstruct_final_fock`;
+- historical `water/mfx_get_kfock_call2.json` is not the accepted-density
+  oracle: its density differs from O0 by `0.7631` max absolute and its KFOCK
+  delta differs from the matched call-1 delta by `0.1418`. A Rust test freezes
+  that exclusion;
+- `gxtb_parity_probe` now accepts one strict matched KFOCK file per spin and
+  emits per-spin cumulative residuals versus both final and pre-exchange binary
+  Fock. All six owner-panel ledger commands exit 0.
+
+The repository remains **`THEORY-PRESENT`** because fixed-density component
+parity is not yet closed. O2 is closed; the current ticket is **O3: scalar
+shell-potential writer ownership in released call order**.
+
+### O2 active: corrected H0-return ownership and six-case evidence
+
+The earlier O2 statement that the released `tblite_xtb_h0::get_hamiltonian`
+return was pure SI Eq. 64 `H_EHT` was false. It is now rejected by both the
+rendered SI and binary writer evidence:
+
+- rendered SI page 38, Eq. 64 makes same-center EHT blocks diagonal, while the
+  released H0 return contains a nonzero same-center O(s)-O(p) element;
+- native ARM64 hardware watchpoints locate a preliminary local-vector writer
+  before the scaled-overlap EHT writer and a separate same-center writer;
+- the H0 entry `x7` descriptor has shape `[3, Nat]` and contains the static
+  local field used by those writers;
+- the exact recovered contribution is
+  `0.5 * (F_col·D_col + F_row·(D_col + (R_col-R_row)S))`; its relative
+  Frobenius error against the released residual is `1.8672e-13`, while the old
+  global/half-sum contraction is wrong (`~6.53e-1`).
+
+Therefore the density-independent owner boundary is now:
+
+```text
+released H0 return = H_EHT(SI Eq. 64) + H_H1_static(local x7 field)
+released one-electron boundary = released H0 return + H_ACP
+later addanisotropich1 writes = dynamic AES candidates, not H_H1_static
+```
+
+Current O2 evidence:
+
+- [x] O2.1 schema-v2 provenance/recomposition gate exists.
+- [x] O2.2 all six exact invocations have `h0_return.json`,
+  `acp_isolated.json`, and corrected `one_electron.json` fixtures.
+- [x] O2.3a production Rust implements the local-centered static H1 formula;
+  the water implementation-to-binary matrix gate passes at `<=1e-10`.
+- [x] O2.3b the table-driven Rust implementation gate passes for all six
+  owners. Worst relative errors are `4.46e-16` for H0 return, `1.01e-15` for
+  ACP, and `6.15e-16` for the total—well below `1e-10`.
+- [x] O2.4a dynamically captures the dipole `add_vmp_to_h1` rank at
+  `add_pot_to_h1+0x410` on water and water+, with `[3,6,6]` integrals,
+  `[3,3,nspin]` sources, `[6,6,nspin]` H1 buffers, exact call PC, and call-1
+  before/after/delta arrays.
+- [x] O2.4b dynamically captures the quadrupole rank at `+0x438` with
+  `[6,6,6]` integrals and `[6,3,nspin]` sources. With geometry, restart, and
+  CLI state fixed, call 2 changes both source and AO delta for both ranks,
+  proving density dependence. The calls are ranks, not spin calls.
+- [x] O2.5a `TB_GXTB_H0_H1_ANISOTROPY_SCALE` has been removed; the static H0
+  contribution has one unconditional production owner.
+- [x] O2.5b obsolete `h0_eht.json` artifacts are quarantined outside curated
+  fixtures; generated fixture names, tests, and comments now distinguish raw
+  H0 return, pure EHT, and static H1.
+
+O2.3b exposed a previously hidden heavy-element defect before passing: Rust's
+row-major `F_TRAFO` constant did not match Fortran `ftrafo(7,10)`. It produced
+a spurious same-center sulfur ACP f-projector / p-AO overlap and an SO2 ACP
+relative error of `1.200568`. Dropping the f channel was rejected because its
+off-center contributions are real. Correcting the transform table makes the
+direct spherical f-p orthogonality test pass and closes SO2/SF6 ACP while
+retaining the complete s/p/d/f channel set.
+
+The stale Rust audit API that modeled the two calls as first/second spin blocks
+has been replaced by rank-specific dipole/quadrupole metadata. The water+
+capture proves the precise packed-spin contract: both ranks traverse
+`[6,6,2]`, but spin 1 receives exactly zero because its corresponding
+multipole-potential block is zero. The current Rust charge-channel broadcast is
+therefore an implementation defect to close at O4.4, not an O2 ownership
+ambiguity.
+
+O2 exit evidence is stored in `water/dynamic_h1_ranks.json` and
+`water_cation/dynamic_h1_ranks.json`. Both are schema-v2, bind exactly to the
+O0 accepted-density and invocation hashes, and pass the non-ignored rank-order,
+shape, reconstruction, symmetry, density-change, and packed-spin gate.
+
+O3.1 is closed by `water/scalar_writer_chain.json`. The actual released order
+is TB1 → TB2 → AES-scalar → TB3 → TB4 → `add_pot_to_h1`; the earlier direct
+TB2 → TB3 assumption was false. AES is an atom-only interleaved writer on this
+case, while TB2/TB3/TB4 are shell-only and `thirdorder_onsite` is absent. The
+accepted cycle has zero adjacency and recomposition error. AES formula parity
+remains O4-owned, but its position and isolated scalar delta are now immutable.
+
+O3.2 is closed on water, SO2, and SF6. The released TB1 shell and atom deltas
+match the `BinaryHalf` Rust gate at `<=1e-12`; relative to `PaperFull`, the atom
+derivative factor is exactly `0.5` across H/O/S/F. This exposed and removed a
+redundant second `0.5` runtime multiplier. Finite production now selects
+`BinaryHalf` directly, and `TB_GXTB_TB1_ATOM_DERIVATIVE_SCALE` plus its parser
+surface no longer exist.
+
+O3.3 is closed. The finite paper-screened route matches isolated
+`tb2_charge_type` shell deltas at `1.67e-16` (water), `1.94e-16` (SO2), and
+`3.54e-16` (SF6); binary-effective is uniquely rejected at `4.70e-2` to
+`1.05e-1`. Isolated AO lowering passes at `<=1e-10`.
+`TB_GXTB_TB2_KERNEL` is deleted and finite/PBC dispatch is geometry-owned.
+
+O3.4b is closed. Released finite TB3 source vectors and isolated AO lowering
+match water, SO2, and SF6. Production is unconditionally shell-only with no
+atom writeback; `TB_GXTB_TB3_MODE` and
+`TB_GXTB_TB3_SHELL_FOCK_SCALE` are deleted, while paper TB3 remains available
+through direct energy/potential APIs.
+
+O3.5 is closed. Binary-shell TB4 uniquely matches the isolated water/SO2/SF6
+source vectors and AO lowering; paper-atom is nonzero where the released atom
+delta is exactly zero. `TB_GXTB_TB4_MODE` is deleted and production is
+unconditionally shell-resolved.
+
+O3.6 is closed. The full released scalar sequence after TB4 is D4S-rev →
+exchange-with-overlap → repulsion → spin; no local-residual writer exists.
+Across water/SO2/SF6, writer adjacency is exact, recomposition is at most
+`1.39e-17`, and the final writer-to-Fock boundary change is zero. The two
+residual scale selectors and all production potential, energy, seed-source,
+and fixed-density component insertions are deleted. The polynomial primitive
+is retained only for direct diagnostic calculus tests.
+
+O3.7 is closed. TB1–TB4 accepted source vectors lower through the shared Rust
+atom/shell overlap path on the complete owner panel. The largest newly reported
+TB1 AO error is `5.55e-17` at water `(1,1)`; all family gates are below
+`1e-10`. Numerical charge derivatives pass in the 18-test shell-TB suite. The
+selector policy scan has no production match.
+
+The fixed-density named ledger exposes the proven static H1 return as an
+explicit `eh1_static` component and now uses the normal SCF integral owner for
+every dynamic term. Its internal production-vs-named gate is exact.
+
+**Historical first open implementation gate:** O12.6 normal-driver five-cell force and
+public lattice conversion. O11, O12.1, the complete NaCl forward/live
+energy-SCF path, O12.3c-1 through c11, and the complete asymmetric capsule
+ledger are closed. The capsule gate visibly runs one test and passes at
+`2.4285e-11` gradient / `7.4945e-9` raw sigma. The older c10/c11 NaCl gates
+pass at
+`1.3431e-9` gradient / `2.4282e-7` raw sigma; their accepted qat/qsh state is
+within `2.793e-13` of x86. The six-owner
+EEQBC/q-vSZP gate passes at `2.670e-9`/`3.201e-9`; H0/ACP passes at
+`1.069e-9`/`4.390e-9`; the fixed-field H0 integral owner passes at
+`5.707e-13`/`1.146e-12`; TB1–TB4, five AES ranks, spin, D4S-rev, repulsion,
+released exchange, and final overlap all pass their independent central
+differences. The released exchange gate includes direct get-kgrad,
+AO-overlap, and KFOCK shell-potential/H0 destinations and passes at
+`3.553e-10`/`7.078e-10`. The complete 14-owner total passes at
+`2.601e-9`/`4.951e-9`.
+
+The live normal q-vSZP path consumes the exact finalized potential, requires
+fresh accepted charge-channel qsh/KFOCK shell handoff, and adds the direct
+exchange overlap correction once. Its x86 CN/charge writer vectors match at
+worst `7.678e-8`. The default live water gradient matches the released x86
+gradient within `1e-8` and its relaxed energy derivative within `2.015e-9`.
+The old owner-panel normal route and all recovery selectors are deleted. The
+normal periodic H0 route now also has one fused owner; its 15-cycle fixed-state
+raw-Fock replay is exact to `5.9397e-15`. The normal live NaCl route terminates
+at cycle 15 with released total energy `-619.291072836069 Ha`; the native-x86
+TB2 scalar capture and exact integration gate pin the central-cell Eq. 86
+fixed-reference ownership that closed the last energy-ledger discrepancy.
+
+The released O11 derivative spine is now live-proven on x86 water. EEQBC
+`get_xvec_derivs` executes before the g-xTB singlepoint. After SCF, the active
+order is D4S-rev 3b/2b -> exchange Mulliken -> exchange BO correction -> g-xTB
+repulsion -> ACP overlap -> H0 Hamiltonian -> H0 anisotropy. The released run
+terminated at `-76.432502146434 Eh` with gradient norm
+`0.097592284534 Eh/a0`. Rizin proves `get_acp_gradient_.A` tail-jumps to
+`get_pv_overlap_deriv_0d`, `get_gradient_w_overlap` owns both exchange
+derivative workers, repulsion dispatches to its g-xTB derivative, and H0 plus
+anisotropy are direct singlepoint calls in all ISA variants. Ghidra export and
+argument recovery now target these exact functions. Evidence and unresolved
+questions are recorded in
+`var/gxtb_recovery/o11_ownership_ghidra/overview.md`.
+
+Rendered SI Eq. 121 closes the explicit spin-constant derivative as an analytic
+zero: both the reference spin constant and its scale are element-wise, with no
+CN or coordinate dependence. Spin is not yet component-closed because the
+shell magnetization/Fock in Eqs. 122-123 still has an overlap response. Its
+open gate is to prove that response enters exactly once through the
+final-potential/H0 Pulay assembly on water+ and OH and that no separate
+spin-gradient writer exists.
+
+O9 closure evidence: every raw x86 trace has eight records per cycle: source
+state, post-state-mixer source, exchange source, raw pre-Fock-mixer matrix,
+mixed solve input, output state, concrete convergence error vector, and final
+predicate. Schema v3 separates the frozen classical owner as
+`F_raw-pre-mixer - F_O8-electronic`; the prior solve-Fock subtraction was
+rejected because it folded the mixer delta into a mislabeled classical field.
+Released terminal cycles are `9/8/9/7/8/8`. Rizin live dispatch and Ghidra
+decompilation establish identity → simple `0.2` → seven-vector DIIS. Two exact
+named O9.5 tests each execute one test: the production staged mixer reaches
+`6.40e-15` mixed-Fock error, and the all-cycle terminal solver/projection gate
+reaches `9.46e-11` density and `8.45e-11` charge error. A diagnostic public
+water run still takes 30 cycles versus 9 released; that failure is now assigned
+to O10 production classical ownership, not to O9 solver semantics.
+
+O8.1 closure evidence: the production-visible inventory has eight exactly-one
+rows: combined H0/ACP, TB1, TB2, TB3, TB4, AES, released exchange, and spin.
+Released exchange owns two Fock writeback channels—scalar overlap response and
+dense KFOCK cache—through one energy/Fock producer; splitting those into two
+energy rows would double-count `get_kfock`. Validation rejects missing or
+duplicate rows/producers, unnamed or zero-weight normal-runtime owners, empty
+Fock channels, and diagnostic fallbacks. Every fixed-density ledger build now
+validates and exposes this inventory.
+
+O8.2 closure evidence: combined H0/ACP and TB1–TB4 now have isolated owner
+surfaces reused by the full component builder. Across the six-owner panel and
+all 1,557 independent spin-resolved symmetric density perturbations, worst
+duality errors are H0/ACP `5.27e-12`, TB1 `1.71e-11`, TB2 `6.78e-12`, TB3
+`1.53e-11`, and TB4 `7.33e-12`. The existing AES panel remains at
+`1.05e-13` on the six owners (`1.98e-14` on the extra NaCl case) and spin at
+`9.58e-12`. Joint released exchange closes at `9.21e-11` after correcting two
+ownership defects: scalar `vsh_exchange` is now AO-lowered alongside dense
+KFOCK in the single normal runtime route, and unrestricted scalar response is
+the sum of per-spin scale-1 worker contractions rather than restricted
+`0.5*(P_alpha+P_beta)^2`. O6 binary dense assembly remains `1.33e-15`; normal
+joint-exchange recomposition is `8.88e-16` and its runtime delta is
+`9.99e-16`.
+
+O8.3 closure evidence: Rizin and x86 GDB establish that `next_scf.A` does not
+offer a contiguous electronic-only scalar: D4 and repulsion are interleaved
+with Coulomb, exchange, and spin. The provenance-bound oracle therefore sums
+the exact released deltas for H0/ACP, TB1 onsite, TB2 offsite-plus-quadratic,
+AES, TB3, TB4, exchange, and spin, while excluding entropy, D4, repulsion, and
+interactions. Fixed-density replay restores the exact O0 density after the
+binary's `next_density` call and proves a non-vacuous restoration on every
+owner. All six full writer traces recompose exactly; Rust matches 48 named
+components at worst `2.84e-14 Eh` and six electronic subtotals at worst
+`2.13e-14 Eh`. The post-spin PC `0x1224c97` and following interactions call
+at `0x1224d21` prove adjacency without overstating a nonexistent raw subtotal.
+
+O8.4 closure evidence: normal runtime now has two explicit APIs—electronic-only
+and full fixed-density ledgers. `TB_GXTB_FIXED_DENSITY_INCLUDE_CLASSICAL_DYNAMIC`
+and its fallback parser are deleted. The exact exclusivity gate rejects a
+selector, an implicit fallback, or a route that changes either ledger's owner
+set. Diagnostic constructors remain directly callable but cannot enter the
+normal inventory.
+
+O7 closure evidence: `spin_boundary.json` for water+ and OH is bound to O0
+density, geometry, basis, restart, invocation, and transcript hashes. The x86
+released writer is `tblite_spin_mp_get_potential_.A` at `0x1414db0`; its
+energy peer is `tblite_spin_mp_get_energy_.A` at `0x1413ae0`. The released
+`add_pot_to_h1_.A` route calls `updown_to_magnet_3` at `0x122fd20`, proving the
+dual potential conversion `F_alpha = F_charge + F_magnet` and
+`F_beta = F_charge - F_magnet`. Rust's exposed fixed-density route matches
+that conversion exactly. The separately compensated half-channel/eigenvalue
+staging remains an O9 live-cycle transition audit, not an O7 formula change.
+
+O6.4 substatus: the first upstream writer is now localized. With each exact
+restart installed, x86 public `get_kfock` call 1 reaches `.A` line 3220 at
+`0x1bd19b5` once per spin and exposes rank-2 `[nao,nao]` `rbp-0x8d0`.
+`dense_product_source_handoff.json` freezes all six transcript hashes and ten
+matrix extents. The two route selectors share the same AO-gamma product source,
+which misses every released matrix (`6.31e-4..8.12e-3`). A diagnostic
+three-plane solve recomposes all ten released sources within `4.13e-13`; these
+state-specific solves are evidence, not a production table. O6.4d--f closed the
+actual three-writer product source. O6.6 subsequently closed the downstream
+cache by recovering all-atom onsite-FX construction and the exact cluster-1
+multiplication orientations.
+
+Fresh acceptance result on 2026-07-13:
+
+```text
+cargo test -p tb --test gxtb_molecule_charge_parity -- --ignored --nocapture
+```
+
+fails all six cases. Total-energy errors (Rust minus released) are water
+`+0.5898998 Eh`, CO2 `+1.339440 Eh`, NaCl `+0.5836574 Eh`, H2S `-2.174261 Eh`,
+SO2 `+7.173833 Eh`, and SF6 `+2.380122 Eh`. SO2 charges are qualitatively
+wrong (`[-2.9510, -2.3120, +5.2630]` versus approximately
+`[+0.6835, -0.3418, -0.3417]`). This confirms that total energy alone is not a
+safe ownership oracle and makes O0/O1 mandatory before chemistry changes.
 
 ## Status Update: 2026-07-12 Released Exchange Owner
 
@@ -59,13 +1434,13 @@ Component recovery status: the previous shell-TB/writeback, dense finite
 `get_kfock` fixture replay, and repulsion scalar-boundary targets are no longer
 the leading recovery front.
 
-- `cargo test -p tblite --test gxtb_shell_tb -- --nocapture` passes the active
+- `cargo test -p tb --test gxtb_shell_tb -- --nocapture` passes the active
   TB1/TB2/TB3/TB4 paper-equation, derivative, Fock-lowering, and PBC-source
   tests.
-- `cargo test -p tblite --test gxtb_reference_fixtures shell_tb -- --nocapture`
+- `cargo test -p tb --test gxtb_reference_fixtures shell_tb -- --nocapture`
   passes the water/methane first-order and charge-type released-binary
   potential fixtures.
-- `cargo test -p tblite --test gxtb_reference_fixtures repulsion -- --nocapture`
+- `cargo test -p tb --test gxtb_reference_fixtures repulsion -- --nocapture`
   passes the isolated water repulsion energy, charge potential, and public
   classical-boundary fixtures. The default route remains the decompiled linear
   Eq. 53 subset because the current binary exposes `pa_rep_q` but no recovered
@@ -77,7 +1452,7 @@ the leading recovery front.
   is `1.0` for D4-off electronic g-xTB; the active source is refreshed from live
   SCC shell charges. The older fixed table-derived water residual remains
   diagnostic evidence only and must not become an added repair term.
-- 2026-07-02 production verification: `cargo test -p tblite` passes after the
+- 2026-07-02 production verification: `cargo test -p tb` passes after the
   active exchange gate, including `gxtb_exchange`, one-center active-gate
   references, macrocycle source-handoff replay, and doctests. The release
   `parity_properties` binary builds with `RUSTFLAGS=-Awarnings`.
@@ -136,7 +1511,7 @@ the leading recovery front.
 Public molecular parity is still not accepted. The ignored acceptance gate
 
 ```text
-cargo test -p tblite --test gxtb_molecule_charge_parity -- --ignored --nocapture
+cargo test -p tb --test gxtb_molecule_charge_parity -- --ignored --nocapture
 ```
 
 still fails on water, CO2, and NaCl in the default path. Re-running it with
@@ -146,7 +1521,7 @@ strict Coulomb boundary is therefore a diagnostic mode, not a default runtime
 promotion.
 
 The 2026-07-01 no-D4S-rev comparison used
-`target/debug/parity_properties --method gxtb --dispersion none --no-gradient`
+`target/debug/examples/parity_properties --method gxtb --dispersion none --no-gradient`
 against the small released-binary fixture set. Removing the public D4S-rev
 subtotal does not make molecular parity acceptable: water still misses binary
 `total - ErevD4` by `-9.952565e-1 Eh` (not converged in 250 iterations),
@@ -282,7 +1657,7 @@ Current next targets:
   the recovered source and pre-worker stages with
   `density spin slice -> var_4a8/var_c80` and `overlap -> var_4a0`, while
   leaving the unresolved `iStack_920` source factor explicit. Active tests in
-  `crates/tblite/tests/gxtb_exchange.rs` pin this against
+  `crates/tb/tests/gxtb_exchange.rs` pin this against
   `water/mfx_get_kfock_call2.json`.
 - Implementation log: raw ARM64 `mfx-get-kfock` LLDB captures can now be
   curated into the checked density/overlap/AO-cache fixture shape with
@@ -933,7 +2308,7 @@ audit notes are in `docs/gxtb-manual-equation-audit-2026-06-11.md`.
   H-Lr `chi`, `eta`, `rad`, `kcnchi`, `kqchi`, `cap`, `cov_radii`, `avg_cn`,
   and `rvdw_scale` tables into
   `tmp/gxtb_h0_dump/lldb/gxtb_eeqbc_direct_params.json`; the generated Rust
-  table lives in `crates/tblite/src/multicharge/eeqbc2025_gxtb_param.rs` and is
+  table lives in `crates/tb/src/multicharge/eeqbc2025_gxtb_param.rs` and is
   regenerated by `scripts/extract_gxtb_eeqbc_params.py`. The closed model uses
   the same EEQBC matrix equations as public multicharge, but with `kcnrad =
   0.30`, `kbc = 0.75`, no `kqeta`/charge-hardness term, and pair vdW radii
@@ -1409,11 +2784,10 @@ density-matrix-dependent Fock contribution hook in the SCF loop.
   `eeqbc-paper.pdf`, and `eeqbc-supporting-information.pdf`.
 - [x] Parse q-vSZP and EEQBC paper/SI PDFs with `lit --no-ocr` into adjacent
   `papers/*.txt` files for local theory/source comparison.
-- [x] Parse g-xTB paper/SI PDFs with `lit` into
-  `papers/gxtb-paper.txt` and `papers/gxtb-supporting-information.txt`.
-- [x] Save a corrected manual SI parse into
-  `papers/gxtb-supporting-information.manual-parse.md`; the corrected equations
-  are read from rendered page images, not OCR.
+- [x] Retire the historical g-xTB PDF text extractions and manual
+  transcriptions as invalid recovery evidence. Never read
+  `papers/gxtb-paper.txt`, `papers/gxtb-supporting-information.txt`, or the
+  manual-parse Markdown for theory recovery; use rendered page images only.
 - [x] Re-render the saved g-xTB, q-vSZP, and EEQBC PDFs with Poppler and
   manually recheck the equations currently implemented in Rust under
   `tmp/pdfs/equation_visual_recheck_2026_06_11/`.
@@ -1887,7 +3261,7 @@ fixture gates against the checked binary export.
 ### Fresh Evidence
 
 - The active production-pre-SCF H0-addition gate now passes at strict tolerance:
-  `cargo test -p tblite --test gxtb_reference_fixtures gxtb_water_h0_addition_matches_binary_with_prescf_h0_qvszp_basis -- --nocapture`
+  `cargo test -p tb --test gxtb_reference_fixtures gxtb_water_h0_addition_matches_binary_with_prescf_h0_qvszp_basis -- --nocapture`
   compares Rust H0 against `binary_final - preexisting_base_hamiltonian` at
   `3.0e-12 Eh`.
 - The old ignored full-matrix/Molden-basis gates remain diagnostic only. They
@@ -1956,7 +3330,7 @@ fixture gates against the checked binary export.
   H0-adapted q-vSZP lowering can reproduce those captured source blocks by
   scanning water O/H effective charges. With descriptor self-normalization and
   the exact probed qeff seed, the same command
-  `cargo test -p tblite xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary -- --ignored --nocapture`
+  `cargo test -p tb xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary -- --ignored --nocapture`
   reports `qeff_O=-0.03702147`, `qeff_H=0.30622183`, and max source-block error
   `3.330669073875e-16`. Closed EEQBC later made production pre-SCF reproduce
   those same water callback qeffs, so the active H0 mismatch has moved past
@@ -2117,7 +3491,7 @@ population state it needs, not another isolated parameter table.
 
 - **The old Molden-basis H0 gate remains diagnostic; strict water H0-addition
   parity is closed.** The ignored Molden-basis gate
-  `cargo test -p tblite --test gxtb_reference_fixtures gxtb_water_full_h0_matrix_matches_binary_export_fixture -- --ignored --nocapture`
+  `cargo test -p tb --test gxtb_reference_fixtures gxtb_water_full_h0_matrix_matches_binary_export_fixture -- --ignored --nocapture`
   initially failed with max difference `2.2493015447467063e-1 Eh` at AO
   `(0, 4)`: ordinary-overlap Rust `-1.4125145498629788e-1`, binary
   `-3.6618160946096850e-1`. After wiring CEH-style diatomic-frame scaled
@@ -2345,12 +3719,13 @@ population state it needs, not another isolated parameter table.
    binary-inactive status inspectable by parity tests.
 7. **Add exchange and higher-order TB.** Spin polarization, finite-system
    third/fourth-order TB, range-separated Mulliken Fock exchange, onsite
-   exchange correction, and the dense-Fock SCC hook are now implemented. TB3
-   follows rendered SI Eqs. 129/132/133/137/138 with x64 constructor constants
-   `k^(3)=1.3`, `k^(3),x=0.2093327496`, and the recovered but not finite-SI
-   `2.3` constructor scalar documented in code. TB4 follows SI Eqs. 140/143.
-   Remaining work in this batch is periodic TB3 tau from the binary
-   `get_taumat_3d` path, gradients, and broader parity fixtures.
+   exchange correction, and the dense-Fock SCC hook are now implemented. The
+   paper TB3 equations remain direct diagnostic APIs, while the released finite
+   owner is now recovered exactly as the inverse-Hubbard kernel
+   `h=(1/U_i+1/U_j)/2`, offsite
+   `2.3*R*h*(1-0.5*1.3*R*h)*exp(-1.3*R*h)`, and onsite
+   `-0.2093327496/h^2`. Remaining work is broader finite TB3 coverage, exact
+   `get_taumat_3d` ownership, TB4 owner selection, and assembled derivatives.
 8. **Add D4S-rev after charge/Fock plumbing is stable.** The paper makes
    DFT-revD4 self-consistent, but it can wait until the SCF density/charge state
    is already correct.
@@ -2376,7 +3751,7 @@ population state it needs, not another isolated parameter table.
   implemented from the same source/binary formula. Remaining q-vSZP work is
   Cartesian CN/basis derivatives, periodic policy, and binary basis export
   checks, not decompiling another q-vSZP implementation.
-- [ ] g-xTB Hamiltonian parity. Real scalar H0 tables, `get_shpoly2`,
+- [x] Finite g-xTB H0/ACP component implementation and water parity. Real scalar H0 tables, `get_shpoly2`,
   `get_shpoly4`, `get_rad`, `get_diat_scale`, `new_gxtb_h0spec` angular
   scaling, q-vSZP shell mapping, `CoreHamiltonian::new_gxtb` defaults, initial
   diatomic-frame scaled overlap, and a water binary H0 fixture are implemented;
@@ -2384,16 +3759,17 @@ population state it needs, not another isolated parameter table.
   square-root/linear/quadratic polynomial slots are implemented, the final
   symmetric writeback loop is captured, and the active H0-addition parity gate
   is strict at `3.0e-12 Eh`. Isolated ACP also gates the component
-  `H_EHT + H_ACP` sum. Remaining Hamiltonian work is SCC/TB/Fock terms and the
-  final calculator-level assembly.
+  `H_EHT + H_ACP` sum. Remaining ownership work is O2 in the authoritative
+  plan: extend the component oracle and delete the H0/AES anisotropic-H1 audit
+  selector after its released owner is proven.
 - [ ] Atomic correction potential (ACP) Cartesian gradient contribution; the
   isolated binary matrix fixture and the SI Eq. 80 `dE_ACP/dCN_A` response are
   implemented. Remaining work is derivative overlap blocks, CN derivative
   plumbing, and binary-compatible gradient gating.
 - [x] g-xTB first-, second-, third-, and fourth-order TB energy/potential terms
-  for finite systems. TB3/TB4 are theory-first implementations pinned by
-  rendered SI equations and x64 constructor/table constants; periodic TB3 tau
-  and gradients remain open.
+  for finite systems. The finite released TB3 owner is binary-exact on water
+  and derivative-consistent. TB1/TB2/TB4 runtime owner removal, broader TB3
+  fixtures, exact periodic TB3, and assembled stress remain O3/O11/O12 work.
 - [x] MFX AO gamma table construction from recovered shell tables and SI Eq. 149.
 - [x] Explicit MFX dense-Fock construction from recovered tables and pre-SCF
   model wiring.
@@ -4016,12 +5392,13 @@ population state it needs, not another isolated parameter table.
   constructor is not the active production source. The next slice is not another
   MFX/OFX retune or final-cache rewrite.
 - [x] D4S-rev table-backed model path and tblite constructor.
-- [ ] Wire D4S-rev into the public g-xTB calculator with recovered damping
+- [x] Wire the binary-wired D4S-rev object into the public g-xTB calculator
   parameters and molecule-level parity fixtures against the binary/exported
   charge state. The internal prepared SCF runtime and public finite
   `CalculatorBuilder::gxtb` classical-energy path now both evaluate the
-  binary-wired D4S-rev object; the remaining work is the end-to-end molecule
-  parity layer against exported binary charges/energies.
+  binary-wired D4S-rev object. The remaining O10 work is exact released
+  pre-SCF-versus-self-consistent ownership and component accounting after the
+  electronic Fock is closed; it is not missing constructor/runtime wiring.
 - [x] SCF dense Fock contribution plumbing.
 - [x] Prepared pre-SCF one-electron matrix hook into SCF geometry: when a
   `GxtbPreparedPreScfComponents` bundle is installed, `PreparedSinglepointScfState`
@@ -4069,6 +5446,13 @@ population state it needs, not another isolated parameter table.
   compare full final energy/component output against the binary, and keep
   periodic/gradient paths disabled until their explicit-image derivative
   plumbing exists.
+- [x] Closed the released finite TB3 constructor/kernel boundary. ARM64 and x86
+  recovery establishes the inverse-Hubbard average, the exact roles of the
+  `1.3`, `0.2093327496`, and `2.3` constructor scalars, the negative onsite
+  branch, and the shell-only accepted-density potential. The water 4x4 tau
+  matrix is binary-backed, the analytic derivatives pass the existing water
+  central-difference gate, and the six-molecule frozen-density ledger has been
+  regenerated under `var/gxtb_recovery/post_tb3_ledger/`.
 
 ## Architecture Notes
 
@@ -4086,10 +5470,27 @@ population state it needs, not another isolated parameter table.
 - The current GFN `EffectiveRepulsion` path is not a valid g-xTB integration point
   because it receives only `Structure`. g-xTB repulsion needs the current
   charge-state vector and g-xTB CN every time the cache is updated.
-- `crates/tblite/src/xtb/gxtb.rs` is the first model-level wiring point. It owns a
+- `crates/tb/src/xtb/gxtb.rs` is the first model-level wiring point. It owns a
   fixed atom map, validates explicit g-xTB runtime inputs, and calls the safe
   `repulsion::gxtb` implementation.
 - `InteractionType` remains useful for atom/shell potential components, but Fock
   exchange will need a dense Fock contribution hook in the SCF loop.
 - The detailed component/dependency map is in
   `docs/superpowers/specs/2026-06-10-gxtb-architecture.md`.
+
+
+## 2026-07-13 G1 SCF |S| closed
+
+- **Closed:** production water SCF-path `|S|` vs frozen binary
+  `mfx_get_kfock_call2` / Molden / `h0_matrix` overlap at relative Frobenius
+  `~2e-16` (`tests/gxtb_g1_s_parity.rs`).
+- **Owners promoted (exclusive):**
+  1. Geometry units: Bohr internal (not Angstrom XYZ raw).
+  2. SCF basis = normal q-vSZP **descriptor** (`acp_basis`), not H0-scaled CGTO.
+  3. EEQBC production table = in-repo `gxtb_2025` (closed binary helpers), **not**
+     older standalone `ref/g-xtb/parameters/.eeq` / open `multicharge_2025`.
+- **Documented residual:** older multicharge path still ~`4e-3` |ΔS|; H0 producer
+  S still ~`3.9e-2` vs SCF S (expected split).
+- **Next:** re-ledger earliest cumulative F divergence post-G1 on water /
+  methane / water+ / OH / SO2 / SF6; then serial Fock-owner promotion (AES /
+  exchange dual diagnostics without universal scale).

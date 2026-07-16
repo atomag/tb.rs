@@ -1,7 +1,11 @@
 // Headless Ghidra script for focused g-xTB binary recovery.
 //
 // Example for the ref/g-xtb df43e00 Linux x86-64 binary after import/analyze:
-//   docker run --rm --platform linux/amd64 \
+//   docker run --rm --platform linux/amd64 --privileged \
+//     --cap-add=SYS_PTRACE \
+//     --security-opt seccomp=unconfined \
+//     --security-opt apparmor=unconfined \
+//     --security-opt label=disable \
 //     -v "$PWD:/repo" -w /repo ctb-static-analysis:latest \
 //     analyzeHeadless \
 //       /repo/target/gxtb-df43e00/analysis/ghidra/project gxtb_df43e00 \
@@ -39,7 +43,11 @@ public class ExportGxtbNamedFunctions extends GhidraScript {
         "setfock_mat_",
         "setfock_mat4_",
         "setfock_indo_",
-        "eeq_bc_"
+        "eeq_bc_",
+        "tblite_exchange_fock_mp_get_kgrad_",
+        "tblite_exchange_fock_mp_get_kgrad_.a",
+        "tblite_exchange_fock_mp_get_kgrad_.V",
+        "tblite_exchange_fock_mp_get_kgrad_.A"
     };
 
     @Override

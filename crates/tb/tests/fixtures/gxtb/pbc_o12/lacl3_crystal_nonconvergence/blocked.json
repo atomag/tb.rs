@@ -1,0 +1,23 @@
+{
+  "schema": "gxtb-o12-periodic-blocked-case-v1",
+  "case": "lacl3_crystal",
+  "input": {
+    "path": "tests/parity_systems/LaCl3_crystal.poscar",
+    "sha256": "b1f9ddeefbbe73f1ddb8afdb0d14ebb6bd81198979fd13ddd9cc08e30a4dcc9f",
+    "charge": 0,
+    "unpaired_electrons": 0,
+    "released_cli_arguments": []
+  },
+  "status": "released_x86_scf_nonconverged_250_cycles",
+  "terminal_cycle": 250,
+  "normal_oracle_forbidden": true,
+  "reason": "tblite_calculator_singlepoint: SCF not converged in 250 cycles",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "gdb_script_sha256": "93f00ee24c6c7af77f4c31fcf1a2da173f42f32cccc7f765fca4118b3f7b38f0",
+  "raw_evidence_sha256": {
+    "run.stdout": "5ab66e704456bc9e1229824a4fb1094144743575908a0fd423752477fd0030ce",
+    "run.stderr": "c76bb7fc460719f727d387e95026f33a60d250f4ae2271ac1898397492922f48",
+    "gdb.stdout": "079eaef584617461bcc28772f9b7b1448e76bb1c52fa68c015bd2700e7d07499",
+    "final_state.json": "7a15743176ec5aea30abe98f2b97dc51ad0770bf5cf674d5e79e4b8b55fd8c3d"
+  }
+}

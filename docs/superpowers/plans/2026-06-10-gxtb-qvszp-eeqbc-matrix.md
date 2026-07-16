@@ -13,27 +13,27 @@
 ### Task 1: q-vSZP BasisSet Lowering
 
 **Files:**
-- Modify: `crates/tblite/src/basis/type.rs`
-- Modify: `crates/tblite/src/xtb/qvszp.rs`
-- Test: `crates/tblite/tests/gxtb_qvszp.rs`
+- Modify: `crates/tb/src/basis/type.rs`
+- Modify: `crates/tb/src/xtb/qvszp.rs`
+- Test: `crates/tb/tests/gxtb_qvszp.rs`
 
 - [x] Write a failing test that builds a water q-vSZP `BasisSet` from real `basisq_gxtb` data and per-atom qeff values.
-- [x] Run `cargo test -p tblite --test gxtb_qvszp` and verify the missing API failure.
+- [x] Run `cargo test -p tb --test gxtb_qvszp` and verify the missing API failure.
 - [x] Add `BasisSet::from_atom_cgtos` for atom-specific CGTO shells.
 - [x] Add `QvszpBasisTable::gxtb_basis_set`.
-- [x] Rerun `cargo test -p tblite --test gxtb_qvszp`.
+- [x] Rerun `cargo test -p tb --test gxtb_qvszp`.
 
 ### Task 2: EEQBC Matrix/Vector Assembly
 
 **Files:**
-- Modify: `crates/tblite/src/multicharge/eeqbc2025.rs`
-- Test: `crates/tblite/tests/eeqbc2025_boundary.rs`
+- Modify: `crates/tb/src/multicharge/eeqbc2025.rs`
+- Test: `crates/tb/tests/eeqbc2025_boundary.rs`
 
 - [x] Write failing tests for paper-backed constrained matrix assembly: symmetric Coulomb-like `A`, bond-capacity-like `C`, and `xvec` RHS with total charge conservation.
-- [x] Run `cargo test -p tblite --test eeqbc2025_boundary` and verify the missing API failure.
+- [x] Run `cargo test -p tb --test eeqbc2025_boundary` and verify the missing API failure.
 - [x] Add explicit parameter structs for electronegativity, hardness, Gaussian width, vdW scale, and bond-capacity decay.
 - [x] Fill `cache.amat`, `cache.cmat`, and `cache.xvec` in `assemble` from positions/translations/CN/local charges.
-- [x] Rerun `cargo test -p tblite --test eeqbc2025_boundary`.
+- [x] Rerun `cargo test -p tb --test eeqbc2025_boundary`.
 
 ### Task 3: Verification and Tracker
 

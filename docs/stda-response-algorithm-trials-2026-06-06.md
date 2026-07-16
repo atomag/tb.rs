@@ -146,7 +146,7 @@ Blocked `STRMM_UN` source-panel trials:
   and benchmark columns were removed after the timing below showed no useful
   production path.
 - Correctness matched the scalar/naive product with `max_abs_diff=0`.
-- Timing from `cargo test -p tblite bench_strmm_un_panel_scalar_vs_blocked --release -- --ignored --nocapture`:
+- Timing from `cargo test -p tb bench_strmm_un_panel_scalar_vs_blocked --release -- --ignored --nocapture`:
 
 | rows | cols | Scalar ms | No-pack MR8/NR4/KC16 ms | Packed-source MR4/NR4/KC16 ms | Packed-source MR8/NR4/KC16 ms |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -252,30 +252,30 @@ Direct block-Schur solve:
 
 ## Verification
 
-- `cargo test -p tblite --test stda_excitations --release -- --nocapture`
+- `cargo test -p tb --test stda_excitations --release -- --nocapture`
   passed: 23 passed.
-- `cargo test -p tblite sytri2x_u01_direct_panel_matches_copied_panel_phase --release -- --nocapture`
+- `cargo test -p tb sytri2x_u01_direct_panel_matches_copied_panel_phase --release -- --nocapture`
   passed.
-- `cargo test -p tblite upper --release -- --nocapture` passed: 13 passed,
+- `cargo test -p tb upper --release -- --nocapture` passed: 13 passed,
   1 ignored.
-- `cargo test -p tblite bench_strmm_un_panel_scalar_vs_blocked --release -- --ignored --nocapture`
+- `cargo test -p tb bench_strmm_un_panel_scalar_vs_blocked --release -- --ignored --nocapture`
   passed and produced the final MR4-only timing table above.
-- `cargo test -p tblite bench_full_upper_factorization_variants --release -- --ignored --nocapture`
+- `cargo test -p tb bench_full_upper_factorization_variants --release -- --ignored --nocapture`
   passed and produced the final `SYTRI2X` recheck above.
-- `cargo test -p tblite saxpy_prefix_updates_contiguous_column_slice --release`
+- `cargo test -p tb saxpy_prefix_updates_contiguous_column_slice --release`
   passed.
-- `cargo test -p tblite full_upper --release` passed: 3 passed.
-- `cargo test -p tblite full_upper --release -- --nocapture` passed after the
+- `cargo test -p tb full_upper --release` passed: 3 passed.
+- `cargo test -p tb full_upper --release -- --nocapture` passed after the
   blocked panel and `SYTRI2X` implementation: 6 passed.
-- `cargo test -p tblite sytri2x_full_upper_inverse_matches_unblocked --release -- --nocapture`
+- `cargo test -p tb sytri2x_full_upper_inverse_matches_unblocked --release -- --nocapture`
   passed.
-- `cargo test -p tblite strtri_unit_upper_blocked_matches_unblocked --release -- --nocapture`
+- `cargo test -p tb strtri_unit_upper_blocked_matches_unblocked --release -- --nocapture`
   passed.
-- `cargo test -p tblite sgemm_tn_upper_matches_naive_panel_product --release -- --nocapture`
+- `cargo test -p tb sgemm_tn_upper_matches_naive_panel_product --release -- --nocapture`
   passed.
-- `cargo test -p tblite strmm_ut_panel_matches_naive_product --release -- --nocapture`
+- `cargo test -p tb strmm_ut_panel_matches_naive_product --release -- --nocapture`
   passed.
-- `cargo test -p tblite bench_full_upper_factorization_variants --release -- --ignored --nocapture`
+- `cargo test -p tb bench_full_upper_factorization_variants --release -- --ignored --nocapture`
   passed and produced the blocked-factorization and `SYTRI2X` timing tables
   above.
 - `diff -u /tmp/ctb_caffeine_baseline.out /tmp/ctb_caffeine_saxpy.out` was

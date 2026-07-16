@@ -26,7 +26,7 @@
 - [x] Add trust-radius augmented-Hessian Davidson micro-solver with `MaxRed`, `NStart`, `TolFacMicro`, `MinTolMicro`, `tradius`, `AlphaMin`, and `AlphaMax`.
 - [x] Add TRAH orbital update and convergence handling with explicit action/no-action decisions in the SCF driver.
 - [x] Integrate with existing Fock-DIIS and charge-mixer state without changing default production behavior unless explicitly enabled.
-- [x] Validate unit tests, `cargo test -p tblite --lib`, and hard-case Fe3O4 / Na-Co-O PBC runs.
+- [x] Validate unit tests, `cargo test -p tb --lib`, and hard-case Fe3O4 / Na-Co-O PBC runs.
 - [x] Review implementation against ORCA manual in at least two passes and document remaining differences.
 
 ## ORCA Manual Anchors

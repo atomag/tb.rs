@@ -21,7 +21,7 @@ CLI_DIR = ROOT_DIR / "ref" / "tblite" / "test" / "cli"
 FORTRAN_SOURCE_DIR = ROOT_DIR / "ref" / "tblite"
 DEFAULT_FORTRAN_BUILD_DIR = FORTRAN_SOURCE_DIR / "build"
 FORTRAN_BIN = DEFAULT_FORTRAN_BUILD_DIR / "app" / "tblite"
-RUST_BIN = ROOT_DIR / "target" / "release" / "parity_properties"
+RUST_BIN = ROOT_DIR / "target" / "release" / "examples" / "parity_properties"
 TIME_BIN = Path("/usr/bin/time")
 REPORT_DIR = ROOT_DIR / "reports"
 DEFAULT_JSON = REPORT_DIR / "tblite_fixture_parity.json"
@@ -175,7 +175,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--skip-rust-build",
         action="store_true",
-        help="Use existing target/release/parity_properties.",
+        help="Use existing target/release/examples/parity_properties.",
     )
     parser.add_argument(
         "--fortran-build-dir",
@@ -221,11 +221,11 @@ def ensure_rust_binary(skip_build: bool) -> None:
             "build",
             "-q",
             "-p",
-            "tb",
+            "tb-cli",
             "--release",
             "--features",
             "parity-tools",
-            "--bin",
+            "--example",
             "parity_properties",
         ],
         cwd=ROOT_DIR,

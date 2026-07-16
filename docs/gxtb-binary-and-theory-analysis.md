@@ -6,6 +6,94 @@ This note records the current g-xTB evidence from the public preprint, supportin
 information, and the `ref/xtb-gxtb` binary package. It is intended as the starting
 point for a pure Rust implementation in this repository.
 
+## Non-negotiable evidence and container policy
+
+- Read the g-xTB paper and SI only from the rendered page PNGs under
+  `tmp/pdfs/`. Do not parse the PDFs and do not consult OCR, extracted text, or
+  manually transcribed equation files: known transcription errors are fatal to
+  recovery work. Rendered images are the only paper/SI oracle.
+- Use the symbol-rich x86-64 release as the primary binary recovery oracle.
+  Triage symbols and xrefs with Rizin, use native-amd64 headless Ghidra for
+  whole-program ownership and focused decompilation, and use GDB/QEMU for live
+  call and descriptor confirmation.
+- Docker is only the amd64 emulation/reverse-engineering host. Every newly
+  created recovery container must use all of the following flags; no reduced
+  capability recipe is valid:
+
+  ```sh
+  --platform linux/amd64 \
+  --privileged \
+  --cap-add=SYS_PTRACE \
+  --security-opt seccomp=unconfined \
+  --security-opt apparmor=unconfined \
+  --security-opt label=disable
+  ```
+
+  Before accepting a capture, verify the live container reports privileged
+  mode, `CAP_SYS_PTRACE`, and unconfined seccomp/AppArmor. Do not treat Docker
+  as a code-separation boundary; the repository remains mounted from the host.
+
+### Canonical x86 recovery workflow
+
+Start or recreate every x86 recovery container from this exact security
+baseline. The image name may change, but the capability and security flags may
+not be omitted:
+
+```sh
+docker run --rm -it --platform linux/amd64 \
+  --privileged \
+  --cap-add=SYS_PTRACE \
+  --security-opt seccomp=unconfined \
+  --security-opt apparmor=unconfined \
+  --security-opt label=disable \
+  -v "$PWD:/work" -w /work IMAGE
+```
+
+Verify the effective configuration before trusting any live trace:
+
+```sh
+docker inspect CONTAINER --format \
+  'privileged={{.HostConfig.Privileged}} caps={{json .HostConfig.CapAdd}} security={{json .HostConfig.SecurityOpt}}'
+```
+
+The accepted output must contain `privileged=true`, `CAP_SYS_PTRACE`,
+`seccomp=unconfined`, `apparmor=unconfined`, and `label=disable`.
+
+Use the tools in this order:
+
+1. **Rizin for cheap whole-binary triage.** Run `aaa` once, resolve the exact
+   symbol, then record `afi`, callers (`axt`), callees (`axf`), and focused
+   disassembly (`pdf`/`pd`) before requesting decompilation. Prefer the x86
+   release even when an ARM fixture exists because its ELF symbols and Fortran
+   variants preserve substantially more ownership information.
+2. **Native-amd64 Ghidra for ownership and implementations.** Import and fully
+   analyze the x86 binary once into a persistent project. Reuse that saved
+   project with `-process ... -noanalysis`; run `ExportOwnershipGraph.java` for
+   the call graph and `ExportRequestedFunctions.java` for only the concrete
+   `.A`/`.V` implementation variants. Do not repeatedly analyze the static
+   executable or ask the decompiler for the entire 62 KiB singlepoint body.
+3. **QEMU plus GDB for live causality.** Start the x86 executable with
+   `qemu-x86_64 -g PORT`, attach `gdb-multiarch` with
+   `target remote :PORT`, and use symbol breakpoints/counters to prove which
+   recovered functions execute on the released route and in what order. A
+   symbol or xref alone is not runtime ownership evidence.
+4. **Cross-check all three evidence classes.** Treat a contract as recovered
+   only when rendered theory, static ownership/decompilation, and a focused
+   numerical or live-causality test agree. Raw breakpoint hit count is not an
+   exactly-once ledger when a wrapper internally invokes the same worker.
+5. **Five-failure method cutoff.** After five materially similar failed
+   recovery attempts, stop that method before making another change. Record
+   the invariant residual and what the attempts disproved, then switch evidence
+   class or move outward to the owning call boundary. A sixth coefficient,
+   sign, ordering, or candidate-formula variation is not an admissible next
+   step. For O12 AES this rule retired local stress-formula patching and moved
+   recovery to the x86 helper ABI plus the existing Rust periodic-multipole
+   owner.
+
+Current verified container tool versions are Rizin 0.9.1, GDB 15.1,
+QEMU x86-64 8.2.2, and Ghidra 12.1.2. Install or update them inside the recovery
+image; Docker is not used as a source-code separation mechanism.
+
 ## Inputs
 
 Downloaded PDFs:
@@ -21,12 +109,10 @@ landing page:
 - https://www.cambridge.org/engage/api-gateway/coe/assets/orp/resource/item/685434533ba0887c335fc974/original/g-x-tb-a-general-purpose-extended-tight-binding-electronic-structure-method-for-the-elements-h-to-lr-z-1-103.pdf
 - https://www.cambridge.org/engage/api-gateway/coe/assets/orp/resource/item/68555709c1cb1ecda0061157/original/supporting-information.pdf
 
-Extraction commands used:
-
-```sh
-lit parse papers/gxtb-paper.pdf --format text -o papers/gxtb-paper.txt
-lit parse papers/gxtb-supporting-information.pdf --format text -o papers/gxtb-supporting-information.txt
-```
+Earlier work produced text extractions of these PDFs. Those files and the
+commands that produced them are retired evidence and must not be used for
+g-xTB theory recovery. All current equation reading is visual from rendered
+page images.
 
 Binary package inspected:
 
@@ -132,11 +218,15 @@ Known useful entry points in the older binary:
 The old executable runs the checked water fixture with:
 
 ```sh
-docker run --rm --platform linux/amd64 \
+docker run --rm --platform linux/amd64 --privileged \
+  --cap-add=SYS_PTRACE \
+  --security-opt seccomp=unconfined \
+  --security-opt apparmor=unconfined \
+  --security-opt label=disable \
   -v "$PWD:/repo" -w /repo ctb-static-analysis:latest \
   bash -lc 'GXTBHOME=/repo/target/gxtb-df43e00/parameters OMP_NUM_THREADS=1 \
     ./target/gxtb-df43e00/binary/gxtb \
-    -c crates/tblite/tests/fixtures/gxtb/water/water.xyz'
+    -c crates/tb/tests/fixtures/gxtb/water/water.xyz'
 ```
 
 It reports EEQ charges `[-0.2902, 0.1451, 0.1451]`, `ncao = 6`, `nsao = 6`,
@@ -154,7 +244,11 @@ After the full import succeeds, run the focused export with `-noanalysis` to
 avoid redoing the whole static-binary analyzer pass:
 
 ```sh
-docker run --rm --platform linux/amd64 \
+docker run --rm --platform linux/amd64 --privileged \
+  --cap-add=SYS_PTRACE \
+  --security-opt seccomp=unconfined \
+  --security-opt apparmor=unconfined \
+  --security-opt label=disable \
   -v "$PWD:/repo" -w /repo ctb-static-analysis:latest \
   analyzeHeadless \
     /repo/target/gxtb-df43e00/analysis/ghidra/project gxtb_df43e00 \
@@ -380,11 +474,11 @@ A checked fixture generator now captures binary reference data:
 
 ```sh
 scripts/generate_gxtb_reference_fixtures.py
-cargo test -p tblite --test gxtb_reference_fixtures
+cargo test -p tb --test gxtb_reference_fixtures
 ```
 
 The current water cache is stored under
-`crates/tblite/tests/fixtures/gxtb/water/` and includes:
+`crates/tb/tests/fixtures/gxtb/water/` and includes:
 
 - `fixture.json`: parsed scalars, command lines, return codes, artifact sizes,
   and SHA-256 digests
@@ -818,7 +912,7 @@ constructor slot layout is no longer the blocker; the next binary slice should
 isolate the shell-pair scalar and `S^sc` block for this AO pair.
 
 June 11, 2026 scalar diagnostic update:
-`cargo test -p tblite --test gxtb_reference_fixtures diagnose_gxtb_water_h0_matrix_ratios -- --ignored --nocapture`
+`cargo test -p tb --test gxtb_reference_fixtures diagnose_gxtb_water_h0_matrix_ratios -- --ignored --nocapture`
 prints the shell-pair decomposition and AO-level `H/S` ratios for the same water
 fixture. The current Rust values are exactly explained by
 `0.5 * (eps_i + eps_j) * hscale * pi_i * pi_j * ksig` for the non-zero water
@@ -837,7 +931,7 @@ adaptation, H0-adapted q-vSZP source state, polynomial factors, and any
 same-center/offsite branch state not yet represented in Rust.
 
 The same evidence is now captured as a focused ignored parity gate:
-`cargo test -p tblite --test gxtb_reference_fixtures gxtb_water_h0_shell_pair_ratios_match_binary_fixture -- --ignored --nocapture`.
+`cargo test -p tb --test gxtb_reference_fixtures gxtb_water_h0_shell_pair_ratios_match_binary_fixture -- --ignored --nocapture`.
 It intentionally fails until H0 scalar parity is closed, with frozen bucket
 errors O(s)-H(s) `-1.9301134843037e-3`, O(p)-H(s)
 `-9.1237375125689e-2`, and H-H `+8.7010782306760e-2`.
@@ -1019,7 +1113,7 @@ charge-model/router state that supplies the charge scalar differing from the
 current Rust EEQBC solve.
 
 June 11, 2026 H0-adapted q-vSZP source-block reducer update:
-`cargo test -p tblite xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary -- --ignored --nocapture`
+`cargo test -p tb xtb::h0::tests::diagnose_gxtb_h0_qvszp_source_blocks_against_binary -- --ignored --nocapture`
 now scans water O/H effective charges through the production H0-adapted q-vSZP
 lowering and compares the resulting post-`diat_trafo` source blocks with the
 LLDB writeback targets. Before descriptor self-normalization was moved into the
@@ -1082,22 +1176,22 @@ translation output.
 There is no `tb.rs` file in this repository. The relevant Rust implementation
 surface is currently:
 
-- `crates/tblite/src/xtb/calculator.rs`
-- `crates/tblite/src/xtb/h0.rs`
-- `crates/tblite/src/xtb/spec.rs`
-- `crates/tblite/src/xtb/gfn2.rs`
-- `crates/tblite/src/scf/fock.rs`
-- `crates/tblite/src/scf/driver.rs`
-- `crates/tblite/src/coulomb/*`
-- `crates/tblite/src/repulsion/*`
-- `crates/tblite/src/disp/*`
-- `crates/tblite/src/ceh/*`
+- `crates/tb/src/xtb/calculator.rs`
+- `crates/tb/src/xtb/h0.rs`
+- `crates/tb/src/xtb/spec.rs`
+- `crates/tb/src/xtb/gfn2.rs`
+- `crates/tb/src/scf/fock.rs`
+- `crates/tb/src/scf/driver.rs`
+- `crates/tb/src/coulomb/*`
+- `crates/tb/src/repulsion/*`
+- `crates/tb/src/disp/*`
+- `crates/tb/src/ceh/*`
 
 The current `XtbCalculator` has fields for `basis`, `h0`, `coulomb`,
 `repulsion`, `dispersion`, optional `halogen`, `interactions`, and optional spin
 polarization. `CalculatorBuilder` exposes `gfn2`, `gfn1`, `ipea1`, and `ceh`.
 
-The current Fock builder in `crates/tblite/src/scf/fock.rs` starts from the
+The current Fock builder in `crates/tb/src/scf/fock.rs` starts from the
 preassembled H0 matrix and then applies SCC potential channels through overlap,
 dipole, and quadrupole integral kernels. That is structurally sufficient for
 GFN-like charge-potential terms, but it has no hook for a dense density-matrix
@@ -1112,10 +1206,10 @@ should not be considered g-xTB gradient coverage.
 
 The CEH module already contains useful pieces for q-vSZP-like work:
 
-- `crates/tblite/src/ceh/basis.rs`
-- `crates/tblite/src/ceh/diat_trafo.rs`
-- `crates/tblite/src/ceh/hamiltonian.rs`
-- `crates/tblite/src/ceh/parameters.rs`
+- `crates/tb/src/ceh/basis.rs`
+- `crates/tb/src/ceh/diat_trafo.rs`
+- `crates/tb/src/ceh/hamiltonian.rs`
+- `crates/tb/src/ceh/parameters.rs`
 
 Those should be mined before adding new math for diatomic-frame transformations.
 
@@ -1123,12 +1217,12 @@ Those should be mined before adding new math for diatomic-frame transformations.
 
 The first exact g-xTB helpers have been added:
 
-- `crates/tblite/src/repulsion/gxtb.rs`
-- `crates/tblite/src/multicharge/eeqbc2025.rs`
-- `crates/tblite/src/multicharge/mod.rs`
-- `crates/tblite/src/repulsion/mod.rs`
-- `crates/tblite/src/xtb/gxtb.rs`
-- `crates/tblite/src/xtb/mod.rs`
+- `crates/tb/src/repulsion/gxtb.rs`
+- `crates/tb/src/multicharge/eeqbc2025.rs`
+- `crates/tb/src/multicharge/mod.rs`
+- `crates/tb/src/repulsion/mod.rs`
+- `crates/tb/src/xtb/gxtb.rs`
+- `crates/tb/src/xtb/mod.rs`
 
 Implemented functions:
 
@@ -1170,12 +1264,12 @@ gradients are still open.
 Validation run:
 
 ```sh
-cargo test -p tblite repulsion::gxtb::tests::scaled_effective_charges_match_decompiled_formula_and_zero_tail
-cargo test -p tblite repulsion::gxtb::tests::repulsion_pair_kernel_matches_decompiled_matrix_formula
-cargo test -p tblite repulsion::gxtb::tests::repulsion_cache_update_fills_symmetric_matrix
-cargo test -p tblite repulsion::gxtb::tests::repulsion_energy_and_charge_potential_match_decompiled_path
-cargo test -p tblite xtb::gxtb
-cargo test -p tblite repulsion::
+cargo test -p tb repulsion::gxtb::tests::scaled_effective_charges_match_decompiled_formula_and_zero_tail
+cargo test -p tb repulsion::gxtb::tests::repulsion_pair_kernel_matches_decompiled_matrix_formula
+cargo test -p tb repulsion::gxtb::tests::repulsion_cache_update_fills_symmetric_matrix
+cargo test -p tb repulsion::gxtb::tests::repulsion_energy_and_charge_potential_match_decompiled_path
+cargo test -p tb xtb::gxtb
+cargo test -p tb repulsion::
 ```
 
 The focused g-xTB repulsion tests and broader `repulsion::` slice passed on
@@ -1213,7 +1307,7 @@ compatible.
 
 4. **EEQBC2025 charge model**
 
-   Add a multicharge/EEQBC implementation or port it into `crates/tblite/src`.
+   Add a multicharge/EEQBC implementation or port it into `crates/tb/src`.
    g-xTB uses EEQBC charges to build the pre-SCF charge state for q-vSZP and
    later charge-dependent components, so this must be available before most
    components can be validated. The repulsion kernel itself consumes the current
@@ -1233,7 +1327,7 @@ compatible.
 
 6. **Core increment and repulsion**
 
-   Add a core increment interaction and `crates/tblite/src/repulsion/gxtb.rs`.
+   Add a core increment interaction and `crates/tb/src/repulsion/gxtb.rs`.
    Repulsion needs EEQBC charge-dependent effective nuclear charges,
    CN-dependent exponents, inverse-distance kernel terms through fourth order,
    and potential/gradient paths.
@@ -1241,7 +1335,7 @@ compatible.
 7. **ACPs**
 
    The table-driven atomic correction potential operator is implemented under
-   `crates/tblite/src/xtb/acp.rs` from SI Eqs. 75c, 78c, 79, and 80, and real
+   `crates/tb/src/xtb/acp.rs` from SI Eqs. 75c, 78c, 79, and 80, and real
    `nacp`/angular/level/exponent defaults are extracted from the x64 binary.
    Remaining ACP work is calculator wiring, potential derivative, and gradients.
 
@@ -1271,7 +1365,7 @@ compatible.
 
 9. **Exchange**
 
-   Add `crates/tblite/src/exchange/fock.rs` or equivalent. Implement:
+   Add `crates/tb/src/exchange/fock.rs` or equivalent. Implement:
 
    - range-separated Mulliken-approximated exchange with the matrix formula from
      the SI

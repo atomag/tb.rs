@@ -12,33 +12,35 @@ use ndarray::{Array1, Array2};
 use serde_json::json;
 use std::ffi::OsString;
 use std::io::{BufWriter, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 use mctc::env::Real;
 use mctc::io::{
     read_structure_from_str, write_structure, CoordinateUnit, FileType, PeriodicBoundary, Structure,
 };
-use tblite::basis::BasisSet;
-use tblite::calculator::Calculator;
-use tblite::container::InteractionRole;
-use tblite::io::cube::{write_density_cube as write_density_cube_stream, CubeGrid};
-use tblite::io::numpy::{save_npz_archive, NpzArray};
-use tblite::localization::{
+use tb::calculator::Calculator;
+use tb::container::InteractionRole;
+use tb::io::cube::CubeGridSettings;
+use tb::localization::{
     parse_shell_localization_u_comment, ShellLocalizationU, ShellLocalizationUInput,
     SHELL_LOCALIZATION_U_HAMILTONIAN_KEY, SHELL_LOCALIZATION_U_STABILIZER_KEY,
 };
-use tblite::properties::{
+use tb::properties::{
     AtomicPolarizabilityMethod, ExcitationMethod, ExcitationRequest, PolarizabilityMethod,
     PolarizabilityRequest, PropertyRequest, PropertyResult,
 };
-use tblite::scf::{InitialGuess, MixerSettings, ScfEigensolver};
-use tblite::wavefunction::{save_wavefunction, Wavefunction};
-use tblite::xtb::calculator::XtbCalculator;
-use tblite::xtb::optimization::{xtb_optimize, OptimizationSettings};
-use tblite::xtb::singlepoint::{
-    xtb_singlepoint, AccuracySettings, ScfTemperatureAnneal, SinglepointResult,
-    SCF_TEMPERATURE_ANNEAL_SPEC,
+use tb::scf::{InitialGuess, MixerSettings, ScfEigensolver};
+use tb::wavefunction::Wavefunction;
+use tb::xtb::artifacts::{
+    validate_output_path_collisions, CubeArtifactKind, CubeArtifactRequest, XtbArtifactRequest,
+};
+use tb::xtb::calculator::XtbCalculator;
+use tb::xtb::execution::{ensure_shared_xtb_method, execute_xtb_singlepoint};
+use tb::xtb::optimization::{xtb_optimize, OptimizationSettings};
+use tb::xtb::singlepoint::{
+    xtb_singlepoint, AccuracySettings, ElectronicTemperature, ScfTemperatureAnneal,
+    SinglepointResult, SCF_TEMPERATURE_ANNEAL_SPEC,
 };
 
 /// tb.rs - Extended Tight-Binding Quantum Chemistry
@@ -70,6 +72,9 @@ enum Commands {
         wfn: Option<PathBuf>,
         density: Option<PathBuf>,
         cube: Option<PathBuf>,
+        molden: Option<PathBuf>,
+        spin_density_cube: Option<PathBuf>,
+        orbital_cubes: Vec<String>,
         cube_spacing: Real,
         cube_padding: Real,
         json: Option<PathBuf>,
@@ -117,6 +122,8 @@ enum Commands {
         kind: PropertyKind,
         field: Real,
         states: usize,
+        stda_param_vtb: Option<PathBuf>,
+        stda_param_xtb: Option<PathBuf>,
         output: Option<PathBuf>,
     },
 
@@ -252,6 +259,9 @@ impl Cli {
                 wfn: opt_path(matches, "wfn"),
                 density: opt_path(matches, "density"),
                 cube: opt_path(matches, "cube"),
+                molden: opt_path(matches, "molden"),
+                spin_density_cube: opt_path(matches, "spin_density_cube"),
+                orbital_cubes: string_values(matches, "orbital_cubes"),
                 cube_spacing: val_arg(matches, "cube_spacing"),
                 cube_padding: val_arg(matches, "cube_padding"),
                 #[cfg(feature = "json-output")]
@@ -298,6 +308,8 @@ impl Cli {
                 kind: PropertyKind::parse(str_arg(matches, "kind")),
                 field: val_arg(matches, "field"),
                 states: val_arg(matches, "states"),
+                stda_param_vtb: opt_path(matches, "stda_param_vtb"),
+                stda_param_xtb: opt_path(matches, "stda_param_xtb"),
                 output: opt_path(matches, "output"),
             },
             "dynamics" => Commands::Dynamics {
@@ -549,6 +561,32 @@ fn run_cmd() -> ClapCommand {
                 .value_parser(value_parser!(PathBuf)),
         )
         .arg(
+            Arg::new("molden")
+                .long("molden")
+                .help("Write atoms, spherical basis, and final molecular orbitals in Molden format")
+                .num_args(0..=1)
+                .value_name("FILE")
+                .default_missing_value("molden.input")
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("spin_density_cube")
+                .long("spin-density-cube")
+                .help("Write alpha-minus-beta spin density as a Gaussian cube file")
+                .num_args(0..=1)
+                .value_name("FILE")
+                .default_missing_value("spin-density.cube")
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("orbital_cubes")
+                .long("orbital-cube")
+                .help("Write a selected orbital cube as SPIN:SELECTOR:FILE (repeatable)")
+                .value_name("SPIN:SELECTOR:FILE")
+                .action(ArgAction::Append)
+                .value_parser(value_parser!(String)),
+        )
+        .arg(
             Arg::new("cube_spacing")
                 .long("cube-spacing")
                 .help("Cube grid spacing in Bohr")
@@ -675,6 +713,22 @@ fn property_cmd() -> ClapCommand {
                 .help("Number of excited states to request")
                 .default_value("10")
                 .value_parser(value_parser!(usize)),
+        )
+        .arg(
+            Arg::new("stda_param_vtb")
+                .long("stda-param-vtb")
+                .alias("parv")
+                .help("VTB parameter file for sTDA-xTB excitations")
+                .value_name("FILE")
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("stda_param_xtb")
+                .long("stda-param-xtb")
+                .alias("parx")
+                .help("XTB parameter file for sTDA-xTB excitations")
+                .value_name("FILE")
+                .value_parser(value_parser!(PathBuf)),
         )
         .arg(output_arg())
 }
@@ -836,6 +890,13 @@ fn opt_path(matches: &ArgMatches, name: &str) -> Option<PathBuf> {
     matches.get_one::<PathBuf>(name).cloned()
 }
 
+fn string_values(matches: &ArgMatches, name: &str) -> Vec<String> {
+    matches
+        .get_many::<String>(name)
+        .map(|values| values.cloned().collect())
+        .unwrap_or_default()
+}
+
 fn main() {
     if let Err(err) = run() {
         eprintln!("Error: {err}");
@@ -870,27 +931,55 @@ fn run() -> Result<()> {
             wfn,
             density,
             cube,
+            molden,
+            spin_density_cube,
+            orbital_cubes,
             cube_spacing,
             cube_padding,
             json,
             silent,
         } => {
+            let orbital_cubes = orbital_cubes
+                .iter()
+                .map(|spec| parse_orbital_cube_spec(spec))
+                .collect::<Result<Vec<_>>>()?;
             let restart_output = restart.as_ref().filter(|_| wfn.is_none());
             let wavefunction_output = wfn
                 .as_ref()
                 .map(|path| ("wfn", path.as_path()))
                 .or_else(|| restart_output.map(|path| ("restart", path.as_path())));
-            validate_run_output_paths(
-                wavefunction_output,
-                density.as_deref(),
-                cube.as_deref(),
-                grad.as_deref(),
-                json.as_deref(),
-            )?;
-            let cube_grid_settings = cube
-                .as_ref()
-                .map(|_| cube_grid_settings(cube_spacing, cube_padding))
-                .transpose()?;
+            let mut output_paths = Vec::new();
+            output_paths.extend(wavefunction_output);
+            output_paths.extend(density.as_deref().map(|path| ("density", path)));
+            output_paths.extend(cube.as_deref().map(|path| ("cube", path)));
+            output_paths.extend(molden.as_deref().map(|path| ("molden", path)));
+            output_paths.extend(
+                spin_density_cube
+                    .as_deref()
+                    .map(|path| ("spin-density-cube", path)),
+            );
+            output_paths.extend(
+                orbital_cubes
+                    .iter()
+                    .map(|request| ("orbital-cube", request.path.as_path())),
+            );
+            output_paths.extend(grad.as_deref().map(|path| ("grad", path)));
+            output_paths.extend(json.as_deref().map(|path| ("json", path)));
+            validate_output_path_collisions(output_paths).map_err(|err| anyhow!("{err}"))?;
+
+            let has_cube_output =
+                cube.is_some() || spin_density_cube.is_some() || !orbital_cubes.is_empty();
+            let cube_grid_settings = has_cube_output
+                .then(|| CubeGridSettings::new(cube_spacing, cube_padding))
+                .transpose()
+                .map_err(|err| anyhow!("{err}"))?
+                .unwrap_or_default();
+            let export_wavefunction = wavefunction_output.is_some()
+                || density.is_some()
+                || molden.is_some()
+                || has_cube_output;
+            let shared_features_requested =
+                export_wavefunction || etemp.is_some() || temperature_anneal.is_some();
 
             let input_structure = read_input_structure_with_comment(&input)
                 .with_context(|| format!("failed to read input geometry {}", input.display()))?;
@@ -898,70 +987,90 @@ fn run() -> Result<()> {
                 parse_poscar_shell_localization_u_input(input_structure.comment.as_deref())?;
             let mut structure = input_structure.structure;
             apply_electronic_state(&mut structure, charge, unpaired);
+            let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
+            if shared_features_requested {
+                let xtb_calculator = calculator
+                    .as_any()
+                    .downcast_ref::<XtbCalculator>()
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "wavefunction, density, Molden, and cube outputs require an xTB calculator"
+                        )
+                    })?;
+                ensure_shared_xtb_method(xtb_calculator).map_err(|err| anyhow!("{err}"))?;
+            }
             let mut settings = accuracy_settings(Accuracy::Normal);
             settings.initial_guess = Some(run_initial_guess(guess, restart.as_ref())?);
             settings.eigensolver = map_solver(solver);
             settings.mixer_damping = mix_damp;
             apply_scf_opts(&mut settings, iterations, accuracy);
             if let Some(kt) = etemp {
-                settings.electronic_temperature = kt;
+                settings.electronic_temperature =
+                    ElectronicTemperature::explicit(kt).map_err(|err| anyhow!("{err}"))?;
             }
+            let target_temperature = calculator
+                .as_any()
+                .downcast_ref::<XtbCalculator>()
+                .map(|calculator| settings.electronic_temperature.resolve(calculator))
+                .transpose()
+                .map_err(|err| anyhow!("{err}"))?
+                .unwrap_or(0.0);
             settings.temperature_anneal = ScfTemperatureAnneal::from_optional_spec(
                 temperature_anneal.as_deref(),
-                settings.electronic_temperature,
+                target_temperature,
             )
             .map_err(|err| anyhow!("{err}"))?;
             apply_mixer_opts(&mut settings, mixer, mix_mem, mix_min, mix_max);
             settings.symmetrize_blocks = scf_symmetrize_blocks;
             validate_poscar_shell_localization_u_for_singlepoint(&u_input, &settings)?;
-            let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
-            let export_wavefunction =
-                wfn.is_some() || density.is_some() || cube.is_some() || restart.is_some();
-            let export_basis = density.is_some() || cube.is_some();
             let singlepoint = run_singlepoint_detailed(
                 calculator.as_ref(),
                 &structure,
                 grad.is_some(),
                 &settings,
                 export_wavefunction,
-                export_basis,
             )?;
-            let result = singlepoint.result;
+            let SinglepointRun {
+                result,
+                wavefunction,
+                ..
+            } = singlepoint;
 
-            if let Some(path) = wfn.as_ref().or(restart_output) {
-                let wavefunction = singlepoint.wavefunction.as_ref().ok_or_else(|| {
-                    anyhow!("restart/wavefunction export requires an xTB wavefunction")
+            if export_wavefunction {
+                let xtb_calculator = calculator
+                    .as_any()
+                    .downcast_ref::<XtbCalculator>()
+                    .expect("shared xTB output method was validated before execution");
+                let wavefunction = wavefunction.as_ref().ok_or_else(|| {
+                    anyhow!("shared xTB artifact output requires a final wavefunction")
                 })?;
-                save_wavefunction(path, wavefunction, &structure).map_err(|err| {
-                    anyhow!("failed to write wavefunction {}: {err}", path.display())
-                })?;
-            }
-            if let Some(path) = density.as_ref() {
-                let basis = singlepoint
-                    .basis
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("--density export requires an xTB basis"))?;
-                let wavefunction = singlepoint
-                    .wavefunction
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("--density export requires an xTB wavefunction"))?;
-                let mode = if wavefunction_output.is_some() {
-                    DensityExportMode::MetadataOnly
-                } else {
-                    DensityExportMode::Full
-                };
-                write_density_export(path, &structure, basis, wavefunction, mode)?;
-            }
-            if let (Some(path), Some(grid_settings)) = (cube.as_ref(), cube_grid_settings) {
-                let basis = singlepoint
-                    .basis
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("--cube export requires an xTB basis"))?;
-                let wavefunction = singlepoint
-                    .wavefunction
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("--cube export requires an xTB wavefunction"))?;
-                write_density_cube(path, &structure, basis, wavefunction, grid_settings)?;
+                let mut cubes = Vec::new();
+                cubes.extend(cube.as_ref().map(|path| CubeArtifactRequest {
+                    path: path.clone(),
+                    kind: CubeArtifactKind::TotalDensity,
+                }));
+                cubes.extend(spin_density_cube.as_ref().map(|path| CubeArtifactRequest {
+                    path: path.clone(),
+                    kind: CubeArtifactKind::SpinDensity,
+                }));
+                for request in &orbital_cubes {
+                    cubes.push(CubeArtifactRequest {
+                        path: request.path.clone(),
+                        kind: CubeArtifactKind::Orbital {
+                            spin: request.spin,
+                            orbital: request.selector.resolve(wavefunction, request.spin)?,
+                        },
+                    });
+                }
+                XtbArtifactRequest {
+                    wavefunction: wavefunction_output.map(|(_, path)| path.to_path_buf()),
+                    density_archive: density.clone(),
+                    molden: molden.clone(),
+                    cubes,
+                    cube_grid: cube_grid_settings,
+                }
+                .write(xtb_calculator, &structure, wavefunction)
+                .map_err(|err| anyhow!("failed to write shared xTB artifacts: {err}"))?;
             }
 
             if let Some(path) = grad.as_ref() {
@@ -1095,6 +1204,8 @@ fn run() -> Result<()> {
             kind,
             field,
             states,
+            stda_param_vtb,
+            stda_param_xtb,
             output,
         } => {
             let input_structure = read_input_structure_with_comment(&input)
@@ -1115,9 +1226,23 @@ fn run() -> Result<()> {
                 PropertyRequest::Excitations(request)
                     if request.method == ExcitationMethod::StdaXtb =>
                 {
-                    stda::compute_spectrum(&structure, request)
+                    match custom_stda_parameters(
+                        stda_param_vtb.as_deref(),
+                        stda_param_xtb.as_deref(),
+                    )? {
+                        Some(parameters) => {
+                            stda::compute_spectrum_with_parameters(&structure, request, &parameters)
+                        }
+                        None => stda::compute_spectrum(&structure, request),
+                    }
                 }
-                request => calculator.compute_property(&structure, request),
+                request => {
+                    reject_unused_stda_parameters(
+                        stda_param_vtb.as_deref(),
+                        stda_param_xtb.as_deref(),
+                    )?;
+                    calculator.compute_property(&structure, request)
+                }
             }
             .map_err(|err| anyhow!("failed to compute property: {err}"))?;
             let text = format_property_result_text(&structure, &result)?;
@@ -1264,6 +1389,30 @@ fn property_request(kind: PropertyKind, field: Real, states: usize) -> Result<Pr
     }
 }
 
+fn custom_stda_parameters(
+    vtb_path: Option<&Path>,
+    xtb_path: Option<&Path>,
+) -> Result<Option<stda::StdaParameterSet>> {
+    match (vtb_path, xtb_path) {
+        (None, None) => Ok(None),
+        (Some(vtb_path), Some(xtb_path)) => stda::StdaParameterSet::from_files(vtb_path, xtb_path)
+            .map(Some)
+            .map_err(|err| anyhow!("failed to read sTDA parameter files: {err}")),
+        _ => Err(anyhow!(
+            "custom sTDA parameters require both --stda-param-vtb and --stda-param-xtb"
+        )),
+    }
+}
+
+fn reject_unused_stda_parameters(vtb_path: Option<&Path>, xtb_path: Option<&Path>) -> Result<()> {
+    if vtb_path.is_some() || xtb_path.is_some() {
+        return Err(anyhow!(
+            "--stda-param-vtb/--stda-param-xtb are only valid with --kind excitations"
+        ));
+    }
+    Ok(())
+}
+
 fn format_property_result_text(structure: &Structure, result: &PropertyResult) -> Result<String> {
     let mut output = String::new();
     match result {
@@ -1392,7 +1541,7 @@ fn build_calculator(
                     "CEH method does not support POSCAR shell-localization U terms"
                 ));
             }
-            let calc = tblite::ceh::CehCalculator::new(structure)
+            let calc = tb::ceh::CehCalculator::new(structure)
                 .map_err(|err| anyhow!("failed to build CEH calculator: {err}"))?;
             Ok(Box::new(calc))
         }
@@ -1443,7 +1592,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-8,
             initial_guess: None,
-            eigensolver: tblite::scf::ScfEigensolver::default(),
+            eigensolver: tb::scf::ScfEigensolver::default(),
             ..AccuracySettings::default()
         },
         Accuracy::Sloppy => AccuracySettings {
@@ -1453,7 +1602,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-8,
             initial_guess: None,
-            eigensolver: tblite::scf::ScfEigensolver::default(),
+            eigensolver: tb::scf::ScfEigensolver::default(),
             ..AccuracySettings::default()
         },
         Accuracy::Loose => AccuracySettings {
@@ -1463,7 +1612,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-10,
             initial_guess: None,
-            eigensolver: tblite::scf::ScfEigensolver::default(),
+            eigensolver: tb::scf::ScfEigensolver::default(),
             ..AccuracySettings::default()
         },
         Accuracy::Normal => AccuracySettings {
@@ -1473,7 +1622,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-10,
             initial_guess: None,
-            eigensolver: tblite::scf::ScfEigensolver::default(),
+            eigensolver: tb::scf::ScfEigensolver::default(),
             ..AccuracySettings::default()
         },
         Accuracy::Tight => AccuracySettings {
@@ -1483,7 +1632,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-12,
             initial_guess: None,
-            eigensolver: tblite::scf::ScfEigensolver::default(),
+            eigensolver: tb::scf::ScfEigensolver::default(),
             ..AccuracySettings::default()
         },
         Accuracy::Vtight => AccuracySettings {
@@ -1493,7 +1642,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-12,
             initial_guess: None,
-            eigensolver: tblite::scf::ScfEigensolver::default(),
+            eigensolver: tb::scf::ScfEigensolver::default(),
             ..AccuracySettings::default()
         },
         Accuracy::Extreme => AccuracySettings {
@@ -1503,7 +1652,7 @@ fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-12,
             initial_guess: None,
-            eigensolver: tblite::scf::ScfEigensolver::default(),
+            eigensolver: tb::scf::ScfEigensolver::default(),
             ..AccuracySettings::default()
         },
     };
@@ -1530,62 +1679,6 @@ fn run_initial_guess(guess: Guess, restart: Option<&PathBuf>) -> Result<InitialG
     } else {
         Ok(map_initial_guess(guess))
     }
-}
-
-fn validate_run_output_paths(
-    wavefunction_output: Option<(&str, &Path)>,
-    density: Option<&Path>,
-    cube: Option<&Path>,
-    grad: Option<&Path>,
-    json: Option<&Path>,
-) -> Result<()> {
-    let outputs = [
-        wavefunction_output,
-        density.map(|path| ("density", path)),
-        cube.map(|path| ("cube", path)),
-        grad.map(|path| ("grad", path)),
-        json.map(|path| ("json", path)),
-    ];
-    let mut seen: Vec<(&str, PathBuf)> = Vec::new();
-
-    for (name, path) in outputs.into_iter().flatten() {
-        let normalized = normalize_output_path(path)?;
-        if let Some((previous, _)) = seen
-            .iter()
-            .find(|(_, previous_path)| *previous_path == normalized)
-        {
-            return Err(anyhow!(
-                "output path collision: --{previous} and --{name} both write {}",
-                path.display()
-            ));
-        }
-        seen.push((name, normalized));
-    }
-
-    Ok(())
-}
-
-fn normalize_output_path(path: &Path) -> Result<PathBuf> {
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .context("failed to resolve current directory for output path validation")?
-            .join(path)
-    };
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-            Component::RootDir => normalized.push(component.as_os_str()),
-            Component::Normal(part) => normalized.push(part),
-        }
-    }
-    Ok(normalized)
 }
 
 fn map_solver(solver: Solver) -> ScfEigensolver {
@@ -1643,7 +1736,6 @@ fn apply_mixer_opts(
 struct SinglepointRun {
     result: SinglepointResult,
     wavefunction: Option<Wavefunction>,
-    basis: Option<BasisSet>,
 }
 
 fn run_singlepoint(
@@ -1652,7 +1744,7 @@ fn run_singlepoint(
     compute_gradient: bool,
     settings: &AccuracySettings,
 ) -> Result<SinglepointResult> {
-    Ok(run_singlepoint_detailed(calc, structure, compute_gradient, settings, false, false)?.result)
+    Ok(run_singlepoint_detailed(calc, structure, compute_gradient, settings, false)?.result)
 }
 
 fn run_singlepoint_detailed(
@@ -1661,21 +1753,35 @@ fn run_singlepoint_detailed(
     compute_gradient: bool,
     settings: &AccuracySettings,
     keep_wavefunction: bool,
-    keep_basis: bool,
 ) -> Result<SinglepointRun> {
     let mut accuracy = settings.clone();
     accuracy.compute_gradient = compute_gradient;
-    let needs_xtb = keep_wavefunction || keep_basis || requires_xtb_calculator(settings);
+    let needs_xtb = keep_wavefunction || requires_xtb_calculator(settings);
 
     if let Some(xtb_calc) = calc.as_any().downcast_ref::<XtbCalculator>() {
-        let mut wfn = Wavefunction::new(&xtb_calc.basis, structure)
-            .map_err(|err| anyhow!("failed to initialize wavefunction: {err}"))?;
-        let result = xtb_singlepoint(structure, xtb_calc, &mut wfn, accuracy)
-            .map_err(|err| anyhow!("single-point calculation failed: {err}"))?;
+        let requires_shared_method = keep_wavefunction
+            || matches!(
+                settings.electronic_temperature,
+                ElectronicTemperature::Explicit(_)
+            )
+            || settings.temperature_anneal.is_some();
+        if requires_shared_method {
+            ensure_shared_xtb_method(xtb_calc).map_err(|err| anyhow!("{err}"))?;
+        }
+        let (result, wfn) = if xtb_calc.h0.is_gfn2() || xtb_calc.h0.is_gxtb() {
+            let output = execute_xtb_singlepoint(xtb_calc, structure, None, accuracy)
+                .map_err(|err| anyhow!("single-point calculation failed: {err}"))?;
+            (output.result, output.wavefunction)
+        } else {
+            let mut wfn = Wavefunction::new(&xtb_calc.basis, structure)
+                .map_err(|err| anyhow!("failed to initialize wavefunction: {err}"))?;
+            let result = xtb_singlepoint(structure, xtb_calc, &mut wfn, accuracy)
+                .map_err(|err| anyhow!("single-point calculation failed: {err}"))?;
+            (result, wfn)
+        };
         return Ok(SinglepointRun {
             result,
             wavefunction: keep_wavefunction.then_some(wfn),
-            basis: keep_basis.then(|| xtb_calc.basis.clone()),
         });
     }
 
@@ -1712,12 +1818,15 @@ fn run_singlepoint_detailed(
             solvation_energy_shift: sp_result.results.solvation_energy_shift,
         },
         wavefunction: None,
-        basis: None,
     })
 }
 
 fn requires_xtb_calculator(settings: &AccuracySettings) -> bool {
     matches!(settings.initial_guess, Some(InitialGuess::Restart { .. }))
+        || matches!(
+            settings.electronic_temperature,
+            ElectronicTemperature::Explicit(_)
+        )
         || settings.temperature_anneal.is_some()
 }
 
@@ -1810,370 +1919,113 @@ fn flatten_array2(matrix: &Array2<Real>) -> Vec<Real> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DensityExportMode {
-    Full,
-    MetadataOnly,
+enum OrbitalSelector {
+    OneBased(usize),
+    HomoOffset(usize),
+    LumoOffset(usize),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct CubeGridSettings {
-    spacing: Real,
-    padding: Real,
-}
-
-fn cube_grid_settings(spacing: Real, padding: Real) -> Result<CubeGridSettings> {
-    if !spacing.is_finite() || spacing <= 0.0 {
-        return Err(anyhow!("--cube-spacing must be a positive finite value"));
-    }
-    if !padding.is_finite() || padding < 0.0 {
-        return Err(anyhow!(
-            "--cube-padding must be a non-negative finite value"
-        ));
-    }
-    Ok(CubeGridSettings { spacing, padding })
-}
-
-fn write_density_cube(
-    path: impl AsRef<Path>,
-    structure: &Structure,
-    basis: &BasisSet,
-    wfn: &Wavefunction,
-    settings: CubeGridSettings,
-) -> Result<()> {
-    let grid = density_cube_grid(structure, settings)?;
-    let file = std::fs::File::create(path.as_ref())
-        .with_context(|| format!("failed to create cube file {}", path.as_ref().display()))?;
-    let mut writer = BufWriter::new(file);
-    write_density_cube_stream(
-        &mut writer,
-        structure,
-        basis,
-        wfn,
-        &grid,
-        "tb.rs electron density",
-        "values in electron/bohr^3; coordinates in bohr",
-    )
-    .map_err(|err| {
-        anyhow!(
-            "failed to write cube file {}: {err}",
-            path.as_ref().display()
-        )
-    })?;
-    writer
-        .flush()
-        .with_context(|| format!("failed to flush cube file {}", path.as_ref().display()))
-}
-
-fn density_cube_grid(structure: &Structure, settings: CubeGridSettings) -> Result<CubeGrid> {
-    if structure.natoms == 0 {
-        return Err(anyhow!("cannot build a cube grid for an empty structure"));
-    }
-
-    let mut min_corner = [
-        structure.positions[0].x,
-        structure.positions[0].y,
-        structure.positions[0].z,
-    ];
-    let mut max_corner = min_corner;
-    for position in &structure.positions[1..] {
-        min_corner[0] = min_corner[0].min(position.x);
-        min_corner[1] = min_corner[1].min(position.y);
-        min_corner[2] = min_corner[2].min(position.z);
-        max_corner[0] = max_corner[0].max(position.x);
-        max_corner[1] = max_corner[1].max(position.y);
-        max_corner[2] = max_corner[2].max(position.z);
-    }
-
-    let mut origin = [0.0; 3];
-    let mut dims = [0usize; 3];
-    for axis in 0..3 {
-        origin[axis] = min_corner[axis] - settings.padding;
-        let extent = max_corner[axis] - min_corner[axis] + 2.0 * settings.padding;
-        dims[axis] = (extent / settings.spacing).ceil() as usize + 1;
-    }
-
-    Ok(CubeGrid {
-        origin,
-        axes: [
-            [settings.spacing, 0.0, 0.0],
-            [0.0, settings.spacing, 0.0],
-            [0.0, 0.0, settings.spacing],
-        ],
-        dims,
-    })
-}
-
-fn write_density_export(
-    path: impl AsRef<Path>,
-    structure: &Structure,
-    basis: &BasisSet,
-    wfn: &Wavefunction,
-    mode: DensityExportMode,
-) -> Result<()> {
-    let nao = basis.nao();
-    let nsh = basis.nsh();
-    if wfn.density.is_empty() {
-        return Err(anyhow!("wavefunction has no density channels"));
-    }
-
-    let mut entries = Vec::new();
-    if mode == DensityExportMode::Full {
-        let mut density = Vec::with_capacity(nao * nao * wfn.density.len());
-        let mut total_density = Array2::<Real>::zeros((nao, nao));
-        for channel in &wfn.density {
-            if channel.dim() != (nao, nao) {
-                return Err(anyhow!(
-                    "density channel has shape {:?}, expected ({nao}, {nao})",
-                    channel.dim()
-                ));
+impl OrbitalSelector {
+    fn resolve(self, wavefunction: &Wavefunction, spin: usize) -> Result<usize> {
+        let occupations = wavefunction
+            .focc
+            .get(spin)
+            .ok_or_else(|| anyhow!("orbital selector spin channel {spin} is out of range"))?;
+        let orbitals = wavefunction
+            .coeff
+            .get(spin)
+            .or_else(|| wavefunction.coeff.first())
+            .map(|coefficients| coefficients.ncols())
+            .ok_or_else(|| anyhow!("orbital selector requires MO coefficients"))?;
+        match self {
+            Self::OneBased(index) => {
+                let index = index
+                    .checked_sub(1)
+                    .ok_or_else(|| anyhow!("orbital indices are one-based and must be positive"))?;
+                (index < orbitals).then_some(index).ok_or_else(|| {
+                    anyhow!("orbital index {} exceeds {orbitals} orbitals", index + 1)
+                })
             }
-            total_density += channel;
-            density.extend(flatten_matrix_fortran(channel));
-        }
-        entries.push(NpzArray::f64(
-            "density",
-            density,
-            vec![nao, nao, wfn.density.len()],
-        ));
-        entries.push(NpzArray::f64(
-            "total_density",
-            flatten_matrix_fortran(&total_density),
-            vec![nao, nao],
-        ));
-    }
-
-    let shell_arrays = shell_basis_arrays(structure, basis)?;
-
-    entries.extend([
-        NpzArray::f64(
-            "positions",
-            flatten_positions_fortran(structure),
-            vec![structure.natoms, 3],
-        ),
-        NpzArray::f64("lattice", flatten_lattice_fortran(structure), vec![3, 3]),
-        NpzArray::i32("periodic", vec![periodic_code(structure.periodic)], vec![1]),
-        NpzArray::i32("nat", vec![usize_to_i32("nat", structure.natoms)?], vec![1]),
-        NpzArray::i32("nao", vec![usize_to_i32("nao", nao)?], vec![1]),
-        NpzArray::i32("nsh", vec![usize_to_i32("nsh", nsh)?], vec![1]),
-        NpzArray::i32(
-            "nspin",
-            vec![usize_to_i32("nspin", wfn.density.len())?],
-            vec![1],
-        ),
-        NpzArray::i32(
-            "atomic_numbers",
-            atomic_numbers_i32(structure)?,
-            vec![structure.natoms],
-        ),
-        NpzArray::i32(
-            "ao_to_atom",
-            usize_slice_to_i32("ao_to_atom", &basis.ao2at)?,
-            vec![nao],
-        ),
-        NpzArray::i32(
-            "ao_to_shell",
-            usize_slice_to_i32("ao_to_shell", &basis.ao2sh)?,
-            vec![nao],
-        ),
-        NpzArray::i32(
-            "shell_to_atom",
-            usize_slice_to_i32("shell_to_atom", &basis.sh2at)?,
-            vec![nsh],
-        ),
-        NpzArray::i32("shell_l", shell_arrays.shell_l, vec![nsh]),
-        NpzArray::i32("shell_nprim", shell_arrays.shell_nprim, vec![nsh]),
-        NpzArray::i32("shell_ao_offset", shell_arrays.shell_ao_offset, vec![nsh]),
-        NpzArray::i32("shell_nfunc", shell_arrays.shell_nfunc, vec![nsh]),
-        NpzArray::f64(
-            "shell_exponents",
-            shell_arrays.shell_exponents,
-            vec![nsh, shell_arrays.max_nprim],
-        ),
-        NpzArray::f64(
-            "shell_coefficients",
-            shell_arrays.shell_coefficients,
-            vec![nsh, shell_arrays.max_nprim],
-        ),
-    ]);
-
-    save_npz_archive(path.as_ref(), &entries)
-        .with_context(|| format!("failed to write density export {}", path.as_ref().display()))
-}
-
-fn flatten_matrix_fortran(matrix: &Array2<Real>) -> Vec<Real> {
-    let mut data = Vec::with_capacity(matrix.len());
-    for col in 0..matrix.ncols() {
-        for row in 0..matrix.nrows() {
-            data.push(matrix[[row, col]]);
+            Self::HomoOffset(_) | Self::LumoOffset(_) => {
+                let homo = occupations
+                    .iter()
+                    .take(orbitals)
+                    .rposition(|occupation| *occupation > 0.5)
+                    .ok_or_else(|| anyhow!("cannot resolve HOMO from empty occupations"))?;
+                let index = match self {
+                    Self::HomoOffset(offset) => homo.checked_sub(offset),
+                    Self::LumoOffset(offset) => homo.checked_add(1 + offset),
+                    Self::OneBased(_) => unreachable!(),
+                }
+                .filter(|index| *index < orbitals)
+                .ok_or_else(|| anyhow!("orbital frontier selector is out of range"))?;
+                Ok(index)
+            }
         }
     }
-    data
 }
 
-fn flatten_positions_fortran(structure: &Structure) -> Vec<Real> {
-    let mut data = Vec::with_capacity(structure.natoms * 3);
-    for axis in 0..3 {
-        for position in &structure.positions {
-            let value = match axis {
-                0 => position.x,
-                1 => position.y,
-                2 => position.z,
-                _ => unreachable!(),
-            };
-            data.push(value);
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OrbitalCubeSpec {
+    spin: usize,
+    selector: OrbitalSelector,
+    path: PathBuf,
+}
+
+fn parse_orbital_cube_spec(spec: &str) -> Result<OrbitalCubeSpec> {
+    let mut fields = spec.splitn(3, ':');
+    let spin = match fields
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "alpha" | "a" | "0" => 0,
+        "beta" | "b" | "1" => 1,
+        value => {
+            return Err(anyhow!(
+                "invalid orbital-cube spin '{value}'; use alpha or beta"
+            ))
         }
-    }
-    data
-}
-
-fn flatten_lattice_fortran(structure: &Structure) -> Vec<Real> {
-    let mut data = Vec::with_capacity(9);
-    for col in 0..3 {
-        for row in 0..3 {
-            let value = structure
-                .lattice
-                .as_ref()
-                .map(|lattice| lattice.vectors[(row, col)])
-                .unwrap_or(0.0);
-            data.push(value);
-        }
-    }
-    data
-}
-
-fn periodic_code(periodic: PeriodicBoundary) -> i32 {
-    match periodic {
-        PeriodicBoundary::None => 0,
-        PeriodicBoundary::Chain => 1,
-        PeriodicBoundary::Slab => 2,
-        PeriodicBoundary::Bulk => 3,
-    }
-}
-
-fn atomic_numbers_i32(structure: &Structure) -> Result<Vec<i32>> {
-    structure
-        .elements
-        .iter()
-        .enumerate()
-        .map(|(iat, element)| {
-            usize_to_i32(
-                &format!("atomic_numbers[{iat}]"),
-                element.atomic_number() as usize,
-            )
-        })
-        .collect()
-}
-
-fn usize_slice_to_i32(name: &str, values: &[usize]) -> Result<Vec<i32>> {
-    values
-        .iter()
-        .enumerate()
-        .map(|(idx, &value)| usize_to_i32(&format!("{name}[{idx}]"), value))
-        .collect()
-}
-
-fn usize_to_i32(name: &str, value: usize) -> Result<i32> {
-    i32::try_from(value).map_err(|_| anyhow!("{name} value {value} exceeds i32 range"))
-}
-
-struct ShellBasisArrays {
-    shell_l: Vec<i32>,
-    shell_nprim: Vec<i32>,
-    shell_ao_offset: Vec<i32>,
-    shell_nfunc: Vec<i32>,
-    shell_exponents: Vec<Real>,
-    shell_coefficients: Vec<Real>,
-    max_nprim: usize,
-}
-
-fn shell_basis_arrays(structure: &Structure, basis: &BasisSet) -> Result<ShellBasisArrays> {
-    let nsh = basis.nsh();
-    let ntypes = basis.nsh_id.len();
-    let mut max_nprim = 0usize;
-    let mut shell_l = Vec::with_capacity(nsh);
-    let mut shell_nprim = Vec::with_capacity(nsh);
-    let mut shell_ao_offset = Vec::with_capacity(nsh);
-    let mut shell_nfunc = Vec::with_capacity(nsh);
-    let mut shell_exponents_by_shell = Vec::with_capacity(nsh);
-    let mut shell_coefficients_by_shell = Vec::with_capacity(nsh);
-
-    for iat in 0..structure.natoms {
-        let shell_start = *basis
-            .ish_at
-            .get(iat)
-            .ok_or_else(|| anyhow!("basis missing shell offset for atom {iat}"))?;
-        let atom_shells = *basis
-            .nsh_at
-            .get(iat)
-            .ok_or_else(|| anyhow!("basis missing shell count for atom {iat}"))?;
-        for local_ish in 0..atom_shells {
-            let ish = shell_start + local_ish;
-            let shell_type = *basis
-                .sh2type
-                .get(ish)
-                .ok_or_else(|| anyhow!("basis missing shell type for shell {ish}"))?;
-            let cgto_index = local_ish
-                .checked_mul(ntypes)
-                .and_then(|base| base.checked_add(shell_type))
-                .ok_or_else(|| anyhow!("basis CGTO index overflow for shell {ish}"))?;
-            let cgto = basis
-                .cgtos
-                .get(cgto_index)
-                .and_then(|entries| entries.first())
-                .ok_or_else(|| anyhow!("basis missing CGTO data for shell {ish}"))?;
-            let ao_offset = *basis
-                .iao_sh
-                .get(ish)
-                .ok_or_else(|| anyhow!("basis missing AO offset for shell {ish}"))?;
-            let nfunc = *basis
-                .nao_sh
-                .get(ish)
-                .ok_or_else(|| anyhow!("basis missing AO function count for shell {ish}"))?;
-
-            max_nprim = max_nprim.max(cgto.nprim);
-            shell_l.push(usize_to_i32("shell_l", cgto.angular)?);
-            shell_nprim.push(usize_to_i32("shell_nprim", cgto.nprim)?);
-            shell_ao_offset.push(usize_to_i32("shell_ao_offset", ao_offset)?);
-            shell_nfunc.push(usize_to_i32("shell_nfunc", nfunc)?);
-            shell_exponents_by_shell.push(cgto.exponents.clone());
-            shell_coefficients_by_shell.push(cgto.coefficients.clone());
-        }
-    }
-
-    if shell_l.len() != nsh {
-        return Err(anyhow!(
-            "basis shell export collected {} shells, expected {nsh}",
-            shell_l.len()
-        ));
-    }
-
-    let mut shell_exponents = Vec::with_capacity(nsh * max_nprim);
-    let mut shell_coefficients = Vec::with_capacity(nsh * max_nprim);
-    for iprim in 0..max_nprim {
-        for ish in 0..nsh {
-            shell_exponents.push(
-                shell_exponents_by_shell[ish]
-                    .get(iprim)
-                    .copied()
-                    .unwrap_or(0.0),
-            );
-            shell_coefficients.push(
-                shell_coefficients_by_shell[ish]
-                    .get(iprim)
-                    .copied()
-                    .unwrap_or(0.0),
-            );
-        }
-    }
-
-    Ok(ShellBasisArrays {
-        shell_l,
-        shell_nprim,
-        shell_ao_offset,
-        shell_nfunc,
-        shell_exponents,
-        shell_coefficients,
-        max_nprim,
+    };
+    let selector_text = fields
+        .next()
+        .ok_or_else(|| anyhow!("orbital cube requires SPIN:SELECTOR:FILE"))?
+        .trim()
+        .to_ascii_lowercase();
+    let path = fields
+        .next()
+        .filter(|path| !path.trim().is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow!("orbital cube requires a non-empty output path"))?;
+    let selector = if selector_text == "homo" {
+        OrbitalSelector::HomoOffset(0)
+    } else if selector_text == "lumo" {
+        OrbitalSelector::LumoOffset(0)
+    } else if let Some(offset) = selector_text.strip_prefix("homo-") {
+        OrbitalSelector::HomoOffset(
+            offset
+                .parse()
+                .map_err(|error| anyhow!("invalid HOMO offset '{offset}': {error}"))?,
+        )
+    } else if let Some(offset) = selector_text.strip_prefix("lumo+") {
+        OrbitalSelector::LumoOffset(
+            offset
+                .parse()
+                .map_err(|error| anyhow!("invalid LUMO offset '{offset}': {error}"))?,
+        )
+    } else {
+        OrbitalSelector::OneBased(
+            selector_text
+                .parse()
+                .map_err(|error| anyhow!("invalid orbital selector '{selector_text}': {error}"))?,
+        )
+    };
+    Ok(OrbitalCubeSpec {
+        spin,
+        selector,
+        path,
     })
 }
 
@@ -2347,7 +2199,7 @@ mod tests {
 
     #[test]
     fn poscar_comment_u_parser_accepts_shell_specs_and_ev_units() {
-        let input = tblite::localization::parse_shell_localization_u_comment(
+        let input = tb::localization::parse_shell_localization_u_comment(
             "NaCoO2 tb.u.hamiltonian=Co:d:0.50eV:0.764:0.05,Ni:p:0.01",
         )
         .expect("POSCAR tb.u.hamiltonian comment should parse");
@@ -2358,7 +2210,7 @@ mod tests {
         assert_eq!(terms[0].atomic_number, 27);
         assert_eq!(terms[0].angular, 2);
         assert!(
-            (terms[0].u - 0.50 / tblite::localization::SHELL_LOCALIZATION_U_EV_PER_HARTREE).abs()
+            (terms[0].u - 0.50 / tb::localization::SHELL_LOCALIZATION_U_EV_PER_HARTREE).abs()
                 < 1.0e-14
         );
         assert_eq!(terms[0].target_charge, 0.764);
@@ -2370,20 +2222,19 @@ mod tests {
 
     #[test]
     fn poscar_stabilizer_u_allows_final_gradient_when_annealed() {
-        let input = tblite::localization::parse_shell_localization_u_comment(
+        let input = tb::localization::parse_shell_localization_u_comment(
             "NaCoO2 tb.u.stabilizer=Co:d:0.05:0.7:0.02",
         )
         .unwrap();
         let mut settings = AccuracySettings::default();
-        settings.temperature_anneal =
-            ScfTemperatureAnneal::from_spec("auto", settings.electronic_temperature).unwrap();
+        settings.temperature_anneal = ScfTemperatureAnneal::from_spec("auto", 0.0).unwrap();
 
         validate_poscar_shell_localization_u_for_singlepoint(&input, &settings).unwrap();
     }
 
     #[test]
     fn poscar_hamiltonian_u_allows_final_gradient() {
-        let input = tblite::localization::parse_shell_localization_u_comment(
+        let input = tb::localization::parse_shell_localization_u_comment(
             "NaCoO2 tb.u.hamiltonian=Co:d:0.05:0.7:0.02",
         )
         .unwrap();
@@ -2533,11 +2384,37 @@ mod tests {
     }
 
     #[test]
+    fn property_command_parses_custom_stda_parameter_files() {
+        let cli = Cli::try_parse_from([
+            "tb",
+            "property",
+            "tests/parity_systems/CeCl3.xyz",
+            "--kind",
+            "excitations",
+            "--stda-param-vtb",
+            "paramv.xtb",
+            "--stda-param-xtb",
+            "paramx.xtb",
+        ])
+        .expect("tb property should accept explicit sTDA parameter files");
+
+        match cli.command {
+            Commands::Property {
+                stda_param_vtb,
+                stda_param_xtb,
+                ..
+            } => {
+                assert_eq!(stda_param_vtb, Some(PathBuf::from("paramv.xtb")));
+                assert_eq!(stda_param_xtb, Some(PathBuf::from("paramx.xtb")));
+            }
+            _ => panic!("expected property command"),
+        }
+    }
+
+    #[test]
     fn property_output_formats_atomic_polarizabilities_without_json() {
         use mctc::io::Element;
-        use tblite::properties::{
-            AtomicPolarizabilities, AtomicPolarizabilityMethod, PropertyResult,
-        };
+        use tb::properties::{AtomicPolarizabilities, AtomicPolarizabilityMethod, PropertyResult};
 
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
@@ -2594,6 +2471,22 @@ mod tests {
     }
 
     #[test]
+    fn custom_stda_parameters_require_both_files() {
+        let err = custom_stda_parameters(Some(Path::new("paramv.xtb")), None).unwrap_err();
+
+        assert!(err.to_string().contains("require both"));
+    }
+
+    #[test]
+    fn custom_stda_parameters_are_rejected_for_non_excitation_properties() {
+        let err = reject_unused_stda_parameters(Some(Path::new("paramv.xtb")), None).unwrap_err();
+
+        assert!(err
+            .to_string()
+            .contains("only valid with --kind excitations"));
+    }
+
+    #[test]
     fn run_solver_flag() {
         let parsed = Cli::try_parse_from([
             "tb",
@@ -2606,6 +2499,91 @@ mod tests {
         if let Err(err) = parsed {
             panic!("tb run should accept an explicit sygvd solver option: {err}");
         }
+    }
+
+    #[test]
+    fn run_parses_shared_molden_spin_and_orbital_cube_outputs() {
+        let cli = Cli::try_parse_from([
+            "tb",
+            "run",
+            "tests/parity_systems/CeCl3.xyz",
+            "--method",
+            "gxtb",
+            "--molden",
+            "orbitals.molden",
+            "--spin-density-cube",
+            "spin.cube",
+            "--orbital-cube",
+            "alpha:homo:homo.cube",
+            "--orbital-cube",
+            "beta:lumo+1:beta-lumo.cube",
+        ])
+        .unwrap();
+
+        match cli.command {
+            Commands::Run {
+                molden,
+                spin_density_cube,
+                orbital_cubes,
+                ..
+            } => {
+                assert_eq!(molden, Some(PathBuf::from("orbitals.molden")));
+                assert_eq!(spin_density_cube, Some(PathBuf::from("spin.cube")));
+                assert_eq!(
+                    orbital_cubes,
+                    vec![
+                        "alpha:homo:homo.cube".to_string(),
+                        "beta:lumo+1:beta-lumo.cube".to_string(),
+                    ]
+                );
+            }
+            _ => panic!("expected run command"),
+        }
+    }
+
+    #[test]
+    fn orbital_cube_spec_supports_spin_frontier_offsets_and_one_based_indices() {
+        let parsed = parse_orbital_cube_spec("beta:lumo+2:beta-lumo.cube").unwrap();
+        assert_eq!(parsed.spin, 1);
+        assert_eq!(parsed.selector, OrbitalSelector::LumoOffset(2));
+        assert_eq!(parsed.path, PathBuf::from("beta-lumo.cube"));
+
+        let indexed = parse_orbital_cube_spec("alpha:7:mo7.cube").unwrap();
+        assert_eq!(indexed.spin, 0);
+        assert_eq!(indexed.selector, OrbitalSelector::OneBased(7));
+        assert!(parse_orbital_cube_spec("gamma:homo:bad.cube").is_err());
+    }
+
+    #[test]
+    fn orbital_selector_resolves_against_the_final_spin_occupations() {
+        let mut wavefunction = Wavefunction::default();
+        wavefunction.focc = vec![
+            Array1::from(vec![1.0, 1.0, 0.0, 0.0]),
+            Array1::from(vec![1.0, 0.0, 0.0, 0.0]),
+        ];
+        wavefunction.coeff = vec![Array2::eye(4), Array2::eye(4)];
+
+        assert_eq!(
+            OrbitalSelector::HomoOffset(0)
+                .resolve(&wavefunction, 0)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            OrbitalSelector::LumoOffset(1)
+                .resolve(&wavefunction, 0)
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            OrbitalSelector::HomoOffset(0)
+                .resolve(&wavefunction, 1)
+                .unwrap(),
+            0
+        );
+        assert!(OrbitalSelector::LumoOffset(8)
+            .resolve(&wavefunction, 1)
+            .is_err());
     }
 
     #[test]
@@ -2704,18 +2682,13 @@ mod tests {
     #[test]
     fn duplicate_run_output_paths_fail_before_work() {
         let path = PathBuf::from("same-output.npz");
-        let err = validate_run_output_paths(
-            Some(("wfn", path.as_path())),
-            Some(path.as_path()),
-            None,
-            None,
-            None,
-        )
-        .unwrap_err();
+        let err =
+            validate_output_path_collisions([("wfn", path.as_path()), ("density", path.as_path())])
+                .unwrap_err();
 
         assert!(err.to_string().contains("output path collision"));
-        assert!(err.to_string().contains("--wfn"));
-        assert!(err.to_string().contains("--density"));
+        assert!(err.to_string().contains("wfn"));
+        assert!(err.to_string().contains("density"));
     }
 
     #[test]
@@ -2728,14 +2701,13 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = tblite::ceh::CehCalculator::new(&structure).unwrap();
+        let calc = tb::ceh::CehCalculator::new(&structure).unwrap();
         let mut settings = accuracy_settings(Accuracy::Normal);
         settings.initial_guess = Some(InitialGuess::Restart {
             path: "state.npz".to_string(),
         });
 
-        let err = match run_singlepoint_detailed(&calc, &structure, false, &settings, false, false)
-        {
+        let err = match run_singlepoint_detailed(&calc, &structure, false, &settings, false) {
             Ok(_) => panic!("CEH should not ignore restart settings"),
             Err(err) => err,
         };
@@ -2745,7 +2717,29 @@ mod tests {
     }
 
     #[test]
-    fn wavefunction_retention_does_not_retain_basis() {
+    fn explicit_temperature_rejects_unmigrated_xtb_methods() {
+        use mctc::io::Element;
+        use nalgebra::Point3;
+
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calculator = XtbCalculator::new_gfn1(&structure).unwrap();
+        let mut settings = accuracy_settings(Accuracy::Loose);
+        settings.electronic_temperature = ElectronicTemperature::explicit(1.0e-3).unwrap();
+
+        let error = match run_singlepoint_detailed(&calculator, &structure, false, &settings, false)
+        {
+            Ok(_) => panic!("GFN1 must reject explicit shared electronic temperature"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("GFN2-xTB and g-xTB"));
+    }
+
+    #[test]
+    fn wavefunction_retention_keeps_the_final_shared_state() {
         use mctc::io::Element;
         use nalgebra::Point3;
 
@@ -2758,157 +2752,10 @@ mod tests {
         let mut settings = accuracy_settings(Accuracy::Loose);
         settings.max_iterations = 1;
 
-        let run = run_singlepoint_detailed(&calc, &structure, false, &settings, true, false)
-            .expect("xTB wavefunction retention should run without retaining a basis");
+        let run = run_singlepoint_detailed(&calc, &structure, false, &settings, true)
+            .expect("xTB wavefunction retention should keep the final state");
 
         assert!(run.wavefunction.is_some());
-        assert!(run.basis.is_none());
-    }
-
-    #[test]
-    fn density_export_archive_contains_analysis_arrays() {
-        use mctc::io::Element;
-        use tblite::io::numpy::{load_npz_i4, load_npz_rdp_2d, load_npz_rdp_3d};
-
-        let structure = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-            vec![
-                nalgebra::Point3::new(0.0, 0.0, 0.0),
-                nalgebra::Point3::new(0.96, 0.0, 0.0),
-                nalgebra::Point3::new(-0.24, 0.93, 0.0),
-            ],
-        )
-        .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        wfn.initialize_occupation(structure.nelectrons(), 1);
-        wfn.coeff[0] = Array2::eye(calc.basis.nao());
-        wfn.update_density();
-
-        let path = temp_path("density-export.npz");
-        write_density_export(
-            &path,
-            &structure,
-            &calc.basis,
-            &wfn,
-            DensityExportMode::Full,
-        )
-        .unwrap();
-
-        let (density, d1, d2, d3) = load_npz_rdp_3d(&path, "density").unwrap();
-        assert_eq!((d1, d2, d3), (1, calc.basis.nao(), calc.basis.nao()));
-        assert_eq!(density.len(), calc.basis.nao() * calc.basis.nao());
-
-        let (positions, nat, xyz) = load_npz_rdp_2d(&path, "positions").unwrap();
-        assert_eq!((nat, xyz), (3, 3));
-        assert_eq!(positions.len(), 9);
-
-        let atomic_numbers = load_npz_i4(&path, "atomic_numbers").unwrap();
-        assert_eq!(atomic_numbers, vec![8, 1, 1]);
-
-        let shell_l = load_npz_i4(&path, "shell_l").unwrap();
-        let shell_nprim = load_npz_i4(&path, "shell_nprim").unwrap();
-        assert_eq!(shell_l.len(), calc.basis.nsh());
-        assert_eq!(shell_nprim.len(), calc.basis.nsh());
-
-        let exponents = load_npz_rdp_2d(&path, "shell_exponents").unwrap();
-        let coefficients = load_npz_rdp_2d(&path, "shell_coefficients").unwrap();
-        assert_eq!(exponents.1, calc.basis.nsh());
-        assert_eq!(coefficients.1, calc.basis.nsh());
-
-        let (total_density, total_rows, total_cols) =
-            load_npz_rdp_2d(&path, "total_density").unwrap();
-        assert_eq!(
-            (total_rows, total_cols),
-            (calc.basis.nao(), calc.basis.nao())
-        );
-        assert_eq!(total_density.len(), calc.basis.nao() * calc.basis.nao());
-
-        let _ = fs::remove_file(&path);
-    }
-
-    #[test]
-    fn density_export_metadata_only_omits_density_payloads() {
-        use mctc::io::Element;
-        use tblite::io::numpy::{load_npz_i4, load_npz_rdp_2d, load_npz_rdp_3d};
-
-        let structure = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-            vec![
-                nalgebra::Point3::new(0.0, 0.0, 0.0),
-                nalgebra::Point3::new(0.96, 0.0, 0.0),
-                nalgebra::Point3::new(-0.24, 0.93, 0.0),
-            ],
-        )
-        .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        wfn.initialize_occupation(structure.nelectrons(), 1);
-        wfn.coeff[0] = Array2::eye(calc.basis.nao());
-        wfn.update_density();
-
-        let path = temp_path("density-metadata-only.npz");
-        write_density_export(
-            &path,
-            &structure,
-            &calc.basis,
-            &wfn,
-            DensityExportMode::MetadataOnly,
-        )
-        .unwrap();
-
-        assert!(load_npz_rdp_3d(&path, "density").is_err());
-        assert!(load_npz_rdp_2d(&path, "total_density").is_err());
-        assert_eq!(load_npz_i4(&path, "nspin").unwrap(), vec![1]);
-        assert_eq!(load_npz_i4(&path, "atomic_numbers").unwrap(), vec![8, 1, 1]);
-        let (positions, nat, xyz) = load_npz_rdp_2d(&path, "positions").unwrap();
-        assert_eq!((nat, xyz), (3, 3));
-        assert_eq!(positions.len(), 9);
-
-        let _ = fs::remove_file(&path);
-    }
-
-    #[test]
-    fn density_cube_writer_produces_cube_header_and_finite_values() {
-        use mctc::io::Element;
-
-        let structure = Structure::new(
-            vec![Element::Hydrogen],
-            vec![nalgebra::Point3::new(0.0, 0.0, 0.0)],
-        )
-        .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        wfn.density[0] = Array2::eye(calc.basis.nao());
-
-        let path = temp_path("density.cube");
-        write_density_cube(
-            &path,
-            &structure,
-            &calc.basis,
-            &wfn,
-            CubeGridSettings {
-                spacing: 1.0,
-                padding: 0.0,
-            },
-        )
-        .unwrap();
-
-        let text = fs::read_to_string(&path).unwrap();
-        let _ = fs::remove_file(&path);
-        let lines: Vec<_> = text.lines().collect();
-        assert_eq!(lines[0], "tb.rs electron density");
-        assert!(lines[2].trim_start().starts_with("1 "));
-        assert!(lines[6].trim_start().starts_with("1 "));
-
-        let values = lines[7..]
-            .iter()
-            .flat_map(|line| line.split_whitespace())
-            .map(|token| token.parse::<Real>().unwrap())
-            .collect::<Vec<_>>();
-        assert!(!values.is_empty());
-        assert!(values.iter().all(|value| value.is_finite()));
-        assert!(values.iter().any(|value| *value > 0.0));
     }
 
     #[test]

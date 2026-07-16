@@ -21,7 +21,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_ARCHIVE = REPO_ROOT / "ref/xtb-gxtb/gxtb_x64/lib/libxtb.a"
 DEFAULT_XTB_MEMBER = "src_tblite_xtb_gxtb.f90.o"
 DEFAULT_VDW_MEMBER = "src_mctc_data_vdwrad.f90.o"
-DEFAULT_OUTPUT = REPO_ROOT / "crates/tblite/src/xtb/gxtb_param_data.rs"
+DEFAULT_OUTPUT = REPO_ROOT / "crates/tb/src/xtb/gxtb_param_data.rs"
 
 MAX_ELEM = 103
 MAX_ELEM_PAIR = MAX_ELEM * (MAX_ELEM + 1) // 2

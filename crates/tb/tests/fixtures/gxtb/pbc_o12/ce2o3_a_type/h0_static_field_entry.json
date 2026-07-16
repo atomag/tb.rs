@@ -1,0 +1,43 @@
+{
+  "schema": "gxtb-o12-ce2o3-h0-static-field-entry-v1",
+  "purpose": "Pin the complete released static anisotropy field before the H0 gradient writer.",
+  "provenance": {
+    "binary": "ref/xtb-gxtb/gxtb_x64/bin/xtb",
+    "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+    "architecture": "x86_64",
+    "input": "tests/parity_systems/Ce2O3_a_type.poscar",
+    "input_sha256": "02f23f26d2b6b494377a8f77ce12f1febb08f0e645a7acf70b1dce7e2787a5a1",
+    "capture_script": "var/gxtb_recovery/o12_periodic/capture_ce2o3_h0_static_field.gdb",
+    "capture_script_sha256": "217cce49df637e3c408c9cb48c30971f8f1ffcbacbe0f39a4afc36fcf0023668",
+    "capture_log": "var/gxtb_recovery/o12_periodic/ce2o3_h0_static_field.gdb.log",
+    "capture_log_sha256": "9fd5bad2466aaf386a2a40ba985422fc3056e0b03001bca6f98587b38f2fef93",
+    "capture_event_sha256": "64e9c2513cb2d18f287f9a79cb995f43d4ca59d8a931636b7555c5ace24aa126",
+    "container": "gxtb-o12-x86-native",
+    "arguments": "--gxtb --grad --uhf 2 --norestart /work/tests/parity_systems/Ce2O3_a_type.poscar",
+    "omp_num_threads": 1
+  },
+  "entry": {
+    "event": "o12_3c_10f_4_ce2o3_h0_static_field_entry",
+    "binary_function": "tblite_xtb_h0_mp_get_hamiltonian_gradient_",
+    "shape": [3, 5],
+    "strides": [8, 24],
+    "layout": "atom_major_components",
+    "values": [
+      0.0005324739236266699,
+      -0.00031837329067819093,
+      0.0003563044538937906,
+      -0.0005324739236266699,
+      0.00030741048704577484,
+      -0.0003635998288566494,
+      1.097144947440918e-13,
+      0.000010962803695757021,
+      0.000007295375083290942,
+      0.0005324738103022416,
+      -0.00030741042162075376,
+      -0.000012906099525303568,
+      -0.0005324738104119562,
+      0.0003074104215574128,
+      0.00001290609940487145
+    ]
+  }
+}

@@ -4,7 +4,7 @@
   "cases": [
     {
       "case": "01e-gfn2xtb-solv",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/01e-gfn2xtb-solv.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/01e-gfn2xtb-solv.json",
       "deltas": {
         "electrostatic_only": {
           "energy_ha": -7.105427357601002e-15,
@@ -28,7 +28,7 @@
     },
     {
       "case": "02e-gfn2xtb-solv",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/02e-gfn2xtb-solv.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/02e-gfn2xtb-solv.json",
       "deltas": {
         "electrostatic_only": {
           "energy_ha": 7.105427357601002e-15,
@@ -52,7 +52,7 @@
     },
     {
       "case": "03e-gfn2xtb-solv",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/03e-gfn2xtb-solv.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/03e-gfn2xtb-solv.json",
       "deltas": {
         "electrostatic_only": null,
         "full": {
@@ -72,7 +72,7 @@
     },
     {
       "case": "04e-gfn2xtb-solv",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/04e-gfn2xtb-solv.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/04e-gfn2xtb-solv.json",
       "deltas": {
         "electrostatic_only": {
           "energy_ha": -1.4210854715202004e-14,
@@ -96,7 +96,7 @@
     },
     {
       "case": "05e-gfn2xtb-solv",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/05e-gfn2xtb-solv.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/05e-gfn2xtb-solv.json",
       "deltas": {
         "electrostatic_only": {
           "energy_ha": 2.842170943040401e-14,
@@ -120,7 +120,7 @@
     },
     {
       "case": "bf3_gfn2_cpcm_water",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/bf3_gfn2_cpcm_water.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/bf3_gfn2_cpcm_water.json",
       "deltas": {
         "electrostatic_only": null,
         "full": {
@@ -140,7 +140,7 @@
     },
     {
       "case": "h2o_plus_gfn2_cpcm_water",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/h2o_plus_gfn2_cpcm_water.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/h2o_plus_gfn2_cpcm_water.json",
       "deltas": {
         "electrostatic_only": null,
         "full": {
@@ -160,7 +160,7 @@
     },
     {
       "case": "h4_square_gfn2_alpb_water_reference",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/h4_square_gfn2_alpb_water_reference.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/h4_square_gfn2_alpb_water_reference.json",
       "deltas": {
         "electrostatic_only": {
           "energy_ha": 0.0,
@@ -184,7 +184,7 @@
     },
     {
       "case": "i2_gfn2_gbsa_water_reference",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/i2_gfn2_gbsa_water_reference.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/i2_gfn2_gbsa_water_reference.json",
       "deltas": {
         "electrostatic_only": {
           "energy_ha": 0.0,
@@ -208,7 +208,7 @@
     },
     {
       "case": "kmno4_gfn2_gbsa_water_reference",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/kmno4_gfn2_gbsa_water_reference.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/kmno4_gfn2_gbsa_water_reference.json",
       "deltas": {
         "electrostatic_only": {
           "energy_ha": -3.552713678800501e-15,
@@ -232,7 +232,7 @@
     },
     {
       "case": "lacl3_gfn2_cpcm_water",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/lacl3_gfn2_cpcm_water.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/lacl3_gfn2_cpcm_water.json",
       "deltas": {
         "electrostatic_only": null,
         "full": {
@@ -252,7 +252,7 @@
     },
     {
       "case": "luf3_gfn2_cpcm_water",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/luf3_gfn2_cpcm_water.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/luf3_gfn2_cpcm_water.json",
       "deltas": {
         "electrostatic_only": null,
         "full": {
@@ -272,7 +272,7 @@
     },
     {
       "case": "nh4_plus_gfn2_alpb_water_reference",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/nh4_plus_gfn2_alpb_water_reference.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/nh4_plus_gfn2_alpb_water_reference.json",
       "deltas": {
         "electrostatic_only": {
           "energy_ha": 0.0,
@@ -296,7 +296,7 @@
     },
     {
       "case": "nh4_plus_gfn2_cpcm_water",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/nh4_plus_gfn2_cpcm_water.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/nh4_plus_gfn2_cpcm_water.json",
       "deltas": {
         "electrostatic_only": null,
         "full": {
@@ -316,7 +316,7 @@
     },
     {
       "case": "no3_minus_gfn2_cpcm_water",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/no3_minus_gfn2_cpcm_water.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/no3_minus_gfn2_cpcm_water.json",
       "deltas": {
         "electrostatic_only": null,
         "full": {
@@ -336,7 +336,7 @@
     },
     {
       "case": "no3_minus_gfn2_gbsa_water_reference",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/no3_minus_gfn2_gbsa_water_reference.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/no3_minus_gfn2_gbsa_water_reference.json",
       "deltas": {
         "electrostatic_only": {
           "energy_ha": -3.552713678800501e-15,
@@ -360,7 +360,7 @@
     },
     {
       "case": "xef2_gfn2_cpcm_water",
-      "checked_fixture": "crates/tblite/tests/fixtures/solvation/xef2_gfn2_cpcm_water.json",
+      "checked_fixture": "crates/tb/tests/fixtures/solvation/xef2_gfn2_cpcm_water.json",
       "deltas": {
         "electrostatic_only": null,
         "full": {
@@ -392,6 +392,6 @@
     "max_rss_mib_median": 44.78125,
     "status": "pass"
   },
-  "rust_command": "cargo test -p tblite --test solvation_parity test_solvation_fortran_parity_against_checked_in_fixtures -- --nocapture",
+  "rust_command": "cargo test -p tb --test solvation_parity test_solvation_fortran_parity_against_checked_in_fixtures -- --nocapture",
   "time_tool": "/usr/bin/time -l"
 }

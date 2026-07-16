@@ -75,4 +75,4 @@ echo "Kept $kept registry packages; removed $removed package directories."
 echo "Runtime vendor size: $size"
 echo
 echo "Build with:"
-echo "cargo build --locked --offline --config 'source.vendored-sources.directory=\"$dst\"' --release -p tb --bin tb"
+echo "cargo build --locked --offline --config 'source.vendored-sources.directory=\"$dst\"' --release -p tb-cli --bin tb"

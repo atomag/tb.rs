@@ -6,7 +6,7 @@ Refactor `compute_multipole()` to use the existing `multipole_cgto_into()` infra
 ## Background
 
 ### Current Implementation (Inefficient)
-`crates/tblite/src/integral/multipole.rs:497-513`:
+`crates/tb/src/integral/multipole.rs:497-513`:
 ```rust
 pub fn compute_multipole(...) -> Result<MultipoleIntegrals> {
     let overlap = overlap::compute_overlap(&adapter, structure, lattice)?;      // Pass 1
@@ -29,7 +29,7 @@ pub fn compute_multipole(...) -> Result<MultipoleIntegrals> {
 ## Implementation Steps
 
 ### Step 1: Create Fused Multipole Computation Function
-**File:** `crates/tblite/src/integral/multipole.rs`
+**File:** `crates/tb/src/integral/multipole.rs`
 
 Create a new `compute_multipole_fused` function that mirrors the structure of `dipole::compute_dipole` but uses `multipole_cgto_into`:
 
@@ -47,7 +47,7 @@ Create a new `compute_multipole_fused` function that mirrors the structure of `d
 - Handle the traceless Cartesian projection (already done in `multipole_cgto_into`)
 
 ### Step 2: Update `compute_multipole` to Use Fused Path
-**File:** `crates/tblite/src/integral/multipole.rs`
+**File:** `crates/tb/src/integral/multipole.rs`
 
 Replace the three separate calls with a single call to `compute_multipole_fused()`.
 
@@ -57,7 +57,7 @@ Keep the separate builders available for:
 - Testing
 
 ### Step 3: Update `build_integral_bundle_for_structure`
-**File:** `crates/tblite/src/scf/iterator.rs:2273-2283`
+**File:** `crates/tb/src/scf/iterator.rs:2273-2283`
 
 Currently:
 ```rust
@@ -71,7 +71,7 @@ Ok(HamiltonianIntegrals {
 Replace with call to the fused `compute_multipole`.
 
 ### Step 4: Verify Numerical Parity
-**File:** `crates/tblite/src/integral/multipole.rs` (tests)
+**File:** `crates/tb/src/integral/multipole.rs` (tests)
 
 Add comprehensive tests:
 1. Compare fused output against separate builders for a small molecule
@@ -110,8 +110,8 @@ Expected: 2-3x speedup for integral computation phase.
 
 ## Files to Modify
 
-1. `crates/tblite/src/integral/multipole.rs` - Main implementation
-2. `crates/tblite/src/scf/iterator.rs` - Update `build_integral_bundle_for_structure`
+1. `crates/tb/src/integral/multipole.rs` - Main implementation
+2. `crates/tb/src/scf/iterator.rs` - Update `build_integral_bundle_for_structure`
 3. Add tests to verify parity
 
 ## Verification Checklist

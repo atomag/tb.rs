@@ -29,15 +29,17 @@ class MakeDebugTbArchiveTest(unittest.TestCase):
             archive.REQUIRED_ENTRIES,
         )
 
-    def test_minimal_archive_keeps_only_build_inputs_and_common_fixtures(self) -> None:
+    def test_minimal_archive_keeps_only_production_build_and_smoke_inputs(self) -> None:
         kept = [
             ".cargo/config.toml",
             "rust-toolchain.toml",
             "Cargo.toml",
             "Cargo.lock",
+            "app/Cargo.toml",
             "app/src/main.rs",
-            "crates/tblite/src/lib.rs",
-            "crates/tblite/tests/fixtures/excitations/questdb_small.tsv",
+            "crates/tb/Cargo.toml",
+            "crates/tb/src/lib.rs",
+            "crates/tb/src/xtb/gxtb.rs",
             "vendor/serde-1.0.228/Cargo.toml",
             "scripts/make_debug_tb_archive.py",
             ".github/workflows/debug-tb-package.yml",
@@ -52,6 +54,10 @@ class MakeDebugTbArchiveTest(unittest.TestCase):
             "reports/cli_parity_perf_artifacts/manifest.json",
             "docs/offline-build.md",
             "bench_data/some_case.dat",
+            "app/examples/recovery/gxtb_parity_probe.rs",
+            "crates/tb/benches/Cargo.toml",
+            "crates/tb/tests/fixtures/gxtb/water/solve_fock.json",
+            "crates/tb/tests/fixtures/excitations/questdb_small.tsv",
             "plans/current.md",
             "ref/tblite/README.md",
             "ref/tblite/meson.build",
@@ -74,9 +80,12 @@ class MakeDebugTbArchiveTest(unittest.TestCase):
         self.assertNotIn("ref/tblite/README.md", archive.REQUIRED_ENTRIES)
         self.assertNotIn("ref/tblite/meson.build", archive.REQUIRED_ENTRIES)
         self.assertNotIn("ref/tblite/src/tblite/context.f90", archive.REQUIRED_ENTRIES)
+        self.assertFalse(
+            any("tests/fixtures/gxtb" in path for path in archive.REQUIRED_ENTRIES)
+        )
 
     def test_archive_size_budget_is_small_enough_for_debug_artifacts(self) -> None:
-        self.assertLessEqual(archive.MAX_ARCHIVE_BYTES, 25 * 1024 * 1024)
+        self.assertLessEqual(archive.MAX_ARCHIVE_BYTES, 10 * 1024 * 1024)
 
 
 class DebugTbPackageWorkflowTest(unittest.TestCase):
@@ -108,13 +117,14 @@ class DebugTbPackageWorkflowTest(unittest.TestCase):
         package_job = workflow[package_start:validate_start]
 
         self.assertNotIn("cargo build --workspace", package_job)
-        self.assertNotIn("cargo test -p tblite", package_job)
+        self.assertNotIn("cargo test -p tb", package_job)
 
     def test_workflow_validates_minimal_archive_contents(self) -> None:
         workflow = WORKFLOW.read_text()
 
         self.assertIn("tb.rs/rust-toolchain.toml", workflow)
-        self.assertIn("tb.rs/crates/tblite/src/lib.rs", workflow)
+        self.assertIn("tb.rs/crates/tb/src/lib.rs", workflow)
+        self.assertIn("tb.rs/crates/tb/src/xtb/gxtb.rs", workflow)
         self.assertIn("tb.rs/vendor/serde-1.0.228/Cargo.toml", workflow)
         self.assertIn(
             "tb.rs/ref/tblite/src/tblite/solvation/data/alpb/param_alpb_water.fh",
@@ -123,6 +133,8 @@ class DebugTbPackageWorkflowTest(unittest.TestCase):
         self.assertNotIn("tb.rs/docs/offline-build.md", workflow)
         self.assertNotIn("tb.rs/ref/tblite/README.md", workflow)
         self.assertNotIn("tb.rs/ref/tblite/src/tblite/context.f90", workflow)
+        self.assertIn("crates/tb/tests/fixtures/gxtb/", workflow)
+        self.assertIn("app/examples/recovery/", workflow)
         self.assertIn("papers/", workflow)
         self.assertIn("reports/", workflow)
 
@@ -132,7 +144,7 @@ class DebugTbPackageWorkflowTest(unittest.TestCase):
         self.assertIn("rustup toolchain install nightly", workflow)
         self.assertIn("cargo +nightly build --workspace --locked --offline", workflow)
         self.assertIn(
-            "cargo +nightly test -p tblite --locked --offline test_gfn2_na_co_o_layered_pbc_converges",
+            "cargo +nightly test -p tb --locked --offline test_gfn2_na_co_o_layered_pbc_converges",
             workflow,
         )
 

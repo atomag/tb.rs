@@ -18,25 +18,25 @@
   - Reference for `get_hamiltonian_gradient`
 
 **Modify:**
-- `crates/tblite/src/xtb/h0.rs`
+- `crates/tb/src/xtb/h0.rs`
   - Own forward fused H0 assembly, sparse metadata materialization, derivative wrapper overhead, and final Hamiltonian symmetrization behavior.
-- `crates/tblite/src/scf/iterator.rs`
+- `crates/tb/src/scf/iterator.rs`
   - Own geometry-cache construction and consumers of `HamiltonianIntegrals`.
-- `crates/tblite/src/integral/multipole_grad.rs`
+- `crates/tb/src/integral/multipole_grad.rs`
   - Own derivative shell-pair workspace/view APIs if wrapper hoisting requires new stable accessors.
 - `h0_todo.txt`
   - Record measured results and accepted/rejected optimization passes.
 
 **Test in:**
-- `crates/tblite/src/xtb/h0.rs`
+- `crates/tb/src/xtb/h0.rs`
   - Forward H0 parity tests, derivative wrapper parity tests, symmetrization equivalence tests.
-- `crates/tblite/src/scf/iterator.rs`
+- `crates/tb/src/scf/iterator.rs`
   - Sparse-integral consumer parity tests for density-dependent potential assembly.
-- `crates/tblite/src/integral/multipole_grad.rs`
+- `crates/tb/src/integral/multipole_grad.rs`
   - Derivative workspace/view parity tests if new views are added.
 
 **Primary verification commands:**
-- `cargo test -p tblite --lib --tests`
+- `cargo test -p tb --lib --tests`
 - `python3 scripts/run_cli_parity_perf_matrix.py --repeats 3 --cases CO2.xyz TiO2_rutile.poscar Fe3O4_magnetite_primitive.poscar LaCl3_crystal.poscar`
 - `python3 scripts/run_parity_physical_report.py --fixtures CO2.xyz TiO2_rutile.poscar Fe3O4_magnetite_primitive.poscar LaCl3_crystal.poscar --warn-tol-per-atom 1e-8 --fail-tol-per-atom 1e-8`
 
@@ -55,13 +55,13 @@ If a step improves speed but violates this rule, reject it and revert or redesig
 ### Task 1: Freeze the Fortran-Referenced H0 Baseline
 
 **Files:**
-- Modify: `crates/tblite/src/xtb/h0.rs`
-- Modify: `crates/tblite/src/scf/iterator.rs`
+- Modify: `crates/tb/src/xtb/h0.rs`
+- Modify: `crates/tb/src/scf/iterator.rs`
 - Modify: `h0_todo.txt`
 
 - [ ] **Step 1: Add a forward-H0 test that compares dense Rust H0 assembly against the current Fortran-aligned path**
 
-Add a test in `crates/tblite/src/xtb/h0.rs` that builds one molecular and one periodic fixture, runs:
+Add a test in `crates/tb/src/xtb/h0.rs` that builds one molecular and one periodic fixture, runs:
 - the current `build_integrals_and_hamiltonian_fused(...)`
 - a dense-only helper that follows the same shell-pair traversal and direct dense writes
 
@@ -87,7 +87,7 @@ fn test_forward_h0_dense_helper_matches_current_fused_builder() {
 
 - [ ] **Step 2: Add a derivative wrapper parity test that freezes current inner-loop behavior**
 
-Add a test in `crates/tblite/src/xtb/h0.rs` that compares:
+Add a test in `crates/tb/src/xtb/h0.rs` that compares:
 - current `get_hamiltonian_gradient_into(...)`
 - a helper that reuses the same shell-kernel outputs but contracts via any new wrapper/view interface
 
@@ -101,8 +101,8 @@ and asserts equality for:
 Run:
 
 ```bash
-cargo test -p tblite forward_h0_dense_helper_matches_current_fused_builder --lib
-cargo test -p tblite derivative_wrapper_parity --lib
+cargo test -p tb forward_h0_dense_helper_matches_current_fused_builder --lib
+cargo test -p tb derivative_wrapper_parity --lib
 ```
 
 Expected: `PASS`
@@ -118,14 +118,14 @@ Document:
 - [ ] **Step 5: Commit**
 
 ```bash
-git add crates/tblite/src/xtb/h0.rs crates/tblite/src/scf/iterator.rs h0_todo.txt
+git add crates/tb/src/xtb/h0.rs crates/tb/src/scf/iterator.rs h0_todo.txt
 git commit -m "test: freeze h0 fortran parity baseline"
 ```
 
 ### Task 2: Measure Rust-Only Work in the Forward H0 Builder
 
 **Files:**
-- Modify: `crates/tblite/src/xtb/h0.rs`
+- Modify: `crates/tb/src/xtb/h0.rs`
 - Modify: `h0_todo.txt`
 
 - [ ] **Step 1: Add lightweight forward-H0 timing buckets around the fused builder**
@@ -167,7 +167,7 @@ Expected output should identify which buckets are Fortran-equivalent and which a
 Run:
 
 ```bash
-TB_DEBUG_H0_FORWARD_TIMING=1 cargo test -p tblite build_scf_geometry_cache --lib -- --nocapture
+TB_DEBUG_H0_FORWARD_TIMING=1 cargo test -p tb build_scf_geometry_cache --lib -- --nocapture
 python3 scripts/run_cli_parity_perf_matrix.py --repeats 3 --cases TiO2_rutile.poscar Fe3O4_magnetite_primitive.poscar LaCl3_crystal.poscar
 ```
 
@@ -185,20 +185,20 @@ Summarize which buckets are:
 - [ ] **Step 5: Commit**
 
 ```bash
-git add crates/tblite/src/xtb/h0.rs h0_todo.txt
+git add crates/tb/src/xtb/h0.rs h0_todo.txt
 git commit -m "perf: instrument forward h0 timing buckets"
 ```
 
 ### Task 3: Split Dense Fortran-Like H0 Assembly from Rust Sparse Materialization
 
 **Files:**
-- Modify: `crates/tblite/src/xtb/h0.rs`
-- Modify: `crates/tblite/src/scf/iterator.rs`
-- Test: `crates/tblite/src/xtb/h0.rs`
+- Modify: `crates/tb/src/xtb/h0.rs`
+- Modify: `crates/tb/src/scf/iterator.rs`
+- Test: `crates/tb/src/xtb/h0.rs`
 
 - [ ] **Step 1: Write a failing test for a dense-first H0 builder**
 
-Add a test in `crates/tblite/src/xtb/h0.rs` that expects a new two-phase API:
+Add a test in `crates/tb/src/xtb/h0.rs` that expects a new two-phase API:
 
 ```rust
 let dense = h0.build_h0_dense_reference(&structure, &basis, shell_selfenergy)?;
@@ -212,14 +212,14 @@ and asserts that it matches the current one-shot `build_integrals_and_hamiltonia
 Run:
 
 ```bash
-cargo test -p tblite dense_first_h0_builder_matches_fused_builder --lib
+cargo test -p tb dense_first_h0_builder_matches_fused_builder --lib
 ```
 
 Expected: `FAIL`
 
 - [ ] **Step 3: Introduce a dense H0 assembly result that mirrors Fortran outputs**
 
-Add a struct in `crates/tblite/src/xtb/h0.rs` such as:
+Add a struct in `crates/tb/src/xtb/h0.rs` such as:
 
 ```rust
 struct DenseH0Assembly {
@@ -247,7 +247,7 @@ from the dense result or from deterministic shell-pair records emitted by the de
 
 - [ ] **Step 5: Switch `build_scf_geometry_cache(...)` to the two-phase API**
 
-Update `crates/tblite/src/scf/iterator.rs` so geometry-cache construction uses:
+Update `crates/tb/src/scf/iterator.rs` so geometry-cache construction uses:
 - dense Fortran-like assembly first
 - sparse metadata materialization second
 
@@ -256,8 +256,8 @@ Update `crates/tblite/src/scf/iterator.rs` so geometry-cache construction uses:
 Run:
 
 ```bash
-cargo test -p tblite dense_first_h0_builder_matches_fused_builder --lib
-cargo test -p tblite build_scf_geometry_cache --lib
+cargo test -p tb dense_first_h0_builder_matches_fused_builder --lib
+cargo test -p tb build_scf_geometry_cache --lib
 ```
 
 Expected: `PASS`
@@ -267,7 +267,7 @@ Expected: `PASS`
 Run:
 
 ```bash
-cargo test -p tblite --lib --tests
+cargo test -p tb --lib --tests
 ```
 
 Expected: `PASS`
@@ -275,16 +275,16 @@ Expected: `PASS`
 - [ ] **Step 8: Commit**
 
 ```bash
-git add crates/tblite/src/xtb/h0.rs crates/tblite/src/scf/iterator.rs
+git add crates/tb/src/xtb/h0.rs crates/tb/src/scf/iterator.rs
 git commit -m "perf: split dense and sparse h0 assembly"
 ```
 
 ### Task 4: Remove Hot-Path HashMap/HashSet Ownership and Reverse-Block Discovery
 
 **Files:**
-- Modify: `crates/tblite/src/xtb/h0.rs`
-- Modify: `crates/tblite/src/scf/iterator.rs`
-- Test: `crates/tblite/src/xtb/h0.rs`
+- Modify: `crates/tb/src/xtb/h0.rs`
+- Modify: `crates/tb/src/scf/iterator.rs`
+- Test: `crates/tb/src/xtb/h0.rs`
 
 - [ ] **Step 1: Write a failing test for deterministic shell-pair block ownership**
 
@@ -309,7 +309,7 @@ fn test_h0_shell_pair_block_ownership_is_deterministic() {
 Run:
 
 ```bash
-cargo test -p tblite shell_pair_block_ownership_is_deterministic --lib
+cargo test -p tb shell_pair_block_ownership_is_deterministic --lib
 ```
 
 Expected: `FAIL`
@@ -336,8 +336,8 @@ After deterministic ownership exists:
 Run:
 
 ```bash
-cargo test -p tblite shell_pair_block_ownership_is_deterministic --lib
-cargo test -p tblite apply_prepared_density_dependent_potential_from_integrals --lib
+cargo test -p tb shell_pair_block_ownership_is_deterministic --lib
+cargo test -p tb apply_prepared_density_dependent_potential_from_integrals --lib
 ```
 
 Expected: `PASS`
@@ -345,15 +345,15 @@ Expected: `PASS`
 - [ ] **Step 6: Commit**
 
 ```bash
-git add crates/tblite/src/xtb/h0.rs crates/tblite/src/scf/iterator.rs
+git add crates/tb/src/xtb/h0.rs crates/tb/src/scf/iterator.rs
 git commit -m "perf: replace h0 sparse hash bookkeeping with deterministic layout"
 ```
 
 ### Task 5: Remove End-of-Pass Sort/Dedup/Index Materialization from the Critical Path
 
 **Files:**
-- Modify: `crates/tblite/src/xtb/h0.rs`
-- Test: `crates/tblite/src/xtb/h0.rs`
+- Modify: `crates/tb/src/xtb/h0.rs`
+- Test: `crates/tb/src/xtb/h0.rs`
 
 - [ ] **Step 1: Write a failing test for preordered sparse-column output**
 
@@ -369,7 +369,7 @@ already ordered and deduplicated before finalization.
 Run:
 
 ```bash
-cargo test -p tblite preordered_sparse_column_output --lib
+cargo test -p tb preordered_sparse_column_output --lib
 ```
 
 Expected: `FAIL`
@@ -393,7 +393,7 @@ Keep a debug assertion path, but avoid runtime sort/dedup in release if the buil
 Run:
 
 ```bash
-cargo test -p tblite preordered_sparse_column_output --lib
+cargo test -p tb preordered_sparse_column_output --lib
 ```
 
 Expected: `PASS`
@@ -401,16 +401,16 @@ Expected: `PASS`
 - [ ] **Step 6: Commit**
 
 ```bash
-git add crates/tblite/src/xtb/h0.rs
+git add crates/tb/src/xtb/h0.rs
 git commit -m "perf: remove h0 sparse finalization from hot path"
 ```
 
 ### Task 6: Hoist Remaining Derivative Wrapper/Access Overhead out of the Shell-Pair Loop
 
 **Files:**
-- Modify: `crates/tblite/src/xtb/h0.rs`
-- Modify: `crates/tblite/src/integral/multipole_grad.rs`
-- Test: `crates/tblite/src/xtb/h0.rs`
+- Modify: `crates/tb/src/xtb/h0.rs`
+- Modify: `crates/tb/src/integral/multipole_grad.rs`
+- Test: `crates/tb/src/xtb/h0.rs`
 
 - [ ] **Step 1: Write a failing test for stable derivative kernel views**
 
@@ -435,7 +435,7 @@ fn test_h0_derivative_workspace_view_matches_current_slice_bundle() {
 Run:
 
 ```bash
-cargo test -p tblite h0_derivative_workspace_view_matches_current_slice_bundle --lib
+cargo test -p tb h0_derivative_workspace_view_matches_current_slice_bundle --lib
 ```
 
 Expected: `FAIL`
@@ -461,8 +461,8 @@ to the highest safe loop level that does not alter arithmetic order.
 Run:
 
 ```bash
-cargo test -p tblite derivative_wrapper_parity --lib
-cargo test -p tblite h0_gradient_into_matches_reference --lib
+cargo test -p tb derivative_wrapper_parity --lib
+cargo test -p tb h0_gradient_into_matches_reference --lib
 ```
 
 Expected: `PASS`
@@ -470,15 +470,15 @@ Expected: `PASS`
 - [ ] **Step 6: Commit**
 
 ```bash
-git add crates/tblite/src/xtb/h0.rs crates/tblite/src/integral/multipole_grad.rs
+git add crates/tb/src/xtb/h0.rs crates/tb/src/integral/multipole_grad.rs
 git commit -m "perf: hoist h0 derivative wrapper overhead"
 ```
 
 ### Task 7: Remove the Final Dense Hamiltonian Symmetrization Only After Proving It Is Redundant
 
 **Files:**
-- Modify: `crates/tblite/src/xtb/h0.rs`
-- Test: `crates/tblite/src/xtb/h0.rs`
+- Modify: `crates/tb/src/xtb/h0.rs`
+- Test: `crates/tb/src/xtb/h0.rs`
 
 - [ ] **Step 1: Write a failing test that asserts direct forward assembly is already symmetric within the parity gate**
 
@@ -503,7 +503,7 @@ fn test_direct_forward_h0_assembly_is_already_symmetric() {
 Run:
 
 ```bash
-cargo test -p tblite direct_forward_h0_assembly_is_already_symmetric --lib
+cargo test -p tb direct_forward_h0_assembly_is_already_symmetric --lib
 ```
 
 Expected: either `FAIL` initially or reveal where explicit paired updates still need cleanup
@@ -529,8 +529,8 @@ only after:
 Run:
 
 ```bash
-cargo test -p tblite direct_forward_h0_assembly_is_already_symmetric --lib
-cargo test -p tblite forward_h0_dense_helper_matches_current_fused_builder --lib
+cargo test -p tb direct_forward_h0_assembly_is_already_symmetric --lib
+cargo test -p tb forward_h0_dense_helper_matches_current_fused_builder --lib
 ```
 
 Expected: `PASS`
@@ -538,7 +538,7 @@ Expected: `PASS`
 - [ ] **Step 6: Commit**
 
 ```bash
-git add crates/tblite/src/xtb/h0.rs
+git add crates/tb/src/xtb/h0.rs
 git commit -m "perf: remove redundant h0 symmetrization pass"
 ```
 
@@ -552,7 +552,7 @@ git commit -m "perf: remove redundant h0 symmetrization pass"
 Run:
 
 ```bash
-cargo test -p tblite --lib --tests
+cargo test -p tb --lib --tests
 ```
 
 Expected: `PASS`
@@ -593,7 +593,7 @@ Expected:
 Run:
 
 ```bash
-TB_DEBUG_H0_FORWARD_TIMING=1 cargo test -p tblite build_scf_geometry_cache --lib -- --nocapture
+TB_DEBUG_H0_FORWARD_TIMING=1 cargo test -p tb build_scf_geometry_cache --lib -- --nocapture
 ```
 
 Expected:

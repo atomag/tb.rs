@@ -5,8 +5,8 @@
 //! Reference: tblite/disp/d4.f90
 
 use crate::mctc::io::{Element, Structure};
-use crate::tblite::disp::d4::D4::disp::D4;
-use crate::tblite::disp::r#iftype::disp::DispersionType;
+use crate::tb::disp::d4::D4::disp::D4;
+use crate::tb::disp::r#iftype::disp::DispersionType;
 use crate::wavefunction::wavefunction::Wavefunction;
 
 #[test]

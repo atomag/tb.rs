@@ -41,12 +41,21 @@ h2o*.xyz
 
 # Local decompiler and xtb scratch outputs
 /tmp/
+/var/
+/.superpowers/
 /core
 /charges
 /wbo
 /molden.input
 /xtbrestart
 /xtbtopo.mol
+/energy
+/gradient
+/gradlatt
+/gdb.txt
+/*.engrad
+*.lldb_stdout.txt
+*.lldb_stderr.txt
 
 # Reports and docs (generated)
 reports/*

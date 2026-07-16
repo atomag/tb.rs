@@ -1,0 +1,207 @@
+      -----------------------------------------------------------      
+     |                   =====================                   |     
+     |                           x T B                           |     
+     |                   =====================                   |     
+     |                         S. Grimme                         |     
+     |          Mulliken Center for Theoretical Chemistry        |     
+     |                    University of Bonn                     |     
+      -----------------------------------------------------------      
+
+   * xtb version 6.7.1 (26dd68d) compiled by 'froitzheim@fs7' on 2026-05-14
+
+   xtb is free software: you can redistribute it and/or modify it under
+   the terms of the GNU Lesser General Public License as published by
+   the Free Software Foundation, either version 3 of the License, or
+   (at your option) any later version.
+   
+   xtb is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU Lesser General Public License for more details.
+   
+   Cite this work as:
+   * C. Bannwarth, E. Caldeweyher, S. Ehlert, A. Hansen, P. Pracht,
+     J. Seibert, S. Spicher, S. Grimme, WIREs Comput. Mol. Sci., 2020, 11,
+     e01493. DOI: 10.1002/wcms.1493
+   
+   for g-xTB:
+   * T. Froitzheim, M. Müller, A. Hansen, S. Grimme, ChemRxiv, 2025, preprint.
+     DOI: 10.26434/chemrxiv-2025-bjxv
+   for GFN2-xTB:
+   * C. Bannwarth, S. Ehlert and S. Grimme., J. Chem. Theory Comput., 2019,
+     15, 1652-1671. DOI: 10.1021/acs.jctc.8b01176
+   for GFN1-xTB:
+   * S. Grimme, C. Bannwarth, P. Shushkov, J. Chem. Theory Comput., 2017,
+     13, 1989-2009. DOI: 10.1021/acs.jctc.7b00118
+   for GFN0-xTB:
+   * P. Pracht, E. Caldeweyher, S. Ehlert, S. Grimme, ChemRxiv, 2019, preprint.
+     DOI: 10.26434/chemrxiv.8326202.v1
+   for GFN-FF:
+   * S. Spicher and S. Grimme, Angew. Chem. Int. Ed., 2020, 59, 15665-15673.
+     DOI: 10.1002/anie.202004239
+   
+   for ALPB and GBSA implicit solvation:
+   * S. Ehlert, M. Stahn, S. Spicher, S. Grimme, J. Chem. Theory Comput.,
+     2021, 17, 4250-4261. DOI: 10.1021/acs.jctc.1c00471
+   
+   for ddCOSMO and CPCM-X implicit solvation:
+   * M. Stahn, S. Ehlert, S. Grimme, J. Phys. Chem. A,
+     2023, XX, XXXX-XXXX. DOI: 10.1021/acs.jpca.3c04382
+   
+   for DFT-D4:
+   * E. Caldeweyher, C. Bannwarth and S. Grimme, J. Chem. Phys., 2017,
+     147, 034112. DOI: 10.1063/1.4993215
+   * E. Caldeweyher, S. Ehlert, A. Hansen, H. Neugebauer, S. Spicher,
+     C. Bannwarth and S. Grimme, J. Chem. Phys., 2019, 150, 154122.
+     DOI: 10.1063/1.5090222
+   * E. Caldeweyher, J.-M. Mewes, S. Ehlert and S. Grimme, Phys. Chem. Chem. Phys.
+     2020, 22, 8499-8512. DOI: 10.1039/D0CP00502A
+   
+   for sTDA-xTB:
+   * S. Grimme and C. Bannwarth, J. Chem. Phys., 2016, 145, 054103.
+     DOI: 10.1063/1.4959605
+   
+   in the mass-spec context:
+   * V. Asgeirsson, C. Bauer and S. Grimme, Chem. Sci., 2017, 8, 4879.
+     DOI: 10.1039/c7sc00601b
+   * J. Koopman and S. Grimme, ACS Omega 2019, 4, 12, 15120-15133.
+     DOI: 10.1021/acsomega.9b02011
+   
+   for metadynamics refer to:
+   * S. Grimme, J. Chem. Theory Comput., 2019, 155, 2847-2862
+     DOI: 10.1021/acs.jctc.9b00143
+   
+   for SPH calculations refer to:
+   * S. Spicher and S. Grimme, J. Chem. Theory Comput., 2021, 17, 1701-1714
+     DOI: 10.1021/acs.jctc.0c01306
+   
+   for ONIOM refer to:
+   * C. Plett, A. Katbashev, S. Ehlert, S. Grimme, M. Bursch,
+     Phys. Chem. Chem. Phys., 2023, 25, 17860-17868. DOI: 10.1039/D3CP02178E
+   
+   for DIPRO refer to:
+   * J. Kohn, N. Gildemeister, S. Grimme, D. Fazzi, A. Hansen,
+     J. Chem. Phys. 159, 144106 (2023). DOI: 10.1063/5.0167484
+   
+   for PTB refer to:
+   * S. Grimme, M. Mueller, A. Hansen, J. Chem. Phys., 2023, 158, 124111.
+     DOI: 10.1063/5.0137838
+   
+   with help from (in alphabetical order)
+   P. Atkinson, C. Bannwarth, F. Bohle, G. Brandenburg, E. Caldeweyher,
+   M. Checinski, S. Dohm, S. Ehlert, S. Ehrlich, M. Friede, T. Froitzheim,
+   I. Gerasimov, C. Hölzer, A. Katbashev, J. Kohn, J. Koopman, C. Lavigne,
+   S. Lehtola, F. März, M. Müller, F. Musil, H. Neugebauer, J. Pisarek,
+   C. Plett, P. Pracht, F. Pultar, J. Seibert, P. Shushkov, S. Spicher,
+   M. Stahn, M. Steiner, T. Strunk, J. Stückrath, T. Rose, and J. Unsleber
+   
+ * started run on 2026/07/13 at 13:00:32.657     
+   ID    Z sym.   atoms
+    1   11 Na     1
+    2   17 Cl     2
+
+           -------------------------------------------------
+          |                Calculation Setup                |
+           -------------------------------------------------
+
+          program call               : /work/ref/xtb-gxtb/gxtb_x64/bin/xtb --gxtb --grad --norestart /work/crates/tb/tests/fixtures/gxtb/pbc_o12/nacl_rocksalt/NaCl.poscar
+          hostname                   : docker-desktop
+          coordinate file            : /work/crates/tb/tests/fixtures/gxtb/pbc_o12/nacl_rocksalt/NaCl.poscar
+          omp threads                :                     1
+
+
+molecular fragmentation (1/2 indicates fragments):
+12
+# atoms in fragment 1/2:     1     1
+ fragment masses (1/2) :       22.99       35.45
+CMA distance (Bohr)    :   9.230
+constraining FC (au)   :  0.0500
+core increment energy         -6.1684757189600E+02 Eh
+dispersion energy              1.0696392791330E-03 Eh
+molecular charge               0.0000000000000E+00 e
+number of electrons            7.9999999998969E+00 e
+number of unpaired electrons   0.0000000000000E+00 e
+wavefunction                   restricted
+integral cutoff                4.0000000000000E+01 bohr
+energy convergence             1.0000000000000E-06 Eh
+density convergence            2.0000000000000E-05 e
+
+------------------------------------------------------------
+  cycle        total energy    energy error   density error
+------------------------------------------------------------
+      1     -618.7593434666  -1.9128412E+00   0.0000000E+00
+      2     -619.4276458285  -6.6830236E-01   2.1538001E-01
+      3     -619.9749205701  -5.4727474E-01   9.0229476E-02
+      4     -619.2742809686   7.0063960E-01   1.9834005E-01
+      5     -619.3886305657  -1.1434960E-01   1.6074675E-01
+      6     -619.2937063359   9.4924230E-02   6.9131960E-02
+      7     -619.2970017448  -3.2954089E-03   2.3470624E-02
+      8     -619.3065372157  -9.5354709E-03   1.2513968E-02
+      9     -619.2910354915   1.5501724E-02   2.9092049E-02
+     10     -619.2911186599  -8.3168430E-05   2.7177523E-03
+     11     -619.2910734642   4.5195788E-05   1.3973916E-03
+     12     -619.2910728440   6.2015677E-07   3.2401123E-04
+     13     -619.2910728364   7.6119679E-09   1.5480846E-04
+     14     -619.2910728361   3.0655389E-10   7.0796996E-05
+     15     -619.2910728361   1.6315838E-11   8.1178133E-06
+------------------------------------------------------------
+
+electronic energy             -2.4445705793486E+00 Eh
+total energy                  -6.1929107283607E+02 Eh
+
+Post processing:
+ | Mayer-Wiberg bond orders
+ | Molecular Multipole Moments
+
+ total:                                   2.288 sec
+ - increment                              0.001 sec (  0%)
+ - repulsion                              0.003 sec (  0%)
+ - dispersion                             0.284 sec ( 12%)
+ - coulomb                                0.053 sec (  2%)
+ - exchange                               0.001 sec (  0%)
+ - hamiltonian                            0.507 sec ( 22%)
+ - acp                                    0.002 sec (  0%)
+ - spin polarization                      0.000 sec (  0%)
+ - post processing                        0.003 sec (  0%)
+ - scc                                    0.597 sec ( 26%)
+ - coulomb gradient                       0.085 sec (  3%)
+ - dispersion gradient                    0.008 sec (  0%)
+ - exchange gradient                      0.002 sec (  0%)
+ - repulsion gradient                     0.004 sec (  0%)
+ - acp gradient                           0.000 sec (  0%)
+ - hamiltonian gradient                   0.737 sec ( 32%)
+ - gradient                               0.837 sec ( 36%)
+
+         :::::::::::::::::::::::::::::::::::::::::::::::::::::
+         ::                     SUMMARY                     ::
+         :::::::::::::::::::::::::::::::::::::::::::::::::::::
+         :: total energy            -619.291072836069 Eh    ::
+         :: gradient norm              0.001919468296 Eh/a0 ::
+         :: HOMO-LUMO gap              2.538122903203 eV    ::
+         ::.................................................::
+         :: add. restraining           0.000000000000 Eh    ::
+         :: total charge              -0.000000000000 e     ::
+         :::::::::::::::::::::::::::::::::::::::::::::::::::::
+
+           -------------------------------------------------
+          |                Property Printout                |
+           -------------------------------------------------
+ Periodic properties
+
+           -------------------------------------------------
+          | TOTAL ENERGY             -619.291072836069 Eh   |
+          | GRADIENT NORM               0.001919468296 Eh/α |
+           -------------------------------------------------
+
+------------------------------------------------------------------------
+ * finished run on 2026/07/13 at 13:00:35.112     
+------------------------------------------------------------------------
+ total:
+ * wall-time:     0 d,  0 h,  0 min,  2.442 sec
+ *  cpu-time:     0 d,  0 h,  0 min,  2.395 sec
+ * ratio c/w:     0.980 speedup
+ SCF:
+ * wall-time:     0 d,  0 h,  0 min,  2.329 sec
+ *  cpu-time:     0 d,  0 h,  0 min,  2.308 sec
+ * ratio c/w:     0.991 speedup
+

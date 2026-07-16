@@ -25,7 +25,7 @@ For a working GFN2-xTB energy calculation, the following must be translated:
 ### Task 1.1: Translate Overlap Integrals
 
 **Fortran Source:** `tblite/src/tblite/integral/overlap.f90`
-**Rust Target:** `crates/tblite/src/integral/overlap.rs`
+**Rust Target:** `crates/tb/src/integral/overlap.rs`
 
 **Key Functions to Translate:**
 - `overlap_cgto` - Compute overlap between two contracted Gaussians
@@ -48,7 +48,7 @@ For a working GFN2-xTB energy calculation, the following must be translated:
 ### Task 1.2: Translate Kinetic Energy Integrals
 
 **Fortran Source:** `tblite/src/tblite/integral/overlap.f90` (kinetic part)
-**Rust Target:** `crates/tblite/src/integral/kinetic.rs` (NEW FILE)
+**Rust Target:** `crates/tb/src/integral/kinetic.rs` (NEW FILE)
 
 **Key Functions to Translate:**
 - `kinetic_cgto` - Kinetic energy matrix element
@@ -68,7 +68,7 @@ Can be computed using overlap integrals with modified exponents (Osamura-Yoshida
 ### Task 1.3: Translate Nuclear Attraction Integrals
 
 **Fortran Source:** `tblite/src/tblite/integral/multipole.f90` (nuclear part)
-**Rust Target:** `crates/tblite/src/integral/nuclear.rs` (NEW FILE)
+**Rust Target:** `crates/tb/src/integral/nuclear.rs` (NEW FILE)
 
 **Key Functions to Translate:**
 - `nuclear_attraction_cgto` - Vne matrix element
@@ -89,7 +89,7 @@ Uses Gaussian charge distribution for nuclei (ECP-like) for GFN2-xTB.
 ### Task 2.1: Complete H0 Hamiltonian Builder
 
 **Fortran Source:** `tblite/src/tblite/xtb/h0.f90`
-**Rust Target:** `crates/tblite/src/xtb/h0.rs`
+**Rust Target:** `crates/tb/src/xtb/h0.rs`
 
 **Key Functions to Implement:**
 - `build_h0` - Construct full H0 = T + Vne + CN_shifts + charge_shifts
@@ -109,7 +109,7 @@ Uses Gaussian charge distribution for nuclei (ECP-like) for GFN2-xTB.
 ### Task 3.1: Coulomb (J) Matrix Construction
 
 **Fortran Source:** `tblite/src/tblite/coulomb/charge.f90`
-**Rust Target:** `crates/tblite/src/coulomb/charge.rs`
+**Rust Target:** `crates/tb/src/coulomb/charge.rs`
 
 **Key Functions:**
 - `build_j_matrix` - Coulomb matrix from density
@@ -126,7 +126,7 @@ Where (ij|kl) is a two-electron integral.
 ### Task 3.2: Exchange (K) Matrix Construction
 
 **Fortran Source:** `tblite/src/tblite/xtb/h0.f90` (exchange part)
-**Rust Target:** `crates/tblite/src/xtb/exchange.rs` (NEW FILE)
+**Rust Target:** `crates/tb/src/xtb/exchange.rs` (NEW FILE)
 
 **Key Functions:**
 - `build_k_matrix` - Exchange matrix from density
@@ -141,7 +141,7 @@ K_ij = Σ_kl P_kl * (ik|jl)
 ### Task 4.1: Initial Guess Generation
 
 **Fortran Source:** `tblite/src/tblite/wavefunction/guess.f90`
-**Rust Target:** `crates/tblite/src/scf/guess.rs` (NEW FILE)
+**Rust Target:** `crates/tb/src/scf/guess.rs` (NEW FILE)
 
 **Methods:**
 - `huckel_guess` - Extended Hückel theory initial guess
@@ -153,7 +153,7 @@ K_ij = Σ_kl P_kl * (ik|jl)
 ### Task 4.2: Complete SCF Iterator
 
 **Fortran Source:** `tblite/src/tblite/scf/iterator.f90`
-**Rust Target:** `crates/tblite/src/scf/iterator.rs`
+**Rust Target:** `crates/tb/src/scf/iterator.rs`
 
 **Current State:** Has loop structure but missing:
 - Actual Fock matrix construction
@@ -174,7 +174,7 @@ K_ij = Σ_kl P_kl * (ik|jl)
 ### Task 5.1: Complete XtbCalculator
 
 **Fortran Source:** `tblite/src/tblite/xtb/calculator.f90`
-**Rust Target:** `crates/tblite/src/xtb/calculator.rs`
+**Rust Target:** `crates/tb/src/xtb/calculator.rs`
 
 **Current State:** `singlepoint()` returns `todo!()`
 
@@ -195,7 +195,7 @@ K_ij = Σ_kl P_kl * (ik|jl)
 ### Task 5.2: Singlepoint Driver
 
 **Fortran Source:** `tblite/src/tblite/xtb/singlepoint.f90`
-**Rust Target:** `crates/tblite/src/xtb/singlepoint.rs`
+**Rust Target:** `crates/tb/src/xtb/singlepoint.rs`
 
 **Current State:** Partial implementation
 

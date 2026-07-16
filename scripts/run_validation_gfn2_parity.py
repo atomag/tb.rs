@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parents[1]
 VALIDATION_DIR = ROOT_DIR / "ref" / "tblite" / "test" / "validation"
 FORTRAN_BUILD_DIR = ROOT_DIR / "ref" / "tblite" / "build"
-RUST_BIN = ROOT_DIR / "target" / "release" / "parity_properties"
+RUST_BIN = ROOT_DIR / "target" / "release" / "examples" / "parity_properties"
 DEFAULT_OUTPUT = ROOT_DIR / "reports" / "parity_tblite_validation_gfn2_current_fortran.md"
 BOHR_PER_ANGSTROM = 1.889_726_124_620_440_4
 
@@ -57,11 +57,11 @@ def ensure_rust_binary() -> None:
             "build",
             "-q",
             "-p",
-            "tb",
+            "tb-cli",
             "--release",
             "--features",
             "parity-tools",
-            "--bin",
+            "--example",
             "parity_properties",
         ],
         cwd=ROOT_DIR,

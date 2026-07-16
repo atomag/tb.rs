@@ -10,8 +10,8 @@ reference, and the next optimization order aimed at lowering the current
 
 It covers both:
 
-- the forward H0 builder in `crates/tblite/src/xtb/h0.rs`
-- the H0 derivative path in `crates/tblite/src/xtb/h0.rs`
+- the forward H0 builder in `crates/tb/src/xtb/h0.rs`
+- the H0 derivative path in `crates/tb/src/xtb/h0.rs`
 
 
 Current benchmark context
@@ -46,17 +46,17 @@ Reference points
 ----------------
 Rust H0 forward builder:
 
-- `crates/tblite/src/xtb/h0.rs`
+- `crates/tb/src/xtb/h0.rs`
   - `CoreHamiltonian::build_integrals_and_hamiltonian_fused`
 
 Rust H0 derivative driver:
 
-- `crates/tblite/src/xtb/h0.rs`
+- `crates/tb/src/xtb/h0.rs`
   - `CoreHamiltonian::get_hamiltonian_gradient_into`
 
 Rust H0 derivative kernel:
 
-- `crates/tblite/src/integral/multipole_grad.rs`
+- `crates/tb/src/integral/multipole_grad.rs`
   - `multipole_grad_cgto_h0_into`
 
 Fortran reference:
@@ -281,7 +281,7 @@ Validation requirements
 -----------------------
 Every H0 optimization pass must keep:
 
-- `cargo test -p tblite --lib --tests` green
+- `cargo test -p tb --lib --tests` green
 - focused H0 kernel parity tests green
 - focused RHF/UHF wrapper-parity tests green
 - CPCM solvation parity green
@@ -305,7 +305,7 @@ Implemented in the most recent completed pass:
 
 Verified after that pass:
 
-- `cargo test -p tblite --lib --tests` passed
+- `cargo test -p tb --lib --tests` passed
 - focused H0 kernel parity tests passed
 - focused RHF/UHF H0 wrapper-parity tests passed
 - CPCM solvation parity stayed green
@@ -325,7 +325,7 @@ Current status after the forward dense-first refactor
 Implemented in this pass:
 
 - Forward H0 assembly now has an explicit dense Fortran-like path in
-  `crates/tblite/src/xtb/h0.rs`:
+  `crates/tb/src/xtb/h0.rs`:
   - dense overlap
   - dense dipole
   - dense quadrupole
@@ -364,7 +364,7 @@ Why the symmetrization removal was rejected:
 
 Verification completed in this pass:
 
-- `cargo test -p tblite --lib --tests` passed
+- `cargo test -p tb --lib --tests` passed
 - targeted forward H0 dense-builder parity tests passed
 - targeted derivative wrapper parity tests passed
 - direct-no-symmetrize symmetry test passed

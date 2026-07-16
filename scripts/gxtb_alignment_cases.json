@@ -1,0 +1,27 @@
+{
+  "schema": "gxtb-runtime-alignment-cases-v1",
+  "threads": 1,
+  "cases": [
+    {
+      "case": "water",
+      "input": "crates/tb/tests/fixtures/gxtb/water_normal/water_normal.xyz",
+      "rust_args": [],
+      "released_args": [],
+      "basin_tolerance_ha": 1e-6
+    },
+    {
+      "case": "tio2_rutile",
+      "input": "tests/parity_systems/TiO2_rutile.poscar",
+      "rust_args": [],
+      "released_args": [],
+      "basin_tolerance_ha": 1e-6
+    },
+    {
+      "case": "mno2_pyrolusite",
+      "input": "tests/parity_systems/MnO2_pyrolusite.poscar",
+      "rust_args": ["--spin", "6", "--spin-polarized"],
+      "released_args": ["--uhf", "6"],
+      "basin_tolerance_ha": 1e-6
+    }
+  ]
+}

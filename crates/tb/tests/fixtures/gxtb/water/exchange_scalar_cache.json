@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "name": "water released exchange scalar cache handoff",
+  "owner_fixture": "water",
+  "method": "g-xTB",
+  "accepted_density_sha256": "80e98f43c5659e2e4437742361152e11e5b5c816a357b211004584a944c33b97",
+  "invocation_state_sha256": "f2dca0722354262c87326b6bf8bb2a8dd72761814d392406e99ce9a3f55b84dd",
+  "source_hashes_sha256": {
+    "restart": "a8130e9c6348638b0d79f72b5dd1f0c0221258570ac8fe2b8b7331a6f9610eb5",
+    "xyz": "7b36e801f2dec793f586d3a0453bcd002820ecdde7b98906ed9ecb570e082690"
+  },
+  "x86_binary": {
+    "path": "ref/xtb-gxtb/gxtb_x64/bin/xtb",
+    "sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+    "build_id": "15e0fb5348c1333ef6ec3bcbf45c344861cacbec"
+  },
+  "recovery_environment": {
+    "container_image": "ubuntu:24.04",
+    "docker_flags": [
+      "--privileged",
+      "--cap-add=SYS_PTRACE",
+      "--security-opt seccomp=unconfined",
+      "--security-opt apparmor=unconfined"
+    ],
+    "target": "qemu-x86_64 -g 1234",
+    "debugger": "gdb-multiarch target remote :1234",
+    "raw_transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/water_raw.gdb.txt",
+    "raw_transcript_sha256": "491f0d60738e0b37004053a9ce159666e7c9eb4ec0acdaca64886d62618443eb"
+  },
+  "call_boundaries": {
+    "get_potential_w_overlap": "0x1c0c900",
+    "after_get_onsite_kmatrix": "0x1c0cccc",
+    "after_get_kfock": "0x1c0ccf5"
+  },
+  "cache_descriptor": {
+    "offset": 1064,
+    "offset_hex": "0x428",
+    "potential_offset": 104,
+    "potential_offset_hex": "0x68",
+    "rank": 2,
+    "shape": [4, 1],
+    "descriptor_header_words_after_onsite": [
+      "0x00002aaaab49fb40",
+      "0x0000000000000008",
+      "0x0000000000000000",
+      "0x0000000060000085",
+      "0x0000000000000002",
+      "0x0000000000000000",
+      "0x0000000000000004",
+      "0x0000000000000008",
+      "0x0000000000000001",
+      "0x0000000000000001",
+      "0x0000000000000020",
+      "0x0000000000000001"
+    ],
+    "descriptor_header_words_after_kfock": [
+      "0x00002aaaab49fb40",
+      "0x0000000000000008",
+      "0x0000000000000000",
+      "0x0000000060000085",
+      "0x0000000000000002",
+      "0x0000000000000000",
+      "0x0000000000000004",
+      "0x0000000000000008",
+      "0x0000000000000001",
+      "0x0000000000000001",
+      "0x0000000000000020",
+      "0x0000000000000001"
+    ],
+    "after_onsite_values": [
+      0.0,
+      0.000081628843680967494,
+      0.000081628843680967494,
+      0.0
+    ],
+    "after_kfock_values": [
+      0.030311265454653312,
+      0.026149043538207132,
+      0.0,
+      0.0
+    ],
+    "released_writer_delta_vsh": [
+      0.030311265454653347,
+      0.02614904353820713,
+      0.0,
+      0.0
+    ],
+    "after_onsite_matches_writer_max_abs": 0.030311265454653347,
+    "after_kfock_matches_writer_max_abs": 3.4694469519536136e-17,
+    "owner": "get_kfock return cache copied into potential vsh"
+  },
+  "dense_ao_cache_descriptor": {
+    "offset": 944,
+    "offset_hex": "0x3b0",
+    "potential_offset": 536,
+    "potential_offset_hex": "0x218",
+    "rank": 3,
+    "shape": [6, 6, 1],
+    "role": "dense AO exchange cache; not the scalar shell potential"
+  }
+}

@@ -1,0 +1,118 @@
+{
+  "schema": "gxtb-o12-periodic-case-v1",
+  "case": "diamond_si",
+  "class": "covalent",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "input": {
+    "path": "crates/tb/tests/fixtures/gxtb/pbc_o12/diamond_si/diamond_si.poscar",
+    "sha256": "0159a56c74d376cd2bf065b3df5cf8d2d3f718e9bdaed7dce2a1bc86182da3d0",
+    "periodic": "bulk",
+    "charge": 0,
+    "unpaired_electrons": 0,
+    "released_cli_arguments": [],
+    "comment": "Diamond silicon primitive cell",
+    "atomic_numbers": [
+      14,
+      14
+    ],
+    "atom_symbols": [
+      "Si",
+      "Si"
+    ],
+    "lattice_angstrom": [
+      0.0,
+      2.7155,
+      2.7155,
+      2.7155,
+      0.0,
+      2.7155,
+      2.7155,
+      2.7155,
+      0.0
+    ],
+    "cartesian_positions_angstrom": [
+      0.0,
+      0.0,
+      0.0,
+      1.35775,
+      1.35775,
+      1.35775
+    ]
+  },
+  "released": {
+    "scf_cycles": 7,
+    "total_energy_hartree": -576.4996248073,
+    "atomic_charge": [
+      -0.0021940551241299566,
+      0.002194055124131289
+    ],
+    "shell_charge": [
+      0.38723140099989894,
+      0.1502619990134173,
+      -0.5396874551374462,
+      0.38859293289706276,
+      0.15443129631186547,
+      -0.5408301740847969
+    ],
+    "spin_atomic_population": [],
+    "spin_shell_population": [],
+    "atomic_gradient_hartree_per_bohr": [
+      -0.001158511372,
+      -0.001306273606,
+      -0.001458232811,
+      0.001158511372,
+      0.001306273606,
+      0.001458232811
+    ],
+    "atomic_force_hartree_per_bohr": [
+      0.001158511372,
+      0.001306273606,
+      0.001458232811,
+      -0.001158511372,
+      -0.001306273606,
+      -0.001458232811
+    ],
+    "raw_lattice_gradient_hartree_per_bohr": [
+      0.031334183402754,
+      -0.03095235147236,
+      -0.03092782966814,
+      -0.030927986412804,
+      0.031311313972928,
+      -0.030879829845775,
+      -0.030879871673841,
+      -0.030856097523551,
+      0.031286409502216
+    ]
+  },
+  "stress_contract": {
+    "status": "raw_lattice_gradient_frozen_conversion_pending_o12_5",
+    "authoritative_source": "reference/gradlatt",
+    "forbidden_until_o12_5": [
+      "stress_sign_assumption",
+      "volume_normalization_assumption",
+      "symmetrization_assumption"
+    ]
+  },
+  "tolerances": {
+    "energy_abs_hartree": 1e-08,
+    "charge_max_abs_e": 1e-07,
+    "atomic_gradient_max_abs_hartree_per_bohr": 1e-07,
+    "raw_lattice_gradient_max_abs_hartree_per_bohr": 1e-07
+  },
+  "capture": {
+    "final_state_pc": "0x12247b9",
+    "final_state_cycle": 7,
+    "gdb_script": "var/gxtb_recovery/o12_periodic/capture_final_state.gdb",
+    "gdb_script_sha256": "93f00ee24c6c7af77f4c31fcf1a2da173f42f32cccc7f765fca4118b3f7b38f0",
+    "raw_evidence_sha256": {
+      "energy": "97738deefde5f709b597b083d76999d5319843c936296b56a97d78482e93d717",
+      "gradient": "7649ded9d92d2dd2b0ba03def02e7cc43b30fbc1a6d9da61aec6c4b602bb0259",
+      "gradlatt": "e9be90b8f521077b9210d508d7efb7ebdc0de07531c652f3f7e81c1968cd209d",
+      "final_state.json": "e509ea919ccbac7c99235916885896508be2e9c5ed5ad20c5fa069d26eeced2b",
+      "run.stdout": "c39e7b3b48de7ae595a23b224a31f149922a25078e35fba7fa452a66aa0422d2",
+      "run.stderr": "db41edc1c74dad5a3527d5c6e4a48bfce3c2cabc0f0ad20acb5e420ad2a68ea9",
+      "gdb.stdout": "eb9985e530086d87e1df41a14e4b11eac7e5c87e0b531041f836aebc4459d1d6",
+      "diamond_si.engrad": "96f4c8938f944cd930eb983bb57293f2b379553458e04ae62d0809fefa54c3cb"
+    }
+  }
+}

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
+import json
 import struct
 import sys
 import tempfile
@@ -25,6 +27,17 @@ def load_module():
 
 
 class GxtbH0LldbDumpTests(unittest.TestCase):
+    def test_xyz_atomic_numbers_preserve_geometry_order(self) -> None:
+        module = load_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            xyz = Path(tmp) / "so2.xyz"
+            xyz.write_text(
+                "3\nSO2\nS 0 0 0\nO 1 0 0\nO -1 0 0\n",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(module._xyz_atomic_numbers(xyz), [16, 8, 8])
+
     def test_parse_nm_symbol_selects_exact_global_text_symbol(self) -> None:
         module = load_module()
         nm_output = "\n".join(
@@ -121,6 +134,1085 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
             "___tblite_exchange_fock_MOD_get_bocorr_kmatrix",
         )
 
+    def test_scf_get_density_probe_maps_to_native_macrocycle_symbol(self) -> None:
+        module = load_module()
+
+        self.assertEqual(
+            module.probe_symbol_name("scf-get-density"),
+            "___tblite_scf_diag_MOD_get_density",
+        )
+
+    def test_parse_lldb_scf_get_density_dump_reads_tagged_records(self) -> None:
+        module = load_module()
+        transcript = "\n".join(
+            [
+                "noise",
+                'GXTB_SCF_GET_DENSITY {"call_index": 1, "solve_fock": [1.0, 2.0]}',
+            ]
+        )
+
+        self.assertEqual(
+            module.parse_lldb_scf_get_density_dump(transcript),
+            [{"call_index": 1, "solve_fock": [1.0, 2.0]}],
+        )
+
+    def test_build_lldb_scf_get_density_commands_captures_fock_and_overlap(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_scf_get_density_commands(
+            symbol_address=0x10014BFC0,
+            xtb_share=Path("/tmp/share"),
+            xyz=Path("/tmp/water.xyz"),
+            double_count=36,
+            descriptor_words=12,
+            capture_limit=1,
+            charge=1,
+            unpaired=1,
+        )
+        joined = "\n".join(commands)
+
+        self.assertIn("GXTB_SCF_GET_DENSITY", joined)
+        self.assertIn('"x1", gxtb_register_u64(frame, "x1")', joined)
+        self.assertIn('"x2", gxtb_register_u64(frame, "x2")', joined)
+        self.assertIn('"x5", gxtb_register_u64(frame, "x5")', joined)
+        self.assertIn("0x10014bfc0", joined)
+        self.assertIn("descriptor_words = 14", joined)
+        self.assertIn("shape = gxtb_descriptor_shape(words)", joined)
+        self.assertIn('"value_count": value_count', joined)
+        self.assertIn("--chrg 1 --uhf 1", joined)
+
+    def test_build_lldb_scf_get_density_commands_omits_unspecified_state_flags(self) -> None:
+        module = load_module()
+        commands = module.build_lldb_scf_get_density_commands(
+            symbol_address=0x10014BFC0,
+            xtb_share=Path("/tmp/share"),
+            xyz=Path("/tmp/water.xyz"),
+            double_count=36,
+            descriptor_words=14,
+            capture_limit=1,
+            charge=None,
+            unpaired=None,
+        )
+
+        run_command = next(command for command in commands if command.startswith("run "))
+        self.assertNotIn("--chrg", run_command)
+        self.assertNotIn("--uhf", run_command)
+
+    def test_build_lldb_scf_get_density_commands_preserves_explicit_zero_state_flags(self) -> None:
+        module = load_module()
+        commands = module.build_lldb_scf_get_density_commands(
+            symbol_address=0x10014BFC0,
+            xtb_share=Path("/tmp/share"),
+            xyz=Path("/tmp/so2.xyz"),
+            double_count=578,
+            descriptor_words=14,
+            capture_limit=1,
+            charge=0,
+            unpaired=0,
+        )
+
+        run_command = next(command for command in commands if command.startswith("run "))
+        self.assertIn("--chrg 0 --uhf 0", run_command)
+
+    def test_parse_args_accepts_scf_get_density_restart_capture(self) -> None:
+        module = load_module()
+
+        args = module.parse_args(
+            [
+                "--probe",
+                "scf-get-density",
+                "--restart",
+                "/tmp/xtbrestart",
+                "--scf-get-density-limit",
+                "1",
+                "--scf-get-density-curate-call-index",
+                "2",
+                "--charge",
+                "1",
+                "--unpaired",
+                "1",
+            ]
+        )
+
+        self.assertEqual(args.probe, "scf-get-density")
+        self.assertEqual(args.restart, Path("/tmp/xtbrestart"))
+        self.assertEqual(args.scf_get_density_limit, 1)
+        self.assertEqual(args.scf_get_density_curate_call_index, 2)
+        self.assertEqual(args.charge, 1)
+        self.assertEqual(args.unpaired, 1)
+
+    def test_curate_restricted_scf_solve_fock_fixture(self) -> None:
+        module = load_module()
+        rank2_dtype = (3 << 40) | (2 << 32)
+        rank3_dtype = (3 << 40) | (3 << 32)
+        capture = {
+            "schema_version": 1,
+            "nao": 2,
+            "source": {
+                "probe": "scf-get-density",
+                "binary": "/tmp/xtb",
+                "xyz": "/tmp/water.xyz",
+                "restart": "/tmp/xtbrestart",
+            },
+            "descriptors": [
+                {
+                    "call_index": 2,
+                    "solve_fock_descriptor": {
+                        "header_words": [
+                            0x1000,
+                            (1 << 64) - 7,
+                            8,
+                            rank3_dtype,
+                            8,
+                            1,
+                            1,
+                            2,
+                            2,
+                            1,
+                            2,
+                            4,
+                            1,
+                            1,
+                        ],
+                        "first_doubles": [1.0, 0.25, 0.25, 2.0],
+                    },
+                    "overlap_descriptor": {
+                        "header_words": [
+                            0x2000,
+                            (1 << 64) - 3,
+                            8,
+                            rank2_dtype,
+                            8,
+                            1,
+                            1,
+                            2,
+                            2,
+                            1,
+                            2,
+                        ],
+                        "first_doubles": [1.0, 0.1, 0.1, 1.0],
+                    },
+                    "density_descriptor": {
+                        "header_words": [
+                            0x3000,
+                            (1 << 64) - 7,
+                            8,
+                            rank3_dtype,
+                            8,
+                            1,
+                            1,
+                            2,
+                            2,
+                            1,
+                            2,
+                            4,
+                            1,
+                            1,
+                        ],
+                        "first_doubles": [0.8, 0.2, 0.2, 0.7],
+                    },
+                }
+            ],
+        }
+
+        fixture = module.scf_solve_fock_fixture_from_lldb_capture(
+            capture,
+            call_index=2,
+            fixture_name="water accepted-density solve Fock",
+        )
+
+        self.assertEqual(fixture["nao"], 2)
+        self.assertEqual(fixture["nspin"], 1)
+        self.assertEqual(fixture["descriptors"][0]["solve_fock_shape"], [2, 2, 1])
+        self.assertEqual(
+            fixture["descriptors"][0]["solve_fock"],
+            [1.0, 0.25, 0.25, 2.0],
+        )
+        self.assertEqual(fixture["descriptors"][0]["overlap_shape"], [2, 2])
+        self.assertEqual(fixture["descriptors"][0]["density_shape"], [2, 2, 1])
+        self.assertEqual(fixture["descriptors"][0]["density"], [0.8, 0.2, 0.2, 0.7])
+
+    def test_curate_unrestricted_scf_solve_fock_fixture_keeps_two_spin_blocks(self) -> None:
+        module = load_module()
+        rank2_dtype = (3 << 40) | (2 << 32)
+        rank3_dtype = (3 << 40) | (3 << 32)
+        capture = {
+            "schema_version": 1,
+            "nao": 2,
+            "source": {
+                "probe": "scf-get-density",
+                "binary": "/tmp/xtb",
+                "xyz": "/tmp/oh.xyz",
+                "restart": "/tmp/xtbrestart",
+            },
+            "descriptors": [
+                {
+                    "call_index": 3,
+                    "solve_fock_descriptor": {
+                        "header_words": [
+                            0x1000,
+                            (1 << 64) - 7,
+                            8,
+                            rank3_dtype,
+                            8,
+                            1,
+                            1,
+                            2,
+                            2,
+                            1,
+                            2,
+                            4,
+                            1,
+                            2,
+                        ],
+                        "first_doubles": [
+                            1.0,
+                            0.25,
+                            0.25,
+                            2.0,
+                            1.5,
+                            0.5,
+                            0.5,
+                            2.5,
+                        ],
+                    },
+                    "overlap_descriptor": {
+                        "header_words": [
+                            0x2000,
+                            (1 << 64) - 3,
+                            8,
+                            rank2_dtype,
+                            8,
+                            1,
+                            1,
+                            2,
+                            2,
+                            1,
+                            2,
+                        ],
+                        "first_doubles": [1.0, 0.1, 0.1, 1.0],
+                    },
+                    "density_descriptor": {
+                        "header_words": [
+                            0x3000,
+                            (1 << 64) - 7,
+                            8,
+                            rank3_dtype,
+                            8,
+                            1,
+                            1,
+                            2,
+                            2,
+                            1,
+                            2,
+                            4,
+                            1,
+                            2,
+                        ],
+                        "first_doubles": [
+                            0.8, 0.2, 0.2, 0.7,
+                            0.6, 0.1, 0.1, 0.5,
+                        ],
+                    },
+                }
+            ],
+        }
+
+        fixture = module.scf_solve_fock_fixture_from_lldb_capture(
+            capture,
+            call_index=3,
+            fixture_name="hydroxyl accepted-density solve Fock",
+        )
+
+        self.assertEqual(fixture["nspin"], 2)
+        self.assertEqual(fixture["descriptors"][0]["solve_fock_shape"], [2, 2, 2])
+        self.assertEqual(len(fixture["descriptors"][0]["solve_fock"]), 8)
+        self.assertEqual(fixture["descriptors"][0]["density_shape"], [2, 2, 2])
+
+    def test_curate_scf_solve_fock_fixture_rejects_asymmetric_spin_block(self) -> None:
+        module = load_module()
+        rank2_dtype = (3 << 40) | (2 << 32)
+        rank3_dtype = (3 << 40) | (3 << 32)
+        capture = {
+            "schema_version": 1,
+            "nao": 2,
+            "source": {
+                "probe": "scf-get-density",
+                "binary": "/tmp/xtb",
+                "xyz": "/tmp/water.xyz",
+                "restart": "/tmp/xtbrestart",
+            },
+            "descriptors": [
+                {
+                    "call_index": 1,
+                    "solve_fock_descriptor": {
+                        "header_words": [
+                            0x1000, 0, 8, rank3_dtype, 8,
+                            1, 1, 2, 2, 1, 2, 4, 1, 1,
+                        ],
+                        "first_doubles": [1.0, 0.25, 0.5, 2.0],
+                    },
+                    "overlap_descriptor": {
+                        "header_words": [
+                            0x2000, 0, 8, rank2_dtype, 8,
+                            1, 1, 2, 2, 1, 2,
+                        ],
+                        "first_doubles": [1.0, 0.1, 0.1, 1.0],
+                    },
+                    "density_descriptor": {
+                        "header_words": [
+                            0x3000, 0, 8, rank3_dtype, 8,
+                            1, 1, 2, 2, 1, 2, 4, 1, 1,
+                        ],
+                        "first_doubles": [0.8, 0.2, 0.2, 0.7],
+                    },
+                }
+            ],
+        }
+
+        with self.assertRaisesRegex(ValueError, "solve Fock spin 0 is not symmetric"):
+            module.scf_solve_fock_fixture_from_lldb_capture(capture, call_index=1)
+
+    def test_curate_scf_solve_fock_fixture_hashes_existing_provenance_files(self) -> None:
+        module = load_module()
+        rank2_dtype = (3 << 40) | (2 << 32)
+        rank3_dtype = (3 << 40) | (3 << 32)
+        existing = str(Path(module.__file__).resolve())
+        capture = {
+            "schema_version": 1,
+            "nao": 1,
+            "source": {
+                "probe": "scf-get-density",
+                "binary": existing,
+                "xyz": existing,
+                "restart": existing,
+            },
+            "descriptors": [
+                {
+                    "call_index": 1,
+                    "solve_fock_descriptor": {
+                        "header_words": [
+                            0x1000, 0, 8, rank3_dtype, 8,
+                            1, 1, 1, 1, 1, 1, 1, 1, 1,
+                        ],
+                        "first_doubles": [1.0],
+                    },
+                    "overlap_descriptor": {
+                        "header_words": [
+                            0x2000, 0, 8, rank2_dtype, 8,
+                            1, 1, 1, 1, 1, 1,
+                        ],
+                        "first_doubles": [1.0],
+                    },
+                    "density_descriptor": {
+                        "header_words": [
+                            0x3000, 0, 8, rank3_dtype, 8,
+                            1, 1, 1, 1, 1, 1, 1, 1, 1,
+                        ],
+                        "first_doubles": [1.0],
+                    },
+                }
+            ],
+        }
+
+        fixture = module.scf_solve_fock_fixture_from_lldb_capture(capture, call_index=1)
+
+        hashes = fixture["source_hashes_sha256"]
+        self.assertEqual(set(hashes), {"binary", "xyz", "restart"})
+        self.assertTrue(all(len(value) == 64 for value in hashes.values()))
+        self.assertEqual(len(set(hashes.values())), 1)
+
+    def test_match_curated_kfock_fixture_to_accepted_density(self) -> None:
+        module = load_module()
+        solve_fixture = {
+            "schema_version": 1,
+            "nao": 2,
+            "nspin": 1,
+            "source": {
+                "charge": 0,
+                "unpaired": 0,
+                "charge_flag_explicit": False,
+                "unpaired_flag_explicit": False,
+            },
+            "source_hashes_sha256": {
+                "binary": "1" * 64,
+                "xyz": "2" * 64,
+                "restart": "3" * 64,
+            },
+            "descriptors": [
+                {
+                    "call_index": 1,
+                    "density_shape": [2, 2, 1],
+                    "density": [0.8, 0.2, 0.2, 0.7],
+                    "solve_fock_shape": [2, 2, 1],
+                    "solve_fock": [1.0, 0.1, 0.1, 2.0],
+                }
+            ],
+        }
+        kfock_fixture = {
+            "schema_version": 1,
+            "nao": 2,
+            "source": {"probe": "mfx-get-kfock", "call_index": 7},
+            "density": [[0.8, 0.2], [0.2, 0.7]],
+            "overlap": [[1.0, 0.1], [0.1, 1.0]],
+            "ao_fock_cache_delta": [[-0.4, 0.05], [0.05, -0.3]],
+        }
+
+        matched = module.match_curated_kfock_fixture_to_solve_fock(
+            kfock_fixture,
+            solve_fixture,
+            owner_fixture="water",
+            spin_index=0,
+        )
+
+        self.assertEqual(matched["schema_version"], 2)
+        self.assertEqual(matched["owner_fixture"], "water")
+        self.assertEqual(matched["nspin"], 1)
+        self.assertEqual(matched["spin_index"], 0)
+        self.assertEqual(matched["accepted_scf_call_index"], 1)
+        self.assertEqual(matched["matched_kfock_call_index"], 7)
+        self.assertEqual(matched["density_match_max_abs"], 0.0)
+        self.assertEqual(matched["kfock_delta"], [[-0.4, 0.05], [0.05, -0.3]])
+        self.assertEqual(matched["final_solve_fock"], [[1.0, 0.1], [0.1, 2.0]])
+        self.assertEqual(matched["pre_exchange_fock"], [[1.4, 0.05], [0.05, 2.3]])
+        self.assertLessEqual(matched["subtraction_reconstruction_max_abs"], 1.0e-15)
+        self.assertEqual(len(matched["accepted_density_sha256"]), 64)
+        self.assertEqual(len(matched["invocation_state_sha256"]), 64)
+        self.assertEqual(
+            matched["source_hashes_sha256"], solve_fixture["source_hashes_sha256"]
+        )
+
+    def test_curate_minimal_kfock_call_does_not_require_historical_stack_windows(self) -> None:
+        module = load_module()
+        capture = {
+            "schema_version": 1,
+            "nao": 2,
+            "source": {
+                "probe": "mfx-get-kfock",
+                "symbol": "___tblite_exchange_fock_MOD_get_kfock",
+                "binary": "/ref/bin/xtb",
+            },
+            "descriptors": [
+                {
+                    "call_index": 1,
+                    "register_descriptors_entry": {
+                        "x3": {
+                            "shape": [2, 2, 2],
+                            "first_doubles": [
+                                0.8, 0.2, 0.2, 0.7,
+                                0.6, 0.1, 0.1, 0.5,
+                            ],
+                        },
+                        "x4": {
+                            "shape": [2, 2],
+                            "first_doubles": [1.0, 0.1, 0.1, 1.0],
+                        },
+                    },
+                    "cache_scan_descriptors_entry": {
+                        "cache_plus_0x368": {
+                            "offset_hex": "0x368",
+                            "shape": [2, 2, 2],
+                            "first_doubles": [0.0] * 8,
+                        }
+                    },
+                    "cache_scan_descriptors_return": {
+                        "cache_plus_0x368": {
+                            "offset_hex": "0x368",
+                            "shape": [2, 2, 2],
+                            "first_doubles": [
+                                -0.4, 0.05, 0.05, -0.3,
+                                -0.2, 0.03, 0.03, -0.1,
+                            ],
+                        }
+                    },
+                    "cache_scan_descriptor_deltas": {
+                        "cache_plus_0x368": [
+                            -0.4, 0.05, 0.05, -0.3,
+                            -0.2, 0.03, 0.03, -0.1,
+                        ]
+                    },
+                }
+            ],
+        }
+
+        fixture = module.minimal_kfock_fixture_from_lldb_capture(
+            capture,
+            call_index=1,
+            spin_index=1,
+        )
+
+        self.assertEqual(fixture["source"]["call_index"], 1)
+        self.assertEqual(fixture["source"]["spin_index"], 1)
+        self.assertEqual(fixture["capture_nspin"], 2)
+        self.assertEqual(fixture["density"], [[0.6, 0.1], [0.1, 0.5]])
+        self.assertEqual(fixture["overlap"], [[1.0, 0.1], [0.1, 1.0]])
+        self.assertEqual(fixture["ao_fock_cache_delta"], [[-0.2, 0.03], [0.03, -0.1]])
+
+    def test_match_curated_kfock_fixture_rejects_wrong_density(self) -> None:
+        module = load_module()
+        solve_fixture = {
+            "schema_version": 1,
+            "nao": 1,
+            "nspin": 1,
+            "source": {},
+            "source_hashes_sha256": {},
+            "descriptors": [
+                {
+                    "call_index": 1,
+                    "density_shape": [1, 1, 1],
+                    "density": [1.0],
+                    "solve_fock_shape": [1, 1, 1],
+                    "solve_fock": [-0.5],
+                }
+            ],
+        }
+        kfock_fixture = {
+            "schema_version": 1,
+            "nao": 1,
+            "source": {"probe": "mfx-get-kfock", "call_index": 1},
+            "density": [[0.5]],
+            "overlap": [[1.0]],
+            "ao_fock_cache_delta": [[-0.2]],
+        }
+
+        with self.assertRaisesRegex(ValueError, "density does not match accepted solve density"):
+            module.match_curated_kfock_fixture_to_solve_fock(
+                kfock_fixture,
+                solve_fixture,
+                owner_fixture="water",
+                spin_index=0,
+            )
+
+    def test_match_one_electron_fixture_to_owner_provenance(self) -> None:
+        module = load_module()
+        solve_fixture = {
+            "schema_version": 1,
+            "nao": 2,
+            "nspin": 1,
+            "atomic_numbers": [8, 1, 1],
+            "source": {
+                "charge": 0,
+                "unpaired": 0,
+                "charge_flag_explicit": False,
+                "unpaired_flag_explicit": False,
+            },
+            "source_hashes_sha256": {
+                "binary": "1" * 64,
+                "xyz": "2" * 64,
+                "restart": "3" * 64,
+            },
+            "descriptors": [
+                {
+                    "call_index": 1,
+                    "density": [0.8, 0.2, 0.2, 0.7],
+                    "density_shape": [2, 2, 1],
+                }
+            ],
+        }
+        h0_fixture = {
+            "schema_version": 1,
+            "nao": 2,
+            "h0_return": [[-1.0, 0.1], [0.1, -0.5]],
+            "binary_lattr": [[0.0, 0.0, 0.1], [0.0, 0.0, -0.1], [0.0, 0.0, 0.0]],
+            "source": {"symbol": "___tblite_xtb_h0_MOD_get_hamiltonian"},
+        }
+        acp_fixture = {
+            "schema_version": 1,
+            "nao": 2,
+            "h_acp": [[-0.2, 0.03], [0.03, -0.1]],
+            "source": {"probe": "acp-get-acp"},
+        }
+
+        matched = module.match_one_electron_fixtures_to_solve_fock(
+            h0_fixture,
+            acp_fixture,
+            solve_fixture,
+            owner_fixture="water",
+        )
+
+        self.assertEqual(matched["schema_version"], 2)
+        self.assertEqual(matched["owner_fixture"], "water")
+        self.assertEqual(matched["nao"], 2)
+        self.assertEqual(matched["nspin"], 1)
+        self.assertEqual(matched["atomic_numbers"], [8, 1, 1])
+        self.assertEqual(matched["h0_return"], [[-1.0, 0.1], [0.1, -0.5]])
+        self.assertEqual(matched["binary_lattr"], h0_fixture["binary_lattr"])
+        self.assertEqual(matched["h_acp"], [[-0.2, 0.03], [0.03, -0.1]])
+        self.assertEqual(
+            matched["h0_return_plus_acp"], [[-1.2, 0.13], [0.13, -0.6]]
+        )
+        self.assertEqual(len(matched["accepted_density_sha256"]), 64)
+        self.assertEqual(len(matched["invocation_state_sha256"]), 64)
+
+    def test_parse_args_accepts_one_electron_fixture_composition(self) -> None:
+        module = load_module()
+
+        args = module.parse_args(
+            [
+                "--compose-one-electron",
+                "--h0-fixture",
+                "h0_eht.json",
+                "--acp-fixture",
+                "acp_isolated.json",
+                "--solve-fock-fixture",
+                "solve_fock.json",
+                "--owner-fixture",
+                "water",
+                "--out",
+                "one_electron.json",
+            ]
+        )
+
+        self.assertTrue(args.compose_one_electron)
+        self.assertEqual(args.h0_fixture, Path("h0_eht.json"))
+        self.assertEqual(args.acp_fixture, Path("acp_isolated.json"))
+        self.assertEqual(args.solve_fock_fixture, Path("solve_fock.json"))
+        self.assertEqual(args.owner_fixture, "water")
+
+    def test_parse_args_accepts_add_pot_to_h1_rank_probe(self) -> None:
+        module = load_module()
+        args = module.parse_args(
+            [
+                "--probe",
+                "add-pot-to-h1-ranks",
+                "--add-pot-to-h1-limit",
+                "2",
+                "--add-pot-to-h1-match-owner",
+                "one_electron.json",
+                "--charge",
+                "1",
+                "--unpaired",
+                "1",
+            ]
+        )
+
+        self.assertEqual(args.probe, "add-pot-to-h1-ranks")
+        self.assertEqual(args.add_pot_to_h1_limit, 2)
+        self.assertEqual(args.add_pot_to_h1_match_owner, Path("one_electron.json"))
+        self.assertEqual(args.charge, 1)
+        self.assertEqual(args.unpaired, 1)
+
+    def test_build_add_pot_to_h1_rank_commands_targets_dipole_then_quadrupole(self) -> None:
+        module = load_module()
+        commands = module.build_lldb_add_pot_to_h1_rank_commands(
+            symbol_address=0x100150E48,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            descriptor_words=14,
+            capture_limit=1,
+            charge=None,
+            unpaired=None,
+        )
+        text = "\n".join(commands)
+
+        self.assertIn("breakpoint set --address 0x100151258", text)
+        self.assertIn("breakpoint set --address 0x10015125c", text)
+        self.assertIn("breakpoint set --address 0x100151280", text)
+        self.assertIn("breakpoint set --address 0x100151284", text)
+        self.assertIn("GXTB_ADD_POT_TO_H1_RANK", text)
+        self.assertIn("gxtb_add_pot_to_h1_rank_entry('dipole')", text)
+        self.assertIn("gxtb_add_pot_to_h1_rank_entry('quadrupole')", text)
+        self.assertIn('h1_base_address = gxtb_register_u64(frame, "x3")', text)
+        self.assertIn('spin_stride = gxtb_register_u64(frame, "x6")', text)
+        self.assertIn('nspin = gxtb_register_u64(frame, "x7")', text)
+
+    def test_parse_add_pot_to_h1_rank_dump(self) -> None:
+        module = load_module()
+        record = {
+            "call_index": 1,
+            "rank": "dipole",
+            "components": 3,
+            "h1_delta": [0.0, 0.1, 0.1, 0.0],
+        }
+        transcript = (
+            "noise\nGXTB_ADD_POT_TO_H1_RANK "
+            + json.dumps(record)
+            + "\n"
+        )
+
+        self.assertEqual(module.parse_lldb_add_pot_to_h1_rank_dump(transcript), [record])
+
+    def test_curate_add_pot_to_h1_rank_capture_binds_o0_and_requires_both_dynamic_ranks(self) -> None:
+        module = load_module()
+        invocation = {
+            "charge": 0,
+            "unpaired": 0,
+            "charge_flag_explicit": False,
+            "unpaired_flag_explicit": False,
+        }
+        invocation_hash = hashlib.sha256(
+            json.dumps(invocation, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        source_hashes = {key: str(index) * 64 for index, key in enumerate(("binary", "xyz", "restart"), 1)}
+
+        def rank_record(rank: str, call_index: int) -> dict[str, object]:
+            components = 3 if rank == "dipole" else 6
+            offset = 0x410 if rank == "dipole" else 0x438
+            scale = float(call_index * (1 if rank == "dipole" else 2))
+            return {
+                "rank": rank,
+                "call_index": call_index,
+                "components": components,
+                "symbol_offset": offset,
+                "call_address": 0x100150E48 + offset,
+                "call_address_hex": hex(0x100150E48 + offset),
+                "integral_entry_descriptor": {
+                    "shape": [components, 2, 2],
+                    "values": [0.1] * (components * 4),
+                },
+                "potential_entry_descriptor": {
+                    "shape": [components, 1, 1],
+                    "values": [scale] * components,
+                },
+                "h1_entry_buffer": {
+                    "shape": [2, 2, 1],
+                    "strides": [1, 2, 4],
+                    "layout_valid": True,
+                },
+                "h1_entry": [0.0] * 4,
+                "h1_return": [scale, 0.5 * scale, 0.5 * scale, scale],
+                "h1_delta": [scale, 0.5 * scale, 0.5 * scale, scale],
+            }
+
+        capture = {
+            "schema_version": 1,
+            "source": {"probe": "add-pot-to-h1-ranks", **invocation},
+            "source_hashes_sha256": source_hashes,
+            "descriptors": [
+                rank_record("dipole", 1),
+                rank_record("quadrupole", 1),
+                rank_record("dipole", 2),
+                rank_record("quadrupole", 2),
+            ],
+        }
+        owner = {
+            "schema_version": 2,
+            "owner_fixture": "tiny",
+            "nao": 2,
+            "nspin": 1,
+            "atomic_numbers": [1],
+            "accepted_density_sha256": "a" * 64,
+            "invocation_state_sha256": invocation_hash,
+            "source_hashes_sha256": source_hashes,
+        }
+
+        curated = module.curate_add_pot_to_h1_rank_capture(
+            capture, owner, owner_fixture="tiny"
+        )
+
+        self.assertEqual(curated["schema_version"], 2)
+        self.assertEqual(curated["accepted_density_sha256"], "a" * 64)
+        self.assertEqual([item["rank"] for item in curated["ranks"]], ["dipole", "quadrupole"])
+        self.assertGreater(curated["ranks"][0]["potential_change_max_abs"], 0.0)
+        self.assertGreater(curated["ranks"][1]["ao_delta_change_max_abs"], 0.0)
+
+    def test_build_scalar_writer_chain_commands_hooks_all_tb_writers_and_fock_boundary(self) -> None:
+        module = load_module()
+        addresses = {
+            "tb1_firstorder": 0x1010,
+            "tb2_charge_type": 0x2020,
+            "aes_multipole": 0x3030,
+            "tb3_twobody": 0x4040,
+            "tb3_onsite": 0x5050,
+            "tb4_fourthorder": 0x6060,
+            "d4s_rev": 0x7070,
+            "interaction_list": 0x8080,
+            "spin_polarization": 0x9090,
+            "add_pot_to_h1": 0xA0A0,
+        }
+        commands = module.build_lldb_scalar_writer_chain_commands(
+            symbol_addresses=addresses,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            descriptor_words=14,
+            capture_limit=2,
+            charge=None,
+            unpaired=None,
+        )
+        text = "\n".join(commands)
+        for address in addresses.values():
+            self.assertIn(f"breakpoint set --address {hex(address)}", text)
+        for metadata in module.SCALAR_POST_D4_VIRTUAL_CALLS:
+            self.assertIn(
+                f"breakpoint set --address {hex(metadata['call_address'])}", text
+            )
+            self.assertIn(
+                f"breakpoint set --address {hex(metadata['return_address'])}", text
+            )
+        self.assertIn("GXTB_SCALAR_WRITER_CHAIN", text)
+        self.assertIn("gxtb_scalar_writer_entry('tb1_firstorder'", text)
+        self.assertIn("gxtb_scalar_writer_entry('tb4_fourthorder'", text)
+        self.assertIn("gxtb_scalar_fock_boundary()", text)
+        self.assertIn('"vdp": 0x110', text)
+        self.assertIn('"vqp": 0x180', text)
+        self.assertIn('"dpat": 0x320', text)
+        self.assertIn('"qpat": 0x390', text)
+
+    def test_parse_scalar_writer_chain_dump(self) -> None:
+        module = load_module()
+        record = {"sequence_index": 1, "writer": "tb1_firstorder"}
+        transcript = "GXTB_SCALAR_WRITER_CHAIN " + json.dumps(record) + "\n"
+        self.assertEqual(module.parse_lldb_scalar_writer_chain_dump(transcript), [record])
+
+    def test_build_aes_dip_scale_use_commands_watches_materialized_rank1_values(self) -> None:
+        module = load_module()
+        commands = module.build_lldb_aes_dip_scale_use_commands(
+            symbol_address=0x1234,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            descriptor_words=8,
+            capture_limit=12,
+            charge=None,
+            unpaired=None,
+        )
+        text = "\n".join(commands)
+        self.assertIn("object_dip_scale_descriptor_offset = 0x100", text)
+        self.assertIn("WatchAddress(address, 8, True, False", text)
+        self.assertIn("GXTB_AES_DIP_SCALE_USE", text)
+        self.assertIn("gxtb_aes_constructor_entry()", text)
+
+    def test_curate_scalar_writer_chain_requires_exact_order_adjacency_and_recomposition(self) -> None:
+        module = load_module()
+        invocation = {
+            "charge": 0,
+            "unpaired": 0,
+            "charge_flag_explicit": False,
+            "unpaired_flag_explicit": False,
+        }
+        invocation_hash = hashlib.sha256(
+            json.dumps(invocation, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        source_hashes = {"binary": "1" * 64, "xyz": "2" * 64, "restart": "3" * 64}
+        records = []
+        sequence = 0
+        for cycle in (1, 2):
+            vat = [0.0]
+            vsh = [0.0, 0.0]
+            vdp = [0.0, 0.0, 0.0]
+            vqp = [0.0] * 6
+            for writer_index, writer in enumerate(
+                (
+                    "tb1_firstorder",
+                    "tb2_charge_type",
+                    "aes_multipole",
+                    "tb3_twobody",
+                    "tb4_fourthorder",
+                    "d4s_rev",
+                    "post_d4_with_overlap",
+                    "post_d4_plain",
+                    "spin_polarization",
+                ),
+                1,
+            ):
+                sequence += 1
+                vat_after = [vat[0] + (0.1 * cycle if writer_index == 1 else 0.0)]
+                vsh_after = [value + 0.01 * writer_index * cycle for value in vsh]
+                vdp_after = [
+                    value + (0.02 * cycle if writer == "aes_multipole" else 0.0)
+                    for value in vdp
+                ]
+                vqp_after = [
+                    value + (0.03 * cycle if writer == "aes_multipole" else 0.0)
+                    for value in vqp
+                ]
+                records.append(
+                    {
+                        "sequence_index": sequence,
+                        "kind": "writer",
+                        "writer": writer,
+                        "writer_call_index": cycle,
+                        "break_address": writer_index,
+                        **(
+                            {
+                                "virtual_target": {
+                                    "symbol": (
+                                        "__tblite_exchange_type_MOD_get_potential_w_overlap"
+                                        if writer == "post_d4_with_overlap"
+                                        else "__tblite_repulsion_gxtb_MOD_get_potential"
+                                    )
+                                }
+                            }
+                            if writer in {"post_d4_with_overlap", "post_d4_plain"}
+                            else {}
+                        ),
+                        "wfn_entry": {
+                            "qat": {"shape": [1, 1], "values": [0.2 * cycle]},
+                            "qsh": {
+                                "shape": [2, 1],
+                                "values": [0.1 * cycle, 0.1 * cycle],
+                            },
+                            "dpat": {"shape": [3, 1, 1], "values": [0.01] * 3},
+                            "qpat": {"shape": [6, 1, 1], "values": [0.02] * 6},
+                        },
+                        "potential_entry_views": {
+                            "direct": {
+                                "descriptors": {
+                                    "vat": {"shape": [1, 1], "values": vat},
+                                    "vsh": {"shape": [2, 1], "values": vsh},
+                                    "vdp": {"shape": [3, 1, 1], "values": vdp},
+                                    "vqp": {"shape": [6, 1, 1], "values": vqp},
+                                }
+                            }
+                        },
+                        "potential_return_views": {
+                            "direct": {
+                                "descriptors": {
+                                    "vat": {"shape": [1, 1], "values": vat_after},
+                                    "vsh": {"shape": [2, 1], "values": vsh_after},
+                                    "vdp": {"shape": [3, 1, 1], "values": vdp_after},
+                                    "vqp": {"shape": [6, 1, 1], "values": vqp_after},
+                                }
+                            }
+                        },
+                        "potential_deltas": {
+                            "direct": {
+                                "vat": [right - left for left, right in zip(vat, vat_after)],
+                                "vsh": [right - left for left, right in zip(vsh, vsh_after)],
+                                "vdp": [right - left for left, right in zip(vdp, vdp_after)],
+                                "vqp": [right - left for left, right in zip(vqp, vqp_after)],
+                            }
+                        },
+                    }
+                )
+                vat, vsh, vdp, vqp = vat_after, vsh_after, vdp_after, vqp_after
+            sequence += 1
+            records.append(
+                {
+                    "sequence_index": sequence,
+                    "kind": "fock_boundary",
+                    "boundary": "add_pot_to_h1",
+                    "boundary_call_index": cycle,
+                    "potential_views": {
+                        "direct": {
+                            "descriptors": {
+                                "vat": {"shape": [1, 1], "values": vat},
+                                "vsh": {"shape": [2, 1], "values": vsh},
+                                "vdp": {"shape": [3, 1, 1], "values": vdp},
+                                "vqp": {"shape": [6, 1, 1], "values": vqp},
+                            }
+                        }
+                    },
+                }
+            )
+        capture = {
+            "source": {"probe": "scalar-writer-chain", **invocation},
+            "source_hashes_sha256": source_hashes,
+            "descriptors": records,
+        }
+        owner = {
+            "schema_version": 2,
+            "owner_fixture": "tiny",
+            "nao": 1,
+            "nspin": 1,
+            "atomic_numbers": [1],
+            "accepted_density_sha256": "a" * 64,
+            "invocation_state_sha256": invocation_hash,
+            "source_hashes_sha256": source_hashes,
+        }
+
+        curated = module.curate_scalar_writer_chain_capture(
+            capture, owner, owner_fixture="tiny"
+        )
+
+        self.assertEqual(
+            curated["writer_order"],
+            [
+                "tb1_firstorder",
+                "tb2_charge_type",
+                "aes_multipole",
+                "tb3_twobody",
+                "tb4_fourthorder",
+                "d4s_rev",
+                "post_d4_with_overlap",
+                "post_d4_plain",
+                "spin_polarization",
+            ],
+        )
+        self.assertEqual(curated["nsh"], 2)
+        self.assertLessEqual(curated["cycles"][0]["adjacency_max_abs"], 1.0e-12)
+        self.assertLessEqual(curated["cycles"][0]["recomposition_max_abs"], 1.0e-12)
+
+        dynamic = {
+            "schema_version": 2,
+            "owner_fixture": "tiny",
+            "accepted_density_sha256": "a" * 64,
+            "invocation_state_sha256": invocation_hash,
+            "source_hashes_sha256": source_hashes,
+            "ranks": [
+                {"rank": "dipole", "components": 3, "calls": [{"call_index": 1}, {"call_index": 2}]},
+                {"rank": "quadrupole", "components": 6, "calls": [{"call_index": 1}, {"call_index": 2}]},
+            ],
+        }
+        aes = module.curate_aes_source_capture(
+            capture, dynamic, owner, owner_fixture="tiny"
+        )
+        self.assertEqual(aes["schema_version"], 2)
+        self.assertEqual(aes["cycles"][0]["dpat_shape"], [3, 1, 1])
+        self.assertEqual(aes["cycles"][0]["vdp_delta"], [0.02, 0.02, 0.02])
+        self.assertEqual([rank["rank"] for rank in aes["ranks"]], ["dipole", "quadrupole"])
+
+    def test_compose_one_electron_fixture_files_writes_matched_schema(self) -> None:
+        module = load_module()
+        solve_fixture = {
+            "schema_version": 1,
+            "nao": 1,
+            "nspin": 1,
+            "atomic_numbers": [1],
+            "source": {
+                "charge": 0,
+                "unpaired": 0,
+                "charge_flag_explicit": False,
+                "unpaired_flag_explicit": False,
+            },
+            "source_hashes_sha256": {
+                "binary": "1" * 64,
+                "xyz": "2" * 64,
+                "restart": "3" * 64,
+            },
+            "descriptors": [
+                {
+                    "call_index": 1,
+                    "density": [1.0],
+                    "density_shape": [1, 1, 1],
+                }
+            ],
+        }
+        h0_fixture = {
+            "schema_version": 1,
+            "nao": 1,
+            "h0_return": [[-0.5]],
+            "binary_lattr": [[0.0, 0.0, 0.0]],
+            "source": {"symbol": module.H0_SYMBOL},
+        }
+        acp_fixture = {
+            "schema_version": 1,
+            "nao": 1,
+            "h_acp": [[-0.1]],
+            "source": {"probe": "acp-get-acp"},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            h0_path = root / "h0.json"
+            acp_path = root / "acp.json"
+            solve_path = root / "solve.json"
+            out_path = root / "one_electron.json"
+            h0_path.write_text(json.dumps(h0_fixture), encoding="utf-8")
+            acp_path.write_text(json.dumps(acp_fixture), encoding="utf-8")
+            solve_path.write_text(json.dumps(solve_fixture), encoding="utf-8")
+
+            matched = module.compose_one_electron_fixture_files(
+                h0_path=h0_path,
+                acp_path=acp_path,
+                solve_fock_path=solve_path,
+                owner_fixture="hydrogen",
+                out_path=out_path,
+            )
+
+            self.assertEqual(matched["schema_version"], 2)
+            self.assertEqual(matched["h0_return_plus_acp"], [[-0.6]])
+            self.assertEqual(json.loads(out_path.read_text()), matched)
+
     def test_parse_args_accepts_mfx_get_kfock_internal_snapshot_addresses(self) -> None:
         module = load_module()
 
@@ -139,6 +1231,28 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
             args.mfx_get_kfock_internal_snapshot_addresses,
             [0x100353470, 0x1003537F0],
         )
+
+    def test_parse_args_accepts_matched_kfock_curation(self) -> None:
+        module = load_module()
+        args = module.parse_args(
+            [
+                "--probe",
+                "mfx-get-kfock",
+                "--mfx-get-kfock-curate-call-index",
+                "1",
+                "--mfx-get-kfock-match-solve-fock",
+                "/tmp/solve_fock.json",
+                "--owner-fixture",
+                "water",
+                "--spin-index",
+                "0",
+            ]
+        )
+
+        self.assertEqual(args.mfx_get_kfock_curate_call_index, 1)
+        self.assertEqual(args.mfx_get_kfock_match_solve_fock, Path("/tmp/solve_fock.json"))
+        self.assertEqual(args.owner_fixture, "water")
+        self.assertEqual(args.spin_index, 0)
 
     def test_parse_args_accepts_mfx_get_kfock_shell_scale_callsites(self) -> None:
         module = load_module()
@@ -1876,6 +2990,133 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn("GXTB_H0_DUMP_DESC stack0 HEADER", text)
         self.assertIn("GXTB_H0_DUMP_DESC stack3 DOUBLES", text)
 
+    def test_build_lldb_h0_entry_return_commands_capture_exact_output_descriptor(self) -> None:
+        module = load_module()
+        commands = module.build_lldb_h0_entry_return_commands(
+            symbol_address=0x1001A5A20,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/so2.xyz"),
+            nao=17,
+            descriptor_words=12,
+            capture_limit=1,
+            output_stack_slot=3,
+            charge=0,
+            unpaired=0,
+        )
+        text = "\n".join(commands)
+
+        self.assertIn("GXTB_H0_ENTRY_RETURN", text)
+        self.assertIn("descriptor_words = 14", text)
+        self.assertIn("output_stack_slot = 3", text)
+        self.assertIn("shape = gxtb_descriptor_shape(words)", text)
+        self.assertIn('"argument_descriptors_entry"', text)
+        self.assertIn("for slot in range(output_stack_slot + 1)", text)
+        self.assertIn('"output_descriptor_entry"', text)
+        self.assertIn('"output_descriptor_return"', text)
+        self.assertIn("--chrg 0 --uhf 0", text)
+
+    def test_build_lldb_h0_entry_return_commands_watch_selected_output_writers(self) -> None:
+        module = load_module()
+        commands = module.build_lldb_h0_entry_return_commands(
+            symbol_address=0x1001A5A20,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            nao=6,
+            descriptor_words=14,
+            capture_limit=1,
+            output_stack_slot=3,
+            watch_linear_indices=[2, 4],
+        )
+        text = "\n".join(commands)
+
+        self.assertIn("watch_linear_indices = [2, 4]", text)
+        self.assertIn("target.WatchAddress", text)
+        self.assertIn("lldb.debugger.HandleCommand", text)
+        self.assertIn('"d15", "d29", "d30", "d31", "x7"', text)
+        self.assertIn("GXTB_H0_OUTPUT_WRITE", text)
+        self.assertIn("watchpoint.SetEnabled(False)", text)
+
+    def test_parse_lldb_h0_entry_return_dump_reads_tagged_records(self) -> None:
+        module = load_module()
+        transcript = (
+            'noise\nGXTB_H0_ENTRY_RETURN {"call_index": 1, '
+            '"output_descriptor_return": {"shape": [2, 2]}}\n'
+        )
+
+        self.assertEqual(
+            module.parse_lldb_h0_entry_return_dump(transcript),
+            [{"call_index": 1, "output_descriptor_return": {"shape": [2, 2]}}],
+        )
+
+    def test_parse_args_accepts_h0_entry_return_curation(self) -> None:
+        module = load_module()
+        args = module.parse_args(
+            [
+                "--probe",
+                "h0-entry-return",
+                "--h0-entry-return-limit",
+                "1",
+                "--h0-entry-return-curate-call-index",
+                "1",
+                "--hamiltonian-stack-slot",
+                "3",
+                "--charge",
+                "0",
+                "--unpaired",
+                "0",
+            ]
+        )
+
+        self.assertEqual(args.probe, "h0-entry-return")
+        self.assertEqual(args.h0_entry_return_limit, 1)
+        self.assertEqual(args.h0_entry_return_curate_call_index, 1)
+        self.assertEqual(args.hamiltonian_stack_slot, 3)
+
+    def test_curate_h0_entry_return_uses_returned_owner_matrix_not_entry_delta(self) -> None:
+        module = load_module()
+        capture = {
+            "schema_version": 1,
+            "nao": 2,
+            "source": {
+                "probe": "h0-entry-return",
+                "symbol": "___tblite_xtb_h0_MOD_get_hamiltonian",
+                "binary": "/ref/bin/xtb",
+            },
+            "descriptors": [
+                {
+                    "call_index": 1,
+                    "output_stack_slot": 3,
+                    "argument_descriptors_entry": {
+                        "x7": {
+                            "shape": [3, 2],
+                            "first_doubles": [0.1, 0.2, 0.3, -0.1, -0.2, -0.3],
+                        }
+                    },
+                    "output_descriptor_entry": {
+                        "shape": [2, 2],
+                        "first_doubles": [9.0, 0.0, 0.0, 9.0],
+                    },
+                    "output_descriptor_return": {
+                        "shape": [2, 2],
+                        "first_doubles": [-1.0, 0.1, 0.1, -0.5],
+                    },
+                }
+            ],
+        }
+
+        fixture = module.h0_return_fixture_from_entry_return_capture(
+            capture,
+            call_index=1,
+        )
+
+        self.assertEqual(fixture["name"], "H0 return owner call 1")
+        self.assertEqual(fixture["h0_return"], [[-1.0, 0.1], [0.1, -0.5]])
+        self.assertEqual(
+            fixture["binary_lattr"], [[0.1, 0.2, 0.3], [-0.1, -0.2, -0.3]]
+        )
+        self.assertEqual(fixture["entry_matrix"], [[9.0, 0.0], [0.0, 9.0]])
+        self.assertEqual(fixture["source"]["output_stack_slot"], 3)
+
     def test_build_lldb_subroutine_output_commands_preserves_requested_registers(
         self,
     ) -> None:
@@ -1945,6 +3186,65 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn('"vat"', text)
         self.assertIn("potential_register = \"x4\"", text)
 
+    def test_thirdorder_twobody_probe_uses_arm64_potential_descriptor_stride(self) -> None:
+        module = load_module()
+
+        commands = module.build_lldb_repulsion_potential_commands(
+            symbol_address=0x1000B0CC0,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/water.xyz"),
+            potential_register="x4",
+            double_count=64,
+            descriptor_words=12,
+            capture_limit=1,
+        )
+
+        text = "\n".join(commands)
+        self.assertIn('"vat": 0x08', text)
+        self.assertIn('"vsh": 0x60', text)
+        self.assertIn('"vao": 0xb8', text)
+        self.assertIn('"thirdorder_workspace": 0x2a0', text)
+        self.assertIn('"thirdorder_tau": 0x5d8', text)
+        self.assertIn('"kernel_strength": 0x1a0', text)
+        self.assertIn('"screening_exponent": 0x1a8', text)
+        self.assertIn('"constructor_range": 0x1b0', text)
+        self.assertIn('"interaction_scalars_entry"', text)
+
+    def test_curate_thirdorder_twobody_potential_fixture(self) -> None:
+        module = load_module()
+        capture = {
+            "source": {"probe": "thirdorder-twobody-get-potential"},
+            "descriptors": [
+                {
+                    "call_index": 1,
+                    "wfn_descriptors_entry": {
+                        "qat": {"first_doubles": [-0.65, 0.325, 0.325]},
+                        "qsh": {"first_doubles": [-0.1, -0.55, 0.325, 0.325]},
+                    },
+                    "potential_descriptor_deltas": {
+                        "vat": [0.0, 0.0, 0.0],
+                        "vsh": [0.006, -0.004, 0.007, 0.007],
+                    },
+                }
+            ],
+        }
+
+        fixture = module.thirdorder_twobody_potential_fixture_from_lldb_capture(
+            capture,
+            call_index=1,
+            natoms=3,
+            nshells=4,
+            fixture_name="water accepted-density TB3 potential",
+        )
+
+        self.assertEqual(fixture["schema_version"], 1)
+        self.assertEqual(fixture["atomic_charges"], [-0.65, 0.325, 0.325])
+        self.assertEqual(fixture["shell_charges"], [-0.1, -0.55, 0.325, 0.325])
+        self.assertEqual(fixture["atom_potential_delta"], [0.0, 0.0, 0.0])
+        self.assertEqual(
+            fixture["shell_potential_delta"], [0.006, -0.004, 0.007, 0.007]
+        )
+
     def test_build_lldb_acp_get_acp_commands_capture_output_delta(self) -> None:
         module = load_module()
 
@@ -1967,6 +3267,84 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn('"hamiltonian_delta"', text)
         self.assertIn("x6_plus_0xb0", text)
         self.assertIn("register_values_entry", text)
+        self.assertIn("descriptor_words = 14", text)
+        self.assertIn("shape = gxtb_descriptor_shape(words)", text)
+
+    def test_build_lldb_acp_get_acp_commands_preserves_explicit_state_flags(self) -> None:
+        module = load_module()
+        commands = module.build_lldb_acp_get_acp_commands(
+            symbol_address=0x10007C240,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/hydroxyl.xyz"),
+            double_count=25,
+            descriptor_words=12,
+            capture_limit=1,
+            output_offset=0xB0,
+            charge=0,
+            unpaired=1,
+        )
+
+        run_command = next(command for command in commands if command.startswith("run "))
+        self.assertIn("--chrg 0 --uhf 1", run_command)
+
+    def test_curate_acp_entry_return_uses_isolated_hamiltonian_delta(self) -> None:
+        module = load_module()
+        capture = {
+            "schema_version": 1,
+            "nao": 2,
+            "source": {
+                "probe": "acp-get-acp",
+                "symbol": "___tblite_acp_type_MOD_get_acp",
+                "binary": "/ref/bin/xtb",
+            },
+            "descriptors": [
+                {
+                    "call_index": 1,
+                    "output_offset": 0xB0,
+                    "register_descriptors_entry": {
+                        "x7": {
+                            "shape": [2, 2],
+                            "first_doubles": [1.0, 0.0, 0.0, 1.0],
+                        }
+                    },
+                    "saved_register_descriptors_return": {
+                        "x7": {
+                            "shape": [2, 2],
+                            "first_doubles": [0.8, 0.03, 0.03, 0.9],
+                        }
+                    },
+                    "saved_register_descriptor_deltas": {
+                        "x7": [-0.2, 0.03, 0.03, -0.1]
+                    },
+                    "output_descriptor_pre": {
+                        "shape": [4, 2],
+                        "first_doubles": [0.0] * 8,
+                    },
+                    "output_descriptor_post": {
+                        "shape": [4, 2],
+                        "first_doubles": [0.0] * 8,
+                    },
+                }
+            ],
+        }
+
+        fixture = module.acp_fixture_from_entry_return_capture(capture, call_index=1)
+
+        self.assertEqual(fixture["h_acp"], [[-0.2, 0.03], [0.03, -0.1]])
+        self.assertEqual(fixture["source"]["output_offset"], "0xb0")
+
+    def test_parse_args_accepts_acp_entry_return_curation(self) -> None:
+        module = load_module()
+        args = module.parse_args(
+            [
+                "--probe",
+                "acp-get-acp",
+                "--acp-get-acp-curate-call-index",
+                "1",
+            ]
+        )
+
+        self.assertEqual(args.acp_get_acp_curate_call_index, 1)
 
     def test_build_lldb_mfx_get_kfock_commands_capture_fock_delta(self) -> None:
         module = load_module()
@@ -1994,6 +3372,9 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn('"cache_scan_descriptors_entry"', text)
         self.assertIn('"cache_scan_descriptor_deltas"', text)
         self.assertIn("cache_scan_bytes = 1536", text)
+        self.assertIn("descriptor_words = 14", text)
+        self.assertIn("shape = gxtb_descriptor_shape(words)", text)
+        self.assertIn('"value_count": value_count', text)
         self.assertIn("0x3b0", text)
         self.assertIn("0x428", text)
         self.assertIn('"base_word_index"', text)
@@ -2002,6 +3383,24 @@ class GxtbH0LldbDumpTests(unittest.TestCase):
         self.assertIn('"stack_descriptor_deltas"', text)
         self.assertIn("stack_slots = 16", text)
         self.assertIn("register_values_entry", text)
+
+    def test_build_lldb_mfx_get_kfock_commands_preserves_explicit_state_flags(self) -> None:
+        module = load_module()
+        commands = module.build_lldb_mfx_get_kfock_commands(
+            symbol_address=0x10034ED20,
+            xtb_share=Path("/share/xtb"),
+            xyz=Path("/fixtures/hydroxyl.xyz"),
+            double_count=50,
+            descriptor_words=14,
+            capture_limit=4,
+            stack_slots=16,
+            cache_scan_bytes=0x600,
+            charge=0,
+            unpaired=1,
+        )
+
+        run_command = next(command for command in commands if command.startswith("run "))
+        self.assertIn("--chrg 0 --uhf 1", run_command)
 
     def test_build_lldb_mfx_get_kfock_commands_can_hook_shell_scale_callsites(self) -> None:
         module = load_module()

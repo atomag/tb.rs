@@ -74,7 +74,13 @@ impl GxtbD4SRevModel {
             let element_idx = element_index(atomic_number);
             rcov.push((4.0 / 3.0) * d4srev_data::COVALENT_RAD_2009[element_idx]);
             en.push(d4srev_data::PAULING_EN[element_idx]);
-            r4r2.push(d4srev_data::R4_OVER_R2[element_idx]);
+            // The stored table is the raw <r4>/<r2> value.  The model keeps
+            // dftd4's transformed radius sqrt(0.5 * raw * sqrt(Z)), which is
+            // what get_2b_rdamp/get_3b_rdamp contract pairwise.
+            r4r2.push(
+                (0.5 * d4srev_data::R4_OVER_R2[element_idx] * (atomic_number as Real).sqrt())
+                    .sqrt(),
+            );
             tanh_params.push(d4srev_data::TANH_PARAMS[element_idx]);
 
             let nref = d4srev_data::REFN[element_idx];
@@ -264,9 +270,23 @@ impl DispersionModel for GxtbD4SRevModel {
 
                 for jat in 0..nat {
                     let jzp = element_indices[jat];
+                    let nref_i = self.ref_count[izp];
+                    if nref_i == 1 {
+                        // SI Eq. 165: with one reference, the normalized CN
+                        // weight is identically one and its CN derivative is
+                        // identically zero.  Evaluate that identity directly;
+                        // forming exp/sum(exp) at large CN otherwise turns an
+                        // exact cancellation into a large roundoff artifact.
+                        let [aa, ba, ca, da] = self.tanh_params[izp];
+                        let q_ref = self.q[0][izp];
+                        let q_mod = q[iat];
+                        gwvec[[0, iat, jat]] = zeta_tanh(aa, ba, ca, da, q_ref, q_mod);
+                        gwdq[[0, iat, jat]] = dzeta_tanh(aa, ba, ca, da, q_ref, q_mod);
+                        gwdcn[[0, iat, jat]] = 0.0;
+                        continue;
+                    }
                     let mut norm = 0.0;
                     let mut dnorm = 0.0;
-                    let nref_i = self.ref_count[izp];
 
                     for iref in 0..nref_i {
                         let ngw_i = self.ngw[izp][iref];
@@ -328,8 +348,14 @@ impl DispersionModel for GxtbD4SRevModel {
 
                 for jat in 0..nat {
                     let jzp = element_indices[jat];
-                    let mut norm = 0.0;
                     let nref_i = self.ref_count[izp];
+                    if nref_i == 1 {
+                        let [aa, ba, ca, da] = self.tanh_params[izp];
+                        let q_ref = self.q[0][izp];
+                        gwvec[[0, iat, jat]] = zeta_tanh(aa, ba, ca, da, q_ref, q[iat]);
+                        continue;
+                    }
+                    let mut norm = 0.0;
 
                     for iref in 0..nref_i {
                         let ngw_i = self.ngw[izp][iref];

@@ -1,5 +1,24 @@
 No FALL BACK!
 
+## Policy: Evidence-Gated g-xTB Recovery
+
+Do not invent, fit, or infer a production g-xTB correction term from a residual.
+This prohibition includes new additive terms, coefficients, signs, damping
+functions, periodic-image weights, selectors, and fallback routes.
+
+A production formula or wiring change must have at least one explicit source:
+
+1. an equation read from a rendered paper/SI page image;
+2. the checked-in `ref/tblite` source; or
+3. a named released-binary static/dynamic boundary capture.
+
+Record the source next to the implementation and pin it with an isolated,
+non-vacuous test before normal-runtime wiring. If paper and binary differ, keep
+the paper equation and binary-only behavior separately named and tested; never
+present binary-only behavior as paper theory. A residual is a localization
+signal, not evidence for a formula. Candidate sweeps and coefficient fitting
+are discovery-only and cannot authorize production code.
+
 ## Policy: No "Just Use LAPACK" Suggestions
 
 When encountering performance issues with linear algebra routines (eigensolvers, linear solvers, etc.):

@@ -20,7 +20,7 @@ from parity_case_args import case_config_for, fortran_args_for, parity_propertie
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = ROOT_DIR / "tests" / "parity_systems"
-RUST_BIN = ROOT_DIR / "target" / "debug" / "parity_properties"
+RUST_BIN = ROOT_DIR / "target" / "debug" / "examples" / "parity_properties"
 TBLITE_SOURCE_DIR = ROOT_DIR / "ref" / "tblite"
 FORTRAN_BUILD_CANDIDATES = [
     TBLITE_SOURCE_DIR / "build",
@@ -1844,10 +1844,10 @@ def main() -> int:
                 "build",
                 "-q",
                 "-p",
-                "tb",
+                "tb-cli",
                 "--features",
                 "parity-tools",
-                "--bin",
+                "--example",
                 "parity_properties",
             ],
             cwd=ROOT_DIR,

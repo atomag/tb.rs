@@ -3,17 +3,17 @@ use mctc::env::Real;
 use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};
 
-use tblite::error::{Error, Result};
-use tblite::integral::{compute_overlap, dipole::compute_dipole, kinetic::compute_kinetic};
-use tblite::lapack::solve_generalized_eigenvalue_sygvd;
-use tblite::scf::spin::{validate_spin_occupation_model, SpinOccupation};
-use tblite::solvation::{Cm5Correction, Solvent};
-use tblite::wavefunction::get_fermi_filling;
+use tb::error::{Error, Result};
+use tb::integral::{compute_overlap, dipole::compute_dipole, kinetic::compute_kinetic};
+use tb::lapack::solve_generalized_eigenvalue_sygvd;
+use tb::scf::spin::{validate_spin_occupation_model, SpinOccupation};
+use tb::solvation::{Cm5Correction, Solvent};
+use tb::wavefunction::get_fermi_filling;
 
 use super::basis::{StdaBasis, StdaShell};
 use super::parameters::{
-    element, hardness, load, total_valence_electrons, valence_electrons, ParameterKind, StdaParams,
-    EV_PER_HARTREE, HARTREE_PER_EV,
+    element, hardness, load, total_valence_electrons, valence_electrons, ParameterKind,
+    StdaParameterSet, StdaParams, EV_PER_HARTREE, HARTREE_PER_EV,
 };
 
 const K_B_EV_PER_K: Real = 3.166_808_578_545_117e-6 * EV_PER_HARTREE;
@@ -59,9 +59,24 @@ pub(crate) struct StdaOrbitals {
 }
 
 pub(crate) fn compute_ground_state(structure: &Structure) -> Result<StdaGroundState> {
-    let cn = stda_coordination_numbers(structure);
     let vtb_params = load(ParameterKind::Vtb)?;
     let xtb_params = load(ParameterKind::Xtb)?;
+    compute_ground_state_for_pair(structure, vtb_params, xtb_params)
+}
+
+pub(crate) fn compute_ground_state_with_parameters(
+    structure: &Structure,
+    params: &StdaParameterSet,
+) -> Result<StdaGroundState> {
+    compute_ground_state_for_pair(structure, &params.vtb, &params.xtb)
+}
+
+fn compute_ground_state_for_pair(
+    structure: &Structure,
+    vtb_params: &StdaParams,
+    xtb_params: &StdaParams,
+) -> Result<StdaGroundState> {
+    let cn = stda_coordination_numbers(structure);
     let temperatures = xtb4stda_temperature_schedule();
     let spin =
         validate_spin_occupation_model(structure, total_valence_electrons(structure)?, true)?;
@@ -552,8 +567,8 @@ fn build_hamiltonian(
 fn diagonal_levels(params: &StdaParams, basis: &StdaBasis, cn: &[Real]) -> Vec<Real> {
     let mut values = vec![0.0; basis.nao()];
     for (ish, shell) in basis.shells().iter().enumerate() {
-        let start = <StdaBasis as tblite::integral::overlap::Basis>::iao_sh(basis, ish);
-        let nfunc = tblite::integral::overlap::MSAO[shell.angular];
+        let start = <StdaBasis as tb::integral::overlap::Basis>::iao_sh(basis, ish);
+        let nfunc = tb::integral::overlap::MSAO[shell.angular];
         let level = shell.level_ev * (1.0 + 0.01 * params.global.kcn * cn[shell.atom]);
         for iao in start..start + nfunc {
             values[iao] = level;
@@ -753,7 +768,7 @@ fn map_valence_spin_to_basis(
         .iter()
         .map(|shell| {
             if shell.shell_type == super::parameters::ShellType::Valence {
-                tblite::integral::overlap::MSAO[shell.angular]
+                tb::integral::overlap::MSAO[shell.angular]
             } else {
                 0
             }
@@ -1189,7 +1204,7 @@ mod tests {
         xtb4stda_temperature_schedule, StdaSpinState, K_B_EV_PER_K,
     };
     use crate::parameters::{load, ParameterKind, EV_PER_HARTREE};
-    use tblite::scf::spin::SpinOccupation;
+    use tb::scf::spin::SpinOccupation;
 
     fn water_cation() -> Structure {
         let mut structure = Structure::new(

@@ -445,7 +445,7 @@ boundary for exchange.
 This section records the implementation state as of 2026-06-11. It is kept for
 equation-audit provenance, not as the current project status. For the active
 recovery target, see `docs/gxtb-implementation-tracker.md` and
-`crates/tblite/docs/gxtb_gap_recovery.md`; the current source has a public
+`crates/tb/docs/gxtb_gap_recovery.md`; the current source has a public
 g-xTB calculator and prepared SCF runtime wiring, while the remaining leading
 gap is public molecular default parity and promotion of already-recovered
 component branches into default SCF.

@@ -19,25 +19,25 @@
 ### Task 1.1: Fix `crate::env` imports
 
 **Files:**
-- `crates/tblite/src/calculator.rs:5`
-- `crates/tblite/src/results.rs:5`
-- `crates/tblite/src/xtb/calculator.rs:6`
-- `crates/tblite/src/xtb/gfn2.rs:8`
-- `crates/tblite/src/xtb/gfn1.rs:5`
-- `crates/tblite/src/xtb/h0.rs:9`
-- `crates/tblite/src/xtb/ipea1.rs:5`
-- `crates/tblite/src/xtb/singlepoint.rs:6`
-- `crates/tblite/src/xtb/param.rs:5`
-- `crates/tblite/src/basis/type.rs:5`
-- `crates/tblite/src/integral/dipole.rs:5`
-- `crates/tblite/src/integral/quadrupole.rs:5`
-- `crates/tblite/src/integral/multipole.rs:5`
-- `crates/tblite/src/integral/type.rs:5`
-- `crates/tblite/src/wavefunction/moment.rs:5`
-- `crates/tblite/src/wavefunction/charge.rs:5`
-- `crates/tblite/src/wavefunction/density.rs:5`
-- `crates/tblite/src/basis/slater.rs:5`
-- `crates/tblite/src/basis/cgto.rs:5`
+- `crates/tb/src/calculator.rs:5`
+- `crates/tb/src/results.rs:5`
+- `crates/tb/src/xtb/calculator.rs:6`
+- `crates/tb/src/xtb/gfn2.rs:8`
+- `crates/tb/src/xtb/gfn1.rs:5`
+- `crates/tb/src/xtb/h0.rs:9`
+- `crates/tb/src/xtb/ipea1.rs:5`
+- `crates/tb/src/xtb/singlepoint.rs:6`
+- `crates/tb/src/xtb/param.rs:5`
+- `crates/tb/src/basis/type.rs:5`
+- `crates/tb/src/integral/dipole.rs:5`
+- `crates/tb/src/integral/quadrupole.rs:5`
+- `crates/tb/src/integral/multipole.rs:5`
+- `crates/tb/src/integral/type.rs:5`
+- `crates/tb/src/wavefunction/moment.rs:5`
+- `crates/tb/src/wavefunction/charge.rs:5`
+- `crates/tb/src/wavefunction/density.rs:5`
+- `crates/tb/src/basis/slater.rs:5`
+- `crates/tb/src/basis/cgto.rs:5`
 
 **Change:** Replace `use crate::env::` with `use mctc::env::`
 
@@ -48,7 +48,7 @@ sed -i 's/use crate::env::/use mctc::env::/g' <file>
 
 **Step 2:** Verify no `crate::env` remains
 ```bash
-grep -r "crate::env" crates/tblite/src
+grep -r "crate::env" crates/tb/src
 ```
 Expected: No matches
 
@@ -57,9 +57,9 @@ Expected: No matches
 ### Task 1.2: Fix `type` keyword escaping
 
 **Files:**
-- `crates/tblite/src/repulsion/mod.rs`
-- `crates/tblite/src/wavefunction/mod.rs`
-- `crates/tblite/src/disp/mod.rs`
+- `crates/tb/src/repulsion/mod.rs`
+- `crates/tb/src/wavefunction/mod.rs`
+- `crates/tb/src/disp/mod.rs`
 - Any file with `mod type;` or `use type::`
 
 **Change:** Replace `type` with `r#type` when used as module name
@@ -81,8 +81,8 @@ sed -i 's/super::type::/super::r#type::/g' <file>
 
 **Step 4:** Verify no unescaped `type` remains in module context
 ```bash
-grep -r "mod type;" crates/tblite/src || echo "All fixed"
-grep -r "use type::" crates/tblite/src || echo "All fixed"
+grep -r "mod type;" crates/tb/src || echo "All fixed"
+grep -r "use type::" crates/tb/src || echo "All fixed"
 ```
 
 ---
@@ -94,14 +94,14 @@ grep -r "use type::" crates/tblite/src || echo "All fixed"
 **Solution:** These should use `mctc::io::Structure` and paths from `crate::xtb::h0` respectively.
 
 **Files to fix:**
-- `crates/tblite/src/coulomb/effective.rs:7` - `crate::structure::Structure`
-- `crates/tblite/src/scf/iterator.rs:3` - `crate::structure::Structure`
-- `crates/tblite/src/scf/iterator.rs:5` - `crate::hamiltonian::CoreHamiltonian`
-- `crates/tblite/src/disp/none.rs:7` - `crate::structure::Structure`
-- `crates/tblite/src/ncoord/type.rs:2` - `tblite::structure::Structure`
-- `crates/tblite/src/repulsion/type.rs:1` - `mctc_structure::Structure`
-- `crates/tblite/src/repulsion/effective.rs:1` - `mctc_structure::Structure`
-- `crates/tblite/src/repulsion/cutoff.rs:1` - `mctc_structure::Structure`
+- `crates/tb/src/coulomb/effective.rs:7` - `crate::structure::Structure`
+- `crates/tb/src/scf/iterator.rs:3` - `crate::structure::Structure`
+- `crates/tb/src/scf/iterator.rs:5` - `crate::hamiltonian::CoreHamiltonian`
+- `crates/tb/src/disp/none.rs:7` - `crate::structure::Structure`
+- `crates/tb/src/ncoord/type.rs:2` - `tblite::structure::Structure`
+- `crates/tb/src/repulsion/type.rs:1` - `mctc_structure::Structure`
+- `crates/tb/src/repulsion/effective.rs:1` - `mctc_structure::Structure`
+- `crates/tb/src/repulsion/cutoff.rs:1` - `mctc_structure::Structure`
 
 **Changes:**
 
@@ -118,7 +118,7 @@ grep -r "use type::" crates/tblite/src || echo "All fixed"
 
 ### Task 2.1: Export `OverlapIntegrals` from overlap module
 
-**File:** `crates/tblite/src/integral/overlap.rs`
+**File:** `crates/tb/src/integral/overlap.rs`
 
 **Current:** `OverlapIntegrals` type is not defined or not exported.
 
@@ -139,7 +139,7 @@ pub type OverlapIntegrals = Array2<Real>;
 
 ### Task 2.2: Fix `ScfPotential` vs `Potential` naming
 
-**File:** `crates/tblite/src/scf/potential.rs` and `crates/tblite/src/scf/mod.rs`
+**File:** `crates/tb/src/scf/potential.rs` and `crates/tb/src/scf/mod.rs`
 
 **Issue:** `mod.rs` tries to export `ScfPotential` but the type is named `Potential`.
 
@@ -151,12 +151,12 @@ pub type OverlapIntegrals = Array2<Real>;
 
 ### Task 2.3: Add missing `scf::info` module or remove its usage
 
-**File:** `crates/tblite/src/scf/mod.rs` and `crates/tblite/src/coulomb/thirdorder.rs`
+**File:** `crates/tb/src/scf/mod.rs` and `crates/tb/src/coulomb/thirdorder.rs`
 
 **Issue:** `thirdorder.rs` imports `crate::scf::info::ScfInfo` but `info` module doesn't exist.
 
 **Fix:** Either:
-- Create `crates/tblite/src/scf/info.rs` with `ScfInfo` type, OR
+- Create `crates/tb/src/scf/info.rs` with `ScfInfo` type, OR
 - Remove the import and define `ScfInfo` locally or use a different type
 
 ---

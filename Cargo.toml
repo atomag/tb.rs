@@ -2,7 +2,7 @@
 members = [
     "crates/mctc",
     "crates/dftd4",
-    "crates/tblite",
+    "crates/tb",
     "crates/stda",
     "crates/algebra",
     "app",
@@ -47,5 +47,5 @@ anyhow = "1.0"
 # Internal dependencies
 mctc = { path = "crates/mctc", default-features = false }
 dftd4 = { path = "crates/dftd4", default-features = false }
-tblite = { path = "crates/tblite", default-features = false }
+tb = { path = "crates/tb", default-features = false }
 stda = { path = "crates/stda", default-features = false }

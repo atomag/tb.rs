@@ -24,8 +24,8 @@
 - `crates/dftd4/src/model/d4s.rs`
 - `crates/dftd4/src/model/mod.rs`
 - `crates/dftd4/src/lib.rs`
-- `crates/tblite/src/disp/d4.rs`
-- `crates/tblite/tests/test_dispersion.rs`
+- `crates/tb/src/disp/d4.rs`
+- `crates/tb/tests/test_dispersion.rs`
 - `docs/tblite-gfn2-d4-test-translation-inventory.md`
 
 ## What D4S Is Missing Now
@@ -33,7 +33,7 @@
 - `crates/dftd4/src/model.rs` only contains `D4Model`. There is no `D4SModel` mirror for Fortran `type, extends(dispersion_model) :: d4s_model`.
 - The Rust D4 model has a scalar `wf: Real`; D4S needs `wf: Array2<Real>` indexed by element pair, mirroring Fortran `real(wp), allocatable :: wf(:, :)`.
 - The Rust model weight path uses `Array2<Real>` for `gwvec`, `gwdcn`, and `gwdq`. Fortran D4S requires `Array3<Real>` with shape `(mref, nat, ncoup)`, where `ncoup = mol%nat`.
-- `DispersionCache` in `crates/tblite/src/disp/d4.rs` collapsed Fortran arrays to `Array2`. D4S requires the original Fortran shape for `vvec`, `gwvec`, `dgwdq`, and cached `gwdcn`.
+- `DispersionCache` in `crates/tb/src/disp/d4.rs` collapsed Fortran arrays to `Array2`. D4S requires the original Fortran shape for `vvec`, `gwvec`, `dgwdq`, and cached `gwdcn`.
 - Rust has no translation of `dftd4_data_wfpair` / `get_wfpair_val`, so D4S cannot construct its pair-dependent exponent matrix.
 - `D4Dispersion` has no D4S constructor matching Fortran `new_d4s_dispersion`.
 - `get_energy` and `get_potential` only implement the `ncoup == 1` D4 fast path. Fortran has separate pairwise loops for `ncoup > 1`.
@@ -53,14 +53,14 @@ Keep these names and module boundaries so source-to-source review stays mechanic
 | `dftd4/model/type.f90` | `crates/dftd4/src/model/type.rs` |
 | `dftd4/model/d4.f90` | `crates/dftd4/src/model/d4.rs` |
 | `dftd4/model/d4s.f90` | `crates/dftd4/src/model/d4s.rs` |
-| `tblite/disp/d4.f90` | `crates/tblite/src/disp/d4.rs` |
-| `test/unit/test_dispersion.f90` | `crates/tblite/tests/test_dispersion.rs` |
+| `tblite/disp/d4.f90` | `crates/tb/src/disp/d4.rs` |
+| `test/unit/test_dispersion.f90` | `crates/tb/tests/test_dispersion.rs` |
 
 ## Implementation Tasks
 
 - [x] 1. Add the first failing D4S mirror test.
 
-  Edit `crates/tblite/tests/test_dispersion.rs`. Add `test_e_d4s_mb01` beside `test_e_d4_mb01`, preserving the upstream name and reference value:
+  Edit `crates/tb/tests/test_dispersion.rs`. Add `test_e_d4s_mb01` beside `test_e_d4_mb01`, preserving the upstream name and reference value:
 
   ```rust
   #[test]
@@ -79,7 +79,7 @@ Keep these names and module boundaries so source-to-source review stays mechanic
   Run:
 
   ```bash
-  RUSTFLAGS=-Awarnings cargo test -q -p tblite --test test_dispersion test_e_d4s_mb01 -- --nocapture
+  RUSTFLAGS=-Awarnings cargo test -q -p tb --test test_dispersion test_e_d4s_mb01 -- --nocapture
   ```
 
   Expected failure at this point: `D4Dispersion::new_d4s_dispersion` does not exist.
@@ -149,7 +149,7 @@ Keep these names and module boundaries so source-to-source review stays mechanic
 
   ```bash
   RUSTFLAGS=-Awarnings cargo test -q -p dftd4
-  RUSTFLAGS=-Awarnings cargo test -q -p tblite --test test_dispersion -- --nocapture
+  RUSTFLAGS=-Awarnings cargo test -q -p tb --test test_dispersion -- --nocapture
   ```
 
 - [x] 3. Translate `dftd4/data/wfpair.f90` exactly.
@@ -246,7 +246,7 @@ Keep these names and module boundaries so source-to-source review stays mechanic
 
 - [x] 5. Refactor `tblite` D4 cache to mirror Fortran allocation.
 
-  In `crates/tblite/src/disp/d4.rs`, change cache fields to the Fortran dimensionality:
+  In `crates/tb/src/disp/d4.rs`, change cache fields to the Fortran dimensionality:
 
   ```rust
   pub struct DispersionCache {
@@ -300,7 +300,7 @@ Keep these names and module boundaries so source-to-source review stays mechanic
   Run the existing D4 tests after this refactor:
 
   ```bash
-  RUSTFLAGS=-Awarnings cargo test -q -p tblite --test test_dispersion -- --nocapture
+  RUSTFLAGS=-Awarnings cargo test -q -p tb --test test_dispersion -- --nocapture
   ```
 
 - [x] 6. Translate `dftd4/model/d4s.f90` as `crates/dftd4/src/model/d4s.rs`.
@@ -398,7 +398,7 @@ Keep these names and module boundaries so source-to-source review stays mechanic
 
 - [x] 7. Add D4S support to `D4Dispersion` without changing D4 callers.
 
-  In `crates/tblite/src/disp/d4.rs`, use an enum or boxed trait object that preserves the public D4 constructor while allowing D4S:
+  In `crates/tb/src/disp/d4.rs`, use an enum or boxed trait object that preserves the public D4 constructor while allowing D4S:
 
   ```rust
   pub enum D4DispersionModel {
@@ -483,12 +483,12 @@ Keep these names and module boundaries so source-to-source review stays mechanic
   Run the first D4S test:
 
   ```bash
-  RUSTFLAGS=-Awarnings cargo test -q -p tblite --test test_dispersion test_e_d4s_mb01 -- --nocapture
+  RUSTFLAGS=-Awarnings cargo test -q -p tb --test test_dispersion test_e_d4s_mb01 -- --nocapture
   ```
 
 - [x] 8. Translate the remaining upstream D4S dispersion tests 1:1.
 
-  Add these tests to `crates/tblite/tests/test_dispersion.rs` with names and reference values from `ref/tblite/test/unit/test_dispersion.f90`:
+  Add these tests to `crates/tb/tests/test_dispersion.rs` with names and reference values from `ref/tblite/test/unit/test_dispersion.f90`:
 
   ```rust
   #[test]
@@ -529,7 +529,7 @@ Keep these names and module boundaries so source-to-source review stays mechanic
   Run:
 
   ```bash
-  RUSTFLAGS=-Awarnings cargo test -q -p tblite --test test_dispersion -- --nocapture
+  RUSTFLAGS=-Awarnings cargo test -q -p tb --test test_dispersion -- --nocapture
   ```
 
 - [x] 9. Wire the generic smooth dispersion path.
@@ -565,11 +565,11 @@ Keep these names and module boundaries so source-to-source review stays mechanic
 
   ```bash
   RUSTFLAGS=-Awarnings cargo test -q -p dftd4
-  RUSTFLAGS=-Awarnings cargo test -q -p tblite --test test_dispersion -- --nocapture
-  RUSTFLAGS=-Awarnings cargo test -q -p tblite -- --list
+  RUSTFLAGS=-Awarnings cargo test -q -p tb --test test_dispersion -- --nocapture
+  RUSTFLAGS=-Awarnings cargo test -q -p tb -- --list
   ```
 
-  If `cargo test -p tblite -- --list` is still blocked by unrelated test-only `Cgto { gamma }` initializers, record that blocker in the final handoff and keep the focused D4/D4S evidence.
+  If `cargo test -p tb -- --list` is still blocked by unrelated test-only `Cgto { gamma }` initializers, record that blocker in the final handoff and keep the focused D4/D4S evidence.
 
 ## Acceptance Criteria
 
@@ -577,5 +577,5 @@ Keep these names and module boundaries so source-to-source review stays mechanic
 - `crates/dftd4/src/model/d4s.rs` mirrors `dftd4/model/d4s.f90` with pair-dependent `wf`, `ncoup = nat`, pairwise `weight_references`, pairwise `get_atomic_c6`, and diagonal-slot `get_polarizabilities`.
 - D4 remains numerically unchanged after the internal `Array3` cache refactor.
 - `D4Dispersion::new_d4s_dispersion` exists and mirrors Fortran naming.
-- The four upstream D4S tests in `test_dispersion.f90` are translated into `crates/tblite/tests/test_dispersion.rs` and pass with the upstream thresholds.
+- The four upstream D4S tests in `test_dispersion.f90` are translated into `crates/tb/tests/test_dispersion.rs` and pass with the upstream thresholds.
 - GFN2 still constructs D4, not D4S.

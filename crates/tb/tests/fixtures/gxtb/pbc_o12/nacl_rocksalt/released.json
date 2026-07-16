@@ -1,0 +1,117 @@
+{
+  "schema": "gxtb-o12-periodic-case-v1",
+  "case": "nacl_rocksalt",
+  "class": "ionic",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "input": {
+    "path": "crates/tb/tests/fixtures/gxtb/pbc_o12/nacl_rocksalt/NaCl.poscar",
+    "sha256": "2e6df6e496c20f5fdae87e05ff03165f1e59afb09c280f121961f358071105db",
+    "periodic": "bulk",
+    "charge": 0,
+    "unpaired_electrons": 0,
+    "released_cli_arguments": [],
+    "comment": "NaCl rocksalt primitive cell",
+    "atomic_numbers": [
+      11,
+      17
+    ],
+    "atom_symbols": [
+      "Na",
+      "Cl"
+    ],
+    "lattice_angstrom": [
+      0.0,
+      2.82,
+      2.82,
+      2.82,
+      0.0,
+      2.82,
+      2.82,
+      2.82,
+      0.0
+    ],
+    "cartesian_positions_angstrom": [
+      0.0,
+      0.0,
+      0.0,
+      2.82,
+      2.82,
+      2.82
+    ]
+  },
+  "released": {
+    "scf_cycles": 15,
+    "total_energy_hartree": -619.29107283607,
+    "atomic_charge": [
+      0.05669791420766557,
+      -0.05669791420766691
+    ],
+    "shell_charge": [
+      -0.3929082277953838,
+      0.4496061420030494,
+      0.7178134830278289,
+      -0.829835245548586,
+      0.05532384831309022
+    ],
+    "spin_atomic_population": [],
+    "spin_shell_population": [],
+    "atomic_gradient_hartree_per_bohr": [
+      -0.000744241454,
+      -0.000780562352,
+      -0.000824018412,
+      0.000744241454,
+      0.000780562352,
+      0.000824018412
+    ],
+    "atomic_force_hartree_per_bohr": [
+      0.000744241454,
+      0.000780562352,
+      0.000824018412,
+      -0.000744241454,
+      -0.000780562352,
+      -0.000824018412
+    ],
+    "raw_lattice_gradient_hartree_per_bohr": [
+      0.021297839278961,
+      -0.021021210265756,
+      -0.020976043245879,
+      -0.021307531163141,
+      0.021004866714138,
+      -0.021328251308353,
+      -0.02117428829422,
+      -0.021158159745437,
+      0.021139129559216
+    ]
+  },
+  "stress_contract": {
+    "status": "raw_lattice_gradient_frozen_conversion_pending_o12_5",
+    "authoritative_source": "reference/gradlatt",
+    "forbidden_until_o12_5": [
+      "stress_sign_assumption",
+      "volume_normalization_assumption",
+      "symmetrization_assumption"
+    ]
+  },
+  "tolerances": {
+    "energy_abs_hartree": 1e-08,
+    "charge_max_abs_e": 1e-07,
+    "atomic_gradient_max_abs_hartree_per_bohr": 1e-07,
+    "raw_lattice_gradient_max_abs_hartree_per_bohr": 1e-07
+  },
+  "capture": {
+    "final_state_pc": "0x12247b9",
+    "final_state_cycle": 15,
+    "gdb_script": "var/gxtb_recovery/o12_periodic/capture_final_state.gdb",
+    "gdb_script_sha256": "93f00ee24c6c7af77f4c31fcf1a2da173f42f32cccc7f765fca4118b3f7b38f0",
+    "raw_evidence_sha256": {
+      "energy": "753f153f0fb16926d5fd359104251645e57a96bf77aaf8b06b7567012ef6c9bc",
+      "gradient": "21d9c8df9df33dd26cd67449286b9ea9d80ea88c2201deb85d1269a9525d934d",
+      "gradlatt": "d6bc6b467f210229c1343a6ceab24162590729efc28c883088fed215d857a31c",
+      "final_state.json": "9d7110c78304479b9c4e1660fdc9c024f37cf1555e93fead2a26c306d85b377d",
+      "run.stdout": "ca3c90db58e6c5009aeee3ec68d555a61bbbe6fddacba693b258b3aa1ae1725b",
+      "run.stderr": "db41edc1c74dad5a3527d5c6e4a48bfce3c2cabc0f0ad20acb5e420ad2a68ea9",
+      "gdb.stdout": "4530faaf43c65c4da966b29b867f97b800e7f29a86b5faf5355bd70fc1161403",
+      "NaCl.engrad": "34db5f492b4c8d7e2828fe4a2e55dde93b96b5d21b28aa13a2fd35c2b20185f2"
+    }
+  }
+}

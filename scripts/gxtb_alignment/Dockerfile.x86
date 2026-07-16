@@ -1,0 +1,20 @@
+FROM ubuntu@sha256:4fbb8e6a8395de5a7550b33509421a2bafbc0aab6c06ba2cef9ebffbc7092d90
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG RUST_TOOLCHAIN=nightly-2026-06-08
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      binutils build-essential ca-certificates curl git pkg-config python3 time \
+ && rm -rf /var/lib/apt/lists/*
+
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH=/opt/cargo/bin:${PATH}
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+      | sh -s -- -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" \
+ && test "$(rustc -Vv | sed -n 's/^commit-hash: //p')" = \
+      "f20a92ec01483dc5c58e90e246f266bdad822d86"
+
+WORKDIR /work

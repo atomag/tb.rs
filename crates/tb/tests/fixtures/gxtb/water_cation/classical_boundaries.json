@@ -1,0 +1,1094 @@
+{
+  "schema_version": 1,
+  "owner_fixture": "water_cation",
+  "method": "g-xTB O10.1 fixed-density classical boundaries",
+  "accepted_scf_call_index": 1,
+  "accepted_density_sha256": "9d5ad7d607538c4f7af4a76cbe72eaa9571c85f7cf581690eb51df2bfd7fff9c",
+  "invocation_state_sha256": "20d9f36690b67d9a8cb099ed404dc52551dd7fef4c8edd785ee06e61c646a129",
+  "source_hashes_sha256": {
+    "binary": "874673d108e5d30c0989e972b3e3596ba2624395a159c8c6ee4d6248aa7979bf",
+    "restart": "47dcc7d4f1fc9335a252f35467bc33bb20dce6cbe44162d4f295399a9ad4bfd0",
+    "xyz": "7b36e801f2dec793f586d3a0453bcd002820ecdde7b98906ed9ecb570e082690"
+  },
+  "atomic_increment": {
+    "energy_hartree": -69.4274172207,
+    "energy_sha256": "ba01a1834c1945bf8764501dd05496b31afc8f48470e22038965ec4ca70e7636",
+    "binary_label": "core increment energy",
+    "source": "crates/tb/tests/fixtures/gxtb/water_cation/reference/stdout.txt",
+    "source_sha256": "4ecb01ea90f3715c1b6cc5b53b326c03d7c72bb3a6b5edcd2c4dfa9556af855e",
+    "printed_decimal": "-6.9427417220700E+01"
+  },
+  "accepted_charge_state": {
+    "source": "crates/tb/tests/fixtures/gxtb/water_cation/spin_boundary.json",
+    "accepted_density_sha256": "9d5ad7d607538c4f7af4a76cbe72eaa9571c85f7cf581690eb51df2bfd7fff9c",
+    "qat": {
+      "shape": [
+        3,
+        2
+      ],
+      "strides": [
+        8,
+        24
+      ],
+      "sha256": "745d6d3b1157ef5ec01b92da79743ebd805cfbf2f848f4fea94c7f926ad8a167",
+      "values": [
+        0.12799108438166296,
+        0.4360044578091673,
+        0.43600445780916686,
+        -1.1846463160060663,
+        0.09232315800303292,
+        0.0923231580030327
+      ]
+    },
+    "qsh": {
+      "shape": [
+        4,
+        2
+      ],
+      "strides": [
+        8,
+        32
+      ],
+      "sha256": "8485e7717b7e4d17a016772283d9be89771519852d7247ace749391e00cedb54",
+      "values": [
+        -0.13325753218543324,
+        0.2612486165670962,
+        0.4360044578091673,
+        0.43600445780916686,
+        -0.025434705579213235,
+        -1.159211610426853,
+        0.09232315800303292,
+        0.0923231580030327
+      ]
+    }
+  },
+  "energy_writers": [
+    {
+      "writer": "d4s_rev",
+      "binary_writer": "dispersion",
+      "return_pc": "0x1224baa",
+      "entry_hartree": -5.812877592906733,
+      "return_hartree": -5.812899397968344,
+      "delta_hartree": -2.1805061611424037e-05,
+      "entry_sha256": "29696ab32cc5cb576c96cc72cdccdd33bfc8955b45729ad4fe3d501e01dd187f",
+      "return_sha256": "d69b625685c9ac0a789dfbd71ce7755d8d1ee5dc1419a21d10f39bd063a4ee5c",
+      "delta_sha256": "f98dc105dcef28f2ee2dffa937f50f5a83b019b01d22dc19d58e742be327cb95",
+      "recomposition_max_abs": 0.0
+    },
+    {
+      "writer": "repulsion",
+      "binary_writer": "repulsion",
+      "return_pc": "0x1224c08",
+      "entry_hartree": -6.907911303837006,
+      "return_hartree": -6.491007134030549,
+      "delta_hartree": 0.4169041698064566,
+      "entry_sha256": "51c31ca258dbffbbb0aef28465b62ac0bbcc6e1a290bf9a1e1c9e4dedfe166ed",
+      "return_sha256": "6a56684f8987735668af7de09be27a25d1dd83ac9c8569cf48be00e69a1b7258",
+      "delta_sha256": "48fdba1ed88d9fe71c3170706580a295fd01e33890200d48beeaf8561ffb9448",
+      "recomposition_max_abs": 0.0
+    }
+  ],
+  "potential_writers": [
+    {
+      "writer": "d4s_rev",
+      "accepted_state_source": "crates/tb/tests/fixtures/gxtb/water_cation/spin_boundary.json",
+      "accepted_density_sha256": "9d5ad7d607538c4f7af4a76cbe72eaa9571c85f7cf581690eb51df2bfd7fff9c",
+      "accepted_spin_density_sha256": [
+        "ab4dd828b19b49ef61eb14abf5a8dd95fe38555bcb78e39103fdc2cc6f599ed2",
+        "5497c8a286540803e6c26de034b50c9696e5056f059d013e0a7c9d60619f9a3b"
+      ],
+      "potential_outputs": {
+        "vat": {
+          "entry": {
+            "shape": [
+              3,
+              2
+            ],
+            "strides": [
+              8,
+              24
+            ],
+            "sha256": "9260cdb8947facd63aece56a4a45a0f5c1e54ee39929b0750e8ad49085a24442",
+            "values": [
+              -0.0009895313598335459,
+              -0.002316750137009628,
+              -0.002316750137009628,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "return": {
+            "shape": [
+              3,
+              2
+            ],
+            "strides": [
+              8,
+              24
+            ],
+            "sha256": "067008e1b902b537396d0df833d7757cae46687eeeb5ae111fa0783489683a60",
+            "values": [
+              -0.0009854352282478223,
+              -0.0022716316152282057,
+              -0.0022716316152282053,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "delta_sha256": "709eab666a84fcc0bf0ea717e1546f9bdfb4a7cf923d9a2b81fed20d00f3f548",
+          "delta": [
+            4.096131585723528e-06,
+            4.511852178142213e-05,
+            4.5118521781422564e-05,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "change_max_abs": 4.5118521781422564e-05,
+          "recomposition_max_abs": 0.0
+        },
+        "vsh": {
+          "entry": {
+            "shape": [
+              4,
+              2
+            ],
+            "strides": [
+              8,
+              32
+            ],
+            "sha256": "7a14256b90361c89e8e89f24b940786695595d9925ff269b2b6c32c3847d8f99",
+            "values": [
+              0.04281703854731679,
+              -0.07250954113954415,
+              0.15301604383308892,
+              0.15301604383308892,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "return": {
+            "shape": [
+              4,
+              2
+            ],
+            "strides": [
+              8,
+              32
+            ],
+            "sha256": "7a14256b90361c89e8e89f24b940786695595d9925ff269b2b6c32c3847d8f99",
+            "values": [
+              0.04281703854731679,
+              -0.07250954113954415,
+              0.15301604383308892,
+              0.15301604383308892,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "delta_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+          "delta": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "change_max_abs": 0.0,
+          "recomposition_max_abs": 0.0
+        },
+        "vao": {
+          "entry": {
+            "shape": [
+              6,
+              2
+            ],
+            "strides": [
+              8,
+              48
+            ],
+            "sha256": "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4",
+            "values": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "return": {
+            "shape": [
+              6,
+              2
+            ],
+            "strides": [
+              8,
+              48
+            ],
+            "sha256": "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4",
+            "values": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "delta_sha256": "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4",
+          "delta": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "change_max_abs": 0.0,
+          "recomposition_max_abs": 0.0
+        },
+        "vdp": {
+          "entry": {
+            "shape": [
+              3,
+              3,
+              2
+            ],
+            "strides": [
+              8,
+              24,
+              72
+            ],
+            "sha256": "49e3530e58f7d3e9d38c2217c80ff0982d58de5893657478d4886940cede7d43",
+            "values": [
+              0.0,
+              0.0,
+              0.011480278426604072,
+              -0.05847645854700754,
+              0.0,
+              -0.00986679662773166,
+              0.05847645854700754,
+              0.0,
+              -0.00986679662773166,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "return": {
+            "shape": [
+              3,
+              3,
+              2
+            ],
+            "strides": [
+              8,
+              24,
+              72
+            ],
+            "sha256": "49e3530e58f7d3e9d38c2217c80ff0982d58de5893657478d4886940cede7d43",
+            "values": [
+              0.0,
+              0.0,
+              0.011480278426604072,
+              -0.05847645854700754,
+              0.0,
+              -0.00986679662773166,
+              0.05847645854700754,
+              0.0,
+              -0.00986679662773166,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "delta_sha256": "81c611f35bff79491538b2f7cf201c7597a661a5c549633541c62bdc8af1613f",
+          "delta": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "change_max_abs": 0.0,
+          "recomposition_max_abs": 0.0
+        },
+        "vqp": {
+          "entry": {
+            "shape": [
+              6,
+              3,
+              2
+            ],
+            "strides": [
+              8,
+              48,
+              144
+            ],
+            "sha256": "b714b5101049aaf72e95fee44f35c1bd7dba2d1ff1571d47f9b01934686d46cd",
+            "values": [
+              0.004452117197930589,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0019673833858581046,
+              0.003255647601855961,
+              0.0,
+              0.0,
+              0.0008524185642025692,
+              0.0,
+              0.0002833244858505042,
+              0.003255647601855961,
+              0.0,
+              0.0,
+              -0.0008524185642025692,
+              0.0,
+              0.0002833244858505042,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "return": {
+            "shape": [
+              6,
+              3,
+              2
+            ],
+            "strides": [
+              8,
+              48,
+              144
+            ],
+            "sha256": "b714b5101049aaf72e95fee44f35c1bd7dba2d1ff1571d47f9b01934686d46cd",
+            "values": [
+              0.004452117197930589,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0019673833858581046,
+              0.003255647601855961,
+              0.0,
+              0.0,
+              0.0008524185642025692,
+              0.0,
+              0.0002833244858505042,
+              0.003255647601855961,
+              0.0,
+              0.0,
+              -0.0008524185642025692,
+              0.0,
+              0.0002833244858505042,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "delta_sha256": "2d5565fb483d8ea4525a7a9229677d1038ad34b6e22c8d5152e1d7f7b9817597",
+          "delta": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "change_max_abs": 0.0,
+          "recomposition_max_abs": 0.0
+        }
+      },
+      "changed_potential_outputs": [
+        "vat"
+      ],
+      "vat_entry": {
+        "shape": [
+          3,
+          2
+        ],
+        "strides": [
+          8,
+          24
+        ],
+        "sha256": "9260cdb8947facd63aece56a4a45a0f5c1e54ee39929b0750e8ad49085a24442",
+        "values": [
+          -0.0009895313598335459,
+          -0.002316750137009628,
+          -0.002316750137009628,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "vat_return": {
+        "shape": [
+          3,
+          2
+        ],
+        "strides": [
+          8,
+          24
+        ],
+        "sha256": "067008e1b902b537396d0df833d7757cae46687eeeb5ae111fa0783489683a60",
+        "values": [
+          -0.0009854352282478223,
+          -0.0022716316152282057,
+          -0.0022716316152282053,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "vat_delta_sha256": "709eab666a84fcc0bf0ea717e1546f9bdfb4a7cf923d9a2b81fed20d00f3f548",
+      "vat_delta": [
+        4.096131585723528e-06,
+        4.511852178142213e-05,
+        4.5118521781422564e-05,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "recomposition_max_abs": 0.0
+    },
+    {
+      "writer": "repulsion",
+      "accepted_state_source": "crates/tb/tests/fixtures/gxtb/water_cation/spin_boundary.json",
+      "accepted_density_sha256": "9d5ad7d607538c4f7af4a76cbe72eaa9571c85f7cf581690eb51df2bfd7fff9c",
+      "accepted_spin_density_sha256": [
+        "ab4dd828b19b49ef61eb14abf5a8dd95fe38555bcb78e39103fdc2cc6f599ed2",
+        "5497c8a286540803e6c26de034b50c9696e5056f059d013e0a7c9d60619f9a3b"
+      ],
+      "potential_outputs": {
+        "vat": {
+          "entry": {
+            "shape": [
+              3,
+              2
+            ],
+            "strides": [
+              8,
+              24
+            ],
+            "sha256": "067008e1b902b537396d0df833d7757cae46687eeeb5ae111fa0783489683a60",
+            "values": [
+              -0.0009854352282478223,
+              -0.0022716316152282057,
+              -0.0022716316152282053,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "return": {
+            "shape": [
+              3,
+              2
+            ],
+            "strides": [
+              8,
+              24
+            ],
+            "sha256": "c28c32e865c3f49e3b29af09792ba68a7abc9c84ab77c97014b99eea972d4565",
+            "values": [
+              0.007028120732133669,
+              -0.0005750764589463374,
+              -0.000575076458946337,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "delta_sha256": "2a86a49ff73b56591f9e757db902645f907d9da8566757f576ed179d07fdd3cb",
+          "delta": [
+            0.008013555960381492,
+            0.0016965551562818683,
+            0.0016965551562818683,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "change_max_abs": 0.008013555960381492,
+          "recomposition_max_abs": 0.0
+        },
+        "vsh": {
+          "entry": {
+            "shape": [
+              4,
+              2
+            ],
+            "strides": [
+              8,
+              32
+            ],
+            "sha256": "7a14256b90361c89e8e89f24b940786695595d9925ff269b2b6c32c3847d8f99",
+            "values": [
+              0.04281703854731679,
+              -0.07250954113954415,
+              0.15301604383308892,
+              0.15301604383308892,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "return": {
+            "shape": [
+              4,
+              2
+            ],
+            "strides": [
+              8,
+              32
+            ],
+            "sha256": "7a14256b90361c89e8e89f24b940786695595d9925ff269b2b6c32c3847d8f99",
+            "values": [
+              0.04281703854731679,
+              -0.07250954113954415,
+              0.15301604383308892,
+              0.15301604383308892,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "delta_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+          "delta": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "change_max_abs": 0.0,
+          "recomposition_max_abs": 0.0
+        },
+        "vao": {
+          "entry": {
+            "shape": [
+              6,
+              2
+            ],
+            "strides": [
+              8,
+              48
+            ],
+            "sha256": "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4",
+            "values": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "return": {
+            "shape": [
+              6,
+              2
+            ],
+            "strides": [
+              8,
+              48
+            ],
+            "sha256": "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4",
+            "values": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "delta_sha256": "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4",
+          "delta": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "change_max_abs": 0.0,
+          "recomposition_max_abs": 0.0
+        },
+        "vdp": {
+          "entry": {
+            "shape": [
+              3,
+              3,
+              2
+            ],
+            "strides": [
+              8,
+              24,
+              72
+            ],
+            "sha256": "49e3530e58f7d3e9d38c2217c80ff0982d58de5893657478d4886940cede7d43",
+            "values": [
+              0.0,
+              0.0,
+              0.011480278426604072,
+              -0.05847645854700754,
+              0.0,
+              -0.00986679662773166,
+              0.05847645854700754,
+              0.0,
+              -0.00986679662773166,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "return": {
+            "shape": [
+              3,
+              3,
+              2
+            ],
+            "strides": [
+              8,
+              24,
+              72
+            ],
+            "sha256": "49e3530e58f7d3e9d38c2217c80ff0982d58de5893657478d4886940cede7d43",
+            "values": [
+              0.0,
+              0.0,
+              0.011480278426604072,
+              -0.05847645854700754,
+              0.0,
+              -0.00986679662773166,
+              0.05847645854700754,
+              0.0,
+              -0.00986679662773166,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "delta_sha256": "81c611f35bff79491538b2f7cf201c7597a661a5c549633541c62bdc8af1613f",
+          "delta": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "change_max_abs": 0.0,
+          "recomposition_max_abs": 0.0
+        },
+        "vqp": {
+          "entry": {
+            "shape": [
+              6,
+              3,
+              2
+            ],
+            "strides": [
+              8,
+              48,
+              144
+            ],
+            "sha256": "b714b5101049aaf72e95fee44f35c1bd7dba2d1ff1571d47f9b01934686d46cd",
+            "values": [
+              0.004452117197930589,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0019673833858581046,
+              0.003255647601855961,
+              0.0,
+              0.0,
+              0.0008524185642025692,
+              0.0,
+              0.0002833244858505042,
+              0.003255647601855961,
+              0.0,
+              0.0,
+              -0.0008524185642025692,
+              0.0,
+              0.0002833244858505042,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "return": {
+            "shape": [
+              6,
+              3,
+              2
+            ],
+            "strides": [
+              8,
+              48,
+              144
+            ],
+            "sha256": "b714b5101049aaf72e95fee44f35c1bd7dba2d1ff1571d47f9b01934686d46cd",
+            "values": [
+              0.004452117197930589,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0019673833858581046,
+              0.003255647601855961,
+              0.0,
+              0.0,
+              0.0008524185642025692,
+              0.0,
+              0.0002833244858505042,
+              0.003255647601855961,
+              0.0,
+              0.0,
+              -0.0008524185642025692,
+              0.0,
+              0.0002833244858505042,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "delta_sha256": "2d5565fb483d8ea4525a7a9229677d1038ad34b6e22c8d5152e1d7f7b9817597",
+          "delta": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "change_max_abs": 0.0,
+          "recomposition_max_abs": 0.0
+        }
+      },
+      "changed_potential_outputs": [
+        "vat"
+      ],
+      "vat_entry": {
+        "shape": [
+          3,
+          2
+        ],
+        "strides": [
+          8,
+          24
+        ],
+        "sha256": "067008e1b902b537396d0df833d7757cae46687eeeb5ae111fa0783489683a60",
+        "values": [
+          -0.0009854352282478223,
+          -0.0022716316152282057,
+          -0.0022716316152282053,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "vat_return": {
+        "shape": [
+          3,
+          2
+        ],
+        "strides": [
+          8,
+          24
+        ],
+        "sha256": "c28c32e865c3f49e3b29af09792ba68a7abc9c84ab77c97014b99eea972d4565",
+        "values": [
+          0.007028120732133669,
+          -0.0005750764589463374,
+          -0.000575076458946337,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "vat_delta_sha256": "2a86a49ff73b56591f9e757db902645f907d9da8566757f576ed179d07fdd3cb",
+      "vat_delta": [
+        0.008013555960381492,
+        0.0016965551562818683,
+        0.0016965551562818683,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "recomposition_max_abs": 0.0
+    }
+  ],
+  "d4_writeback_inventory": {
+    "potential_channels_snapshotted": [
+      "vat",
+      "vsh",
+      "vao",
+      "vdp",
+      "vqp"
+    ],
+    "changed_potential_channels": [
+      "vat"
+    ],
+    "cache_mutations": [
+      "gwvec",
+      "vvec",
+      "dgwdq"
+    ],
+    "cache_classification": "evaluation cache, not an independent Fock owner"
+  },
+  "x86_capture_provenance": {
+    "architecture": "x86_64",
+    "binary": "ref/xtb-gxtb/gxtb_x64/bin/xtb",
+    "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+    "gdb_script": "var/gxtb_recovery/o10_classical/capture_potential.gdb",
+    "gdb_script_sha256": "cde5e98e56ab9ce914513d2ec1516b714a3f45542f6a36b2c20ecf0f797a7e4a",
+    "transcript": "var/gxtb_recovery/o10_classical/water_cation.gdb.txt",
+    "transcript_sha256": "06bc14883dc01c94d01a1ee2c1e152b84bbd48e574cd911b997c96ebe6c49df1",
+    "invocation": [
+      "/work/ref/xtb-gxtb/gxtb_x64/bin/xtb",
+      "--gxtb",
+      "--sp",
+      "--molden",
+      "0.0",
+      "--chrg",
+      "1",
+      "--uhf",
+      "1",
+      "/work/crates/tb/tests/fixtures/gxtb/water_cation/water.xyz"
+    ],
+    "omp_num_threads": 1,
+    "docker_container": "gxtb-o8-x86",
+    "docker_purpose": "amd64/QEMU execution only; not isolation",
+    "docker_flags": [
+      "--privileged",
+      "--cap-add=SYS_PTRACE",
+      "--security-opt seccomp=unconfined",
+      "--security-opt apparmor=unconfined"
+    ],
+    "qemu": "qemu-x86_64 -g 1234",
+    "gdb": "gdb-multiarch target remote :1234",
+    "rizin": "0.9.1 x86-64 symbol/disassembly triage"
+  }
+}

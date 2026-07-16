@@ -1,0 +1,80 @@
+[package]
+name = "tb"
+version = "0.1.0"
+edition = "2021"
+authors = ["tb.rs contributors"]
+license = "Apache-2.0"
+description = "Light-weight tight-binding framework for extended tight-binding Hamiltonians"
+autobenches = false
+
+[dependencies]
+mctc = { path = "../mctc", default-features = false }
+algebra = { path = "../algebra", default-features = false }
+dftd4 = { path = "../dftd4", default-features = false }
+ndarray = { version = "0.17.2", default-features = false, features = ["std"] }
+serde = { version = "1.0", features = ["derive"], optional = true }
+serde_json = { version = "1.0", optional = true }
+toml = { version = "0.8", optional = true }
+nalgebra = { version = "0.33", default-features = false, features = ["std"] }
+libm = "0.2"
+
+[features]
+default = []
+api = ["param-io"]
+fixture-json = ["fixtures", "serde", "serde_json"]
+fixtures = []
+param-io = ["serde", "serde_json", "toml"]
+post-processing = ["api"]
+restart-json = ["serde", "serde_json"]
+serde = ["dep:serde"]
+slow-tests = []
+accelerate-eigensolver = ["algebra/accelerate-eigensolver"]
+
+[dev-dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[[test]]
+name = "solvation_integration"
+path = "tests/solvation_integration.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "solvation_parity"
+path = "tests/solvation_parity.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "solvation_wave1"
+path = "tests/solvation_wave1.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "test_api_solvation"
+path = "tests/test_api_solvation.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "test_solvation_born"
+path = "tests/test_solvation_born.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "test_solvation_cds"
+path = "tests/test_solvation_cds.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "test_solvation_cpcm"
+path = "tests/test_solvation_cpcm.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "test_solvation_shift"
+path = "tests/test_solvation_shift.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "test_solvation_surface"
+path = "tests/test_solvation_surface.rs"
+required-features = ["slow-tests"]

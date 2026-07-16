@@ -6,7 +6,7 @@
 
 **Architecture:** Add a production upper-symmetric value-range eigenpair API in `crates/algebra`, switch dense TDA root selection to `vl=0, vu=20 eV` instead of retrying index windows, then optimize the `DLATRD`/`SYR2K` work inside the translated Rust `DSYTRD`. Keep changes pure Rust and benchmark every kernel change against current correctness tests and caffeine TDA timing.
 
-**Tech Stack:** Rust, ndarray storage already used by the LAPACK translations, translated LAPACK routines under `crates/algebra/src/lapack`, tblite sTDA under `crates/tblite/src/stda/tda.rs`.
+**Tech Stack:** Rust, ndarray storage already used by the LAPACK translations, translated LAPACK routines under `crates/algebra/src/lapack`, tblite sTDA under `crates/tb/src/stda/tda.rs`.
 
 ---
 
@@ -17,7 +17,7 @@
 - Modify: `crates/algebra/src/lapack/dsyevr.rs`
 - Modify: `crates/algebra/src/lapack/partial_eigen.rs`
 - Modify: `crates/algebra/src/lapack.rs`
-- Modify: `crates/tblite/src/stda/tda.rs`
+- Modify: `crates/tb/src/stda/tda.rs`
 
 - [ ] Add a failing production-facing test that selects eigenpairs by value range.
 - [ ] Remove test-only gates from `EigenRange::Value` and value filtering.

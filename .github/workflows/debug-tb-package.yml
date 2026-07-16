@@ -47,11 +47,15 @@ jobs:
           unzip -l tb.rs.zip | grep -F 'tb.rs/rust-toolchain.toml'
           unzip -l tb.rs.zip | grep -F 'tb.rs/app/Cargo.toml'
           unzip -l tb.rs.zip | grep -F 'tb.rs/app/src/main.rs'
-          unzip -l tb.rs.zip | grep -F 'tb.rs/crates/tblite/src/lib.rs'
+          unzip -l tb.rs.zip | grep -F 'tb.rs/crates/tb/src/lib.rs'
+          unzip -l tb.rs.zip | grep -F 'tb.rs/crates/tb/src/integral/overlap.rs'
+          unzip -l tb.rs.zip | grep -F 'tb.rs/crates/tb/src/xtb/gxtb.rs'
+          unzip -l tb.rs.zip | grep -F 'tb.rs/crates/tb/src/xtb/gxtb_exchange/dense_fock.rs'
+          unzip -l tb.rs.zip | grep -F 'tb.rs/crates/tb/src/xtb/h0.rs'
           unzip -l tb.rs.zip | grep -F 'tb.rs/vendor/serde-1.0.228/Cargo.toml'
           unzip -l tb.rs.zip | grep -F 'tb.rs/tests/parity_systems/NaCoO2_layered.poscar'
           unzip -l tb.rs.zip | grep -F 'tb.rs/ref/tblite/src/tblite/solvation/data/alpb/param_alpb_water.fh'
-          if unzip -l tb.rs.zip | grep -E 'tb\.rs/(papers/|reports/|docs/|bench_data/|plans/|\.claude/|skills/|\.vscode/|target/|prebuilt/|ref/tblite/(README\.md|meson\.build|src/tblite/context\.f90|build/|build_local/)|.*\.(dylib|so|a|rlib|exe)$|.*\.dSYM/)'; then
+          if unzip -l tb.rs.zip | grep -E 'tb\.rs/(papers/|reports/|docs/|bench_data/|plans/|\.claude/|skills/|\.vscode/|target/|prebuilt/|app/examples/recovery/|crates/tb/benches/|crates/tb/tests/fixtures/gxtb/|ref/tblite/(README\.md|meson\.build|src/tblite/context\.f90|build/|build_local/)|.*\.(dylib|so|a|rlib|exe)$|.*\.dSYM/)'; then
             echo "tb.rs.zip contains non-minimal or binary/build artifacts" >&2
             exit 1
           fi
@@ -74,4 +78,9 @@ jobs:
       - name: Run packaged GFN2 convergence regression
         run: |
           cd /tmp/tb_rs_offline/tb.rs
-          CARGO_NET_OFFLINE=true cargo +nightly test -p tblite --locked --offline test_gfn2_na_co_o_layered_pbc_converges -- --nocapture
+          CARGO_NET_OFFLINE=true cargo +nightly test -p tb --locked --offline test_gfn2_na_co_o_layered_pbc_converges -- --nocapture
+
+      - name: Run packaged g-xTB fused-derivative regression
+        run: |
+          cd /tmp/tb_rs_offline/tb.rs
+          CARGO_NET_OFFLINE=true cargo +nightly test -p tb --locked --offline released_qvszp_h0_adjoint_matches_per_atom_matrix_replay --lib -- --nocapture

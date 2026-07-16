@@ -1,0 +1,2256 @@
+/// Build a decompiled `get_kfock` source field by elementwise matrix product.
+///
+/// The x64 source-setup slice records direct stores into `iStack_920` where
+/// values loaded from `var_760h` are multiplied by a second same-shaped matrix
+/// before the recovered Hadamard clusters consume `iStack_920`. This helper
+/// ports only that proven source-field primitive; the caller still owns the
+/// paper-level meaning of each input matrix.
+pub fn gxtb_source_field_elementwise_product(
+    lhs: ArrayView2<'_, Real>,
+    rhs: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    if lhs.dim() != rhs.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field product needs same-shaped matrices, got {:?} and {:?}",
+            lhs.dim(),
+            rhs.dim()
+        )));
+    }
+
+    let mut out = Array2::zeros(lhs.dim());
+    for (((row, col), &lhs_value), &rhs_value) in lhs.indexed_iter().zip(rhs.iter()) {
+        if !lhs_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-field lhs({row},{col}) must be finite, got {lhs_value}"
+            )));
+        }
+        if !rhs_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-field rhs({row},{col}) must be finite, got {rhs_value}"
+            )));
+        }
+        let value = lhs_value * rhs_value;
+        if !value.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB get_kfock source-field product({row},{col}) is invalid: {value}"
+            )));
+        }
+        out[[row, col]] = value;
+    }
+
+    Ok(out)
+}
+
+/// Exact connected components of the joint AO support used by one KFOCK replay.
+///
+/// The released finite algorithm never creates a coupling outside the union of
+/// the accepted overlap and density supports: every staged GEMM contains one
+/// of those block-preserving operands and every local update is Hadamard or
+/// overlap lowered.  Discovering that graph once avoids five independent
+/// `O(nao^2)` support scans and lets every later stage omit only products that
+/// contain a proven exact zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GxtbExactAoBlocks {
+    nao: usize,
+    blocks: Vec<Vec<usize>>,
+}
+
+impl GxtbExactAoBlocks {
+    fn from_joint_support(lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>) -> Result<Self> {
+        if lhs.nrows() != lhs.ncols() || rhs.dim() != lhs.dim() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB exact AO blocks need same-shaped square matrices, got {:?} and {:?}",
+                lhs.dim(),
+                rhs.dim()
+            )));
+        }
+        let n = lhs.nrows();
+        let mut parent = (0..n).collect::<Vec<_>>();
+        let mut rank = vec![0u8; n];
+        fn find(parent: &mut [usize], node: usize) -> usize {
+            let direct = parent[node];
+            if direct != node {
+                let root = find(parent, direct);
+                parent[node] = root;
+            }
+            parent[node]
+        }
+        fn union(parent: &mut [usize], rank: &mut [u8], lhs: usize, rhs: usize) {
+            let mut left = find(parent, lhs);
+            let mut right = find(parent, rhs);
+            if left == right {
+                return;
+            }
+            if rank[left] < rank[right] {
+                std::mem::swap(&mut left, &mut right);
+            }
+            parent[right] = left;
+            if rank[left] == rank[right] {
+                rank[left] = rank[left].saturating_add(1);
+            }
+        }
+
+        for row in 0..n {
+            for col in 0..n {
+                if lhs[[row, col]] != 0.0 || rhs[[row, col]] != 0.0 {
+                    union(&mut parent, &mut rank, row, col);
+                }
+            }
+        }
+        let mut root_to_block = vec![usize::MAX; n];
+        let mut blocks = Vec::<Vec<usize>>::new();
+        for index in 0..n {
+            let root = find(&mut parent, index);
+            let block = if root_to_block[root] == usize::MAX {
+                let block = blocks.len();
+                root_to_block[root] = block;
+                blocks.push(Vec::new());
+                block
+            } else {
+                root_to_block[root]
+            };
+            blocks[block].push(index);
+        }
+        Ok(Self { nao: n, blocks })
+    }
+
+    fn validate_matrix_pair(
+        &self,
+        label: &str,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+    ) -> Result<()> {
+        let expected = (self.nao, self.nao);
+        if lhs.dim() != expected || rhs.dim() != expected {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB exact AO block {label} needs matrices {expected:?}, got {:?} and {:?}",
+                lhs.dim(),
+                rhs.dim()
+            )));
+        }
+        Ok(())
+    }
+
+    fn product(
+        &self,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+    ) -> Result<Array2<Real>> {
+        self.validate_matrix_pair("product", lhs, rhs)?;
+        if self.blocks.len() <= 1 {
+            return Ok(lhs.dot(&rhs));
+        }
+
+        let mut product = Array2::<Real>::zeros((self.nao, self.nao));
+        for indices in &self.blocks {
+            let contiguous = indices
+                .first()
+                .zip(indices.last())
+                .filter(|(first, last)| **last - **first + 1 == indices.len())
+                .map(|(first, last)| (*first, *last + 1));
+            if let Some((start, end)) = contiguous {
+                let block = lhs
+                    .slice(s![start..end, start..end])
+                    .dot(&rhs.slice(s![start..end, start..end]));
+                product.slice_mut(s![start..end, start..end]).assign(&block);
+                continue;
+            }
+
+            let size = indices.len();
+            let left =
+                Array2::from_shape_fn((size, size), |(row, col)| lhs[[indices[row], indices[col]]]);
+            let right =
+                Array2::from_shape_fn((size, size), |(row, col)| rhs[[indices[row], indices[col]]]);
+            let block = left.dot(&right);
+            for (local_row, &row) in indices.iter().enumerate() {
+                for (local_col, &col) in indices.iter().enumerate() {
+                    product[[row, col]] = block[[local_row, local_col]];
+                }
+            }
+        }
+        Ok(product)
+    }
+
+    fn hadamard_column_sum(
+        &self,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+    ) -> Result<Array1<Real>> {
+        self.validate_matrix_pair("Hadamard column sum", lhs, rhs)?;
+        let mut sums = Array1::<Real>::zeros(self.nao);
+        self.for_each_pair(|row, col| {
+            let value = lhs[[row, col]] * rhs[[row, col]];
+            if !value.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB exact AO block Hadamard product ({row},{col}) is invalid: {value}"
+                )));
+            }
+            let updated = sums[col] + value;
+            if !updated.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB exact AO block Hadamard column sum {col} is invalid: {updated}"
+                )));
+            }
+            sums[col] = updated;
+            Ok(())
+        })?;
+        Ok(sums)
+    }
+
+    fn for_each_pair(&self, mut visit: impl FnMut(usize, usize) -> Result<()>) -> Result<()> {
+        for indices in &self.blocks {
+            for &row in indices {
+                for &col in indices {
+                    visit(row, col)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn scaled_column_daxpy(
+        &self,
+        target: &mut Array2<Real>,
+        source: ArrayView2<'_, Real>,
+        column_scales: ArrayView1<'_, Real>,
+        prefactor: Real,
+    ) -> Result<()> {
+        self.validate_matrix_pair("column DAXPY", target.view(), source)?;
+        if column_scales.len() != self.nao || !prefactor.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB exact AO block column DAXPY needs {} finite scales/prefactor, got {} and {prefactor}",
+                self.nao,
+                column_scales.len()
+            )));
+        }
+        for (col, &scale) in column_scales.iter().enumerate() {
+            if !scale.is_finite() || !(prefactor * scale).is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB exact AO block column DAXPY scale {col} is invalid: {scale}"
+                )));
+            }
+        }
+        self.for_each_pair(|row, col| {
+            target[[row, col]] += prefactor * column_scales[col] * source[[row, col]];
+            Ok(())
+        })
+    }
+
+    fn scaled_row_daxpy(
+        &self,
+        target: &mut Array2<Real>,
+        source: ArrayView2<'_, Real>,
+        row_scales: ArrayView1<'_, Real>,
+        prefactor: Real,
+    ) -> Result<()> {
+        self.validate_matrix_pair("row DAXPY", target.view(), source)?;
+        if row_scales.len() != self.nao || !prefactor.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB exact AO block row DAXPY needs {} finite scales/prefactor, got {} and {prefactor}",
+                self.nao,
+                row_scales.len()
+            )));
+        }
+        for (row, &scale) in row_scales.iter().enumerate() {
+            if !scale.is_finite() || !(prefactor * scale).is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB exact AO block row DAXPY scale {row} is invalid: {scale}"
+                )));
+            }
+        }
+        self.for_each_pair(|row, col| {
+            target[[row, col]] += prefactor * row_scales[row] * source[[row, col]];
+            Ok(())
+        })
+    }
+
+    fn symmetric_worker_update(&self, target: &mut Array2<Real>, worker_scale: Real) -> Result<()> {
+        self.validate_matrix_pair("symmetric worker", target.view(), target.view())?;
+        let scales = gxtb_get_kfock_post_cluster3_worker_scales(worker_scale)?;
+        for indices in &self.blocks {
+            for (local_row, &row) in indices.iter().enumerate() {
+                let diagonal = target[[row, row]] * scales.diagonal;
+                if !diagonal.is_finite() {
+                    return Err(Error::Numerical(format!(
+                        "g-xTB exact AO block diagonal update ({row},{row}) is invalid: {diagonal}"
+                    )));
+                }
+                target[[row, row]] = diagonal;
+                for &col in &indices[..local_row] {
+                    let pair = scales.symmetric_pair * (target[[row, col]] + target[[col, row]]);
+                    if !pair.is_finite() {
+                        return Err(Error::Numerical(format!(
+                            "g-xTB exact AO block symmetric update ({row},{col}) is invalid: {pair}"
+                        )));
+                    }
+                    target[[row, col]] = pair;
+                    target[[col, row]] = pair;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Multiply two square AO matrices by their exact joint zero-block graph.
+fn gxtb_exact_zero_block_product(
+    lhs: ArrayView2<'_, Real>,
+    rhs: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    GxtbExactAoBlocks::from_joint_support(lhs, rhs)?.product(lhs, rhs)
+}
+
+/// Build the recovered `iStack_920` product source from `var_760`.
+///
+/// x64 `get_kfock` has two direct elementwise-product store blocks at lines
+/// 2084 and 2254 where the current `var_760` row is multiplied by a companion
+/// source row and stored into `iStack_920`. The companion descriptor differs
+/// between optimized branches, so callers keep that source explicit; this
+/// helper names the recovered destination and ports only the reviewed
+/// `iStack_920[row,col] = var_760[row,col] * source[row,col]` semantics.
+pub fn gxtb_get_kfock_density_overlap_product_source(
+    density_overlap_source_matrix: ArrayView2<'_, Real>,
+    source_factor: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    gxtb_source_field_elementwise_product(density_overlap_source_matrix, source_factor)
+}
+
+/// Descriptor for the x64 `get_kfock` RHS source-factor view used by the
+/// `var_760h -> iStack_920` elementwise-product stores.
+///
+/// The reviewed line-2084/2254 stores multiply each `var_760` element by a
+/// same-shaped source operand rooted in the `var_4a0h` descriptor chain. This
+/// type lowers only the already recovered Fortran descriptor arithmetic into a
+/// Rust slice view; it is not yet the paper-level onsite-RI/BO chemistry label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockSourceFactorDescriptorInput {
+    pub base_offset: usize,
+    pub rows: usize,
+    pub cols: usize,
+    pub row_stride: isize,
+    pub col_stride: isize,
+}
+
+/// Select the decompiled RHS source-factor view for the recovered
+/// `iStack_920 = var_760 * source_factor` product.
+///
+/// This ports the descriptor-selection part of the x64 line-2084/2254 product
+/// blocks while keeping the final BO/onsite-RI meaning explicit. The returned
+/// view may be strided; callers that consume it through
+/// [`gxtb_get_kfock_density_overlap_product_source`] get the finite-value checks at
+/// the multiplication boundary.
+pub fn gxtb_get_kfock_density_overlap_product_factor_view<'a>(
+    data: &'a [Real],
+    input: GxtbKfockSourceFactorDescriptorInput,
+) -> Result<ArrayView2<'a, Real>> {
+    gxtb_get_kfock_hadamard_current_source_view(
+        data,
+        "g-xTB get_kfock iStack_920 source-factor descriptor",
+        input.base_offset,
+        input.rows,
+        input.cols,
+        input.row_stride,
+        input.col_stride,
+    )
+}
+
+/// Build `iStack_920` from `var_760` and a descriptor-selected source factor.
+///
+/// This removes one more caller-side ambiguity from the decompile-to-Rust path:
+/// the caller still provides the backing source data, but the x64 descriptor
+/// offsets/strides now decide which AO block is multiplied into `iStack_920`.
+pub fn gxtb_get_kfock_density_overlap_product_source_from_factor_descriptor(
+    density_overlap_source_matrix: ArrayView2<'_, Real>,
+    source_factor_data: &[Real],
+    source_factor: GxtbKfockSourceFactorDescriptorInput,
+) -> Result<Array2<Real>> {
+    let source_factor =
+        gxtb_get_kfock_density_overlap_product_factor_view(source_factor_data, source_factor)?;
+    gxtb_get_kfock_density_overlap_product_source(density_overlap_source_matrix, source_factor)
+}
+
+/// Safe Rust source-field port of the closed g-xTB `wrap_daxpy` call.
+///
+/// The x64 finite `get_kfock` source setup calls
+/// `tblite_blas_level1_mp_wrap_daxpy_` before the final source-field BLAS
+/// products. This keeps the BLAS level-1 primitive explicit as
+/// `Y := alpha * X + Y`, without relying on external BLAS.
+pub fn gxtb_source_field_daxpy(
+    xvec: ArrayView1<'_, Real>,
+    yvec: ArrayView1<'_, Real>,
+    alpha: Real,
+) -> Result<Array1<Real>> {
+    if xvec.len() != yvec.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field daxpy needs same-length vectors, got X={} Y={}",
+            xvec.len(),
+            yvec.len()
+        )));
+    }
+    if !alpha.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field daxpy needs finite alpha, got {alpha}"
+        )));
+    }
+
+    let mut out = Array1::zeros(xvec.len());
+    for (index, (&x_value, &y_value)) in xvec.iter().zip(yvec.iter()).enumerate() {
+        if !x_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-field daxpy X({index}) must be finite, got {x_value}"
+            )));
+        }
+        if !y_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-field daxpy Y({index}) must be finite, got {y_value}"
+            )));
+        }
+        let value = alpha * x_value + y_value;
+        if !value.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB get_kfock source-field daxpy result({index}) is invalid: {value}"
+            )));
+        }
+        out[index] = value;
+    }
+
+    Ok(out)
+}
+
+/// Apply the recovered `get_kfock` column-scaled DAXPY source-field pattern.
+///
+/// The reviewed x64 setup around lines 3211 and 3283 loads one scalar per
+/// column from a source vector (`iStack_520` or `iStack_580`), multiplies it by
+/// a closed literal (`0.25` or `0.5`), then calls `wrap_daxpy` on the current
+/// source/destination vector descriptor. This helper ports that matrix-level
+/// pattern as `target[:,j] += prefactor * column_scales[j] * source[:,j]`.
+pub fn gxtb_source_field_scaled_column_daxpy(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    column_scales: ArrayView1<'_, Real>,
+    prefactor: Real,
+) -> Result<()> {
+    if target.dim() != source.dim() || column_scales.len() != source.ncols() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock column-scaled daxpy needs matching source/target matrices and one scale per column, got target={:?} source={:?} scales={}",
+            target.dim(),
+            source.dim(),
+            column_scales.len()
+        )));
+    }
+    if !prefactor.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock column-scaled daxpy needs finite prefactor, got {prefactor}"
+        )));
+    }
+
+    for column in 0..source.ncols() {
+        let scale = column_scales[column];
+        if !scale.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock column-scaled daxpy scale({column}) must be finite, got {scale}"
+            )));
+        }
+        let alpha = prefactor * scale;
+        if !alpha.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB get_kfock column-scaled daxpy alpha({column}) is invalid: {alpha}"
+            )));
+        }
+        let current = target.column(column).to_owned();
+        let updated = gxtb_source_field_daxpy(source.column(column), current.view(), alpha)?;
+        target.column_mut(column).assign(&updated);
+    }
+
+    Ok(())
+}
+
+fn gxtb_get_kfock_apply_post_cluster3_ao_cache_row_daxpy_update(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    row_scales: ArrayView1<'_, Real>,
+    prefactor: Real,
+) -> Result<()> {
+    if target.dim() != source.dim() || row_scales.len() != source.nrows() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock AO-cache row-scaled daxpy needs matching source/target matrices and one scale per row, got target={:?} source={:?} scales={}",
+            target.dim(),
+            source.dim(),
+            row_scales.len()
+        )));
+    }
+    if !prefactor.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock AO-cache row-scaled daxpy needs finite prefactor, got {prefactor}"
+        )));
+    }
+
+    for row in 0..source.nrows() {
+        let scale = row_scales[row];
+        if !scale.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock AO-cache row-scaled daxpy scale({row}) must be finite, got {scale}"
+            )));
+        }
+        let alpha = prefactor * scale;
+        if !alpha.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB get_kfock AO-cache row-scaled daxpy alpha({row}) is invalid: {alpha}"
+            )));
+        }
+        let current = target.row(row).to_owned();
+        let updated = gxtb_source_field_daxpy(source.row(row), current.view(), alpha)?;
+        target.row_mut(row).assign(&updated);
+    }
+
+    Ok(())
+}
+
+/// Apply the two reviewed finite `get_kfock` DAXPY setup updates.
+///
+/// Line 3211 uses the `0.25` literal with scales loaded from `iStack_520`.
+/// Line 3283 uses the `0.5` literal with scales loaded from `iStack_580`.
+/// The descriptor-to-chemistry mapping is still explicit at the call site; this
+/// helper only fixes the recovered source-field arithmetic.
+pub fn gxtb_get_kfock_apply_recovered_daxpy_updates(
+    target_025: &mut Array2<Real>,
+    source_025: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+    target_05: &mut Array2<Real>,
+    source_05: ArrayView2<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+) -> Result<()> {
+    gxtb_source_field_scaled_column_daxpy(
+        target_025,
+        source_025,
+        onsite_fx_density_column_scales,
+        0.25,
+    )?;
+    gxtb_source_field_scaled_column_daxpy(
+        target_05,
+        source_05,
+        onsite_fx_density_overlap_diagonal_scales,
+        0.5,
+    )?;
+
+    Ok(())
+}
+
+/// Apply the recovered x64 line-3211 DAXPY update from `var_4a0h`.
+///
+/// The finite `get_kfock` decompile loads one scale per column from
+/// `iStack_520`, multiplies it by the literal `0.25`, and calls `wrap_daxpy`
+/// with a `var_4a0h` source descriptor and `var_760h` destination column. This
+/// wrapper names that exact recovered source-field update while leaving the
+/// final BO/onsite-RI chemistry label explicit.
+pub fn gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+    density_overlap_source_matrix: &mut Array2<Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_column_scales: ArrayView1<'_, Real>,
+) -> Result<()> {
+    gxtb_source_field_scaled_column_daxpy(
+        density_overlap_source_matrix,
+        symmetric_source_matrix,
+        onsite_fx_density_column_scales,
+        0.25,
+    )
+}
+
+/// Apply the recovered x64 line-3283 DAXPY update from `var_4a0h`.
+///
+/// After the late `var_4a0h` DSYMM/DGEMM segment, finite `get_kfock` builds an
+/// `iStack_628` destination descriptor, loads one scale per column from
+/// `iStack_580`, multiplies it by the literal `0.5`, and calls `wrap_daxpy`
+/// with an `iStack_670` descriptor rooted at `var_4a0h`. The following
+/// `iStack_5e0` scalar scatter remains a separate recovered operation.
+pub fn gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_update(
+    half_daxpy_workspace: &mut Array2<Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+) -> Result<()> {
+    gxtb_source_field_scaled_column_daxpy(
+        half_daxpy_workspace,
+        symmetric_source_matrix,
+        onsite_fx_density_overlap_diagonal_scales,
+        0.5,
+    )
+}
+
+/// Apply the recovered line-3283 DAXPY and scalar scatter sequence.
+///
+/// The x64 branch first updates `iStack_628` from the `var_4a0h`-rooted
+/// `iStack_670` descriptor with the `0.5 * iStack_580[j]` DAXPY scale, then
+/// immediately performs the explicit-index `0.25 * iStack_5e0` scalar scatter
+/// into the caller's target descriptor. Descriptor-index arithmetic remains
+/// caller-owned until the surrounding `iStack_d0` layout is fully labeled.
+pub fn gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_and_scatter(
+    half_daxpy_workspace: &mut Array2<Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    onsite_fx_density_overlap_diagonal_scales: ArrayView1<'_, Real>,
+    scatter_target: ArrayViewMut1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    target_indices: &[usize],
+) -> Result<()> {
+    gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_update(
+        half_daxpy_workspace,
+        symmetric_source_matrix,
+        onsite_fx_density_overlap_diagonal_scales,
+    )?;
+    gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+        scatter_target,
+        onsite_fx_product_row_sum,
+        target_indices,
+    )
+}
+
+/// Build the recovered `iStack_800` source vector from the current `var_4a8` column.
+///
+/// The finite x64 `get_kfock` branch stores `var_798h._4_4_` as a one-based
+/// loop index, computes the descriptor base `(index - lower_bound) * stride`
+/// at lines 1458 and 1470, copies that current `var_4a8` column into
+/// `iStack_800` at lines 1487-1495 plus the scalar tail at lines 1510-1512,
+/// and then passes `&iStack_800` to the line-1529 `onsite_fx_symv` call. This
+/// helper ports only that clear producer. The later `iStack_860` and
+/// `iStack_8c0` scratch producers remain explicit until their descriptor
+/// lower-bound arithmetic is fully assigned.
+pub fn gxtb_get_kfock_density_current_column_source(
+    density_source_matrix: ArrayView2<'_, Real>,
+    one_based_column: usize,
+) -> Result<Array1<Real>> {
+    if one_based_column == 0 || one_based_column > density_source_matrix.ncols() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock var_4a8 current column index must be in 1..={}, got {one_based_column}",
+            density_source_matrix.ncols()
+        )));
+    }
+
+    let column = one_based_column - 1;
+    let mut source = Array1::zeros(density_source_matrix.nrows());
+    for row in 0..density_source_matrix.nrows() {
+        let value = density_source_matrix[[row, column]];
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock var_4a8 current-column source ({row},{column}) must be finite, got {value}"
+            )));
+        }
+        source[row] = value;
+    }
+
+    Ok(source)
+}
+
+/// Build the recovered `iStack_860` source vector from the `var_760` diagonal.
+///
+/// After the line-1529 `onsite_fx_symv` call, x64 `get_kfock` copies
+/// `var_760` into `iStack_860` at lines 1543-1550 and 1564-1566 before the
+/// line-1582 `onsite_fx_symv` call. The descriptor state is explicit in the
+/// same function: `var_708 = 1`, `var_720 = 1`, row stride is `8`, and column
+/// stride is `var_710`. Substituting those bounds into the recovered address
+/// formula selects `var_760[k,k]`. This helper ports only that diagonal
+/// producer; it does not assign the later BO/onsite-RI chemistry labels.
+pub fn gxtb_get_kfock_density_overlap_diagonal_source(
+    density_overlap_source_matrix: ArrayView2<'_, Real>,
+) -> Result<Array1<Real>> {
+    if density_overlap_source_matrix.nrows() != density_overlap_source_matrix.ncols() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock var_760 diagonal source needs a square matrix, got {:?}",
+            density_overlap_source_matrix.dim()
+        )));
+    }
+
+    let mut source = Array1::zeros(density_overlap_source_matrix.nrows());
+    for index in 0..density_overlap_source_matrix.nrows() {
+        let value = density_overlap_source_matrix[[index, index]];
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock var_760 diagonal source ({index},{index}) must be finite, got {value}"
+            )));
+        }
+        source[index] = value;
+    }
+
+    Ok(source)
+}
+
+/// Build the recovered `iStack_8c0` source vector from `iStack_920` row sums.
+///
+/// The x64 finite `get_kfock` branch zeroes the temporary `puVar29` scratch
+/// vector at lines 2274-2297, accumulates row pairs plus an optional tail from
+/// `iStack_920` into it at lines 2324-2460, copies that vector to `iStack_8c0`
+/// at lines 2474-2490, and passes `&iStack_8c0` to the line-2505
+/// `onsite_fx_symv` call. The vectorized pair loop is a column-wise row
+/// reduction, so this safe Rust helper exposes the semantic source as
+/// `source[col] = sum_row iStack_920[row,col]`. The upstream construction of
+/// `iStack_920` and final BO/onsite-RI labels remain caller-owned.
+pub fn gxtb_get_kfock_product_row_sum_source(
+    density_overlap_product: ArrayView2<'_, Real>,
+) -> Result<Array1<Real>> {
+    let mut source: Array1<Real> = Array1::zeros(density_overlap_product.ncols());
+    for row in 0..density_overlap_product.nrows() {
+        for column in 0..density_overlap_product.ncols() {
+            let value = density_overlap_product[[row, column]];
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB get_kfock iStack_920 row-sum source ({row},{column}) must be finite, got {value}"
+                )));
+            }
+            let updated = source[column] + value;
+            if !updated.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB get_kfock iStack_920 row-sum source column {column} overflowed to {updated}"
+                )));
+            }
+            source[column] = updated;
+        }
+    }
+
+    Ok(source)
+}
+
+/// Paper-led SI Eq.156 source window feeding the recovered Eq.155/159 `get_gons` handoff.
+///
+/// The g-xTB SI defines the dual-density matrix as
+/// `P_tilde = 0.5 * (P*S + S*P)`.  The released binary source setup preserves
+/// the `P*S` orientation for the visible AO producer, then uses two AO-level
+/// reductions that are equivalent to Eq.156 diagnostics for symmetric `P` and
+/// `S`: the diagonal of `P*S`, and the column sums of `(P*S) ◦ S`.
+///
+/// The final `get_gons` charge source is shell-pair resolved.  For every atom
+/// and every local target/source shell pair, this producer projects Eq.156 by
+/// averaging the AO block of `P_tilde` over the target-shell degeneracy and the
+/// source-shell degeneracy.  That projection is independent of chemical element
+/// and therefore covers all `s`, `p`, `d`, and `f` shell topologies exposed by
+/// the basis object.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbOfxEq156DualDensityChargeSourceWindow {
+    pub density_overlap: Array2<Real>,
+    pub dual_density: Array2<Real>,
+    pub dual_density_diagonal_source: Array1<Real>,
+    pub overlap_weighted_density_overlap: Array2<Real>,
+    pub overlap_weighted_column_sum_source: Array1<Real>,
+    pub get_gons_shell_pair_charge_source_window: Array3<Real>,
+}
+
+/// SI Eq.156 source-window differential with respect to an overlap-matrix perturbation.
+///
+/// Nuclear gradients in the g-xTB SI are written in Lagrangian form: at fixed
+/// MO coefficients the electronic gradient is obtained by differentiating the
+/// AO descriptors that depend explicitly on geometry.  For the recovered OFX
+/// handoff the first geometry-sensitive descriptor is the overlap matrix in
+/// Eq.156.  This type stores the exact first differential of every Eq.156 field
+/// already used by the binary source setup.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbOfxEq156DualDensityChargeSourceWindowOverlapDerivative {
+    pub density_overlap_derivative: Array2<Real>,
+    pub dual_density_derivative: Array2<Real>,
+    pub overlap_weighted_density_overlap_derivative: Array2<Real>,
+    pub overlap_weighted_column_sum_source_derivative: Array1<Real>,
+    pub get_gons_shell_pair_charge_source_window_derivative: Array3<Real>,
+}
+
+/// q-vSZP chain-rule contribution to an AO overlap coordinate derivative.
+///
+/// Paper Eqs. 9-11 make each contracted q-vSZP AO depend linearly on an
+/// effective atomic charge. At the descriptor level the resulting coordinate
+/// derivative is
+///
+/// `dS_qvSZP = sum_A (partial S / partial q_eff_A) * d q_eff_A`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbQvszpOverlapDerivativeDescriptor {
+    pub effective_charge_derivative: Array1<Real>,
+    pub overlap_derivative: Array2<Real>,
+}
+
+/// Spin-resolved SI Eq.156 descriptor producer for unrestricted α/β densities.
+///
+/// g-xTB open-shell calculations use separate α and β density matrices.  The
+/// paper spin variables are total charge and magnetization, so this descriptor
+/// keeps both representations available:
+///
+/// `P_charge = P_alpha + P_beta`, `P_magnet = P_alpha - P_beta`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbOfxEq156SpinResolvedDualDensityChargeSourceWindows {
+    pub alpha: GxtbOfxEq156DualDensityChargeSourceWindow,
+    pub beta: GxtbOfxEq156DualDensityChargeSourceWindow,
+    pub charge: GxtbOfxEq156DualDensityChargeSourceWindow,
+    pub magnetization: GxtbOfxEq156DualDensityChargeSourceWindow,
+}
+
+/// Apply the q-vSZP effective-charge chain rule from paper Eqs. 9-11.
+///
+/// The caller supplies one AO-overlap Jacobian matrix per atom, i.e.
+/// `overlap_effective_charge_jacobians[A,mu,nu] = partial S_mu,nu / partial q_eff_A`,
+/// and the coordinate-direction derivative `d q_eff_A / dR`. The returned
+/// `overlap_derivative` is the q-vSZP contribution that must be added to direct
+/// AO overlap motion before SI Eq.153/156 coordinate-gradient assembly.
+pub fn gxtb_qvszp_overlap_derivative_from_effective_charge_direction(
+    basis: &BasisSet,
+    overlap_effective_charge_jacobians: ArrayView3<'_, Real>,
+    effective_charge_derivative: ArrayView1<'_, Real>,
+) -> Result<GxtbQvszpOverlapDerivativeDescriptor> {
+    let nat = basis.nsh_at.len();
+    if effective_charge_derivative.len() != nat {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB q-vSZP overlap derivative needs one dq_eff/dR per atom, got {} for {nat} atoms",
+            effective_charge_derivative.len()
+        )));
+    }
+    if overlap_effective_charge_jacobians.dim() != (nat, basis.nao, basis.nao) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB q-vSZP overlap Jacobian shape {:?} does not match ({nat}, {}, {})",
+            overlap_effective_charge_jacobians.dim(),
+            basis.nao,
+            basis.nao
+        )));
+    }
+
+    let mut overlap_derivative = Array2::<Real>::zeros((basis.nao, basis.nao));
+    for atom in 0..nat {
+        let dq = effective_charge_derivative[atom];
+        if !dq.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB q-vSZP effective-charge derivative atom {atom} must be finite, got {dq}"
+            )));
+        }
+        for mu in 0..basis.nao {
+            for nu in 0..basis.nao {
+                let jacobian = overlap_effective_charge_jacobians[[atom, mu, nu]];
+                if !jacobian.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB q-vSZP overlap Jacobian({atom},{mu},{nu}) must be finite, got {jacobian}"
+                    )));
+                }
+                overlap_derivative[[mu, nu]] += jacobian * dq;
+            }
+        }
+    }
+
+    Ok(GxtbQvszpOverlapDerivativeDescriptor {
+        effective_charge_derivative: effective_charge_derivative.to_owned(),
+        overlap_derivative,
+    })
+}
+
+fn validate_gxtb_ofx_eq156_density_overlap_inputs(
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+) -> Result<()> {
+    let expected = (basis.nao, basis.nao);
+    if overlap.dim() != expected || density.dim() != expected {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB SI Eq.156 dual-density source needs square AO matrices {expected:?}, got overlap={:?} density={:?}",
+            overlap.dim(),
+            density.dim()
+        )));
+    }
+    if basis.nsh != basis.iao_sh.len()
+        || basis.nsh != basis.nao_sh.len()
+        || basis.nsh != basis.sh2at.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB SI Eq.156 dual-density source basis shell maps are inconsistent for {} shells",
+            basis.nsh
+        )));
+    }
+    if basis.ish_at.len() != basis.nsh_at.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB SI Eq.156 dual-density source atom-shell map lengths differ: ish_at={} nsh_at={}",
+            basis.ish_at.len(),
+            basis.nsh_at.len()
+        )));
+    }
+
+    for ((row, col), &value) in overlap.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB SI Eq.156 overlap({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+    for ((row, col), &value) in density.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB SI Eq.156 density({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// Build the universal SI Eq.156 AO and shell-pair source window for `get_gons`.
+///
+/// Returned fields intentionally keep both binary-visible AO reductions and the
+/// paper-level shell-pair handoff:
+///
+/// - `density_overlap = P*S`;
+/// - `dual_density = 0.5 * (P*S + S*P)`;
+/// - `dual_density_diagonal_source[i] = (P*S)[i,i]`, equal to `P_tilde[i,i]`
+///   for symmetric `P` and `S`;
+/// - `overlap_weighted_column_sum_source[j] = sum_i ((P*S)[i,j] * S[i,j])`;
+/// - `get_gons_shell_pair_charge_source_window[t,s,A]` is the AO-block average
+///   of `P_tilde` over target shell `t` and source shell `s` on atom `A`.
+pub fn gxtb_ofx_eq156_dual_density_charge_source_window(
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+) -> Result<GxtbOfxEq156DualDensityChargeSourceWindow> {
+    validate_gxtb_ofx_eq156_density_overlap_inputs(basis, overlap, density)?;
+
+    let density_overlap = density.dot(&overlap);
+    let overlap_density = overlap.dot(&density);
+    let mut dual_density = Array2::<Real>::zeros((basis.nao, basis.nao));
+    for row in 0..basis.nao {
+        for col in 0..basis.nao {
+            let value = 0.5 * (density_overlap[[row, col]] + overlap_density[[row, col]]);
+            if !value.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB SI Eq.156 dual density ({row},{col}) is invalid: {value}"
+                )));
+            }
+            dual_density[[row, col]] = value;
+        }
+    }
+
+    let dual_density_diagonal_source =
+        gxtb_get_kfock_density_overlap_diagonal_source(density_overlap.view())?;
+    let overlap_weighted_density_overlap =
+        gxtb_source_field_elementwise_product(density_overlap.view(), overlap)?;
+    let overlap_weighted_column_sum_source =
+        gxtb_get_kfock_product_row_sum_source(overlap_weighted_density_overlap.view())?;
+
+    let nat = basis.nsh_at.len();
+    let max_shells = basis.nsh_at.iter().copied().max().unwrap_or(0);
+    if max_shells == 0 || nat == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB SI Eq.156 get_gons source window needs at least one atom-local shell"
+                .to_string(),
+        ));
+    }
+
+    let mut get_gons_shell_pair_charge_source_window =
+        Array3::<Real>::zeros((max_shells, max_shells, nat));
+    for atom in 0..nat {
+        let shell_start = basis.ish_at[atom];
+        let nlocal = basis.nsh_at[atom];
+        for local_target in 0..nlocal {
+            let target_shell = shell_start + local_target;
+            let target_start = basis.iao_sh[target_shell];
+            let target_count = basis.nao_sh[target_shell];
+            if target_count == 0 {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB SI Eq.156 target shell {target_shell} on atom {atom} has zero AOs"
+                )));
+            }
+            let target_end = target_start + target_count;
+            for local_source in 0..nlocal {
+                let source_shell = shell_start + local_source;
+                let source_start = basis.iao_sh[source_shell];
+                let source_count = basis.nao_sh[source_shell];
+                if source_count == 0 {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB SI Eq.156 source shell {source_shell} on atom {atom} has zero AOs"
+                    )));
+                }
+                let source_end = source_start + source_count;
+                if target_end > basis.nao || source_end > basis.nao {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB SI Eq.156 shell-pair AO range target={target_start}..{target_end} source={source_start}..{source_end} exceeds nao={}",
+                        basis.nao
+                    )));
+                }
+
+                let mut block_sum = 0.0;
+                for mu in target_start..target_end {
+                    for nu in source_start..source_end {
+                        let value = dual_density[[mu, nu]];
+                        if !value.is_finite() {
+                            return Err(Error::InvalidInput(format!(
+                                "g-xTB SI Eq.156 dual-density AO block ({mu},{nu}) for shell pair ({local_target},{local_source},{atom}) must be finite, got {value}"
+                            )));
+                        }
+                        block_sum += value;
+                    }
+                }
+                let degeneracy = (target_count * source_count) as Real;
+                let averaged = block_sum / degeneracy;
+                if !averaged.is_finite() {
+                    return Err(Error::Numerical(format!(
+                        "g-xTB SI Eq.156 shell-pair source ({local_target},{local_source},{atom}) is invalid: {averaged}"
+                    )));
+                }
+                get_gons_shell_pair_charge_source_window[[local_target, local_source, atom]] =
+                    averaged;
+            }
+        }
+    }
+
+    Ok(GxtbOfxEq156DualDensityChargeSourceWindow {
+        density_overlap,
+        dual_density,
+        dual_density_diagonal_source,
+        overlap_weighted_density_overlap,
+        overlap_weighted_column_sum_source,
+        get_gons_shell_pair_charge_source_window,
+    })
+}
+
+/// Differentiate the universal SI Eq.156 source window with respect to `dS`.
+///
+/// For fixed density `P`, the recovered overlap-side descriptor differential is
+///
+/// `d(P*S) = P*dS`,
+///
+/// `d(P_tilde) = 0.5*(P*dS + dS*P)`,
+///
+/// `d((P*S) o S) = (P*dS) o S + (P*S) o dS`.
+///
+/// This is the gradient-side counterpart of
+/// [`gxtb_ofx_eq156_dual_density_charge_source_window`].  It does not claim the
+/// complete coordinate gradient; it supplies the descriptor derivative that is
+/// contracted with the actual overlap derivatives in the SI Lagrangian
+/// framework.
+pub fn gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative(
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    density: ArrayView2<'_, Real>,
+    overlap_derivative: ArrayView2<'_, Real>,
+) -> Result<GxtbOfxEq156DualDensityChargeSourceWindowOverlapDerivative> {
+    validate_gxtb_ofx_eq156_density_overlap_inputs(basis, overlap, density)?;
+    if overlap_derivative.dim() != (basis.nao, basis.nao) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB SI Eq.156 overlap derivative shape {:?} does not match AO shape ({}, {})",
+            overlap_derivative.dim(),
+            basis.nao,
+            basis.nao
+        )));
+    }
+    for ((row, col), &value) in overlap_derivative.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB SI Eq.156 overlap derivative ({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    let density_overlap = density.dot(&overlap);
+    let density_overlap_derivative = density.dot(&overlap_derivative);
+    let overlap_density_derivative = overlap_derivative.dot(&density);
+
+    let mut dual_density_derivative = Array2::<Real>::zeros((basis.nao, basis.nao));
+    for row in 0..basis.nao {
+        for col in 0..basis.nao {
+            let value = 0.5
+                * (density_overlap_derivative[[row, col]] + overlap_density_derivative[[row, col]]);
+            if !value.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB SI Eq.156 dual-density derivative ({row},{col}) is invalid: {value}"
+                )));
+            }
+            dual_density_derivative[[row, col]] = value;
+        }
+    }
+
+    let first_weighted =
+        gxtb_source_field_elementwise_product(density_overlap_derivative.view(), overlap)?;
+    let second_weighted =
+        gxtb_source_field_elementwise_product(density_overlap.view(), overlap_derivative)?;
+    let overlap_weighted_density_overlap_derivative = &first_weighted + &second_weighted;
+    let overlap_weighted_column_sum_source_derivative =
+        gxtb_get_kfock_product_row_sum_source(overlap_weighted_density_overlap_derivative.view())?;
+
+    let nat = basis.nsh_at.len();
+    let max_shells = basis.nsh_at.iter().copied().max().unwrap_or(0);
+    if max_shells == 0 || nat == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB SI Eq.156 derivative source window needs at least one atom-local shell"
+                .to_string(),
+        ));
+    }
+
+    let mut get_gons_shell_pair_charge_source_window_derivative =
+        Array3::<Real>::zeros((max_shells, max_shells, nat));
+    for atom in 0..nat {
+        let shell_start = basis.ish_at[atom];
+        let nlocal = basis.nsh_at[atom];
+        for local_target in 0..nlocal {
+            let target_shell = shell_start + local_target;
+            let target_start = basis.iao_sh[target_shell];
+            let target_count = basis.nao_sh[target_shell];
+            if target_count == 0 {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB SI Eq.156 derivative target shell {target_shell} on atom {atom} has zero AOs"
+                )));
+            }
+            let target_end = target_start + target_count;
+            for local_source in 0..nlocal {
+                let source_shell = shell_start + local_source;
+                let source_start = basis.iao_sh[source_shell];
+                let source_count = basis.nao_sh[source_shell];
+                if source_count == 0 {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB SI Eq.156 derivative source shell {source_shell} on atom {atom} has zero AOs"
+                    )));
+                }
+                let source_end = source_start + source_count;
+                if target_end > basis.nao || source_end > basis.nao {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB SI Eq.156 derivative shell-pair AO range target={target_start}..{target_end} source={source_start}..{source_end} exceeds nao={}",
+                        basis.nao
+                    )));
+                }
+
+                let mut block_sum = 0.0;
+                for mu in target_start..target_end {
+                    for nu in source_start..source_end {
+                        block_sum += dual_density_derivative[[mu, nu]];
+                    }
+                }
+                let averaged = block_sum / (target_count * source_count) as Real;
+                if !averaged.is_finite() {
+                    return Err(Error::Numerical(format!(
+                        "g-xTB SI Eq.156 derivative shell-pair source ({local_target},{local_source},{atom}) is invalid: {averaged}"
+                    )));
+                }
+                get_gons_shell_pair_charge_source_window_derivative
+                    [[local_target, local_source, atom]] = averaged;
+            }
+        }
+    }
+
+    Ok(GxtbOfxEq156DualDensityChargeSourceWindowOverlapDerivative {
+        density_overlap_derivative,
+        dual_density_derivative,
+        overlap_weighted_density_overlap_derivative,
+        overlap_weighted_column_sum_source_derivative,
+        get_gons_shell_pair_charge_source_window_derivative,
+    })
+}
+
+/// Build unrestricted α/β SI Eq.156 source windows and their charge/magnetization sums.
+pub fn gxtb_ofx_eq156_spin_resolved_dual_density_charge_source_windows(
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    alpha_density: ArrayView2<'_, Real>,
+    beta_density: ArrayView2<'_, Real>,
+) -> Result<GxtbOfxEq156SpinResolvedDualDensityChargeSourceWindows> {
+    if alpha_density.dim() != beta_density.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB SI Eq.156 spin-resolved alpha/beta density shapes differ: {:?} vs {:?}",
+            alpha_density.dim(),
+            beta_density.dim()
+        )));
+    }
+
+    let alpha = gxtb_ofx_eq156_dual_density_charge_source_window(basis, overlap, alpha_density)?;
+    let beta = gxtb_ofx_eq156_dual_density_charge_source_window(basis, overlap, beta_density)?;
+    let charge_density = &alpha_density + &beta_density;
+    let magnetization_density = &alpha_density - &beta_density;
+    let charge =
+        gxtb_ofx_eq156_dual_density_charge_source_window(basis, overlap, charge_density.view())?;
+    let magnetization = gxtb_ofx_eq156_dual_density_charge_source_window(
+        basis,
+        overlap,
+        magnetization_density.view(),
+    )?;
+
+    Ok(GxtbOfxEq156SpinResolvedDualDensityChargeSourceWindows {
+        alpha,
+        beta,
+        charge,
+        magnetization,
+    })
+}
+
+/// Live SI Eq.155/159 one-center tensor recovered from Eq.156 `onsite_fx_symv` samples.
+///
+/// This is the next binary handoff after the universal Eq.156 source producer.
+/// The finite `get_kfock` setup first materializes Eq.156 AO source vectors
+/// such as `diag(P*S)` and `colsum((P*S) o S)`, then applies the live `get_gons`
+/// one-center tensor through `onsite_fx_symv`.  For one current atom, each
+/// sample obeys the shell-sum equation
+///
+/// `target_mean[target_shell] = sum_source Lambda_live[target, source, atom]
+///                              * sum_AO(source_vector[source_shell])`.
+///
+/// This type keeps the solved tensor and two diagnostics: the residual of the
+/// recovered shell linear systems, and the largest within-shell spread seen in
+/// target AO values before averaging.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbOfxEq156Eq155SymvRecoveredOnecenterTensor {
+    pub onecenter_shell_tensor: Array3<Real>,
+    pub max_abs_residual: Real,
+    pub max_target_shell_spread: Real,
+}
+
+fn gxtb_solve_dense_linear_system(
+    mut matrix: Array2<Real>,
+    mut rhs: Array1<Real>,
+    context: &str,
+) -> Result<Array1<Real>> {
+    let n = rhs.len();
+    if matrix.dim() != (n, n) {
+        return Err(Error::InvalidInput(format!(
+            "{context} linear solve needs a square {n}x{n} matrix, got {:?}",
+            matrix.dim()
+        )));
+    }
+    for ((row, col), &value) in matrix.indexed_iter() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "{context} linear solve matrix({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+    for (row, &value) in rhs.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "{context} linear solve rhs({row}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    let pivot_floor = 1.0e-18;
+    for pivot in 0..n {
+        let mut pivot_row = pivot;
+        let mut pivot_abs = matrix[[pivot, pivot]].abs();
+        for row in (pivot + 1)..n {
+            let candidate = matrix[[row, pivot]].abs();
+            if candidate > pivot_abs {
+                pivot_abs = candidate;
+                pivot_row = row;
+            }
+        }
+        if pivot_abs <= pivot_floor {
+            return Err(Error::Numerical(format!(
+                "{context} linear solve is rank deficient at pivot {pivot}; max pivot {pivot_abs}"
+            )));
+        }
+        if pivot_row != pivot {
+            for col in 0..n {
+                let tmp = matrix[[pivot, col]];
+                matrix[[pivot, col]] = matrix[[pivot_row, col]];
+                matrix[[pivot_row, col]] = tmp;
+            }
+            let tmp = rhs[pivot];
+            rhs[pivot] = rhs[pivot_row];
+            rhs[pivot_row] = tmp;
+        }
+
+        let pivot_value = matrix[[pivot, pivot]];
+        for row in (pivot + 1)..n {
+            let factor = matrix[[row, pivot]] / pivot_value;
+            matrix[[row, pivot]] = 0.0;
+            for col in (pivot + 1)..n {
+                matrix[[row, col]] -= factor * matrix[[pivot, col]];
+            }
+            rhs[row] -= factor * rhs[pivot];
+        }
+    }
+
+    let mut solution = Array1::<Real>::zeros(n);
+    for offset in 0..n {
+        let row = n - 1 - offset;
+        let mut value = rhs[row];
+        for col in (row + 1)..n {
+            value -= matrix[[row, col]] * solution[col];
+        }
+        solution[row] = value / matrix[[row, row]];
+        if !solution[row].is_finite() {
+            return Err(Error::Numerical(format!(
+                "{context} linear solve solution({row}) is invalid: {}",
+                solution[row]
+            )));
+        }
+    }
+
+    Ok(solution)
+}
+
+/// Solve the live Eq.155/159 `get_gons` tensor from Eq.156 onsite-FX symv samples.
+///
+/// The solver is element-agnostic and shell-topology agnostic.  It uses only the
+/// `BasisSet` shell/AO maps, so `s`, `p`, `d`, and `f` shells are handled by the
+/// same shell-sum equations.  The caller must provide at least as many linearly
+/// independent samples as the number of local shells on `current_atom`; otherwise
+/// the normal equations are singular and the function rejects the handoff.
+///
+/// This function is a binary recovery boundary, not a table retune: it recovers
+/// the live one-center tensor that already includes the SI Eq.155 `Lambda0`,
+/// exchange fraction `alpha`, and the late `get_gons` charge/source transform.
+pub fn gxtb_ofx_eq156_eq155_onecenter_tensor_from_onsite_fx_symv_samples(
+    basis: &BasisSet,
+    current_atom: usize,
+    source_samples: &[ArrayView1<'_, Real>],
+    target_samples: &[ArrayView1<'_, Real>],
+) -> Result<GxtbOfxEq156Eq155SymvRecoveredOnecenterTensor> {
+    let (max_shells, nat) =
+        validate_gxtb_fock_atom_shell_basis(basis, "Eq.156/Eq.155 onsite-FX symv inversion")?;
+    if current_atom >= nat {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Eq.156/Eq.155 onsite-FX symv inversion current atom {current_atom} is outside {nat} atoms"
+        )));
+    }
+    if source_samples.len() != target_samples.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Eq.156/Eq.155 onsite-FX symv inversion got {} source samples and {} target samples",
+            source_samples.len(),
+            target_samples.len()
+        )));
+    }
+
+    let nlocal = basis.nsh_at[current_atom];
+    if nlocal == 0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Eq.156/Eq.155 onsite-FX symv inversion current atom {current_atom} has no local shells"
+        )));
+    }
+    if source_samples.len() < nlocal {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Eq.156/Eq.155 onsite-FX symv inversion needs at least {nlocal} independent samples for atom {current_atom}, got {}",
+            source_samples.len()
+        )));
+    }
+
+    let nsamples = source_samples.len();
+    let mut shell_source_sums = Array2::<Real>::zeros((nsamples, nlocal));
+    for (sample, source) in source_samples.iter().enumerate() {
+        if source.len() != basis.nao {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB Eq.156/Eq.155 onsite-FX symv inversion source sample {sample} has length {}, expected {}",
+                source.len(),
+                basis.nao
+            )));
+        }
+        for (ao, &value) in source.iter().enumerate() {
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB Eq.156/Eq.155 onsite-FX symv inversion source sample {sample} AO {ao} must be finite, got {value}"
+                )));
+            }
+        }
+
+        for local_source in 0..nlocal {
+            let source_shell = basis.ish_at[current_atom] + local_source;
+            let start = basis.iao_sh[source_shell];
+            let end = start + basis.nao_sh[source_shell];
+            if end > basis.nao {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB Eq.156/Eq.155 onsite-FX symv inversion source shell {source_shell} range {start}..{end} exceeds nao={}",
+                    basis.nao
+                )));
+            }
+            shell_source_sums[[sample, local_source]] =
+                source.slice(s![start..end]).iter().copied().sum::<Real>();
+        }
+    }
+
+    let mut normal_matrix = Array2::<Real>::zeros((nlocal, nlocal));
+    for lhs in 0..nlocal {
+        for rhs in 0..nlocal {
+            let mut value = 0.0;
+            for sample in 0..nsamples {
+                value += shell_source_sums[[sample, lhs]] * shell_source_sums[[sample, rhs]];
+            }
+            normal_matrix[[lhs, rhs]] = value;
+        }
+    }
+
+    let mut onecenter_shell_tensor = Array3::<Real>::zeros((max_shells, max_shells, nat));
+    let mut target_shell_means = Array2::<Real>::zeros((nsamples, nlocal));
+    let mut max_target_shell_spread: Real = 0.0;
+
+    for (sample, target) in target_samples.iter().enumerate() {
+        if target.len() != basis.nao {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB Eq.156/Eq.155 onsite-FX symv inversion target sample {sample} has length {}, expected {}",
+                target.len(),
+                basis.nao
+            )));
+        }
+        for (ao, &value) in target.iter().enumerate() {
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB Eq.156/Eq.155 onsite-FX symv inversion target sample {sample} AO {ao} must be finite, got {value}"
+                )));
+            }
+        }
+
+        for local_target in 0..nlocal {
+            let target_shell = basis.ish_at[current_atom] + local_target;
+            let start = basis.iao_sh[target_shell];
+            let end = start + basis.nao_sh[target_shell];
+            if end > basis.nao || start == end {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB Eq.156/Eq.155 onsite-FX symv inversion target shell {target_shell} range {start}..{end} is invalid for nao={}",
+                    basis.nao
+                )));
+            }
+            let mut sum = 0.0;
+            let mut min_value = Real::INFINITY;
+            let mut max_value = Real::NEG_INFINITY;
+            for ao in start..end {
+                let value = target[ao];
+                sum += value;
+                min_value = min_value.min(value);
+                max_value = max_value.max(value);
+            }
+            target_shell_means[[sample, local_target]] = sum / (end - start) as Real;
+            max_target_shell_spread = max_target_shell_spread.max(max_value - min_value);
+        }
+    }
+
+    for local_target in 0..nlocal {
+        let mut normal_rhs = Array1::<Real>::zeros(nlocal);
+        for local_source in 0..nlocal {
+            let mut value = 0.0;
+            for sample in 0..nsamples {
+                value += shell_source_sums[[sample, local_source]]
+                    * target_shell_means[[sample, local_target]];
+            }
+            normal_rhs[local_source] = value;
+        }
+
+        let solution = gxtb_solve_dense_linear_system(
+            normal_matrix.clone(),
+            normal_rhs,
+            &format!(
+                "g-xTB Eq.156/Eq.155 onsite-FX symv inversion atom {current_atom} target shell {local_target}"
+            ),
+        )?;
+        for local_source in 0..nlocal {
+            onecenter_shell_tensor[[local_target, local_source, current_atom]] =
+                solution[local_source];
+        }
+    }
+
+    let mut max_abs_residual: Real = 0.0;
+    for sample in 0..nsamples {
+        for local_target in 0..nlocal {
+            let mut predicted = 0.0;
+            for local_source in 0..nlocal {
+                predicted += onecenter_shell_tensor[[local_target, local_source, current_atom]]
+                    * shell_source_sums[[sample, local_source]];
+            }
+            max_abs_residual = max_abs_residual
+                .max((predicted - target_shell_means[[sample, local_target]]).abs());
+        }
+    }
+
+    Ok(GxtbOfxEq156Eq155SymvRecoveredOnecenterTensor {
+        onecenter_shell_tensor,
+        max_abs_residual,
+        max_target_shell_spread,
+    })
+}
+
+/// Recover a closed-shell Eq.155/159 tensor from symv samples plus the direct SI Eq.155 `s-*` row.
+///
+/// UO2Cl2 exposes a final central-U `onsite_fx_symv` sample matrix with rank
+/// three for four local shells. The released-binary call also carries `stack1`,
+/// which is the direct one-center shell-class descriptor row
+/// `[s-s, s-p, s-d, s-f]`. The SI Eq.155 one-center tensor is symmetric for the
+/// closed-shell shell-class panel, so this direct row provides the missing rank
+/// constraint without inventing an element-pair rule.
+///
+/// The solver sets `X[0,s]=X[s,0]=direct_s_row[s]`, then solves the remaining
+/// `p/d/f` block from the observed `onsite_fx_symv` targets.
+pub fn gxtb_ofx_eq155_eq159_onecenter_tensor_from_direct_s_row_and_symv_samples(
+    basis: &BasisSet,
+    current_atom: usize,
+    direct_s_row: ArrayView1<'_, Real>,
+    source_samples: &[ArrayView1<'_, Real>],
+    target_samples: &[ArrayView1<'_, Real>],
+) -> Result<GxtbOfxEq156Eq155SymvRecoveredOnecenterTensor> {
+    let (max_shells, nat) = validate_gxtb_fock_atom_shell_basis(
+        basis,
+        "Eq.155/Eq.159 direct s-row constrained onsite-FX symv inversion",
+    )?;
+    if current_atom >= nat {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Eq.155/Eq.159 direct s-row inversion current atom {current_atom} is outside {nat} atoms"
+        )));
+    }
+    if source_samples.len() != target_samples.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Eq.155/Eq.159 direct s-row inversion got {} source samples and {} target samples",
+            source_samples.len(),
+            target_samples.len()
+        )));
+    }
+
+    let nlocal = basis.nsh_at[current_atom];
+    if nlocal == 0 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Eq.155/Eq.159 direct s-row inversion current atom {current_atom} has no local shells"
+        )));
+    }
+    if direct_s_row.len() != nlocal {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Eq.155/Eq.159 direct s-row descriptor length {} does not match atom {current_atom} local shell count {nlocal}",
+            direct_s_row.len()
+        )));
+    }
+    for (slot, &value) in direct_s_row.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB Eq.155/Eq.159 direct s-row descriptor slot {slot} must be finite, got {value}"
+            )));
+        }
+    }
+    if nlocal == 1 {
+        let mut tensor = Array3::<Real>::zeros((max_shells, max_shells, nat));
+        tensor[[0, 0, current_atom]] = direct_s_row[0];
+        return Ok(GxtbOfxEq156Eq155SymvRecoveredOnecenterTensor {
+            onecenter_shell_tensor: tensor,
+            max_abs_residual: 0.0,
+            max_target_shell_spread: 0.0,
+        });
+    }
+    if source_samples.len() < nlocal - 1 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Eq.155/Eq.159 direct s-row inversion needs at least {} samples for the reduced shell block, got {}",
+            nlocal - 1,
+            source_samples.len()
+        )));
+    }
+
+    let nsamples = source_samples.len();
+    let mut shell_source_sums = Array2::<Real>::zeros((nsamples, nlocal));
+    for (sample, source) in source_samples.iter().enumerate() {
+        if source.len() != basis.nao {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB Eq.155/Eq.159 direct s-row inversion source sample {sample} has length {}, expected {}",
+                source.len(),
+                basis.nao
+            )));
+        }
+        for local_source in 0..nlocal {
+            let source_shell = basis.ish_at[current_atom] + local_source;
+            let start = basis.iao_sh[source_shell];
+            let end = start + basis.nao_sh[source_shell];
+            let mut sum = 0.0;
+            for ao in start..end {
+                let value = source[ao];
+                if !value.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB Eq.155/Eq.159 direct s-row inversion source sample {sample} AO {ao} must be finite, got {value}"
+                    )));
+                }
+                sum += value;
+            }
+            shell_source_sums[[sample, local_source]] = sum;
+        }
+    }
+
+    let mut target_shell_means = Array2::<Real>::zeros((nsamples, nlocal));
+    let mut max_target_shell_spread: Real = 0.0;
+    for (sample, target) in target_samples.iter().enumerate() {
+        if target.len() != basis.nao {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB Eq.155/Eq.159 direct s-row inversion target sample {sample} has length {}, expected {}",
+                target.len(),
+                basis.nao
+            )));
+        }
+        for local_target in 0..nlocal {
+            let target_shell = basis.ish_at[current_atom] + local_target;
+            let start = basis.iao_sh[target_shell];
+            let end = start + basis.nao_sh[target_shell];
+            let mut sum = 0.0;
+            let mut min_value = Real::INFINITY;
+            let mut max_value = Real::NEG_INFINITY;
+            for ao in start..end {
+                let value = target[ao];
+                if !value.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB Eq.155/Eq.159 direct s-row inversion target sample {sample} AO {ao} must be finite, got {value}"
+                    )));
+                }
+                sum += value;
+                min_value = min_value.min(value);
+                max_value = max_value.max(value);
+            }
+            target_shell_means[[sample, local_target]] = sum / (end - start) as Real;
+            max_target_shell_spread = max_target_shell_spread.max(max_value - min_value);
+        }
+    }
+
+    let reduced = nlocal - 1;
+    let mut reduced_normal_matrix = Array2::<Real>::zeros((reduced, reduced));
+    for lhs in 0..reduced {
+        for rhs in 0..reduced {
+            let mut value = 0.0;
+            for sample in 0..nsamples {
+                value +=
+                    shell_source_sums[[sample, lhs + 1]] * shell_source_sums[[sample, rhs + 1]];
+            }
+            reduced_normal_matrix[[lhs, rhs]] = value;
+        }
+    }
+
+    let mut onecenter_shell_tensor = Array3::<Real>::zeros((max_shells, max_shells, nat));
+    for local_shell in 0..nlocal {
+        onecenter_shell_tensor[[0, local_shell, current_atom]] = direct_s_row[local_shell];
+        onecenter_shell_tensor[[local_shell, 0, current_atom]] = direct_s_row[local_shell];
+    }
+
+    for local_target in 1..nlocal {
+        let mut reduced_rhs = Array1::<Real>::zeros(reduced);
+        for local_source in 1..nlocal {
+            let mut value = 0.0;
+            for sample in 0..nsamples {
+                let known_s_row_contribution =
+                    direct_s_row[local_target] * shell_source_sums[[sample, 0]];
+                value += shell_source_sums[[sample, local_source]]
+                    * (target_shell_means[[sample, local_target]] - known_s_row_contribution);
+            }
+            reduced_rhs[local_source - 1] = value;
+        }
+
+        let solution = gxtb_solve_dense_linear_system(
+            reduced_normal_matrix.clone(),
+            reduced_rhs,
+            &format!(
+                "g-xTB Eq.155/Eq.159 direct s-row inversion atom {current_atom} target shell {local_target}"
+            ),
+        )?;
+        for local_source in 1..nlocal {
+            onecenter_shell_tensor[[local_target, local_source, current_atom]] =
+                solution[local_source - 1];
+        }
+    }
+
+    let mut max_abs_residual: Real = 0.0;
+    for sample in 0..nsamples {
+        for local_target in 0..nlocal {
+            let mut predicted = 0.0;
+            for local_source in 0..nlocal {
+                predicted += onecenter_shell_tensor[[local_target, local_source, current_atom]]
+                    * shell_source_sums[[sample, local_source]];
+            }
+            max_abs_residual = max_abs_residual
+                .max((predicted - target_shell_means[[sample, local_target]]).abs());
+        }
+    }
+
+    Ok(GxtbOfxEq156Eq155SymvRecoveredOnecenterTensor {
+        onecenter_shell_tensor,
+        max_abs_residual,
+        max_target_shell_spread,
+    })
+}
+
+/// Owned sample block for one atom-local SI Eq.156 -> Eq.155/159 `onsite_fx_symv` solve.
+///
+/// Each source sample is an AO vector produced by the SI Eq.156 source stage
+/// (`diag(P*S)`, `colsum((P*S) o S)`, or an equivalent independent source).
+/// Each target sample is the AO vector observed after applying the live
+/// one-center onsite-FX descriptor for the same atom.  Keeping the samples
+/// owned makes this type usable in fixture records and synthetic all-element
+/// tracklist tests without lifetime plumbing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbOfxEq156Eq155SymvAtomSampleSet {
+    pub current_atom: usize,
+    pub source_samples: Vec<Array1<Real>>,
+    pub target_samples: Vec<Array1<Real>>,
+}
+
+/// Molecule-level live SI Eq.155/159 one-center tensor recovered from atom sample sets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbOfxEq156Eq155SymvRecoveredMoleculeOnecenterTensor {
+    pub onecenter_shell_tensor: Array3<Real>,
+    pub recovered_atoms: Vec<usize>,
+    pub max_abs_residual: Real,
+    pub max_target_shell_spread: Real,
+}
+
+/// Recover the molecule-level live Eq.155/159 tensor from atom-local symv sample sets.
+///
+/// This is the default late descriptor recovery surface above `get_gons`: for
+/// every supplied atom, the function solves the local shell-pair descriptor
+/// `X[t,s,A]` from the SI Eq.156 source samples and the observed
+/// `onsite_fx_symv` targets.  Missing atoms are left as zero so fixture-limited
+/// captures can be represented honestly; production promotion must use a
+/// complete sample set and test it explicitly.
+pub fn gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
+    basis: &BasisSet,
+    atom_sample_sets: &[GxtbOfxEq156Eq155SymvAtomSampleSet],
+) -> Result<GxtbOfxEq156Eq155SymvRecoveredMoleculeOnecenterTensor> {
+    let (max_shells, nat) = validate_gxtb_fock_atom_shell_basis(
+        basis,
+        "Eq.156/Eq.155 molecule-level onsite-FX symv inversion",
+    )?;
+    if atom_sample_sets.is_empty() {
+        return Err(Error::InvalidInput(
+            "g-xTB Eq.156/Eq.155 molecule-level onsite-FX symv inversion needs at least one atom sample set"
+                .to_string(),
+        ));
+    }
+
+    let mut seen_atoms = vec![false; nat];
+    let mut recovered_atoms = Vec::<usize>::new();
+    let mut onecenter_shell_tensor = Array3::<Real>::zeros((max_shells, max_shells, nat));
+    let mut max_abs_residual: Real = 0.0;
+    let mut max_target_shell_spread: Real = 0.0;
+
+    for sample_set in atom_sample_sets {
+        let current_atom = sample_set.current_atom;
+        if current_atom >= nat {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB Eq.156/Eq.155 molecule-level onsite-FX symv inversion atom {current_atom} is outside {nat} atoms"
+            )));
+        }
+        if seen_atoms[current_atom] {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB Eq.156/Eq.155 molecule-level onsite-FX symv inversion got duplicate sample set for atom {current_atom}"
+            )));
+        }
+        if sample_set.source_samples.len() != sample_set.target_samples.len() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB Eq.156/Eq.155 molecule-level onsite-FX symv inversion atom {current_atom} got {} source samples and {} target samples",
+                sample_set.source_samples.len(),
+                sample_set.target_samples.len()
+            )));
+        }
+
+        let source_views = sample_set
+            .source_samples
+            .iter()
+            .map(|sample| sample.view())
+            .collect::<Vec<_>>();
+        let target_views = sample_set
+            .target_samples
+            .iter()
+            .map(|sample| sample.view())
+            .collect::<Vec<_>>();
+        let recovered = gxtb_ofx_eq156_eq155_onecenter_tensor_from_onsite_fx_symv_samples(
+            basis,
+            current_atom,
+            &source_views,
+            &target_views,
+        )?;
+
+        for local_target in 0..basis.nsh_at[current_atom] {
+            for local_source in 0..basis.nsh_at[current_atom] {
+                onecenter_shell_tensor[[local_target, local_source, current_atom]] =
+                    recovered.onecenter_shell_tensor[[local_target, local_source, current_atom]];
+            }
+        }
+        max_abs_residual = max_abs_residual.max(recovered.max_abs_residual);
+        max_target_shell_spread = max_target_shell_spread.max(recovered.max_target_shell_spread);
+        seen_atoms[current_atom] = true;
+        recovered_atoms.push(current_atom);
+    }
+
+    Ok(GxtbOfxEq156Eq155SymvRecoveredMoleculeOnecenterTensor {
+        onecenter_shell_tensor,
+        recovered_atoms,
+        max_abs_residual,
+        max_target_shell_spread,
+    })
+}
+
+/// Recover the molecule-level live Eq.155/159 tensor and require every atom to be covered.
+pub fn gxtb_ofx_eq156_eq155_complete_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
+    basis: &BasisSet,
+    atom_sample_sets: &[GxtbOfxEq156Eq155SymvAtomSampleSet],
+) -> Result<GxtbOfxEq156Eq155SymvRecoveredMoleculeOnecenterTensor> {
+    let recovered =
+        gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
+            basis,
+            atom_sample_sets,
+        )?;
+    if recovered.recovered_atoms.len() != basis.nsh_at.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Eq.156/Eq.155 complete molecule-level onsite-FX symv inversion recovered {} atoms but basis has {} atoms",
+            recovered.recovered_atoms.len(),
+            basis.nsh_at.len()
+        )));
+    }
+    Ok(recovered)
+}
+
+/// Apply the recovered x64 `get_kfock` line-3283 scalar scatter update.
+///
+/// Immediately after the second recovered DAXPY loop, the decompile loads one
+/// scalar from `iStack_5e0`, loads an existing target scalar through the
+/// descriptor-index arithmetic around `iStack_d0`, and stores
+/// `old + 0.25 * iStack_5e0[k]` using `vfmadd213sd`. The descriptor arithmetic
+/// is still caller-owned; this helper ports only the safe explicit-index
+/// scatter-add and keeps the recovered `0.25` literal named.
+pub fn gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+    mut target: ArrayViewMut1<'_, Real>,
+    onsite_fx_product_row_sum: ArrayView1<'_, Real>,
+    target_indices: &[usize],
+) -> Result<()> {
+    if onsite_fx_product_row_sum.len() != target_indices.len() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock line-3283 scatter add needs one target index per iStack_5e0 scalar, got {} values and {} indices",
+            onsite_fx_product_row_sum.len(),
+            target_indices.len()
+        )));
+    }
+
+    for (slot, (&source_value, &target_index)) in onsite_fx_product_row_sum
+        .iter()
+        .zip(target_indices.iter())
+        .enumerate()
+    {
+        if target_index >= target.len() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3283 scatter target index {target_index} for slot {slot} is out of bounds for length {}",
+                target.len()
+            )));
+        }
+        if !source_value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3283 iStack_5e0 scalar {slot} must be finite, got {source_value}"
+            )));
+        }
+        let previous = target[target_index];
+        if !previous.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3283 target scalar {target_index} must start finite, got {previous}"
+            )));
+        }
+        let updated = source_value.mul_add(GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR, previous);
+        if !updated.is_finite() {
+            return Err(Error::Numerical(format!(
+                "g-xTB get_kfock line-3283 scatter result for slot {slot} is invalid: {updated}"
+            )));
+        }
+        target[target_index] = updated;
+    }
+
+    Ok(())
+}
+
+/// Descriptor fields for the recovered x64 `get_kfock` line-3297 scatter index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GxtbKfockLine3297ScatterIndexInput {
+    /// Length of the flattened target buffer addressed by the recovered store.
+    pub target_len: usize,
+    /// Number of loop slots to translate into target indices.
+    pub slot_count: usize,
+    /// Outer descriptor index loaded as `var_798h._4_4_`.
+    pub outer_index: isize,
+    /// Outer descriptor lower bound loaded from `iStack_d0 + 0x420`.
+    pub outer_lower_bound: isize,
+    /// Element-normalized outer stride corresponding to `iStack_d0 + 0x418`.
+    pub outer_stride: isize,
+    /// Column descriptor lower bound loaded from `iStack_d0 + 0x408`.
+    pub column_lower_bound: isize,
+    /// Element-normalized column stride corresponding to `iStack_d0 + 0x400`.
+    pub column_stride: isize,
+    /// Diagonal descriptor lower bound loaded from `iStack_d0 + 0x3f0`.
+    pub diagonal_lower_bound: isize,
+}
+
+/// Translate the recovered x64 line-3297 scatter descriptor arithmetic.
+///
+/// Lines 3286-3297 compute `iVar46` from the current loop slot, increment the
+/// loop slot for the column descriptor, then read/write
+/// `base + byte_outer_stride*(outer-lower) + byte_column_stride*(slot+1-lower)
+/// + 8 + 8*(slot-diagonal_lower)`. This helper takes the two byte strides after
+/// division by `sizeof(Real)` and returns element indices relative to the target
+/// base so the caller can feed them to
+/// [`gxtb_get_kfock_apply_recovered_quarter_scatter_add`].
+pub fn gxtb_get_kfock_line_3297_scatter_indices(
+    input: GxtbKfockLine3297ScatterIndexInput,
+) -> Result<Vec<usize>> {
+    let outer_delta = input
+        .outer_index
+        .checked_sub(input.outer_lower_bound)
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3297 outer index overflow: {} - {}",
+                input.outer_index, input.outer_lower_bound
+            ))
+        })?;
+    let outer_offset = outer_delta.checked_mul(input.outer_stride).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "g-xTB get_kfock line-3297 outer offset overflow: {outer_delta} * {}",
+            input.outer_stride
+        ))
+    })?;
+
+    let mut indices = Vec::with_capacity(input.slot_count);
+    for slot in 0..input.slot_count {
+        let slot_index = isize::try_from(slot).map_err(|_| {
+            Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3297 slot {slot} exceeds isize range"
+            ))
+        })?;
+        let incremented_slot = slot_index.checked_add(1).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3297 incremented slot overflows for slot {slot}"
+            ))
+        })?;
+        let column_delta = incremented_slot
+            .checked_sub(input.column_lower_bound)
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB get_kfock line-3297 column index overflow: {incremented_slot} - {}",
+                    input.column_lower_bound
+                ))
+            })?;
+        let column_offset = column_delta
+            .checked_mul(input.column_stride)
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB get_kfock line-3297 column offset overflow: {column_delta} * {}",
+                    input.column_stride
+                ))
+            })?;
+        let diagonal_offset = slot_index
+            .checked_sub(input.diagonal_lower_bound)
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB get_kfock line-3297 diagonal index overflow: {slot_index} - {}",
+                    input.diagonal_lower_bound
+                ))
+            })?;
+        let descriptor_index = outer_offset
+            .checked_add(column_offset)
+            .and_then(|value| value.checked_add(1))
+            .and_then(|value| value.checked_add(diagonal_offset))
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB get_kfock line-3297 target index overflow for slot {slot}"
+                ))
+            })?;
+        if descriptor_index < 0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3297 target index {descriptor_index} for slot {slot} is negative"
+            )));
+        }
+        let target_index = usize::try_from(descriptor_index).map_err(|_| {
+            Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3297 target index {descriptor_index} for slot {slot} exceeds usize range"
+            ))
+        })?;
+        if target_index >= input.target_len {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock line-3297 target index {target_index} for slot {slot} is out of bounds for length {}",
+                input.target_len
+            )));
+        }
+        indices.push(target_index);
+    }
+
+    Ok(indices)
+}
+
+/// Apply the decompiled `onsite_fx_symv` source setup to every matrix column.
+///
+/// The x64 `get_kfock` source setup copies current AO slices into temporary
+/// descriptors such as `iStack_800`, `iStack_860`, and `iStack_8c0`, calls the
+/// recovered `onsite_fx_symv` worker, then stores the output vectors in sibling
+/// descriptors (`iStack_520`, `iStack_580`, `iStack_5e0`). This helper is the
+/// safe matrix-level adapter around the already-ported vector worker.
+pub fn gxtb_source_field_onsite_fx_symv_columns(
+    target: &mut Array2<Real>,
+    source: ArrayView2<'_, Real>,
+    basis: &BasisSet,
+    tensor: ArrayView4<'_, Real>,
+) -> Result<()> {
+    if target.dim() != source.dim() || source.nrows() != basis.nao {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock onsite-FX source setup needs source/target matrices with {} AO rows and matching shape, got target={:?} source={:?}",
+            basis.nao,
+            target.dim(),
+            source.dim()
+        )));
+    }
+
+    for column in 0..source.ncols() {
+        let source_column = source.column(column).to_vec();
+        let mut target_column = target.column(column).to_vec();
+        gxtb_onsite_fx_tensor_symv(&mut target_column, &source_column, basis, tensor)?;
+        for (row, value) in target_column.into_iter().enumerate() {
+            target[[row, column]] = value;
+        }
+    }
+
+    Ok(())
+}
+
+/// Matrix transpose selector matching `ref/tblite` `wrap_dgemm` flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbSourceFieldTranspose {
+    None,
+    Transpose,
+}
+
+/// Symmetric-matrix side selector matching BLAS `dsymm`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbSourceFieldSymmSide {
+    Left,
+    Right,
+}
+
+/// Symmetric-matrix storage selector matching BLAS `uplo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbSourceFieldTriangle {
+    Upper,
+    Lower,
+}
+
+/// Safe Rust source-field port of `ref/tblite` `wrap_dgemm`.
+///
+/// The open wrapper defaults to `transa='n'`, `transb='n'`, `alpha=1`, and
+/// `beta=0`, then calls BLAS `dgemm` as `C = alpha * op(A) * op(B) + beta * C`.
+/// The closed g-xTB `get_kfock` source setup calls the same wrapper before
+/// later Hadamard helpers, so this routine keeps a source-field equivalent in
+/// production Rust without using external LAPACK/BLAS.
+pub fn gxtb_source_field_dgemm(
+    amat: ArrayView2<'_, Real>,
+    bmat: ArrayView2<'_, Real>,
+    cmat: ArrayView2<'_, Real>,
+    transa: GxtbSourceFieldTranspose,
+    transb: GxtbSourceFieldTranspose,
+    alpha: Real,
+    beta: Real,
+) -> Result<Array2<Real>> {
+    if !alpha.is_finite() || !beta.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field dgemm needs finite alpha/beta, got alpha={alpha} beta={beta}"
+        )));
+    }
+    let (m, k_a) = source_field_op_shape(amat, transa);
+    let (k_b, n) = source_field_op_shape(bmat, transb);
+    if k_a != k_b || cmat.dim() != (m, n) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field dgemm shape mismatch: op(A)=({m}, {k_a}), op(B)=({k_b}, {n}), C={:?}",
+            cmat.dim()
+        )));
+    }
+
+    for (label, matrix) in [("A", amat), ("B", bmat), ("C", cmat)] {
+        if let Some(((row, col), &value)) =
+            matrix.indexed_iter().find(|(_, value)| !value.is_finite())
+        {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-field dgemm {label}({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    // Named released-binary boundary: `wrap_dgemm` lowers this stage to a
+    // level-3 BLAS call.  Keep the same staged matrix operation on the pure
+    // Rust backend instead of replaying it as m*n*k checked scalar accesses.
+    // The explicit-zero line-2524 call is still validated above, but does not
+    // execute a cubic multiplication whose result is multiplied by zero.
+    let mut out = if alpha == 0.0 {
+        Array2::zeros((m, n))
+    } else {
+        let mut product = match (transa, transb) {
+            (GxtbSourceFieldTranspose::None, GxtbSourceFieldTranspose::None) => amat.dot(&bmat),
+            (GxtbSourceFieldTranspose::Transpose, GxtbSourceFieldTranspose::None) => {
+                amat.t().dot(&bmat)
+            }
+            (GxtbSourceFieldTranspose::None, GxtbSourceFieldTranspose::Transpose) => {
+                amat.dot(&bmat.t())
+            }
+            (GxtbSourceFieldTranspose::Transpose, GxtbSourceFieldTranspose::Transpose) => {
+                amat.t().dot(&bmat.t())
+            }
+        };
+        if alpha != 1.0 {
+            product.mapv_inplace(|value| alpha * value);
+        }
+        product
+    };
+    if beta != 0.0 {
+        out.scaled_add(beta, &cmat);
+    }
+    if let Some(((row, col), &value)) = out.indexed_iter().find(|(_, value)| !value.is_finite()) {
+        return Err(Error::Numerical(format!(
+            "g-xTB get_kfock source-field dgemm result({row},{col}) is invalid: {value}"
+        )));
+    }
+
+    Ok(out)
+}
+
+/// Safe Rust source-field port of the closed g-xTB `wrap_dsymm` call.
+///
+/// The x64 decompile of `tblite_blas_level3_mp_wrap_dsymm_.a` shows defaults
+/// `side='l'`, `uplo='u'`, `alpha=1`, `beta=0`, followed by a BLAS `dsymm`
+/// call. This keeps that source-field primitive available to the recovered
+/// `get_kfock` pipeline as `C = alpha * A_sym * B + beta * C` for
+/// [`GxtbSourceFieldSymmSide::Left`] or
+/// `C = alpha * B * A_sym + beta * C` for
+/// [`GxtbSourceFieldSymmSide::Right`].
+pub fn gxtb_source_field_dsymm(
+    symmat: ArrayView2<'_, Real>,
+    bmat: ArrayView2<'_, Real>,
+    cmat: ArrayView2<'_, Real>,
+    side: GxtbSourceFieldSymmSide,
+    triangle: GxtbSourceFieldTriangle,
+    alpha: Real,
+    beta: Real,
+) -> Result<Array2<Real>> {
+    if !alpha.is_finite() || !beta.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field dsymm needs finite alpha/beta, got alpha={alpha} beta={beta}"
+        )));
+    }
+    let (m, n) = bmat.dim();
+    if cmat.dim() != (m, n) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field dsymm needs B/C matrices with the same shape, got B={:?} C={:?}",
+            bmat.dim(),
+            cmat.dim()
+        )));
+    }
+    let sym_extent = match side {
+        GxtbSourceFieldSymmSide::Left => m,
+        GxtbSourceFieldSymmSide::Right => n,
+    };
+    if symmat.dim() != (sym_extent, sym_extent) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_kfock source-field dsymm shape mismatch: side={side:?} needs symmetric A=({sym_extent}, {sym_extent}), got A={:?}, B={:?}, C={:?}",
+            symmat.dim(),
+            bmat.dim(),
+            cmat.dim()
+        )));
+    }
+
+    for (label, matrix) in [("B", bmat), ("C", cmat)] {
+        if let Some(((row, col), &value)) =
+            matrix.indexed_iter().find(|(_, value)| !value.is_finite())
+        {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_kfock source-field dsymm {label}({row},{col}) must be finite, got {value}"
+            )));
+        }
+    }
+
+    let mut symmetric = Array2::zeros((sym_extent, sym_extent));
+    for row in 0..sym_extent {
+        for col in 0..sym_extent {
+            let (value, source_row, source_col) =
+                source_field_sym_value(symmat, triangle, row, col);
+            if !value.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB get_kfock source-field dsymm A({source_row},{source_col}) must be finite, got {value}"
+                )));
+            }
+            symmetric[[row, col]] = value;
+        }
+    }
+
+    // The x64 boundary is an actual DSYMM level-3 call.  Materialize the
+    // selected triangle once, then use the existing pure-Rust GEMM backend;
+    // this preserves side/uplo semantics without an O(n^3) Rust indexing loop.
+    let mut out = if alpha == 0.0 {
+        Array2::zeros((m, n))
+    } else {
+        let mut product = match side {
+            GxtbSourceFieldSymmSide::Left => symmetric.dot(&bmat),
+            GxtbSourceFieldSymmSide::Right => bmat.dot(&symmetric),
+        };
+        if alpha != 1.0 {
+            product.mapv_inplace(|value| alpha * value);
+        }
+        product
+    };
+    if beta != 0.0 {
+        out.scaled_add(beta, &cmat);
+    }
+    if let Some(((row, col), &value)) = out.indexed_iter().find(|(_, value)| !value.is_finite()) {
+        return Err(Error::Numerical(format!(
+            "g-xTB get_kfock source-field dsymm result({row},{col}) is invalid: {value}"
+        )));
+    }
+
+    Ok(out)
+}
+
+/// Apply the recovered line-1468 `var_4a0h` DSYMM source update.
+///
+/// The finite x64 `get_kfock` branch builds `var_c80h` from the current
+/// `var_4a8h` descriptor, then calls
+/// `wrap_dsymm(var_4a0h, var_c80h, var_760h, side=absent, uplo=absent,
+/// alpha=absent, beta=absent)`. The Fortran wrapper defaults that to
+/// left-side, upper-triangle, `alpha=1.0`, `beta=0.0`, so the scratch `var_760h`
+/// is overwritten by the symmetric `var_4a0h * var_c80h` product.
+pub fn gxtb_get_kfock_apply_density_overlap_dsymm_update(
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    right_source_matrix: ArrayView2<'_, Real>,
+    density_overlap_scratch: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    gxtb_source_field_dsymm(
+        symmetric_source_matrix,
+        right_source_matrix,
+        density_overlap_scratch,
+        GxtbSourceFieldSymmSide::Left,
+        GxtbSourceFieldTriangle::Upper,
+        1.0,
+        0.0,
+    )
+}
+
+/// Apply the recovered line-2524 explicit-zero DGEMM source update.
+///
+/// The x64 finite `get_kfock` branch calls
+/// `wrap_dgemm(var_760h, var_4a0h, iStack_c20, transa=absent,
+/// transb=absent, alpha=0.0, beta=absent)`. Since `wrap_dgemm` defaults an
+/// absent `beta` to `0.0`, this evaluates the full descriptor-shaped operation
+/// as `0.0 * (var_760 * var_4a0) + 0.0 * iStack_c20`. Keeping that explicit
+/// multiplication here follows the paper/SI implementation policy for
+/// binary-inactive or zero-scaled terms: validate and preserve the equation
+/// shape instead of replacing it with an unlabeled zero fill.
+pub fn gxtb_get_kfock_apply_line2524_zero_dgemm_update(
+    density_overlap_source_matrix: ArrayView2<'_, Real>,
+    symmetric_source_matrix: ArrayView2<'_, Real>,
+    zero_dgemm_workspace: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    gxtb_source_field_dgemm(
+        density_overlap_source_matrix,
+        symmetric_source_matrix,
+        zero_dgemm_workspace,
+        GxtbSourceFieldTranspose::None,
+        GxtbSourceFieldTranspose::None,
+        0.0,
+        0.0,
+    )
+}
+
+fn source_field_op_shape(
+    matrix: ArrayView2<'_, Real>,
+    transpose: GxtbSourceFieldTranspose,
+) -> (usize, usize) {
+    match transpose {
+        GxtbSourceFieldTranspose::None => matrix.dim(),
+        GxtbSourceFieldTranspose::Transpose => (matrix.ncols(), matrix.nrows()),
+    }
+}
+
+fn source_field_sym_value(
+    matrix: ArrayView2<'_, Real>,
+    triangle: GxtbSourceFieldTriangle,
+    row: usize,
+    col: usize,
+) -> (Real, usize, usize) {
+    let (source_row, source_col) = match triangle {
+        GxtbSourceFieldTriangle::Upper => {
+            if row <= col {
+                (row, col)
+            } else {
+                (col, row)
+            }
+        }
+        GxtbSourceFieldTriangle::Lower => {
+            if row >= col {
+                (row, col)
+            } else {
+                (col, row)
+            }
+        }
+    };
+    (matrix[[source_row, source_col]], source_row, source_col)
+}

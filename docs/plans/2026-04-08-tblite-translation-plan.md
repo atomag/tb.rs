@@ -4,9 +4,9 @@
 
 ## Scope
 
-Translation of remaining untranslated Fortran files in `ref/tblite/src/tblite/` to Rust in `crates/tblite/src/`.
+Translation of remaining untranslated Fortran files in `ref/tblite/src/tblite/` to Rust in `crates/tb/src/`.
 
-**Convention:** Each `.f90` file → one `.rs` file in the corresponding `crates/tblite/src/<module>/` dir. Module structure mirrors Fortran.
+**Convention:** Each `.f90` file → one `.rs` file in the corresponding `crates/tb/src/<module>/` dir. Module structure mirrors Fortran.
 
 ---
 
@@ -43,7 +43,7 @@ Translation of remaining untranslated Fortran files in `ref/tblite/src/tblite/` 
 
 ### 1.1 `container/` subdir — existing `container.rs` needs breaking into 3 files
 
-**`crates/tblite/src/container/` (new subdir)**
+**`crates/tb/src/container/` (new subdir)**
 
 - [ ] `container/type.f90` (178 lines) → `container/type.rs`
   - Functions: `container` type, `container_cache` type, `next`, `reset`, `update`
@@ -52,25 +52,25 @@ Translation of remaining untranslated Fortran files in `ref/tblite/src/tblite/` 
 - [ ] `container/list.f90` (425 lines) → `container/list.rs`
   - Functions: `list` type, `init`, `push`, `get_neighbor`, `update`, `empty`, `resize`
 
-**Existing:** `crates/tblite/src/container.rs` (533 lines) — rename to `container/mod.rs` or integrate.
+**Existing:** `crates/tb/src/container.rs` (533 lines) — rename to `container/mod.rs` or integrate.
 
 ---
 
-### 1.2 `disp/cache.f90` (38 lines) → `crates/tblite/src/disp/cache.rs`
+### 1.2 `disp/cache.f90` (38 lines) → `crates/tb/src/disp/cache.rs`
 
 - [ ] `cache` type + `get_cache`, `set_cache`, `clear_cache`
 - Small file, easy verify against Fortran
 
 ---
 
-### 1.3 `scf/diag.f90` (210 lines) → `crates/tblite/src/scf/diag.rs`
+### 1.3 `scf/diag.f90` (210 lines) → `crates/tb/src/scf/diag.rs`
 
 - [ ] `diag` type for eigenvalue diagnostics
 - Functions: `write_eig`, `print_eig`, `get_homo`, `get_lumo`, `eig_error`
 
 ---
 
-### 1.4 `wavefunction/mulliken.f90` → `crates/tblite/src/wavefunction/mulliken.rs`
+### 1.4 `wavefunction/mulliken.f90` → `crates/tb/src/wavefunction/mulliken.rs`
 
 - [ ] Check if already implied by `bondorder.rs` or `charge.rs`
 - If distinct: Mulliken population analysis routines
@@ -83,16 +83,16 @@ Translation of remaining untranslated Fortran files in `ref/tblite/src/tblite/` 
 
 ### Group A — Record types (serde pattern, ~150-750 lines each)
 
-- [ ] `param/element.f90` (751 lines) → `crates/tblite/src/param/element.rs`
+- [ ] `param/element.f90` (751 lines) → `crates/tb/src/param/element.rs`
   - Types: `element_record`, `element_mask`
   - Functions: `load_from_toml`, `dump_to_toml`, `load_from_array`, `dump_to_array`, `get_*` helpers (multipole, shells, levels, slater, refocc, ngauss, kcn, lgam)
 
-- [ ] `param/mask.f90` (442 lines) → `crates/tblite/src/param/mask.rs`
+- [ ] `param/mask.f90` (442 lines) → `crates/tb/src/param/mask.rs`
   - Types: `param_mask`, `allowed_records`
   - Functions: `load_from_toml`, `dump_to_toml`, `load_from_array`, `dump_to_array`
   - Contains: `hamiltonian_mask`, `dispersion_mask`, `repulsion_mask`, `charge_mask`, `multipole_mask`, `halogen_mask`, `thirdorder_mask`, `element_mask`
 
-- [ ] `param/hamiltonian.f90` (290 lines) → `crates/tblite/src/param/hamiltonian.rs`
+- [ ] `param/hamiltonian.f90` (290 lines) → `crates/tb/src/param/hamiltonian.rs`
   - Types: `hamiltonian_record`, `hamiltonian_mask`
   - Functions: `load_from_toml`, `dump_to_toml`, `load_from_array`, `dump_to_array`
 
@@ -116,7 +116,7 @@ Translation of remaining untranslated Fortran files in `ref/tblite/src/tblite/` 
 
 ## Phase 3: `data/` — Element data (1 file)
 
-- [ ] `data/spin.f90` (169 lines) → `crates/tblite/src/data/spin.rs`
+- [ ] `data/spin.f90` (169 lines) → `crates/tb/src/data/spin.rs`
   - Types: spin channel data, atomic spin properties
   - Functions: `get_nalpha`, `get_nbeta`, `get_multiplicity`
 
@@ -124,34 +124,34 @@ Translation of remaining untranslated Fortran files in `ref/tblite/src/tblite/` 
 
 ## Phase 4: `context/` — Context/logger (3 files, 356 lines)
 
-- [ ] `context/logger.f90` (49 lines) → `crates/tblite/src/context/logger.rs`
-- [ ] `context/solver.f90` (65 lines) → `crates/tblite/src/context/solver.rs`
-- [ ] `context/terminal.f90` (242 lines) → `crates/tblite/src/context/terminal.rs`
-  - Note: `context.rs` already exists in `crates/tblite/src/` as a single file — needs splitting
+- [ ] `context/logger.f90` (49 lines) → `crates/tb/src/context/logger.rs`
+- [ ] `context/solver.f90` (65 lines) → `crates/tb/src/context/solver.rs`
+- [ ] `context/terminal.f90` (242 lines) → `crates/tb/src/context/terminal.rs`
+  - Note: `context.rs` already exists in `crates/tb/src/` as a single file — needs splitting
 
 ---
 
 ## Phase 5: `output/` — Output formatting (3 files, 424 lines)
 
-- [ ] `output/property.f90` (70 lines) → `crates/tblite/src/output/property.rs`
-- [ ] `output/format.f90` (67 lines) → `crates/tblite/src/output/format.rs`
-- [ ] `output/ascii.f90` (287 lines) → `crates/tblite/src/output/ascii.rs`
+- [ ] `output/property.f90` (70 lines) → `crates/tb/src/output/property.rs`
+- [ ] `output/format.f90` (67 lines) → `crates/tb/src/output/format.rs`
+- [ ] `output/ascii.f90` (287 lines) → `crates/tb/src/output/ascii.rs`
   - Note: `output.rs` already exists — needs splitting/integration
 
 ---
 
 ## Phase 6: `blas/` — BLAS wrappers (3 files, 1040 lines)
 
-- [ ] `blas/level1.f90` (155 lines) → `crates/tblite/src/blas/level1.rs`
-- [ ] `blas/level2.f90` (410 lines) → `crates/tblite/src/blas/level2.rs`
-- [ ] `blas/level3.f90` (475 lines) → `crates/tblite/src/blas/level3.rs`
+- [ ] `blas/level1.f90` (155 lines) → `crates/tb/src/blas/level1.rs`
+- [ ] `blas/level2.f90` (410 lines) → `crates/tb/src/blas/level2.rs`
+- [ ] `blas/level3.f90` (475 lines) → `crates/tb/src/blas/level3.rs`
   - Note: `blas.rs` already exists and wraps `algebra::blas` — check if level1/2/3 add new functionality or just re-export
 
 ---
 
 ## Phase 7: `mesh/` — Lebedev grids (5115 lines)
 
-- [ ] `mesh/lebedev.f90` (5115 lines) → `crates/tblite/src/mesh/lebedev.rs`
+- [ ] `mesh/lebedev.f90` (5115 lines) → `crates/tb/src/mesh/lebedev.rs`
   - Mostly pre-computed data tables (LD0006 through LD5810 subroutines)
   - Public API: `get_angular_grid`, `grid_size`, `list_bisection`
   - 32 grid sizes from 6 to 5810 points
@@ -163,8 +163,8 @@ Translation of remaining untranslated Fortran files in `ref/tblite/src/tblite/` 
 
 ### Core I/O
 
-- [ ] `io/tag.f90` (299 lines) → `crates/tblite/src/io/tag.rs`
-- [ ] `io/numpy.f90` (30 lines) → `crates/tblite/src/io/numpy.rs` (module entry)
+- [ ] `io/tag.f90` (299 lines) → `crates/tb/src/io/tag.rs`
+- [ ] `io/numpy.f90` (30 lines) → `crates/tb/src/io/numpy.rs` (module entry)
 
 ### numpy/ subdir
 
@@ -183,10 +183,10 @@ Translation of remaining untranslated Fortran files in `ref/tblite/src/tblite/` 
 
 ### Core post-processing
 
-- [ ] `post_processing/type.f90` (118 lines) → `crates/tblite/src/post_processing/type.rs`
-- [ ] `post_processing/molmom.f90` (125 lines) → `crates/tblite/src/post_processing/molmom.rs`
-- [ ] `post_processing/list.f90` (293 lines) → `crates/tblite/src/post_processing/list.rs`
-- [ ] `post_processing/wbo.f90` (141 lines) → `crates/tblite/src/post_processing/wbo.rs`
+- [ ] `post_processing/type.f90` (118 lines) → `crates/tb/src/post_processing/type.rs`
+- [ ] `post_processing/molmom.f90` (125 lines) → `crates/tb/src/post_processing/molmom.rs`
+- [ ] `post_processing/list.f90` (293 lines) → `crates/tb/src/post_processing/list.rs`
+- [ ] `post_processing/wbo.f90` (141 lines) → `crates/tb/src/post_processing/wbo.rs`
 
 ### xtb-ml/ subdir (ML-based post-processing)
 
@@ -238,6 +238,6 @@ Translation of remaining untranslated Fortran files in `ref/tblite/src/tblite/` 
 ## Verification
 
 After each file:
-- `cargo check -p tblite` passes
+- `cargo check -p tb` passes
 - Any existing tests continue to pass
 - Parity test if reference output exists

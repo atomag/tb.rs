@@ -17,7 +17,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASIS = REPO_ROOT / "ref/qvSZP/q-vSZP_basis/basisq_gxtb"
-DEFAULT_OUTPUT = REPO_ROOT / "crates/tblite/src/xtb/qvszp_basis_data.rs"
+DEFAULT_OUTPUT = REPO_ROOT / "crates/tb/src/xtb/qvszp_basis_data.rs"
 
 MAX_ELEM = 103
 ANGULAR_LABELS = {

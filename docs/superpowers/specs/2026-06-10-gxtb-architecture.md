@@ -32,7 +32,7 @@ alpha_i = rep_alpha(Z_i) * (1 + rep_cn(Z_i) * (sqrt(CN_i + 1e-12) - 1e-6))
 Therefore g-xTB components must be wired through a g-xTB runtime state, not through
 GFN-only structure callbacks or Mulliken-charge substitutions.
 
-The first code boundary is `crates/tblite/src/xtb/gxtb.rs`:
+The first code boundary is `crates/tb/src/xtb/gxtb.rs`:
 
 - `GxtbAtomMap`: fixed atom/element indexing for a structure.
 - `Eeqbc2025Model`: fixed atom/element boundary for the decompiled EEQBC2025

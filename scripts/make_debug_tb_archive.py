@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = ROOT / "tb.rs.zip"
 DEFAULT_PREFIX = "tb.rs"
-MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 10 * 1024 * 1024
 BINARY_SUFFIXES = {".dylib", ".so", ".a", ".rlib", ".exe"}
 MINIMAL_ROOT_FILES = {
     ".cargo/config.toml",
@@ -29,11 +29,15 @@ MINIMAL_ROOT_FILES = {
     ".github/workflows/debug-tb-package.yml",
 }
 MINIMAL_PREFIXES = (
-    "app/",
-    "crates/",
     "vendor/",
     "tests/parity_systems/",
     "ref/tblite/src/tblite/solvation/data/",
+)
+PRODUCTION_CRATES = {"algebra", "dftd4", "mctc", "stda", "tb"}
+FORBIDDEN_ARCHIVE_PREFIXES = (
+    "crates/tb/tests/fixtures/gxtb/",
+    "crates/tb/benches/",
+    "app/examples/recovery/",
 )
 REQUIRED_ENTRIES = {
     ".cargo/config.toml",
@@ -42,7 +46,12 @@ REQUIRED_ENTRIES = {
     "Cargo.lock",
     "app/Cargo.toml",
     "app/src/main.rs",
-    "crates/tblite/src/lib.rs",
+    "crates/tb/Cargo.toml",
+    "crates/tb/src/lib.rs",
+    "crates/tb/src/integral/overlap.rs",
+    "crates/tb/src/xtb/gxtb.rs",
+    "crates/tb/src/xtb/gxtb_exchange/dense_fock.rs",
+    "crates/tb/src/xtb/h0.rs",
     "scripts/make_debug_tb_archive.py",
     ".github/workflows/debug-tb-package.yml",
     "tests/parity_systems/NaCoO2_layered.poscar",
@@ -89,6 +98,11 @@ def is_minimal_source_entry(path: str) -> bool:
         return False
     if path in MINIMAL_ROOT_FILES:
         return True
+    if path in {"app/Cargo.toml", "app/src/main.rs"}:
+        return True
+    parts = Path(path).parts
+    if len(parts) >= 3 and parts[0] == "crates" and parts[1] in PRODUCTION_CRATES:
+        return parts[2] == "Cargo.toml" or parts[2] == "src"
     return any(path.startswith(prefix) for prefix in MINIMAL_PREFIXES)
 
 
@@ -120,6 +134,14 @@ def validate_archive(path: Path, prefix: str) -> None:
             raise SystemExit(
                 "source archive is missing required entries: " + ", ".join(missing)
             )
+        forbidden = sorted(
+            name
+            for name in stripped
+            if any(name.startswith(prefix) for prefix in FORBIDDEN_ARCHIVE_PREFIXES)
+        )
+        if forbidden:
+            preview = ", ".join(forbidden[:20])
+            raise SystemExit(f"source archive contains recovery-only entries: {preview}")
         if not any(name.startswith("vendor/") for name in stripped):
             raise SystemExit("source archive is missing vendored Cargo dependencies")
         if not any(

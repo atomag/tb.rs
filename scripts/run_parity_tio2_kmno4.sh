@@ -17,7 +17,7 @@ fi
 
 (
   cd "$ROOT_DIR"
-  RUSTFLAGS='-Awarnings' cargo build -q -p tb --bin tb
+  RUSTFLAGS='-Awarnings' cargo build -q -p tb-cli --bin tb
 )
 
 tmp_dir="$(mktemp -d)"

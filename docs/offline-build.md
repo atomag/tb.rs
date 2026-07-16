@@ -13,20 +13,20 @@ The default `tb` build is the fast, lean runtime profile. It intentionally exclu
 
 - app JSON output (`json-output`)
 - QCSchema JSON structure I/O (`qcschema`)
-- tblite parameter TOML/JSON I/O (`tblite/param-io`, pulled by `tblite/api`)
+- tb parameter TOML/JSON I/O (`tb/param-io`, pulled by `tb/api`)
 - fixture/parity tooling (`parity-tools`)
 - fat LTO (`release-lto`)
 
 Fast one-core release build without network access:
 
 ```sh
-CARGO_BUILD_JOBS=1 cargo build --locked --offline --release -p tb --bin tb
+CARGO_BUILD_JOBS=1 cargo build --locked --offline --release -p tb-cli --bin tb
 ```
 
 Fast one-core debug build without network access:
 
 ```sh
-CARGO_BUILD_JOBS=1 cargo build --locked --offline -p tb --bin tb
+CARGO_BUILD_JOBS=1 cargo build --locked --offline -p tb-cli --bin tb
 ```
 
 Do not use `--all-features` for the lean runtime binary; it pulls feature-only JSON/TOML/parity
@@ -37,37 +37,57 @@ dependencies back into the graph.
 Build with `tb run --json` support:
 
 ```sh
-cargo build --locked --offline --release -p tb --bin tb --features json-output
+cargo build --locked --offline --release -p tb-cli --bin tb --features json-output
 ```
 
 Build with QCSchema JSON structure I/O support:
 
 ```sh
-cargo build --locked --offline --release -p tb --bin tb --features qcschema
+cargo build --locked --offline --release -p tb-cli --bin tb --features qcschema
 ```
 
 Build with both app JSON output and QCSchema:
 
 ```sh
-cargo build --locked --offline --release -p tb --bin tb --features json-output,qcschema
+cargo build --locked --offline --release -p tb-cli --bin tb --features json-output,qcschema
 ```
 
 Build with the opt-in fat-LTO release profile when comparing maximum runtime performance:
 
 ```sh
-cargo build --locked --offline --profile release-lto -p tb --bin tb
+cargo build --locked --offline --profile release-lto -p tb-cli --bin tb
 ```
 
 Run the focused CLI tests without network access:
 
 ```sh
-cargo test --locked --offline -p tb run_
+cargo test --locked --offline -p tb-cli run_
+```
+
+Run the focused g-xTB H0/q-vSZP fused-derivative regression:
+
+```sh
+cargo test --locked --offline -p tb released_qvszp_h0_adjoint_matches_per_atom_matrix_replay --lib
+```
+
+Exhaustive 29-f-element and 103-element table sweeps, the 20-case
+released-property panel, six-case central-difference audits, the five-cell
+periodic aggregate, conditional Ce2O3 full-SCF sentinel, saved binary/LAPACK
+replays, and unfinished TRAH/intermediate-boundary diagnostics are marked
+`#[ignore]` so normal offline verification remains short and self-contained.
+Small MnO2 and UO2Cl2 heavy-element sentinels remain live. Run a named sweep
+explicitly when changing recovered element tables, shell-domain logic, or
+derivative owners:
+
+```sh
+cargo test --locked --offline --release -p tb \
+  o13_all_29_f_elements_match_released_final_products -- --ignored --nocapture
 ```
 
 Run the JSON-output CLI tests:
 
 ```sh
-cargo test --locked --offline -p tb --features json-output json_
+cargo test --locked --offline -p tb-cli --features json-output json_
 ```
 
 ## Vendor Modes
@@ -80,7 +100,7 @@ For a generated runtime vendor tree, copy `vendor/` and prune anything not prese
 
 ```sh
 scripts/runtime_vendor.sh
-cargo build --locked --offline --config 'source.vendored-sources.directory="vendor-runtime"' --release -p tb --bin tb
+cargo build --locked --offline --config 'source.vendored-sources.directory="vendor-runtime"' --release -p tb-cli --bin tb
 ```
 
 Cargo's offline resolver still needs sources for optional dependencies declared by workspace and
@@ -89,7 +109,7 @@ registry manifests even when the default build does not compile them. For that r
 for default and feature runtime builds:
 
 ```sh
-cargo build --locked --offline --config 'source.vendored-sources.directory="vendor-runtime"' --release -p tb --bin tb --features json-output,qcschema
+cargo build --locked --offline --config 'source.vendored-sources.directory="vendor-runtime"' --release -p tb-cli --bin tb --features json-output,qcschema
 ```
 
 `vendor-runtime/` is intentionally ignored by git. Regenerate it from `vendor/` instead of committing
@@ -111,3 +131,20 @@ Adding a new optional feature, benchmark dependency, or test dependency requires
 
 The Rust toolchain and platform toolchain still need to be installed on the build machine, but
 Cargo package source resolution does not require internet access after checkout.
+
+## Offline Source Package
+
+The checked-in archive builder packages the staged production source tree,
+vendored crates, and g-xTB implementation without recovery fixtures,
+integration panels, benchmarks, recovery examples, reference binaries, or
+local reverse-engineering workspaces:
+
+```sh
+python3 scripts/make_debug_tb_archive.py --output tb.rs.zip
+```
+
+The package contract is a complete offline workspace build plus the named GFN2
+convergence and g-xTB fused-derivative library regressions. Exhaustive recovery
+tests remain available from a full repository checkout, not from this source
+artifact. The push workflow rebuilds the archive, verifies its checksum and
+production g-xTB entries, then exercises that contract from a clean extraction.

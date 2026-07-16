@@ -1,0 +1,534 @@
+{
+  "accepted_density_sha256": "3012d72dca05f046faeac8056353294ac3b7851983aacbdc63ecf5441e5b3d95",
+  "atomic_numbers": [
+    11,
+    17
+  ],
+  "cycles": [
+    {
+      "accepted_density": true,
+      "break_address": 4295662496,
+      "break_address_hex": "0x1000a9ba0",
+      "cycle_index": 1,
+      "dpat": [
+        -0.43232016180431077,
+        1.9855412060144312e-17,
+        -4.38948518101516e-17,
+        0.30613347138715924,
+        -6.2950976413813295e-18,
+        3.1852593805731535e-16
+      ],
+      "dpat_shape": [
+        3,
+        2,
+        1
+      ],
+      "potential_view": "direct",
+      "qat": [
+        0.7706998978849502,
+        -0.7706998978849535
+      ],
+      "qat_shape": [
+        2,
+        1
+      ],
+      "qpat": [
+        -0.12502824624572287,
+        4.8919633175124524e-17,
+        0.06251412312278437,
+        -8.886707460963416e-17,
+        -9.304800117636093e-12,
+        0.06251412312293915,
+        0.00019240161319408235,
+        9.323350174191229e-17,
+        -9.620080769661386e-05,
+        5.126097567078876e-16,
+        -1.314114414746186e-10,
+        -9.62008055025792e-05
+      ],
+      "qpat_shape": [
+        6,
+        2,
+        1
+      ],
+      "qsh": [
+        0.3972745832309543,
+        0.3734253146539959,
+        -0.11078999229641195,
+        -0.7115949150300258,
+        0.051685009441484187
+      ],
+      "qsh_shape": [
+        5,
+        1
+      ],
+      "reconstruction_max_abs": 4.336808689942018e-19,
+      "vat_delta": [
+        -0.0034250153022370063,
+        -0.005770022967578213
+      ],
+      "vat_entry": [
+        -0.0018824926631354855,
+        0.003548276138319356
+      ],
+      "vat_return": [
+        -0.0053075079653724915,
+        -0.002221746829258858
+      ],
+      "vdp_delta": [
+        -0.010767188175952005,
+        -4.0502728714721665e-20,
+        2.850530066711854e-19,
+        -0.007325078692660747,
+        4.2941875956218686e-20,
+        -8.925966749031881e-20
+      ],
+      "vdp_entry": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "vdp_return": [
+        -0.010767188175952005,
+        -4.0502728714721665e-20,
+        2.850530066711854e-19,
+        -0.007325078692660747,
+        4.2941875956218686e-20,
+        -8.925966749031881e-20
+      ],
+      "vqp_delta": [
+        -0.0014707438034451711,
+        2.781886446657354e-21,
+        4.504143347195114e-05,
+        1.1919911196623345e-19,
+        2.799302242699236e-15,
+        4.504143347192778e-05,
+        0.0012405915773512908,
+        -4.266558631878635e-21,
+        7.003467957499862e-05,
+        1.0390522977692387e-20,
+        1.9820913266671424e-16,
+        7.003467957499697e-05
+      ],
+      "vqp_entry": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "vqp_return": [
+        -0.0014707438034451711,
+        2.781886446657354e-21,
+        4.504143347195114e-05,
+        1.1919911196623345e-19,
+        2.799302242699236e-15,
+        4.504143347192778e-05,
+        0.0012405915773512908,
+        -4.266558631878635e-21,
+        7.003467957499862e-05,
+        1.0390522977692387e-20,
+        1.9820913266671424e-16,
+        7.003467957499697e-05
+      ],
+      "vsh_delta": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "vsh_entry": [
+        -0.06167595395217876,
+        -0.27356024438901705,
+        -0.5049606476674685,
+        -0.4374596951673239,
+        -0.4598526575635874
+      ],
+      "vsh_return": [
+        -0.06167595395217876,
+        -0.27356024438901705,
+        -0.5049606476674685,
+        -0.4374596951673239,
+        -0.4598526575635874
+      ]
+    },
+    {
+      "accepted_density": false,
+      "break_address": 4295662496,
+      "break_address_hex": "0x1000a9ba0",
+      "cycle_index": 2,
+      "dpat": [
+        -0.4323192965613245,
+        4.999917426940502e-17,
+        -9.985733887466252e-18,
+        0.3061326230452101,
+        -7.270804438001442e-16,
+        8.156809805954282e-17
+      ],
+      "dpat_shape": [
+        3,
+        2,
+        1
+      ],
+      "potential_view": "direct",
+      "qat": [
+        0.7707000408746545,
+        -0.7707000408746594
+      ],
+      "qat_shape": [
+        2,
+        1
+      ],
+      "qpat": [
+        -0.12501832230545565,
+        1.5661447261381584e-16,
+        0.0625091611526498,
+        -1.1254230844050464e-17,
+        -9.302340394534591e-12,
+        0.06250916115280655,
+        0.00019433673312694438,
+        4.644018538930365e-16,
+        -9.71683676610352e-05,
+        2.5892310664092087e-16,
+        -1.3141299619984473e-10,
+        -9.716836547101837e-05
+      ],
+      "qpat_shape": [
+        6,
+        2,
+        1
+      ],
+      "qsh": [
+        0.3972739403575144,
+        0.3734261005171401,
+        -0.11079007623205617,
+        -0.7115950247902907,
+        0.05168506014768749
+      ],
+      "qsh_shape": [
+        5,
+        1
+      ],
+      "reconstruction_max_abs": 0.0,
+      "vat_delta": [
+        -0.0034250023434016777,
+        -0.005769994089639833
+      ],
+      "vat_entry": [
+        -0.0018824951787734922,
+        0.0035482765404755436
+      ],
+      "vat_return": [
+        -0.00530749752217517,
+        -0.00222171754916429
+      ],
+      "vdp_delta": [
+        -0.010767186591606748,
+        -1.2020618736242091e-18,
+        2.9933237309833204e-20,
+        -0.007325087160585825,
+        1.1796988030783254e-19,
+        -1.7668876717784357e-20
+      ],
+      "vdp_entry": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "vdp_return": [
+        -0.010767186591606748,
+        -1.2020618736242091e-18,
+        2.9933237309833204e-20,
+        -0.007325087160585825,
+        1.1796988030783254e-19,
+        -1.7668876717784357e-20
+      ],
+      "vqp_delta": [
+        -0.0014707438993071507,
+        -1.9084693685715572e-19,
+        4.504135332435815e-05,
+        3.6869445968418216e-20,
+        2.799335361168705e-15,
+        4.504135332433483e-05,
+        0.001240591667362692,
+        -9.082436909247823e-21,
+        7.003476264787923e-05,
+        2.8092281139656958e-21,
+        1.9815673609973964e-16,
+        7.003476264787755e-05
+      ],
+      "vqp_entry": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "vqp_return": [
+        -0.0014707438993071507,
+        -1.9084693685715572e-19,
+        4.504135332435815e-05,
+        3.6869445968418216e-20,
+        2.799335361168705e-15,
+        4.504135332433483e-05,
+        0.001240591667362692,
+        -9.082436909247823e-21,
+        7.003476264787923e-05,
+        2.8092281139656958e-21,
+        1.9815673609973964e-16,
+        7.003476264787755e-05
+      ],
+      "vsh_delta": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "vsh_entry": [
+        -0.061675961888737085,
+        -0.2735602530001951,
+        -0.5049606931413112,
+        -0.4374597279601977,
+        -0.45985269265690665
+      ],
+      "vsh_return": [
+        -0.061675961888737085,
+        -0.2735602530001951,
+        -0.5049606931413112,
+        -0.4374597279601977,
+        -0.45985269265690665
+      ]
+    }
+  ],
+  "dynamic_h1_source": {
+    "acp_get_acp_limit": null,
+    "acp_output_offset": null,
+    "add_pot_to_h1_limit_per_rank": 2,
+    "aes_dip_scale_use_limit": null,
+    "binary": "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/bin/xtb",
+    "capture": "LLDB stop at symbol entry, preserve descriptor args or targeted runtime breakpoint state, parse tagged memory reads",
+    "cgto_words": null,
+    "charge": 0,
+    "charge_flag_explicit": false,
+    "diat_trafo_limit": null,
+    "eeqbc_param_limit": null,
+    "eeqbc_param_symbols": null,
+    "h0_entry_return_limit": null,
+    "h0_output_stack_slot": null,
+    "hamiltonian_stack_slot": null,
+    "mfx_get_bocorr_kmatrix_charge_exchange_scale_offset": null,
+    "mfx_get_bocorr_kmatrix_limit": null,
+    "mfx_get_bocorr_kmatrix_reference_offset": null,
+    "mfx_get_bocorr_kmatrix_result_offset": null,
+    "mfx_get_bocorr_kmatrix_steepness_offset": null,
+    "mfx_get_bocorr_kmatrix_strength_offset": null,
+    "mfx_get_bocorr_kmatrix_width_offset": null,
+    "mfx_get_kfock_atom_hadamard_callsites": null,
+    "mfx_get_kfock_cache_scan_bytes": null,
+    "mfx_get_kfock_internal_snapshot_addresses": null,
+    "mfx_get_kfock_limit": null,
+    "mfx_get_kfock_onsite_hadamard_callsites": null,
+    "mfx_get_kfock_shell_scale_callsites": null,
+    "mfx_get_kfock_stack_slots": null,
+    "molden": "/Users/boyu/code/ctb.rs/crates/tb/tests/fixtures/gxtb/water/molden_threshold_export/molden.input",
+    "multicharge_charge_limit": null,
+    "multipole_cgto_limit": null,
+    "object_layout": null,
+    "object_register": null,
+    "object_scan_bytes": null,
+    "overlap_cgto_limit": null,
+    "overlap_materialized_address": null,
+    "overlap_materialized_limit": null,
+    "probe": "add-pot-to-h1-ranks",
+    "qvszp_cgto_update_limit": null,
+    "qvszp_get_coeffs_limit": null,
+    "qvszp_get_qeff_limit": null,
+    "raw_lldb_stderr": "/Users/boyu/code/ctb.rs/crates/tb/tests/fixtures/gxtb/nacl_236/dynamic_h1_ranks.json.lldb_stderr.txt",
+    "raw_lldb_stdout": "/Users/boyu/code/ctb.rs/crates/tb/tests/fixtures/gxtb/nacl_236/dynamic_h1_ranks.json.lldb_stdout.txt",
+    "repulsion_energy_limit": null,
+    "repulsion_energy_register": null,
+    "repulsion_potential_limit": null,
+    "repulsion_potential_register": null,
+    "restart": "/Users/boyu/code/ctb.rs/crates/tb/tests/fixtures/gxtb/nacl_236/reference/xtbrestart",
+    "reverse_writeback_address": null,
+    "scalar_writer_limit_per_symbol": null,
+    "scalar_writer_symbols": null,
+    "scf_get_density_limit": null,
+    "symbol": "___tblite_scf_potential_MOD_add_pot_to_h1",
+    "symbol_address": "0x100150e48",
+    "unpaired": 0,
+    "unpaired_flag_explicit": false,
+    "writeback_address": null,
+    "writeback_limit": null,
+    "writeback_registers": null,
+    "writeback_source_window_radius": null,
+    "xtb_share": "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/share/xtb",
+    "xyz": "/Users/boyu/code/ctb.rs/crates/tb/tests/fixtures/gxtb/nacl_236/nacl_236.xyz"
+  },
+  "invocation_state_sha256": "f2dca0722354262c87326b6bf8bb2a8dd72761814d392406e99ce9a3f55b84dd",
+  "method": "g-xTB",
+  "name": "nacl_236 AES source and dynamic-H1 ownership",
+  "nao": 13,
+  "nat": 2,
+  "nsh": 5,
+  "nspin": 1,
+  "owner_fixture": "nacl_236",
+  "ranks": [
+    {
+      "ao_delta_change_max_abs": 8.156476679829772e-09,
+      "calls": [
+        {
+          "accepted_density": null,
+          "call_index": 1,
+          "h1_delta_max_abs": 0.025504979065964606,
+          "h1_delta_sha256": "1cb01c756351fd31dc1db53cc4fa3a3194bed2466bc65837c6cd34c94bd61ddf",
+          "h1_entry_sha256": "745767002459b59884b5a8bd1f968c3e40253a67ed6b3142eb0623fbf7590262",
+          "h1_return_sha256": "1ca2de41904f2e550a7226b4687e95ff233ab9fc5f0995b21511bf6f71be142a",
+          "h1_shape": null
+        },
+        {
+          "accepted_density": null,
+          "call_index": 2,
+          "h1_delta_max_abs": 0.025504975313017042,
+          "h1_delta_sha256": "ad9e7cde840c85896969d803d6b7a52ae06016af1187b70b11cb15a92dca2266",
+          "h1_entry_sha256": "f91254d612980b3e35362159e33e5a9aaf70fdab72d8aa86ea8b0f1732fce263",
+          "h1_return_sha256": "a7a73e2c77155e622838d759c575188a573d1ca0a48eb140cff941e57785d06c",
+          "h1_shape": null
+        }
+      ],
+      "components": 3,
+      "potential_change_max_abs": 8.467925078151084e-09,
+      "rank": "dipole"
+    },
+    {
+      "ao_delta_change_max_abs": 1.5292454108584153e-10,
+      "calls": [
+        {
+          "accepted_density": null,
+          "call_index": 1,
+          "h1_delta_max_abs": 0.014750862859726138,
+          "h1_delta_sha256": "613006c9938e856e4fe299ec0b648f454eb83aee153d855d8785775cb318c1f3",
+          "h1_entry_sha256": "1ca2de41904f2e550a7226b4687e95ff233ab9fc5f0995b21511bf6f71be142a",
+          "h1_return_sha256": "0a9f528db8ee00c7d3df7e1f22a5cbed75b5433d82db4d257a664fb9375c250a",
+          "h1_shape": null
+        },
+        {
+          "accepted_density": null,
+          "call_index": 2,
+          "h1_delta_max_abs": 0.014750863012650679,
+          "h1_delta_sha256": "6087c9d96583ba50a435dc064ec814c5a42b17e42cc9dd30f0756b878a8d02b2",
+          "h1_entry_sha256": "a7a73e2c77155e622838d759c575188a573d1ca0a48eb140cff941e57785d06c",
+          "h1_return_sha256": "62b0078c4b40c7fd2f9631dccaf8e811d0267a5b8d38c32a267b87806587d854",
+          "h1_shape": null
+        }
+      ],
+      "components": 6,
+      "potential_change_max_abs": 9.586197959564335e-11,
+      "rank": "quadrupole"
+    }
+  ],
+  "schema_version": 2,
+  "source": {
+    "acp_get_acp_limit": null,
+    "acp_output_offset": null,
+    "add_pot_to_h1_limit_per_rank": null,
+    "aes_dip_scale_use_limit": null,
+    "binary": "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/bin/xtb",
+    "capture": "LLDB stop at symbol entry, preserve descriptor args or targeted runtime breakpoint state, parse tagged memory reads",
+    "cgto_words": null,
+    "charge": 0,
+    "charge_flag_explicit": false,
+    "diat_trafo_limit": null,
+    "eeqbc_param_limit": null,
+    "eeqbc_param_symbols": null,
+    "h0_entry_return_limit": null,
+    "h0_output_stack_slot": null,
+    "hamiltonian_stack_slot": null,
+    "mfx_get_bocorr_kmatrix_charge_exchange_scale_offset": null,
+    "mfx_get_bocorr_kmatrix_limit": null,
+    "mfx_get_bocorr_kmatrix_reference_offset": null,
+    "mfx_get_bocorr_kmatrix_result_offset": null,
+    "mfx_get_bocorr_kmatrix_steepness_offset": null,
+    "mfx_get_bocorr_kmatrix_strength_offset": null,
+    "mfx_get_bocorr_kmatrix_width_offset": null,
+    "mfx_get_kfock_atom_hadamard_callsites": null,
+    "mfx_get_kfock_cache_scan_bytes": null,
+    "mfx_get_kfock_internal_snapshot_addresses": null,
+    "mfx_get_kfock_limit": null,
+    "mfx_get_kfock_onsite_hadamard_callsites": null,
+    "mfx_get_kfock_shell_scale_callsites": null,
+    "mfx_get_kfock_stack_slots": null,
+    "molden": "/Users/boyu/code/ctb.rs/crates/tb/tests/fixtures/gxtb/water/molden_threshold_export/molden.input",
+    "multicharge_charge_limit": null,
+    "multipole_cgto_limit": null,
+    "object_layout": null,
+    "object_register": null,
+    "object_scan_bytes": null,
+    "overlap_cgto_limit": null,
+    "overlap_materialized_address": null,
+    "overlap_materialized_limit": null,
+    "probe": "scalar-writer-chain",
+    "qvszp_cgto_update_limit": null,
+    "qvszp_get_coeffs_limit": null,
+    "qvszp_get_qeff_limit": null,
+    "raw_lldb_stderr": "/Users/boyu/code/ctb.rs/crates/tb/tests/fixtures/gxtb/nacl_236/aes_source.json.lldb_stderr.txt",
+    "raw_lldb_stdout": "/Users/boyu/code/ctb.rs/crates/tb/tests/fixtures/gxtb/nacl_236/aes_source.json.lldb_stdout.txt",
+    "repulsion_energy_limit": null,
+    "repulsion_energy_register": null,
+    "repulsion_potential_limit": null,
+    "repulsion_potential_register": null,
+    "restart": "/Users/boyu/code/ctb.rs/crates/tb/tests/fixtures/gxtb/nacl_236/reference/xtbrestart",
+    "reverse_writeback_address": null,
+    "scalar_writer_limit_per_symbol": 16,
+    "scalar_writer_symbols": {
+      "add_pot_to_h1": "___tblite_scf_potential_MOD_add_pot_to_h1",
+      "aes_multipole": "___tblite_coulomb_multipole_type_MOD_get_potential",
+      "d4s_rev": "___tblite_disp_d4_MOD_get_potential",
+      "interaction_list": "___tblite_container_list_MOD_get_potential",
+      "spin_polarization": "___tblite_spin_MOD_get_potential",
+      "tb1_firstorder": "___tblite_coulomb_firstorder_MOD_get_potential",
+      "tb2_charge_type": "___tblite_coulomb_charge_type_MOD_get_potential",
+      "tb3_onsite": "___tblite_coulomb_thirdorder_onsite_MOD_get_potential",
+      "tb3_twobody": "___tblite_coulomb_thirdorder_twobody_MOD_get_potential",
+      "tb4_fourthorder": "___tblite_coulomb_fourthorder_MOD_get_potential"
+    },
+    "scf_get_density_limit": null,
+    "symbol": "___tblite_scf_potential_MOD_add_pot_to_h1",
+    "symbol_address": "0x100150e48",
+    "unpaired": 0,
+    "unpaired_flag_explicit": false,
+    "writeback_address": null,
+    "writeback_limit": null,
+    "writeback_registers": null,
+    "writeback_source_window_radius": null,
+    "xtb_share": "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/share/xtb",
+    "xyz": "/Users/boyu/code/ctb.rs/crates/tb/tests/fixtures/gxtb/nacl_236/nacl_236.xyz"
+  },
+  "source_hashes_sha256": {
+    "binary": "874673d108e5d30c0989e972b3e3596ba2624395a159c8c6ee4d6248aa7979bf",
+    "restart": "1b25bfe1f405598762a85ba4586e1de6cf066318531128dba3bac3011c9ee0e2",
+    "xyz": "11ec501b56cc15ab531c8c109892c51c73c38005c6b7b129c7f5042b0f496e4a"
+  }
+}

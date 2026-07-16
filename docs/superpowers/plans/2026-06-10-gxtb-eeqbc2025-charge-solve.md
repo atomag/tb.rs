@@ -19,19 +19,19 @@
 ### Task 1: Tests for Real EEQBC2025 Shape and Parameters
 
 **Files:**
-- Modify: `crates/tblite/tests/eeqbc2025_boundary.rs`
+- Modify: `crates/tb/tests/eeqbc2025_boundary.rs`
 
 - [x] Add tests that default EEQBC2025 parameters match selected `ref/multicharge` H/O values and global constants.
 - [x] Add tests that cache work arrays and assembled `cmat`/`amat` are full `(N + 1) x (N + 1)` with the multicharge constraint slots.
 - [x] Add tests for mctc-style erf CN and electronegativity-weighted `qloc`.
 - [x] Add tests that the constrained charge solve conserves total charge.
-- [x] Run `cargo test -p tblite --test eeqbc2025_boundary` and confirm the tests fail before production edits.
+- [x] Run `cargo test -p tb --test eeqbc2025_boundary` and confirm the tests fail before production edits.
 
 ### Task 2: Parameter Extraction and Safe Rust Table
 
 **Files:**
-- Add: `crates/tblite/src/multicharge/eeqbc2025_param.rs`
-- Modify: `crates/tblite/src/multicharge/eeqbc2025.rs`
+- Add: `crates/tb/src/multicharge/eeqbc2025_param.rs`
+- Modify: `crates/tb/src/multicharge/eeqbc2025.rs`
 
 - [x] Generate or port the full H-Lr EEQBC2025 arrays from `ref/multicharge`.
 - [x] Include EEQBC2025 global constants: `kcnrad = 0.14`, `kbc = 0.60`, `cutoff = 25.0`, `cn_exp = 2.0`, `norm_exp = 0.75`.
@@ -41,7 +41,7 @@
 ### Task 3: qloc, g-xTB CN, Assembly, and Solve
 
 **Files:**
-- Modify: `crates/tblite/src/multicharge/eeqbc2025.rs`
+- Modify: `crates/tb/src/multicharge/eeqbc2025.rs`
 - Modify as needed: `crates/mctc/src/data/vdw_full.rs`
 
 - [x] Implement finite mctc erf CN using EEQBC covalent radii.
@@ -54,9 +54,9 @@
 ### Task 4: Feed g-xTB q-vSZP and Repulsion
 
 **Files:**
-- Modify: `crates/tblite/src/xtb/gxtb.rs`
-- Modify: `crates/tblite/tests/gxtb_qvszp.rs`
-- Modify: `crates/tblite/tests/gxtb_reference_fixtures.rs`
+- Modify: `crates/tb/src/xtb/gxtb.rs`
+- Modify: `crates/tb/tests/gxtb_qvszp.rs`
+- Modify: `crates/tb/tests/gxtb_reference_fixtures.rs`
 
 - [x] Store solved EEQBC charges in `GxtbModelCache`.
 - [x] Feed charges into q-vSZP basis lowering and the existing g-xTB repulsion wrapper.
@@ -65,7 +65,7 @@
 ### Task 5: Next Modules
 
 **Files:**
-- Modify later: `crates/tblite/src/xtb/h0.rs` or existing H0 module
+- Modify later: `crates/tb/src/xtb/h0.rs` or existing H0 module
 - Add later: ACP module
 
 - [ ] Extend `xtb::h0` so g-xTB can express its H0 shape without GFN2 assumptions.

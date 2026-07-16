@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EEQBC_SOURCE = ROOT / "ref/multicharge/src/multicharge/param/eeqbc2025.f90"
 VDW_SOURCE = ROOT / "ref/mctc-lib/src/mctc/data/vdwrad.f90"
-EEQBC_TARGET = ROOT / "crates/tblite/src/multicharge/eeqbc2025_param.rs"
+EEQBC_TARGET = ROOT / "crates/tb/src/multicharge/eeqbc2025_param.rs"
 VDW_TARGET = ROOT / "crates/mctc/src/data/vdw_pair.rs"
 
 

@@ -1,0 +1,62 @@
+{
+  "schema": "gxtb-o12-final-lattice-boundary-v1",
+  "binary": {
+    "version": "6.7.1 (26dd68d)",
+    "architecture": "x86_64",
+    "sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26"
+  },
+  "capture": {
+    "tool": "GDB under Colima/QEMU x86_64",
+    "function": "xtb_pbc_tools_mp_sigma_to_latgrad_",
+    "caller": "xtb_io_writer_turbomole_mp_writegradlattturbomole_[V]",
+    "omp_num_threads": 1,
+    "ptrace": true,
+    "security_confinement": "disabled"
+  },
+  "final_raw_sigma": {
+    "shape": [3, 3],
+    "layout": "fortran_column_major",
+    "values": [
+      -0.22638679142095713,
+      -0.0008169028056331727,
+      -0.0010078350344168352,
+      0.0006584066165163378,
+      -0.2247750299531235,
+      0.0008690914766088038,
+      -0.000051648318983081205,
+      -0.00008709523882494973,
+      -0.22544075629981386
+    ]
+  },
+  "inverse_lattice": {
+    "shape": [3, 3],
+    "layout": "fortran_column_major",
+    "values": [
+      -0.09382574661427172,
+      0.09382574661427172,
+      0.09382574661427172,
+      0.09382574661427172,
+      -0.09382574661427172,
+      0.09382574661427172,
+      0.09382574661427172,
+      0.09382574661427172,
+      -0.09382574661427172
+    ]
+  },
+  "public_lattice_gradient": {
+    "shape": [3, 3],
+    "layout": "fortran_column_major",
+    "values": [
+      0.02129783927896117,
+      -0.02102121026575658,
+      -0.020976043245879015,
+      -0.021307531163141085,
+      0.02100486671413798,
+      -0.021328251308353217,
+      -0.021174288294220328,
+      -0.021158159745437628,
+      0.021139129559216856
+    ]
+  },
+  "contract": "The released Fortran routine forms final_raw_sigma * transpose(inverse(lattice)); the public matrix preserves the contiguous row groups serialized from that column-major output buffer, equivalent to inverse(lattice) * transpose(final_raw_sigma) in Rust row grouping. No sign, symmetrization, volume, or unit factor is applied."
+}

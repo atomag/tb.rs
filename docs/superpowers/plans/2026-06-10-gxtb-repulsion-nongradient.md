@@ -4,7 +4,7 @@
 
 **Goal:** Implement the decompiled non-gradient g-xTB repulsion matrix/cache, energy, and charge-potential path.
 
-**Architecture:** Keep generated/decompiled references under `tmp/c2rust/` and expose idiomatic safe Rust from `crates/tblite/src/repulsion/gxtb.rs`. The Rust API uses explicit parameter/cache structs and accepts positions, element type indices, translations, EEQBC charges, and output buffers so it can later plug into the full `gxtb` calculator without public `new_gxtb` naming.
+**Architecture:** Keep generated/decompiled references under `tmp/c2rust/` and expose idiomatic safe Rust from `crates/tb/src/repulsion/gxtb.rs`. The Rust API uses explicit parameter/cache structs and accepts positions, element type indices, translations, EEQBC charges, and output buffers so it can later plug into the full `gxtb` calculator without public `new_gxtb` naming.
 
 **Tech Stack:** Rust 2021, `ndarray`, local `mctc::env::Real`, Rizin/rz-ghidra evidence, c2rust-generated reference snippets.
 
@@ -13,7 +13,7 @@
 ### Task 1: Matrix Cache and Update
 
 **Files:**
-- Modify: `crates/tblite/src/repulsion/gxtb.rs`
+- Modify: `crates/tb/src/repulsion/gxtb.rs`
 - Optional generated reference: `tmp/c2rust/gxtb_repulsion_matrix.c`
 - Optional generated reference: `tmp/c2rust/gxtb_repulsion_matrix.rs`
 
@@ -33,7 +33,7 @@ cache.matrix[[1, 1]] == 0.0;
 Run:
 
 ```sh
-cargo test -p tblite repulsion::gxtb::tests::repulsion_cache_update_fills_symmetric_matrix
+cargo test -p tb repulsion::gxtb::tests::repulsion_cache_update_fills_symmetric_matrix
 ```
 
 Expected: FAIL because cache/update types do not exist.
@@ -56,7 +56,7 @@ The scalar kernel already implements the decompiled inverse/damping expression.
 Run:
 
 ```sh
-cargo test -p tblite repulsion::gxtb::tests::repulsion_cache_update_fills_symmetric_matrix
+cargo test -p tb repulsion::gxtb::tests::repulsion_cache_update_fills_symmetric_matrix
 ```
 
 Expected: PASS.
@@ -64,7 +64,7 @@ Expected: PASS.
 ### Task 2: Energy and Charge Potential
 
 **Files:**
-- Modify: `crates/tblite/src/repulsion/gxtb.rs`
+- Modify: `crates/tb/src/repulsion/gxtb.rs`
 
 - [x] **Step 1: Write the failing test**
 
@@ -81,7 +81,7 @@ potential_i -= rep_zeff(Z_i) * rep_q(Z_i) * matvec_i
 Run:
 
 ```sh
-cargo test -p tblite repulsion::gxtb::tests::repulsion_energy_and_charge_potential_match_decompiled_path
+cargo test -p tb repulsion::gxtb::tests::repulsion_energy_and_charge_potential_match_decompiled_path
 ```
 
 Expected: FAIL because the energy/potential helpers do not exist.
@@ -95,7 +95,7 @@ Add `repulsion_energy_atomwise`, `repulsion_energy`, and `repulsion_charge_poten
 Run:
 
 ```sh
-cargo test -p tblite repulsion::gxtb::tests::repulsion_energy_and_charge_potential_match_decompiled_path
+cargo test -p tb repulsion::gxtb::tests::repulsion_energy_and_charge_potential_match_decompiled_path
 ```
 
 Expected: PASS.
@@ -116,8 +116,8 @@ Run:
 
 ```sh
 cargo fmt
-cargo test -p tblite repulsion::gxtb
-cargo test -p tblite --test gxtb_reference_fixtures
+cargo test -p tb repulsion::gxtb
+cargo test -p tb --test gxtb_reference_fixtures
 ```
 
 Expected: all pass.

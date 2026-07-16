@@ -106,8 +106,8 @@
 ### Task 3.1: GFN2 Parameters and Basis
 
 **Files:**
-- Modify: `crates/tblite/src/xtb/gfn2.rs`
-- Modify: `crates/tblite/src/basis/type.rs`
+- Modify: `crates/tb/src/xtb/gfn2.rs`
+- Modify: `crates/tb/src/basis/type.rs`
 
 **Goal:** Complete GFN2Parameters struct with all Hamiltonian, repulsion, and dispersion parameters. Implement GFN2-specific minimal basis set with polarization functions per element.
 
@@ -118,7 +118,7 @@
 ### Task 3.2: Core Hamiltonian (H0)
 
 **Files:**
-- Modify: `crates/tblite/src/xtb/h0.rs`
+- Modify: `crates/tb/src/xtb/h0.rs`
 
 **Goal:** Complete CoreHamiltonian struct with all TB parameters (selfenergy, kcn, kq1, kq2, hscale, etc.). Implement Hamiltonian matrix construction from overlap and parameters.
 
@@ -129,8 +129,8 @@
 ### Task 3.3: Overlap Integrals
 
 **Files:**
-- Create: `crates/tblite/src/integral/overlap.rs`
-- Create: `crates/tblite/src/integral/cutoff.rs`
+- Create: `crates/tb/src/integral/overlap.rs`
+- Create: `crates/tb/src/integral/cutoff.rs`
 
 **Goal:** Implement analytic overlap integrals for contracted Gaussian type orbitals (CGTOs). Handle s, p, d angular momentum with real spherical harmonics. Implement distance-based integral screening.
 
@@ -141,8 +141,8 @@
 ### Task 3.4: Wavefunction and Occupation
 
 **Files:**
-- Create: `crates/tblite/src/wavefunction/type.rs`
-- Create: `crates/tblite/src/wavefunction/occupation.rs`
+- Create: `crates/tb/src/wavefunction/type.rs`
+- Create: `crates/tb/src/wavefunction/occupation.rs`
 
 **Goal:** Implement Wavefunction struct with density matrix, coefficients, orbital energies, Fermi occupations. Handle fractional occupation for finite temperature (Fermi-Dirac smearing). Support UHF for open-shell systems.
 
@@ -153,8 +153,8 @@
 ### Task 3.5: SCF Solver and Mixer
 
 **Files:**
-- Create: `crates/tblite/src/scf/solver.rs`
-- Create: `crates/tblite/src/scf/mixer.rs`
+- Create: `crates/tb/src/scf/solver.rs`
+- Create: `crates/tb/src/scf/mixer.rs`
 
 **Goal:** Implement eigensolver for H*C = S*C*E using LAPACK (dsygv). Implement Pulay DIIS mixer with Broyden update for density matrix extrapolation. Handle damping for convergence.
 
@@ -165,8 +165,8 @@
 ### Task 3.6: SCF Iterator
 
 **Files:**
-- Create: `crates/tblite/src/scf/iterator.rs`
-- Create: `crates/tblite/src/scf/convergence.rs`
+- Create: `crates/tb/src/scf/iterator.rs`
+- Create: `crates/tb/src/scf/convergence.rs`
 
 **Goal:** Implement main SCF iteration loop with energy and density convergence checking. Handle potential shifts for level shifting. Integrate all components (Hamiltonian, Coulomb, dispersion) into potential.
 
@@ -177,8 +177,8 @@
 ### Task 3.7: Coulomb Interactions
 
 **Files:**
-- Create: `crates/tblite/src/coulomb/charge.rs`
-- Create: `crates/tblite/src/coulomb/multipole.rs`
+- Create: `crates/tb/src/coulomb/charge.rs`
+- Create: `crates/tb/src/coulomb/multipole.rs`
 
 **Goal:** Implement charge-charge Coulomb interactions (1/r) with effective operator. Implement dipole-dipole and charge-dipole interactions for GFN2 multipolar treatment.
 
@@ -189,7 +189,7 @@
 ### Task 3.8: Repulsion Energy
 
 **Files:**
-- Create: `crates/tblite/src/repulsion/effective.rs`
+- Create: `crates/tb/src/repulsion/effective.rs`
 
 **Goal:** Implement effective repulsion model with element-specific parameters. Handle Pauli repulsion between atomic electron densities.
 
@@ -200,7 +200,7 @@
 ### Task 3.9: Complete Single-Point Calculation
 
 **Files:**
-- Modify: `crates/tblite/src/xtb/singlepoint.rs`
+- Modify: `crates/tb/src/xtb/singlepoint.rs`
 
 **Goal:** Integrate all components into complete xtb_singlepoint function. Handle energy calculation workflow: classical terms → SCF → post-processing. Match Fortran reference energies for test molecules (H2, H2O, CH4).
 

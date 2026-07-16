@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use mctc::env::Real;
 use mctc::io::Structure;
 
-use tblite::error::{Error, Result};
+use tb::error::{Error, Result};
 
 const PARAM_STDA1: &str = include_str!("param_stda1.xtb");
 const PARAM_STDA2: &str = include_str!("param_stda2.xtb");
@@ -21,6 +21,33 @@ pub(crate) enum ParameterKind {
 pub(crate) struct StdaParams {
     pub(crate) global: GlobalParams,
     pub(crate) elements: Vec<Option<ElementParams>>,
+}
+
+/// Explicit sTDA-xTB VTB/XTB parameter pair.
+#[derive(Debug, Clone)]
+pub struct StdaParameterSet {
+    pub(crate) vtb: StdaParams,
+    pub(crate) xtb: StdaParams,
+}
+
+impl StdaParameterSet {
+    /// Parse a complete VTB/XTB parameter pair from text.
+    pub fn from_texts(vtb_text: &str, xtb_text: &str) -> Result<Self> {
+        Ok(Self {
+            vtb: parse(vtb_text)?,
+            xtb: parse(xtb_text)?,
+        })
+    }
+
+    /// Load and parse a complete VTB/XTB parameter pair from files.
+    pub fn from_files(
+        vtb_path: impl AsRef<std::path::Path>,
+        xtb_path: impl AsRef<std::path::Path>,
+    ) -> Result<Self> {
+        let vtb_text = std::fs::read_to_string(vtb_path)?;
+        let xtb_text = std::fs::read_to_string(xtb_path)?;
+        Self::from_texts(&vtb_text, &xtb_text)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -138,6 +165,21 @@ pub(crate) fn validate_complete_parameter_coverage(structure: &Structure) -> Res
     let vtb = load(ParameterKind::Vtb)?;
     let xtb = load(ParameterKind::Xtb)?;
 
+    validate_complete_parameter_coverage_for_pair(structure, vtb, xtb)
+}
+
+pub(crate) fn validate_complete_parameter_coverage_with_params(
+    structure: &Structure,
+    params: &StdaParameterSet,
+) -> Result<()> {
+    validate_complete_parameter_coverage_for_pair(structure, &params.vtb, &params.xtb)
+}
+
+fn validate_complete_parameter_coverage_for_pair(
+    structure: &Structure,
+    vtb: &StdaParams,
+    xtb: &StdaParams,
+) -> Result<()> {
     for element in &structure.elements {
         let z = element.atomic_number() as usize;
         let has_vtb = vtb
@@ -573,6 +615,39 @@ mod tests {
             Structure::new(vec![Element::Astatine], vec![[0.0, 0.0, 0.0].into()]).unwrap();
 
         validate_complete_parameter_coverage(&structure).unwrap();
+    }
+
+    #[test]
+    fn custom_parameter_pair_can_extend_complete_coverage_for_helium() {
+        let mut vtb_text = String::from(PARAM_STDA1);
+        vtb_text.push_str(
+            "\n$Z= 2 test extension\n ao=1s\n lev=  -24.587000\n exp=    1.646900\n EN=     4.500000\n$end\n",
+        );
+        let params = StdaParameterSet::from_texts(&vtb_text, PARAM_STDA2).unwrap();
+        let structure =
+            Structure::new(vec![Element::Helium], vec![[0.0, 0.0, 0.0].into()]).unwrap();
+
+        validate_complete_parameter_coverage_with_params(&structure, &params).unwrap();
+    }
+
+    #[test]
+    fn custom_parameter_set_loads_from_files() {
+        let unique = format!(
+            "ctb-stda-param-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        );
+        let vtb_path = std::env::temp_dir().join(format!("{unique}.param_stda1.xtb"));
+        let xtb_path = std::env::temp_dir().join(format!("{unique}.param_stda2.xtb"));
+        std::fs::write(&vtb_path, PARAM_STDA1).unwrap();
+        std::fs::write(&xtb_path, PARAM_STDA2).unwrap();
+
+        let params = StdaParameterSet::from_files(&vtb_path, &xtb_path).unwrap();
+
+        std::fs::remove_file(&vtb_path).unwrap();
+        std::fs::remove_file(&xtb_path).unwrap();
+        assert!(element(&params.vtb, 1).is_ok());
+        assert!(element(&params.xtb, 1).is_ok());
     }
 
     fn present_atomic_numbers(params: &StdaParams) -> Vec<usize> {

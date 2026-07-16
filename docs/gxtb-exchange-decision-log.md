@@ -24,6 +24,49 @@ Rules:
 - Keep raw generated C and temporary decompiler output outside production Rust;
   production code should consume reviewed semantic contracts.
 
+## 2026-07-13 Dual Exchange Fixed-Density Ledger (serial promotion pass)
+
+- Fixed-density probe now rebuilds H0/S/one-electron from accepted Mulliken atom
+  charges when AO dimensions match (`AcceptedDensityMullikenAtomCharges`), for
+  G1/parity audit only. Production SCF pre-SCF EEQBC qeff ownership is unchanged.
+- Dual owner energy residuals at frozen restart (Rust known − binary electronic):
+  water KFOCK `+0.189` / MFX `−0.291`; methane KFOCK `−0.170` / MFX `−0.494`;
+  SO₂ KFOCK `−1.378` / MFX `−2.568`; SF₆ KFOCK `+2.763` / MFX `−1.539` Eh.
+- SO₂ zero-exchange electronic residual remains ~`−7e-3` Eh; neither owner is a
+  free promotion. Exclusive ownership and no universal scales remain mandatory.
+- Tests: `gxtb_dual_exchange_ledger`, `gxtb_component_boundary` G1 measurements.
+
+## 2026-07-13 Stage-0 TB1/TB3 + 6-mol Fixed-Density Ledger
+
+- Finite binary default TB1 atom-descriptor scale is `0.5`
+  (`GXTB_TB1_ATOM_DERIVATIVE_SCALE_DEFAULT`); shell-local Eq. 89 is unscaled.
+  Full paper atom derivative remains available via
+  `TB_GXTB_TB1_ATOM_DERIVATIVE_SCALE=1`.
+- Finite binary default TB3 is the released shell-only cubic
+  (`GxtbThirdOrderRuntimeMode::ReleasedShellOnly`):
+  `E = 1/3 Σ_ij Γ_i τ_ij q_i² q_j`,
+  `V_i = (2/3) q_i Γ_i Σ_j τ_ij q_j + (1/3) Σ_j τ_ji Γ_j q_j²`,
+  SI Eq. 138 atom writeback suppressed (`V_A = 0`). Paper SI atom+shell remains
+  under `TB_GXTB_TB3_MODE=paper` / `energy_paper_si` /
+  `accumulate_potential_paper_si_into`.
+- Fixed-density probe emits per-component `F_c` and residual
+  `R_c = F_c P S − S P F_c` plus cumulative assembly order.
+- SO₂/SF₆ frozen `xtbrestart` fixtures landed under
+  `tests/fixtures/gxtb/{so2,sf6}/reference/`.
+- Six-molecule electronic residual (Rust known − binary electronic) under
+  exclusive KFOCK: water `+0.192`, methane `−0.164`, water+ `+0.069`,
+  OH `+0.428`, SO₂ `−1.377`, SF₆ `+2.761` Eh. Core Δ ≈ 0.
+- **SO₂ decisive:** without recovered KFOCK the electronic residual is
+  `~−7e-3 Eh`; exclusive KFOCK worsens it to `~−1.4 Eh`. Keep dual exchange
+  diagnostics; do **not** fit universal scales; do **not** flip default
+  ownership to paper MFX without a recovered `get_kfock` source that is clean
+  on SO₂ **and** water-class systems.
+- G1 |S|: production H0 q-vSZP vs binary H0 export fixture relative Frobenius
+  remains residual-scale (`~0.28` for water); Molden-basis fixture path still
+  passes. Live SCF-path binary S under frozen restart is the next G1 capture
+  before claiming `|ΔF|_F < 1e-10`.
+- Public SCF acceptance remains off.
+
 ## 2026-07-12 Released KFOCK Exclusive-Owner Promotion
 
 - `GXTB_KFOCK_HADAMARD_GATE` is active at `1.0` for default whole-SCF g-xTB
@@ -147,6 +190,145 @@ Superseded for default whole-SCF wiring by the 2026-07-06 entry above.
   and output 1 at `cache+0x1a0`. The adjacent water descriptor matches
   `-alpha*Lambda0*pg_fock_kq`, so the live `x6` belongs to the Eq.155/159
   producer family without retuning `Lambda0`.
+- 2026-07-13 x86 scalar-exchange call-chain recovery: the static, symbol-rich
+  `ref/xtb-gxtb/gxtb_x64/bin/xtb` binary places
+  `tblite_exchange_type_mp_get_potential_w_overlap_` at `0x1c0c900`. At entry,
+  `%rdi` is the wrapper, `*(%rdi)` is the exchange object, and
+  `*(%rdi+0x38)` is its vtable. Vtable slot `+0x60` resolves to
+  `tblite_exchange_fock_mp_get_onsite_kmatrix_` at `0x1bfabf0`; slot `+0x80`
+  resolves to `tblite_exchange_fock_mp_get_kfock_` at `0x1bc0510`. The wrapper
+  calls onsite K-matrix first and dense KFOCK second, then copies cache fields
+  into the potential. The onsite wrapper calls `get_gons_`; this proves call
+  order and upstream participation, but does not by itself assign the final
+  scalar shell writer.
+  Recovery ran under QEMU remote debugging because native ARM gdb cannot
+  ptrace the translated x86 process. The required container boundary was
+  `docker run --rm --platform linux/amd64 --privileged --cap-add=SYS_PTRACE
+  --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+  --security-opt label=disable ...`; inside it the target was launched as
+  `qemu-x86_64 -g 1234 .../xtb ...` and inspected with
+  `gdb-multiarch`/`target remote :1234`. The next unresolved fact is the exact
+  descriptor written between the return from onsite K-matrix (`0x1c0cccc`)
+  and the return from dense KFOCK (`0x1c0ccf5`).
+- 2026-07-13 x86 scalar-cache ownership correction: a live QEMU/gdb capture at
+  the two return boundaries proves `cache+0x428` is the rank-2 `[nsh,nspin]`
+  descriptor copied into potential `vsh` at `potential+0x68`. For accepted
+  water it contains `[0, 8.1628843680967494e-5,
+  8.1628843680967494e-5, 0]` after `get_onsite_kmatrix`, which misses the
+  released writer by `3.0311265454653347e-2`. After `get_kfock` the same base
+  and descriptor header contain `[0.030311265454653312,
+  0.026149043538207132, 0, 0]`, matching the frozen ARM64 writer delta to
+  `3.47e-17`. `cache+0x3b0` is instead rank-3 `[nao,nao,nspin]` and is copied
+  into the dense AO potential at `potential+0x218`. Therefore the final scalar
+  source is a `get_kfock` return product, not the direct onsite return and not
+  the AO cache. The durable evidence is
+  `water/exchange_scalar_cache.json` plus
+  `var/gxtb_recovery/o6_exchange_scalar_cache/water_raw.gdb.txt`.
+- 2026-07-13 x86 scalar-worker store/descriptor closure: the `.A` worker at
+  `0x1bd2412` has exactly three scalar-cache stores: `0x1bd3637` for the
+  same-shell/terminal accumulation, `0x1bd366c` for the first off-diagonal
+  destination, and `0x1bd3678` for its reciprocal. At worker entry,
+  `cache+0x218` is rank-3 `[2,2,4]` `d Lambda_q[t,s]/d q_r`, `cache+0x2f0` is
+  rank-2 `[2,4]` rotational same-shell response, and `cache+0x3b0` is rank-3
+  `[6,6,1]` half-`S*P*S`. The words at `cache+0x3f0`, `+0x400`, `+0x408`,
+  `+0x418`, and `+0x420` are bounds/strides of the `+0x3b0` descriptor, not
+  separate descriptors. The OpenMP closure supplies `S*P`, `diag(P)`,
+  `diag(S*P)`, `diag(S*P*S)`, and restricted spin scale `0.5`.
+- 2026-07-13 x86 scalar-worker causal closure: at the final water invocation,
+  the baseline vector is `[0.030311265454653936,0.026149043538208089,0,0]`.
+  Zeroing `cache+0x218` gives `[0,-0.0022513042883609362,0,0]`; zeroing
+  `cache+0x2f0` gives
+  `[0.030311265454653936,0.028400347826569024,0,0]`; zeroing both gives zero.
+  The isolated contributions recompose with exactly zero residual.
+- 2026-07-13 rendered-SI scalar replay closure: equations were read visually
+  from rendered SI page images 79--82 only. With `A=S*P`, `B=S*P*S`, `H=B/2`,
+  and spin scale `s`, the ordered local-shell-pair coefficient is
+  `-s/8 sum(A_tu^2) - s/16[tr(P_tt)tr(B_uu)+tr(B_tt)tr(P_uu)]
+  - s/8 tr(A_tt)tr(A_uu) - s/4 sum(P_tu H_tu)`; the same-shell rotational
+  coefficient is `s/2 sum(A[mu,nu]A[nu,mu]) + s sum(P_tt H_tt)`. The
+  transpose-aware rotational product is required for d-shell/general
+  nonsymmetric `S*P` blocks; water alone cannot distinguish it from a square.
+  Contracting these with `cache+0x218` and `cache+0x2f0` matches the released water scalar vector at
+  `9.47e-16`. The diagnostic Rust helper is intentionally not production-wired
+  until the O6.2 all-element source gate passes.
+- 2026-07-13 O6.2 all-element source closure: the default product-source table
+  now lowers released Eq.153 AO gamma for every `Z=1..103`; the former H/O-only
+  default and its `unsupported Z` rejection are removed. The fitted H/O rule
+  set is retained only as an explicitly requested historical water oracle.
+  Live x86 final-worker captures prove species maps C/H, S/O, S/F, and Na/Cl;
+  `cache+0x218` shapes are `[2,2,6]`, `[3,3,7]`, `[3,3,15]`, and `[3,3,5]`.
+  The corresponding transcripts and SHA-256 values are frozen in
+  `crates/tb/tests/fixtures/gxtb/exchange_element_domain.json`.
+- 2026-07-13 O6.3 scalar production closure: SO2/SF6 worker captures prove the
+  closure matrices are built from the sum of the two spin densities while the
+  descriptor scalar remains `0.5`; the scalar result is written only to charge
+  channel zero. `cache+0x218` and `cache+0x2f0` reuse local-shell indices across
+  atoms, so the coefficient contraction must be restricted to the current
+  atom's global shell window. The rotational contraction is
+  `sum A[mu,nu]A[nu,mu]`, not `sum A[mu,nu]^2`; d-shell SO2 distinguishes the
+  two. With those ownership rules, the four-case source/AO maximum error is
+  `7.63e-17` and source/AO duality error is `6.78e-21`.
+- 2026-07-13 O6.4 density-matched product-source boundary: captures must run
+  with the exact owner `reference/xtbrestart` copied into a clean x86 run
+  directory. Without it, public call 1 is an initial-guess state and is not an
+  O0/O1 oracle. With the restart, public `get_kfock` call 1 reaches the active
+  `.A` line-3220 setup at `0x1bd19b5`; `rbp-0x8d0` is rank-2 `[nao,nao]`, once
+  per spin. The ten matrices are frozen by transcript SHA in
+  `dense_product_source_handoff.json`. Eq.156 and live-shell route selectors
+  currently share the same AO-gamma product-source table, which misses the
+  released matrices by `6.31e-4..8.12e-3`. Per-state three-plane inversion
+  recomposes at worst `4.13e-13`, localizing the defect to upstream coefficient
+  ownership; per-state fitted tables are explicitly not production candidates.
+- 2026-07-13 O6.4d--f invariant product-source closure: rendered SI page 77 was
+  read visually. Across all ten O0-bound matrices, `gamma∘P` is the best of
+  eight unfitted Eq.153 handoff candidates but misses by `6.31e-4..8.12e-3`;
+  the full four-term Eq.153 handoff preimage is rejected at `2.86..9.42`.
+  The inverse-based diagnostic reports the forward residual
+  `||S X S - Eq153Bracket||` and is excluded from release gates. Water ptrace
+  stage captures at `0x1bd1726/0x1bd172b`, `0x1bd1803/0x1bd1808`,
+  `0x1bd18b5/0x1bd18ba`, and `0x1bd19a7` prove rank-2 `iStack_920` starts at
+  zero, receives shell-Hadamard, onsite-FX, and onsite-RI writes in that order,
+  and is unchanged by the late DAXPY. The source descriptor is the current
+  density for all three helpers. Their scale owners are the all-element shell
+  gamma table, released rank-3 `cache+0x1a0`, and released rank-2
+  `cache+0x290`, with literals `1`, `0.5`, and `-2`. Rust therefore owns the
+  invariant constructor `gamma∘P + 0.5*cache1a0∘P - 2*cache290_same_shell∘P`,
+  which matches all ten line-3220 matrices at worst `2.22e-16`. The ten-matrix
+  claim is exact Rust writer-sequence replay against frozen binary handoffs;
+  only water currently owns durable binary stage-mutation capture.
+- 2026-07-13 O6.5a explicit-runtime closure: normal combined exchange constructs the
+  live-shell `get_gons` KFOCK source unconditionally. Environment controls for
+  source route, exchange weights, and same-center exchange scales are deleted;
+  fixed-tensor and Eq.156 constructors remain direct diagnostics only. Any
+  remaining alternate normal-route cleanup is deferred to O6.5b after O6.7;
+  deleted environment selectors must not be restored.
+- 2026-07-13 O6.6 historical RED localization: despite exact line-3220 input,
+  the then-current isolated dense KFOCK missed all ten matrices (relative
+  `0.438..0.514`, maximum absolute `0.122..0.420`, exact symmetry). This RED
+  result is retained only as localization evidence; the closure below
+  supersedes it.
+- 2026-07-13 O6.6 GREEN closure: corrected restart-bound x86 capture proves
+  cluster-1 shell, atom-BO, and onsite-RI consume `S*P`, while onsite-FX
+  consumes `P*S`; the onsite-FX source constructor spans all atoms. Rizin
+  confirms the call sequence around `0x1bd08f0`, and a targeted Ghidra 12.1.2
+  headless decompile records the surrounding named functions. The single
+  native-amd64 `gxtb-o6-x86` container owns Ghidra, Rizin 0.9.1, GDB, JDK 21,
+  the `/work` bind, privileged mode, `CAP_SYS_PTRACE`, `seccomp=unconfined`, and
+  `apparmor=unconfined`; Docker is used only for x86 execution/tooling. The
+  exact ten-matrix gate passes at worst relative
+  `1.1872695394649688e-15` and maximum absolute
+  `1.2212453270876722e-15`.
+- 2026-07-13 O6.7/O6.5b closure: binary pre-exchange plus Rust KFOCK matches
+  binary final at worst `1.3322676295501878e-15`; production recomposition and
+  final-minus-pre dense delta pass at worst `8.8817841970012523e-16`. Stale
+  normal-runtime aliases are deleted and the selector scan is empty. Direct
+  full production-vs-released pre-exchange comparison remains an ignored
+  dependency diagnostic because current-charge repulsion/D4 and unrestricted
+  spin belong to O10/O7, not exchange ownership.
+- 2026-07-13 O11 derivative obligation: O6 proves density/Fock behavior only.
+  Coordinate derivatives of the invariant KFOCK product source must include
+  `gamma`, live `cache+0x1a0`, and same-shell `cache+0x290`. The historical
+  product-table overlap derivative does not close that future gate.
 - 2026-07-01 runtime descriptor recovery: the runtime source is the
   charge-channel shell-charge scaling source for the SI Eq. 155/159 onsite-FX
   Lambda field. The paper-named Rust helper is
@@ -1030,7 +1212,7 @@ Current literal guard:
   descriptor payload without attaching it to the later `get_kfock` Hadamard
   frame.
 - current slice: the live ARM64 water source-boundary capture is curated in
-  `crates/tblite/tests/fixtures/gxtb/water/mfx_get_bocorr_kmatrix.json`.
+  `crates/tb/tests/fixtures/gxtb/water/mfx_get_bocorr_kmatrix.json`.
   The object scan pins `+0x388` as BO strength, `+0x3e8` as BO radius/crad, and
   `+0x3e0` as the steepness scalar; these match the recovered
   `pa_fock_cscale`, `pa_fock_crad`, and `1.8897261246204404` table inputs.
@@ -1308,3 +1490,361 @@ Current literal guard:
   `579b38a7 Prevalidate gxtb kfock hadamard aliases`, and
   `15beb362 Compose gxtb kfock hadamard aliases`: descriptor aliases are
   reviewed and prevalidated before AO target mutation.
+
+
+## 2026-07-13 — G1 SCF |S| closed; EEQBC production table ownership
+
+### Decision
+
+Production g-xTB binary parity for pre-SCF EEQBC / q-vSZP `get_qeff` / SCF
+overlap uses the **in-repo closed binary table**
+`Eeqbc2025Parameters::gxtb_2025()` (`crates/tb/src/multicharge/eeqbc2025_gxtb_param.rs`),
+not the older standalone `ref/g-xtb/parameters/.eeq` file and not open
+`multicharge_2025()`.
+
+SCF AO basis / overlap ownership is the **normal q-vSZP descriptor** basis
+(`prepared.acp_basis` / `XtbCalculator::gxtb` basis). The H0-scaled q-vSZP
+CGTO remains the EHT/H0 producer only.
+
+### Why
+
+1. **False G1 residual (Angstrom-as-Bohr).** Early G1 tests passed fixture XYZ
+   Angstrom numbers into `Structure::new` (Bohr). After correcting water to
+   Bohr, residuals became interpretable.
+2. **H0 vs multipole/SCF descriptor split.** Binary Molden / `get_kfock` S
+   matches `gxtb_descriptor_basis_set` at ~`2e-16` relative Frobenius once the
+   binary normal qeff is supplied. Production previously attached H0-scaled
+   CGTO as the SCF basis → ~`3.9e-2` relative |ΔS|.
+3. **Older `.eeq` / multicharge is not the xtb binary owner.** The external
+   `.eeq` file is from an older standalone gxtb release. With multicharge-2025
+   charges, water descriptor S residual remains ~`4e-3`. Closed binary
+   `gxtb_2025` EEQBC charges O/H ≈ `−0.3334` / `+0.1667` reproduce ARM64 LLDB
+   `get_qeff` and freeze the Molden/`mfx_get_kfock` S fixtures at machine
+   precision.
+
+### Measured water |S| relative Frobenius (vs `mfx_get_kfock_call2` S)
+
+| Path | relative \|ΔS\|_F |
+|------|-------------------|
+| Production descriptor + `gxtb_2025` (promoted) | `2.37e-16` |
+| Oracle binary qeff + descriptor | `2.36e-16` |
+| Older multicharge `.eeq` + descriptor | `4.06e-3` |
+| Production H0-scaled producer S | `3.91e-2` |
+
+### Code ownership
+
+- Default model: `GxtbModel::from_gxtb_tables` → `gxtb_2025()`.
+- Multicharge / older `.eeq` retained only via
+  `from_gxtb_tables_with_eeqbc_parameters(..., multicharge_2025())` for
+  open multicharge reference tests.
+- Calculator / SCF runtime attach `acp_basis` (descriptor), not `h0_basis`.
+- Durable gates: `tests/gxtb_g1_s_parity.rs`, G1 cases in
+  `tests/gxtb_component_boundary.rs`.
+
+### Explicit non-promotions
+
+- No universal Fock scale fitting.
+- H0 fixture addition / molden diagonal paths remain gated separately and stay
+  green.
+- Full dense Fock `1e-10`, public SCF energy parity, and AES/exchange owner
+  ledger are **post-G1** work (re-ledger earliest cumulative F divergence next).
+
+### Parameter table policy
+
+Maintain our own production EEQBC table under
+`eeqbc2025_gxtb_param.rs` (regenerate from binary helpers with
+`scripts/extract_gxtb_eeqbc_params.py`). Do not treat
+`ref/g-xtb/parameters/.eeq` as binary truth; document it as older-release
+reference only. If that file is updated in-tree later, keep it explicit and
+never silently override `gxtb_2025` production defaults.
+
+
+## 2026-07-13 — Post-G1 earliest F owner ledger (6-mol)
+
+### Decision
+G1 |S| is closed. Do **not** promote exclusive KFOCK or AES as the first residual-scale owner from energy alone.
+
+### Evidence
+- SO2 electronic through EAES (no exchange): ΔE ≈ −0.016 Eh vs binary (near closed).
+- SO2 + exclusive KFOCK: ΔE ≈ −1.41 Eh (worsens) → dual diagnostic only.
+- SF6 through EAES: ΔE ≈ +7.35 Eh (residual-scale **pre-exchange**).
+- Water through EAES: ΔE ≈ +0.80 Eh; KFOCK recovers to ≈ +0.18 Eh.
+
+### First residual-scale owner (named)
+Pre-exchange electronic residual under frozen density + descriptor SCF S
+(H0+ACP / shell-TB E1–E3 / multipole bookkeeping), strongest on SF6;
+exchange remains dual-diagnostic (MFX vs KFOCK) without universal scale.
+
+## 2026-07-13 — Released finite TB3 constructor closed
+
+### Decision
+
+The production finite TB3 matrix follows the released executable, not the
+printed SI Eq. 133 parameter assignment.  Keep the SI equation as theory
+documentation, but use the binary constructor contract in the runtime.
+
+### Exact released kernel
+
+For shell hardnesses `U_i`, `U_j`, define
+`h = 0.5 * (1/U_i + 1/U_j)`.  The finite matrix is
+
+- offsite: `tau = 2.3 R h (1 - 0.5 * 1.3 R h) exp(-1.3 R h)`;
+- onsite: `tau = -0.2093327496 / h^2`.
+
+ARM64 `get_tau_matrix -> get_taumat_0d` proves the three object scalars are
+loaded from `+0x1a0`, `+0x1a8`, and `+0x1b0`; the worker proves their roles as
+offsite exponent, onsite coefficient, and offsite prefactor respectively.
+The accepted-density water matrix and shell potential reproduce to floating
+point noise, and the analytic-gradient central-difference gate remains green.
+
+### Post-fix six-molecule ledger
+
+Frozen-density logs are under `var/gxtb_recovery/post_tb3_ledger/`.  TB3 is a
+small, now-closed contribution (water `+2.2490e-3 Eh`, methane `+7.7681e-5`,
+water cation `+6.2024e-3`, hydroxyl `-4.5370e-5`, SO2 `+3.2312e-3`, SF6
+`+2.6077e-2`).  The residual-scale owner remains pre-exchange; this correction
+does not justify an exchange scale or cached-output repair.
+
+## 2026-07-13 — O6.0e x86 scalar-cache store topology
+
+### Proven stores
+
+The symbol-rich x86 `.A` shell-response worker at `0x1bd2412` has exactly
+three scalar-cache store sites:
+
+| PC | Destination expression | Observed role |
+|---|---|---|
+| `0x1bd3637` | `[rsi + 8*rdi + 8]` | same-shell/terminal accumulation |
+| `0x1bd366c` | `[rax + 8*rsi + 8]` | first destination of an off-diagonal shell pair |
+| `0x1bd3678` | `[r12]` | reciprocal destination of that shell pair |
+
+All three addresses land inside the rank-2 `cache+0x428` data allocation. On
+water, destination offsets `0`, `8`, `16`, and `24` are shells 0–3 in the only
+spin channel. The final worker pass writes
+`[0.030311265454653936, 0.026149043538208089, 0, 0]`; its maximum difference
+from the frozen accepted-cycle cache is `9.58e-16`.
+
+The capture was run with `OMP_NUM_THREADS=1` under qemu/gdb in container
+`gxtb-o6-x86`. Docker inspection reports privileged mode, `CAP_SYS_PTRACE`,
+`seccomp=unconfined`, and `apparmor=unconfined`. The raw transcript is
+`var/gxtb_recovery/o6_exchange_scalar_cache/o6_0e_store_map.gdb.txt`, SHA-256
+`ecd81af024bb2340b922f66103afec8ac754619a7e87ea5642b2560b324e0f47`.
+
+### Still open before formula translation
+
+Static worker setup references cache descriptor fields at `+0x218`, `+0x2f0`,
+`+0x3b0`, `+0x3f0`, `+0x400`, `+0x408`, `+0x418`, `+0x420`, and `+0x428`
+(plus their descriptor dimension/stride words). `+0x218` and `+0x2f0` are the
+known charge and rotational-charge derivative tensors; `+0x3b0` is the dense
+AO output and `+0x428` the scalar output. The remaining read descriptors must
+be assigned semantic owners and shapes before O6.0e closes. No formula or
+coefficient is inferred from the store values alone.
+
+## 2026-07-13 — O7 unrestricted-spin ownership closed
+
+### Decision
+
+The released unrestricted-spin owner is fully pinned at the exact O0
+water-cation and hydroxyl accepted densities. Advance the authoritative queue
+to O8.1. Do not perform more upstream spin coefficient recovery unless a later
+O8/O9 gate identifies a concrete handoff mismatch.
+
+### Binary evidence
+
+- `tblite_spin_mp_get_potential_.A` is at `0x1414db0`; the paired energy owner
+  `tblite_spin_mp_get_energy_.A` is at `0x1413ae0`.
+- The released qsh magnetization channel has the opposite sign from the
+  positive stdout magnetization and integrates to `-1` for both one-unpaired-
+  electron fixtures.
+- Static x86 table reads pin the complete H/O W0 rows, LIDX mapping, and shell
+  scaling values used by both fixtures.
+- Resetting only the spin writer delta before `get_density` causally isolates
+  the alpha/beta AO response; the worst error is
+  `2.7755575615628914e-16`.
+- Rizin and GDB show `add_pot_to_h1_.A` calls `updown_to_magnet_3` at
+  `0x122fd20`. The released dual potential map is therefore
+  `F_alpha = F_charge + F_magnet` and
+  `F_beta = F_charge - F_magnet`. The separately compensated Rust
+  half-channel/eigenvalue staging is reserved for the O9 live-cycle audit.
+
+### Numerical gates
+
+- W0 lookup: exact (`0` maximum error).
+- shell magnetization potential: `2.1684043449710089e-19` maximum error;
+- rebound spin energy: `7.2858385991025898e-16 Eh` maximum error;
+- independent symmetric-density energy/Fock duality:
+  `9.5765062546604440e-12` maximum error;
+- released alpha/beta causal AO response:
+  `2.7755575615628914e-16` maximum error.
+
+The durable scripts and transcripts live under `var/gxtb_recovery/o7_spin/`;
+the checked fixture generator is `scripts/generate_gxtb_spin_boundary.py` and
+the release-facing exact gate is
+`o7_owner_panel_unrestricted_spin_is_exact_and_dual`.
+
+## 2026-07-13 — O8.1 fixed-density runtime inventory closed
+
+The normal fixed-density ledger now validates and exposes eight exactly-one
+owner rows: combined H0/ACP, TB1, TB2, TB3, TB4, AES, released exchange, and
+spin. The combined H0/ACP row follows the actual normal-runtime H0 trace and
+matrix insertion rather than pretending ACP has a second scalar accounting
+route.
+
+Released scalar exchange and dense KFOCK are recorded as two writeback channels
+of the same `GxtbMfxOfxDenseFock` released owner. They must not be promoted to
+two energy producers: `GxtbKfockDenseFock::energy` evaluates the same joint
+Fock surface inserted by `add_fock`. Paper MFX+OFX remains a directly callable
+diagnostic owner with no fallback from the normal route.
+
+The exact O8.1 gate runs one test and mutates the inventory to prove rejection
+of missing rows, duplicate rows/producers, unnamed producers, zero runtime
+weights, and diagnostic fallbacks. O8.2 begins with combined H0/ACP density
+duality; no x86 capture is justified until a specific inventory row fails.
+
+The full component suite also exposed a provenance overwrite rather than a
+numerical implementation defect: SO2 `reference/xtbrestart` no longer matched
+the `4335e189…` hash declared by every SO2 boundary capture. Restoring the
+byte-identical recovery copy with full SHA-256
+`4335e189a22714213be033823d4924d45dfeab0cced45b89e085367c6e9c2bfd`
+returned the strict density gate to zero-tolerance parity; no threshold or
+captured matrix was changed.
+
+## 2026-07-13 — O8.2 all fixed-density owner dualities closed
+
+The inventory-order duality audit is complete. Combined H0/ACP and TB1–TB4
+now expose isolated owner surfaces, and the full component builder delegates to
+those surfaces instead of duplicating their accounting implementations. The
+six-owner gates perturb all 1,557 independent spin-resolved symmetric AO
+density elements. Worst errors are H0/ACP `5.27e-12`, TB1 `1.71e-11`, TB2
+`6.78e-12`, TB3 `1.53e-11`, and TB4 `7.33e-12`. Existing AES and spin gates
+remain below `1.05e-13` and `9.58e-12`.
+
+### Joint released-exchange correction
+
+The first joint scalar+dense exchange gate failed by `4.043606875e-2` on SF6,
+exactly the missing scalar exchange response. The named component and normal
+`DenseFockContribution` route retained the dense KFOCK cache but discarded
+`vsh_exchange`. Applying the already-proven scalar-source AO lowering removed
+that defect.
+
+Open-shell water-cation/OH then retained density-independent errors of
+`7.24e-4`/`6.43e-4`. The cause was the scalar-response source generator:
+it evaluated restricted `0.5*(P_alpha+P_beta)^2`. The recovered worker contract
+requires one scale-1 contraction per explicit spin slice, so normal runtime now
+uses `response(P_alpha,1) + response(P_beta,1)`. Restricted and equal-spin
+fixtures are unchanged; water+, OH, and the complete owner panel close without
+new coefficients. The final joint exchange duality is `9.21e-11`.
+
+The normal exchange route now applies charge/magnetization scalar sources by
+full alpha/beta sum/difference and adds the already spin-resolved dense cache in
+the same source-application call. Binary dense-only O6 assembly remains
+`1.33e-15`; normal joint-exchange recomposition is `8.88e-16` and runtime delta
+`9.99e-16`. Upstream x86 recovery remains stopped. O8.3 is the next gate.
+
+The corrected joint owner changes the live water SCF trajectory from the old
+dense-only heuristic (23 Rust iterations versus 9 released). This is recorded
+as an O9 transition obligation. The former bounded-cycle heuristic is ignored,
+not loosened, until per-cycle O9 fixtures identify the first state-transition
+divergence; fixed-density O8 ownership must not be reverted to recover the old
+iteration count.
+
+## 2026-07-13 — O8.3/O8.4 fixed-density electronic accounting closed
+
+Rizin reconstruction of symbol-rich x86 `next_scf.A` and fixed-density GDB
+replay prove that the released writer order interleaves D4 and repulsion with
+electronic writers. There is no honest contiguous “all electronic, no
+classical” scalar capture. The durable oracle is therefore the sum of exact
+writer deltas for H0/ACP, TB1, TB2, AES, TB3, TB4, exchange, and spin, excluding
+entropy, D4, repulsion, and interactions. Post-spin `0x1224c97` followed by the
+interactions call at `0x1224d21` is retained as adjacency evidence only.
+
+The replay restores the exact O0 density immediately after the binary's own
+`next_density` mutation, verifies the energy-boundary density hash, and records
+a nonzero restoration for every owner. All six complete writer chains
+recompose exactly. The Rust gate executes 48 named component comparisons with
+worst error `2.8421709430404006e-14 Eh`; the six electronic subtotals close at
+worst `2.1316282072803006e-14 Eh`.
+
+Row-level comparison identified the final accounting defect: released TB1 is
+first-order onsite only, while released TB2 is first-order fixed-reference
+offsite plus second-order quadratic response. Rust had the correct combined
+energy/Fock but assigned the offsite term to TB1. The isolated and production
+surfaces now implement the released split; the refreshed all-owner duality
+errors are TB1 `1.7627774240303040e-11` and TB2
+`6.4399041654894518e-12`.
+
+The normal electronic-only and full fixed-density ledgers are now separate
+explicit APIs. The environment selector
+`TB_GXTB_FIXED_DENSITY_INCLUDE_CLASSICAL_DYNAMIC` is deleted and the exact
+route gate rejects any implicit fallback. O8 is closed; O9.1 cycle-record
+freezing is the next authoritative ticket.
+
+## 2026-07-13 — O9.1 x86 cycle boundary mapped; raw six-case capture complete
+
+The O9.1 schema gate was added first and observed RED with exactly one executed
+test. It requires cycles 1–3 and final, symmetric input Fock/overlap/output
+density, orbitals, occupations, `qat`, `qsh`, mixer input/output/residual,
+numeric residuals, exact convergence booleans, provenance hashes, and a
+nonempty classical Fock explicitly sourced as
+`released_input_fock_minus_o8_electronic_fock`.
+
+Rizin/objdump mapping and x86 GDB/QEMU capture establish the released data
+owners. `tblite_scf_diag_mp_get_density_.A` at `0x1218230` receives the solve
+Fock in `rsi` and overlap in `rdx`. The enclosing `next_scf.A` refreshes shell
+charges and atom charges before `0x1224777`; its iterator object owns density
+at `+0xf8`, orbital energies at `+0x1e8`, occupations at `+0x248`, `qat` at
+`+0x2a8`, and `qsh` at `+0x308`. At `check_convergence_ + 0xd1`
+(`0x1227de1`), both numeric residuals and all three Fortran logical outputs are
+fully written and can be captured without inferring predicates from stdout.
+
+Raw provenance traces now cover the exact final-panel geometries from
+`gxtb_molecule_charge_parity.rs`: water, CO2, NaCl, H2S, SO2, and SF6 terminate
+at cycles 9, 8, 9, 7, 8, and 8. Each JSONL has four records per cycle. Older
+O0/O8 water/SO2/SF6 geometries were not reused because their coordinates differ
+from this final panel. The remaining O9.1 owner is the per-cycle frozen
+classical residual `F_released - F_O8-electronic`; using the aggregate solve
+Fock as a mislabeled classical input is forbidden.
+
+## 2026-07-13 — O9.1–O9.5 live electronic solver semantics closed
+
+The durable x86 capture now records eight exact boundaries per cycle across
+water, CO2, NaCl, H2S, SO2, and SF6. Rizin live dispatch proves cycle 1 is
+identity, cycles 2--3 call the simple mixer, and cycle 4 onward calls DIIS.
+Ghidra recovers simple and DIIS constructors/collect/next ownership; the live
+simple factor is `0.2`, DIIS memory is seven, and its constrained Gram system
+uses errors `F_raw(c)-F_mixed(c-1)` with raw Focks as extrapolation vectors.
+DIIS history begins at cycle 3. No Broyden owner remains in this route.
+
+Schema v3 corrects the classical ownership boundary. The frozen field is now
+`released_raw_pre_mixer_fock - O8_electronic_fock`; subtracting O8 from the
+mixed solve Fock is explicitly rejected because that folds a downstream mixer
+delta into “classical.” The production staged mixer reproduces every released
+mixed Fock at worst `6.398e-15`. All-cycle eigensolve, fractional occupation,
+density, qsh, and qat replay reaches worst errors `2.442e-15`, `2.220e-16`,
+`9.462e-11`, `8.449e-11`, and `8.448e-11`, respectively, with exact terminal
+cycles `9/8/9/7/8/8` and convergence flags. O9 is complete. A separate public
+water diagnostic remains 30 cycles versus 9 released and is assigned to O10
+classical production ownership.
+
+## 2026-07-13 — O10 live causal ownership closed without a DIIS fallback
+
+The apparent first live mismatch at cycle 4 was not a different constrained
+Gram matrix, pivot rule, history order, singular-history guard, coefficient
+cap, or reset condition. The frozen trace helper canonicalized the redundant
+AO Fock triangle, while production DIIS consumed the noncanonical storage.
+Canonicalizing once at the raw-Fock boundary before both tracing and mixing
+restores the released DIIS trajectory. No regularization, coefficient cap,
+fallback route, or portability safeguard was introduced.
+
+A later cycle-6 density failure was independently localized to the range-I
+eigensolver dropping an occupied AO. The released g-xTB contract uses the full
+generalized eigensolve, so normal g-xTB now bypasses range-I. The generic SCC
+state-mixer calls are also bypassed: the recovered identity/simple-damping/DIIS
+full-Fock route is the only mixer, and each solved density is the direct source
+for the next raw Fock.
+
+The executable live gate covers water, CO2, NaCl, H2S, SO2, and SF6 at every
+released cycle. It independently checks raw Fock, DIIS solve Fock, eigensolve
+density, and adjacent-cycle handoff, with maxima `1.165e-11`, `1.165e-11`, and
+`9.355e-11`; the handoff threshold is `1e-14`. O10 is therefore closed at
+`FINITE-SCF-PARITY`. O11.1 derivative ownership is the first open gate.

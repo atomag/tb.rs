@@ -180,7 +180,7 @@ fn to_array1(values: DVector<Real>) -> Array1<Real> {
     Array1::from_iter(values.iter().copied())
 }
 
-/// LU factorization following LAPACK `DGETRF`.
+/// LU factorization following checked-in `ref/lapack/SRC/dgetrf.f`.
 ///
 /// Returns the factorized matrix in-place layout and 1-indexed pivot indices.
 pub fn getrf(matrix: &Array2<Real>) -> Result<(Array2<Real>, Vec<usize>)> {
@@ -198,40 +198,169 @@ pub fn getrf(matrix: &Array2<Real>) -> Result<(Array2<Real>, Vec<usize>)> {
     }
 
     let nb = ilaenv::ilaenv(1, "DGETRF", " ", n as i32, n as i32, -1, -1).max(1) as usize;
+    let mut info = 0;
     if nb <= 1 || nb >= n {
-        getrf2_panel(&mut factors, 0, 0, n, n, &mut ipiv)?;
-        return Ok((factors, ipiv));
-    }
+        info = getrf2_recursive(&mut factors, 0, 0, n, n, &mut ipiv);
+    } else {
+        for panel in (0..n).step_by(nb) {
+            let jb = (n - panel).min(nb);
+            let panel_info = getrf2_recursive(
+                &mut factors,
+                panel,
+                panel,
+                n - panel,
+                jb,
+                &mut ipiv[panel..panel + jb],
+            );
+            if info == 0 && panel_info > 0 {
+                info = panel_info + panel;
+            }
 
-    for panel in (0..n).step_by(nb) {
-        let jb = (n - panel).min(nb);
-        getrf2_panel(
-            &mut factors,
-            panel,
-            panel,
-            n - panel,
-            jb,
-            &mut ipiv[panel..panel + jb],
-        )?;
+            for pivot in &mut ipiv[panel..panel + jb] {
+                *pivot += panel;
+            }
 
-        for pivot in &mut ipiv[panel..panel + jb] {
-            *pivot += panel;
-        }
+            dlaswp_columns(&mut factors, 0, panel, panel, panel + jb, &ipiv);
 
-        dlaswp_columns(&mut factors, 0, panel, panel, panel + jb, &ipiv);
-
-        if panel + jb < n {
-            dlaswp_columns(&mut factors, panel + jb, n, panel, panel + jb, &ipiv);
-            dtrsm_left_lower_unit_no_trans(&mut factors, panel, jb, panel + jb, n - panel - jb);
             if panel + jb < n {
-                dgemm_trailing_update(&mut factors, panel, jb, n - panel - jb);
+                dlaswp_columns(&mut factors, panel + jb, n, panel, panel + jb, &ipiv);
+                dtrsm_left_lower_unit_no_trans(
+                    &mut factors,
+                    panel,
+                    panel,
+                    jb,
+                    panel + jb,
+                    n - panel - jb,
+                );
+                dgemm_trailing_update(
+                    &mut factors,
+                    panel,
+                    panel,
+                    jb,
+                    n - panel - jb,
+                    n - panel - jb,
+                );
             }
         }
     }
 
-    Ok((factors, ipiv))
+    if info == 0 {
+        Ok((factors, ipiv))
+    } else {
+        Err(Error::Numerical(
+            "getrf: matrix is singular and cannot be factorized".to_string(),
+        ))
+    }
 }
 
+/// Recursive translation of checked-in `ref/lapack/SRC/dgetrf2.f`.
+///
+/// The return value is LAPACK's nonnegative `INFO`: zero on success or the
+/// 1-based index of the first exactly-zero diagonal. As in the source routine,
+/// a singular block does not stop factorization of the remaining blocks.
+fn getrf2_recursive(
+    factors: &mut Array2<Real>,
+    row_start: usize,
+    col_start: usize,
+    m: usize,
+    n: usize,
+    ipiv: &mut [usize],
+) -> usize {
+    debug_assert!(row_start + m <= factors.nrows());
+    debug_assert!(col_start + n <= factors.ncols());
+    debug_assert!(ipiv.len() >= m.min(n));
+
+    if m == 0 || n == 0 {
+        return 0;
+    }
+
+    if m == 1 {
+        ipiv[0] = 1;
+        return usize::from(factors[[row_start, col_start]] == 0.0);
+    }
+
+    if n == 1 {
+        // IDAMAX returns the first maximum, so equal magnitudes do not replace
+        // the current pivot (`ref/lapack/BLAS/SRC/idamax.f`).
+        let mut pivot = 0;
+        let mut max_abs = factors[[row_start, col_start]].abs();
+        for row in 1..m {
+            let value = factors[[row_start + row, col_start]].abs();
+            if value > max_abs {
+                max_abs = value;
+                pivot = row;
+            }
+        }
+        ipiv[0] = pivot + 1;
+
+        if factors[[row_start + pivot, col_start]] == 0.0 {
+            return 1;
+        }
+
+        if pivot != 0 {
+            factors.swap((row_start, col_start), (row_start + pivot, col_start));
+        }
+
+        let diagonal = factors[[row_start, col_start]];
+        if diagonal.abs() >= dlamch::dlamch_sfmin() {
+            // DSCAL computes each entry as (1/A(1,1))*entry.
+            let scale = 1.0 / diagonal;
+            for row in 1..m {
+                factors[[row_start + row, col_start]] *= scale;
+            }
+        } else {
+            for row in 1..m {
+                factors[[row_start + row, col_start]] /= diagonal;
+            }
+        }
+        return 0;
+    }
+
+    let mn = m.min(n);
+    let n1 = mn / 2;
+    let n2 = n - n1;
+
+    // Factor [ A11; A21 ].
+    let mut info = getrf2_recursive(factors, row_start, col_start, m, n1, &mut ipiv[..n1]);
+
+    // Apply its pivots to [ A12; A22 ], then form A12 and A22 using the
+    // exact checked-in DTRSM('L','L','N','U') and DGEMM('N','N') loop order.
+    dlaswp_scoped_columns(
+        factors,
+        col_start + n1,
+        col_start + n,
+        row_start,
+        0,
+        n1,
+        ipiv,
+    );
+    dtrsm_left_lower_unit_no_trans(factors, row_start, col_start, n1, col_start + n1, n2);
+    dgemm_trailing_update(factors, row_start, col_start, n1, m - n1, n2);
+
+    // Factor A22, retain the first singular index, and lift the second set of
+    // pivots into the coordinate system of this recursive invocation.
+    let trailing_info = getrf2_recursive(
+        factors,
+        row_start + n1,
+        col_start + n1,
+        m - n1,
+        n2,
+        &mut ipiv[n1..mn],
+    );
+    if info == 0 && trailing_info > 0 {
+        info = trailing_info + n1;
+    }
+    for pivot in &mut ipiv[n1..mn] {
+        *pivot += n1;
+    }
+
+    // Apply the A22 pivots to A21.
+    dlaswp_scoped_columns(factors, col_start, col_start + n1, row_start, n1, mn, ipiv);
+
+    info
+}
+
+#[cfg(test)]
 fn getrf2_panel(
     factors: &mut Array2<Real>,
     row_start: usize,
@@ -240,73 +369,22 @@ fn getrf2_panel(
     n: usize,
     ipiv: &mut [usize],
 ) -> Result<()> {
-    let sfmin = dlamch::dlamch_sfmin();
-    let mn = m.min(n);
-
-    for panel_col in 0..mn {
-        let col = col_start + panel_col;
-        let mut pivot = panel_col;
-        let mut max_abs = factors[[row_start + panel_col, col]].abs();
-        for panel_row in (panel_col + 1)..m {
-            let value = factors[[row_start + panel_row, col]].abs();
-            if value > max_abs {
-                max_abs = value;
-                pivot = panel_row;
-            }
-        }
-        ipiv[panel_col] = pivot + 1;
-        if max_abs == 0.0 {
-            return Err(Error::Numerical(
-                "getrf: matrix is singular and cannot be factorized".to_string(),
-            ));
-        }
-
-        if pivot != panel_col {
-            for offset in 0..n {
-                factors.swap(
-                    (row_start + panel_col, col_start + offset),
-                    (row_start + pivot, col_start + offset),
-                );
-            }
-        }
-
-        if panel_col + 1 < m {
-            if factors[[row_start + panel_col, col]].abs() >= sfmin {
-                let scale = 1.0 / factors[[row_start + panel_col, col]];
-                for panel_row in (panel_col + 1)..m {
-                    factors[[row_start + panel_row, col]] *= scale;
-                }
-            } else {
-                let diag = factors[[row_start + panel_col, col]];
-                for panel_row in (panel_col + 1)..m {
-                    factors[[row_start + panel_row, col]] /= diag;
-                }
-            }
-        }
-
-        if panel_col + 1 < mn {
-            for update_col in (panel_col + 1)..n {
-                let y = factors[[row_start + panel_col, col_start + update_col]];
-                if y != 0.0 {
-                    let temp = -y;
-                    for panel_row in (panel_col + 1)..m {
-                        factors[[row_start + panel_row, col_start + update_col]] +=
-                            factors[[row_start + panel_row, col]] * temp;
-                    }
-                }
-            }
-        }
+    if getrf2_recursive(factors, row_start, col_start, m, n, ipiv) == 0 {
+        Ok(())
+    } else {
+        Err(Error::Numerical(
+            "getrf: matrix is singular and cannot be factorized".to_string(),
+        ))
     }
-
-    Ok(())
 }
 
-fn dlaswp_columns(
+fn dlaswp_scoped_columns(
     factors: &mut Array2<Real>,
     col_start: usize,
     col_end: usize,
-    row_start: usize,
-    row_end: usize,
+    row_base: usize,
+    pivot_start: usize,
+    pivot_end: usize,
     ipiv: &[usize],
 ) {
     let n = col_end - col_start;
@@ -314,12 +392,14 @@ fn dlaswp_columns(
         return;
     }
 
+    // Exact INCX=1 branch of checked-in `ref/lapack/SRC/dlaswp.f`.
     let n32 = (n / 32) * 32;
     if n32 != 0 {
         let mut block = 0;
         while block < n32 {
-            for row in row_start..row_end {
-                let pivot = ipiv[row] - 1;
+            for pivot_index in pivot_start..pivot_end {
+                let row = row_base + pivot_index;
+                let pivot = row_base + ipiv[pivot_index] - 1;
                 if pivot != row {
                     for offset in block..block + 32 {
                         factors.swap((row, col_start + offset), (pivot, col_start + offset));
@@ -331,8 +411,9 @@ fn dlaswp_columns(
     }
 
     if n32 != n {
-        for row in row_start..row_end {
-            let pivot = ipiv[row] - 1;
+        for pivot_index in pivot_start..pivot_end {
+            let row = row_base + pivot_index;
+            let pivot = row_base + ipiv[pivot_index] - 1;
             if pivot != row {
                 for offset in n32..n {
                     factors.swap((row, col_start + offset), (pivot, col_start + offset));
@@ -342,9 +423,21 @@ fn dlaswp_columns(
     }
 }
 
+fn dlaswp_columns(
+    factors: &mut Array2<Real>,
+    col_start: usize,
+    col_end: usize,
+    row_start: usize,
+    row_end: usize,
+    ipiv: &[usize],
+) {
+    dlaswp_scoped_columns(factors, col_start, col_end, 0, row_start, row_end, ipiv);
+}
+
 fn dtrsm_left_lower_unit_no_trans(
     factors: &mut Array2<Real>,
-    block_start: usize,
+    row_start: usize,
+    col_start: usize,
     block_len: usize,
     rhs_col_start: usize,
     rhs_cols: usize,
@@ -352,11 +445,11 @@ fn dtrsm_left_lower_unit_no_trans(
     for rhs_col in 0..rhs_cols {
         let col = rhs_col_start + rhs_col;
         for k in 0..block_len {
-            let value = factors[[block_start + k, col]];
+            let value = factors[[row_start + k, col]];
             if value != 0.0 {
                 for i in (k + 1)..block_len {
-                    factors[[block_start + i, col]] -=
-                        value * factors[[block_start + i, block_start + k]];
+                    factors[[row_start + i, col]] -=
+                        value * factors[[row_start + i, col_start + k]];
                 }
             }
         }
@@ -365,18 +458,21 @@ fn dtrsm_left_lower_unit_no_trans(
 
 fn dgemm_trailing_update(
     factors: &mut Array2<Real>,
-    panel_start: usize,
+    row_start: usize,
+    col_start: usize,
     panel_len: usize,
-    trailing_len: usize,
+    trailing_rows: usize,
+    trailing_cols: usize,
 ) {
-    let trailing_start = panel_start + panel_len;
-    for col_offset in 0..trailing_len {
-        let col = trailing_start + col_offset;
+    // Exact DGEMM('N','N', ..., -1, ..., 1, ...) branch from checked-in
+    // `ref/lapack/BLAS/SRC/dgemm.f`: columns, then depth, then rows.
+    for col_offset in 0..trailing_cols {
+        let col = col_start + panel_len + col_offset;
         for k in 0..panel_len {
-            let temp = -factors[[panel_start + k, col]];
-            for row_offset in 0..trailing_len {
-                let row = trailing_start + row_offset;
-                factors[[row, col]] += temp * factors[[row, panel_start + k]];
+            let temp = -factors[[row_start + k, col]];
+            for row_offset in 0..trailing_rows {
+                let row = row_start + panel_len + row_offset;
+                factors[[row, col]] += temp * factors[[row, col_start + k]];
             }
         }
     }
@@ -445,80 +541,109 @@ pub fn getrs(
     let nrhs = rhs.ncols();
     let mut solution = rhs.to_owned();
 
-    match trans.trim().to_ascii_lowercase().as_str() {
+    let trans = trans.trim().to_ascii_lowercase();
+    if !matches!(trans.as_str(), "n" | "t" | "c") {
+        return Err(Error::InvalidInput(
+            "getrs: trans must be 'N', 'T', or 'C'".to_string(),
+        ));
+    }
+    if (0..n).any(|row| matrix[[row, row]] == 0.0) {
+        return Err(Error::Numerical("getrs: singular U factor".to_string()));
+    }
+
+    // Keep the operation order of the checked-in LAPACK reference exactly:
+    // ref/lapack/SRC/dgetrs.f delegates permutation to DLASWP and each
+    // triangular solve to ref/lapack/BLAS/SRC/dtrsm.f.  In particular, the
+    // no-transpose upper solve is a right-to-left sequence of rank-1 updates,
+    // not a row-wise dot-product substitution; that distinction is observable
+    // for the ill-conditioned small systems used by DIIS.
+    let apply_dlaswp = |solution: &mut Array2<Real>, reverse: bool| {
+        let full_columns = (nrhs / 32) * 32;
+        let mut swap_columns = |column_start: usize, column_end: usize| {
+            if reverse {
+                for row in (0..n).rev() {
+                    let pivot_row = pivot[row] - 1;
+                    if pivot_row != row {
+                        for column in column_start..column_end {
+                            solution.swap((row, column), (pivot_row, column));
+                        }
+                    }
+                }
+            } else {
+                for row in 0..n {
+                    let pivot_row = pivot[row] - 1;
+                    if pivot_row != row {
+                        for column in column_start..column_end {
+                            solution.swap((row, column), (pivot_row, column));
+                        }
+                    }
+                }
+            }
+        };
+
+        for column_start in (0..full_columns).step_by(32) {
+            swap_columns(column_start, column_start + 32);
+        }
+        if full_columns != nrhs {
+            swap_columns(full_columns, nrhs);
+        }
+    };
+
+    match trans.as_str() {
         "n" => {
-            for k in 0..n {
-                let piv = pivot[k] - 1;
-                if piv != k {
-                    for col in 0..nrhs {
-                        solution.swap((k, col), (piv, col));
+            apply_dlaswp(&mut solution, false);
+
+            // DTRSM('Left', 'Lower', 'No transpose', 'Unit', ...).
+            for column in 0..nrhs {
+                for k in 0..n {
+                    let value = solution[[k, column]];
+                    if value != 0.0 {
+                        for row in (k + 1)..n {
+                            solution[[row, column]] -= value * matrix[[row, k]];
+                        }
                     }
                 }
             }
 
-            for row in 0..n {
-                for col in 0..nrhs {
-                    let mut value = solution[[row, col]];
+            // DTRSM('Left', 'Upper', 'No transpose', 'Non-unit', ...).
+            for column in 0..nrhs {
+                for k in (0..n).rev() {
+                    if solution[[k, column]] != 0.0 {
+                        solution[[k, column]] /= matrix[[k, k]];
+                        let value = solution[[k, column]];
+                        for row in 0..k {
+                            solution[[row, column]] -= value * matrix[[row, k]];
+                        }
+                    }
+                }
+            }
+        }
+        "t" | "c" => {
+            // DTRSM('Left', 'Upper', 'Transpose', 'Non-unit', ...).
+            for column in 0..nrhs {
+                for row in 0..n {
+                    let mut value = solution[[row, column]];
                     for k in 0..row {
-                        value -= matrix[[row, k]] * solution[[k, col]];
+                        value -= matrix[[k, row]] * solution[[k, column]];
                     }
-                    solution[[row, col]] = value;
+                    solution[[row, column]] = value / matrix[[row, row]];
                 }
             }
 
-            for row in (0..n).rev() {
-                let diag = matrix[[row, row]];
-                if diag == 0.0 {
-                    return Err(Error::Numerical("getrs: singular U factor".to_string()));
-                }
-                for col in 0..nrhs {
-                    let mut value = solution[[row, col]];
+            // DTRSM('Left', 'Lower', 'Transpose', 'Unit', ...).
+            for column in 0..nrhs {
+                for row in (0..n).rev() {
+                    let mut value = solution[[row, column]];
                     for k in (row + 1)..n {
-                        value -= matrix[[row, k]] * solution[[k, col]];
+                        value -= matrix[[k, row]] * solution[[k, column]];
                     }
-                    solution[[row, col]] = value / diag;
-                }
-            }
-        }
-        "t" => {
-            for row in 0..n {
-                let diag = matrix[[row, row]];
-                if diag == 0.0 {
-                    return Err(Error::Numerical("getrs: singular U factor".to_string()));
-                }
-                for col in 0..nrhs {
-                    let mut value = solution[[row, col]];
-                    for k in 0..row {
-                        value -= matrix[[k, row]] * solution[[k, col]];
-                    }
-                    solution[[row, col]] = value / diag;
+                    solution[[row, column]] = value;
                 }
             }
 
-            for row in (0..n).rev() {
-                for col in 0..nrhs {
-                    let mut value = solution[[row, col]];
-                    for k in (row + 1)..n {
-                        value -= matrix[[k, row]] * solution[[k, col]];
-                    }
-                    solution[[row, col]] = value;
-                }
-            }
-
-            for k in (0..n).rev() {
-                let piv = pivot[k] - 1;
-                if piv != k {
-                    for col in 0..nrhs {
-                        solution.swap((k, col), (piv, col));
-                    }
-                }
-            }
+            apply_dlaswp(&mut solution, true);
         }
-        _ => {
-            return Err(Error::InvalidInput(
-                "getrs: trans must be 'N' or 'T'".to_string(),
-            ))
-        }
+        _ => unreachable!(),
     }
 
     Ok(solution)
@@ -1748,10 +1873,56 @@ pub(crate) mod tests {
         assert!((xt[[0, 0]] - 1.0).abs() < 1e-12);
         assert!((xt[[1, 0]] - 2.0).abs() < 1e-12);
 
+        let xc = getrs(&factors, &bt, &Array1::from(pivots.clone()), "C").unwrap();
+        assert_eq!(xc, xt);
+
         let inv = getri(&a, &Array1::from(pivots)).unwrap();
         let identity = a.dot(&inv);
         assert!((identity[[0, 0]] - 1.0).abs() < 1e-9);
         assert!((identity[[1, 1]] - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dgetrf2_completes_factorization_after_exact_zero_pivot() {
+        // `ref/lapack/SRC/dgetrf2.f` records the first zero diagonal in INFO,
+        // but still recursively factors the remaining blocks. The expected
+        // pivots and selected factors below come directly from that checked-in
+        // routine with its checked-in DLASWP/DTRSM/DGEMM dependencies.
+        let mut factors = array![
+            [0.0, 2.0, 1.0, 0.0],
+            [0.0, 4.0, 3.0, 1.0],
+            [0.0, 6.0, 8.0, 2.0],
+            [0.0, 8.0, 2.0, 9.0],
+        ];
+        let mut pivots = vec![1, 2, 3, 4];
+
+        let result = getrf2_panel(&mut factors, 0, 0, 4, 4, &mut pivots);
+
+        assert!(result.is_err());
+        assert_eq!(pivots, vec![1, 4, 3, 4]);
+        assert_eq!(factors[[1, 1]], 8.0);
+        assert_eq!(factors[[2, 1]], 0.75);
+        assert_eq!(factors[[2, 2]], 6.5);
+        assert_eq!(factors[[3, 2]], 4.0 / 13.0);
+        assert_eq!(factors[[3, 3]], -53.0 / 26.0);
+    }
+
+    #[test]
+    fn test_getrs_matches_reference_dtrsm_update_order_for_ill_conditioned_factor() {
+        // Reference DTRSM solves an upper-triangular system by visiting columns
+        // from right to left and immediately updating every preceding row.  For
+        // row zero that evaluates (1e16 - 1.0) - 1e16, which rounds to zero.
+        // A row-wise dot-product substitution reverses those two subtractions
+        // and incorrectly produces -1e16 after the tiny diagonal division.
+        let factors = array![[1.0e-16, 1.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let rhs = array![[1.0e16], [1.0e16], [1.0]];
+        let pivot = Array1::from(vec![1, 2, 3]);
+
+        let solution = getrs(&factors, &rhs, &pivot, "N").unwrap();
+
+        assert_eq!(solution[[0, 0]].to_bits(), 0.0_f64.to_bits());
+        assert_eq!(solution[[1, 0]], 1.0e16);
+        assert_eq!(solution[[2, 0]], 1.0);
     }
 
     #[test]

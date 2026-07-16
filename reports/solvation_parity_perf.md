@@ -1,6 +1,6 @@
 # Solvation Fixture Parity + Performance
 
-- Rust command: `cargo test -p tblite --test solvation_parity test_solvation_fortran_parity_against_checked_in_fixtures -- --nocapture`
+- Rust command: `cargo test -p tb --test solvation_parity test_solvation_fortran_parity_against_checked_in_fixtures -- --nocapture`
 - Fortran generator: `python3 scripts/generate_solvation_parity_fixtures.py --tblite-bin /Users/boyu/code/tb.rs/ref/tblite/build/app/tblite --output-dir /Users/boyu/code/tb.rs/reports/solvation_parity_perf_artifacts/fortran_generated --accuracy 0.001`
 - Cached artifacts: `reports/solvation_parity_perf_artifacts`
 - Repeats per suite command: `1`

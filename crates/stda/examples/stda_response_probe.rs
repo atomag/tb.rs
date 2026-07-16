@@ -2,7 +2,7 @@ use std::env;
 use std::path::Path;
 
 use mctc::io::{read_structure, CoordinateUnit, FileType};
-use tblite::properties::{PropertyResult, TransitionResponseMethod, TransitionResponseRequest};
+use tb::properties::{PropertyResult, TransitionResponseMethod, TransitionResponseRequest};
 
 fn main() {
     let mut args = env::args().skip(1);

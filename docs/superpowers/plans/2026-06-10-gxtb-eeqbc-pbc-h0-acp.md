@@ -13,7 +13,7 @@
 ### Task 1: Periodic EEQBC Test Contract
 
 **Files:**
-- Create: `crates/tblite/tests/eeqbc2025_pbc.rs`
+- Create: `crates/tb/tests/eeqbc2025_pbc.rs`
 - Modify: `docs/gxtb-implementation-tracker.md`
 
 - [x] **Step 1: Write a failing public API test**
@@ -22,15 +22,15 @@ Add a test that constructs a small periodic structure, calls `Eeqbc2025Model::so
 
 - [x] **Step 2: Run the focused test and verify it fails**
 
-Run: `cargo test -p tblite --test eeqbc2025_pbc`
+Run: `cargo test -p tb --test eeqbc2025_pbc`
 
 Expected: failure because `solve_charges_periodic` does not exist yet, or because no periodic assembly exists.
 
 ### Task 2: Multicharge PBC Geometry Helpers
 
 **Files:**
-- Modify: `crates/tblite/src/multicharge/eeqbc2025.rs`
-- Test: `crates/tblite/tests/eeqbc2025_pbc.rs`
+- Modify: `crates/tb/src/multicharge/eeqbc2025.rs`
+- Test: `crates/tb/tests/eeqbc2025_pbc.rs`
 
 - [x] **Step 1: Add tests for lattice-point and Wigner-Seitz behavior**
 
@@ -42,15 +42,15 @@ Translate `ref/mctc-lib/src/mctc/cutoff.f90` and `ref/multicharge/src/multicharg
 
 - [x] **Step 3: Run tests**
 
-Run: `cargo test -p tblite --test eeqbc2025_pbc`
+Run: `cargo test -p tb --test eeqbc2025_pbc`
 
 Expected: helper tests pass; charge API test still fails until assembly is implemented.
 
 ### Task 3: Periodic EEQBC Matrix Assembly
 
 **Files:**
-- Modify: `crates/tblite/src/multicharge/eeqbc2025.rs`
-- Test: `crates/tblite/tests/eeqbc2025_pbc.rs`
+- Modify: `crates/tb/src/multicharge/eeqbc2025.rs`
+- Test: `crates/tb/tests/eeqbc2025_pbc.rs`
 
 - [x] **Step 1: Implement periodic `cmat`, `amat`, and `xvec`**
 
@@ -62,15 +62,15 @@ Generate CN translations from lattice and cutoff, solve the constrained system, 
 
 - [x] **Step 3: Verify parity**
 
-Run: `cargo test -p tblite --test eeqbc2025_pbc`
+Run: `cargo test -p tb --test eeqbc2025_pbc`
 
 Expected: charges match cached multicharge reference within a tight numeric tolerance.
 
 ### Task 4: H0 g-xTB Shape
 
 **Files:**
-- Modify: `crates/tblite/src/xtb/h0.rs`
-- Test: existing H0 unit tests in `crates/tblite/src/xtb/h0.rs`
+- Modify: `crates/tb/src/xtb/h0.rs`
+- Test: existing H0 unit tests in `crates/tb/src/xtb/h0.rs`
 
 - [x] **Step 1: Write a failing constructor-shape test**
 
@@ -82,14 +82,14 @@ Expose only structural plumbing, not synthetic default data.
 
 - [x] **Step 3: Run focused H0 tests**
 
-Run: `cargo test -p tblite xtb::h0`
+Run: `cargo test -p tb xtb::h0`
 
 Expected: new shape test and existing H0 tests pass.
 
 ### Task 5: ACP Investigation and Implementation
 
 **Files:**
-- Modify or create under `crates/tblite/src/xtb/` only after formulas and parameters are identified.
+- Modify or create under `crates/tb/src/xtb/` only after formulas and parameters are identified.
 - Modify: `docs/gxtb-implementation-tracker.md`
 
 - [x] **Step 1: Extract/search g-xTB paper and SI text**

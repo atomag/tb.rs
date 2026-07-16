@@ -59,7 +59,7 @@ def ensure_fortran_binary() -> None:
 def ensure_rust_binary() -> None:
     env = os.environ.copy()
     env["RUSTFLAGS"] = "-Awarnings"
-    run(["cargo", "build", "-q", "-p", "tb", "--release", "--bin", "tb"], env=env)
+    run(["cargo", "build", "-q", "-p", "tb-cli", "--release", "--bin", "tb"], env=env)
     if not RUST_BIN.is_file():
         raise RuntimeError(f"Rust tb binary not found after build: {RUST_BIN}")
 

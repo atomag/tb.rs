@@ -1,6 +1,6 @@
 # Wavefunction Fortran-to-Rust Routine Mapping
 
-Scope: `tblite/src/tblite/wavefunction/{guess,restart,spin,mulliken}.f90` to Rust under `crates/tblite/src/wavefunction/` and `crates/tblite/src/scf/iterator.rs`.
+Scope: `tblite/src/tblite/wavefunction/{guess,restart,spin,mulliken}.f90` to Rust under `crates/tb/src/wavefunction/` and `crates/tb/src/scf/iterator.rs`.
 
 ## guess.f90
 

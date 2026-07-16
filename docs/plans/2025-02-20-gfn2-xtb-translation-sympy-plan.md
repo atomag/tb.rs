@@ -17,8 +17,8 @@
 ### Task 1.1: Fix Array Size Mismatches in kinetic.rs and nuclear.rs
 
 **Files:**
-- `crates/tblite/src/integral/kinetic.rs`
-- `crates/tblite/src/integral/nuclear.rs`
+- `crates/tb/src/integral/kinetic.rs`
+- `crates/tb/src/integral/nuclear.rs`
 
 **Problem:** The LX arrays have size mismatches
 
@@ -42,7 +42,7 @@ print(len(x_elements))  # should match array size
 ### Task 2.1: Complete Overlap Integrals
 
 **Fortran Source:** `tblite/src/tblite/integral/overlap.f90`
-**Rust Target:** `crates/tblite/src/integral/overlap.rs`
+**Rust Target:** `crates/tb/src/integral/overlap.rs`
 
 **Key Functions:**
 - `overlap_cgto` - Main entry point for contracted Gaussian overlap
@@ -89,7 +89,7 @@ print(f"Simplified: {overlap_simplified}")
 ### Task 2.2: Complete Kinetic Energy Integrals
 
 **Fortran Source:** `tblite/src/tblite/integral/overlap.f90` (kinetic part)
-**Rust Target:** `crates/tblite/src/integral/kinetic.rs`
+**Rust Target:** `crates/tb/src/integral/kinetic.rs`
 
 **Key Functions:**
 - `kinetic_cgto` - Kinetic energy matrix element
@@ -137,7 +137,7 @@ print(f"Simplified: {kinetic_simplified}")
 ### Task 2.3: Complete Nuclear Attraction Integrals
 
 **Fortran Source:** `tblite/src/tblite/integral/multipole.f90` (nuclear part)
-**Rust Target:** `crates/tblite/src/integral/nuclear.rs`
+**Rust Target:** `crates/tb/src/integral/nuclear.rs`
 
 **Key Functions:**
 - `nuclear_attraction_cgto` - Nuclear attraction matrix element
@@ -188,7 +188,7 @@ print(f"Nuclear attraction integral (symbolic): {nuclear}")
 
 ### Task 3.1: Complete H0 Hamiltonian Builder
 
-**File:** `crates/tblite/src/xtb/h0.rs`
+**File:** `crates/tb/src/xtb/h0.rs`
 
 **Current State:** Has parameters but missing full H0 construction
 
@@ -224,7 +224,7 @@ pub fn build_h0(
 
 ### Task 3.2: Complete SCF Iterator
 
-**File:** `crates/tblite/src/scf/iterator.rs`
+**File:** `crates/tb/src/scf/iterator.rs`
 
 **Current State:** Has loop structure but missing key components
 

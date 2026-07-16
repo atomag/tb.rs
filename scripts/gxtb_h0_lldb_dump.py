@@ -14,9 +14,11 @@ should only consume curated fixtures after the descriptor meaning is understood.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import shlex
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -42,6 +44,23 @@ DEFAULT_MOLDEN = (
     / "molden.input"
 )
 DEFAULT_OUT = ROOT / "tmp" / "gxtb_h0_dump" / "lldb" / "water_h0_state.json"
+ELEMENT_SYMBOLS_Z1_TO_Z103 = (
+    "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+    "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca",
+    "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
+    "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb", "Sr", "Y", "Zr",
+    "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn",
+    "Sb", "Te", "I", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd",
+    "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb",
+    "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg",
+    "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr", "Ra", "Ac", "Th",
+    "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf", "Es", "Fm",
+    "Md", "No", "Lr",
+)
+ATOMIC_NUMBER_BY_SYMBOL = {
+    symbol.casefold(): atomic_number
+    for atomic_number, symbol in enumerate(ELEMENT_SYMBOLS_Z1_TO_Z103, start=1)
+}
 H0_SYMBOL = "___tblite_xtb_h0_MOD_get_hamiltonian"
 DIAT_TRAFO_SYMBOL = "___tblite_integral_diat_trafo_MOD_diat_trafo"
 OVERLAP_CGTO_SYMBOL = "___tblite_integral_overlap_MOD_overlap_cgto"
@@ -69,9 +88,43 @@ DIAT_SCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_diat_scale"
 HSCALE_SYMBOL = "___tblite_xtb_gxtb_MOD_get_hscale"
 REPULSION_GET_ENERGY_SYMBOL = "___tblite_repulsion_gxtb_MOD_get_energy"
 REPULSION_GET_POTENTIAL_SYMBOL = "___tblite_repulsion_gxtb_MOD_get_potential"
+THIRDORDER_TWOBODY_GET_POTENTIAL_SYMBOL = (
+    "___tblite_coulomb_thirdorder_twobody_MOD_get_potential"
+)
 ACP_GET_ACP_SYMBOL = "___tblite_acp_type_MOD_get_acp"
 MFX_GET_KFOCK_SYMBOL = "___tblite_exchange_fock_MOD_get_kfock"
 MFX_GET_BOCORR_KMATRIX_SYMBOL = "___tblite_exchange_fock_MOD_get_bocorr_kmatrix"
+SCF_GET_DENSITY_SYMBOL = "___tblite_scf_diag_MOD_get_density"
+ADD_POT_TO_H1_SYMBOL = "___tblite_scf_potential_MOD_add_pot_to_h1"
+AES_NEW_MULTIPOLE_SYMBOL = "___tblite_coulomb_multipole_gxtb_MOD_new_gxtb_multipole"
+SCALAR_WRITER_SYMBOLS = {
+    "tb1_firstorder": "___tblite_coulomb_firstorder_MOD_get_potential",
+    "tb2_charge_type": "___tblite_coulomb_charge_type_MOD_get_potential",
+    "aes_multipole": "___tblite_coulomb_multipole_type_MOD_get_potential",
+    "tb3_twobody": "___tblite_coulomb_thirdorder_twobody_MOD_get_potential",
+    "tb3_onsite": "___tblite_coulomb_thirdorder_onsite_MOD_get_potential",
+    "tb4_fourthorder": "___tblite_coulomb_fourthorder_MOD_get_potential",
+    "d4s_rev": "___tblite_disp_d4_MOD_get_potential",
+    "interaction_list": "___tblite_container_list_MOD_get_potential",
+    "spin_polarization": "___tblite_spin_MOD_get_potential",
+    "add_pot_to_h1": ADD_POT_TO_H1_SYMBOL,
+}
+SCALAR_POST_D4_VIRTUAL_CALLS = (
+    {
+        "name": "post_d4_with_overlap",
+        "call_address": 0x10014E9FC,
+        "return_address": 0x10014EA04,
+        "target_register": "x6",
+        "potential_register": "x5",
+    },
+    {
+        "name": "post_d4_plain",
+        "call_address": 0x10014EA3C,
+        "return_address": 0x10014EA40,
+        "target_register": "x5",
+        "potential_register": "x4",
+    },
+)
 MFX_GET_KFOCK_WORKING_AO_FOCK_DELTA_DESCRIPTOR = "cache_ao_fock_0x3b0"
 MFX_GET_KFOCK_CURRENT_SOURCE_CANDIDATE_DESCRIPTOR = "cache_plus_0x140"
 MFX_GET_KFOCK_CURRENT_SOURCE_CANDIDATE_ALIASES = (
@@ -112,6 +165,31 @@ MFX_GET_KFOCK_SOURCE_SETUP_CALLSITES = (
 )
 MFX_GET_KFOCK_STABLE_PREFIX_MAX_ABS = 1.0e6
 MFX_GET_KFOCK_SHELL_SCALE_CLUSTERS = {"cluster1", "cluster2", "cluster3"}
+
+
+def _xyz_atomic_numbers(path: Path) -> list[int]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if len(lines) < 2:
+        raise ValueError(f"XYZ {path} is missing atom-count/comment lines")
+    try:
+        natoms = int(lines[0].strip())
+    except ValueError as err:
+        raise ValueError(f"XYZ {path} has invalid atom count {lines[0]!r}") from err
+    if natoms <= 0 or len(lines) < natoms + 2:
+        raise ValueError(
+            f"XYZ {path} declares {natoms} atoms but has only {max(len(lines) - 2, 0)} rows"
+        )
+    atomic_numbers = []
+    for atom_index, line in enumerate(lines[2 : natoms + 2], start=1):
+        fields = line.split()
+        if len(fields) < 4:
+            raise ValueError(f"XYZ {path} atom row {atom_index} is incomplete: {line!r}")
+        symbol = fields[0].casefold()
+        atomic_number = ATOMIC_NUMBER_BY_SYMBOL.get(symbol)
+        if atomic_number is None:
+            raise ValueError(f"XYZ {path} atom row {atom_index} has unsupported element {fields[0]!r}")
+        atomic_numbers.append(atomic_number)
+    return atomic_numbers
 MFX_GET_KFOCK_ATOM_HADAMARD_CLUSTERS = {"cluster1"}
 MFX_GET_KFOCK_ONSITE_HADAMARD_CLUSTERS = {"cluster1", "cluster2", "cluster3"}
 MFX_GET_KFOCK_ONSITE_HADAMARD_HELPERS = {"onsite_fx", "onsite_ri"}
@@ -245,7 +323,7 @@ def _mfx_get_kfock_callsite_snapshots_with_descriptor_layouts(
 
 
 def probe_symbol_name(probe: str) -> str:
-    if probe == "h0-wrapper":
+    if probe in {"h0-wrapper", "h0-entry-return"}:
         return H0_SYMBOL
     if probe == "diat-scale":
         return DIAT_SCALE_SYMBOL
@@ -255,12 +333,22 @@ def probe_symbol_name(probe: str) -> str:
         return REPULSION_GET_ENERGY_SYMBOL
     if probe == "repulsion-get-potential":
         return REPULSION_GET_POTENTIAL_SYMBOL
+    if probe == "thirdorder-twobody-get-potential":
+        return THIRDORDER_TWOBODY_GET_POTENTIAL_SYMBOL
     if probe == "acp-get-acp":
         return ACP_GET_ACP_SYMBOL
     if probe == "mfx-get-kfock":
         return MFX_GET_KFOCK_SYMBOL
     if probe == "mfx-get-bocorr-kmatrix":
         return MFX_GET_BOCORR_KMATRIX_SYMBOL
+    if probe == "scf-get-density":
+        return SCF_GET_DENSITY_SYMBOL
+    if probe == "add-pot-to-h1-ranks":
+        return ADD_POT_TO_H1_SYMBOL
+    if probe == "scalar-writer-chain":
+        return ADD_POT_TO_H1_SYMBOL
+    if probe == "aes-dip-scale-use":
+        return AES_NEW_MULTIPOLE_SYMBOL
     if probe == "qvszp-get-qeff":
         return QVSZP_GET_QEFF_SYMBOL
     if probe == "qvszp-cgto-update":
@@ -2572,6 +2660,173 @@ def _mfx_get_kfock_working_ao_fock_delta_values(
         return None
 
 
+def minimal_kfock_fixture_from_lldb_capture(
+    capture: dict[str, Any],
+    *,
+    call_index: int,
+    spin_index: int = 0,
+    fixture_name: str | None = None,
+    cache_descriptor_name: str = "cache_plus_0x368",
+) -> dict[str, Any]:
+    """Curate only the density-matched KFOCK AO-cache delta needed by O1."""
+    nao = capture.get("nao")
+    if not isinstance(nao, int) or nao <= 0:
+        raise ValueError(f"mfx get_kfock capture needs a positive integer nao, got {nao!r}")
+    descriptors = capture.get("descriptors")
+    if not isinstance(descriptors, list):
+        raise ValueError("mfx get_kfock capture needs a descriptor list")
+    selected = next(
+        (
+            descriptor
+            for descriptor in descriptors
+            if isinstance(descriptor, dict) and descriptor.get("call_index") == call_index
+        ),
+        None,
+    )
+    if selected is None:
+        raise ValueError(f"mfx get_kfock capture does not contain call_index {call_index}")
+    register_descriptors = selected.get("register_descriptors_entry")
+    if not isinstance(register_descriptors, dict):
+        raise ValueError(f"mfx get_kfock call {call_index} is missing entry descriptors")
+    density_descriptor = register_descriptors.get("x3")
+    overlap_descriptor = register_descriptors.get("x4")
+    if not isinstance(density_descriptor, dict) or not isinstance(overlap_descriptor, dict):
+        raise ValueError(
+            f"mfx get_kfock call {call_index} needs x3 density and x4 overlap descriptors"
+        )
+    cache_return = selected.get("cache_scan_descriptors_return")
+    cache_entry = selected.get("cache_scan_descriptors_entry")
+    if not isinstance(cache_return, dict) or not isinstance(cache_entry, dict):
+        raise ValueError(
+            f"mfx get_kfock call {call_index} needs entry and return cache scans"
+        )
+    return_descriptor = cache_return.get(cache_descriptor_name)
+    entry_descriptor = cache_entry.get(cache_descriptor_name)
+    if not isinstance(return_descriptor, dict) or not isinstance(entry_descriptor, dict):
+        raise ValueError(
+            f"mfx get_kfock call {call_index} is missing {cache_descriptor_name} entry/return"
+        )
+    cache_shape = return_descriptor.get("shape")
+    if not isinstance(cache_shape, list) or not cache_shape:
+        cache_shape = _gfortran_real_descriptor_shape(
+            return_descriptor,
+            label=f"return {cache_descriptor_name}",
+        )
+    if len(cache_shape) != 3 or cache_shape[0] != nao or cache_shape[1] != nao:
+        raise ValueError(
+            f"return {cache_descriptor_name} shape must be [{nao}, {nao}, nspin], got {cache_shape}"
+        )
+    capture_nspin = cache_shape[2]
+    if capture_nspin not in (1, 2):
+        raise ValueError(
+            f"return {cache_descriptor_name} nspin must be 1 or 2, got {capture_nspin}"
+        )
+    if not isinstance(spin_index, int) or not 0 <= spin_index < capture_nspin:
+        raise ValueError(f"spin_index {spin_index!r} is outside captured nspin={capture_nspin}")
+    entry_shape = entry_descriptor.get("shape")
+    if not isinstance(entry_shape, list) or not entry_shape:
+        entry_shape = _gfortran_real_descriptor_shape(
+            entry_descriptor,
+            label=f"entry {cache_descriptor_name}",
+        )
+    if entry_shape != cache_shape:
+        raise ValueError(
+            f"{cache_descriptor_name} entry shape {entry_shape} does not match return {cache_shape}"
+        )
+    density_shape = density_descriptor.get("shape")
+    if not isinstance(density_shape, list) or not density_shape:
+        density_shape = _gfortran_real_descriptor_shape(
+            density_descriptor,
+            label="x3 density",
+        )
+    if density_shape != cache_shape:
+        raise ValueError(
+            f"x3 density shape {density_shape} does not match KFOCK cache shape {cache_shape}"
+        )
+    overlap_shape = overlap_descriptor.get("shape")
+    if not isinstance(overlap_shape, list) or not overlap_shape:
+        overlap_shape = _gfortran_real_descriptor_shape(
+            overlap_descriptor,
+            label="x4 overlap",
+        )
+    if overlap_shape != [nao, nao]:
+        raise ValueError(f"x4 overlap shape must be [{nao}, {nao}], got {overlap_shape}")
+
+    block = nao * nao
+    total = block * capture_nspin
+    return_values_all = _finite_descriptor_prefix(
+        return_descriptor,
+        total,
+        label=f"return {cache_descriptor_name}",
+    )
+    entry_values_all = _finite_descriptor_prefix(
+        entry_descriptor,
+        total,
+        label=f"entry {cache_descriptor_name}",
+    )
+    density_values_all = _finite_descriptor_prefix(
+        density_descriptor,
+        total,
+        label="x3 density",
+    )
+    deltas = selected.get("cache_scan_descriptor_deltas")
+    delta_values_all = (
+        deltas.get(cache_descriptor_name) if isinstance(deltas, dict) else None
+    )
+    if not isinstance(delta_values_all, list) or len(delta_values_all) < total:
+        raise ValueError(
+            f"{cache_descriptor_name} cache-scan delta needs {total} values"
+        )
+    delta_values_all = [
+        float(value)
+        for value in delta_values_all[:total]
+        if isinstance(value, (int, float)) and math.isfinite(float(value))
+    ]
+    if len(delta_values_all) != total:
+        raise ValueError(f"{cache_descriptor_name} cache-scan delta contains non-finite values")
+    for index, (returned, entered, delta) in enumerate(
+        zip(return_values_all, entry_values_all, delta_values_all)
+    ):
+        if abs((returned - entered) - delta) > 1.0e-12:
+            raise ValueError(
+                f"{cache_descriptor_name} delta mismatch at {index}: "
+                f"return-entry={returned - entered}, captured={delta}"
+            )
+    start = spin_index * block
+    stop = start + block
+    return_values = return_values_all[start:stop]
+    entry_values = entry_values_all[start:stop]
+    delta_values = delta_values_all[start:stop]
+    density_values = density_values_all[start:stop]
+    source = capture.get("source") if isinstance(capture.get("source"), dict) else {}
+    return {
+        "schema_version": 1,
+        "name": fixture_name or f"matched get_kfock call {call_index}",
+        "method": "g-xTB",
+        "nao": nao,
+        "source": {
+            "raw_dump": _repo_relative_path_string(source.get("raw_dump")),
+            "probe": source.get("probe"),
+            "call_index": call_index,
+            "spin_index": spin_index,
+            "symbol": source.get("symbol"),
+            "cache_descriptor_name": cache_descriptor_name,
+            "cache_descriptor_offset": return_descriptor.get("offset_hex"),
+            "binary": _repo_relative_path_string(source.get("binary")),
+        },
+        "capture_nspin": capture_nspin,
+        "density": square_matrix_rows(density_values, nao),
+        "overlap": _finite_matrix_rows_from_descriptor(
+            overlap_descriptor,
+            nao,
+            "x4 overlap",
+        ),
+        "ao_fock_cache_entry": square_matrix_rows(entry_values, nao),
+        "ao_fock_cache": square_matrix_rows(return_values, nao),
+        "ao_fock_cache_delta": square_matrix_rows(delta_values, nao),
+    }
+
+
 def mfx_get_kfock_fixture_from_lldb_capture(
     capture: dict[str, Any],
     *,
@@ -3088,6 +3343,17 @@ def parse_lldb_h0_writeback_dump(transcript: str) -> list[dict[str, Any]]:
     return records
 
 
+def parse_lldb_h0_entry_return_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse JSON records emitted by the isolated H0 entry/return probe."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_H0_ENTRY_RETURN "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if line.startswith(prefix):
+            records.append(json.loads(line[len(prefix) :]))
+    return records
+
+
 def parse_lldb_repulsion_energy_dump(transcript: str) -> list[dict[str, Any]]:
     """Parse JSON records emitted by the g-xTB repulsion energy delta probe."""
     records: list[dict[str, Any]] = []
@@ -3112,6 +3378,62 @@ def parse_lldb_repulsion_potential_dump(transcript: str) -> list[dict[str, Any]]
         payload = line[len(prefix) :]
         records.append(json.loads(payload))
     return records
+
+
+def thirdorder_twobody_potential_fixture_from_lldb_capture(
+    capture: dict[str, Any],
+    *,
+    call_index: int,
+    natoms: int,
+    nshells: int,
+    fixture_name: str,
+) -> dict[str, Any]:
+    """Curate one accepted-density two-body third-order potential call."""
+    source = capture.get("source") or {}
+    if source.get("probe") != "thirdorder-twobody-get-potential":
+        raise ValueError("capture is not a thirdorder-twobody-get-potential probe")
+    record = next(
+        (
+            item
+            for item in capture.get("descriptors") or []
+            if item.get("call_index") == call_index
+        ),
+        None,
+    )
+    if record is None:
+        raise ValueError(f"capture has no third-order call {call_index}")
+
+    wfn = record.get("wfn_descriptors_entry") or {}
+    potential = record.get("potential_descriptor_deltas") or {}
+
+    def exact_prefix(values: Any, count: int, label: str) -> list[float]:
+        if not isinstance(values, list) or len(values) < count:
+            raise ValueError(f"{label} needs {count} values")
+        prefix = values[:count]
+        if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in prefix):
+            raise ValueError(f"{label} contains non-finite values")
+        return [float(value) for value in prefix]
+
+    return {
+        "schema_version": 1,
+        "name": fixture_name,
+        "method": "g-xTB",
+        "call_index": call_index,
+        "natoms": natoms,
+        "nshells": nshells,
+        "atomic_charges": exact_prefix(
+            (wfn.get("qat") or {}).get("first_doubles"), natoms, "atomic charges"
+        ),
+        "shell_charges": exact_prefix(
+            (wfn.get("qsh") or {}).get("first_doubles"), nshells, "shell charges"
+        ),
+        "atom_potential_delta": exact_prefix(
+            potential.get("vat"), natoms, "atom potential delta"
+        ),
+        "shell_potential_delta": exact_prefix(
+            potential.get("vsh"), nshells, "shell potential delta"
+        ),
+    }
 
 
 def parse_lldb_acp_get_acp_dump(transcript: str) -> list[dict[str, Any]]:
@@ -3151,6 +3473,1582 @@ def parse_lldb_mfx_get_bocorr_kmatrix_dump(transcript: str) -> list[dict[str, An
         payload = line[len(prefix) :]
         records.append(json.loads(payload))
     return records
+
+
+def parse_lldb_scf_get_density_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse full solve-Fock/overlap records emitted at the SCF diagonalizer."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_SCF_GET_DENSITY "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if not line.startswith(prefix):
+            continue
+        records.append(json.loads(line[len(prefix) :]))
+    return records
+
+
+def parse_lldb_add_pot_to_h1_rank_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse rank-local dynamic H1 deltas emitted at add_vmp_to_h1 call sites."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_ADD_POT_TO_H1_RANK "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if line.startswith(prefix):
+            records.append(json.loads(line[len(prefix) :]))
+    return records
+
+
+def parse_lldb_aes_dip_scale_use_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse hardware-read events for the materialized AES dipole-scale vector."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_AES_DIP_SCALE_USE "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if line.startswith(prefix):
+            records.append(json.loads(line[len(prefix) :]))
+    return records
+
+
+def parse_lldb_scalar_writer_chain_dump(transcript: str) -> list[dict[str, Any]]:
+    """Parse globally ordered scalar-writer and Fock-boundary records."""
+    records: list[dict[str, Any]] = []
+    prefix = "GXTB_SCALAR_WRITER_CHAIN "
+    for raw_line in transcript.splitlines():
+        line = raw_line.strip()
+        if line.startswith(prefix):
+            records.append(json.loads(line[len(prefix) :]))
+    return records
+
+
+def curate_add_pot_to_h1_rank_capture(
+    capture: dict[str, Any],
+    o0_owner: dict[str, Any],
+    *,
+    owner_fixture: str,
+    tolerance: float = 1.0e-12,
+) -> dict[str, Any]:
+    """Bind two dynamic rank calls to one exact O0 owner invocation.
+
+    Call 1 is the accepted-restart-density boundary. Call 2 is retained only
+    to prove density dependence with geometry, restart, and CLI state fixed.
+    """
+    if not owner_fixture or o0_owner.get("owner_fixture") != owner_fixture:
+        raise ValueError("dynamic H1 capture owner name must match the O0 owner fixture")
+    if o0_owner.get("schema_version") != 2:
+        raise ValueError("dynamic H1 capture requires a schema-v2 O0 owner fixture")
+    nao = o0_owner.get("nao")
+    nspin = o0_owner.get("nspin")
+    atomic_numbers = o0_owner.get("atomic_numbers")
+    if not isinstance(nao, int) or nao <= 0 or nspin not in (1, 2):
+        raise ValueError("O0 owner fixture has invalid nao/nspin")
+    if not isinstance(atomic_numbers, list) or not atomic_numbers:
+        raise ValueError("O0 owner fixture has no atomic-number ownership")
+    nat = len(atomic_numbers)
+
+    source = capture.get("source")
+    if not isinstance(source, dict) or source.get("probe") != "add-pot-to-h1-ranks":
+        raise ValueError("dynamic H1 fixture must come from add-pot-to-h1-ranks")
+    invocation_state = {
+        field: source.get(field)
+        for field in (
+            "charge",
+            "unpaired",
+            "charge_flag_explicit",
+            "unpaired_flag_explicit",
+        )
+    }
+    invocation_hash = hashlib.sha256(
+        json.dumps(invocation_state, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    if invocation_hash != o0_owner.get("invocation_state_sha256"):
+        raise ValueError("dynamic H1 invocation state does not match the O0 owner")
+
+    capture_hashes = capture.get("source_hashes_sha256")
+    owner_hashes = o0_owner.get("source_hashes_sha256")
+    if not isinstance(capture_hashes, dict) or not isinstance(owner_hashes, dict):
+        raise ValueError("dynamic H1 and O0 fixtures both require source SHA-256 hashes")
+    for field in ("binary", "xyz", "restart"):
+        digest = capture_hashes.get(field)
+        if not isinstance(digest, str) or len(digest) != 64:
+            raise ValueError(f"dynamic H1 capture has invalid {field} SHA-256")
+        if digest != owner_hashes.get(field):
+            raise ValueError(f"dynamic H1 {field} does not match the O0 owner")
+
+    accepted_density_hash = o0_owner.get("accepted_density_sha256")
+    if not isinstance(accepted_density_hash, str) or len(accepted_density_hash) != 64:
+        raise ValueError("O0 owner has invalid accepted-density SHA-256")
+    raw_records = capture.get("descriptors")
+    if not isinstance(raw_records, list):
+        raise ValueError("dynamic H1 capture has no rank records")
+
+    def finite_values(value: Any, count: int, label: str) -> list[float]:
+        if not isinstance(value, list) or len(value) != count:
+            actual = len(value) if isinstance(value, list) else type(value).__name__
+            raise ValueError(f"{label} needs {count} values, got {actual}")
+        result = []
+        for index, item in enumerate(value):
+            if not isinstance(item, (int, float)) or not math.isfinite(float(item)):
+                raise ValueError(f"{label} value {index} is not finite")
+            result.append(float(item))
+        return result
+
+    curated_ranks = []
+    for rank_name, components, symbol_offset in (
+        ("dipole", 3, 0x410),
+        ("quadrupole", 6, 0x438),
+    ):
+        records = sorted(
+            (
+                record
+                for record in raw_records
+                if isinstance(record, dict) and record.get("rank") == rank_name
+            ),
+            key=lambda record: record.get("call_index", -1),
+        )
+        if [record.get("call_index") for record in records] != [1, 2]:
+            raise ValueError(f"{rank_name} capture must contain exactly calls 1 and 2")
+        curated_calls = []
+        for record in records:
+            call_index = record["call_index"]
+            if record.get("components") != components:
+                raise ValueError(f"{rank_name} call {call_index} component count is wrong")
+            if record.get("symbol_offset") != symbol_offset:
+                raise ValueError(f"{rank_name} call {call_index} symbol offset is wrong")
+            integral = record.get("integral_entry_descriptor")
+            potential = record.get("potential_entry_descriptor")
+            h1_buffer = record.get("h1_entry_buffer")
+            if not all(isinstance(item, dict) for item in (integral, potential, h1_buffer)):
+                raise ValueError(f"{rank_name} call {call_index} is missing buffer metadata")
+            if integral.get("shape") != [components, nao, nao]:
+                raise ValueError(f"{rank_name} call {call_index} integral shape is wrong")
+            if potential.get("shape") != [components, nat, nspin]:
+                raise ValueError(f"{rank_name} call {call_index} potential shape is wrong")
+            if h1_buffer.get("shape") != [nao, nao, nspin]:
+                raise ValueError(f"{rank_name} call {call_index} H1 shape is wrong")
+            if h1_buffer.get("strides") != [1, nao, nao * nao]:
+                raise ValueError(f"{rank_name} call {call_index} H1 strides are wrong")
+            integral_values = finite_values(
+                integral.get("values"), components * nao * nao, f"{rank_name} integral"
+            )
+            potential_values = finite_values(
+                potential.get("values"), components * nat * nspin, f"{rank_name} potential"
+            )
+            h1_entry = finite_values(
+                record.get("h1_entry"), nao * nao * nspin, f"{rank_name} H1 entry"
+            )
+            h1_return = finite_values(
+                record.get("h1_return"), nao * nao * nspin, f"{rank_name} H1 return"
+            )
+            h1_delta = finite_values(
+                record.get("h1_delta"), nao * nao * nspin, f"{rank_name} H1 delta"
+            )
+            reconstruction_error = max(
+                abs((before + delta) - after)
+                for before, delta, after in zip(h1_entry, h1_delta, h1_return)
+            )
+            if reconstruction_error > tolerance:
+                raise ValueError(
+                    f"{rank_name} call {call_index} H1 delta does not reconstruct return"
+                )
+            for spin in range(nspin):
+                start = spin * nao * nao
+                for col in range(nao):
+                    for row in range(col):
+                        upper = h1_delta[start + col * nao + row]
+                        lower = h1_delta[start + row * nao + col]
+                        if abs(upper - lower) > tolerance:
+                            raise ValueError(
+                                f"{rank_name} call {call_index} spin {spin} delta is not symmetric"
+                            )
+            curated_calls.append(
+                {
+                    "call_index": call_index,
+                    "call_address": record.get("call_address"),
+                    "call_address_hex": record.get("call_address_hex"),
+                    "integral": integral_values,
+                    "potential": potential_values,
+                    "h1_entry": h1_entry,
+                    "h1_return": h1_return,
+                    "h1_delta": h1_delta,
+                    "reconstruction_max_abs": reconstruction_error,
+                }
+            )
+
+        potential_change = max(
+            abs(left - right)
+            for left, right in zip(curated_calls[0]["potential"], curated_calls[1]["potential"])
+        )
+        delta_change = max(
+            abs(left - right)
+            for left, right in zip(curated_calls[0]["h1_delta"], curated_calls[1]["h1_delta"])
+        )
+        if potential_change <= 0.0 or delta_change <= 0.0:
+            raise ValueError(f"{rank_name} source and AO delta must change at call 2")
+        curated_ranks.append(
+            {
+                "rank": rank_name,
+                "components": components,
+                "symbol_offset": symbol_offset,
+                "integral_shape": [components, nao, nao],
+                "potential_shape": [components, nat, nspin],
+                "h1_shape": [nao, nao, nspin],
+                "h1_strides": [1, nao, nao * nao],
+                "accepted_density_call_index": 1,
+                "density_variation_call_index": 2,
+                "potential_change_max_abs": potential_change,
+                "ao_delta_change_max_abs": delta_change,
+                "calls": curated_calls,
+            }
+        )
+
+    return {
+        "schema_version": 2,
+        "name": f"{owner_fixture} dynamic g-xTB dipole/quadrupole H1 rank owners",
+        "owner_fixture": owner_fixture,
+        "method": "g-xTB",
+        "nao": nao,
+        "nat": nat,
+        "nspin": nspin,
+        "atomic_numbers": atomic_numbers,
+        "accepted_density_sha256": accepted_density_hash,
+        "invocation_state_sha256": invocation_hash,
+        "source_hashes_sha256": dict(capture_hashes),
+        "source": dict(source),
+        "ranks": curated_ranks,
+    }
+
+
+def curate_scalar_writer_chain_capture(
+    capture: dict[str, Any],
+    o0_owner: dict[str, Any],
+    *,
+    owner_fixture: str,
+    tolerance: float = 1.0e-12,
+) -> dict[str, Any]:
+    """Accept two complete released scalar-writer cycles through Fock entry."""
+    if not owner_fixture or o0_owner.get("owner_fixture") != owner_fixture:
+        raise ValueError("scalar writer owner name must match the O0 owner fixture")
+    if o0_owner.get("schema_version") != 2:
+        raise ValueError("scalar writer capture requires a schema-v2 O0 owner")
+    nspin = o0_owner.get("nspin")
+    atomic_numbers = o0_owner.get("atomic_numbers")
+    if nspin not in (1, 2) or not isinstance(atomic_numbers, list) or not atomic_numbers:
+        raise ValueError("scalar writer O0 owner has invalid spin/atom metadata")
+    nat = len(atomic_numbers)
+    source = capture.get("source")
+    if not isinstance(source, dict) or source.get("probe") != "scalar-writer-chain":
+        raise ValueError("scalar writer fixture must come from scalar-writer-chain")
+    invocation_state = {
+        field: source.get(field)
+        for field in (
+            "charge",
+            "unpaired",
+            "charge_flag_explicit",
+            "unpaired_flag_explicit",
+        )
+    }
+    invocation_hash = hashlib.sha256(
+        json.dumps(invocation_state, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    if invocation_hash != o0_owner.get("invocation_state_sha256"):
+        raise ValueError("scalar writer invocation state does not match O0")
+    capture_hashes = capture.get("source_hashes_sha256")
+    owner_hashes = o0_owner.get("source_hashes_sha256")
+    if not isinstance(capture_hashes, dict) or capture_hashes != owner_hashes:
+        raise ValueError("scalar writer source hashes do not match O0")
+    accepted_density_hash = o0_owner.get("accepted_density_sha256")
+    if not isinstance(accepted_density_hash, str) or len(accepted_density_hash) != 64:
+        raise ValueError("scalar writer O0 owner has invalid density hash")
+
+    records = capture.get("descriptors")
+    if not isinstance(records, list):
+        raise ValueError("scalar writer capture has no records")
+    ordered = sorted(
+        (record for record in records if isinstance(record, dict)),
+        key=lambda record: record.get("sequence_index", -1),
+    )
+    if [record.get("sequence_index") for record in ordered] != list(range(1, 21)):
+        raise ValueError("scalar writer capture must have contiguous sequence indices 1..20")
+    if any(record.get("writer") == "tb3_onsite" for record in ordered):
+        raise ValueError("released scalar chain unexpectedly invoked thirdorder_onsite")
+    writer_order = [
+        "tb1_firstorder",
+        "tb2_charge_type",
+        "aes_multipole",
+        "tb3_twobody",
+        "tb4_fourthorder",
+        "d4s_rev",
+        "post_d4_with_overlap",
+        "post_d4_plain",
+        "spin_polarization",
+    ]
+
+    def finite_vector(value: Any, count: int, label: str) -> list[float]:
+        if not isinstance(value, list) or len(value) != count:
+            raise ValueError(f"{label} must contain exactly {count} values")
+        result = []
+        for index, item in enumerate(value):
+            if not isinstance(item, (int, float)) or not math.isfinite(float(item)):
+                raise ValueError(f"{label} value {index} is not finite")
+            result.append(float(item))
+        return result
+
+    nsh: int | None = None
+    curated_cycles = []
+    for cycle_index in (1, 2):
+        chunk = ordered[(cycle_index - 1) * 10 : cycle_index * 10]
+        if [record.get("writer") for record in chunk[:9]] != writer_order:
+            raise ValueError(
+                f"scalar writer cycle {cycle_index} order is not "
+                "TB1→TB2→AES→TB3→TB4→D4→exchange→repulsion→spin"
+            )
+        boundary = chunk[9]
+        if (
+            boundary.get("kind") != "fock_boundary"
+            or boundary.get("boundary") != "add_pot_to_h1"
+            or boundary.get("boundary_call_index") != cycle_index
+        ):
+            raise ValueError(f"scalar writer cycle {cycle_index} has no immediate Fock boundary")
+        curated_writers = []
+        for writer_name, record in zip(writer_order, chunk[:9]):
+            if record.get("kind") != "writer" or record.get("writer_call_index") != cycle_index:
+                raise ValueError(f"{writer_name} cycle index is inconsistent")
+            expected_virtual_target = {
+                "post_d4_with_overlap": "__tblite_exchange_type_MOD_get_potential_w_overlap",
+                "post_d4_plain": "__tblite_repulsion_gxtb_MOD_get_potential",
+            }.get(writer_name)
+            if expected_virtual_target is not None:
+                actual_target = record.get("virtual_target", {}).get("symbol")
+                if actual_target != expected_virtual_target:
+                    raise ValueError(
+                        f"{writer_name} resolved to {actual_target!r}, expected "
+                        f"{expected_virtual_target!r}"
+                    )
+            entry = record.get("potential_entry_views", {}).get("direct", {}).get("descriptors", {})
+            returned = record.get("potential_return_views", {}).get("direct", {}).get("descriptors", {})
+            deltas = record.get("potential_deltas", {}).get("direct", {})
+            wfn_entry = record.get("wfn_entry", {})
+            vat_shape = entry.get("vat", {}).get("shape")
+            vsh_shape = entry.get("vsh", {}).get("shape")
+            if vat_shape != [nat, nspin]:
+                raise ValueError(f"{writer_name} vat shape is not [{nat}, {nspin}]")
+            if (
+                not isinstance(vsh_shape, list)
+                or len(vsh_shape) != 2
+                or vsh_shape[1] != nspin
+                or not isinstance(vsh_shape[0], int)
+                or vsh_shape[0] <= 0
+            ):
+                raise ValueError(f"{writer_name} vsh shape is invalid")
+            if nsh is None:
+                nsh = vsh_shape[0]
+            if vsh_shape != [nsh, nspin]:
+                raise ValueError(f"{writer_name} vsh shape changed within the chain")
+            for descriptor_name, expected_shape in (
+                ("vat", [nat, nspin]),
+                ("vsh", [nsh, nspin]),
+            ):
+                if returned.get(descriptor_name, {}).get("shape") != expected_shape:
+                    raise ValueError(f"{writer_name} returned {descriptor_name} shape changed")
+            vat_count = nat * nspin
+            vsh_count = nsh * nspin
+            vat_entry = finite_vector(entry["vat"].get("values"), vat_count, f"{writer_name} vat entry")
+            vat_return = finite_vector(returned["vat"].get("values"), vat_count, f"{writer_name} vat return")
+            vat_delta = finite_vector(deltas.get("vat"), vat_count, f"{writer_name} vat delta")
+            vsh_entry = finite_vector(entry["vsh"].get("values"), vsh_count, f"{writer_name} vsh entry")
+            vsh_return = finite_vector(returned["vsh"].get("values"), vsh_count, f"{writer_name} vsh return")
+            vsh_delta = finite_vector(deltas.get("vsh"), vsh_count, f"{writer_name} vsh delta")
+            if wfn_entry.get("qat", {}).get("shape") != [nat, nspin]:
+                raise ValueError(f"{writer_name} qat shape is wrong")
+            if wfn_entry.get("qsh", {}).get("shape") != [nsh, nspin]:
+                raise ValueError(f"{writer_name} qsh shape is wrong")
+            qat = finite_vector(
+                wfn_entry["qat"].get("values"), nat * nspin, f"{writer_name} qat"
+            )
+            qsh = finite_vector(
+                wfn_entry["qsh"].get("values"), nsh * nspin, f"{writer_name} qsh"
+            )
+            reconstruction_error = max(
+                [
+                    abs(before + delta - after)
+                    for before, delta, after in zip(vat_entry, vat_delta, vat_return)
+                ]
+                + [
+                    abs(before + delta - after)
+                    for before, delta, after in zip(vsh_entry, vsh_delta, vsh_return)
+                ]
+            )
+            if reconstruction_error > tolerance:
+                raise ValueError(f"{writer_name} delta does not reconstruct its return")
+            curated_writers.append(
+                {
+                    "writer": writer_name,
+                    "writer_call_index": cycle_index,
+                    "break_address": record.get("break_address"),
+                    "break_address_hex": record.get("break_address_hex"),
+                    "self_argument_address": record.get("self_argument_address"),
+                    "self_argument_address_hex": record.get("self_argument_address_hex"),
+                    "virtual_target": record.get("virtual_target"),
+                    "vat_entry": vat_entry,
+                    "vat_return": vat_return,
+                    "vat_delta": vat_delta,
+                    "vsh_entry": vsh_entry,
+                    "vsh_return": vsh_return,
+                    "vsh_delta": vsh_delta,
+                    "qat": qat,
+                    "qsh": qsh,
+                    "reconstruction_max_abs": reconstruction_error,
+                }
+            )
+
+        boundary_descriptors = (
+            boundary.get("potential_views", {}).get("direct", {}).get("descriptors", {})
+        )
+        if boundary_descriptors.get("vat", {}).get("shape") != [nat, nspin]:
+            raise ValueError(f"scalar writer cycle {cycle_index} boundary vat shape is wrong")
+        if boundary_descriptors.get("vsh", {}).get("shape") != [nsh, nspin]:
+            raise ValueError(f"scalar writer cycle {cycle_index} boundary vsh shape is wrong")
+        boundary_vat = finite_vector(
+            boundary_descriptors["vat"].get("values"),
+            nat * nspin,
+            f"scalar cycle {cycle_index} boundary vat",
+        )
+        boundary_vsh = finite_vector(
+            boundary_descriptors["vsh"].get("values"),
+            nsh * nspin,
+            f"scalar cycle {cycle_index} boundary vsh",
+        )
+        post_last_writer_change = max(
+            *(abs(a - b) for a, b in zip(curated_writers[-1]["vat_return"], boundary_vat)),
+            *(abs(a - b) for a, b in zip(curated_writers[-1]["vsh_return"], boundary_vsh)),
+        )
+        if post_last_writer_change > tolerance:
+            raise ValueError(
+                f"scalar writer cycle {cycle_index} has an unowned pre-Fock write: "
+                f"{post_last_writer_change:.16e}"
+            )
+
+        adjacency_error = 0.0
+        reference_qat = curated_writers[0]["qat"]
+        reference_qsh = curated_writers[0]["qsh"]
+        for writer in curated_writers[1:]:
+            wfn_error = max(
+                *(abs(a - b) for a, b in zip(reference_qat, writer["qat"])),
+                *(abs(a - b) for a, b in zip(reference_qsh, writer["qsh"])),
+            )
+            if wfn_error > tolerance:
+                raise ValueError(f"scalar writer cycle {cycle_index} WFN changed within chain")
+        for left, right in zip(curated_writers, curated_writers[1:]):
+            adjacency_error = max(
+                adjacency_error,
+                *(abs(a - b) for a, b in zip(left["vat_return"], right["vat_entry"])),
+                *(abs(a - b) for a, b in zip(left["vsh_return"], right["vsh_entry"])),
+            )
+        initial_vat = curated_writers[0]["vat_entry"]
+        initial_vsh = curated_writers[0]["vsh_entry"]
+        recomposed_vat = [
+            initial_vat[index]
+            + sum(writer["vat_delta"][index] for writer in curated_writers)
+            for index in range(len(initial_vat))
+        ]
+        recomposed_vsh = [
+            initial_vsh[index]
+            + sum(writer["vsh_delta"][index] for writer in curated_writers)
+            for index in range(len(initial_vsh))
+        ]
+        recomposition_error = max(
+            *(abs(a - b) for a, b in zip(recomposed_vat, curated_writers[-1]["vat_return"])),
+            *(abs(a - b) for a, b in zip(recomposed_vsh, curated_writers[-1]["vsh_return"])),
+        )
+        if adjacency_error > tolerance or recomposition_error > tolerance:
+            raise ValueError(
+                f"scalar writer cycle {cycle_index} fails adjacency/recomposition: "
+                f"{adjacency_error:.3e}/{recomposition_error:.3e}"
+            )
+        curated_cycles.append(
+            {
+                "cycle_index": cycle_index,
+                "accepted_density": cycle_index == 1,
+                "writers": curated_writers,
+                "fock_boundary_sequence_index": boundary["sequence_index"],
+                "adjacency_max_abs": adjacency_error,
+                "recomposition_max_abs": recomposition_error,
+                "final_vat": curated_writers[-1]["vat_return"],
+                "final_vsh": curated_writers[-1]["vsh_return"],
+                "fock_boundary_vat": boundary_vat,
+                "fock_boundary_vsh": boundary_vsh,
+                "post_last_writer_change_max_abs": post_last_writer_change,
+                "qat": reference_qat,
+                "qsh": reference_qsh,
+            }
+        )
+
+    assert nsh is not None
+    return {
+        "schema_version": 2,
+        "name": f"{owner_fixture} released scalar TB writer chain",
+        "owner_fixture": owner_fixture,
+        "method": "g-xTB",
+        "nat": nat,
+        "nsh": nsh,
+        "nspin": nspin,
+        "atomic_numbers": atomic_numbers,
+        "accepted_density_sha256": accepted_density_hash,
+        "invocation_state_sha256": invocation_hash,
+        "source_hashes_sha256": dict(capture_hashes),
+        "source": dict(source),
+        "writer_order": writer_order,
+        "absent_writer_symbols": ["tb3_onsite", "interaction_list", "local_residual"],
+        "cycles": curated_cycles,
+    }
+
+
+def curate_aes_source_capture(
+    capture: dict[str, Any],
+    dynamic_h1: dict[str, Any],
+    o0_owner: dict[str, Any],
+    *,
+    owner_fixture: str,
+    tolerance: float = 1.0e-12,
+) -> dict[str, Any]:
+    """Freeze AES moment sources, potential writes, and dynamic AO rank owners.
+
+    The scalar-chain capture supplies the exact ``setvsdq``-side WFN and
+    potential descriptors. The independently curated dynamic-H1 fixture
+    supplies the two ``add_vmp_to_h1`` AO deltas. Both inputs must bind to the
+    same schema-v2 O0 owner.
+    """
+    scalar = curate_scalar_writer_chain_capture(
+        capture, o0_owner, owner_fixture=owner_fixture, tolerance=tolerance
+    )
+    for field in (
+        "schema_version",
+        "owner_fixture",
+        "accepted_density_sha256",
+        "invocation_state_sha256",
+        "source_hashes_sha256",
+    ):
+        if dynamic_h1.get(field) != scalar.get(field):
+            raise ValueError(f"AES dynamic-H1 {field} does not match scalar/O0 ownership")
+    ranks = dynamic_h1.get("ranks")
+    if not isinstance(ranks, list) or [rank.get("rank") for rank in ranks] != [
+        "dipole",
+        "quadrupole",
+    ]:
+        raise ValueError("AES dynamic-H1 fixture must contain dipole then quadrupole ranks")
+    for rank, components in zip(ranks, (3, 6)):
+        if rank.get("components") != components:
+            raise ValueError(f"AES {rank.get('rank')} component count is wrong")
+        calls = rank.get("calls")
+        if not isinstance(calls, list) or [call.get("call_index") for call in calls] != [1, 2]:
+            raise ValueError(f"AES {rank.get('rank')} must contain calls 1 and 2")
+
+    def vector_sha256(value: Any) -> str | None:
+        if not isinstance(value, list):
+            return None
+        return hashlib.sha256(
+            json.dumps(value, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        ).hexdigest()
+
+    rank_summaries = []
+    for rank in ranks:
+        call_summaries = []
+        for call in rank["calls"]:
+            delta = call.get("h1_delta")
+            finite_delta = (
+                [float(value) for value in delta]
+                if isinstance(delta, list)
+                and all(isinstance(value, (int, float)) and math.isfinite(float(value)) for value in delta)
+                else []
+            )
+            call_summaries.append(
+                {
+                    "call_index": call.get("call_index"),
+                    "accepted_density": call.get("accepted_density"),
+                    "h1_shape": call.get("h1_shape"),
+                    "h1_entry_sha256": vector_sha256(call.get("h1_entry")),
+                    "h1_return_sha256": vector_sha256(call.get("h1_return")),
+                    "h1_delta_sha256": vector_sha256(delta),
+                    "h1_delta_max_abs": max((abs(value) for value in finite_delta), default=0.0),
+                }
+            )
+        rank_summaries.append(
+            {
+                "rank": rank["rank"],
+                "components": rank["components"],
+                "potential_change_max_abs": rank.get("potential_change_max_abs"),
+                "ao_delta_change_max_abs": rank.get("ao_delta_change_max_abs"),
+                "calls": call_summaries,
+            }
+        )
+
+    nat = scalar["nat"]
+    nsh = scalar["nsh"]
+    nspin = scalar["nspin"]
+    records = sorted(
+        (
+            record
+            for record in capture.get("descriptors", [])
+            if isinstance(record, dict) and record.get("writer") == "aes_multipole"
+        ),
+        key=lambda record: record.get("writer_call_index", -1),
+    )
+    if [record.get("writer_call_index") for record in records] != [1, 2]:
+        raise ValueError("AES scalar capture must contain exactly writer calls 1 and 2")
+
+    def finite_vector(value: Any, count: int, label: str) -> list[float]:
+        if not isinstance(value, list) or len(value) != count:
+            raise ValueError(f"{label} must contain exactly {count} values")
+        result = []
+        for index, item in enumerate(value):
+            if not isinstance(item, (int, float)) or not math.isfinite(float(item)):
+                raise ValueError(f"{label} value {index} is not finite")
+            result.append(float(item))
+        return result
+
+    expected_shapes = {
+        "vat": [nat, nspin],
+        "vsh": [nsh, nspin],
+        "vdp": [3, nat, nspin],
+        "vqp": [6, nat, nspin],
+    }
+    expected_counts = {
+        name: math.prod(shape) for name, shape in expected_shapes.items()
+    }
+    curated_cycles = []
+    for cycle_index, record in enumerate(records, 1):
+        wfn = record.get("wfn_entry", {})
+        moment_shapes = {
+            "qat": [nat, nspin],
+            "qsh": [nsh, nspin],
+            "dpat": [3, nat, nspin],
+            "qpat": [6, nat, nspin],
+        }
+        moment_values = {}
+        for name, shape in moment_shapes.items():
+            descriptor = wfn.get(name, {})
+            if descriptor.get("shape") != shape:
+                raise ValueError(f"AES cycle {cycle_index} {name} shape is not {shape}")
+            moment_values[name] = finite_vector(
+                descriptor.get("values"), math.prod(shape), f"AES cycle {cycle_index} {name}"
+            )
+
+        selected_view = None
+        for view_name in ("direct", "indirect"):
+            entry = (
+                record.get("potential_entry_views", {})
+                .get(view_name, {})
+                .get("descriptors", {})
+            )
+            returned = (
+                record.get("potential_return_views", {})
+                .get(view_name, {})
+                .get("descriptors", {})
+            )
+            if all(
+                entry.get(name, {}).get("shape") == shape
+                and returned.get(name, {}).get("shape") == shape
+                for name, shape in expected_shapes.items()
+            ):
+                selected_view = view_name
+                break
+        if selected_view is None:
+            raise ValueError(f"AES cycle {cycle_index} has no complete potential view")
+        entry = record["potential_entry_views"][selected_view]["descriptors"]
+        returned = record["potential_return_views"][selected_view]["descriptors"]
+        deltas = record.get("potential_deltas", {}).get(selected_view, {})
+        cycle = {
+            "cycle_index": cycle_index,
+            "accepted_density": cycle_index == 1,
+            "potential_view": selected_view,
+            "break_address": record.get("break_address"),
+            "break_address_hex": record.get("break_address_hex"),
+        }
+        cycle.update(moment_values)
+        cycle.update({f"{name}_shape": shape for name, shape in moment_shapes.items()})
+        reconstruction_error = 0.0
+        for name in expected_shapes:
+            count = expected_counts[name]
+            before = finite_vector(
+                entry[name].get("values"), count, f"AES cycle {cycle_index} {name} entry"
+            )
+            after = finite_vector(
+                returned[name].get("values"), count, f"AES cycle {cycle_index} {name} return"
+            )
+            delta = finite_vector(
+                deltas.get(name), count, f"AES cycle {cycle_index} {name} delta"
+            )
+            reconstruction_error = max(
+                reconstruction_error,
+                *(abs(left + change - right) for left, change, right in zip(before, delta, after)),
+            )
+            cycle[f"{name}_entry"] = before
+            cycle[f"{name}_return"] = after
+            cycle[f"{name}_delta"] = delta
+        if reconstruction_error > tolerance:
+            raise ValueError(
+                f"AES cycle {cycle_index} potential deltas do not reconstruct returns"
+            )
+        cycle["reconstruction_max_abs"] = reconstruction_error
+        curated_cycles.append(cycle)
+
+    return {
+        "schema_version": 2,
+        "name": f"{owner_fixture} AES source and dynamic-H1 ownership",
+        "owner_fixture": owner_fixture,
+        "method": "g-xTB",
+        "nat": nat,
+        "nsh": nsh,
+        "nao": o0_owner.get("nao"),
+        "nspin": nspin,
+        "atomic_numbers": scalar["atomic_numbers"],
+        "accepted_density_sha256": scalar["accepted_density_sha256"],
+        "invocation_state_sha256": scalar["invocation_state_sha256"],
+        "source_hashes_sha256": scalar["source_hashes_sha256"],
+        "source": scalar["source"],
+        "cycles": curated_cycles,
+        "dynamic_h1_source": dynamic_h1.get("source"),
+        "ranks": rank_summaries,
+    }
+
+
+def _gfortran_real_descriptor_shape(
+    descriptor: dict[str, Any],
+    *,
+    label: str,
+) -> list[int]:
+    """Decode extents from an ARM64 gfortran real-array descriptor.
+
+    The descriptor header is ``base, offset, elem_len, dtype, span`` followed
+    by ``stride, lower, upper`` triplets.  This intentionally does not reuse the
+    older recovery-only layout heuristic, which treated ``span`` as the first
+    dimension word.
+    """
+    header_words = descriptor.get("header_words")
+    if not isinstance(header_words, list) or len(header_words) < 5:
+        raise ValueError(f"{label} is missing a gfortran descriptor header")
+    try:
+        words = [int(word) for word in header_words]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} descriptor header contains a non-integer word") from exc
+
+    element_length = words[2]
+    dtype_word = words[3]
+    rank = (dtype_word >> 32) & 0xFF
+    type_code = (dtype_word >> 40) & 0xFF
+    if element_length != 8 or type_code != 3:
+        raise ValueError(
+            f"{label} must be a real*8 descriptor, got element_length={element_length}, type_code={type_code}"
+        )
+    if rank <= 0 or rank > 4:
+        raise ValueError(f"{label} descriptor rank must be 1..4, got {rank}")
+    needed_words = 5 + 3 * rank
+    if len(words) < needed_words:
+        raise ValueError(
+            f"{label} rank-{rank} descriptor needs {needed_words} header words, got {len(words)}"
+        )
+
+    shape: list[int] = []
+    expected_stride = 1
+    for axis in range(rank):
+        stride, lower, upper = words[5 + 3 * axis : 8 + 3 * axis]
+        extent = upper - lower + 1
+        if extent <= 0:
+            raise ValueError(
+                f"{label} axis {axis} has invalid bounds lower={lower}, upper={upper}"
+            )
+        if stride != expected_stride:
+            raise ValueError(
+                f"{label} must be Fortran-contiguous: axis {axis} stride={stride}, expected={expected_stride}"
+            )
+        shape.append(extent)
+        expected_stride *= extent
+    return shape
+
+
+def _finite_descriptor_prefix(
+    descriptor: dict[str, Any],
+    count: int,
+    *,
+    label: str,
+) -> list[float]:
+    values = descriptor.get("first_doubles")
+    if not isinstance(values, list) or len(values) < count:
+        actual = len(values) if isinstance(values, list) else type(values).__name__
+        raise ValueError(f"{label} needs {count} values, got {actual}")
+    prefix: list[float] = []
+    for index, value in enumerate(values[:count]):
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"{label} value {index} is not finite: {value!r}")
+        prefix.append(float(value))
+    return prefix
+
+
+def _require_symmetric_fortran_spin_blocks(
+    values: list[float],
+    *,
+    nao: int,
+    nspin: int,
+    label: str,
+    tolerance: float = 1.0e-12,
+) -> None:
+    block = nao * nao
+    for ispin in range(nspin):
+        start = ispin * block
+        for col in range(nao):
+            for row in range(col):
+                upper = values[start + col * nao + row]
+                lower = values[start + row * nao + col]
+                if abs(upper - lower) > tolerance:
+                    raise ValueError(
+                        f"{label} spin {ispin} is not symmetric at ({row},{col}): {upper} vs {lower}"
+                    )
+
+
+def scf_solve_fock_fixture_from_lldb_capture(
+    capture: dict[str, Any],
+    *,
+    call_index: int,
+    fixture_name: str | None = None,
+) -> dict[str, Any]:
+    """Curate one validated solve-Fock/overlap call from an LLDB capture."""
+    nao = capture.get("nao")
+    if not isinstance(nao, int) or nao <= 0:
+        raise ValueError(f"SCF solve-Fock capture needs a positive integer nao, got {nao!r}")
+    source = capture.get("source")
+    if not isinstance(source, dict) or source.get("probe") != "scf-get-density":
+        raise ValueError("SCF solve-Fock capture must come from the scf-get-density probe")
+    for field in ("binary", "xyz", "restart"):
+        if not isinstance(source.get(field), str) or not source[field]:
+            raise ValueError(f"SCF solve-Fock capture source is missing {field}")
+    descriptors = capture.get("descriptors")
+    if not isinstance(descriptors, list):
+        raise ValueError("SCF solve-Fock capture needs a descriptor list")
+    selected = next(
+        (
+            record
+            for record in descriptors
+            if isinstance(record, dict) and record.get("call_index") == call_index
+        ),
+        None,
+    )
+    if selected is None:
+        raise ValueError(f"SCF solve-Fock capture does not contain call_index {call_index}")
+
+    solve_descriptor = selected.get("solve_fock_descriptor")
+    overlap_descriptor = selected.get("overlap_descriptor")
+    density_descriptor = selected.get("density_descriptor")
+    if (
+        not isinstance(solve_descriptor, dict)
+        or not isinstance(overlap_descriptor, dict)
+        or not isinstance(density_descriptor, dict)
+    ):
+        raise ValueError(
+            f"SCF solve-Fock call {call_index} needs solve-Fock, overlap, and density descriptors"
+        )
+    solve_shape = _gfortran_real_descriptor_shape(
+        solve_descriptor, label=f"SCF solve-Fock call {call_index} solve Fock"
+    )
+    overlap_shape = _gfortran_real_descriptor_shape(
+        overlap_descriptor, label=f"SCF solve-Fock call {call_index} overlap"
+    )
+    density_shape = _gfortran_real_descriptor_shape(
+        density_descriptor, label=f"SCF solve-Fock call {call_index} density"
+    )
+    if len(solve_shape) != 3 or solve_shape[0] != nao or solve_shape[1] != nao:
+        raise ValueError(
+            f"SCF solve-Fock call {call_index} shape must be [{nao}, {nao}, nspin], got {solve_shape}"
+        )
+    nspin = solve_shape[2]
+    if nspin not in (1, 2):
+        raise ValueError(
+            f"SCF solve-Fock call {call_index} spin extent must be 1 or 2, got {nspin}"
+        )
+    if overlap_shape != [nao, nao]:
+        raise ValueError(
+            f"SCF solve-Fock call {call_index} overlap shape must be [{nao}, {nao}], got {overlap_shape}"
+        )
+    if density_shape != solve_shape:
+        raise ValueError(
+            f"SCF solve-Fock call {call_index} density shape must match solve-Fock shape "
+            f"{solve_shape}, got {density_shape}"
+        )
+
+    solve_values = _finite_descriptor_prefix(
+        solve_descriptor,
+        nao * nao * nspin,
+        label=f"SCF solve-Fock call {call_index} solve Fock",
+    )
+    overlap_values = _finite_descriptor_prefix(
+        overlap_descriptor,
+        nao * nao,
+        label=f"SCF solve-Fock call {call_index} overlap",
+    )
+    density_values = _finite_descriptor_prefix(
+        density_descriptor,
+        nao * nao * nspin,
+        label=f"SCF solve-Fock call {call_index} density",
+    )
+    _require_symmetric_fortran_spin_blocks(
+        solve_values,
+        nao=nao,
+        nspin=nspin,
+        label="solve Fock",
+    )
+    _require_symmetric_fortran_spin_blocks(
+        overlap_values,
+        nao=nao,
+        nspin=1,
+        label="overlap",
+    )
+    _require_symmetric_fortran_spin_blocks(
+        density_values,
+        nao=nao,
+        nspin=nspin,
+        label="density",
+    )
+
+    curated_record = {
+        "call_index": call_index,
+        "solve_fock_shape": solve_shape,
+        "solve_fock": solve_values,
+        "overlap_shape": overlap_shape,
+        "overlap": overlap_values,
+        "density_shape": density_shape,
+        "density": density_values,
+        "solve_fock_descriptor_header_words": solve_descriptor.get("header_words"),
+        "overlap_descriptor_header_words": overlap_descriptor.get("header_words"),
+        "density_descriptor_header_words": density_descriptor.get("header_words"),
+    }
+    source_hashes_sha256 = {}
+    for field in ("binary", "xyz", "restart"):
+        path = Path(source[field])
+        if path.is_file():
+            source_hashes_sha256[field] = hashlib.sha256(path.read_bytes()).hexdigest()
+    xyz_path = Path(source["xyz"])
+    atomic_numbers = (
+        _xyz_atomic_numbers(xyz_path)
+        if xyz_path.is_file() and xyz_path.suffix.casefold() == ".xyz"
+        else None
+    )
+
+    return {
+        "schema_version": 1,
+        "name": fixture_name or f"g-xTB SCF solve Fock call {call_index}",
+        "nao": nao,
+        "nspin": nspin,
+        "atomic_numbers": atomic_numbers,
+        "source": dict(source),
+        "source_hashes_sha256": source_hashes_sha256,
+        "descriptors": [curated_record],
+    }
+
+
+def h0_return_fixture_from_entry_return_capture(
+    capture: dict[str, Any],
+    *,
+    call_index: int,
+    fixture_name: str | None = None,
+) -> dict[str, Any]:
+    """Curate the full H0 return and its static atom-vector input."""
+    nao = capture.get("nao")
+    if not isinstance(nao, int) or nao <= 0:
+        raise ValueError(f"H0 entry/return capture needs positive nao, got {nao!r}")
+    source = capture.get("source")
+    if not isinstance(source, dict) or source.get("probe") != "h0-entry-return":
+        raise ValueError("H0 owner fixture must come from the h0-entry-return probe")
+    records = capture.get("descriptors")
+    if not isinstance(records, list):
+        raise ValueError("H0 entry/return capture needs a descriptor list")
+    selected = next(
+        (
+            record
+            for record in records
+            if isinstance(record, dict) and record.get("call_index") == call_index
+        ),
+        None,
+    )
+    if selected is None:
+        raise ValueError(f"H0 entry/return capture has no call_index {call_index}")
+    entry_descriptor = selected.get("output_descriptor_entry")
+    return_descriptor = selected.get("output_descriptor_return")
+    if not isinstance(entry_descriptor, dict) or not isinstance(return_descriptor, dict):
+        raise ValueError(f"H0 call {call_index} needs entry and return output descriptors")
+    argument_descriptors = selected.get("argument_descriptors_entry")
+    lattr_descriptor = (
+        argument_descriptors.get("x7") if isinstance(argument_descriptors, dict) else None
+    )
+    if not isinstance(lattr_descriptor, dict):
+        raise ValueError(f"H0 call {call_index} needs the x7 atom-vector input descriptor")
+
+    def descriptor_shape(descriptor: dict[str, Any], label: str) -> list[int]:
+        shape = descriptor.get("shape")
+        if isinstance(shape, list) and all(isinstance(value, int) for value in shape):
+            return shape
+        return _gfortran_real_descriptor_shape(descriptor, label=label)
+
+    expected_shape = [nao, nao]
+    entry_shape = descriptor_shape(entry_descriptor, f"H0 call {call_index} entry output")
+    return_shape = descriptor_shape(return_descriptor, f"H0 call {call_index} return output")
+    if entry_shape != expected_shape or return_shape != expected_shape:
+        raise ValueError(
+            f"H0 call {call_index} output shapes must both be {expected_shape}, "
+            f"got entry={entry_shape}, return={return_shape}"
+        )
+    lattr_shape = descriptor_shape(lattr_descriptor, f"H0 call {call_index} x7 atom vector")
+    if len(lattr_shape) != 2 or lattr_shape[0] != 3 or lattr_shape[1] <= 0:
+        raise ValueError(
+            f"H0 call {call_index} x7 atom-vector shape must be [3, nat], got {lattr_shape}"
+        )
+    count = nao * nao
+    entry_values = _finite_descriptor_prefix(
+        entry_descriptor,
+        count,
+        label=f"H0 call {call_index} entry output",
+    )
+    return_values = _finite_descriptor_prefix(
+        return_descriptor,
+        count,
+        label=f"H0 call {call_index} return output",
+    )
+    lattr_values = _finite_descriptor_prefix(
+        lattr_descriptor,
+        3 * lattr_shape[1],
+        label=f"H0 call {call_index} x7 atom vector",
+    )
+    _require_symmetric_fortran_spin_blocks(
+        return_values,
+        nao=nao,
+        nspin=1,
+        label="returned H0 matrix",
+    )
+    output_stack_slot = selected.get("output_stack_slot")
+    if not isinstance(output_stack_slot, int) or output_stack_slot < 0:
+        raise ValueError(f"H0 call {call_index} has invalid output stack slot")
+    delta_values = [post - pre for pre, post in zip(entry_values, return_values)]
+    return {
+        "schema_version": 1,
+        "name": fixture_name or f"H0 return owner call {call_index}",
+        "method": "g-XTB",
+        "nao": nao,
+        "source": {
+            "probe": source.get("probe"),
+            "symbol": source.get("symbol"),
+            "binary": _repo_relative_path_string(source.get("binary")),
+            "call_index": call_index,
+            "output_stack_slot": output_stack_slot,
+            "note": (
+                "get_hamiltonian owns an intent(out)-style returned matrix. The return contains "
+                "SI Eq. 64 H_EHT plus the static local-centered atom-vector contraction supplied "
+                "in x7; entry memory is overwrite provenance and is not subtracted."
+            ),
+        },
+        "binary_lattr_shape": lattr_shape,
+        "binary_lattr": [
+            lattr_values[3 * atom : 3 * atom + 3] for atom in range(lattr_shape[1])
+        ],
+        "entry_matrix": square_matrix_rows(entry_values, nao),
+        "entry_to_return_delta": square_matrix_rows(delta_values, nao),
+        "h0_return": square_matrix_rows(return_values, nao),
+    }
+
+
+def acp_fixture_from_entry_return_capture(
+    capture: dict[str, Any],
+    *,
+    call_index: int,
+    fixture_name: str | None = None,
+) -> dict[str, Any]:
+    """Curate the isolated H_ACP matrix added by one get_acp call."""
+    nao = capture.get("nao")
+    if not isinstance(nao, int) or nao <= 0:
+        raise ValueError(f"ACP entry/return capture needs positive nao, got {nao!r}")
+    source = capture.get("source")
+    if not isinstance(source, dict) or source.get("probe") != "acp-get-acp":
+        raise ValueError("ACP owner fixture must come from the acp-get-acp probe")
+    records = capture.get("descriptors")
+    if not isinstance(records, list):
+        raise ValueError("ACP entry/return capture needs a descriptor list")
+    selected = next(
+        (
+            record
+            for record in records
+            if isinstance(record, dict) and record.get("call_index") == call_index
+        ),
+        None,
+    )
+    if selected is None:
+        raise ValueError(f"ACP entry/return capture has no call_index {call_index}")
+    entry_registers = selected.get("register_descriptors_entry")
+    return_registers = selected.get("saved_register_descriptors_return")
+    saved_deltas = selected.get("saved_register_descriptor_deltas")
+    pre_descriptor = entry_registers.get("x7") if isinstance(entry_registers, dict) else None
+    post_descriptor = return_registers.get("x7") if isinstance(return_registers, dict) else None
+    if not isinstance(pre_descriptor, dict) or not isinstance(post_descriptor, dict):
+        raise ValueError(f"ACP call {call_index} needs saved x7 Hamiltonian descriptors")
+
+    def descriptor_shape(descriptor: dict[str, Any], label: str) -> list[int]:
+        shape = descriptor.get("shape")
+        if isinstance(shape, list) and all(isinstance(value, int) for value in shape):
+            return shape
+        return _gfortran_real_descriptor_shape(descriptor, label=label)
+
+    expected_shape = [nao, nao]
+    pre_shape = descriptor_shape(pre_descriptor, f"ACP call {call_index} x7 entry")
+    post_shape = descriptor_shape(post_descriptor, f"ACP call {call_index} x7 return")
+    if pre_shape != expected_shape or post_shape != expected_shape:
+        raise ValueError(
+            f"ACP call {call_index} x7 shapes must both be {expected_shape}, "
+            f"got pre={pre_shape}, post={post_shape}"
+        )
+    count = nao * nao
+    pre_values = _finite_descriptor_prefix(
+        pre_descriptor,
+        count,
+        label=f"ACP call {call_index} x7 entry",
+    )
+    post_values = _finite_descriptor_prefix(
+        post_descriptor,
+        count,
+        label=f"ACP call {call_index} x7 return",
+    )
+    delta_values = _finite_values_from_sequence(
+        saved_deltas.get("x7") if isinstance(saved_deltas, dict) else None,
+        count,
+        f"ACP call {call_index} saved x7 Hamiltonian delta",
+    )
+    reconstruction_max_abs = max(
+        (
+            abs((post - pre) - delta)
+            for pre, post, delta in zip(pre_values, post_values, delta_values)
+        ),
+        default=0.0,
+    )
+    if reconstruction_max_abs > 1.0e-12:
+        raise ValueError(
+            f"ACP call {call_index} captured delta does not equal post-pre: "
+            f"max_abs={reconstruction_max_abs:.16e}"
+        )
+    _require_symmetric_fortran_spin_blocks(
+        delta_values,
+        nao=nao,
+        nspin=1,
+        label="isolated H_ACP",
+    )
+    output_offset = selected.get("output_offset")
+    if not isinstance(output_offset, int) or output_offset < 0:
+        raise ValueError(f"ACP call {call_index} has invalid output offset")
+    return {
+        "schema_version": 1,
+        "name": fixture_name or f"isolated H_ACP call {call_index}",
+        "method": "g-XTB",
+        "nao": nao,
+        "source": {
+            "probe": source.get("probe"),
+            "symbol": source.get("symbol"),
+            "binary": _repo_relative_path_string(source.get("binary")),
+            "call_index": call_index,
+            "output_offset": hex(output_offset),
+            "hamiltonian_register": "x7",
+            "note": (
+                "x7 is the AO Hamiltonian accumulator; x6+output_offset is the "
+                "weighted auxiliary-overlap workspace and is not H_ACP."
+            ),
+        },
+        "hamiltonian_entry": square_matrix_rows(pre_values, nao),
+        "hamiltonian_return": square_matrix_rows(post_values, nao),
+        "h_acp": square_matrix_rows(delta_values, nao),
+        "delta_reconstruction_max_abs": reconstruction_max_abs,
+    }
+
+
+def _finite_square_matrix_rows(
+    matrix: Any,
+    *,
+    nao: int,
+    label: str,
+) -> tuple[list[list[float]], list[float]]:
+    if not isinstance(matrix, list) or len(matrix) != nao:
+        raise ValueError(f"{label} must have {nao} rows")
+    rows: list[list[float]] = []
+    values: list[float] = []
+    for row_index, row in enumerate(matrix):
+        if not isinstance(row, list) or len(row) != nao:
+            raise ValueError(f"{label} row {row_index} must have {nao} values")
+        finite_row = []
+        for col_index, value in enumerate(row):
+            if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise ValueError(
+                    f"{label} value ({row_index},{col_index}) is not finite: {value!r}"
+                )
+            finite = float(value)
+            finite_row.append(finite)
+            values.append(finite)
+        rows.append(finite_row)
+    return rows, values
+
+
+def match_curated_kfock_fixture_to_solve_fock(
+    kfock_fixture: dict[str, Any],
+    solve_fixture: dict[str, Any],
+    *,
+    owner_fixture: str,
+    spin_index: int,
+    tolerance: float = 1.0e-12,
+) -> dict[str, Any]:
+    """Bind one curated KFOCK call to one accepted-density solve spin channel."""
+    if not owner_fixture:
+        raise ValueError("matched KFOCK fixture needs a nonempty owner fixture name")
+    nao = solve_fixture.get("nao")
+    nspin = solve_fixture.get("nspin")
+    if not isinstance(nao, int) or nao <= 0:
+        raise ValueError(f"solve-Fock fixture needs positive nao, got {nao!r}")
+    if nspin not in (1, 2):
+        raise ValueError(f"solve-Fock fixture needs nspin 1 or 2, got {nspin!r}")
+    if not isinstance(spin_index, int) or not 0 <= spin_index < nspin:
+        raise ValueError(f"spin_index {spin_index!r} is outside nspin={nspin}")
+    if kfock_fixture.get("nao") != nao:
+        raise ValueError(
+            f"KFOCK nao {kfock_fixture.get('nao')!r} does not match solve-Fock nao {nao}"
+        )
+    source = kfock_fixture.get("source")
+    if not isinstance(source, dict) or source.get("probe") != "mfx-get-kfock":
+        raise ValueError("KFOCK fixture must come from the mfx-get-kfock probe")
+    kfock_call_index = source.get("call_index")
+    if not isinstance(kfock_call_index, int) or kfock_call_index <= 0:
+        raise ValueError(f"KFOCK fixture has invalid call index {kfock_call_index!r}")
+    if kfock_fixture.get("capture_nspin", nspin) != nspin:
+        raise ValueError(
+            f"KFOCK captured nspin {kfock_fixture.get('capture_nspin')!r} "
+            f"does not match solve-Fock nspin {nspin}"
+        )
+    if source.get("spin_index", spin_index) != spin_index:
+        raise ValueError(
+            f"KFOCK curated spin {source.get('spin_index')!r} does not match requested {spin_index}"
+        )
+
+    solve_records = solve_fixture.get("descriptors")
+    if not isinstance(solve_records, list) or len(solve_records) != 1:
+        raise ValueError("solve-Fock fixture must contain exactly one curated descriptor")
+    solve_record = solve_records[0]
+    if not isinstance(solve_record, dict):
+        raise ValueError("solve-Fock descriptor must be a JSON object")
+    accepted_call_index = solve_record.get("call_index")
+    if not isinstance(accepted_call_index, int) or accepted_call_index <= 0:
+        raise ValueError(f"solve-Fock fixture has invalid call index {accepted_call_index!r}")
+    expected_shape = [nao, nao, nspin]
+    if solve_record.get("density_shape") != expected_shape:
+        raise ValueError(
+            f"solve-Fock density shape must be {expected_shape}, got {solve_record.get('density_shape')!r}"
+        )
+    solve_density = solve_record.get("density")
+    block = nao * nao
+    if not isinstance(solve_density, list) or len(solve_density) != block * nspin:
+        raise ValueError(
+            f"solve-Fock density must have {block * nspin} values, got "
+            f"{len(solve_density) if isinstance(solve_density, list) else type(solve_density).__name__}"
+        )
+    accepted_density = []
+    start = spin_index * block
+    for value_index, value in enumerate(solve_density[start : start + block]):
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(
+                f"accepted density spin {spin_index} value {value_index} is not finite: {value!r}"
+            )
+        accepted_density.append(float(value))
+    if solve_record.get("solve_fock_shape") != expected_shape:
+        raise ValueError(
+            f"solve-Fock matrix shape must be {expected_shape}, got "
+            f"{solve_record.get('solve_fock_shape')!r}"
+        )
+    solve_fock = solve_record.get("solve_fock")
+    if not isinstance(solve_fock, list) or len(solve_fock) != block * nspin:
+        raise ValueError(
+            f"solve-Fock matrix must have {block * nspin} values, got "
+            f"{len(solve_fock) if isinstance(solve_fock, list) else type(solve_fock).__name__}"
+        )
+    final_solve_fock = []
+    for value_index, value in enumerate(solve_fock[start : start + block]):
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(
+                f"final solve Fock spin {spin_index} value {value_index} is not finite: {value!r}"
+            )
+        final_solve_fock.append(float(value))
+
+    density_rows, kfock_density = _finite_square_matrix_rows(
+        kfock_fixture.get("density"),
+        nao=nao,
+        label="KFOCK density",
+    )
+    overlap_rows, _ = _finite_square_matrix_rows(
+        kfock_fixture.get("overlap"),
+        nao=nao,
+        label="KFOCK overlap",
+    )
+    delta_rows, delta_values = _finite_square_matrix_rows(
+        kfock_fixture.get("ao_fock_cache_delta"),
+        nao=nao,
+        label="KFOCK AO-Fock delta",
+    )
+    density_match_max_abs = max(
+        (abs(actual - expected) for actual, expected in zip(kfock_density, accepted_density)),
+        default=0.0,
+    )
+    if density_match_max_abs > tolerance:
+        raise ValueError(
+            "KFOCK density does not match accepted solve density: "
+            f"max_abs={density_match_max_abs:.16e}, tolerance={tolerance:.16e}"
+        )
+    for label, rows in (("overlap", overlap_rows), ("KFOCK AO-Fock delta", delta_rows)):
+        for row in range(nao):
+            for col in range(row):
+                if abs(rows[row][col] - rows[col][row]) > tolerance:
+                    raise ValueError(
+                        f"{label} is not symmetric at ({row},{col}): "
+                        f"{rows[row][col]} vs {rows[col][row]}"
+                    )
+
+    pre_exchange_values = [
+        final - delta for final, delta in zip(final_solve_fock, delta_values)
+    ]
+    subtraction_reconstruction_max_abs = max(
+        (
+            abs((pre_exchange + delta) - final)
+            for pre_exchange, delta, final in zip(
+                pre_exchange_values,
+                delta_values,
+                final_solve_fock,
+            )
+        ),
+        default=0.0,
+    )
+    if subtraction_reconstruction_max_abs > tolerance:
+        raise ValueError(
+            "pre-exchange subtraction does not reconstruct final solve Fock: "
+            f"max_abs={subtraction_reconstruction_max_abs:.16e}"
+        )
+    final_solve_fock_rows = square_matrix_rows(final_solve_fock, nao)
+    pre_exchange_rows = square_matrix_rows(pre_exchange_values, nao)
+    for label, rows in (
+        ("final solve Fock", final_solve_fock_rows),
+        ("pre-exchange Fock", pre_exchange_rows),
+    ):
+        for row in range(nao):
+            for col in range(row):
+                if abs(rows[row][col] - rows[col][row]) > tolerance:
+                    raise ValueError(
+                        f"{label} is not symmetric at ({row},{col}): "
+                        f"{rows[row][col]} vs {rows[col][row]}"
+                    )
+
+    source_hashes = solve_fixture.get("source_hashes_sha256")
+    if not isinstance(source_hashes, dict):
+        raise ValueError("solve-Fock fixture is missing source_hashes_sha256")
+    for field in ("binary", "xyz", "restart"):
+        digest = source_hashes.get(field)
+        if not isinstance(digest, str) or len(digest) != 64:
+            raise ValueError(f"solve-Fock fixture has invalid {field} SHA-256")
+    solve_source = solve_fixture.get("source")
+    if not isinstance(solve_source, dict):
+        raise ValueError("solve-Fock fixture is missing source provenance")
+    invocation_state = {
+        field: solve_source.get(field)
+        for field in (
+            "charge",
+            "unpaired",
+            "charge_flag_explicit",
+            "unpaired_flag_explicit",
+        )
+    }
+    invocation_state_sha256 = hashlib.sha256(
+        json.dumps(invocation_state, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    accepted_density_sha256 = hashlib.sha256(
+        struct.pack(f"<{len(accepted_density)}d", *accepted_density)
+    ).hexdigest()
+
+    matched = dict(kfock_fixture)
+    matched.update(
+        {
+            "schema_version": 2,
+            "owner_fixture": owner_fixture,
+            "nspin": nspin,
+            "spin_index": spin_index,
+            "accepted_scf_call_index": accepted_call_index,
+            "matched_kfock_call_index": kfock_call_index,
+            "accepted_density_sha256": accepted_density_sha256,
+            "invocation_state_sha256": invocation_state_sha256,
+            "source_hashes_sha256": dict(source_hashes),
+            "density_match_max_abs": density_match_max_abs,
+            "density": density_rows,
+            "overlap": overlap_rows,
+            "kfock_delta": delta_rows,
+            "final_solve_fock": final_solve_fock_rows,
+            "pre_exchange_fock": pre_exchange_rows,
+            "subtraction_reconstruction_max_abs": subtraction_reconstruction_max_abs,
+        }
+    )
+    return matched
+
+
+def match_one_electron_fixtures_to_solve_fock(
+    h0_fixture: dict[str, Any],
+    acp_fixture: dict[str, Any],
+    solve_fixture: dict[str, Any],
+    *,
+    owner_fixture: str,
+    tolerance: float = 1.0e-12,
+) -> dict[str, Any]:
+    """Bind the full H0 return and isolated H_ACP to one O0 invocation."""
+    if not owner_fixture:
+        raise ValueError("matched one-electron fixture needs a nonempty owner name")
+    nao = solve_fixture.get("nao")
+    nspin = solve_fixture.get("nspin")
+    if not isinstance(nao, int) or nao <= 0:
+        raise ValueError(f"solve-Fock fixture needs positive nao, got {nao!r}")
+    if nspin not in (1, 2):
+        raise ValueError(f"solve-Fock fixture needs nspin 1 or 2, got {nspin!r}")
+    if h0_fixture.get("nao") != nao or acp_fixture.get("nao") != nao:
+        raise ValueError(
+            f"one-electron nao must match solve-Fock nao={nao}; "
+            f"H0={h0_fixture.get('nao')!r}, ACP={acp_fixture.get('nao')!r}"
+        )
+    h0_source = h0_fixture.get("source")
+    if not isinstance(h0_source, dict) or h0_source.get("symbol") != H0_SYMBOL:
+        raise ValueError("H0 fixture must come from tblite_xtb_h0::get_hamiltonian")
+    acp_source = acp_fixture.get("source")
+    if not isinstance(acp_source, dict) or acp_source.get("probe") != "acp-get-acp":
+        raise ValueError("ACP fixture must come from the acp-get-acp probe")
+    h0_return, _ = _finite_square_matrix_rows(
+        h0_fixture.get("h0_return"),
+        nao=nao,
+        label="H0 return",
+    )
+    h_acp, _ = _finite_square_matrix_rows(
+        acp_fixture.get("h_acp"),
+        nao=nao,
+        label="H_ACP",
+    )
+    atomic_numbers = solve_fixture.get("atomic_numbers")
+    if not isinstance(atomic_numbers, list) or not atomic_numbers:
+        raise ValueError("solve-Fock fixture needs a nonempty atomic-number list")
+    binary_lattr = h0_fixture.get("binary_lattr")
+    if not isinstance(binary_lattr, list) or len(binary_lattr) != len(atomic_numbers):
+        raise ValueError(
+            "H0 binary_lattr atom count must match solve-Fock atomic-number count"
+        )
+    normalized_lattr = []
+    for atom, row in enumerate(binary_lattr):
+        if not isinstance(row, list) or len(row) != 3:
+            raise ValueError(f"H0 binary_lattr atom {atom} must have three components")
+        normalized_row = []
+        for component, value in enumerate(row):
+            if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise ValueError(
+                    f"H0 binary_lattr atom {atom} component {component} is not finite"
+                )
+            normalized_row.append(float(value))
+        normalized_lattr.append(normalized_row)
+    for label, rows in (("H0 return", h0_return), ("H_ACP", h_acp)):
+        for row in range(nao):
+            for col in range(row):
+                if abs(rows[row][col] - rows[col][row]) > tolerance:
+                    raise ValueError(
+                        f"{label} is not symmetric at ({row},{col}): "
+                        f"{rows[row][col]} vs {rows[col][row]}"
+                    )
+    h0_return_plus_acp = [
+        [h0_return[row][col] + h_acp[row][col] for col in range(nao)]
+        for row in range(nao)
+    ]
+
+    solve_records = solve_fixture.get("descriptors")
+    if not isinstance(solve_records, list) or len(solve_records) != 1:
+        raise ValueError("solve-Fock fixture must contain exactly one curated descriptor")
+    solve_record = solve_records[0]
+    if not isinstance(solve_record, dict) or solve_record.get("call_index") != 1:
+        raise ValueError("one-electron owner must bind accepted-density solve call 1")
+    density = solve_record.get("density")
+    expected_density_values = nao * nao * nspin
+    if not isinstance(density, list) or len(density) != expected_density_values:
+        raise ValueError(
+            f"accepted density must have {expected_density_values} values"
+        )
+    density_values = []
+    for index, value in enumerate(density):
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"accepted density value {index} is not finite: {value!r}")
+        density_values.append(float(value))
+    accepted_density_sha256 = hashlib.sha256(
+        struct.pack(f"<{len(density_values)}d", *density_values)
+    ).hexdigest()
+
+    source_hashes = solve_fixture.get("source_hashes_sha256")
+    if not isinstance(source_hashes, dict):
+        raise ValueError("solve-Fock fixture is missing source hashes")
+    for field in ("binary", "xyz", "restart"):
+        digest = source_hashes.get(field)
+        if not isinstance(digest, str) or len(digest) != 64:
+            raise ValueError(f"solve-Fock fixture has invalid {field} SHA-256")
+    solve_source = solve_fixture.get("source")
+    if not isinstance(solve_source, dict):
+        raise ValueError("solve-Fock fixture is missing invocation source")
+    invocation_state = {
+        field: solve_source.get(field)
+        for field in (
+            "charge",
+            "unpaired",
+            "charge_flag_explicit",
+            "unpaired_flag_explicit",
+        )
+    }
+    invocation_state_sha256 = hashlib.sha256(
+        json.dumps(invocation_state, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+    return {
+        "schema_version": 2,
+        "owner_fixture": owner_fixture,
+        "method": "g-xTB",
+        "nao": nao,
+        "nspin": nspin,
+        "atomic_numbers": atomic_numbers,
+        "accepted_scf_call_index": 1,
+        "accepted_density_sha256": accepted_density_sha256,
+        "invocation_state_sha256": invocation_state_sha256,
+        "source_hashes_sha256": dict(source_hashes),
+        "h0_source": dict(h0_source),
+        "acp_source": dict(acp_source),
+        "binary_lattr": normalized_lattr,
+        "h0_return": h0_return,
+        "h_acp": h_acp,
+        "h0_return_plus_acp": h0_return_plus_acp,
+    }
+
+
+def compose_one_electron_fixture_files(
+    *,
+    h0_path: Path,
+    acp_path: Path,
+    solve_fock_path: Path,
+    owner_fixture: str,
+    out_path: Path,
+) -> dict[str, Any]:
+    """Load, provenance-bind, and write one isolated one-electron owner fixture."""
+    for path, label in (
+        (h0_path, "isolated H_EHT fixture"),
+        (acp_path, "isolated H_ACP fixture"),
+        (solve_fock_path, "accepted-density solve-Fock fixture"),
+    ):
+        _require_path(path, label)
+    matched = match_one_electron_fixtures_to_solve_fock(
+        json.loads(h0_path.read_text(encoding="utf-8")),
+        json.loads(acp_path.read_text(encoding="utf-8")),
+        json.loads(solve_fock_path.read_text(encoding="utf-8")),
+        owner_fixture=owner_fixture,
+    )
+    _write_json(out_path, matched)
+    return matched
 
 
 def _signed_i32(value: int) -> int:
@@ -3449,6 +5347,275 @@ def build_lldb_commands(
     return commands
 
 
+def build_lldb_h0_entry_return_commands(
+    *,
+    symbol_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    nao: int,
+    descriptor_words: int,
+    capture_limit: int,
+    output_stack_slot: int,
+    charge: int | None = None,
+    unpaired: int | None = None,
+    watch_linear_indices: list[int] | None = None,
+) -> list[str]:
+    """Capture the exact H0 output descriptor at subroutine entry and return."""
+    if nao <= 0:
+        raise ValueError(f"H0 entry/return nao must be positive, got {nao}")
+    if output_stack_slot < 0:
+        raise ValueError(f"H0 output stack slot must be nonnegative, got {output_stack_slot}")
+    watch_linear_indices = list(watch_linear_indices or [])
+    if len(watch_linear_indices) > 4:
+        raise ValueError("H0 output writer tracing supports at most four hardware watchpoints")
+    if len(set(watch_linear_indices)) != len(watch_linear_indices):
+        raise ValueError("H0 output writer watch indices must be unique")
+    if any(index < 0 or index >= nao * nao for index in watch_linear_indices):
+        raise ValueError(
+            f"H0 output writer watch indices must be in [0, {nao * nao})"
+        )
+    state_flags = []
+    if charge is not None:
+        state_flags.extend(("--chrg", str(charge)))
+    if unpaired is not None:
+        state_flags.extend(("--uhf", str(unpaired)))
+    state_suffix = " " + " ".join(state_flags) if state_flags else ""
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+h0_symbol_address = {hex(symbol_address)}
+descriptor_words = {max(descriptor_words, 14)}
+nao = {nao}
+value_count = {nao * nao}
+capture_limit = {capture_limit}
+output_stack_slot = {output_stack_slot}
+watch_linear_indices = {watch_linear_indices!r}
+gxtb_h0_entry_return_counter = 0
+gxtb_h0_entry_return_context = None
+gxtb_h0_output_watchpoints = []
+gxtb_h0_output_watch_values = {{}}
+gxtb_h0_output_watch_context = {{}}
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0:
+        return None
+    error = lldb.SBError()
+    data = process.ReadMemory(address, size, error)
+    if not error.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_u64(address):
+    data = gxtb_read_memory(address, 8)
+    return struct.unpack_from("<Q", data, 0)[0] if data is not None else 0
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, index * 8)[0] for index in range(count)]
+
+def gxtb_read_doubles(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    values = []
+    for index in range(count):
+        value = struct.unpack_from("<d", data, index * 8)[0]
+        values.append(value if math.isfinite(value) else None)
+    return values
+
+def gxtb_register_u64(frame, name):
+    register = frame.FindRegister(name)
+    return register.GetValueAsUnsigned() if register.IsValid() else 0
+
+def gxtb_resolve_pc(frame):
+    pc = gxtb_register_u64(frame, "pc")
+    resolved = {{"pc": pc, "pc_hex": hex(pc)}}
+    address = target.ResolveLoadAddress(pc)
+    symbol = address.GetSymbol()
+    if symbol and symbol.IsValid():
+        start = symbol.GetStartAddress().GetLoadAddress(target)
+        resolved.update({{
+            "symbol": symbol.GetName(),
+            "symbol_start": start,
+            "symbol_start_hex": hex(start),
+            "symbol_offset": pc - start,
+            "symbol_offset_hex": hex(pc - start),
+        }})
+    return resolved
+
+def gxtb_descriptor_shape(words):
+    if len(words) < 5:
+        return []
+    rank = (words[3] >> 32) & 0xff
+    if rank <= 0 or rank > 4 or len(words) < 5 + 3 * rank:
+        return []
+    shape = []
+    expected_stride = 1
+    for axis in range(rank):
+        stride, lower, upper = words[5 + 3 * axis:8 + 3 * axis]
+        extent = upper - lower + 1
+        if extent <= 0 or stride != expected_stride:
+            return []
+        shape.append(extent)
+        expected_stride *= extent
+    return shape
+
+def gxtb_descriptor_record(descriptor_address):
+    words = gxtb_read_words(descriptor_address, descriptor_words)
+    base = words[0] if words else 0
+    shape = gxtb_descriptor_shape(words)
+    exact_count = math.prod(shape) if shape else 0
+    values = (
+        gxtb_read_doubles(base, exact_count)
+        if base and 0 < exact_count <= 6 * value_count
+        else []
+    )
+    return {{
+        "descriptor_address": descriptor_address,
+        "descriptor_address_hex": hex(descriptor_address),
+        "header_words": words,
+        "header_words_hex": [hex(word) for word in words],
+        "base_address": base,
+        "base_address_hex": hex(base) if base else None,
+        "shape": shape,
+        "value_count": exact_count,
+        "first_doubles": values,
+    }}
+
+def gxtb_h0_entry():
+    global gxtb_h0_entry_return_counter
+    global gxtb_h0_entry_return_context
+    global gxtb_h0_output_watchpoints
+    global gxtb_h0_output_watch_values
+    global gxtb_h0_output_watch_context
+    if gxtb_h0_entry_return_counter >= capture_limit:
+        gxtb_h0_entry_return_context = None
+        return
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    gxtb_h0_entry_return_counter += 1
+    stack_pointer = gxtb_register_u64(frame, "sp")
+    output_descriptor_address = gxtb_read_u64(stack_pointer + output_stack_slot * 8)
+    return_address = gxtb_register_u64(frame, "lr")
+    argument_descriptors_entry = {{
+        "x6": gxtb_descriptor_record(gxtb_register_u64(frame, "x6")),
+        "x7": gxtb_descriptor_record(gxtb_register_u64(frame, "x7")),
+        **{{
+            f"stack{{slot}}": gxtb_descriptor_record(
+                gxtb_read_u64(stack_pointer + slot * 8)
+            )
+            for slot in range(output_stack_slot + 1)
+        }},
+    }}
+    gxtb_h0_entry_return_context = {{
+        "call_index": gxtb_h0_entry_return_counter,
+        "break_address": h0_symbol_address,
+        "break_address_hex": hex(h0_symbol_address),
+        "return_address": return_address,
+        "return_address_hex": hex(return_address),
+        "output_stack_slot": output_stack_slot,
+        "output_descriptor_address": output_descriptor_address,
+        "argument_descriptors_entry": argument_descriptors_entry,
+        "output_descriptor_entry": gxtb_descriptor_record(output_descriptor_address),
+    }}
+    output_descriptor = gxtb_h0_entry_return_context["output_descriptor_entry"]
+    output_base = output_descriptor.get("base_address") or 0
+    gxtb_h0_output_watchpoints = []
+    gxtb_h0_output_watch_values = {{}}
+    gxtb_h0_output_watch_context = {{}}
+    for linear_index in watch_linear_indices:
+        address = output_base + 8 * linear_index
+        error = lldb.SBError()
+        watchpoint = target.WatchAddress(address, 8, False, True, error)
+        if not error.Success() or not watchpoint.IsValid():
+            print("GXTB_H0_OUTPUT_WATCH_ERROR " + json.dumps({{
+                "linear_index": linear_index,
+                "address": address,
+                "address_hex": hex(address),
+                "error": error.GetCString(),
+            }}, sort_keys=True))
+            continue
+        gxtb_h0_output_watch_context[watchpoint.GetID()] = (linear_index, address)
+        lldb.debugger.HandleCommand(
+            f'watchpoint command add -s python '
+            f'-o "gxtb_h0_output_write({{linear_index}}, {{address}}); return False" '
+            f'{{watchpoint.GetID()}}'
+        )
+        gxtb_h0_output_watchpoints.append(watchpoint)
+        values = gxtb_read_doubles(address, 1)
+        gxtb_h0_output_watch_values[linear_index] = values[0] if values else None
+    return_breakpoint = target.BreakpointCreateByAddress(return_address)
+    return_breakpoint.SetOneShot(True)
+    commands = lldb.SBStringList()
+    commands.AppendString("script gxtb_h0_return()")
+    commands.AppendString("continue")
+    return_breakpoint.SetCommandLineCommands(commands)
+
+def gxtb_h0_return():
+    global gxtb_h0_entry_return_context
+    global gxtb_h0_output_watchpoints
+    context = gxtb_h0_entry_return_context
+    gxtb_h0_entry_return_context = None
+    if context is None:
+        return
+    record = dict(context)
+    record["output_descriptor_return"] = gxtb_descriptor_record(
+        context.get("output_descriptor_address") or 0
+    )
+    for watchpoint in gxtb_h0_output_watchpoints:
+        watchpoint.SetEnabled(False)
+    print("GXTB_H0_ENTRY_RETURN " + json.dumps(record, sort_keys=True))
+
+def gxtb_h0_output_write(linear_index, address):
+    global gxtb_h0_output_watch_values
+    thread = process.GetSelectedThread()
+    frame = thread.GetSelectedFrame()
+    values = gxtb_read_doubles(address, 1)
+    value = values[0] if values else None
+    watch_register_names = ["d15", "d29", "d30", "d31", "x7"]
+    register_values = {{}}
+    for name in watch_register_names:
+        register = frame.FindRegister(name)
+        register_values[name] = register.GetValue() if register.IsValid() else None
+    record = {{
+        "linear_index": linear_index,
+        "row": linear_index % nao,
+        "col": linear_index // nao,
+        "address": address,
+        "address_hex": hex(address),
+        "previous_value": gxtb_h0_output_watch_values.get(linear_index),
+        "value": value,
+        "pc": gxtb_resolve_pc(frame),
+        "lr": gxtb_register_u64(frame, "lr"),
+        "lr_hex": hex(gxtb_register_u64(frame, "lr")),
+        "register_values": register_values,
+    }}
+    gxtb_h0_output_watch_values[linear_index] = value
+    print("GXTB_H0_OUTPUT_WRITE " + json.dumps(record, sort_keys=True))
+
+"""
+    return [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0{state_suffix} {_quote(xyz)}",
+        "script exec(" + repr(script) + ")",
+        f"breakpoint set --address {hex(symbol_address)}",
+        "breakpoint command add 2",
+        "script gxtb_h0_entry()",
+        "continue",
+        "DONE",
+        "continue",
+        "quit",
+    ]
+
+
 def build_lldb_subroutine_output_commands(
     *,
     symbol_address: int,
@@ -3537,7 +5704,7 @@ import struct
 
 object_register = {object_register!r}
 scan_bytes = {scan_bytes}
-descriptor_words = {descriptor_words}
+descriptor_words = {max(descriptor_words, 14)}
 double_count = {double_count}
 
 target = lldb.debugger.GetSelectedTarget()
@@ -5064,6 +7231,1019 @@ def gxtb_qvszp_cgto_update_entry():
     return commands
 
 
+def build_lldb_scf_get_density_commands(
+    *,
+    symbol_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    double_count: int,
+    descriptor_words: int,
+    capture_limit: int,
+    charge: int | None,
+    unpaired: int | None,
+) -> list[str]:
+    """Capture the solve Fock and overlap descriptors at each SCF macrocycle.
+
+    GNU Fortran's ARM64 calling convention passes the solve-Fock descriptor in
+    ``x1`` and the overlap descriptor in ``x2`` at ``get_density`` entry.  This
+    is the native counterpart of ``tools/gxtb_binary_macrotrace.py``'s validated
+    x86-64 ``rsi``/``rdx`` hook.
+    """
+    state_flags = []
+    if charge is not None:
+        state_flags.extend(("--chrg", str(charge)))
+    if unpaired is not None:
+        state_flags.extend(("--uhf", str(unpaired)))
+    state_suffix = " " + " ".join(state_flags) if state_flags else ""
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+symbol_address = {hex(symbol_address)}
+descriptor_words = {max(descriptor_words, 14)}
+double_count = {double_count}
+capture_limit = {capture_limit}
+gxtb_scf_get_density_counter = 0
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0:
+        return None
+    err = lldb.SBError()
+    data = process.ReadMemory(address, size, err)
+    if not err.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, idx * 8)[0] for idx in range(count)]
+
+def gxtb_read_doubles(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    values = []
+    for idx in range(count):
+        value = struct.unpack_from("<d", data, idx * 8)[0]
+        values.append(value if math.isfinite(value) else None)
+    return values
+
+def gxtb_register_u64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return 0
+    return register.GetValueAsUnsigned()
+
+def gxtb_descriptor_shape(words):
+    if len(words) < 5:
+        return []
+    dtype_word = words[3]
+    rank = (dtype_word >> 32) & 0xff
+    if rank <= 0 or rank > 4 or len(words) < 5 + 3 * rank:
+        return []
+    shape = []
+    expected_stride = 1
+    for axis in range(rank):
+        stride, lower, upper = words[5 + 3 * axis:8 + 3 * axis]
+        extent = upper - lower + 1
+        if extent <= 0 or stride != expected_stride:
+            return []
+        shape.append(extent)
+        expected_stride *= extent
+    return shape
+
+def gxtb_descriptor_record(register_name, descriptor_address):
+    words = gxtb_read_words(descriptor_address, descriptor_words)
+    base = words[0] if words else 0
+    shape = gxtb_descriptor_shape(words)
+    value_count = math.prod(shape) if shape else double_count
+    return {{
+        "register": register_name,
+        "descriptor_address": descriptor_address,
+        "descriptor_address_hex": hex(descriptor_address),
+        "header_words": words,
+        "header_words_hex": [hex(word) for word in words],
+        "base_address": base,
+        "base_address_hex": hex(base) if base else None,
+        "shape": shape,
+        "value_count": value_count,
+        "first_doubles": gxtb_read_doubles(base, value_count) if base else [],
+    }}
+
+def gxtb_scf_get_density_entry():
+    global gxtb_scf_get_density_counter
+    if gxtb_scf_get_density_counter >= capture_limit:
+        return
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    gxtb_scf_get_density_counter += 1
+    solve_fock_descriptor = gxtb_descriptor_record(
+        "x1", gxtb_register_u64(frame, "x1")
+    )
+    overlap_descriptor = gxtb_descriptor_record(
+        "x2", gxtb_register_u64(frame, "x2")
+    )
+    density_descriptor = gxtb_descriptor_record(
+        "x5", gxtb_register_u64(frame, "x5")
+    )
+    record = {{
+        "call_index": gxtb_scf_get_density_counter,
+        "break_address": symbol_address,
+        "break_address_hex": hex(symbol_address),
+        "solve_fock_descriptor": solve_fock_descriptor,
+        "overlap_descriptor": overlap_descriptor,
+        "density_descriptor": density_descriptor,
+        "solve_fock": solve_fock_descriptor.get("first_doubles") or [],
+        "overlap": overlap_descriptor.get("first_doubles") or [],
+        "density": density_descriptor.get("first_doubles") or [],
+    }}
+    print("GXTB_SCF_GET_DENSITY " + json.dumps(record, sort_keys=True))
+"""
+    return [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0{state_suffix} {_quote(xyz)}",
+        "script exec(" + repr(script) + ")",
+        f"breakpoint set --address {hex(symbol_address)}",
+        "breakpoint command add 2",
+        "script gxtb_scf_get_density_entry()",
+        "continue",
+        "DONE",
+        "continue",
+        "quit",
+    ]
+
+
+def build_lldb_add_pot_to_h1_rank_commands(
+    *,
+    symbol_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    descriptor_words: int,
+    capture_limit: int,
+    charge: int | None,
+    unpaired: int | None,
+) -> list[str]:
+    """Capture dipole and quadrupole ``add_vmp_to_h1`` deltas separately.
+
+    The released ARM64 ``add_pot_to_h1`` has two rank-lowering calls at fixed
+    offsets from its exported entry: dipole at ``+0x410`` and quadrupole at
+    ``+0x438``.  Each call returns at the following instruction.  The limit is
+    applied independently to each rank, so a limit of one yields exactly one
+    dipole and one quadrupole record for a normal invocation.
+    """
+    if capture_limit <= 0:
+        raise ValueError("add_pot_to_h1 capture limit must be positive")
+
+    dipole_call = symbol_address + 0x410
+    dipole_return = dipole_call + 4
+    quadrupole_call = symbol_address + 0x438
+    quadrupole_return = quadrupole_call + 4
+    state_flags: list[str] = []
+    if charge is not None:
+        state_flags.extend(("--chrg", str(charge)))
+    if unpaired is not None:
+        state_flags.extend(("--uhf", str(unpaired)))
+    state_suffix = " " + " ".join(state_flags) if state_flags else ""
+
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+symbol_address = {hex(symbol_address)}
+descriptor_words = {max(descriptor_words, 14)}
+capture_limit = {capture_limit}
+max_descriptor_values = 1000000
+rank_metadata = {{
+    "dipole": {{
+        "components": 3,
+        "call_address": {hex(dipole_call)},
+        "return_address": {hex(dipole_return)},
+    }},
+    "quadrupole": {{
+        "components": 6,
+        "call_address": {hex(quadrupole_call)},
+        "return_address": {hex(quadrupole_return)},
+    }},
+}}
+gxtb_add_pot_to_h1_rank_counters = {{"dipole": 0, "quadrupole": 0}}
+gxtb_add_pot_to_h1_rank_contexts = {{"dipole": None, "quadrupole": None}}
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0 or size <= 0:
+        return None
+    err = lldb.SBError()
+    data = process.ReadMemory(address, size, err)
+    if not err.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, index * 8)[0] for index in range(count)]
+
+def gxtb_read_doubles(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    values = []
+    for index in range(count):
+        value = struct.unpack_from("<d", data, index * 8)[0]
+        values.append(value if math.isfinite(value) else None)
+    return values
+
+def gxtb_register_u64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return 0
+    return register.GetValueAsUnsigned()
+
+def gxtb_register_snapshot(frame):
+    return {{
+        name: {{
+            "value": gxtb_register_u64(frame, name),
+            "value_hex": hex(gxtb_register_u64(frame, name)),
+        }}
+        for name in ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "sp", "fp", "lr", "pc"]
+    }}
+
+def gxtb_resolve_symbol(address):
+    resolved = {{"address": address, "address_hex": hex(address)}}
+    if address == 0:
+        return resolved
+    sbaddr = target.ResolveLoadAddress(address)
+    symbol = sbaddr.GetSymbol()
+    if symbol and symbol.IsValid():
+        start = symbol.GetStartAddress().GetLoadAddress(target)
+        resolved["symbol"] = symbol.GetName()
+        resolved["symbol_start"] = start
+        resolved["symbol_start_hex"] = hex(start)
+        resolved["symbol_offset"] = address - start
+    return resolved
+
+def gxtb_descriptor_shape(words):
+    if len(words) < 5:
+        return []
+    rank = (words[3] >> 32) & 0xff
+    if rank <= 0 or rank > 3 or len(words) < 5 + 3 * rank:
+        return []
+    shape = []
+    expected_stride = 1
+    for axis in range(rank):
+        stride, lower, upper = words[5 + 3 * axis:8 + 3 * axis]
+        extent = upper - lower + 1
+        if extent <= 0 or stride != expected_stride:
+            return []
+        shape.append(extent)
+        expected_stride *= extent
+    return shape
+
+def gxtb_descriptor_record(register_name, descriptor_address):
+    words = gxtb_read_words(descriptor_address, descriptor_words)
+    base = words[0] if words else 0
+    shape = gxtb_descriptor_shape(words)
+    logical_value_count = math.prod(shape) if shape else 0
+    captured_value_count = min(logical_value_count, max_descriptor_values)
+    return {{
+        "register": register_name,
+        "descriptor_address": descriptor_address,
+        "descriptor_address_hex": hex(descriptor_address),
+        "header_words": words,
+        "header_words_hex": [hex(word) for word in words],
+        "base_address": base,
+        "base_address_hex": hex(base) if base else None,
+        "shape": shape,
+        "logical_value_count": logical_value_count,
+        "captured_value_count": captured_value_count,
+        "truncated": captured_value_count != logical_value_count,
+        "values": gxtb_read_doubles(base, captured_value_count)
+        if base and captured_value_count > 0
+        else [],
+    }}
+
+def gxtb_h1_buffer_record(base_address, ao_stride, row_stride, spin_stride, nspin, nao):
+    layout_valid = (
+        base_address != 0
+        and nao > 0
+        and nspin > 0
+        and ao_stride == 1
+        and row_stride == nao
+        and spin_stride == nao * nao
+        and spin_stride * nspin <= max_descriptor_values
+    )
+    value_count = spin_stride * nspin if layout_valid else 0
+    return {{
+        "base_address": base_address,
+        "base_address_hex": hex(base_address),
+        "shape": [nao, nao, nspin] if layout_valid else [],
+        "strides": [ao_stride, row_stride, spin_stride],
+        "layout_valid": layout_valid,
+        "value_count": value_count,
+        "values": gxtb_read_doubles(base_address, value_count)
+        if layout_valid
+        else [],
+    }}
+
+def gxtb_finite_delta(after, before):
+    if len(after) != len(before):
+        return []
+    return [
+        (right - left) if right is not None and left is not None else None
+        for right, left in zip(after, before)
+    ]
+
+def gxtb_add_pot_to_h1_rank_entry(rank_name):
+    metadata = rank_metadata[rank_name]
+    if gxtb_add_pot_to_h1_rank_counters[rank_name] >= capture_limit:
+        gxtb_add_pot_to_h1_rank_contexts[rank_name] = None
+        return
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    gxtb_add_pot_to_h1_rank_counters[rank_name] += 1
+    call_index = gxtb_add_pot_to_h1_rank_counters[rank_name]
+    target_owner_address = gxtb_register_u64(frame, "x0")
+    integral_address = gxtb_register_u64(frame, "x1")
+    potential_address = gxtb_register_u64(frame, "x2")
+    h1_base_address = gxtb_register_u64(frame, "x3")
+    ao_stride = gxtb_register_u64(frame, "x4")
+    row_stride = gxtb_register_u64(frame, "x5")
+    spin_stride = gxtb_register_u64(frame, "x6")
+    nspin = gxtb_register_u64(frame, "x7")
+    integral_entry = gxtb_descriptor_record("x1", integral_address)
+    integral_shape = integral_entry.get("shape") or []
+    nao = integral_shape[1] if len(integral_shape) == 3 else 0
+    h1_entry = gxtb_h1_buffer_record(
+        h1_base_address, ao_stride, row_stride, spin_stride, nspin, nao
+    )
+    gxtb_add_pot_to_h1_rank_contexts[rank_name] = {{
+        "call_index": call_index,
+        "rank": rank_name,
+        "components": metadata["components"],
+        "symbol_address": symbol_address,
+        "symbol_address_hex": hex(symbol_address),
+        "symbol_offset": metadata["call_address"] - symbol_address,
+        "call_address": metadata["call_address"],
+        "call_address_hex": hex(metadata["call_address"]),
+        "return_address": metadata["return_address"],
+        "return_address_hex": hex(metadata["return_address"]),
+        "register_values_entry": gxtb_register_snapshot(frame),
+        "target_owner_address": target_owner_address,
+        "target_owner_address_hex": hex(target_owner_address),
+        "h1_base_address": h1_base_address,
+        "h1_base_address_hex": hex(h1_base_address),
+        "h1_entry_buffer": h1_entry,
+        "h1_entry": h1_entry.get("values") or [],
+        "integral_entry_descriptor": integral_entry,
+        "potential_entry_descriptor": gxtb_descriptor_record("x2", potential_address),
+    }}
+
+def gxtb_add_pot_to_h1_rank_return(rank_name):
+    context = gxtb_add_pot_to_h1_rank_contexts.get(rank_name)
+    gxtb_add_pot_to_h1_rank_contexts[rank_name] = None
+    if context is None:
+        return
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    entry_buffer = context["h1_entry_buffer"]
+    strides = entry_buffer.get("strides") or [0, 0, 0]
+    shape = entry_buffer.get("shape") or [0, 0, 0]
+    h1_return = gxtb_h1_buffer_record(
+        context["h1_base_address"],
+        strides[0],
+        strides[1],
+        strides[2],
+        shape[2],
+        shape[0],
+    )
+    before = context.get("h1_entry") or []
+    after = h1_return.get("values") or []
+    record = dict(context)
+    record["register_values_return"] = gxtb_register_snapshot(frame)
+    record["h1_return_buffer"] = h1_return
+    record["h1_return"] = after
+    record["h1_delta"] = gxtb_finite_delta(after, before)
+    print("GXTB_ADD_POT_TO_H1_RANK " + json.dumps(record, sort_keys=True))
+"""
+
+    return [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0{state_suffix} {_quote(xyz)}",
+        "script exec(" + repr(script) + ")",
+        f"breakpoint set --address {hex(dipole_call)}",
+        "breakpoint command add 2",
+        "script gxtb_add_pot_to_h1_rank_entry('dipole')",
+        "continue",
+        "DONE",
+        f"breakpoint set --address {hex(dipole_return)}",
+        "breakpoint command add 3",
+        "script gxtb_add_pot_to_h1_rank_return('dipole')",
+        "continue",
+        "DONE",
+        f"breakpoint set --address {hex(quadrupole_call)}",
+        "breakpoint command add 4",
+        "script gxtb_add_pot_to_h1_rank_entry('quadrupole')",
+        "continue",
+        "DONE",
+        f"breakpoint set --address {hex(quadrupole_return)}",
+        "breakpoint command add 5",
+        "script gxtb_add_pot_to_h1_rank_return('quadrupole')",
+        "continue",
+        "DONE",
+        "continue",
+        "quit",
+    ]
+
+
+def build_lldb_aes_dip_scale_use_commands(
+    *,
+    symbol_address: int,
+    xtb_share: Path,
+    xyz: Path,
+    descriptor_words: int,
+    capture_limit: int,
+    charge: int | None,
+    unpaired: int | None,
+) -> list[str]:
+    """Watch reads of the atom-ordered ``pa_aes_dip_scale`` object vector."""
+    if capture_limit <= 0:
+        raise ValueError("AES dip-scale use capture limit must be positive")
+    state_flags: list[str] = []
+    if charge is not None:
+        state_flags.extend(("--chrg", str(charge)))
+    if unpaired is not None:
+        state_flags.extend(("--uhf", str(unpaired)))
+    state_suffix = " " + " ".join(state_flags) if state_flags else ""
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+symbol_address = {hex(symbol_address)}
+descriptor_words = {max(descriptor_words, 8)}
+capture_limit = {capture_limit}
+object_dip_scale_descriptor_offset = 0x100
+gxtb_aes_context = None
+gxtb_aes_watchpoints = []
+gxtb_aes_watch_count = 0
+gxtb_aes_watch_context = {{}}
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0 or size <= 0:
+        return None
+    error = lldb.SBError()
+    data = process.ReadMemory(address, size, error)
+    if not error.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, index * 8)[0] for index in range(count)]
+
+def gxtb_read_doubles(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<d", data, index * 8)[0] for index in range(count)]
+
+def gxtb_register_u64(frame, name):
+    register = frame.FindRegister(name)
+    return register.GetValueAsUnsigned() if register.IsValid() else 0
+
+def gxtb_descriptor(address):
+    words = gxtb_read_words(address, descriptor_words)
+    base = words[0] if words else 0
+    rank = ((words[3] >> 32) & 0xff) if len(words) >= 4 else 0
+    shape = []
+    if rank == 1 and len(words) >= 8:
+        stride, lower, upper = words[5:8]
+        if stride == 1 and upper >= lower:
+            shape = [upper - lower + 1]
+    count = shape[0] if shape else 0
+    return {{
+        "descriptor_address": address,
+        "descriptor_address_hex": hex(address),
+        "header_words": words,
+        "header_words_hex": [hex(word) for word in words],
+        "base_address": base,
+        "base_address_hex": hex(base) if base else None,
+        "shape": shape,
+        "values": gxtb_read_doubles(base, count) if base and count else [],
+    }}
+
+def gxtb_resolve(address):
+    result = {{"address": address, "address_hex": hex(address)}}
+    sbaddress = target.ResolveLoadAddress(address)
+    symbol = sbaddress.GetSymbol()
+    if symbol and symbol.IsValid():
+        start = symbol.GetStartAddress().GetLoadAddress(target)
+        result.update({{
+            "symbol": symbol.GetName(),
+            "symbol_start": start,
+            "symbol_start_hex": hex(start),
+            "symbol_offset": address - start,
+        }})
+    instructions = target.ReadInstructions(sbaddress, 3)
+    result["instructions"] = [
+        {{
+            "address": instruction.GetAddress().GetLoadAddress(target),
+            "mnemonic": instruction.GetMnemonic(target),
+            "operands": instruction.GetOperands(target),
+        }}
+        for instruction in instructions
+    ]
+    return result
+
+def gxtb_aes_dip_scale_read(linear_index, address):
+    global gxtb_aes_watch_count
+    gxtb_aes_watch_count += 1
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    pc = gxtb_register_u64(frame, "pc")
+    lr = gxtb_register_u64(frame, "lr")
+    values = gxtb_read_doubles(address, 1)
+    print("GXTB_AES_DIP_SCALE_USE " + json.dumps({{
+        "kind": "read",
+        "event_index": gxtb_aes_watch_count,
+        "linear_index": linear_index,
+        "address": address,
+        "address_hex": hex(address),
+        "value": values[0] if values else None,
+        "pc": gxtb_resolve(pc),
+        "lr": gxtb_resolve(lr),
+    }}, sort_keys=True))
+    if gxtb_aes_watch_count >= capture_limit:
+        for watchpoint in gxtb_aes_watchpoints:
+            watchpoint.SetEnabled(False)
+
+def gxtb_aes_constructor_entry():
+    global gxtb_aes_context
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    object_address = gxtb_register_u64(frame, "x0")
+    input_descriptor_address = gxtb_register_u64(frame, "x3")
+    return_address = gxtb_register_u64(frame, "lr")
+    gxtb_aes_context = {{
+        "object_address": object_address,
+        "object_address_hex": hex(object_address),
+        "input_descriptor": gxtb_descriptor(input_descriptor_address),
+        "return_address": return_address,
+        "return_address_hex": hex(return_address),
+    }}
+    breakpoint = target.BreakpointCreateByAddress(return_address)
+    breakpoint.SetOneShot(True)
+    commands = lldb.SBStringList()
+    commands.AppendString("script gxtb_aes_constructor_return()")
+    commands.AppendString("continue")
+    breakpoint.SetCommandLineCommands(commands)
+
+def gxtb_aes_constructor_return():
+    global gxtb_aes_context
+    global gxtb_aes_watchpoints
+    context = gxtb_aes_context
+    gxtb_aes_context = None
+    if context is None:
+        return
+    output_descriptor = gxtb_descriptor(
+        context["object_address"] + object_dip_scale_descriptor_offset
+    )
+    print("GXTB_AES_DIP_SCALE_USE " + json.dumps({{
+        "kind": "materialized",
+        **context,
+        "object_descriptor_offset": object_dip_scale_descriptor_offset,
+        "object_descriptor_offset_hex": hex(object_dip_scale_descriptor_offset),
+        "object_descriptor": output_descriptor,
+    }}, sort_keys=True))
+    values = output_descriptor.get("values") or []
+    base = output_descriptor.get("base_address") or 0
+    gxtb_aes_watchpoints = []
+    for linear_index in range(min(len(values), 4)):
+        address = base + 8 * linear_index
+        error = lldb.SBError()
+        watchpoint = target.WatchAddress(address, 8, True, False, error)
+        if not error.Success() or not watchpoint.IsValid():
+            continue
+        lldb.debugger.HandleCommand(
+            f'watchpoint command add -s python '
+            f'-o "gxtb_aes_dip_scale_read({{linear_index}}, {{address}}); return False" '
+            f'{{watchpoint.GetID()}}'
+        )
+        gxtb_aes_watchpoints.append(watchpoint)
+"""
+    return [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0{state_suffix} {_quote(xyz)}",
+        "script exec(" + repr(script) + ")",
+        f"breakpoint set --address {hex(symbol_address)}",
+        "breakpoint command add 2",
+        "script gxtb_aes_constructor_entry()",
+        "continue",
+        "DONE",
+        "continue",
+        "quit",
+    ]
+
+
+def build_lldb_scalar_writer_chain_commands(
+    *,
+    symbol_addresses: dict[str, int],
+    xtb_share: Path,
+    xyz: Path,
+    descriptor_words: int,
+    capture_limit: int,
+    charge: int | None,
+    unpaired: int | None,
+) -> list[str]:
+    """Capture the globally ordered TB scalar-potential writer chain.
+
+    Every writer records direct and one-level-indirect potential-object views;
+    curation may accept only the view whose `vat`/`vsh` descriptor shapes match
+    the O0 owner. `add_pot_to_h1` is an order marker delimiting each Fock build.
+    The capture limit applies independently to every writer and to the marker.
+    """
+    missing = set(SCALAR_WRITER_SYMBOLS) - set(symbol_addresses)
+    if missing:
+        raise ValueError(f"scalar writer chain is missing addresses for {sorted(missing)}")
+    if capture_limit <= 0:
+        raise ValueError("scalar writer capture limit must be positive")
+    state_flags: list[str] = []
+    if charge is not None:
+        state_flags.extend(("--chrg", str(charge)))
+    if unpaired is not None:
+        state_flags.extend(("--uhf", str(unpaired)))
+    state_suffix = " " + " ".join(state_flags) if state_flags else ""
+    writer_addresses = {
+        name: address
+        for name, address in symbol_addresses.items()
+        if name != "add_pot_to_h1"
+    }
+    virtual_calls = [dict(item) for item in SCALAR_POST_D4_VIRTUAL_CALLS]
+    all_writer_names = [*writer_addresses, *(item["name"] for item in virtual_calls)]
+    script = f"""
+import json
+import lldb
+import math
+import struct
+
+symbol_addresses = {writer_addresses!r}
+virtual_calls = {virtual_calls!r}
+fock_boundary_address = {hex(symbol_addresses['add_pot_to_h1'])}
+descriptor_words = {max(descriptor_words, 14)}
+capture_limit = {capture_limit}
+potential_descriptor_offsets = {{
+    "vat": 0x08,
+    "vsh": 0x60,
+    "vdp": 0x110,
+    "vqp": 0x180,
+}}
+wfn_descriptor_offsets = {{
+    "qat": 0x270,
+    "qsh": 0x2c8,
+    "dpat": 0x320,
+    "qpat": 0x390,
+}}
+gxtb_scalar_sequence_index = 0
+gxtb_scalar_boundary_counter = 0
+gxtb_scalar_writer_counters = {{name: 0 for name in {all_writer_names!r}}}
+gxtb_scalar_writer_contexts = {{name: None for name in {all_writer_names!r}}}
+
+target = lldb.debugger.GetSelectedTarget()
+process = target.GetProcess()
+
+def gxtb_read_memory(address, size):
+    if address == 0 or size <= 0:
+        return None
+    err = lldb.SBError()
+    data = process.ReadMemory(address, size, err)
+    if not err.Success() or len(data) < size:
+        return None
+    return data
+
+def gxtb_read_words(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    return [struct.unpack_from("<Q", data, index * 8)[0] for index in range(count)]
+
+def gxtb_read_u64(address):
+    words = gxtb_read_words(address, 1)
+    return words[0] if words else 0
+
+def gxtb_read_doubles(address, count):
+    data = gxtb_read_memory(address, count * 8)
+    if data is None:
+        return []
+    values = []
+    for index in range(count):
+        value = struct.unpack_from("<d", data, index * 8)[0]
+        values.append(value if math.isfinite(value) else None)
+    return values
+
+def gxtb_register_u64(frame, name):
+    register = frame.FindRegister(name)
+    if not register.IsValid():
+        return 0
+    return register.GetValueAsUnsigned()
+
+def gxtb_register_snapshot(frame):
+    return {{
+        name: {{"value": gxtb_register_u64(frame, name), "value_hex": hex(gxtb_register_u64(frame, name))}}
+        for name in ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "sp", "fp", "lr", "pc"]
+    }}
+
+def gxtb_resolve_symbol(address):
+    resolved = {{"address": address, "address_hex": hex(address)}}
+    if address == 0:
+        return resolved
+    sbaddr = target.ResolveLoadAddress(address)
+    symbol = sbaddr.GetSymbol()
+    if symbol and symbol.IsValid():
+        start = symbol.GetStartAddress().GetLoadAddress(target)
+        resolved["symbol"] = symbol.GetName()
+        resolved["symbol_start"] = start
+        resolved["symbol_start_hex"] = hex(start)
+        resolved["symbol_offset"] = address - start
+    return resolved
+
+def gxtb_descriptor_shape(words):
+    if len(words) < 5:
+        return []
+    rank = (words[3] >> 32) & 0xff
+    if rank <= 0 or rank > 3 or len(words) < 5 + 3 * rank:
+        return []
+    shape = []
+    expected_stride = 1
+    for axis in range(rank):
+        stride, lower, upper = words[5 + 3 * axis:8 + 3 * axis]
+        extent = upper - lower + 1
+        if extent <= 0 or stride != expected_stride:
+            return []
+        shape.append(extent)
+        expected_stride *= extent
+    return shape
+
+def gxtb_descriptor_record(name, descriptor_address):
+    words = gxtb_read_words(descriptor_address, descriptor_words)
+    shape = gxtb_descriptor_shape(words)
+    base = words[0] if words else 0
+    value_count = math.prod(shape) if shape and math.prod(shape) <= 1000000 else 0
+    return {{
+        "name": name,
+        "descriptor_address": descriptor_address,
+        "descriptor_address_hex": hex(descriptor_address),
+        "header_words": words,
+        "header_words_hex": [hex(word) for word in words],
+        "base_address": base,
+        "base_address_hex": hex(base) if base else None,
+        "shape": shape,
+        "values": gxtb_read_doubles(base, value_count) if base and value_count else [],
+    }}
+
+def gxtb_potential_snapshot(object_address, view_name):
+    if object_address == 0:
+        return {{"view": view_name, "object_address": 0, "descriptors": {{}}}}
+    return {{
+        "view": view_name,
+        "object_address": object_address,
+        "object_address_hex": hex(object_address),
+        "descriptors": {{
+            name: gxtb_descriptor_record(name, object_address + offset)
+            for name, offset in potential_descriptor_offsets.items()
+        }},
+    }}
+
+def gxtb_potential_views(argument_address):
+    indirect_address = gxtb_read_u64(argument_address)
+    return {{
+        "direct": gxtb_potential_snapshot(argument_address, "direct"),
+        "indirect": gxtb_potential_snapshot(indirect_address, "indirect"),
+    }}
+
+def gxtb_wfn_snapshot(object_address):
+    return {{
+        name: gxtb_descriptor_record(name, object_address + offset)
+        for name, offset in wfn_descriptor_offsets.items()
+    }} if object_address else {{}}
+
+def gxtb_delta(before, after):
+    if len(before) != len(after):
+        return []
+    return [
+        (right - left) if right is not None and left is not None else None
+        for left, right in zip(before, after)
+    ]
+
+def gxtb_view_deltas(before_views, after_views):
+    result = {{}}
+    for view_name in ["direct", "indirect"]:
+        result[view_name] = {{}}
+        before_descriptors = before_views.get(view_name, {{}}).get("descriptors", {{}})
+        after_descriptors = after_views.get(view_name, {{}}).get("descriptors", {{}})
+        for descriptor_name in ["vat", "vsh", "vdp", "vqp"]:
+            before = before_descriptors.get(descriptor_name, {{}}).get("values", [])
+            after = after_descriptors.get(descriptor_name, {{}}).get("values", [])
+            result[view_name][descriptor_name] = gxtb_delta(before, after)
+    return result
+
+def gxtb_scalar_writer_entry(writer_name, break_address):
+    global gxtb_scalar_sequence_index
+    if gxtb_scalar_writer_counters[writer_name] >= capture_limit:
+        gxtb_scalar_writer_contexts[writer_name] = None
+        return
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    gxtb_scalar_writer_counters[writer_name] += 1
+    gxtb_scalar_sequence_index += 1
+    lr = gxtb_register_u64(frame, "lr")
+    potential_argument = gxtb_register_u64(frame, "x4")
+    wfn_argument = gxtb_register_u64(frame, "x3")
+    context = {{
+        "sequence_index": gxtb_scalar_sequence_index,
+        "kind": "writer",
+        "writer": writer_name,
+        "writer_call_index": gxtb_scalar_writer_counters[writer_name],
+        "break_address": break_address,
+        "break_address_hex": hex(break_address),
+        "return_address": lr,
+        "return_address_hex": hex(lr),
+        "self_argument_address": gxtb_register_u64(frame, "x0"),
+        "self_argument_address_hex": hex(gxtb_register_u64(frame, "x0")),
+        "potential_argument_address": potential_argument,
+        "potential_argument_address_hex": hex(potential_argument),
+        "wfn_argument_address": wfn_argument,
+        "wfn_argument_address_hex": hex(wfn_argument),
+        "wfn_entry": gxtb_wfn_snapshot(wfn_argument),
+        "register_values_entry": gxtb_register_snapshot(frame),
+        "potential_entry_views": gxtb_potential_views(potential_argument),
+    }}
+    gxtb_scalar_writer_contexts[writer_name] = context
+    ret_bp = target.BreakpointCreateByAddress(lr)
+    ret_bp.SetOneShot(True)
+    commands = lldb.SBStringList()
+    commands.AppendString("script gxtb_scalar_writer_return(" + repr(writer_name) + ")")
+    commands.AppendString("continue")
+    ret_bp.SetCommandLineCommands(commands)
+
+def gxtb_scalar_writer_return(writer_name):
+    context = gxtb_scalar_writer_contexts.get(writer_name)
+    gxtb_scalar_writer_contexts[writer_name] = None
+    if context is None:
+        return
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    after_views = gxtb_potential_views(context["potential_argument_address"])
+    record = dict(context)
+    record["register_values_return"] = gxtb_register_snapshot(frame)
+    record["potential_return_views"] = after_views
+    record["potential_deltas"] = gxtb_view_deltas(
+        context["potential_entry_views"], after_views
+    )
+    print("GXTB_SCALAR_WRITER_CHAIN " + json.dumps(record, sort_keys=True))
+
+def gxtb_scalar_virtual_entry(writer_name, break_address, return_address, target_register, potential_register):
+    global gxtb_scalar_sequence_index
+    if gxtb_scalar_writer_counters[writer_name] >= capture_limit:
+        gxtb_scalar_writer_contexts[writer_name] = None
+        return
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    gxtb_scalar_writer_counters[writer_name] += 1
+    gxtb_scalar_sequence_index += 1
+    potential_argument = gxtb_register_u64(frame, potential_register)
+    wfn_argument = gxtb_register_u64(frame, "x3")
+    target_address = gxtb_register_u64(frame, target_register)
+    gxtb_scalar_writer_contexts[writer_name] = {{
+        "sequence_index": gxtb_scalar_sequence_index,
+        "kind": "writer",
+        "writer": writer_name,
+        "writer_call_index": gxtb_scalar_writer_counters[writer_name],
+        "break_address": break_address,
+        "break_address_hex": hex(break_address),
+        "return_address": return_address,
+        "return_address_hex": hex(return_address),
+        "virtual_target_register": target_register,
+        "virtual_target": gxtb_resolve_symbol(target_address),
+        "potential_register": potential_register,
+        "potential_argument_address": potential_argument,
+        "potential_argument_address_hex": hex(potential_argument),
+        "wfn_argument_address": wfn_argument,
+        "wfn_argument_address_hex": hex(wfn_argument),
+        "wfn_entry": gxtb_wfn_snapshot(wfn_argument),
+        "register_values_entry": gxtb_register_snapshot(frame),
+        "potential_entry_views": gxtb_potential_views(potential_argument),
+    }}
+
+def gxtb_scalar_virtual_return(writer_name):
+    context = gxtb_scalar_writer_contexts.get(writer_name)
+    gxtb_scalar_writer_contexts[writer_name] = None
+    if context is None:
+        return
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    after_views = gxtb_potential_views(context["potential_argument_address"])
+    record = dict(context)
+    record["register_values_return"] = gxtb_register_snapshot(frame)
+    record["potential_return_views"] = after_views
+    record["potential_deltas"] = gxtb_view_deltas(
+        context["potential_entry_views"], after_views
+    )
+    print("GXTB_SCALAR_WRITER_CHAIN " + json.dumps(record, sort_keys=True))
+
+def gxtb_scalar_fock_boundary():
+    global gxtb_scalar_sequence_index
+    global gxtb_scalar_boundary_counter
+    if gxtb_scalar_boundary_counter >= capture_limit:
+        return
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    gxtb_scalar_boundary_counter += 1
+    gxtb_scalar_sequence_index += 1
+    potential_argument = gxtb_register_u64(frame, "x2")
+    record = {{
+        "sequence_index": gxtb_scalar_sequence_index,
+        "kind": "fock_boundary",
+        "boundary": "add_pot_to_h1",
+        "boundary_call_index": gxtb_scalar_boundary_counter,
+        "break_address": fock_boundary_address,
+        "break_address_hex": hex(fock_boundary_address),
+        "register_values": gxtb_register_snapshot(frame),
+        "potential_argument_address": potential_argument,
+        "potential_argument_address_hex": hex(potential_argument),
+        "potential_views": gxtb_potential_views(potential_argument),
+    }}
+    print("GXTB_SCALAR_WRITER_CHAIN " + json.dumps(record, sort_keys=True))
+"""
+
+    commands = [
+        "breakpoint set --name main",
+        f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
+        f"run --gxtb --sp --molden 0.0{state_suffix} {_quote(xyz)}",
+        "script exec(" + repr(script) + ")",
+    ]
+    breakpoint_id = 2
+    for writer_name, address in writer_addresses.items():
+        commands.extend(
+            [
+                f"breakpoint set --address {hex(address)}",
+                f"breakpoint command add {breakpoint_id}",
+                f"script gxtb_scalar_writer_entry({writer_name!r}, {hex(address)})",
+                "continue",
+                "DONE",
+            ]
+        )
+        breakpoint_id += 1
+    for metadata in virtual_calls:
+        commands.extend(
+            [
+                f"breakpoint set --address {hex(metadata['call_address'])}",
+                f"breakpoint command add {breakpoint_id}",
+                (
+                    "script gxtb_scalar_virtual_entry("
+                    f"{metadata['name']!r}, {hex(metadata['call_address'])}, "
+                    f"{hex(metadata['return_address'])}, {metadata['target_register']!r}, "
+                    f"{metadata['potential_register']!r})"
+                ),
+                "continue",
+                "DONE",
+            ]
+        )
+        breakpoint_id += 1
+        commands.extend(
+            [
+                f"breakpoint set --address {hex(metadata['return_address'])}",
+                f"breakpoint command add {breakpoint_id}",
+                f"script gxtb_scalar_virtual_return({metadata['name']!r})",
+                "continue",
+                "DONE",
+            ]
+        )
+        breakpoint_id += 1
+    commands.extend(
+        [
+            f"breakpoint set --address {hex(symbol_addresses['add_pot_to_h1'])}",
+            f"breakpoint command add {breakpoint_id}",
+            "script gxtb_scalar_fock_boundary()",
+            "continue",
+            "DONE",
+            "continue",
+            "quit",
+        ]
+    )
+    return commands
+
+
 def build_lldb_multicharge_charge_commands(
     *,
     charge_symbol_address: int,
@@ -5627,6 +8807,8 @@ cache_descriptor_offsets = {{
     "matvec": 0x98,
     "atomic_alpha": 0xd8,
     "atomic_alpha_derivative": 0x118,
+    "thirdorder_workspace": 0x2a0,
+    "thirdorder_tau": 0x5d8,
 }}
 repulsion_descriptor_offsets = {{
     "rep_alpha": 0x18,
@@ -5638,16 +8820,21 @@ repulsion_descriptor_offsets = {{
     "pair_second_order": 0x1d0,
     "pair_inverse_scale": 0x250,
 }}
+interaction_scalar_offsets = {{
+    "kernel_strength": 0x1a0,
+    "screening_exponent": 0x1a8,
+    "constructor_range": 0x1b0,
+}}
 potential_descriptor_offsets = {{
     "vat": 0x08,
-    "vsh": 0x48,
-    "vao": 0x88,
-    "vdp": 0xc8,
-    "vqp": 0x108,
-    "dvatdr": 0x148,
-    "dvatdL": 0x188,
-    "dvshdr": 0x1c8,
-    "dvshdL": 0x208,
+    "vsh": 0x60,
+    "vao": 0xb8,
+    "vdp": 0x110,
+    "vqp": 0x168,
+    "dvatdr": 0x1c0,
+    "dvatdL": 0x218,
+    "dvshdr": 0x270,
+    "dvshdL": 0x2c8,
 }}
 wfn_descriptor_offsets = {{
     "n0at": 0x60,
@@ -5655,7 +8842,7 @@ wfn_descriptor_offsets = {{
     "qat": 0x270,
     "qsh": 0x2c8,
 }}
-potential_scan_offsets = list(range(0x00, 0x280, 0x8))
+potential_scan_offsets = list(range(0x00, 0x380, 0x8))
 wfn_scan_offsets = list(range(0x00, 0x420, 0x8))
 gxtb_repulsion_potential_counter = 0
 gxtb_repulsion_potential_context = None
@@ -5683,6 +8870,13 @@ def gxtb_read_u64(address):
     if data is None:
         return 0
     return struct.unpack_from("<Q", data, 0)[0]
+
+def gxtb_read_f64(address):
+    data = gxtb_read_memory(address, 8)
+    if data is None:
+        return None
+    value = struct.unpack_from("<d", data, 0)[0]
+    return value if math.isfinite(value) else None
 
 def gxtb_read_doubles(address, count):
     data = gxtb_read_memory(address, count * 8)
@@ -5796,6 +8990,14 @@ def gxtb_repulsion_descriptors(repulsion_object):
     return {{
         name: gxtb_descriptor_record(f"repulsion_{{name}}", repulsion_object + offset)
         for name, offset in repulsion_descriptor_offsets.items()
+    }}
+
+def gxtb_interaction_scalars(interaction_object):
+    if interaction_object == 0:
+        return {{}}
+    return {{
+        name: gxtb_read_f64(interaction_object + offset)
+        for name, offset in interaction_scalar_offsets.items()
     }}
 
 def gxtb_potential_descriptors(potential_object):
@@ -5914,6 +9116,12 @@ def gxtb_repulsion_potential_entry():
         "repulsion_descriptors_entry": gxtb_repulsion_descriptors(
             repulsion_object_address
         ),
+        "interaction_object_scan_entry": gxtb_potential_scan(
+            repulsion_object_address
+        ),
+        "interaction_scalars_entry": gxtb_interaction_scalars(
+            repulsion_object_address
+        ),
         "cache_container_address": cache_container_address,
         "cache_container_address_hex": hex(cache_container_address),
         "cache_object_address": cache_object_address,
@@ -5979,6 +9187,9 @@ def gxtb_repulsion_potential_return():
     record["register_values_return"] = gxtb_register_words(frame)
     record["cache_descriptors_return"] = cache_descriptors_return
     record["repulsion_descriptors_return"] = repulsion_descriptors_return
+    record["interaction_object_scan_return"] = gxtb_potential_scan(
+        context.get("repulsion_object_address") or 0
+    )
     record["wfn_descriptors_return"] = wfn_descriptors_return
     record["wfn_scan_return"] = wfn_scan_return
     record["wfn_descriptor_deltas"] = gxtb_descriptors_delta(
@@ -6049,6 +9260,8 @@ def build_lldb_acp_get_acp_commands(
     descriptor_words: int,
     capture_limit: int,
     output_offset: int,
+    charge: int | None = None,
+    unpaired: int | None = None,
 ) -> list[str]:
     """Build LLDB commands that capture isolated g-xTB ACP matrix additions.
 
@@ -6058,6 +9271,12 @@ def build_lldb_acp_get_acp_commands(
     `x6 + 0xb0`, so this probe records that descriptor before and after the
     subroutine and emits the post-minus-pre matrix payload.
     """
+    state_flags = []
+    if charge is not None:
+        state_flags.extend(("--chrg", str(charge)))
+    if unpaired is not None:
+        state_flags.extend(("--uhf", str(unpaired)))
+    state_suffix = " " + " ".join(state_flags) if state_flags else ""
     script = f"""
 import json
 import lldb
@@ -6065,7 +9284,7 @@ import math
 import struct
 
 acp_get_acp_symbol_address = {hex(symbol_address)}
-descriptor_words = {descriptor_words}
+descriptor_words = {max(descriptor_words, 14)}
 double_count = {double_count}
 capture_limit = {capture_limit}
 output_offset = {output_offset}
@@ -6162,13 +9381,33 @@ def gxtb_descriptor_base(words):
         return words[0], 0, candidate_base_words
     return 0, None, candidate_base_words
 
+def gxtb_descriptor_shape(words):
+    if len(words) < 5:
+        return []
+    rank = (words[3] >> 32) & 0xff
+    if rank <= 0 or rank > 4 or len(words) < 5 + 3 * rank:
+        return []
+    shape = []
+    expected_stride = 1
+    for axis in range(rank):
+        stride, lower, upper = words[5 + 3 * axis:8 + 3 * axis]
+        extent = upper - lower + 1
+        if extent <= 0 or stride != expected_stride:
+            return []
+        shape.append(extent)
+        expected_stride *= extent
+    return shape
+
 def gxtb_descriptor_record(name, descriptor_address):
     words = gxtb_read_words(descriptor_address, descriptor_words)
     base, base_word_index, candidate_base_words = gxtb_descriptor_base(words)
     extent_candidates = [
         word for word in words[1:] if isinstance(word, int) and 0 < word <= double_count
     ]
-    values = gxtb_read_doubles(base, double_count) if base else []
+    shape = gxtb_descriptor_shape(words)
+    shaped_count = math.prod(shape) if shape else 0
+    value_count = shaped_count if 0 < shaped_count <= double_count else double_count
+    values = gxtb_read_doubles(base, value_count) if base else []
     return {{
         "name": name,
         "descriptor_address": descriptor_address,
@@ -6180,6 +9419,8 @@ def gxtb_descriptor_record(name, descriptor_address):
         "base_word_index": base_word_index,
         "candidate_base_words": candidate_base_words,
         "extent_candidates": extent_candidates,
+        "shape": shape,
+        "value_count": value_count,
         "first_doubles": values,
     }}
 
@@ -6328,7 +9569,7 @@ def gxtb_acp_get_acp_return():
     commands = [
         "breakpoint set --name main",
         f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
-        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        f"run --gxtb --sp --molden 0.0{state_suffix} {_quote(xyz)}",
         "script exec(" + repr(script) + ")",
         f"breakpoint set --address {hex(symbol_address)}",
         "breakpoint command add 2",
@@ -6356,6 +9597,8 @@ def build_lldb_mfx_get_kfock_commands(
     atom_hadamard_callsites: list[dict[str, Any]] | None = None,
     bo_scale_producer_snapshots: list[dict[str, Any]] | None = None,
     onsite_hadamard_callsites: list[dict[str, Any]] | None = None,
+    charge: int | None = None,
+    unpaired: int | None = None,
 ) -> list[str]:
     """Build LLDB commands that capture g-xTB exchange Fock descriptor deltas.
 
@@ -6370,6 +9613,12 @@ def build_lldb_mfx_get_kfock_commands(
     atom_hadamard_callsites = list(atom_hadamard_callsites or [])
     bo_scale_producer_snapshots = list(bo_scale_producer_snapshots or [])
     onsite_hadamard_callsites = list(onsite_hadamard_callsites or [])
+    state_flags = []
+    if charge is not None:
+        state_flags.extend(("--chrg", str(charge)))
+    if unpaired is not None:
+        state_flags.extend(("--uhf", str(unpaired)))
+    state_suffix = " " + " ".join(state_flags) if state_flags else ""
     script = f"""
 import json
 import lldb
@@ -6382,7 +9631,7 @@ mfx_get_kfock_shell_scale_callsites = {_mfx_get_kfock_shell_scale_callsites_lite
 mfx_get_kfock_atom_hadamard_callsites = {_mfx_get_kfock_atom_hadamard_callsites_literal(atom_hadamard_callsites)}
 mfx_get_kfock_bo_scale_producer_snapshots = {_mfx_get_kfock_bo_scale_producer_snapshots_literal(bo_scale_producer_snapshots)}
 mfx_get_kfock_onsite_hadamard_callsites = {_mfx_get_kfock_onsite_hadamard_callsites_literal(onsite_hadamard_callsites)}
-descriptor_words = {descriptor_words}
+descriptor_words = {max(descriptor_words, 14)}
 double_count = {double_count}
 capture_limit = {capture_limit}
 stack_slots = {stack_slots}
@@ -6486,12 +9735,12 @@ def gxtb_signed_i64(value):
     return value - (1 << 64) if value >= (1 << 63) else value
 
 def gxtb_descriptor_layout(words):
-    if len(words) < 4:
+    if len(words) < 5:
         return None
     dtype_word = words[3]
     rank = (dtype_word >> 32) & 0xff
     type_code = (dtype_word >> 40) & 0xff
-    raw_dim_words = words[4:]
+    raw_dim_words = words[5:]
     triplet_word_count = min(len(raw_dim_words) // 3, rank) * 3
     dimension_triplets = [
         raw_dim_words[index : index + 3]
@@ -6502,11 +9751,29 @@ def gxtb_descriptor_layout(words):
         "signed_offset": gxtb_signed_i64(words[1]),
         "element_length": words[2],
         "dtype_word": dtype_word,
+        "span": words[4],
         "rank": rank,
         "type_code": type_code,
         "dimension_triplets": dimension_triplets,
         "trailing_words": raw_dim_words[triplet_word_count:],
     }}
+
+def gxtb_descriptor_shape(words):
+    if len(words) < 5:
+        return []
+    rank = (words[3] >> 32) & 0xff
+    if rank <= 0 or rank > 4 or len(words) < 5 + 3 * rank:
+        return []
+    shape = []
+    expected_stride = 1
+    for axis in range(rank):
+        stride, lower, upper = words[5 + 3 * axis:8 + 3 * axis]
+        extent = upper - lower + 1
+        if extent <= 0 or stride != expected_stride:
+            return []
+        shape.append(extent)
+        expected_stride *= extent
+    return shape
 
 def gxtb_descriptor_record(name, descriptor_address):
     words = gxtb_read_words(descriptor_address, descriptor_words)
@@ -6514,7 +9781,10 @@ def gxtb_descriptor_record(name, descriptor_address):
     extent_candidates = [
         word for word in words[1:] if isinstance(word, int) and 0 < word <= double_count
     ]
-    values = gxtb_read_doubles(base, double_count) if base else []
+    shape = gxtb_descriptor_shape(words)
+    shaped_count = math.prod(shape) if shape else 0
+    value_count = shaped_count if 0 < shaped_count <= 2 * double_count else double_count
+    values = gxtb_read_doubles(base, value_count) if base else []
     record = {{
         "name": name,
         "descriptor_address": descriptor_address,
@@ -6526,6 +9796,8 @@ def gxtb_descriptor_record(name, descriptor_address):
         "base_word_index": base_word_index,
         "candidate_base_words": candidate_base_words,
         "extent_candidates": extent_candidates,
+        "shape": shape,
+        "value_count": value_count,
         "first_doubles": values,
     }}
     record["layout"] = gxtb_descriptor_layout(words)
@@ -7072,7 +10344,7 @@ def gxtb_mfx_get_kfock_return():
     commands = [
         "breakpoint set --name main",
         f"settings set target.env-vars XTBPATH={_quote(xtb_share)} OMP_NUM_THREADS=1",
-        f"run --gxtb --sp --molden 0.0 {_quote(xyz)}",
+        f"run --gxtb --sp --molden 0.0{state_suffix} {_quote(xyz)}",
         "script exec(" + repr(script) + ")",
         f"breakpoint set --address {hex(symbol_address)}",
         "breakpoint command add 2",
@@ -7865,6 +11137,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--probe",
         choices=(
             "h0-wrapper",
+            "h0-entry-return",
             "diat-scale",
             "hscale",
             "h0-object",
@@ -7883,18 +11156,46 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "h0-writeback",
             "repulsion-get-energy",
             "repulsion-get-potential",
+            "thirdorder-twobody-get-potential",
             "acp-get-acp",
             "mfx-get-kfock",
             "mfx-get-bocorr-kmatrix",
+            "scf-get-density",
+            "add-pot-to-h1-ranks",
+            "scalar-writer-chain",
+            "aes-dip-scale-use",
         ),
         default="h0-wrapper",
         help="Runtime probe to run. h0-wrapper dumps public H0 matrices; diat-scale/hscale dump scalar accessor outputs; h0-object dumps named generic H0 object slots; h0-object-scan scans descriptor-looking object views; h0-diat-trafo captures H0 diatomic-transform blocks; h0-overlap-cgto captures H0 overlap blocks before diatomic transformation; h0-overlap-materialized captures the coefficient arrays materialized by overlap_cgto descriptor callbacks; qvszp-get-coeffs captures qeff/normalization state at the q-vSZP get_coeffs callback; qvszp-get-qeff captures q-vSZP scalar effective-charge callback returns; qvszp-cgto-update captures upstream per-shell charge/CN router arguments; mctc-ncoord-get-coordination-number captures CN/EN-CN output descriptors; multicharge-get-charges and multicharge-get-eeqbc-charges capture qvec output descriptors; eeqbc-param-functions captures closed EEQBC2025 scalar parameter helper returns; h0-multipole-cgto captures H0 multipole integral blocks before writeback; h0-writeback captures scaled H0 matrix writeback additions; repulsion-get-energy captures atomwise repulsion energy deltas; repulsion-get-potential captures atomwise repulsion potential deltas; acp-get-acp captures isolated H_ACP output deltas; mfx-get-kfock captures exchange Fock descriptor deltas; mfx-get-bocorr-kmatrix captures finite BO correction K-matrix input descriptors.",
     )
+    parser.add_argument(
+        "--compose-one-electron",
+        action="store_true",
+        help="Compose a matched schema-v2 one-electron fixture without starting LLDB.",
+    )
+    parser.add_argument("--h0-fixture", type=Path)
+    parser.add_argument("--acp-fixture", type=Path)
+    parser.add_argument("--solve-fock-fixture", type=Path)
     parser.add_argument("--xtb", type=Path, default=DEFAULT_XTB)
     parser.add_argument("--xtb-share", type=Path, default=DEFAULT_XTB_SHARE)
     parser.add_argument("--xyz", type=Path, default=DEFAULT_XYZ)
     parser.add_argument("--molden", type=Path, default=DEFAULT_MOLDEN)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    parser.add_argument(
+        "--restart",
+        type=Path,
+        help="Optional xtbrestart file copied into the isolated debugger run directory.",
+    )
+    parser.add_argument(
+        "--charge",
+        type=int,
+        help="Molecular charge passed explicitly to the released binary as --chrg; omit to preserve flag absence.",
+    )
+    parser.add_argument(
+        "--unpaired",
+        type=int,
+        help="Unpaired-electron count passed explicitly to the released binary as --uhf; omit to preserve flag absence.",
+    )
     parser.add_argument("--nao", type=int, default=6)
     parser.add_argument("--descriptor-words", type=int, default=12)
     parser.add_argument("--stack-slots", type=int, default=4)
@@ -7929,8 +11230,104 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--repulsion-energy-limit", type=int, default=8)
     parser.add_argument("--repulsion-potential-limit", type=int, default=8)
     parser.add_argument("--acp-get-acp-limit", type=int, default=4)
+    parser.add_argument(
+        "--acp-get-acp-curate-call-index",
+        type=int,
+        help="For acp-get-acp, curate the isolated H_ACP delta from this call.",
+    )
+    parser.add_argument("--h0-entry-return-limit", type=int, default=1)
+    parser.add_argument(
+        "--h0-entry-return-watch-index",
+        dest="h0_entry_return_watch_indices",
+        action="append",
+        type=int,
+        default=[],
+        help="Zero-based Fortran-linear AO output index to hardware-watch for every H0 write (repeat up to four times).",
+    )
+    parser.add_argument(
+        "--h0-entry-return-curate-call-index",
+        type=int,
+        help="For h0-entry-return, curate the returned H_EHT owner matrix from this call.",
+    )
     parser.add_argument("--mfx-get-kfock-limit", type=int, default=4)
+    parser.add_argument(
+        "--mfx-get-kfock-curate-call-index",
+        type=int,
+        help="For mfx-get-kfock, curate this captured producer call.",
+    )
+    parser.add_argument(
+        "--mfx-get-kfock-match-solve-fock",
+        type=Path,
+        help="Accepted-density solve_fock.json used to prove the curated KFOCK call match.",
+    )
+    parser.add_argument(
+        "--owner-fixture",
+        help="Owner-panel fixture name recorded by matched KFOCK curation.",
+    )
+    parser.add_argument(
+        "--spin-index",
+        type=int,
+        default=0,
+        help="Accepted solve-Fock spin channel matched by a curated KFOCK call.",
+    )
     parser.add_argument("--mfx-get-bocorr-kmatrix-limit", type=int, default=4)
+    parser.add_argument("--scf-get-density-limit", type=int, default=1)
+    parser.add_argument(
+        "--add-pot-to-h1-limit",
+        type=int,
+        default=1,
+        help=(
+            "For add-pot-to-h1-ranks, capture this many calls independently "
+            "for each of the dipole and quadrupole ranks."
+        ),
+    )
+    parser.add_argument(
+        "--scalar-writer-limit",
+        type=int,
+        default=16,
+        help=(
+            "For scalar-writer-chain, capture this many calls independently "
+            "for every TB writer and the add_pot_to_h1 boundary."
+        ),
+    )
+    parser.add_argument(
+        "--aes-dip-scale-use-limit",
+        type=int,
+        default=32,
+        help="Maximum hardware-read events captured for pa_aes_dip_scale object values.",
+    )
+    parser.add_argument(
+        "--scalar-writer-match-owner",
+        type=Path,
+        help=(
+            "For scalar-writer-chain, bind the two ordered cycles to this "
+            "schema-v2 O0 one_electron.json and emit the compact O3 fixture."
+        ),
+    )
+    parser.add_argument(
+        "--aes-source-dynamic-h1",
+        type=Path,
+        help=(
+            "With scalar-writer-chain curation, combine the extended AES WFN/potential "
+            "descriptors with this schema-v2 dynamic_h1_ranks.json and emit aes_source.json."
+        ),
+    )
+    parser.add_argument(
+        "--add-pot-to-h1-match-owner",
+        type=Path,
+        help=(
+            "For add-pot-to-h1-ranks, bind calls 1/2 to this schema-v2 O0 "
+            "one_electron.json and emit the compact accepted fixture."
+        ),
+    )
+    parser.add_argument(
+        "--scf-get-density-curate-call-index",
+        type=int,
+        help=(
+            "For scf-get-density, validate and write only this call as the "
+            "curated solve-Fock fixture schema."
+        ),
+    )
     parser.add_argument(
         "--mfx-get-bocorr-kmatrix-result-offset",
         type=lambda value: int(value, 0),
@@ -8146,6 +11543,9 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
     _require_path(xtb, "xtb-gxtb binary")
     _require_path(xtb_share, "xtb-gxtb share directory")
     _require_path(xyz, "input geometry")
+    restart = args.restart.resolve() if args.restart is not None else None
+    if restart is not None:
+        _require_path(restart, "xtbrestart input")
     if args.probe == "h0-wrapper" and molden is not None:
         _require_path(molden, "Molden basis export")
 
@@ -8163,6 +11563,8 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         commands_path = tmp_path / "commands.lldb"
         run_dir = tmp_path / "run"
         run_dir.mkdir()
+        if restart is not None:
+            shutil.copy2(restart, run_dir / "xtbrestart")
         if args.probe == "h0-wrapper":
             commands = build_lldb_commands(
                 plugin_path=plugin_path,
@@ -8173,6 +11575,19 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 nao=args.nao,
                 descriptor_words=args.descriptor_words,
                 stack_slots=args.stack_slots,
+            )
+        elif args.probe == "h0-entry-return":
+            commands = build_lldb_h0_entry_return_commands(
+                symbol_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                nao=args.nao,
+                descriptor_words=args.descriptor_words,
+                capture_limit=args.h0_entry_return_limit,
+                output_stack_slot=args.hamiltonian_stack_slot,
+                charge=args.charge,
+                unpaired=args.unpaired,
+                watch_linear_indices=args.h0_entry_return_watch_indices,
             )
         elif args.probe in {"diat-scale", "hscale"}:
             output_registers = args.output_registers or (
@@ -8325,7 +11740,10 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 descriptor_words=args.descriptor_words,
                 capture_limit=args.repulsion_energy_limit,
             )
-        elif args.probe == "repulsion-get-potential":
+        elif args.probe in {
+            "repulsion-get-potential",
+            "thirdorder-twobody-get-potential",
+        }:
             commands = build_lldb_repulsion_potential_commands(
                 symbol_address=symbol_address,
                 xtb_share=xtb_share,
@@ -8344,6 +11762,53 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 descriptor_words=args.descriptor_words,
                 capture_limit=args.acp_get_acp_limit,
                 output_offset=args.acp_output_offset,
+                charge=args.charge,
+                unpaired=args.unpaired,
+            )
+        elif args.probe == "scf-get-density":
+            commands = build_lldb_scf_get_density_commands(
+                symbol_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                double_count=args.double_count,
+                descriptor_words=args.descriptor_words,
+                capture_limit=args.scf_get_density_limit,
+                charge=args.charge,
+                unpaired=args.unpaired,
+            )
+        elif args.probe == "add-pot-to-h1-ranks":
+            commands = build_lldb_add_pot_to_h1_rank_commands(
+                symbol_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                descriptor_words=args.descriptor_words,
+                capture_limit=args.add_pot_to_h1_limit,
+                charge=args.charge,
+                unpaired=args.unpaired,
+            )
+        elif args.probe == "scalar-writer-chain":
+            scalar_writer_addresses = {
+                name: _find_text_symbol(args.nm, xtb, symbol)
+                for name, symbol in SCALAR_WRITER_SYMBOLS.items()
+            }
+            commands = build_lldb_scalar_writer_chain_commands(
+                symbol_addresses=scalar_writer_addresses,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                descriptor_words=args.descriptor_words,
+                capture_limit=args.scalar_writer_limit,
+                charge=args.charge,
+                unpaired=args.unpaired,
+            )
+        elif args.probe == "aes-dip-scale-use":
+            commands = build_lldb_aes_dip_scale_use_commands(
+                symbol_address=symbol_address,
+                xtb_share=xtb_share,
+                xyz=xyz,
+                descriptor_words=args.descriptor_words,
+                capture_limit=args.aes_dip_scale_use_limit,
+                charge=args.charge,
+                unpaired=args.unpaired,
             )
         elif args.probe == "mfx-get-kfock":
             commands = build_lldb_mfx_get_kfock_commands(
@@ -8360,6 +11825,8 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
                 atom_hadamard_callsites=args.mfx_get_kfock_atom_hadamard_callsites,
                 bo_scale_producer_snapshots=args.mfx_get_kfock_bo_scale_producer_snapshots,
                 onsite_hadamard_callsites=args.mfx_get_kfock_onsite_hadamard_callsites,
+                charge=args.charge,
+                unpaired=args.unpaired,
             )
         elif args.probe == "mfx-get-bocorr-kmatrix":
             commands = build_lldb_mfx_get_bocorr_kmatrix_commands(
@@ -8436,12 +11903,25 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         descriptors = parse_lldb_multipole_cgto_dump(proc.stdout)
     elif args.probe == "h0-writeback":
         descriptors = parse_lldb_h0_writeback_dump(proc.stdout)
+    elif args.probe == "h0-entry-return":
+        descriptors = parse_lldb_h0_entry_return_dump(proc.stdout)
     elif args.probe == "repulsion-get-energy":
         descriptors = parse_lldb_repulsion_energy_dump(proc.stdout)
-    elif args.probe == "repulsion-get-potential":
+    elif args.probe in {
+        "repulsion-get-potential",
+        "thirdorder-twobody-get-potential",
+    }:
         descriptors = parse_lldb_repulsion_potential_dump(proc.stdout)
     elif args.probe == "acp-get-acp":
         descriptors = parse_lldb_acp_get_acp_dump(proc.stdout)
+    elif args.probe == "scf-get-density":
+        descriptors = parse_lldb_scf_get_density_dump(proc.stdout)
+    elif args.probe == "add-pot-to-h1-ranks":
+        descriptors = parse_lldb_add_pot_to_h1_rank_dump(proc.stdout)
+    elif args.probe == "scalar-writer-chain":
+        descriptors = parse_lldb_scalar_writer_chain_dump(proc.stdout)
+    elif args.probe == "aes-dip-scale-use":
+        descriptors = parse_lldb_aes_dip_scale_use_dump(proc.stdout)
     elif args.probe == "mfx-get-kfock":
         descriptors = parse_lldb_mfx_get_kfock_dump(proc.stdout)
     elif args.probe == "mfx-get-bocorr-kmatrix":
@@ -8453,7 +11933,12 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
         "source": {
             "binary": str(xtb),
             "xyz": str(xyz),
+            "restart": str(restart) if restart is not None else None,
             "molden": str(molden) if molden is not None else None,
+            "charge": args.charge if args.charge is not None else 0,
+            "unpaired": args.unpaired if args.unpaired is not None else 0,
+            "charge_flag_explicit": args.charge is not None,
+            "unpaired_flag_explicit": args.unpaired is not None,
             "xtb_share": str(xtb_share),
             "probe": args.probe,
             "symbol": probe_symbol,
@@ -8517,8 +12002,29 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             "acp_output_offset": hex(args.acp_output_offset)
             if args.probe == "acp-get-acp"
             else None,
+            "h0_entry_return_limit": args.h0_entry_return_limit
+            if args.probe == "h0-entry-return"
+            else None,
+            "h0_output_stack_slot": args.hamiltonian_stack_slot
+            if args.probe == "h0-entry-return"
+            else None,
             "mfx_get_kfock_limit": args.mfx_get_kfock_limit
             if args.probe == "mfx-get-kfock"
+            else None,
+            "scf_get_density_limit": args.scf_get_density_limit
+            if args.probe == "scf-get-density"
+            else None,
+            "add_pot_to_h1_limit_per_rank": args.add_pot_to_h1_limit
+            if args.probe == "add-pot-to-h1-ranks"
+            else None,
+            "scalar_writer_limit_per_symbol": args.scalar_writer_limit
+            if args.probe == "scalar-writer-chain"
+            else None,
+            "scalar_writer_symbols": SCALAR_WRITER_SYMBOLS
+            if args.probe == "scalar-writer-chain"
+            else None,
+            "aes_dip_scale_use_limit": args.aes_dip_scale_use_limit
+            if args.probe == "aes-dip-scale-use"
             else None,
             "mfx_get_kfock_stack_slots": args.mfx_get_kfock_stack_slots
             if args.probe == "mfx-get-kfock"
@@ -8627,6 +12133,11 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             "capture": "LLDB stop at symbol entry, preserve descriptor args or targeted runtime breakpoint state, parse tagged memory reads",
         },
         "nao": args.nao,
+        "source_hashes_sha256": {
+            field: hashlib.sha256(path.read_bytes()).hexdigest()
+            for field, path in (("binary", xtb), ("xyz", xyz), ("restart", restart))
+            if path is not None and path.is_file()
+        },
         "descriptors": descriptors,
     }
     if args.probe == "h0-wrapper":
@@ -8641,12 +12152,126 @@ def run_dump(args: argparse.Namespace) -> dict[str, Any]:
             payload["classified"]["hamiltonian"],
             shell_map,
         )
+    if args.probe == "h0-entry-return" and args.h0_entry_return_curate_call_index is not None:
+        payload = h0_return_fixture_from_entry_return_capture(
+            payload,
+            call_index=args.h0_entry_return_curate_call_index,
+            fixture_name=f"{xyz.stem} released g-xTB H0 return call {args.h0_entry_return_curate_call_index}",
+        )
+    if args.probe == "acp-get-acp" and args.acp_get_acp_curate_call_index is not None:
+        payload = acp_fixture_from_entry_return_capture(
+            payload,
+            call_index=args.acp_get_acp_curate_call_index,
+            fixture_name=f"{xyz.stem} isolated g-xTB H_ACP call {args.acp_get_acp_curate_call_index}",
+        )
+    if args.probe == "scf-get-density" and args.scf_get_density_curate_call_index is not None:
+        payload = scf_solve_fock_fixture_from_lldb_capture(
+            payload,
+            call_index=args.scf_get_density_curate_call_index,
+            fixture_name=(
+                f"{xyz.stem} accepted-density g-xTB solve Fock "
+                f"call {args.scf_get_density_curate_call_index}"
+            ),
+        )
+    if args.probe == "mfx-get-kfock" and args.mfx_get_kfock_curate_call_index is not None:
+        payload["source"]["raw_dump"] = str(out)
+        curator = (
+            minimal_kfock_fixture_from_lldb_capture
+            if args.mfx_get_kfock_match_solve_fock is not None
+            else mfx_get_kfock_fixture_from_lldb_capture
+        )
+        payload = curator(
+            payload,
+            call_index=args.mfx_get_kfock_curate_call_index,
+            **(
+                {"spin_index": args.spin_index}
+                if curator is minimal_kfock_fixture_from_lldb_capture
+                else {}
+            ),
+            fixture_name=(
+                f"{args.owner_fixture or xyz.stem} matched g-xTB KFOCK "
+                f"call {args.mfx_get_kfock_curate_call_index}"
+            ),
+        )
+        if args.mfx_get_kfock_match_solve_fock is not None:
+            if not args.owner_fixture:
+                raise ValueError(
+                    "--mfx-get-kfock-match-solve-fock requires --owner-fixture"
+                )
+            solve_path = args.mfx_get_kfock_match_solve_fock.resolve()
+            _require_path(solve_path, "accepted-density solve-Fock fixture")
+            solve_fixture = json.loads(solve_path.read_text(encoding="utf-8"))
+            payload = match_curated_kfock_fixture_to_solve_fock(
+                payload,
+                solve_fixture,
+                owner_fixture=args.owner_fixture,
+                spin_index=args.spin_index,
+            )
+    if args.probe == "add-pot-to-h1-ranks" and args.add_pot_to_h1_match_owner is not None:
+        if not args.owner_fixture:
+            raise ValueError("--add-pot-to-h1-match-owner requires --owner-fixture")
+        owner_path = args.add_pot_to_h1_match_owner.resolve()
+        _require_path(owner_path, "schema-v2 O0 owner fixture")
+        payload["source"]["raw_lldb_stdout"] = str(stdout_path)
+        payload["source"]["raw_lldb_stderr"] = str(stderr_path)
+        payload = curate_add_pot_to_h1_rank_capture(
+            payload,
+            json.loads(owner_path.read_text(encoding="utf-8")),
+            owner_fixture=args.owner_fixture,
+        )
+    if args.probe == "scalar-writer-chain" and args.scalar_writer_match_owner is not None:
+        if not args.owner_fixture:
+            raise ValueError("--scalar-writer-match-owner requires --owner-fixture")
+        owner_path = args.scalar_writer_match_owner.resolve()
+        _require_path(owner_path, "schema-v2 O0 owner fixture")
+        payload["source"]["raw_lldb_stdout"] = str(stdout_path)
+        payload["source"]["raw_lldb_stderr"] = str(stderr_path)
+        owner = json.loads(owner_path.read_text(encoding="utf-8"))
+        if args.aes_source_dynamic_h1 is not None:
+            dynamic_path = args.aes_source_dynamic_h1.resolve()
+            _require_path(dynamic_path, "schema-v2 dynamic-H1 fixture")
+            payload = curate_aes_source_capture(
+                payload,
+                json.loads(dynamic_path.read_text(encoding="utf-8")),
+                owner,
+                owner_fixture=args.owner_fixture,
+            )
+        else:
+            payload = curate_scalar_writer_chain_capture(
+                payload,
+                owner,
+                owner_fixture=args.owner_fixture,
+            )
     _write_json(out, payload)
     return payload
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
+    if args.compose_one_electron:
+        missing = [
+            flag
+            for flag, value in (
+                ("--h0-fixture", args.h0_fixture),
+                ("--acp-fixture", args.acp_fixture),
+                ("--solve-fock-fixture", args.solve_fock_fixture),
+                ("--owner-fixture", args.owner_fixture),
+            )
+            if value is None
+        ]
+        if missing:
+            raise ValueError(
+                "--compose-one-electron requires " + ", ".join(missing)
+            )
+        compose_one_electron_fixture_files(
+            h0_path=args.h0_fixture.resolve(),
+            acp_path=args.acp_fixture.resolve(),
+            solve_fock_path=args.solve_fock_fixture.resolve(),
+            owner_fixture=args.owner_fixture,
+            out_path=args.out.resolve(),
+        )
+        print(f"wrote {args.out}\ndescriptors: curated")
+        return
     payload = run_dump(args)
     if args.probe == "h0-wrapper":
         classified = payload["classified"]
@@ -8661,7 +12286,13 @@ def main(argv: list[str] | None = None) -> None:
         )
     else:
         labels = []
-        for idx, descriptor in enumerate(payload["descriptors"]):
+        descriptors = payload.get("descriptors")
+        if not isinstance(descriptors, list):
+            matched_call = payload.get("matched_kfock_call_index")
+            label = f"matched-call{matched_call}" if isinstance(matched_call, int) else "curated"
+            print(f"wrote {args.out}\ndescriptors: {label}")
+            return
+        for idx, descriptor in enumerate(descriptors):
             call_label = (
                 f"call{descriptor['call_index']}" if "call_index" in descriptor else None
             )

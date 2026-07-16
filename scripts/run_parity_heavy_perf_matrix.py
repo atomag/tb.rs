@@ -17,7 +17,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 FORTRAN_SOURCE_DIR = ROOT_DIR / "ref" / "tblite"
 FORTRAN_BUILD_DIR = FORTRAN_SOURCE_DIR / "build"
 FORTRAN_BIN = FORTRAN_BUILD_DIR / "app" / "tblite"
-RUST_BIN = ROOT_DIR / "target" / "release" / "parity_properties"
+RUST_BIN = ROOT_DIR / "target" / "release" / "examples" / "parity_properties"
 TIME_BIN = Path("/usr/bin/time")
 REPORT_DIR = ROOT_DIR / "reports"
 REPORT_FILE = REPORT_DIR / "heavy_parity_perf_matrix.md"
@@ -222,11 +222,11 @@ def main() -> int:
             "build",
             "-q",
             "-p",
-            "tb",
+            "tb-cli",
             "--release",
             "--features",
             "parity-tools",
-            "--bin",
+            "--example",
             "parity_properties",
         ],
         env=env,

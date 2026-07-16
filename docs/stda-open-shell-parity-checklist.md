@@ -2,7 +2,7 @@
 
 Date: 2026-06-05
 
-Scope: Rust `crates/tblite/src/stda/*` parity against local Fortran references
+Scope: Rust `crates/tb/src/stda/*` parity against local Fortran references
 in `ref/xtb4stda` and `ref/stda`, with current focus on high-spin FeCl2.
 
 Rule: compare boundaries in order. Do not change a later boundary until the
@@ -217,7 +217,7 @@ proves they are first to diverge.
   the low CSF list has the same counts but different K terms in degenerate
   occupied/virtual pi subspaces.
 - [x] A checked CO2 response regression exists in
-  `crates/tblite/tests/stda_excitations.rs` and clears the hard `1e-5 au`
+  `crates/tb/tests/stda_excitations.rs` and clears the hard `1e-5 au`
   component gate after applying the std2 response virtual-pair gauge.
 - [x] CO2 stale x/y references were corrected. The pre-gauge-fix residuals were
   axial:
@@ -301,10 +301,10 @@ Proceed next:
 ## Useful Commands
 
 ```bash
-cargo test -p tblite open_selection_uses_pt_gate_for_secondary_csf --lib
-cargo test -p tblite fecl2_open_tda_charges_use_std2_cartesian_lowdin_basis --lib
-cargo test -p tblite --test stda_excitations
-cargo test -p tblite --lib
+cargo test -p tb open_selection_uses_pt_gate_for_secondary_csf --lib
+cargo test -p tb fecl2_open_tda_charges_use_std2_cartesian_lowdin_basis --lib
+cargo test -p tb --test stda_excitations
+cargo test -p tb --lib
 git diff --check
 
 target/debug/tb property --kind excitations --states 47 \
@@ -314,17 +314,17 @@ target/debug/tb property --kind excitations --states 47 \
 ## Direct Code Anchors
 
 - Rust open-shell ground schedule:
-  `crates/tblite/src/stda/ground.rs::compute_open_shell_ground_state_with_observer`
+  `crates/tb/src/stda/ground.rs::compute_open_shell_ground_state_with_observer`
 - Rust final xTB spin Hamiltonian:
-  `crates/tblite/src/stda/ground.rs::spin_hamiltonians`
+  `crates/tb/src/stda/ground.rs::spin_hamiltonians`
 - Rust energy shifts:
-  `crates/tblite/src/stda/ground.rs::shifted_unrestricted_energies`
+  `crates/tb/src/stda/ground.rs::shifted_unrestricted_energies`
 - Rust open-shell CSF selection:
-  `crates/tblite/src/stda/tda.rs::select_open_transitions`
+  `crates/tb/src/stda/tda.rs::select_open_transitions`
 - Rust open-shell PT selection:
-  `crates/tblite/src/stda/tda.rs::apply_open_pt_selection`
+  `crates/tb/src/stda/tda.rs::apply_open_pt_selection`
 - Rust TDA matrix:
-  `crates/tblite/src/stda/tda.rs::open_tda_matrix`
+  `crates/tb/src/stda/tda.rs::open_tda_matrix`
 - Fortran AO spin and final xTB:
   `ref/xtb4stda/src/uxtb.f`
 - Fortran energy shifts:

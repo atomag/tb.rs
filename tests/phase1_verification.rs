@@ -1,7 +1,7 @@
 
 //! Comprehensive verification tests for Phase 1 Week 1
 
-use tblite::cutoff::{
+use tb::cutoff::{
     get_lattice_points_rep_3d,
     get_lattice_points_cutoff,
     get_translations,

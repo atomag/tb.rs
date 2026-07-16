@@ -68,12 +68,47 @@ pub fn get_coordination_number(
     match (dcndr, dcndl) {
         (Some(dcndr_arr), Some(dcndl_arr)) => {
             ncoord_derf(
-                nat, at, xyz, trans, cutoff, rcov, en, cn, dcndr_arr, dcndl_arr,
+                nat,
+                at,
+                xyz,
+                trans,
+                cutoff,
+                rcov,
+                Some(en),
+                cn,
+                dcndr_arr,
+                dcndl_arr,
             );
         }
         _ => {
-            ncoord_erf(nat, at, xyz, trans, cutoff, rcov, en, cn);
+            ncoord_erf(nat, at, xyz, trans, cutoff, rcov, Some(en), cn);
         }
+    }
+}
+
+/// Compute unweighted error-function coordination numbers.
+///
+/// This is the `mctc_ncoord::cn_count%erf` route.  Unlike the standard
+/// DFT-D4 counter, it does not multiply pair counts by an electronegativity
+/// factor.  The released g-xTB D4S-rev constructor selects this counter.
+pub fn get_coordination_number_erf(
+    nat: usize,
+    at: &[usize],
+    xyz: &Array2<f64>,
+    trans: &Array2<f64>,
+    cutoff: f64,
+    rcov: &[f64],
+    cn: &mut Array1<f64>,
+    dcndr: Option<&mut Array3<f64>>,
+    dcndl: Option<&mut Array3<f64>>,
+) {
+    match (dcndr, dcndl) {
+        (Some(dcndr_arr), Some(dcndl_arr)) => {
+            ncoord_derf(
+                nat, at, xyz, trans, cutoff, rcov, None, cn, dcndr_arr, dcndl_arr,
+            );
+        }
+        _ => ncoord_erf(nat, at, xyz, trans, cutoff, rcov, None, cn),
     }
 }
 
@@ -134,7 +169,7 @@ fn ncoord_erf(
     trans: &Array2<f64>,
     cutoff: f64,
     rcov: &[f64],
-    en: &[f64],
+    en: Option<&[f64]>,
     cn: &mut Array1<f64>,
 ) {
     let cutoff2 = cutoff * cutoff;
@@ -150,8 +185,10 @@ fn ncoord_erf(
             let jzp = at[jat];
 
             // Electronegativity weighting factor
-            let en_diff = (en[izp] - en[jzp]).abs();
-            let den = K4 * (-((en_diff + K5).powi(2)) / K6).exp();
+            let den = en.map_or(1.0, |en| {
+                let en_diff = (en[izp] - en[jzp]).abs();
+                K4 * (-((en_diff + K5).powi(2)) / K6).exp()
+            });
 
             for itr in 0..ntrans {
                 // Calculate distance vector
@@ -191,7 +228,7 @@ fn ncoord_derf(
     trans: &Array2<f64>,
     cutoff: f64,
     rcov: &[f64],
-    en: &[f64],
+    en: Option<&[f64]>,
     cn: &mut Array1<f64>,
     dcndr: &mut Array3<f64>,
     dcndl: &mut Array3<f64>,
@@ -212,8 +249,10 @@ fn ncoord_derf(
             let jzp = at[jat];
 
             // Electronegativity weighting factor
-            let en_diff = (en[izp] - en[jzp]).abs();
-            let den = K4 * (-((en_diff + K5).powi(2)) / K6).exp();
+            let den = en.map_or(1.0, |en| {
+                let en_diff = (en[izp] - en[jzp]).abs();
+                K4 * (-((en_diff + K5).powi(2)) / K6).exp()
+            });
 
             for itr in 0..ntrans {
                 // Calculate distance vector

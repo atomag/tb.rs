@@ -36,7 +36,7 @@ def test_unused_logging_dependencies_are_not_declared():
         "app/Cargo.toml",
         "crates/mctc/Cargo.toml",
         "crates/dftd4/Cargo.toml",
-        "crates/tblite/Cargo.toml",
+        "crates/tb/Cargo.toml",
     ]:
         manifest = load_manifest(manifest_path)
         assert "tracing" not in manifest.get("dependencies", {})
@@ -54,7 +54,7 @@ def test_heavy_dev_tools_are_outside_the_root_build_graph():
     assert "criterion" not in root["workspace"].get("dependencies", {})
     assert "tempfile" not in root["workspace"].get("dependencies", {})
 
-    tblite = load_manifest("crates/tblite/Cargo.toml")
+    tblite = load_manifest("crates/tb/Cargo.toml")
     assert tblite["package"]["autobenches"] is False
     assert "criterion" not in tblite.get("dev-dependencies", {})
     assert "tempfile" not in tblite.get("dev-dependencies", {})

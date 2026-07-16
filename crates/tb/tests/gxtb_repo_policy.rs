@@ -1,0 +1,426 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const DENYLIST: &[&str] = &[
+    concat!("gxtb_apply_get_kfock_ao_fock_cache_", "fixture_gate"),
+    concat!("GxtbKfockAoFockCache", "FixtureGate"),
+    concat!("fixture", " correction"),
+    concat!("fixture-derived", " correction"),
+    concat!("fixture", " repair"),
+    concat!("expected-minus-actual", " repair"),
+    concat!("expected-minus-actual ", "fixture ", "repair"),
+    concat!("GXTB_ONE_CENTER_SCALAR_", "ENTRIES"),
+    concat!("compute_gxtb_one_center_", "scalar_correction"),
+];
+
+const RECOVERY_RUNTIME_ENV_DENYLIST: &[&str] = &[
+    concat!("TB_GXTB_H0_SHPOLY_", "MODE"),
+    concat!("TB_GXTB_H0_DIAT_SCALE_", "AVG"),
+    concat!("TB_GXTB_H0_HSCALE_", "MODE"),
+    concat!("TB_GXTB_H0_RAW_SELF_", "IMAGE"),
+    concat!("TB_GXTB_H0_SELF_IMAGE_", "HALF"),
+    concat!("TB_GXTB_H0_DIAT_VEC_", "SIGN"),
+    concat!("TB_GXTB_GRADIENT_", "COMPONENTS"),
+    concat!("TB_GXTB_LEGACY_COULOMB_", "FALLBACK"),
+    concat!("TB_GXTB_STRICT_COULOMB_", "BOUNDARY"),
+    concat!("TB_GXTB_SMALL_GAP_", "EV"),
+    concat!("TB_GXTB_AUTO_LEVEL_", "SHIFT"),
+];
+
+const RESIDUAL_MODEL_RUNTIME_DENYLIST: &[&str] = &[
+    concat!("GxtbOneCenterLocalShellScalar", "Residual"),
+    concat!("gxtb_one_center_local_shell_scalar_", "residual"),
+    concat!("OneCenter", "Residual"),
+];
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("tb crate should live under workspace/crates/tb")
+        .to_path_buf()
+}
+
+fn should_scan(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if matches!(
+        name,
+        ".git" | "target" | "tmp" | "ref" | "node_modules" | ".cache"
+    ) {
+        return false;
+    }
+    true
+}
+
+fn scan_dir(path: &Path, hits: &mut Vec<String>) {
+    if !should_scan(path) {
+        return;
+    }
+    let entries = fs::read_dir(path).unwrap_or_else(|err| {
+        panic!("read repo path {}: {err}", path.display());
+    });
+    for entry in entries {
+        let entry = entry.expect("read repo dir entry");
+        let path = entry.path();
+        if !should_scan(&path) {
+            continue;
+        }
+        if path.is_dir() {
+            scan_dir(&path, hits);
+            continue;
+        }
+        let extension = path.extension().and_then(|ext| ext.to_str());
+        if !matches!(extension, Some("rs" | "md")) {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap_or_else(|err| {
+            panic!("read repo source file {}: {err}", path.display());
+        });
+        for term in DENYLIST {
+            if text.contains(term) {
+                hits.push(format!("{} contains banned term {term:?}", path.display()));
+            }
+        }
+    }
+}
+
+fn scan_runtime_selectors(path: &Path, hits: &mut Vec<String>) {
+    if !should_scan(path) {
+        return;
+    }
+    let entries = fs::read_dir(path).unwrap_or_else(|err| {
+        panic!("read runtime source path {}: {err}", path.display());
+    });
+    for entry in entries {
+        let entry = entry.expect("read runtime source entry");
+        let path = entry.path();
+        if !should_scan(&path) {
+            continue;
+        }
+        if path.is_dir() {
+            scan_runtime_selectors(&path, hits);
+            continue;
+        }
+        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap_or_else(|err| {
+            panic!("read runtime source file {}: {err}", path.display());
+        });
+        for term in RECOVERY_RUNTIME_ENV_DENYLIST {
+            if text.contains(term) {
+                hits.push(format!(
+                    "{} contains recovery runtime selector {term:?}",
+                    path.display()
+                ));
+            }
+        }
+        for term in RESIDUAL_MODEL_RUNTIME_DENYLIST {
+            if text.contains(term) {
+                hits.push(format!(
+                    "{} contains fitted residual model {term:?}",
+                    path.display()
+                ));
+            }
+        }
+    }
+}
+
+fn test_attribute_block<'a>(source: &'a str, test_name: &str) -> &'a str {
+    let marker = format!("fn {test_name}(");
+    let function_start = source
+        .find(&marker)
+        .unwrap_or_else(|| panic!("missing policy-tracked test {test_name}"));
+    let attribute_start = source[..function_start]
+        .rfind("\n\n")
+        .map(|index| index + 2)
+        .unwrap_or(0);
+    &source[attribute_start..function_start]
+}
+
+fn function_body<'a>(source: &'a str, function_name: &str) -> &'a str {
+    let marker = format!("fn {function_name}");
+    let function_start = source
+        .find(&marker)
+        .unwrap_or_else(|| panic!("missing policy-tracked function {function_name}"));
+    let body_start = source[function_start..]
+        .find('{')
+        .map(|offset| function_start + offset)
+        .expect("function body start");
+    let mut depth = 0usize;
+    for (offset, byte) in source.as_bytes()[body_start..].iter().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &source[body_start..=body_start + offset];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unterminated policy-tracked function {function_name}");
+}
+
+#[test]
+fn gxtb_bans_fixture_derived_get_kfock_repairs() {
+    let mut hits = Vec::new();
+    scan_dir(&workspace_root(), &mut hits);
+    assert!(
+        hits.is_empty(),
+        concat!(
+            "g-xTB must recover get_kfock from paper/binary algorithm evidence, not ",
+            "expected-minus-actual ",
+            "fixture ",
+            "repair:\n{}"
+        ),
+        hits.join("\n")
+    );
+}
+
+#[test]
+fn gxtb_bans_recovery_algorithm_environment_switches_from_runtime_sources() {
+    let root = workspace_root();
+    let mut hits = Vec::new();
+    scan_runtime_selectors(&root.join("crates/tb/src"), &mut hits);
+    scan_runtime_selectors(&root.join("app/src"), &mut hits);
+    assert!(
+        hits.is_empty(),
+        "recovered g-xTB algorithms must have one evidence-bound runtime path; debug trace/dump controls may remain, but recovery selectors and fallbacks may not:\n{}",
+        hits.join("\n")
+    );
+}
+
+#[test]
+fn long_recovery_sweeps_are_ignored_but_closure_capsules_are_live() {
+    let source_path = workspace_root().join("crates/tb/tests/gxtb_pbc.rs");
+    let source = fs::read_to_string(&source_path)
+        .unwrap_or_else(|err| panic!("read {}: {err}", source_path.display()));
+    let expected_ignore = concat!(
+        "#[ignore = \"discovery-only multi-pass H0 decomposition; ",
+        "run explicitly in release mode\"]"
+    );
+
+    for test_name in [
+        "o12_6b_nacoo2_fused_h0_linear_components_localize_first_mismatch",
+        "o12_6d_ce2o3_fused_h0_linear_components_localize_first_mismatch",
+        "o12_3c_10f_3b_ce2o3_density_h0_components_localize_first_mismatch",
+    ] {
+        let attributes = test_attribute_block(&source, test_name);
+        assert!(
+            attributes.contains("#[test]") && attributes.contains(expected_ignore),
+            "multi-pass discovery replay {test_name} must carry {expected_ignore:?}; attributes were {attributes:?}"
+        );
+    }
+
+    for test_name in [
+        "o12_five_cell_energy_force_stress_matches_release",
+        "o12_6d_mno2_heavy_open_shell_energy_force_stress_matches_release",
+        "o12_6d_ce2o3_heavy_open_shell_energy_force_stress_matches_release",
+        "o12_6d_ce2o3_fixed_state_derivative_writers_match_released_x86",
+    ] {
+        let attributes = test_attribute_block(&source, test_name);
+        assert!(
+            attributes.contains("#[test]") && attributes.contains("#[ignore"),
+            "long or conditional recovery sweep {test_name} must remain opt-in; attributes were {attributes:?}"
+        );
+    }
+
+    for test_name in [
+        "o12_r0_triclinic_derivative_capsule_is_complete_and_non_vacuous",
+        "o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger",
+        "o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86",
+        "o12_3c_10f_3b_x86_f_shell_multipole_weighted_pairs_match_rust",
+        "o12_3c_10f_5_uo2cl2_actinide_fixed_state_h0_derivative_matches_x86",
+    ] {
+        let attributes = test_attribute_block(&source, test_name);
+        assert!(
+            attributes.contains("#[test]") && !attributes.contains("#[ignore"),
+            "one-pass closure gate {test_name} must remain live; attributes were {attributes:?}"
+        );
+    }
+}
+
+#[test]
+fn exhaustive_element_and_derivative_audits_are_opt_in() {
+    let root = workspace_root().join("crates/tb/tests");
+    for (file, tests) in [
+        (
+            "gxtb_heavy_final_products.rs",
+            &["o13_all_29_f_elements_match_released_final_products"][..],
+        ),
+        (
+            "gxtb_exchange.rs",
+            &["gxtb_exchange_source_tables_cover_supported_elements"][..],
+        ),
+        (
+            "gxtb_properties.rs",
+            &[
+                "o13_mno2_full_product_matches_released_boundary",
+                "o13_ce2o3_property_layout_matches_released_boundary_conditionally",
+                "o13_public_properties_match_frozen_oracles",
+            ][..],
+        ),
+        (
+            "gxtb_qvszp.rs",
+            &[
+                "o12_3c_10f_0_all_103_h0_descriptors_have_binary_structural_extent",
+                "o12_3c_10f_4_all_29_f_elements_have_generic_coefficient_and_integral_response",
+                "generated_gxtb_qvszp_basis_table_matches_source_for_all_supported_elements",
+            ][..],
+        ),
+        (
+            "gxtb_gradient.rs",
+            &[
+                "o11_4_repulsion_owners_match_component_central_difference",
+                "o11_5_final_overlap_lagrangian_matches_central_difference",
+                "o11_5_owner_panel_total_matches_once_only_component_sum_and_central_difference",
+                "o11_2_eeqbc_qvszp_geometry_matches_central_difference",
+                "o11_2_h0_acp_matches_component_central_difference",
+                "o11_2_h0_anisotropy_field_writer_matches_central_difference",
+                "o11_6_h0_anisotropy_fixed_field_integral_writer_matches_central_difference",
+                "o11_3_tb_aes_owners_match_component_central_difference",
+                "o11_3_released_exchange_matches_component_central_difference",
+                "o11_3_spin_matches_component_central_difference",
+                "o11_4_d4srev_owners_match_component_central_difference",
+            ][..],
+        ),
+    ] {
+        let source_path = root.join(file);
+        let source = fs::read_to_string(&source_path)
+            .unwrap_or_else(|err| panic!("read {}: {err}", source_path.display()));
+        for test_name in tests {
+            let attributes = test_attribute_block(&source, test_name);
+            assert!(
+                attributes.contains("#[test]") && attributes.contains("#[ignore"),
+                "exhaustive recovery audit {test_name} in {file} must remain opt-in; attributes were {attributes:?}"
+            );
+        }
+    }
+
+    let root = workspace_root().join("crates/tb/src");
+    for (file, tests) in [
+        (
+            "scf/diis.rs",
+            &[
+                "released_mno2_diis_gram_uses_dgetrf_dgetrs_solution",
+                "released_tb_cycle55_diis_solution_matches_mkl_small_kernel_bitwise",
+            ][..],
+        ),
+        (
+            "scf/solver.rs",
+            &[
+                "test_cecl3_iter8_saved_pair_matches_reference_for_both_rust_solvers",
+                "test_cecl3_branch_window_saved_pairs_match_reference_for_both_rust_solvers",
+                "test_cecl3_saved_pair_partial_sygvr_matches_full_density",
+                "test_cecl3_saved_pair_partial_sygvd_matches_full_density",
+            ][..],
+        ),
+        (
+            "scf/driver.rs",
+            &[
+                "gxtb_restricted_cycle2_fock_does_not_reuse_stale_mo_triangle",
+                "gxtb_water_trah_builds_ao_basis_sigma_response",
+                "gxtb_fe3o4_pbc_autotrah_orbital_update_smoke",
+            ][..],
+        ),
+        (
+            "xtb/gxtb_exchange/tests.rs",
+            &["default_combined_exchange_keeps_diagnostic_kfock_source_refresh_available"][..],
+        ),
+        (
+            "xtb/h0.rs",
+            &[
+                "gxtb_h0_qvszp_descriptor_states_reproduce_binary_overlap_source_block",
+                "gxtb_h0_basis_set_reproduces_binary_overlap_source_block_from_qeff_state",
+            ][..],
+        ),
+        (
+            "xtb/singlepoint.rs",
+            &["o11_6_runtime_qvszp_adjoint_vectors_match_x86_water_writer_sequence"][..],
+        ),
+    ] {
+        let source_path = root.join(file);
+        let source = fs::read_to_string(&source_path)
+            .unwrap_or_else(|err| panic!("read {}: {err}", source_path.display()));
+        for test_name in tests {
+            let attributes = test_attribute_block(&source, test_name);
+            assert!(
+                attributes.contains("#[test]") && attributes.contains("#[ignore"),
+                "recovery-only unit test {test_name} in {file} must remain opt-in; attributes were {attributes:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rust_crate_and_offline_archive_use_the_product_tb_layout() {
+    let root = workspace_root();
+    let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("read workspace manifest");
+    assert!(workspace.contains("\"crates/tb\""));
+    assert!(!workspace.contains("\"crates/tblite\""));
+
+    let library =
+        fs::read_to_string(root.join("crates/tb/Cargo.toml")).expect("read tb library manifest");
+    assert!(library.contains("name = \"tb\""));
+
+    let app = fs::read_to_string(root.join("app/Cargo.toml")).expect("read CLI manifest");
+    assert!(app.contains("name = \"tb-cli\""));
+    assert!(app.contains("name = \"tb\""));
+    assert!(!app.contains("[[bin]]\nname = \"gxtb_"));
+
+    let archive = fs::read_to_string(root.join("scripts/make_debug_tb_archive.py"))
+        .expect("read offline archive builder");
+    for forbidden in [
+        "crates/tb/tests/fixtures/gxtb",
+        "crates/tb/benches",
+        "app/examples/recovery",
+    ] {
+        assert!(
+            archive.contains(forbidden),
+            "archive builder must explicitly reject {forbidden}"
+        );
+    }
+}
+
+#[test]
+fn gxtb_h0_gradient_uses_the_source_staged_gemm_boundary() {
+    let root = workspace_root();
+    let diat_path = root.join("crates/tb/src/ceh/diat_trafo.rs");
+    let diat = fs::read_to_string(&diat_path)
+        .unwrap_or_else(|err| panic!("read {}: {err}", diat_path.display()));
+    let source_entry = function_body(&diat, "diat_trafo_grad_tblite_source");
+    let staged_impl = function_body(&diat, "diat_trafo_grad_tblite_source_impl");
+    let staged_gemm = function_body(&diat, "diat_trafo_grad_gemm");
+    assert!(
+        source_entry.contains("diat_trafo_grad_tblite_source_impl"),
+        "checked-in-source gradient entry must route to the staged implementation"
+    );
+    assert!(
+        staged_impl.contains("interm_oso")
+            && staged_impl.contains("interm_doso")
+            && staged_impl.contains("interm_osdo")
+            && staged_impl.contains("interm_odso")
+            && staged_impl.contains("diat_trafo_grad_gemm"),
+        "staged implementation must preserve all four checked-in Fortran intermediates"
+    );
+    assert!(
+        staged_gemm.contains("gemm2("),
+        "staged gradient products must use the existing pure-Rust GEMM boundary"
+    );
+
+    let h0_path = root.join("crates/tb/src/xtb/h0.rs");
+    let h0 = fs::read_to_string(&h0_path)
+        .unwrap_or_else(|err| panic!("read {}: {err}", h0_path.display()));
+    assert!(
+        h0.contains("diat_trafo_grad_tblite_source("),
+        "g-xTB H0 gradient must call the separately named checked-in-source transform"
+    );
+    assert!(
+        h0.contains("diat_trafo_released_gxtb("),
+        "g-xTB H0 value path must retain its separately named released accumulation boundary"
+    );
+}

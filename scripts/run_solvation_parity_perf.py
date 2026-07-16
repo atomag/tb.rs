@@ -276,7 +276,7 @@ def main() -> int:
         "cargo",
         "test",
         "-p",
-        "tblite",
+        "tb",
         "--test",
         "solvation_parity",
         "test_solvation_fortran_parity_against_checked_in_fixtures",
