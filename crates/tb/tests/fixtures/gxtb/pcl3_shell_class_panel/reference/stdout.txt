@@ -1,0 +1,261 @@
+      -----------------------------------------------------------
+     |                   =====================                   |
+     |                           x T B                           |
+     |                   =====================                   |
+     |                         S. Grimme                         |
+     |          Mulliken Center for Theoretical Chemistry        |
+     |                    University of Bonn                     |
+      -----------------------------------------------------------
+
+   * xtb version 6.7.1 (26dd68d) compiled by 'froitzheim@fs7' on 2026-05-14
+
+   xtb is free software: you can redistribute it and/or modify it under
+   the terms of the GNU Lesser General Public License as published by
+   the Free Software Foundation, either version 3 of the License, or
+   (at your option) any later version.
+
+   xtb is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU Lesser General Public License for more details.
+
+   Cite this work as:
+   * C. Bannwarth, E. Caldeweyher, S. Ehlert, A. Hansen, P. Pracht,
+     J. Seibert, S. Spicher, S. Grimme, WIREs Comput. Mol. Sci., 2020, 11,
+     e01493. DOI: 10.1002/wcms.1493
+
+   for g-xTB:
+   * T. Froitzheim, M. Müller, A. Hansen, S. Grimme, ChemRxiv, 2025, preprint.
+     DOI: 10.26434/chemrxiv-2025-bjxv
+   for GFN2-xTB:
+   * C. Bannwarth, S. Ehlert and S. Grimme., J. Chem. Theory Comput., 2019,
+     15, 1652-1671. DOI: 10.1021/acs.jctc.8b01176
+   for GFN1-xTB:
+   * S. Grimme, C. Bannwarth, P. Shushkov, J. Chem. Theory Comput., 2017,
+     13, 1989-2009. DOI: 10.1021/acs.jctc.7b00118
+   for GFN0-xTB:
+   * P. Pracht, E. Caldeweyher, S. Ehlert, S. Grimme, ChemRxiv, 2019, preprint.
+     DOI: 10.26434/chemrxiv.8326202.v1
+   for GFN-FF:
+   * S. Spicher and S. Grimme, Angew. Chem. Int. Ed., 2020, 59, 15665-15673.
+     DOI: 10.1002/anie.202004239
+
+   for ALPB and GBSA implicit solvation:
+   * S. Ehlert, M. Stahn, S. Spicher, S. Grimme, J. Chem. Theory Comput.,
+     2021, 17, 4250-4261. DOI: 10.1021/acs.jctc.1c00471
+
+   for ddCOSMO and CPCM-X implicit solvation:
+   * M. Stahn, S. Ehlert, S. Grimme, J. Phys. Chem. A,
+     2023, XX, XXXX-XXXX. DOI: 10.1021/acs.jpca.3c04382
+
+   for DFT-D4:
+   * E. Caldeweyher, C. Bannwarth and S. Grimme, J. Chem. Phys., 2017,
+     147, 034112. DOI: 10.1063/1.4993215
+   * E. Caldeweyher, S. Ehlert, A. Hansen, H. Neugebauer, S. Spicher,
+     C. Bannwarth and S. Grimme, J. Chem. Phys., 2019, 150, 154122.
+     DOI: 10.1063/1.5090222
+   * E. Caldeweyher, J.-M. Mewes, S. Ehlert and S. Grimme, Phys. Chem. Chem. Phys.
+     2020, 22, 8499-8512. DOI: 10.1039/D0CP00502A
+
+   for sTDA-xTB:
+   * S. Grimme and C. Bannwarth, J. Chem. Phys., 2016, 145, 054103.
+     DOI: 10.1063/1.4959605
+
+   in the mass-spec context:
+   * V. Asgeirsson, C. Bauer and S. Grimme, Chem. Sci., 2017, 8, 4879.
+     DOI: 10.1039/c7sc00601b
+   * J. Koopman and S. Grimme, ACS Omega 2019, 4, 12, 15120-15133.
+     DOI: 10.1021/acsomega.9b02011
+
+   for metadynamics refer to:
+   * S. Grimme, J. Chem. Theory Comput., 2019, 155, 2847-2862
+     DOI: 10.1021/acs.jctc.9b00143
+
+   for SPH calculations refer to:
+   * S. Spicher and S. Grimme, J. Chem. Theory Comput., 2021, 17, 1701-1714
+     DOI: 10.1021/acs.jctc.0c01306
+
+   for ONIOM refer to:
+   * C. Plett, A. Katbashev, S. Ehlert, S. Grimme, M. Bursch,
+     Phys. Chem. Chem. Phys., 2023, 25, 17860-17868. DOI: 10.1039/D3CP02178E
+
+   for DIPRO refer to:
+   * J. Kohn, N. Gildemeister, S. Grimme, D. Fazzi, A. Hansen,
+     J. Chem. Phys. 159, 144106 (2023). DOI: 10.1063/5.0167484
+
+   for PTB refer to:
+   * S. Grimme, M. Mueller, A. Hansen, J. Chem. Phys., 2023, 158, 124111.
+     DOI: 10.1063/5.0137838
+
+   with help from (in alphabetical order)
+   P. Atkinson, C. Bannwarth, F. Bohle, G. Brandenburg, E. Caldeweyher,
+   M. Checinski, S. Dohm, S. Ehlert, S. Ehrlich, M. Friede, T. Froitzheim,
+   I. Gerasimov, C. Hölzer, A. Katbashev, J. Kohn, J. Koopman, C. Lavigne,
+   S. Lehtola, F. März, M. Müller, F. Musil, H. Neugebauer, J. Pisarek,
+   C. Plett, P. Pracht, F. Pultar, J. Seibert, P. Shushkov, S. Spicher,
+   M. Stahn, M. Steiner, T. Strunk, J. Stückrath, T. Rose, and J. Unsleber
+
+ * started run on 2026/07/02 at 07:45:55.731
+   ID    Z sym.   atoms
+    1   15 P      1
+    2   17 Cl     2-4
+
+           -------------------------------------------------
+          |                Calculation Setup                |
+           -------------------------------------------------
+
+          program call               : xtb --gxtb --sp --json --pop --wbo pcl3.xyz
+          hostname                   : reference-host
+          coordinate file            : pcl3.xyz
+          omp threads                :                     1
+
+core increment energy         -1.7027637568242E+03 Eh
+dispersion energy              9.1768071809347E-05 Eh
+molecular charge               0.0000000000000E+00 e
+number of electrons            2.5999999999800E+01 e
+number of unpaired electrons   0.0000000000000E+00 e
+wavefunction                   restricted
+integral cutoff                2.7289585641671E+01 bohr
+energy convergence             1.0000000000000E-06 Eh
+density convergence            2.0000000000000E-05 e
+
+------------------------------------------------------------
+  cycle        total energy    energy error   density error
+------------------------------------------------------------
+      1     -1721.786639038  -1.9022974E+01   0.0000000E+00
+      2     -1721.877054379  -9.0415342E-02   3.6184431E-02
+      3     -1721.918849715  -4.1795336E-02   2.9535814E-02
+      4     -1721.988888166  -7.0038451E-02   2.3983634E-02
+      5     -1721.993642122  -4.7539565E-03   4.5871300E-03
+      6     -1721.994580682  -9.3855963E-04   7.1484534E-04
+      7     -1721.994698936  -1.1825359E-04   4.0472004E-04
+      8     -1721.994709314  -1.0378495E-05   5.5014243E-05
+      9     -1721.994709970  -6.5562512E-07   1.4348924E-05
+------------------------------------------------------------
+
+electronic energy             -1.9231044913632E+01 Eh
+total energy                  -1.7219947099698E+03 Eh
+
+Post processing:
+ | Mayer-Wiberg bond orders
+ | Molecular Multipole Moments
+
+ total:                                   0.018 sec
+ - increment                              0.000 sec (  0%)
+ - repulsion                              0.000 sec (  0%)
+ - dispersion                             0.001 sec (  3%)
+ - coulomb                                0.000 sec (  1%)
+ - exchange                               0.000 sec (  1%)
+ - hamiltonian                            0.003 sec ( 16%)
+ - acp                                    0.001 sec (  6%)
+ - spin polarization                      0.000 sec (  0%)
+ - post processing                        0.000 sec (  1%)
+ - scc                                    0.007 sec ( 38%)
+ - coulomb gradient                       0.000 sec (  2%)
+ - dispersion gradient                    0.000 sec (  0%)
+ - exchange gradient                      0.000 sec (  0%)
+ - repulsion gradient                     0.000 sec (  0%)
+ - acp gradient                           0.001 sec (  7%)
+ - hamiltonian gradient                   0.003 sec ( 17%)
+ - gradient                               0.005 sec ( 28%)
+
+         :::::::::::::::::::::::::::::::::::::::::::::::::::::
+         ::                     SUMMARY                     ::
+         :::::::::::::::::::::::::::::::::::::::::::::::::::::
+         :: total energy           -1721.994709969760 Eh    ::
+         :: gradient norm              0.066796098633 Eh/a0 ::
+         :: HOMO-LUMO gap              9.130974360603 eV    ::
+         ::.................................................::
+         :: add. restraining           0.000000000000 Eh    ::
+         :: total charge              -0.000000000000 e     ::
+         :::::::::::::::::::::::::::::::::::::::::::::::::::::
+
+           -------------------------------------------------
+          |                Property Printout                |
+           -------------------------------------------------
+
+    * Orbital Energies and Occupations
+------------------------------------------------------------------
+      #    Occupation            Energy/Eh            Energy/eV
+------------------------------------------------------------------
+      1        2.0000           -1.1418591             -31.0716
+      2        2.0000           -1.0029898             -27.2927
+      3        2.0000           -1.0029897             -27.2927
+      4        2.0000           -0.6972999             -18.9745
+      5        2.0000           -0.5480658             -14.9136
+      6        2.0000           -0.5480658             -14.9136
+      7        2.0000           -0.5285683             -14.3831
+      8        2.0000           -0.4920098             -13.3883
+      9        2.0000           -0.4920097             -13.3883
+     10        2.0000           -0.4663985             -12.6914
+     11        2.0000           -0.4663985             -12.6913
+     12        2.0000           -0.4614497             -12.5567
+     13        2.0000           -0.3733912             -10.1605 (HOMO)
+     14                         -0.0378341              -1.0295 (LUMO)
+     15                         -0.0347143              -0.9446
+     16                         -0.0347143              -0.9446
+     17                          0.0545243               1.4837
+     18                          0.0545243               1.4837
+     19                          0.0715642               1.9474
+     20                          0.0954639               2.5977
+     21                          0.0954639               2.5977
+     22                          0.1389227               3.7803
+     23                          0.1437436               3.9115
+     24                          0.1437436               3.9115
+    ...                                ...                  ...
+     36                          0.6330900              17.2273
+------------------------------------------------------------------
+               HL-Gap            0.3355571 Eh            9.1310 eV
+------------------------------------------------------------------
+
+Atomic charges and shell populations (in atomic units):
+-----------------------------------------------------------------
+     #    Z                q          p(s)       p(p)       p(d)
+-----------------------------------------------------------------
+     1   15 P       0.449042      1.770204   2.490262   0.290491
+     2   17 Cl     -0.149681      1.938779   5.190455   0.020447
+     3   17 Cl     -0.149681      1.938779   5.190455   0.020447
+     4   17 Cl     -0.149681      1.938779   5.190455   0.020447
+-----------------------------------------------------------------
+
+
+Wiberg/Mayer (AO) data.
+largest (>0.10) Wiberg bond orders for each atom
+
+ ---------------------------------------------------------------------------
+     #   Z sym  total        # sym  WBO       # sym  WBO       # sym  WBO
+ ---------------------------------------------------------------------------
+     1  15 P    3.257 --     4 Cl   1.086     2 Cl   1.086     3 Cl   1.086
+     2  17 Cl   1.207 --     1 P    1.086
+     3  17 Cl   1.207 --     1 P    1.086
+     4  17 Cl   1.207 --     1 P    1.086
+ ---------------------------------------------------------------------------
+
+Topologies differ in total number of bonds
+Writing topology from bond orders to xtbtopo.mol
+
+Atomic dipole moments (in atomic units):
+---------------------------------------------------------
+     #    Z                 x            y            z
+---------------------------------------------------------
+           total     0.078321     0.110762     0.191846
+---------------------------------------------------------
+         |total|     0.234963     0.597216 Debye
+
+
+           -------------------------------------------------
+          | TOTAL ENERGY            -1721.994709969760 Eh   |
+          | GRADIENT NORM               0.066796098633 Eh/α |
+           -------------------------------------------------
+
+------------------------------------------------------------------------
+ * finished run on 2026/07/02 at 07:45:55.799
+------------------------------------------------------------------------
+ total:
+ * wall-time:     0 d,  0 h,  0 min,  0.048 sec
+ *  cpu-time:     0 d,  0 h,  0 min,  0.050 sec
+ * ratio c/w:     1.032 speedup
+ SCF:
+ * wall-time:     0 d,  0 h,  0 min,  0.022 sec
+ *  cpu-time:     0 d,  0 h,  0 min,  0.020 sec
+ * ratio c/w:     0.919 speedup

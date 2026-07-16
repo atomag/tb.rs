@@ -11,7 +11,7 @@ autobenches = false
 [dependencies]
 algebra.workspace = true
 mctc.workspace = true
-tblite.workspace = true
+tb.workspace = true
 ndarray.workspace = true
 nalgebra.workspace = true
 libm.workspace = true

@@ -10,14 +10,16 @@ mod ground;
 mod parameters;
 mod tda;
 
+pub use parameters::StdaParameterSet;
+
 use mctc::io::{PeriodicBoundary, Structure};
 
-use tblite::error::{Error, Result};
-use tblite::properties::{
+use tb::error::{Error, Result};
+use tb::properties::{
     ExcitationMethod, ExcitationRequest, PropertyResult, TransitionResponseMethod,
     TransitionResponseRequest,
 };
-use tblite::scf::spin::validate_spin_occupation_model;
+use tb::scf::spin::validate_spin_occupation_model;
 
 /// Compute a molecular sTDA-xTB excitation spectrum.
 pub fn compute_spectrum(
@@ -30,6 +32,18 @@ pub fn compute_spectrum(
     Ok(PropertyResult::Excitations(spectrum))
 }
 
+/// Compute a molecular sTDA-xTB excitation spectrum with explicit parameter files.
+pub fn compute_spectrum_with_parameters(
+    structure: &Structure,
+    request: ExcitationRequest,
+    parameters: &StdaParameterSet,
+) -> Result<PropertyResult> {
+    validate_request_with_parameters(structure, request, parameters)?;
+    let ground = ground::compute_ground_state_with_parameters(structure, parameters)?;
+    let spectrum = tda::compute_spectrum(structure, &ground, request)?;
+    Ok(PropertyResult::Excitations(spectrum))
+}
+
 /// Compute a molecular sTDA-xTB transition response.
 pub fn compute_transition_response(
     structure: &Structure,
@@ -37,6 +51,18 @@ pub fn compute_transition_response(
 ) -> Result<PropertyResult> {
     validate_response_request(structure, &request)?;
     let ground = ground::compute_ground_state(structure)?;
+    let response = tda::compute_transition_response(structure, &ground, request)?;
+    Ok(PropertyResult::TransitionResponse(response))
+}
+
+/// Compute a molecular sTDA-xTB transition response with explicit parameter files.
+pub fn compute_transition_response_with_parameters(
+    structure: &Structure,
+    request: TransitionResponseRequest,
+    parameters: &StdaParameterSet,
+) -> Result<PropertyResult> {
+    validate_response_request_with_parameters(structure, &request, parameters)?;
+    let ground = ground::compute_ground_state_with_parameters(structure, parameters)?;
     let response = tda::compute_transition_response(structure, &ground, request)?;
     Ok(PropertyResult::TransitionResponse(response))
 }
@@ -61,6 +87,36 @@ fn validate_request(structure: &Structure, request: ExcitationRequest) -> Result
     }
 
     parameters::validate_complete_parameter_coverage(structure)?;
+    let electrons = parameters::total_valence_electrons(structure)?;
+    validate_spin_occupation_model(structure, electrons, true)?;
+
+    Ok(())
+}
+
+fn validate_request_with_parameters(
+    structure: &Structure,
+    request: ExcitationRequest,
+    parameters: &StdaParameterSet,
+) -> Result<()> {
+    if request.method != ExcitationMethod::StdaXtb {
+        return Err(Error::UnsupportedProperty(format!(
+            "sTDA-xTB backend cannot compute {:?}",
+            request.method
+        )));
+    }
+    if request.nstates == 0 {
+        return Err(Error::InvalidInput(
+            "sTDA-xTB request must ask for at least one state".to_string(),
+        ));
+    }
+    validate_periodic_cell(structure)?;
+    if structure.total_charge.fract().abs() > 1.0e-8 {
+        return Err(Error::InvalidInput(
+            "sTDA-xTB requires an integral total charge".to_string(),
+        ));
+    }
+
+    parameters::validate_complete_parameter_coverage_with_params(structure, parameters)?;
     let electrons = parameters::total_valence_electrons(structure)?;
     validate_spin_occupation_model(structure, electrons, true)?;
 
@@ -99,6 +155,45 @@ fn validate_response_request(
     }
 
     parameters::validate_complete_parameter_coverage(structure)?;
+    let electrons = parameters::total_valence_electrons(structure)?;
+    validate_spin_occupation_model(structure, electrons, true)?;
+
+    Ok(())
+}
+
+fn validate_response_request_with_parameters(
+    structure: &Structure,
+    request: &TransitionResponseRequest,
+    parameters: &StdaParameterSet,
+) -> Result<()> {
+    match request.method {
+        TransitionResponseMethod::StdaXtbSos | TransitionResponseMethod::StdaXtbLinearResponse => {}
+    }
+    if request.nstates == 0 {
+        return Err(Error::InvalidInput(
+            "sTDA-xTB response request must ask for at least one state".to_string(),
+        ));
+    }
+    if request.frequencies_ev.is_empty() {
+        return Err(Error::InvalidInput(
+            "sTDA-xTB response request must include at least one frequency".to_string(),
+        ));
+    }
+    for &frequency in &request.frequencies_ev {
+        if !frequency.is_finite() || frequency < 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "sTDA-xTB response frequency must be finite and non-negative, got {frequency}"
+            )));
+        }
+    }
+    validate_periodic_cell(structure)?;
+    if structure.total_charge.fract().abs() > 1.0e-8 {
+        return Err(Error::InvalidInput(
+            "sTDA-xTB response requires an integral total charge".to_string(),
+        ));
+    }
+
+    parameters::validate_complete_parameter_coverage_with_params(structure, parameters)?;
     let electrons = parameters::total_valence_electrons(structure)?;
     validate_spin_occupation_model(structure, electrons, true)?;
 
@@ -185,6 +280,70 @@ mod tests {
             matches!(err, Error::Parameter(ref message) if message.contains("Z=2")),
             "expected missing complete parameter coverage for helium, got {err:?}"
         );
+    }
+
+    #[test]
+    fn custom_parameters_allow_spectrum_for_extended_element_pair() {
+        let mut vtb_text = String::from(include_str!("param_stda1.xtb"));
+        vtb_text.push_str(
+            "\n$Z=18 test extension\n ao=3s3p\n lev=  -34.753000  -19.897056\n exp=    2.579600    2.498225\n EN=     4.500000\n$end\n",
+        );
+        let params =
+            StdaParameterSet::from_texts(&vtb_text, include_str!("param_stda2.xtb")).unwrap();
+        let structure = Structure::new(vec![Element::Argon], vec![[0.0, 0.0, 0.0].into()]).unwrap();
+
+        let result = compute_spectrum_with_parameters(
+            &structure,
+            ExcitationRequest {
+                method: ExcitationMethod::StdaXtb,
+                nstates: 1,
+                include_transition_vectors: false,
+            },
+            &params,
+        )
+        .unwrap();
+
+        let PropertyResult::Excitations(spectrum) = result else {
+            panic!("expected excitation spectrum");
+        };
+        assert_eq!(spectrum.states.len(), 1);
+        assert!(spectrum.states[0].energy_ev.is_finite());
+        assert!(spectrum.states[0].energy_ev > 0.0);
+    }
+
+    #[test]
+    fn custom_parameters_allow_transition_response() {
+        let params = StdaParameterSet::from_texts(
+            include_str!("param_stda1.xtb"),
+            include_str!("param_stda2.xtb"),
+        )
+        .unwrap();
+        let structure = Structure::new(
+            vec![Element::O, Element::H, Element::H],
+            vec![
+                [0.0, 0.0, 0.0].into(),
+                [0.0, 1.432336, 1.107152].into(),
+                [0.0, -1.432336, 1.107152].into(),
+            ],
+        )
+        .unwrap();
+
+        let result = compute_transition_response_with_parameters(
+            &structure,
+            TransitionResponseRequest {
+                method: TransitionResponseMethod::StdaXtbSos,
+                frequencies_ev: vec![0.0],
+                nstates: 16,
+            },
+            &params,
+        )
+        .unwrap();
+
+        let PropertyResult::TransitionResponse(response) = result else {
+            panic!("expected transition response");
+        };
+        assert_eq!(response.tensors_au.len(), 1);
+        assert!(response.tensors_au[0].isotropic_au.is_finite());
     }
 
     #[test]

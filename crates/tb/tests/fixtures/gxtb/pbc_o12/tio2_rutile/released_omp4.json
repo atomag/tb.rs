@@ -1,0 +1,77 @@
+{
+  "schema": "gxtb-o12-periodic-portability-oracle-v1",
+  "case": "tio2_rutile",
+  "variant": "released_x86_omp4",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "input_sha256": "52c6a571af62e91c4933ae3654d7661b187e153a8422118d51b18e557772c304",
+  "capture": {
+    "architecture": "x86_64",
+    "tool": "GDB under privileged Colima/QEMU",
+    "omp_num_threads": 4,
+    "ptrace": true,
+    "security_confinement": "disabled",
+    "script": "var/gxtb_recovery/o12_periodic/capture_final_state.gdb",
+    "script_sha256": "b0e6514c267d0c0fd0078e7f32729b40d450047e7dcc62ad2fa0cf63c78ce417",
+    "final_state_sha256": "15ef1b52cb48c3e4eb9b89d761971e4d2fbfe1d25dae4890c5db32a5062fb1c2",
+    "note": "The OMP=1 terminal state remains frozen in released.json. OMP=4 converges to the distinct basin followed by the pure-Rust reduction order; this is a portability oracle, not a runtime theory selector."
+  },
+  "released": {
+    "scf_cycles": 83,
+    "total_energy_hartree": -1988.031230837579,
+    "atomic_charge": [
+      0.5997134136679456,
+      1.064763338591344,
+      -0.3882800160927815,
+      -0.8846521736692361,
+      -0.1957123895416819,
+      -0.19583217295559963
+    ],
+    "shell_charge": [
+      -0.1320918656590161,
+      -0.9208324174775181,
+      1.6526376968044798,
+      -0.09516851622921874,
+      -0.6455916846836193,
+      1.8055235395041818,
+      0.5278132207075561,
+      -0.9160932368003376,
+      0.21652306972878077,
+      -1.1011752433980169,
+      0.3031991612520075,
+      -0.49891155079368943,
+      0.3031560438295615,
+      -0.49898821678516114
+    ],
+    "atomic_gradient_hartree_per_bohr": [
+      0.207899871988,
+      -0.044765372641,
+      -0.044756855165,
+      0.539653962881,
+      -0.012520190212,
+      -0.012538844797,
+      -0.108791518636,
+      0.059118762029,
+      0.059118914096,
+      -0.315347905791,
+      0.001894852697,
+      0.001893841438,
+      -0.161688789244,
+      0.184632074651,
+      -0.188350898283,
+      -0.161725621199,
+      -0.188360126524,
+      0.184633842711
+    ],
+    "raw_lattice_gradient_hartree_per_bohr": [
+      -1.3745687917788,
+      -0.135651876907,
+      -0.13565934671001,
+      -0.0463876387691,
+      0.020508516289059,
+      -0.0031656977467545,
+      -0.093809930645657,
+      -0.001045596695836,
+      0.022624799432508
+    ]
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "method": "g-xTB",
+  "ticket": "O6.2b",
+  "binary": "ref/xtb-gxtb/gxtb_x64/bin/xtb",
+  "binary_build_id": "15e0fb5348c1333ef6ec3bcbf45c344861cacbec",
+  "worker_entry": "0x1bd2412",
+  "environment": {
+    "omp_num_threads": 1,
+    "docker_capability": "SYS_PTRACE",
+    "docker_privileged": true,
+    "docker_security": [
+      "seccomp=unconfined",
+      "apparmor=unconfined"
+    ]
+  },
+  "cases": [
+    {
+      "name": "methane",
+      "accepted_worker_call": 9,
+      "atomic_numbers_by_species": [6, 1],
+      "local_shell_counts_by_species": [2, 1],
+      "cache_218_shape": [2, 2, 6],
+      "cache_2f0_shape": [2, 6],
+      "cache_3b0_shape": [8, 8, 1],
+      "cache_428_shape": [6, 1],
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/o6_2_methane_element_domain.gdb.txt",
+      "transcript_sha256": "a52a32994ce46ee03299b84e313dddedd6cbdb7e3f2d725e4b626885a5785e06"
+    },
+    {
+      "name": "so2",
+      "accepted_worker_call": 9,
+      "atomic_numbers_by_species": [16, 8],
+      "local_shell_counts_by_species": [3, 2],
+      "cache_218_shape": [3, 3, 7],
+      "cache_2f0_shape": [3, 7],
+      "cache_3b0_shape": [17, 17, 1],
+      "cache_428_shape": [7, 1],
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/o6_2_so2_element_domain.gdb.txt",
+      "transcript_sha256": "3ce1b2463db89027a29358f52de1e5e131940face2fc814d264aa7557e1dafb1"
+    },
+    {
+      "name": "sf6",
+      "accepted_worker_call": 9,
+      "atomic_numbers_by_species": [16, 9],
+      "local_shell_counts_by_species": [3, 2],
+      "cache_218_shape": [3, 3, 15],
+      "cache_2f0_shape": [3, 15],
+      "cache_3b0_shape": [33, 33, 1],
+      "cache_428_shape": [15, 1],
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/o6_2_sf6_element_domain.gdb.txt",
+      "transcript_sha256": "16f84d78fa22a412cc1fe775aba84d3e7858be4ebb61a6e04793137ea21d6865"
+    },
+    {
+      "name": "nacl",
+      "accepted_worker_call": 10,
+      "atomic_numbers_by_species": [11, 17],
+      "local_shell_counts_by_species": [2, 3],
+      "cache_218_shape": [3, 3, 5],
+      "cache_2f0_shape": [3, 5],
+      "cache_3b0_shape": [13, 13, 1],
+      "cache_428_shape": [5, 1],
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/o6_2_nacl_element_domain.gdb.txt",
+      "transcript_sha256": "8394ff56878369a489f3c273765c0b43bf413f8ea44e26fbd7c20ee0b87ee720"
+    }
+  ]
+}

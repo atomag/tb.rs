@@ -1,0 +1,58 @@
+{
+  "schema": "gxtb-o11-finite-h0-qvszp-vector-boundary-v1",
+  "binary": {
+    "version": "6.7.1 (26dd68d)",
+    "architecture": "x86_64",
+    "sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26"
+  },
+  "input": {
+    "path": "crates/tb/tests/fixtures/gxtb/water/water.xyz",
+    "sha256": "7b36e801f2dec793f586d3a0453bcd002820ecdde7b98906ed9ecb570e082690"
+  },
+  "capture": {
+    "route": "released molecular get_hamiltonian_gradient (0d)",
+    "script": "var/gxtb_recovery/o11_ownership_ghidra/h0_all_descriptor_deltas_native_20260715.gdb",
+    "script_sha256": "d3fa67888dd7798321cc0fa9a4a893c8e7b397964d7ffb4e40ecf03736b9a80d",
+    "log": "var/gxtb_recovery/o11_ownership_ghidra/replay_20260715/h0_all_descriptor_deltas_native.gdb.log",
+    "log_sha256": "75afba6719b4574526c9dc49e0a3cd701f602f1aaf037840d6a655262cdf6955",
+    "omp_num_threads": 1,
+    "h0_cn_argument": 15,
+    "h0_charge_argument": 16
+  },
+  "h0_entry": {
+    "cn_adjoint": [
+      -0.0010257489447856474,
+      -0.007005429020619684,
+      -0.007005429020619654
+    ],
+    "charge_adjoint": [
+      -0.013065216870978141,
+      -0.022067144150174588,
+      -0.022067144150174498
+    ]
+  },
+  "h0_delta": {
+    "cn_adjoint": [
+      0.006335925514191828,
+      0.0007856815618292089,
+      0.0007856815618291352
+    ],
+    "charge_adjoint": [
+      -0.034002087942590395,
+      -0.006459152721172343,
+      -0.006459152721172548
+    ]
+  },
+  "h0_return": {
+    "cn_adjoint": [
+      0.005310176569406181,
+      -0.0062197474587904755,
+      -0.006219747458790519
+    ],
+    "charge_adjoint": [
+      -0.047067304813568536,
+      -0.02852629687134693,
+      -0.028526296871347046
+    ]
+  }
+}

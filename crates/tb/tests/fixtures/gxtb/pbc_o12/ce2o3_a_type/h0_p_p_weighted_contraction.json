@@ -1,0 +1,190 @@
+{
+  "schema": "gxtb-o12-h0-p-p-weighted-contraction-v2",
+  "provenance": {
+    "binary": "ref/xtb-gxtb/gxtb_x64/bin/xtb",
+    "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+    "architecture": "x86_64",
+    "container_runtime": "colima-qemu",
+    "container": "gxtb-o12-x86-native",
+    "input": "tests/parity_systems/Ce2O3_a_type.poscar",
+    "input_sha256": "02f23f26d2b6b494377a8f77ce12f1febb08f0e645a7acf70b1dce7e2787a5a1",
+    "arguments": [
+      "--gxtb",
+      "--grad",
+      "--uhf",
+      "2",
+      "--norestart"
+    ],
+    "omp_threads": 1,
+    "accepted_scf_cycle": 62,
+    "capture_script": "var/gxtb_recovery/o12_periodic/capture_h0_p_p_weighted_contraction.gdb",
+    "capture_script_sha256": "a6a47fdd70dd50eec0cbf064d11d968640d4d3404864be3104da28a2ec130409",
+    "static_boundary": "var/gxtb_recovery/o12_periodic/ghidra_h0_gradient_worker/FUN_01391b30_01391b30.asm.txt",
+    "h0_overlap_gradient_return_pc": "0x139869a",
+    "weighted_contraction_stop_pc": "0x1399047",
+    "parent_state_fixture": "h0_pair_linear_modes.json",
+    "parent_primitive_transform_fixture": "h0_p_p_primitive_transform.json"
+  },
+  "h0_entry_state": {
+    "density": {
+      "shape": [44, 44, 2],
+      "strides": [8, 352, 15488],
+      "sha256": "16cc5ed05c46ac636feb0f6ed47389cdeaba29e7c83a72e39a9a91e02db85984"
+    },
+    "wdensity": {
+      "shape": [44, 44, 2],
+      "strides": [8, 352, 15488],
+      "sha256": "287a4b55d0b36375ef20e048a7adb8da803cbc5e6f190148413345d83f2968a3"
+    },
+    "final_potential": {
+      "vat": {
+        "shape": [5, 2],
+        "strides": [8, 40],
+        "sha256": "791c6c1982430f4998e8cf3c20437b32b241b0af45d9c5e357950b196da30957"
+      },
+      "vsh": {
+        "shape": [14, 2],
+        "strides": [8, 112],
+        "sha256": "28f2dbb29c2d72913a33291418148ceb9497d84530d7cfd05dd3ebe95bef269c"
+      },
+      "vao": {
+        "shape": [44, 2],
+        "strides": [8, 352],
+        "sha256": "20de45aeb69fee9552cf8c7bf0d99a4e451829ad5f78daaaabf085c89961d9b7"
+      },
+      "vdp": {
+        "shape": [3, 5, 2],
+        "strides": [8, 24, 120],
+        "sha256": "81f7be7cfa1d1e736b33e843962e6809d2261cb33b326a2136d4a9ebf7494788"
+      },
+      "vqp": {
+        "shape": [6, 5, 2],
+        "strides": [8, 48, 240],
+        "sha256": "4409021bf2897771a3720d7f932b5f368d2f90ba0e51500e6e5df551172461da"
+      }
+    }
+  },
+  "capture_mode": {
+    "density": "only alpha row AO 1..3 by column AO 17..19 retained",
+    "wdensity": "zero",
+    "scalar_potentials": "zero",
+    "multipole_potentials": "zero",
+    "static_anisotropy_field": "captured once live and once zero"
+  },
+  "captures": [
+    {
+      "event": "o12_3c_10f_2c3_h0_p_p_weighted_contraction",
+      "static_field_mode": "live",
+      "stop_pc": "0x1399047",
+      "pair": {
+        "iat_col_atom_zero_based": 1,
+        "jat_row_atom_zero_based": 0,
+        "vector_ri_minus_rj_bohr": [
+          3.675517312386757,
+          -2.1219678880240993,
+          5.878937973694191
+        ],
+        "local_row_shell_zero_based": 1,
+        "local_col_shell_zero_based": 1
+      },
+      "shell_scalars": {
+        "hfactor": -0.24497284121274218,
+        "dsv": [
+          0.04334869160058284,
+          -0.025026281675861604,
+          0.06933561931589369
+        ],
+        "cn_prefactors_live": [
+          -0.035327733425351296,
+          -0.035327733425351296
+        ]
+      },
+      "ao_extents": {
+        "row_msao": 3,
+        "col_msao": 3
+      },
+      "weighted_contraction": {
+        "pair_accumulator_storage": [
+          "rbp-0x19f8",
+          "rbp-0x19f0",
+          "rbp-0x19e8"
+        ],
+        "pair_accumulator_before": [
+          0.00041504969213075594,
+          0.0007276246753957916,
+          0.0006099383677891693
+        ],
+        "pair_accumulator_after": [
+          0.14079008331597262,
+          0.08562195530178948,
+          0.12413554705715968
+        ],
+        "p_p_geometry_delta": [
+          0.14037503362384188,
+          0.08489433062639369,
+          0.12352560868937051
+        ]
+      },
+      "static_anisotropy_field_entry": {
+        "shape": [3, 5],
+        "strides": [8, 24],
+        "sha256": "f66d611a8f7a13bdfb6c12d6c82a4399c7fad03416a6dd1ac4ef3eedc9182d77"
+      }
+    },
+    {
+      "event": "o12_3c_10f_2c3_h0_p_p_weighted_contraction",
+      "static_field_mode": "zero",
+      "stop_pc": "0x1399047",
+      "pair": {
+        "iat_col_atom_zero_based": 1,
+        "jat_row_atom_zero_based": 0,
+        "vector_ri_minus_rj_bohr": [
+          3.675517312386757,
+          -2.1219678880240993,
+          5.878937973694191
+        ],
+        "local_row_shell_zero_based": 1,
+        "local_col_shell_zero_based": 1
+      },
+      "shell_scalars": {
+        "hfactor": -0.24497284121274218,
+        "dsv": [
+          0.04334869160058284,
+          -0.025026281675861604,
+          0.06933561931589369
+        ],
+        "cn_prefactors_live": [
+          -0.035327733425351296,
+          -0.035327733425351296
+        ]
+      },
+      "ao_extents": {
+        "row_msao": 3,
+        "col_msao": 3
+      },
+      "weighted_contraction": {
+        "pair_accumulator_storage": [
+          "rbp-0x19f8",
+          "rbp-0x19f0",
+          "rbp-0x19e8"
+        ],
+        "pair_accumulator_before": [0.0, 0.0, 0.0],
+        "pair_accumulator_after": [
+          0.14037503362384185,
+          0.08489433062639369,
+          0.1235256086893705
+        ],
+        "p_p_geometry_delta": [
+          0.14037503362384185,
+          0.08489433062639369,
+          0.1235256086893705
+        ]
+      },
+      "static_anisotropy_field_entry": {
+        "shape": [3, 5],
+        "strides": [8, 24],
+        "sha256": "f66d611a8f7a13bdfb6c12d6c82a4399c7fad03416a6dd1ac4ef3eedc9182d77"
+      }
+    }
+  ]
+}

@@ -1,0 +1,107 @@
+{
+  "branch": "finite",
+  "bocorr_reference_species_matrix": [
+    [
+      5.06491198934819,
+      4.278098061196726
+    ],
+    [
+      4.278098061196726,
+      4.123949321759188
+    ]
+  ],
+  "charge_exchange_scale_raw_prefix": [
+    1.1,
+    0.55,
+    1.1,
+    0.0,
+    1.67303036949422,
+    4.32696963045594,
+    1.0,
+    1.0,
+    -0.3334185522771004,
+    0.1667092761385502,
+    0.16670927613855022,
+    0.0,
+    -0.09296989395283646,
+    -0.24044865832426393,
+    0.1667092761385502,
+    0.16670927613855022,
+    2.0005086529595494e+161,
+    3.161520511504875e+233,
+    3.8168762157243366e+180,
+    3.738321e-317,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "method": "g-xTB",
+  "mfx_reference_species_matrix": [
+    [
+      5.06491198934819,
+      4.278098061196726
+    ],
+    [
+      4.278098061196726,
+      4.123949321759188
+    ]
+  ],
+  "name": "water mfx get_bocorr_kmatrix call 1",
+  "nat": 3,
+  "object_scan": {
+    "bocorr_reference_descriptor_offset": "0x2d8",
+    "charge_exchange_scale_descriptor_offset": "0x330",
+    "mfx_reference_descriptor_offset": "0x2d8",
+    "steepness": 1.8897261246204404,
+    "steepness_scalar_offset": "0x3e0",
+    "strength_descriptor_offset": "0x388",
+    "width_descriptor_offset": "0x3e8"
+  },
+  "result_delta": [
+    [
+      0.0,
+      -0.013813945681874948,
+      -0.013813945681874948
+    ],
+    [
+      -0.013813945681874948,
+      0.0,
+      -0.009863249199999584
+    ],
+    [
+      -0.013813945681874948,
+      -0.009863249199999584,
+      0.0
+    ]
+  ],
+  "schema_version": 1,
+  "source": {
+    "binary": "ref/xtb-gxtb/gxtb_arm64_parity_test/bin/xtb",
+    "call_index": 1,
+      "note": "source-boundary finite BO K-matrix capture from get_bocorr_kmatrix; object scan keeps ARM64 offsets as provenance while names follow the BO strength/radius/reference-distance/steepness roles; +0x330 is the adjacent charge-exchange scale descriptor, not the BO reference-distance descriptor",
+    "probe": "mfx-get-bocorr-kmatrix",
+    "raw_dump": "tmp/gxtb_h0_dump/lldb/water_mfx_get_bocorr_kmatrix.json",
+    "symbol": "___tblite_exchange_fock_MOD_get_bocorr_kmatrix"
+  },
+  "strength_species_matrix": [
+    [
+      -0.0178181598,
+      -0.0138407045
+    ],
+    [
+      -0.0138407045,
+      -0.0098632492
+    ]
+  ],
+  "width_species_matrix": [
+    [
+      2.7996336557,
+      6.345842974027555
+    ],
+    [
+      6.345842974027555,
+      14.3839259001
+    ]
+  ]
+}

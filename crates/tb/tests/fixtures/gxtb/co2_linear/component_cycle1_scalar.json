@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "name": "co2_linear",
+  "method": "gxtb",
+  "source": {
+    "binary": "xtb-6.7.1-gxtb-140526-linux-x86_64",
+    "symbol": "tblite_scf_potential_mp_add_vat_to_vsh_",
+    "call_index": 1,
+    "descriptor_owner": "rsi",
+    "vat_descriptor_offset": "0x0",
+    "vsh_descriptor_offset": "0x60",
+    "notes": "captured at first add_vat_to_vsh entry/return; OMP_NUM_THREADS=1"
+  },
+  "atomic_numbers": [
+    6,
+    8,
+    8
+  ],
+  "positions_angstrom": [
+    [
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      1.16,
+      0.0,
+      0.0
+    ],
+    [
+      -1.16,
+      0.0,
+      0.0
+    ]
+  ],
+  "nat": 3,
+  "nsh": 6,
+  "vat_cycle1": [
+    -0.004857871435617365,
+    0.009091109324939317,
+    0.009091109324939317
+  ],
+  "vsh_before_cycle1": [
+    -0.14915406468202494,
+    -0.41371604779579413,
+    -0.41031367323932705,
+    -0.4784268485201183,
+    -0.41031367323932694,
+    -0.47842684852011835
+  ],
+  "vsh_after_cycle1": [
+    -0.1540119361176423,
+    -0.4185739192314115,
+    -0.4012225639143877,
+    -0.46933573919517896,
+    -0.4012225639143876,
+    -0.469335739195179
+  ]
+}

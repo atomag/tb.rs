@@ -1,33 +1,40 @@
 [package]
-name = "tb"
+name = "tb-cli"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
 description = "Command-line interface for tb.rs tight-binding calculations"
 autobins = false
+autoexamples = false
 
 [[bin]]
 name = "tb"
 path = "src/main.rs"
 
-[[bin]]
+[[example]]
 name = "parity_properties"
-path = "src/bin/parity_properties.rs"
+path = "examples/recovery/parity_properties.rs"
 required-features = ["parity-tools"]
 
-[[bin]]
+[[example]]
 name = "gxtb_parity_probe"
-path = "src/bin/gxtb_parity_probe.rs"
+path = "examples/recovery/gxtb_parity_probe.rs"
+required-features = ["recovery-tools"]
 
-[[bin]]
+[[example]]
 name = "gxtb_dump_one_electron"
-path = "src/bin/gxtb_dump_one_electron.rs"
+path = "examples/recovery/gxtb_dump_one_electron.rs"
+required-features = ["recovery-tools"]
+
+[[example]]
+name = "gxtb_o9_cycle_replay"
+path = "examples/recovery/gxtb_o9_cycle_replay.rs"
+required-features = ["recovery-tools"]
 
 [dependencies]
 mctc.workspace = true
-dftd4.workspace = true
-tblite.workspace = true
+tb.workspace = true
 stda.workspace = true
 nalgebra.workspace = true
 ndarray.workspace = true
@@ -37,7 +44,8 @@ clap = { version = "4.5", default-features = false, features = ["std", "help", "
 
 [features]
 default = []
-accelerate-eigensolver = ["tblite/accelerate-eigensolver"]
+accelerate-eigensolver = ["tb/accelerate-eigensolver"]
 json-output = ["dep:serde_json"]
 qcschema = ["mctc/qcschema"]
-parity-tools = ["clap/derive", "tblite/fixtures"]
+parity-tools = ["clap/derive", "tb/fixtures"]
+recovery-tools = ["dep:serde_json"]

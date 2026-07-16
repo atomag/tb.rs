@@ -1,0 +1,220 @@
+{
+  "schema_version": 1,
+  "owner_fixture": "so2",
+  "method": "g-xTB fixed-density electronic subtotal",
+  "accepted_scf_call_index": 1,
+  "accepted_density_sha256": "c4542a5f6a347f6848cebdf18bdf980e7818c1f62324d75122e65b3f5aefcf45",
+  "invocation_state_sha256": "9751e0a7df36368a927b40f28e112e333ec26b689a6e0c5ef59d5bca4b6abb14",
+  "source_hashes_sha256": {
+    "binary": "874673d108e5d30c0989e972b3e3596ba2624395a159c8c6ee4d6248aa7979bf",
+    "restart": "4335e189a22714213be033823d4924d45dfeab0cced45b89e085367c6e9c2bfd",
+    "xyz": "5c9479d971271b36a8e628e6362bd5418eb02738f095ef23c8e1429905e1427a"
+  },
+  "x86_capture_provenance": {
+    "binary": "ref/xtb-gxtb/gxtb_x64/bin/xtb",
+    "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+    "gdb_script": "var/gxtb_recovery/o8_electronic_subtotal/capture.gdb",
+    "gdb_script_sha256": "3fb4035c397b63dfde5275d182b89bf8776f4188888413d2f41c7cf4b9d70e43",
+    "transcript": "var/gxtb_recovery/o8_electronic_subtotal/so2.gdb.txt",
+    "transcript_sha256": "5472e8cd496b8cfd5f89f0decba1bc12b7a6fb6b1c328ef2ee7e900089dc5956",
+    "invocation": [
+      "/work/ref/xtb-gxtb/gxtb_x64/bin/xtb",
+      "--gxtb",
+      "--sp",
+      "--molden",
+      "0.0",
+      "--chrg",
+      "0",
+      "--uhf",
+      "0",
+      "/work/crates/tb/tests/fixtures/gxtb/so2/so2.xyz"
+    ],
+    "omp_num_threads": 1,
+    "docker_flags": [
+      "--privileged",
+      "--cap-add=SYS_PTRACE",
+      "--security-opt seccomp=unconfined",
+      "--security-opt apparmor=unconfined"
+    ],
+    "qemu": "qemu-x86_64 -g 1234",
+    "gdb": "gdb-multiarch target remote :1234"
+  },
+  "density_replay": {
+    "restore_pc": "0x1224707",
+    "original_post_next_density_sha256": "d529d47ed3d5ce231b8183d2bd9dc8049129e9bca71b9cf95661cbcb15d430ef",
+    "accepted_density_sha256": "c4542a5f6a347f6848cebdf18bdf980e7818c1f62324d75122e65b3f5aefcf45",
+    "restored_density_sha256": "c4542a5f6a347f6848cebdf18bdf980e7818c1f62324d75122e65b3f5aefcf45",
+    "energy_density_sha256": "c4542a5f6a347f6848cebdf18bdf980e7818c1f62324d75122e65b3f5aefcf45",
+    "max_abs_restore_change": 2.270229227735454e-05,
+    "shape": [
+      17,
+      17,
+      2
+    ],
+    "strides_bytes": [
+      8,
+      136,
+      2312
+    ],
+    "refresh_sequence": [
+      "mulliken_shell_charges",
+      "atomic_charges_from_shell_charges",
+      "atomic_dipoles",
+      "atomic_quadrupoles"
+    ]
+  },
+  "owner_labels": [
+    "h0_acp",
+    "tb1",
+    "tb2",
+    "tb3",
+    "tb4",
+    "aes",
+    "released_exchange",
+    "spin"
+  ],
+  "component_energies_hartree": [
+    {
+      "owner": "h0_acp",
+      "energy_hartree": -13.654175749742182,
+      "binary_writer": "tblite_scf_iterator_mp_get_electronic_energy_ + reduce",
+      "return_pc": "0x1224ae9"
+    },
+    {
+      "owner": "tb1",
+      "energy_hartree": 0.05503297840659904,
+      "binary_writer": "tblite_coulomb_firstorder_mp_get_energy_",
+      "return_pc": "0x12dd9d6"
+    },
+    {
+      "owner": "tb2",
+      "energy_hartree": 0.05365216254545224,
+      "binary_writer": "coulomb second-order virtual get_energy",
+      "return_pc": "0x12dd9f7"
+    },
+    {
+      "owner": "tb3",
+      "energy_hartree": 0.00323120785671982,
+      "binary_writer": "coulomb third-order virtual get_energy",
+      "return_pc": "0x12dda45"
+    },
+    {
+      "owner": "tb4",
+      "energy_hartree": 0.003452870936852648,
+      "binary_writer": "tblite_coulomb_fourthorder_mp_get_energy_",
+      "return_pc": "0x12ddad4"
+    },
+    {
+      "owner": "aes",
+      "energy_hartree": 0.0030730409928771962,
+      "binary_writer": "coulomb multipole virtual get_energy",
+      "return_pc": "0x12dda1e"
+    },
+    {
+      "owner": "released_exchange",
+      "energy_hartree": -2.8775699913696826,
+      "binary_writer": "exchange overlap-aware virtual get_energy",
+      "return_pc": "0x1224bdd"
+    },
+    {
+      "owner": "spin",
+      "energy_hartree": 0.0,
+      "binary_writer": "tblite_spin_mp_get_energy_",
+      "return_pc": "0x1224c97"
+    }
+  ],
+  "electronic_subtotal_hartree": -16.413303480373365,
+  "excluded_interleaved_writers_hartree": {
+    "entropy": -0.0,
+    "dispersion": -0.0008836060277861435,
+    "repulsion": 0.6275140052162396,
+    "interactions": 0.0
+  },
+  "binary_writer_trace": [
+    {
+      "writer": "h0_trace",
+      "return_pc": "0x1224ae9",
+      "cumulative_total_hartree": -13.654175749742182,
+      "delta_hartree": -13.654175749742182
+    },
+    {
+      "writer": "tb1",
+      "return_pc": "0x12dd9d6",
+      "cumulative_total_hartree": -13.599142771335583,
+      "delta_hartree": 0.05503297840659904
+    },
+    {
+      "writer": "tb2",
+      "return_pc": "0x12dd9f7",
+      "cumulative_total_hartree": -13.54549060879013,
+      "delta_hartree": 0.05365216254545224
+    },
+    {
+      "writer": "aes",
+      "return_pc": "0x12dda1e",
+      "cumulative_total_hartree": -13.542417567797253,
+      "delta_hartree": 0.0030730409928771962
+    },
+    {
+      "writer": "tb3",
+      "return_pc": "0x12dda45",
+      "cumulative_total_hartree": -13.539186359940533,
+      "delta_hartree": 0.00323120785671982
+    },
+    {
+      "writer": "tb4",
+      "return_pc": "0x12ddad4",
+      "cumulative_total_hartree": -13.53573348900368,
+      "delta_hartree": 0.003452870936852648
+    },
+    {
+      "writer": "dispersion",
+      "return_pc": "0x1224baa",
+      "cumulative_total_hartree": -13.536617095031467,
+      "delta_hartree": -0.0008836060277861435
+    },
+    {
+      "writer": "exchange",
+      "return_pc": "0x1224bdd",
+      "cumulative_total_hartree": -16.41418708640115,
+      "delta_hartree": -2.8775699913696826
+    },
+    {
+      "writer": "repulsion",
+      "return_pc": "0x1224c08",
+      "cumulative_total_hartree": -15.78667308118491,
+      "delta_hartree": 0.6275140052162396
+    },
+    {
+      "writer": "spin",
+      "return_pc": "0x1224c97",
+      "cumulative_total_hartree": -15.78667308118491,
+      "delta_hartree": 0.0
+    },
+    {
+      "writer": "interactions",
+      "return_pc": "0x1224d26",
+      "cumulative_total_hartree": -15.78667308118491,
+      "delta_hartree": 0.0
+    }
+  ],
+  "post_interactions_total_hartree": -15.78667308118491,
+  "full_writer_recomposition_max_abs": 0.0,
+  "binary_boundary": {
+    "function": "tblite_scf_iterator_mp_next_scf_.A",
+    "function_entry_pc": "0x1223c30",
+    "writer_call_order": [
+      "h0_trace",
+      "coulomb",
+      "dispersion",
+      "exchange",
+      "repulsion",
+      "spin",
+      "interactions"
+    ],
+    "post_spin_pc": "0x1224c97",
+    "next_writer": "interactions",
+    "next_writer_call_pc": "0x1224d21",
+    "subtotal_construction": "electronic_writer_deltas_excluding_interleaved_dispersion_and_repulsion"
+  }
+}

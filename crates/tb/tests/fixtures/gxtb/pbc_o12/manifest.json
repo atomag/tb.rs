@@ -1,0 +1,45 @@
+{
+  "schema": "gxtb-o12-periodic-oracles-v1",
+  "binary": {
+    "path": "ref/xtb-gxtb/gxtb_x64/bin/xtb",
+    "version": "6.7.1 (26dd68d)",
+    "sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26"
+  },
+  "capture": {
+    "container": "gxtb-o11-x86",
+    "architecture": "x86_64",
+    "emulator": "qemu-x86_64",
+    "debugger": "gdb-multiarch",
+    "omp_num_threads": 1,
+    "ptrace": true,
+    "privileged": true,
+    "security_confinement": "disabled",
+    "security_options": [
+      "apparmor=unconfined",
+      "label=disable",
+      "seccomp=unconfined"
+    ]
+  },
+  "cases": [
+    "nacl_rocksalt",
+    "diamond_si",
+    "fe3o4",
+    "nacoo2_layered",
+    "tio2_rutile",
+    "mno2_pyrolusite",
+    "ce2o3_a_type"
+  ],
+  "ownership_scope": {
+    "o12_1": "energy, accepted qat/qsh, atomic gradient, raw lattice gradient",
+    "o12_2": "exact translations, central-cell rules, neighbor order, cutoffs, pair counts",
+    "o12_5": "raw lattice gradient to virial/stress sign, volume, units, symmetry"
+  },
+  "blocked_release_cases": {
+    "lacl3_crystal": {
+      "input": "tests/parity_systems/LaCl3_crystal.poscar",
+      "status": "released_x86_scf_nonconverged_250_cycles",
+      "normal_oracle_forbidden": true,
+      "evidence": "crates/tb/tests/fixtures/gxtb/pbc_o12/lacl3_crystal_nonconvergence/blocked.json"
+    }
+  }
+}

@@ -1,0 +1,173 @@
+{
+  "schema": "gxtb-o12-periodic-case-v1",
+  "case": "mno2_pyrolusite",
+  "class": "heavy_periodic_spin",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "input": {
+    "path": "tests/parity_systems/MnO2_pyrolusite.poscar",
+    "sha256": "c3c30f270f0b6ed94db6132dbe86defb2e170ceab022a4b05250c1626e15f15f",
+    "periodic": "bulk",
+    "charge": 0,
+    "unpaired_electrons": 6,
+    "released_cli_arguments": [
+      "--uhf",
+      "6"
+    ],
+    "comment": "MnO2 pyrolusite rutile P42/mnm divergence-amplifying magnetic cell",
+    "atomic_numbers": [
+      25,
+      25,
+      8,
+      8,
+      8,
+      8
+    ],
+    "atom_symbols": [
+      "Mn",
+      "Mn",
+      "O",
+      "O",
+      "O",
+      "O"
+    ],
+    "lattice_angstrom": [
+      4.396,
+      0.0,
+      0.0,
+      0.0,
+      4.396,
+      0.0,
+      0.0,
+      0.0,
+      2.871
+    ],
+    "cartesian_positions_angstrom": [
+      0.0,
+      0.0,
+      0.0,
+      2.198,
+      2.198,
+      1.4355,
+      1.327592,
+      1.327592,
+      0.0,
+      3.068408,
+      3.068408,
+      0.0,
+      3.525592,
+      0.870408,
+      1.4355,
+      0.870408,
+      3.525592,
+      1.4355
+    ]
+  },
+  "released": {
+    "scf_cycles": 37,
+    "total_energy_hartree": -2589.17885916068,
+    "atomic_charge": [
+      0.3042604038877215,
+      0.3766904708061631,
+      -0.16534409873883615,
+      -0.17534320041489915,
+      -0.17014955879265758,
+      -0.17011401674750148
+    ],
+    "shell_charge": [
+      -0.08581537937670553,
+      -0.34235199459698507,
+      0.7324277778614121,
+      -0.043401966257842706,
+      -0.3077358466612612,
+      0.727828283725267,
+      0.2179105429700552,
+      -0.38325464170889134,
+      0.20973246388375744,
+      -0.3850756642986566,
+      0.22120244472176265,
+      -0.39135200351442023,
+      0.2212083360327486,
+      -0.39132235278025007
+    ],
+    "spin_atomic_population": [
+      -3.639402306393861,
+      -3.6178817559548975,
+      0.3120745252171351,
+      0.315899116518231,
+      0.314703315809856,
+      0.31460710480354614
+    ],
+    "spin_shell_population": [
+      -0.07269266816109254,
+      -0.06218720769408437,
+      -3.504522430538684,
+      -0.07086014381617756,
+      -0.06124672130919706,
+      -3.4857748908295227,
+      0.09793289500724667,
+      0.2141416302098884,
+      0.0999342541238506,
+      0.2159648623943804,
+      0.096594262725066,
+      0.21810905308479,
+      0.09658215201569065,
+      0.2180249527878555
+    ],
+    "atomic_gradient_hartree_per_bohr": [
+      0.00071642323282946,
+      0.00072254801291297,
+      0.017709714207222,
+      -0.00062146269451568,
+      -0.00061888900296555,
+      0.0093862024893446,
+      0.012631535773052,
+      0.012630224598334,
+      -0.0043744210353311,
+      -0.013027901551439,
+      -0.013029161972985,
+      -0.0038295851449212,
+      0.013164614143881,
+      -0.012866191454081,
+      -0.0094464662400529,
+      -0.012863208903808,
+      0.013161469818785,
+      -0.0094454442762613
+    ],
+    "raw_lattice_gradient_hartree_per_bohr": [
+      -0.18435154276134,
+      0.00022270543522055,
+      0.00074275120598722,
+      0.00033749112724024,
+      -0.18423693183573,
+      0.0008726818448414,
+      -0.00001281841919871,
+      -0.000013042347260632,
+      -0.30772595534498
+    ]
+  },
+  "stress_contract": {
+    "status": "public_lattice_conversion_closed_o12_5",
+    "authoritative_source": "reference/gradlatt"
+  },
+  "capture": {
+    "container": "gxtb-o12-x86-native",
+    "architecture": "x86_64",
+    "emulator": "colima-qemu",
+    "omp_num_threads": 1,
+    "ptrace": true,
+    "privileged": true,
+    "security_confinement": "disabled",
+    "final_state_pc": "0x12235ee",
+    "final_state_cycle": 37,
+    "gdb_script": "var/gxtb_recovery/o12_periodic/capture_final_state.gdb",
+    "gdb_script_sha256": "b0e6514c267d0c0fd0078e7f32729b40d450047e7dcc62ad2fa0cf63c78ce417",
+    "raw_evidence_sha256": {
+      "energy": "702b391721eb47e14fb9e44c6948ff06f40637ba96a3f6ec228cb405d50dd49b",
+      "gradient": "3d7168d6b06cca77ac216bdbd59e1be8e147911fb4404ed1ee8a739078f63812",
+      "gradlatt": "ac53a4ac81bd6f89cd349cbd5223a8c8028ede4af57483b10eeadc9d32f511dd",
+      "final_state.json": "6a0c622ce824d462f17f6b278fc587225a2d8a833783072f42c538412f120bd6",
+      "gdb.log": "9115cbbfd99195da3c52c7d1df862cb7d310badf4208fbf26d0e4dfe604aef00",
+      "MnO2_pyrolusite.engrad": "7c6749c1913c9149a88226f4be896d00c5ad2f6d7f40e7000b88ccac2a536458"
+    }
+  }
+}

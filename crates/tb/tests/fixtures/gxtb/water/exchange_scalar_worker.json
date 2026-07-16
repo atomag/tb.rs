@@ -1,0 +1,337 @@
+{
+  "schema_version": 1,
+  "name": "water released get_kfock scalar-response worker",
+  "owner_fixture": "water",
+  "method": "g-xTB",
+  "accepted_density_sha256": "80e98f43c5659e2e4437742361152e11e5b5c816a357b211004584a944c33b97",
+  "invocation_state_sha256": "f2dca0722354262c87326b6bf8bb2a8dd72761814d392406e99ce9a3f55b84dd",
+  "x86_binary": {
+    "path": "ref/xtb-gxtb/gxtb_x64/bin/xtb",
+    "sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+    "build_id": "15e0fb5348c1333ef6ec3bcbf45c344861cacbec"
+  },
+  "recovery_environment": {
+    "container_image": "ubuntu:24.04",
+    "omp_num_threads": 1,
+    "docker_flags": [
+      "--privileged",
+      "--cap-add=SYS_PTRACE",
+      "--security-opt seccomp=unconfined",
+      "--security-opt apparmor=unconfined"
+    ],
+    "target": "qemu-x86_64 -g 1234",
+    "debugger": "gdb-multiarch target remote :1234",
+    "store_transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/o6_0e_store_map.gdb.txt",
+    "store_transcript_sha256": "ecd81af024bb2340b922f66103afec8ac754619a7e87ea5642b2560b324e0f47",
+    "descriptor_transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/o6_0e_descriptor_map.gdb.txt",
+    "descriptor_transcript_sha256": "e92789fa6b1169275195eab225a90ca7ac12cc22dd7adb0638c7e490202f188f"
+  },
+  "worker": {
+    "symbol": "tblite_exchange_fock_mp_get_kfock_.A+0x4352",
+    "entry_pc": "0x1bd2412",
+    "accepted_worker_call": 10,
+    "spin_count": 1,
+    "spin_scale": 0.5,
+    "store_sites": [
+      {
+        "pc": "0x1bd3637",
+        "destination_expression": "rsi + 8*rdi + 8",
+        "role": "same-shell or terminal accumulation",
+        "hits_per_worker": 4
+      },
+      {
+        "pc": "0x1bd366c",
+        "destination_expression": "rax + 8*rsi + 8",
+        "role": "first destination of off-diagonal shell pair",
+        "hits_per_worker": 2
+      },
+      {
+        "pc": "0x1bd3678",
+        "destination_expression": "r12",
+        "role": "reciprocal destination of off-diagonal shell pair",
+        "hits_per_worker": 2
+      }
+    ]
+  },
+  "index_ownership": {
+    "natoms": 3,
+    "nspecies": 2,
+    "atom_species_1based": [1, 2, 2],
+    "atomic_numbers_by_species": [8, 1],
+    "nlocal_shells_by_species": [2, 1],
+    "shell_start_by_atom_0based": [0, 2, 3],
+    "nao_by_shell": [1, 3, 1, 1],
+    "ao_start_by_shell_0based": [0, 1, 4, 5]
+  },
+  "cache_inputs": {
+    "cache_218": {
+      "role": "d Lambda_q[target_local,source_local] / d q_shell",
+      "rank": 3,
+      "shape": [2, 2, 4],
+      "values_fortran": [
+        0.0,
+        -0.01345574175,
+        -0.01345574175,
+        0.0,
+        0.0,
+        -0.006727870875,
+        -0.006727870875,
+        -0.0032992657500000005,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "cache_2f0": {
+      "role": "d rotational same-shell scale[local_shell] / d q_shell",
+      "rank": 2,
+      "shape": [2, 4],
+      "values_fortran": [
+        0.0,
+        0.0,
+        0.0,
+        -0.00054987762500000004,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "density_contractions": {
+    "sp": {
+      "role": "S times P",
+      "shape": [6, 6],
+      "values_fortran": [
+        1.7891774826398623,
+        -5.184416314309931e-17,
+        -0.5201827203653826,
+        2.0122792321330962e-16,
+        0.7935552784236085,
+        0.7935552784236086,
+        -2.355262573858106e-17,
+        1.9999999999501605,
+        8.135670292744784e-17,
+        2.23643383040712e-17,
+        4.1764312272391103e-17,
+        8.038535968011398e-18,
+        -0.15092581574173342,
+        6.654821821211909e-17,
+        1.627606185577487,
+        6.661338147750939e-16,
+        0.5680986036593374,
+        0.5680986036593365,
+        -5.551115123125783e-17,
+        9.41658247625808e-18,
+        3.0531133177191805e-16,
+        1.2385247836020694,
+        0.7182842085863099,
+        -0.7182842085863102,
+        0.18819728606787001,
+        4.432259927880709e-17,
+        0.4643573061265262,
+        0.6564991380387992,
+        0.6723457740902927,
+        -0.08912944230763903,
+        0.18819728606787073,
+        1.1738453779560783e-17,
+        0.46435730612652593,
+        -0.6564991380388002,
+        -0.08912944230763908,
+        0.6723457740902938
+      ]
+    },
+    "diag_p": {
+      "role": "diagonal of P",
+      "shape": [6],
+      "values": [
+        1.737314016576577,
+        1.9999999999501616,
+        1.4201188613684024,
+        0.8714288625706457,
+        0.3803948871802146,
+        0.38039488718021536
+      ]
+    },
+    "diag_sp": {
+      "role": "diagonal of S times P",
+      "shape": [6],
+      "values": [
+        1.7891774826398623,
+        1.9999999999501605,
+        1.627606185577487,
+        1.2385247836020694,
+        0.6723457740902927,
+        0.6723457740902938
+      ]
+    },
+    "diag_sps": {
+      "role": "diagonal of S times P times S",
+      "shape": [6],
+      "values": [
+        1.9791271988064312,
+        1.9999999999501594,
+        1.872925447171324,
+        1.7602626048803816,
+        1.4909533170715621,
+        1.490953317071563
+      ]
+    },
+    "half_sps_cache_3b0": {
+      "role": "0.5 times S times P times S at scalar-worker entry",
+      "shape": [6, 6, 1],
+      "values_fortran": [
+        0.9895635994032156,
+        -1.1776312869290521e-17,
+        -0.025750737261070675,
+        -1.6653345369377348e-16,
+        0.5439394009466029,
+        0.5439394009466032,
+        -1.1776312869290524e-17,
+        0.9999999999750797,
+        4.0678351463723894e-17,
+        1.1182169152035594e-17,
+        2.0882156136195539e-17,
+        4.0192679840056965e-18,
+        -0.025750737261070696,
+        4.0678351463723894e-17,
+        0.9364627235856621,
+        2.0816681711721685e-16,
+        0.36107737804098755,
+        0.36107737804098727,
+        -1.6653345369377348e-16,
+        1.1182169152035594e-17,
+        2.0816681711721685e-16,
+        0.8801313024401908,
+        0.5104333997957424,
+        -0.5104333997957429,
+        0.5439394009466029,
+        2.088215613619554e-17,
+        0.36107737804098755,
+        0.5104333997957425,
+        0.745476658535781,
+        0.15342350713739525,
+        0.5439394009466032,
+        4.019267984005698e-18,
+        0.36107737804098733,
+        -0.5104333997957428,
+        0.15342350713739528,
+        0.7454766585357815
+      ]
+    }
+  },
+  "causal_mutations": {
+    "boundary": "worker call 10 entry to 0x1bd2624 return",
+    "baseline": {
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/baseline.gdb.txt",
+      "transcript_sha256": "22dead71535addba5c42f674eccf80598dd836066db7c8c9fd4acc29f81a0547",
+      "zeroed_descriptors": [],
+      "cache_428_return": [
+        0.030311265454653936,
+        0.02614904353820809,
+        0.0,
+        0.0
+      ]
+    },
+    "zero_cache_218": {
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/zero_cache218.gdb.txt",
+      "transcript_sha256": "1a8f5b409be29451d55543e44d272033aea00e996abacfe129ab06255af219e6",
+      "zeroed_descriptors": ["cache+0x218"],
+      "cache_428_return": [
+        0.0,
+        -0.0022513042883609362,
+        0.0,
+        0.0
+      ]
+    },
+    "zero_cache_2f0": {
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/zero_cache2f0.gdb.txt",
+      "transcript_sha256": "91a9a5ac9342836113ffd253c3f5f4ffd7f33a21188e4eb38efc386aeb053cb2",
+      "zeroed_descriptors": ["cache+0x2f0"],
+      "cache_428_return": [
+        0.030311265454653936,
+        0.028400347826569024,
+        0.0,
+        0.0
+      ]
+    },
+    "zero_both": {
+      "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/zero_both.gdb.txt",
+      "transcript_sha256": "edf157d0c378c21af8eb4ea488c9d47bb53e3194312f461981350c9848ac171b",
+      "zeroed_descriptors": ["cache+0x218", "cache+0x2f0"],
+      "cache_428_return": [0.0, 0.0, 0.0, 0.0]
+    },
+    "recomposition": "baseline = zero_cache_2f0 + zero_cache_218 - zero_both",
+    "recomposition_max_abs": 0.0
+  },
+  "coefficient_capture": {
+    "transcript": "var/gxtb_recovery/o6_exchange_scalar_cache/o6_0g_coefficients.gdb.txt",
+    "transcript_sha256": "6be571a9fb12eb267ab34ccccbf467f36ae3c8ebf8962bbb4247401b4d5a2fbc",
+    "ordered_local_shell_pairs": [
+      {
+        "atom": 0,
+        "target_local_shell": 0,
+        "source_local_shell": 0,
+        "charge_derivative_coefficient": -0.8299401859324832,
+        "rotational_derivative_coefficient": 1.6598803718649664
+      },
+      {
+        "atom": 0,
+        "target_local_shell": 0,
+        "source_local_shell": 1,
+        "charge_derivative_coefficient": -1.1185879075016123,
+        "rotational_derivative_coefficient": 0.0
+      },
+      {
+        "atom": 0,
+        "target_local_shell": 1,
+        "source_local_shell": 0,
+        "charge_derivative_coefficient": -1.1340761237959514,
+        "rotational_derivative_coefficient": 0.0
+      },
+      {
+        "atom": 0,
+        "target_local_shell": 1,
+        "source_local_shell": 1,
+        "charge_derivative_coefficient": -4.014443243695072,
+        "rotational_derivative_coefficient": 4.094191481897333
+      },
+      {
+        "atom": 1,
+        "target_local_shell": 0,
+        "source_local_shell": 0,
+        "charge_derivative_coefficient": -0.1273999823469348,
+        "rotational_derivative_coefficient": 0.2547999646938696
+      },
+      {
+        "atom": 2,
+        "target_local_shell": 0,
+        "source_local_shell": 0,
+        "charge_derivative_coefficient": -0.12739998234693517,
+        "rotational_derivative_coefficient": 0.25479996469387034
+      }
+    ],
+    "analytic_formula": {
+      "definitions": ["A = S*P", "B = S*P*S", "H = B/2"],
+      "charge": "-s/8 sum(A_tu^2) - s/16 (tr(P_tt) tr(B_uu) + tr(B_tt) tr(P_uu)) - s/8 tr(A_tt) tr(A_uu) - s/4 sum(P_tu H_tu)",
+      "rotational": "s/2 sum(A[mu,nu] A[nu,mu]) within tt + s sum(P_tt H_tt)"
+    }
+  },
+  "scalar_output": {
+    "cache_offset_hex": "0x428",
+    "shape": [4, 1],
+    "entry_values": [0.0, 0.0, 0.0, 0.0],
+    "final_values": [
+      0.030311265454653936,
+      0.02614904353820809,
+      0.0,
+      0.0
+    ],
+    "frozen_cache_max_abs": 9.575673587391975e-16
+  }
+}

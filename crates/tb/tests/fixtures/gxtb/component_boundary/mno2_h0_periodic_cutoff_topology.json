@@ -1,0 +1,54 @@
+{
+  "schema": "gxtb-o13-mno2-h0-periodic-cutoff-topology-v1",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "input": {
+    "path": "tests/parity_systems/MnO2_pyrolusite.poscar",
+    "sha256": "c3c30f270f0b6ed94db6132dbe86defb2e170ceab022a4b05250c1626e15f15f",
+    "arguments": ["--gxtb", "--grad", "--uhf", "6", "--norestart"],
+    "omp_num_threads": 1
+  },
+  "released": {
+    "integral_cutoff_bohr": 32.620584907954,
+    "h0_function": "tblite_xtb_h0_mp_get_hamiltonian_.V",
+    "h0_address": "0x13782c0",
+    "counted_function": "tblite_integral_diat_trafo_mp_diat_trafo_.V",
+    "counted_address": "0x117b7b0",
+    "call_count": 8100,
+    "selected_final_h0_entries": [
+      {"row": 1, "column": 1, "value": -0.0991730872920717},
+      {"row": 2, "column": 2, "value": 0.13453062019912077},
+      {"row": 3, "column": 3, "value": -0.09917308729207164},
+      {"row": 10, "column": 10, "value": -0.09917308729207167},
+      {"row": 11, "column": 11, "value": 0.13453062019912074},
+      {"row": 12, "column": 12, "value": -0.09917308729207162},
+      {"row": 1, "column": 10, "value": 0.2074395265591095},
+      {"row": 10, "column": 1, "value": 0.2074395265591095},
+      {"row": 2, "column": 11, "value": 0.0512854640650988},
+      {"row": 11, "column": 2, "value": 0.0512854640650988},
+      {"row": 3, "column": 12, "value": 0.2074395265591092},
+      {"row": 12, "column": 3, "value": 0.2074395265591092}
+    ]
+  },
+  "source_contract": {
+    "reference": "ref/tblite/src/tblite/xtb/singlepoint.f90:220-230",
+    "description": "The singlepoint owner computes one integral cutoff from calc%bas and passes its lattice points and adjacency list into get_hamiltonian. The H0-adapted q-vSZP exponent payload does not define a second, wider image boundary."
+  },
+  "rust_reproduction": {
+    "normal_qvszp_min_alpha": 0.046987952,
+    "normal_qvszp_cutoff_bohr": 32.62058490795368,
+    "normal_boundary_call_count": 8100,
+    "h0_adapted_min_alpha": 0.04504469205190717,
+    "h0_adapted_cutoff_bohr": 33.31679304082356,
+    "h0_adapted_boundary_call_count": 8704,
+    "extra_calls": 604
+  },
+  "provenance": {
+    "capture_script": "var/gxtb_recovery/o13_alignment/capture_mno2_h0_diat_call_count.gdb",
+    "capture_script_sha256": "71775f12829067fdef4ce822088e27efb5278c54141deeaf1fc29bf0348d0b18",
+    "raw_capture": "var/gxtb_recovery/o13_alignment/mno2_h0_diat_call_count.raw.jsonl",
+    "raw_capture_sha256": "de63de0bd40ae2f4f66f8060f61c32b01711e8044718bedaef4d27b9e1fcbeef",
+    "released_stdout": "var/gxtb_recovery/o12_periodic/heavy_release/mno2/output.log:118",
+    "released_h0_stage_capture": "var/gxtb_recovery/o13_alignment/mno2_cycle1_fock_stages.raw.jsonl",
+    "released_h0_stage_capture_sha256": "6e2a8b984a7adbe36466bad15c3adcca513d9d240433ea6ca5bcf70b43099dd3"
+  }
+}

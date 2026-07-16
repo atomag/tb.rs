@@ -1,0 +1,174 @@
+{
+  "schema": "gxtb-o12-periodic-case-v1",
+  "case": "tio2_rutile",
+  "class": "transition_metal_oxide",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "input": {
+    "path": "tests/parity_systems/TiO2_rutile.poscar",
+    "sha256": "52c6a571af62e91c4933ae3654d7661b187e153a8422118d51b18e557772c304",
+    "periodic": "bulk",
+    "charge": 0,
+    "unpaired_electrons": 0,
+    "released_cli_arguments": [],
+    "comment": "TiO2 rutile (P42/mnm)",
+    "atomic_numbers": [
+      22,
+      22,
+      8,
+      8,
+      8,
+      8
+    ],
+    "atom_symbols": [
+      "Ti",
+      "Ti",
+      "O",
+      "O",
+      "O",
+      "O"
+    ],
+    "lattice_angstrom": [
+      2.95812,
+      0.0,
+      0.0,
+      0.0,
+      4.59373,
+      0.0,
+      0.0,
+      0.0,
+      4.59373
+    ],
+    "cartesian_positions_angstrom": [
+      0.0,
+      0.0,
+      0.0,
+      1.47906,
+      2.296865,
+      2.296865,
+      0.0,
+      1.402465769,
+      1.402465769,
+      0.0,
+      3.191264231,
+      3.191264231,
+      1.47906,
+      0.8943992310000001,
+      3.699330769,
+      1.47906,
+      3.699330769,
+      0.8943992310000001
+    ]
+  },
+  "released": {
+    "scf_cycles": 175,
+    "total_energy_hartree": -1989.74302478572,
+    "atomic_charge": [
+      2.71598253786563,
+      -5.011066436744253,
+      2.005873042628072,
+      2.7282618485950367,
+      -1.1518825711838212,
+      -1.2871684211606786
+    ],
+    "shell_charge": [
+      0.6461380901895122,
+      -0.13645158235036203,
+      2.20629603002648,
+      -0.6640519623159733,
+      -2.8088785066952253,
+      -1.5381359677330537,
+      -0.18508532647502496,
+      2.1909583691030967,
+      0.4156193066056342,
+      2.3126425419894026,
+      0.14584207388894077,
+      -1.297724645072762,
+      0.05083620385961174,
+      -1.3380046250202904
+    ],
+    "spin_atomic_population": [],
+    "spin_shell_population": [],
+    "atomic_gradient_hartree_per_bohr": [
+      -0.250602917304,
+      0.049450369705,
+      -0.005597245035,
+      1.121578202786,
+      -0.118546730058,
+      0.175520577064,
+      -0.15539192151,
+      0.743528307077,
+      0.765867930521,
+      -0.628303812887,
+      -0.849023240627,
+      -0.991889400265,
+      -0.016887935916,
+      -0.709802476326,
+      0.862166142261,
+      -0.07039161517,
+      0.884393770229,
+      -0.806068004546
+    ],
+    "atomic_force_hartree_per_bohr": [
+      0.250602917304,
+      -0.049450369705,
+      0.005597245035,
+      -1.121578202786,
+      0.118546730058,
+      -0.175520577064,
+      0.15539192151,
+      -0.743528307077,
+      -0.765867930521,
+      0.628303812887,
+      0.849023240627,
+      0.991889400265,
+      0.016887935916,
+      0.709802476326,
+      -0.862166142261,
+      0.07039161517,
+      -0.884393770229,
+      0.806068004546
+    ],
+    "raw_lattice_gradient_hartree_per_bohr": [
+      -1.2196708125685,
+      -0.085962354416515,
+      -0.047308313151454,
+      0.039962855344478,
+      -0.54288528245781,
+      0.86396415517035,
+      -0.10666525781401,
+      0.97089840563208,
+      -0.35807698568687
+    ]
+  },
+  "stress_contract": {
+    "status": "raw_lattice_gradient_frozen_conversion_pending_o12_5",
+    "authoritative_source": "reference/gradlatt",
+    "forbidden_until_o12_5": [
+      "stress_sign_assumption",
+      "volume_normalization_assumption",
+      "symmetrization_assumption"
+    ]
+  },
+  "tolerances": {
+    "energy_abs_hartree": 1e-08,
+    "charge_max_abs_e": 1e-07,
+    "atomic_gradient_max_abs_hartree_per_bohr": 1e-07,
+    "raw_lattice_gradient_max_abs_hartree_per_bohr": 1e-07
+  },
+  "capture": {
+    "final_state_pc": "0x12247b9",
+    "final_state_cycle": 175,
+    "gdb_script": "var/gxtb_recovery/o12_periodic/capture_final_state.gdb",
+    "gdb_script_sha256": "93f00ee24c6c7af77f4c31fcf1a2da173f42f32cccc7f765fca4118b3f7b38f0",
+    "raw_evidence_sha256": {
+      "energy": "5128f7345f99b7f9003a9b14cc8335dc0817ce56594c477eb2338139879fca23",
+      "gradient": "0e882c87d3f0f280f2b4643b8ce5b5e93197b2c822a8d34aaebf623035f84eec",
+      "gradlatt": "6e398534515db4aedb8740d2e20e6d5f3eaa73635af3edaf94ad8bed1bb4294e",
+      "final_state.json": "ab87f0d3df3e778b790df1e3ba71d39d90b42167d4a75ac28a15efc5a6adecac",
+      "run.stdout": "7f75ebba0e65a15ab1ff8f5c92dc9bbbaa228e2deb809ef237cf3aefc6510c1a",
+      "run.stderr": "db41edc1c74dad5a3527d5c6e4a48bfce3c2cabc0f0ad20acb5e420ad2a68ea9",
+      "gdb.stdout": "3a42bcaab64142f94050648c2ce05248c691112efe8751d835f6af07ebe80b25",
+      "TiO2_rutile.engrad": "fedf25056a0047df4d441759aa8d27e1d79cce9be2aa933ed0c8fb67d6b4a5a4"
+    }
+  }
+}

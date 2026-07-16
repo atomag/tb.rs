@@ -1,0 +1,133 @@
+{
+  "schema": "gxtb-o12-uo2cl2-f-coefficient-derivatives-v1",
+  "purpose": "Independent actinide proof of the released normal and H0-adapted q-vSZP f-shell coefficient-derivative callbacks inside the H0 gradient writer.",
+  "provenance": {
+    "binary": "ref/xtb-gxtb/gxtb_x64/bin/xtb",
+    "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+    "architecture": "x86_64",
+    "input": "crates/tb/tests/fixtures/gxtb/uo2cl2_shell_class_panel/uo2cl2.xyz",
+    "input_sha256": "fd8d7ef5d266e0ea3ca7c3c7daef62bf1aa5d2d6813803770a79a7cb705d5866",
+    "capture_script": "var/gxtb_recovery/o12_periodic/capture_uo2cl2_f_coefficient_derivatives.gdb",
+    "capture_script_sha256": "20eddb433efc4e8284d74cf6c96edb9b521891ff612fa0bd3a23537ff3609f37",
+    "capture_log": "var/gxtb_recovery/o12_periodic/uo2cl2_f_coefficient_derivatives.gdb.log",
+    "capture_log_sha256": "644d1a1e1d58b9fa0cc8fca6ce214c9226e054198831ef9c141c9798f2c14971",
+    "container": "gxtb-o12-x86-native",
+    "arguments": "--gxtb --grad --norestart /work/crates/tb/tests/fixtures/gxtb/uo2cl2_shell_class_panel/uo2cl2.xyz",
+    "omp_num_threads": 1
+  },
+  "atomic_number": 92,
+  "captures": [
+    {
+      "basis_mode": "normal_multipole",
+      "event_sha256": "0bc473781b2ed51d83f6bc4575633f29a7498bf95ae3cae55fadfa6cafa50d22",
+      "caller_function": "tblite_integral_multipole_mp_multipole_grad_cgto_[V]",
+      "caller_return_pc": "0x1c12cd2",
+      "angular": 3,
+      "nprim": 7,
+      "exponents": [
+        10.3452055112,
+        4.693635503,
+        2.6553895791,
+        1.1142653084,
+        0.4349684397,
+        0.1739785777,
+        0.0585613195
+      ],
+      "base_coefficients": [
+        7.95665905048907,
+        5.5012498322537695,
+        6.310409179706985,
+        1.2801729646459317,
+        0.10971722770575812,
+        0.0061617197889765815,
+        0.0002864896909661108
+      ],
+      "charge_coefficients": [
+        0.90972838425841,
+        0.5361959314469295,
+        0.11270675398100545,
+        0.042008345253922906,
+        0.0015603178022139293,
+        0.00010254982386413968,
+        -0.00008732868811681265
+      ],
+      "coefficient_state_prefix": [
+        2.8728580596555124,
+        0.3354022100392491,
+        0.5099528074764343,
+        0.6141368634231341,
+        -0.01345331030089424
+      ],
+      "coefficient_state": {
+        "qeff": 2.8728580596555124,
+        "normalization": 0.6141368634231341,
+        "normalization_derivative": -0.01345331030089424
+      },
+      "materialized_coefficient_derivatives": [
+        0.41649383076653995,
+        0.23456398814331136,
+        -0.020034574600839048,
+        0.006952709781228156,
+        -0.0005781166550116397,
+        -0.00002387939552075145,
+        -0.000054110795471603364
+      ]
+    },
+    {
+      "basis_mode": "h0_adapted_overlap",
+      "event_sha256": "d0c4e7bb16028c4f6b6dd6597dacfccc76dd1b477c1e9cd3ffe87ffaddb69aff",
+      "caller_function": "tblite_integral_overlap_mp_overlap_grad_cgto_[V]",
+      "caller_return_pc": "0x108f66f",
+      "angular": 3,
+      "nprim": 7,
+      "exponents": [
+        12.202938598886869,
+        5.5364918354358235,
+        3.1322293167400472,
+        1.3143587265186878,
+        0.5130775948690682,
+        0.20522065984057028,
+        0.06907742773738318
+      ],
+      "base_coefficients": [
+        11.537525703515081,
+        7.977068131024738,
+        9.150386820469791,
+        1.8563103421705225,
+        0.15909508334352884,
+        0.0089347802880664,
+        0.00041542337711585417
+      ],
+      "charge_coefficients": [
+        1.3191484704819034,
+        0.7775090401553533,
+        0.16343003549155122,
+        0.06091405451129396,
+        0.002262533386747147,
+        0.00014870201440273233,
+        -0.00012663065960329752
+      ],
+      "coefficient_state_prefix": [
+        2.5562764587579827,
+        0.3554126109103147,
+        -0.08650657959606069,
+        0.6184084925233793,
+        -0.013532172448075985
+      ],
+      "coefficient_state": {
+        "qeff": 2.5562764587579827,
+        "normalization": 0.6184084925233793,
+        "normalization_derivative": -0.013532172448075985
+      },
+      "materialized_coefficient_derivatives": [
+        0.6140128801863668,
+        0.34597555946993946,
+        -0.02841145805628487,
+        0.010442719574759854,
+        -0.0008319977382462876,
+        -0.000034092295277673865,
+        -0.00007955065162312172
+      ]
+    }
+  ]
+}
