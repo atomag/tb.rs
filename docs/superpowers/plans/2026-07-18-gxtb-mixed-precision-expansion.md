@@ -8,6 +8,48 @@
 
 **Tech Stack:** Rust nightly portable SIMD, ndarray, pure-Rust algebra/LAPACK, `wasm32-wasip1`, Wasmtime guest profiling, Hyperfine, and existing g-xTB parity/derivative fixtures.
 
+## Experiment result ledger
+
+Status: implemented and verified on 2026-07-18. The default remains the full
+`f64` path. The retained experiments are selected independently with
+`TB_GXTB_KFOCK_MIXED_PRECISION=1` and `TB_GXTB_RANGE_I=1`.
+
+| Candidate | Result | Decision |
+| --- | --- | --- |
+| Mixed GEMM 12x4 tile with full-depth `f32` accumulation | Reduced the five-product KFOCK kernel from about 37.7 to 32.2 ms/cycle | Retain |
+| Symmetric `P*S` / `S*P` transpose reuse | Removed one of five mixed products and reduced KFOCK to about 27 ms/cycle | Retain |
+| Zero-temperature occupied eigenvector prefix | Reduced caffeine6 eigensolve from about 775 to 591 ms while retaining all `f64` eigenvalues | Retain as a separate opt-in |
+| Density reconstruction in mixed precision | Density bucket improved by 22.8%, but the combined run added two SCF iterations | Remove |
+| ACP weighted overlap contraction | ACP setup improved by about 11%, but total runtime did not improve beyond noise | Remove |
+| Caller-owned mixed output and alternate packing | Regressed KFOCK from about 37.7 to 44.8 ms/cycle | Remove |
+| 16x4 mixed tile | Regressed KFOCK to about 47.8 ms/cycle from register pressure | Remove |
+| `sygvr` occupied solve | Regressed eigensolve from about 779 to 1,353 ms | Remove |
+| DSYGST block size 64 | About 779 ms eigensolve versus about 775 ms at block size 32 | Remove |
+
+Final stripped WASM caffeine6 benchmark, 3 warmups and 10 measured runs:
+
+- Full `f64`: 2.443 s +/- 0.060 s.
+- Combined retained path: 1.978 s +/- 0.052 s, 1.24x faster.
+- Peak RSS mean over five runs: 218.319 MiB to 214.787 MiB.
+- Stripped WASM size: 4,797,541 bytes.
+
+Native caffeine6, 3 warmups and 10 measured runs:
+
+- Full `f64`: 956.8 ms +/- 4.1 ms.
+- Occupied prefix only: 899.9 ms +/- 5.2 ms, 1.06x faster.
+- Mixed KFOCK only: 1.032 s +/- 0.013 s, slower than full `f64`.
+- Combined path: 962.1 ms +/- 3.5 ms, effectively neutral/slightly slower.
+
+Final observable gates:
+
+- Maximum six-molecule energy relative error: 3.98e-10.
+- Maximum six-molecule charge relative L2 error: 2.91e-5.
+- Water force relative L2 error: 3.55e-4.
+- Water virial relative L2 error: 1.67e-4.
+- Caffeine6 force and virial relative L2 errors: 5.78e-8 and 6.16e-8.
+- Periodic NaCl authoritative boundary: gradient max absolute error 2.04e-15 and raw sigma max absolute error 7.99e-9.
+- Caffeine6 kept 16 SCF iterations. Water changed from 9 to 13 and SF6 from 8 to 10, although all requested final results passed the 1e-3 relative gate.
+
 ---
 
 ### Task 1: Baseline and candidate inventory
@@ -152,4 +194,3 @@
 - [ ] Run full algebra, exchange, molecular parity, force, and periodic stress tests.
 - [ ] Run `cargo fmt --check`, `git diff --check`, and inspect source scope.
 - [ ] Report retained/rejected candidates, final accuracy, convergence, time, RSS, size, and default recommendation.
-
