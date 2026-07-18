@@ -265,11 +265,10 @@ impl GxtbExactAoBlocks {
         &self,
         lhs: ArrayView2<'_, Real>,
         rhs: ArrayView2<'_, Real>,
-        precision: GxtbKfockProductPrecision,
+        _precision: GxtbKfockProductPrecision,
     ) -> Result<bool> {
         self.validate_matrix_pair("symmetric reverse product reuse", lhs, rhs)?;
-        Ok(precision == GxtbKfockProductPrecision::MixedF32Chunked
-            && matrix_is_symmetric_within_roundoff(lhs)
+        Ok(matrix_is_symmetric_within_roundoff(lhs)
             && matrix_is_symmetric_within_roundoff(rhs))
     }
 
