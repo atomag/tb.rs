@@ -160,6 +160,68 @@ mod tests {
         assert_eq!(actual[[2, 0]], 0.0);
     }
 
+    #[test]
+    fn mixed_precision_symmetric_reverse_pair_eliminates_one_product() {
+        let density = array![
+            [0.8, -0.2, 0.0, 0.0],
+            [-0.2, 1.1, 0.0, 0.0],
+            [0.0, 0.0, -0.4, 0.7],
+            [0.0, 0.0, 0.7, 0.2],
+        ];
+        let overlap = array![
+            [1.3, 0.5, 0.0, 0.0],
+            [0.5, 0.6, 0.0, 0.0],
+            [0.0, 0.0, 0.2, -0.8],
+            [0.0, 0.0, -0.8, 0.3],
+        ];
+        let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
+        let mut scratch = algebra::blas::MixedGemmF32Scratch::default();
+
+        let (density_overlap, overlap_density, products) = blocks
+            .symmetric_reverse_product_pair_with_precision(
+                density.view(),
+                overlap.view(),
+                GxtbKfockProductPrecision::MixedF32Chunked,
+                &mut scratch,
+            )
+            .unwrap();
+
+        assert_eq!(products, 1);
+        assert_eq!(overlap_density, density_overlap.t());
+
+        let mut roundoff_asymmetric_density = density.clone();
+        roundoff_asymmetric_density[[0, 1]] += f64::EPSILON;
+        let (_, _, products) = blocks
+            .symmetric_reverse_product_pair_with_precision(
+                roundoff_asymmetric_density.view(),
+                overlap.view(),
+                GxtbKfockProductPrecision::MixedF32Chunked,
+                &mut scratch,
+            )
+            .unwrap();
+        assert_eq!(products, 1, "one-ulp density asymmetry is numerical noise");
+
+        let mut nonsymmetric_density = density;
+        nonsymmetric_density[[0, 1]] += 0.125;
+        let (forward, reverse, products) = blocks
+            .symmetric_reverse_product_pair_with_precision(
+                nonsymmetric_density.view(),
+                overlap.view(),
+                GxtbKfockProductPrecision::MixedF32Chunked,
+                &mut scratch,
+            )
+            .unwrap();
+        assert_eq!(products, 2);
+        assert!(relative_matrix_error(
+            &forward,
+            &nonsymmetric_density.dot(&overlap)
+        ) <= 1.0e-3);
+        assert!(relative_matrix_error(
+            &reverse,
+            &overlap.dot(&nonsymmetric_density)
+        ) <= 1.0e-3);
+    }
+
     fn oxygen_sp_exchange_test_inputs() -> (
         Structure,
         BasisSet,

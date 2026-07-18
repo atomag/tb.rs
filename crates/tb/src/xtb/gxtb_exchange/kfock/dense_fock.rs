@@ -1205,20 +1205,33 @@ impl GxtbKfockDenseFock {
             }
         };
         let mut mixed_scratch = algebra::blas::MixedGemmF32Scratch::default();
+        let reuse_symmetric_reverse = blocks.can_reuse_symmetric_reverse_product(
+            density,
+            overlap,
+            self.product_precision,
+        )?;
         let density_overlap = blocks.product_with_precision(
             density,
             overlap,
             self.product_precision,
             &mut mixed_scratch,
         )?;
-        let overlap_density = blocks.product_with_precision(
-            overlap,
-            density,
-            self.product_precision,
-            &mut mixed_scratch,
-        )?;
+        let overlap_density_owned = if reuse_symmetric_reverse {
+            None
+        } else {
+            Some(blocks.product_with_precision(
+                overlap,
+                density,
+                self.product_precision,
+                &mut mixed_scratch,
+            )?)
+        };
+        let overlap_density = overlap_density_owned
+            .as_ref()
+            .map_or_else(|| density_overlap.t(), |product| product.view());
+        let leading_product_count = if reuse_symmetric_reverse { 1 } else { 2 };
         let half_overlap_density_overlap = blocks.product_with_precision(
-            overlap_density.view(),
+            overlap_density,
             overlap,
             self.product_precision,
             &mut mixed_scratch,
@@ -1277,7 +1290,7 @@ impl GxtbKfockDenseFock {
         let cluster1_started = std::time::Instant::now();
         let cluster1 = gxtb_kfock_cluster1_product_source_from_prepared_fields_in_blocks(
             basis,
-            overlap_density.view(),
+            overlap_density,
             density_overlap.view(),
             parameter_table,
             cluster1_scale_fields,
@@ -1351,10 +1364,11 @@ impl GxtbKfockDenseFock {
         let lowering_elapsed = lowering_started.elapsed();
         if collect_timing {
             eprintln!(
-                "DBG_GXTB_KFOCK_CACHE nao={} precision={} mixed_products={} products_ms={:.6} onsite_ms={:.6} product_source_ms={:.6} cluster1_ms={:.6} cluster2_ms={:.6} lowering_ms={:.6} total_ms={:.6}",
+                "DBG_GXTB_KFOCK_CACHE nao={} precision={} mixed_products={} eliminated_products={} products_ms={:.6} onsite_ms={:.6} product_source_ms={:.6} cluster1_ms={:.6} cluster2_ms={:.6} lowering_ms={:.6} total_ms={:.6}",
                 nao,
                 self.product_precision.label(),
-                if mixed_precision { 5 } else { 0 },
+                if mixed_precision { leading_product_count + 3 } else { 0 },
+                2 - leading_product_count,
                 products_elapsed.as_secs_f64() * 1.0e3,
                 onsite_elapsed.as_secs_f64() * 1.0e3,
                 product_source_elapsed.as_secs_f64() * 1.0e3,
