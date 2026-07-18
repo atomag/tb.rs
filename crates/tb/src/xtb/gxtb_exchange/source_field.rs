@@ -55,6 +55,13 @@ struct GxtbExactAoBlocks {
     blocks: Vec<Vec<usize>>,
 }
 
+fn gxtb_mixed_gemm_error(error: algebra::Error) -> Error {
+    match error {
+        algebra::Error::InvalidInput(message) => Error::InvalidInput(message),
+        algebra::Error::Numerical(message) => Error::Numerical(message),
+    }
+}
+
 impl GxtbExactAoBlocks {
     fn from_joint_support(lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>) -> Result<Self> {
         if lhs.nrows() != lhs.ncols() || rhs.dim() != lhs.dim() {
@@ -169,6 +176,71 @@ impl GxtbExactAoBlocks {
             }
         }
         Ok(product)
+    }
+
+    fn product_mixed_f32_chunked(
+        &self,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+        scratch: &mut algebra::blas::MixedGemmF32Scratch,
+    ) -> Result<Array2<Real>> {
+        self.validate_matrix_pair("mixed product", lhs, rhs)?;
+        if self.blocks.len() <= 1 {
+            return algebra::blas::mixed_gemm_f32_chunked(lhs, rhs, scratch)
+                .map_err(gxtb_mixed_gemm_error);
+        }
+
+        let mut product = Array2::<Real>::zeros((self.nao, self.nao));
+        for indices in &self.blocks {
+            let contiguous = indices
+                .first()
+                .zip(indices.last())
+                .filter(|(first, last)| **last - **first + 1 == indices.len())
+                .map(|(first, last)| (*first, *last + 1));
+            if let Some((start, end)) = contiguous {
+                let block = algebra::blas::mixed_gemm_f32_chunked(
+                    lhs.slice(s![start..end, start..end]),
+                    rhs.slice(s![start..end, start..end]),
+                    scratch,
+                )
+                .map_err(gxtb_mixed_gemm_error)?;
+                product.slice_mut(s![start..end, start..end]).assign(&block);
+                continue;
+            }
+
+            let size = indices.len();
+            let left =
+                Array2::from_shape_fn((size, size), |(row, col)| lhs[[indices[row], indices[col]]]);
+            let right =
+                Array2::from_shape_fn((size, size), |(row, col)| rhs[[indices[row], indices[col]]]);
+            let block = algebra::blas::mixed_gemm_f32_chunked(
+                left.view(),
+                right.view(),
+                scratch,
+            )
+            .map_err(gxtb_mixed_gemm_error)?;
+            for (local_row, &row) in indices.iter().enumerate() {
+                for (local_col, &col) in indices.iter().enumerate() {
+                    product[[row, col]] = block[[local_row, local_col]];
+                }
+            }
+        }
+        Ok(product)
+    }
+
+    fn product_with_precision(
+        &self,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+        precision: GxtbKfockProductPrecision,
+        scratch: &mut algebra::blas::MixedGemmF32Scratch,
+    ) -> Result<Array2<Real>> {
+        match precision {
+            GxtbKfockProductPrecision::FullF64 => self.product(lhs, rhs),
+            GxtbKfockProductPrecision::MixedF32Chunked => {
+                self.product_mixed_f32_chunked(lhs, rhs, scratch)
+            }
+        }
     }
 
     fn hadamard_column_sum(

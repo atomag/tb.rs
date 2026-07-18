@@ -15,6 +15,38 @@ pub struct GxtbKfockDenseFock {
     live_rotational_shell_scales: Option<Array1<Real>>,
     parameter_table: Option<GxtbParameterTable>,
     cluster1_scale_fields: Option<GxtbKfockCluster1ScaleFields>,
+    product_precision: GxtbKfockProductPrecision,
+}
+
+const GXTB_KFOCK_MIXED_PRECISION_ENV: &str = "TB_GXTB_KFOCK_MIXED_PRECISION";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GxtbKfockProductPrecision {
+    FullF64,
+    MixedF32Chunked,
+}
+
+impl GxtbKfockProductPrecision {
+    fn from_env() -> Result<Self> {
+        match std::env::var(GXTB_KFOCK_MIXED_PRECISION_ENV) {
+            Err(std::env::VarError::NotPresent) => Ok(Self::FullF64),
+            Ok(value) if value == "0" => Ok(Self::FullF64),
+            Ok(value) if value == "1" => Ok(Self::MixedF32Chunked),
+            Ok(value) => Err(Error::InvalidInput(format!(
+                "{GXTB_KFOCK_MIXED_PRECISION_ENV} must be 0 or 1, got {value:?}"
+            ))),
+            Err(std::env::VarError::NotUnicode(_)) => Err(Error::InvalidInput(format!(
+                "{GXTB_KFOCK_MIXED_PRECISION_ENV} must be valid UTF-8"
+            ))),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::FullF64 => "full_f64",
+            Self::MixedF32Chunked => "mixed_f32_chunked",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -577,6 +609,7 @@ impl GxtbKfockDenseFock {
                 )));
             }
         }
+        let product_precision = GxtbKfockProductPrecision::from_env()?;
         Ok(Self {
             onecenter_shell_tensor,
             onecenter_shell_tensor_source: GxtbKfockOnecenterShellTensorSource::Fixed,
@@ -585,7 +618,17 @@ impl GxtbKfockDenseFock {
             live_rotational_shell_scales: None,
             parameter_table: None,
             cluster1_scale_fields: None,
+            product_precision,
         })
+    }
+
+    #[cfg(test)]
+    fn with_product_precision_for_test(
+        mut self,
+        product_precision: GxtbKfockProductPrecision,
+    ) -> Self {
+        self.product_precision = product_precision;
+        self
     }
 
     /// Build the table-derived one-center source candidate for diagnostics.
@@ -1099,6 +1142,19 @@ impl GxtbKfockDenseFock {
     ) -> Result<(Array2<Real>, Array1<Real>)> {
         let collect_timing = std::env::var_os("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
         let total_started = std::time::Instant::now();
+        let mixed_precision =
+            self.product_precision == GxtbKfockProductPrecision::MixedF32Chunked;
+        if mixed_precision
+            && (structure.periodic != PeriodicBoundary::None
+                || self.live_cache_fields.is_none()
+                || self.live_rotational_shell_scales.is_none()
+                || self.parameter_table.is_none()
+                || self.cluster1_scale_fields.is_none())
+        {
+            return Err(Error::InvalidInput(
+                "g-xTB mixed precision requires the finite released KFOCK topology".to_string(),
+            ));
+        }
         if structure.periodic != PeriodicBoundary::None
             || self.live_cache_fields.is_none()
             || self.live_rotational_shell_scales.is_none()
@@ -1148,9 +1204,25 @@ impl GxtbKfockDenseFock {
                 &owned_blocks
             }
         };
-        let density_overlap = blocks.product(density, overlap)?;
-        let overlap_density = blocks.product(overlap, density)?;
-        let half_overlap_density_overlap = blocks.product(overlap_density.view(), overlap)? * 0.5;
+        let mut mixed_scratch = algebra::blas::MixedGemmF32Scratch::default();
+        let density_overlap = blocks.product_with_precision(
+            density,
+            overlap,
+            self.product_precision,
+            &mut mixed_scratch,
+        )?;
+        let overlap_density = blocks.product_with_precision(
+            overlap,
+            density,
+            self.product_precision,
+            &mut mixed_scratch,
+        )?;
+        let half_overlap_density_overlap = blocks.product_with_precision(
+            overlap_density.view(),
+            overlap,
+            self.product_precision,
+            &mut mixed_scratch,
+        )? * 0.5;
         let product_row_sum_source = blocks.hadamard_column_sum(density_overlap.view(), overlap)?;
         let products_elapsed = products_started.elapsed();
         let onsite_started = std::time::Instant::now();
@@ -1236,8 +1308,19 @@ impl GxtbKfockDenseFock {
             onsite_fx_density_column.view(),
             0.25,
         )?;
-        source_accumulator += &(blocks.product(overlap, product_source.view())? * 0.5);
-        let mut final_cache = cluster2 + blocks.product(source_accumulator.view(), overlap)?;
+        source_accumulator += &(blocks.product_with_precision(
+            overlap,
+            product_source.view(),
+            self.product_precision,
+            &mut mixed_scratch,
+        )? * 0.5);
+        let mut final_cache = cluster2
+            + blocks.product_with_precision(
+                source_accumulator.view(),
+                overlap,
+                self.product_precision,
+                &mut mixed_scratch,
+            )?;
         blocks.scaled_row_daxpy(
             &mut final_cache,
             overlap,
@@ -1268,8 +1351,10 @@ impl GxtbKfockDenseFock {
         let lowering_elapsed = lowering_started.elapsed();
         if collect_timing {
             eprintln!(
-                "DBG_GXTB_KFOCK_CACHE nao={} products_ms={:.6} onsite_ms={:.6} product_source_ms={:.6} cluster1_ms={:.6} cluster2_ms={:.6} lowering_ms={:.6} total_ms={:.6}",
+                "DBG_GXTB_KFOCK_CACHE nao={} precision={} mixed_products={} products_ms={:.6} onsite_ms={:.6} product_source_ms={:.6} cluster1_ms={:.6} cluster2_ms={:.6} lowering_ms={:.6} total_ms={:.6}",
                 nao,
+                self.product_precision.label(),
+                if mixed_precision { 5 } else { 0 },
                 products_elapsed.as_secs_f64() * 1.0e3,
                 onsite_elapsed.as_secs_f64() * 1.0e3,
                 product_source_elapsed.as_secs_f64() * 1.0e3,

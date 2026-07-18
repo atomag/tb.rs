@@ -133,6 +133,33 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    #[test]
+    fn mixed_precision_exact_zero_block_product_matches_f64_within_gate() {
+        let lhs = array![
+            [0.8, -0.2, 0.0, 0.0],
+            [0.3, 1.1, 0.0, 0.0],
+            [0.0, 0.0, -0.4, 0.7],
+            [0.0, 0.0, 0.9, 0.2],
+        ];
+        let rhs = array![
+            [1.3, 0.5, 0.0, 0.0],
+            [-0.1, 0.6, 0.0, 0.0],
+            [0.0, 0.0, 0.2, -0.8],
+            [0.0, 0.0, 1.4, 0.3],
+        ];
+        let blocks = GxtbExactAoBlocks::from_joint_support(lhs.view(), rhs.view()).unwrap();
+        let expected = blocks.product(lhs.view(), rhs.view()).unwrap();
+        let mut scratch = algebra::blas::MixedGemmF32Scratch::default();
+
+        let actual = blocks
+            .product_mixed_f32_chunked(lhs.view(), rhs.view(), &mut scratch)
+            .unwrap();
+
+        assert!(relative_matrix_error(&actual, &expected) <= 1.0e-3);
+        assert_eq!(actual[[0, 2]], 0.0);
+        assert_eq!(actual[[2, 0]], 0.0);
+    }
+
     fn oxygen_sp_exchange_test_inputs() -> (
         Structure,
         BasisSet,
@@ -754,6 +781,71 @@ mod tests {
     }
 
     #[test]
+    fn mixed_precision_production_kfock_cache_matches_f64_within_gate() {
+        let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
+        let full = GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges(
+            &structure,
+            &basis,
+            qsh.view(),
+        )
+        .unwrap();
+        let mixed = GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges(
+            &structure,
+            &basis,
+            qsh.view(),
+        )
+        .unwrap()
+        .with_product_precision_for_test(GxtbKfockProductPrecision::MixedF32Chunked);
+
+        let expected = full
+            .production_cache_for_density_with_nspin(
+                &structure,
+                &basis,
+                overlap.view(),
+                densities[0].view(),
+                1,
+            )
+            .unwrap();
+        let actual = mixed
+            .production_cache_for_density_with_nspin(
+                &structure,
+                &basis,
+                overlap.view(),
+                densities[0].view(),
+                1,
+            )
+            .unwrap();
+
+        assert!(actual.iter().all(|value| value.is_finite()));
+        assert!(relative_matrix_error(&actual, &expected) <= 1.0e-3);
+    }
+
+    #[test]
+    fn mixed_precision_production_kfock_rejects_periodic_f64_fallback() {
+        let (mut structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
+        structure.periodic = mctc::io::PeriodicBoundary::Bulk;
+        let mixed = GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges(
+            &structure,
+            &basis,
+            qsh.view(),
+        )
+        .unwrap()
+        .with_product_precision_for_test(GxtbKfockProductPrecision::MixedF32Chunked);
+
+        let error = mixed
+            .production_cache_for_density_with_nspin(
+                &structure,
+                &basis,
+                overlap.view(),
+                densities[0].view(),
+                1,
+            )
+            .unwrap_err();
+
+        assert!(error.to_string().contains("finite released KFOCK topology"));
+    }
+
+    #[test]
     fn frozen_qsh_direction_reuses_one_gamma_lowering_and_skips_live_cache_derivatives() {
         let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
         let kfock =
@@ -861,6 +953,23 @@ mod tests {
             actual[[max_pos.0, max_pos.1]],
             expected[[max_pos.0, max_pos.1]]
         );
+    }
+
+    fn relative_matrix_error(actual: &Array2<Real>, expected: &Array2<Real>) -> Real {
+        assert_eq!(actual.dim(), expected.dim());
+        let numerator = actual
+            .iter()
+            .zip(expected.iter())
+            .map(|(actual, expected)| (actual - expected).powi(2))
+            .sum::<Real>()
+            .sqrt();
+        let denominator = expected
+            .iter()
+            .map(|value| value * value)
+            .sum::<Real>()
+            .sqrt()
+            .max(1.0e-30);
+        numerator / denominator
     }
 
     fn water_structure_for_binary_kfock_fixture() -> Structure {
