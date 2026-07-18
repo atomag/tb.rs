@@ -243,6 +243,36 @@ impl GxtbExactAoBlocks {
         }
     }
 
+    #[cfg(test)]
+    fn symmetric_reverse_product_pair_with_precision(
+        &self,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+        precision: GxtbKfockProductPrecision,
+        scratch: &mut algebra::blas::MixedGemmF32Scratch,
+    ) -> Result<(Array2<Real>, Array2<Real>, usize)> {
+        self.validate_matrix_pair("symmetric reverse product pair", lhs, rhs)?;
+        let forward = self.product_with_precision(lhs, rhs, precision, scratch)?;
+        if self.can_reuse_symmetric_reverse_product(lhs, rhs, precision)? {
+            let reverse = forward.t().to_owned();
+            return Ok((forward, reverse, 1));
+        }
+        let reverse = self.product_with_precision(rhs, lhs, precision, scratch)?;
+        Ok((forward, reverse, 2))
+    }
+
+    fn can_reuse_symmetric_reverse_product(
+        &self,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+        precision: GxtbKfockProductPrecision,
+    ) -> Result<bool> {
+        self.validate_matrix_pair("symmetric reverse product reuse", lhs, rhs)?;
+        Ok(precision == GxtbKfockProductPrecision::MixedF32Chunked
+            && matrix_is_symmetric_within_roundoff(lhs)
+            && matrix_is_symmetric_within_roundoff(rhs))
+    }
+
     fn hadamard_column_sum(
         &self,
         lhs: ArrayView2<'_, Real>,
@@ -362,6 +392,31 @@ impl GxtbExactAoBlocks {
         }
         Ok(())
     }
+}
+
+fn matrix_is_symmetric_within_roundoff(matrix: ArrayView2<'_, Real>) -> bool {
+    if matrix.nrows() != matrix.ncols() {
+        return false;
+    }
+    let mut max_abs = 0.0_f64;
+    let mut max_asymmetry = 0.0_f64;
+    for row in 0..matrix.nrows() {
+        for col in row + 1..matrix.ncols() {
+            let upper = matrix[[row, col]];
+            let lower = matrix[[col, row]];
+            max_abs = max_abs.max(upper.abs()).max(lower.abs());
+            max_asymmetry = max_asymmetry.max((upper - lower).abs());
+        }
+    }
+    if std::env::var_os("TB_DEBUG_GXTB_KFOCK_SYMMETRY").is_some() {
+        eprintln!(
+            "DBG_GXTB_KFOCK_SYMMETRY n={} max_abs={:.16e} max_asymmetry={:.16e}",
+            matrix.nrows(),
+            max_abs,
+            max_asymmetry
+        );
+    }
+    max_asymmetry <= 32.0 * f64::EPSILON * max_abs.max(1.0)
 }
 
 /// Multiply two square AO matrices by their exact joint zero-block graph.

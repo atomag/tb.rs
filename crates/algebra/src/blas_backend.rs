@@ -9,8 +9,8 @@ type F64x4 = Simd<Real, 4>;
 type F32x4 = Simd<f32, 4>;
 
 const LANES: usize = 4;
-const MIXED_ROW_TILE: usize = 8;
-const MIXED_DEPTH_CHUNK: usize = 32;
+const MIXED_ROW_TILE: usize = 12;
+const MIXED_DEPTH_CHUNK: usize = 4096;
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 
