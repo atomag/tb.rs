@@ -265,6 +265,11 @@ fn mixed_kfock_and_occupied_prefix_keep_final_energy_and_charges_within_gate() {
         let mixed = run_case(case, false);
 
         assert!(mixed.converged, "{} mixed SCF must converge", case.name);
+        assert_eq!(
+            mixed.iterations, reference.iterations,
+            "{} mixed KFOCK + occupied-prefix iteration count",
+            case.name
+        );
         let energy_relative =
             assert_relative_scalar(case.name, mixed.energy, reference.energy, 1.0e-3);
         let charge_relative = assert_relative_slice(
@@ -274,8 +279,8 @@ fn mixed_kfock_and_occupied_prefix_keep_final_energy_and_charges_within_gate() {
             1.0e-3,
         );
         eprintln!(
-            "MIXED_FINAL {} energy_rel={:.6e} charge_rel_l2={:.6e}",
-            case.name, energy_relative, charge_relative
+            "MIXED_FINAL {} iterations={} energy_rel={:.6e} charge_rel_l2={:.6e}",
+            case.name, mixed.iterations, energy_relative, charge_relative
         );
     }
 }
@@ -291,6 +296,10 @@ fn mixed_kfock_and_occupied_prefix_keep_final_force_and_stress_within_gate() {
     let mixed = run_case(&WATER_NORMAL, true);
 
     assert!(mixed.converged, "mixed force/stress SCF must converge");
+    assert_eq!(
+        mixed.iterations, reference.iterations,
+        "mixed force/stress iteration count"
+    );
     let force_relative = assert_relative_slice(
         "water force",
         mixed.gradient.as_ref().unwrap().as_slice().unwrap(),
@@ -304,8 +313,8 @@ fn mixed_kfock_and_occupied_prefix_keep_final_force_and_stress_within_gate() {
         1.0e-3,
     );
     eprintln!(
-        "MIXED_FINAL water force_rel_l2={:.6e} stress_rel_l2={:.6e}",
-        force_relative, stress_relative
+        "MIXED_FINAL water iterations={} force_rel_l2={:.6e} stress_rel_l2={:.6e}",
+        mixed.iterations, force_relative, stress_relative
     );
 }
 

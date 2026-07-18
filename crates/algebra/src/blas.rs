@@ -479,7 +479,30 @@ mod tests {
 
         let actual = mixed_gemm_f32_chunked(lhs, rhs, &mut scratch).unwrap();
 
-        assert!(relative_frobenius_error(&actual, &expected) <= 1.0e-3);
+        let error = relative_frobenius_error(&actual, &expected);
+        assert!(error <= 1.0e-3, "relative Frobenius error {error:.6e}");
+    }
+
+    #[test]
+    fn mixed_gemm_f32_chunked_widens_cancellation_prone_partial_sums() {
+        let depth = 128;
+        let lhs = Array2::from_shape_fn((3, depth), |(row, col)| {
+            let block = col / 32;
+            let value = match block {
+                0 => 1.0,
+                1 | 3 => 1.0e-4,
+                _ => -1.0,
+            };
+            value * (row + 1) as Real
+        });
+        let rhs = Array2::from_shape_fn((depth, 5), |(_, col)| 1.0 + 0.125 * col as Real);
+        let expected = lhs.dot(&rhs);
+        let mut scratch = MixedGemmF32Scratch::default();
+
+        let actual = mixed_gemm_f32_chunked(lhs.view(), rhs.view(), &mut scratch).unwrap();
+
+        let error = relative_frobenius_error(&actual, &expected);
+        assert!(error <= 1.0e-3, "relative Frobenius error {error:.6e}");
     }
 
     #[test]
