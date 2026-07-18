@@ -3,8 +3,50 @@
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
+use std::ffi::OsString;
+use std::sync::Mutex;
 use tb::calculator::Calculator;
+use tb::wavefunction::Wavefunction;
 use tb::xtb::calculator::XtbCalculator;
+use tb::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
+
+const MIXED_OBSERVABLE_ENV: &[&str] = &["TB_GXTB_KFOCK_MIXED_PRECISION", "TB_GXTB_RANGE_I"];
+static MIXED_OBSERVABLE_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct EnvSnapshot(Vec<(&'static str, Option<OsString>)>);
+
+impl EnvSnapshot {
+    fn capture() -> Self {
+        Self(
+            MIXED_OBSERVABLE_ENV
+                .iter()
+                .map(|&name| (name, std::env::var_os(name)))
+                .collect(),
+        )
+    }
+
+    fn select_mixed(&self, enabled: bool) {
+        for &name in MIXED_OBSERVABLE_ENV {
+            if enabled {
+                std::env::set_var(name, "1");
+            } else {
+                std::env::remove_var(name);
+            }
+        }
+    }
+}
+
+impl Drop for EnvSnapshot {
+    fn drop(&mut self) {
+        for (name, value) in &self.0 {
+            if let Some(value) = value {
+                std::env::set_var(name, value);
+            } else {
+                std::env::remove_var(name);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct MoleculeChargeCase {
@@ -123,6 +165,7 @@ const CASES: &[MoleculeChargeCase] = &[
 
 #[test]
 fn o10_six_case_full_finite_scf_matches_released() {
+    let _env_guard = MIXED_OBSERVABLE_ENV_LOCK.lock().unwrap();
     let mut failures = Vec::new();
 
     for case in CASES {
@@ -173,6 +216,62 @@ fn o10_six_case_full_finite_scf_matches_released() {
 }
 
 #[test]
+fn mixed_kfock_and_occupied_prefix_keep_final_energy_and_charges_within_gate() {
+    let _env_guard = MIXED_OBSERVABLE_ENV_LOCK.lock().unwrap();
+    let env = EnvSnapshot::capture();
+
+    for case in CASES {
+        env.select_mixed(false);
+        let reference = run_case(case, false);
+        env.select_mixed(true);
+        let mixed = run_case(case, false);
+
+        assert!(mixed.converged, "{} mixed SCF must converge", case.name);
+        let energy_relative =
+            assert_relative_scalar(case.name, mixed.energy, reference.energy, 1.0e-3);
+        let charge_relative = assert_relative_slice(
+            case.name,
+            mixed.charges.as_slice().unwrap(),
+            reference.charges.as_slice().unwrap(),
+            1.0e-3,
+        );
+        eprintln!(
+            "MIXED_FINAL {} energy_rel={:.6e} charge_rel_l2={:.6e}",
+            case.name, energy_relative, charge_relative
+        );
+    }
+}
+
+#[test]
+fn mixed_kfock_and_occupied_prefix_keep_final_force_and_stress_within_gate() {
+    let _env_guard = MIXED_OBSERVABLE_ENV_LOCK.lock().unwrap();
+    let env = EnvSnapshot::capture();
+
+    env.select_mixed(false);
+    let reference = run_case(&WATER_NORMAL, true);
+    env.select_mixed(true);
+    let mixed = run_case(&WATER_NORMAL, true);
+
+    assert!(mixed.converged, "mixed force/stress SCF must converge");
+    let force_relative = assert_relative_slice(
+        "water force",
+        mixed.gradient.as_ref().unwrap().as_slice().unwrap(),
+        reference.gradient.as_ref().unwrap().as_slice().unwrap(),
+        1.0e-3,
+    );
+    let stress_relative = assert_relative_slice(
+        "water stress",
+        mixed.stress.as_ref().unwrap().as_slice().unwrap(),
+        reference.stress.as_ref().unwrap().as_slice().unwrap(),
+        1.0e-3,
+    );
+    eprintln!(
+        "MIXED_FINAL water force_rel_l2={:.6e} stress_rel_l2={:.6e}",
+        force_relative, stress_relative
+    );
+}
+
+#[test]
 fn gxtb_molecular_charge_reference_set_is_explicit() {
     assert_eq!(CASES.len(), 6);
     assert!(CASES.iter().any(|case| case.name == "co2_linear"));
@@ -198,6 +297,66 @@ fn structure_from_case(case: &MoleculeChargeCase) -> Structure {
             .collect(),
     )
     .expect("molecular charge parity structure should build")
+}
+
+struct FinalObservables {
+    energy: Real,
+    charges: ndarray::Array1<Real>,
+    gradient: Option<ndarray::Array2<Real>>,
+    stress: Option<ndarray::Array2<Real>>,
+    converged: bool,
+}
+
+fn run_case(case: &MoleculeChargeCase, compute_gradient: bool) -> FinalObservables {
+    let structure = structure_from_case(case);
+    let calc = XtbCalculator::gxtb(&structure).expect("g-xTB calculator should build");
+    let mut wfn = Wavefunction::new(&calc.basis, &structure).expect("wavefunction should build");
+    let result = xtb_singlepoint(
+        &structure,
+        &calc,
+        &mut wfn,
+        AccuracySettings {
+            compute_gradient,
+            ..AccuracySettings::default()
+        },
+    )
+    .expect("g-xTB single-point should run");
+    FinalObservables {
+        energy: result.energy,
+        charges: wfn
+            .qat
+            .first()
+            .expect("charge channel should exist")
+            .clone(),
+        gradient: result.gradient,
+        stress: result.stress,
+        converged: result.converged,
+    }
+}
+
+fn assert_relative_scalar(name: &str, actual: Real, reference: Real, gate: Real) -> Real {
+    let relative = (actual - reference).abs() / reference.abs().max(1.0e-30);
+    assert!(
+        relative <= gate,
+        "{name} relative error {relative:.6e} exceeds {gate:.6e}"
+    );
+    relative
+}
+
+fn assert_relative_slice(name: &str, actual: &[Real], reference: &[Real], gate: Real) -> Real {
+    assert_eq!(actual.len(), reference.len(), "{name} length mismatch");
+    let error_sq = actual
+        .iter()
+        .zip(reference)
+        .map(|(actual, reference)| (actual - reference).powi(2))
+        .sum::<Real>();
+    let reference_sq = reference.iter().map(|value| value.powi(2)).sum::<Real>();
+    let relative = (error_sq / reference_sq.max(1.0e-60)).sqrt();
+    assert!(
+        relative <= gate,
+        "{name} relative L2 error {relative:.6e} exceeds {gate:.6e}"
+    );
+    relative
 }
 
 fn charge_rms(actual: &[Real], reference: &[Real]) -> Real {
