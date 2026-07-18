@@ -1091,6 +1091,139 @@ mod tests {
     }
 
     #[test]
+    fn test_sygvd_prepared_values_up_to_preserves_water_occupied_projector() {
+        // Water g-xTB cycle-4 Fock/overlap.  Its standard-form tridiagonal has
+        // a numerically deflated block whose fourth eigenvector is occupied.
+        // Recovering selected vectors as one unsplit tridiagonal block replaces
+        // that orbital and corrupts the AO density while leaving all
+        // eigenvalues unchanged.
+        let h = array![
+            [
+                -1.02491710741178643e0,
+                7.09269962363531198e-16,
+                -5.11239005372017552e-2,
+                -2.44267199219299599e-16,
+                -5.95525981749701838e-1,
+                -5.95525981749701394e-1
+            ],
+            [
+                7.09269962363531198e-16,
+                -4.18242335640915286e-1,
+                -2.61106810377127084e-16,
+                -3.23442246751307000e-15,
+                -3.05964088613193574e-1,
+                3.05964088613194019e-1
+            ],
+            [
+                -5.11239005372017552e-2,
+                -2.61106810377127084e-16,
+                -4.21087278931590925e-1,
+                4.11201245195291420e-15,
+                -2.64891512532193341e-1,
+                -2.64891512532193341e-1
+            ],
+            [
+                -2.44267199219299599e-16,
+                -3.23442246751307000e-15,
+                4.11201245195291420e-15,
+                -4.15084535132855148e-1,
+                -2.91921440834590043e-16,
+                2.40433336666369537e-15
+            ],
+            [
+                -5.95525981749701838e-1,
+                -3.05964088613193574e-1,
+                -2.64891512532193341e-1,
+                -2.91921440834590043e-16,
+                -4.79837230036898266e-1,
+                -2.61883439802687024e-1
+            ],
+            [
+                -5.95525981749701394e-1,
+                3.05964088613194019e-1,
+                -2.64891512532193341e-1,
+                2.40433336666369537e-15,
+                -2.61883439802687024e-1,
+                -4.79837230036899154e-1
+            ],
+        ];
+        let s = array![
+            [
+                1.00000000000000022e0,
+                0.0,
+                0.0,
+                0.0,
+                4.78657946399821732e-1,
+                4.78657946399821732e-1
+            ],
+            [
+                0.0,
+                9.99999999999999889e-1,
+                0.0,
+                0.0,
+                3.64989066019446418e-1,
+                -3.64989066019446418e-1
+            ],
+            [
+                0.0,
+                0.0,
+                9.99999999999999889e-1,
+                0.0,
+                2.82606701152412543e-1,
+                2.82606701152412543e-1
+            ],
+            [0.0, 0.0, 0.0, 9.99999999999999889e-1, 0.0, 0.0],
+            [
+                4.78657946399821732e-1,
+                3.64989066019446418e-1,
+                2.82606701152412543e-1,
+                0.0,
+                9.99999999999999889e-1,
+                2.07113370728639806e-1
+            ],
+            [
+                4.78657946399821732e-1,
+                -3.64989066019446418e-1,
+                2.82606701152412543e-1,
+                0.0,
+                2.07113370728639806e-1,
+                9.99999999999999889e-1
+            ],
+        ];
+
+        let mut full_solver = SygvdSolver::new(6).unwrap();
+        let (full_values, full_vectors) = full_solver.solve(&h, &s).unwrap();
+        let full_projector = full_vectors
+            .slice(s![.., ..4])
+            .dot(&full_vectors.slice(s![.., ..4]).t());
+
+        let mut limited_solver = SygvdSolver::new(6).unwrap();
+        limited_solver.prepare_overlap(&s).unwrap();
+        let mut limited_vectors = h.clone();
+        let mut limited_values = Array1::zeros(6);
+        limited_solver
+            .solve_values_up_to_prepared_in_place(&mut limited_vectors, &mut limited_values, 4)
+            .unwrap();
+        let limited_prefix = limited_vectors.slice(s![.., ..4]);
+        let limited_projector = limited_prefix.dot(&limited_prefix.t());
+        let projector_error = (&limited_projector - &full_projector)
+            .iter()
+            .fold(0.0_f64, |maximum, value| maximum.max(value.abs()));
+        let value_error = limited_values
+            .iter()
+            .zip(full_values.iter())
+            .fold(0.0_f64, |maximum, (limited, full)| {
+                maximum.max((limited - full).abs())
+            });
+
+        assert!(value_error < 1.0e-12, "eigenvalue error {value_error:.3e}");
+        assert!(
+            projector_error < 1.0e-10,
+            "occupied projector error {projector_error:.3e}"
+        );
+    }
+
+    #[test]
     fn test_sygvd_prepared_values_up_to_selected_grows_vector_count() {
         let h = array![
             [1.0, 0.5, 0.1, -0.2],

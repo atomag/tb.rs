@@ -12,6 +12,7 @@ use super::dlae2::dlae2;
 use super::dlaev2::dlaev2;
 use super::dlamch::{dlamch_eps, dlamch_sfmin};
 use super::dlanst::{dlanst, NormType};
+use super::dsterf::dsterf;
 use super::support::{lsame, xerbla};
 
 const ZERO: Real = 0.0;
@@ -110,22 +111,61 @@ pub(crate) fn selected_eigenvectors_from_eigenvalues_into(
         return Ok(());
     }
 
+    // DSTERF may deflate tiny off-diagonals while producing the complete
+    // eigenvalue spectrum.  Reconstructing every requested vector against the
+    // original tridiagonal as one block can then select a vector from the wrong
+    // invariant subspace.  Resolve the eigenvalue ownership of every deflated
+    // block, globally sort those owners, and recover each requested vector only
+    // inside its owning block.
     let safmin = dlamch_sfmin();
     let eps = dlamch_eps();
     let tnorm = dlanst(NormType::Max, d, &e[..n - 1]).max(ONE);
+    let mut split_e = e[..n - 1].to_vec();
+    let mut split_e2 = split_e
+        .iter()
+        .map(|value| value * value)
+        .collect::<Vec<_>>();
+    let isplit = split_points(d, &mut split_e, &mut split_e2, -128.0 * eps, tnorm);
+    let mut owners = Vec::with_capacity(n);
+    let mut block_start = 0usize;
+    for &block_end in &isplit {
+        let block_n = block_end - block_start + 1;
+        let mut block_values = d[block_start..=block_end].to_vec();
+        if block_n > 1 {
+            let mut block_offdiagonal = split_e[block_start..block_end].to_vec();
+            dsterf(&mut block_values, &mut block_offdiagonal)?;
+        }
+        for (local_index, value) in block_values.into_iter().enumerate() {
+            owners.push((value, block_start, block_end, local_index));
+        }
+        block_start = block_end + 1;
+    }
+    owners.sort_by(|left, right| {
+        left.0
+            .total_cmp(&right.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.3.cmp(&right.3))
+    });
+    if owners.len() != n {
+        return Err(Error::Numerical(format!(
+            "DSTEMR selected-vector block ownership produced {} eigenvalues, expected {n}",
+            owners.len()
+        )));
+    }
+
     scratch.isuppz.clear();
     scratch.isuppz.reserve(2 * vector_count);
     let mut vector_stats = VectorStats::default();
-
     for col in 0..vector_count {
+        let (_, block_start, block_end, local_index) = owners[col];
         let cluster_start = cluster_start_column(eigenvalues, col, col, tnorm, eps);
         write_block_vector(
             d,
-            &e[..n - 1],
-            0,
-            n - 1,
+            &split_e,
+            block_start,
+            block_end,
             eigenvalues[col],
-            Some(col),
+            Some(local_index),
             col,
             cluster_start,
             safmin,

@@ -505,6 +505,50 @@ mod tests {
     }
 
     #[test]
+    fn dsyevd_vector_limit_respects_deflated_tridiagonal_blocks() {
+        // The second-lowest eigenpair belongs to a singleton block that is
+        // separated from the leading 2x2 block.  Compact vector recovery must
+        // preserve that split instead of inverse-iterating over the full
+        // reducible tridiagonal matrix.
+        let original = array![
+            [1.0, 0.1, 0.0, 0.0],
+            [0.1, 4.0, 1.0e-18, 0.0],
+            [0.0, 1.0e-18, 2.0, 1.0e-18],
+            [0.0, 0.0, 1.0e-18, 3.0],
+        ];
+        let mut full = original.clone();
+        let mut full_w = vec![0.0; 4];
+        dsyevd('V', 'U', &mut full, &mut full_w).unwrap();
+        let full_projector = full.slice(s![.., ..2]).dot(&full.slice(s![.., ..2]).t());
+
+        let mut limited = original.clone();
+        let mut limited_w = vec![0.0; 4];
+        let mut scratch = DsyevdScratch::new();
+        dsyevd_with_scratch_vector_limit(
+            'V',
+            'U',
+            &mut limited,
+            &mut limited_w,
+            &mut scratch,
+            Some(2),
+        )
+        .unwrap();
+
+        let limited_vectors = limited.slice(s![.., ..2]);
+        let limited_projector = limited_vectors.dot(&limited_vectors.t());
+        let mut scaled_vectors = limited_vectors.to_owned();
+        for col in 0..2 {
+            scaled_vectors
+                .column_mut(col)
+                .mapv_inplace(|value| value * limited_w[col]);
+        }
+        let residual = original.dot(&limited_vectors) - scaled_vectors;
+
+        assert!(max_abs(&residual) < 1.0e-10);
+        assert!(max_abs(&(limited_projector - full_projector)) < 1.0e-10);
+    }
+
+    #[test]
     fn dsyevd_vector_limit_keeps_compact_selected_scratch() {
         let n = 6;
         let original = Array2::<Real>::from_shape_fn((n, n), |(i, j)| {
