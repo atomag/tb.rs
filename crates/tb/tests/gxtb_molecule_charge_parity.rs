@@ -25,10 +25,6 @@ impl EnvSnapshot {
         )
     }
 
-    fn select_mixed(&self, enabled: bool) {
-        self.select_modes(enabled, enabled);
-    }
-
     fn select_modes(&self, mixed_kfock: bool, occupied_prefix: bool) {
         for (name, enabled) in [
             ("TB_GXTB_KFOCK_MIXED_PRECISION", mixed_kfock),
@@ -259,29 +255,31 @@ fn mixed_kfock_and_occupied_prefix_keep_final_energy_and_charges_within_gate() {
     let env = EnvSnapshot::capture();
 
     for case in CASES {
-        env.select_mixed(false);
+        env.select_modes(false, false);
         let reference = run_case(case, false);
-        env.select_mixed(true);
-        let mixed = run_case(case, false);
+        for (mode, occupied_prefix) in [("mixed16", false), ("combined16", true)] {
+            env.select_modes(true, occupied_prefix);
+            let mixed = run_case(case, false);
 
-        assert!(mixed.converged, "{} mixed SCF must converge", case.name);
-        assert_eq!(
-            mixed.iterations, reference.iterations,
-            "{} mixed KFOCK + occupied-prefix iteration count",
-            case.name
-        );
-        let energy_relative =
-            assert_relative_scalar(case.name, mixed.energy, reference.energy, 1.0e-3);
-        let charge_relative = assert_relative_slice(
-            case.name,
-            mixed.charges.as_slice().unwrap(),
-            reference.charges.as_slice().unwrap(),
-            1.0e-3,
-        );
-        eprintln!(
-            "MIXED_FINAL {} iterations={} energy_rel={:.6e} charge_rel_l2={:.6e}",
-            case.name, mixed.iterations, energy_relative, charge_relative
-        );
+            assert!(mixed.converged, "{} {mode} SCF must converge", case.name);
+            assert_eq!(
+                mixed.iterations, reference.iterations,
+                "{} {mode} iteration count",
+                case.name
+            );
+            let energy_relative =
+                assert_relative_scalar(case.name, mixed.energy, reference.energy, 1.0e-3);
+            let charge_relative = assert_relative_slice(
+                case.name,
+                mixed.charges.as_slice().unwrap(),
+                reference.charges.as_slice().unwrap(),
+                1.0e-3,
+            );
+            eprintln!(
+                "MIXED_FINAL mode={} {} iterations={} energy_rel={:.6e} charge_rel_l2={:.6e}",
+                mode, case.name, mixed.iterations, energy_relative, charge_relative
+            );
+        }
     }
 }
 
@@ -290,32 +288,34 @@ fn mixed_kfock_and_occupied_prefix_keep_final_force_and_stress_within_gate() {
     let _env_guard = MIXED_OBSERVABLE_ENV_LOCK.lock().unwrap();
     let env = EnvSnapshot::capture();
 
-    env.select_mixed(false);
+    env.select_modes(false, false);
     let reference = run_case(&WATER_NORMAL, true);
-    env.select_mixed(true);
-    let mixed = run_case(&WATER_NORMAL, true);
+    for (mode, occupied_prefix) in [("mixed16", false), ("combined16", true)] {
+        env.select_modes(true, occupied_prefix);
+        let mixed = run_case(&WATER_NORMAL, true);
 
-    assert!(mixed.converged, "mixed force/stress SCF must converge");
-    assert_eq!(
-        mixed.iterations, reference.iterations,
-        "mixed force/stress iteration count"
-    );
-    let force_relative = assert_relative_slice(
-        "water force",
-        mixed.gradient.as_ref().unwrap().as_slice().unwrap(),
-        reference.gradient.as_ref().unwrap().as_slice().unwrap(),
-        1.0e-3,
-    );
-    let stress_relative = assert_relative_slice(
-        "water stress",
-        mixed.stress.as_ref().unwrap().as_slice().unwrap(),
-        reference.stress.as_ref().unwrap().as_slice().unwrap(),
-        1.0e-3,
-    );
-    eprintln!(
-        "MIXED_FINAL water iterations={} force_rel_l2={:.6e} stress_rel_l2={:.6e}",
-        mixed.iterations, force_relative, stress_relative
-    );
+        assert!(mixed.converged, "{mode} force/stress SCF must converge");
+        assert_eq!(
+            mixed.iterations, reference.iterations,
+            "{mode} force/stress iteration count"
+        );
+        let force_relative = assert_relative_slice(
+            "water force",
+            mixed.gradient.as_ref().unwrap().as_slice().unwrap(),
+            reference.gradient.as_ref().unwrap().as_slice().unwrap(),
+            1.0e-3,
+        );
+        let stress_relative = assert_relative_slice(
+            "water stress",
+            mixed.stress.as_ref().unwrap().as_slice().unwrap(),
+            reference.stress.as_ref().unwrap().as_slice().unwrap(),
+            1.0e-3,
+        );
+        eprintln!(
+            "MIXED_FINAL mode={} water iterations={} force_rel_l2={:.6e} stress_rel_l2={:.6e}",
+            mode, mixed.iterations, force_relative, stress_relative
+        );
+    }
 }
 
 #[test]

@@ -14,6 +14,60 @@ Status: implemented and verified on 2026-07-18. The default remains the full
 `f64` path. The retained experiments are selected independently with
 `TB_GXTB_KFOCK_MIXED_PRECISION=1` and `TB_GXTB_RANGE_I=1`.
 
+### 2026-07-19 convergence-preserving follow-up
+
+The selected-eigenvector prefix now reconstructs vectors inside their owning
+deflated tridiagonal blocks. The previously incorrect water cycle-4 occupied
+projector is covered by a direct regression. With that repair, the occupied
+prefix preserves the six molecular baseline SCF counts exactly: 9, 8, 9, 7,
+8, and 8 cycles for water, CO2, NaCl, H2S, SO2, and SF6.
+
+The requested mixed partial-sum sweep gave:
+
+| f32 accumulation depth | Cancellation test | Six-case iteration parity | Decision |
+| --- | --- | --- | --- |
+| 128 | Fail | SF6 10 versus 8 | Reject |
+| 64 | Fail | SF6 10 versus 8 | Reject |
+| 32 | Pass | SF6 10 versus 8 | Reject |
+| 16 | Pass | Exact 9/8/9/7/8/8 | Retain as the experimental mixed policy |
+
+The exact identity `(P*S)^T = S*P` is now reused for symmetric operands in the
+full-`f64` path as well as the mixed path. On the 396-AO caffeine6 case this
+reduces native full-`f64` product time to 4.56 ms per KFOCK call. The retained
+depth-16 mixed products take 8.14 ms per call on native, so the mixed route is
+still a native regression. In WASM, the same product bucket improves from
+16.53 to 15.29 ms per call, but the gain is smaller than the occupied-prefix
+eigensolver saving.
+
+Stripped caffeine6 timing from the same final source, with 16 SCF iterations in
+every mode:
+
+| Runtime/mode | Mean wall time | Peak RSS mean (5 runs) |
+| --- | ---: | ---: |
+| Native full f64 | 0.932 +/- 0.008 s | 243.47 MiB |
+| Native occupied prefix | 0.908 +/- 0.017 s | 212.72 MiB |
+| Native mixed depth 16 | 1.065 +/- 0.004 s | not selected |
+| Native combined | 1.031 +/- 0.008 s | 218.13 MiB |
+| WASM full f64 | 2.248 +/- 0.010 s | 217.49 MiB |
+| WASM occupied prefix | 2.070 +/- 0.007 s | 215.05 MiB |
+| WASM mixed depth 16 | 2.195 +/- 0.008 s | not selected |
+| WASM combined | 2.108 +/- 0.091 s | 214.86 MiB |
+
+A second ten-run WASM comparison confirmed occupied-prefix-only at
+2.136 +/- 0.041 s versus combined at 2.199 +/- 0.065 s. Therefore the mixed
+route remains explicit and is not a default candidate. The fastest accurate
+configuration in this experiment is occupied-prefix full `f64`. The stripped
+artifacts are 4,568,864 bytes native and 4,806,542 bytes WASM.
+
+Final combined finite-observable errors versus the full path are below the
+`1e-3` gate: maximum six-case energy relative error 3.87e-10, maximum charge
+relative L2 error 5.02e-7, water force relative L2 error 1.36e-6, and water raw
+stress relative L2 error 8.18e-7. Water force/stress stays at 9 SCF cycles.
+The occupied-prefix periodic NaCl gate also passes with final raw-sigma maximum
+absolute error 7.99e-9 and public lattice-gradient maximum absolute error
+7.49e-10. Mixed KFOCK remains finite-topology-only and rejects periodic use
+without fallback.
+
 | Candidate | Result | Decision |
 | --- | --- | --- |
 | Mixed GEMM 12x4 tile with full-depth `f32` accumulation | Reduced the five-product KFOCK kernel from about 37.7 to 32.2 ms/cycle | Retain |
