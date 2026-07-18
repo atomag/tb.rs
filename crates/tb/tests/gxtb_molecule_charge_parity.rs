@@ -26,13 +26,51 @@ impl EnvSnapshot {
     }
 
     fn select_mixed(&self, enabled: bool) {
-        for &name in MIXED_OBSERVABLE_ENV {
+        self.select_modes(enabled, enabled);
+    }
+
+    fn select_modes(&self, mixed_kfock: bool, occupied_prefix: bool) {
+        for (name, enabled) in [
+            ("TB_GXTB_KFOCK_MIXED_PRECISION", mixed_kfock),
+            ("TB_GXTB_RANGE_I", occupied_prefix),
+        ] {
             if enabled {
                 std::env::set_var(name, "1");
             } else {
                 std::env::remove_var(name);
             }
         }
+    }
+}
+
+#[test]
+fn occupied_prefix_preserves_six_case_scf_iterations() {
+    let _env_guard = MIXED_OBSERVABLE_ENV_LOCK.lock().unwrap();
+    let env = EnvSnapshot::capture();
+
+    for case in CASES {
+        env.select_modes(false, false);
+        let reference = run_case(case, false);
+        env.select_modes(false, true);
+        let occupied_prefix = run_case(case, false);
+
+        assert!(
+            occupied_prefix.converged,
+            "{} occupied-prefix SCF must converge",
+            case.name
+        );
+        assert_eq!(
+            occupied_prefix.iterations, reference.iterations,
+            "{} occupied-prefix iteration count",
+            case.name
+        );
+        assert_relative_scalar(case.name, occupied_prefix.energy, reference.energy, 1.0e-3);
+        assert_relative_slice(
+            case.name,
+            occupied_prefix.charges.as_slice().unwrap(),
+            reference.charges.as_slice().unwrap(),
+            1.0e-3,
+        );
     }
 }
 
@@ -305,6 +343,7 @@ struct FinalObservables {
     gradient: Option<ndarray::Array2<Real>>,
     stress: Option<ndarray::Array2<Real>>,
     converged: bool,
+    iterations: usize,
 }
 
 fn run_case(case: &MoleculeChargeCase, compute_gradient: bool) -> FinalObservables {
@@ -331,6 +370,7 @@ fn run_case(case: &MoleculeChargeCase, compute_gradient: bool) -> FinalObservabl
         gradient: result.gradient,
         stress: result.stress,
         converged: result.converged,
+        iterations: result.iterations,
     }
 }
 
