@@ -1,7 +1,14 @@
 //! Lightweight BLAS-style wrappers.
 
 use crate::{Error, Real, Result};
-use ndarray::{Array1, Array2};
+use ndarray::{Array1, Array2, ArrayView2};
+
+/// Reusable conversion buffers for the experimental mixed-precision GEMM.
+#[derive(Debug, Default)]
+pub struct MixedGemmF32Scratch {
+    pub(crate) lhs: Vec<f32>,
+    pub(crate) rhs_padded: Vec<f32>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SymmetricStorage {
@@ -293,6 +300,19 @@ pub fn gemm(a: &Array2<Real>, b: &Array2<Real>) -> Result<Array2<Real>> {
     Ok(c)
 }
 
+/// Experimental matrix product with `f32` SIMD products and chunked `f64`
+/// accumulation.
+///
+/// Inputs and output remain `f64`. This routine never falls back to the normal
+/// `f64` DGEMM backend when conversion or arithmetic cannot be represented.
+pub fn mixed_gemm_f32_chunked(
+    a: ArrayView2<'_, Real>,
+    b: ArrayView2<'_, Real>,
+    scratch: &mut MixedGemmF32Scratch,
+) -> Result<Array2<Real>> {
+    crate::blas_backend::mixed_gemm_f32_chunked(a, b, scratch)
+}
+
 /// Matrix-matrix multiply with BLAS transpose and alpha/beta controls:
 /// `C = alpha * op(A) * op(B) + beta * C`.
 pub fn gemm2(
@@ -403,6 +423,74 @@ mod tests {
                 "mismatch at ({row}, {col}): got {actual_value}, expected {expected_value}",
             );
         }
+    }
+
+    fn relative_frobenius_error(actual: &Array2<Real>, expected: &Array2<Real>) -> Real {
+        assert_eq!(actual.dim(), expected.dim());
+        let numerator = actual
+            .iter()
+            .zip(expected.iter())
+            .map(|(actual, expected)| (actual - expected).powi(2))
+            .sum::<Real>()
+            .sqrt();
+        let denominator = expected
+            .iter()
+            .map(|value| value * value)
+            .sum::<Real>()
+            .sqrt()
+            .max(1.0e-30);
+        numerator / denominator
+    }
+
+    #[test]
+    fn mixed_gemm_f32_chunked_matches_f64_across_vector_and_chunk_boundaries() {
+        let mut scratch = MixedGemmF32Scratch::default();
+        for depth in [1usize, 3, 4, 5, 31, 32, 33] {
+            let lhs = Array2::from_shape_fn((7, depth), |(row, col)| {
+                ((row * 17 + col * 11 + 3) as Real).sin() * 0.75
+            });
+            let rhs = Array2::from_shape_fn((depth, 9), |(row, col)| {
+                ((row * 13 + col * 7 + 5) as Real).cos() * 1.25
+            });
+            let expected = lhs.dot(&rhs);
+
+            let actual = mixed_gemm_f32_chunked(lhs.view(), rhs.view(), &mut scratch).unwrap();
+
+            assert!(actual.iter().all(|value| value.is_finite()));
+            assert!(
+                relative_frobenius_error(&actual, &expected) <= 1.0e-3,
+                "depth {depth}: mixed product exceeded relative parity gate"
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_gemm_f32_chunked_accepts_noncontiguous_views() {
+        let lhs_storage = Array2::from_shape_fn((7, 66), |(row, col)| {
+            ((row * 19 + col * 5 + 1) as Real).sin()
+        });
+        let rhs_storage = Array2::from_shape_fn((66, 9), |(row, col)| {
+            ((row * 3 + col * 23 + 2) as Real).cos()
+        });
+        let lhs = lhs_storage.slice(s![.., ..;2]);
+        let rhs = rhs_storage.slice(s![..;2, ..]);
+        let expected = lhs.dot(&rhs);
+        let mut scratch = MixedGemmF32Scratch::default();
+
+        let actual = mixed_gemm_f32_chunked(lhs, rhs, &mut scratch).unwrap();
+
+        assert!(relative_frobenius_error(&actual, &expected) <= 1.0e-3);
+    }
+
+    #[test]
+    fn mixed_gemm_f32_chunked_rejects_dimension_mismatch() {
+        let lhs = Array2::<Real>::zeros((3, 5));
+        let rhs = Array2::<Real>::zeros((4, 2));
+        let mut scratch = MixedGemmF32Scratch::default();
+
+        let error = mixed_gemm_f32_chunked(lhs.view(), rhs.view(), &mut scratch).unwrap_err();
+
+        assert!(error.to_string().contains("dimensions are inconsistent"));
     }
 
     #[test]

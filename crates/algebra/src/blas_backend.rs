@@ -1,3 +1,4 @@
+use crate::blas::MixedGemmF32Scratch;
 use crate::{Error, Real, Result};
 use ndarray::linalg::general_mat_mul;
 use ndarray::{Array2, ArrayView2, ArrayViewMut2};
@@ -5,8 +6,10 @@ use std::simd::num::SimdFloat;
 use std::simd::Simd;
 
 type F64x4 = Simd<Real, 4>;
+type F32x4 = Simd<f32, 4>;
 
 const LANES: usize = 4;
+const MIXED_DEPTH_CHUNK: usize = 32;
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 
@@ -38,6 +41,92 @@ pub(crate) fn dgemm(
     // Use the same pure-Rust blocked GEMM kernel on native and WASM.
     general_mat_mul(alpha, &a, &b, beta, &mut c);
     Ok(())
+}
+
+pub(crate) fn mixed_gemm_f32_chunked(
+    a: ArrayView2<'_, Real>,
+    b: ArrayView2<'_, Real>,
+    scratch: &mut MixedGemmF32Scratch,
+) -> Result<Array2<Real>> {
+    let m = a.nrows();
+    let depth = a.ncols();
+    let n = b.ncols();
+    if b.nrows() != depth {
+        return Err(Error::InvalidInput(
+            "mixed GEMM backend: matrix dimensions are inconsistent".to_string(),
+        ));
+    }
+
+    let padded_n = n
+        .checked_add(LANES - 1)
+        .map(|value| value / LANES * LANES)
+        .ok_or_else(|| Error::InvalidInput("mixed GEMM padded width overflow".to_string()))?;
+    let lhs_len = m
+        .checked_mul(depth)
+        .ok_or_else(|| Error::InvalidInput("mixed GEMM lhs size overflow".to_string()))?;
+    let rhs_len = depth
+        .checked_mul(padded_n)
+        .ok_or_else(|| Error::InvalidInput("mixed GEMM rhs size overflow".to_string()))?;
+    scratch.lhs.resize(lhs_len, 0.0);
+    scratch.rhs_padded.resize(rhs_len, 0.0);
+    scratch.rhs_padded.fill(0.0);
+
+    for row in 0..m {
+        for col in 0..depth {
+            scratch.lhs[row * depth + col] = mixed_f32_input(a[[row, col]], "lhs", row, col)?;
+        }
+    }
+    for row in 0..depth {
+        for col in 0..n {
+            scratch.rhs_padded[row * padded_n + col] =
+                mixed_f32_input(b[[row, col]], "rhs", row, col)?;
+        }
+    }
+
+    let mut output = Array2::<Real>::zeros((m, n));
+    for row in 0..m {
+        for col in (0..n).step_by(LANES) {
+            let mut widened = [0.0; LANES];
+            for chunk_start in (0..depth).step_by(MIXED_DEPTH_CHUNK) {
+                let chunk_end = (chunk_start + MIXED_DEPTH_CHUNK).min(depth);
+                let mut partial = F32x4::splat(0.0);
+                for inner in chunk_start..chunk_end {
+                    let rhs_offset = inner * padded_n + col;
+                    let rhs = F32x4::from_array([
+                        scratch.rhs_padded[rhs_offset],
+                        scratch.rhs_padded[rhs_offset + 1],
+                        scratch.rhs_padded[rhs_offset + 2],
+                        scratch.rhs_padded[rhs_offset + 3],
+                    ]);
+                    partial += F32x4::splat(scratch.lhs[row * depth + inner]) * rhs;
+                }
+                for (target, value) in widened.iter_mut().zip(partial.to_array()) {
+                    *target += value as Real;
+                }
+            }
+            for lane in 0..(n - col).min(LANES) {
+                let value = widened[lane];
+                if !value.is_finite() {
+                    return Err(Error::Numerical(format!(
+                        "mixed GEMM output ({row},{}) is not finite: {value}",
+                        col + lane
+                    )));
+                }
+                output[[row, col + lane]] = value;
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn mixed_f32_input(value: Real, side: &str, row: usize, col: usize) -> Result<f32> {
+    let narrowed = value as f32;
+    if !value.is_finite() || !narrowed.is_finite() {
+        return Err(Error::Numerical(format!(
+            "mixed GEMM {side} input ({row},{col}) cannot be represented as finite f32: {value}"
+        )));
+    }
+    Ok(narrowed)
 }
 
 pub(crate) fn syrk(
