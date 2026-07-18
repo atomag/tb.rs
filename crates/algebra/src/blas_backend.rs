@@ -9,6 +9,7 @@ type F64x4 = Simd<Real, 4>;
 type F32x4 = Simd<f32, 4>;
 
 const LANES: usize = 4;
+const MIXED_ROW_TILE: usize = 8;
 const MIXED_DEPTH_CHUNK: usize = 32;
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
@@ -61,13 +62,18 @@ pub(crate) fn mixed_gemm_f32_chunked(
         .checked_add(LANES - 1)
         .map(|value| value / LANES * LANES)
         .ok_or_else(|| Error::InvalidInput("mixed GEMM padded width overflow".to_string()))?;
-    let lhs_len = m
+    let padded_m = m
+        .checked_add(MIXED_ROW_TILE - 1)
+        .map(|value| value / MIXED_ROW_TILE * MIXED_ROW_TILE)
+        .ok_or_else(|| Error::InvalidInput("mixed GEMM padded height overflow".to_string()))?;
+    let lhs_len = padded_m
         .checked_mul(depth)
         .ok_or_else(|| Error::InvalidInput("mixed GEMM lhs size overflow".to_string()))?;
     let rhs_len = depth
         .checked_mul(padded_n)
         .ok_or_else(|| Error::InvalidInput("mixed GEMM rhs size overflow".to_string()))?;
     scratch.lhs.resize(lhs_len, 0.0);
+    scratch.lhs.fill(0.0);
     scratch.rhs_padded.resize(rhs_len, 0.0);
     scratch.rhs_padded.fill(0.0);
 
@@ -84,12 +90,12 @@ pub(crate) fn mixed_gemm_f32_chunked(
     }
 
     let mut output = Array2::<Real>::zeros((m, n));
-    for row in 0..m {
+    for row in (0..padded_m).step_by(MIXED_ROW_TILE) {
         for col in (0..n).step_by(LANES) {
-            let mut widened = [0.0; LANES];
+            let mut widened = [[0.0; LANES]; MIXED_ROW_TILE];
             for chunk_start in (0..depth).step_by(MIXED_DEPTH_CHUNK) {
                 let chunk_end = (chunk_start + MIXED_DEPTH_CHUNK).min(depth);
-                let mut partial = F32x4::splat(0.0);
+                let mut partial = [F32x4::splat(0.0); MIXED_ROW_TILE];
                 for inner in chunk_start..chunk_end {
                     let rhs_offset = inner * padded_n + col;
                     let rhs = F32x4::from_array([
@@ -98,21 +104,32 @@ pub(crate) fn mixed_gemm_f32_chunked(
                         scratch.rhs_padded[rhs_offset + 2],
                         scratch.rhs_padded[rhs_offset + 3],
                     ]);
-                    partial += F32x4::splat(scratch.lhs[row * depth + inner]) * rhs;
+                    for tile_row in 0..MIXED_ROW_TILE {
+                        partial[tile_row] +=
+                            F32x4::splat(scratch.lhs[(row + tile_row) * depth + inner]) * rhs;
+                    }
                 }
-                for (target, value) in widened.iter_mut().zip(partial.to_array()) {
-                    *target += value as Real;
+                for tile_row in 0..MIXED_ROW_TILE {
+                    for (target, value) in widened[tile_row]
+                        .iter_mut()
+                        .zip(partial[tile_row].to_array())
+                    {
+                        *target += value as Real;
+                    }
                 }
             }
-            for lane in 0..(n - col).min(LANES) {
-                let value = widened[lane];
-                if !value.is_finite() {
-                    return Err(Error::Numerical(format!(
-                        "mixed GEMM output ({row},{}) is not finite: {value}",
-                        col + lane
-                    )));
+            for tile_row in 0..(m - row).min(MIXED_ROW_TILE) {
+                for lane in 0..(n - col).min(LANES) {
+                    let value = widened[tile_row][lane];
+                    if !value.is_finite() {
+                        return Err(Error::Numerical(format!(
+                            "mixed GEMM output ({},{}) is not finite: {value}",
+                            row + tile_row,
+                            col + lane
+                        )));
+                    }
+                    output[[row + tile_row, col + lane]] = value;
                 }
-                output[[row, col + lane]] = value;
             }
         }
     }
