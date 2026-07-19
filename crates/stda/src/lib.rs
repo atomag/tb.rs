@@ -6,6 +6,7 @@
 
 mod basis;
 mod geometry;
+mod gxtb;
 mod ground;
 mod parameters;
 mod tda;

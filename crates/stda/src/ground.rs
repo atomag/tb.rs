@@ -293,7 +293,7 @@ struct ModelOrbitals {
     valence_spin: Vec<Real>,
 }
 
-fn stda_lattice(structure: &Structure) -> Result<Option<&Lattice>> {
+pub(crate) fn stda_lattice(structure: &Structure) -> Result<Option<&Lattice>> {
     if structure.periodic == PeriodicBoundary::None {
         return Ok(None);
     }
@@ -1063,7 +1063,7 @@ fn transition_metal_spin_constant_ha(z: usize, idx: usize) -> Real {
     }
 }
 
-fn convert_to_electric_dipole(
+pub(crate) fn convert_to_electric_dipole(
     dipole: &mut [Array2<Real>; 3],
     overlap: &Array2<Real>,
     basis: &StdaBasis,
