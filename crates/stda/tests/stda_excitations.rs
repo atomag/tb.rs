@@ -265,10 +265,7 @@ fn gxtb_ground(structure: &Structure) -> (XtbCalculator, SinglePointResult) {
     (calculator, result)
 }
 
-fn gxtb_spectrum(
-    structure: &Structure,
-    nstates: usize,
-) -> tb::properties::ExcitationSpectrum {
+fn gxtb_spectrum(structure: &Structure, nstates: usize) -> tb::properties::ExcitationSpectrum {
     let (calculator, ground) = gxtb_ground(structure);
     let result = stda::compute_gxtb_spectrum(
         structure,
@@ -951,14 +948,10 @@ fn stda_xtb_excitation_energies_are_translation_invariant() {
 
 #[test]
 fn released_gxtb_boundary_fixtures_are_machine_readable_and_non_vacuous() {
-    let water: serde_json::Value = serde_json::from_str(include_str!(
-        "fixtures/gxtb/water_std2.json"
-    ))
-    .unwrap();
-    let uranium: serde_json::Value = serde_json::from_str(include_str!(
-        "fixtures/gxtb/uo2cl2_f_shell.json"
-    ))
-    .unwrap();
+    let water: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/gxtb/water_std2.json")).unwrap();
+    let uranium: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/gxtb/uo2cl2_f_shell.json")).unwrap();
 
     assert_eq!(
         water["gxtb_binary"]["sha256"],
@@ -971,10 +964,7 @@ fn released_gxtb_boundary_fixtures_are_machine_readable_and_non_vacuous() {
     );
     assert_eq!(uranium["molden"]["spherical_mos"], 42);
     assert_eq!(uranium["molden"]["cartesian_contracted_aos"], 48);
-    assert_eq!(
-        uranium["std2"]["status"],
-        "STOP internal MO norm error"
-    );
+    assert_eq!(uranium["std2"]["status"], "STOP internal MO norm error");
     assert_eq!(uranium["std2"]["failed_mo"], 2);
 }
 
@@ -982,12 +972,8 @@ fn released_gxtb_boundary_fixtures_are_machine_readable_and_non_vacuous() {
 fn stda_gxtb_water_boundary_is_pinned_and_tracks_released_std2_interoperability() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../tb/tests/fixtures/gxtb/water/water.xyz");
-    let structure = mctc::io::read_structure(
-        &fixture,
-        None,
-        mctc::io::CoordinateUnit::Angstrom,
-    )
-    .unwrap();
+    let structure =
+        mctc::io::read_structure(&fixture, None, mctc::io::CoordinateUnit::Angstrom).unwrap();
     let spectrum = gxtb_spectrum(&structure, 6);
     let rust_energy = [
         14.556_239_163_4,
@@ -1024,9 +1010,7 @@ fn stda_gxtb_water_boundary_is_pinned_and_tracks_released_std2_interoperability(
         .zip(released_std2_energy)
     {
         assert!((state.energy_ev - expected_energy).abs() < 2.0e-8);
-        assert!(
-            (state.oscillator_strength.unwrap() - expected_oscillator).abs() < 2.0e-8
-        );
+        assert!((state.oscillator_strength.unwrap() - expected_oscillator).abs() < 2.0e-8);
         assert!(
             (state.energy_ev - released_energy).abs() < 1.6,
             "Rust {:.6} eV is outside the recorded released-boundary envelope around {released_energy:.3} eV",
@@ -1050,13 +1034,8 @@ fn stda_gxtb_open_shell_spectra_and_sos_are_finite() {
                 && state.oscillator_strength.unwrap().is_finite()
         }));
 
-        let response = gxtb_response(
-            &structure,
-            TransitionResponseMethod::StdaGxtbSos,
-            3,
-            &[0.0],
-        )
-        .unwrap();
+        let response =
+            gxtb_response(&structure, TransitionResponseMethod::StdaGxtbSos, 3, &[0.0]).unwrap();
         assert_eq!(response.method, TransitionResponseMethod::StdaGxtbSos);
         assert!(response.tensors_au[0].isotropic_au.is_finite());
     }
@@ -1098,12 +1077,8 @@ fn stda_gxtb_closed_shell_linear_response_is_finite() {
 fn stda_gxtb_uo2cl2_f_shell_executes_without_std2_fallback() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../tb/tests/fixtures/gxtb/uo2cl2_shell_class_panel/uo2cl2.xyz");
-    let structure = mctc::io::read_structure(
-        &fixture,
-        None,
-        mctc::io::CoordinateUnit::Angstrom,
-    )
-    .unwrap();
+    let structure =
+        mctc::io::read_structure(&fixture, None, mctc::io::CoordinateUnit::Angstrom).unwrap();
     let spectrum = gxtb_spectrum(&structure, 2);
 
     assert_eq!(spectrum.states.len(), 2);
@@ -1136,7 +1111,10 @@ fn stda_gxtb_gamma_periodic_modes_execute_and_are_reported() {
                 .collect::<Vec<_>>()
         );
         assert_eq!(periodic.states.len(), 3);
-        assert!(periodic.states.iter().all(|state| state.energy_ev.is_finite()));
+        assert!(periodic
+            .states
+            .iter()
+            .all(|state| state.energy_ev.is_finite()));
         for (state, expected) in periodic.states.iter().zip(expected_periodic) {
             assert!((state.energy_ev - expected).abs() < 2.0e-8);
         }
@@ -1181,8 +1159,7 @@ fn stda_gxtb_spectrum_is_translation_and_rotation_invariant() {
     for (left, right) in reference.states.iter().zip(&transformed.states) {
         assert!((left.energy_ev - right.energy_ev).abs() < 1.0e-7);
         assert!(
-            (left.oscillator_strength.unwrap() - right.oscillator_strength.unwrap()).abs()
-                < 1.0e-7
+            (left.oscillator_strength.unwrap() - right.oscillator_strength.unwrap()).abs() < 1.0e-7
         );
     }
 }

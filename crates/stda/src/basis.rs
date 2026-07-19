@@ -1,8 +1,8 @@
 use mctc::env::Real;
 use mctc::io::Structure;
 
-use tb::basis::slater::slater_to_gaussian;
 use tb::basis::r#type::{BasisSet, Cgto};
+use tb::basis::slater::slater_to_gaussian;
 use tb::cutoff::lattice_translations_for_periodic_lattice;
 use tb::error::{Error, Result};
 use tb::integral::{dipole, kinetic, overlap};

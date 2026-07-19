@@ -719,8 +719,9 @@ pub(crate) fn compute_transition_response(
 
 fn spectrum_method_for_response(method: TransitionResponseMethod) -> ExcitationMethod {
     match method {
-        TransitionResponseMethod::StdaXtbSos
-        | TransitionResponseMethod::StdaXtbLinearResponse => ExcitationMethod::StdaXtb,
+        TransitionResponseMethod::StdaXtbSos | TransitionResponseMethod::StdaXtbLinearResponse => {
+            ExcitationMethod::StdaXtb
+        }
         TransitionResponseMethod::StdaGxtbSos
         | TransitionResponseMethod::StdaGxtbLinearResponse => ExcitationMethod::StdaGxtb,
     }
@@ -6092,12 +6093,9 @@ mod tests {
         let calculator = tb::xtb::calculator::XtbCalculator::gxtb(&structure).unwrap();
         let basis = StdaBasis::from_basis_set(&calculator.basis).unwrap();
         let cart_basis = cartesian_ao_basis(&basis).unwrap();
-        let cart = cartesian_coefficients_from_spherical(
-            &basis,
-            &cart_basis,
-            &Array2::eye(basis.nao()),
-        )
-        .unwrap();
+        let cart =
+            cartesian_coefficients_from_spherical(&basis, &cart_basis, &Array2::eye(basis.nao()))
+                .unwrap();
 
         let (ish, _shell) = basis
             .shells()
@@ -6131,26 +6129,16 @@ mod tests {
     fn converged_gxtb_uranium_f_shell_enters_nonzero_atom_pair_charges() {
         let structure = uranyl_dichloride();
         let calculator = tb::xtb::calculator::XtbCalculator::gxtb(&structure).unwrap();
-        let single_point = tb::calculator::Calculator::single_point(&calculator, &structure, None)
-            .unwrap();
-        let ground = crate::gxtb::ground_state_from_gxtb(
-            &structure,
-            &calculator,
-            &single_point,
-        )
-        .unwrap();
+        let single_point =
+            tb::calculator::Calculator::single_point(&calculator, &structure, None).unwrap();
+        let ground =
+            crate::gxtb::ground_state_from_gxtb(&structure, &calculator, &single_point).unwrap();
         let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
             panic!("UO2Cl2 released boundary is restricted");
         };
         let context = tda_charge_context(&ground.basis, &structure).unwrap();
         let indices = (0..orbitals.coeff.ncols()).collect::<Vec<_>>();
-        let charges = tda_atom_pair_charges(
-            &context,
-            &ground.basis,
-            orbitals,
-            &indices,
-        )
-        .unwrap();
+        let charges = tda_atom_pair_charges(&context, &ground.basis, orbitals, &indices).unwrap();
         let cart = cartesian_coefficients_from_spherical(
             &ground.basis,
             &context.cart_basis,

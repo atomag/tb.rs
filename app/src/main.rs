@@ -1233,16 +1233,13 @@ fn run() -> Result<()> {
                     let gxtb = calculator
                         .as_any()
                         .downcast_ref::<XtbCalculator>()
-                        .ok_or_else(|| anyhow!("g-xTB excitation route lost its concrete calculator boundary"))?;
+                        .ok_or_else(|| {
+                            anyhow!("g-xTB excitation route lost its concrete calculator boundary")
+                        })?;
                     let ground_state = gxtb
                         .single_point(&structure, None)
                         .map_err(|err| anyhow!("g-xTB ground-state single point failed: {err}"))?;
-                    stda::compute_gxtb_spectrum(
-                        &structure,
-                        gxtb,
-                        &ground_state,
-                        request,
-                    )
+                    stda::compute_gxtb_spectrum(&structure, gxtb, &ground_state, request)
                 }
                 PropertyRequest::Excitations(request)
                     if request.method == ExcitationMethod::StdaXtb =>
@@ -2499,8 +2496,7 @@ mod tests {
 
     #[test]
     fn property_request_omits_unused_transition_vectors_for_text_output() {
-        let request =
-            property_request(Method::Gfn2, PropertyKind::Excitations, 2.0e-4, 4).unwrap();
+        let request = property_request(Method::Gfn2, PropertyKind::Excitations, 2.0e-4, 4).unwrap();
 
         match request {
             PropertyRequest::Excitations(request) => {
@@ -2512,8 +2508,7 @@ mod tests {
 
     #[test]
     fn property_gxtb_excitation_request_selects_stda_gxtb() {
-        let request = property_request(Method::Gxtb, PropertyKind::Excitations, 2.0e-4, 4)
-            .unwrap();
+        let request = property_request(Method::Gxtb, PropertyKind::Excitations, 2.0e-4, 4).unwrap();
 
         let PropertyRequest::Excitations(request) = request else {
             panic!("expected an excitation request");
@@ -2529,20 +2524,10 @@ mod tests {
 
     #[test]
     fn property_request_rejects_invalid_response_inputs() {
-        assert!(property_request(
-            Method::Gfn2,
-            PropertyKind::MolecularPolarizability,
-            0.0,
-            10
-        )
-        .is_err());
-        assert!(property_request(
-            Method::Gfn2,
-            PropertyKind::Excitations,
-            1.0e-4,
-            0
-        )
-        .is_err());
+        assert!(
+            property_request(Method::Gfn2, PropertyKind::MolecularPolarizability, 0.0, 10).is_err()
+        );
+        assert!(property_request(Method::Gfn2, PropertyKind::Excitations, 1.0e-4, 0).is_err());
     }
 
     #[test]
