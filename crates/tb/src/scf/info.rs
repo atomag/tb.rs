@@ -8,7 +8,9 @@
 use crate::wavefunction::Wavefunction;
 use nalgebra::Vector3;
 use ndarray::{Array1, Array2};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::time::Instant;
 
 /// Resolution type for density-dependent SCF channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]

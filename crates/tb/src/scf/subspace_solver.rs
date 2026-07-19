@@ -4,7 +4,9 @@ use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::wavefunction::fermi::get_fermi_filling_into;
 use crate::wavefunction::{Wavefunction, OCC_TAIL_CUTOFF};
 use ndarray::{Array1, Array2};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::time::Instant;
 
 const SUBSPACE_THREAD_ENV: &str = "TB_SCF_SUBSPACE_THREADS";
 const DEFAULT_EXTRA_FRONTIER: usize = 24;

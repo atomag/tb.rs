@@ -1098,7 +1098,7 @@ impl GxtbKfockDenseFock {
         exact_blocks: Option<&GxtbExactAoBlocks>,
     ) -> Result<(Array2<Real>, Array1<Real>)> {
         let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
-        let total_started = std::time::Instant::now();
+        let total_started = crate::time::Instant::now();
         if structure.periodic != PeriodicBoundary::None
             || self.live_cache_fields.is_none()
             || self.live_rotational_shell_scales.is_none()
@@ -1139,7 +1139,7 @@ impl GxtbKfockDenseFock {
         // x64 line 1468: P*S.  The accepted SCF density is symmetric, so the
         // pure-Rust GEMM is the same upper-triangle DSYMM product used by the
         // diagnostic replay, without materializing a second symmetric matrix.
-        let products_started = std::time::Instant::now();
+        let products_started = crate::time::Instant::now();
         let owned_blocks;
         let blocks = match exact_blocks {
             Some(blocks) => blocks,
@@ -1162,7 +1162,7 @@ impl GxtbKfockDenseFock {
         let half_overlap_density_overlap = blocks.product(overlap_density, overlap)? * 0.5;
         let product_row_sum_source = blocks.hadamard_column_sum(density_overlap.view(), overlap)?;
         let products_elapsed = products_started.elapsed();
-        let onsite_started = std::time::Instant::now();
+        let onsite_started = crate::time::Instant::now();
         let density_diagonal_source = gxtb_get_kfock_density_overlap_diagonal_source(density)?;
         let density_overlap_diagonal_source =
             gxtb_get_kfock_density_overlap_diagonal_source(density_overlap.view())?;
@@ -1201,7 +1201,7 @@ impl GxtbKfockDenseFock {
         )?;
         let onsite_elapsed = onsite_started.elapsed();
 
-        let product_source_started = std::time::Instant::now();
+        let product_source_started = crate::time::Instant::now();
         let product_source = gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks(
             basis,
             density,
@@ -1211,7 +1211,7 @@ impl GxtbKfockDenseFock {
             &blocks,
         )?;
         let product_source_elapsed = product_source_started.elapsed();
-        let cluster1_started = std::time::Instant::now();
+        let cluster1_started = crate::time::Instant::now();
         let cluster1 = gxtb_kfock_cluster1_product_source_from_prepared_fields_in_blocks(
             basis,
             overlap_density.view(),
@@ -1224,7 +1224,7 @@ impl GxtbKfockDenseFock {
             &blocks,
         )?;
         let cluster1_elapsed = cluster1_started.elapsed();
-        let cluster2_started = std::time::Instant::now();
+        let cluster2_started = crate::time::Instant::now();
         let cluster2 = gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks(
             basis,
             half_overlap_density_overlap.view(),
@@ -1237,7 +1237,7 @@ impl GxtbKfockDenseFock {
         // Captured live-cache topology: cluster 1 is retained, line 3211
         // adds the onsite column source, cluster 3 adds 0.5*S*X, and the
         // final DGEMM accumulates that product into retained cluster 2.
-        let lowering_started = std::time::Instant::now();
+        let lowering_started = crate::time::Instant::now();
         let mut source_accumulator = cluster1;
         blocks.scaled_column_daxpy(
             &mut source_accumulator,

@@ -861,8 +861,8 @@ impl GxtbMfxOfxDenseFock {
             )
         })?;
         let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
-        let total_started = collect_timing.then(std::time::Instant::now);
-        let stage_started = collect_timing.then(std::time::Instant::now);
+        let total_started = collect_timing.then(crate::time::Instant::now);
+        let stage_started = collect_timing.then(crate::time::Instant::now);
         kfock.refresh_live_shell_charge_source_from_input(input, true)?;
         kfock.validate_input(input, None)?;
         let prepared_replays = recovered_kfock_dense_replays_for_input(kfock, input)?;
@@ -872,7 +872,7 @@ impl GxtbMfxOfxDenseFock {
                 1.0e3 * started.elapsed().as_secs_f64()
             );
         }
-        let stage_started = collect_timing.then(std::time::Instant::now);
+        let stage_started = collect_timing.then(crate::time::Instant::now);
         let overlap_handoff_adjoint = recovered_kfock_overlap_handoff_adjoint_for_input(
             kfock,
             input,
@@ -898,7 +898,7 @@ impl GxtbMfxOfxDenseFock {
                 overlap_handoff_adjoint,
             });
         }
-        let stage_started = collect_timing.then(std::time::Instant::now);
+        let stage_started = collect_timing.then(crate::time::Instant::now);
         let (explicit_mulliken_bocorr_gradient, explicit_mulliken_bocorr_sigma) =
             recovered_kfock_hadamard_gradient_sigma_for_prepared_input_channel(
                 kfock,
@@ -913,7 +913,7 @@ impl GxtbMfxOfxDenseFock {
                 1.0e3 * started.elapsed().as_secs_f64()
             );
         }
-        let stage_started = collect_timing.then(std::time::Instant::now);
+        let stage_started = collect_timing.then(crate::time::Instant::now);
         let (overlap_handoff_gradient, overlap_handoff_sigma) =
             recovered_kfock_hadamard_gradient_sigma_for_prepared_input_channel(
                 kfock,
@@ -976,10 +976,10 @@ impl GxtbMfxOfxDenseFock {
             )
         })?;
         let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
-        let total_started = collect_timing.then(std::time::Instant::now);
+        let total_started = collect_timing.then(crate::time::Instant::now);
         kfock.refresh_live_shell_charge_source_from_input(input, true)?;
         kfock.validate_input(input, None)?;
-        let stage_started = collect_timing.then(std::time::Instant::now);
+        let stage_started = collect_timing.then(crate::time::Instant::now);
         let prepared_replays = recovered_kfock_compact_gradient_replays_for_input(kfock, input)?;
         if let Some(started) = stage_started {
             eprintln!(
@@ -987,7 +987,7 @@ impl GxtbMfxOfxDenseFock {
                 1.0e3 * started.elapsed().as_secs_f64()
             );
         }
-        let stage_started = collect_timing.then(std::time::Instant::now);
+        let stage_started = collect_timing.then(crate::time::Instant::now);
         let overlap_handoff_adjoint = recovered_kfock_overlap_handoff_adjoint_for_compact_input(
             input,
             self.term_weights.recovered_kfock_hadamard,
@@ -999,7 +999,7 @@ impl GxtbMfxOfxDenseFock {
                 1.0e3 * started.elapsed().as_secs_f64()
             );
         }
-        let stage_started = collect_timing.then(std::time::Instant::now);
+        let stage_started = collect_timing.then(crate::time::Instant::now);
         let (explicit_mulliken_bocorr_gradient, explicit_mulliken_bocorr_sigma) =
             if structure.periodic == PeriodicBoundary::None {
                 recovered_kfock_explicit_adjoint_gradient_sigma_for_compact_input(
@@ -3244,7 +3244,7 @@ fn recovered_kfock_explicit_adjoint_gradient_sigma_for_prepared_input(
     prepared_replays: &[GxtbKfockDenseReplayForDensity],
 ) -> Result<(Array2<Real>, Array2<Real>)> {
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
-    let explicit_started = collect_timing.then(std::time::Instant::now);
+    let explicit_started = collect_timing.then(crate::time::Instant::now);
     if scale == 0.0 {
         return Ok((
             Array2::zeros((input.structure.natoms, 3)),
@@ -3278,7 +3278,7 @@ fn recovered_kfock_explicit_adjoint_gradient_sigma_for_compact_input(
     prepared_replays: &[GxtbKfockCompactGradientReplay],
 ) -> Result<(Array2<Real>, Array2<Real>)> {
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
-    let explicit_started = collect_timing.then(std::time::Instant::now);
+    let explicit_started = collect_timing.then(crate::time::Instant::now);
     if scale == 0.0 {
         return Ok((
             Array2::zeros((input.structure.natoms, 3)),
@@ -3353,7 +3353,7 @@ fn recovered_kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
                 continue;
             }
             let distance = r2.sqrt();
-            let started = collect_timing.then(std::time::Instant::now);
+            let started = collect_timing.then(crate::time::Instant::now);
             let gamma_derivatives = mfx_gamma_derivative_pair_contraction(
                 explicit.gamma.view(),
                 input.basis,
@@ -3369,7 +3369,7 @@ fn recovered_kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
             if let Some(started) = started {
                 gamma_source_time += started.elapsed();
             }
-            let started = collect_timing.then(std::time::Instant::now);
+            let started = collect_timing.then(crate::time::Instant::now);
             let bocorr_derivatives = gxtb_bocorr_damping_derivative_pair_values_from_prepared(
                 nat,
                 high,
@@ -3384,7 +3384,7 @@ fn recovered_kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
                 bocorr_source_time += started.elapsed();
             }
 
-            let started = collect_timing.then(std::time::Instant::now);
+            let started = collect_timing.then(crate::time::Instant::now);
             for alpha in 0..3 {
                 let gamma_value = gamma_derivatives[alpha];
                 let bocorr_value = explicit.atom_bond_order_damping[[low, high]]
@@ -4065,8 +4065,8 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
             }
             let spin_scale = gxtb_get_kfock_spin_scale(input.nspin)?;
             let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
-            let total_started = std::time::Instant::now();
-            let scalar_started = std::time::Instant::now();
+            let total_started = crate::time::Instant::now();
+            let scalar_started = crate::time::Instant::now();
             let mut scalar_response = Array1::<Real>::zeros(input.basis.nsh);
             let (cached_ao, cached_scalar_responses, exact_blocks) = if let Some(cache) = cached {
                 (
@@ -4106,7 +4106,7 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
                 }
             }
             let scalar_elapsed = scalar_started.elapsed();
-            let fock_started = std::time::Instant::now();
+            let fock_started = crate::time::Instant::now();
             for spin in 0..input.nspin {
                 if let Some(cached) = cached_ao.as_ref() {
                     fock[spin] += &cached[spin];
@@ -4123,7 +4123,7 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
                 }
             }
             let fock_elapsed = fock_started.elapsed();
-            let shell_lowering_started = std::time::Instant::now();
+            let shell_lowering_started = crate::time::Instant::now();
             for spin in 0..input.nspin {
                 for mu in 0..input.basis.nao() {
                     let sh_mu = input.basis.ao2sh[mu];

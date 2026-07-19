@@ -52,6 +52,7 @@ pub mod context;
 pub mod error;
 pub mod properties;
 pub mod results;
+pub mod time;
 
 // xTB Hamiltonian
 pub mod xtb;
