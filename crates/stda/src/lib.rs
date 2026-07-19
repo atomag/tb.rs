@@ -87,6 +87,25 @@ pub fn compute_gxtb_spectrum(
     Ok(PropertyResult::Excitations(spectrum))
 }
 
+/// Compute the source-derived molecular g-xTB Tamm-Dancoff spectrum.
+///
+/// This route is deliberately distinct from [`compute_gxtb_spectrum`], which
+/// evaluates the legacy sTDA-xTB interaction kernel on g-xTB orbitals. The
+/// implementation is enabled only after the complete released g-xTB response
+/// owner inventory has been pinned by equation-level tests.
+pub fn compute_gxtb_tda_spectrum(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+    request: ExcitationRequest,
+) -> Result<PropertyResult> {
+    validate_gxtb_tda_request(structure, calculator, ground_state, request)?;
+    Err(Error::UnsupportedProperty(
+        "g-xTB TDA response kernel is not enabled until its source-derived owner inventory is complete"
+            .to_string(),
+    ))
+}
+
 /// Compute STDA transition response from an already converged g-xTB single point.
 pub fn compute_gxtb_transition_response(
     structure: &Structure,
@@ -113,6 +132,81 @@ fn validate_gxtb_request(structure: &Structure, request: ExcitationRequest) -> R
         ));
     }
     validate_gxtb_structure(structure)
+}
+
+fn validate_gxtb_tda_request(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+    request: ExcitationRequest,
+) -> Result<()> {
+    if request.method != ExcitationMethod::GxtbTda {
+        return Err(Error::UnsupportedProperty(format!(
+            "g-xTB TDA spectrum cannot compute {:?}",
+            request.method
+        )));
+    }
+    if request.nstates == 0 {
+        return Err(Error::InvalidInput(
+            "g-xTB TDA request must ask for at least one state".to_string(),
+        ));
+    }
+    if calculator.method != "g-xTB" || !calculator.h0.is_gxtb() {
+        return Err(Error::UnsupportedProperty(format!(
+            "g-xTB TDA requires an exact g-xTB calculator boundary, got {}",
+            calculator.method
+        )));
+    }
+    if structure.periodic != PeriodicBoundary::None {
+        return Err(Error::UnsupportedProperty(
+            "g-xTB TDA currently supports finite molecules only".to_string(),
+        ));
+    }
+    if !structure.total_charge.is_finite() || structure.total_charge.fract().abs() > 1.0e-8 {
+        return Err(Error::UnsupportedProperty(
+            "g-xTB TDA currently requires a finite integral total charge".to_string(),
+        ));
+    }
+    if structure.num_unpaired != 0
+        || ground_state.wfn.nspin != 1
+        || !ground_state.wfn.nuhf.is_finite()
+        || ground_state.wfn.nuhf.abs() > 1.0e-8
+    {
+        return Err(Error::UnsupportedProperty(
+            "g-xTB TDA currently supports restricted closed-shell states only".to_string(),
+        ));
+    }
+    if calculator.solvation_model_type.is_some() || calculator.solvation_model_label.is_some() {
+        return Err(Error::UnsupportedProperty(
+            "g-xTB TDA does not yet include a solvation response kernel".to_string(),
+        ));
+    }
+    if !calculator.interactions.is_empty() {
+        return Err(Error::UnsupportedProperty(
+            "g-xTB TDA does not yet include calculator-owned interaction response kernels"
+                .to_string(),
+        ));
+    }
+    if !ground_state.converged {
+        return Err(Error::Convergence(
+            "g-xTB TDA requires a converged g-xTB single point".to_string(),
+        ));
+    }
+
+    let occupation = ground_state.wfn.logical_occupation(0).ok_or_else(|| {
+        Error::InvalidInput(
+            "g-xTB TDA restricted wavefunction is missing occupations".to_string(),
+        )
+    })?;
+    if occupation.iter().any(|&value| {
+        !value.is_finite() || (value.abs() > 1.0e-10 && (value - 2.0).abs() > 1.0e-10)
+    }) {
+        return Err(Error::UnsupportedProperty(
+            "g-xTB TDA currently requires integer restricted occupations (0 or 2)".to_string(),
+        ));
+    }
+
+    Ok(())
 }
 
 fn validate_gxtb_response_request(
@@ -326,8 +420,137 @@ mod tests {
     use super::*;
     use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
     use nalgebra::Matrix3;
-    use tb::calculator::Calculator;
+    use tb::calculator::{Calculator, SinglePointResult};
+    use tb::container::InteractionType;
+    use tb::results::Results;
+    use tb::solvation::Solvent;
+    use tb::wavefunction::Wavefunction;
     use tb::xtb::calculator::XtbCalculator;
+
+    #[derive(Debug)]
+    struct DummyInteraction;
+
+    impl InteractionType for DummyInteraction {
+        fn label(&self) -> &'static str {
+            "g-xTB TDA scope-test interaction"
+        }
+    }
+
+    fn hydrogen_pair() -> Structure {
+        Structure::new(
+            vec![Element::H, Element::H],
+            vec![[0.0, 0.0, 0.0].into(), [1.4, 0.0, 0.0].into()],
+        )
+        .unwrap()
+    }
+
+    fn synthetic_gxtb_result(calculator: &XtbCalculator, structure: &Structure) -> SinglePointResult {
+        let mut wfn = Wavefunction::new(&calculator.basis, structure).unwrap();
+        wfn.initialize_occupation(structure.nelectrons(), 1);
+        SinglePointResult {
+            energy: -1.0,
+            classical_energy: 0.0,
+            scf_energy: -1.0,
+            wfn,
+            results: Results::new(structure.natoms),
+            converged: true,
+            iterations: 1,
+        }
+    }
+
+    fn gxtb_tda_request() -> ExcitationRequest {
+        ExcitationRequest {
+            method: ExcitationMethod::GxtbTda,
+            nstates: 1,
+            include_transition_vectors: false,
+        }
+    }
+
+    #[test]
+    fn gxtb_tda_scope_accepts_only_vacuum_closed_shell_integer_occupation_molecules() {
+        let structure = hydrogen_pair();
+        let calculator = XtbCalculator::gxtb(&structure).unwrap();
+        let result = synthetic_gxtb_result(&calculator, &structure);
+        validate_gxtb_tda_request(&structure, &calculator, &result, gxtb_tda_request()).unwrap();
+
+        let legacy = ExcitationRequest {
+            method: ExcitationMethod::StdaGxtb,
+            ..gxtb_tda_request()
+        };
+        assert!(matches!(
+            validate_gxtb_tda_request(&structure, &calculator, &result, legacy),
+            Err(Error::UnsupportedProperty(_))
+        ));
+
+        let mut periodic = structure.clone().with_lattice(
+            Lattice::new(Matrix3::new(
+                20.0, 0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 20.0,
+            )),
+            PeriodicBoundary::Bulk,
+        );
+        let periodic_calculator = XtbCalculator::gxtb(&periodic).unwrap();
+        let periodic_result = synthetic_gxtb_result(&periodic_calculator, &periodic);
+        assert!(matches!(
+            validate_gxtb_tda_request(
+                &periodic,
+                &periodic_calculator,
+                &periodic_result,
+                gxtb_tda_request(),
+            ),
+            Err(Error::UnsupportedProperty(_))
+        ));
+
+        periodic.periodic = PeriodicBoundary::None;
+        periodic.lattice = None;
+        periodic.num_unpaired = 2;
+        let open_shell_calculator = XtbCalculator::gxtb(&periodic).unwrap();
+        let mut open_shell_result = synthetic_gxtb_result(&open_shell_calculator, &periodic);
+        open_shell_result.wfn.nspin = 2;
+        open_shell_result.wfn.nuhf = 2.0;
+        assert!(matches!(
+            validate_gxtb_tda_request(
+                &periodic,
+                &open_shell_calculator,
+                &open_shell_result,
+                gxtb_tda_request(),
+            ),
+            Err(Error::UnsupportedProperty(_))
+        ));
+
+        let mut fractional = synthetic_gxtb_result(&calculator, &structure);
+        fractional.wfn.focc[0][0] = 0.75;
+        assert!(matches!(
+            validate_gxtb_tda_request(
+                &structure,
+                &calculator,
+                &fractional,
+                gxtb_tda_request(),
+            ),
+            Err(Error::UnsupportedProperty(_))
+        ));
+
+        let solvated = XtbCalculator::gxtb(&structure)
+            .unwrap()
+            .with_shift_solvation(Solvent::water())
+            .unwrap();
+        assert!(matches!(
+            validate_gxtb_tda_request(&structure, &solvated, &result, gxtb_tda_request()),
+            Err(Error::UnsupportedProperty(_))
+        ));
+
+        let interaction_bearing = XtbCalculator::gxtb(&structure)
+            .unwrap()
+            .with_interaction(Box::new(DummyInteraction));
+        assert!(matches!(
+            validate_gxtb_tda_request(
+                &structure,
+                &interaction_bearing,
+                &result,
+                gxtb_tda_request(),
+            ),
+            Err(Error::UnsupportedProperty(_))
+        ));
+    }
 
     #[test]
     fn rejects_inconsistent_open_shell_request() {
