@@ -15,12 +15,14 @@ pub use parameters::StdaParameterSet;
 
 use mctc::io::{PeriodicBoundary, Structure};
 
+use tb::calculator::SinglePointResult;
 use tb::error::{Error, Result};
 use tb::properties::{
     ExcitationMethod, ExcitationRequest, PropertyResult, TransitionResponseMethod,
     TransitionResponseRequest,
 };
 use tb::scf::spin::validate_spin_occupation_model;
+use tb::xtb::calculator::XtbCalculator;
 
 /// Compute a molecular sTDA-xTB excitation spectrum.
 pub fn compute_spectrum(
@@ -66,6 +68,95 @@ pub fn compute_transition_response_with_parameters(
     let ground = ground::compute_ground_state_with_parameters(structure, parameters)?;
     let response = tda::compute_transition_response(structure, &ground, request)?;
     Ok(PropertyResult::TransitionResponse(response))
+}
+
+/// Compute STDA excitations from an already converged g-xTB single point.
+///
+/// This consumes the calculator-owned q-vSZP basis and the returned MO
+/// coefficients, energies, occupations, and spin channels directly. It never
+/// substitutes the standalone sTDA-xTB ground-state model.
+pub fn compute_gxtb_spectrum(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+    request: ExcitationRequest,
+) -> Result<PropertyResult> {
+    validate_gxtb_request(structure, request)?;
+    let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state)?;
+    let spectrum = tda::compute_spectrum(structure, &ground, request)?;
+    Ok(PropertyResult::Excitations(spectrum))
+}
+
+/// Compute STDA transition response from an already converged g-xTB single point.
+pub fn compute_gxtb_transition_response(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+    request: TransitionResponseRequest,
+) -> Result<PropertyResult> {
+    validate_gxtb_response_request(structure, &request)?;
+    let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state)?;
+    let response = tda::compute_transition_response(structure, &ground, request)?;
+    Ok(PropertyResult::TransitionResponse(response))
+}
+
+fn validate_gxtb_request(structure: &Structure, request: ExcitationRequest) -> Result<()> {
+    if request.method != ExcitationMethod::StdaGxtb {
+        return Err(Error::UnsupportedProperty(format!(
+            "STDA-g-xTB spectrum cannot compute {:?}",
+            request.method
+        )));
+    }
+    if request.nstates == 0 {
+        return Err(Error::InvalidInput(
+            "STDA-g-xTB request must ask for at least one state".to_string(),
+        ));
+    }
+    validate_gxtb_structure(structure)
+}
+
+fn validate_gxtb_response_request(
+    structure: &Structure,
+    request: &TransitionResponseRequest,
+) -> Result<()> {
+    if !matches!(
+        request.method,
+        TransitionResponseMethod::StdaGxtbSos
+            | TransitionResponseMethod::StdaGxtbLinearResponse
+    ) {
+        return Err(Error::UnsupportedProperty(format!(
+            "STDA-g-xTB response cannot compute {:?}",
+            request.method
+        )));
+    }
+    if request.nstates == 0 {
+        return Err(Error::InvalidInput(
+            "STDA-g-xTB response must ask for at least one state".to_string(),
+        ));
+    }
+    if request.frequencies_ev.is_empty() {
+        return Err(Error::InvalidInput(
+            "STDA-g-xTB response must include at least one frequency".to_string(),
+        ));
+    }
+    for &frequency in &request.frequencies_ev {
+        if !frequency.is_finite() || frequency < 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "STDA-g-xTB response frequency must be finite and non-negative, got {frequency}"
+            )));
+        }
+    }
+    validate_gxtb_structure(structure)
+}
+
+fn validate_gxtb_structure(structure: &Structure) -> Result<()> {
+    validate_periodic_cell(structure)?;
+    if !structure.total_charge.is_finite() || structure.total_charge.fract().abs() > 1.0e-8 {
+        return Err(Error::InvalidInput(
+            "STDA-g-xTB requires a finite integral total charge".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_request(structure: &Structure, request: ExcitationRequest) -> Result<()> {
@@ -236,6 +327,8 @@ mod tests {
     use super::*;
     use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
     use nalgebra::Matrix3;
+    use tb::calculator::Calculator;
+    use tb::xtb::calculator::XtbCalculator;
 
     #[test]
     fn rejects_inconsistent_open_shell_request() {
@@ -426,5 +519,57 @@ mod tests {
 
         assert_eq!(basis.nao(), 18);
         assert_eq!(basis.ao_atom().len(), basis.nao());
+    }
+
+    #[test]
+    fn converged_gxtb_water_runs_spectrum_and_sos_response_end_to_end() {
+        let structure = Structure::new(
+            vec![Element::O, Element::H, Element::H],
+            vec![
+                [0.000000, 0.000000, 0.000000].into(),
+                [0.000000, 1.432336, 1.107152].into(),
+                [0.000000, -1.432336, 1.107152].into(),
+            ],
+        )
+        .unwrap();
+        let calculator = XtbCalculator::gxtb(&structure).unwrap();
+        let single_point = calculator.single_point(&structure, None).unwrap();
+        assert!(single_point.converged);
+
+        let PropertyResult::Excitations(spectrum) = compute_gxtb_spectrum(
+            &structure,
+            &calculator,
+            &single_point,
+            ExcitationRequest {
+                method: ExcitationMethod::StdaGxtb,
+                nstates: 3,
+                include_transition_vectors: true,
+            },
+        )
+        .unwrap()
+        else {
+            panic!("expected an STDA-g-xTB spectrum");
+        };
+        assert_eq!(spectrum.method, ExcitationMethod::StdaGxtb);
+        assert_eq!(spectrum.states.len(), 3);
+        assert!(spectrum.states.iter().all(|state| state.energy_ev > 0.0));
+
+        let PropertyResult::TransitionResponse(response) = compute_gxtb_transition_response(
+            &structure,
+            &calculator,
+            &single_point,
+            TransitionResponseRequest {
+                method: TransitionResponseMethod::StdaGxtbSos,
+                frequencies_ev: vec![0.0],
+                nstates: 3,
+            },
+        )
+        .unwrap()
+        else {
+            panic!("expected an STDA-g-xTB response");
+        };
+        assert_eq!(response.method, TransitionResponseMethod::StdaGxtbSos);
+        assert_eq!(response.tensors_au.len(), 1);
+        assert!(response.tensors_au[0].isotropic_au.is_finite());
     }
 }
