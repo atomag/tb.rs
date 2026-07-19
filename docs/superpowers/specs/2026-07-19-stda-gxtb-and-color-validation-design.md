@@ -68,20 +68,21 @@ transform independently before STDA uses it.
 ```rust
 pub fn compute_gxtb_spectrum(
     structure: &Structure,
-    basis: &BasisSet,
+    calculator: &XtbCalculator,
     ground_state: &SinglePointResult,
     request: ExcitationRequest,
 ) -> Result<PropertyResult>;
 
 pub fn compute_gxtb_transition_response(
     structure: &Structure,
-    basis: &BasisSet,
+    calculator: &XtbCalculator,
     ground_state: &SinglePointResult,
     request: TransitionResponseRequest,
 ) -> Result<PropertyResult>;
 ```
 
-The caller owns the ground-state run. This keeps the STDA crate dependent on
+The adapter verifies that `calculator` is the g-xTB model and uses its accepted
+basis. The caller owns the ground-state run. This keeps the STDA crate dependent on
 `tb` without introducing a cyclic `tb -> stda -> tb` dependency. It also makes
 the accepted final wavefunction, basis, convergence state, and SCF settings
 visible at the boundary.
@@ -93,7 +94,8 @@ and output remain unchanged.
 
 ### Imported response state
 
-`ground.rs` converts a `BasisSet` plus accepted `SinglePointResult` into the
+`ground.rs` converts the calculator's `BasisSet` plus accepted
+`SinglePointResult` into the
 internal response state without recomputing a ground state:
 
 - copy each global shell's contracted Gaussian descriptor and atom mapping;
