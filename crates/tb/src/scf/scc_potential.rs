@@ -312,8 +312,8 @@ pub(crate) fn update_scc_potential_for_fock(
     scratch: &mut ScfScratch,
 ) -> Result<()> {
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_SCC_POTENTIAL_TIMING").is_some();
-    let total_started = collect_timing.then(std::time::Instant::now);
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let total_started = collect_timing.then(crate::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     scratch.ensure_scc_potential(structure, basis, wfn.nspin.max(1));
     let multipole = scratch.multipole.as_ref().or(multipole);
     if let Some(started) = stage_started {
@@ -323,7 +323,7 @@ pub(crate) fn update_scc_potential_for_fock(
         );
     }
 
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     {
         let scc_potential = &mut scratch.scc_potential;
         let multipole_input = &mut scratch.multipole_input;
@@ -353,7 +353,7 @@ pub(crate) fn update_scc_potential_for_fock(
 
     let scc_potential = &mut scratch.scc_potential;
     let disp_vat = &mut scratch.disp_vat;
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     if let Some(runtime) = shell_tb_runtime {
         runtime.add_potential_into(structure, basis, wfn, scc_potential)?;
     }
@@ -363,7 +363,7 @@ pub(crate) fn update_scc_potential_for_fock(
             1.0e3 * started.elapsed().as_secs_f64()
         );
     }
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     add_gxtb_repulsion_potential_terms(
         hamiltonian,
         wfn,
@@ -380,7 +380,7 @@ pub(crate) fn update_scc_potential_for_fock(
             1.0e3 * started.elapsed().as_secs_f64()
         );
     }
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
         let ctx = Context::default();
         prepare_disp_vat_buffer(disp_vat, structure.natoms);
@@ -395,7 +395,7 @@ pub(crate) fn update_scc_potential_for_fock(
             1.0e3 * started.elapsed().as_secs_f64()
         );
     }
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     if let (Some(interactions), Some(icache)) = (interactions, icache) {
         let ctx = Context::default();
         interactions.get_potential_for_scf(
@@ -413,7 +413,7 @@ pub(crate) fn update_scc_potential_for_fock(
             1.0e3 * started.elapsed().as_secs_f64()
         );
     }
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     if let Some(field) = external_electric_field {
         ElectricField::from_vector(field).apply_potential(structure, scc_potential)?;
     }
@@ -423,7 +423,7 @@ pub(crate) fn update_scc_potential_for_fock(
             1.0e3 * started.elapsed().as_secs_f64()
         );
     }
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     prepare_shell_potential_for_fock(scc_potential, basis, structure);
     if let Some(started) = stage_started {
         eprintln!(

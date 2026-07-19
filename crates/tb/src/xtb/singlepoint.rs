@@ -76,7 +76,9 @@ use crate::xtb::qvszp::{
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, ArrayView3};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::time::Instant;
 
 const DEFAULT_ELECTRONIC_TEMPERATURE_AU: f64 = 300.0 * 3.166_808_578_545_117e-6;
 const GXTB_ELECTRONIC_TEMPERATURE_AU: f64 = 0.0;

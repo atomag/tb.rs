@@ -38,7 +38,9 @@ use mctc::io::{Element, Structure};
 use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2};
 use std::mem::size_of;
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AoShellBlockSpan {

@@ -883,9 +883,9 @@ pub(crate) fn compute_scf_energy_fortran(
     #[cfg(feature = "runtime-diagnostics")]
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_SCF_ENERGY_TIMING").is_some();
     #[cfg(feature = "runtime-diagnostics")]
-    let total_started = collect_timing.then(std::time::Instant::now);
+    let total_started = collect_timing.then(crate::time::Instant::now);
     #[cfg(feature = "runtime-diagnostics")]
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     let e_entropy = electronic_entropy_correction(wfn, kt);
     let electronic_assembly =
         ScfElectronicSubtotalAssembly::from_wavefunction(h0, wfn, structure, basis, e_entropy)?;
@@ -900,7 +900,7 @@ pub(crate) fn compute_scf_energy_fortran(
     }
 
     #[cfg(feature = "runtime-diagnostics")]
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     let post_trace_direct_scalars = compute_post_trace_direct_scalar_breakdown(
         hamiltonian,
         structure,
@@ -929,7 +929,7 @@ pub(crate) fn compute_scf_energy_fortran(
     }
 
     #[cfg(feature = "runtime-diagnostics")]
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     let gxtb_shell_tb_energy: Option<GxtbShellTbEnergy> = match shell_tb_runtime {
         Some(runtime) => Some(runtime.energy(basis, wfn)?),
         None => None,
@@ -944,7 +944,7 @@ pub(crate) fn compute_scf_energy_fortran(
     }
 
     #[cfg(feature = "runtime-diagnostics")]
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     let e_3rd = if hamiltonian.is_gfn2() {
         let third_order = third_order.ok_or_else(|| {
             Error::InvalidInput("missing prepared GFN2 third-order interaction".to_string())
@@ -985,7 +985,7 @@ pub(crate) fn compute_scf_energy_fortran(
         );
     }
     #[cfg(feature = "runtime-diagnostics")]
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     if hamiltonian.is_gxtb() {
         e_aes += compute_gxtb_aes_energy(wfn, structure, gxtb_aes, multipole_input)?;
     }
@@ -999,7 +999,7 @@ pub(crate) fn compute_scf_energy_fortran(
     #[cfg(feature = "runtime-diagnostics")]
     let debug_energy = diagnostic_env_var_os!("TB_DEBUG_ENERGY").is_some();
     #[cfg(feature = "runtime-diagnostics")]
-    let stage_started = collect_timing.then(std::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
     let e_gxtb_repulsion = if hamiltonian.is_gxtb() {
         compute_gxtb_repulsion_energy(wfn, gxtb_pre_scf_components, gxtb_model, gxtb_model_cache)?
     } else {

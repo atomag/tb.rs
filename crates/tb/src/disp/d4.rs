@@ -1547,8 +1547,8 @@ impl D4Dispersion {
         cache: &mut ContainerCache,
     ) -> Result<()> {
         let collect_timing = diagnostic_env_var_os!("TB_DEBUG_D4_UPDATE_TIMING").is_some();
-        let total_started = collect_timing.then(std::time::Instant::now);
-        let stage_started = collect_timing.then(std::time::Instant::now);
+        let total_started = collect_timing.then(crate::time::Instant::now);
+        let stage_started = collect_timing.then(crate::time::Instant::now);
         let nat = structure.natoms;
         let model = self.model.as_model();
         let mref = model.get_max_ref();
@@ -1602,7 +1602,7 @@ impl D4Dispersion {
             );
         }
 
-        let stage_started = collect_timing.then(std::time::Instant::now);
+        let stage_started = collect_timing.then(crate::time::Instant::now);
         // Get lattice points for dispersion matrix
         let lattr_disp =
             crate::cutoff::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp2)?;

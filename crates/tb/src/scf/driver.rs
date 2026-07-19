@@ -57,6 +57,7 @@ use crate::scf::types::{
     ScfTrahOrbitalUpdate, ScfTrahSettings,
 };
 use crate::spin::SpinPolarization;
+use crate::time::Instant;
 use crate::wavefunction::fermi::{
     fermi_occupation_at_slice, fermi_tail_selected_count, get_fermi_occupation_at,
 };
@@ -70,7 +71,6 @@ use mctc::io::Structure;
 use ndarray::{Array1, Array2, ArrayView1};
 #[cfg(test)]
 use std::cell::Cell;
-use std::time::Instant;
 
 #[cfg(test)]
 thread_local! {

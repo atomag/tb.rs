@@ -36,6 +36,8 @@ use crate::scf::guess::{
 };
 use crate::scf::shell_coulomb::shell_coulomb_potential;
 use crate::scf::spin::validate_spin_occupation_model;
+#[cfg(feature = "runtime-diagnostics")]
+use crate::time::Instant;
 use crate::xtb::acp::{AcpModel, AcpParameters, AcpProjectorSource, GxtbPbcAcpContraction};
 use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use crate::xtb::gxtb_exchange::{
@@ -61,8 +63,6 @@ use mctc::data::{covalent_radius_full, electronegativity};
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, ArrayView3};
-#[cfg(feature = "runtime-diagnostics")]
-use std::time::Instant;
 
 const DEFAULT_REPULSION_CUTOFF: Real = 25.0;
 const REPULSION_PRIMARY_EXPONENT: Real = 1.5;
