@@ -329,6 +329,47 @@ fn trafo_matrix(l: usize) -> Option<(&'static [Real], usize, usize)> {
     }
 }
 
+/// Expand spherical AO coefficients into the Cartesian monomial basis.
+///
+/// This applies the transpose of the source-exact Cartesian-to-spherical
+/// matrices translated from `ref/tblite/src/tblite/integral/trafo.f90`.
+/// Cartesian columns follow [`LX`], and spherical rows follow `m=-l..+l`.
+/// No fitted or g-xTB-specific coefficients are introduced here.
+pub fn spherical_coefficients_to_cartesian(
+    angular: usize,
+    spherical: &[Real],
+    cartesian: &mut [Real],
+) -> Result<()> {
+    if angular > 4 {
+        return Err(Error::InvalidInput(format!(
+            "spherical coefficient transforms above g are not supported, got l={angular}"
+        )));
+    }
+    let expected_spherical = MSAO[angular];
+    let expected_cartesian = MLAO[angular];
+    if spherical.len() != expected_spherical || cartesian.len() != expected_cartesian {
+        return Err(Error::InvalidInput(format!(
+            "coefficient transform for l={angular} needs {expected_spherical} spherical and {expected_cartesian} Cartesian values, got {} and {}",
+            spherical.len(),
+            cartesian.len()
+        )));
+    }
+
+    cartesian.fill(0.0);
+    if let Some((transform, rows, columns)) = trafo_matrix(angular) {
+        debug_assert_eq!((rows, columns), (expected_spherical, expected_cartesian));
+        for row in 0..rows {
+            let coefficient = spherical[row];
+            for column in 0..columns {
+                cartesian[column] += transform[row * columns + column] * coefficient;
+            }
+        }
+    } else {
+        cartesian.copy_from_slice(spherical);
+    }
+    Ok(())
+}
+
 /// Evaluate the source-exact real solid harmonics used by tblite's AO basis.
 ///
 /// Cartesian monomials and spherical ordering are taken directly from
@@ -2361,6 +2402,25 @@ mod tests {
             norm_gg.is_finite() && norm_gg > 0.0,
             "g-g transformation should be finite and non-zero"
         );
+    }
+
+    #[test]
+    fn spherical_coefficients_to_cartesian_uses_source_exact_d_transform() {
+        let spherical = [0.0, 0.0, 1.0, 0.0, 0.0];
+        let mut cartesian = [0.0; 6];
+        spherical_coefficients_to_cartesian(2, &spherical, &mut cartesian).unwrap();
+        assert_eq!(cartesian, [-0.5, -0.5, 1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn spherical_coefficients_to_cartesian_uses_every_source_exact_f_row() {
+        for row in 0..MSAO[3] {
+            let mut spherical = [0.0; 7];
+            spherical[row] = 1.0;
+            let mut cartesian = [0.0; 10];
+            spherical_coefficients_to_cartesian(3, &spherical, &mut cartesian).unwrap();
+            assert_eq!(cartesian.as_slice(), &F_TRAFO[row * 10..(row + 1) * 10]);
+        }
     }
 
     #[test]
