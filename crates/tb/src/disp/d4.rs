@@ -3235,6 +3235,20 @@ fn accumulate_d4_cn_chain_rule(
 //============================================================================
 
 impl DispersionType for D4Dispersion {
+    fn rebuilt_for_geometry(&self, structure: &Structure) -> Result<Box<dyn DispersionType>> {
+        if !matches!(self.model, D4DispersionModel::D4SRev(_)) {
+            return Err(Error::InvalidInput(
+                "only the g-xTB D4S-rev model can be rebuilt for a g-xTB geometry".to_string(),
+            ));
+        }
+        let mut rebuilt = Self::from_gxtb(structure);
+        rebuilt.params = self.params.clone();
+        rebuilt.param = self.param;
+        rebuilt.screened_pair = self.screened_pair;
+        rebuilt.cutoff = self.cutoff;
+        Ok(Box::new(rebuilt))
+    }
+
     fn variable_info(&self) -> PotentialInfo {
         PotentialInfo::atom_resolved()
     }

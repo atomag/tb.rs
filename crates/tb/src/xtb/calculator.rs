@@ -119,6 +119,13 @@ impl XtbCalculator {
     /// structures, EEQBC, CN channels, repulsion, and q-vSZP lowering are all
     /// prepared through one explicit lattice-image set.
     pub fn gxtb(structure: &Structure) -> Result<Self> {
+        // Source contract: checked-in tblite applies `wrap_to_central_cell`
+        // after both API structure creation and geometry update
+        // (`ref/tblite/src/tblite/api/structure.f90`). Preparing the
+        // geometry-dependent q-vSZP basis from an uncanonicalized image gives
+        // a different model for the same periodic structure.
+        let canonical_structure = structure.central_cell_canonicalized()?;
+        let structure = &canonical_structure;
         let model = GxtbModel::from_gxtb_tables(structure)?;
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)?;
@@ -157,6 +164,44 @@ impl XtbCalculator {
         })
     }
 
+    /// Rebuild this g-xTB calculator for a new geometry while preserving the
+    /// supported runtime configuration.
+    ///
+    /// The q-vSZP basis and its prepared one-electron graph are
+    /// geometry-dependent, so cloning AO-space state or continuing to use the
+    /// old calculator is not a valid geometry transport. This constructor is
+    /// the source of calculators used by the g-xTB native optimizer.
+    pub fn rebuilt_gxtb_for_structure(&self, structure: &Structure) -> Result<Self> {
+        if !self.h0.is_gxtb() {
+            return Err(Error::InvalidInput(
+                "geometry-owned rebuild requested from a non-g-xTB calculator".to_string(),
+            ));
+        }
+        if !self.interactions.is_empty()
+            || self.solvation_model_type.is_some()
+            || self.solvation_model_label.is_some()
+            || self.halogen.is_some()
+        {
+            return Err(Error::InvalidInput(
+                "g-xTB geometry rebuild cannot clone calculator-owned interactions".to_string(),
+            ));
+        }
+
+        let canonical_structure = structure.central_cell_canonicalized()?;
+        let structure = &canonical_structure;
+        let rebuilt_dispersion = self.dispersion.rebuilt_for_geometry(structure)?;
+
+        let mut rebuilt = Self::gxtb(structure)?;
+        rebuilt.max_iter = self.max_iter;
+        rebuilt.mixer_damping = self.mixer_damping;
+        rebuilt.save_integrals = self.save_integrals;
+        rebuilt.dispersion = rebuilt_dispersion;
+        if self.is_spin_polarized() {
+            rebuilt = rebuilt.with_spin_polarization(structure);
+        }
+        Ok(rebuilt)
+    }
+
     /// Compute the named g-xTB classical components.
     ///
     /// This follows the same preparation as `CalculatorBuilder::gxtb`: solve
@@ -176,6 +221,8 @@ impl XtbCalculator {
             )));
         }
 
+        let canonical_structure = structure.central_cell_canonicalized()?;
+        let structure = &canonical_structure;
         let model = GxtbModel::from_gxtb_tables(structure)?;
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)?;
@@ -218,6 +265,8 @@ impl XtbCalculator {
             )));
         }
 
+        let canonical_structure = structure.central_cell_canonicalized()?;
+        let structure = &canonical_structure;
         let ctx = Context::default();
         let mut dcache = ContainerCache::new();
         self.dispersion.update(structure, &mut dcache)?;

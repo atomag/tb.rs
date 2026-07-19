@@ -12,6 +12,16 @@ use crate::scf::info::PotentialInfo;
 use crate::wavefunction::Wavefunction;
 
 pub trait DispersionType {
+    fn rebuilt_for_geometry(
+        &self,
+        _structure: &Structure,
+    ) -> Result<Box<dyn DispersionType>, crate::error::Error> {
+        Err(Error::InvalidInput(format!(
+            "{} cannot be rebuilt for a geometry-dependent basis",
+            std::any::type_name::<Self>()
+        )))
+    }
+
     fn variable_info(&self) -> PotentialInfo {
         PotentialInfo::default()
     }
