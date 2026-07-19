@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "description": "Frozen report-only STDA/g-xTB absorption and color panel; no result-driven theory changes are permitted.",
+  "selection_rule": "Twenty neutral closed-shell PhotochemCAD Common Compounds records with exact CAS identity and a PubChem 3D conformer; eight predeclared records also carry the original full absorption spectrum.",
+  "cie": {
+    "observer": {
+      "path": "cie/CIE_xyz_1931_2deg.csv",
+      "source": "https://files.cie.co.at/CIE_xyz_1931_2deg.csv",
+      "sha256": "bd7973e895a97e543815614b19c51ceff552ae9910a424724ae04ed89bd863a3"
+    },
+    "illuminant": {
+      "path": "cie/CIE_std_illum_D65.csv",
+      "source": "https://files.cie.co.at/CIE_std_illum_D65.csv",
+      "sha256": "cbd596f14e50307a398e262698c5b46b2c48f0b091234ac3ffc6a9c88afdf1cc"
+    }
+  },
+  "cases": [
+    {
+      "id": "A13", "name": "Benzaldehyde", "cas": "100-52-7", "pubchem_cid": 240,
+      "formula": "C7H6O", "charge": 0, "unpaired": 0, "solvent": "cyclohexane", "experimental_peak_nm": 242.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/aromatic-hydrocarbons/benzaldehyde",
+      "geometry": "structures/A13.xyz", "geometry_sha256": "6f1fa4ac899866f6ab52823636b755ca06bd2e004bb2276032fc5a7f09c4a1f4",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/240/record/JSON?record_type=3d"
+    },
+    {
+      "id": "A15", "name": "Acetophenone", "cas": "98-86-2", "pubchem_cid": 7410,
+      "formula": "C8H8O", "charge": 0, "unpaired": 0, "solvent": "ethanol", "experimental_peak_nm": 241.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/aromatic-hydrocarbons/acetophenone",
+      "geometry": "structures/A15.xyz", "geometry_sha256": "8ce72ad1f8b719f3d589729da5f173662e8c999df94c0f654a016a236776128e",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/7410/record/JSON?record_type=3d"
+    },
+    {
+      "id": "A21", "name": "Nitrobenzene", "cas": "98-95-3", "pubchem_cid": 7416,
+      "formula": "C6H5NO2", "charge": 0, "unpaired": 0, "solvent": "ethanol", "experimental_peak_nm": 258.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/aromatic-hydrocarbons/nitrobenzene",
+      "geometry": "structures/A21.xyz", "geometry_sha256": "f68f959172d9c02fd634e76fb9908ba3313c6a1e05b6e95ae961a0202fce2781",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/7416/record/JSON?record_type=3d"
+    },
+    {
+      "id": "A35", "name": "trans-Chalcone", "cas": "614-47-1", "pubchem_cid": 637760,
+      "formula": "C15H12O", "charge": 0, "unpaired": 0, "solvent": "cyclohexane", "experimental_peak_nm": 302.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/aromatic-hydrocarbons/trans-chalcone",
+      "geometry": "structures/A35.xyz", "geometry_sha256": "f4eca57d7caccc2b84ffb512fe03fd888c9ef469dbd30996622ae2a2bf479ddf",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/637760/record/JSON?record_type=3d"
+    },
+    {
+      "id": "A36", "name": "Benzophenone", "cas": "119-61-9", "pubchem_cid": 3102,
+      "formula": "C13H10O", "charge": 0, "unpaired": 0, "solvent": "ethanol", "experimental_peak_nm": 252.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/aromatic-hydrocarbons/benzophenone",
+      "geometry": "structures/A36.xyz", "geometry_sha256": "125a4b579474cd3055c7f575dc2792564ca9d0c1ea3ae974c9ecb41a9a55f375",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/3102/record/JSON?record_type=3d"
+    },
+    {
+      "id": "C01", "name": "Naphthalene", "cas": "91-20-3", "pubchem_cid": 931,
+      "formula": "C10H8", "charge": 0, "unpaired": 0, "solvent": "cyclohexane", "experimental_peak_nm": 275.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/polycyclic-aromatic-hydrocarbons/naphthalene",
+      "geometry": "structures/C01.xyz", "geometry_sha256": "bd1874386a7ef7e445f7cc23bb672abbcd880d1e2ffc2d99fddf71070e406532",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/931/record/JSON?record_type=3d"
+    },
+    {
+      "id": "C02", "name": "Anthracene", "cas": "120-12-7", "pubchem_cid": 8418,
+      "formula": "C14H10", "charge": 0, "unpaired": 0, "solvent": "cyclohexane", "experimental_peak_nm": 356.25,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/polycyclic-aromatic-hydrocarbons/anthracene",
+      "geometry": "structures/C02.xyz", "geometry_sha256": "1982530363addb9e81186eede8935e1822f3f72f9b43e334d3f3fded0c929fa4",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/8418/record/JSON?record_type=3d",
+      "spectrum": "spectra/C02.absorption.txt", "spectrum_sha256": "8fa0f4c3eeb59417098ef732a412238a78aed91638fd29da639c539f22cf7b78",
+      "spectrum_source": "https://www.photochemcad.com/downloads/databases/common-compounds/C02/C02.absorption.txt"
+    },
+    {
+      "id": "C03", "name": "Tetracene", "cas": "92-24-0", "pubchem_cid": 7080,
+      "formula": "C18H12", "charge": 0, "unpaired": 0, "solvent": "benzene", "experimental_peak_nm": 475.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/polycyclic-aromatic-hydrocarbons/tetracene",
+      "geometry": "structures/C03.xyz", "geometry_sha256": "3b27337b66d7454609d734585e87b7575048ce34194af45c5ee275e577b1e742",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/7080/record/JSON?record_type=3d",
+      "spectrum": "spectra/C03.absorption.txt", "spectrum_sha256": "626f98fdf2aa7c81e11d04f966ab72e52aa59e30bb256c3bcafca24aa8c580f8",
+      "spectrum_source": "https://www.photochemcad.com/downloads/databases/common-compounds/C03/C03.absorption.txt"
+    },
+    {
+      "id": "C04", "name": "Pentacene", "cas": "135-48-8", "pubchem_cid": 8671,
+      "formula": "C22H14", "charge": 0, "unpaired": 0, "solvent": "dimethylformamide", "experimental_peak_nm": 578.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/polycyclic-aromatic-hydrocarbons/pentacene",
+      "geometry": "structures/C04.xyz", "geometry_sha256": "75ed65e398f3149e87afc771381c9ac906370f0249db7f85bb140f3ee1f8e654",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/8671/record/JSON?record_type=3d",
+      "spectrum": "spectra/C04.absorption.txt", "spectrum_sha256": "fefe24aa863535fcc71f01e09e9bb9f8f040b071b3caae5d795dbbc8482227a0",
+      "spectrum_source": "https://www.photochemcad.com/downloads/databases/common-compounds/C04/C04.absorption.txt"
+    },
+    {
+      "id": "C05", "name": "Phenanthrene", "cas": "85-01-8", "pubchem_cid": 995,
+      "formula": "C14H10", "charge": 0, "unpaired": 0, "solvent": "cyclohexane", "experimental_peak_nm": 252.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/polycyclic-aromatic-hydrocarbons/phenanthrene",
+      "geometry": "structures/C05.xyz", "geometry_sha256": "b8d3ece2d84e26075db7f318d10289a8adcb3f1b345e75b7053fb295385b569e",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/995/record/JSON?record_type=3d"
+    },
+    {
+      "id": "C06", "name": "Pyrene", "cas": "129-00-0", "pubchem_cid": 31423,
+      "formula": "C16H10", "charge": 0, "unpaired": 0, "solvent": "cyclohexane", "experimental_peak_nm": 241.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/polycyclic-aromatic-hydrocarbons/pyrene",
+      "geometry": "structures/C06.xyz", "geometry_sha256": "339fb2e37daf5e9d0a54a27153edbea6e57a9e4a1db5f1325a6d741819e23685",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/31423/record/JSON?record_type=3d",
+      "spectrum": "spectra/C06.absorption.txt", "spectrum_sha256": "6e6381d9aed39dd635e2d05b5e6cb1e7f3906b1933e034c5dc9ec8cf8ec44a43",
+      "spectrum_source": "https://www.photochemcad.com/downloads/databases/common-compounds/C06/C06.absorption.txt"
+    },
+    {
+      "id": "C08", "name": "9,10-Diphenylanthracene", "cas": "1499-10-1", "pubchem_cid": 15159,
+      "formula": "C26H18", "charge": 0, "unpaired": 0, "solvent": "cyclohexane", "experimental_peak_nm": 372.5,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/polycyclic-aromatic-hydrocarbons/910-diphenylanthracene",
+      "geometry": "structures/C08.xyz", "geometry_sha256": "f69ce022e7db2cbad60d9094c358e11929b4b7ba957916662df6c0f3b9c581e8",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/15159/record/JSON?record_type=3d",
+      "spectrum": "spectra/C08.absorption.txt", "spectrum_sha256": "275936643f144c2636ca585c8571ef379268d54e2fcd7723aa0aaa1fbc2edf90",
+      "spectrum_source": "https://www.photochemcad.com/downloads/databases/common-compounds/C08/C08.absorption.txt"
+    },
+    {
+      "id": "C10", "name": "Rubrene", "cas": "517-51-1", "pubchem_cid": 68203,
+      "formula": "C42H28", "charge": 0, "unpaired": 0, "solvent": "benzene", "experimental_peak_nm": 303.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/polycyclic-aromatic-hydrocarbons/rubrene",
+      "geometry": "structures/C10.xyz", "geometry_sha256": "52007262d46e3e3fa3f43f23efd96103837ab00b9efdcf5681ae563300dfd023",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/68203/record/JSON?record_type=3d",
+      "spectrum": "spectra/C10.absorption.txt", "spectrum_sha256": "5dcd9f81932f4483f91c56fb90dc005b5214285e24ba45ced6cf8de595dacfdd",
+      "spectrum_source": "https://www.photochemcad.com/downloads/databases/common-compounds/C10/C10.absorption.txt"
+    },
+    {
+      "id": "D03", "name": "trans-Stilbene", "cas": "103-30-0", "pubchem_cid": 638088,
+      "formula": "C14H12", "charge": 0, "unpaired": 0, "solvent": "hexane", "experimental_peak_nm": 293.75,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/polyenes-polyynes/trans-stilbene",
+      "geometry": "structures/D03.xyz", "geometry_sha256": "5ca70e7e90a47e780e103d4d55e1a69f6f7f950bc5c6a18f6f45d30d11139c83",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/638088/record/JSON?record_type=3d"
+    },
+    {
+      "id": "D06", "name": "1,6-Diphenylhexatriene", "cas": "1720-32-7", "pubchem_cid": 5376733,
+      "formula": "C18H16", "charge": 0, "unpaired": 0, "solvent": "cyclohexane", "experimental_peak_nm": 353.25,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/polyenes-polyynes/16-diphenylhexatriene",
+      "geometry": "structures/D06.xyz", "geometry_sha256": "3ea293c8b421fc6748b910dd9d8344de10507f0b357817cdb82e547194925cc2",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/5376733/record/JSON?record_type=3d"
+    },
+    {
+      "id": "H01", "name": "Coumarin", "cas": "91-64-5", "pubchem_cid": 323,
+      "formula": "C9H6O2", "charge": 0, "unpaired": 0, "solvent": "ethanol", "experimental_peak_nm": 275.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/coumarins/coumarin",
+      "geometry": "structures/H01.xyz", "geometry_sha256": "1cd50d280710a127edf5a0e066e897baf80e000f915aef757267d64569264560",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/323/record/JSON?record_type=3d"
+    },
+    {
+      "id": "H03", "name": "7-Hydroxycoumarin", "cas": "93-35-6", "pubchem_cid": 5281426,
+      "formula": "C9H6O3", "charge": 0, "unpaired": 0, "solvent": "ethanol", "experimental_peak_nm": 326.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/coumarins/7-hydroxycoumarin",
+      "geometry": "structures/H03.xyz", "geometry_sha256": "5a0ded2a2c8d419d185b9d404f09fde1da400e0077dd61324746e4b6b87ff780",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/5281426/record/JSON?record_type=3d"
+    },
+    {
+      "id": "H07", "name": "Coumarin 6", "cas": "38215-36-0", "pubchem_cid": 100334,
+      "formula": "C20H18N2O2S", "charge": 0, "unpaired": 0, "solvent": "ethanol", "experimental_peak_nm": 459.25,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/coumarins/coumarin-6",
+      "geometry": "structures/H07.xyz", "geometry_sha256": "2f816fc63343e675d9ddbc521d256559c0e7e934849d97ecbf628605d56b60d7",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/100334/record/JSON?record_type=3d",
+      "spectrum": "spectra/H07.absorption.txt", "spectrum_sha256": "38e8e23365456ffbd6b65f8193546974c54a3abe3893a72809f84e8cbb08ad65",
+      "spectrum_source": "https://www.photochemcad.com/downloads/databases/common-compounds/H07/H07.absorption.txt"
+    },
+    {
+      "id": "J01", "name": "Azobenzene", "cas": "103-33-3", "pubchem_cid": 2272,
+      "formula": "C12H10N2", "charge": 0, "unpaired": 0, "solvent": "benzene", "experimental_peak_nm": 319.0,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/azo-dyes/azobenzene",
+      "geometry": "structures/J01.xyz", "geometry_sha256": "72138fd509750635fdd728ac0c49a6f9fc46484c726ff9f1b35f59aeb8e74462",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2272/record/JSON?record_type=3d"
+    },
+    {
+      "id": "M01", "name": "Perylene", "cas": "198-55-0", "pubchem_cid": 9142,
+      "formula": "C20H12", "charge": 0, "unpaired": 0, "solvent": "cyclohexane", "experimental_peak_nm": 435.75,
+      "photochemcad_page": "https://www.photochemcad.com/databases/common-compounds/perylenes/perylene",
+      "geometry": "structures/M01.xyz", "geometry_sha256": "3e628a2fcf6ed41535b576456a1b1fe204f010664dcd3f14ee3ddd334b2ac544",
+      "geometry_source": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/9142/record/JSON?record_type=3d",
+      "spectrum": "spectra/M01.absorption.txt", "spectrum_sha256": "5914a6be23c8ce495b5ed14c5265a348b5d4370bd8f7019ba4e9a6b5d8cf406f",
+      "spectrum_source": "https://www.photochemcad.com/downloads/databases/common-compounds/M01/M01.absorption.txt"
+    }
+  ]
+}
