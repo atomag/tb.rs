@@ -53,6 +53,9 @@ pub struct ScfSettings {
     pub mixer: MixerSettings,
     /// Initial guess type
     pub initial_guess: InitialGuess,
+    /// Optional atom-resolved physical spin populations used only for a cold
+    /// g-xTB initial guess.
+    pub initial_magnetic_moments: Option<Vec<f64>>,
     /// Temporary AO-MO virtual level shift.
     pub level_shift: Option<f64>,
     /// Electronic temperature for smearing
@@ -304,6 +307,7 @@ impl Default for ScfSettings {
                 damping: 0.4,
             },
             initial_guess: InitialGuess::Sad,
+            initial_magnetic_moments: None,
             level_shift: None,
             temperature: 0.0,
             eigensolver: ScfEigensolver::default(),
