@@ -91,10 +91,7 @@ fn orbitals_from_wavefunction(
     wfn: &Wavefunction,
 ) -> Result<StdaSpinState> {
     let rounded_nuhf = wfn.nuhf.round();
-    if !wfn.nuhf.is_finite()
-        || (wfn.nuhf - rounded_nuhf).abs() > 1.0e-8
-        || rounded_nuhf < 0.0
-    {
+    if !wfn.nuhf.is_finite() || (wfn.nuhf - rounded_nuhf).abs() > 1.0e-8 || rounded_nuhf < 0.0 {
         return Err(Error::InvalidInput(format!(
             "STDA-g-xTB requires an integral non-negative UHF count, got {}",
             wfn.nuhf
@@ -175,14 +172,10 @@ fn import_orbitals(
         ))
     })?;
     let energies = energies.ok_or_else(|| {
-        Error::InvalidInput(format!(
-            "STDA-g-xTB {label} channel is missing MO energies"
-        ))
+        Error::InvalidInput(format!("STDA-g-xTB {label} channel is missing MO energies"))
     })?;
     let occ = occ.ok_or_else(|| {
-        Error::InvalidInput(format!(
-            "STDA-g-xTB {label} channel is missing occupations"
-        ))
+        Error::InvalidInput(format!("STDA-g-xTB {label} channel is missing occupations"))
     })?;
     if coeff.dim() != (nao, nao) || energies.len() != nao || occ.len() != nao {
         return Err(Error::InvalidInput(format!(

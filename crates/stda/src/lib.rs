@@ -6,8 +6,8 @@
 
 mod basis;
 mod geometry;
-mod gxtb;
 mod ground;
+mod gxtb;
 mod parameters;
 mod tda;
 
@@ -121,8 +121,7 @@ fn validate_gxtb_response_request(
 ) -> Result<()> {
     if !matches!(
         request.method,
-        TransitionResponseMethod::StdaGxtbSos
-            | TransitionResponseMethod::StdaGxtbLinearResponse
+        TransitionResponseMethod::StdaGxtbSos | TransitionResponseMethod::StdaGxtbLinearResponse
     ) {
         return Err(Error::UnsupportedProperty(format!(
             "STDA-g-xTB response cannot compute {:?}",
@@ -546,8 +545,7 @@ mod tests {
                 include_transition_vectors: true,
             },
         )
-        .unwrap()
-        else {
+        .unwrap() else {
             panic!("expected an STDA-g-xTB spectrum");
         };
         assert_eq!(spectrum.method, ExcitationMethod::StdaGxtb);
@@ -564,8 +562,7 @@ mod tests {
                 nstates: 3,
             },
         )
-        .unwrap()
-        else {
+        .unwrap() else {
             panic!("expected an STDA-g-xTB response");
         };
         assert_eq!(response.method, TransitionResponseMethod::StdaGxtbSos);
