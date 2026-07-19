@@ -43,6 +43,7 @@ h2o*.xyz
 /tmp/
 /var/
 /.superpowers/
+/.worktrees/
 /core
 /charges
 /wbo
