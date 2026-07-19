@@ -8,6 +8,7 @@ mod basis;
 mod geometry;
 mod ground;
 mod gxtb;
+mod gxtb_kernel;
 mod parameters;
 mod tda;
 
