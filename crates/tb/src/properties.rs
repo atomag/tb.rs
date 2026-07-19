@@ -130,6 +130,8 @@ impl MolecularPolarizability {
 pub enum ExcitationMethod {
     /// Simplified Tamm-Dancoff approximation using xTB ingredients.
     StdaXtb,
+    /// Experimental sTDA-xTB response kernel evaluated on a converged g-xTB ground state.
+    StdaGxtb,
     /// Linear-response TD-DFTB.
     TdDftb,
     /// Long-range-corrected linear-response TD-DFTB.
@@ -145,6 +147,10 @@ pub enum TransitionResponseMethod {
     StdaXtbSos,
     /// Real undamped sTD-DFT linear response using sTDA-xTB ingredients.
     StdaXtbLinearResponse,
+    /// Experimental sum-over-states response using a converged g-xTB ground state.
+    StdaGxtbSos,
+    /// Experimental real undamped linear response using a converged g-xTB ground state.
+    StdaGxtbLinearResponse,
 }
 
 /// Excited-state request.
@@ -293,4 +299,22 @@ fn max_tensor_asymmetry(tensor: [[Real; 3]; 3]) -> Real {
         }
     }
     max_value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExcitationMethod, TransitionResponseMethod};
+
+    #[test]
+    fn exposes_explicit_stda_gxtb_method_identities() {
+        assert_ne!(ExcitationMethod::StdaGxtb, ExcitationMethod::StdaXtb);
+        assert_ne!(
+            TransitionResponseMethod::StdaGxtbSos,
+            TransitionResponseMethod::StdaXtbSos
+        );
+        assert_ne!(
+            TransitionResponseMethod::StdaGxtbLinearResponse,
+            TransitionResponseMethod::StdaXtbLinearResponse
+        );
+    }
 }

@@ -678,6 +678,12 @@ pub(crate) fn compute_spectrum(
     ground: &StdaGroundState,
     request: ExcitationRequest,
 ) -> Result<ExcitationSpectrum> {
+    if request.method != ground.method {
+        return Err(Error::UnsupportedProperty(format!(
+            "sTDA ground state for {:?} cannot compute {:?}",
+            ground.method, request.method
+        )));
+    }
     match &ground.orbitals {
         StdaSpinState::Closed(orbitals) => {
             compute_closed_spectrum(structure, ground, orbitals, request)
@@ -693,11 +699,30 @@ pub(crate) fn compute_transition_response(
     ground: &StdaGroundState,
     request: TransitionResponseRequest,
 ) -> Result<TransitionResponse> {
+    let spectrum_method = spectrum_method_for_response(request.method);
+    if spectrum_method != ground.method {
+        return Err(Error::UnsupportedProperty(format!(
+            "sTDA ground state for {:?} cannot compute {:?}",
+            ground.method, request.method
+        )));
+    }
     match request.method {
-        TransitionResponseMethod::StdaXtbSos => compute_sos_response(structure, ground, request),
-        TransitionResponseMethod::StdaXtbLinearResponse => {
+        TransitionResponseMethod::StdaXtbSos | TransitionResponseMethod::StdaGxtbSos => {
+            compute_sos_response(structure, ground, request)
+        }
+        TransitionResponseMethod::StdaXtbLinearResponse
+        | TransitionResponseMethod::StdaGxtbLinearResponse => {
             compute_linear_response(structure, ground, request)
         }
+    }
+}
+
+fn spectrum_method_for_response(method: TransitionResponseMethod) -> ExcitationMethod {
+    match method {
+        TransitionResponseMethod::StdaXtbSos
+        | TransitionResponseMethod::StdaXtbLinearResponse => ExcitationMethod::StdaXtb,
+        TransitionResponseMethod::StdaGxtbSos
+        | TransitionResponseMethod::StdaGxtbLinearResponse => ExcitationMethod::StdaGxtb,
     }
 }
 
@@ -720,7 +745,7 @@ fn compute_closed_spectrum(
     )?;
 
     Ok(ExcitationSpectrum {
-        method: ExcitationMethod::StdaXtb,
+        method: request.method,
         states,
     })
 }
@@ -888,7 +913,7 @@ fn compute_open_spectrum(
     )?;
 
     Ok(ExcitationSpectrum {
-        method: ExcitationMethod::StdaXtb,
+        method: request.method,
         states,
     })
 }
@@ -904,7 +929,7 @@ fn compute_sos_response(
         structure,
         ground,
         ExcitationRequest {
-            method: ExcitationMethod::StdaXtb,
+            method: ground.method,
             nstates,
             include_transition_vectors: true,
         },
@@ -915,7 +940,7 @@ fn compute_sos_response(
         .collect::<Result<Vec<_>>>()?;
 
     Ok(TransitionResponse {
-        method: TransitionResponseMethod::StdaXtbSos,
+        method: request.method,
         frequencies_ev,
         tensors_au,
         nstates,
@@ -950,7 +975,7 @@ fn compute_linear_response(
         linear_response_tensors(&response_matrices, &transition_dipoles, &frequencies_ev)?;
 
     Ok(TransitionResponse {
-        method: TransitionResponseMethod::StdaXtbLinearResponse,
+        method: request.method,
         frequencies_ev,
         tensors_au,
         nstates,
@@ -6067,5 +6092,21 @@ mod tests {
         assert!(values.len() > 2);
         assert!(values.len() < n);
         assert!(values.iter().filter(|value| **value > 1.0e-8).count() >= 2);
+    }
+
+    #[test]
+    fn gxtb_method_variants_map_to_the_matching_spectrum_method() {
+        assert_eq!(
+            spectrum_method_for_response(TransitionResponseMethod::StdaGxtbSos),
+            ExcitationMethod::StdaGxtb
+        );
+        assert_eq!(
+            spectrum_method_for_response(TransitionResponseMethod::StdaGxtbLinearResponse),
+            ExcitationMethod::StdaGxtb
+        );
+        assert_eq!(
+            spectrum_method_for_response(TransitionResponseMethod::StdaXtbSos),
+            ExcitationMethod::StdaXtb
+        );
     }
 }

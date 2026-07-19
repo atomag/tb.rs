@@ -6,6 +6,7 @@ use ndarray::{Array1, Array2};
 use tb::error::{Error, Result};
 use tb::integral::{compute_overlap, dipole::compute_dipole, kinetic::compute_kinetic};
 use tb::lapack::solve_generalized_eigenvalue_sygvd;
+use tb::properties::ExcitationMethod;
 use tb::scf::spin::{validate_spin_occupation_model, SpinOccupation};
 use tb::solvation::{Cm5Correction, Solvent};
 use tb::wavefunction::get_fermi_filling;
@@ -36,6 +37,7 @@ fn xtb4stda_temperature_schedule() -> Xtb4StdaTemperatureSchedule {
 
 #[derive(Debug, Clone)]
 pub(crate) struct StdaGroundState {
+    pub(crate) method: ExcitationMethod,
     pub(crate) basis: StdaBasis,
     pub(crate) orbitals: StdaSpinState,
     pub(crate) dipole: [Array2<Real>; 3],
@@ -144,6 +146,7 @@ fn compute_ground_state_for_pair(
     convert_to_electric_dipole(&mut dipole, &xtb.core.overlap, &xtb.core.basis, structure);
 
     Ok(StdaGroundState {
+        method: ExcitationMethod::StdaXtb,
         basis: xtb.core.basis,
         orbitals: xtb.orbitals,
         dipole,
@@ -243,6 +246,7 @@ fn compute_open_shell_ground_state_with_observer(
     convert_to_electric_dipole(&mut dipole, &xtb.core.overlap, &xtb.core.basis, structure);
 
     Ok(StdaGroundState {
+        method: ExcitationMethod::StdaXtb,
         basis: xtb.core.basis,
         orbitals: xtb.orbitals,
         dipole,
