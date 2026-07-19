@@ -23,6 +23,13 @@ impl Default for NoDispersion {
 }
 
 impl DispersionType for NoDispersion {
+    fn rebuilt_for_geometry(
+        &self,
+        _structure: &Structure,
+    ) -> Result<Box<dyn DispersionType>, crate::error::Error> {
+        Ok(Box::new(Self::new()))
+    }
+
     fn get_energy(
         &self,
         _ctx: &Context,

@@ -739,6 +739,68 @@ fn evaluate_state(
     })
 }
 
+fn evaluate_state_with_calculator_factory<F>(
+    calculator_factory: &mut F,
+    template: &Structure,
+    mapper: &CoordinateMapper,
+    coordinates: &[Real],
+    restart_wavefunction: Option<&Wavefunction>,
+    settings: &OptimizationSettings,
+) -> Result<LbfgsEvaluation<ObjectiveState>>
+where
+    F: FnMut(&Structure) -> Result<crate::xtb::calculator::XtbCalculator>,
+{
+    let mut structure = template.clone();
+    mapper.apply(&mut structure, coordinates)?;
+
+    let calculator = calculator_factory(&structure)?;
+    let mut wavefunction = Wavefunction::new(&calculator.basis, &structure)?;
+    if let Some(restart) = restart_wavefunction {
+        // Source contract: checked-in tblite
+        // `api/calculator.f90::check_wavefunction` retains the full restart
+        // state across geometry updates when nat/nsh/nao/nspin match. The
+        // calculator/basis is rebuilt above; line-search trials start from the
+        // last accepted state rather than from another rejected trial.
+        wavefunction.copy_from_compatible(restart);
+    }
+    let mut accuracy = settings.accuracy.clone();
+    accuracy.compute_gradient = true;
+    let singlepoint = xtb_singlepoint(&structure, &calculator, &mut wavefunction, accuracy)?;
+    if !singlepoint.converged {
+        return Err(Error::Convergence(
+            "trial geometry SCF did not converge".to_string(),
+        ));
+    }
+    let gradient = singlepoint
+        .gradient
+        .as_ref()
+        .ok_or_else(|| Error::InvalidInput("missing gradient for optimization".to_string()))?;
+    let (metrics, force_norm, cell_norm) =
+        mapper.metrics(&structure, gradient, singlepoint.stress.as_ref())?;
+    let packed_gradient =
+        mapper.flatten_gradient(&structure, gradient, singlepoint.stress.as_ref())?;
+    if !packed_gradient.iter().all(|value| value.is_finite())
+        || !singlepoint.energy.is_finite()
+        || !force_norm.is_finite()
+        || !cell_norm.is_finite()
+    {
+        return Err(Error::Numerical(
+            "non-finite optimization objective state".to_string(),
+        ));
+    }
+
+    Ok(LbfgsEvaluation {
+        value: singlepoint.energy,
+        gradient: packed_gradient,
+        aux: ObjectiveState {
+            structure,
+            wavefunction,
+            singlepoint,
+            metrics,
+        },
+    })
+}
+
 fn evaluate_state_with_workspace(
     calculator: &dyn Calculator,
     template: &Structure,
@@ -822,12 +884,10 @@ fn optimization_converged(
                 <= settings.force_max_tolerance)
 }
 
-/// Run a geometry optimization using analytical gradients from xTB.
-pub fn xtb_optimize(
-    calculator: &dyn Calculator,
-    structure: &mut Structure,
+fn validate_optimization_inputs(
+    structure: &Structure,
     settings: &OptimizationSettings,
-) -> Result<OptimizationResult> {
+) -> Result<()> {
     if settings.max_cycles == 0 {
         return Err(Error::InvalidInput(
             "geometry optimization requires max_cycles > 0".to_string(),
@@ -866,11 +926,147 @@ pub fn xtb_optimize(
             structure.natoms
         )));
     }
+    Ok(())
+}
+
+fn lbfgs_settings(settings: &OptimizationSettings) -> LbfgsSettings {
+    LbfgsSettings {
+        max_iterations: settings.max_cycles,
+        history_size: settings.history_size,
+        line_search: settings.line_search,
+        armijo: settings.armijo,
+        wolfe_c1: settings.wolfe_c1,
+        wolfe_c2: settings.wolfe_c2,
+        wolfe_step_max: settings.wolfe_step_max,
+        max_line_search_steps: settings.max_line_search_steps,
+        min_step: settings.min_step,
+        initial_inverse_hessian: 1.0 / settings.lbfgs_alpha,
+        adaptive_initial_inverse_hessian: settings.lbfgs_adaptive_scaling,
+        damping: settings.damping,
+        ..LbfgsSettings::default()
+    }
+}
+
+fn finish_optimization(
+    structure: &mut Structure,
+    mapper: &CoordinateMapper,
+    result: crate::optimize::lbfgs::LbfgsResult<ObjectiveState>,
+) -> OptimizationResult {
+    *structure = result.aux.structure.clone();
+    let final_gradient_norm = result
+        .aux
+        .singlepoint
+        .gradient
+        .as_ref()
+        .map(|gradient| {
+            gradient
+                .iter()
+                .map(|value| value * value)
+                .sum::<Real>()
+                .sqrt()
+        })
+        .unwrap_or(0.0);
+    let final_cell_gradient_norm = match &mapper.mode {
+        CoordinateMode::UnitCell { active_entries, .. } if !active_entries.is_empty() => {
+            result.aux.metrics.cell_gradient_rms * (active_entries.len() as Real).sqrt()
+        }
+        _ => 0.0,
+    };
+
+    OptimizationResult {
+        structure: result.aux.structure,
+        final_singlepoint: result.aux.singlepoint,
+        converged: result.converged,
+        cycles: result.iterations,
+        evaluations: result.evaluations,
+        trace: result.trace,
+        final_gradient_norm,
+        final_cell_gradient_norm,
+        metrics: result.aux.metrics,
+    }
+}
+
+/// Optimize with a calculator rebuilt for every trial geometry.
+///
+/// This is the required route for geometry-dependent bases such as g-xTB's
+/// q-vSZP lowering. Every line-search evaluation owns a matching calculator,
+/// basis, and runtime. The last accepted compatible wavefunction is transported
+/// as the SCF restart, matching tblite's geometry-update contract; rejected
+/// trial states never become the next restart.
+pub fn xtb_optimize_with_calculator_factory<F>(
+    structure: &mut Structure,
+    settings: &OptimizationSettings,
+    mut calculator_factory: F,
+) -> Result<OptimizationResult>
+where
+    F: FnMut(&Structure) -> Result<crate::xtb::calculator::XtbCalculator>,
+{
+    validate_optimization_inputs(structure, settings)?;
+    let mapper = CoordinateMapper::new(
+        structure,
+        settings.optimize_cell,
+        &settings.fixed_atoms,
+        settings.cell_mask,
+        settings.cell_factor,
+    )?;
+    let x0 = mapper.encode(structure)?;
+    let initial = evaluate_state_with_calculator_factory(
+        &mut calculator_factory,
+        structure,
+        &mapper,
+        &x0,
+        None,
+        settings,
+    )?;
+    let accepted_wavefunction = RefCell::new(initial.aux.wavefunction.clone());
+    let controller = XtbStepController {
+        mapper: mapper.clone(),
+        max_atom_step: settings.max_atom_step,
+        max_cell_step_fraction: settings.max_cell_step_fraction,
+    };
+    let result = minimize(
+        &x0,
+        initial,
+        &lbfgs_settings(settings),
+        &controller,
+        |coordinates| {
+            let accepted_wavefunction = accepted_wavefunction.borrow();
+            evaluate_state_with_calculator_factory(
+                &mut calculator_factory,
+                structure,
+                &mapper,
+                coordinates,
+                Some(&accepted_wavefunction),
+                settings,
+            )
+        },
+        |eval, step_norm, _| {
+            accepted_wavefunction
+                .borrow_mut()
+                .copy_from_compatible(&eval.aux.wavefunction);
+            optimization_converged(settings, eval, step_norm)
+        },
+    )?;
+    Ok(finish_optimization(structure, &mapper, result))
+}
+
+/// Run a geometry optimization using analytical gradients from xTB.
+pub fn xtb_optimize(
+    calculator: &dyn Calculator,
+    structure: &mut Structure,
+    settings: &OptimizationSettings,
+) -> Result<OptimizationResult> {
+    validate_optimization_inputs(structure, settings)?;
 
     let xtb_calc = calculator
         .as_any()
         .downcast_ref::<crate::xtb::calculator::XtbCalculator>()
         .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+    if xtb_calc.h0.is_gxtb() {
+        return xtb_optimize_with_calculator_factory(structure, settings, |geometry| {
+            xtb_calc.rebuilt_gxtb_for_structure(geometry)
+        });
+    }
     let mapper = CoordinateMapper::new(
         structure,
         settings.optimize_cell,
@@ -888,21 +1084,7 @@ pub fn xtb_optimize(
         trial_wfn: initial.aux.wavefunction.clone(),
         runtime: SinglepointRuntime::default(),
     });
-    let lbfgs_settings = LbfgsSettings {
-        max_iterations: settings.max_cycles,
-        history_size: settings.history_size,
-        line_search: settings.line_search,
-        armijo: settings.armijo,
-        wolfe_c1: settings.wolfe_c1,
-        wolfe_c2: settings.wolfe_c2,
-        wolfe_step_max: settings.wolfe_step_max,
-        max_line_search_steps: settings.max_line_search_steps,
-        min_step: settings.min_step,
-        initial_inverse_hessian: 1.0 / settings.lbfgs_alpha,
-        adaptive_initial_inverse_hessian: settings.lbfgs_adaptive_scaling,
-        damping: settings.damping,
-        ..LbfgsSettings::default()
-    };
+    let lbfgs_settings = lbfgs_settings(settings);
     let controller = XtbStepController {
         mapper: mapper.clone(),
         max_atom_step: settings.max_atom_step,
@@ -934,38 +1116,7 @@ pub fn xtb_optimize(
         },
     )?;
 
-    *structure = result.aux.structure.clone();
-    let final_gradient_norm = result
-        .aux
-        .singlepoint
-        .gradient
-        .as_ref()
-        .map(|gradient| {
-            gradient
-                .iter()
-                .map(|value| value * value)
-                .sum::<Real>()
-                .sqrt()
-        })
-        .unwrap_or(0.0);
-    let final_cell_gradient_norm = match &mapper.mode {
-        CoordinateMode::UnitCell { active_entries, .. } if !active_entries.is_empty() => {
-            result.aux.metrics.cell_gradient_rms * (active_entries.len() as Real).sqrt()
-        }
-        _ => 0.0,
-    };
-
-    Ok(OptimizationResult {
-        structure: result.aux.structure,
-        final_singlepoint: result.aux.singlepoint,
-        converged: result.converged,
-        cycles: result.iterations,
-        evaluations: result.evaluations,
-        trace: result.trace.clone(),
-        final_gradient_norm,
-        final_cell_gradient_norm,
-        metrics: result.aux.metrics,
-    })
+    Ok(finish_optimization(structure, &mapper, result))
 }
 
 #[cfg(test)]

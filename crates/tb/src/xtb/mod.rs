@@ -61,6 +61,8 @@ pub use gxtb_shell_tb::{
 };
 pub use h0::CoreHamiltonian;
 pub use ipea1::Ipea1Parameters;
-pub use optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};
+pub use optimization::{
+    xtb_optimize, xtb_optimize_with_calculator_factory, OptimizationResult, OptimizationSettings,
+};
 pub use singlepoint::xtb_singlepoint;
 pub use spec::HamiltonianSpec;

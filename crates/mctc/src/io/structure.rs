@@ -145,6 +145,38 @@ impl Structure {
         self
     }
 
+    /// Return a copy whose periodic coordinates are represented in tblite's
+    /// central-cell convention.
+    ///
+    /// This is an exact translation of `wrap_to_central_cell` and
+    /// `shift_back_abc` in `ref/tblite/src/tblite/cutoff.f90`. The checked-in
+    /// API applies that routine after both structure creation and geometry
+    /// update in `ref/tblite/src/tblite/api/structure.f90`. In particular, if
+    /// any periodic direction is active, tblite wraps all three fractional
+    /// components, preserves small negative values within `1.0e-14` of zero,
+    /// and maps values within `1.0e-14` of one back toward zero.
+    /// Caller-owned Cartesian coordinates are left unchanged.
+    pub fn central_cell_canonicalized(&self) -> Result<Self> {
+        if self.periodic == PeriodicBoundary::None {
+            return Ok(self.clone());
+        }
+
+        let lattice = self
+            .lattice
+            .as_ref()
+            .ok_or_else(|| Error::InvalidInput("periodic structure has no lattice".to_string()))?;
+        let inverse = lattice.vectors.try_inverse().ok_or_else(|| {
+            Error::InvalidInput("periodic structure has a singular lattice".to_string())
+        })?;
+        let mut canonical = self.clone();
+        for position in &mut canonical.positions {
+            let mut fractional = inverse * position.coords;
+            fractional.apply(|value| *value = shift_back_abc(*value));
+            *position = Point3::from(lattice.vectors * fractional);
+        }
+        Ok(canonical)
+    }
+
     /// Get number of electrons (for neutral system)
     pub fn nelectrons(&self) -> usize {
         self.elements
@@ -186,6 +218,21 @@ impl Structure {
 
         dist
     }
+}
+
+fn shift_back_abc(value: Real) -> Real {
+    const PBC_EPSILON: Real = 1.0e-14;
+    let mut shifted = value;
+    if value < -PBC_EPSILON {
+        shifted = value + (-value).ceil();
+    }
+    if value > 1.0 + PBC_EPSILON {
+        shifted = value - value.floor();
+    }
+    if (value - 1.0).abs() < PBC_EPSILON {
+        shifted = value - 1.0;
+    }
+    shifted
 }
 
 #[cfg(test)]
@@ -264,5 +311,45 @@ mod tests {
         assert!((dist[[0, 1]] - 1.0).abs() < 1e-10);
         assert!((dist[[1, 2]] - (3.0_f64).sqrt()).abs() < 1e-10);
         assert!((dist[[0, 2]] - (2.0_f64).sqrt()).abs() < 1e-10);
+    }
+
+    #[test]
+    fn central_cell_canonicalization_matches_tblite_epsilon_contract() {
+        let lattice = Lattice::new(Matrix3::new(4.0, 0.5, 0.0, 0.0, 5.0, 0.25, 0.0, 0.0, 6.0));
+        let fractional = [
+            Vector3::new(-0.25, 1.25, 2.0),
+            Vector3::new(-0.5e-14, 1.0 + 0.5e-14, 0.5),
+            Vector3::new(-2.0e-14, 1.0 + 2.0e-14, -1.25),
+        ];
+        let positions = fractional
+            .iter()
+            .map(|frac| Point3::from(lattice.vectors * frac))
+            .collect();
+        let structure = Structure::new(vec![Element::Hydrogen; 3], positions)
+            .unwrap()
+            .with_lattice(lattice.clone(), PeriodicBoundary::Slab);
+
+        let canonical = structure.central_cell_canonicalized().unwrap();
+        let inverse = lattice.vectors.try_inverse().unwrap();
+        let actual = canonical
+            .positions
+            .iter()
+            .map(|position| inverse * position.coords)
+            .collect::<Vec<_>>();
+
+        assert!((actual[0] - Vector3::new(0.75, 0.25, 0.0)).norm() < 1.0e-13);
+        assert!((actual[1] - Vector3::new(-0.5e-14, 0.5e-14, 0.5)).norm() < 1.0e-13);
+        assert!((actual[2] - Vector3::new(1.0 - 2.0e-14, 2.0e-14, 0.75)).norm() < 1.0e-13);
+        assert_eq!(
+            structure.positions[0],
+            Point3::from(lattice.vectors * fractional[0])
+        );
+    }
+
+    #[test]
+    fn central_cell_canonicalization_is_a_noop_without_periodicity() {
+        let structure =
+            Structure::new(vec![Element::Hydrogen], vec![Point3::new(-12.0, 5.0, 9.0)]).unwrap();
+        assert_eq!(structure.central_cell_canonicalized().unwrap(), structure);
     }
 }

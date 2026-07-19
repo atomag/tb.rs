@@ -1028,6 +1028,17 @@ fn xtb_singlepoint_with_runtime_impl(
         .as_any()
         .downcast_ref::<XtbCalculator>()
         .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+    // `tblite_api_structure` canonicalizes coordinates on both construction
+    // and geometry update. Mirror that checked-in source boundary here so all
+    // g-xTB runtime components see the same periodic image. The returned
+    // gradient still maps one-to-one to the caller's atom order because an
+    // integer lattice translation has an identity Cartesian derivative.
+    let canonical_mol = xtb_calc
+        .h0
+        .is_gxtb()
+        .then(|| mol.central_cell_canonicalized())
+        .transpose()?;
+    let mol = canonical_mol.as_ref().unwrap_or(mol);
     let target_occupation = reference_electron_occupation(&xtb_calc.h0, &xtb_calc.basis, mol);
     let target_electrons = target_occupation.round().max(0.0) as usize;
     if accuracy.initial_magnetic_moments.is_some() && !xtb_calc.h0.is_gxtb() {
