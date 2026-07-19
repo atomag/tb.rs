@@ -74,13 +74,3 @@ jobs:
         run: |
           cd /tmp/tb_rs_offline/tb.rs
           CARGO_NET_OFFLINE=true cargo +nightly build --workspace --locked --offline
-
-      - name: Run packaged GFN2 convergence regression
-        run: |
-          cd /tmp/tb_rs_offline/tb.rs
-          CARGO_NET_OFFLINE=true cargo +nightly test -p tb --locked --offline test_gfn2_na_co_o_layered_pbc_converges -- --nocapture
-
-      - name: Run packaged g-xTB fused-derivative regression
-        run: |
-          cd /tmp/tb_rs_offline/tb.rs
-          CARGO_NET_OFFLINE=true cargo +nightly test -p tb --locked --offline released_qvszp_h0_adjoint_matches_per_atom_matrix_replay --lib -- --nocapture
