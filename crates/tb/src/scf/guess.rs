@@ -81,6 +81,88 @@ pub(crate) fn initial_guess_gxtb_eeqbc_seed(
     Ok(wfn)
 }
 
+/// Validate atom-resolved initial spin populations and report whether they
+/// require unrestricted channels.
+///
+/// The g-xTB SI defines the internal population magnetization as
+/// `q_alpha - q_beta` (Eq. 119b). Atom inputs use the conventional physical
+/// spin-population sign, `n_alpha - n_beta`; conversion happens in
+/// [`apply_atom_resolved_initial_magnetic_moments`]. The global sum must agree
+/// with the requested alpha/beta electron split. Inputs are never rescaled.
+pub(crate) fn validate_atom_resolved_initial_magnetic_moments(
+    structure: &Structure,
+    nuhf: usize,
+    moments: &[Real],
+) -> Result<bool> {
+    if moments.len() != structure.natoms {
+        return Err(Error::InvalidInput(format!(
+            "atom-resolved initial magnetic moments expected {} values, got {}",
+            structure.natoms,
+            moments.len()
+        )));
+    }
+    if let Some((atom, value)) = moments
+        .iter()
+        .copied()
+        .enumerate()
+        .find(|(_, value)| !value.is_finite())
+    {
+        return Err(Error::InvalidInput(format!(
+            "atom-resolved initial magnetic moment for atom {} must be finite, got {}",
+            atom + 1,
+            value
+        )));
+    }
+
+    let sum = moments.iter().sum::<Real>();
+    if (sum - nuhf as Real).abs() > 1.0e-8 {
+        return Err(Error::InvalidInput(format!(
+            "atom-resolved initial magnetic moment sum {sum:.12} does not match requested Nalpha-Nbeta {nuhf}"
+        )));
+    }
+
+    Ok(moments.iter().any(|moment| moment.abs() > 1.0e-14))
+}
+
+/// Install an atom-resolved physical spin-population seed in tblite's
+/// charge/magnetization channels.
+///
+/// Source boundary: `ref/tblite/src/tblite/wavefunction/guess.f90` applies
+/// `q_lA = (n0_lA / n0_A) q_A` to every population channel. Mulliken partial
+/// charges carry the opposite sign from electron populations, hence
+/// `q_A^mag = -m_A` for conventional atom moments.
+pub(crate) fn apply_atom_resolved_initial_magnetic_moments(
+    wfn: &mut Wavefunction,
+    basis: &BasisSet,
+    structure: &Structure,
+    nuhf: usize,
+    moments: &[Real],
+) -> Result<()> {
+    let requires_unrestricted =
+        validate_atom_resolved_initial_magnetic_moments(structure, nuhf, moments)?;
+    if requires_unrestricted && (wfn.nspin < 2 || wfn.qat.len() < 2 || wfn.qsh.len() < 2) {
+        return Err(Error::InvalidInput(
+            "nonzero atom-resolved initial magnetic moments require unrestricted spin channels"
+                .to_string(),
+        ));
+    }
+    if wfn.qat.len() < 2 || wfn.qsh.len() < 2 {
+        return Ok(());
+    }
+
+    let internal_atomic = ndarray::Array1::from_iter(moments.iter().map(|moment| -*moment));
+    let internal_shell = shell_partition(
+        &wfn.n0at,
+        &wfn.n0sh,
+        &basis.ish_at,
+        &basis.nsh_at,
+        &internal_atomic,
+    );
+    wfn.qat[1] = internal_atomic;
+    wfn.qsh[1] = internal_shell;
+    Ok(())
+}
+
 pub(crate) fn initial_guess_eeq(
     hamiltonian: &CoreHamiltonian,
     basis: &BasisSet,
@@ -557,6 +639,107 @@ mod tests {
         assert!(wfn.qsh[1].iter().all(|x| x.abs() < 1e-14));
         assert!(wfn.density[0].iter().all(|x| x.abs() < 1e-14));
         assert!(wfn.density[1].iter().all(|x| x.abs() < 1e-14));
+    }
+
+    #[test]
+    fn atom_initial_moments_use_partial_charge_sign_and_reference_shell_partition() {
+        let mut structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.758602, 0.0, 0.504284),
+                Point3::new(-0.758602, 0.0, 0.504284),
+            ],
+        )
+        .unwrap();
+        structure.total_charge = 1.0;
+        structure.num_unpaired = 1;
+
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+        let target_electrons = reference_electron_count(&h0, &basis, &structure);
+        let spin = validate_spin_occupation_model(&structure, target_electrons, true).unwrap();
+        let mut wfn = initial_guess_gxtb_eeqbc_seed(
+            &h0,
+            &basis,
+            &structure,
+            spin,
+            target_electrons,
+            &[0.2, 0.4, 0.4],
+        )
+        .unwrap();
+        let moments = [0.8, 0.1, 0.1];
+
+        apply_atom_resolved_initial_magnetic_moments(
+            &mut wfn, &basis, &structure, spin.nuhf, &moments,
+        )
+        .unwrap();
+
+        let internal_atomic = ndarray::arr1(&[-0.8, -0.1, -0.1]);
+        let expected_shell = shell_partition(
+            &wfn.n0at,
+            &wfn.n0sh,
+            &basis.ish_at,
+            &basis.nsh_at,
+            &internal_atomic,
+        );
+        assert_eq!(wfn.qat[1], internal_atomic);
+        assert_eq!(wfn.qsh[1], expected_shell);
+        assert!((wfn.qsh[1].sum() + 1.0).abs() < 1.0e-14);
+    }
+
+    #[test]
+    fn atom_initial_moments_reject_wrong_length() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+
+        let error = validate_atom_resolved_initial_magnetic_moments(&structure, 0, &[0.0])
+            .expect_err("atom moment length mismatch must fail");
+        assert!(error.to_string().contains("expected 2"));
+    }
+
+    #[test]
+    fn atom_initial_moments_reject_non_finite_value() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+
+        let error =
+            validate_atom_resolved_initial_magnetic_moments(&structure, 0, &[f64::NAN, 0.0])
+                .expect_err("non-finite atom moment must fail");
+        assert!(error.to_string().contains("finite"));
+    }
+
+    #[test]
+    fn atom_initial_moments_reject_total_spin_mismatch_without_rescaling() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+
+        let error = validate_atom_resolved_initial_magnetic_moments(&structure, 0, &[1.0, -0.5])
+            .expect_err("moment sum inconsistent with global UHF must fail");
+        assert!(error.to_string().contains("sum"));
+        assert!(error.to_string().contains("0"));
+    }
+
+    #[test]
+    fn zero_total_antiferromagnetic_moments_require_unrestricted_channels() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+
+        let requires_unrestricted =
+            validate_atom_resolved_initial_magnetic_moments(&structure, 0, &[1.0, -1.0]).unwrap();
+        assert!(requires_unrestricted);
     }
 
     #[test]

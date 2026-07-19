@@ -31,7 +31,9 @@ use crate::scf::fock::{
     build_final_fock_matrices_from_scratch_integrals_cached,
     build_restricted_fock_upper_from_scratch_integrals_cached,
 };
-use crate::scf::guess::reference_electron_occupation;
+use crate::scf::guess::{
+    reference_electron_occupation, validate_atom_resolved_initial_magnetic_moments,
+};
 use crate::scf::potential::{
     finalize_scf_potential_from_scratch, FinalizedScfPotential, Potential, ScfPotentialScratch,
 };
@@ -42,6 +44,7 @@ use crate::scf::types::{
     ScfTrahSettings,
 };
 use crate::scf::ScfEigensolver;
+use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::acp::{AcpModel, AcpParameters};
 use crate::xtb::calculator::XtbCalculator;
@@ -1025,8 +1028,27 @@ fn xtb_singlepoint_with_runtime_impl(
         .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
     let target_occupation = reference_electron_occupation(&xtb_calc.h0, &xtb_calc.basis, mol);
     let target_electrons = target_occupation.round().max(0.0) as usize;
-    let spin =
-        validate_spin_occupation_runtime(mol, target_electrons, calculator_spin_polarized(calc))?;
+    if accuracy.initial_magnetic_moments.is_some() && !xtb_calc.h0.is_gxtb() {
+        return Err(Error::InvalidInput(
+            "atom-resolved initial magnetic moments are supported only for g-xTB".to_string(),
+        ));
+    }
+    let calculator_unrestricted = calculator_spin_polarized(calc);
+    let baseline_spin =
+        validate_spin_occupation_runtime(mol, target_electrons, calculator_unrestricted)?;
+    let moment_unrestricted = accuracy
+        .initial_magnetic_moments
+        .as_deref()
+        .map(|moments| {
+            validate_atom_resolved_initial_magnetic_moments(mol, baseline_spin.nuhf, moments)
+        })
+        .transpose()?
+        .unwrap_or(false);
+    let spin = validate_spin_occupation_runtime(
+        mol,
+        target_electrons,
+        calculator_unrestricted || moment_unrestricted,
+    )?;
 
     // 1. Initialize wavefunction if needed.
     let can_reuse_restart = wavefunction_matches_system(wfn, &xtb_calc.basis, mol);
@@ -1650,6 +1672,8 @@ pub struct AccuracySettings {
     pub integral_cutoff: Real,
     /// Optional explicit SCF initial guess override
     pub initial_guess: Option<InitialGuess>,
+    /// Optional atom-resolved physical spin populations for a cold g-xTB guess.
+    pub initial_magnetic_moments: Option<Vec<Real>>,
     /// Generalized eigensolver used during SCF.
     pub eigensolver: ScfEigensolver,
     /// Method-default or explicit electronic temperature in Hartree.
@@ -1696,6 +1720,7 @@ impl Default for AccuracySettings {
             compute_gradient: false,
             integral_cutoff: 1e-10,
             initial_guess: None,
+            initial_magnetic_moments: None,
             eigensolver: ScfEigensolver::default(),
             electronic_temperature: ElectronicTemperature::MethodDefault,
             temperature_anneal: None,
@@ -1852,6 +1877,7 @@ fn run_scf(
     if let Some(initial_guess) = accuracy.initial_guess.as_ref() {
         scf_settings.initial_guess = initial_guess.clone();
     }
+    scf_settings.initial_magnetic_moments = accuracy.initial_magnetic_moments.clone();
     let electronic_temperature = effective_electronic_temperature(xtb_calc, accuracy)?;
     scf_settings.temperature = electronic_temperature;
     scf_settings.eigensolver = accuracy.eigensolver;
@@ -1884,12 +1910,21 @@ fn run_scf(
             Some(&mut dispersion_cache),
         )
     };
+    let moment_spin_polarization = accuracy
+        .initial_magnetic_moments
+        .as_ref()
+        .filter(|moments| moments.iter().any(|moment| moment.abs() > 1.0e-14))
+        .map(|_| SpinPolarization::new(mol, &xtb_calc.basis));
+    let scf_spin_polarization = xtb_calc
+        .spin_polarization
+        .as_ref()
+        .or(moment_spin_polarization.as_ref());
     let scf_result = run_prepared_coulomb_scf(
         mol,
         &xtb_calc.basis,
         &xtb_calc.h0,
         Some(&coulomb_model),
-        xtb_calc.spin_polarization.as_ref(),
+        scf_spin_polarization,
         &mut scf_settings,
         &mut runtime.scf,
         Some(&xtb_calc.interactions),
@@ -11797,6 +11832,58 @@ mod tests {
         assert_eq!(spin.nspin, 2);
         assert_eq!(spin.nalpha, 1);
         assert_eq!(spin.nbeta, 1);
+    }
+
+    #[test]
+    fn gxtb_atom_initial_moments_force_unrestricted_zero_total_afm_runtime() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::gxtb(&structure).unwrap();
+        assert!(!calc.is_spin_polarized());
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+
+        let result = xtb_singlepoint(
+            &structure,
+            &calc,
+            &mut wfn,
+            AccuracySettings {
+                max_iterations: 1,
+                initial_magnetic_moments: Some(vec![1.0, -1.0]),
+                ..AccuracySettings::default()
+            },
+        )
+        .unwrap();
+
+        assert!(!result.converged);
+        assert_eq!(wfn.nspin, 2);
+        assert_eq!(wfn.nel, vec![1.0, 1.0]);
+    }
+
+    #[test]
+    fn gfn2_rejects_atom_initial_moment_seed_instead_of_changing_default_theory() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+
+        let error = xtb_singlepoint(
+            &structure,
+            &calc,
+            &mut wfn,
+            AccuracySettings {
+                initial_magnetic_moments: Some(vec![1.0, -1.0]),
+                ..AccuracySettings::default()
+            },
+        )
+        .expect_err("GFN2 must not silently adopt the g-xTB moment seed");
+
+        assert!(error.to_string().contains("g-xTB"));
     }
 
     #[test]

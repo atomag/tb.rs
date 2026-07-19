@@ -27,8 +27,9 @@ use crate::scf::geometry::{
     build_scf_geometry_cache, compute_wavefunction_dipole, prepare_gfn2_scf_runtime,
 };
 use crate::scf::guess::{
-    initial_guess_ceh, initial_guess_eeq, initial_guess_gxtb_eeqbc_seed, initial_guess_restart,
-    initial_guess_sad, initial_guess_zero, reference_electron_count, reference_electron_occupation,
+    apply_atom_resolved_initial_magnetic_moments, initial_guess_ceh, initial_guess_eeq,
+    initial_guess_gxtb_eeqbc_seed, initial_guess_restart, initial_guess_sad, initial_guess_zero,
+    reference_electron_count, reference_electron_occupation,
 };
 use crate::scf::info::{PotentialInfo, ScfInfo, ScfMacrocycleTrace, ScfTrahStepRecord};
 use crate::scf::kdiis::KdiisOrbitalController;
@@ -2197,6 +2198,13 @@ fn clone_raw_h1_delta_trace_snapshot(
         .collect()
 }
 
+fn should_apply_initial_magnetic_moment_seed(
+    reused_in_memory_restart: bool,
+    initial_guess: &InitialGuess,
+) -> bool {
+    !reused_in_memory_restart && !matches!(initial_guess, InitialGuess::Restart { .. })
+}
+
 /// Run SCF iterations
 pub fn scf_iterate(
     structure: &Structure,
@@ -2414,7 +2422,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     );
     let mut mixer = build_mixer(&resolved_mixer, mixer_dim);
 
-    let initial_wfn = if let Some(restart_wfn) = settings.restart_wfn.take() {
+    let reused_restart = settings.restart_wfn.is_some();
+    let mut initial_wfn = if let Some(restart_wfn) = settings.restart_wfn.take() {
         restart_wfn
     } else {
         match &initial_guess {
@@ -2484,6 +2493,23 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             }
         }
     };
+    if should_apply_initial_magnetic_moment_seed(reused_restart, &initial_guess) {
+        if let Some(moments) = settings.initial_magnetic_moments.as_deref() {
+            if !hamiltonian.is_gxtb() {
+                return Err(Error::InvalidInput(
+                    "atom-resolved initial magnetic moments are supported only for g-xTB"
+                        .to_string(),
+                ));
+            }
+            apply_atom_resolved_initial_magnetic_moments(
+                &mut initial_wfn,
+                basis,
+                structure,
+                spin.nuhf,
+                moments,
+            )?;
+        }
+    }
     let mut wfn = RestartWavefunctionGuard::new(&mut settings.restart_wfn, initial_wfn);
     wfn.set_fractional_electron_occupation(target_occupation);
     let mut fock_diis = gxtb_scf_policy
@@ -5422,6 +5448,24 @@ mod tests {
         let result = scf_iterate(&structure, &basis, &h0, &settings).unwrap();
         assert_eq!(result.status, ConvergenceStatus::FullyConverged);
         assert!(result.iterations <= settings.convergence.max_iter);
+    }
+
+    #[test]
+    fn initial_moment_seed_never_overwrites_in_memory_or_file_restart() {
+        assert!(!should_apply_initial_magnetic_moment_seed(
+            true,
+            &InitialGuess::Sad
+        ));
+        assert!(!should_apply_initial_magnetic_moment_seed(
+            false,
+            &InitialGuess::Restart {
+                path: "state.npz".to_string(),
+            }
+        ));
+        assert!(should_apply_initial_magnetic_moment_seed(
+            false,
+            &InitialGuess::Sad
+        ));
     }
 
     #[test]
