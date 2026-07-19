@@ -74,6 +74,7 @@ pub const GXTB_OPEN_SHELL_SAME_CENTER_MFX_SCALE_DEFAULT: Real = 1.0;
 /// surface. Paper MFX+OFX remains available as an exclusive diagnostic owner.
 pub const GXTB_KFOCK_HADAMARD_GATE: Real = 1.0;
 /// Environment flag used by the parity probe to emit MFX/OFX scalar splits.
+#[cfg(feature = "runtime-diagnostics")]
 pub const GXTB_EXCHANGE_TRACE_ENV: &str = "TB_DEBUG_GXTB_EXCHANGE";
 
 include!("cache.rs");

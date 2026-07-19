@@ -1323,7 +1323,7 @@ mod tblite_impl {
 
             let cn_hash = Self::compute_cn_hash(cn);
 
-            if std::env::var("TB_DEBUG_MPMAT").is_ok() {
+            if diagnostic_env_var!("TB_DEBUG_MPMAT").is_ok() {
                 let mrad_norm = mrad.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let sd_norm = amat_sd.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let dd_norm = amat_dd.iter().map(|v| v * v).sum::<f64>().sqrt();
@@ -1464,7 +1464,7 @@ mod tblite_impl {
 
             self.cn_hash = new_hash;
 
-            if std::env::var("TB_DEBUG_MPMAT").is_ok() {
+            if diagnostic_env_var!("TB_DEBUG_MPMAT").is_ok() {
                 eprintln!("DBG_MPMAT_REBUILT cn_hash={}", self.cn_hash);
             }
 
@@ -2856,7 +2856,7 @@ mod tblite_impl {
         let dtrans = &geometry.dtrans;
         let rtrans = &geometry.rtrans;
         let wsc = &geometry.wsc;
-        if std::env::var("TB_DEBUG_MPMAT").is_ok() {
+        if diagnostic_env_var!("TB_DEBUG_MPMAT").is_ok() {
             eprintln!(
                 "DBG_MPMAT_EWALD alpha={:.12} dtrans={} rtrans={} wsc_nimg11={} wsc_nimg12={}",
                 alpha,

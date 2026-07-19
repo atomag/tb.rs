@@ -1413,7 +1413,7 @@ fn record_trah_step_monitor(
         trust_radius_hit: input.trust_radius_hit,
         accepted: decision.accept,
     };
-    if std::env::var_os("TB_DEBUG_TRAH").is_some() {
+    if diagnostic_env_var_os!("TB_DEBUG_TRAH").is_some() {
         eprintln!(
             "DBG_TRAH_STEP iter={} attempt={} predicted={:.16e} actual={:.16e} ratio={:.16e} delta={:.16e} next_delta={:.16e} g0={:.16e} g1={:.16e} step={:.16e} accepted={}",
             record.iteration,
@@ -2631,7 +2631,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     };
     let use_standard_fock = orthogonal_fock_cache.is_some();
     if let Some(block_solver) = block_eigensolver.as_ref() {
-        if std::env::var_os("TB_DEBUG_BLOCK_SCF").is_some() {
+        if diagnostic_env_var_os!("TB_DEBUG_BLOCK_SCF").is_some() {
             eprintln!(
                 "DBG_BLOCK_SCF blocks={} max_block_size={} sizes={:?} nao={}",
                 block_solver.block_count(),
@@ -2662,7 +2662,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             "TB_GXTB_RANGE_I requires the zero-temperature g-xTB sygvd path".to_string(),
         ));
     }
-    let debug_scf_experiments = scf_env_flag("TB_DEBUG_SCF_EXPERIMENTS");
+    let debug_scf_experiments = diagnostic_env_var_os!("TB_DEBUG_SCF_EXPERIMENTS").is_some();
     if debug_scf_experiments {
         eprintln!(
             "DBG_SCF_EXPERIMENTS symmetrize_blocks={} kt={:.6e}",
@@ -2895,7 +2895,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                     let raw_gradient_norm = problem.gradient_norm();
                     let recommendation =
                         autotrah_monitor.record_gradient(iter + 1, raw_gradient_norm);
-                    if scf_env_flag("TB_DEBUG_AUTOTRAH") {
+                    if diagnostic_env_var_os!("TB_DEBUG_AUTOTRAH").is_some() {
                         eprintln!(
                             "DBG_AUTOTRAH iter={} pairs={} first_g={:.6e} raw_gradient={:.6e} recommend={:?}",
                             iter + 1,
@@ -3026,7 +3026,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             }
         }
 
-        let debug_projectors_requested = std::env::var("TB_DEBUG_PROJECTOR").is_ok();
+        let debug_projectors_requested = diagnostic_env_var!("TB_DEBUG_PROJECTOR").is_ok();
         let mut reduced_debug_solutions: Vec<Option<ReducedDebugSolution>> =
             Vec::with_capacity(wfn.nspin.max(1));
         let mut range_i_limits: Vec<Option<usize>> = vec![None; wfn.nspin.max(1)];
@@ -3309,7 +3309,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 stats.eigensolver_time += started.elapsed();
                 stats.solver_calls += 2;
             }
-            if std::env::var_os("TB_DEBUG_SCF_SPIN_PARALLEL").is_some() {
+            if diagnostic_env_var_os!("TB_DEBUG_SCF_SPIN_PARALLEL").is_some() {
                 eprintln!(
                     "DBG_SCF_SPIN_PARALLEL iter={} nspin=2 n={} ms={:.3}",
                     iter + 1,
@@ -3423,7 +3423,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                             && temperature > 0.0
                             && !unrestricted_solver
                         {
-                            let debug_range_i = std::env::var_os("TB_DEBUG_RANGE_I_SCF").is_some();
+                            let debug_range_i =
+                                diagnostic_env_var_os!("TB_DEBUG_RANGE_I_SCF").is_some();
                             let mut select_limit = |eigenvalues: &[f64], initial_limit: usize| {
                                 let selected = fermi_tail_selected_count(
                                     nocc_target,
@@ -3512,7 +3513,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                                 }
 
                                 let next_iu = range_i_grow_iu(nocc_target, iu, overlap.nrows());
-                                if std::env::var_os("TB_DEBUG_RANGE_I_SCF").is_some() {
+                                if diagnostic_env_var_os!("TB_DEBUG_RANGE_I_SCF").is_some() {
                                     let boundary_occ = range_i_boundary_focc(
                                         nocc_target,
                                         temperature,
@@ -4003,7 +4004,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 stats.mixer_diff_time += started.elapsed();
             }
         }
-        if std::env::var_os("TB_DEBUG_SCF_CONV").is_some() {
+        if diagnostic_env_var_os!("TB_DEBUG_SCF_CONV").is_some() {
             eprintln!(
                 "DBG_SCF_CONV iter={} energy={:.16e} delta_e={:.16e} delta_p={:.16e}",
                 iter + 1,
@@ -4176,7 +4177,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 wfn_final.clear_energy_weighted_density();
             }
             if let Some(subspace_solver) = subspace_eigensolver.as_ref() {
-                if std::env::var_os("TB_DEBUG_SCF_SUBSPACE").is_some() {
+                if diagnostic_env_var_os!("TB_DEBUG_SCF_SUBSPACE").is_some() {
                     let stats = subspace_solver.stats();
                     eprintln!(
                         "DBG_SCF_SUBSPACE_SUMMARY attempts={} accepted={} rejected={} forced_full={} davidson_attempts={} davidson_accepted={} davidson_corrections={} lobpcg_prev_used={} lobpcg_prev_kept={} lobpcg_cycles={} lobpcg_inner_accepted={} occupation_rejected={} density_rejected={}",
@@ -4241,7 +4242,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         wfn_final.clear_energy_weighted_density();
     }
     if let Some(subspace_solver) = subspace_eigensolver.as_ref() {
-        if std::env::var_os("TB_DEBUG_SCF_SUBSPACE").is_some() {
+        if diagnostic_env_var_os!("TB_DEBUG_SCF_SUBSPACE").is_some() {
             let stats = subspace_solver.stats();
             eprintln!(
                 "DBG_SCF_SUBSPACE_SUMMARY attempts={} accepted={} rejected={} forced_full={} davidson_attempts={} davidson_accepted={} davidson_corrections={} lobpcg_prev_used={} lobpcg_prev_kept={} lobpcg_cycles={} lobpcg_inner_accepted={} occupation_rejected={} density_rejected={}",

@@ -25,6 +25,7 @@ use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array4, ArrayView1, ArrayView2, ArrayView3, ArrayViewMut1};
 
 /// Environment gate for per-component shell-TB potential tracing.
+#[cfg(feature = "runtime-diagnostics")]
 pub const GXTB_SHELL_TB_POTENTIAL_TRACE_ENV: &str = "TB_DEBUG_GXTB_SHELL_TB_POTENTIAL";
 
 /// Closed-binary literal passed into `new_onsite_firstorder` as the erf scale.
@@ -423,7 +424,7 @@ impl GxtbShellTbRuntime {
         })?;
         validate_shell_tb_potential_inputs(basis, qsh, qat, potential)?;
 
-        if std::env::var_os(GXTB_SHELL_TB_POTENTIAL_TRACE_ENV).is_some() {
+        if diagnostic_env_var_os!(GXTB_SHELL_TB_POTENTIAL_TRACE_ENV).is_some() {
             return self.add_potential_with_component_trace(structure, basis, qat, qsh, potential);
         }
 

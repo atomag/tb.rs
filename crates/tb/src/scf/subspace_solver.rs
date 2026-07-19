@@ -127,7 +127,7 @@ impl ScfSubspaceConfig {
                 DEFAULT_MAX_REDUCED_DENSITY_DELTA,
             ),
             lobpcg_store_rejected: env_flag("TB_SCF_SUBSPACE_LOBPCG_STORE_REJECTED"),
-            debug: std::env::var_os("TB_DEBUG_SCF_SUBSPACE").is_some(),
+            debug: diagnostic_env_var_os!("TB_DEBUG_SCF_SUBSPACE").is_some(),
         }
     }
 
@@ -666,7 +666,7 @@ impl ScfSubspaceSolver {
             if !self.config.lobpcg_store_rejected {
                 self.clear_lobpcg_search(ispin);
             }
-            if self.config.debug || std::env::var_os("TB_DEBUG_SCF_DAVIDSON").is_some() {
+            if self.config.debug || diagnostic_env_var_os!("TB_DEBUG_SCF_DAVIDSON").is_some() {
                 eprintln!(
                     "DBG_SCF_DAVIDSON_SKIP iter={} spin={} n={} m={} initial_residual={:.6e} probe_limit={:.6e}",
                     iter + 1,
@@ -968,7 +968,7 @@ impl ScfSubspaceSolver {
                 self.clear_lobpcg_search(ispin);
             }
 
-            if self.config.debug || std::env::var_os("TB_DEBUG_SCF_DAVIDSON").is_some() {
+            if self.config.debug || diagnostic_env_var_os!("TB_DEBUG_SCF_DAVIDSON").is_some() {
                 eprintln!(
                     "DBG_SCF_DAVIDSON iter={} spin={} cycle={} n={} m={} aug={} corrections={} tail={} lobpcg_used={} threads={} accepted={} initial_residual={:.6e} residual={:.6e} occ_delta={:.6e} red_density_delta={:.6e} frontier_occ={:.6e} correction_ms={:.3} project_ms={:.3} solve_ms={:.3} residual_ms={:.3} total_ms={:.3}",
                     iter + 1,
@@ -1031,7 +1031,7 @@ impl ScfSubspaceSolver {
             *valid = false;
         }
         self.stats.rejected += 1;
-        if self.config.debug || std::env::var_os("TB_DEBUG_SCF_DAVIDSON").is_some() {
+        if self.config.debug || diagnostic_env_var_os!("TB_DEBUG_SCF_DAVIDSON").is_some() {
             eprintln!(
                 "DBG_SCF_DAVIDSON_REJECT iter={} spin={} n={} m={} cycles={} corrections={} tail={} lobpcg_used={} residual={:.6e} occ_delta={:.6e} red_density_delta={:.6e} frontier_occ={:.6e} total_ms={:.3}",
                 iter + 1,

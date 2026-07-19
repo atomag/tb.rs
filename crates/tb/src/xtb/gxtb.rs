@@ -2128,7 +2128,7 @@ impl GxtbModel {
         translations: ArrayView2<'_, Real>,
     ) -> Result<GxtbPreparedPreScfComponents> {
         #[cfg(feature = "runtime-diagnostics")]
-        let collect_timing = std::env::var_os("TB_DEBUG_GXTB_PRESCF_TIMING").is_some();
+        let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_PRESCF_TIMING").is_some();
         #[cfg(feature = "runtime-diagnostics")]
         let total_started = collect_timing.then(Instant::now);
         #[cfg(feature = "runtime-diagnostics")]

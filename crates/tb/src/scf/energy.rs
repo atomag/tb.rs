@@ -881,7 +881,7 @@ pub(crate) fn compute_scf_energy_fortran(
     let _ = iter;
 
     #[cfg(feature = "runtime-diagnostics")]
-    let collect_timing = std::env::var_os("TB_DEBUG_SCF_ENERGY_TIMING").is_some();
+    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_SCF_ENERGY_TIMING").is_some();
     #[cfg(feature = "runtime-diagnostics")]
     let total_started = collect_timing.then(std::time::Instant::now);
     #[cfg(feature = "runtime-diagnostics")]
@@ -997,7 +997,7 @@ pub(crate) fn compute_scf_energy_fortran(
         );
     }
     #[cfg(feature = "runtime-diagnostics")]
-    let debug_energy = std::env::var_os("TB_DEBUG_ENERGY").is_some();
+    let debug_energy = diagnostic_env_var_os!("TB_DEBUG_ENERGY").is_some();
     #[cfg(feature = "runtime-diagnostics")]
     let stage_started = collect_timing.then(std::time::Instant::now);
     let e_gxtb_repulsion = if hamiltonian.is_gxtb() {

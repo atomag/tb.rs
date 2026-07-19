@@ -273,7 +273,7 @@ impl GeneralizedEigenSolver {
 }
 
 fn solver_debug_enabled() -> bool {
-    std::env::var_os("TB_DEBUG_SOLVER").is_some()
+    diagnostic_env_var_os!("TB_DEBUG_SOLVER").is_some()
 }
 
 fn debug_solver_report_if_requested(
