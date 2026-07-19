@@ -1221,8 +1221,29 @@ fn run() -> Result<()> {
             let mut structure = input_structure.structure;
             apply_electronic_state(&mut structure, charge, unpaired);
             let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
-            let request = property_request(kind, field, states)?;
+            let request = property_request(method, kind, field, states)?;
             let result = match request {
+                PropertyRequest::Excitations(request)
+                    if request.method == ExcitationMethod::StdaGxtb =>
+                {
+                    reject_gxtb_stda_parameters(
+                        stda_param_vtb.as_deref(),
+                        stda_param_xtb.as_deref(),
+                    )?;
+                    let gxtb = calculator
+                        .as_any()
+                        .downcast_ref::<XtbCalculator>()
+                        .ok_or_else(|| anyhow!("g-xTB excitation route lost its concrete calculator boundary"))?;
+                    let ground_state = gxtb
+                        .single_point(&structure, None)
+                        .map_err(|err| anyhow!("g-xTB ground-state single point failed: {err}"))?;
+                    stda::compute_gxtb_spectrum(
+                        &structure,
+                        gxtb,
+                        &ground_state,
+                        request,
+                    )
+                }
                 PropertyRequest::Excitations(request)
                     if request.method == ExcitationMethod::StdaXtb =>
                 {
@@ -1359,7 +1380,12 @@ fn apply_electronic_state(structure: &mut Structure, charge: i32, unpaired: usiz
     structure.num_unpaired = unpaired;
 }
 
-fn property_request(kind: PropertyKind, field: Real, states: usize) -> Result<PropertyRequest> {
+fn property_request(
+    method: Method,
+    kind: PropertyKind,
+    field: Real,
+    states: usize,
+) -> Result<PropertyRequest> {
     match kind {
         PropertyKind::AtomicD4Polarizabilities => Ok(PropertyRequest::AtomicPolarizabilities(
             AtomicPolarizabilityMethod::D4Reference,
@@ -1381,7 +1407,11 @@ fn property_request(kind: PropertyKind, field: Real, states: usize) -> Result<Pr
                 return Err(anyhow!("excitation requests require --states > 0"));
             }
             Ok(PropertyRequest::Excitations(ExcitationRequest {
-                method: ExcitationMethod::StdaXtb,
+                method: if matches!(method, Method::Gxtb) {
+                    ExcitationMethod::StdaGxtb
+                } else {
+                    ExcitationMethod::StdaXtb
+                },
                 nstates: states,
                 include_transition_vectors: false,
             }))
@@ -1408,6 +1438,15 @@ fn reject_unused_stda_parameters(vtb_path: Option<&Path>, xtb_path: Option<&Path
     if vtb_path.is_some() || xtb_path.is_some() {
         return Err(anyhow!(
             "--stda-param-vtb/--stda-param-xtb are only valid with --kind excitations"
+        ));
+    }
+    Ok(())
+}
+
+fn reject_gxtb_stda_parameters(vtb_path: Option<&Path>, xtb_path: Option<&Path>) -> Result<()> {
+    if vtb_path.is_some() || xtb_path.is_some() {
+        return Err(anyhow!(
+            "STDA-g-xTB consumes the converged g-xTB basis and orbitals; legacy --stda-param-vtb/--stda-param-xtb files are not applicable"
         ));
     }
     Ok(())
@@ -2442,7 +2481,13 @@ mod tests {
 
     #[test]
     fn property_request_builds_molecular_finite_field_request() {
-        let request = property_request(PropertyKind::MolecularPolarizability, 2.0e-4, 10).unwrap();
+        let request = property_request(
+            Method::Gfn2,
+            PropertyKind::MolecularPolarizability,
+            2.0e-4,
+            10,
+        )
+        .unwrap();
 
         match request {
             PropertyRequest::MolecularPolarizability(PolarizabilityRequest {
@@ -2454,7 +2499,8 @@ mod tests {
 
     #[test]
     fn property_request_omits_unused_transition_vectors_for_text_output() {
-        let request = property_request(PropertyKind::Excitations, 2.0e-4, 4).unwrap();
+        let request =
+            property_request(Method::Gfn2, PropertyKind::Excitations, 2.0e-4, 4).unwrap();
 
         match request {
             PropertyRequest::Excitations(request) => {
@@ -2465,9 +2511,38 @@ mod tests {
     }
 
     #[test]
+    fn property_gxtb_excitation_request_selects_stda_gxtb() {
+        let request = property_request(Method::Gxtb, PropertyKind::Excitations, 2.0e-4, 4)
+            .unwrap();
+
+        let PropertyRequest::Excitations(request) = request else {
+            panic!("expected an excitation request");
+        };
+        assert_eq!(request.method, ExcitationMethod::StdaGxtb);
+    }
+
+    #[test]
+    fn property_gxtb_rejects_legacy_stda_parameter_files() {
+        let error = reject_gxtb_stda_parameters(Some(Path::new("paramv.xtb")), None).unwrap_err();
+        assert!(error.to_string().contains("not applicable"));
+    }
+
+    #[test]
     fn property_request_rejects_invalid_response_inputs() {
-        assert!(property_request(PropertyKind::MolecularPolarizability, 0.0, 10).is_err());
-        assert!(property_request(PropertyKind::Excitations, 1.0e-4, 0).is_err());
+        assert!(property_request(
+            Method::Gfn2,
+            PropertyKind::MolecularPolarizability,
+            0.0,
+            10
+        )
+        .is_err());
+        assert!(property_request(
+            Method::Gfn2,
+            PropertyKind::Excitations,
+            1.0e-4,
+            0
+        )
+        .is_err());
     }
 
     #[test]
