@@ -1019,7 +1019,7 @@ fn xtb_singlepoint_with_runtime_impl(
     runtime: &mut SinglepointRuntime,
     collect_electronic_matrices: Option<bool>,
 ) -> Result<(SinglepointResult, Option<ElectronicMatrices>)> {
-    let collect_timing = std::env::var_os("TB_DEBUG_SINGLEPOINT_TIMING").is_some();
+    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_SINGLEPOINT_TIMING").is_some();
     let total_started = collect_timing.then(Instant::now);
     let mut stage_started = collect_timing.then(Instant::now);
     let xtb_calc = calc
@@ -1207,7 +1207,7 @@ fn xtb_singlepoint_with_runtime_impl(
 }
 
 fn debug_exit_after_stage(stage: &str) -> bool {
-    std::env::var_os("TB_DEBUG_EXIT_AFTER_STAGE")
+    diagnostic_env_var_os!("TB_DEBUG_EXIT_AFTER_STAGE")
         .map(|value| value == stage)
         .unwrap_or(false)
 }
@@ -2262,7 +2262,7 @@ struct FinalDerivativeTimingSummary {
 
 impl FinalDerivativeTimingSummary {
     fn from_env() -> Option<Self> {
-        std::env::var_os("TB_DEBUG_FINAL_DERIV_TIMING").map(|_| Self::default())
+        diagnostic_env_var_os!("TB_DEBUG_FINAL_DERIV_TIMING").map(|_| Self::default())
     }
 
     fn emit(&self) {
@@ -2394,7 +2394,7 @@ fn prepare_singlepoint_runtime(
     compute_derivatives: bool,
     _integral_cutoff: Real,
 ) -> Result<()> {
-    let collect_timing = std::env::var_os("TB_DEBUG_RUNTIME_TIMING").is_some();
+    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_RUNTIME_TIMING").is_some();
     let total_started = collect_timing.then(Instant::now);
     let mut stage_started = collect_timing.then(Instant::now);
     runtime.scf.set_gxtb_pre_scf_components(None);
@@ -2475,11 +2475,11 @@ fn gxtb_runtime_pre_scf_components(mol: &Structure) -> Result<GxtbPreparedPreScf
 }
 
 fn debug_exit_in_runtime_stage(stage: &str) {
-    if std::env::var_os("TB_DEBUG_RUNTIME_STAGE").is_none() {
+    if diagnostic_env_var_os!("TB_DEBUG_RUNTIME_STAGE").is_none() {
         return;
     }
     eprintln!("DBG_RUNTIME_STAGE stage={stage}");
-    if std::env::var_os("TB_DEBUG_EXIT_AFTER_RUNTIME_STAGE")
+    if diagnostic_env_var_os!("TB_DEBUG_EXIT_AFTER_RUNTIME_STAGE")
         .map(|value| value == stage)
         .unwrap_or(false)
     {
@@ -2568,7 +2568,7 @@ fn prepare_classical_prescf(
             total_energies += &interaction_energies;
             let total_energy = total_energies.sum();
 
-            if std::env::var("TB_DEBUG_CLASSICAL").is_ok() {
+            if diagnostic_env_var!("TB_DEBUG_CLASSICAL").is_ok() {
                 eprintln!(
                     "DBG_CLASSICAL_GXTB increment={:.12} d4srev_nonsc={:.12} interactions={:.12} total={:.12}",
                     atomic_increment_energy, dispersion_energy, interaction_energy, total_energy
@@ -2665,7 +2665,7 @@ fn prepare_classical_prescf(
         total_energies += &interaction_energies;
         let total_energy = total_energies.sum();
 
-        if std::env::var("TB_DEBUG_CLASSICAL").is_ok() {
+        if diagnostic_env_var!("TB_DEBUG_CLASSICAL").is_ok() {
             eprintln!(
                 "DBG_CLASSICAL {:.12} {:.12} {:.12} {:.12} {:.12}",
                 repulsion_energies.sum(),
@@ -3518,7 +3518,7 @@ fn compute_final_derivatives(
                 &mut gradient,
                 &mut sigma,
             )?;
-            if std::env::var_os("TB_DEBUG_GRADIENT").is_some() {
+            if diagnostic_env_var_os!("TB_DEBUG_GRADIENT").is_some() {
                 eprintln!(
                     "DBG_GXTB_REPULSION_ROUTE_B_FIXED_CHARGE_GRAD energy={route_b_energy:.16e}"
                 );
@@ -4873,7 +4873,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
     eeqbc_charges: &[Real],
     normal_source: GxtbQvszpNormalAdjointSource<'_, '_>,
 ) -> Result<(Array1<Real>, Array1<Real>)> {
-    let collect_timing = std::env::var_os("TB_DEBUG_QVSZP_TIMING").is_some();
+    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_QVSZP_TIMING").is_some();
     let total_started = collect_timing.then(Instant::now);
     let setup_started = collect_timing.then(Instant::now);
     let released_fused_owner = matches!(
@@ -4933,7 +4933,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         };
     let qeff = state.qvszp_effective_charges();
     let h0_qeff = state.h0_qvszp_effective_charges();
-    if std::env::var_os("TB_DEBUG_QVSZP_ADJOINT").is_some() {
+    if diagnostic_env_var_os!("TB_DEBUG_QVSZP_ADJOINT").is_some() {
         eprintln!("DBG_QVSZP_STATE normal_qeff={qeff:?} h0_qeff={h0_qeff:?}");
     }
     let overlap = scf_integrals.overlap.clone();
@@ -5004,11 +5004,11 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         GxtbQvszpNormalAdjointSource::ReconstructedDiagnostic => None,
     };
     let need_h0_derivative_cgtos = prepared_h0_basis_response.is_none()
-        || std::env::var_os("TB_DEBUG_QVSZP_ADJOINT").is_some();
+        || diagnostic_env_var_os!("TB_DEBUG_QVSZP_ADJOINT").is_some();
     let h0_derivative_cgtos = need_h0_derivative_cgtos
         .then(|| qvszp_descriptor_derivative_cgtos(mol, h0_qeff, true))
         .transpose()?;
-    if std::env::var_os("TB_DEBUG_QVSZP_ADJOINT").is_some() {
+    if diagnostic_env_var_os!("TB_DEBUG_QVSZP_ADJOINT").is_some() {
         eprintln!(
             "DBG_QVSZP_XMAT {:?}",
             materialize_hamiltonian_matrix_input(spin_inputs.charge_xmat)
@@ -5212,7 +5212,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
                     &derivative_integrals.overlap,
                 )?;
             value += exchange_term;
-            if std::env::var_os("TB_DEBUG_QVSZP_ADJOINT").is_some() {
+            if diagnostic_env_var_os!("TB_DEBUG_QVSZP_ADJOINT").is_some() {
                 eprintln!(
                     "DBG_QVSZP_ADJOINT_NORMAL_TERMS atom={atom} acp={acp_term:.16e} h1={h1_term:.16e} pulay={pulay_term:.16e} scalar={scalar_term:.16e} spin={spin_term:.16e} exchange={exchange_term:.16e} total={value:.16e}"
                 );
@@ -5246,7 +5246,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
                 1.0e3 * started.elapsed().as_secs_f64()
             );
         }
-        if std::env::var_os("TB_DEBUG_QVSZP_ADJOINT").is_some() {
+        if diagnostic_env_var_os!("TB_DEBUG_QVSZP_ADJOINT").is_some() {
             eprintln!("DBG_QVSZP_DIRECT_H0_NORMAL_ADJOINT {qeff_adjoint:?}");
         }
 
@@ -5302,7 +5302,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
                 // coefficient callback. Rebuilding N full dS matrices here
                 // evaluated the same response a second time.
                 qeff_adjoint[atom] += acp_term;
-                if std::env::var_os("TB_DEBUG_QVSZP_ADJOINT").is_some() {
+                if diagnostic_env_var_os!("TB_DEBUG_QVSZP_ADJOINT").is_some() {
                     eprintln!(
                         "DBG_QVSZP_FINITE_PRE_H0 atom={atom} acp={acp_term:.16e} exchange_via_wdensity=true total={:.16e}",
                         qeff_adjoint[atom],
@@ -5358,7 +5358,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
             )?;
 
             let h0_term = trace_matrix_product(&charge_density, &d_h0, "q-vSZP dH0/dqeff")?;
-            if std::env::var_os("TB_DEBUG_QVSZP_ADJOINT").is_some() {
+            if diagnostic_env_var_os!("TB_DEBUG_QVSZP_ADJOINT").is_some() {
                 eprintln!("DBG_QVSZP_ADJOINT_TERMS atom={atom} h0={h0_term:.16e}");
             }
 
@@ -8044,7 +8044,7 @@ fn add_gxtb_qvszp_basis_response_gradient_sigma(
         return Ok(());
     }
 
-    let collect_timing = std::env::var_os("TB_DEBUG_QVSZP_TIMING").is_some();
+    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_QVSZP_TIMING").is_some();
     let positions = model.positions_from_structure(mol)?;
     let mut eeqbc_cache = model.eeqbc2025().new_cache();
     let cn_started = collect_timing.then(Instant::now);
@@ -8246,7 +8246,7 @@ fn gxtb_qvszp_transformed_adjoint_vectors(
         cn_adjoint[atom] = qeff_adjoint[atom] * normal_deriv.coordination_number
             + h0_qeff_adjoint[atom] * h0_deriv.coordination_number;
     }
-    if std::env::var_os("TB_DEBUG_QVSZP_ADJOINT").is_some() {
+    if diagnostic_env_var_os!("TB_DEBUG_QVSZP_ADJOINT").is_some() {
         eprintln!(
             "DBG_QVSZP_TRANSFORM_INPUT cn={qvszp_cn:?} eeqbc={eeqbc_charges:?} normal={qeff_adjoint:?} h0={h0_qeff_adjoint:?}"
         );
@@ -8351,15 +8351,15 @@ fn apply_cn_chain_rule(
 }
 
 fn final_derivative_debug_enabled() -> bool {
-    std::env::var("TB_DEBUG_FINAL_DERIVS").is_ok()
+    diagnostic_env_var!("TB_DEBUG_FINAL_DERIVS").is_ok()
 }
 
 fn final_derivative_full_debug_enabled() -> bool {
-    std::env::var("TB_DEBUG_FINAL_DERIVS_FULL").is_ok()
+    diagnostic_env_var!("TB_DEBUG_FINAL_DERIVS_FULL").is_ok()
 }
 
 fn h0_density_debug_enabled() -> bool {
-    std::env::var("TB_DEBUG_H0_DENSITY").is_ok()
+    diagnostic_env_var!("TB_DEBUG_H0_DENSITY").is_ok()
 }
 
 fn fro_norm(matrix: &Array2<Real>) -> Real {
@@ -9889,7 +9889,7 @@ mod runtime_guard_tests {
         for atom in 0..structure.natoms {
             let qeff_error = (qeff_adj[atom] - qeff_fd[atom]).abs();
             let h0_qeff_error = (h0_qeff_adj[atom] - h0_qeff_fd[atom]).abs();
-            if std::env::var_os("TB_DEBUG_QVSZP_ADJOINT").is_some() {
+            if diagnostic_env_var_os!("TB_DEBUG_QVSZP_ADJOINT").is_some() {
                 eprintln!(
                     "DBG_QVSZP_ADJOINT atom={atom} qeff_adj={:.16e} qeff_fd={:.16e} h0_adj={:.16e} h0_fd={:.16e} h0_err={:.16e}",
                     qeff_adj[atom],

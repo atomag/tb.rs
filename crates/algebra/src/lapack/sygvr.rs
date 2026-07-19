@@ -351,7 +351,7 @@ impl SygvrSolver {
                 .slice_mut(s![.., ..m])
                 .assign(&eigenvectors.slice(s![.., ..m]));
         }
-        if std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok() {
+        if diagnostic_env_var!("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvr phase=handoff mode=solve_into n={} ms={:.3}",
                 n,
@@ -430,7 +430,7 @@ impl SygvrSolver {
                 .slice_mut(s![.., ..m])
                 .assign(&eigenvectors.slice(s![.., ..m]));
         }
-        if std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok() {
+        if diagnostic_env_var!("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvr phase=handoff mode=solve_values n={} ms={:.3}",
                 n,
@@ -448,12 +448,12 @@ impl SygvrSolver {
         dsyevr_scratch: &mut DsyevrScratch,
         range: EigenRange,
     ) -> Result<SolveResult> {
-        let debug_timing = std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok();
+        let debug_timing = diagnostic_env_var!("TB_DEBUG_EIGEN_TIMING").is_ok();
         let reduce_started = Timer::start();
         reduce_generalized_to_standard_in_place(hamiltonian, bmat)?;
         let reduce_ms = reduce_started.elapsed_ms();
 
-        let projector_debug = std::env::var("TB_DEBUG_PROJECTOR").is_ok();
+        let projector_debug = diagnostic_env_var!("TB_DEBUG_PROJECTOR").is_ok();
         let solve_started = Timer::start();
         let reduced_matrix = if projector_debug {
             Some(hamiltonian.clone())

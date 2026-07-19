@@ -1139,7 +1139,7 @@ impl D4Dispersion {
         }
         let energy = energies.sum();
 
-        if std::env::var_os("TB_DEBUG_D4_NONSC").is_some() {
+        if diagnostic_env_var_os!("TB_DEBUG_D4_NONSC").is_some() {
             let cn_norm = d4_cache.cn.iter().map(|v| v * v).sum::<Real>().sqrt();
             let c6_norm = c6.iter().map(|v| v * v).sum::<Real>().sqrt();
             let c6_max = c6.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
@@ -1546,7 +1546,7 @@ impl D4Dispersion {
         structure: &Structure,
         cache: &mut ContainerCache,
     ) -> Result<()> {
-        let collect_timing = std::env::var_os("TB_DEBUG_D4_UPDATE_TIMING").is_some();
+        let collect_timing = diagnostic_env_var_os!("TB_DEBUG_D4_UPDATE_TIMING").is_some();
         let total_started = collect_timing.then(std::time::Instant::now);
         let stage_started = collect_timing.then(std::time::Instant::now);
         let nat = structure.natoms;
@@ -1671,7 +1671,7 @@ impl D4Dispersion {
                     }
                 }
             }
-            if std::env::var_os("TB_DEBUG_D4_ACTIVE_PAIRS").is_some() {
+            if diagnostic_env_var_os!("TB_DEBUG_D4_ACTIVE_PAIRS").is_some() {
                 let active = active_dispersion_partners
                     .iter()
                     .map(Vec::len)
@@ -3039,7 +3039,7 @@ fn array4_value(values: &Array4<Real>, i: usize, j: usize, k: usize, l: usize) -
 }
 
 fn debug_print_d4_cache_if_requested(cache: &DispersionCache) {
-    if std::env::var_os("TB_DEBUG_D4_CACHE").is_none() {
+    if diagnostic_env_var_os!("TB_DEBUG_D4_CACHE").is_none() {
         return;
     }
     if let Some(dispmat) = cache.dispmat.as_ref() {
@@ -3079,7 +3079,7 @@ fn debug_print_d4_potential_if_requested(
     vvec: &Array2<Real>,
     potential: &Array1<Real>,
 ) {
-    if std::env::var_os("TB_DEBUG_D4_POT").is_none() {
+    if diagnostic_env_var_os!("TB_DEBUG_D4_POT").is_none() {
         return;
     }
     eprintln!(
@@ -3112,7 +3112,7 @@ fn debug_print_d4_deriv_if_requested(
     pair_sigma: &Array2<Real>,
     chain_sigma: &Array2<Real>,
 ) {
-    if std::env::var_os("TB_DEBUG_D4_DERIV").is_none() {
+    if diagnostic_env_var_os!("TB_DEBUG_D4_DERIV").is_none() {
         return;
     }
     eprintln!(
@@ -3145,7 +3145,7 @@ fn debug_print_d4_gradient_if_requested(
     sigma: &Array2<Real>,
     dedcn: Option<&Array1<Real>>,
 ) {
-    if std::env::var_os("TB_DEBUG_D4_GRAD").is_none() {
+    if diagnostic_env_var_os!("TB_DEBUG_D4_GRAD").is_none() {
         return;
     }
 
@@ -3171,15 +3171,15 @@ fn debug_print_d4_gradient_if_requested(
 }
 
 fn d4_pair_split_debug_enabled() -> bool {
-    std::env::var_os("TB_DEBUG_D4_PAIR_SPLIT").is_some()
+    diagnostic_env_var_os!("TB_DEBUG_D4_PAIR_SPLIT").is_some()
 }
 
 fn d4_gradient_debug_enabled() -> bool {
-    std::env::var_os("TB_DEBUG_D4_GRAD").is_some()
+    diagnostic_env_var_os!("TB_DEBUG_D4_GRAD").is_some()
 }
 
 fn d4_deriv_debug_enabled() -> bool {
-    std::env::var_os("TB_DEBUG_D4_DERIV").is_some()
+    diagnostic_env_var_os!("TB_DEBUG_D4_DERIV").is_some()
 }
 
 fn wavefunction_charge_slice<'a>(wavefunction: &'a Wavefunction, nat: usize) -> Cow<'a, [Real]> {
@@ -3913,7 +3913,7 @@ impl D4Dispersion {
             }
         }
 
-        if ncoup == 1 && std::env::var_os("TB_DEBUG_D4_POT").is_some() {
+        if ncoup == 1 && diagnostic_env_var_os!("TB_DEBUG_D4_POT").is_some() {
             let gwvec = d4_cache
                 .gwvec
                 .as_ref()

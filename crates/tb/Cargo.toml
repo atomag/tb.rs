@@ -20,7 +20,7 @@ libm = "0.2"
 
 [features]
 default = ["runtime-diagnostics"]
-runtime-diagnostics = []
+runtime-diagnostics = ["algebra/runtime-diagnostics"]
 api = ["param-io"]
 fixture-json = ["fixtures", "serde", "serde_json"]
 fixtures = []

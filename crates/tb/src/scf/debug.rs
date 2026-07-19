@@ -5,10 +5,6 @@ use ndarray::{Array1, Array2};
 
 pub(crate) type ReducedDebugSolution = (Array2<f64>, Array1<f64>, Array2<f64>);
 
-fn debug_env_enabled(name: &str) -> bool {
-    std::env::var_os(name).is_some()
-}
-
 fn format_array1_csv(values: &Array1<f64>) -> String {
     let mut out = String::new();
     for (idx, value) in values.iter().enumerate() {
@@ -36,7 +32,7 @@ fn format_array2_csv(values: &Array2<f64>) -> String {
 }
 
 pub(crate) fn debug_print_wavefunction_arrays_if_requested(iter: usize, wfn: &Wavefunction) {
-    if !debug_env_enabled("TB_DEBUG_WFN_ARRAYS") {
+    if diagnostic_env_var_os!("TB_DEBUG_WFN_ARRAYS").is_none() {
         return;
     }
 
@@ -76,7 +72,7 @@ pub(crate) fn debug_print_wavefunction_arrays_if_requested(iter: usize, wfn: &Wa
 }
 
 pub(crate) fn debug_print_coeff_array_if_requested(iter: usize, spin: usize, coeff: &Array2<f64>) {
-    if !debug_env_enabled("TB_DEBUG_COEFF_ARRAYS") {
+    if diagnostic_env_var_os!("TB_DEBUG_COEFF_ARRAYS").is_none() {
         return;
     }
 
@@ -95,7 +91,7 @@ pub(crate) fn debug_print_projectors_if_requested(
     wfn: &Wavefunction,
     reduced_debug_solutions: &[Option<ReducedDebugSolution>],
 ) {
-    if std::env::var("TB_DEBUG_PROJECTOR").is_err() {
+    if diagnostic_env_var!("TB_DEBUG_PROJECTOR").is_err() {
         return;
     }
 
@@ -173,7 +169,7 @@ pub(crate) fn debug_print_projectors_if_requested(
 }
 
 pub(crate) fn debug_print_fock_if_requested(iter: usize, fock: &Array2<f64>) {
-    if std::env::var("TB_DEBUG_FOCK").is_err() {
+    if diagnostic_env_var!("TB_DEBUG_FOCK").is_err() {
         return;
     }
 
@@ -189,7 +185,7 @@ pub(crate) fn debug_print_fock_if_requested(iter: usize, fock: &Array2<f64>) {
 }
 
 pub(crate) fn debug_print_fock_array_if_requested(iter: usize, spin: usize, fock: &Array2<f64>) {
-    if !debug_env_enabled("TB_DEBUG_FOCK_ARRAYS") {
+    if diagnostic_env_var_os!("TB_DEBUG_FOCK_ARRAYS").is_none() {
         return;
     }
 
@@ -204,7 +200,7 @@ pub(crate) fn debug_print_fock_array_if_requested(iter: usize, spin: usize, fock
 }
 
 pub(crate) fn debug_print_potential_if_requested(iter: usize, potential: &ScfPotentialScratch) {
-    if std::env::var("TB_DEBUG_POT").is_err() {
+    if diagnostic_env_var!("TB_DEBUG_POT").is_err() {
         return;
     }
 
@@ -272,9 +268,9 @@ pub(crate) fn debug_print_atomic_multipoles_if_requested(
     iter: Option<usize>,
     phase: &str,
 ) {
-    let debug_full = std::env::var("TB_DEBUG_MULTIPOLE").is_ok();
-    let debug_iter = std::env::var("TB_DEBUG_MULTIPOLE_ITER").is_ok();
-    let debug_state_full = std::env::var("TB_DEBUG_SCF_STATE_FULL").is_ok();
+    let debug_full = diagnostic_env_var!("TB_DEBUG_MULTIPOLE").is_ok();
+    let debug_iter = diagnostic_env_var!("TB_DEBUG_MULTIPOLE_ITER").is_ok();
+    let debug_state_full = diagnostic_env_var!("TB_DEBUG_SCF_STATE_FULL").is_ok();
     if !debug_full && !debug_iter {
         return;
     }

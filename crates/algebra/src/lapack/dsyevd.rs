@@ -227,7 +227,7 @@ pub(crate) fn dsyevd_with_scratch_vector_limit_dynamic(
 
     scratch.e.resize(n.saturating_sub(1), ZERO);
     scratch.tau.resize(n.saturating_sub(1), ZERO);
-    let debug_timing = std::env::var_os("TB_DEBUG_DSYEVD_TIMING").is_some();
+    let debug_timing = diagnostic_env_var_os!("TB_DEBUG_DSYEVD_TIMING").is_some();
     let dsytrd_started = debug_timing.then(Instant::now);
     dsytrd_with_scratch(
         uplo,

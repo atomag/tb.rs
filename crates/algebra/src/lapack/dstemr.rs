@@ -611,7 +611,7 @@ fn stemr_index_range(
 ) -> Result<DstemrResult> {
     let n = d.len();
     let wantz = lsame(jobz, 'V');
-    let debug_timing = std::env::var_os("TB_DEBUG_DSTEMR_TIMING").is_some();
+    let debug_timing = diagnostic_env_var_os!("TB_DEBUG_DSTEMR_TIMING").is_some();
     let range_started = if debug_timing {
         Some(std::time::Instant::now())
     } else {
@@ -769,7 +769,7 @@ fn stemr_value_range(
 ) -> Result<DstemrResult> {
     let n = d.len();
     let wantz = lsame(jobz, 'V');
-    let debug_timing = std::env::var_os("TB_DEBUG_DSTEMR_TIMING").is_some();
+    let debug_timing = diagnostic_env_var_os!("TB_DEBUG_DSTEMR_TIMING").is_some();
     let range_started = if debug_timing {
         Some(std::time::Instant::now())
     } else {
@@ -1783,7 +1783,7 @@ fn write_dlarrv_style_vector(
                 vector_work,
                 dlar1v_work,
             ) {
-                if std::env::var_os("TB_DEBUG_MRRR").is_some() {
+                if diagnostic_env_var_os!("TB_DEBUG_MRRR").is_some() {
                     eprintln!(
                         "DBG_MRRR root_vector_fallback block={} local_index={} lambda={:.16e} sigma={:.16e} err={}",
                         entry.block_id,
@@ -2532,7 +2532,7 @@ fn normalize(vector: &mut [Real], context: NormalizeContext) -> Result<()> {
         .sum::<Real>()
         .sqrt();
     if norm == ZERO || !norm.is_finite() {
-        if std::env::var("TB_DEBUG_MRRR").is_ok() {
+        if diagnostic_env_var!("TB_DEBUG_MRRR").is_ok() {
             eprintln!(
                 "DBG_MRRR normalize_failed block_start={} block_n={} local_j={} output_col={} lambda={:.16e} norm={:.16e} finite={} max_abs={:.16e}",
                 context.block_start,

@@ -254,7 +254,7 @@ pub fn compute_dipole(
         }
     }
 
-    if std::env::var("TB_DEBUG_MPINTEGRALS").is_ok() {
+    if diagnostic_env_var!("TB_DEBUG_MPINTEGRALS").is_ok() {
         let norm = dipole
             .iter()
             .flat_map(|m| m.iter())

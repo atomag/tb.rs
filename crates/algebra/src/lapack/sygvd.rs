@@ -631,7 +631,7 @@ impl SygvdSolver {
         eigenvectors_out
             .slice_mut(s![.., ..m])
             .assign(&hamiltonian.slice(s![.., ..m]));
-        if std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok() {
+        if diagnostic_env_var!("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_into n={} ms={:.3}",
                 n,
@@ -706,7 +706,7 @@ impl SygvdSolver {
         }
 
         copy_eigenvalues_out(eigenvalues_work, n, eigenvalues_out);
-        if std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok() {
+        if diagnostic_env_var!("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_values n={} vectors={} ms={:.3}",
                 n,
@@ -778,7 +778,7 @@ impl SygvdSolver {
         }
 
         copy_eigenvalues_out(eigenvalues_work, n, eigenvalues_out);
-        if std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok() {
+        if diagnostic_env_var!("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_standard_values n={} vectors={} ms={:.3}",
                 n,
@@ -823,7 +823,7 @@ impl SygvdSolver {
         vector_limit: Option<usize>,
         vector_selector: Option<&mut dyn FnMut(&[Real], usize) -> usize>,
     ) -> Result<SolveResult> {
-        let debug_timing = std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok();
+        let debug_timing = diagnostic_env_var!("TB_DEBUG_EIGEN_TIMING").is_ok();
         let reduce_started = Timer::start();
         reduce_generalized_to_standard_in_place_with_scratch(hamiltonian, bmat, dsygst_scratch)?;
         let reduce_ms = reduce_started.elapsed_ms();
@@ -875,7 +875,7 @@ impl SygvdSolver {
         vector_limit: Option<usize>,
         vector_selector: Option<&mut dyn FnMut(&[Real], usize) -> usize>,
     ) -> Result<SolveResult> {
-        let debug_timing = std::env::var("TB_DEBUG_EIGEN_TIMING").is_ok();
+        let debug_timing = diagnostic_env_var!("TB_DEBUG_EIGEN_TIMING").is_ok();
         let solve_started = Timer::start();
         #[cfg(test)]
         record_sygvd_standard_stage(SygvdStandardStage::Dsyevd);

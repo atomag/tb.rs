@@ -1,9 +1,50 @@
 //! tb - Light-weight tight-binding framework
+#![cfg_attr(not(feature = "runtime-diagnostics"), allow(unused))]
 //!
 //! Reference: tblite library (Fortran)
 //!
 //! This crate implements the extended tight-binding Hamiltonians
 //! for GFN1-xTB, GFN2-xTB, and IPEA1-xTB methods.
+
+// Keep the native diagnostic surface available by default, but let minimal
+// downstream builds erase every stderr formatting path at macro expansion
+// time. This deliberately shadows the standard prelude macros for descendant
+// modules only when `runtime-diagnostics` is disabled.
+#[cfg(not(feature = "runtime-diagnostics"))]
+macro_rules! eprintln {
+    ($($arg:tt)*) => {};
+}
+
+#[cfg(not(feature = "runtime-diagnostics"))]
+macro_rules! println {
+    ($($arg:tt)*) => {};
+}
+
+macro_rules! diagnostic_env_var {
+    ($name:expr) => {{
+        #[cfg(feature = "runtime-diagnostics")]
+        {
+            std::env::var($name)
+        }
+        #[cfg(not(feature = "runtime-diagnostics"))]
+        {
+            Err::<String, std::env::VarError>(std::env::VarError::NotPresent)
+        }
+    }};
+}
+
+macro_rules! diagnostic_env_var_os {
+    ($name:expr) => {{
+        #[cfg(feature = "runtime-diagnostics")]
+        {
+            std::env::var_os($name)
+        }
+        #[cfg(not(feature = "runtime-diagnostics"))]
+        {
+            None::<std::ffi::OsString>
+        }
+    }};
+}
 
 // Core modules
 pub mod calculator;

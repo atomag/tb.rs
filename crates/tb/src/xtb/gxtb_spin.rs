@@ -19,6 +19,7 @@ use mctc::io::Structure;
 use ndarray::Array2;
 
 /// Environment flag used by the parity probe to emit g-xTB spin scalar/potential traces.
+#[cfg(feature = "runtime-diagnostics")]
 pub const GXTB_SPIN_TRACE_ENV: &str = "TB_DEBUG_GXTB_SPIN";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,7 +125,7 @@ impl GxtbSpinPolarization {
     /// Evaluate SI Eq. 120 from the wavefunction magnetization channel.
     pub fn energy(&self, wfn: &Wavefunction) -> Result<Real> {
         if wfn.nspin < 2 || wfn.qsh.len() < 2 {
-            if std::env::var_os(GXTB_SPIN_TRACE_ENV).is_some() {
+            if diagnostic_env_var_os!(GXTB_SPIN_TRACE_ENV).is_some() {
                 eprintln!("DBG_GXTB_SPIN energy=0.0000000000000000e0 magnetization_norm=0.0000000000000000e0 magnetization_max_abs=0.0000000000000000e0");
             }
             return Ok(0.0);
@@ -135,7 +136,7 @@ impl GxtbSpinPolarization {
             )
         })?;
         let energy = self.energy_from_shell_magnetizations(magnetizations)?;
-        if std::env::var_os(GXTB_SPIN_TRACE_ENV).is_some() {
+        if diagnostic_env_var_os!(GXTB_SPIN_TRACE_ENV).is_some() {
             let norm = magnetizations
                 .iter()
                 .map(|value| value * value)
@@ -191,7 +192,7 @@ impl GxtbSpinPolarization {
                         .to_string(),
                 )
             })?)?;
-        if std::env::var_os(GXTB_SPIN_TRACE_ENV).is_some() {
+        if diagnostic_env_var_os!(GXTB_SPIN_TRACE_ENV).is_some() {
             let norm = shifts
                 .iter()
                 .map(|value| value * value)

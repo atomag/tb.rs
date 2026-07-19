@@ -110,7 +110,7 @@ impl ScfBlockEigensolver {
             density_clean: Vec::new(),
             xmat_clean: Vec::new(),
             validate_fock_blocks: cfg!(debug_assertions)
-                || std::env::var_os("TB_DEBUG_BLOCK_SCF_VALIDATE").is_some(),
+                || diagnostic_env_var_os!("TB_DEBUG_BLOCK_SCF_VALIDATE").is_some(),
         }))
     }
 

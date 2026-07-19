@@ -860,7 +860,7 @@ impl GxtbMfxOfxDenseFock {
                     .to_string(),
             )
         })?;
-        let collect_timing = std::env::var_os("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
+        let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
         let total_started = collect_timing.then(std::time::Instant::now);
         let stage_started = collect_timing.then(std::time::Instant::now);
         kfock.refresh_live_shell_charge_source_from_input(input, true)?;
@@ -975,7 +975,7 @@ impl GxtbMfxOfxDenseFock {
                     .to_string(),
             )
         })?;
-        let collect_timing = std::env::var_os("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
+        let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
         let total_started = collect_timing.then(std::time::Instant::now);
         kfock.refresh_live_shell_charge_source_from_input(input, true)?;
         kfock.validate_input(input, None)?;
@@ -3243,7 +3243,7 @@ fn recovered_kfock_explicit_adjoint_gradient_sigma_for_prepared_input(
     scale: Real,
     prepared_replays: &[GxtbKfockDenseReplayForDensity],
 ) -> Result<(Array2<Real>, Array2<Real>)> {
-    let collect_timing = std::env::var_os("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
+    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
     let explicit_started = collect_timing.then(std::time::Instant::now);
     if scale == 0.0 {
         return Ok((
@@ -3277,7 +3277,7 @@ fn recovered_kfock_explicit_adjoint_gradient_sigma_for_compact_input(
     scale: Real,
     prepared_replays: &[GxtbKfockCompactGradientReplay],
 ) -> Result<(Array2<Real>, Array2<Real>)> {
-    let collect_timing = std::env::var_os("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
+    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
     let explicit_started = collect_timing.then(std::time::Instant::now);
     if scale == 0.0 {
         return Ok((
@@ -4064,7 +4064,7 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
                 )));
             }
             let spin_scale = gxtb_get_kfock_spin_scale(input.nspin)?;
-            let collect_timing = std::env::var_os("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
+            let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
             let total_started = std::time::Instant::now();
             let scalar_started = std::time::Instant::now();
             let mut scalar_response = Array1::<Real>::zeros(input.basis.nsh);
@@ -4146,7 +4146,7 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
                     total_started.elapsed().as_secs_f64() * 1.0e3,
                 );
             }
-            if std::env::var_os(GXTB_EXCHANGE_TRACE_ENV).is_some() {
+            if diagnostic_env_var_os!(GXTB_EXCHANGE_TRACE_ENV).is_some() {
                 eprintln!(
                     "DBG_GXTB_EXCHANGE_SOURCES vsh_exchange={:?}",
                     scalar_response
@@ -4164,7 +4164,7 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
             input.nspin,
             input.charge_shell_charges,
         )?;
-        if std::env::var_os(GXTB_EXCHANGE_TRACE_ENV).is_some() {
+        if diagnostic_env_var_os!(GXTB_EXCHANGE_TRACE_ENV).is_some() {
             eprintln!(
                 "DBG_GXTB_EXCHANGE_SOURCES vsh_exchange={:?}",
                 sources.vsh_exchange
@@ -4254,7 +4254,7 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
             self.term_weights.mfx * e_mfx + self.term_weights.ofx * e_ofx;
         let total = total_without_recovered_kfock
             + self.term_weights.recovered_kfock_hadamard * e_recovered;
-        if std::env::var_os(GXTB_EXCHANGE_TRACE_ENV).is_some() {
+        if diagnostic_env_var_os!(GXTB_EXCHANGE_TRACE_ENV).is_some() {
             eprintln!(
                 "DBG_GXTB_EXCHANGE e_mfx={:.16e} e_ofx={:.16e} e_recovered_kfock_hadamard={:.16e} total={:.16e} total_without_recovered_kfock={:.16e} weight_mfx={:.16e} weight_ofx={:.16e} weight_recovered={:.16e}",
                 e_mfx,

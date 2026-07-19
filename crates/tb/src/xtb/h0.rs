@@ -729,7 +729,7 @@ impl HamiltonianIntegrals {
     }
 
     pub(crate) fn debug_sparse_summary_if_requested(&self, label: &str) {
-        if std::env::var_os("TB_DEBUG_SPARSE_INTS").is_none() {
+        if diagnostic_env_var_os!("TB_DEBUG_SPARSE_INTS").is_none() {
             return;
         }
 
@@ -5725,7 +5725,7 @@ struct H0ForwardTimingSummary {
 
 impl H0ForwardTimingSummary {
     fn from_env() -> Option<Self> {
-        std::env::var_os("TB_DEBUG_H0_FORWARD_TIMING").map(|_| Self::default())
+        diagnostic_env_var_os!("TB_DEBUG_H0_FORWARD_TIMING").map(|_| Self::default())
     }
 
     fn emit(&self) {
@@ -5869,7 +5869,7 @@ fn build_h0_derivative_atom_potentials(
 
 impl H0GradientTimingSummary {
     fn from_env() -> Option<Self> {
-        std::env::var_os("TB_DEBUG_H0_TIMING").map(|_| Self::default())
+        diagnostic_env_var_os!("TB_DEBUG_H0_TIMING").map(|_| Self::default())
     }
 
     fn emit(&self) {
@@ -8355,7 +8355,7 @@ fn gxtb_h0_qvszp_normal_adjoint_with_spin<S: H0SpinContraction>(
 ) -> Result<Array1<Real>> {
     let nat = structure.natoms;
     let mut adjoint = Array1::<Real>::zeros(nat);
-    let debug_channels = std::env::var_os("TB_DEBUG_QVSZP_ADJOINT").is_some();
+    let debug_channels = diagnostic_env_var_os!("TB_DEBUG_QVSZP_ADJOINT").is_some();
     let mut offsite_scalar = debug_channels.then(|| Array1::<Real>::zeros(nat));
     let mut offsite_pulay = debug_channels.then(|| Array1::<Real>::zeros(nat));
     let mut offsite_dipole = debug_channels.then(|| Array1::<Real>::zeros(nat));

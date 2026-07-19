@@ -311,7 +311,7 @@ pub(crate) fn update_scc_potential_for_fock(
     icache: Option<&mut ContainerCache>,
     scratch: &mut ScfScratch,
 ) -> Result<()> {
-    let collect_timing = std::env::var_os("TB_DEBUG_SCC_POTENTIAL_TIMING").is_some();
+    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_SCC_POTENTIAL_TIMING").is_some();
     let total_started = collect_timing.then(std::time::Instant::now);
     let stage_started = collect_timing.then(std::time::Instant::now);
     scratch.ensure_scc_potential(structure, basis, wfn.nspin.max(1));

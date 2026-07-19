@@ -1097,7 +1097,7 @@ impl GxtbKfockDenseFock {
         nspin: usize,
         exact_blocks: Option<&GxtbExactAoBlocks>,
     ) -> Result<(Array2<Real>, Array1<Real>)> {
-        let collect_timing = std::env::var_os("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
+        let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
         let total_started = std::time::Instant::now();
         if structure.periodic != PeriodicBoundary::None
             || self.live_cache_fields.is_none()

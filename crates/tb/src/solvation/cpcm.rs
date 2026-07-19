@@ -555,8 +555,8 @@ impl CpcmModel {
     }
 
     fn debug_cache(&self, label: &str, charges: &Array1<Real>, cache: &CpcmRuntimeCache) {
-        let debug_summary = std::env::var("TB_DEBUG_CPCM").is_ok();
-        let debug_full = std::env::var("TB_DEBUG_CPCM_FULL").is_ok();
+        let debug_summary = diagnostic_env_var!("TB_DEBUG_CPCM").is_ok();
+        let debug_full = diagnostic_env_var!("TB_DEBUG_CPCM_FULL").is_ok();
         if !debug_summary && !debug_full {
             return;
         }
