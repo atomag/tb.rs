@@ -129,6 +129,12 @@ fn validate_response_request(
 ) -> Result<()> {
     match request.method {
         TransitionResponseMethod::StdaXtbSos | TransitionResponseMethod::StdaXtbLinearResponse => {}
+        TransitionResponseMethod::StdaGxtbSos
+        | TransitionResponseMethod::StdaGxtbLinearResponse => {
+            return Err(Error::UnsupportedProperty(
+                "standalone sTDA-xTB response cannot consume a g-xTB request".to_string(),
+            ));
+        }
     }
     if request.nstates == 0 {
         return Err(Error::InvalidInput(
@@ -168,6 +174,13 @@ fn validate_response_request_with_parameters(
 ) -> Result<()> {
     match request.method {
         TransitionResponseMethod::StdaXtbSos | TransitionResponseMethod::StdaXtbLinearResponse => {}
+        TransitionResponseMethod::StdaGxtbSos
+        | TransitionResponseMethod::StdaGxtbLinearResponse => {
+            return Err(Error::UnsupportedProperty(
+                "parameterized standalone sTDA-xTB response cannot consume a g-xTB request"
+                    .to_string(),
+            ));
+        }
     }
     if request.nstates == 0 {
         return Err(Error::InvalidInput(
