@@ -1,0 +1,1113 @@
+{
+  "protocol": {
+    "requested_states": 40,
+    "matching_window_nm": [
+      190.0,
+      780.0
+    ],
+    "bright_threshold": 0.001,
+    "gaussian_width_ev": 0.2,
+    "width_sensitivity_ev": [
+      0.1,
+      0.2,
+      0.3
+    ],
+    "color_window_nm": [
+      380,
+      780
+    ],
+    "spectrum_normalization": "negative measured baseline clipped to zero, then unit peak absorbance; T=10^(-A)",
+    "unmeasured_experimental_baseline": "zero absorption outside recorded spectrum support"
+  },
+  "counts": {
+    "attempted": 20,
+    "succeeded": 20,
+    "failed": 0,
+    "full_spectrum_attempted": 8,
+    "full_spectrum_succeeded": 8
+  },
+  "assigned_band_metrics": {
+    "mean_signed_error_nm": -29.75879913922473,
+    "mae_nm": 34.061478812373714,
+    "median_absolute_error_nm": 21.024815784406258,
+    "rmse_nm": 50.15485058532745
+  },
+  "dominant_stress_metrics": {
+    "mean_signed_error_nm": -92.1059820002997,
+    "mae_nm": 93.13310185924334,
+    "median_absolute_error_nm": 55.400670315234976,
+    "rmse_nm": 127.67132737711805
+  },
+  "spectrum_metrics": {
+    "mean_shape_cosine": 0.5360512466635105,
+    "mean_delta_e00": 14.596192783237944,
+    "median_delta_e00": 7.111736301250611,
+    "chromatic_diagnostic_threshold_delta_e00_from_white": 2.0,
+    "chromatic_case_count": 5,
+    "chromatic_mean_delta_e00": 23.095061602541058,
+    "chromatic_median_delta_e00": 20.437652735267285
+  },
+  "white_xyz": [
+    0.9504226740613592,
+    1.0,
+    1.088610368912593
+  ],
+  "cases": [
+    {
+      "id": "A13",
+      "name": "Benzaldehyde",
+      "cas": "100-52-7",
+      "solvent": "cyclohexane",
+      "experimental_peak_nm": 242.0,
+      "status": "ok",
+      "elapsed_seconds": 0.03573812497779727,
+      "root_count": 40,
+      "assigned_state": 2,
+      "assigned_oscillator_strength": 0.029801525,
+      "assigned_peak_nm": 256.50575992497136,
+      "assigned_error_nm": 14.505759924971358,
+      "assigned_abs_error_nm": 14.505759924971358,
+      "dominant_state": 3,
+      "dominant_oscillator_strength": 0.4016940478,
+      "dominant_peak_nm": 224.93430470945646,
+      "dominant_error_nm": -17.065695290543545,
+      "dominant_abs_error_nm": 17.065695290543545,
+      "lowest_bright_state": 2,
+      "lowest_bright_nm": 256.50575992497136
+    },
+    {
+      "id": "A15",
+      "name": "Acetophenone",
+      "cas": "98-86-2",
+      "solvent": "ethanol",
+      "experimental_peak_nm": 241.0,
+      "status": "ok",
+      "elapsed_seconds": 0.06015520798973739,
+      "root_count": 40,
+      "assigned_state": 3,
+      "assigned_oscillator_strength": 0.3819876549,
+      "assigned_peak_nm": 228.56886855415965,
+      "assigned_error_nm": -12.43113144584035,
+      "assigned_abs_error_nm": 12.43113144584035,
+      "dominant_state": 3,
+      "dominant_oscillator_strength": 0.3819876549,
+      "dominant_peak_nm": 228.56886855415965,
+      "dominant_error_nm": -12.43113144584035,
+      "dominant_abs_error_nm": 12.43113144584035,
+      "lowest_bright_state": 2,
+      "lowest_bright_nm": 256.00628144897235
+    },
+    {
+      "id": "A21",
+      "name": "Nitrobenzene",
+      "cas": "98-95-3",
+      "solvent": "ethanol",
+      "experimental_peak_nm": 258.0,
+      "status": "ok",
+      "elapsed_seconds": 0.0446578330011107,
+      "root_count": 40,
+      "assigned_state": 4,
+      "assigned_oscillator_strength": 0.3402879427,
+      "assigned_peak_nm": 258.95104420959814,
+      "assigned_error_nm": 0.9510442095981375,
+      "assigned_abs_error_nm": 0.9510442095981375,
+      "dominant_state": 4,
+      "dominant_oscillator_strength": 0.3402879427,
+      "dominant_peak_nm": 258.95104420959814,
+      "dominant_error_nm": 0.9510442095981375,
+      "dominant_abs_error_nm": 0.9510442095981375,
+      "lowest_bright_state": 3,
+      "lowest_bright_nm": 273.42204407246794
+    },
+    {
+      "id": "A35",
+      "name": "trans-Chalcone",
+      "cas": "614-47-1",
+      "solvent": "cyclohexane",
+      "experimental_peak_nm": 302.0,
+      "status": "ok",
+      "elapsed_seconds": 0.6591530419536866,
+      "root_count": 40,
+      "assigned_state": 2,
+      "assigned_oscillator_strength": 0.9920941233,
+      "assigned_peak_nm": 269.4152446389915,
+      "assigned_error_nm": -32.58475536100849,
+      "assigned_abs_error_nm": 32.58475536100849,
+      "dominant_state": 2,
+      "dominant_oscillator_strength": 0.9920941233,
+      "dominant_peak_nm": 269.4152446389915,
+      "dominant_error_nm": -32.58475536100849,
+      "dominant_abs_error_nm": 32.58475536100849,
+      "lowest_bright_state": 2,
+      "lowest_bright_nm": 269.4152446389915
+    },
+    {
+      "id": "A36",
+      "name": "Benzophenone",
+      "cas": "119-61-9",
+      "solvent": "ethanol",
+      "experimental_peak_nm": 252.0,
+      "status": "ok",
+      "elapsed_seconds": 0.3327253750176169,
+      "root_count": 40,
+      "assigned_state": 5,
+      "assigned_oscillator_strength": 0.0206919817,
+      "assigned_peak_nm": 259.06291199765724,
+      "assigned_error_nm": 7.062911997657238,
+      "assigned_abs_error_nm": 7.062911997657238,
+      "dominant_state": 4,
+      "dominant_oscillator_strength": 0.3113612703,
+      "dominant_peak_nm": 261.32015437983813,
+      "dominant_error_nm": 9.32015437983813,
+      "dominant_abs_error_nm": 9.32015437983813,
+      "lowest_bright_state": 2,
+      "lowest_bright_nm": 312.1559101063206
+    },
+    {
+      "id": "C01",
+      "name": "Naphthalene",
+      "cas": "91-20-3",
+      "solvent": "cyclohexane",
+      "experimental_peak_nm": 275.0,
+      "status": "ok",
+      "elapsed_seconds": 0.08127095905365422,
+      "root_count": 40,
+      "assigned_state": 1,
+      "assigned_oscillator_strength": 0.0027117423,
+      "assigned_peak_nm": 271.82364478774315,
+      "assigned_error_nm": -3.1763552122568512,
+      "assigned_abs_error_nm": 3.1763552122568512,
+      "dominant_state": 2,
+      "dominant_oscillator_strength": 0.1449069455,
+      "dominant_peak_nm": 259.1755481013797,
+      "dominant_error_nm": -15.824451898620282,
+      "dominant_abs_error_nm": 15.824451898620282,
+      "lowest_bright_state": 1,
+      "lowest_bright_nm": 271.82364478774315
+    },
+    {
+      "id": "C02",
+      "name": "Anthracene",
+      "cas": "120-12-7",
+      "solvent": "cyclohexane",
+      "experimental_peak_nm": 356.25,
+      "status": "ok",
+      "elapsed_seconds": 0.3273516249610111,
+      "root_count": 40,
+      "assigned_state": 1,
+      "assigned_oscillator_strength": 0.1845977922,
+      "assigned_peak_nm": 339.8829196847732,
+      "assigned_error_nm": -16.367080315226815,
+      "assigned_abs_error_nm": 16.367080315226815,
+      "dominant_state": 9,
+      "dominant_oscillator_strength": 2.9850620395,
+      "dominant_peak_nm": 213.97380563072124,
+      "dominant_error_nm": -142.27619436927876,
+      "dominant_abs_error_nm": 142.27619436927876,
+      "lowest_bright_state": 1,
+      "lowest_bright_nm": 339.8829196847732,
+      "full_spectrum": {
+        "0.10": {
+          "shape_cosine": 0.9465489977798998,
+          "predicted_xyz": [
+            0.9504028902387782,
+            0.9999994352947637,
+            1.0885170654659033
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_xyz": [
+            0.9487837294413191,
+            0.9999048509920788,
+            1.08047355691922
+          ],
+          "experimental_srgb": [
+            255,
+            255,
+            254
+          ],
+          "experimental_delta_e00_from_white": 0.6307375299572816,
+          "delta_e00": 0.6231396472319152
+        },
+        "0.20": {
+          "shape_cosine": 0.9553974473693093,
+          "predicted_xyz": [
+            0.9502352308330128,
+            0.9999946885340414,
+            1.0877225966651365
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_xyz": [
+            0.9487837294413191,
+            0.9999048509920788,
+            1.08047355691922
+          ],
+          "experimental_srgb": [
+            255,
+            255,
+            254
+          ],
+          "experimental_delta_e00_from_white": 0.6307375299572816,
+          "delta_e00": 0.5586617241789885
+        },
+        "0.30": {
+          "shape_cosine": 0.8230311210546235,
+          "predicted_xyz": [
+            0.947992352418958,
+            0.999907460462931,
+            1.076865786018907
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            254
+          ],
+          "experimental_xyz": [
+            0.9487837294413191,
+            0.9999048509920788,
+            1.08047355691922
+          ],
+          "experimental_srgb": [
+            255,
+            255,
+            254
+          ],
+          "experimental_delta_e00_from_white": 0.6307375299572816,
+          "delta_e00": 0.29482818122607807
+        }
+      }
+    },
+    {
+      "id": "C03",
+      "name": "Tetracene",
+      "cas": "92-24-0",
+      "solvent": "benzene",
+      "experimental_peak_nm": 475.0,
+      "status": "ok",
+      "elapsed_seconds": 1.0914555410272442,
+      "root_count": 40,
+      "assigned_state": 1,
+      "assigned_oscillator_strength": 0.1966627759,
+      "assigned_peak_nm": 422.1238361366832,
+      "assigned_error_nm": -52.876163863316776,
+      "assigned_abs_error_nm": 52.876163863316776,
+      "dominant_state": 8,
+      "dominant_oscillator_strength": 3.9195759912,
+      "dominant_peak_nm": 237.01077901757688,
+      "dominant_error_nm": -237.98922098242312,
+      "dominant_abs_error_nm": 237.98922098242312,
+      "lowest_bright_state": 1,
+      "lowest_bright_nm": 422.1238361366832,
+      "full_spectrum": {
+        "0.10": {
+          "shape_cosine": 0.45687744254818247,
+          "predicted_xyz": [
+            0.8996770224204959,
+            0.9974596432282967,
+            0.8386922104412314
+          ],
+          "predicted_srgb": [
+            251,
+            255,
+            222
+          ],
+          "experimental_xyz": [
+            0.8272720356716105,
+            0.9451711961442293,
+            0.5053510396367972
+          ],
+          "experimental_srgb": [
+            252,
+            254,
+            167
+          ],
+          "experimental_delta_e00_from_white": 22.287923530976165,
+          "delta_e00": 10.987838430370418
+        },
+        "0.20": {
+          "shape_cosine": 0.6571420852924881,
+          "predicted_xyz": [
+            0.8444922706650128,
+            0.9863916582283786,
+            0.535507166674878
+          ],
+          "predicted_srgb": [
+            250,
+            255,
+            172
+          ],
+          "experimental_xyz": [
+            0.8272720356716105,
+            0.9451711961442293,
+            0.5053510396367972
+          ],
+          "experimental_srgb": [
+            252,
+            254,
+            167
+          ],
+          "experimental_delta_e00_from_white": 22.287923530976165,
+          "delta_e00": 2.481759790216942
+        },
+        "0.30": {
+          "shape_cosine": 0.7545177626189553,
+          "predicted_xyz": [
+            0.8110387386747052,
+            0.9430506866803477,
+            0.33652330021303717
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            126
+          ],
+          "experimental_xyz": [
+            0.8272720356716105,
+            0.9451711961442293,
+            0.5053510396367972
+          ],
+          "experimental_srgb": [
+            252,
+            254,
+            167
+          ],
+          "experimental_delta_e00_from_white": 22.287923530976165,
+          "delta_e00": 5.974308806687175
+        }
+      }
+    },
+    {
+      "id": "C04",
+      "name": "Pentacene",
+      "cas": "135-48-8",
+      "solvent": "dimethylformamide",
+      "experimental_peak_nm": 578.0,
+      "status": "ok",
+      "elapsed_seconds": 3.0749620419810526,
+      "root_count": 40,
+      "assigned_state": 1,
+      "assigned_oscillator_strength": 0.2018434322,
+      "assigned_peak_nm": 502.0778059655638,
+      "assigned_error_nm": -75.92219403443619,
+      "assigned_abs_error_nm": 75.92219403443619,
+      "dominant_state": 7,
+      "dominant_oscillator_strength": 4.756890736,
+      "dominant_peak_nm": 256.9222226782983,
+      "dominant_error_nm": -321.0777773217017,
+      "dominant_abs_error_nm": 321.0777773217017,
+      "lowest_bright_state": 1,
+      "lowest_bright_nm": 502.0778059655638,
+      "full_spectrum": {
+        "0.10": {
+          "shape_cosine": 0.29634758467452116,
+          "predicted_xyz": [
+            0.9241961965247848,
+            0.8097075924196055,
+            0.9421379585688355
+          ],
+          "predicted_srgb": [
+            255,
+            213,
+            241
+          ],
+          "experimental_xyz": [
+            0.5962055197752476,
+            0.5281666109711559,
+            0.38713401850494783
+          ],
+          "experimental_srgb": [
+            247,
+            175,
+            156
+          ],
+          "experimental_delta_e00_from_white": 25.10357130743279,
+          "delta_e00": 19.12163115536105
+        },
+        "0.20": {
+          "shape_cosine": 0.47749053523045004,
+          "predicted_xyz": [
+            0.7739974098252328,
+            0.5672833462625758,
+            0.6665484542222193
+          ],
+          "predicted_srgb": [
+            255,
+            158,
+            208
+          ],
+          "experimental_xyz": [
+            0.5962055197752476,
+            0.5281666109711559,
+            0.38713401850494783
+          ],
+          "experimental_srgb": [
+            247,
+            175,
+            156
+          ],
+          "experimental_delta_e00_from_white": 25.10357130743279,
+          "delta_e00": 20.437652735267285
+        },
+        "0.30": {
+          "shape_cosine": 0.6129963014673095,
+          "predicted_xyz": [
+            0.545557770053719,
+            0.3725631375224847,
+            0.42275695975491756
+          ],
+          "predicted_srgb": [
+            253,
+            120,
+            170
+          ],
+          "experimental_xyz": [
+            0.5962055197752476,
+            0.5281666109711559,
+            0.38713401850494783
+          ],
+          "experimental_srgb": [
+            247,
+            175,
+            156
+          ],
+          "experimental_delta_e00_from_white": 25.10357130743279,
+          "delta_e00": 21.510220546277914
+        }
+      }
+    },
+    {
+      "id": "C05",
+      "name": "Phenanthrene",
+      "cas": "85-01-8",
+      "solvent": "cyclohexane",
+      "experimental_peak_nm": 252.0,
+      "status": "ok",
+      "elapsed_seconds": 0.33850854099728167,
+      "root_count": 40,
+      "assigned_state": 2,
+      "assigned_oscillator_strength": 0.1903413258,
+      "assigned_peak_nm": 270.3470311457266,
+      "assigned_error_nm": 18.34703114572659,
+      "assigned_abs_error_nm": 18.34703114572659,
+      "dominant_state": 5,
+      "dominant_oscillator_strength": 1.5989133632,
+      "dominant_peak_nm": 217.7643621785114,
+      "dominant_error_nm": -34.23563782148861,
+      "dominant_abs_error_nm": 34.23563782148861,
+      "lowest_bright_state": 2,
+      "lowest_bright_nm": 270.3470311457266
+    },
+    {
+      "id": "C06",
+      "name": "Pyrene",
+      "cas": "129-00-0",
+      "solvent": "cyclohexane",
+      "experimental_peak_nm": 241.0,
+      "status": "ok",
+      "elapsed_seconds": 0.5863000000244938,
+      "root_count": 40,
+      "assigned_state": 5,
+      "assigned_oscillator_strength": 0.6435554186,
+      "assigned_peak_nm": 233.8354234210774,
+      "assigned_error_nm": -7.164576578922606,
+      "assigned_abs_error_nm": 7.164576578922606,
+      "dominant_state": 11,
+      "dominant_oscillator_strength": 1.1065613502,
+      "dominant_peak_nm": 203.33856461692162,
+      "dominant_error_nm": -37.661435383078384,
+      "dominant_abs_error_nm": 37.661435383078384,
+      "lowest_bright_state": 1,
+      "lowest_bright_nm": 318.0085856089547,
+      "full_spectrum": {
+        "0.10": {
+          "shape_cosine": 0.27442508324228065,
+          "predicted_xyz": [
+            0.9504101080750001,
+            0.9999996415188315,
+            1.0885511136836885
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_xyz": [
+            0.9497691869458343,
+            0.999981631210326,
+            1.085517077003702
+          ],
+          "experimental_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_delta_e00_from_white": 0.25055864395135763,
+          "delta_e00": 0.24572849481716896
+        },
+        "0.20": {
+          "shape_cosine": 0.48487729820219466,
+          "predicted_xyz": [
+            0.9503680566754411,
+            0.9999984456152565,
+            1.0883525113347192
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_xyz": [
+            0.9497691869458343,
+            0.999981631210326,
+            1.085517077003702
+          ],
+          "experimental_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_delta_e00_from_white": 0.25055864395135763,
+          "delta_e00": 0.22955650357509674
+        },
+        "0.30": {
+          "shape_cosine": 0.7045343814802736,
+          "predicted_xyz": [
+            0.9500366385818347,
+            0.9999885548067569,
+            1.086772750842594
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_xyz": [
+            0.9497691869458343,
+            0.999981631210326,
+            1.085517077003702
+          ],
+          "experimental_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_delta_e00_from_white": 0.25055864395135763,
+          "delta_e00": 0.10190291754679034
+        }
+      }
+    },
+    {
+      "id": "C08",
+      "name": "9,10-Diphenylanthracene",
+      "cas": "1499-10-1",
+      "solvent": "cyclohexane",
+      "experimental_peak_nm": 372.5,
+      "status": "ok",
+      "elapsed_seconds": 7.628072209015954,
+      "root_count": 40,
+      "assigned_state": 1,
+      "assigned_oscillator_strength": 0.3652488798,
+      "assigned_peak_nm": 358.779589296331,
+      "assigned_error_nm": -13.720410703669017,
+      "assigned_abs_error_nm": 13.720410703669017,
+      "dominant_state": 11,
+      "dominant_oscillator_strength": 1.8941463269,
+      "dominant_peak_nm": 221.2160897918684,
+      "dominant_error_nm": -151.2839102081316,
+      "dominant_abs_error_nm": 151.2839102081316,
+      "lowest_bright_state": 1,
+      "lowest_bright_nm": 358.779589296331,
+      "full_spectrum": {
+        "0.10": {
+          "shape_cosine": 0.38413443871027264,
+          "predicted_xyz": [
+            0.9503814839098282,
+            0.9999988253029554,
+            1.0884160166501284
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_xyz": [
+            0.9482698356511035,
+            0.999692734259708,
+            1.0777274152004361
+          ],
+          "experimental_srgb": [
+            255,
+            255,
+            254
+          ],
+          "experimental_delta_e00_from_white": 0.7979565061044793,
+          "delta_e00": 0.7821795397968515
+        },
+        "0.20": {
+          "shape_cosine": 0.7535296833603486,
+          "predicted_xyz": [
+            0.9496592625114093,
+            0.9999775329486507,
+            1.0849728679050061
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_xyz": [
+            0.9482698356511035,
+            0.999692734259708,
+            1.0777274152004361
+          ],
+          "experimental_srgb": [
+            255,
+            255,
+            254
+          ],
+          "experimental_delta_e00_from_white": 0.7979565061044793,
+          "delta_e00": 0.5060160254441928
+        },
+        "0.30": {
+          "shape_cosine": 0.8921572440218983,
+          "predicted_xyz": [
+            0.9419142716071394,
+            0.9995625635118,
+            1.046861829942311
+          ],
+          "predicted_srgb": [
+            254,
+            255,
+            250
+          ],
+          "experimental_xyz": [
+            0.9482698356511035,
+            0.999692734259708,
+            1.0777274152004361
+          ],
+          "experimental_srgb": [
+            255,
+            255,
+            254
+          ],
+          "experimental_delta_e00_from_white": 0.7979565061044793,
+          "delta_e00": 2.307875732698113
+        }
+      }
+    },
+    {
+      "id": "C10",
+      "name": "Rubrene",
+      "cas": "517-51-1",
+      "solvent": "benzene",
+      "experimental_peak_nm": 303.0,
+      "status": "ok",
+      "elapsed_seconds": 17.01593208295526,
+      "root_count": 40,
+      "assigned_state": 9,
+      "assigned_oscillator_strength": 0.0024472829,
+      "assigned_peak_nm": 279.2973995769141,
+      "assigned_error_nm": -23.702600423085926,
+      "assigned_abs_error_nm": 23.702600423085926,
+      "dominant_state": 20,
+      "dominant_oscillator_strength": 2.6663278882,
+      "dominant_peak_nm": 239.33156914832307,
+      "dominant_error_nm": -63.66843085167693,
+      "dominant_abs_error_nm": 63.66843085167693,
+      "lowest_bright_state": 1,
+      "lowest_bright_nm": 442.8817165169303,
+      "full_spectrum": {
+        "0.10": {
+          "shape_cosine": 0.23421320674871637,
+          "predicted_xyz": [
+            0.8486199031451965,
+            0.988192366911833,
+            0.5539685635329055
+          ],
+          "predicted_srgb": [
+            250,
+            255,
+            175
+          ],
+          "experimental_xyz": [
+            0.7828752318229835,
+            0.6118816116508629,
+            0.49744750643286895
+          ],
+          "experimental_srgb": [
+            255,
+            171,
+            178
+          ],
+          "experimental_delta_e00_from_white": 26.83367141044308,
+          "delta_e00": 47.82101248347377
+        },
+        "0.20": {
+          "shape_cosine": 0.3952537047978228,
+          "predicted_xyz": [
+            0.8068233591868943,
+            0.9531671190626978,
+            0.2913907573693021
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            111
+          ],
+          "experimental_xyz": [
+            0.7828752318229835,
+            0.6118816116508629,
+            0.49744750643286895
+          ],
+          "experimental_srgb": [
+            255,
+            171,
+            178
+          ],
+          "experimental_delta_e00_from_white": 26.83367141044308,
+          "delta_e00": 52.36154379854521
+        },
+        "0.30": {
+          "shape_cosine": 0.5515849733289321,
+          "predicted_xyz": [
+            0.7753061586036574,
+            0.8484734894672737,
+            0.19369252293624373
+          ],
+          "predicted_srgb": [
+            255,
+            237,
+            77
+          ],
+          "experimental_xyz": [
+            0.7828752318229835,
+            0.6118816116508629,
+            0.49744750643286895
+          ],
+          "experimental_srgb": [
+            255,
+            171,
+            178
+          ],
+          "experimental_delta_e00_from_white": 26.83367141044308,
+          "delta_e00": 47.57007846476902
+        }
+      }
+    },
+    {
+      "id": "D03",
+      "name": "trans-Stilbene",
+      "cas": "103-30-0",
+      "solvent": "hexane",
+      "experimental_peak_nm": 293.75,
+      "status": "ok",
+      "elapsed_seconds": 0.3806066249962896,
+      "root_count": 40,
+      "assigned_state": 1,
+      "assigned_oscillator_strength": 1.2777542135,
+      "assigned_peak_nm": 261.23990677221116,
+      "assigned_error_nm": -32.51009322778884,
+      "assigned_abs_error_nm": 32.51009322778884,
+      "dominant_state": 1,
+      "dominant_oscillator_strength": 1.2777542135,
+      "dominant_peak_nm": 261.23990677221116,
+      "dominant_error_nm": -32.51009322778884,
+      "dominant_abs_error_nm": 32.51009322778884,
+      "lowest_bright_state": 1,
+      "lowest_bright_nm": 261.23990677221116
+    },
+    {
+      "id": "D06",
+      "name": "1,6-Diphenylhexatriene",
+      "cas": "1720-32-7",
+      "solvent": "cyclohexane",
+      "experimental_peak_nm": 353.25,
+      "status": "ok",
+      "elapsed_seconds": 1.3743421250255778,
+      "root_count": 40,
+      "assigned_state": 1,
+      "assigned_oscillator_strength": 2.4664454499,
+      "assigned_peak_nm": 306.117090221207,
+      "assigned_error_nm": -47.13290977879302,
+      "assigned_abs_error_nm": 47.13290977879302,
+      "dominant_state": 1,
+      "dominant_oscillator_strength": 2.4664454499,
+      "dominant_peak_nm": 306.117090221207,
+      "dominant_error_nm": -47.13290977879302,
+      "dominant_abs_error_nm": 47.13290977879302,
+      "lowest_bright_state": 1,
+      "lowest_bright_nm": 306.117090221207
+    },
+    {
+      "id": "H01",
+      "name": "Coumarin",
+      "cas": "91-64-5",
+      "solvent": "ethanol",
+      "experimental_peak_nm": 275.0,
+      "status": "ok",
+      "elapsed_seconds": 0.09958779200678691,
+      "root_count": 40,
+      "assigned_state": 2,
+      "assigned_oscillator_strength": 0.1343452112,
+      "assigned_peak_nm": 277.1600494535365,
+      "assigned_error_nm": 2.1600494535364874,
+      "assigned_abs_error_nm": 2.1600494535364874,
+      "dominant_state": 6,
+      "dominant_oscillator_strength": 0.4593130164,
+      "dominant_peak_nm": 197.7783440508107,
+      "dominant_error_nm": -77.22165594918931,
+      "dominant_abs_error_nm": 77.22165594918931,
+      "lowest_bright_state": 1,
+      "lowest_bright_nm": 296.65298389436964
+    },
+    {
+      "id": "H03",
+      "name": "7-Hydroxycoumarin",
+      "cas": "93-35-6",
+      "solvent": "ethanol",
+      "experimental_peak_nm": 326.0,
+      "status": "ok",
+      "elapsed_seconds": 0.13512300001457334,
+      "root_count": 40,
+      "assigned_state": 1,
+      "assigned_oscillator_strength": 0.0011004423,
+      "assigned_peak_nm": 294.0671491358499,
+      "assigned_error_nm": -31.93285086415011,
+      "assigned_abs_error_nm": 31.93285086415011,
+      "dominant_state": 6,
+      "dominant_oscillator_strength": 0.3071178366,
+      "dominant_peak_nm": 200.0475243177044,
+      "dominant_error_nm": -125.95247568229561,
+      "dominant_abs_error_nm": 125.95247568229561,
+      "lowest_bright_state": 1,
+      "lowest_bright_nm": 294.0671491358499
+    },
+    {
+      "id": "H07",
+      "name": "Coumarin 6",
+      "cas": "38215-36-0",
+      "solvent": "ethanol",
+      "experimental_peak_nm": 459.25,
+      "status": "ok",
+      "elapsed_seconds": 7.985505625023507,
+      "root_count": 40,
+      "assigned_state": 1,
+      "assigned_oscillator_strength": 0.8300850566,
+      "assigned_peak_nm": 296.97124559613394,
+      "assigned_error_nm": -162.27875440386606,
+      "assigned_abs_error_nm": 162.27875440386606,
+      "dominant_state": 1,
+      "dominant_oscillator_strength": 0.8300850566,
+      "dominant_peak_nm": 296.97124559613394,
+      "dominant_error_nm": -162.27875440386606,
+      "dominant_abs_error_nm": 162.27875440386606,
+      "lowest_bright_state": 1,
+      "lowest_bright_nm": 296.97124559613394,
+      "full_spectrum": {
+        "0.10": {
+          "shape_cosine": 0.01392847852770427,
+          "predicted_xyz": [
+            0.95041314557386,
+            0.9999997282762203,
+            1.088565439399883
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_xyz": [
+            0.7972791983380673,
+            0.9524398602029395,
+            0.23830360267245024
+          ],
+          "experimental_srgb": [
+            255,
+            255,
+            90
+          ],
+          "experimental_delta_e00_from_white": 28.459798241831145,
+          "delta_e00": 28.45805302147002
+        },
+        "0.20": {
+          "shape_cosine": 0.028741912836647527,
+          "predicted_xyz": [
+            0.9503836115442007,
+            0.9999988863559489,
+            1.0884260430790598
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_xyz": [
+            0.7972791983380673,
+            0.9524398602029395,
+            0.23830360267245024
+          ],
+          "experimental_srgb": [
+            255,
+            255,
+            90
+          ],
+          "experimental_delta_e00_from_white": 28.459798241831145,
+          "delta_e00": 28.452638876391557
+        },
+        "0.30": {
+          "shape_cosine": 0.053544261748484596,
+          "predicted_xyz": [
+            0.9501919328090531,
+            0.9999933556006437,
+            1.0875152948224465
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_xyz": [
+            0.7972791983380673,
+            0.9524398602029395,
+            0.23830360267245024
+          ],
+          "experimental_srgb": [
+            255,
+            255,
+            90
+          ],
+          "experimental_delta_e00_from_white": 28.459798241831145,
+          "delta_e00": 28.41728843006443
+        }
+      }
+    },
+    {
+      "id": "J01",
+      "name": "Azobenzene",
+      "cas": "103-33-3",
+      "solvent": "benzene",
+      "experimental_peak_nm": 319.0,
+      "status": "ok",
+      "elapsed_seconds": 0.3154994579963386,
+      "root_count": 40,
+      "assigned_state": 2,
+      "assigned_oscillator_strength": 0.0036975408,
+      "assigned_peak_nm": 245.06082357084424,
+      "assigned_error_nm": -73.93917642915576,
+      "assigned_abs_error_nm": 73.93917642915576,
+      "dominant_state": 9,
+      "dominant_oscillator_strength": 0.2084651162,
+      "dominant_peak_nm": 198.41622886983535,
+      "dominant_error_nm": -120.58377113016465,
+      "dominant_abs_error_nm": 120.58377113016465,
+      "lowest_bright_state": 2,
+      "lowest_bright_nm": 245.06082357084424
+    },
+    {
+      "id": "M01",
+      "name": "Perylene",
+      "cas": "198-55-0",
+      "solvent": "cyclohexane",
+      "experimental_peak_nm": 435.75,
+      "status": "ok",
+      "elapsed_seconds": 1.8112677909666672,
+      "root_count": 40,
+      "assigned_state": 1,
+      "assigned_oscillator_strength": 0.7797318654,
+      "assigned_peak_nm": 383.2862731255324,
+      "assigned_error_nm": -52.463726874467625,
+      "assigned_abs_error_nm": 52.463726874467625,
+      "dominant_state": 11,
+      "dominant_oscillator_strength": 1.135309869,
+      "dominant_peak_nm": 215.13746251045885,
+      "dominant_error_nm": -220.61253748954115,
+      "dominant_abs_error_nm": 220.61253748954115,
+      "lowest_bright_state": 1,
+      "lowest_bright_nm": 383.2862731255324,
+      "full_spectrum": {
+        "0.10": {
+          "shape_cosine": 0.3117947135007873,
+          "predicted_xyz": [
+            0.9497664205958032,
+            0.9999815945583871,
+            1.0854996078601036
+          ],
+          "predicted_srgb": [
+            255,
+            255,
+            255
+          ],
+          "experimental_xyz": [
+            0.8956001253503849,
+            0.9969637820888284,
+            0.8175966454188491
+          ],
+          "experimental_srgb": [
+            251,
+            255,
+            219
+          ],
+          "experimental_delta_e00_from_white": 15.004710554682891,
+          "delta_e00": 14.781142863421836
+        },
+        "0.20": {
+          "shape_cosine": 0.5359773062188221,
+          "predicted_xyz": [
+            0.9405014345329106,
+            0.9996118111876103,
+            1.040500731023769
+          ],
+          "predicted_srgb": [
+            254,
+            255,
+            249
+          ],
+          "experimental_xyz": [
+            0.8956001253503849,
+            0.9969637820888284,
+            0.8175966454188491
+          ],
+          "experimental_srgb": [
+            251,
+            255,
+            219
+          ],
+          "experimental_delta_e00_from_white": 15.004710554682891,
+          "delta_e00": 11.74171281228428
+        },
+        "0.30": {
+          "shape_cosine": 0.7178594559705614,
+          "predicted_xyz": [
+            0.9088413152740089,
+            0.9960765197480979,
+            0.8779167323622129
+          ],
+          "predicted_srgb": [
+            252,
+            255,
+            228
+          ],
+          "experimental_xyz": [
+            0.8956001253503849,
+            0.9969637820888284,
+            0.8175966454188491
+          ],
+          "experimental_srgb": [
+            251,
+            255,
+            219
+          ],
+          "experimental_delta_e00_from_white": 15.004710554682891,
+          "delta_e00": 3.021096920082262
+        }
+      }
+    }
+  ]
+}

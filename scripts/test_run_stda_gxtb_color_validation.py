@@ -25,6 +25,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(validation.GAUSSIAN_WIDTH_EV, 0.20)
         self.assertEqual(validation.WIDTH_SENSITIVITY_EV, (0.10, 0.20, 0.30))
         self.assertEqual(validation.COLOR_WINDOW_NM, (380, 780))
+        self.assertEqual(validation.CHROMATIC_DIAGNOSTIC_THRESHOLD_DE00, 2.0)
 
     def test_nm_ev_conversion_is_reciprocal(self) -> None:
         self.assertAlmostEqual(validation.nm_to_ev(500.0), 2.479683968664005, places=12)
@@ -74,9 +75,10 @@ class ParserTests(unittest.TestCase):
 
     def test_parse_photochemcad_absorption(self) -> None:
         values = validation.parse_photochemcad_absorption(
-            "Wavelength (nm)\tC02 abs e\n380.00\t10.0\n380.25\t20.0\n"
+            "Wavelength (nm)\tC02 abs e\n380.00\t-0.5\n380.25\t20.0\n"
         )
-        self.assertEqual(values, [(380.0, 10.0), (380.25, 20.0)])
+        self.assertEqual(values, [(380.0, -0.5), (380.25, 20.0)])
+        self.assertEqual(validation.peak_normalize([value for _, value in values]), [0.0, 1.0])
 
 
 class SpectrumTests(unittest.TestCase):
@@ -90,6 +92,14 @@ class SpectrumTests(unittest.TestCase):
         lowest = validation.lowest_bright_root(roots)
         self.assertEqual(dominant["state"], 2)
         self.assertEqual(lowest["state"], 1)
+
+    def test_nearest_bright_assigns_the_reported_experimental_band(self) -> None:
+        roots = [
+            {"state": 1, "energy_ev": validation.nm_to_ev(500.0), "oscillator_strength": 0.01},
+            {"state": 2, "energy_ev": validation.nm_to_ev(300.0), "oscillator_strength": 1.0},
+            {"state": 3, "energy_ev": validation.nm_to_ev(510.0), "oscillator_strength": 0.0009},
+        ]
+        self.assertEqual(validation.nearest_bright_root(roots, 520.0)["state"], 1)
 
     def test_gaussian_width_is_half_width_at_one_over_e(self) -> None:
         roots = [{"state": 1, "energy_ev": 2.0, "oscillator_strength": 1.0}]

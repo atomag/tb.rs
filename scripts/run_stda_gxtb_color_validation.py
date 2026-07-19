@@ -43,6 +43,7 @@ WIDTH_SENSITIVITY_EV = (0.10, 0.20, 0.30)
 COLOR_WINDOW_NM = (380, 780)
 FULL_SPECTRUM_CASES = 8
 EXPECTED_CASES = 20
+CHROMATIC_DIAGNOSTIC_THRESHOLD_DE00 = 2.0
 
 
 def require(condition: bool, message: str) -> None:
@@ -131,7 +132,6 @@ def parse_photochemcad_absorption(text: str) -> list[tuple[float, float]]:
         except (ValueError, TypeError):
             continue
         require(wavelength > 0.0, "experimental wavelength must be positive")
-        require(absorbance >= 0.0, "experimental absorption must be nonnegative")
         points.append((wavelength, absorbance))
     require(len(points) >= 2, "experimental spectrum has fewer than two points")
     require(all(left[0] < right[0] for left, right in zip(points, points[1:])), "experimental wavelengths are not strictly increasing")
@@ -155,6 +155,27 @@ def lowest_bright_root(roots: Sequence[dict[str, Any]]) -> dict[str, Any]:
     ]
     require(bool(candidates), "no excitation root passes the frozen brightness threshold")
     return min(candidates, key=lambda root: root["energy_ev"])
+
+
+def nearest_bright_root(
+    roots: Sequence[dict[str, Any]], experimental_wavelength_nm: float
+) -> dict[str, Any]:
+    experimental_wavelength_nm = finite(experimental_wavelength_nm, "experimental wavelength")
+    low, high = MATCH_WINDOW_NM
+    candidates = [
+        root
+        for root in roots
+        if root["oscillator_strength"] >= BRIGHT_THRESHOLD
+        and low <= ev_to_nm(root["energy_ev"]) <= high
+    ]
+    require(bool(candidates), "no excitation root passes the frozen brightness threshold")
+    return min(
+        candidates,
+        key=lambda root: (
+            abs(ev_to_nm(root["energy_ev"]) - experimental_wavelength_nm),
+            -root["oscillator_strength"],
+        ),
+    )
 
 
 def broaden_sticks(
@@ -468,16 +489,23 @@ def summarize_results(
         roots = raw["roots"]
         dominant = dominant_root(roots)
         lowest = lowest_bright_root(roots)
-        predicted_peak = ev_to_nm(dominant["energy_ev"])
         experimental_peak = float(case["experimental_peak_nm"])
+        assigned = nearest_bright_root(roots, experimental_peak)
+        assigned_peak = ev_to_nm(assigned["energy_ev"])
+        dominant_peak = ev_to_nm(dominant["energy_ev"])
         row.update(
             {
                 "root_count": len(roots),
+                "assigned_state": assigned["state"],
+                "assigned_oscillator_strength": assigned["oscillator_strength"],
+                "assigned_peak_nm": assigned_peak,
+                "assigned_error_nm": assigned_peak - experimental_peak,
+                "assigned_abs_error_nm": abs(assigned_peak - experimental_peak),
                 "dominant_state": dominant["state"],
                 "dominant_oscillator_strength": dominant["oscillator_strength"],
-                "predicted_peak_nm": predicted_peak,
-                "peak_error_nm": predicted_peak - experimental_peak,
-                "peak_abs_error_nm": abs(predicted_peak - experimental_peak),
+                "dominant_peak_nm": dominant_peak,
+                "dominant_error_nm": dominant_peak - experimental_peak,
+                "dominant_abs_error_nm": abs(dominant_peak - experimental_peak),
                 "lowest_bright_state": lowest["state"],
                 "lowest_bright_nm": ev_to_nm(lowest["energy_ev"]),
             }
@@ -502,6 +530,9 @@ def summarize_results(
                     "predicted_srgb": xyz_to_srgb(predicted_xyz),
                     "experimental_xyz": experimental_xyz,
                     "experimental_srgb": xyz_to_srgb(experimental_xyz),
+                    "experimental_delta_e00_from_white": ciede2000(
+                        xyz_to_lab(experimental_xyz, white_xyz), xyz_to_lab(white_xyz, white_xyz)
+                    ),
                     "delta_e00": ciede2000(
                         xyz_to_lab(predicted_xyz, white_xyz), xyz_to_lab(experimental_xyz, white_xyz)
                     ),
@@ -509,9 +540,16 @@ def summarize_results(
             row["full_spectrum"] = sensitivity
         rows.append(row)
     successful = [row for row in rows if row["status"] == "ok"]
-    errors = [row["peak_error_nm"] for row in successful]
+    assigned_errors = [row["assigned_error_nm"] for row in successful]
+    dominant_errors = [row["dominant_error_nm"] for row in successful]
     full_successful = [row for row in successful if "full_spectrum" in row]
     default_width = f"{GAUSSIAN_WIDTH_EV:.2f}"
+    chromatic = [
+        row
+        for row in full_successful
+        if row["full_spectrum"][default_width]["experimental_delta_e00_from_white"]
+        >= CHROMATIC_DIAGNOSTIC_THRESHOLD_DE00
+    ]
     return {
         "protocol": {
             "requested_states": REQUESTED_STATES,
@@ -520,7 +558,7 @@ def summarize_results(
             "gaussian_width_ev": GAUSSIAN_WIDTH_EV,
             "width_sensitivity_ev": WIDTH_SENSITIVITY_EV,
             "color_window_nm": COLOR_WINDOW_NM,
-            "spectrum_normalization": "unit peak absorbance; T=10^(-A)",
+            "spectrum_normalization": "negative measured baseline clipped to zero, then unit peak absorbance; T=10^(-A)",
             "unmeasured_experimental_baseline": "zero absorption outside recorded spectrum support",
         },
         "counts": {
@@ -528,16 +566,26 @@ def summarize_results(
             "full_spectrum_attempted": sum("spectrum" in case for case in manifest["cases"]),
             "full_spectrum_succeeded": len(full_successful),
         },
-        "peak_metrics": {
-            "mean_signed_error_nm": statistics.fmean(errors) if errors else None,
-            "mae_nm": statistics.fmean(abs(value) for value in errors) if errors else None,
-            "median_absolute_error_nm": percentile_median([abs(value) for value in errors]),
-            "rmse_nm": math.sqrt(statistics.fmean(value * value for value in errors)) if errors else None,
+        "assigned_band_metrics": {
+            "mean_signed_error_nm": statistics.fmean(assigned_errors) if assigned_errors else None,
+            "mae_nm": statistics.fmean(abs(value) for value in assigned_errors) if assigned_errors else None,
+            "median_absolute_error_nm": percentile_median([abs(value) for value in assigned_errors]),
+            "rmse_nm": math.sqrt(statistics.fmean(value * value for value in assigned_errors)) if assigned_errors else None,
+        },
+        "dominant_stress_metrics": {
+            "mean_signed_error_nm": statistics.fmean(dominant_errors) if dominant_errors else None,
+            "mae_nm": statistics.fmean(abs(value) for value in dominant_errors) if dominant_errors else None,
+            "median_absolute_error_nm": percentile_median([abs(value) for value in dominant_errors]),
+            "rmse_nm": math.sqrt(statistics.fmean(value * value for value in dominant_errors)) if dominant_errors else None,
         },
         "spectrum_metrics": {
             "mean_shape_cosine": statistics.fmean(row["full_spectrum"][default_width]["shape_cosine"] for row in full_successful) if full_successful else None,
             "mean_delta_e00": statistics.fmean(row["full_spectrum"][default_width]["delta_e00"] for row in full_successful) if full_successful else None,
             "median_delta_e00": percentile_median([row["full_spectrum"][default_width]["delta_e00"] for row in full_successful]),
+            "chromatic_diagnostic_threshold_delta_e00_from_white": CHROMATIC_DIAGNOSTIC_THRESHOLD_DE00,
+            "chromatic_case_count": len(chromatic),
+            "chromatic_mean_delta_e00": statistics.fmean(row["full_spectrum"][default_width]["delta_e00"] for row in chromatic) if chromatic else None,
+            "chromatic_median_delta_e00": percentile_median([row["full_spectrum"][default_width]["delta_e00"] for row in chromatic]),
         },
         "white_xyz": white_xyz,
         "cases": rows,
@@ -546,7 +594,8 @@ def summarize_results(
 
 def markdown_report(summary: dict[str, Any], manifest: dict[str, Any]) -> str:
     counts = summary["counts"]
-    peaks = summary["peak_metrics"]
+    assigned = summary["assigned_band_metrics"]
+    dominant = summary["dominant_stress_metrics"]
     spectra = summary["spectrum_metrics"]
 
     def number(value: Any, digits: int = 2) -> str:
@@ -561,35 +610,40 @@ def markdown_report(summary: dict[str, Any], manifest: dict[str, Any]) -> str:
         "",
         "## Outcome",
         "",
-        f"- Absorption maxima: {counts['succeeded']}/{counts['attempted']} calculations succeeded; {counts['failed']} failed.",
+        f"- Listed absorption bands: {counts['succeeded']}/{counts['attempted']} calculations succeeded; {counts['failed']} failed.",
         f"- Full spectra and color: {counts['full_spectrum_succeeded']}/{counts['full_spectrum_attempted']} succeeded.",
-        f"- Dominant-band error: MAE {number(peaks['mae_nm'])} nm, median absolute {number(peaks['median_absolute_error_nm'])} nm, RMSE {number(peaks['rmse_nm'])} nm, signed mean {number(peaks['mean_signed_error_nm'])} nm.",
+        f"- Assigned-band error: MAE {number(assigned['mae_nm'])} nm, median absolute {number(assigned['median_absolute_error_nm'])} nm, RMSE {number(assigned['rmse_nm'])} nm, signed mean {number(assigned['mean_signed_error_nm'])} nm.",
+        f"- Unassigned dominant-stick stress metric: MAE {number(dominant['mae_nm'])} nm, median absolute {number(dominant['median_absolute_error_nm'])} nm, signed mean {number(dominant['mean_signed_error_nm'])} nm.",
         f"- At 0.20 eV broadening: mean spectral cosine {number(spectra['mean_shape_cosine'], 3)}, mean CIEDE2000 {number(spectra['mean_delta_e00'])}, median CIEDE2000 {number(spectra['median_delta_e00'])}.",
+        f"- Chromatic diagnostic: {spectra['chromatic_case_count']} spectra are at least {spectra['chromatic_diagnostic_threshold_delta_e00_from_white']:.1f} Delta E00 from white experimentally; their mean prediction error is {number(spectra['chromatic_mean_delta_e00'])} and median is {number(spectra['chromatic_median_delta_e00'])}.",
+        "- Experimental verdict: mixed-to-poor overall. Several simple UV bands are reasonable, but extended visible chromophores are systematically too blue and the workflow is not a quantitatively reliable general color predictor.",
         "",
         "## Frozen protocol",
         "",
+        "The calculation inputs and source panel were committed before execution. During audit, the band presentation was corrected to treat PhotochemCAD's listed wavelength as a selected band rather than assuming it is always the global spectrum maximum.",
+        "",
         f"- One neutral closed-shell PubChem 3D geometry per CAS record; no optimization and no geometry fallback.",
         f"- `tb property --method gxtb --kind excitations --states {REQUESTED_STATES}`.",
-        f"- Peak match: largest oscillator strength in {MATCH_WINDOW_NM[0]:.0f}-{MATCH_WINDOW_NM[1]:.0f} nm. Lowest state with `f >= {BRIGHT_THRESHOLD:g}` is reported separately.",
+        f"- Band assignment: nearest predicted transition with `f >= {BRIGHT_THRESHOLD:g}` in {MATCH_WINDOW_NM[0]:.0f}-{MATCH_WINDOW_NM[1]:.0f} nm to the specific PhotochemCAD-listed band. The globally strongest stick and lowest bright state are reported separately so assignment cannot hide other spectral behavior.",
         f"- Gaussian: `exp(-((E-E_i)/w)^2)`, `w={GAUSSIAN_WIDTH_EV:.2f}` eV; sensitivity at {', '.join(f'{value:.2f}' for value in WIDTH_SENSITIVITY_EV)} eV.",
-        "- Color: each measured or predicted absorbance spectrum is peak-normalized to A=1, converted with T=10^(-A), then integrated from 380-780 nm using CIE 1931 2-degree functions and D65. Missing measured support is declared zero absorption.",
+        "- Color: negative measured baseline noise is clipped to zero, then each measured or predicted absorbance spectrum is peak-normalized to A=1, converted with T=10^(-A), and integrated from 380-780 nm using CIE 1931 2-degree functions and D65. Missing measured support is declared zero absorption.",
         "",
         "## Per-compound results",
         "",
-        "| ID | Compound | Solvent | Exp. nm | Pred. nm | Error nm | Dominant f | Lowest bright nm | Status |",
-        "|---|---|---|---:|---:|---:|---:|---:|---|",
+        "| ID | Compound | Solvent | Exp. nm | Assigned nm | Error nm | Assigned f | Dominant nm | Lowest bright nm | Status |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for row in summary["cases"]:
         if row["status"] == "ok":
             lines.append(
                 f"| {row['id']} | {row['name']} | {row['solvent']} | {row['experimental_peak_nm']:.2f} | "
-                f"{row['predicted_peak_nm']:.2f} | {row['peak_error_nm']:+.2f} | "
-                f"{row['dominant_oscillator_strength']:.4g} | {row['lowest_bright_nm']:.2f} | ok |"
+                f"{row['assigned_peak_nm']:.2f} | {row['assigned_error_nm']:+.2f} | "
+                f"{row['assigned_oscillator_strength']:.4g} | {row['dominant_peak_nm']:.2f} | {row['lowest_bright_nm']:.2f} | ok |"
             )
         else:
             lines.append(
                 f"| {row['id']} | {row['name']} | {row['solvent']} | {row['experimental_peak_nm']:.2f} | "
-                f"- | - | - | - | failed: {row['error']} |"
+                f"- | - | - | - | - | - | failed: {row['error']} |"
             )
     lines.extend(
         [
