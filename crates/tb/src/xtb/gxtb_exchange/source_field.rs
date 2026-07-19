@@ -171,6 +171,32 @@ impl GxtbExactAoBlocks {
         Ok(product)
     }
 
+    #[cfg(test)]
+    fn symmetric_reverse_product_pair(
+        &self,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+    ) -> Result<(Array2<Real>, Array2<Real>, usize)> {
+        self.validate_matrix_pair("symmetric reverse product pair", lhs, rhs)?;
+        let forward = self.product(lhs, rhs)?;
+        if self.can_reuse_symmetric_reverse_product(lhs, rhs)? {
+            let reverse = forward.t().to_owned();
+            return Ok((forward, reverse, 1));
+        }
+        let reverse = self.product(rhs, lhs)?;
+        Ok((forward, reverse, 2))
+    }
+
+    fn can_reuse_symmetric_reverse_product(
+        &self,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+    ) -> Result<bool> {
+        self.validate_matrix_pair("symmetric reverse product reuse", lhs, rhs)?;
+        Ok(matrix_is_symmetric_within_roundoff(lhs)
+            && matrix_is_symmetric_within_roundoff(rhs))
+    }
+
     fn hadamard_column_sum(
         &self,
         lhs: ArrayView2<'_, Real>,
@@ -290,6 +316,23 @@ impl GxtbExactAoBlocks {
         }
         Ok(())
     }
+}
+
+fn matrix_is_symmetric_within_roundoff(matrix: ArrayView2<'_, Real>) -> bool {
+    if matrix.nrows() != matrix.ncols() {
+        return false;
+    }
+    let mut max_abs = 0.0_f64;
+    let mut max_asymmetry = 0.0_f64;
+    for row in 0..matrix.nrows() {
+        for col in row + 1..matrix.ncols() {
+            let upper = matrix[[row, col]];
+            let lower = matrix[[col, row]];
+            max_abs = max_abs.max(upper.abs()).max(lower.abs());
+            max_asymmetry = max_asymmetry.max((upper - lower).abs());
+        }
+    }
+    max_asymmetry <= 32.0 * f64::EPSILON * max_abs.max(1.0)
 }
 
 /// Multiply two square AO matrices by their exact joint zero-block graph.

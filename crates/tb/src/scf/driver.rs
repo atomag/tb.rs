@@ -2653,6 +2653,15 @@ pub(crate) fn scf_iterate_with_coulomb_model(
 
     let symmetrize_blocks_enabled =
         settings.symmetrize_blocks || scf_env_flag("TB_SCF_SYMMETRIZE_BLOCKS");
+    let gxtb_range_i_enabled = scf_env_flag("TB_GXTB_RANGE_I");
+    if gxtb_range_i_enabled
+        && hamiltonian.is_gxtb()
+        && (eigensolver_algorithm != ScfEigensolver::Sygvd || temperature > 0.0)
+    {
+        return Err(Error::InvalidInput(
+            "TB_GXTB_RANGE_I requires the zero-temperature g-xTB sygvd path".to_string(),
+        ));
+    }
     let debug_scf_experiments = scf_env_flag("TB_DEBUG_SCF_EXPERIMENTS");
     if debug_scf_experiments {
         eprintln!(
@@ -3314,7 +3323,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 let unrestricted_solver = wfn.nspin == 2;
                 let half_exposed_unrestricted_fock = unrestricted_solver && !hamiltonian.is_gxtb();
                 let nocc_target = range_i_nocc_target(&wfn, ispin);
-                let range_i_iu = if block_eigensolver.is_some() || hamiltonian.is_gxtb() {
+                // At zero temperature the density and energy-weighted density
+                // use only occupied columns.  The sygvd route still computes
+                // every f64 eigenvalue, but this opt-in avoids forming and
+                // backtransforming virtual eigenvectors.
+                let range_i_iu = if block_eigensolver.is_some()
+                    || (hamiltonian.is_gxtb() && !gxtb_range_i_enabled)
+                {
                     None
                 } else {
                     eigensolver_algorithm

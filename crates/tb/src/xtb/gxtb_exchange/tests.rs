@@ -133,6 +133,47 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    #[test]
+    fn full_f64_symmetric_reverse_pair_eliminates_one_exact_product() {
+        let density = array![
+            [0.8, -0.2, 0.0, 0.0],
+            [-0.2, 1.1, 0.0, 0.0],
+            [0.0, 0.0, -0.4, 0.7],
+            [0.0, 0.0, 0.7, 0.2],
+        ];
+        let overlap = array![
+            [1.3, 0.5, 0.0, 0.0],
+            [0.5, 0.6, 0.0, 0.0],
+            [0.0, 0.0, 0.2, -0.8],
+            [0.0, 0.0, -0.8, 0.3],
+        ];
+        let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
+
+        let (density_overlap, overlap_density, products) = blocks
+            .symmetric_reverse_product_pair(density.view(), overlap.view())
+            .unwrap();
+
+        assert_eq!(products, 1);
+        assert_eq!(overlap_density, density_overlap.t());
+        assert_eq!(density_overlap, density.dot(&overlap));
+
+        let mut roundoff_asymmetric_density = density.clone();
+        roundoff_asymmetric_density[[0, 1]] += f64::EPSILON;
+        let (_, _, products) = blocks
+            .symmetric_reverse_product_pair(roundoff_asymmetric_density.view(), overlap.view())
+            .unwrap();
+        assert_eq!(products, 1, "one-ulp asymmetry is numerical noise");
+
+        let mut nonsymmetric_density = density;
+        nonsymmetric_density[[0, 1]] += 0.125;
+        let (forward, reverse, products) = blocks
+            .symmetric_reverse_product_pair(nonsymmetric_density.view(), overlap.view())
+            .unwrap();
+        assert_eq!(products, 2);
+        assert_eq!(forward, nonsymmetric_density.dot(&overlap));
+        assert_eq!(reverse, overlap.dot(&nonsymmetric_density));
+    }
+
     fn oxygen_sp_exchange_test_inputs() -> (
         Structure,
         BasisSet,
