@@ -1148,9 +1148,18 @@ impl GxtbKfockDenseFock {
                 &owned_blocks
             }
         };
+        let reuse_symmetric_reverse =
+            blocks.can_reuse_symmetric_reverse_product(density, overlap)?;
         let density_overlap = blocks.product(density, overlap)?;
-        let overlap_density = blocks.product(overlap, density)?;
-        let half_overlap_density_overlap = blocks.product(overlap_density.view(), overlap)? * 0.5;
+        let overlap_density_owned = if reuse_symmetric_reverse {
+            None
+        } else {
+            Some(blocks.product(overlap, density)?)
+        };
+        let overlap_density = overlap_density_owned
+            .as_ref()
+            .map_or_else(|| density_overlap.t(), |product| product.view());
+        let half_overlap_density_overlap = blocks.product(overlap_density, overlap)? * 0.5;
         let product_row_sum_source = blocks.hadamard_column_sum(density_overlap.view(), overlap)?;
         let products_elapsed = products_started.elapsed();
         let onsite_started = std::time::Instant::now();
@@ -1268,8 +1277,9 @@ impl GxtbKfockDenseFock {
         let lowering_elapsed = lowering_started.elapsed();
         if collect_timing {
             eprintln!(
-                "DBG_GXTB_KFOCK_CACHE nao={} products_ms={:.6} onsite_ms={:.6} product_source_ms={:.6} cluster1_ms={:.6} cluster2_ms={:.6} lowering_ms={:.6} total_ms={:.6}",
+            "DBG_GXTB_KFOCK_CACHE nao={} eliminated_products={} products_ms={:.6} onsite_ms={:.6} product_source_ms={:.6} cluster1_ms={:.6} cluster2_ms={:.6} lowering_ms={:.6} total_ms={:.6}",
                 nao,
+                usize::from(reuse_symmetric_reverse),
                 products_elapsed.as_secs_f64() * 1.0e3,
                 onsite_elapsed.as_secs_f64() * 1.0e3,
                 product_source_elapsed.as_secs_f64() * 1.0e3,
