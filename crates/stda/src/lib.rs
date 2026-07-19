@@ -195,9 +195,7 @@ fn validate_gxtb_tda_request(
     }
 
     let occupation = ground_state.wfn.logical_occupation(0).ok_or_else(|| {
-        Error::InvalidInput(
-            "g-xTB TDA restricted wavefunction is missing occupations".to_string(),
-        )
+        Error::InvalidInput("g-xTB TDA restricted wavefunction is missing occupations".to_string())
     })?;
     if occupation.iter().any(|&value| {
         !value.is_finite() || (value.abs() > 1.0e-10 && (value - 2.0).abs() > 1.0e-10)
@@ -427,6 +425,10 @@ mod tests {
     use tb::solvation::Solvent;
     use tb::wavefunction::Wavefunction;
     use tb::xtb::calculator::XtbCalculator;
+    use tb::xtb::singlepoint::{
+        xtb_gxtb_fixed_density_full_ledger, xtb_gxtb_fixed_density_full_ledger_from_density,
+        AccuracySettings,
+    };
 
     #[derive(Debug)]
     struct DummyInteraction;
@@ -445,7 +447,10 @@ mod tests {
         .unwrap()
     }
 
-    fn synthetic_gxtb_result(calculator: &XtbCalculator, structure: &Structure) -> SinglePointResult {
+    fn synthetic_gxtb_result(
+        calculator: &XtbCalculator,
+        structure: &Structure,
+    ) -> SinglePointResult {
         let mut wfn = Wavefunction::new(&calculator.basis, structure).unwrap();
         wfn.initialize_occupation(structure.nelectrons(), 1);
         SinglePointResult {
@@ -484,9 +489,7 @@ mod tests {
         ));
 
         let mut periodic = structure.clone().with_lattice(
-            Lattice::new(Matrix3::new(
-                20.0, 0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 20.0,
-            )),
+            Lattice::new(Matrix3::new(20.0, 0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 20.0)),
             PeriodicBoundary::Bulk,
         );
         let periodic_calculator = XtbCalculator::gxtb(&periodic).unwrap();
@@ -521,12 +524,7 @@ mod tests {
         let mut fractional = synthetic_gxtb_result(&calculator, &structure);
         fractional.wfn.focc[0][0] = 0.75;
         assert!(matches!(
-            validate_gxtb_tda_request(
-                &structure,
-                &calculator,
-                &fractional,
-                gxtb_tda_request(),
-            ),
+            validate_gxtb_tda_request(&structure, &calculator, &fractional, gxtb_tda_request(),),
             Err(Error::UnsupportedProperty(_))
         ));
 
@@ -792,5 +790,46 @@ mod tests {
         assert_eq!(response.method, TransitionResponseMethod::StdaGxtbSos);
         assert_eq!(response.tensors_au.len(), 1);
         assert!(response.tensors_au[0].isotropic_au.is_finite());
+    }
+
+    #[test]
+    fn fixed_density_response_boundary_reprojects_the_accepted_gxtb_density_exactly() {
+        let structure = Structure::new(
+            vec![Element::O, Element::H, Element::H],
+            vec![
+                [0.000000, 0.000000, 0.000000].into(),
+                [0.000000, 1.432336, 1.107152].into(),
+                [0.000000, -1.432336, 1.107152].into(),
+            ],
+        )
+        .unwrap();
+        let calculator = XtbCalculator::gxtb(&structure).unwrap();
+        let single_point = calculator.single_point(&structure, None).unwrap();
+        let accepted = xtb_gxtb_fixed_density_full_ledger(
+            &structure,
+            &calculator,
+            &single_point.wfn,
+            AccuracySettings::default(),
+        )
+        .unwrap();
+        let rebuilt = xtb_gxtb_fixed_density_full_ledger_from_density(
+            &structure,
+            &calculator,
+            single_point.wfn.density[0].view(),
+            AccuracySettings::default(),
+        )
+        .unwrap();
+
+        let accepted_fock = accepted.matrices.hamiltonian.unwrap().remove(0);
+        let rebuilt_fock = rebuilt.matrices.hamiltonian.unwrap().remove(0);
+        let max_error = accepted_fock
+            .iter()
+            .zip(rebuilt_fock.iter())
+            .map(|(lhs, rhs)| (lhs - rhs).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_error <= 2.0e-12,
+            "fixed-density response boundary changed the accepted Fock by {max_error:.3e}"
+        );
     }
 }
