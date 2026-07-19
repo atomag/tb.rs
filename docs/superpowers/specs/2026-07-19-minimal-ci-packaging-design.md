@@ -10,7 +10,7 @@ Keep the existing `tb.rs.zip` source-package job, checksum, archive-content chec
 
 ## ase.rs
 
-Keep Rustdoc generation and GitHub Pages deployment. In the existing build job, create a tracked-source archive with `git archive`, record its checksum, upload both files as an Actions artifact, and compile the default `ase` package with the lockfile. The workflow must contain no test step. Reuse the dependency checkouts already required by the path-based Cargo manifest.
+Keep Rustdoc generation and GitHub Pages deployment. In the existing build job, create a tracked-source archive with `git archive`, add the pinned SeeK-path HPKOT data required by Rust `include_str!`, record its checksum, upload both files as an Actions artifact, and compile the default `ase` package with the lockfile. The workflow must contain no test step. Reuse the dependency checkouts already required by the path-based Cargo manifest and explicitly check out the required public SeeK-path data at the repository's pinned gitlink revision.
 
 ## Verification
 

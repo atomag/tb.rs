@@ -25,7 +25,8 @@
 - Modify: `../ase.rs/.github/workflows/rustdoc-pages.yml`
 
 - [ ] Add `cargo build -p ase --locked` after dependency checkout and Rust installation.
-- [ ] Create `ase.rs.zip` with `git archive --prefix=ase.rs/`, write `ase.rs.zip.sha256`, and upload both files.
+- [ ] Check out `materialscloud-org/seekpath` at the pinned `ref/seekpath` gitlink revision so compile-time HPKOT data exists.
+- [ ] Create `ase.rs.zip` with `git archive --prefix=ase.rs/`, add only the required SeeK-path HPKOT data, write `ase.rs.zip.sha256`, and upload both files.
 - [ ] Preserve Rustdoc generation, Pages artifact preparation, and the existing deploy job.
 - [ ] Confirm the workflow has no test command.
 
