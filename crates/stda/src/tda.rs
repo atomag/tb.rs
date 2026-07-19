@@ -3575,9 +3575,9 @@ fn cartesian_ao_basis(basis: &StdaBasis) -> Result<CartesianAoBasis> {
     let mut ao_atom = Vec::new();
     let mut nao = 0;
     for shell in basis.shells() {
-        if shell.angular > 2 {
+        if shell.angular > 3 {
             return Err(Error::UnsupportedProperty(format!(
-                "sTDA std2-parity cartesian Lowdin charges support up to d shells, got l={}",
+                "STDA g-xTB Cartesian Lowdin charges support up to f shells, got l={}",
                 shell.angular
             )));
         }
@@ -3656,42 +3656,36 @@ fn cartesian_coefficients_from_spherical(
     coeff: &Array2<Real>,
 ) -> Result<Array2<Real>> {
     let mut cart = Array2::zeros((cart_basis.nao, coeff.ncols()));
-    let sqrt3 = 3.0f64.sqrt();
-    let sqrt3_2 = 0.5 * sqrt3;
 
     for (ish, shell) in basis.shells().iter().enumerate() {
         let sph_start = <StdaBasis as OverlapBasis>::iao_sh(basis, ish);
         let cart_start = cart_basis.shell_offsets[ish];
-        match shell.angular {
-            0 | 1 => {
-                for ao in 0..MSAO[shell.angular] {
-                    let source = std2_to_rust_cartesian_local(shell.angular, ao);
-                    for mo in 0..coeff.ncols() {
-                        cart[[cart_start + ao, mo]] = coeff[[sph_start + source, mo]];
-                    }
-                }
+        if shell.angular > 3 {
+            return Err(Error::UnsupportedProperty(format!(
+                "STDA g-xTB Cartesian coefficient transform supports up to f shells, got l={}",
+                shell.angular
+            )));
+        }
+        let nspherical = MSAO[shell.angular];
+        let ncartesian = MLAO[shell.angular];
+        let mut spherical = vec![0.0; nspherical];
+        let mut rust_cartesian = vec![0.0; ncartesian];
+        for mo in 0..coeff.ncols() {
+            for local in 0..nspherical {
+                spherical[local] = coeff[[sph_start + local, mo]];
             }
-            2 => {
-                for mo in 0..coeff.ncols() {
-                    let dxy = coeff[[sph_start, mo]];
-                    let dyz = coeff[[sph_start + 1, mo]];
-                    let dz2 = coeff[[sph_start + 2, mo]];
-                    let dxz = coeff[[sph_start + 3, mo]];
-                    let dx2_y2 = coeff[[sph_start + 4, mo]];
-
-                    cart[[cart_start, mo]] = -0.5 * dz2 + sqrt3_2 * dx2_y2;
-                    cart[[cart_start + 1, mo]] = -0.5 * dz2 - sqrt3_2 * dx2_y2;
-                    cart[[cart_start + 2, mo]] = dz2;
-                    cart[[cart_start + 3, mo]] = sqrt3 * dxy;
-                    cart[[cart_start + 4, mo]] = sqrt3 * dxz;
-                    cart[[cart_start + 5, mo]] = sqrt3 * dyz;
-                }
-            }
-            _ => {
-                return Err(Error::UnsupportedProperty(format!(
-                    "sTDA std2-parity cartesian coefficient transform supports up to d shells, got l={}",
-                    shell.angular
-                )));
+            // Source-exact transpose of D_TRAFO/F_TRAFO from
+            // ref/tblite/src/tblite/integral/trafo.f90. The separate local
+            // permutation preserves std2's x,y,z Cartesian ordering for p.
+            tb::integral::overlap::spherical_coefficients_to_cartesian(
+                shell.angular,
+                &spherical,
+                &mut rust_cartesian,
+            )
+            .map_err(|err| Error::Integral(err.to_string()))?;
+            for std2_local in 0..ncartesian {
+                let rust_local = std2_to_rust_cartesian_local(shell.angular, std2_local);
+                cart[[cart_start + std2_local, mo]] = rust_cartesian[rust_local];
             }
         }
     }
@@ -4656,6 +4650,26 @@ mod tests {
         structure.total_charge = 0.0;
         structure.num_unpaired = 4;
         structure
+    }
+
+    fn uranyl_dichloride() -> Structure {
+        Structure::new(
+            vec![
+                Element::Uranium,
+                Element::Oxygen,
+                Element::Oxygen,
+                Element::Chlorine,
+                Element::Chlorine,
+            ],
+            vec![
+                [0.0, 0.0, 0.0].into(),
+                [0.0, 0.0, 3.30].into(),
+                [0.0, 0.0, -3.30].into(),
+                [4.75, 0.0, 0.0].into(),
+                [-4.75, 0.0, 0.0].into(),
+            ],
+        )
+        .unwrap()
     }
 
     #[test]
@@ -6070,6 +6084,47 @@ mod tests {
             "beta 9->10 J term was {j_term:.6} eV"
         );
         assert!(k_term.abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn gxtb_f_shell_coefficients_use_the_tblite_source_transform() {
+        let structure = uranyl_dichloride();
+        let calculator = tb::xtb::calculator::XtbCalculator::gxtb(&structure).unwrap();
+        let basis = StdaBasis::from_basis_set(&calculator.basis).unwrap();
+        let cart_basis = cartesian_ao_basis(&basis).unwrap();
+        let cart = cartesian_coefficients_from_spherical(
+            &basis,
+            &cart_basis,
+            &Array2::eye(basis.nao()),
+        )
+        .unwrap();
+
+        let (ish, _shell) = basis
+            .shells()
+            .iter()
+            .enumerate()
+            .find(|(_, shell)| shell.angular == 3)
+            .expect("released U q-vSZP boundary must include an f shell");
+        let sph_start = <StdaBasis as OverlapBasis>::iao_sh(&basis, ish);
+        let cart_start = cart_basis.shell_offsets[ish];
+        for spherical_index in 0..MSAO[3] {
+            let mut spherical = vec![0.0; MSAO[3]];
+            spherical[spherical_index] = 1.0;
+            let mut expected = vec![0.0; MLAO[3]];
+            tb::integral::overlap::spherical_coefficients_to_cartesian(
+                3,
+                &spherical,
+                &mut expected,
+            )
+            .unwrap();
+            for cartesian_index in 0..MLAO[3] {
+                assert_eq!(
+                    cart[[cart_start + cartesian_index, sph_start + spherical_index]],
+                    expected[cartesian_index],
+                    "spherical={spherical_index} cartesian={cartesian_index}"
+                );
+            }
+        }
     }
 
     #[test]
