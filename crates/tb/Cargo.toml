@@ -19,7 +19,8 @@ nalgebra = { version = "0.33", default-features = false, features = ["std"] }
 libm = "0.2"
 
 [features]
-default = []
+default = ["runtime-diagnostics"]
+runtime-diagnostics = []
 api = ["param-io"]
 fixture-json = ["fixtures", "serde", "serde_json"]
 fixtures = []

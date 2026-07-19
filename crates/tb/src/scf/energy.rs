@@ -877,13 +877,21 @@ pub(crate) fn compute_scf_energy_fortran(
     external_electric_field: Option<[f64; 3]>,
     e_dense_fock: f64,
 ) -> Result<f64> {
+    #[cfg(not(feature = "runtime-diagnostics"))]
+    let _ = iter;
+
+    #[cfg(feature = "runtime-diagnostics")]
     let collect_timing = std::env::var_os("TB_DEBUG_SCF_ENERGY_TIMING").is_some();
+    #[cfg(feature = "runtime-diagnostics")]
     let total_started = collect_timing.then(std::time::Instant::now);
+    #[cfg(feature = "runtime-diagnostics")]
     let stage_started = collect_timing.then(std::time::Instant::now);
     let e_entropy = electronic_entropy_correction(wfn, kt);
     let electronic_assembly =
         ScfElectronicSubtotalAssembly::from_wavefunction(h0, wfn, structure, basis, e_entropy)?;
+    #[cfg(feature = "runtime-diagnostics")]
     let e_electronic = electronic_assembly.trace_total;
+    #[cfg(feature = "runtime-diagnostics")]
     if let Some(started) = stage_started {
         eprintln!(
             "DBG_SCF_ENERGY_BUCKET name=electronic_trace total_ms={:.6}",
@@ -891,6 +899,7 @@ pub(crate) fn compute_scf_energy_fortran(
         );
     }
 
+    #[cfg(feature = "runtime-diagnostics")]
     let stage_started = collect_timing.then(std::time::Instant::now);
     let post_trace_direct_scalars = compute_post_trace_direct_scalar_breakdown(
         hamiltonian,
@@ -905,9 +914,13 @@ pub(crate) fn compute_scf_energy_fortran(
         icache,
         include_stabilizers,
     )?;
+    #[cfg(feature = "runtime-diagnostics")]
     let e_coulomb = post_trace_direct_scalars.coulomb;
+    #[cfg(feature = "runtime-diagnostics")]
     let e_disp = post_trace_direct_scalars.dispersion;
+    #[cfg(feature = "runtime-diagnostics")]
     let e_interactions = post_trace_direct_scalars.interactions;
+    #[cfg(feature = "runtime-diagnostics")]
     if let Some(started) = stage_started {
         eprintln!(
             "DBG_SCF_ENERGY_BUCKET name=post_trace_direct total_ms={:.6}",
@@ -915,12 +928,14 @@ pub(crate) fn compute_scf_energy_fortran(
         );
     }
 
+    #[cfg(feature = "runtime-diagnostics")]
     let stage_started = collect_timing.then(std::time::Instant::now);
     let gxtb_shell_tb_energy: Option<GxtbShellTbEnergy> = match shell_tb_runtime {
         Some(runtime) => Some(runtime.energy(basis, wfn)?),
         None => None,
     };
     let e_shell_tb = gxtb_shell_tb_energy.map_or(0.0, |energy| energy.total);
+    #[cfg(feature = "runtime-diagnostics")]
     if let Some(started) = stage_started {
         eprintln!(
             "DBG_SCF_ENERGY_BUCKET name=shell_tb total_ms={:.6}",
@@ -928,6 +943,7 @@ pub(crate) fn compute_scf_energy_fortran(
         );
     }
 
+    #[cfg(feature = "runtime-diagnostics")]
     let stage_started = collect_timing.then(std::time::Instant::now);
     let e_3rd = if hamiltonian.is_gfn2() {
         let third_order = third_order.ok_or_else(|| {
@@ -961,29 +977,35 @@ pub(crate) fn compute_scf_energy_fortran(
     } else {
         (0.0, 0.0)
     };
+    #[cfg(feature = "runtime-diagnostics")]
     if let Some(started) = stage_started {
         eprintln!(
             "DBG_SCF_ENERGY_BUCKET name=local_terms total_ms={:.6}",
             1.0e3 * started.elapsed().as_secs_f64()
         );
     }
+    #[cfg(feature = "runtime-diagnostics")]
     let stage_started = collect_timing.then(std::time::Instant::now);
     if hamiltonian.is_gxtb() {
         e_aes += compute_gxtb_aes_energy(wfn, structure, gxtb_aes, multipole_input)?;
     }
+    #[cfg(feature = "runtime-diagnostics")]
     if let Some(started) = stage_started {
         eprintln!(
             "DBG_SCF_ENERGY_BUCKET name=gxtb_aes total_ms={:.6}",
             1.0e3 * started.elapsed().as_secs_f64()
         );
     }
+    #[cfg(feature = "runtime-diagnostics")]
     let debug_energy = std::env::var_os("TB_DEBUG_ENERGY").is_some();
+    #[cfg(feature = "runtime-diagnostics")]
     let stage_started = collect_timing.then(std::time::Instant::now);
     let e_gxtb_repulsion = if hamiltonian.is_gxtb() {
         compute_gxtb_repulsion_energy(wfn, gxtb_pre_scf_components, gxtb_model, gxtb_model_cache)?
     } else {
         0.0
     };
+    #[cfg(feature = "runtime-diagnostics")]
     if let Some(started) = stage_started {
         eprintln!(
             "DBG_SCF_ENERGY_BUCKET name=gxtb_repulsion total_ms={:.6}",
@@ -1003,6 +1025,7 @@ pub(crate) fn compute_scf_energy_fortran(
         + e_axc;
     let total = electronic_assembly.seeded_trace_total + e_post_trace_additions;
 
+    #[cfg(feature = "runtime-diagnostics")]
     if debug_energy {
         eprintln!(
             "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_trace_seeded={:.16e} e_post_trace={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_dense_fock={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_gxtb_spin={:.16e} e_gxtb_rep={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e} container_hook={:?} container_source={:?}",
@@ -1041,6 +1064,7 @@ pub(crate) fn compute_scf_energy_fortran(
         }
     }
 
+    #[cfg(feature = "runtime-diagnostics")]
     if let Some(started) = total_started {
         eprintln!(
             "DBG_SCF_ENERGY_TIMING total_ms={:.6}",

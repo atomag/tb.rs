@@ -61,6 +61,7 @@ use mctc::data::{covalent_radius_full, electronegativity};
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, ArrayView3};
+#[cfg(feature = "runtime-diagnostics")]
 use std::time::Instant;
 
 const DEFAULT_REPULSION_CUTOFF: Real = 25.0;
@@ -2126,9 +2127,13 @@ impl GxtbModel {
         total_charge: Real,
         translations: ArrayView2<'_, Real>,
     ) -> Result<GxtbPreparedPreScfComponents> {
+        #[cfg(feature = "runtime-diagnostics")]
         let collect_timing = std::env::var_os("TB_DEBUG_GXTB_PRESCF_TIMING").is_some();
+        #[cfg(feature = "runtime-diagnostics")]
         let total_started = collect_timing.then(Instant::now);
+        #[cfg(feature = "runtime-diagnostics")]
         let mut stage_started = collect_timing.then(Instant::now);
+        #[cfg(feature = "runtime-diagnostics")]
         macro_rules! mark_stage {
             ($name:literal) => {
                 if let Some(started) = stage_started.replace(Instant::now()) {
@@ -2139,6 +2144,10 @@ impl GxtbModel {
                     );
                 }
             };
+        }
+        #[cfg(not(feature = "runtime-diagnostics"))]
+        macro_rules! mark_stage {
+            ($name:literal) => {};
         }
         self.atom_map.validate_structure(structure)?;
         if !total_charge.is_finite() {
@@ -2270,6 +2279,7 @@ impl GxtbModel {
         let repulsion_energy = repulsion_energies.sum();
         mark_stage!("atomic_repulsion");
 
+        #[cfg(feature = "runtime-diagnostics")]
         if let Some(started) = total_started {
             eprintln!(
                 "DBG_GXTB_PRESCF_TIMING name=total total_ms={:.3}",
