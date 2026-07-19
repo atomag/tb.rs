@@ -6128,6 +6128,58 @@ mod tests {
     }
 
     #[test]
+    fn converged_gxtb_uranium_f_shell_enters_nonzero_atom_pair_charges() {
+        let structure = uranyl_dichloride();
+        let calculator = tb::xtb::calculator::XtbCalculator::gxtb(&structure).unwrap();
+        let single_point = tb::calculator::Calculator::single_point(&calculator, &structure, None)
+            .unwrap();
+        let ground = crate::gxtb::ground_state_from_gxtb(
+            &structure,
+            &calculator,
+            &single_point,
+        )
+        .unwrap();
+        let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
+            panic!("UO2Cl2 released boundary is restricted");
+        };
+        let context = tda_charge_context(&ground.basis, &structure).unwrap();
+        let indices = (0..orbitals.coeff.ncols()).collect::<Vec<_>>();
+        let charges = tda_atom_pair_charges(
+            &context,
+            &ground.basis,
+            orbitals,
+            &indices,
+        )
+        .unwrap();
+        let cart = cartesian_coefficients_from_spherical(
+            &ground.basis,
+            &context.cart_basis,
+            &orbitals.coeff,
+        )
+        .unwrap();
+        let (f_shell, _) = ground
+            .basis
+            .shells()
+            .iter()
+            .enumerate()
+            .find(|(_, shell)| shell.atom == 0 && shell.angular == 3)
+            .unwrap();
+        let f_start = context.cart_basis.shell_offsets[f_shell];
+        let f_norm = cart
+            .slice(ndarray::s![f_start..f_start + MLAO[3], ..])
+            .iter()
+            .map(|value| value * value)
+            .sum::<Real>();
+        let uranium_mo0_charge = charges.get(0, 0, 0);
+        eprintln!(
+            "UO2Cl2 g-xTB f Cartesian coefficient norm={f_norm:.15}, U MO0 pair charge={uranium_mo0_charge:.15}"
+        );
+
+        assert!((f_norm - 55.423_934_585_778_36).abs() < 1.0e-10);
+        assert!((uranium_mo0_charge - 0.218_023_270_368_576).abs() < 2.0e-8);
+    }
+
+    #[test]
     fn tda_root_solver_uses_full_route_for_moderate_matrices_and_expands_large_partial_solve() {
         let positive = array![
             [1.0 / EV_PER_HARTREE, 0.0, 0.0],

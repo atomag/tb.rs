@@ -1,0 +1,24 @@
+{
+  "fixture": "UO2Cl2",
+  "boundary": "released g-xTB ARM64 f-shell Molden output and checked-in std2 failure provenance",
+  "gxtb_binary": {
+    "path": "ref/xtb-gxtb/gxtb_arm64_parity_test/bin/xtb",
+    "sha256": "874673d108e5d30c0989e972b3e3596ba2624395a159c8c6ee4d6248aa7979bf",
+    "command": "xtb --gxtb --sp --molden 4.0 input.xyz"
+  },
+  "molden": {
+    "sha256": "ad8fc3c2c09934379293e01db2ec62ec73d9273245589e82c61ff32f7bf5361b",
+    "spherical_mos": 42,
+    "cartesian_contracted_aos": 48,
+    "uranium_has_f_shell": true
+  },
+  "std2": {
+    "command": "std2 -f molden.input -sty 0 -ax 0.5 -al 2.0 -be 4.0 -kshift -e 20",
+    "stdout_sha256": "a3acd82ee91c5472eb01e412ac743a8c7d41e0bc67b07ca065c7bca2af401ea9",
+    "stderr_sha256": "0f62a4d124a761717d07ab9fbd20a438c36b90412efdbf3c408294f1afd56685",
+    "status": "STOP internal MO norm error",
+    "failed_mo": 2,
+    "failed_mo_norm": 0.9889693186087201
+  },
+  "role": "f-shell provenance; std2 is explicitly not the f-shell production oracle"
+}

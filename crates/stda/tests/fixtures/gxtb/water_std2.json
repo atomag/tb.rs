@@ -1,0 +1,28 @@
+{
+  "fixture": "water",
+  "boundary": "released g-xTB ARM64 Molden output consumed by checked-in std2",
+  "gxtb_binary": {
+    "path": "ref/xtb-gxtb/gxtb_arm64_parity_test/bin/xtb",
+    "sha256": "874673d108e5d30c0989e972b3e3596ba2624395a159c8c6ee4d6248aa7979bf",
+    "command": "xtb --gxtb --sp --molden 4.0 input.xyz"
+  },
+  "molden": {
+    "sha256": "0474580272158ab84a050dae7f6d559a4e9962d341bd4841aa09057ada41c0bd",
+    "spherical_mos": 6,
+    "occupied_mos": 4,
+    "virtual_mos": 2
+  },
+  "std2": {
+    "command": "std2 -f molden.input -sty 0 -ax 0.5 -al 2.0 -be 4.0 -kshift -e 30",
+    "stdout_sha256": "98393580971cc9d106e40ae0c487221052de7a7dbd25b306820f9482bc6ea049",
+    "roots": [
+      {"state": 1, "energy_ev": 16.081, "oscillator_strength_length": 0.0042},
+      {"state": 2, "energy_ev": 17.116, "oscillator_strength_length": 0.0737},
+      {"state": 3, "energy_ev": 18.077, "oscillator_strength_length": 0.0000},
+      {"state": 4, "energy_ev": 18.896, "oscillator_strength_length": 0.0395},
+      {"state": 5, "energy_ev": 20.548, "oscillator_strength_length": 1.1154},
+      {"state": 6, "energy_ev": 22.214, "oscillator_strength_length": 0.4400}
+    ]
+  },
+  "role": "interoperability boundary, not an experimental chemistry benchmark"
+}
