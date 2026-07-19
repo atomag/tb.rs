@@ -307,4 +307,48 @@ mod tests {
         let error = ground_state_from_gxtb(&structure, &calculator, &result).unwrap_err();
         assert!(error.to_string().contains("converged"));
     }
+
+    #[test]
+    fn rejects_a_non_gxtb_calculator_boundary() {
+        let structure = hydrogen_pair(0);
+        let calculator = XtbCalculator::new_gfn2(&structure).unwrap();
+        let wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        let result = result_with_wavefunction(wfn, true);
+
+        let error = ground_state_from_gxtb(&structure, &calculator, &result).unwrap_err();
+        assert!(error.to_string().contains("exact g-xTB"));
+    }
+
+    #[test]
+    fn rejects_restricted_open_shell_and_malformed_orbital_dimensions() {
+        let mut structure = hydrogen_pair(1);
+        let calculator = XtbCalculator::gxtb(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        wfn.nspin = 1;
+        wfn.nuhf = 1.0;
+        let result = result_with_wavefunction(wfn, true);
+        let error = ground_state_from_gxtb(&structure, &calculator, &result).unwrap_err();
+        assert!(error.to_string().contains("two-channel unrestricted"));
+
+        structure.num_unpaired = 0;
+        let calculator = XtbCalculator::gxtb(&structure).unwrap();
+        let nao = calculator.basis.nao;
+        let mut wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        wfn.coeff[0] = Array2::zeros((nao - 1, nao));
+        let result = result_with_wavefunction(wfn, true);
+        let error = ground_state_from_gxtb(&structure, &calculator, &result).unwrap_err();
+        assert!(error.to_string().contains("orbital dimensions"));
+    }
+
+    #[test]
+    fn rejects_non_finite_orbital_values() {
+        let structure = hydrogen_pair(0);
+        let calculator = XtbCalculator::gxtb(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        wfn.emo[0][0] = f64::NAN;
+        let result = result_with_wavefunction(wfn, true);
+
+        let error = ground_state_from_gxtb(&structure, &calculator, &result).unwrap_err();
+        assert!(error.to_string().contains("non-finite"));
+    }
 }

@@ -16,6 +16,9 @@ ndarray.workspace = true
 nalgebra.workspace = true
 libm.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [features]
 default = []
 slow-tests = []
