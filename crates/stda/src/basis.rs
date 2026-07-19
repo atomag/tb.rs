@@ -1,8 +1,8 @@
 use mctc::env::Real;
 use mctc::io::Structure;
 
-use tb::basis::r#type::Cgto;
 use tb::basis::slater::slater_to_gaussian;
+use tb::basis::r#type::{BasisSet, Cgto};
 use tb::cutoff::lattice_translations_for_periodic_lattice;
 use tb::error::{Error, Result};
 use tb::integral::{dipole, kinetic, overlap};
@@ -21,6 +21,8 @@ pub(crate) struct StdaBasis {
     ao_atom: Vec<usize>,
     ao_shell: Vec<usize>,
     nao: usize,
+    intcut: Real,
+    cutoff: Real,
 }
 
 #[derive(Debug, Clone)]
@@ -28,8 +30,8 @@ pub(crate) struct StdaShell {
     pub(crate) cgto: Cgto,
     pub(crate) atom: usize,
     pub(crate) angular: usize,
-    pub(crate) shell_type: ShellType,
-    pub(crate) level_ev: Real,
+    pub(crate) shell_type: Option<ShellType>,
+    pub(crate) level_ev: Option<Real>,
 }
 
 impl StdaBasis {
@@ -75,10 +77,10 @@ impl StdaBasis {
                     &valence_p,
                 )?;
                 for shell in created {
-                    if shell.shell_type == ShellType::Diffuse && !keep_diffuse {
+                    if shell.shell_type == Some(ShellType::Diffuse) && !keep_diffuse {
                         continue;
                     }
-                    if shell.shell_type == ShellType::Valence {
+                    if shell.shell_type == Some(ShellType::Valence) {
                         if shell.angular == 0 {
                             valence_s = Some(shell.cgto.clone());
                         } else if shell.angular == 1 {
@@ -105,6 +107,112 @@ impl StdaBasis {
             ao_atom,
             ao_shell,
             nao,
+            intcut: INTCUT,
+            cutoff: CUTOFF,
+        })
+    }
+
+    /// Import the exact AO basis owned by a converged g-xTB calculator.
+    ///
+    /// The response model needs the calculator's q-vSZP AO ordering, not the
+    /// parameterized sTDA-xTB ground-state basis. The imported shells therefore
+    /// intentionally have no legacy shell energy or diffuse/valence tag.
+    pub(crate) fn from_basis_set(basis: &BasisSet) -> Result<Self> {
+        let natoms = basis.atomic_numbers.len();
+        if natoms == 0 || basis.nsh == 0 || basis.nao == 0 {
+            return Err(Error::InvalidInput(
+                "g-xTB response basis must contain atoms, shells, and AOs".to_string(),
+            ));
+        }
+        if basis.nsh_at.len() != natoms || basis.ish_at.len() != natoms {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB response basis atom maps have lengths nsh_at={} and ish_at={}, expected {natoms}",
+                basis.nsh_at.len(),
+                basis.ish_at.len()
+            )));
+        }
+        if basis.nao_sh.len() != basis.nsh
+            || basis.iao_sh.len() != basis.nsh
+            || basis.sh2at.len() != basis.nsh
+        {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB response basis shell maps do not match nsh={}",
+                basis.nsh
+            )));
+        }
+        if basis.ao2at.len() != basis.nao || basis.ao2sh.len() != basis.nao {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB response basis AO maps do not match nao={}",
+                basis.nao
+            )));
+        }
+
+        let mut shells = Vec::with_capacity(basis.nsh);
+        let mut expected_ao = 0usize;
+        for ish in 0..basis.nsh {
+            let atom = basis.sh2at[ish];
+            if atom >= natoms {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB response shell {ish} maps to missing atom {atom}"
+                )));
+            }
+            let cgto = basis.shell_cgto(ish)?.clone();
+            let angular = cgto.angular;
+            let nfunc = overlap::MSAO.get(angular).copied().ok_or_else(|| {
+                Error::UnsupportedProperty(format!(
+                    "g-xTB response basis angular momentum l={angular} exceeds the integral kernel"
+                ))
+            })?;
+            if basis.iao_sh[ish] != expected_ao || basis.nao_sh[ish] != nfunc {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB response shell {ish} has AO offset/count {}/{}, expected {expected_ao}/{nfunc}",
+                    basis.iao_sh[ish], basis.nao_sh[ish]
+                )));
+            }
+            for iao in expected_ao..expected_ao + nfunc {
+                if basis.ao2at[iao] != atom || basis.ao2sh[iao] != ish {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB response AO {iao} has inconsistent atom/shell ownership"
+                    )));
+                }
+            }
+            expected_ao += nfunc;
+            shells.push(StdaShell {
+                cgto,
+                atom,
+                angular,
+                shell_type: None,
+                level_ev: None,
+            });
+        }
+        if expected_ao != basis.nao {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB response basis shell AO total {expected_ao} does not match nao={}",
+                basis.nao
+            )));
+        }
+        for atom in 0..natoms {
+            let start = basis.ish_at[atom];
+            let count = basis.nsh_at[atom];
+            if start.checked_add(count).is_none_or(|end| end > basis.nsh)
+                || (start..start + count).any(|ish| basis.sh2at[ish] != atom)
+            {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB response basis has inconsistent shell range for atom {atom}"
+                )));
+            }
+        }
+
+        Ok(Self {
+            shells,
+            nsh_at: basis.nsh_at.clone(),
+            ish_at: basis.ish_at.clone(),
+            iao_sh: basis.iao_sh.clone(),
+            ao_atom: basis.ao2at.clone(),
+            ao_shell: basis.ao2sh.clone(),
+            nao: basis.nao,
+            intcut: basis.intcut,
+            cutoff: basis.realspace_cutoff(None),
         })
     }
 
@@ -164,8 +272,8 @@ fn build_shells_for_param(
                 cgto,
                 atom,
                 angular,
-                shell_type,
-                level_ev: param.level_ev,
+                shell_type: Some(shell_type),
+                level_ev: Some(param.level_ev),
             });
         }
         ShellKind::DiffuseSp | ShellKind::DiffuseSpd => {
@@ -205,23 +313,23 @@ fn build_shells_for_param(
                 cgto: orthogonalized_diffuse(&s_raw, s_ref)?,
                 atom,
                 angular: 0,
-                shell_type: ShellType::Diffuse,
-                level_ev: param.level_ev - shell_split,
+                shell_type: Some(ShellType::Diffuse),
+                level_ev: Some(param.level_ev - shell_split),
             });
             out.push(StdaShell {
                 cgto: p_cgto,
                 atom,
                 angular: 1,
-                shell_type: ShellType::Diffuse,
-                level_ev: param.level_ev + shell_split,
+                shell_type: Some(ShellType::Diffuse),
+                level_ev: Some(param.level_ev + shell_split),
             });
             if param.kind == ShellKind::DiffuseSpd {
                 out.push(StdaShell {
                     cgto: sto_cgto(param.exponent, param.n.max(3), 2, 4)?,
                     atom,
                     angular: 2,
-                    shell_type: ShellType::Diffuse,
-                    level_ev: param.level_ev + 2.0 * shell_split,
+                    shell_type: Some(ShellType::Diffuse),
+                    level_ev: Some(param.level_ev + 2.0 * shell_split),
                 });
             }
         }
@@ -339,11 +447,11 @@ macro_rules! impl_integral_basis {
             }
 
             fn intcut(&self) -> Real {
-                INTCUT
+                self.intcut
             }
 
             fn cutoff(&self) -> Real {
-                CUTOFF
+                self.cutoff
             }
         }
     };
@@ -352,3 +460,89 @@ macro_rules! impl_integral_basis {
 impl_integral_basis!(overlap::Basis);
 impl_integral_basis!(kinetic::Basis);
 impl_integral_basis!(dipole::Basis);
+
+#[cfg(test)]
+mod tests {
+    use mctc::io::{Element, Structure};
+    use tb::integral::overlap;
+    use tb::xtb::calculator::XtbCalculator;
+
+    use super::StdaBasis;
+
+    fn water() -> Structure {
+        Structure::new(
+            vec![Element::O, Element::H, Element::H],
+            vec![
+                [0.000000, 0.000000, 0.000000].into(),
+                [0.000000, 1.432336, 1.107152].into(),
+                [0.000000, -1.432336, 1.107152].into(),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn uranyl_dichloride() -> Structure {
+        Structure::new(
+            vec![
+                Element::Uranium,
+                Element::Oxygen,
+                Element::Oxygen,
+                Element::Chlorine,
+                Element::Chlorine,
+            ],
+            vec![
+                [0.0, 0.0, 0.0].into(),
+                [0.0, 0.0, 3.30].into(),
+                [0.0, 0.0, -3.30].into(),
+                [4.75, 0.0, 0.0].into(),
+                [-4.75, 0.0, 0.0].into(),
+            ],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn imports_gxtb_water_basis_without_changing_index_maps() {
+        let calculator = XtbCalculator::gxtb(&water()).unwrap();
+        let imported = StdaBasis::from_basis_set(&calculator.basis).unwrap();
+
+        assert_eq!(imported.nao, calculator.basis.nao);
+        assert_eq!(imported.shells.len(), calculator.basis.nsh);
+        assert_eq!(imported.nsh_at, calculator.basis.nsh_at);
+        assert_eq!(imported.ish_at, calculator.basis.ish_at);
+        assert_eq!(imported.iao_sh, calculator.basis.iao_sh);
+        assert_eq!(imported.ao_atom, calculator.basis.ao2at);
+        assert_eq!(imported.ao_shell, calculator.basis.ao2sh);
+        assert!(imported
+            .shells
+            .iter()
+            .all(|shell| shell.shell_type.is_none() && shell.level_ev.is_none()));
+    }
+
+    #[test]
+    fn imports_released_gxtb_f_shell_class_without_truncation() {
+        let calculator = XtbCalculator::gxtb(&uranyl_dichloride()).unwrap();
+        let imported = StdaBasis::from_basis_set(&calculator.basis).unwrap();
+
+        let uranium_shells = imported
+            .shells
+            .iter()
+            .filter(|shell| shell.atom == 0)
+            .collect::<Vec<_>>();
+        assert!(uranium_shells.iter().any(|shell| shell.angular == 3));
+        assert_eq!(
+            uranium_shells
+                .iter()
+                .map(|shell| overlap::MSAO[shell.angular])
+                .sum::<usize>(),
+            calculator.basis.nsh_at[0..1]
+                .iter()
+                .enumerate()
+                .flat_map(|(atom, &count)| {
+                    let start = calculator.basis.ish_at[atom];
+                    (start..start + count).map(|shell| calculator.basis.nao_sh[shell])
+                })
+                .sum::<usize>()
+        );
+    }
+}

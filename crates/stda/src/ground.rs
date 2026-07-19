@@ -538,8 +538,8 @@ fn build_hamiltonian(
             let shell_j = basis.shell_for_ao(j);
             let scale = h0_scale(params, shell_i, shell_j);
             let hav = 0.5 * (hdiag[i] + hdiag[j]);
-            let value = if shell_i.shell_type == super::parameters::ShellType::Diffuse
-                || shell_j.shell_type == super::parameters::ShellType::Diffuse
+            let value = if shell_i.shell_type == Some(super::parameters::ShellType::Diffuse)
+                || shell_j.shell_type == Some(super::parameters::ShellType::Diffuse)
             {
                 overlap[[j, i]] * scale * hav
             } else {
@@ -573,7 +573,10 @@ fn diagonal_levels(params: &StdaParams, basis: &StdaBasis, cn: &[Real]) -> Vec<R
     for (ish, shell) in basis.shells().iter().enumerate() {
         let start = <StdaBasis as tb::integral::overlap::Basis>::iao_sh(basis, ish);
         let nfunc = tb::integral::overlap::MSAO[shell.angular];
-        let level = shell.level_ev * (1.0 + 0.01 * params.global.kcn * cn[shell.atom]);
+        let level = shell
+            .level_ev
+            .expect("legacy sTDA ground-state shells carry an orbital level")
+            * (1.0 + 0.01 * params.global.kcn * cn[shell.atom]);
         for iao in start..start + nfunc {
             values[iao] = level;
         }
@@ -582,12 +585,12 @@ fn diagonal_levels(params: &StdaParams, basis: &StdaBasis, cn: &[Real]) -> Vec<R
 }
 
 fn h0_scale(params: &StdaParams, left: &StdaShell, right: &StdaShell) -> Real {
-    if left.shell_type == super::parameters::ShellType::Diffuse
-        && right.shell_type == super::parameters::ShellType::Diffuse
+    if left.shell_type == Some(super::parameters::ShellType::Diffuse)
+        && right.shell_type == Some(super::parameters::ShellType::Diffuse)
     {
         params.global.kdiffa
-    } else if left.shell_type == super::parameters::ShellType::Diffuse
-        || right.shell_type == super::parameters::ShellType::Diffuse
+    } else if left.shell_type == Some(super::parameters::ShellType::Diffuse)
+        || right.shell_type == Some(super::parameters::ShellType::Diffuse)
     {
         params.global.kdiffb
     } else {
@@ -771,7 +774,7 @@ fn map_valence_spin_to_basis(
         .shells()
         .iter()
         .map(|shell| {
-            if shell.shell_type == super::parameters::ShellType::Valence {
+            if shell.shell_type == Some(super::parameters::ShellType::Valence) {
                 tb::integral::overlap::MSAO[shell.angular]
             } else {
                 0
@@ -791,7 +794,7 @@ fn map_valence_spin_to_basis(
     let mut idx = 0;
     for ao in 0..basis.nao() {
         let shell = basis.shell_for_ao(ao);
-        if shell.shell_type == super::parameters::ShellType::Valence {
+        if shell.shell_type == Some(super::parameters::ShellType::Valence) {
             ao_spin[ao] = input[idx];
             idx += 1;
         }
@@ -807,7 +810,7 @@ fn valence_spin_from_densities(
     let mut spin = Vec::new();
     for ao in 0..basis.nao() {
         let shell = basis.shell_for_ao(ao);
-        if shell.shell_type == super::parameters::ShellType::Valence {
+        if shell.shell_type == Some(super::parameters::ShellType::Valence) {
             spin.push(alpha_density[[ao, ao]] - beta_density[[ao, ao]]);
         }
     }
