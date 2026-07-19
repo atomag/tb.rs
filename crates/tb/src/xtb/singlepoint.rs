@@ -803,6 +803,85 @@ pub fn xtb_gxtb_fixed_density_full_ledger(
     xtb_gxtb_fixed_density_ledger_impl(mol, calc, wfn, accuracy, true)
 }
 
+/// Rebuild every density-derived g-xTB source and evaluate the complete
+/// normal-runtime fixed-density Fock for an explicit restricted AO density.
+///
+/// This is the response-oracle boundary: unlike passing a cloned wavefunction
+/// with only `density[0]` changed, it recomputes shell/atom charges and atomic
+/// multipoles from the same normal q-vSZP overlap/multipole integrals before
+/// invoking the released Fock owners. No SCF macro-iteration or TRAH machinery
+/// is entered.
+pub fn xtb_gxtb_fixed_density_full_ledger_from_density(
+    mol: &Structure,
+    calc: &XtbCalculator,
+    density: ArrayView2<'_, Real>,
+    accuracy: AccuracySettings,
+) -> Result<GxtbFixedDensityElectronicLedger> {
+    if !calc.h0.is_gxtb() || calc.method != "g-xTB" {
+        return Err(Error::UnsupportedProperty(format!(
+            "fixed-density g-xTB response requires an exact g-xTB calculator, got {}",
+            calc.method
+        )));
+    }
+    let prepared = calc
+        .prepared_gxtb_components_for_structure(mol)
+        .ok_or_else(|| {
+            Error::InvalidInput(
+                "fixed-density g-xTB response requires calculator pre-SCF components for the same structure"
+                    .to_string(),
+            )
+        })?;
+    let model = GxtbModel::from_gxtb_tables(mol)?;
+    let density_channels = [density.to_owned()];
+    let wfn = model.fixed_density_wavefunction_from_density_channels(
+        mol,
+        &calc.basis,
+        &prepared.scf_integrals,
+        &density_channels,
+    )?;
+    xtb_gxtb_fixed_density_full_ledger(mol, calc, &wfn, accuracy)
+}
+
+/// Evaluate only the active released KFOCK owner for an explicit restricted
+/// AO density, before the physical symmetric-Fock output finalizer.
+///
+/// The unsymmetrized boundary is required to distinguish the TDA `A` exchange
+/// permutation from its `B` transpose. Normal SCF callers continue to consume
+/// the symmetric final Fock ledger.
+pub fn xtb_gxtb_fixed_density_released_exchange_fock_from_density(
+    mol: &Structure,
+    calc: &XtbCalculator,
+    density: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    if !calc.h0.is_gxtb() || calc.method != "g-xTB" {
+        return Err(Error::UnsupportedProperty(format!(
+            "fixed-density released exchange requires an exact g-xTB calculator, got {}",
+            calc.method
+        )));
+    }
+    let prepared = calc
+        .prepared_gxtb_components_for_structure(mol)
+        .ok_or_else(|| {
+            Error::InvalidInput(
+                "fixed-density released exchange requires calculator pre-SCF components for the same structure"
+                    .to_string(),
+            )
+        })?;
+    let model = GxtbModel::from_gxtb_tables(mol)?;
+    let density_channels = [density.to_owned()];
+    let components = model
+        .fixed_density_released_exchange_component_from_spin_densities_pre_scf_state(
+            mol,
+            &calc.basis,
+            &prepared.scf_integrals,
+            &prepared.state,
+            &density_channels,
+        )?;
+    components.ekfock.fock.into_iter().next().ok_or_else(|| {
+        Error::InvalidInput("fixed-density released exchange returned no Fock channel".to_string())
+    })
+}
+
 fn xtb_gxtb_fixed_density_ledger_impl(
     mol: &Structure,
     calc: &dyn Calculator,
