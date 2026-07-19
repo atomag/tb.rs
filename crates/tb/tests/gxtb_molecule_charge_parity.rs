@@ -10,48 +10,34 @@ use tb::wavefunction::Wavefunction;
 use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
 
-const MIXED_OBSERVABLE_ENV: &[&str] = &["TB_GXTB_KFOCK_MIXED_PRECISION", "TB_GXTB_RANGE_I"];
-static MIXED_OBSERVABLE_ENV_LOCK: Mutex<()> = Mutex::new(());
+const OCCUPIED_PREFIX_ENV: &str = "TB_GXTB_RANGE_I";
+static OCCUPIED_PREFIX_ENV_LOCK: Mutex<()> = Mutex::new(());
 
-struct EnvSnapshot(Vec<(&'static str, Option<OsString>)>);
+struct EnvSnapshot(Option<OsString>);
 
 impl EnvSnapshot {
     fn capture() -> Self {
-        Self(
-            MIXED_OBSERVABLE_ENV
-                .iter()
-                .map(|&name| (name, std::env::var_os(name)))
-                .collect(),
-        )
+        Self(std::env::var_os(OCCUPIED_PREFIX_ENV))
     }
 
-    fn select_mixed(&self, enabled: bool) {
-        self.select_modes(enabled, enabled);
-    }
-
-    fn select_modes(&self, mixed_kfock: bool, occupied_prefix: bool) {
-        for (name, enabled) in [
-            ("TB_GXTB_KFOCK_MIXED_PRECISION", mixed_kfock),
-            ("TB_GXTB_RANGE_I", occupied_prefix),
-        ] {
-            if enabled {
-                std::env::set_var(name, "1");
-            } else {
-                std::env::remove_var(name);
-            }
+    fn select(&self, enabled: bool) {
+        if enabled {
+            std::env::set_var(OCCUPIED_PREFIX_ENV, "1");
+        } else {
+            std::env::remove_var(OCCUPIED_PREFIX_ENV);
         }
     }
 }
 
 #[test]
 fn occupied_prefix_preserves_six_case_scf_iterations() {
-    let _env_guard = MIXED_OBSERVABLE_ENV_LOCK.lock().unwrap();
+    let _env_guard = OCCUPIED_PREFIX_ENV_LOCK.lock().unwrap();
     let env = EnvSnapshot::capture();
 
     for case in CASES {
-        env.select_modes(false, false);
+        env.select(false);
         let reference = run_case(case, false);
-        env.select_modes(false, true);
+        env.select(true);
         let occupied_prefix = run_case(case, false);
 
         assert!(
@@ -76,12 +62,10 @@ fn occupied_prefix_preserves_six_case_scf_iterations() {
 
 impl Drop for EnvSnapshot {
     fn drop(&mut self) {
-        for (name, value) in &self.0 {
-            if let Some(value) = value {
-                std::env::set_var(name, value);
-            } else {
-                std::env::remove_var(name);
-            }
+        if let Some(value) = &self.0 {
+            std::env::set_var(OCCUPIED_PREFIX_ENV, value);
+        } else {
+            std::env::remove_var(OCCUPIED_PREFIX_ENV);
         }
     }
 }
@@ -203,7 +187,7 @@ const CASES: &[MoleculeChargeCase] = &[
 
 #[test]
 fn o10_six_case_full_finite_scf_matches_released() {
-    let _env_guard = MIXED_OBSERVABLE_ENV_LOCK.lock().unwrap();
+    let _env_guard = OCCUPIED_PREFIX_ENV_LOCK.lock().unwrap();
     let mut failures = Vec::new();
 
     for case in CASES {
@@ -254,58 +238,79 @@ fn o10_six_case_full_finite_scf_matches_released() {
 }
 
 #[test]
-fn mixed_kfock_and_occupied_prefix_keep_final_energy_and_charges_within_gate() {
-    let _env_guard = MIXED_OBSERVABLE_ENV_LOCK.lock().unwrap();
+fn occupied_prefix_keeps_final_energy_and_charges_within_gate() {
+    let _env_guard = OCCUPIED_PREFIX_ENV_LOCK.lock().unwrap();
     let env = EnvSnapshot::capture();
 
     for case in CASES {
-        env.select_mixed(false);
+        env.select(false);
         let reference = run_case(case, false);
-        env.select_mixed(true);
-        let mixed = run_case(case, false);
+        env.select(true);
+        let occupied_prefix = run_case(case, false);
 
-        assert!(mixed.converged, "{} mixed SCF must converge", case.name);
+        assert!(
+            occupied_prefix.converged,
+            "{} occupied-prefix SCF must converge",
+            case.name
+        );
+        assert_eq!(
+            occupied_prefix.iterations, reference.iterations,
+            "{} occupied-prefix iteration count",
+            case.name
+        );
         let energy_relative =
-            assert_relative_scalar(case.name, mixed.energy, reference.energy, 1.0e-3);
+            assert_relative_scalar(case.name, occupied_prefix.energy, reference.energy, 1.0e-3);
         let charge_relative = assert_relative_slice(
             case.name,
-            mixed.charges.as_slice().unwrap(),
+            occupied_prefix.charges.as_slice().unwrap(),
             reference.charges.as_slice().unwrap(),
             1.0e-3,
         );
         eprintln!(
-            "MIXED_FINAL {} energy_rel={:.6e} charge_rel_l2={:.6e}",
-            case.name, energy_relative, charge_relative
+            "OCCUPIED_PREFIX_FINAL {} iterations={} energy_rel={:.6e} charge_rel_l2={:.6e}",
+            case.name, occupied_prefix.iterations, energy_relative, charge_relative
         );
     }
 }
 
 #[test]
-fn mixed_kfock_and_occupied_prefix_keep_final_force_and_stress_within_gate() {
-    let _env_guard = MIXED_OBSERVABLE_ENV_LOCK.lock().unwrap();
+fn occupied_prefix_keeps_final_force_and_stress_within_gate() {
+    let _env_guard = OCCUPIED_PREFIX_ENV_LOCK.lock().unwrap();
     let env = EnvSnapshot::capture();
 
-    env.select_mixed(false);
+    env.select(false);
     let reference = run_case(&WATER_NORMAL, true);
-    env.select_mixed(true);
-    let mixed = run_case(&WATER_NORMAL, true);
+    env.select(true);
+    let occupied_prefix = run_case(&WATER_NORMAL, true);
 
-    assert!(mixed.converged, "mixed force/stress SCF must converge");
+    assert!(
+        occupied_prefix.converged,
+        "occupied-prefix force/stress SCF must converge"
+    );
+    assert_eq!(
+        occupied_prefix.iterations, reference.iterations,
+        "occupied-prefix force/stress iteration count"
+    );
     let force_relative = assert_relative_slice(
         "water force",
-        mixed.gradient.as_ref().unwrap().as_slice().unwrap(),
+        occupied_prefix
+            .gradient
+            .as_ref()
+            .unwrap()
+            .as_slice()
+            .unwrap(),
         reference.gradient.as_ref().unwrap().as_slice().unwrap(),
         1.0e-3,
     );
     let stress_relative = assert_relative_slice(
         "water stress",
-        mixed.stress.as_ref().unwrap().as_slice().unwrap(),
+        occupied_prefix.stress.as_ref().unwrap().as_slice().unwrap(),
         reference.stress.as_ref().unwrap().as_slice().unwrap(),
         1.0e-3,
     );
     eprintln!(
-        "MIXED_FINAL water force_rel_l2={:.6e} stress_rel_l2={:.6e}",
-        force_relative, stress_relative
+        "OCCUPIED_PREFIX_FINAL water iterations={} force_rel_l2={:.6e} stress_rel_l2={:.6e}",
+        occupied_prefix.iterations, force_relative, stress_relative
     );
 }
 
