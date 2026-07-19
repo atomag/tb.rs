@@ -842,12 +842,133 @@ pub fn xtb_gxtb_fixed_density_full_ledger_from_density(
     xtb_gxtb_fixed_density_full_ledger(mol, calc, &wfn, accuracy)
 }
 
-/// Evaluate only the active released KFOCK owner for an explicit restricted
-/// AO density, before the physical symmetric-Fock output finalizer.
+/// Evaluate the complete pre-exchange restricted g-xTB Fock for a batch of
+/// explicit densities while preparing the geometry/runtime owners only once.
 ///
-/// The unsymmetrized boundary is required to distinguish the TDA `A` exchange
-/// permutation from its `B` transpose. Normal SCF callers continue to consume
-/// the symmetric final Fock ledger.
+/// This is algebraically identical to taking `fock_before_dense_exchange[0]`
+/// from [`xtb_gxtb_fixed_density_full_ledger_from_density`] for every input.
+/// It exists for response calculations, where rebuilding invariant integrals,
+/// tables, and geometry caches for every central-difference direction is
+/// duplicate work. No SCF macro-iteration or TRAH path is entered.
+pub fn xtb_gxtb_fixed_density_before_exchange_focks_from_densities(
+    mol: &Structure,
+    calc: &XtbCalculator,
+    densities: &[Array2<Real>],
+    accuracy: AccuracySettings,
+) -> Result<Vec<Array2<Real>>> {
+    if !calc.h0.is_gxtb() || calc.method != "g-xTB" {
+        return Err(Error::UnsupportedProperty(format!(
+            "batched fixed-density g-xTB response requires an exact g-xTB calculator, got {}",
+            calc.method
+        )));
+    }
+    if densities.is_empty() {
+        return Ok(Vec::new());
+    }
+    let prepared = calc
+        .prepared_gxtb_components_for_structure(mol)
+        .ok_or_else(|| {
+            Error::InvalidInput(
+                "batched fixed-density g-xTB response requires calculator pre-SCF components for the same structure"
+                    .to_string(),
+            )
+        })?;
+    let model = GxtbModel::from_gxtb_tables(mol)?;
+    let mut wavefunctions = Vec::with_capacity(densities.len());
+    for density in densities {
+        let channels = [density.clone()];
+        wavefunctions.push(model.fixed_density_wavefunction_from_density_channels(
+            mol,
+            &calc.basis,
+            &prepared.scf_integrals,
+            &channels,
+        )?);
+    }
+
+    let mut runtime = SinglepointRuntime::default();
+    prepare_singlepoint_runtime(&mut runtime, mol, calc, false, accuracy.integral_cutoff)?;
+    let mut coulomb_model = calc.coulomb.clone();
+    if mol.periodic != mctc::io::PeriodicBoundary::None {
+        coulomb_model.enable_periodic(mol, 1.0e-6)?;
+    }
+    let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
+    let mut focks = Vec::with_capacity(wavefunctions.len());
+    for wfn in &wavefunctions {
+        let (
+            cn,
+            _shell_selfenergy,
+            multipole,
+            third_order,
+            geometry_cache,
+            mut shell_cache,
+            gxtb_aes,
+            mut shell_tb_runtime,
+            gxtb_spin_polarization,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            mut gxtb_model_cache,
+            _dense_fock,
+            gxtb_dispersion,
+            mut gxtb_dispersion_cache,
+        ) = runtime.scf.borrow_parts();
+        let geometry = geometry_cache.ok_or_else(|| {
+            Error::InvalidInput(
+                "batched fixed-density g-xTB response is missing geometry cache".to_string(),
+            )
+        })?;
+        let nao = calc.basis.nao();
+        let mut scratch = ScfScratch::new(mol, &calc.basis, nao, 1);
+        update_scc_potential_for_fock(
+            &calc.h0,
+            wfn,
+            mol,
+            &calc.basis,
+            Some(&coulomb_model),
+            shell_cache.as_deref_mut(),
+            None,
+            gxtb_spin_polarization,
+            gxtb_aes,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            gxtb_model_cache.as_deref_mut(),
+            shell_tb_runtime.as_deref_mut(),
+            cn,
+            third_order,
+            multipole,
+            Some(&calc.interactions),
+            accuracy.include_stabilizers,
+            gxtb_dispersion,
+            accuracy.external_electric_field,
+            gxtb_dispersion_cache.as_deref_mut(),
+            Some(&mut interaction_cache),
+            &mut scratch,
+        )?;
+        let mut fock = Array2::<Real>::zeros((nao, nao));
+        build_restricted_fock_upper_from_scratch_integrals_cached(
+            &mut fock,
+            &geometry.h0_matrix,
+            &geometry.integrals.overlap,
+            &scratch.scc_potential,
+            &calc.basis,
+            0,
+            1.0,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+        );
+        mirror_upper_to_lower_local(&mut fock);
+        focks.push(fock);
+    }
+    runtime.interaction_cache = interaction_cache;
+    Ok(focks)
+}
+
+/// Evaluate only the active released KFOCK owner for an explicit restricted
+/// AO density, before the outer full-ledger triangle mirror.
+///
+/// The returned KFOCK cache has already passed through the captured internal
+/// `fcn.0801667b` symmetric worker. It isolates the released exchange owner and
+/// provides its physical symmetric-density response, but it cannot by itself
+/// distinguish the TDA `A` exchange permutation from `B`.
 pub fn xtb_gxtb_fixed_density_released_exchange_fock_from_density(
     mol: &Structure,
     calc: &XtbCalculator,
