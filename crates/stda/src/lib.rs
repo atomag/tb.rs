@@ -8,6 +8,7 @@ mod basis;
 mod geometry;
 mod ground;
 mod gxtb;
+#[cfg(test)]
 mod gxtb_kernel;
 mod parameters;
 mod tda;

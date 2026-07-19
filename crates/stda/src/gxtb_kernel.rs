@@ -6,13 +6,20 @@
 
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{Array2, Array3};
+use ndarray::{Array2, Array3, Axis};
 
 use tb::calculator::SinglePointResult;
 use tb::error::{Error, Result};
+use tb::properties::{ExcitationRequest, ExcitationSpectrum};
 use tb::xtb::calculator::XtbCalculator;
+use tb::xtb::gxtb_exchange::{
+    gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_reference_distances_from_tables,
+    gxtb_ofx_lambda_from_onecenter_table, mfx_fock_matrix_compact, ofx_dual_density,
+    ofx_fock_from_dual_density, GxtbMfxKernelParameters,
+};
 use tb::xtb::singlepoint::{
-    xtb_gxtb_fixed_density_full_ledger_from_density,
+    xtb_gxtb_fixed_density_before_exchange_focks_from_densities,
+    xtb_gxtb_fixed_density_full_ledger, xtb_gxtb_fixed_density_full_ledger_from_density,
     xtb_gxtb_fixed_density_released_exchange_fock_from_density, AccuracySettings,
 };
 
@@ -30,11 +37,25 @@ pub(crate) struct GxtbTdaTransition {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct NumericalGxtbTdaMatrix {
+pub(crate) struct ReleasedGxtbResponseDiagnostic {
     pub(crate) transitions: Vec<GxtbTdaTransition>,
     pub(crate) direct: Array2<Real>,
-    pub(crate) released_exchange: Array2<Real>,
+    pub(crate) oriented_exchange_candidate: Array2<Real>,
     pub(crate) released_exchange_apb: Array2<Real>,
+    pub(crate) candidate_matrix: Array2<Real>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PaperExchangeTdaBlocks {
+    pub(crate) a: Array2<Real>,
+    pub(crate) apb: Array2<Real>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PaperGxtbTdaMatrix {
+    pub(crate) transitions: Vec<GxtbTdaTransition>,
+    pub(crate) direct: Array2<Real>,
+    pub(crate) exchange: Array2<Real>,
     pub(crate) matrix: Array2<Real>,
 }
 
@@ -106,10 +127,9 @@ pub(crate) fn finite_difference_full_fock_response(
     })?;
     let scale = 0.5 / epsilon;
     let before_dense_exchange = scale * (plus_before - minus_before);
-    // The final full-ledger matrices mirror their upper triangles because
-    // physical SCF densities produce symmetric Focks. Use the isolated KFOCK
-    // boundary above for oriented response probes; its lower triangle has not
-    // been overwritten by that finalizer.
+    // The released KFOCK boundary has already passed through its captured
+    // internal symmetric worker. Keeping it separate from the outer ledger
+    // still isolates the owner, but does not recover a TDA A/B split.
     let released_exchange = scale * (plus_exchange - minus_exchange);
     Ok(GxtbFullFockResponse {
         before_dense_exchange,
@@ -117,20 +137,19 @@ pub(crate) fn finite_difference_full_fock_response(
     })
 }
 
-/// Assemble a correctness-oracle TDA matrix by differentiating the complete
-/// released fixed-density g-xTB Fock.
+/// Diagnose the released fixed-density response and the missing TDA split.
 ///
 /// For restricted total density `P`, the pre-exchange response to the symmetric
 /// direction `C_j C_b^T + C_b C_j^T` is the closed-shell singlet direct TDA
-/// element. Released KFOCK applies the checked-in restricted same-spin scale
-/// `1/2` (`gxtb_get_kfock_spin_scale(1)`), so twice its response to the oriented
-/// direction `C_j C_b^T` is the exchange `A_(ia,jb)` element. This keeps the
-/// TDA `A` permutation distinct from the transpose contribution in `B`.
-pub(crate) fn numerical_gxtb_tda_matrix(
+/// element. The symmetric KFOCK response gives a reciprocal physical `A+B`.
+/// Applying that same final worker to an oriented density does not define a
+/// reciprocal TDA `A`; the returned candidate is retained only as a negative
+/// test and must never be wired into a solver.
+pub(crate) fn released_gxtb_response_diagnostic(
     structure: &Structure,
     calculator: &XtbCalculator,
     ground_state: &SinglePointResult,
-) -> Result<NumericalGxtbTdaMatrix> {
+) -> Result<ReleasedGxtbResponseDiagnostic> {
     if !ground_state.converged || ground_state.wfn.nspin != 1 {
         return Err(Error::UnsupportedProperty(
             "numerical g-xTB TDA oracle requires a converged restricted state".to_string(),
@@ -139,58 +158,21 @@ pub(crate) fn numerical_gxtb_tda_matrix(
     let coefficients = ground_state.wfn.coeff.first().ok_or_else(|| {
         Error::InvalidInput("g-xTB TDA oracle is missing MO coefficients".to_string())
     })?;
-    let energies = ground_state.wfn.emo.first().ok_or_else(|| {
-        Error::InvalidInput("g-xTB TDA oracle is missing MO energies".to_string())
-    })?;
-    let occupation = ground_state.wfn.logical_occupation(0).ok_or_else(|| {
-        Error::InvalidInput("g-xTB TDA oracle is missing occupations".to_string())
-    })?;
     let base_density = ground_state.wfn.density.first().ok_or_else(|| {
         Error::InvalidInput("g-xTB TDA oracle is missing the accepted density".to_string())
     })?;
     let nao = calculator.basis.nao();
-    if coefficients.dim() != (nao, nao)
-        || energies.len() != nao
-        || occupation.len() != nao
-        || base_density.dim() != (nao, nao)
-    {
+    if coefficients.dim() != (nao, nao) || base_density.dim() != (nao, nao) {
         return Err(Error::InvalidInput(format!(
             "g-xTB TDA oracle orbital boundary dimensions disagree with nao={nao}"
         )));
     }
 
-    let occupied = occupation
-        .iter()
-        .enumerate()
-        .filter_map(|(index, value)| ((*value - 2.0).abs() <= 1.0e-10).then_some(index))
-        .collect::<Vec<_>>();
-    let virtuals = occupation
-        .iter()
-        .enumerate()
-        .filter_map(|(index, value)| (value.abs() <= 1.0e-10).then_some(index))
-        .collect::<Vec<_>>();
-    let mut transitions = Vec::with_capacity(occupied.len() * virtuals.len());
-    for &i in &occupied {
-        for &a in &virtuals {
-            let gap_ha = energies[a] - energies[i];
-            if gap_ha > 0.0 && gap_ha.is_finite() {
-                transitions.push(GxtbTdaTransition {
-                    occupied: i,
-                    virtual_orbital: a,
-                    gap_ha,
-                });
-            }
-        }
-    }
-    if transitions.is_empty() {
-        return Err(Error::UnsupportedProperty(
-            "g-xTB TDA oracle found no positive occupied-virtual gaps".to_string(),
-        ));
-    }
+    let transitions = collect_gxtb_tda_transitions(ground_state, nao)?;
 
     let ntransitions = transitions.len();
     let mut direct = Array2::zeros((ntransitions, ntransitions));
-    let mut released_exchange = Array2::zeros((ntransitions, ntransitions));
+    let mut oriented_exchange_candidate = Array2::zeros((ntransitions, ntransitions));
     let mut released_exchange_apb = Array2::zeros((ntransitions, ntransitions));
     const RESPONSE_STEP: Real = 2.0e-5;
     for (column, right) in transitions.iter().enumerate() {
@@ -219,7 +201,7 @@ pub(crate) fn numerical_gxtb_tda_matrix(
                 left.occupied,
                 left.virtual_orbital,
             );
-            released_exchange[[row, column]] = 2.0
+            oriented_exchange_candidate[[row, column]] = 2.0
                 * mo_matrix_element(
                     coefficients,
                     &exchange_response.released_exchange,
@@ -235,17 +217,63 @@ pub(crate) fn numerical_gxtb_tda_matrix(
                 );
         }
     }
-    let mut matrix = &direct + &released_exchange;
+    let mut candidate_matrix = &direct + &oriented_exchange_candidate;
     for (index, transition) in transitions.iter().enumerate() {
-        matrix[[index, index]] += transition.gap_ha;
+        candidate_matrix[[index, index]] += transition.gap_ha;
     }
-    Ok(NumericalGxtbTdaMatrix {
+    Ok(ReleasedGxtbResponseDiagnostic {
         transitions,
         direct,
-        released_exchange,
+        oriented_exchange_candidate,
         released_exchange_apb,
-        matrix,
+        candidate_matrix,
     })
+}
+
+fn collect_gxtb_tda_transitions(
+    ground_state: &SinglePointResult,
+    nao: usize,
+) -> Result<Vec<GxtbTdaTransition>> {
+    let energies = ground_state.wfn.emo.first().ok_or_else(|| {
+        Error::InvalidInput("g-xTB TDA response is missing MO energies".to_string())
+    })?;
+    let occupation = ground_state.wfn.logical_occupation(0).ok_or_else(|| {
+        Error::InvalidInput("g-xTB TDA response is missing occupations".to_string())
+    })?;
+    if energies.len() != nao || occupation.len() != nao {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB TDA response orbital dimensions disagree with nao={nao}"
+        )));
+    }
+    let occupied = occupation
+        .iter()
+        .enumerate()
+        .filter_map(|(index, value)| ((*value - 2.0).abs() <= 1.0e-10).then_some(index))
+        .collect::<Vec<_>>();
+    let virtuals = occupation
+        .iter()
+        .enumerate()
+        .filter_map(|(index, value)| (value.abs() <= 1.0e-10).then_some(index))
+        .collect::<Vec<_>>();
+    let mut transitions = Vec::with_capacity(occupied.len() * virtuals.len());
+    for &occupied in &occupied {
+        for &virtual_orbital in &virtuals {
+            let gap_ha = energies[virtual_orbital] - energies[occupied];
+            if gap_ha > 0.0 && gap_ha.is_finite() {
+                transitions.push(GxtbTdaTransition {
+                    occupied,
+                    virtual_orbital,
+                    gap_ha,
+                });
+            }
+        }
+    }
+    if transitions.is_empty() {
+        return Err(Error::UnsupportedProperty(
+            "g-xTB TDA response found no positive occupied-virtual gaps".to_string(),
+        ));
+    }
+    Ok(transitions)
 }
 
 fn mo_matrix_element(
@@ -257,6 +285,258 @@ fn mo_matrix_element(
     coefficients
         .column(left)
         .dot(&matrix.dot(&coefficients.column(right)))
+}
+
+/// Build the separately named paper MFX+OFX exchange control for TDA.
+///
+/// Sources: rendered g-xTB SI pages 74-77 (Eqs. 145-153) and 79-82
+/// (Eqs. 155-159), together with the checked-in recovered MFX/one-center
+/// tables. This is not the released KFOCK owner and must not be substituted for
+/// it in normal runtime. `a` uses the paper exchange permutation; `apb` is the
+/// physical symmetric-density response used to compare paper and binary owners.
+pub(crate) fn paper_exchange_tda_blocks(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+    transitions: &[GxtbTdaTransition],
+) -> Result<PaperExchangeTdaBlocks> {
+    if transitions.is_empty() {
+        return Err(Error::InvalidInput(
+            "paper g-xTB exchange control needs at least one transition".to_string(),
+        ));
+    }
+    let coefficients = ground_state.wfn.coeff.first().ok_or_else(|| {
+        Error::InvalidInput("paper g-xTB exchange control is missing coefficients".to_string())
+    })?;
+    let accepted = xtb_gxtb_fixed_density_full_ledger(
+        structure,
+        calculator,
+        &ground_state.wfn,
+        AccuracySettings::default(),
+    )?;
+    let overlap = accepted.matrices.overlap;
+    let basis = &calculator.basis;
+    let reference_distances = gxtb_mfx_reference_distances_from_tables(structure)?;
+    let gamma_ao = gxtb_mfx_ao_gamma_from_tables(
+        structure,
+        basis,
+        reference_distances.view(),
+        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+    )?;
+    let mut shell_gamma = Array2::zeros((basis.nsh, basis.nsh));
+    for left_shell in 0..basis.nsh {
+        for right_shell in 0..basis.nsh {
+            let value = gamma_ao[[basis.iao_sh[left_shell], basis.iao_sh[right_shell]]];
+            for mu in basis.iao_sh[left_shell]..basis.iao_sh[left_shell] + basis.nao_sh[left_shell]
+            {
+                for nu in
+                    basis.iao_sh[right_shell]..basis.iao_sh[right_shell] + basis.nao_sh[right_shell]
+                {
+                    if (gamma_ao[[mu, nu]] - value).abs() > 1.0e-14 {
+                        return Err(Error::InvalidInput(format!(
+                            "paper MFX gamma is not shell-constant for shells {left_shell},{right_shell}"
+                        )));
+                    }
+                }
+            }
+            shell_gamma[[left_shell, right_shell]] = value;
+        }
+    }
+
+    let mut occupied = Vec::new();
+    let mut virtuals = Vec::new();
+    for transition in transitions {
+        if !occupied.contains(&transition.occupied) {
+            occupied.push(transition.occupied);
+        }
+        if !virtuals.contains(&transition.virtual_orbital) {
+            virtuals.push(transition.virtual_orbital);
+        }
+    }
+    let occupied_coefficients = coefficients.select(Axis(1), &occupied);
+    let virtual_coefficients = coefficients.select(Axis(1), &virtuals);
+    let occupied_pairs = shell_pair_descriptors(
+        &occupied_coefficients,
+        &occupied_coefficients,
+        &overlap,
+        &basis.ao2sh,
+        basis.nsh,
+    )?;
+    let virtual_pairs = shell_pair_descriptors(
+        &virtual_coefficients,
+        &virtual_coefficients,
+        &overlap,
+        &basis.ao2sh,
+        basis.nsh,
+    )?;
+    let mfx_full = mfx_exchange_block(&occupied_pairs, &virtual_pairs, &shell_gamma)?;
+    let lambda = gxtb_ofx_lambda_from_onecenter_table(structure, basis, 0.15)?;
+    let ntransitions = transitions.len();
+    let mut a = Array2::zeros((ntransitions, ntransitions));
+    let mut apb = Array2::zeros((ntransitions, ntransitions));
+    for (column, right) in transitions.iter().enumerate() {
+        let oriented = Array2::from_shape_fn((basis.nao, basis.nao), |(mu, nu)| {
+            coefficients[[mu, right.occupied]] * coefficients[[nu, right.virtual_orbital]]
+        });
+        let symmetric = &oriented + &oriented.t();
+        let oriented_dual = ofx_dual_density(overlap.view(), oriented.view())?;
+        let oriented_ofx =
+            ofx_fock_from_dual_density(basis, overlap.view(), oriented_dual.view(), lambda.view())?;
+        let symmetric_mfx =
+            mfx_fock_matrix_compact(overlap.view(), symmetric.view(), gamma_ao.view())?;
+        let symmetric_dual = ofx_dual_density(overlap.view(), symmetric.view())?;
+        let symmetric_ofx = ofx_fock_from_dual_density(
+            basis,
+            overlap.view(),
+            symmetric_dual.view(),
+            lambda.view(),
+        )?;
+        let symmetric_exchange = symmetric_mfx + symmetric_ofx;
+        let right_occ = occupied
+            .iter()
+            .position(|orbital| *orbital == right.occupied)
+            .expect("transition occupied orbital was collected");
+        let right_virt = virtuals
+            .iter()
+            .position(|orbital| *orbital == right.virtual_orbital)
+            .expect("transition virtual orbital was collected");
+        for (row, left) in transitions.iter().enumerate() {
+            let left_occ = occupied
+                .iter()
+                .position(|orbital| *orbital == left.occupied)
+                .expect("transition occupied orbital was collected");
+            let left_virt = virtuals
+                .iter()
+                .position(|orbital| *orbital == left.virtual_orbital)
+                .expect("transition virtual orbital was collected");
+            let mfx_row = left_occ * virtuals.len() + left_virt;
+            let mfx_column = right_occ * virtuals.len() + right_virt;
+            a[[row, column]] = mfx_full[[mfx_row, mfx_column]]
+                + mo_matrix_element(
+                    coefficients,
+                    &oriented_ofx,
+                    left.occupied,
+                    left.virtual_orbital,
+                );
+            // Restricted exchange uses half of the total density. The factor
+            // two converting the physical symmetric response to A+B cancels
+            // that half, leaving the raw paper F[D+D^T] projection here.
+            apb[[row, column]] = mo_matrix_element(
+                coefficients,
+                &symmetric_exchange,
+                left.occupied,
+                left.virtual_orbital,
+            );
+        }
+    }
+    Ok(PaperExchangeTdaBlocks { a, apb })
+}
+
+/// Assemble the finite-molecule paper-theory g-xTB TDA correctness oracle.
+///
+/// The direct block is the exact central response of every non-exchange owner
+/// in the accepted fixed-density g-xTB Fock. Exchange is the separately named
+/// SI Eq. 153/159 MFX+OFX `A` block. The released binary KFOCK owner is not
+/// substituted or residual-corrected here because its physical `A+B` boundary
+/// does not determine a reciprocal TDA `A` permutation.
+pub(crate) fn paper_gxtb_tda_matrix(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+) -> Result<PaperGxtbTdaMatrix> {
+    if !ground_state.converged || ground_state.wfn.nspin != 1 {
+        return Err(Error::UnsupportedProperty(
+            "paper g-xTB TDA requires a converged restricted state".to_string(),
+        ));
+    }
+    let coefficients = ground_state.wfn.coeff.first().ok_or_else(|| {
+        Error::InvalidInput("paper g-xTB TDA is missing MO coefficients".to_string())
+    })?;
+    let base_density = ground_state.wfn.density.first().ok_or_else(|| {
+        Error::InvalidInput("paper g-xTB TDA is missing the accepted density".to_string())
+    })?;
+    let nao = calculator.basis.nao();
+    if coefficients.dim() != (nao, nao) || base_density.dim() != (nao, nao) {
+        return Err(Error::InvalidInput(format!(
+            "paper g-xTB TDA orbital boundary dimensions disagree with nao={nao}"
+        )));
+    }
+    let transitions = collect_gxtb_tda_transitions(ground_state, nao)?;
+    const RESPONSE_STEP: Real = 2.0e-5;
+    let mut perturbed_densities = Vec::with_capacity(2 * transitions.len());
+    for transition in &transitions {
+        let oriented = Array2::from_shape_fn((nao, nao), |(mu, nu)| {
+            coefficients[[mu, transition.occupied]] * coefficients[[nu, transition.virtual_orbital]]
+        });
+        let symmetric = &oriented + &oriented.t();
+        perturbed_densities.push(base_density + &(RESPONSE_STEP * &symmetric));
+        perturbed_densities.push(base_density - &(RESPONSE_STEP * symmetric));
+    }
+    let response_focks = xtb_gxtb_fixed_density_before_exchange_focks_from_densities(
+        structure,
+        calculator,
+        &perturbed_densities,
+        AccuracySettings::default(),
+    )?;
+    if response_focks.len() != perturbed_densities.len() {
+        return Err(Error::InvalidInput(format!(
+            "paper g-xTB TDA batched response returned {} Focks for {} densities",
+            response_focks.len(),
+            perturbed_densities.len(),
+        )));
+    }
+    let mut direct = Array2::zeros((transitions.len(), transitions.len()));
+    let scale = 0.5 / RESPONSE_STEP;
+    for (column, fock_pair) in response_focks.chunks_exact(2).enumerate() {
+        let response = scale * (&fock_pair[0] - &fock_pair[1]);
+        for (row, transition) in transitions.iter().enumerate() {
+            direct[[row, column]] = mo_matrix_element(
+                coefficients,
+                &response,
+                transition.occupied,
+                transition.virtual_orbital,
+            );
+        }
+    }
+    let paper = paper_exchange_tda_blocks(structure, calculator, ground_state, &transitions)?;
+    let mut matrix = &direct + &paper.a;
+    for (index, transition) in transitions.iter().enumerate() {
+        matrix[[index, index]] += transition.gap_ha;
+    }
+    Ok(PaperGxtbTdaMatrix {
+        transitions,
+        direct,
+        exchange: paper.a,
+        matrix,
+    })
+}
+
+pub(crate) fn paper_gxtb_tda_spectrum(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+    request: ExcitationRequest,
+) -> Result<ExcitationSpectrum> {
+    let oracle = paper_gxtb_tda_matrix(structure, calculator, ground_state)?;
+    let imported = crate::gxtb::ground_state_from_gxtb(structure, calculator, ground_state)?;
+    let transition_pairs = oracle
+        .transitions
+        .iter()
+        .map(|transition| {
+            (
+                transition.occupied,
+                transition.virtual_orbital,
+                transition.gap_ha,
+            )
+        })
+        .collect::<Vec<_>>();
+    crate::tda::closed_spectrum_from_external_tda(
+        &imported,
+        request,
+        &transition_pairs,
+        &oracle.matrix,
+        "paper g-xTB TDA",
+    )
 }
 
 /// Build symmetrized shell Mulliken descriptors for two MO subspaces.
@@ -401,14 +681,18 @@ pub(crate) fn mfx_exchange_block(
 
 #[cfg(test)]
 mod tests {
+    use algebra::lapack::eigenvalues_eigenvectors;
     use mctc::io::{Element, Structure};
     use ndarray::{array, s, Array1, Array2, Array3, Axis};
     use tb::calculator::Calculator;
+    use tb::properties::{ExcitationMethod, ExcitationRequest, ExcitationSpectrum};
     use tb::xtb::calculator::XtbCalculator;
 
     use super::{
-        finite_difference_full_fock_response, mfx_exchange_block, numerical_gxtb_tda_matrix,
-        shell_pair_descriptors,
+        finite_difference_full_fock_response, mfx_exchange_block, paper_exchange_tda_blocks,
+        paper_gxtb_tda_matrix, paper_gxtb_tda_spectrum, released_gxtb_response_diagnostic,
+        shell_pair_descriptors, xtb_gxtb_fixed_density_before_exchange_focks_from_densities,
+        xtb_gxtb_fixed_density_full_ledger_from_density, AccuracySettings,
     };
 
     const TOL: f64 = 2.0e-13;
@@ -670,6 +954,65 @@ mod tests {
     }
 
     #[test]
+    fn batched_pre_exchange_response_matches_independent_full_ledgers() {
+        let structure = Structure::new(
+            vec![Element::O, Element::H, Element::H],
+            vec![
+                [0.000000, 0.000000, 0.000000].into(),
+                [0.000000, 1.432336, 1.107152].into(),
+                [0.000000, -1.432336, 1.107152].into(),
+            ],
+        )
+        .unwrap();
+        let calculator = XtbCalculator::gxtb(&structure).unwrap();
+        let single_point = calculator.single_point(&structure, None).unwrap();
+        let coefficients = &single_point.wfn.coeff[0];
+        let base_density = &single_point.wfn.density[0];
+        let occupation = single_point.wfn.logical_occupation(0).unwrap();
+        let occupied = occupation
+            .iter()
+            .rposition(|value| (*value - 2.0).abs() <= 1.0e-10)
+            .unwrap();
+        let virtual_orbital = occupied + 1;
+        let oriented = outer(
+            &coefficients.column(occupied).to_owned(),
+            &coefficients.column(virtual_orbital).to_owned(),
+        );
+        let direction = &oriented + &oriented.t();
+        let densities = vec![
+            base_density + &(2.0e-5 * &direction),
+            base_density - &(2.0e-5 * direction),
+        ];
+        let batch = xtb_gxtb_fixed_density_before_exchange_focks_from_densities(
+            &structure,
+            &calculator,
+            &densities,
+            AccuracySettings::default(),
+        )
+        .unwrap();
+        assert_eq!(batch.len(), densities.len());
+        for (index, density) in densities.iter().enumerate() {
+            let scalar = xtb_gxtb_fixed_density_full_ledger_from_density(
+                &structure,
+                &calculator,
+                density.view(),
+                AccuracySettings::default(),
+            )
+            .unwrap();
+            let expected = &scalar.fock_before_dense_exchange[0];
+            let max_error = batch[index]
+                .iter()
+                .zip(expected.iter())
+                .map(|(left, right)| (left - right).abs())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                max_error <= 2.0e-12,
+                "batched pre-exchange Fock {index} differs from scalar ledger by {max_error:.3e}"
+            );
+        }
+    }
+
+    #[test]
     fn released_gxtb_exchange_has_a_symmetric_apb_response_but_no_oriented_tda_split() {
         let structure = Structure::new(
             vec![Element::O, Element::H, Element::H],
@@ -682,11 +1025,15 @@ mod tests {
         .unwrap();
         let calculator = XtbCalculator::gxtb(&structure).unwrap();
         let single_point = calculator.single_point(&structure, None).unwrap();
-        let oracle = numerical_gxtb_tda_matrix(&structure, &calculator, &single_point).unwrap();
+        let oracle =
+            released_gxtb_response_diagnostic(&structure, &calculator, &single_point).unwrap();
+        let paper =
+            paper_exchange_tda_blocks(&structure, &calculator, &single_point, &oracle.transitions)
+                .unwrap();
 
         assert!(!oracle.transitions.is_empty());
-        assert_eq!(oracle.matrix.nrows(), oracle.transitions.len());
-        assert_eq!(oracle.matrix.ncols(), oracle.transitions.len());
+        assert_eq!(oracle.candidate_matrix.nrows(), oracle.transitions.len());
+        assert_eq!(oracle.candidate_matrix.ncols(), oracle.transitions.len());
         let max_asymmetry_with_index = |matrix: &Array2<f64>| {
             matrix
                 .indexed_iter()
@@ -694,12 +1041,20 @@ mod tests {
                 .max_by(|left, right| left.0.total_cmp(&right.0))
                 .unwrap()
         };
-        let (max_asymmetry, row, column) = max_asymmetry_with_index(&oracle.matrix);
+        let (max_asymmetry, row, column) = max_asymmetry_with_index(&oracle.candidate_matrix);
         let direct_asymmetry = max_asymmetry_with_index(&oracle.direct);
-        let exchange_asymmetry = max_asymmetry_with_index(&oracle.released_exchange);
+        let exchange_asymmetry = max_asymmetry_with_index(&oracle.oriented_exchange_candidate);
         let exchange_apb_asymmetry = max_asymmetry_with_index(&oracle.released_exchange_apb);
+        let paper_a_asymmetry = max_asymmetry_with_index(&paper.a);
+        let paper_apb_asymmetry = max_asymmetry_with_index(&paper.apb);
+        let released_paper_apb_difference = oracle
+            .released_exchange_apb
+            .iter()
+            .zip(paper.apb.iter())
+            .map(|(released, paper)| (released - paper).abs())
+            .fold(0.0_f64, f64::max);
         eprintln!(
-            "g-xTB TDA asymmetry: total={max_asymmetry:.6e}@({row},{column}), direct={:.6e}@({},{}) exchange-A-candidate={:.6e}@({},{}) exchange-A+B={:.6e}@({},{})",
+            "g-xTB TDA asymmetry: total={max_asymmetry:.6e}@({row},{column}), direct={:.6e}@({},{}) exchange-A-candidate={:.6e}@({},{}) exchange-A+B={:.6e}@({},{}) paper-A={:.6e} paper-A+B={:.6e} released-vs-paper-A+B={released_paper_apb_difference:.6e}",
             direct_asymmetry.0,
             direct_asymmetry.1,
             direct_asymmetry.2,
@@ -709,6 +1064,8 @@ mod tests {
             exchange_apb_asymmetry.0,
             exchange_apb_asymmetry.1,
             exchange_apb_asymmetry.2,
+            paper_a_asymmetry.0,
+            paper_apb_asymmetry.0,
         );
         assert!(
             direct_asymmetry.0 <= 2.0e-6,
@@ -724,16 +1081,255 @@ mod tests {
             exchange_asymmetry.0 > 1.0e-4,
             "oriented released exchange unexpectedly defines a symmetric TDA A block; update the source-lowering contract"
         );
+        assert!(
+            paper_a_asymmetry.0 <= 2.0e-12,
+            "paper MFX+OFX TDA A block is asymmetric by {:.3e}",
+            paper_a_asymmetry.0,
+        );
+        assert!(
+            paper_apb_asymmetry.0 <= 2.0e-12,
+            "paper MFX+OFX A+B block is asymmetric by {:.3e}",
+            paper_apb_asymmetry.0,
+        );
+        assert!(
+            released_paper_apb_difference > 1.0e-6,
+            "released and paper exchange controls are accidentally identical; separation test is vacuous"
+        );
         for (index, transition) in oracle.transitions.iter().enumerate() {
             assert!(transition.gap_ha > 0.0);
-            assert!(oracle.matrix[[index, index]].is_finite());
+            assert!(oracle.candidate_matrix[[index, index]].is_finite());
             assert!(
-                oracle.matrix[[index, index]] > -0.5,
+                oracle.candidate_matrix[[index, index]] > -0.5,
                 "water TDA diagonal {}->{} is unphysical: {:.8} Ha",
                 transition.occupied,
                 transition.virtual_orbital,
-                oracle.matrix[[index, index]],
+                oracle.candidate_matrix[[index, index]],
             );
         }
+    }
+
+    #[test]
+    fn paper_gxtb_tda_water_has_a_reciprocal_matrix_and_positive_low_roots() {
+        let structure = Structure::new(
+            vec![Element::O, Element::H, Element::H],
+            vec![
+                [0.000000, 0.000000, 0.000000].into(),
+                [0.000000, 1.432336, 1.107152].into(),
+                [0.000000, -1.432336, 1.107152].into(),
+            ],
+        )
+        .unwrap();
+        let calculator = XtbCalculator::gxtb(&structure).unwrap();
+        let single_point = calculator.single_point(&structure, None).unwrap();
+        let oracle = paper_gxtb_tda_matrix(&structure, &calculator, &single_point).unwrap();
+        let max_asymmetry = oracle
+            .matrix
+            .indexed_iter()
+            .map(|((row, column), value)| (value - oracle.matrix[[column, row]]).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_asymmetry <= 2.0e-6,
+            "paper g-xTB TDA matrix is asymmetric by {max_asymmetry:.3e}"
+        );
+        assert!(
+            oracle.direct.iter().any(|value| value.abs() > 1.0e-7),
+            "paper g-xTB TDA direct block is vacuous"
+        );
+        assert!(
+            oracle.exchange.iter().any(|value| value.abs() > 1.0e-7),
+            "paper g-xTB TDA exchange block is vacuous"
+        );
+        let (values, _) = eigenvalues_eigenvectors(&oracle.matrix).unwrap();
+        let gap_matrix = Array2::from_diag(&Array1::from_iter(
+            oracle
+                .transitions
+                .iter()
+                .map(|transition| transition.gap_ha),
+        ));
+        let (gap_values, _) = eigenvalues_eigenvectors(&gap_matrix).unwrap();
+        let (gap_direct_values, _) =
+            eigenvalues_eigenvectors(&(&gap_matrix + &oracle.direct)).unwrap();
+        let (gap_exchange_values, _) =
+            eigenvalues_eigenvectors(&(&gap_matrix + &oracle.exchange)).unwrap();
+        let roots_ev = values
+            .iter()
+            .take(6)
+            .map(|value| value * 27.211_386_245_988)
+            .collect::<Vec<_>>();
+        eprintln!(
+            "paper g-xTB TDA water decomposition first root (eV): gap={:.6} gap+direct={:.6} gap+exchange={:.6} full={:.6}",
+            gap_values[0] * 27.211_386_245_988,
+            gap_direct_values[0] * 27.211_386_245_988,
+            gap_exchange_values[0] * 27.211_386_245_988,
+            values[0] * 27.211_386_245_988,
+        );
+        eprintln!("paper g-xTB TDA water roots (eV): {roots_ev:?}");
+        assert!(
+            values.iter().take(3).all(|value| *value > 0.0),
+            "paper g-xTB TDA produced non-positive low roots: {roots_ev:?}"
+        );
+        let spectrum = paper_gxtb_tda_spectrum(
+            &structure,
+            &calculator,
+            &single_point,
+            ExcitationRequest {
+                method: ExcitationMethod::GxtbTda,
+                nstates: 3,
+                include_transition_vectors: true,
+            },
+        )
+        .unwrap();
+        let reported = spectrum
+            .states
+            .iter()
+            .map(|state| (state.energy_ev, state.oscillator_strength.unwrap()))
+            .collect::<Vec<_>>();
+        eprintln!("paper g-xTB TDA water spectrum (eV,f): {reported:?}");
+        assert_eq!(spectrum.method, ExcitationMethod::GxtbTda);
+        assert_eq!(spectrum.states.len(), 3);
+        assert!(spectrum.states.iter().all(|state| {
+            state.energy_ev.is_finite()
+                && state.energy_ev > 0.0
+                && state
+                    .oscillator_strength
+                    .is_some_and(|value| value.is_finite() && value >= 0.0)
+        }));
+    }
+
+    fn run_paper_gxtb_tda_color_case(case_id: &str, experimental_peak_nm: f64) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../validation/stda_gxtb_color/structures/{case_id}.xyz"
+        ));
+        let structure =
+            mctc::io::read_structure(&path, None, mctc::io::CoordinateUnit::Angstrom).unwrap();
+        let ground_started = std::time::Instant::now();
+        let calculator = XtbCalculator::gxtb(&structure).unwrap();
+        let single_point = calculator.single_point(&structure, None).unwrap();
+        eprintln!(
+            "{case_id} g-xTB ground seconds: {:.3}",
+            ground_started.elapsed().as_secs_f64()
+        );
+        let matrix_started = std::time::Instant::now();
+        let paper_matrix = paper_gxtb_tda_matrix(&structure, &calculator, &single_point).unwrap();
+        eprintln!(
+            "{case_id} paper matrix transitions={} seconds={:.3}",
+            paper_matrix.transitions.len(),
+            matrix_started.elapsed().as_secs_f64(),
+        );
+        let gap_matrix = Array2::from_diag(&Array1::from_iter(
+            paper_matrix
+                .transitions
+                .iter()
+                .map(|transition| transition.gap_ha),
+        ));
+        let (gap_values, _) = eigenvalues_eigenvectors(&gap_matrix).unwrap();
+        let (gap_direct_values, _) =
+            eigenvalues_eigenvectors(&(&gap_matrix + &paper_matrix.direct)).unwrap();
+        let (gap_exchange_values, _) =
+            eigenvalues_eigenvectors(&(&gap_matrix + &paper_matrix.exchange)).unwrap();
+        let (full_values, _) = eigenvalues_eigenvectors(&paper_matrix.matrix).unwrap();
+        eprintln!(
+            "{case_id} decomposition first root (eV): gap={:.6} gap+direct={:.6} gap+exchange={:.6} full={:.6}",
+            gap_values[0] * 27.211_386_245_988,
+            gap_direct_values[0] * 27.211_386_245_988,
+            gap_exchange_values[0] * 27.211_386_245_988,
+            full_values[0] * 27.211_386_245_988,
+        );
+        let solve_started = std::time::Instant::now();
+        let imported =
+            crate::gxtb::ground_state_from_gxtb(&structure, &calculator, &single_point).unwrap();
+        let pairs = paper_matrix
+            .transitions
+            .iter()
+            .map(|transition| {
+                (
+                    transition.occupied,
+                    transition.virtual_orbital,
+                    transition.gap_ha,
+                )
+            })
+            .collect::<Vec<_>>();
+        let paper_request = ExcitationRequest {
+            method: ExcitationMethod::GxtbTda,
+            nstates: 12,
+            include_transition_vectors: false,
+        };
+        let paper = crate::tda::closed_spectrum_from_external_tda(
+            &imported,
+            paper_request,
+            &pairs,
+            &paper_matrix.matrix,
+            "paper g-xTB TDA color experiment",
+        )
+        .unwrap();
+        eprintln!(
+            "{case_id} paper solve seconds: {:.3}",
+            solve_started.elapsed().as_secs_f64()
+        );
+        let legacy_started = std::time::Instant::now();
+        let legacy = crate::compute_gxtb_spectrum(
+            &structure,
+            &calculator,
+            &single_point,
+            ExcitationRequest {
+                method: ExcitationMethod::StdaGxtb,
+                nstates: 12,
+                include_transition_vectors: false,
+            },
+        )
+        .unwrap();
+        let tb::properties::PropertyResult::Excitations(legacy) = legacy else {
+            panic!("expected legacy excitation spectrum")
+        };
+        eprintln!(
+            "{case_id} legacy sTDA/g-xTB seconds: {:.3}",
+            legacy_started.elapsed().as_secs_f64()
+        );
+        let summarize = |spectrum: &ExcitationSpectrum| {
+            spectrum
+                .states
+                .iter()
+                .map(|state| {
+                    (
+                        state.energy_ev,
+                        1239.841_984_332_002_6 / state.energy_ev,
+                        state.oscillator_strength.unwrap_or(0.0),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        eprintln!("{case_id} experimental dominant peak: {experimental_peak_nm} nm");
+        eprintln!(
+            "{case_id} paper g-xTB TDA (eV,nm,f): {:?}",
+            summarize(&paper)
+        );
+        eprintln!(
+            "{case_id} legacy sTDA/g-xTB (eV,nm,f): {:?}",
+            summarize(&legacy)
+        );
+    }
+
+    #[test]
+    #[ignore = "report-only color-panel experiment"]
+    fn paper_gxtb_tda_color_smoke_c01_naphthalene() {
+        run_paper_gxtb_tda_color_case("C01", 275.0);
+    }
+
+    #[test]
+    #[ignore = "report-only color-panel experiment"]
+    fn paper_gxtb_tda_color_smoke_c03_tetracene() {
+        run_paper_gxtb_tda_color_case("C03", 475.0);
+    }
+
+    #[test]
+    #[ignore = "report-only color-panel experiment"]
+    fn paper_gxtb_tda_color_smoke_h07_coumarin_6() {
+        run_paper_gxtb_tda_color_case("H07", 459.25);
+    }
+
+    #[test]
+    #[ignore = "report-only color-panel experiment"]
+    fn paper_gxtb_tda_color_smoke_h01_coumarin() {
+        run_paper_gxtb_tda_color_case("H01", 275.0);
     }
 }
