@@ -811,4 +811,43 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn solve_matches_frozen_std2_ssyevr_value_range() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/gxtb/xstda_std2_boundary.json"
+        ))
+        .unwrap();
+        let matrix = f32_matrix_from_hex(&fixture, "hci_f32_bits");
+        let expected_values = fixture["eigenvalues_f32_bits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(f32_from_hex)
+            .collect::<Vec<_>>();
+        let expected_columns = fixture["eigenvector_columns_f32_bits"].as_array().unwrap();
+        let expected_vectors =
+            Array2::from_shape_fn((matrix.nrows(), expected_columns.len()), |(row, column)| {
+                f32_from_hex(&expected_columns[column][row])
+            });
+        let upper_ha = 30.0_f32 / EV_PER_HARTREE as f32;
+
+        let (values, vectors) = algebra::lapack::symmetric_eigenpairs_upper_f32_in_value_range(
+            &matrix, 0.0, upper_ha, 1.0e-6,
+        )
+        .unwrap();
+
+        assert_eq!(values.len(), expected_values.len());
+        for (index, (&actual, &expected)) in values.iter().zip(&expected_values).enumerate() {
+            assert!(
+                (actual - expected).abs() < 2.0e-6,
+                "SSYEVR root {index}: {actual} != {expected}"
+            );
+            let overlap = vectors.column(index).dot(&expected_vectors.column(index));
+            assert!(
+                overlap.abs() > 1.0 - 2.0e-5,
+                "SSYEVR vector {index} overlap {overlap}"
+            );
+        }
+    }
 }

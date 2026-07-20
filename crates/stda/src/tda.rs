@@ -750,16 +750,83 @@ pub(crate) fn closed_spectrum_from_external_tda(
     matrix: &Array2<Real>,
     context: &str,
 ) -> Result<ExcitationSpectrum> {
-    let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
-        return Err(Error::UnsupportedProperty(format!(
-            "{context} currently requires a restricted closed-shell state"
-        )));
-    };
     if matrix.dim() != (transition_pairs.len(), transition_pairs.len()) {
         return Err(Error::InvalidInput(format!(
             "{context} matrix shape {:?} does not match {} transitions",
             matrix.dim(),
             transition_pairs.len(),
+        )));
+    }
+    let (values, vectors) = solve_tda_roots(matrix, request.nstates, context)?;
+    closed_spectrum_from_solved_tda(
+        ground,
+        request,
+        transition_pairs,
+        &values,
+        &vectors,
+        context,
+    )
+}
+
+/// Report a closed-shell spectrum from already solved single-precision roots.
+///
+/// The XsTDA caller retains ownership of the source `REAL*4` response solve.
+/// Conversion to `Real` happens only after diagonalization so the established
+/// dipole/oscillator-strength algebra can be reused without a hidden f64 solve.
+pub(crate) fn closed_spectrum_from_solved_tda_f32(
+    ground: &StdaGroundState,
+    request: ExcitationRequest,
+    transition_pairs: &[(usize, usize, Real)],
+    values: &Array1<f32>,
+    vectors: &Array2<f32>,
+    context: &str,
+) -> Result<ExcitationSpectrum> {
+    if vectors.dim() != (transition_pairs.len(), values.len()) {
+        return Err(Error::InvalidInput(format!(
+            "{context} solved-vector shape {:?} does not match {} transitions and {} roots",
+            vectors.dim(),
+            transition_pairs.len(),
+            values.len(),
+        )));
+    }
+    if values.iter().any(|value| !value.is_finite())
+        || vectors.iter().any(|value| !value.is_finite())
+    {
+        return Err(Error::InvalidInput(format!(
+            "{context} solved eigenpairs contain non-finite values"
+        )));
+    }
+    let values = values.mapv(Real::from);
+    let vectors = vectors.mapv(Real::from);
+    closed_spectrum_from_solved_tda(
+        ground,
+        request,
+        transition_pairs,
+        &values,
+        &vectors,
+        context,
+    )
+}
+
+fn closed_spectrum_from_solved_tda(
+    ground: &StdaGroundState,
+    request: ExcitationRequest,
+    transition_pairs: &[(usize, usize, Real)],
+    values: &Array1<Real>,
+    vectors: &Array2<Real>,
+    context: &str,
+) -> Result<ExcitationSpectrum> {
+    let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
+        return Err(Error::UnsupportedProperty(format!(
+            "{context} currently requires a restricted closed-shell state"
+        )));
+    };
+    if vectors.dim() != (transition_pairs.len(), values.len()) {
+        return Err(Error::InvalidInput(format!(
+            "{context} solved-vector shape {:?} does not match {} transitions and {} roots",
+            vectors.dim(),
+            transition_pairs.len(),
+            values.len(),
         )));
     }
     let transitions = transition_pairs
@@ -771,7 +838,6 @@ pub(crate) fn closed_spectrum_from_external_tda(
             diagonal_ha,
         })
         .collect::<Vec<_>>();
-    let (values, vectors) = solve_tda_roots(matrix, request.nstates, context)?;
     let states = closed_states_from_eigenpairs(
         request,
         &transitions,
@@ -4546,6 +4612,61 @@ mod tests {
         assert!((max_shift - 0.5).abs() < 2.0e-7);
         assert!((width_shift - 0.25).abs() < 2.0e-7);
         assert!((damped_shift - 0.5 / 17.0).abs() < 2.0e-7);
+    }
+
+    #[test]
+    fn solved_f32_reporting_caps_only_after_the_source_solve() {
+        let ground = crate::ground::compute_ground_state(&water()).unwrap();
+        let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
+            panic!("water fixture must be closed shell");
+        };
+        let occupied = orbitals
+            .occ
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &occupation)| (occupation > 0.99).then_some(index))
+            .collect::<Vec<_>>();
+        let virtuals = orbitals
+            .occ
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &occupation)| (occupation < 0.01).then_some(index))
+            .collect::<Vec<_>>();
+        let transitions = vec![
+            (*occupied.last().unwrap(), virtuals[0], 0.10 as Real),
+            (occupied[occupied.len() - 2], virtuals[0], 0.20 as Real),
+        ];
+        let values = Array1::from_vec(vec![0.10_f32, 0.20_f32]);
+        let vectors = Array2::<f32>::eye(2);
+        let make_request = |nstates| ExcitationRequest {
+            method: ExcitationMethod::XsTdaGxtb,
+            nstates,
+            include_transition_vectors: true,
+        };
+
+        let one = closed_spectrum_from_solved_tda_f32(
+            &ground,
+            make_request(1),
+            &transitions,
+            &values,
+            &vectors,
+            "XsTDA reporting test",
+        )
+        .unwrap();
+        let two = closed_spectrum_from_solved_tda_f32(
+            &ground,
+            make_request(2),
+            &transitions,
+            &values,
+            &vectors,
+            "XsTDA reporting test",
+        )
+        .unwrap();
+
+        assert_eq!(one.states.len(), 1);
+        assert_eq!(two.states.len(), 2);
+        assert_eq!(one.states[0], two.states[0]);
+        assert_eq!(one.method, ExcitationMethod::XsTdaGxtb);
     }
 
     #[test]
