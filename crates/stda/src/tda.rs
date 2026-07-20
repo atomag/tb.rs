@@ -764,6 +764,7 @@ pub(crate) fn closed_spectrum_from_external_tda(
         &values,
         &vectors,
         context,
+        ClosedRootReporting::RequireRequestedPositive,
     )
 }
 
@@ -804,6 +805,7 @@ pub(crate) fn closed_spectrum_from_solved_tda_f32(
         &values,
         &vectors,
         context,
+        ClosedRootReporting::AvailableValueRange,
     )
 }
 
@@ -814,6 +816,7 @@ fn closed_spectrum_from_solved_tda(
     values: &Array1<Real>,
     vectors: &Array2<Real>,
     context: &str,
+    reporting: ClosedRootReporting,
 ) -> Result<ExcitationSpectrum> {
     let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
         return Err(Error::UnsupportedProperty(format!(
@@ -837,13 +840,14 @@ fn closed_spectrum_from_solved_tda(
             diagonal_ha,
         })
         .collect::<Vec<_>>();
-    let states = closed_states_from_eigenpairs(
+    let states = closed_states_from_eigenpairs_with_policy(
         request,
         &transitions,
-        &values,
-        &vectors,
+        values,
+        vectors,
         orbitals,
         &ground.dipole,
+        reporting,
     )?;
     Ok(ExcitationSpectrum {
         method: request.method,
@@ -4309,11 +4313,39 @@ fn closed_states_from_eigenpairs(
     orbitals: &StdaOrbitals,
     dipole_integrals: &[Array2<Real>; 3],
 ) -> Result<Vec<ExcitedState>> {
+    closed_states_from_eigenpairs_with_policy(
+        request,
+        transitions,
+        values,
+        vectors,
+        orbitals,
+        dipole_integrals,
+        ClosedRootReporting::RequireRequestedPositive,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum ClosedRootReporting {
+    RequireRequestedPositive,
+    AvailableValueRange,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn closed_states_from_eigenpairs_with_policy(
+    request: ExcitationRequest,
+    transitions: &[Transition],
+    values: &Array1<Real>,
+    vectors: &Array2<Real>,
+    orbitals: &StdaOrbitals,
+    dipole_integrals: &[Array2<Real>; 3],
+    reporting: ClosedRootReporting,
+) -> Result<Vec<ExcitedState>> {
     let mut states = Vec::new();
     let transition_dipoles = closed_transition_dipoles(transitions, orbitals, dipole_integrals);
     for state_idx in 0..values.len() {
         let energy_ha = values[state_idx];
-        if energy_ha <= 1.0e-8 {
+        if matches!(reporting, ClosedRootReporting::RequireRequestedPositive) && energy_ha <= 1.0e-8
+        {
             continue;
         }
         let transition_dipole =
@@ -4338,7 +4370,9 @@ fn closed_states_from_eigenpairs(
             break;
         }
     }
-    if states.len() != request.nstates {
+    if matches!(reporting, ClosedRootReporting::RequireRequestedPositive)
+        && states.len() != request.nstates
+    {
         return Err(Error::Numerical(format!(
             "sTDA-xTB produced {} positive states but {} were requested",
             states.len(),
@@ -4635,7 +4669,7 @@ mod tests {
             (*occupied.last().unwrap(), virtuals[0], 0.10 as Real),
             (occupied[occupied.len() - 2], virtuals[0], 0.20 as Real),
         ];
-        let values = Array1::from_vec(vec![0.10_f32, 0.20_f32]);
+        let values = Array1::from_vec(vec![1.0e-9_f32, 0.20_f32]);
         let vectors = Array2::<f32>::eye(2);
         let make_request = |nstates| ExcitationRequest {
             method: ExcitationMethod::XsTdaGxtb,
@@ -4652,9 +4686,9 @@ mod tests {
             "XsTDA reporting test",
         )
         .unwrap();
-        let two = closed_spectrum_from_solved_tda_f32(
+        let more_than_available = closed_spectrum_from_solved_tda_f32(
             &ground,
-            make_request(2),
+            make_request(3),
             &transitions,
             &values,
             &vectors,
@@ -4663,8 +4697,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(one.states.len(), 1);
-        assert_eq!(two.states.len(), 2);
-        assert_eq!(one.states[0], two.states[0]);
+        assert_eq!(more_than_available.states.len(), 2);
+        assert_eq!(one.states[0], more_than_available.states[0]);
+        assert!(one.states[0].energy_ev > 0.0);
+        assert!(one.states[0].energy_ev < 1.0e-6);
         assert_eq!(one.method, ExcitationMethod::XsTdaGxtb);
     }
 

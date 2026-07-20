@@ -35,6 +35,74 @@ pub(crate) struct StdaShell {
 }
 
 impl StdaBasis {
+    #[cfg(test)]
+    pub(crate) fn from_normalized_test_shells(
+        natoms: usize,
+        shells: Vec<(usize, Cgto)>,
+    ) -> Result<Self> {
+        if natoms == 0 || shells.is_empty() {
+            return Err(Error::InvalidInput(
+                "test basis requires atoms and shells".to_string(),
+            ));
+        }
+        let mut stored = Vec::with_capacity(shells.len());
+        let mut nsh_at = vec![0; natoms];
+        let mut ish_at = vec![usize::MAX; natoms];
+        let mut iao_sh = Vec::with_capacity(shells.len());
+        let mut ao_atom = Vec::new();
+        let mut ao_shell = Vec::new();
+        let mut nao = 0usize;
+        for (shell_index, (atom, mut cgto)) in shells.into_iter().enumerate() {
+            if atom >= natoms || cgto.angular >= overlap::MSAO.len() {
+                return Err(Error::InvalidInput(
+                    "test basis shell ownership or angular momentum is invalid".to_string(),
+                ));
+            }
+            // Molden-style contraction coefficients multiply normalized
+            // primitives. Match `tblite_basis_slater::slater_to_gauss` and
+            // `tb::xtb::qvszp_primitive_gaussian_normalization`: normalize
+            // the contraction in that boundary first, then embed each
+            // primitive Cartesian Gaussian normalization in the coefficient
+            // consumed by the integral kernels.
+            cgto.normalize();
+            for (coefficient, &exponent) in cgto.coefficients.iter_mut().zip(cgto.exponents.iter())
+            {
+                *coefficient *=
+                    tb::xtb::qvszp::qvszp_primitive_gaussian_normalization(cgto.angular, exponent)?;
+            }
+            ish_at[atom] = ish_at[atom].min(shell_index);
+            nsh_at[atom] += 1;
+            iao_sh.push(nao);
+            let nfunc = overlap::MSAO[cgto.angular];
+            ao_atom.extend(std::iter::repeat_n(atom, nfunc));
+            ao_shell.extend(std::iter::repeat_n(shell_index, nfunc));
+            nao += nfunc;
+            stored.push(StdaShell {
+                angular: cgto.angular,
+                cgto,
+                atom,
+                shell_type: None,
+                level_ev: None,
+            });
+        }
+        if ish_at.contains(&usize::MAX) {
+            return Err(Error::InvalidInput(
+                "test basis requires at least one shell on every atom".to_string(),
+            ));
+        }
+        Ok(Self {
+            shells: stored,
+            nsh_at,
+            ish_at,
+            iao_sh,
+            ao_atom,
+            ao_shell,
+            nao,
+            intcut: INTCUT,
+            cutoff: CUTOFF,
+        })
+    }
+
     pub(crate) fn new(
         structure: &Structure,
         params: &StdaParams,
