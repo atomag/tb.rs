@@ -613,12 +613,13 @@ pub(crate) fn shell_pair_descriptors(
 ///
 /// The returned transition ordering is `row = i * nvirt + a`. Its raw
 /// single-spin matrix element is
-/// `-1/8 q(i,j)^T gamma_MFX q(a,b)`.
+/// `-1/4 q(i,j)^T gamma_MFX q(a,b)`.
 ///
-/// Source: rendered `papers/gxtb-supporting-information.pdf`, PDF page 77,
-/// Eq. 153. The four-term dense AO projection is an independent test oracle;
-/// this implementation performs only the algebraically equivalent shell-space
-/// contraction.
+/// Source: rendered `papers/gxtb-supporting-information.pdf`, PDF page 76,
+/// Eq. 152. Eq. 153 is introduced only after imposing a symmetric density and
+/// cannot be applied to the oriented TDA density `P = C_j C_b^T`. The dense
+/// Eq. 152 AO projection is an independent test oracle; this implementation
+/// performs only the algebraically equivalent shell-space contraction.
 pub(crate) fn mfx_exchange_block(
     occupied_pairs: &Array3<Real>,
     virtual_pairs: &Array3<Real>,
@@ -671,7 +672,56 @@ pub(crate) fn mfx_exchange_block(
                 for b in 0..nvirt_left {
                     let column = j * nvirt_left + b;
                     block[[row, column]] =
-                        -0.125 * pair_contractions[[i * nocc_left + j, a * nvirt_left + b]];
+                        -0.25 * pair_contractions[[i * nocc_left + j, a * nvirt_left + b]];
+                }
+            }
+        }
+    }
+    Ok(block)
+}
+
+/// Contract the paper MFX exchange `B` response in a closed-shell
+/// particle-hole basis.
+///
+/// For `row = (i,a)` and `column = (j,b)`, SI Eq. 152 applied to the
+/// transposed oriented density `P = C_b C_j^T` gives
+/// `-1/4 q(i,b)^T gamma_MFX q(j,a)`. This is the independent exchange
+/// permutation required to reconstruct the physical symmetric response.
+pub(crate) fn mfx_exchange_b_block(
+    transition_pairs: &Array3<Real>,
+    shell_gamma: &Array2<Real>,
+) -> Result<Array2<Real>> {
+    let (nocc, nvirt, nsh) = transition_pairs.dim();
+    if nocc == 0
+        || nvirt == 0
+        || shell_gamma.dim() != (nsh, nsh)
+        || transition_pairs
+            .iter()
+            .chain(shell_gamma.iter())
+            .any(|value| !value.is_finite())
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB MFX B-response dimensions or values are invalid: transitions={:?}, gamma={:?}",
+            transition_pairs.dim(),
+            shell_gamma.dim(),
+        )));
+    }
+
+    let transition_flat =
+        Array2::from_shape_fn((nocc * nvirt, nsh), |(pair, shell)| {
+            transition_pairs[[pair / nvirt, pair % nvirt, shell]]
+        });
+    let contracted = transition_flat.dot(shell_gamma).dot(&transition_flat.t());
+    let ntransitions = nocc * nvirt;
+    let mut block = Array2::zeros((ntransitions, ntransitions));
+    for i in 0..nocc {
+        for a in 0..nvirt {
+            let row = i * nvirt + a;
+            for j in 0..nocc {
+                for b in 0..nvirt {
+                    let column = j * nvirt + b;
+                    block[[row, column]] =
+                        -0.25 * contracted[[i * nvirt + b, j * nvirt + a]];
                 }
             }
         }
@@ -689,9 +739,10 @@ mod tests {
     use tb::xtb::calculator::XtbCalculator;
 
     use super::{
-        finite_difference_full_fock_response, mfx_exchange_block, paper_exchange_tda_blocks,
-        paper_gxtb_tda_matrix, paper_gxtb_tda_spectrum, released_gxtb_response_diagnostic,
-        shell_pair_descriptors, xtb_gxtb_fixed_density_before_exchange_focks_from_densities,
+        finite_difference_full_fock_response, mfx_exchange_b_block, mfx_exchange_block,
+        paper_exchange_tda_blocks, paper_gxtb_tda_matrix, paper_gxtb_tda_spectrum,
+        released_gxtb_response_diagnostic, shell_pair_descriptors,
+        xtb_gxtb_fixed_density_before_exchange_focks_from_densities,
         xtb_gxtb_fixed_density_full_ledger_from_density, AccuracySettings,
     };
 
@@ -806,7 +857,30 @@ mod tests {
             .dot(&right.view().insert_axis(Axis(0)))
     }
 
-    fn explicit_eq153_fock(
+    fn explicit_eq152_fock(
+        density: &Array2<f64>,
+        overlap: &Array2<f64>,
+        gamma_ao: &Array2<f64>,
+    ) -> Array2<f64> {
+        let nao = overlap.nrows();
+        Array2::from_shape_fn((nao, nao), |(mu, nu)| {
+            let mut value = 0.0;
+            for kappa in 0..nao {
+                for lambda in 0..nao {
+                    value += overlap[[mu, lambda]]
+                        * density[[lambda, kappa]]
+                        * overlap[[kappa, nu]]
+                        * (gamma_ao[[mu, kappa]]
+                            + gamma_ao[[mu, nu]]
+                            + gamma_ao[[lambda, kappa]]
+                            + gamma_ao[[lambda, nu]]);
+                }
+            }
+            -0.25 * value
+        })
+    }
+
+    fn explicit_eq153_symmetric_fock(
         density: &Array2<f64>,
         overlap: &Array2<f64>,
         gamma_ao: &Array2<f64>,
@@ -821,7 +895,7 @@ mod tests {
     }
 
     #[test]
-    fn mfx_factorization_matches_all_four_dense_eq153_ao_terms() {
+    fn mfx_factorization_matches_unsymmetrized_eq152_ao_projection() {
         let overlap = array![
             [1.00, 0.08, -0.03, 0.02],
             [0.08, 1.10, 0.05, -0.01],
@@ -849,21 +923,90 @@ mod tests {
             for a in 0..2 {
                 for j in 0..2 {
                     for b in 0..2 {
-                        // Eq. 153 is linear in P. Its (i,a) projection for the
-                        // oriented response density P = C_j C_b^T groups into
-                        // q_ij^T gamma q_ba, exactly the exchange ordering.
+                        // SI Eq. 152 is the unsymmetrized Fock equation and is
+                        // therefore the source equation for the oriented TDA
+                        // density P = C_j C_b^T. Eq. 153 is only valid after
+                        // imposing P = P^T and cannot define this A block.
                         let density = outer(
                             &occupied.column(j).to_owned(),
                             &virtuals.column(b).to_owned(),
                         );
-                        let fock = explicit_eq153_fock(&density, &overlap, &gamma_ao);
+                        let fock = explicit_eq152_fock(&density, &overlap, &gamma_ao);
                         let projected = occupied.column(i).dot(&fock.dot(&virtuals.column(a)));
                         let row = i * 2 + a;
                         let col = j * 2 + b;
                         assert!(
                             (factorized[[row, col]] - projected).abs() <= TOL,
-                            "Eq. 153 mismatch at ({i},{a}; {j},{b}): factorized={:.16e}, dense={projected:.16e}",
+                            "Eq. 152 mismatch at ({i},{a}; {j},{b}): factorized={:.16e}, dense={projected:.16e}",
                             factorized[[row, col]],
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mfx_b_factorization_matches_transposed_eq152_ao_projection() {
+        let overlap = array![
+            [1.00, 0.08, -0.03, 0.02],
+            [0.08, 1.10, 0.05, -0.01],
+            [-0.03, 0.05, 0.95, 0.07],
+            [0.02, -0.01, 0.07, 1.05],
+        ];
+        let coefficients = array![
+            [0.72, -0.18, 0.21, 0.59],
+            [0.09, 0.81, -0.69, 0.16],
+            [-0.51, 0.28, 0.43, -0.08],
+            [0.37, 0.14, 0.32, 0.54],
+        ];
+        let ao_to_shell = vec![0, 0, 1, 2];
+        let shell_gamma = array![[0.91, 0.27, 0.18], [0.27, 0.74, 0.31], [0.18, 0.31, 0.63]];
+        let gamma_ao = shell_constant_ao_gamma(&shell_gamma, &ao_to_shell);
+        let occupied = coefficients.slice(s![.., 0..2]).to_owned();
+        let virtuals = coefficients.slice(s![.., 2..4]).to_owned();
+        let transition_pairs =
+            shell_pair_descriptors(&occupied, &virtuals, &overlap, &ao_to_shell, 3).unwrap();
+
+        let occupied_pairs =
+            shell_pair_descriptors(&occupied, &occupied, &overlap, &ao_to_shell, 3).unwrap();
+        let virtual_pairs =
+            shell_pair_descriptors(&virtuals, &virtuals, &overlap, &ao_to_shell, 3).unwrap();
+        let factorized_a =
+            mfx_exchange_block(&occupied_pairs, &virtual_pairs, &shell_gamma).unwrap();
+        let factorized_b = mfx_exchange_b_block(&transition_pairs, &shell_gamma).unwrap();
+        for i in 0..2 {
+            for a in 0..2 {
+                for j in 0..2 {
+                    for b in 0..2 {
+                        let density = outer(
+                            &virtuals.column(b).to_owned(),
+                            &occupied.column(j).to_owned(),
+                        );
+                        let fock = explicit_eq152_fock(&density, &overlap, &gamma_ao);
+                        let projected = occupied.column(i).dot(&fock.dot(&virtuals.column(a)));
+                        let row = i * 2 + a;
+                        let col = j * 2 + b;
+                        assert!(
+                            (factorized_b[[row, col]] - projected).abs() <= TOL,
+                            "Eq. 152 B mismatch at ({i},{a}; {j},{b}): factorized={:.16e}, dense={projected:.16e}",
+                            factorized_b[[row, col]],
+                        );
+
+                        let symmetric_density = &density + &density.t();
+                        let symmetric_fock = explicit_eq153_symmetric_fock(
+                            &symmetric_density,
+                            &overlap,
+                            &gamma_ao,
+                        );
+                        let restricted_apb =
+                            2.0 * occupied.column(i).dot(&symmetric_fock.dot(&virtuals.column(a)));
+                        assert!(
+                            (factorized_a[[row, col]] + factorized_b[[row, col]]
+                                - restricted_apb)
+                                .abs()
+                                <= TOL,
+                            "restricted Eq. 153 A+B mismatch at ({i},{a}; {j},{b})",
                         );
                     }
                 }
