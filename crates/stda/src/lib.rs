@@ -199,52 +199,54 @@ fn validate_strict_gxtb_response_request(
 ) -> Result<()> {
     if request.method != expected_method {
         return Err(Error::UnsupportedProperty(format!(
-            "{label} spectrum cannot compute {:?}", request.method
+            "{label} spectrum cannot compute {:?}",
+            request.method
         )));
     }
     if request.nstates == 0 {
-        return Err(Error::InvalidInput(
-            format!("{label} request must ask for at least one state"),
-        ));
+        return Err(Error::InvalidInput(format!(
+            "{label} request must ask for at least one state"
+        )));
     }
     if calculator.method != "g-xTB" || !calculator.h0.is_gxtb() {
         return Err(Error::UnsupportedProperty(format!(
-            "{label} requires an exact g-xTB calculator boundary, got {}", calculator.method
+            "{label} requires an exact g-xTB calculator boundary, got {}",
+            calculator.method
         )));
     }
     if structure.periodic != PeriodicBoundary::None {
-        return Err(Error::UnsupportedProperty(
-            format!("{label} currently supports finite molecules only"),
-        ));
+        return Err(Error::UnsupportedProperty(format!(
+            "{label} currently supports finite molecules only"
+        )));
     }
     if !structure.total_charge.is_finite() || structure.total_charge.fract().abs() > 1.0e-8 {
-        return Err(Error::UnsupportedProperty(
-            format!("{label} currently requires a finite integral total charge"),
-        ));
+        return Err(Error::UnsupportedProperty(format!(
+            "{label} currently requires a finite integral total charge"
+        )));
     }
     if structure.num_unpaired != 0
         || ground_state.wfn.nspin != 1
         || !ground_state.wfn.nuhf.is_finite()
         || ground_state.wfn.nuhf.abs() > 1.0e-8
     {
-        return Err(Error::UnsupportedProperty(
-            format!("{label} currently supports restricted closed-shell states only"),
-        ));
+        return Err(Error::UnsupportedProperty(format!(
+            "{label} currently supports restricted closed-shell states only"
+        )));
     }
     if calculator.solvation_model_type.is_some() || calculator.solvation_model_label.is_some() {
-        return Err(Error::UnsupportedProperty(
-            format!("{label} does not include a solvation response kernel"),
-        ));
+        return Err(Error::UnsupportedProperty(format!(
+            "{label} does not include a solvation response kernel"
+        )));
     }
     if !calculator.interactions.is_empty() {
-        return Err(Error::UnsupportedProperty(
-            format!("{label} does not include calculator-owned interaction response kernels"),
-        ));
+        return Err(Error::UnsupportedProperty(format!(
+            "{label} does not include calculator-owned interaction response kernels"
+        )));
     }
     if !ground_state.converged {
-        return Err(Error::Convergence(
-            format!("{label} requires a converged g-xTB single point"),
-        ));
+        return Err(Error::Convergence(format!(
+            "{label} requires a converged g-xTB single point"
+        )));
     }
 
     let occupation = ground_state.wfn.logical_occupation(0).ok_or_else(|| {
@@ -255,9 +257,9 @@ fn validate_strict_gxtb_response_request(
     if occupation.iter().any(|&value| {
         !value.is_finite() || (value.abs() > 1.0e-10 && (value - 2.0).abs() > 1.0e-10)
     }) {
-        return Err(Error::UnsupportedProperty(
-            format!("{label} currently requires integer restricted occupations (0 or 2)"),
-        ));
+        return Err(Error::UnsupportedProperty(format!(
+            "{label} currently requires integer restricted occupations (0 or 2)"
+        )));
     }
 
     Ok(())
@@ -547,8 +549,7 @@ mod tests {
         assert_eq!(parameters.screening_alpha, 4.51);
         assert_eq!(parameters.screening_beta, 8.0);
 
-        let gxtb_ground =
-            tb::xtb::gxtb_exchange::GxtbMfxKernelParameters::gxtb_2025_defaults();
+        let gxtb_ground = tb::xtb::gxtb_exchange::GxtbMfxKernelParameters::gxtb_2025_defaults();
         assert_eq!(gxtb_ground.fock_exchange_fraction, 0.15);
         assert_eq!(gxtb_ground.range_separation, 0.20);
         assert_ne!(parameters.omega, gxtb_ground.range_separation);
@@ -559,13 +560,8 @@ mod tests {
         let structure = hydrogen_pair();
         let calculator = XtbCalculator::gxtb(&structure).unwrap();
         let result = synthetic_gxtb_result(&calculator, &structure);
-        validate_gxtb_xstda_request(
-            &structure,
-            &calculator,
-            &result,
-            xstda_gxtb_request(),
-        )
-        .unwrap();
+        validate_gxtb_xstda_request(&structure, &calculator, &result, xstda_gxtb_request())
+            .unwrap();
 
         let wrong_method = ExcitationRequest {
             method: ExcitationMethod::StdaGxtb,
@@ -600,12 +596,7 @@ mod tests {
         let mut fractional = synthetic_gxtb_result(&calculator, &structure);
         fractional.wfn.focc[0][0] = 0.75;
         assert!(matches!(
-            validate_gxtb_xstda_request(
-                &structure,
-                &calculator,
-                &fractional,
-                xstda_gxtb_request(),
-            ),
+            validate_gxtb_xstda_request(&structure, &calculator, &fractional, xstda_gxtb_request(),),
             Err(Error::UnsupportedProperty(_))
         ));
     }

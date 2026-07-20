@@ -65,7 +65,7 @@ struct OpenActiveSpace {
 }
 
 #[derive(Debug)]
-struct AtomPairCharges {
+pub(crate) struct AtomPairCharges {
     mo_to_local: Vec<usize>,
     by_pair: Vec<f32>,
     natoms: usize,
@@ -230,7 +230,7 @@ fn packed_upper_index(row: usize, col: usize) -> usize {
 }
 
 #[derive(Debug)]
-struct PairTransformCache<'a> {
+pub(crate) struct PairTransformCache<'a> {
     charges: &'a AtomPairCharges,
     gamma: &'a Array2<Real>,
     transformed: Vec<f32>,
@@ -240,7 +240,7 @@ struct PairTransformCache<'a> {
 }
 
 impl<'a> PairTransformCache<'a> {
-    fn new(charges: &'a AtomPairCharges, gamma: &'a Array2<Real>) -> Self {
+    pub(crate) fn new(charges: &'a AtomPairCharges, gamma: &'a Array2<Real>) -> Self {
         let nlocal = charges.nlocal();
         let natoms = charges.natoms();
         let npairs = active_pair_count(nlocal);
@@ -3502,7 +3502,7 @@ fn ssptri_upper_f32(ap: &mut [f32], n: usize, ipiv: &[i32]) -> Result<()> {
     Ok(())
 }
 
-fn atom_pair_charges(
+pub(crate) fn atom_pair_charges(
     ao_atom: &[usize],
     natoms: usize,
     clow: &Array2<Real>,
@@ -3553,7 +3553,11 @@ fn tda_atom_pair_charges(
     ))
 }
 
-fn response_gamma(structure: &Structure, scale: Real, exponent: Real) -> Result<Array2<Real>> {
+pub(crate) fn response_gamma(
+    structure: &Structure,
+    scale: Real,
+    exponent: Real,
+) -> Result<Array2<Real>> {
     let nat = structure.natoms;
     let etas = structure
         .elements
@@ -4197,7 +4201,7 @@ fn open_tda_matrix(
 }
 
 #[inline(always)]
-fn pair_contract_cached(
+pub(crate) fn pair_contract_cached(
     left_charges: &AtomPairCharges,
     p: usize,
     q: usize,
@@ -6019,11 +6023,10 @@ mod tests {
         let expected = context.sqrt_overlap().dot(&cart);
 
         assert_eq!(clow.dim(), expected.dim());
-        assert!(
-            clow.iter()
-                .zip(expected.iter())
-                .all(|(left, right)| (left - right).abs() < 1.0e-13)
-        );
+        assert!(clow
+            .iter()
+            .zip(expected.iter())
+            .all(|(left, right)| (left - right).abs() < 1.0e-13));
         assert!(
             clow.iter()
                 .zip(cart.iter())
@@ -6031,7 +6034,11 @@ mod tests {
             "non-orthogonal water basis must distinguish S^(1/2)C from raw C"
         );
         for mo in 0..clow.ncols() {
-            let norm = clow.column(mo).iter().map(|value| value * value).sum::<Real>();
+            let norm = clow
+                .column(mo)
+                .iter()
+                .map(|value| value * value)
+                .sum::<Real>();
             assert!((norm - 1.0).abs() < 1.0e-2, "MO {mo} norm was {norm}");
         }
     }
