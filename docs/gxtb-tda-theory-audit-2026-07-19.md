@@ -123,11 +123,11 @@ method substitutions, fitted terms, or fallbacks.
 
 | Case | Experiment | Legacy sTDA/g-xTB | XsTDA/g-xTB | Legacy response | XsTDA response | Ratio |
 |---|---:|---:|---:|---:|---:|---:|
-| C01 naphthalene | 4.509 eV / 275.00 nm | 4.784 eV / 259.18 nm | 5.042 eV / 245.91 nm | 0.0578 s | 0.0739 s | 1.278x |
-| C03 tetracene | 2.610 eV / 475.00 nm | 2.937 eV / 422.12 nm | 3.088 eV / 401.52 nm | 0.9239 s | 0.2382 s | 0.258x |
-| H01 coumarin | 4.509 eV / 275.00 nm | 4.473 eV / 277.16 nm | 4.026 eV / 307.99 nm | 0.0714 s | 0.0788 s | 1.103x |
+| C01 naphthalene | 4.509 eV / 275.00 nm | 4.784 eV / 259.18 nm | 5.042 eV / 245.91 nm | 0.0577 s | 0.0731 s | 1.266x |
+| C03 tetracene | 2.610 eV / 475.00 nm | 2.937 eV / 422.12 nm | 3.088 eV / 401.52 nm | 0.9272 s | 0.2362 s | 0.255x |
+| H01 coumarin | 4.509 eV / 275.00 nm | 4.473 eV / 277.16 nm | 4.026 eV / 307.99 nm | 0.0737 s | 0.0826 s | 1.121x |
 
-The median response ratio is `1.103x`, so this run passes the `2x` wall-time
+The median response ratio is `1.121x`, so this run passes the `2x` wall-time
 gate. The source translation does not pass the accuracy comparison: legacy
 sTDA/g-xTB has `0.212 eV` MAE and `+0.189 eV` bias, while XsTDA/g-xTB has
 `0.498 eV` MAE and `+0.176 eV` bias. These three points are validation data,
