@@ -276,14 +276,184 @@ fn configuration_coupling(
     SINGLET_K_SCALE * k - j
 }
 
+#[derive(Debug)]
+struct MoPairDescriptors {
+    pairs: Vec<(usize, usize)>,
+    q: Array2<f32>,
+}
+
+impl MoPairDescriptors {
+    fn new(clow: &Array2<Real>, pairs: impl IntoIterator<Item = (usize, usize)>) -> Self {
+        let mut pairs = pairs
+            .into_iter()
+            .map(|(left, right)| ordered_pair(left, right))
+            .collect::<Vec<_>>();
+        pairs.sort_unstable();
+        pairs.dedup();
+        let q = Array2::from_shape_fn((pairs.len(), clow.nrows()), |(pair, ao)| {
+            let (left, right) = pairs[pair];
+            // `ref/stda/xstd.f90::Xstda_mat_RSH2` lines 1551-1555,
+            // 1579-1583, and 1609-1613: REAL*8 CLOW product assigned
+            // immediately to a REAL*4 descriptor.
+            (clow[[ao, left]] * clow[[ao, right]]) as f32
+        });
+        Self { pairs, q }
+    }
+
+    fn row(&self, left: usize, right: usize) -> ndarray::ArrayView1<'_, f32> {
+        let pair = ordered_pair(left, right);
+        let index = self
+            .pairs
+            .binary_search(&pair)
+            .expect("requested MO-pair descriptor was precomputed");
+        self.q.row(index)
+    }
+}
+
+fn ordered_pair(left: usize, right: usize) -> (usize, usize) {
+    if left >= right {
+        (left, right)
+    } else {
+        (right, left)
+    }
+}
+
+fn transform_descriptors(kernel: &Array2<f32>, descriptors: &Array2<f32>) -> Array2<f32> {
+    let nao = kernel.nrows();
+    let mut transformed = Array2::zeros((descriptors.nrows(), nao));
+    for pair in 0..descriptors.nrows() {
+        for column in 0..nao {
+            let mut value = 0.0_f32;
+            for row in 0..nao {
+                // Source boundary: SGEMV('T', ..., AABB_integral, ..., Q,
+                // ..., P, ...), evaluated in REAL*4.
+                value += kernel[[row, column]] * descriptors[[pair, row]];
+            }
+            transformed[[pair, column]] = value;
+        }
+    }
+    transformed
+}
+
+fn dot_f32(left: ndarray::ArrayView1<'_, f32>, right: ndarray::ArrayView1<'_, f32>) -> f32 {
+    let mut value = 0.0_f32;
+    for index in 0..left.len() {
+        // Source boundary: BLAS SDOT, with both input arrays stored as REAL*4.
+        value += left[index] * right[index];
+    }
+    value
+}
+
+/// Translate `ref/stda/xstd.f90::Xstda_mat_RSH2` (lines 1531-1673).
+///
+/// The independently captured, non-vacuous source boundary is pinned in
+/// `tests/fixtures/gxtb/xstda_std2_boundary.json`. This is deliberately the
+/// RSH2 expression: the exchange kernel is `.15 * U_full + .85 * U_LR`.
+/// Neither an SR rewrite, K-shift, damping term, nor response correction is
+/// present in the checked-in source route.
+pub(crate) fn assemble_rsh2_matrix(
+    clow: &Array2<Real>,
+    energies_ha: &Array1<Real>,
+    configurations: &[XsTdaConfiguration],
+    u_full: &Array2<f32>,
+    u_lr: &Array2<f32>,
+) -> Result<Array2<f32>> {
+    let nao = clow.nrows();
+    if configurations.is_empty() {
+        return Err(Error::InvalidInput(
+            "XsTDA RSH2 matrix requires at least one configuration".to_string(),
+        ));
+    }
+    if clow.ncols() != energies_ha.len()
+        || u_full.dim() != (nao, nao)
+        || u_lr.dim() != (nao, nao)
+        || configurations.iter().any(|configuration| {
+            configuration.occ >= clow.ncols() || configuration.virt >= clow.ncols()
+        })
+    {
+        return Err(Error::InvalidInput(
+            "XsTDA RSH2 matrix dimensions or MO indices are inconsistent".to_string(),
+        ));
+    }
+    if clow.iter().any(|value| !value.is_finite())
+        || energies_ha.iter().any(|value| !value.is_finite())
+        || u_full.iter().any(|value| !value.is_finite())
+        || u_lr.iter().any(|value| !value.is_finite())
+    {
+        return Err(Error::InvalidInput(
+            "XsTDA RSH2 matrix boundary contains non-finite values".to_string(),
+        ));
+    }
+
+    // Each source descriptor required by the selected response space is built
+    // once. This is the sparse equivalent of std2's rectangular Q_ia and
+    // packed Q_ij/Q_ab arrays, without changing any contraction arithmetic.
+    let transitions = MoPairDescriptors::new(
+        clow,
+        configurations
+            .iter()
+            .map(|configuration| (configuration.occ, configuration.virt)),
+    );
+    let occupied_pairs = MoPairDescriptors::new(
+        clow,
+        configurations.iter().enumerate().flat_map(|(row, left)| {
+            configurations[..=row]
+                .iter()
+                .map(move |right| (left.occ, right.occ))
+        }),
+    );
+    let virtual_pairs = MoPairDescriptors::new(
+        clow,
+        configurations.iter().enumerate().flat_map(|(row, left)| {
+            configurations[..=row]
+                .iter()
+                .map(move |right| (left.virt, right.virt))
+        }),
+    );
+    let p_ia = transform_descriptors(u_full, &transitions.q);
+    let p_ij_full = transform_descriptors(u_full, &occupied_pairs.q);
+    let p_ij_lr = transform_descriptors(u_lr, &occupied_pairs.q);
+
+    let mut matrix = Array2::zeros((configurations.len(), configurations.len()));
+    for (row, left) in configurations.iter().enumerate() {
+        let transition_index = transitions
+            .pairs
+            .binary_search(&ordered_pair(left.occ, left.virt))
+            .expect("transition descriptor was precomputed");
+        for (column, right) in configurations[..=row].iter().enumerate() {
+            let direct = dot_f32(
+                p_ia.row(transition_index),
+                transitions.row(right.occ, right.virt),
+            );
+            let occupied_index = occupied_pairs
+                .pairs
+                .binary_search(&ordered_pair(left.occ, right.occ))
+                .expect("occupied-pair descriptor was precomputed");
+            let q_ab = virtual_pairs.row(left.virt, right.virt);
+            let exchange = STD2_WB97MV.alpha_sr * dot_f32(p_ij_full.row(occupied_index), q_ab)
+                + STD2_WB97MV.beta_lr * dot_f32(p_ij_lr.row(occupied_index), q_ab);
+            let value = if row == column {
+                let gap = (energies_ha[left.virt] - energies_ha[left.occ]) as f32;
+                gap + SINGLET_K_SCALE * direct - exchange
+            } else {
+                SINGLET_K_SCALE * direct - exchange
+            };
+            matrix[[row, column]] = value;
+            matrix[[column, row]] = value;
+        }
+    }
+    Ok(matrix)
+}
+
 #[cfg(test)]
 mod tests {
     use mctc::env::Real;
     use mctc::io::{Element, Structure};
     use ndarray::{Array1, Array2};
+    use serde_json::Value;
     use tb::properties::{ExcitationMethod, ExcitationRequest};
 
-    use super::{select_configurations, STD2_WB97MV};
+    use super::{assemble_rsh2_matrix, select_configurations, XsTdaConfiguration, STD2_WB97MV};
 
     const EV_PER_HARTREE: Real = 27.211_385_050;
 
@@ -345,6 +515,122 @@ mod tests {
             nstates,
             include_transition_vectors: false,
         }
+    }
+
+    fn f32_from_hex(value: &Value) -> f32 {
+        let bits = u32::from_str_radix(value.as_str().unwrap(), 16).unwrap();
+        f32::from_bits(bits)
+    }
+
+    fn f32_matrix_from_hex(fixture: &Value, key: &str) -> Array2<f32> {
+        let rows = fixture[key].as_array().unwrap();
+        let nrows = rows.len();
+        let ncols = rows[0].as_array().unwrap().len();
+        Array2::from_shape_fn((nrows, ncols), |(row, column)| {
+            f32_from_hex(&rows[row][column])
+        })
+    }
+
+    fn std2_matrix_fixture() -> (
+        Array2<Real>,
+        Array1<Real>,
+        Vec<XsTdaConfiguration>,
+        Array2<f32>,
+        Array2<f32>,
+        Array2<f32>,
+    ) {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/gxtb/xstda_std2_boundary.json"
+        ))
+        .unwrap();
+        let columns = fixture["clow_columns"].as_array().unwrap();
+        let nao = columns[0].as_array().unwrap().len();
+        let nmo = columns.len();
+        let clow = Array2::from_shape_fn((nao, nmo), |(ao, mo)| columns[mo][ao].as_f64().unwrap());
+        let energies = Array1::from_iter(
+            fixture["energies_ha"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_f64().unwrap()),
+        );
+        let configurations = fixture["configurations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|configuration| XsTdaConfiguration {
+                occ: configuration["occ"].as_u64().unwrap() as usize,
+                virt: configuration["virt"].as_u64().unwrap() as usize,
+                diagonal_ha: configuration["selection_diagonal_ha"].as_f64().unwrap(),
+            })
+            .collect();
+        (
+            clow,
+            energies,
+            configurations,
+            f32_matrix_from_hex(&fixture, "u_full_f32_bits"),
+            f32_matrix_from_hex(&fixture, "u_lr_f32_bits"),
+            f32_matrix_from_hex(&fixture, "hci_f32_bits"),
+        )
+    }
+
+    fn literal_rsh2_matrix(
+        clow: &Array2<Real>,
+        energies: &Array1<Real>,
+        configurations: &[XsTdaConfiguration],
+        u_full: &Array2<f32>,
+        u_lr: &Array2<f32>,
+        use_incorrect_sr_rewrite: bool,
+    ) -> Array2<f32> {
+        fn descriptor(clow: &Array2<Real>, left: usize, right: usize) -> Vec<f32> {
+            (0..clow.nrows())
+                .map(|ao| (clow[[ao, left]] * clow[[ao, right]]) as f32)
+                .collect()
+        }
+
+        fn transform_dot(kernel: &Array2<f32>, left: &[f32], right: &[f32]) -> f32 {
+            let mut transformed = vec![0.0_f32; left.len()];
+            for column in 0..left.len() {
+                let mut value = 0.0_f32;
+                for row in 0..left.len() {
+                    value += kernel[[row, column]] * left[row];
+                }
+                transformed[column] = value;
+            }
+            let mut value = 0.0_f32;
+            for index in 0..left.len() {
+                value += transformed[index] * right[index];
+            }
+            value
+        }
+
+        let mut matrix = Array2::zeros((configurations.len(), configurations.len()));
+        for (row, left) in configurations.iter().enumerate() {
+            for (column, right) in configurations[..=row].iter().enumerate() {
+                let q_ia_left = descriptor(clow, left.occ, left.virt);
+                let q_ia_right = descriptor(clow, right.occ, right.virt);
+                let q_ij = descriptor(clow, left.occ, right.occ);
+                let q_ab = descriptor(clow, left.virt, right.virt);
+                let direct = transform_dot(u_full, &q_ia_left, &q_ia_right);
+                let exchange = if use_incorrect_sr_rewrite {
+                    let u_sr = u_full - u_lr;
+                    0.15_f32 * transform_dot(&u_sr, &q_ij, &q_ab)
+                        + 0.85_f32 * transform_dot(u_lr, &q_ij, &q_ab)
+                } else {
+                    0.15_f32 * transform_dot(u_full, &q_ij, &q_ab)
+                        + 0.85_f32 * transform_dot(u_lr, &q_ij, &q_ab)
+                };
+                let gap = if row == column {
+                    (energies[left.virt] - energies[left.occ]) as f32
+                } else {
+                    0.0
+                };
+                let value = gap + 2.0_f32 * direct - exchange;
+                matrix[[row, column]] = value;
+                matrix[[column, row]] = value;
+            }
+        }
+        matrix
     }
 
     #[test]
@@ -426,5 +712,103 @@ mod tests {
             .iter()
             .any(|configuration| configuration.virt == 6));
         assert!(!STD2_WB97MV.k_shift);
+    }
+
+    #[test]
+    fn matrix_factorization_matches_literal_rsh2_equation() {
+        let clow = Array2::from_shape_vec(
+            (3, 4),
+            vec![
+                0.61, -0.23, 0.44, 0.71, 0.37, 0.82, -0.56, 0.19, -0.70, 0.31, 0.68, -0.49,
+            ],
+        )
+        .unwrap();
+        let energies = Array1::from_vec(vec![-0.81, -0.33, 0.17, 0.46]);
+        let configurations = vec![
+            XsTdaConfiguration {
+                occ: 0,
+                virt: 2,
+                diagonal_ha: -9.0,
+            },
+            XsTdaConfiguration {
+                occ: 1,
+                virt: 3,
+                diagonal_ha: -8.0,
+            },
+        ];
+        let u_full = Array2::from_shape_vec(
+            (3, 3),
+            vec![1.20, 0.27, 0.18, 0.27, 0.93, 0.22, 0.18, 0.22, 1.08],
+        )
+        .unwrap();
+        let u_lr = Array2::from_shape_vec(
+            (3, 3),
+            vec![0.31, 0.16, 0.12, 0.16, 0.28, 0.14, 0.12, 0.14, 0.34],
+        )
+        .unwrap();
+
+        let actual =
+            assemble_rsh2_matrix(&clow, &energies, &configurations, &u_full, &u_lr).unwrap();
+        let expected =
+            literal_rsh2_matrix(&clow, &energies, &configurations, &u_full, &u_lr, false);
+        assert_eq!(actual, expected);
+
+        let incorrect =
+            literal_rsh2_matrix(&clow, &energies, &configurations, &u_full, &u_lr, true);
+        assert!(actual
+            .iter()
+            .zip(incorrect.iter())
+            .any(|(&left, &right)| (left - right).abs() > 1.0e-5));
+    }
+
+    #[test]
+    fn matrix_matches_frozen_std2_rsh2_boundary() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/gxtb/xstda_std2_boundary.json"
+        ))
+        .unwrap();
+        let tolerance = fixture["parameters"]["matrix_cross_blas_abs_tolerance_ha"]
+            .as_f64()
+            .unwrap() as f32;
+        let (clow, energies, configurations, u_full, u_lr, expected) = std2_matrix_fixture();
+        let actual =
+            assemble_rsh2_matrix(&clow, &energies, &configurations, &u_full, &u_lr).unwrap();
+        for ((row, column), &expected) in expected.indexed_iter() {
+            let error = (actual[[row, column]] - expected).abs();
+            assert!(
+                error <= tolerance,
+                "RSH2 matrix ({row},{column}) differs by {error:e}: {} != {expected}",
+                actual[[row, column]],
+            );
+        }
+    }
+
+    #[test]
+    fn matrix_is_reciprocal_and_covariant_to_mo_column_signs() {
+        let (mut clow, energies, configurations, u_full, u_lr, _) = std2_matrix_fixture();
+        let reference =
+            assemble_rsh2_matrix(&clow, &energies, &configurations, &u_full, &u_lr).unwrap();
+        let mo_signs = [-1.0, 1.0, -1.0, 1.0, -1.0, 1.0];
+        for mo in 0..clow.ncols() {
+            for ao in 0..clow.nrows() {
+                clow[[ao, mo]] *= mo_signs[mo];
+            }
+        }
+        let signed =
+            assemble_rsh2_matrix(&clow, &energies, &configurations, &u_full, &u_lr).unwrap();
+
+        for row in 0..configurations.len() {
+            let left = configurations[row];
+            let left_sign = (mo_signs[left.occ] * mo_signs[left.virt]) as f32;
+            for column in 0..configurations.len() {
+                let right = configurations[column];
+                let right_sign = (mo_signs[right.occ] * mo_signs[right.virt]) as f32;
+                assert_eq!(reference[[row, column]], reference[[column, row]]);
+                assert_eq!(
+                    signed[[row, column]],
+                    left_sign * right_sign * reference[[row, column]]
+                );
+            }
+        }
     }
 }
