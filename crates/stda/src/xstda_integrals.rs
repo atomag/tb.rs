@@ -314,6 +314,7 @@ pub(crate) fn primitive_density_eri(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn contracted_density_eri(
     left: &Cgto,
     left_angular: [usize; 3],
@@ -358,6 +359,80 @@ pub(crate) fn contracted_density_eri(
         }
     }
     value
+}
+
+/// Evaluate std2's full and long-range density integrals in one contraction.
+///
+/// The primitive order and the accumulation order within each operator remain
+/// identical to two separate source calls. Only the shared contraction walk is
+/// fused, so the shell coefficients and primitive indices are visited once.
+pub(crate) fn contracted_density_eri_pair(
+    left: &Cgto,
+    left_angular: [usize; 3],
+    left_center: [Real; 3],
+    right: &Cgto,
+    right_angular: [usize; 3],
+    right_center: [Real; 3],
+    omega: Real,
+) -> (Real, Real) {
+    debug_assert_eq!(left.nprim, left.exponents.len());
+    debug_assert_eq!(left.nprim, left.coefficients.len());
+    debug_assert_eq!(right.nprim, right.exponents.len());
+    debug_assert_eq!(right.nprim, right.coefficients.len());
+    let mut full = 0.0;
+    let mut long_range = 0.0;
+    for ip in 0..left.nprim {
+        for jp in 0..left.nprim {
+            let left_coefficient = left.coefficients[ip] * left.coefficients[jp];
+            if left_coefficient == 0.0 {
+                continue;
+            }
+            for kp in 0..right.nprim {
+                for lp in 0..right.nprim {
+                    let coefficient =
+                        left_coefficient * right.coefficients[kp] * right.coefficients[lp];
+                    if coefficient == 0.0 {
+                        continue;
+                    }
+                    let arguments = (
+                        left.exponents[ip],
+                        left.exponents[jp],
+                        right.exponents[kp],
+                        right.exponents[lp],
+                        left_angular,
+                        right_angular,
+                        left_center,
+                        right_center,
+                    );
+                    full += coefficient
+                        * primitive_density_eri(
+                            arguments.0,
+                            arguments.1,
+                            arguments.2,
+                            arguments.3,
+                            arguments.4,
+                            arguments.5,
+                            arguments.6,
+                            arguments.7,
+                            CoulombOperator::Full,
+                        );
+                    long_range += coefficient
+                        * primitive_density_eri(
+                            arguments.0,
+                            arguments.1,
+                            arguments.2,
+                            arguments.3,
+                            arguments.4,
+                            arguments.5,
+                            arguments.6,
+                            arguments.7,
+                            CoulombOperator::LongRange { omega },
+                        );
+                }
+            }
+        }
+    }
+    (full, long_range)
 }
 
 /// Build std2's two AO density-density matrices used by `Xstda_mat_RSH2`.
@@ -408,62 +483,101 @@ pub(crate) fn density_kernels(
         )));
     }
 
-    let full = density_kernel_matrix(
-        basis,
-        cart_basis,
-        structure,
-        &ao_shell_local,
-        CoulombOperator::Full,
-    )?;
-    let long_range = density_kernel_matrix(
-        basis,
-        cart_basis,
-        structure,
-        &ao_shell_local,
-        CoulombOperator::LongRange { omega },
-    )?;
-    Ok((full, long_range))
+    density_kernel_matrices(basis, cart_basis, structure, &ao_shell_local, omega)
 }
 
-fn density_kernel_matrix(
+fn density_kernel_matrices(
     basis: &StdaBasis,
     cart_basis: &CartesianAoBasis,
     structure: &Structure,
     ao_shell_local: &[(usize, usize)],
-    operator: CoulombOperator,
-) -> Result<Array2<f32>> {
-    let mut kernel = Array2::zeros((cart_basis.nao, cart_basis.nao));
-    for left_ao in 0..cart_basis.nao {
-        let (left_shell_index, left_local) = ao_shell_local[left_ao];
-        let left_shell = &basis.shells()[left_shell_index];
-        let left_position = &structure.positions[left_shell.atom];
-        let left_center = [left_position[0], left_position[1], left_position[2]];
-        let left_angular = std2_cartesian_exponents(left_shell.angular, left_local);
-        for right_ao in left_ao..cart_basis.nao {
-            let (right_shell_index, right_local) = ao_shell_local[right_ao];
-            let right_shell = &basis.shells()[right_shell_index];
-            let right_position = &structure.positions[right_shell.atom];
-            let right_center = [right_position[0], right_position[1], right_position[2]];
-            let right_angular = std2_cartesian_exponents(right_shell.angular, right_local);
-            let value = contracted_density_eri(
-                &left_shell.cgto,
-                left_angular,
-                left_center,
-                &right_shell.cgto,
-                right_angular,
-                right_center,
-                operator,
-            ) as f32;
-            if !value.is_finite() {
-                return Err(Error::Numerical(format!(
-                    "XsTDA density kernel produced a non-finite value at ({left_ao},{right_ao})"
-                )));
-            }
-            kernel[[left_ao, right_ao]] = value;
-            kernel[[right_ao, left_ao]] = value;
+    omega: Real,
+) -> Result<(Array2<f32>, Array2<f32>)> {
+    #[derive(Clone, Copy)]
+    struct KernelEntry {
+        left: usize,
+        right: usize,
+        full: f32,
+        long_range: f32,
+    }
+
+    let pairs = (0..cart_basis.nao)
+        .flat_map(|left| (left..cart_basis.nao).map(move |right| (left, right)))
+        .collect::<Vec<_>>();
+    // `ref/stda/xstd.f90::Xstda_mat_RSH2` parallelizes both AO-integral
+    // builders with OpenMP. Each pair is independent, so scoped workers retain
+    // the exact scalar accumulation order of every integral. A modest work
+    // floor avoids paying thread startup on tiny direct-kernel tests.
+    let available = std::thread::available_parallelism()
+        .map(usize::from)
+        .expect("XsTDA density-integral parallelism is unavailable");
+    let worker_count = available.min(pairs.len().div_ceil(64)).max(1);
+    let entries = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        let pairs = &pairs;
+        for worker in 0..worker_count {
+            handles.push(scope.spawn(move || -> Result<Vec<KernelEntry>> {
+                let mut entries = Vec::with_capacity(pairs.len().div_ceil(worker_count));
+                for &(left_ao, right_ao) in pairs.iter().skip(worker).step_by(worker_count) {
+                    let (left_shell_index, left_local) = ao_shell_local[left_ao];
+                    let left_shell = &basis.shells()[left_shell_index];
+                    let left_position = &structure.positions[left_shell.atom];
+                    let left_center = [left_position[0], left_position[1], left_position[2]];
+                    let left_angular =
+                        std2_cartesian_exponents(left_shell.angular, left_local);
+                    let (right_shell_index, right_local) = ao_shell_local[right_ao];
+                    let right_shell = &basis.shells()[right_shell_index];
+                    let right_position = &structure.positions[right_shell.atom];
+                    let right_center = [right_position[0], right_position[1], right_position[2]];
+                    let right_angular =
+                        std2_cartesian_exponents(right_shell.angular, right_local);
+                    let (full, long_range) = contracted_density_eri_pair(
+                        &left_shell.cgto,
+                        left_angular,
+                        left_center,
+                        &right_shell.cgto,
+                        right_angular,
+                        right_center,
+                        omega,
+                    );
+                    let full = full as f32;
+                    let long_range = long_range as f32;
+                    if !full.is_finite() || !long_range.is_finite() {
+                        return Err(Error::Numerical(format!(
+                            "XsTDA density kernels produced a non-finite value at ({left_ao},{right_ao})"
+                        )));
+                    }
+                    entries.push(KernelEntry {
+                        left: left_ao,
+                        right: right_ao,
+                        full,
+                        long_range,
+                    });
+                }
+                Ok(entries)
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .expect("parallel XsTDA density-integral worker panicked")
+            })
+            .collect::<Result<Vec<_>>>()
+    })?;
+
+    let mut full = Array2::zeros((cart_basis.nao, cart_basis.nao));
+    let mut long_range = Array2::zeros((cart_basis.nao, cart_basis.nao));
+    for worker_entries in entries {
+        for entry in worker_entries {
+            full[[entry.left, entry.right]] = entry.full;
+            full[[entry.right, entry.left]] = entry.full;
+            long_range[[entry.left, entry.right]] = entry.long_range;
+            long_range[[entry.right, entry.left]] = entry.long_range;
         }
     }
-    Ok(kernel)
+    Ok((full, long_range))
 }
 
 #[cfg(test)]
@@ -474,7 +588,8 @@ mod tests {
     use tb::basis::r#type::Cgto;
 
     use super::{
-        contracted_density_eri, primitive_density_eri, std2_cartesian_exponents, CoulombOperator,
+        contracted_density_eri, contracted_density_eri_pair, primitive_density_eri,
+        std2_cartesian_exponents, CoulombOperator,
     };
 
     const LEFT: [f64; 3] = [0.0, 0.0, 0.0];
@@ -683,5 +798,57 @@ mod tests {
         );
         assert!((ab - ba).abs() < 1.0e-12);
         assert!(aa > 0.0);
+    }
+
+    #[test]
+    fn fused_full_and_long_range_contraction_matches_separate_source_operators() {
+        let left = Cgto {
+            angular: 2,
+            nprim: 2,
+            exponents: vec![0.8, 0.23],
+            coefficients: vec![0.7, -0.12],
+            gamma: 0.0,
+        };
+        let right = Cgto {
+            angular: 1,
+            nprim: 2,
+            exponents: vec![1.1, 0.31],
+            coefficients: vec![0.6, 0.19],
+            gamma: 0.0,
+        };
+        let left_angular = [1, 1, 0];
+        let right_angular = [0, 0, 1];
+        let omega = 0.30;
+        let expected_full = contracted_density_eri(
+            &left,
+            left_angular,
+            LEFT,
+            &right,
+            right_angular,
+            RIGHT,
+            CoulombOperator::Full,
+        );
+        let expected_lr = contracted_density_eri(
+            &left,
+            left_angular,
+            LEFT,
+            &right,
+            right_angular,
+            RIGHT,
+            CoulombOperator::LongRange { omega },
+        );
+
+        let (full, long_range) = contracted_density_eri_pair(
+            &left,
+            left_angular,
+            LEFT,
+            &right,
+            right_angular,
+            RIGHT,
+            omega,
+        );
+
+        assert_eq!(full.to_bits(), expected_full.to_bits());
+        assert_eq!(long_range.to_bits(), expected_lr.to_bits());
     }
 }

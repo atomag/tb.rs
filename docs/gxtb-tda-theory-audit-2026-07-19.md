@@ -93,3 +93,63 @@ After that theory boundary is pinned, the implementation must lower the direct
 and exchange kernels into cached transition descriptors and re-run the frozen
 accuracy panel and `2x` runtime gate. Until then, `GxtbTda` remains visibly
 unsupported and legacy `StdaGxtb` remains the only runnable comparison route.
+
+## Source XsTDA/g-xTB translation, 2026-07-20
+
+The separate `XsTdaGxtb` route now translates the checked-in std2
+`-wB97MV` response rather than enabling the unresolved native `GxtbTda`
+operator. It preserves the accepted g-xTB orbitals, density, occupations, and
+electric dipoles. The source response constants are `alpha = 0.15`,
+`omega = 0.30`, and `beta = 0.85`; the legacy K-shift is disabled. The matrix
+implemented from `ref/stda/xstd.f90::Xstda_mat_RSH2` is
+
+`A_ia,jb = delta_ij delta_ab (epsilon_a - epsilon_i)
+           + 2 (ia|jb)_full
+           - 0.15 (ij|ab)_full
+           - 0.85 (ij|ab)_LR`.
+
+The full and long-range AO density kernels are evaluated over one shared upper
+triangle. Their contractions remain independently accumulated in source order,
+and each AO pair is evaluated by one worker, matching the source routine's
+OpenMP-independent pair ownership. This removes duplicate shell/primitive
+walks without changing the integral values. The RSH2 matrix uses cached unique
+MO-pair descriptors rather than rebuilding them for matrix elements.
+
+The fixed probe is `cargo run --release -p stda --example
+xstda_gxtb_probe`. It uses one converged g-xTB ground state per molecule, eight
+requested roots, the first state with `f >= 0.01`, one warm response, and the
+median of three measured responses. SCF time is excluded. There are no retries,
+method substitutions, fitted terms, or fallbacks.
+
+| Case | Experiment | Legacy sTDA/g-xTB | XsTDA/g-xTB | Legacy response | XsTDA response | Ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| C01 naphthalene | 4.509 eV / 275.00 nm | 4.784 eV / 259.18 nm | 5.042 eV / 245.91 nm | 0.0578 s | 0.0739 s | 1.278x |
+| C03 tetracene | 2.610 eV / 475.00 nm | 2.937 eV / 422.12 nm | 3.088 eV / 401.52 nm | 0.9239 s | 0.2382 s | 0.258x |
+| H01 coumarin | 4.509 eV / 275.00 nm | 4.473 eV / 277.16 nm | 4.026 eV / 307.99 nm | 0.0714 s | 0.0788 s | 1.103x |
+
+The median response ratio is `1.103x`, so this run passes the `2x` wall-time
+gate. The source translation does not pass the accuracy comparison: legacy
+sTDA/g-xTB has `0.212 eV` MAE and `+0.189 eV` bias, while XsTDA/g-xTB has
+`0.498 eV` MAE and `+0.176 eV` bias. These three points are validation data,
+not fit data.
+
+The result does not establish XsTDA/g-xTB as a better color predictor. The
+most important model limitation is that the `-wB97MV` response parameters were
+selected for the std2 route but are being applied to an unchanged g-xTB ground
+state. In particular, the accepted g-xTB MFX state uses range separation
+`0.20`, whereas the response kernel deliberately uses the source value `0.30`.
+The frozen source matrix/eigenpair oracle rules out the previously suspected
+full-versus-short-range implementation mismatch, but it cannot establish that
+the mixed ground-state/response model is calibrated. Broader state-assigned
+experimental validation is required before any parameter work; residuals from
+this three-case first-bright comparison do not authorize a correction.
+
+Current support is deliberately limited to finite, vacuum, restricted
+closed-shell g-xTB states with source-classifiable occupations (`> 1.990` or
+`< 0.010`). Periodic systems, solvation response, calculator-owned interaction
+kernels, open shells, and genuinely fractional occupations are rejected rather
+than approximated. The f32 value-range solve reproduces the std2 precision,
+upper-triangle ownership, `(0, 7 eV]` range, and `1e-6` absolute tolerance at
+the tested boundary; its Rust backend performs a full symmetric decomposition
+and filters the requested range rather than translating SSYEVR's internal
+tridiagonal algorithm.
