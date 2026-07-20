@@ -527,19 +527,19 @@ fn run_cmd() -> ClapCommand {
         .arg(
             Arg::new("restart")
                 .long("restart")
-                .help("Read and update wavefunction restart archive")
+                .help("Read and update a native HDF5 wavefunction archive (.npz/.json explicit compatibility formats)")
                 .num_args(0..=1)
                 .value_name("FILE")
-                .default_missing_value("tblite-restart.npz")
+                .default_missing_value("tblite-restart.h5")
                 .value_parser(value_parser!(PathBuf)),
         )
         .arg(
             Arg::new("wfn")
                 .long("wfn")
-                .help("Write final wavefunction restart archive")
+                .help("Write a native HDF5 wavefunction archive (.npz/.json explicit compatibility formats)")
                 .num_args(0..=1)
                 .value_name("FILE")
-                .default_missing_value("tblite-restart.npz")
+                .default_missing_value("tblite-restart.h5")
                 .value_parser(value_parser!(PathBuf)),
         )
         .arg(
@@ -2669,6 +2669,19 @@ mod tests {
     }
 
     #[test]
+    fn run_wavefunction_default_file() {
+        let cli = Cli::try_parse_from(["tb", "run", "tests/parity_systems/CeCl3.xyz", "--wfn"])
+            .expect("tb run should accept an optional wavefunction path");
+
+        match cli.command {
+            Commands::Run { wfn, .. } => {
+                assert_eq!(wfn, Some(PathBuf::from("tblite-restart.h5")))
+            }
+            _ => panic!("expected run command"),
+        }
+    }
+
+    #[test]
     fn run_cube_export_flags() {
         let cli = Cli::try_parse_from([
             "tb",
@@ -2722,7 +2735,7 @@ mod tests {
 
         match cli.command {
             Commands::Run { restart, .. } => {
-                assert_eq!(restart, Some(PathBuf::from("tblite-restart.npz")))
+                assert_eq!(restart, Some(PathBuf::from("tblite-restart.h5")))
             }
             _ => panic!("expected run command"),
         }

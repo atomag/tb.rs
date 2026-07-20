@@ -36,6 +36,8 @@ pub struct RestartData {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestartFormat {
+    /// Native, restart-complete HDF5 archive.
+    Hdf5,
     Json,
     /// Upstream-compatible NPZ archive with `tblite0_*` array names.
     Npz,
@@ -50,7 +52,8 @@ impl RestartFormat {
             .as_deref()
         {
             Some("npz") => Self::Npz,
-            _ => Self::Json,
+            Some("json") => Self::Json,
+            _ => Self::Hdf5,
         }
     }
 }
@@ -602,15 +605,18 @@ fn load_wavefunction_npz(
 /// Save a wavefunction restart file.
 ///
 /// Format is chosen from file extension:
+/// - `.h5`, `.hdf5`, `.hdf`, extensionless, or unknown: native HDF5.
 /// - `.json`: canonical JSON keys.
 /// - `.npz`: upstream-compatible NPZ arrays using `tblite0_*` keys.
 pub fn save_wavefunction(
     path: impl AsRef<Path>,
     wfn: &Wavefunction,
     structure: &Structure,
+    basis: &BasisSet,
 ) -> Result<()> {
     let path = path.as_ref();
     match RestartFormat::from_path(path) {
+        RestartFormat::Hdf5 => super::hdf5::write_wavefunction(path, wfn, structure, basis),
         RestartFormat::Npz => {
             let entries = wavefunction_npz_entries(wfn)?;
             save_npz_archive(path, &entries)?;
@@ -631,6 +637,7 @@ pub fn load_wavefunction(
 ) -> Result<Wavefunction> {
     let path = path.as_ref();
     match RestartFormat::from_path(path) {
+        RestartFormat::Hdf5 => super::hdf5::load_wavefunction(path, basis, structure),
         RestartFormat::Npz => load_wavefunction_npz(path, basis, structure),
         RestartFormat::Json => load_restart_json(path)?.to_wavefunction(basis, structure),
     }
@@ -648,14 +655,15 @@ fn save_restart_json(path: &Path, restart: &RestartData) -> Result<()> {
 fn save_restart_json(path: &Path, _restart: &RestartData) -> Result<()> {
     let _ = path;
     Err(Error::InvalidInput(
-        "JSON restart output requires the 'restart-json' feature; use .npz for the native restart archive".to_string(),
+        "JSON restart output requires the 'restart-json' feature; use .h5 for the native restart archive or .npz for compatibility".to_string(),
     ))
 }
 
-/// Load restart payload from JSON or upstream-compatible NPZ.
+/// Load restart payload from native HDF5, JSON, or upstream-compatible NPZ.
 pub fn load_restart_data(path: impl AsRef<Path>) -> Result<RestartData> {
     let path = path.as_ref();
     match RestartFormat::from_path(path) {
+        RestartFormat::Hdf5 => super::hdf5::load_restart_data(path),
         RestartFormat::Npz => load_restart_npz(path),
         RestartFormat::Json => load_restart_json(path),
     }

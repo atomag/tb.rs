@@ -16,8 +16,8 @@ Scope: `tblite/src/tblite/wavefunction/{guess,restart,spin,mulliken}.f90` to Rus
 
 | Fortran routine | Rust implementation | Status | Notes |
 | --- | --- | --- | --- |
-| `load_wavefunction` | `wavefunction::load_restart_data` + `scf::iterator::initial_guess_restart` + `validate_restart_compatibility` | Implemented (JSON + NPZ-key compatibility) | Supports canonical JSON and NPZ-compatible key names (`vec`,`emo`,`focc`,`nel`,`nao`,`nmo`,`nat`,`at`) for migration-compatible restart exchange. |
-| `save_wavefunction` | `wavefunction::save_wavefunction` | Implemented (JSON + NPZ-key compatibility) | Extension-aware: `.json` writes canonical keys, `.npz` writes NPZ-compatible key set used by current Rust restart path. |
+| `load_wavefunction` | `wavefunction::load_restart_data` + `scf::iterator::initial_guess_restart` + `validate_restart_compatibility` | Implemented (native HDF5 + JSON + NPZ compatibility) | Loads the versioned, shape-validated native HDF5 archive by default; explicit `.json` and upstream-compatible `.npz` remain supported. |
+| `save_wavefunction` | `wavefunction::save_wavefunction` | Implemented (native HDF5 + JSON + NPZ compatibility) | Extension-aware: `.h5`/`.hdf5`/`.hdf`, unknown extensions, and extensionless paths write rich native HDF5; `.json` and `.npz` retain their explicit compatibility layouts. |
 
 ## spin.f90
 
@@ -56,7 +56,7 @@ Scope: `tblite/src/tblite/wavefunction/{guess,restart,spin,mulliken}.f90` to Rus
   - `test_mayer_bond_orders_rhf_matches_spin_channel_form`
   - `test_molecular_moment_helpers`
   - `test_save_wavefunction_json_restart_roundtrip`
-  - `test_load_restart_npz_compatible_keys`
+  - `test_load_restart_json_npz_compatible_keys`
   - `test_save_wavefunction_npz_json_keyset`
 
 - `scf/iterator.rs` tests

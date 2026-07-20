@@ -129,7 +129,7 @@ impl XtbArtifactRequest {
     ) -> Result<()> {
         self.validate(calculator, structure, wavefunction)?;
         if let Some(path) = &self.wavefunction {
-            save_wavefunction(path, wavefunction, structure)?;
+            save_wavefunction(path, wavefunction, structure, &calculator.basis)?;
         }
         if let Some(path) = &self.density_archive {
             write_density_archive(
@@ -360,7 +360,7 @@ mod tests {
         wavefunction.focc[1][0] = 1.0;
         let directory = temp_dir();
         let request = XtbArtifactRequest {
-            wavefunction: Some(directory.join("state.npz")),
+            wavefunction: Some(directory.join("state.h5")),
             density_archive: Some(directory.join("density.npz")),
             molden: Some(directory.join("orbitals.molden")),
             cubes: vec![
@@ -391,7 +391,7 @@ mod tests {
             .unwrap();
 
         for filename in [
-            "state.npz",
+            "state.h5",
             "density.npz",
             "orbitals.molden",
             "density.cube",
@@ -403,6 +403,20 @@ mod tests {
         }
         let molden = std::fs::read_to_string(directory.join("orbitals.molden")).unwrap();
         assert!(molden.starts_with("[Molden Format]"));
+        let archive = hdf5_lite::File::open(directory.join("state.h5")).unwrap();
+        assert_eq!(
+            archive
+                .dataset("tb/basis/ao_to_atom")
+                .unwrap()
+                .read_u64()
+                .unwrap(),
+            calculator
+                .basis
+                .ao2at
+                .iter()
+                .map(|&atom| atom as u64)
+                .collect::<Vec<_>>()
+        );
         let _ = std::fs::remove_dir_all(directory);
     }
 

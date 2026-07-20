@@ -7,6 +7,7 @@ pub mod charge;
 pub mod density;
 pub mod fermi;
 pub mod guess;
+mod hdf5;
 pub mod moment;
 pub mod mulliken;
 pub mod occupation;

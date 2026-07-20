@@ -1,8 +1,7 @@
 use super::*;
 use crate::basis::BasisSet;
-use mctc::io::Element;
-use mctc::io::Structure;
-use nalgebra::Point3;
+use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+use nalgebra::{Matrix3, Point3};
 use ndarray::{Array1, Array2};
 #[cfg(feature = "restart-json")]
 use std::fs;
@@ -665,6 +664,575 @@ fn test_molecular_moment_helpers() {
     assert!((quad[5] - 0.6).abs() < 1e-12);
 }
 
+#[test]
+fn test_native_restart_format_selection() {
+    use super::restart::RestartFormat;
+    use std::path::Path;
+
+    assert_eq!(
+        RestartFormat::from_path(Path::new("state.h5")),
+        RestartFormat::Hdf5
+    );
+    assert_eq!(
+        RestartFormat::from_path(Path::new("state.HDF5")),
+        RestartFormat::Hdf5
+    );
+    assert_eq!(
+        RestartFormat::from_path(Path::new("state.hdf")),
+        RestartFormat::Hdf5
+    );
+    assert_eq!(
+        RestartFormat::from_path(Path::new("state")),
+        RestartFormat::Hdf5
+    );
+    assert_eq!(
+        RestartFormat::from_path(Path::new("state.native")),
+        RestartFormat::Hdf5
+    );
+    assert_eq!(
+        RestartFormat::from_path(Path::new("state.npz")),
+        RestartFormat::Npz
+    );
+    assert_eq!(
+        RestartFormat::from_path(Path::new("state.json")),
+        RestartFormat::Json
+    );
+}
+
+#[test]
+fn test_save_wavefunction_hdf5_signature() {
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![[0.0, 0.0, 0.0].into()],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(structure.nelectrons(), 1);
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("tb_native_wfn_signature_{unique}.h5"));
+
+    save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(&bytes[..8], b"\x89HDF\r\n\x1a\n");
+}
+
+#[test]
+fn test_save_wavefunction_hdf5_rejects_inconsistent_runtime_shape() {
+    let structure = Structure::new(
+        vec![Element::Hydrogen, Element::Hydrogen],
+        vec![[0.0, 0.0, 0.0].into(), [1.4, 0.0, 0.0].into()],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let nao = basis.nao();
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(structure.nelectrons(), 1);
+    wfn.coeff[0] = Array2::zeros((nao - 1, nao));
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("tb_native_wfn_bad_write_{unique}.h5"));
+    let error = save_wavefunction(&path, &wfn, &structure, &basis)
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.contains("coeff"));
+    assert!(error.contains("expected"));
+    assert!(!path.exists());
+}
+
+#[test]
+fn test_save_wavefunction_hdf5_restricted_schema() {
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![[0.25, -0.5, 0.75].into()],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let nao = basis.nao();
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(structure.nelectrons(), 1);
+    wfn.kt = 0.0125;
+    wfn.n0at = vec![2.0];
+    wfn.n0sh = vec![1.5; basis.nsh()];
+    wfn.density[0][[0, 0]] = 2.0;
+    wfn.coeff[0] = Array2::eye(nao);
+    wfn.emo[0] = Array1::from_iter((0..nao).map(|index| -0.8 + index as f64 * 0.1));
+    wfn.focc[0][0] = 1.0;
+    wfn.focc[1][0] = 1.0;
+    wfn.qat[0][0] = -0.125;
+    wfn.qsh[0].fill(0.25);
+    wfn.dpat[0][[0, 0]] = 0.3;
+    wfn.qpat[0][[5, 0]] = 0.6;
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("tb_native_wfn_restricted_{unique}.h5"));
+    save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
+
+    let file = hdf5_lite::File::open(&path).unwrap();
+    assert_eq!(
+        file.dataset("tb/schema_version")
+            .unwrap()
+            .read_u64()
+            .unwrap(),
+        vec![1]
+    );
+    assert_eq!(
+        file.dataset("tb/format").unwrap().read_string().unwrap(),
+        vec!["ctb-wavefunction"]
+    );
+    assert_eq!(
+        file.dataset("scf/mo_energy").unwrap().shape().unwrap(),
+        vec![nao as u64]
+    );
+    assert_eq!(
+        file.dataset("scf/mo_energy").unwrap().read_f64().unwrap(),
+        wfn.emo[0].to_vec()
+    );
+    assert_eq!(
+        file.dataset("scf/mo_occ").unwrap().read_f64().unwrap(),
+        wfn.logical_occupation(0).unwrap().to_vec()
+    );
+    assert_eq!(
+        file.dataset("scf/mo_coeff").unwrap().shape().unwrap(),
+        vec![nao as u64, nao as u64]
+    );
+    assert_eq!(
+        file.dataset("tb/wavefunction/kt")
+            .unwrap()
+            .read_f64()
+            .unwrap(),
+        vec![wfn.kt]
+    );
+    assert_eq!(
+        file.dataset("tb/wavefunction/density")
+            .unwrap()
+            .shape()
+            .unwrap(),
+        vec![1, nao as u64, nao as u64]
+    );
+    assert_eq!(
+        file.dataset("tb/wavefunction/focc")
+            .unwrap()
+            .shape()
+            .unwrap(),
+        vec![2, nao as u64]
+    );
+    assert_eq!(
+        file.dataset("tb/wavefunction/qat")
+            .unwrap()
+            .read_f64()
+            .unwrap(),
+        wfn.qat[0].to_vec()
+    );
+    assert_eq!(
+        file.dataset("tb/wavefunction/dpat")
+            .unwrap()
+            .shape()
+            .unwrap(),
+        vec![1, 3, 1]
+    );
+    assert_eq!(
+        file.dataset("tb/wavefunction/qpat")
+            .unwrap()
+            .shape()
+            .unwrap(),
+        vec![1, 6, 1]
+    );
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn test_save_wavefunction_hdf5_unrestricted_and_metadata() {
+    let mut structure = Structure::new(
+        vec![Element::from_symbol("H").unwrap()],
+        vec![[0.125, -0.25, 0.5].into()],
+    )
+    .unwrap();
+    structure.num_unpaired = 1;
+    structure.charges = Some(vec![0.125]);
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let shells = (0..structure.natoms)
+        .flat_map(|atom| basis.get_atom_shells(atom))
+        .collect::<Vec<_>>();
+    let mut primitive_offsets = vec![0_u64];
+    let mut primitive_exponents = Vec::new();
+    let mut contraction_coefficients = Vec::new();
+    for shell in &shells {
+        primitive_exponents.extend_from_slice(&shell.cgto.exponents);
+        contraction_coefficients.extend_from_slice(&shell.cgto.coefficients);
+        primitive_offsets.push(primitive_exponents.len() as u64);
+    }
+    let nao = basis.nao();
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.nuhf = 1.0;
+    wfn.initialize_occupation(1, 2);
+    wfn.emo[0].fill(-0.6);
+    wfn.emo[1].fill(-0.4);
+    wfn.focc[0][0] = 1.0;
+    wfn.focc[1][0] = 0.0;
+    wfn.density[0][[0, 0]] = 1.0;
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("tb_native_wfn_uhf_{unique}.hdf5"));
+    save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
+
+    let file = hdf5_lite::File::open(&path).unwrap();
+    assert_eq!(
+        file.dataset("scf/mo_energy").unwrap().shape().unwrap(),
+        vec![2, nao as u64]
+    );
+    assert_eq!(
+        file.dataset("scf/mo_occ").unwrap().read_f64().unwrap(),
+        vec![1.0, 0.0]
+    );
+    assert_eq!(
+        file.dataset("scf/mo_coeff").unwrap().shape().unwrap(),
+        vec![2, nao as u64, nao as u64]
+    );
+    assert_eq!(
+        file.dataset("tb/wavefunction/density")
+            .unwrap()
+            .shape()
+            .unwrap(),
+        vec![2, nao as u64, nao as u64]
+    );
+    assert_eq!(
+        file.dataset("tb/structure/atomic_numbers")
+            .unwrap()
+            .read_u64()
+            .unwrap(),
+        vec![1]
+    );
+    assert_eq!(
+        file.dataset("tb/structure/coordinates_bohr")
+            .unwrap()
+            .shape()
+            .unwrap(),
+        vec![1, 3]
+    );
+    assert_eq!(
+        file.dataset("tb/structure/coordinates_bohr")
+            .unwrap()
+            .read_f64()
+            .unwrap(),
+        vec![0.125, -0.25, 0.5]
+    );
+    assert_eq!(
+        file.dataset("tb/structure/num_unpaired")
+            .unwrap()
+            .read_u64()
+            .unwrap(),
+        vec![1]
+    );
+    assert_eq!(
+        file.dataset("tb/structure/total_charge")
+            .unwrap()
+            .read_f64()
+            .unwrap(),
+        vec![0.0]
+    );
+    assert_eq!(
+        file.dataset("tb/structure/atomic_charges")
+            .unwrap()
+            .read_f64()
+            .unwrap(),
+        vec![0.125]
+    );
+    assert_eq!(
+        file.dataset("tb/basis/ao_to_atom")
+            .unwrap()
+            .read_u64()
+            .unwrap(),
+        basis
+            .ao2at
+            .iter()
+            .map(|&value| value as u64)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        file.dataset("tb/basis/ao_to_shell")
+            .unwrap()
+            .read_u64()
+            .unwrap(),
+        basis
+            .ao2sh
+            .iter()
+            .map(|&value| value as u64)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        file.dataset("tb/basis/shell_to_atom")
+            .unwrap()
+            .read_u64()
+            .unwrap(),
+        basis
+            .sh2at
+            .iter()
+            .map(|&value| value as u64)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        file.dataset("tb/basis/primitive_offsets")
+            .unwrap()
+            .read_u64()
+            .unwrap(),
+        primitive_offsets
+    );
+    assert_eq!(
+        file.dataset("tb/basis/shell_angular_momentum")
+            .unwrap()
+            .read_u64()
+            .unwrap(),
+        shells
+            .iter()
+            .map(|shell| shell.cgto.angular as u64)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        file.dataset("tb/basis/shell_ao_offset")
+            .unwrap()
+            .read_u64()
+            .unwrap(),
+        shells
+            .iter()
+            .map(|shell| shell.ao_offset as u64)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        file.dataset("tb/basis/shell_nfunc")
+            .unwrap()
+            .read_u64()
+            .unwrap(),
+        shells
+            .iter()
+            .map(|shell| shell.nfunc as u64)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        file.dataset("tb/basis/primitive_exponents")
+            .unwrap()
+            .read_f64()
+            .unwrap(),
+        primitive_exponents
+    );
+    assert_eq!(
+        file.dataset("tb/basis/contraction_coefficients")
+            .unwrap()
+            .read_f64()
+            .unwrap(),
+        contraction_coefficients
+    );
+    assert_eq!(
+        file.dataset("tb/basis/integral_cutoff")
+            .unwrap()
+            .read_f64()
+            .unwrap(),
+        vec![basis.intcut]
+    );
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn test_save_wavefunction_hdf5_preserves_lattice_row_order() {
+    let lattice_vectors = Matrix3::new(4.0, 0.5, 0.25, 0.1, 5.0, 0.75, 0.2, 0.3, 6.0);
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![[0.0, 0.0, 0.0].into()],
+    )
+    .unwrap()
+    .with_lattice(Lattice::new(lattice_vectors), PeriodicBoundary::Bulk);
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(structure.nelectrons(), 1);
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("tb_native_wfn_lattice_{unique}.hdf"));
+    save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
+
+    let file = hdf5_lite::File::open(&path).unwrap();
+    assert_eq!(
+        file.dataset("tb/structure/periodicity")
+            .unwrap()
+            .read_u8()
+            .unwrap(),
+        vec![3]
+    );
+    assert_eq!(
+        file.dataset("tb/structure/lattice_vectors")
+            .unwrap()
+            .read_f64()
+            .unwrap(),
+        vec![4.0, 0.5, 0.25, 0.1, 5.0, 0.75, 0.2, 0.3, 6.0]
+    );
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn test_load_wavefunction_hdf5_unrestricted_roundtrip() {
+    let mut structure = Structure::new(
+        vec![Element::from_symbol("H").unwrap()],
+        vec![[0.125, -0.25, 0.5].into()],
+    )
+    .unwrap();
+    structure.num_unpaired = 1;
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let nao = basis.nao();
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(1, 2);
+    wfn.kt = 0.015;
+    wfn.n0at = vec![0.875];
+    wfn.n0sh = (0..basis.nsh()).map(|index| 0.2 + index as f64).collect();
+    for spin in 0..2 {
+        wfn.density[spin].fill(0.0);
+        wfn.density[spin][[0, 0]] = 0.7 - 0.2 * spin as f64;
+        wfn.coeff[spin] = Array2::eye(nao);
+        wfn.coeff[spin][[0, 0]] = 1.0 + 0.1 * spin as f64;
+        wfn.emo[spin] =
+            Array1::from_iter((0..nao).map(|index| -0.9 + 0.2 * spin as f64 + 0.03 * index as f64));
+        wfn.qat[spin][0] = 0.1 + 0.2 * spin as f64;
+        wfn.qsh[spin].fill(0.25 + 0.1 * spin as f64);
+        wfn.dpat[spin][[2, 0]] = 0.4 + spin as f64;
+        wfn.qpat[spin][[5, 0]] = 0.6 + spin as f64;
+    }
+    wfn.focc[0][0] = 1.0;
+    wfn.focc[1][0] = 0.0;
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("tb_native_wfn_roundtrip_{unique}.h5"));
+    save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
+    let loaded = load_wavefunction(&path, &basis, &structure).unwrap();
+    let restart = load_restart_data(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(loaded.kt, wfn.kt);
+    assert_eq!(loaded.nocc, wfn.nocc);
+    assert_eq!(loaded.nuhf, wfn.nuhf);
+    assert_eq!(loaded.nspin, wfn.nspin);
+    assert_eq!(loaded.nel, wfn.nel);
+    assert_eq!(loaded.n0at, wfn.n0at);
+    assert_eq!(loaded.n0sh, wfn.n0sh);
+    assert_eq!(loaded.density, wfn.density);
+    assert_eq!(loaded.coeff, wfn.coeff);
+    assert_eq!(loaded.emo, wfn.emo);
+    assert_eq!(loaded.focc, wfn.focc);
+    assert_eq!(loaded.qat, wfn.qat);
+    assert_eq!(loaded.qsh, wfn.qsh);
+    assert_eq!(loaded.dpat, wfn.dpat);
+    assert_eq!(loaded.qpat, wfn.qpat);
+    assert_eq!(
+        restart.density,
+        RestartData::from_wavefunction(&wfn).density
+    );
+    assert_eq!(restart.coeff, RestartData::from_wavefunction(&wfn).coeff);
+}
+
+#[test]
+fn test_load_wavefunction_hdf5_rejects_unsupported_schema() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("tb_native_wfn_schema_{unique}.h5"));
+    let mut file = hdf5_lite::FileBuilder::new();
+    let mut native = file.create_group("tb");
+    native
+        .create_dataset("schema_version")
+        .with_u64_data(&[2])
+        .with_shape(&[]);
+    native
+        .create_dataset("format")
+        .with_vlen_strings(&["ctb-wavefunction"])
+        .with_shape(&[]);
+    file.add_group(native.finish());
+    file.write(&path).unwrap();
+
+    let error = load_restart_data(&path).unwrap_err().to_string();
+    let _ = std::fs::remove_file(&path);
+    assert!(error.contains(path.to_string_lossy().as_ref()));
+    assert!(error.contains("tb/schema_version"));
+    assert!(error.contains("supported version is 1"));
+}
+
+#[test]
+fn test_load_wavefunction_hdf5_rejects_malformed_tensor_shape() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("tb_native_wfn_shape_{unique}.h5"));
+    let mut file = hdf5_lite::FileBuilder::new();
+    let mut native = file.create_group("tb");
+    native
+        .create_dataset("schema_version")
+        .with_u64_data(&[1])
+        .with_shape(&[]);
+    native
+        .create_dataset("format")
+        .with_vlen_strings(&["ctb-wavefunction"])
+        .with_shape(&[]);
+    let mut wavefunction = native.create_group("wavefunction");
+    for (field, value) in [("kt", 0.0), ("nocc", 2.0), ("nuhf", 0.0)] {
+        wavefunction
+            .create_dataset(field)
+            .with_f64_data(&[value])
+            .with_shape(&[]);
+    }
+    wavefunction
+        .create_dataset("nspin")
+        .with_u64_data(&[1])
+        .with_shape(&[]);
+    wavefunction
+        .create_dataset("nel")
+        .with_f64_data(&[1.0, 1.0])
+        .with_shape(&[2]);
+    wavefunction
+        .create_dataset("n0at")
+        .with_f64_data(&[2.0])
+        .with_shape(&[1]);
+    wavefunction
+        .create_dataset("n0sh")
+        .with_f64_data(&[1.0])
+        .with_shape(&[1]);
+    wavefunction
+        .create_dataset("density")
+        .with_f64_data(&[2.0])
+        .with_shape(&[1, 1]);
+    native.add_group(wavefunction.finish());
+    file.add_group(native.finish());
+    file.write(&path).unwrap();
+
+    let error = load_restart_data(&path).unwrap_err().to_string();
+    let _ = std::fs::remove_file(&path);
+    assert!(error.contains(path.to_string_lossy().as_ref()));
+    assert!(error.contains("tb/wavefunction/density"));
+    assert!(error.contains("rank 2, expected 3"));
+}
+
 #[cfg(feature = "restart-json")]
 #[test]
 fn test_save_wavefunction_json_restart_roundtrip() {
@@ -701,7 +1269,7 @@ fn test_save_wavefunction_json_restart_roundtrip() {
         .as_nanos();
     let path = std::env::temp_dir().join(format!("tblite_restart_test_{}.json", unique));
 
-    save_wavefunction(&path, &wfn, &structure).unwrap();
+    save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
     let payload = fs::read_to_string(&path).unwrap();
     let _ = fs::remove_file(&path);
 
@@ -737,12 +1305,12 @@ fn test_save_wavefunction_json_restart_roundtrip() {
 
 #[cfg(feature = "restart-json")]
 #[test]
-fn test_load_restart_npz_compatible_keys() {
+fn test_load_restart_json_npz_compatible_keys() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let path = std::env::temp_dir().join(format!("tblite_restart_npz_compat_{}.npz", unique));
+    let path = std::env::temp_dir().join(format!("tblite_restart_json_compat_{}.json", unique));
 
     let payload = serde_json::json!({
         "tblite0_kt": [0.0],
@@ -800,7 +1368,7 @@ fn test_save_wavefunction_npz_restart_roundtrip() {
         .as_nanos();
     let path = std::env::temp_dir().join(format!("tblite_restart_npz_roundtrip_{}.npz", unique));
 
-    save_wavefunction(&path, &wfn, &structure).unwrap();
+    save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
     let loaded = load_restart_data(&path).unwrap();
     let _ = std::fs::remove_file(&path);
 
@@ -843,7 +1411,7 @@ fn test_load_wavefunction_npz_rebuilds_wavefunction_directly() {
         .as_nanos();
     let path = std::env::temp_dir().join(format!("tblite_restart_npz_direct_{}.npz", unique));
 
-    save_wavefunction(&path, &wfn, &structure).unwrap();
+    save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
     let loaded = load_wavefunction(&path, &basis, &structure).unwrap();
     let _ = std::fs::remove_file(&path);
 
@@ -878,7 +1446,7 @@ fn test_save_wavefunction_npz_keyset() {
         .as_nanos();
     let path = std::env::temp_dir().join(format!("tblite_restart_npz_keys_{}.npz", unique));
 
-    save_wavefunction(&path, &wfn, &structure).unwrap();
+    save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
     assert_eq!(load_npz_rdp(&path, "tblite0_kt").unwrap(), vec![0.0]);
     assert_eq!(load_npz_rdp(&path, "tblite0_nel").unwrap(), vec![1.0, 1.0]);
     assert_eq!(load_npz_rdp(&path, "tblite0_n0at").unwrap().len(), 1);
