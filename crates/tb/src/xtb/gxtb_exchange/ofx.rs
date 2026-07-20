@@ -486,8 +486,9 @@ pub fn ofx_fock_matrix_eq159_assembly(
                 if kappa == nu || basis.ao2at[kappa] != basis.ao2at[nu] {
                     continue;
                 }
-                offdiagonal_nu_center_term[[mu, nu]] +=
-                    overlap[[kappa, mu]] * lambda[[kappa, nu]] * dual_density[[kappa, nu]];
+                offdiagonal_nu_center_term[[mu, nu]] += overlap[[kappa, mu]]
+                    * lambda[[kappa, nu]]
+                    * dual_density[[kappa, nu]];
             }
 
             for iat in 0..basis.nsh_at.len() {
@@ -571,6 +572,29 @@ pub fn ofx_fock_from_dual_density(
     lambda: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
     Ok(ofx_fock_matrix_eq159_assembly(basis, overlap, dual_density, lambda)?.fock)
+}
+
+/// Build the exchange-oriented OFX Fock response implied by SI Eq. 155.
+///
+/// For the TDA `A` and `B` permutations the trial density is not symmetric.
+/// Differentiating the literal off-diagonal Eq. 155 product
+/// `sum P_tilde[k,l] Lambda[k,l] P_tilde[k,l]` keeps the same dual-density
+/// index order. `A` evaluates this derivative on `C_j C_b^T`; `B` evaluates it
+/// independently on `C_b C_j^T`. Their sum recovers Eq. 159 on the symmetric
+/// physical direction.
+///
+/// Source: rendered g-xTB SI page 79, Eq. 155, together with the onsite
+/// exchange-integral construction in Dominguez et al., arXiv:1302.3362,
+/// Appendix A, Eqs. A5-A9. This separately named helper pins the response
+/// interpretation; it deliberately shares the Eq. 159 assembly because the
+/// latter is the algebraic derivative of Eq. 155 before imposing symmetry.
+pub fn ofx_fock_from_oriented_dual_density_eq155(
+    basis: &BasisSet,
+    overlap: ArrayView2<'_, Real>,
+    dual_density: ArrayView2<'_, Real>,
+    lambda: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    ofx_fock_from_dual_density(basis, overlap, dual_density, lambda)
 }
 
 /// AO-space onsite Fock-exchange correction for the SCF dense-Fock hook.

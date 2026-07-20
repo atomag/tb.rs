@@ -876,6 +876,46 @@ mod tests {
         ]
     }
 
+    fn ofx_eq155_oriented_bilinear(
+        basis: &BasisSet,
+        left_dual: ArrayView2<'_, Real>,
+        right_dual: ArrayView2<'_, Real>,
+        lambda: ArrayView2<'_, Real>,
+    ) -> Real {
+        let mut value = 0.0;
+        for kappa in 0..basis.nao {
+            for lambda_ao in 0..basis.nao {
+                if kappa == lambda_ao || basis.ao2at[kappa] != basis.ao2at[lambda_ao] {
+                    continue;
+                }
+                value += left_dual[[kappa, lambda_ao]]
+                    * lambda[[kappa, lambda_ao]]
+                    * right_dual[[kappa, lambda_ao]];
+            }
+        }
+        for atom in 0..basis.nsh_at.len() {
+            let shell_start = basis.ish_at[atom];
+            let shell_end = shell_start + basis.nsh_at[atom];
+            for shell in shell_start..shell_end {
+                let angular = shell_angular_from_ao_count(basis.nao_sh[shell], shell).unwrap();
+                if angular == 0 {
+                    continue;
+                }
+                let ao_start = basis.iao_sh[shell];
+                let ao_end = ao_start + basis.nao_sh[shell];
+                for kappa in ao_start..ao_end {
+                    for lambda_ao in ao_start..ao_end {
+                        value += ofx_rotational_factor(angular, kappa, lambda_ao)
+                            * left_dual[[kappa, kappa]]
+                            * lambda[[kappa, lambda_ao]]
+                            * right_dual[[lambda_ao, lambda_ao]];
+                    }
+                }
+            }
+        }
+        value
+    }
+
     fn assert_matrix_close(
         label: &str,
         actual: &Array2<Real>,
@@ -1400,6 +1440,129 @@ mod tests {
             analytic,
             finite_difference,
             1.0e-8,
+        );
+    }
+
+    #[test]
+    fn oriented_eq155_fock_matches_the_exchange_bilinear() {
+        let (_structure, basis, overlap, _density, _gamma, lambda) =
+            oxygen_sp_exchange_test_inputs();
+        let left = array![
+            [0.03, -0.01, 0.02, 0.04],
+            [0.05, -0.02, 0.01, -0.03],
+            [-0.04, 0.06, 0.02, 0.01],
+            [0.02, -0.05, 0.03, -0.01]
+        ];
+        let right = array![
+            [-0.02, 0.04, 0.01, -0.03],
+            [0.01, 0.03, -0.05, 0.02],
+            [0.06, -0.01, 0.04, -0.02],
+            [-0.03, 0.02, 0.05, 0.01]
+        ];
+        let left_dual = ofx_dual_density(overlap.view(), left.view()).unwrap();
+        let right_dual = ofx_dual_density(overlap.view(), right.view()).unwrap();
+        let oriented = ofx_fock_from_oriented_dual_density_eq155(
+            &basis,
+            overlap.view(),
+            right_dual.view(),
+            lambda.view(),
+        )
+        .unwrap();
+        let actual = matrix_inner(left.view(), oriented.view());
+        let expected = 2.0
+            * ofx_eq155_oriented_bilinear(
+                &basis,
+                left_dual.view(),
+                right_dual.view(),
+                lambda.view(),
+            );
+        let wrong_transposed_permutation = 2.0
+            * ofx_eq155_oriented_bilinear(
+                &basis,
+                left_dual.view(),
+                right_dual.t(),
+                lambda.view(),
+            );
+
+        assert_close(
+            "oriented SI Eq. 155 response",
+            actual,
+            expected,
+            1.0e-13,
+        );
+        assert!(
+            (expected - wrong_transposed_permutation).abs() > 1.0e-5,
+            "Eq. 155 same-index test does not distinguish the rejected transposed permutation"
+        );
+    }
+
+    #[test]
+    fn oriented_eq155_permutations_reconstruct_eq159_and_energy_hessian() {
+        let (_structure, basis, overlap, _density, _gamma, lambda) =
+            oxygen_sp_exchange_test_inputs();
+        let left = array![
+            [0.03, -0.01, 0.02, 0.04],
+            [0.05, -0.02, 0.01, -0.03],
+            [-0.04, 0.06, 0.02, 0.01],
+            [0.02, -0.05, 0.03, -0.01]
+        ];
+        let right = array![
+            [-0.02, 0.04, 0.01, -0.03],
+            [0.01, 0.03, -0.05, 0.02],
+            [0.06, -0.01, 0.04, -0.02],
+            [-0.03, 0.02, 0.05, 0.01]
+        ];
+        let right_dual = ofx_dual_density(overlap.view(), right.view()).unwrap();
+        let right_transpose_dual =
+            ofx_dual_density(overlap.view(), right.t()).unwrap();
+        let right_symmetric_dual = &right_dual + &right_transpose_dual;
+        let oriented = ofx_fock_from_oriented_dual_density_eq155(
+            &basis,
+            overlap.view(),
+            right_dual.view(),
+            lambda.view(),
+        )
+        .unwrap();
+        let transpose = ofx_fock_from_oriented_dual_density_eq155(
+            &basis,
+            overlap.view(),
+            right_transpose_dual.view(),
+            lambda.view(),
+        )
+        .unwrap();
+        let symmetric = ofx_fock_from_dual_density(
+            &basis,
+            overlap.view(),
+            right_symmetric_dual.view(),
+            lambda.view(),
+        )
+        .unwrap();
+        assert_matrix_close(
+            "Eq. 155 oriented A+B reconstructs Eq. 159",
+            &(&oriented + &transpose),
+            &symmetric,
+            2.0e-15,
+        );
+
+        let left_symmetric = &left + &left.t();
+        let right_symmetric = &right + &right.t();
+        let analytic = matrix_inner(left_symmetric.view(), symmetric.view());
+        let epsilon = 1.0e-4;
+        let plus = epsilon * (&left_symmetric + &right_symmetric);
+        let minus = epsilon * (&left_symmetric - &right_symmetric);
+        let plus_dual = ofx_dual_density(overlap.view(), plus.view()).unwrap();
+        let minus_dual = ofx_dual_density(overlap.view(), minus.view()).unwrap();
+        let energy_plus =
+            ofx_energy_from_dual_density(&basis, plus_dual.view(), lambda.view()).unwrap();
+        let energy_minus =
+            ofx_energy_from_dual_density(&basis, minus_dual.view(), lambda.view()).unwrap();
+        let mixed_second_derivative =
+            (energy_plus - energy_minus) / (2.0 * epsilon * epsilon);
+        assert_close(
+            "Eq. 155 symmetric mixed energy Hessian",
+            analytic,
+            mixed_second_derivative,
+            2.0e-12,
         );
     }
 
