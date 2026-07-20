@@ -14,6 +14,7 @@ mod gxtb_kernel;
 mod parameters;
 mod tda;
 mod xstda_gxtb;
+mod xstda_integrals;
 
 pub use parameters::StdaParameterSet;
 
