@@ -132,8 +132,6 @@ pub enum ExcitationMethod {
     StdaXtb,
     /// Experimental sTDA-xTB response kernel evaluated on a converged g-xTB ground state.
     StdaGxtb,
-    /// Source-derived std2 XsTDA response evaluated on a converged g-xTB ground state.
-    XsTdaGxtb,
     /// Source-derived Tamm-Dancoff response of the accepted molecular g-xTB state.
     GxtbTda,
     /// Linear-response TD-DFTB.
@@ -313,8 +311,6 @@ mod tests {
     fn exposes_explicit_stda_gxtb_method_identities() {
         assert_ne!(ExcitationMethod::StdaGxtb, ExcitationMethod::StdaXtb);
         assert_ne!(ExcitationMethod::GxtbTda, ExcitationMethod::StdaGxtb);
-        assert_ne!(ExcitationMethod::XsTdaGxtb, ExcitationMethod::StdaGxtb);
-        assert_ne!(ExcitationMethod::XsTdaGxtb, ExcitationMethod::GxtbTda);
         assert_ne!(
             TransitionResponseMethod::StdaGxtbSos,
             TransitionResponseMethod::StdaXtbSos
