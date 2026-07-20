@@ -5,6 +5,7 @@
 //! through the legacy `wfn.xtb` file format.
 
 mod basis;
+mod cartesian;
 mod geometry;
 mod ground;
 mod gxtb;
@@ -12,10 +13,13 @@ mod gxtb;
 mod gxtb_kernel;
 mod parameters;
 mod tda;
+mod xstda_gxtb;
+mod xstda_integrals;
 
 pub use parameters::StdaParameterSet;
 
 use mctc::io::{PeriodicBoundary, Structure};
+use std::time::{Duration, Instant};
 
 use tb::calculator::SinglePointResult;
 use tb::error::{Error, Result};
@@ -25,6 +29,22 @@ use tb::properties::{
 };
 use tb::scf::spin::validate_spin_occupation_model;
 use tb::xtb::calculator::XtbCalculator;
+
+const INTEGER_OCCUPATION_TOLERANCE: f64 = 1.0e-8;
+
+/// Diagnostic stage timings for the source-derived XsTDA/g-xTB response.
+///
+/// These timings expose the existing production stages; they do not select a
+/// different algorithm or introduce a fallback path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct XsTdaGxtbTimings {
+    pub ground_import: Duration,
+    pub cartesian_lowdin: Duration,
+    pub selection: Duration,
+    pub density_integrals: Duration,
+    pub matrix_assembly: Duration,
+    pub solve_report: Duration,
+}
 
 /// Compute a molecular sTDA-xTB excitation spectrum.
 pub fn compute_spectrum(
@@ -84,7 +104,7 @@ pub fn compute_gxtb_spectrum(
     request: ExcitationRequest,
 ) -> Result<PropertyResult> {
     validate_gxtb_request(structure, request)?;
-    let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state)?;
+    let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state, request.method)?;
     let spectrum = tda::compute_spectrum(structure, &ground, request)?;
     Ok(PropertyResult::Excitations(spectrum))
 }
@@ -108,6 +128,42 @@ pub fn compute_gxtb_tda_spectrum(
     ))
 }
 
+/// Compute the checked-in std2 `-wB97MV` XsTDA spectrum on an accepted g-xTB state.
+///
+/// The source-derived response is kept distinct from both the legacy
+/// [`compute_gxtb_spectrum`] interaction and the incomplete native
+/// [`compute_gxtb_tda_spectrum`] route. It never falls back to either method.
+pub fn compute_gxtb_xstda_spectrum(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+    request: ExcitationRequest,
+) -> Result<PropertyResult> {
+    compute_gxtb_xstda_spectrum_profiled(structure, calculator, ground_state, request)
+        .map(|(result, _)| result)
+}
+
+/// Compute XsTDA/g-xTB while reporting timings for its literal source stages.
+///
+/// The returned spectrum is bit-for-bit the normal
+/// [`compute_gxtb_xstda_spectrum`] result because both APIs share this single
+/// implementation.
+pub fn compute_gxtb_xstda_spectrum_profiled(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+    request: ExcitationRequest,
+) -> Result<(PropertyResult, XsTdaGxtbTimings)> {
+    validate_gxtb_xstda_request(structure, calculator, ground_state, request)?;
+    let import_started = Instant::now();
+    let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state, request.method)?;
+    let ground_import = import_started.elapsed();
+    let (spectrum, mut timings) =
+        xstda_gxtb::compute_spectrum_profiled(structure, &ground, request)?;
+    timings.ground_import = ground_import;
+    Ok((PropertyResult::Excitations(spectrum), timings))
+}
+
 /// Compute STDA transition response from an already converged g-xTB single point.
 pub fn compute_gxtb_transition_response(
     structure: &Structure,
@@ -116,7 +172,12 @@ pub fn compute_gxtb_transition_response(
     request: TransitionResponseRequest,
 ) -> Result<PropertyResult> {
     validate_gxtb_response_request(structure, &request)?;
-    let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state)?;
+    let ground = gxtb::ground_state_from_gxtb(
+        structure,
+        calculator,
+        ground_state,
+        ExcitationMethod::StdaGxtb,
+    )?;
     let response = tda::compute_transition_response(structure, &ground, request)?;
     Ok(PropertyResult::TransitionResponse(response))
 }
@@ -142,68 +203,106 @@ fn validate_gxtb_tda_request(
     ground_state: &SinglePointResult,
     request: ExcitationRequest,
 ) -> Result<()> {
-    if request.method != ExcitationMethod::GxtbTda {
+    validate_strict_gxtb_response_request(
+        structure,
+        calculator,
+        ground_state,
+        request,
+        ExcitationMethod::GxtbTda,
+        "g-xTB TDA",
+    )
+}
+
+fn validate_gxtb_xstda_request(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+    request: ExcitationRequest,
+) -> Result<()> {
+    validate_strict_gxtb_response_request(
+        structure,
+        calculator,
+        ground_state,
+        request,
+        ExcitationMethod::XsTdaGxtb,
+        "std2 -wB97MV XsTDA/g-xTB",
+    )
+}
+
+fn validate_strict_gxtb_response_request(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+    request: ExcitationRequest,
+    expected_method: ExcitationMethod,
+    label: &str,
+) -> Result<()> {
+    if request.method != expected_method {
         return Err(Error::UnsupportedProperty(format!(
-            "g-xTB TDA spectrum cannot compute {:?}",
+            "{label} spectrum cannot compute {:?}",
             request.method
         )));
     }
     if request.nstates == 0 {
-        return Err(Error::InvalidInput(
-            "g-xTB TDA request must ask for at least one state".to_string(),
-        ));
+        return Err(Error::InvalidInput(format!(
+            "{label} request must ask for at least one state"
+        )));
     }
     if calculator.method != "g-xTB" || !calculator.h0.is_gxtb() {
         return Err(Error::UnsupportedProperty(format!(
-            "g-xTB TDA requires an exact g-xTB calculator boundary, got {}",
+            "{label} requires an exact g-xTB calculator boundary, got {}",
             calculator.method
         )));
     }
     if structure.periodic != PeriodicBoundary::None {
-        return Err(Error::UnsupportedProperty(
-            "g-xTB TDA currently supports finite molecules only".to_string(),
-        ));
+        return Err(Error::UnsupportedProperty(format!(
+            "{label} currently supports finite molecules only"
+        )));
     }
     if !structure.total_charge.is_finite() || structure.total_charge.fract().abs() > 1.0e-8 {
-        return Err(Error::UnsupportedProperty(
-            "g-xTB TDA currently requires a finite integral total charge".to_string(),
-        ));
+        return Err(Error::UnsupportedProperty(format!(
+            "{label} currently requires a finite integral total charge"
+        )));
     }
     if structure.num_unpaired != 0
         || ground_state.wfn.nspin != 1
         || !ground_state.wfn.nuhf.is_finite()
         || ground_state.wfn.nuhf.abs() > 1.0e-8
     {
-        return Err(Error::UnsupportedProperty(
-            "g-xTB TDA currently supports restricted closed-shell states only".to_string(),
-        ));
+        return Err(Error::UnsupportedProperty(format!(
+            "{label} currently supports restricted closed-shell states only"
+        )));
     }
     if calculator.solvation_model_type.is_some() || calculator.solvation_model_label.is_some() {
-        return Err(Error::UnsupportedProperty(
-            "g-xTB TDA does not yet include a solvation response kernel".to_string(),
-        ));
+        return Err(Error::UnsupportedProperty(format!(
+            "{label} does not include a solvation response kernel"
+        )));
     }
     if !calculator.interactions.is_empty() {
-        return Err(Error::UnsupportedProperty(
-            "g-xTB TDA does not yet include calculator-owned interaction response kernels"
-                .to_string(),
-        ));
+        return Err(Error::UnsupportedProperty(format!(
+            "{label} does not include calculator-owned interaction response kernels"
+        )));
     }
     if !ground_state.converged {
-        return Err(Error::Convergence(
-            "g-xTB TDA requires a converged g-xTB single point".to_string(),
-        ));
+        return Err(Error::Convergence(format!(
+            "{label} requires a converged g-xTB single point"
+        )));
     }
 
     let occupation = ground_state.wfn.logical_occupation(0).ok_or_else(|| {
-        Error::InvalidInput("g-xTB TDA restricted wavefunction is missing occupations".to_string())
+        Error::InvalidInput(format!(
+            "{label} restricted wavefunction is missing occupations"
+        ))
     })?;
     if occupation.iter().any(|&value| {
-        !value.is_finite() || (value.abs() > 1.0e-10 && (value - 2.0).abs() > 1.0e-10)
+        !value.is_finite()
+            || !(0.0..=2.0).contains(&value)
+            || !(value.abs() <= INTEGER_OCCUPATION_TOLERANCE
+                || (2.0 - value).abs() <= INTEGER_OCCUPATION_TOLERANCE)
     }) {
-        return Err(Error::UnsupportedProperty(
-            "g-xTB TDA currently requires integer restricted occupations (0 or 2)".to_string(),
-        ));
+        return Err(Error::UnsupportedProperty(format!(
+            "{label} requires restricted 0/2 occupations within {INTEGER_OCCUPATION_TOLERANCE:e}"
+        )));
     }
 
     Ok(())
@@ -473,6 +572,91 @@ mod tests {
         }
     }
 
+    fn xstda_gxtb_request() -> ExcitationRequest {
+        ExcitationRequest {
+            method: ExcitationMethod::XsTdaGxtb,
+            nstates: 1,
+            include_transition_vectors: false,
+        }
+    }
+
+    #[test]
+    fn xstda_wb97mv_constants_are_distinct_from_gxtb_ground_mfx() {
+        let parameters = xstda_gxtb::STD2_WB97MV;
+        assert_eq!(parameters.alpha_sr, 0.15_f32);
+        assert_eq!(parameters.omega, 0.30);
+        assert_eq!(parameters.beta_lr, 0.85_f32);
+        assert!(parameters.rsh_sub);
+        assert!(!parameters.k_shift);
+        assert_eq!(parameters.screening_ax, 0.51);
+        assert_eq!(parameters.screening_alpha, 4.51);
+        assert_eq!(parameters.screening_beta, 8.0);
+
+        let gxtb_ground = tb::xtb::gxtb_exchange::GxtbMfxKernelParameters::gxtb_2025_defaults();
+        assert_eq!(gxtb_ground.fock_exchange_fraction, 0.15);
+        assert_eq!(gxtb_ground.range_separation, 0.20);
+        assert_ne!(parameters.omega, gxtb_ground.range_separation);
+    }
+
+    #[test]
+    fn xstda_gxtb_scope_uses_the_strict_molecular_response_boundary() {
+        let structure = hydrogen_pair();
+        let calculator = XtbCalculator::gxtb(&structure).unwrap();
+        let result = synthetic_gxtb_result(&calculator, &structure);
+        validate_gxtb_xstda_request(&structure, &calculator, &result, xstda_gxtb_request())
+            .unwrap();
+
+        let wrong_method = ExcitationRequest {
+            method: ExcitationMethod::StdaGxtb,
+            ..xstda_gxtb_request()
+        };
+        assert!(matches!(
+            validate_gxtb_xstda_request(&structure, &calculator, &result, wrong_method),
+            Err(Error::UnsupportedProperty(_))
+        ));
+
+        let no_states = ExcitationRequest {
+            nstates: 0,
+            ..xstda_gxtb_request()
+        };
+        assert!(matches!(
+            validate_gxtb_xstda_request(&structure, &calculator, &result, no_states),
+            Err(Error::InvalidInput(_))
+        ));
+
+        let mut unconverged = synthetic_gxtb_result(&calculator, &structure);
+        unconverged.converged = false;
+        assert!(matches!(
+            validate_gxtb_xstda_request(
+                &structure,
+                &calculator,
+                &unconverged,
+                xstda_gxtb_request(),
+            ),
+            Err(Error::Convergence(_))
+        ));
+
+        let mut fractional = synthetic_gxtb_result(&calculator, &structure);
+        fractional.wfn.focc[0][0] = 0.75;
+        assert!(matches!(
+            validate_gxtb_xstda_request(&structure, &calculator, &fractional, xstda_gxtb_request(),),
+            Err(Error::UnsupportedProperty(_))
+        ));
+
+        let mut near_integer_fractional = synthetic_gxtb_result(&calculator, &structure);
+        near_integer_fractional.wfn.focc[0][0] = 1.995;
+        near_integer_fractional.wfn.focc[0][1] = 0.005;
+        assert!(matches!(
+            validate_gxtb_xstda_request(
+                &structure,
+                &calculator,
+                &near_integer_fractional,
+                xstda_gxtb_request(),
+            ),
+            Err(Error::UnsupportedProperty(_))
+        ));
+    }
+
     #[test]
     fn gxtb_tda_scope_accepts_only_vacuum_closed_shell_integer_occupation_molecules() {
         let structure = hydrogen_pair();
@@ -526,6 +710,19 @@ mod tests {
         fractional.wfn.focc[0][0] = 0.75;
         assert!(matches!(
             validate_gxtb_tda_request(&structure, &calculator, &fractional, gxtb_tda_request(),),
+            Err(Error::UnsupportedProperty(_))
+        ));
+
+        let mut near_integer_fractional = synthetic_gxtb_result(&calculator, &structure);
+        near_integer_fractional.wfn.focc[0][0] = 1.995;
+        near_integer_fractional.wfn.focc[0][1] = 0.005;
+        assert!(matches!(
+            validate_gxtb_tda_request(
+                &structure,
+                &calculator,
+                &near_integer_fractional,
+                gxtb_tda_request(),
+            ),
             Err(Error::UnsupportedProperty(_))
         ));
 
