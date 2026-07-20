@@ -40,8 +40,7 @@ impl SourceCartesianContext {
         basis: &StdaBasis,
         coefficients: &Array2<Real>,
     ) -> Result<Array2<Real>> {
-        let cartesian =
-            source_cartesian_coefficients(basis, &self.cart_basis, coefficients)?;
+        let cartesian = source_cartesian_coefficients(basis, &self.cart_basis, coefficients)?;
         Ok(self.lowdin.dot(&cartesian))
     }
 }
@@ -164,17 +163,14 @@ fn cartesian_overlap_matrix(
                     continue;
                 }
 
-                let block =
-                    overlap_cgto_cartesian(&shell_j.cgto, &shell_i.cgto, r2, &vec, intcut);
+                let block = overlap_cgto_cartesian(&shell_j.cgto, &shell_i.cgto, r2, &vec, intcut);
                 let ncart_i = MLAO[shell_i.angular];
                 let ncart_j = MLAO[shell_j.angular];
                 for iao_std2 in 0..ncart_i {
                     let iao_rust = std2_to_rust_cartesian_local(shell_i.angular, iao_std2);
                     for jao_std2 in 0..ncart_j {
-                        let jao_rust =
-                            std2_to_rust_cartesian_local(shell_j.angular, jao_std2);
-                        overlap[[jj + jao_std2, ii + iao_std2]] +=
-                            block[[jao_rust, iao_rust]];
+                        let jao_rust = std2_to_rust_cartesian_local(shell_j.angular, jao_std2);
+                        overlap[[jj + jao_std2, ii + iao_std2]] += block[[jao_rust, iao_rust]];
                     }
                 }
             }

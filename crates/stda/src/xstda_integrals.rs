@@ -123,9 +123,7 @@ impl AuxiliaryHermite {
         }
 
         let result = if tx == 0 && ty == 0 && tz == 0 {
-            self.scale
-                * (-2.0 * self.rho).powi(n as i32)
-                * boys_function(n, self.argument)
+            self.scale * (-2.0 * self.rho).powi(n as i32) * boys_function(n, self.argument)
         } else if tx > 0 {
             let lower = if tx > 1 {
                 (tx - 1) as Real * self.value(tx - 2, ty, tz, n + 1)
@@ -188,8 +186,7 @@ fn primitive_density_eri_effective_range(
     let tx = left_x.len() + right_x.len() - 2;
     let ty = left_y.len() + right_y.len() - 2;
     let tz = left_z.len() + right_z.len() - 2;
-    let mut auxiliary =
-        AuxiliaryHermite::new(tx, ty, tz, displacement, effective_rho, range_scale);
+    let mut auxiliary = AuxiliaryHermite::new(tx, ty, tz, displacement, effective_rho, range_scale);
     let mut sum = 0.0;
 
     for (t, &ex_left) in left_x.iter().enumerate() {
@@ -216,11 +213,7 @@ fn primitive_density_eri_effective_range(
                             if ez_right == 0.0 {
                                 continue;
                             }
-                            let parity = if (tau + nu + phi) % 2 == 0 {
-                                1.0
-                            } else {
-                                -1.0
-                            };
+                            let parity = if (tau + nu + phi) % 2 == 0 { 1.0 } else { -1.0 };
                             sum += ex_left
                                 * ey_left
                                 * ez_left
@@ -332,9 +325,8 @@ pub(crate) fn contracted_density_eri(
             }
             for kp in 0..right.nprim {
                 for lp in 0..right.nprim {
-                    let coefficient = left_coefficient
-                        * right.coefficients[kp]
-                        * right.coefficients[lp];
+                    let coefficient =
+                        left_coefficient * right.coefficients[kp] * right.coefficients[lp];
                     if coefficient == 0.0 {
                         continue;
                     }
@@ -365,8 +357,7 @@ mod tests {
     use tb::basis::r#type::Cgto;
 
     use super::{
-        contracted_density_eri, primitive_density_eri, std2_cartesian_exponents,
-        CoulombOperator,
+        contracted_density_eri, primitive_density_eri, std2_cartesian_exponents, CoulombOperator,
     };
 
     const LEFT: [f64; 3] = [0.0, 0.0, 0.0];
@@ -493,10 +484,9 @@ mod tests {
 
     #[test]
     fn checked_in_libcint_s_p_d_f_density_values_are_reproduced() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/gxtb/xstda_libcint.json"
-        ))
-        .unwrap();
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/gxtb/xstda_libcint.json"))
+                .unwrap();
         let left_shells = fixture["left_shells"].as_array().unwrap();
         let right_shells = fixture["right_shells"].as_array().unwrap();
 
@@ -520,21 +510,13 @@ mod tests {
             };
             let left_component =
                 std2_cartesian_exponents(angular, record["left_std2"].as_u64().unwrap() as usize);
-            let right_component = std2_cartesian_exponents(
-                angular,
-                record["right_std2"].as_u64().unwrap() as usize,
-            );
+            let right_component =
+                std2_cartesian_exponents(angular, record["right_std2"].as_u64().unwrap() as usize);
 
             for (field, operator) in [
                 ("full", CoulombOperator::Full),
-                (
-                    "long_range",
-                    CoulombOperator::LongRange { omega: 0.30 },
-                ),
-                (
-                    "short_range",
-                    CoulombOperator::ShortRange { omega: 0.30 },
-                ),
+                ("long_range", CoulombOperator::LongRange { omega: 0.30 }),
+                ("short_range", CoulombOperator::ShortRange { omega: 0.30 }),
             ] {
                 let actual = contracted_density_eri(
                     &left_cgto,
@@ -571,24 +553,8 @@ mod tests {
             gamma: 0.0,
         };
         let lr = CoulombOperator::LongRange { omega: 0.30 };
-        let ab = contracted_density_eri(
-            &left,
-            [1, 1, 0],
-            LEFT,
-            &right,
-            [0, 0, 1],
-            RIGHT,
-            lr,
-        );
-        let ba = contracted_density_eri(
-            &right,
-            [0, 0, 1],
-            RIGHT,
-            &left,
-            [1, 1, 0],
-            LEFT,
-            lr,
-        );
+        let ab = contracted_density_eri(&left, [1, 1, 0], LEFT, &right, [0, 0, 1], RIGHT, lr);
+        let ba = contracted_density_eri(&right, [0, 0, 1], RIGHT, &left, [1, 1, 0], LEFT, lr);
         let aa = contracted_density_eri(
             &left,
             [2, 0, 0],
