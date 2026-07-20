@@ -751,53 +751,6 @@ fn compute_closed_spectrum(
     })
 }
 
-/// Build a closed-shell spectrum from an externally assembled reciprocal TDA
-/// matrix while reusing the established length-gauge dipole and state-reporting
-/// path. The caller owns all Hamiltonian-response theory in `matrix`.
-#[cfg(test)]
-pub(crate) fn closed_spectrum_from_external_tda(
-    ground: &StdaGroundState,
-    request: ExcitationRequest,
-    transition_pairs: &[(usize, usize, Real)],
-    matrix: &Array2<Real>,
-    context: &str,
-) -> Result<ExcitationSpectrum> {
-    let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
-        return Err(Error::UnsupportedProperty(format!(
-            "{context} currently requires a restricted closed-shell state"
-        )));
-    };
-    if matrix.dim() != (transition_pairs.len(), transition_pairs.len()) {
-        return Err(Error::InvalidInput(format!(
-            "{context} matrix shape {:?} does not match {} transitions",
-            matrix.dim(),
-            transition_pairs.len(),
-        )));
-    }
-    let transitions = transition_pairs
-        .iter()
-        .map(|&(occ, virt, diagonal_ha)| Transition {
-            spin: None,
-            occ,
-            virt,
-            diagonal_ha,
-        })
-        .collect::<Vec<_>>();
-    let (values, vectors) = solve_tda_roots(matrix, request.nstates, context)?;
-    let states = closed_states_from_eigenpairs(
-        request,
-        &transitions,
-        &values,
-        &vectors,
-        orbitals,
-        &ground.dipole,
-    )?;
-    Ok(ExcitationSpectrum {
-        method: request.method,
-        states,
-    })
-}
-
 fn closed_space(
     structure: &Structure,
     ground: &StdaGroundState,
