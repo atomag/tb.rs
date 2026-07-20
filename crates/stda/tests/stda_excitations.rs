@@ -307,6 +307,36 @@ fn gxtb_response(
     Ok(response)
 }
 
+#[test]
+fn borrowed_gxtb_wavefunction_adapter_matches_singlepoint_and_preserves_state() {
+    let structure = water();
+    let (calculator, ground) = gxtb_ground(&structure);
+    let coefficients = ground.wfn.coeff.clone();
+    let energies = ground.wfn.emo.clone();
+    let occupations = ground.wfn.focc.clone();
+    let density = ground.wfn.density.clone();
+    let request = ExcitationRequest {
+        method: ExcitationMethod::StdaGxtb,
+        nstates: 4,
+        include_transition_vectors: true,
+    };
+
+    let owned = stda::compute_gxtb_spectrum(&structure, &calculator, &ground, request).unwrap();
+    let borrowed = stda::compute_gxtb_spectrum_from_converged_wavefunction(
+        &structure,
+        &calculator,
+        &ground.wfn,
+        request,
+    )
+    .unwrap();
+
+    assert_eq!(borrowed, owned);
+    assert_eq!(ground.wfn.coeff, coefficients);
+    assert_eq!(ground.wfn.emo, energies);
+    assert_eq!(ground.wfn.focc, occupations);
+    assert_eq!(ground.wfn.density, density);
+}
+
 fn response(
     structure: &Structure,
     method: TransitionResponseMethod,
