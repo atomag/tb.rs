@@ -53,10 +53,10 @@
 **Files:**
 - Verify all modified files
 
-- [ ] Run `cargo fmt --all -- --check`.
-- [ ] Run focused tests and `cargo test -p stda`.
-- [ ] Run relevant `tb` exchange tests.
-- [ ] Run `cargo clippy -p stda --all-targets -- -D warnings` and the corresponding focused `tb` check if the shared OFX API changed.
-- [ ] Inspect the complete diff for duplicate response formulas, stale benchmark claims, parameter changes, or production wiring.
+- [x] Run `cargo fmt --all -- --check`.
+- [x] Run focused tests and `cargo test -p stda`.
+- [x] Run relevant `tb` exchange tests.
+- [x] Run strict and `--no-deps` clippy audits. `-D warnings` remains blocked by pre-existing generated-data, LAPACK, and stda warnings; default clippy reports no new diagnostic in the changed Eq. 152/Eq. 155 code.
+- [x] Inspect the complete diff for duplicate response formulas, stale benchmark claims, parameter changes, or production wiring.
 - [ ] Commit the verified result, merge it into `main`, and remove the feature worktree and branch.
-- [ ] Confirm no UI files changed; all anti-slop UI rules are therefore not applicable to this numerical kernel change.
+- [x] Confirm no UI files changed; all anti-slop UI rules are therefore not applicable to this numerical kernel change.
