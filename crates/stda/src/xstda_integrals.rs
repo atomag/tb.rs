@@ -1,0 +1,604 @@
+//! Source translation of std2 XsTDA density-density electron-repulsion integrals.
+
+use std::f64::consts::PI;
+
+use mctc::env::Real;
+use tb::basis::r#type::Cgto;
+
+use super::cartesian::std2_cartesian_exponents;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum CoulombOperator {
+    Full,
+    LongRange { omega: Real },
+    ShortRange { omega: Real },
+}
+
+fn boys_function(order: usize, argument: Real) -> Real {
+    if argument < 0.0 {
+        return Real::NAN;
+    }
+    if argument > 30.0 {
+        let mut value = 0.5 * (PI / argument).sqrt() * libm::erf(argument.sqrt());
+        if order == 0 {
+            return value;
+        }
+        let exp_negative = (-argument).exp();
+        for n in 0..order {
+            value = ((2 * n + 1) as Real * value - exp_negative) / (2.0 * argument);
+        }
+        return value;
+    }
+
+    // Positive-term form of the Boys series. Unlike the alternating Taylor
+    // series, this remains stable through the moderate arguments encountered
+    // by the density-density kernel.
+    let mut term = 1.0 / (2 * order + 1) as Real;
+    let mut sum = term;
+    for k in 0..512 {
+        term *= 2.0 * argument / (2 * order + 2 * k + 3) as Real;
+        sum += term;
+        if term.abs() <= sum.abs() * 2.0e-16 {
+            break;
+        }
+    }
+    (-argument).exp() * sum
+}
+
+fn same_center_hermite_coefficients(total_angular: usize, exponent_sum: Real) -> Vec<Real> {
+    let mut current = vec![1.0];
+    for degree in 0..total_angular {
+        let mut next = vec![0.0; degree + 2];
+        for t in 0..=degree + 1 {
+            if t > 0 {
+                next[t] += current[t - 1] / (2.0 * exponent_sum);
+            }
+            if t + 1 < current.len() {
+                next[t] += (t + 1) as Real * current[t + 1];
+            }
+        }
+        current = next;
+    }
+    current
+}
+
+struct AuxiliaryHermite {
+    tx: usize,
+    ty: usize,
+    tz: usize,
+    nmax: usize,
+    displacement: [Real; 3],
+    rho: Real,
+    argument: Real,
+    scale: Real,
+    values: Vec<Real>,
+    computed: Vec<bool>,
+}
+
+impl AuxiliaryHermite {
+    fn new(
+        tx: usize,
+        ty: usize,
+        tz: usize,
+        displacement: [Real; 3],
+        rho: Real,
+        scale: Real,
+    ) -> Self {
+        let nmax = tx + ty + tz;
+        let argument = rho
+            * (displacement[0] * displacement[0]
+                + displacement[1] * displacement[1]
+                + displacement[2] * displacement[2]);
+        let size = (tx + 1) * (ty + 1) * (tz + 1) * (nmax + 1);
+        Self {
+            tx,
+            ty,
+            tz,
+            nmax,
+            displacement,
+            rho,
+            argument,
+            scale,
+            values: vec![0.0; size],
+            computed: vec![false; size],
+        }
+    }
+
+    fn index(&self, tx: usize, ty: usize, tz: usize, n: usize) -> usize {
+        (((tx * (self.ty + 1) + ty) * (self.tz + 1) + tz) * (self.nmax + 1)) + n
+    }
+
+    fn value(&mut self, tx: usize, ty: usize, tz: usize, n: usize) -> Real {
+        if tx > self.tx
+            || ty > self.ty
+            || tz > self.tz
+            || n > self.nmax
+            || tx + ty + tz + n > self.nmax
+        {
+            return 0.0;
+        }
+        let index = self.index(tx, ty, tz, n);
+        if self.computed[index] {
+            return self.values[index];
+        }
+
+        let result = if tx == 0 && ty == 0 && tz == 0 {
+            self.scale
+                * (-2.0 * self.rho).powi(n as i32)
+                * boys_function(n, self.argument)
+        } else if tx > 0 {
+            let lower = if tx > 1 {
+                (tx - 1) as Real * self.value(tx - 2, ty, tz, n + 1)
+            } else {
+                0.0
+            };
+            lower + self.displacement[0] * self.value(tx - 1, ty, tz, n + 1)
+        } else if ty > 0 {
+            let lower = if ty > 1 {
+                (ty - 1) as Real * self.value(tx, ty - 2, tz, n + 1)
+            } else {
+                0.0
+            };
+            lower + self.displacement[1] * self.value(tx, ty - 1, tz, n + 1)
+        } else {
+            let lower = if tz > 1 {
+                (tz - 1) as Real * self.value(tx, ty, tz - 2, n + 1)
+            } else {
+                0.0
+            };
+            lower + self.displacement[2] * self.value(tx, ty, tz - 1, n + 1)
+        };
+
+        self.values[index] = result;
+        self.computed[index] = true;
+        result
+    }
+}
+
+fn primitive_density_eri_effective_range(
+    a: Real,
+    b: Real,
+    c: Real,
+    d: Real,
+    left_angular: [usize; 3],
+    right_angular: [usize; 3],
+    left_center: [Real; 3],
+    right_center: [Real; 3],
+    range_theta: Real,
+) -> Real {
+    let p = a + b;
+    let q = c + d;
+    let rho = p * q / (p + q);
+    if range_theta == 0.0 {
+        return 0.0;
+    }
+    let effective_rho = rho * range_theta;
+    let range_scale = range_theta.sqrt();
+    let displacement = [
+        left_center[0] - right_center[0],
+        left_center[1] - right_center[1],
+        left_center[2] - right_center[2],
+    ];
+    let left_x = same_center_hermite_coefficients(2 * left_angular[0], p);
+    let left_y = same_center_hermite_coefficients(2 * left_angular[1], p);
+    let left_z = same_center_hermite_coefficients(2 * left_angular[2], p);
+    let right_x = same_center_hermite_coefficients(2 * right_angular[0], q);
+    let right_y = same_center_hermite_coefficients(2 * right_angular[1], q);
+    let right_z = same_center_hermite_coefficients(2 * right_angular[2], q);
+    let tx = left_x.len() + right_x.len() - 2;
+    let ty = left_y.len() + right_y.len() - 2;
+    let tz = left_z.len() + right_z.len() - 2;
+    let mut auxiliary =
+        AuxiliaryHermite::new(tx, ty, tz, displacement, effective_rho, range_scale);
+    let mut sum = 0.0;
+
+    for (t, &ex_left) in left_x.iter().enumerate() {
+        if ex_left == 0.0 {
+            continue;
+        }
+        for (u, &ey_left) in left_y.iter().enumerate() {
+            if ey_left == 0.0 {
+                continue;
+            }
+            for (v, &ez_left) in left_z.iter().enumerate() {
+                if ez_left == 0.0 {
+                    continue;
+                }
+                for (tau, &ex_right) in right_x.iter().enumerate() {
+                    if ex_right == 0.0 {
+                        continue;
+                    }
+                    for (nu, &ey_right) in right_y.iter().enumerate() {
+                        if ey_right == 0.0 {
+                            continue;
+                        }
+                        for (phi, &ez_right) in right_z.iter().enumerate() {
+                            if ez_right == 0.0 {
+                                continue;
+                            }
+                            let parity = if (tau + nu + phi) % 2 == 0 {
+                                1.0
+                            } else {
+                                -1.0
+                            };
+                            sum += ex_left
+                                * ey_left
+                                * ez_left
+                                * ex_right
+                                * ey_right
+                                * ez_right
+                                * parity
+                                * auxiliary.value(t + tau, u + nu, v + phi, 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    2.0 * PI.powf(2.5) / (p * q * (p + q).sqrt()) * sum
+}
+
+pub(crate) fn primitive_density_eri(
+    a: Real,
+    b: Real,
+    c: Real,
+    d: Real,
+    left_angular: [usize; 3],
+    right_angular: [usize; 3],
+    left_center: [Real; 3],
+    right_center: [Real; 3],
+    operator: CoulombOperator,
+) -> Real {
+    match operator {
+        CoulombOperator::Full => primitive_density_eri_effective_range(
+            a,
+            b,
+            c,
+            d,
+            left_angular,
+            right_angular,
+            left_center,
+            right_center,
+            1.0,
+        ),
+        CoulombOperator::LongRange { omega } => {
+            if omega == 0.0 {
+                return 0.0;
+            }
+            let p = a + b;
+            let q = c + d;
+            let rho = p * q / (p + q);
+            let theta = omega * omega / (omega * omega + rho);
+            primitive_density_eri_effective_range(
+                a,
+                b,
+                c,
+                d,
+                left_angular,
+                right_angular,
+                left_center,
+                right_center,
+                theta,
+            )
+        }
+        CoulombOperator::ShortRange { omega } => {
+            let full = primitive_density_eri(
+                a,
+                b,
+                c,
+                d,
+                left_angular,
+                right_angular,
+                left_center,
+                right_center,
+                CoulombOperator::Full,
+            );
+            let long_range = primitive_density_eri(
+                a,
+                b,
+                c,
+                d,
+                left_angular,
+                right_angular,
+                left_center,
+                right_center,
+                CoulombOperator::LongRange { omega },
+            );
+            full - long_range
+        }
+    }
+}
+
+pub(crate) fn contracted_density_eri(
+    left: &Cgto,
+    left_angular: [usize; 3],
+    left_center: [Real; 3],
+    right: &Cgto,
+    right_angular: [usize; 3],
+    right_center: [Real; 3],
+    operator: CoulombOperator,
+) -> Real {
+    debug_assert_eq!(left.nprim, left.exponents.len());
+    debug_assert_eq!(left.nprim, left.coefficients.len());
+    debug_assert_eq!(right.nprim, right.exponents.len());
+    debug_assert_eq!(right.nprim, right.coefficients.len());
+    let mut value = 0.0;
+    for ip in 0..left.nprim {
+        for jp in 0..left.nprim {
+            let left_coefficient = left.coefficients[ip] * left.coefficients[jp];
+            if left_coefficient == 0.0 {
+                continue;
+            }
+            for kp in 0..right.nprim {
+                for lp in 0..right.nprim {
+                    let coefficient = left_coefficient
+                        * right.coefficients[kp]
+                        * right.coefficients[lp];
+                    if coefficient == 0.0 {
+                        continue;
+                    }
+                    value += coefficient
+                        * primitive_density_eri(
+                            left.exponents[ip],
+                            left.exponents[jp],
+                            right.exponents[kp],
+                            right.exponents[lp],
+                            left_angular,
+                            right_angular,
+                            left_center,
+                            right_center,
+                            operator,
+                        );
+                }
+            }
+        }
+    }
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::PI;
+
+    use serde_json::Value;
+    use tb::basis::r#type::Cgto;
+
+    use super::{
+        contracted_density_eri, primitive_density_eri, std2_cartesian_exponents,
+        CoulombOperator,
+    };
+
+    const LEFT: [f64; 3] = [0.0, 0.0, 0.0];
+    const RIGHT: [f64; 3] = [0.7, -0.2, 0.3];
+
+    fn boys_zero(t: f64) -> f64 {
+        if t.abs() < 1.0e-14 {
+            1.0
+        } else {
+            0.5 * (PI / t).sqrt() * libm::erf(t.sqrt())
+        }
+    }
+
+    #[test]
+    fn primitive_ssss_full_and_erf_match_closed_forms() {
+        let a: f64 = 0.8;
+        let b: f64 = 0.6;
+        let c: f64 = 1.1;
+        let d: f64 = 0.9;
+        let p = a + b;
+        let q = c + d;
+        let rho = p * q / (p + q);
+        let r2 = LEFT
+            .iter()
+            .zip(RIGHT)
+            .map(|(left, right)| (left - right).powi(2))
+            .sum::<f64>();
+        let prefactor = 2.0 * PI.powf(2.5) / (p * q * (p + q).sqrt());
+        let expected_full = prefactor * boys_zero(rho * r2);
+        let omega: f64 = 0.30;
+        let theta = omega * omega / (omega * omega + rho);
+        let expected_lr = prefactor * theta.sqrt() * boys_zero(theta * rho * r2);
+
+        let full = primitive_density_eri(
+            a,
+            b,
+            c,
+            d,
+            [0, 0, 0],
+            [0, 0, 0],
+            LEFT,
+            RIGHT,
+            CoulombOperator::Full,
+        );
+        let long_range = primitive_density_eri(
+            a,
+            b,
+            c,
+            d,
+            [0, 0, 0],
+            [0, 0, 0],
+            LEFT,
+            RIGHT,
+            CoulombOperator::LongRange { omega },
+        );
+
+        assert!((full - expected_full).abs() < 1.0e-13);
+        assert!((long_range - expected_lr).abs() < 1.0e-13);
+    }
+
+    #[test]
+    fn range_operators_have_source_limits_and_decomposition() {
+        let args = (0.8, 0.7, 1.1, 0.9, [1, 0, 0], [0, 1, 0]);
+        let full = primitive_density_eri(
+            args.0,
+            args.1,
+            args.2,
+            args.3,
+            args.4,
+            args.5,
+            LEFT,
+            RIGHT,
+            CoulombOperator::Full,
+        );
+        let lr_zero = primitive_density_eri(
+            args.0,
+            args.1,
+            args.2,
+            args.3,
+            args.4,
+            args.5,
+            LEFT,
+            RIGHT,
+            CoulombOperator::LongRange { omega: 0.0 },
+        );
+        let lr_large = primitive_density_eri(
+            args.0,
+            args.1,
+            args.2,
+            args.3,
+            args.4,
+            args.5,
+            LEFT,
+            RIGHT,
+            CoulombOperator::LongRange { omega: 1.0e8 },
+        );
+        let lr = primitive_density_eri(
+            args.0,
+            args.1,
+            args.2,
+            args.3,
+            args.4,
+            args.5,
+            LEFT,
+            RIGHT,
+            CoulombOperator::LongRange { omega: 0.30 },
+        );
+        let sr = primitive_density_eri(
+            args.0,
+            args.1,
+            args.2,
+            args.3,
+            args.4,
+            args.5,
+            LEFT,
+            RIGHT,
+            CoulombOperator::ShortRange { omega: 0.30 },
+        );
+
+        assert_eq!(lr_zero, 0.0);
+        assert!((lr_large - full).abs() < 1.0e-12);
+        assert!((sr + lr - full).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn checked_in_libcint_s_p_d_f_density_values_are_reproduced() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/gxtb/xstda_libcint.json"
+        ))
+        .unwrap();
+        let left_shells = fixture["left_shells"].as_array().unwrap();
+        let right_shells = fixture["right_shells"].as_array().unwrap();
+
+        for record in fixture["records"].as_array().unwrap() {
+            let angular = record["l"].as_u64().unwrap() as usize;
+            let left = &left_shells[angular];
+            let right = &right_shells[angular];
+            let left_cgto = Cgto {
+                angular,
+                nprim: 1,
+                exponents: vec![left["exponent"].as_f64().unwrap()],
+                coefficients: vec![left["coefficient"].as_f64().unwrap()],
+                gamma: 0.0,
+            };
+            let right_cgto = Cgto {
+                angular,
+                nprim: 1,
+                exponents: vec![right["exponent"].as_f64().unwrap()],
+                coefficients: vec![right["coefficient"].as_f64().unwrap()],
+                gamma: 0.0,
+            };
+            let left_component =
+                std2_cartesian_exponents(angular, record["left_std2"].as_u64().unwrap() as usize);
+            let right_component = std2_cartesian_exponents(
+                angular,
+                record["right_std2"].as_u64().unwrap() as usize,
+            );
+
+            for (field, operator) in [
+                ("full", CoulombOperator::Full),
+                (
+                    "long_range",
+                    CoulombOperator::LongRange { omega: 0.30 },
+                ),
+                (
+                    "short_range",
+                    CoulombOperator::ShortRange { omega: 0.30 },
+                ),
+            ] {
+                let actual = contracted_density_eri(
+                    &left_cgto,
+                    left_component,
+                    LEFT,
+                    &right_cgto,
+                    right_component,
+                    RIGHT,
+                    operator,
+                ) as f32;
+                let expected = record[field].as_f64().unwrap() as f32;
+                assert!(
+                    (actual - expected).abs() <= 2.0e-6,
+                    "l={angular} components={left_component:?}/{right_component:?} {field}: actual={actual:.9} expected={expected:.9}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn contracted_density_integrals_are_reciprocal_and_positive_on_diagonal() {
+        let left = Cgto {
+            angular: 2,
+            nprim: 2,
+            exponents: vec![0.9, 0.35],
+            coefficients: vec![0.8, -0.2],
+            gamma: 0.0,
+        };
+        let right = Cgto {
+            angular: 1,
+            nprim: 2,
+            exponents: vec![1.2, 0.4],
+            coefficients: vec![0.7, 0.3],
+            gamma: 0.0,
+        };
+        let lr = CoulombOperator::LongRange { omega: 0.30 };
+        let ab = contracted_density_eri(
+            &left,
+            [1, 1, 0],
+            LEFT,
+            &right,
+            [0, 0, 1],
+            RIGHT,
+            lr,
+        );
+        let ba = contracted_density_eri(
+            &right,
+            [0, 0, 1],
+            RIGHT,
+            &left,
+            [1, 1, 0],
+            LEFT,
+            lr,
+        );
+        let aa = contracted_density_eri(
+            &left,
+            [2, 0, 0],
+            LEFT,
+            &left,
+            [2, 0, 0],
+            LEFT,
+            CoulombOperator::Full,
+        );
+        assert!((ab - ba).abs() < 1.0e-12);
+        assert!(aa > 0.0);
+    }
+}

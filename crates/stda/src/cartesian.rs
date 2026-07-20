@@ -8,6 +8,7 @@ use ndarray::Array2;
 use tb::cutoff::lattice_translations_for_cutoff;
 use tb::error::{Error, Result};
 use tb::integral::overlap::{overlap_cgto_cartesian, Basis as OverlapBasis, MLAO, MSAO};
+use tb::integral::overlap::{LMAP, LX};
 
 use super::basis::StdaBasis;
 
@@ -183,11 +184,17 @@ fn cartesian_overlap_matrix(
     Ok(overlap)
 }
 
-fn std2_to_rust_cartesian_local(angular: usize, local: usize) -> usize {
+pub(crate) fn std2_to_rust_cartesian_local(angular: usize, local: usize) -> usize {
     match angular {
         1 => [2, 0, 1][local],
         _ => local,
     }
+}
+
+pub(crate) fn std2_cartesian_exponents(angular: usize, local: usize) -> [usize; 3] {
+    let rust_local = std2_to_rust_cartesian_local(angular, local);
+    let offset = LMAP[angular] + rust_local;
+    [LX[0][offset], LX[1][offset], LX[2][offset]]
 }
 
 pub(crate) fn cartesian_coefficients_from_spherical(
