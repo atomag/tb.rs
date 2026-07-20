@@ -53,6 +53,13 @@ pub(crate) struct PaperExchangeTdaBlocks {
 }
 
 #[derive(Debug, Clone)]
+struct PaperExchangeTdaBuild {
+    a: Array2<Real>,
+    b: Option<Array2<Real>>,
+    apb: Option<Array2<Real>>,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct PaperGxtbTdaMatrix {
     pub(crate) transitions: Vec<GxtbTdaTransition>,
     pub(crate) direct: Array2<Real>,
@@ -302,6 +309,35 @@ pub(crate) fn paper_exchange_tda_blocks(
     ground_state: &SinglePointResult,
     transitions: &[GxtbTdaTransition],
 ) -> Result<PaperExchangeTdaBlocks> {
+    let build =
+        build_paper_exchange_tda_blocks(structure, calculator, ground_state, transitions, true)?;
+    Ok(PaperExchangeTdaBlocks {
+        a: build.a,
+        b: build
+            .b
+            .expect("validation exchange build must include the B block"),
+        apb: build
+            .apb
+            .expect("validation exchange build must include the A+B block"),
+    })
+}
+
+fn paper_exchange_tda_a_block(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+    transitions: &[GxtbTdaTransition],
+) -> Result<Array2<Real>> {
+    Ok(build_paper_exchange_tda_blocks(structure, calculator, ground_state, transitions, false)?.a)
+}
+
+fn build_paper_exchange_tda_blocks(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+    transitions: &[GxtbTdaTransition],
+    include_validation_blocks: bool,
+) -> Result<PaperExchangeTdaBuild> {
     if transitions.is_empty() {
         return Err(Error::InvalidInput(
             "paper g-xTB exchange control needs at least one transition".to_string(),
@@ -371,50 +407,58 @@ pub(crate) fn paper_exchange_tda_blocks(
         &basis.ao2sh,
         basis.nsh,
     )?;
-    let transition_pairs = shell_pair_descriptors(
-        &occupied_coefficients,
-        &virtual_coefficients,
-        &overlap,
-        &basis.ao2sh,
-        basis.nsh,
-    )?;
     let mfx_a = mfx_exchange_block(&occupied_pairs, &virtual_pairs, &shell_gamma)?;
-    let mfx_b = mfx_exchange_b_block(&transition_pairs, &shell_gamma)?;
+    let mfx_b = if include_validation_blocks {
+        let transition_pairs = shell_pair_descriptors(
+            &occupied_coefficients,
+            &virtual_coefficients,
+            &overlap,
+            &basis.ao2sh,
+            basis.nsh,
+        )?;
+        Some(mfx_exchange_b_block(&transition_pairs, &shell_gamma)?)
+    } else {
+        None
+    };
     let lambda = gxtb_ofx_lambda_from_onecenter_table(structure, basis, 0.15)?;
     let ntransitions = transitions.len();
     let mut a = Array2::zeros((ntransitions, ntransitions));
-    let mut b = Array2::zeros((ntransitions, ntransitions));
-    let mut apb = Array2::zeros((ntransitions, ntransitions));
+    let mut b = include_validation_blocks.then(|| Array2::zeros((ntransitions, ntransitions)));
+    let mut apb = include_validation_blocks.then(|| Array2::zeros((ntransitions, ntransitions)));
     for (column, right) in transitions.iter().enumerate() {
         let oriented = Array2::from_shape_fn((basis.nao, basis.nao), |(mu, nu)| {
             coefficients[[mu, right.occupied]] * coefficients[[nu, right.virtual_orbital]]
         });
-        let transposed = oriented.t().to_owned();
-        let symmetric = &oriented + &oriented.t();
         let oriented_dual = ofx_dual_density(overlap.view(), oriented.view())?;
-        let transposed_dual = ofx_dual_density(overlap.view(), transposed.view())?;
         let oriented_ofx = ofx_fock_from_oriented_dual_density_eq155(
             basis,
             overlap.view(),
             oriented_dual.view(),
             lambda.view(),
         )?;
-        let transposed_ofx = ofx_fock_from_oriented_dual_density_eq155(
-            basis,
-            overlap.view(),
-            transposed_dual.view(),
-            lambda.view(),
-        )?;
-        let symmetric_mfx =
-            mfx_fock_matrix_compact(overlap.view(), symmetric.view(), gamma_ao.view())?;
-        let symmetric_dual = ofx_dual_density(overlap.view(), symmetric.view())?;
-        let symmetric_ofx = ofx_fock_from_dual_density(
-            basis,
-            overlap.view(),
-            symmetric_dual.view(),
-            lambda.view(),
-        )?;
-        let symmetric_exchange = symmetric_mfx + symmetric_ofx;
+        let validation_responses = if include_validation_blocks {
+            let transposed = oriented.t().to_owned();
+            let symmetric = &oriented + &oriented.t();
+            let transposed_dual = ofx_dual_density(overlap.view(), transposed.view())?;
+            let transposed_ofx = ofx_fock_from_oriented_dual_density_eq155(
+                basis,
+                overlap.view(),
+                transposed_dual.view(),
+                lambda.view(),
+            )?;
+            let symmetric_mfx =
+                mfx_fock_matrix_compact(overlap.view(), symmetric.view(), gamma_ao.view())?;
+            let symmetric_dual = ofx_dual_density(overlap.view(), symmetric.view())?;
+            let symmetric_ofx = ofx_fock_from_dual_density(
+                basis,
+                overlap.view(),
+                symmetric_dual.view(),
+                lambda.view(),
+            )?;
+            Some((transposed_ofx, symmetric_mfx + symmetric_ofx))
+        } else {
+            None
+        };
         let right_occ = occupied
             .iter()
             .position(|orbital| *orbital == right.occupied)
@@ -442,28 +486,35 @@ pub(crate) fn paper_exchange_tda_blocks(
                         left.occupied,
                         left.virtual_orbital,
                     );
-            b[[row, column]] = mfx_b[[mfx_row, mfx_column]]
-                + 2.0
+            if let (Some(mfx_b), Some(b), Some(apb), Some((transposed_ofx, symmetric_exchange))) = (
+                mfx_b.as_ref(),
+                b.as_mut(),
+                apb.as_mut(),
+                validation_responses.as_ref(),
+            ) {
+                b[[row, column]] = mfx_b[[mfx_row, mfx_column]]
+                    + 2.0
+                        * mo_matrix_element(
+                            coefficients,
+                            transposed_ofx,
+                            left.occupied,
+                            left.virtual_orbital,
+                        );
+                // The converged restricted density is spin-summed. Its physical
+                // orbital-rotation direction is twice the single-spin symmetric
+                // direction, so the restricted A+B response is twice the raw
+                // Eq. 153/159 F[D+D^T] projection.
+                apb[[row, column]] = 2.0
                     * mo_matrix_element(
                         coefficients,
-                        &transposed_ofx,
+                        symmetric_exchange,
                         left.occupied,
                         left.virtual_orbital,
                     );
-            // The converged restricted density is spin-summed. Its physical
-            // orbital-rotation direction is twice the single-spin symmetric
-            // direction, so the restricted A+B response is twice the raw
-            // Eq. 153/159 F[D+D^T] projection.
-            apb[[row, column]] = 2.0
-                * mo_matrix_element(
-                    coefficients,
-                    &symmetric_exchange,
-                    left.occupied,
-                    left.virtual_orbital,
-                );
+            }
         }
     }
-    Ok(PaperExchangeTdaBlocks { a, b, apb })
+    Ok(PaperExchangeTdaBuild { a, b, apb })
 }
 
 /// Assemble the finite-molecule paper-theory g-xTB TDA correctness oracle.
@@ -525,6 +576,9 @@ pub(crate) fn paper_gxtb_tda_matrix(
     for (column, fock_pair) in response_focks.chunks_exact(2).enumerate() {
         let response = scale * (&fock_pair[0] - &fock_pair[1]);
         for (row, transition) in transitions.iter().enumerate() {
+            // The symmetric direction already adds the two equal singlet
+            // direct permutations. Unlike exchange A, no additional
+            // closed-shell factor belongs on this projection.
             direct[[row, column]] = mo_matrix_element(
                 coefficients,
                 &response,
@@ -533,15 +587,15 @@ pub(crate) fn paper_gxtb_tda_matrix(
             );
         }
     }
-    let paper = paper_exchange_tda_blocks(structure, calculator, ground_state, &transitions)?;
-    let mut matrix = &direct + &paper.a;
+    let exchange = paper_exchange_tda_a_block(structure, calculator, ground_state, &transitions)?;
+    let mut matrix = &direct + &exchange;
     for (index, transition) in transitions.iter().enumerate() {
         matrix[[index, index]] += transition.gap_ha;
     }
     Ok(PaperGxtbTdaMatrix {
         transitions,
         direct,
-        exchange: paper.a,
+        exchange,
         matrix,
     })
 }
@@ -1204,6 +1258,13 @@ mod tests {
         let paper =
             paper_exchange_tda_blocks(&structure, &calculator, &single_point, &oracle.transitions)
                 .unwrap();
+        let paper_a_only = super::paper_exchange_tda_a_block(
+            &structure,
+            &calculator,
+            &single_point,
+            &oracle.transitions,
+        )
+        .unwrap();
 
         assert!(!oracle.transitions.is_empty());
         assert_eq!(oracle.candidate_matrix.nrows(), oracle.transitions.len());
@@ -1224,6 +1285,11 @@ mod tests {
         let paper_reconstruction_error = (&paper.a + &paper.b - &paper.apb)
             .iter()
             .map(|value| value.abs())
+            .fold(0.0_f64, f64::max);
+        let paper_a_build_error = paper_a_only
+            .iter()
+            .zip(paper.a.iter())
+            .map(|(a_only, validated)| (a_only - validated).abs())
             .fold(0.0_f64, f64::max);
         let released_paper_apb_difference = oracle
             .released_exchange_apb
@@ -1272,6 +1338,10 @@ mod tests {
         assert!(
             paper_reconstruction_error <= 2.0e-12,
             "paper MFX+OFX oriented A/B blocks do not reconstruct the restricted symmetric response: {paper_reconstruction_error:.3e}",
+        );
+        assert!(
+            paper_a_build_error <= 2.0e-15,
+            "paper MFX+OFX A-only and validation builds diverge: {paper_a_build_error:.3e}",
         );
         assert!(
             released_paper_apb_difference > 1.0e-6,
