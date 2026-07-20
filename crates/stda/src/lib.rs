@@ -19,6 +19,7 @@ mod xstda_integrals;
 pub use parameters::StdaParameterSet;
 
 use mctc::io::{PeriodicBoundary, Structure};
+use std::time::{Duration, Instant};
 
 use tb::calculator::SinglePointResult;
 use tb::error::{Error, Result};
@@ -28,6 +29,22 @@ use tb::properties::{
 };
 use tb::scf::spin::validate_spin_occupation_model;
 use tb::xtb::calculator::XtbCalculator;
+
+const INTEGER_OCCUPATION_TOLERANCE: f64 = 1.0e-8;
+
+/// Diagnostic stage timings for the source-derived XsTDA/g-xTB response.
+///
+/// These timings expose the existing production stages; they do not select a
+/// different algorithm or introduce a fallback path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct XsTdaGxtbTimings {
+    pub ground_import: Duration,
+    pub cartesian_lowdin: Duration,
+    pub selection: Duration,
+    pub density_integrals: Duration,
+    pub matrix_assembly: Duration,
+    pub solve_report: Duration,
+}
 
 /// Compute a molecular sTDA-xTB excitation spectrum.
 pub fn compute_spectrum(
@@ -122,10 +139,29 @@ pub fn compute_gxtb_xstda_spectrum(
     ground_state: &SinglePointResult,
     request: ExcitationRequest,
 ) -> Result<PropertyResult> {
+    compute_gxtb_xstda_spectrum_profiled(structure, calculator, ground_state, request)
+        .map(|(result, _)| result)
+}
+
+/// Compute XsTDA/g-xTB while reporting timings for its literal source stages.
+///
+/// The returned spectrum is bit-for-bit the normal
+/// [`compute_gxtb_xstda_spectrum`] result because both APIs share this single
+/// implementation.
+pub fn compute_gxtb_xstda_spectrum_profiled(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground_state: &SinglePointResult,
+    request: ExcitationRequest,
+) -> Result<(PropertyResult, XsTdaGxtbTimings)> {
     validate_gxtb_xstda_request(structure, calculator, ground_state, request)?;
+    let import_started = Instant::now();
     let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state, request.method)?;
-    let spectrum = xstda_gxtb::compute_spectrum(structure, &ground, request)?;
-    Ok(PropertyResult::Excitations(spectrum))
+    let ground_import = import_started.elapsed();
+    let (spectrum, mut timings) =
+        xstda_gxtb::compute_spectrum_profiled(structure, &ground, request)?;
+    timings.ground_import = ground_import;
+    Ok((PropertyResult::Excitations(spectrum), timings))
 }
 
 /// Compute STDA transition response from an already converged g-xTB single point.
@@ -261,10 +297,11 @@ fn validate_strict_gxtb_response_request(
     if occupation.iter().any(|&value| {
         !value.is_finite()
             || !(0.0..=2.0).contains(&value)
-            || !(value > xstda_gxtb::OCCUPIED_THRESHOLD || value < xstda_gxtb::VIRTUAL_THRESHOLD)
+            || !(value.abs() <= INTEGER_OCCUPATION_TOLERANCE
+                || (2.0 - value).abs() <= INTEGER_OCCUPATION_TOLERANCE)
     }) {
         return Err(Error::UnsupportedProperty(format!(
-            "{label} requires source-classifiable restricted occupations (>1.990 or <0.010)"
+            "{label} requires restricted 0/2 occupations within {INTEGER_OCCUPATION_TOLERANCE:e}"
         )));
     }
 
@@ -605,6 +642,19 @@ mod tests {
             validate_gxtb_xstda_request(&structure, &calculator, &fractional, xstda_gxtb_request(),),
             Err(Error::UnsupportedProperty(_))
         ));
+
+        let mut near_integer_fractional = synthetic_gxtb_result(&calculator, &structure);
+        near_integer_fractional.wfn.focc[0][0] = 1.995;
+        near_integer_fractional.wfn.focc[0][1] = 0.005;
+        assert!(matches!(
+            validate_gxtb_xstda_request(
+                &structure,
+                &calculator,
+                &near_integer_fractional,
+                xstda_gxtb_request(),
+            ),
+            Err(Error::UnsupportedProperty(_))
+        ));
     }
 
     #[test]
@@ -660,6 +710,19 @@ mod tests {
         fractional.wfn.focc[0][0] = 0.75;
         assert!(matches!(
             validate_gxtb_tda_request(&structure, &calculator, &fractional, gxtb_tda_request(),),
+            Err(Error::UnsupportedProperty(_))
+        ));
+
+        let mut near_integer_fractional = synthetic_gxtb_result(&calculator, &structure);
+        near_integer_fractional.wfn.focc[0][0] = 1.995;
+        near_integer_fractional.wfn.focc[0][1] = 0.005;
+        assert!(matches!(
+            validate_gxtb_tda_request(
+                &structure,
+                &calculator,
+                &near_integer_fractional,
+                gxtb_tda_request(),
+            ),
             Err(Error::UnsupportedProperty(_))
         ));
 

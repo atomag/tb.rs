@@ -584,13 +584,17 @@ fn density_kernel_matrices(
 mod tests {
     use std::f64::consts::PI;
 
+    use mctc::io::{Element, Structure};
+    use ndarray::Array2;
     use serde_json::Value;
     use tb::basis::r#type::Cgto;
 
     use super::{
-        contracted_density_eri, contracted_density_eri_pair, primitive_density_eri,
-        std2_cartesian_exponents, CoulombOperator,
+        contracted_density_eri, contracted_density_eri_pair, density_kernels,
+        primitive_density_eri, std2_cartesian_exponents, CoulombOperator,
     };
+    use crate::basis::StdaBasis;
+    use crate::cartesian::cartesian_ao_basis;
 
     const LEFT: [f64; 3] = [0.0, 0.0, 0.0];
     const RIGHT: [f64; 3] = [0.7, -0.2, 0.3];
@@ -850,5 +854,89 @@ mod tests {
 
         assert_eq!(full.to_bits(), expected_full.to_bits());
         assert_eq!(long_range.to_bits(), expected_lr.to_bits());
+    }
+
+    #[test]
+    fn production_density_kernels_match_complete_std2_sto3g_water_matrices() {
+        const BOHR_PER_ANGSTROM: f64 = 1.889_726_124_620_440_4;
+
+        fn shell(angular: usize, exponents: &[f64], coefficients: &[f64]) -> Cgto {
+            Cgto {
+                angular,
+                nprim: exponents.len(),
+                exponents: exponents.to_vec(),
+                coefficients: coefficients.to_vec(),
+                gamma: 0.0,
+            }
+        }
+
+        fn fixture_matrix(fixture: &Value, key: &str) -> Array2<f32> {
+            let rows = fixture[key].as_array().unwrap();
+            Array2::from_shape_fn((rows.len(), rows.len()), |(row, column)| {
+                let bits = u32::from_str_radix(rows[row][column].as_str().unwrap(), 16).unwrap();
+                f32::from_bits(bits)
+            })
+        }
+
+        let structure = Structure::new(
+            vec![Element::O, Element::H, Element::H],
+            vec![
+                [0.0, 0.0, 0.119_603 * BOHR_PER_ANGSTROM].into(),
+                [
+                    0.0,
+                    0.761_813 * BOHR_PER_ANGSTROM,
+                    -0.478_410 * BOHR_PER_ANGSTROM,
+                ]
+                .into(),
+                [
+                    0.0,
+                    -0.761_813 * BOHR_PER_ANGSTROM,
+                    -0.478_410 * BOHR_PER_ANGSTROM,
+                ]
+                .into(),
+            ],
+        )
+        .unwrap();
+        let oxygen_core_exp = [130.709_321_4, 23.808_866_05, 6.443_608_313];
+        let oxygen_core_coeff = [0.154_328_967_3, 0.535_328_142_3, 0.444_634_542_2];
+        let oxygen_valence_exp = [5.033_151_319, 1.169_596_125, 0.380_388_960_0];
+        let oxygen_valence_s_coeff = [-0.099_967_229_19, 0.399_512_826_1, 0.700_115_468_9];
+        let oxygen_valence_p_coeff = [0.155_916_275_0, 0.607_683_718_6, 0.391_957_393_1];
+        let hydrogen_exp = [3.425_250_914, 0.623_913_729_8, 0.168_855_404_0];
+        let hydrogen_coeff = [0.154_328_967_3, 0.535_328_142_3, 0.444_634_542_2];
+        let basis = StdaBasis::from_normalized_test_shells(
+            structure.natoms,
+            vec![
+                (0, shell(0, &oxygen_core_exp, &oxygen_core_coeff)),
+                (0, shell(0, &oxygen_valence_exp, &oxygen_valence_s_coeff)),
+                (0, shell(1, &oxygen_valence_exp, &oxygen_valence_p_coeff)),
+                (1, shell(0, &hydrogen_exp, &hydrogen_coeff)),
+                (2, shell(0, &hydrogen_exp, &hydrogen_coeff)),
+            ],
+        )
+        .unwrap();
+        let cartesian = cartesian_ao_basis(&basis).unwrap();
+        let (full, long_range) = density_kernels(&basis, &cartesian, &structure, 0.30).unwrap();
+
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/gxtb/xstda_std2_boundary.json"
+        ))
+        .unwrap();
+        let expected_full = fixture_matrix(&fixture, "u_full_f32_bits");
+        let expected_long_range = fixture_matrix(&fixture, "u_lr_f32_bits");
+        for ((row, column), &expected) in expected_full.indexed_iter() {
+            assert!(
+                (full[[row, column]] - expected).abs() <= 3.0e-6,
+                "full ({row},{column}): {} != {expected}",
+                full[[row, column]],
+            );
+        }
+        for ((row, column), &expected) in expected_long_range.indexed_iter() {
+            assert!(
+                (long_range[[row, column]] - expected).abs() <= 3.0e-6,
+                "long-range ({row},{column}): {} != {expected}",
+                long_range[[row, column]],
+            );
+        }
     }
 }

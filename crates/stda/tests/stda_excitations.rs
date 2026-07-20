@@ -1003,8 +1003,29 @@ fn xstda_gxtb_c01_preserves_the_accepted_wavefunction_bitwise() {
     let occupations = ground.wfn.focc.clone();
     let density = ground.wfn.density.clone();
     let spectrum = gxtb_xstda_spectrum_from_ground(&structure, &calculator, &ground, 3);
+    let (profiled, timings) = stda::compute_gxtb_xstda_spectrum_profiled(
+        &structure,
+        &calculator,
+        &ground,
+        ExcitationRequest {
+            method: ExcitationMethod::XsTdaGxtb,
+            nstates: 3,
+            include_transition_vectors: true,
+        },
+    )
+    .unwrap();
+    let PropertyResult::Excitations(profiled) = profiled else {
+        panic!("expected profiled XsTDA-g-xTB excitations");
+    };
 
     assert_eq!(spectrum.method, ExcitationMethod::XsTdaGxtb);
+    assert_eq!(profiled, spectrum);
+    assert!(timings.ground_import > std::time::Duration::ZERO);
+    assert!(timings.cartesian_lowdin > std::time::Duration::ZERO);
+    assert!(timings.selection > std::time::Duration::ZERO);
+    assert!(timings.density_integrals > std::time::Duration::ZERO);
+    assert!(timings.matrix_assembly > std::time::Duration::ZERO);
+    assert!(timings.solve_report > std::time::Duration::ZERO);
     assert_eq!(spectrum.states.len(), 3);
     assert!(spectrum.states.iter().all(|state| {
         state.energy_ev.is_finite()

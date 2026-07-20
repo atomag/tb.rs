@@ -3,6 +3,7 @@
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
+use std::time::Instant;
 use tb::error::{Error, Result};
 use tb::properties::{ExcitationMethod, ExcitationRequest, ExcitationSpectrum};
 
@@ -13,6 +14,7 @@ use super::tda::{
     AtomPairCharges, PairTransformCache,
 };
 use super::xstda_integrals::density_kernels;
+use super::XsTdaGxtbTimings;
 
 const SPECTRAL_RANGE_EV: Real = 7.0;
 const STD2_EV_PER_HARTREE: Real = 27.211_385_050;
@@ -456,11 +458,11 @@ pub(crate) fn assemble_rsh2_matrix(
 /// Cartesian/Lowdin context, translates the std2 selection and RSH2 matrix,
 /// performs the source-precision value-range solve, and only then delegates
 /// state/dipole reporting. No legacy or native g-xTB TDA fallback is present.
-pub(crate) fn compute_spectrum(
+pub(crate) fn compute_spectrum_profiled(
     structure: &Structure,
     ground: &StdaGroundState,
     request: ExcitationRequest,
-) -> Result<ExcitationSpectrum> {
+) -> Result<(ExcitationSpectrum, XsTdaGxtbTimings)> {
     if request.method != ExcitationMethod::XsTdaGxtb || ground.method != request.method {
         return Err(Error::InvalidInput(format!(
             "XsTDA/g-xTB method ownership mismatch: request={:?}, ground={:?}",
@@ -473,8 +475,14 @@ pub(crate) fn compute_spectrum(
         ));
     };
 
+    let mut timings = XsTdaGxtbTimings::default();
+
+    let started = Instant::now();
     let cartesian = source_cartesian_context(&ground.basis, structure)?;
     let clow = cartesian.lowdin_coefficients(&ground.basis, &orbitals.coeff)?;
+    timings.cartesian_lowdin = started.elapsed();
+
+    let started = Instant::now();
     let selection = select_configurations(
         structure,
         &cartesian.basis().ao_atom,
@@ -483,12 +491,18 @@ pub(crate) fn compute_spectrum(
         &orbitals.occ,
         request,
     )?;
+    timings.selection = started.elapsed();
+
+    let started = Instant::now();
     let (u_full, u_lr) = density_kernels(
         &ground.basis,
         cartesian.basis(),
         structure,
         STD2_WB97MV.omega,
     )?;
+    timings.density_integrals = started.elapsed();
+
+    let started = Instant::now();
     let matrix = assemble_rsh2_matrix(
         &clow,
         &orbitals.energies_ha,
@@ -496,6 +510,9 @@ pub(crate) fn compute_spectrum(
         &u_full,
         &u_lr,
     )?;
+    timings.matrix_assembly = started.elapsed();
+
+    let started = Instant::now();
     let upper_ha = (SPECTRAL_RANGE_EV / STD2_EV_PER_HARTREE) as f32;
     let (values, vectors) = algebra::lapack::symmetric_eigenpairs_upper_f32_in_value_range(
         &matrix, 0.0, upper_ha, 1.0e-6,
@@ -512,14 +529,16 @@ pub(crate) fn compute_spectrum(
             )
         })
         .collect::<Vec<_>>();
-    closed_spectrum_from_solved_tda_f32(
+    let spectrum = closed_spectrum_from_solved_tda_f32(
         ground,
         request,
         &transition_pairs,
         &values,
         &vectors,
         "XsTDA/g-xTB",
-    )
+    )?;
+    timings.solve_report = started.elapsed();
+    Ok((spectrum, timings))
 }
 
 #[cfg(test)]

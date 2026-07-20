@@ -123,11 +123,20 @@ method substitutions, fitted terms, or fallbacks.
 
 | Case | Experiment | Legacy sTDA/g-xTB | XsTDA/g-xTB | Legacy response | XsTDA response | Ratio |
 |---|---:|---:|---:|---:|---:|---:|
-| C01 naphthalene | 4.509 eV / 275.00 nm | 4.784 eV / 259.18 nm | 5.042 eV / 245.91 nm | 0.0577 s | 0.0731 s | 1.266x |
-| C03 tetracene | 2.610 eV / 475.00 nm | 2.937 eV / 422.12 nm | 3.088 eV / 401.52 nm | 0.9272 s | 0.2362 s | 0.255x |
-| H01 coumarin | 4.509 eV / 275.00 nm | 4.473 eV / 277.16 nm | 4.026 eV / 307.99 nm | 0.0737 s | 0.0826 s | 1.121x |
+| C01 naphthalene | 4.509 eV / 275.00 nm | 4.784 eV / 259.18 nm | 5.042 eV / 245.91 nm | 0.0614 s | 0.0797 s | 1.297x |
+| C03 tetracene | 2.610 eV / 475.00 nm | 2.937 eV / 422.12 nm | 3.088 eV / 401.52 nm | 0.9863 s | 0.2625 s | 0.266x |
+| H01 coumarin | 4.509 eV / 275.00 nm | 4.473 eV / 277.16 nm | 4.026 eV / 307.99 nm | 0.0760 s | 0.0891 s | 1.173x |
 
-The median response ratio is `1.121x`, so this run passes the `2x` wall-time
+The XsTDA stage medians were:
+
+| Case | Ground import | Cartesian/Lowdin | Selection | Full/LR ERIs | RSH2 matrix | Solve/report |
+|---|---:|---:|---:|---:|---:|---:|
+| C01 | 0.0032 s | 0.0018 s | 0.0001 s | 0.0732 s | 0.0008 s | 0.0006 s |
+| C03 | 0.0079 s | 0.0047 s | 0.0012 s | 0.2280 s | 0.0103 s | 0.0106 s |
+| H01 | 0.0033 s | 0.0018 s | 0.0001 s | 0.0804 s | 0.0017 s | 0.0018 s |
+
+All three cases completed without a failure. The median response ratio is
+`1.173x`, so this run passes the `2x` wall-time
 gate. The source translation does not pass the accuracy comparison: legacy
 sTDA/g-xTB has `0.212 eV` MAE and `+0.189 eV` bias, while XsTDA/g-xTB has
 `0.498 eV` MAE and `+0.176 eV` bias. These three points are validation data,
@@ -145,11 +154,12 @@ experimental validation is required before any parameter work; residuals from
 this three-case first-bright comparison do not authorize a correction.
 
 Current support is deliberately limited to finite, vacuum, restricted
-closed-shell g-xTB states with source-classifiable occupations (`> 1.990` or
-`< 0.010`). Periodic systems, solvation response, calculator-owned interaction
-kernels, open shells, and genuinely fractional occupations are rejected rather
-than approximated. The f32 value-range solve reproduces the std2 precision,
-upper-triangle ownership, `(0, 7 eV]` range, and `1e-6` absolute tolerance at
-the tested boundary; its Rust backend performs a full symmetric decomposition
-and filters the requested range rather than translating SSYEVR's internal
-tridiagonal algorithm.
+closed-shell g-xTB states whose accepted occupations are within `1e-8` of zero
+or two. The internal std2 selection still uses its exact `> 1.990` and `< 0.010`
+classification after that public boundary. Periodic systems, solvation
+response, calculator-owned interaction kernels, open shells, and fractional
+occupations are rejected rather than approximated. The f32 value-range solve
+reproduces the std2 precision, upper-triangle ownership, `(0, 7 eV]` range, and
+`1e-6` absolute tolerance at the tested boundary; its Rust backend performs a
+full symmetric decomposition and filters the requested range rather than
+translating SSYEVR's internal tridiagonal algorithm.
