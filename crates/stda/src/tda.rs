@@ -1,11 +1,9 @@
 use algebra::lapack::{eigenvalues_eigenvectors, symmetric_eigenpairs_upper_in_value_range};
 use mctc::env::Real;
-use mctc::io::{Lattice, PeriodicBoundary, Structure};
+use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 
-use tb::cutoff::lattice_translations_for_cutoff;
 use tb::error::{Error, Result};
-use tb::integral::overlap::{overlap_cgto_cartesian, Basis as OverlapBasis, MLAO, MSAO};
 use tb::properties::{
     ExcitationMethod, ExcitationRequest, ExcitationSpectrum, ExcitedState, FrequencyPolarizability,
     OrbitalSpin, OrbitalTransition, TransitionResponse, TransitionResponseMethod,
@@ -13,6 +11,10 @@ use tb::properties::{
 };
 
 use super::basis::StdaBasis;
+use super::cartesian::{
+    cartesian_ao_basis, cartesian_coefficients_from_spherical, source_cartesian_context,
+    SourceCartesianContext as TdaChargeContext,
+};
 use super::ground::{StdaGroundState, StdaOrbitals, StdaSpinState};
 use super::parameters::{hardness, EV_PER_HARTREE};
 
@@ -68,20 +70,6 @@ struct AtomPairCharges {
     by_pair: Vec<f32>,
     natoms: usize,
     nlocal: usize,
-}
-
-#[derive(Debug)]
-struct CartesianAoBasis {
-    shell_offsets: Vec<usize>,
-    ao_atom: Vec<usize>,
-    nao: usize,
-}
-
-#[derive(Debug)]
-struct TdaChargeContext {
-    cart_basis: CartesianAoBasis,
-    lowdin: Array2<Real>,
-    natoms: usize,
 }
 
 #[derive(Debug)]
@@ -3514,32 +3502,6 @@ fn ssptri_upper_f32(ap: &mut [f32], n: usize, ipiv: &[i32]) -> Result<()> {
     Ok(())
 }
 
-fn lowdin_factor(overlap: &Array2<Real>) -> Result<Array2<Real>> {
-    let (values, vectors) = eigenvalues_eigenvectors(overlap)
-        .map_err(|err| Error::Linalg(format!("sTDA overlap diagonalization failed: {err}")))?;
-    let n = values.len();
-    let mut sqrt_overlap = Array2::zeros((n, n));
-    for k in 0..n {
-        if values[k] <= 1.0e-10 {
-            return Err(Error::Numerical(format!(
-                "sTDA overlap has non-positive eigenvalue {}",
-                values[k]
-            )));
-        }
-        let root = values[k].sqrt();
-        for i in 0..n {
-            for j in 0..n {
-                sqrt_overlap[[i, j]] += vectors[[i, k]] * root * vectors[[j, k]];
-            }
-        }
-    }
-    Ok(sqrt_overlap)
-}
-
-fn lowdin_coefficients(lowdin: &Array2<Real>, coeff: &Array2<Real>) -> Array2<Real> {
-    lowdin.dot(coeff)
-}
-
 fn atom_pair_charges(
     ao_atom: &[usize],
     natoms: usize,
@@ -3573,15 +3535,7 @@ fn atom_pair_charges(
 }
 
 fn tda_charge_context(basis: &StdaBasis, structure: &Structure) -> Result<TdaChargeContext> {
-    let cart_basis = cartesian_ao_basis(basis)?;
-    let lattice = tda_lattice(structure)?;
-    let cart_overlap = cartesian_overlap_matrix(basis, structure, lattice, &cart_basis)?;
-    let lowdin = lowdin_factor(&cart_overlap)?;
-    Ok(TdaChargeContext {
-        cart_basis,
-        lowdin,
-        natoms: structure.natoms,
-    })
+    source_cartesian_context(basis, structure)
 }
 
 fn tda_atom_pair_charges(
@@ -3590,155 +3544,13 @@ fn tda_atom_pair_charges(
     orbitals: &StdaOrbitals,
     mo_indices: &[usize],
 ) -> Result<AtomPairCharges> {
-    let cart_coeff =
-        cartesian_coefficients_from_spherical(basis, &context.cart_basis, &orbitals.coeff)?;
-    let clow = lowdin_coefficients(&context.lowdin, &cart_coeff);
+    let clow = context.lowdin_coefficients(basis, &orbitals.coeff)?;
     Ok(atom_pair_charges(
         &context.cart_basis.ao_atom,
         context.natoms,
         &clow,
         mo_indices,
     ))
-}
-
-fn tda_lattice(structure: &Structure) -> Result<Option<&Lattice>> {
-    if structure.periodic == PeriodicBoundary::None {
-        return Ok(None);
-    }
-
-    let lattice = structure
-        .lattice
-        .as_ref()
-        .ok_or_else(|| Error::InvalidInput("sTDA-xTB PBC requires a lattice".to_string()))?;
-    if !lattice.volume.is_finite() || lattice.volume <= 0.0 {
-        return Err(Error::InvalidInput(
-            "sTDA-xTB PBC requires a finite non-singular lattice".to_string(),
-        ));
-    }
-    Ok(Some(lattice))
-}
-
-fn cartesian_ao_basis(basis: &StdaBasis) -> Result<CartesianAoBasis> {
-    let mut shell_offsets = Vec::with_capacity(basis.shells().len());
-    let mut ao_atom = Vec::new();
-    let mut nao = 0;
-    for shell in basis.shells() {
-        if shell.angular > 3 {
-            return Err(Error::UnsupportedProperty(format!(
-                "STDA g-xTB Cartesian Lowdin charges support up to f shells, got l={}",
-                shell.angular
-            )));
-        }
-        shell_offsets.push(nao);
-        let ncart = MLAO[shell.angular];
-        ao_atom.extend(std::iter::repeat(shell.atom).take(ncart));
-        nao += ncart;
-    }
-    Ok(CartesianAoBasis {
-        shell_offsets,
-        ao_atom,
-        nao,
-    })
-}
-
-fn cartesian_overlap_matrix(
-    basis: &StdaBasis,
-    structure: &Structure,
-    lattice: Option<&Lattice>,
-    cart_basis: &CartesianAoBasis,
-) -> Result<Array2<Real>> {
-    let mut overlap = Array2::zeros((cart_basis.nao, cart_basis.nao));
-    let cutoff = <StdaBasis as OverlapBasis>::cutoff(basis);
-    let translations = if lattice.is_some() {
-        lattice_translations_for_cutoff(structure, cutoff)?
-    } else {
-        vec![[0.0, 0.0, 0.0]]
-    };
-    let cutoff2 = cutoff * cutoff;
-    let intcut = <StdaBasis as OverlapBasis>::intcut(basis);
-
-    for (ish, shell_i) in basis.shells().iter().enumerate() {
-        let pos_i = &structure.positions[shell_i.atom];
-        let ii = cart_basis.shell_offsets[ish];
-        for (jsh, shell_j) in basis.shells().iter().enumerate() {
-            let pos_j = &structure.positions[shell_j.atom];
-            let jj = cart_basis.shell_offsets[jsh];
-            for trans in &translations {
-                let vec = [
-                    pos_i[0] - pos_j[0] - trans[0],
-                    pos_i[1] - pos_j[1] - trans[1],
-                    pos_i[2] - pos_j[2] - trans[2],
-                ];
-                let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-                if r2 > cutoff2 {
-                    continue;
-                }
-
-                let block = overlap_cgto_cartesian(&shell_j.cgto, &shell_i.cgto, r2, &vec, intcut);
-                let ncart_i = MLAO[shell_i.angular];
-                let ncart_j = MLAO[shell_j.angular];
-                for iao_std2 in 0..ncart_i {
-                    let iao_rust = std2_to_rust_cartesian_local(shell_i.angular, iao_std2);
-                    for jao_std2 in 0..ncart_j {
-                        let jao_rust = std2_to_rust_cartesian_local(shell_j.angular, jao_std2);
-                        overlap[[jj + jao_std2, ii + iao_std2]] += block[[jao_rust, iao_rust]];
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(overlap)
-}
-
-fn std2_to_rust_cartesian_local(angular: usize, local: usize) -> usize {
-    match angular {
-        1 => [2, 0, 1][local],
-        _ => local,
-    }
-}
-
-fn cartesian_coefficients_from_spherical(
-    basis: &StdaBasis,
-    cart_basis: &CartesianAoBasis,
-    coeff: &Array2<Real>,
-) -> Result<Array2<Real>> {
-    let mut cart = Array2::zeros((cart_basis.nao, coeff.ncols()));
-
-    for (ish, shell) in basis.shells().iter().enumerate() {
-        let sph_start = <StdaBasis as OverlapBasis>::iao_sh(basis, ish);
-        let cart_start = cart_basis.shell_offsets[ish];
-        if shell.angular > 3 {
-            return Err(Error::UnsupportedProperty(format!(
-                "STDA g-xTB Cartesian coefficient transform supports up to f shells, got l={}",
-                shell.angular
-            )));
-        }
-        let nspherical = MSAO[shell.angular];
-        let ncartesian = MLAO[shell.angular];
-        let mut spherical = vec![0.0; nspherical];
-        let mut rust_cartesian = vec![0.0; ncartesian];
-        for mo in 0..coeff.ncols() {
-            for local in 0..nspherical {
-                spherical[local] = coeff[[sph_start + local, mo]];
-            }
-            // Source-exact transpose of D_TRAFO/F_TRAFO from
-            // ref/tblite/src/tblite/integral/trafo.f90. The separate local
-            // permutation preserves std2's x,y,z Cartesian ordering for p.
-            tb::integral::overlap::spherical_coefficients_to_cartesian(
-                shell.angular,
-                &spherical,
-                &mut rust_cartesian,
-            )
-            .map_err(|err| Error::Integral(err.to_string()))?;
-            for std2_local in 0..ncartesian {
-                let rust_local = std2_to_rust_cartesian_local(shell.angular, std2_local);
-                cart[[cart_start + std2_local, mo]] = rust_cartesian[rust_local];
-            }
-        }
-    }
-
-    Ok(cart)
 }
 
 fn response_gamma(structure: &Structure, scale: Real, exponent: Real) -> Result<Array2<Real>> {
@@ -4650,6 +4462,7 @@ mod tests {
     use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
     use nalgebra::Matrix3;
     use ndarray::{array, Array2};
+    use tb::integral::overlap::{Basis as OverlapBasis, MLAO, MSAO};
 
     fn orbitals(energies_ev: &[Real], occ: &[Real]) -> StdaOrbitals {
         let n = energies_ev.len();
@@ -6169,6 +5982,57 @@ mod tests {
                     "spherical={spherical_index} cartesian={cartesian_index}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn std2_cartesian_boundary_forms_s_half_c_before_descriptors() {
+        let structure = Structure::new(
+            vec![Element::O, Element::H, Element::H],
+            vec![
+                [0.0, 0.0, 0.0].into(),
+                [0.0, 1.432336, 1.107152].into(),
+                [0.0, -1.432336, 1.107152].into(),
+            ],
+        )
+        .unwrap();
+        let calculator = tb::xtb::calculator::XtbCalculator::gxtb(&structure).unwrap();
+        let single_point =
+            tb::calculator::Calculator::single_point(&calculator, &structure, None).unwrap();
+        let ground =
+            crate::gxtb::ground_state_from_gxtb(&structure, &calculator, &single_point).unwrap();
+        let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
+            panic!("water g-xTB boundary must be restricted");
+        };
+        let context =
+            crate::cartesian::source_cartesian_context(&ground.basis, &structure).unwrap();
+        let spherical = &orbitals.coeff;
+        let cart = crate::cartesian::source_cartesian_coefficients(
+            &ground.basis,
+            context.basis(),
+            spherical,
+        )
+        .unwrap();
+        let clow = context
+            .lowdin_coefficients(&ground.basis, spherical)
+            .unwrap();
+        let expected = context.sqrt_overlap().dot(&cart);
+
+        assert_eq!(clow.dim(), expected.dim());
+        assert!(
+            clow.iter()
+                .zip(expected.iter())
+                .all(|(left, right)| (left - right).abs() < 1.0e-13)
+        );
+        assert!(
+            clow.iter()
+                .zip(cart.iter())
+                .any(|(left, right)| (left - right).abs() > 1.0e-6),
+            "non-orthogonal water basis must distinguish S^(1/2)C from raw C"
+        );
+        for mo in 0..clow.ncols() {
+            let norm = clow.column(mo).iter().map(|value| value * value).sum::<Real>();
+            assert!((norm - 1.0).abs() < 1.0e-2, "MO {mo} norm was {norm}");
         }
     }
 

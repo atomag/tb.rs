@@ -5,6 +5,7 @@
 //! through the legacy `wfn.xtb` file format.
 
 mod basis;
+mod cartesian;
 mod geometry;
 mod ground;
 mod gxtb;
