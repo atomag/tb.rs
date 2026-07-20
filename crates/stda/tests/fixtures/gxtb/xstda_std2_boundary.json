@@ -1,0 +1,408 @@
+{
+  "provenance": {
+    "source": "checked-in ref/stda stda.f selection and xstd.f90::Xstda_mat_RSH2, captured immediately after matrix assembly and SSYEVR",
+    "ref_stda_commit": "05845c484f961b671dc2068b5aa37a520e298694",
+    "input": "ref/stda/tests/water_sto3g.molden",
+    "input_sha256": "a558908644d9324ebcc2478bc65961dd14018a8a2c270c2340078f66aec5f947",
+    "command": "std2 -f water_sto3g.molden -sty 3 -e 30 -wB97MV",
+    "range_note": "The frozen STO-3G water gap is 26.858 eV, so the source default -e 7 selects zero configurations. -e 30 is used only to make the RSH2 matrix/eigenpair oracle non-vacuous; production XsTDA selection and solve remain at 7 eV.",
+    "instrumented_build": "git archive of the pinned commit; only boundary writes added; Meson debug, gfortran 16.1.0, OpenBLAS, interface=32, OpenMP; source matrix arithmetic unchanged",
+    "instrumented_binary_sha256": "1fbedd0ef705be1b5884c5301edd19d49c05eb2572de5aa6ea09b25aee7a17a8",
+    "checked_in_stock_binary_sha256": "30166abaa7e25a80f639b561801d1503bf842b13795af2d80c1e42d4cfed4eae",
+    "stock_cross_check": "The checked-in stock binary gives the same 6 primary + 2 PT-selected configurations and rounded roots 17.498, 20.873, 21.038, 23.089, 27.051 eV.",
+    "storage": "All source REAL*4 arrays are stored as exact IEEE-754 hexadecimal bit patterns. CLOW, EPSI, and selection diagonals are source REAL*8 decimal round-trips. Indices are converted from Fortran 1-based to Rust 0-based.",
+    "cross_blas_comparison": "std2 delegates REAL*4 contractions to OpenBLAS SGEMV/SDOT. The pure-Rust translation preserves the source data types, orientation, and scalar index order, while the frozen OpenBLAS kernel may reassociate reductions. The matrix oracle therefore uses the separately pinned absolute tolerance below; the hand-sized equation oracle remains bit-exact to the Rust scalar order."
+  },
+  "parameters": {
+    "omega": 0.3,
+    "alpha_sr": 0.15,
+    "beta_lr": 0.85,
+    "singlet_k": 2.0,
+    "screening_ax": 0.51,
+    "matrix_cross_blas_abs_tolerance_ha": 1.2e-7
+  },
+  "dimensions": {
+    "nconfig": 8,
+    "nao": 7,
+    "nmo": 6,
+    "nfound": 5,
+    "ssyevr_info": 0
+  },
+  "configurations": [
+    {
+      "occ": 3,
+      "virt": 4,
+      "selection_diagonal_ha": 0.7044864275550843
+    },
+    {
+      "occ": 2,
+      "virt": 4,
+      "selection_diagonal_ha": 0.7818667181819678
+    },
+    {
+      "occ": 3,
+      "virt": 5,
+      "selection_diagonal_ha": 0.83468644947052
+    },
+    {
+      "occ": 2,
+      "virt": 5,
+      "selection_diagonal_ha": 0.9123289632815124
+    },
+    {
+      "occ": 1,
+      "virt": 4,
+      "selection_diagonal_ha": 0.974216711794138
+    },
+    {
+      "occ": 1,
+      "virt": 5,
+      "selection_diagonal_ha": 1.1004652475094794
+    },
+    {
+      "occ": 0,
+      "virt": 4,
+      "selection_diagonal_ha": 1.606969426522255
+    },
+    {
+      "occ": 0,
+      "virt": 5,
+      "selection_diagonal_ha": 1.7376935520792007
+    }
+  ],
+  "energies_ha": [
+    -1.26362,
+    -0.61074,
+    -0.45351,
+    -0.39112,
+    0.59589,
+    0.72682
+  ],
+  "clow_columns": [
+    [
+      -0.12722581456759804,
+      0.8253151805178685,
+      4.092793651004908e-18,
+      -5.227982742913645e-16,
+      -0.13771766874705438,
+      0.37663808724911224,
+      0.3766380872491123
+    ],
+    [
+      3.1411644629713445e-16,
+      -1.826146797132665e-16,
+      -6.250726350027007e-17,
+      0.7409750541405844,
+      -9.653356337488785e-17,
+      0.47484191222242295,
+      -0.47484191222242345
+    ],
+    [
+      -0.045057144286282415,
+      0.3771135715205362,
+      -2.072602898839076e-17,
+      -6.796926479667875e-17,
+      0.8449295266647124,
+      -0.2663259202662499,
+      -0.2663259202662498
+    ],
+    [
+      1.542121815669678e-16,
+      6.891883732393626e-17,
+      0.9999999791293493,
+      5.845422434871613e-17,
+      -1.3479993123397363e-16,
+      -2.1984091779489427e-16,
+      -1.9350989528871402e-19
+    ],
+    [
+      -0.0442526630877535,
+      0.39595022407296576,
+      3.1335536598547726e-16,
+      2.4049390097846163e-16,
+      -0.5168437772354717,
+      -0.5357916968998556,
+      -0.5357916968998557
+    ],
+    [
+      1.12389494497405e-16,
+      -4.908191651163034e-16,
+      2.395020603716528e-16,
+      0.6715288486710682,
+      7.789152689337628e-17,
+      -0.5239467595133452,
+      0.5239467595133444
+    ]
+  ],
+  "u_full_f32_bits": [
+    [
+      "40991f41",
+      "3f8f39a6",
+      "3f8ed2fc",
+      "3f8ed2fc",
+      "3f8ed2fc",
+      "3f06d461",
+      "3f06d461"
+    ],
+    [
+      "3f8f39a6",
+      "3f51346d",
+      "3f512863",
+      "3f512863",
+      "3f512863",
+      "3eff9b47",
+      "3eff9b47"
+    ],
+    [
+      "3f8ed2fc",
+      "3f512863",
+      "3f61521a",
+      "3f490777",
+      "3f490777",
+      "3ef534cb",
+      "3ef534cb"
+    ],
+    [
+      "3f8ed2fc",
+      "3f512863",
+      "3f490777",
+      "3f61521a",
+      "3f490777",
+      "3f04289e",
+      "3f04289e"
+    ],
+    [
+      "3f8ed2fc",
+      "3f512863",
+      "3f490777",
+      "3f490777",
+      "3f61521a",
+      "3f007dc5",
+      "3f007dc5"
+    ],
+    [
+      "3f06d461",
+      "3eff9b47",
+      "3ef534cb",
+      "3f04289e",
+      "3f007dc5",
+      "3f464c92",
+      "3eae9345"
+    ],
+    [
+      "3f06d461",
+      "3eff9b47",
+      "3ef534cb",
+      "3f04289e",
+      "3f007dc5",
+      "3eae9345",
+      "3f464c92"
+    ]
+  ],
+  "u_lr_f32_bits": [
+    [
+      "3eacca80",
+      "3ea5edd4",
+      "3ea5e4a4",
+      "3ea5e4a4",
+      "3ea5e4a4",
+      "3e96625f",
+      "3e96625f"
+    ],
+    [
+      "3ea5edd4",
+      "3e9fd1dd",
+      "3e9fc97a",
+      "3e9fc97a",
+      "3e9fc97a",
+      "3e91d179",
+      "3e91d179"
+    ],
+    [
+      "3ea5e4a4",
+      "3e9fc97a",
+      "3e9fd980",
+      "3e9fb4e3",
+      "3e9fb4e3",
+      "3e919613",
+      "3e919613"
+    ],
+    [
+      "3ea5e4a4",
+      "3e9fc97a",
+      "3e9fb4e3",
+      "3e9fd980",
+      "3e9fb4e3",
+      "3e91f7fd",
+      "3e91f7fd"
+    ],
+    [
+      "3ea5e4a4",
+      "3e9fc97a",
+      "3e9fb4e3",
+      "3e9fb4e3",
+      "3e9fd980",
+      "3e91d268",
+      "3e91d268"
+    ],
+    [
+      "3e96625f",
+      "3e91d179",
+      "3e919613",
+      "3e91f7fd",
+      "3e91d268",
+      "3e9c83c7",
+      "3e81b698"
+    ],
+    [
+      "3e96625f",
+      "3e91d179",
+      "3e919613",
+      "3e91f7fd",
+      "3e91d268",
+      "3e81b698",
+      "3e9c83c7"
+    ]
+  ],
+  "hci_f32_bits": [
+    [
+      "3f249e0a",
+      "a44eebf4",
+      "b09a6ce7",
+      "23658a8c",
+      "237ec02c",
+      "25083761",
+      "24f92454",
+      "a3a24f00"
+    ],
+    [
+      "a44eebf4",
+      "3f49982b",
+      "a446c6e9",
+      "318b6a4d",
+      "b0842262",
+      "bda15212",
+      "bdc32f4c",
+      "304b0ef8"
+    ],
+    [
+      "b09a6ce7",
+      "a446c6e9",
+      "3f45eae4",
+      "24234084",
+      "a3ccfd3a",
+      "250cc5cd",
+      "24a57334",
+      "a3773f82"
+    ],
+    [
+      "23658a8c",
+      "318b6a4d",
+      "24234084",
+      "3f5edcc2",
+      "bd5c5ee6",
+      "302db6d0",
+      "b11463e2",
+      "bd5c96a8"
+    ],
+    [
+      "237ec02c",
+      "b0842262",
+      "a3ccfd3a",
+      "bd5c5ee6",
+      "3f7be5b6",
+      "3237b02e",
+      "312d8044",
+      "3d9bd2f8"
+    ],
+    [
+      "25083761",
+      "bda15212",
+      "250cc5cd",
+      "302db6d0",
+      "3237b02e",
+      "3f99783e",
+      "3e079552",
+      "aea54310"
+    ],
+    [
+      "24f92454",
+      "bdc32f4c",
+      "24a57334",
+      "b11463e2",
+      "312d8044",
+      "3e079552",
+      "3fd2968b",
+      "b23ad812"
+    ],
+    [
+      "a3a24f00",
+      "304b0ef8",
+      "a3773f82",
+      "bd5c96a8",
+      "3d9bd2f8",
+      "aea54310",
+      "b23ad812",
+      "3fdbbacc"
+    ]
+  ],
+  "eigenvalues_f32_bits": [
+    "3f249e06",
+    "3f445e7c",
+    "3f45eadc",
+    "3f5937fc",
+    "3f7e7e94"
+  ],
+  "eigenvector_columns_f32_bits": [
+    [
+      "3f800000",
+      "328c6c7a",
+      "326da56f",
+      "25b942fd",
+      "25b87b1c",
+      "30e5971c",
+      "30df5b05",
+      "00000000"
+    ],
+    [
+      "328da0f1",
+      "bf7c0aab",
+      "ae267cfc",
+      "34a02685",
+      "340f552d",
+      "be1d9b17",
+      "bdab4de3",
+      "31e8391e"
+    ],
+    [
+      "b20754fa",
+      "ad13cecb",
+      "3f7ffffe",
+      "253cf44e",
+      "25a699d7",
+      "af736c2e",
+      "2e6c2d41",
+      "00000000"
+    ],
+    [
+      "a7d15ea8",
+      "34bd030e",
+      "a5a02b67",
+      "3f6f21ff",
+      "3eb6425f",
+      "b46f7435",
+      "b3007444",
+      "3cdb20c3"
+    ],
+    [
+      "a64351fa",
+      "32e85c0e",
+      "a5960747",
+      "beb35551",
+      "3f6dad3e",
+      "b4411539",
+      "34051976",
+      "bdfdb30f"
+    ]
+  ]
+}

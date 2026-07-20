@@ -1,0 +1,44 @@
+{
+  "provenance": {
+    "source": "checked-in ref/stda xstd.f90::two_elec_int, two_elec_int_RSH, and two_elec_int_RSH_SR via its built libcint cint2e_cart boundary",
+    "ref_stda_commit": "05845c484f961b671dc2068b5aa37a520e298694",
+    "libcint_dylib_sha256": "4d9043f730dd6fb45a37e2af9ea4b21f08a433b47dbe4b78a56f777ab7479511",
+    "libcint_build": "Meson debug, interface=32, i8=false, with_cint2_interface=true, with_fortran=true",
+    "generator": "Python 3.14.3 ctypes calling the checked-in dylib; PySCF 2.13.1 creates standard ATM/BAS/ENV arrays; NumPy 2.4.3; values cast to IEEE f32 exactly where xstd.f90 assigns REAL*4 integral",
+    "operators": {
+      "full": "env[PTR_RANGE_OMEGA=8] = 0.0",
+      "long_range": "env[PTR_RANGE_OMEGA=8] = +0.30",
+      "short_range": "env[PTR_RANGE_OMEGA=8] = -0.30"
+    },
+    "coefficient_boundary": "The coefficient field is the normalized Cartesian primitive coefficient used by tb::basis::Cgto and the Rust Hermite recurrence. libcint_env_coefficient is PySCF's radial-normalized default. For s/p the fixture leaves that radial value in ENV because CINTcommon_fac_sp supplies the complementary factor; for d/f it writes coefficient directly because CINTcommon_fac_sp is one. This makes every selected libcint Cartesian monomial identical to the production Cgto boundary.",
+    "selection": "For each shell pair (i,i,j,j), select buf(raw_i,raw_i,raw_j,raw_j), then place it with xstd.f90 orb_cart into std2 Cartesian order. No d/f norm_cart multiplier is applied because the g-xTB adapter uses the spherical-to-raw-Cartesian coefficient boundary.",
+    "centers_bohr": [[0.0, 0.0, 0.0], [0.7, -0.2, 0.3]]
+  },
+  "left_shells": [
+    {"l": 0, "exponent": 0.8, "coefficient": 0.602875426920206, "libcint_env_coefficient": 2.1371377441220525},
+    {"l": 1, "exponent": 0.7, "coefficient": 0.9126676098819526, "libcint_env_coefficient": 1.867914281339777},
+    {"l": 2, "exponent": 0.6, "coefficient": 0.6732465620702356, "libcint_env_coefficient": 1.0673185909889458},
+    {"l": 3, "exponent": 0.5, "coefficient": 0.30948311499459147, "libcint_env_coefficient": 0.41466069518202475}
+  ],
+  "right_shells": [
+    {"l": 0, "exponent": 1.1, "coefficient": 0.7655165883890895, "libcint_env_coefficient": 2.7136856500445896},
+    {"l": 1, "exponent": 0.9, "coefficient": 1.2495200368024146, "libcint_env_coefficient": 2.5573344515483805},
+    {"l": 2, "exponent": 0.75, "coefficient": 0.9948707607315018, "libcint_env_coefficient": 1.5771993774388877},
+    {"l": 3, "exponent": 0.55, "coefficient": 0.38350453247381255, "libcint_env_coefficient": 0.5138382300560327}
+  ],
+  "records": [
+    {"l":0,"left_std2":0,"right_std2":0,"full":0.909529447555542,"long_range":0.31778159737586975,"short_range":0.5917478799819946},
+    {"l":1,"left_std2":0,"right_std2":0,"full":0.7222107648849487,"long_range":0.30570051074028015,"short_range":0.4165102541446686},
+    {"l":1,"left_std2":1,"right_std2":2,"full":0.6526482701301575,"long_range":0.30499234795570374,"short_range":0.34765592217445374},
+    {"l":1,"left_std2":2,"right_std2":1,"full":0.6540469527244568,"long_range":0.3049987554550171,"short_range":0.3490481972694397},
+    {"l":2,"left_std2":0,"right_std2":0,"full":0.6141539216041565,"long_range":0.29181838035583496,"short_range":0.32233551144599915},
+    {"l":2,"left_std2":1,"right_std2":4,"full":0.1688312143087387,"long_range":0.0965718924999237,"short_range":0.0722593292593956},
+    {"l":2,"left_std2":3,"right_std2":5,"full":0.060840290039777756,"long_range":0.03223997727036476,"short_range":0.028600314632058144},
+    {"l":2,"left_std2":5,"right_std2":2,"full":0.18396304547786713,"long_range":0.09677835553884506,"short_range":0.08718468248844147},
+    {"l":3,"left_std2":0,"right_std2":0,"full":0.5303765535354614,"long_range":0.27364087104797363,"short_range":0.2567356824874878},
+    {"l":3,"left_std2":1,"right_std2":9,"full":0.02877860516309738,"long_range":0.017982790246605873,"short_range":0.010795813985168934},
+    {"l":3,"left_std2":4,"right_std2":4,"full":0.018978146836161613,"long_range":0.010854008607566357,"short_range":0.008124137297272682},
+    {"l":3,"left_std2":6,"right_std2":8,"full":0.018299883231520653,"long_range":0.010803568176925182,"short_range":0.007496314123272896},
+    {"l":3,"left_std2":9,"right_std2":2,"full":0.02885245531797409,"long_range":0.017988456413149834,"short_range":0.010863998904824257}
+  ]
+}
