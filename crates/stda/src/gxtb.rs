@@ -27,21 +27,31 @@ pub(crate) fn ground_state_from_gxtb(
     calculator: &XtbCalculator,
     result: &SinglePointResult,
 ) -> Result<StdaGroundState> {
+    if !result.converged {
+        return Err(Error::Convergence(
+            "STDA-g-xTB requires a converged g-xTB single point".to_string(),
+        ));
+    }
+    ground_state_from_converged_gxtb_wavefunction(structure, calculator, &result.wfn)
+}
+
+/// Import a caller-verified converged g-xTB wavefunction without cloning or
+/// reconstructing its orbitals, energies, occupations, or density.
+pub(crate) fn ground_state_from_converged_gxtb_wavefunction(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    wavefunction: &Wavefunction,
+) -> Result<StdaGroundState> {
     if calculator.method != "g-xTB" || !calculator.h0.is_gxtb() {
         return Err(Error::UnsupportedProperty(format!(
             "STDA-g-xTB requires an exact g-xTB calculator boundary, got {}",
             calculator.method
         )));
     }
-    if !result.converged {
-        return Err(Error::Convergence(
-            "STDA-g-xTB requires a converged g-xTB single point".to_string(),
-        ));
-    }
     validate_structure_basis_boundary(structure, calculator)?;
 
     let basis = StdaBasis::from_basis_set(&calculator.basis)?;
-    let orbitals = orbitals_from_wavefunction(structure, basis.nao(), &result.wfn)?;
+    let orbitals = orbitals_from_wavefunction(structure, basis.nao(), wavefunction)?;
     let lattice = stda_lattice(structure)?;
     let overlap = compute_overlap(&basis, structure, lattice)
         .map_err(|err| Error::Integral(err.to_string()))?;

@@ -24,6 +24,7 @@ use tb::properties::{
     TransitionResponseRequest,
 };
 use tb::scf::spin::validate_spin_occupation_model;
+use tb::wavefunction::Wavefunction;
 use tb::xtb::calculator::XtbCalculator;
 
 /// Compute a molecular sTDA-xTB excitation spectrum.
@@ -85,6 +86,28 @@ pub fn compute_gxtb_spectrum(
 ) -> Result<PropertyResult> {
     validate_gxtb_request(structure, request)?;
     let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state)?;
+    let spectrum = tda::compute_spectrum(structure, &ground, request)?;
+    Ok(PropertyResult::Excitations(spectrum))
+}
+
+/// Compute sTDA excitations from a borrowed, caller-verified converged g-xTB
+/// wavefunction.
+///
+/// This adapter exists for stateful callers that already own the accepted
+/// calculator wavefunction. It consumes that exact state by reference and does
+/// not clone it, rerun SCF, rebuild occupations, or substitute a standalone
+/// sTDA-xTB ground state. The caller must only pass a wavefunction retained from
+/// a successful converged single point performed by `calculator` for
+/// `structure`.
+pub fn compute_gxtb_spectrum_from_converged_wavefunction(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    wavefunction: &Wavefunction,
+    request: ExcitationRequest,
+) -> Result<PropertyResult> {
+    validate_gxtb_request(structure, request)?;
+    let ground =
+        gxtb::ground_state_from_converged_gxtb_wavefunction(structure, calculator, wavefunction)?;
     let spectrum = tda::compute_spectrum(structure, &ground, request)?;
     Ok(PropertyResult::Excitations(spectrum))
 }
