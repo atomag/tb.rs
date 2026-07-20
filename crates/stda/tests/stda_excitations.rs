@@ -284,6 +284,29 @@ fn gxtb_spectrum(structure: &Structure, nstates: usize) -> tb::properties::Excit
     spectrum
 }
 
+fn gxtb_xstda_spectrum_from_ground(
+    structure: &Structure,
+    calculator: &XtbCalculator,
+    ground: &SinglePointResult,
+    nstates: usize,
+) -> tb::properties::ExcitationSpectrum {
+    let result = stda::compute_gxtb_xstda_spectrum(
+        structure,
+        calculator,
+        ground,
+        ExcitationRequest {
+            method: ExcitationMethod::XsTdaGxtb,
+            nstates,
+            include_transition_vectors: true,
+        },
+    )
+    .unwrap();
+    let PropertyResult::Excitations(spectrum) = result else {
+        panic!("expected XsTDA-g-xTB excitations");
+    };
+    spectrum
+}
+
 fn gxtb_response(
     structure: &Structure,
     method: TransitionResponseMethod,
@@ -966,6 +989,32 @@ fn released_gxtb_boundary_fixtures_are_machine_readable_and_non_vacuous() {
     assert_eq!(uranium["molden"]["cartesian_contracted_aos"], 48);
     assert_eq!(uranium["std2"]["status"], "STOP internal MO norm error");
     assert_eq!(uranium["std2"]["failed_mo"], 2);
+}
+
+#[test]
+fn xstda_gxtb_c01_preserves_the_accepted_wavefunction_bitwise() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../validation/stda_gxtb_color/structures/C01.xyz");
+    let structure =
+        mctc::io::read_structure(&fixture, None, mctc::io::CoordinateUnit::Angstrom).unwrap();
+    let (calculator, ground) = gxtb_ground(&structure);
+    let coefficient = ground.wfn.coeff.clone();
+    let energies = ground.wfn.emo.clone();
+    let occupations = ground.wfn.focc.clone();
+    let density = ground.wfn.density.clone();
+    let spectrum = gxtb_xstda_spectrum_from_ground(&structure, &calculator, &ground, 3);
+
+    assert_eq!(spectrum.method, ExcitationMethod::XsTdaGxtb);
+    assert_eq!(spectrum.states.len(), 3);
+    assert!(spectrum.states.iter().all(|state| {
+        state.energy_ev.is_finite()
+            && state.energy_ev > 0.0
+            && state.oscillator_strength.unwrap().is_finite()
+    }));
+    assert_eq!(ground.wfn.coeff, coefficient);
+    assert_eq!(ground.wfn.emo, energies);
+    assert_eq!(ground.wfn.focc, occupations);
+    assert_eq!(ground.wfn.density, density);
 }
 
 #[test]

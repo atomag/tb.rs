@@ -87,7 +87,7 @@ pub fn compute_gxtb_spectrum(
     request: ExcitationRequest,
 ) -> Result<PropertyResult> {
     validate_gxtb_request(structure, request)?;
-    let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state)?;
+    let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state, request.method)?;
     let spectrum = tda::compute_spectrum(structure, &ground, request)?;
     Ok(PropertyResult::Excitations(spectrum))
 }
@@ -123,10 +123,9 @@ pub fn compute_gxtb_xstda_spectrum(
     request: ExcitationRequest,
 ) -> Result<PropertyResult> {
     validate_gxtb_xstda_request(structure, calculator, ground_state, request)?;
-    Err(Error::UnsupportedProperty(
-        "std2 -wB97MV XsTDA response is not enabled until its source integral and matrix boundaries are complete"
-            .to_string(),
-    ))
+    let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state, request.method)?;
+    let spectrum = xstda_gxtb::compute_spectrum(structure, &ground, request)?;
+    Ok(PropertyResult::Excitations(spectrum))
 }
 
 /// Compute STDA transition response from an already converged g-xTB single point.
@@ -137,7 +136,12 @@ pub fn compute_gxtb_transition_response(
     request: TransitionResponseRequest,
 ) -> Result<PropertyResult> {
     validate_gxtb_response_request(structure, &request)?;
-    let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state)?;
+    let ground = gxtb::ground_state_from_gxtb(
+        structure,
+        calculator,
+        ground_state,
+        ExcitationMethod::StdaGxtb,
+    )?;
     let response = tda::compute_transition_response(structure, &ground, request)?;
     Ok(PropertyResult::TransitionResponse(response))
 }
@@ -255,10 +259,12 @@ fn validate_strict_gxtb_response_request(
         ))
     })?;
     if occupation.iter().any(|&value| {
-        !value.is_finite() || (value.abs() > 1.0e-10 && (value - 2.0).abs() > 1.0e-10)
+        !value.is_finite()
+            || !(0.0..=2.0).contains(&value)
+            || !(value > xstda_gxtb::OCCUPIED_THRESHOLD || value < xstda_gxtb::VIRTUAL_THRESHOLD)
     }) {
         return Err(Error::UnsupportedProperty(format!(
-            "{label} currently requires integer restricted occupations (0 or 2)"
+            "{label} requires source-classifiable restricted occupations (>1.990 or <0.010)"
         )));
     }
 
