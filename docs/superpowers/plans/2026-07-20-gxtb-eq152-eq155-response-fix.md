@@ -42,11 +42,11 @@
 - Modify: `docs/gxtb-exchange-decision-log.md` only where the invalid response result is cited
 - Modify: `crates/stda/src/gxtb_kernel.rs` report-only diagnostics
 
-- [ ] Mark the old 3.618 eV paper-TDA result invalid because its oriented MFX block used the half-strength symmetric Eq. 153 construction and its OFX block omitted the restricted response factor.
-- [ ] Remove or rename tests and comments that present the old matrix as a correctness oracle.
-- [ ] Run the corrected three-case diagnostic benchmark and record the decomposed roots, first-bright errors, and timings.
-- [ ] If the three-case theory checks remain physical, run the frozen 20-case/8-spectrum gate without parameter changes.
-- [ ] Record whether corrected paper response beats 0.380 eV assigned-band MAE, approaches 0.221 eV, preserves color metrics, and stays within 2x current sTDA response time.
+- [x] Mark the old 3.618 eV paper-TDA result invalid because its oriented MFX block used the half-strength symmetric Eq. 153 construction and its OFX block omitted the restricted response factor.
+- [x] Remove or rename tests and comments that present the old matrix as a correctness oracle.
+- [x] Run the corrected three-case diagnostic benchmark and record the decomposed roots, first-bright errors, and timings.
+- [x] Stop the dense paper route after it fails the three-case accuracy and 2x runtime gates; rerun the frozen 20-case/8-spectrum production route as the no-regression guard.
+- [x] Record the corrected paper response (`1.707 eV` three-case MAE, `11.0x`-`18.2x` runtime) and the numerically unchanged production color metrics.
 
 ### Task 4: Verify, review, merge, and clean up
 

@@ -1848,3 +1848,19 @@ released cycle. It independently checks raw Fock, DIIS solve Fock, eigensolve
 density, and adjacent-cycle handoff, with maxima `1.165e-11`, `1.165e-11`, and
 `9.355e-11`; the handoff threshold is `1e-14`. O10 is therefore closed at
 `FINITE-SCF-PARITY`. O11.1 derivative ownership is the first open gate.
+
+## 2026-07-20 — paper TDA Eq. 152/Eq. 155 response corrected, gates rejected
+
+Rendered SI Eq. 152 replaces the invalid half-strength Eq. 153-oriented MFX A
+construction. Independent dense AO tests pin MFX A on `C_j C_b^T`, MFX B on
+its transpose, and their twice-Eq.153 symmetric reconstruction. The literal
+same-index quadratic product in Eq. 155 now pins OFX A/B; a nonsymmetric
+bilinear oracle rejects the transposed-factor alternative and the independent
+A+B sum matches both Eq. 159 and the Eq. 155 energy Hessian.
+
+No parameter changed. The corrected frozen C01/C03/H01 lowest-bright MAE is
+`1.707 eV`, versus `0.212 eV` for legacy sTDA/g-xTB, and optimized response
+cost is `11.0x` to `18.2x` legacy. The paper route therefore remains research
+only and parameter fitting remains unauthorized. The accepted production route
+was rerun unchanged: 20/20 listed bands and 8/8 spectra passed with numerical
+results identical to the checked-in baseline apart from elapsed-time fields.
