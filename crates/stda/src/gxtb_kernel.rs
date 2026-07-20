@@ -10,7 +10,7 @@ use ndarray::{Array2, Array3, Axis};
 
 use tb::calculator::SinglePointResult;
 use tb::error::{Error, Result};
-use tb::properties::{ExcitationMethod, ExcitationRequest, ExcitationSpectrum};
+use tb::properties::{ExcitationRequest, ExcitationSpectrum};
 use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::gxtb_exchange::{
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_reference_distances_from_tables,
@@ -518,12 +518,7 @@ pub(crate) fn paper_gxtb_tda_spectrum(
     request: ExcitationRequest,
 ) -> Result<ExcitationSpectrum> {
     let oracle = paper_gxtb_tda_matrix(structure, calculator, ground_state)?;
-    let imported = crate::gxtb::ground_state_from_gxtb(
-        structure,
-        calculator,
-        ground_state,
-        ExcitationMethod::GxtbTda,
-    )?;
+    let imported = crate::gxtb::ground_state_from_gxtb(structure, calculator, ground_state)?;
     let transition_pairs = oracle
         .transitions
         .iter()
@@ -1241,13 +1236,8 @@ mod tests {
             full_values[0] * 27.211_386_245_988,
         );
         let solve_started = std::time::Instant::now();
-        let imported = crate::gxtb::ground_state_from_gxtb(
-            &structure,
-            &calculator,
-            &single_point,
-            ExcitationMethod::GxtbTda,
-        )
-        .unwrap();
+        let imported =
+            crate::gxtb::ground_state_from_gxtb(&structure, &calculator, &single_point).unwrap();
         let pairs = paper_matrix
             .transitions
             .iter()
