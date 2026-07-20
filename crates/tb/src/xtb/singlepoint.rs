@@ -1621,7 +1621,7 @@ pub const SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD: Real = 1.0e-5;
 pub const SCF_ANNEAL_BOOTSTRAP_DENSITY_THRESHOLD: Real = 1.0e-3;
 
 /// Compact grammar advertised by the CLI for electronic-temperature annealing.
-pub const SCF_TEMPERATURE_ANNEAL_SPEC: &str = "auto, fallback, off, START_HA[:STAGES[:STAGE_ITERATIONS]], or fallback:START_HA[:STAGES[:STAGE_ITERATIONS]]";
+pub const SCF_TEMPERATURE_ANNEAL_SPEC: &str = "auto, fallback, off, START_HA[:STAGES[:STAGE_ITERATIONS]], T1_HA,T2_HA,...,TARGET_HA, or a fallback: prefix";
 
 /// Source of the final SCF electronic temperature.
 ///
@@ -1684,7 +1684,7 @@ pub enum ScfTemperatureAnnealMode {
 /// additional geometrically spaced intermediate temperatures before the target.
 /// The final stage always uses `AccuracySettings::max_iterations`; only
 /// non-final stages are limited by `stage_iterations`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScfTemperatureAnneal {
     /// First elevated electronic temperature in Hartree.
     pub start_temperature: Real,
@@ -1694,6 +1694,7 @@ pub struct ScfTemperatureAnneal {
     pub stage_iterations: usize,
     /// Whether to always anneal or only anneal after target-SCF failure.
     pub mode: ScfTemperatureAnnealMode,
+    explicit_schedule: Option<Vec<Real>>,
 }
 
 impl ScfTemperatureAnneal {
@@ -1704,6 +1705,7 @@ impl ScfTemperatureAnneal {
             stages: 1,
             stage_iterations: SCF_ANNEAL_DEFAULT_STAGE_ITERATIONS,
             mode: ScfTemperatureAnnealMode::Always,
+            explicit_schedule: None,
         }
     }
 
@@ -1752,6 +1754,58 @@ impl ScfTemperatureAnneal {
             stages,
             stage_iterations,
             mode,
+            explicit_schedule: None,
+        })
+    }
+
+    /// Construct an exact temperature sequence in Hartree.
+    pub fn explicit(temperatures: Vec<Real>, stage_iterations: usize) -> Result<Self> {
+        Self::explicit_with_mode(
+            temperatures,
+            stage_iterations,
+            ScfTemperatureAnnealMode::Always,
+        )
+    }
+
+    /// Construct an exact temperature sequence with an explicit execution policy.
+    pub fn explicit_with_mode(
+        temperatures: Vec<Real>,
+        stage_iterations: usize,
+        mode: ScfTemperatureAnnealMode,
+    ) -> Result<Self> {
+        if stage_iterations == 0 {
+            return Err(Error::InvalidInput(
+                "temperature anneal stage iterations must be at least 1".to_string(),
+            ));
+        }
+        if temperatures.len() < 2 {
+            return Err(Error::InvalidInput(
+                "explicit temperature schedule must contain a bootstrap and final stage"
+                    .to_string(),
+            ));
+        }
+        for &temperature in &temperatures {
+            if !temperature.is_finite() || temperature < 0.0 {
+                return Err(Error::InvalidInput(format!(
+                    "explicit temperature schedule entries must be finite and non-negative, got {temperature}"
+                )));
+            }
+        }
+        for pair in temperatures.windows(2) {
+            if pair[0] <= pair[1] {
+                return Err(Error::InvalidInput(format!(
+                    "explicit temperature schedule must be strictly decreasing, got {} then {}",
+                    pair[0], pair[1]
+                )));
+            }
+        }
+
+        Ok(Self {
+            start_temperature: temperatures[0],
+            stages: temperatures.len() - 1,
+            stage_iterations,
+            mode,
+            explicit_schedule: Some(temperatures),
         })
     }
 
@@ -1795,46 +1849,61 @@ impl ScfTemperatureAnneal {
             } else {
                 (ScfTemperatureAnnealMode::Always, spec)
             };
-            let fields: Vec<&str> = body.split(':').collect();
-            if fields.is_empty() || fields.len() > 3 || fields[0].trim().is_empty() {
-                return Err(Error::InvalidInput(format!(
-                    "invalid temperature anneal specification; use {SCF_TEMPERATURE_ANNEAL_SPEC}"
-                )));
+            if body.contains(',') {
+                let temperatures = body
+                    .split(',')
+                    .map(|field| {
+                        let field = field.trim();
+                        field.parse::<Real>().map_err(|err| {
+                            Error::InvalidInput(format!(
+                                "invalid explicit temperature anneal entry '{field}': {err}"
+                            ))
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Self::explicit_with_mode(temperatures, SCF_ANNEAL_DEFAULT_STAGE_ITERATIONS, mode)?
+            } else {
+                let fields: Vec<&str> = body.split(':').collect();
+                if fields.is_empty() || fields.len() > 3 || fields[0].trim().is_empty() {
+                    return Err(Error::InvalidInput(format!(
+                        "invalid temperature anneal specification; use {SCF_TEMPERATURE_ANNEAL_SPEC}"
+                    )));
+                }
+                let start_temperature = fields[0].trim().parse::<Real>().map_err(|err| {
+                    Error::InvalidInput(format!(
+                        "invalid temperature anneal start '{}': {err}",
+                        fields[0]
+                    ))
+                })?;
+                let stages = if fields.len() >= 2 && !fields[1].trim().is_empty() {
+                    fields[1].trim().parse::<usize>().map_err(|err| {
+                        Error::InvalidInput(format!(
+                            "invalid temperature anneal stages '{}': {err}",
+                            fields[1]
+                        ))
+                    })?
+                } else {
+                    1
+                };
+                let stage_iterations = if fields.len() >= 3 && !fields[2].trim().is_empty() {
+                    fields[2].trim().parse::<usize>().map_err(|err| {
+                        Error::InvalidInput(format!(
+                            "invalid temperature anneal stage iterations '{}': {err}",
+                            fields[2]
+                        ))
+                    })?
+                } else {
+                    SCF_ANNEAL_DEFAULT_STAGE_ITERATIONS
+                };
+                Self::new_with_mode(start_temperature, stages, stage_iterations, mode)?
             }
-            let start_temperature = fields[0].trim().parse::<Real>().map_err(|err| {
-                Error::InvalidInput(format!(
-                    "invalid temperature anneal start '{}': {err}",
-                    fields[0]
-                ))
-            })?;
-            let stages = if fields.len() >= 2 && !fields[1].trim().is_empty() {
-                fields[1].trim().parse::<usize>().map_err(|err| {
-                    Error::InvalidInput(format!(
-                        "invalid temperature anneal stages '{}': {err}",
-                        fields[1]
-                    ))
-                })?
-            } else {
-                1
-            };
-            let stage_iterations = if fields.len() >= 3 && !fields[2].trim().is_empty() {
-                fields[2].trim().parse::<usize>().map_err(|err| {
-                    Error::InvalidInput(format!(
-                        "invalid temperature anneal stage iterations '{}': {err}",
-                        fields[2]
-                    ))
-                })?
-            } else {
-                SCF_ANNEAL_DEFAULT_STAGE_ITERATIONS
-            };
-            Self::new_with_mode(start_temperature, stages, stage_iterations, mode)?
         };
 
         settings.validate_for_target(target_temperature)?;
         Ok(Some(settings))
     }
 
-    fn validate_for_target(self, target_temperature: Real) -> Result<()> {
+    fn validate_for_target(&self, target_temperature: Real) -> Result<()> {
         if !target_temperature.is_finite() || target_temperature < 0.0 {
             return Err(Error::InvalidInput(format!(
                 "final electronic temperature must be finite and non-negative, got {target_temperature}"
@@ -1846,12 +1915,26 @@ impl ScfTemperatureAnneal {
                 self.start_temperature
             )));
         }
+        if let Some(temperatures) = self.explicit_schedule.as_ref() {
+            let final_temperature = temperatures
+                .last()
+                .copied()
+                .expect("explicit schedules are validated as non-empty");
+            if final_temperature != target_temperature {
+                return Err(Error::InvalidInput(format!(
+                    "explicit temperature schedule ends at {final_temperature}, but the final electronic temperature is {target_temperature}"
+                )));
+            }
+        }
         Ok(())
     }
 
-    /// Geometric temperature schedule ending exactly at `target_temperature`.
-    pub fn schedule(self, target_temperature: Real) -> Result<Vec<Real>> {
+    /// Temperature schedule ending exactly at `target_temperature`.
+    pub fn schedule(&self, target_temperature: Real) -> Result<Vec<Real>> {
         self.validate_for_target(target_temperature)?;
+        if let Some(temperatures) = self.explicit_schedule.as_ref() {
+            return Ok(temperatures.clone());
+        }
         let target_floor = if target_temperature > 0.0 {
             target_temperature
         } else {
@@ -1969,7 +2052,7 @@ fn run_scf_with_temperature_annealing(
         .downcast_ref::<XtbCalculator>()
         .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
     let target_temperature = accuracy.electronic_temperature.resolve(xtb_calc)?;
-    let Some(anneal) = accuracy.temperature_anneal else {
+    let Some(anneal) = accuracy.temperature_anneal.as_ref() else {
         return run_scf(mol, calc, wfn, accuracy, runtime);
     };
 
@@ -11737,6 +11820,26 @@ mod tests {
     }
 
     #[test]
+    fn temperature_anneal_parser_accepts_explicit_schedule() {
+        let parsed = ScfTemperatureAnneal::from_spec("0.009500434689,0.000950043469,0", 0.0)
+            .unwrap()
+            .expect("explicit anneal schedule");
+
+        assert_eq!(
+            parsed.schedule(0.0).unwrap(),
+            vec![0.009500434689, 0.000950043469, 0.0]
+        );
+        assert_eq!(parsed.stage_iterations, SCF_ANNEAL_DEFAULT_STAGE_ITERATIONS);
+        assert_eq!(parsed.mode, ScfTemperatureAnnealMode::Always);
+
+        assert!(ScfTemperatureAnneal::from_spec(
+            "fallback:0.009500434689,0.000950043469,0",
+            0.0001,
+        )
+        .is_err());
+    }
+
+    #[test]
     fn temperature_anneal_auto_schedule_stages_then_returns_target() {
         let schedule = ScfTemperatureAnneal::auto()
             .schedule(DEFAULT_ELECTRONIC_TEMPERATURE_AU)
@@ -11744,6 +11847,31 @@ mod tests {
         assert_eq!(schedule.len(), 2);
         assert!((schedule[0] - SCF_ANNEAL_DEFAULT_START_TEMPERATURE_AU).abs() < 1.0e-15);
         assert!((schedule[1] - DEFAULT_ELECTRONIC_TEMPERATURE_AU).abs() < 1.0e-15);
+    }
+
+    #[test]
+    fn explicit_temperature_schedule_preserves_requested_stages() {
+        let requested = vec![0.009500434689, 0.000950043469, 0.0];
+        let anneal = ScfTemperatureAnneal::explicit(requested.clone(), 80).unwrap();
+
+        assert_eq!(anneal.schedule(0.0).unwrap(), requested);
+        assert_eq!(anneal.start_temperature, 0.009500434689);
+        assert_eq!(anneal.stages, 2);
+        assert_eq!(anneal.stage_iterations, 80);
+        assert_eq!(anneal.mode, ScfTemperatureAnnealMode::Always);
+    }
+
+    #[test]
+    fn explicit_temperature_schedule_rejects_invalid_sequences() {
+        assert!(ScfTemperatureAnneal::explicit(vec![0.0095], 80).is_err());
+        assert!(ScfTemperatureAnneal::explicit(vec![0.0095, -0.001, 0.0], 80).is_err());
+        assert!(ScfTemperatureAnneal::explicit(vec![0.0095, 0.0, 0.0], 80).is_err());
+        assert!(ScfTemperatureAnneal::explicit(vec![0.0095, 0.001, 0.002], 80).is_err());
+        assert!(ScfTemperatureAnneal::explicit(vec![0.0095, 0.001, 0.001], 80).is_err());
+        assert!(ScfTemperatureAnneal::explicit(vec![0.0095, 0.001, 0.0], 0).is_err());
+
+        let anneal = ScfTemperatureAnneal::explicit(vec![0.0095, 0.001, 0.0], 80).unwrap();
+        assert!(anneal.schedule(0.0005).is_err());
     }
 
     #[test]
