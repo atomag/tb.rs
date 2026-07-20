@@ -58,5 +58,5 @@
 - [x] Run relevant `tb` exchange tests.
 - [x] Run strict and `--no-deps` clippy audits. `-D warnings` remains blocked by pre-existing generated-data, LAPACK, and stda warnings; default clippy reports no new diagnostic in the changed Eq. 152/Eq. 155 code.
 - [x] Inspect the complete diff for duplicate response formulas, stale benchmark claims, parameter changes, or production wiring.
-- [ ] Commit the verified result, merge it into `main`, and remove the feature worktree and branch.
+- [x] Commit the verified result, merge it into `main`, and remove the feature worktree and branch.
 - [x] Confirm no UI files changed; all anti-slop UI rules are therefore not applicable to this numerical kernel change.
