@@ -4,7 +4,7 @@
 
 **Goal:** Correct the source-derived paper g-xTB TDA exchange response, invalidate the superseded benchmark, and rerun the frozen theory, accuracy, and runtime gates without changing parameters.
 
-**Architecture:** Keep the converged released g-xTB wavefunction and the existing research-only paper-response boundary. Derive MFX TDA `A` from unsymmetrized SI Eq. 152, derive OFX oriented `A` and `B` from the quadratic SI Eq. 155 energy while retaining Eq. 159 only for symmetric physical densities, and validate `A+B` against the Eq. 155 energy Hessian. Production remains unchanged unless the corrected research route passes the existing accuracy and 2x runtime gates.
+**Architecture:** Keep the converged released g-xTB wavefunction and the existing research-only paper-response boundary. Derive MFX TDA `A` from unsymmetrized SI Eq. 152, derive OFX oriented `A` and `B` from the literal quadratic SI Eq. 155 energy, and validate `A+B` against the Eq. 155 energy Hessian and Eq. 159 on a symmetric physical direction. Production remains unchanged unless the corrected research route passes the existing accuracy and 2x runtime gates.
 
 **Tech Stack:** Rust, ndarray, the existing pure-Rust symmetric eigensolver, checked-in g-xTB paper/SI, frozen `validation/stda_gxtb_color` data.
 
@@ -28,12 +28,12 @@
 - Modify: `crates/tb/src/xtb/gxtb_exchange/mod.rs`
 - Modify: `crates/stda/src/gxtb_kernel.rs`
 
-- [ ] Add a failing test showing that applying symmetric Eq. 159 to an oriented density does not match the Eq. 155 exchange-oriented bilinear form.
-- [ ] Factor the shared Eq. 159 assembly so symmetric and exchange-oriented dual-density index orderings reuse the same rotational terms.
-- [ ] Add a narrowly named source-derived oriented OFX Fock helper.
-- [ ] Build OFX `A` from the occupied-to-virtual oriented density and `B` from its transpose, including the restricted closed-shell response factor.
-- [ ] Prove `A+B` equals the mixed second derivative of Eq. 155 for symmetric orbital-rotation directions and the restricted Eq. 159 response.
-- [ ] Run focused `tb` and `stda` tests and commit the OFX derivation.
+- [x] Add a non-symmetric Eq. 155 bilinear oracle that distinguishes the literal same-index product from the rejected transposed product.
+- [x] Verify that the existing Eq. 159 assembly is already the algebraic derivative of the literal Eq. 155 product before imposing density symmetry; do not introduce a duplicate formula.
+- [x] Add a narrowly named source-derived oriented OFX Fock helper over the shared assembly.
+- [x] Build OFX `A` from the occupied-to-virtual oriented density and `B` from its transpose, including the restricted closed-shell response factor.
+- [x] Prove `A+B` equals the mixed second derivative of Eq. 155 for symmetric orbital-rotation directions and the restricted Eq. 159 response.
+- [x] Run focused `tb` and `stda` tests.
 
 ### Task 3: Replace superseded evidence
 
@@ -42,7 +42,7 @@
 - Modify: `docs/gxtb-exchange-decision-log.md` only where the invalid response result is cited
 - Modify: `crates/stda/src/gxtb_kernel.rs` report-only diagnostics
 
-- [ ] Mark the old 3.618 eV paper-TDA result invalid because it used Eq. 153/159 outside their symmetric-density domain and omitted the restricted response factor.
+- [ ] Mark the old 3.618 eV paper-TDA result invalid because its oriented MFX block used the half-strength symmetric Eq. 153 construction and its OFX block omitted the restricted response factor.
 - [ ] Remove or rename tests and comments that present the old matrix as a correctness oracle.
 - [ ] Run the corrected three-case diagnostic benchmark and record the decomposed roots, first-bright errors, and timings.
 - [ ] If the three-case theory checks remain physical, run the frozen 20-case/8-spectrum gate without parameter changes.

@@ -2,7 +2,7 @@
 //!
 //! Production wiring is gated on complete response-owner coverage. This module
 //! starts with the shell-resolved symmetrized Mulliken MO-pair descriptor used
-//! by the paper MFX response (g-xTB SI Eq. 153).
+//! by the unsymmetrized paper MFX response (g-xTB SI Eqs. 148b, 149, and 152).
 
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -15,7 +15,7 @@ use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::gxtb_exchange::{
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_reference_distances_from_tables,
     gxtb_ofx_lambda_from_onecenter_table, mfx_fock_matrix_compact, ofx_dual_density,
-    ofx_fock_from_dual_density, GxtbMfxKernelParameters,
+    ofx_fock_from_dual_density, ofx_fock_from_oriented_dual_density_eq155, GxtbMfxKernelParameters,
 };
 use tb::xtb::singlepoint::{
     xtb_gxtb_fixed_density_before_exchange_focks_from_densities,
@@ -48,6 +48,7 @@ pub(crate) struct ReleasedGxtbResponseDiagnostic {
 #[derive(Debug, Clone)]
 pub(crate) struct PaperExchangeTdaBlocks {
     pub(crate) a: Array2<Real>,
+    pub(crate) b: Array2<Real>,
     pub(crate) apb: Array2<Real>,
 }
 
@@ -292,8 +293,9 @@ fn mo_matrix_element(
 /// Sources: rendered g-xTB SI pages 74-77 (Eqs. 145-153) and 79-82
 /// (Eqs. 155-159), together with the checked-in recovered MFX/one-center
 /// tables. This is not the released KFOCK owner and must not be substituted for
-/// it in normal runtime. `a` uses the paper exchange permutation; `apb` is the
-/// physical symmetric-density response used to compare paper and binary owners.
+/// it in normal runtime. `a` and `b` use the two independently oriented paper
+/// exchange permutations. `apb` is the restricted physical symmetric-density
+/// response and must equal `a + b`.
 pub(crate) fn paper_exchange_tda_blocks(
     structure: &Structure,
     calculator: &XtbCalculator,
@@ -369,19 +371,40 @@ pub(crate) fn paper_exchange_tda_blocks(
         &basis.ao2sh,
         basis.nsh,
     )?;
-    let mfx_full = mfx_exchange_block(&occupied_pairs, &virtual_pairs, &shell_gamma)?;
+    let transition_pairs = shell_pair_descriptors(
+        &occupied_coefficients,
+        &virtual_coefficients,
+        &overlap,
+        &basis.ao2sh,
+        basis.nsh,
+    )?;
+    let mfx_a = mfx_exchange_block(&occupied_pairs, &virtual_pairs, &shell_gamma)?;
+    let mfx_b = mfx_exchange_b_block(&transition_pairs, &shell_gamma)?;
     let lambda = gxtb_ofx_lambda_from_onecenter_table(structure, basis, 0.15)?;
     let ntransitions = transitions.len();
     let mut a = Array2::zeros((ntransitions, ntransitions));
+    let mut b = Array2::zeros((ntransitions, ntransitions));
     let mut apb = Array2::zeros((ntransitions, ntransitions));
     for (column, right) in transitions.iter().enumerate() {
         let oriented = Array2::from_shape_fn((basis.nao, basis.nao), |(mu, nu)| {
             coefficients[[mu, right.occupied]] * coefficients[[nu, right.virtual_orbital]]
         });
+        let transposed = oriented.t().to_owned();
         let symmetric = &oriented + &oriented.t();
         let oriented_dual = ofx_dual_density(overlap.view(), oriented.view())?;
-        let oriented_ofx =
-            ofx_fock_from_dual_density(basis, overlap.view(), oriented_dual.view(), lambda.view())?;
+        let transposed_dual = ofx_dual_density(overlap.view(), transposed.view())?;
+        let oriented_ofx = ofx_fock_from_oriented_dual_density_eq155(
+            basis,
+            overlap.view(),
+            oriented_dual.view(),
+            lambda.view(),
+        )?;
+        let transposed_ofx = ofx_fock_from_oriented_dual_density_eq155(
+            basis,
+            overlap.view(),
+            transposed_dual.view(),
+            lambda.view(),
+        )?;
         let symmetric_mfx =
             mfx_fock_matrix_compact(overlap.view(), symmetric.view(), gamma_ao.view())?;
         let symmetric_dual = ofx_dual_density(overlap.view(), symmetric.view())?;
@@ -411,32 +434,44 @@ pub(crate) fn paper_exchange_tda_blocks(
                 .expect("transition virtual orbital was collected");
             let mfx_row = left_occ * virtuals.len() + left_virt;
             let mfx_column = right_occ * virtuals.len() + right_virt;
-            a[[row, column]] = mfx_full[[mfx_row, mfx_column]]
-                + mo_matrix_element(
+            a[[row, column]] = mfx_a[[mfx_row, mfx_column]]
+                + 2.0
+                    * mo_matrix_element(
+                        coefficients,
+                        &oriented_ofx,
+                        left.occupied,
+                        left.virtual_orbital,
+                    );
+            b[[row, column]] = mfx_b[[mfx_row, mfx_column]]
+                + 2.0
+                    * mo_matrix_element(
+                        coefficients,
+                        &transposed_ofx,
+                        left.occupied,
+                        left.virtual_orbital,
+                    );
+            // The converged restricted density is spin-summed. Its physical
+            // orbital-rotation direction is twice the single-spin symmetric
+            // direction, so the restricted A+B response is twice the raw
+            // Eq. 153/159 F[D+D^T] projection.
+            apb[[row, column]] = 2.0
+                * mo_matrix_element(
                     coefficients,
-                    &oriented_ofx,
+                    &symmetric_exchange,
                     left.occupied,
                     left.virtual_orbital,
                 );
-            // Restricted exchange uses half of the total density. The factor
-            // two converting the physical symmetric response to A+B cancels
-            // that half, leaving the raw paper F[D+D^T] projection here.
-            apb[[row, column]] = mo_matrix_element(
-                coefficients,
-                &symmetric_exchange,
-                left.occupied,
-                left.virtual_orbital,
-            );
         }
     }
-    Ok(PaperExchangeTdaBlocks { a, apb })
+    Ok(PaperExchangeTdaBlocks { a, b, apb })
 }
 
 /// Assemble the finite-molecule paper-theory g-xTB TDA correctness oracle.
 ///
 /// The direct block is the exact central response of every non-exchange owner
 /// in the accepted fixed-density g-xTB Fock. Exchange is the separately named
-/// SI Eq. 153/159 MFX+OFX `A` block. The released binary KFOCK owner is not
+/// SI Eq. 152/155 MFX+OFX `A` block. The symmetric Eqs. 153/159 are used only
+/// to validate `A+B`. The released binary KFOCK owner is not
 /// substituted or residual-corrected here because its physical `A+B` boundary
 /// does not determine a reciprocal TDA `A` permutation.
 pub(crate) fn paper_gxtb_tda_matrix(
@@ -545,11 +580,11 @@ pub(crate) fn paper_gxtb_tda_spectrum(
 ///
 /// `q[p,q,s] = sum(mu in s) { C(mu,p) (S Cq)(mu) + C(mu,q) (S Cp)(mu) }`.
 ///
-/// Source: rendered `papers/gxtb-supporting-information.pdf`, PDF page 77,
-/// Eq. 153. Projecting its four symmetric AO Fock terms onto MO pairs groups
-/// the two left/right overlap populations into this shell descriptor. The
-/// independent dense Eq. 153 projection test below pins that reduction before
-/// it is used by the response operator.
+/// Source: rendered `papers/gxtb-supporting-information.pdf`, PDF pages 74-76,
+/// Eqs. 148b, 149, and 152. Projecting the four Mulliken terms onto MO pairs
+/// groups the two left/right overlap populations into this shell descriptor.
+/// Independent dense Eq. 152 A/B projection tests below pin that reduction
+/// before it is used by the response operator.
 pub(crate) fn shell_pair_descriptors(
     left: &Array2<Real>,
     right: &Array2<Real>,
@@ -707,10 +742,9 @@ pub(crate) fn mfx_exchange_b_block(
         )));
     }
 
-    let transition_flat =
-        Array2::from_shape_fn((nocc * nvirt, nsh), |(pair, shell)| {
-            transition_pairs[[pair / nvirt, pair % nvirt, shell]]
-        });
+    let transition_flat = Array2::from_shape_fn((nocc * nvirt, nsh), |(pair, shell)| {
+        transition_pairs[[pair / nvirt, pair % nvirt, shell]]
+    });
     let contracted = transition_flat.dot(shell_gamma).dot(&transition_flat.t());
     let ntransitions = nocc * nvirt;
     let mut block = Array2::zeros((ntransitions, ntransitions));
@@ -720,8 +754,7 @@ pub(crate) fn mfx_exchange_b_block(
             for j in 0..nocc {
                 for b in 0..nvirt {
                     let column = j * nvirt + b;
-                    block[[row, column]] =
-                        -0.25 * contracted[[i * nvirt + b, j * nvirt + a]];
+                    block[[row, column]] = -0.25 * contracted[[i * nvirt + b, j * nvirt + a]];
                 }
             }
         }
@@ -994,16 +1027,14 @@ mod tests {
                         );
 
                         let symmetric_density = &density + &density.t();
-                        let symmetric_fock = explicit_eq153_symmetric_fock(
-                            &symmetric_density,
-                            &overlap,
-                            &gamma_ao,
-                        );
-                        let restricted_apb =
-                            2.0 * occupied.column(i).dot(&symmetric_fock.dot(&virtuals.column(a)));
+                        let symmetric_fock =
+                            explicit_eq153_symmetric_fock(&symmetric_density, &overlap, &gamma_ao);
+                        let restricted_apb = 2.0
+                            * occupied
+                                .column(i)
+                                .dot(&symmetric_fock.dot(&virtuals.column(a)));
                         assert!(
-                            (factorized_a[[row, col]] + factorized_b[[row, col]]
-                                - restricted_apb)
+                            (factorized_a[[row, col]] + factorized_b[[row, col]] - restricted_apb)
                                 .abs()
                                 <= TOL,
                             "restricted Eq. 153 A+B mismatch at ({i},{a}; {j},{b})",
@@ -1190,6 +1221,10 @@ mod tests {
         let exchange_apb_asymmetry = max_asymmetry_with_index(&oracle.released_exchange_apb);
         let paper_a_asymmetry = max_asymmetry_with_index(&paper.a);
         let paper_apb_asymmetry = max_asymmetry_with_index(&paper.apb);
+        let paper_reconstruction_error = (&paper.a + &paper.b - &paper.apb)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, f64::max);
         let released_paper_apb_difference = oracle
             .released_exchange_apb
             .iter()
@@ -1233,6 +1268,10 @@ mod tests {
             paper_apb_asymmetry.0 <= 2.0e-12,
             "paper MFX+OFX A+B block is asymmetric by {:.3e}",
             paper_apb_asymmetry.0,
+        );
+        assert!(
+            paper_reconstruction_error <= 2.0e-12,
+            "paper MFX+OFX oriented A/B blocks do not reconstruct the restricted symmetric response: {paper_reconstruction_error:.3e}",
         );
         assert!(
             released_paper_apb_difference > 1.0e-6,
