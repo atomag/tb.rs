@@ -3,15 +3,25 @@
 use std::f64::consts::PI;
 
 use mctc::env::Real;
+use mctc::io::Structure;
+use ndarray::Array2;
 use tb::basis::r#type::Cgto;
+use tb::error::{Error, Result};
+use tb::integral::overlap::MLAO;
 
-use super::cartesian::std2_cartesian_exponents;
+use super::basis::StdaBasis;
+use super::cartesian::{std2_cartesian_exponents, CartesianAoBasis};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum CoulombOperator {
     Full,
-    LongRange { omega: Real },
-    ShortRange { omega: Real },
+    LongRange {
+        omega: Real,
+    },
+    #[cfg(test)]
+    ShortRange {
+        omega: Real,
+    },
 }
 
 fn boys_function(order: usize, argument: Real) -> Real {
@@ -275,6 +285,7 @@ pub(crate) fn primitive_density_eri(
                 theta,
             )
         }
+        #[cfg(test)]
         CoulombOperator::ShortRange { omega } => {
             let full = primitive_density_eri(
                 a,
@@ -347,6 +358,112 @@ pub(crate) fn contracted_density_eri(
         }
     }
     value
+}
+
+/// Build std2's two AO density-density matrices used by `Xstda_mat_RSH2`.
+///
+/// Source: `ref/stda/xstd.f90` calls `two_elec_int` and
+/// `two_elec_int_RSH` at lines 1531-1532 and 1623-1625. Both arrays contain
+/// `(mu mu|nu nu)` in the source Cartesian order and are assigned to REAL*4.
+/// Each reciprocal AO pair is evaluated once and mirrored; no nonzero
+/// integral screening or fitted correction is applied.
+pub(crate) fn density_kernels(
+    basis: &StdaBasis,
+    cart_basis: &CartesianAoBasis,
+    structure: &Structure,
+    omega: Real,
+) -> Result<(Array2<f32>, Array2<f32>)> {
+    if !omega.is_finite() || omega <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "XsTDA long-range density kernel requires positive finite omega, got {omega}"
+        )));
+    }
+    if structure.natoms != structure.positions.len()
+        || basis
+            .shells()
+            .iter()
+            .any(|shell| shell.atom >= structure.natoms)
+        || cart_basis.shell_offsets.len() != basis.shells().len()
+    {
+        return Err(Error::InvalidInput(
+            "XsTDA density-kernel basis and structure dimensions are inconsistent".to_string(),
+        ));
+    }
+
+    let mut ao_shell_local = Vec::with_capacity(cart_basis.nao);
+    for (shell_index, shell) in basis.shells().iter().enumerate() {
+        let expected_offset = ao_shell_local.len();
+        if cart_basis.shell_offsets[shell_index] != expected_offset || shell.angular > 3 {
+            return Err(Error::InvalidInput(
+                "XsTDA Cartesian AO shell offsets or angular momenta are invalid".to_string(),
+            ));
+        }
+        ao_shell_local.extend((0..MLAO[shell.angular]).map(|local| (shell_index, local)));
+    }
+    if ao_shell_local.len() != cart_basis.nao {
+        return Err(Error::InvalidInput(format!(
+            "XsTDA Cartesian AO map has {} entries, expected {}",
+            ao_shell_local.len(),
+            cart_basis.nao,
+        )));
+    }
+
+    let full = density_kernel_matrix(
+        basis,
+        cart_basis,
+        structure,
+        &ao_shell_local,
+        CoulombOperator::Full,
+    )?;
+    let long_range = density_kernel_matrix(
+        basis,
+        cart_basis,
+        structure,
+        &ao_shell_local,
+        CoulombOperator::LongRange { omega },
+    )?;
+    Ok((full, long_range))
+}
+
+fn density_kernel_matrix(
+    basis: &StdaBasis,
+    cart_basis: &CartesianAoBasis,
+    structure: &Structure,
+    ao_shell_local: &[(usize, usize)],
+    operator: CoulombOperator,
+) -> Result<Array2<f32>> {
+    let mut kernel = Array2::zeros((cart_basis.nao, cart_basis.nao));
+    for left_ao in 0..cart_basis.nao {
+        let (left_shell_index, left_local) = ao_shell_local[left_ao];
+        let left_shell = &basis.shells()[left_shell_index];
+        let left_position = &structure.positions[left_shell.atom];
+        let left_center = [left_position[0], left_position[1], left_position[2]];
+        let left_angular = std2_cartesian_exponents(left_shell.angular, left_local);
+        for right_ao in left_ao..cart_basis.nao {
+            let (right_shell_index, right_local) = ao_shell_local[right_ao];
+            let right_shell = &basis.shells()[right_shell_index];
+            let right_position = &structure.positions[right_shell.atom];
+            let right_center = [right_position[0], right_position[1], right_position[2]];
+            let right_angular = std2_cartesian_exponents(right_shell.angular, right_local);
+            let value = contracted_density_eri(
+                &left_shell.cgto,
+                left_angular,
+                left_center,
+                &right_shell.cgto,
+                right_angular,
+                right_center,
+                operator,
+            ) as f32;
+            if !value.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "XsTDA density kernel produced a non-finite value at ({left_ao},{right_ao})"
+                )));
+            }
+            kernel[[left_ao, right_ao]] = value;
+            kernel[[right_ao, left_ao]] = value;
+        }
+    }
+    Ok(kernel)
 }
 
 #[cfg(test)]

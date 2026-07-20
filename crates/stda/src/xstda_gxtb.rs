@@ -4,16 +4,20 @@ use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 use tb::error::{Error, Result};
-use tb::properties::{ExcitationMethod, ExcitationRequest};
+use tb::properties::{ExcitationMethod, ExcitationRequest, ExcitationSpectrum};
 
+use super::cartesian::source_cartesian_context;
+use super::ground::{StdaGroundState, StdaSpinState};
 use super::tda::{
-    atom_pair_charges, pair_contract_cached, response_gamma, AtomPairCharges, PairTransformCache,
+    atom_pair_charges, closed_spectrum_from_solved_tda_f32, pair_contract_cached, response_gamma,
+    AtomPairCharges, PairTransformCache,
 };
+use super::xstda_integrals::density_kernels;
 
 const SPECTRAL_RANGE_EV: Real = 7.0;
 const STD2_EV_PER_HARTREE: Real = 27.211_385_050;
-const OCCUPIED_THRESHOLD: Real = 1.990;
-const VIRTUAL_THRESHOLD: Real = 0.010;
+pub(crate) const OCCUPIED_THRESHOLD: Real = 1.990;
+pub(crate) const VIRTUAL_THRESHOLD: Real = 0.010;
 const SINGLET_K_SCALE: f32 = 2.0;
 const PT_GATE_HA: Real = 1.0e-4;
 const PT_DENOMINATOR_EPS_HA: Real = 1.0e-10;
@@ -443,6 +447,79 @@ pub(crate) fn assemble_rsh2_matrix(
         }
     }
     Ok(matrix)
+}
+
+/// Run the checked-in std2 `-wB97MV` XsTDA response on an accepted g-xTB state.
+///
+/// The accepted ground-state orbitals, occupations, and spherical electric
+/// dipoles remain owned by `ground`. This function creates one source
+/// Cartesian/Lowdin context, translates the std2 selection and RSH2 matrix,
+/// performs the source-precision value-range solve, and only then delegates
+/// state/dipole reporting. No legacy or native g-xTB TDA fallback is present.
+pub(crate) fn compute_spectrum(
+    structure: &Structure,
+    ground: &StdaGroundState,
+    request: ExcitationRequest,
+) -> Result<ExcitationSpectrum> {
+    if request.method != ExcitationMethod::XsTdaGxtb || ground.method != request.method {
+        return Err(Error::InvalidInput(format!(
+            "XsTDA/g-xTB method ownership mismatch: request={:?}, ground={:?}",
+            request.method, ground.method,
+        )));
+    }
+    let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
+        return Err(Error::UnsupportedProperty(
+            "XsTDA/g-xTB currently requires a restricted closed-shell state".to_string(),
+        ));
+    };
+
+    let cartesian = source_cartesian_context(&ground.basis, structure)?;
+    let clow = cartesian.lowdin_coefficients(&ground.basis, &orbitals.coeff)?;
+    let selection = select_configurations(
+        structure,
+        &cartesian.basis().ao_atom,
+        &clow,
+        &orbitals.energies_ha,
+        &orbitals.occ,
+        request,
+    )?;
+    let (u_full, u_lr) = density_kernels(
+        &ground.basis,
+        cartesian.basis(),
+        structure,
+        STD2_WB97MV.omega,
+    )?;
+    let matrix = assemble_rsh2_matrix(
+        &clow,
+        &orbitals.energies_ha,
+        &selection.configurations,
+        &u_full,
+        &u_lr,
+    )?;
+    let upper_ha = (SPECTRAL_RANGE_EV / STD2_EV_PER_HARTREE) as f32;
+    let (values, vectors) = algebra::lapack::symmetric_eigenpairs_upper_f32_in_value_range(
+        &matrix, 0.0, upper_ha, 1.0e-6,
+    )
+    .map_err(|err| Error::Linalg(format!("XsTDA/g-xTB diagonalization failed: {err}")))?;
+    let transition_pairs = selection
+        .configurations
+        .iter()
+        .map(|configuration| {
+            (
+                configuration.occ,
+                configuration.virt,
+                configuration.diagonal_ha,
+            )
+        })
+        .collect::<Vec<_>>();
+    closed_spectrum_from_solved_tda_f32(
+        ground,
+        request,
+        &transition_pairs,
+        &values,
+        &vectors,
+        "XsTDA/g-xTB",
+    )
 }
 
 #[cfg(test)]

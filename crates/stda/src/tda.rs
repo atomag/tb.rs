@@ -11,10 +11,9 @@ use tb::properties::{
 };
 
 use super::basis::StdaBasis;
-use super::cartesian::{
-    cartesian_ao_basis, cartesian_coefficients_from_spherical, source_cartesian_context,
-    SourceCartesianContext as TdaChargeContext,
-};
+#[cfg(test)]
+use super::cartesian::{cartesian_ao_basis, cartesian_coefficients_from_spherical};
+use super::cartesian::{source_cartesian_context, SourceCartesianContext as TdaChargeContext};
 use super::ground::{StdaGroundState, StdaOrbitals, StdaSpinState};
 use super::parameters::{hardness, EV_PER_HARTREE};
 
@@ -6124,8 +6123,13 @@ mod tests {
         let calculator = tb::xtb::calculator::XtbCalculator::gxtb(&structure).unwrap();
         let single_point =
             tb::calculator::Calculator::single_point(&calculator, &structure, None).unwrap();
-        let ground =
-            crate::gxtb::ground_state_from_gxtb(&structure, &calculator, &single_point).unwrap();
+        let ground = crate::gxtb::ground_state_from_gxtb(
+            &structure,
+            &calculator,
+            &single_point,
+            ExcitationMethod::StdaGxtb,
+        )
+        .unwrap();
         let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
             panic!("water g-xTB boundary must be restricted");
         };
@@ -6170,8 +6174,13 @@ mod tests {
         let calculator = tb::xtb::calculator::XtbCalculator::gxtb(&structure).unwrap();
         let single_point =
             tb::calculator::Calculator::single_point(&calculator, &structure, None).unwrap();
-        let ground =
-            crate::gxtb::ground_state_from_gxtb(&structure, &calculator, &single_point).unwrap();
+        let ground = crate::gxtb::ground_state_from_gxtb(
+            &structure,
+            &calculator,
+            &single_point,
+            ExcitationMethod::StdaGxtb,
+        )
+        .unwrap();
         let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
             panic!("UO2Cl2 released boundary is restricted");
         };

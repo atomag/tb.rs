@@ -26,7 +26,16 @@ pub(crate) fn ground_state_from_gxtb(
     structure: &Structure,
     calculator: &XtbCalculator,
     result: &SinglePointResult,
+    method: ExcitationMethod,
 ) -> Result<StdaGroundState> {
+    if !matches!(
+        method,
+        ExcitationMethod::StdaGxtb | ExcitationMethod::XsTdaGxtb | ExcitationMethod::GxtbTda
+    ) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB response import cannot own method {method:?}"
+        )));
+    }
     if calculator.method != "g-xTB" || !calculator.h0.is_gxtb() {
         return Err(Error::UnsupportedProperty(format!(
             "STDA-g-xTB requires an exact g-xTB calculator boundary, got {}",
@@ -50,7 +59,7 @@ pub(crate) fn ground_state_from_gxtb(
     convert_to_electric_dipole(&mut dipole, &overlap, &basis, structure);
 
     Ok(StdaGroundState {
-        method: ExcitationMethod::StdaGxtb,
+        method,
         basis,
         orbitals,
         dipole,
@@ -207,6 +216,7 @@ mod tests {
     use mctc::io::{Element, Structure};
     use ndarray::{Array1, Array2};
     use tb::calculator::SinglePointResult;
+    use tb::properties::ExcitationMethod;
     use tb::results::Results;
     use tb::wavefunction::Wavefunction;
     use tb::xtb::calculator::XtbCalculator;
@@ -251,7 +261,9 @@ mod tests {
         wfn.focc[1][0] = 1.0;
         let result = result_with_wavefunction(wfn, true);
 
-        let imported = ground_state_from_gxtb(&structure, &calculator, &result).unwrap();
+        let imported =
+            ground_state_from_gxtb(&structure, &calculator, &result, ExcitationMethod::StdaGxtb)
+                .unwrap();
         let StdaSpinState::Closed(orbitals) = imported.orbitals else {
             panic!("expected a closed-shell import");
         };
@@ -277,7 +289,9 @@ mod tests {
         wfn.focc[0][0] = 1.0;
         let result = result_with_wavefunction(wfn, true);
 
-        let imported = ground_state_from_gxtb(&structure, &calculator, &result).unwrap();
+        let imported =
+            ground_state_from_gxtb(&structure, &calculator, &result, ExcitationMethod::StdaGxtb)
+                .unwrap();
         let StdaSpinState::Open { alpha, beta, nuhf } = imported.orbitals else {
             panic!("expected an unrestricted import");
         };
@@ -297,7 +311,9 @@ mod tests {
         let wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
         let result = result_with_wavefunction(wfn, false);
 
-        let error = ground_state_from_gxtb(&structure, &calculator, &result).unwrap_err();
+        let error =
+            ground_state_from_gxtb(&structure, &calculator, &result, ExcitationMethod::StdaGxtb)
+                .unwrap_err();
         assert!(error.to_string().contains("converged"));
     }
 
@@ -308,7 +324,9 @@ mod tests {
         let wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
         let result = result_with_wavefunction(wfn, true);
 
-        let error = ground_state_from_gxtb(&structure, &calculator, &result).unwrap_err();
+        let error =
+            ground_state_from_gxtb(&structure, &calculator, &result, ExcitationMethod::StdaGxtb)
+                .unwrap_err();
         assert!(error.to_string().contains("exact g-xTB"));
     }
 
@@ -320,7 +338,9 @@ mod tests {
         wfn.nspin = 1;
         wfn.nuhf = 1.0;
         let result = result_with_wavefunction(wfn, true);
-        let error = ground_state_from_gxtb(&structure, &calculator, &result).unwrap_err();
+        let error =
+            ground_state_from_gxtb(&structure, &calculator, &result, ExcitationMethod::StdaGxtb)
+                .unwrap_err();
         assert!(error.to_string().contains("two-channel unrestricted"));
 
         structure.num_unpaired = 0;
@@ -329,7 +349,9 @@ mod tests {
         let mut wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
         wfn.coeff[0] = Array2::zeros((nao - 1, nao));
         let result = result_with_wavefunction(wfn, true);
-        let error = ground_state_from_gxtb(&structure, &calculator, &result).unwrap_err();
+        let error =
+            ground_state_from_gxtb(&structure, &calculator, &result, ExcitationMethod::StdaGxtb)
+                .unwrap_err();
         assert!(error.to_string().contains("orbital dimensions"));
     }
 
@@ -341,7 +363,9 @@ mod tests {
         wfn.emo[0][0] = f64::NAN;
         let result = result_with_wavefunction(wfn, true);
 
-        let error = ground_state_from_gxtb(&structure, &calculator, &result).unwrap_err();
+        let error =
+            ground_state_from_gxtb(&structure, &calculator, &result, ExcitationMethod::StdaGxtb)
+                .unwrap_err();
         assert!(error.to_string().contains("non-finite"));
     }
 }

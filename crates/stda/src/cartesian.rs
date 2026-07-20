@@ -31,6 +31,7 @@ impl SourceCartesianContext {
         &self.cart_basis
     }
 
+    #[cfg(test)]
     pub(crate) fn sqrt_overlap(&self) -> &Array2<Real> {
         &self.lowdin
     }
