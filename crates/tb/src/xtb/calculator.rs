@@ -1535,6 +1535,15 @@ mod tests {
     /// Parity test: TiO2 rutile PBC from the tracked periodic parity report.
     /// Reference: reports/tblite_parity_tio2_kmno4.md
     /// Fortran tblite energy: -19.562108779660 Hartree
+    ///
+    /// The pinned value deliberately deviates from that Fortran output.
+    /// Upstream tblite's `wignerseitz::get_pairs` stores positions into the
+    /// compacted distance list while its consumers index the full translation
+    /// array, shifting every diagonal (iat == jat) Wigner-Seitz image by one
+    /// translation. That asymmetric image set breaks inversion symmetry and
+    /// produces spurious uniform sublattice forces in perfect crystals. With
+    /// the indexing fixed the rutile energy moves to the value pinned below;
+    /// forces at ideal high-symmetry crystals now vanish as symmetry demands.
     #[test]
     fn test_gfn2_parity_tio2_rutile_pbc_energy() {
         let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1544,7 +1553,7 @@ mod tests {
         let calc = CalculatorBuilder::gfn2(&structure).unwrap();
         let result = calc.single_point(&structure, None).unwrap();
 
-        let ref_energy = -19.562108779660_f64;
+        let ref_energy = -19.616098005936_f64;
         eprintln!(
             "TiO2 rutile PBC total energy: {:.12} (ref: {:.12})",
             result.energy, ref_energy

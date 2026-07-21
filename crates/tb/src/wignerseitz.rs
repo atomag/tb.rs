@@ -202,10 +202,18 @@ impl WignerSeitzCell {
 /// * Tuple of (number of images, list of translation indices)
 fn get_pairs(trans: &Array2<Real>, rij: &[Real; 3]) -> Result<(usize, Vec<usize>)> {
     let ntr = trans.shape()[1];
-    let mut dist = vec![0.0; ntr];
-    let mut mask = vec![true; ntr];
+    // Upstream tblite stores the position within the compacted `dist` list in
+    // `tridx`, but every consumer indexes the full translation array with it.
+    // Once an entry is skipped (the self-image at r2 < THR, i.e. every
+    // diagonal iat == jat pair), all subsequent compact positions point one
+    // translation too early: the image set gains the excluded origin and loses
+    // one member of the symmetric star, which breaks inversion symmetry and
+    // produces spurious uniform sublattice forces in perfect crystals. Track
+    // the original translation index alongside each surviving distance so
+    // `tridx` always refers to the translation that was actually measured.
+    let mut dist = Vec::with_capacity(ntr);
+    let mut orig = Vec::with_capacity(ntr);
 
-    let mut img = 0;
     for itr in 0..ntr {
         let vec = [
             rij[0] - trans[[0, itr]],
@@ -218,19 +226,20 @@ fn get_pairs(trans: &Array2<Real>, rij: &[Real; 3]) -> Result<(usize, Vec<usize>
             continue;
         }
 
-        img += 1;
-        dist[img - 1] = r2;
+        dist.push(r2);
+        orig.push(itr);
     }
 
+    let img = dist.len();
     if img == 0 {
         return Ok((0, Vec::new()));
     }
 
-    // Fortran: pos = minloc(dist(:img), dim=1)
+    let mut mask = vec![true; img];
     let mut pos = 0;
     let mut min_dist = Real::MAX;
     for itr in 0..img {
-        if mask[itr] && dist[itr] < min_dist {
+        if dist[itr] < min_dist {
             min_dist = dist[itr];
             pos = itr;
         }
@@ -238,36 +247,31 @@ fn get_pairs(trans: &Array2<Real>, rij: &[Real; 3]) -> Result<(usize, Vec<usize>
 
     let r2_min = dist[pos];
     mask[pos] = false;
-    let mut list = Vec::with_capacity(ntr);
-    // Keep tblite's compact-position indexing semantics:
-    // `tridx` points to the compact `dist` slot, not directly to `itr`.
-    list.push(pos);
-    let mut iws = 1;
-
-    if img <= iws {
-        return Ok((iws, list));
-    }
+    let mut list = Vec::with_capacity(img);
+    list.push(orig[pos]);
 
     loop {
-        let mut next_pos = 0;
+        let mut next_pos = None;
         let mut next_min = Real::MAX;
         for itr in 0..img {
             if mask[itr] && dist[itr] < next_min {
                 next_min = dist[itr];
-                next_pos = itr;
+                next_pos = Some(itr);
             }
         }
 
+        let Some(next_pos) = next_pos else {
+            break;
+        };
         if (dist[next_pos] - r2_min).abs() > TOL {
             break;
         }
 
         mask[next_pos] = false;
-        iws += 1;
-        list.push(next_pos);
+        list.push(orig[next_pos]);
     }
 
-    Ok((iws, list))
+    Ok((list.len(), list))
 }
 
 #[cfg(test)]
@@ -303,6 +307,49 @@ mod tests {
         // Should find at least one image
         assert!(nimg >= 1);
         assert_eq!(result.len(), nimg);
+    }
+
+    #[test]
+    fn diagonal_pairs_select_the_symmetric_nearest_star_without_the_origin() {
+        use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+        use nalgebra::{Matrix3, Point3};
+
+        let a = 10.0;
+        let structure = Structure::new(
+            vec![Element::from_symbol("Na").unwrap()],
+            vec![Point3::new(0.0, 0.0, 0.0)],
+        )
+        .unwrap()
+        .with_lattice(
+            Lattice::new(Matrix3::identity() * a),
+            PeriodicBoundary::Bulk,
+        );
+
+        let ws = WignerSeitzCell::new(&structure).unwrap();
+        let nimg = ws.get_nimg(0, 0);
+        assert_eq!(nimg, 6, "cubic diagonal pair must keep the full 6-star");
+
+        let mut sum = [0.0_f64; 3];
+        for tr in ws.get_tridx(0, 0) {
+            let t = ws.get_translation(tr).unwrap();
+            let norm = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+            assert!(
+                (norm - a).abs() < 1.0e-10,
+                "diagonal image must be a nearest translation, got |T|={norm}"
+            );
+            for axis in 0..3 {
+                sum[axis] += t[axis];
+            }
+        }
+        // A symmetric star sums to zero; the pre-fix compact indexing instead
+        // returned the origin plus an asymmetric subset, whose sum acted as a
+        // spurious uniform field on every charged sublattice.
+        for (axis, total) in sum.iter().enumerate() {
+            assert!(
+                total.abs() < 1.0e-10,
+                "diagonal image star must be inversion symmetric (axis {axis} sums to {total})"
+            );
+        }
     }
 
     #[test]

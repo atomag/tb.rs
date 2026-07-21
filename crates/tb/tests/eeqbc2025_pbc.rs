@@ -111,10 +111,17 @@ fn eeqbc2025_periodic_charges_match_multicharge_fixture() {
             2.0e-12,
             &format!("periodic EEQBC CN atom {iat}"),
         );
+        // Reference multicharge 0.5.0 carries the upstream Wigner-Seitz
+        // compact-index defect: `get_pairs` returns positions into the
+        // compacted distance list while consumers index the full translation
+        // array, so every diagonal (iat == jat) image set is shifted by one
+        // translation. Our port fixes the indexing (symmetric crystals would
+        // otherwise see spurious uniform sublattice forces), which moves the
+        // charges of this fixture by ~2e-8 relative to the reference output.
         assert_close(
             cache.charges[iat],
             reference.charges[iat],
-            2.0e-11,
+            5.0e-8,
             &format!("periodic EEQBC charge atom {iat}"),
         );
     }
