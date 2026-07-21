@@ -8992,6 +8992,109 @@ mod runtime_guard_tests {
         assert_eq!(scratch.charge_xmat.dim(), (0, 0));
     }
 
+    /// Periodic g-xTB symmetry regression on ideal rocksalt MgO.
+    ///
+    /// Every atom sits on an inversion center, so the converged SCF must be
+    /// fully symmetric: equal charges within each sublattice, vanishing atomic
+    /// dipoles, and (through the runtime force route) vanishing forces. This
+    /// locks in the periodic corrections to the H0 anisotropy field (lattice
+    /// images), the AES dipole surface term (vacuum boundary), the paper-mode
+    /// TB2/TB3 gating, and the image-summed TB3 gradient; the released binary
+    /// instead polarizes and charge-orders this crystal.
+    #[test]
+    fn gxtb_periodic_mgo_scf_is_inversion_symmetric() {
+        let _env_lock = crate::scf::test_env::gxtb_env_guard();
+        let a = 4.212 * 1.8897261246204404;
+        let frac: [[Real; 3]; 8] = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.5, 0.5],
+            [0.5, 0.0, 0.5],
+            [0.5, 0.5, 0.0],
+            [0.5, 0.5, 0.5],
+            [0.5, 0.0, 0.0],
+            [0.0, 0.5, 0.0],
+            [0.0, 0.0, 0.5],
+        ];
+        let elements = vec![
+            Element::Magnesium,
+            Element::Magnesium,
+            Element::Magnesium,
+            Element::Magnesium,
+            Element::Oxygen,
+            Element::Oxygen,
+            Element::Oxygen,
+            Element::Oxygen,
+        ];
+        let positions = frac
+            .iter()
+            .map(|f| Point3::new(f[0] * a, f[1] * a, f[2] * a))
+            .collect::<Vec<_>>();
+        let structure = Structure::new(elements, positions).unwrap().with_lattice(
+            mctc::io::Lattice::new(nalgebra::Matrix3::identity() * a),
+            mctc::io::PeriodicBoundary::Bulk,
+        );
+
+        let calc = XtbCalculator::gxtb(&structure).unwrap();
+        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let accuracy = AccuracySettings::default();
+        let mut runtime =
+            build_singlepoint_runtime(&structure, &calc, true, accuracy.integral_cutoff).unwrap();
+        calc.dispersion
+            .update(&structure, &mut runtime.dispersion_cache)
+            .unwrap();
+        calc.interactions
+            .update(&structure, &mut runtime.interaction_cache)
+            .unwrap();
+        let scf_result = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime).unwrap();
+        assert!(scf_result.converged, "MgO g-xTB SCF must converge");
+
+        // The anisotropy field itself must vanish on this lattice.
+        let field = gxtb_h0_binary_anisotropy_field(&structure).unwrap();
+        for atom in 0..structure.natoms {
+            for cart in 0..3 {
+                assert!(
+                    field[[atom, cart]].abs() < 1.0e-12,
+                    "H0 anisotropy field must vanish on ideal rocksalt (atom {atom})"
+                );
+            }
+        }
+
+        // Sublattice charges agree and atomic dipoles vanish.
+        let qat = &wfn.qat[0];
+        for atom in 1..4 {
+            assert!(
+                (qat[atom] - qat[0]).abs() < 1.0e-8,
+                "Mg charges must be identical: {} vs {}",
+                qat[atom],
+                qat[0]
+            );
+        }
+        for atom in 5..8 {
+            assert!(
+                (qat[atom] - qat[4]).abs() < 1.0e-8,
+                "O charges must be identical: {} vs {}",
+                qat[atom],
+                qat[4]
+            );
+        }
+        assert!(
+            qat[0] > 0.01 && qat[4] < -0.01,
+            "MgO must stay Mg-positive/O-negative: Mg={}, O={}",
+            qat[0],
+            qat[4]
+        );
+        let dpat = &wfn.dpat[0];
+        for atom in 0..structure.natoms {
+            for cart in 0..3 {
+                assert!(
+                    dpat[[cart, atom]].abs() < 1.0e-8,
+                    "atomic dipole must vanish on an inversion center (atom {atom}: {})",
+                    dpat[[cart, atom]]
+                );
+            }
+        }
+    }
+
     #[test]
     fn o12_3c_10d_3_nacl_w_only_h0_writer_matches_released_x86() {
         let _env_lock = crate::scf::test_env::gxtb_env_guard();
@@ -9011,7 +9114,17 @@ mod runtime_guard_tests {
             .unwrap();
         let scf_result = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime).unwrap();
         assert!(scf_result.converged, "NaCl g-xTB SCF must converge");
-        assert_eq!(scf_result.iterations, 15, "released NaCl SCF cycle count");
+        // The released binary needs 15 cycles here because its Wigner-Seitz
+        // `get_pairs` hands consumers compact distance-slot indices, shifting
+        // every diagonal image set by one translation (see
+        // `crate::wignerseitz::get_pairs`). With the indexing fixed and the
+        // periodic TB2/TB3 gates on the paper kernels the symmetric NaCl SCC
+        // converges in 11 cycles; the pinned intermediates below deviate from
+        // the x86 capture for the same reasons.
+        assert_eq!(
+            scf_result.iterations, 11,
+            "post-PBC-fix NaCl SCF cycle count"
+        );
         wfn.update_energy_weighted_density();
 
         let (h0_basis, exchange_seed) = {
@@ -9086,15 +9199,17 @@ mod runtime_guard_tests {
             )
             .unwrap();
 
-        let expected_gradient_atom0 = [
-            -7.638733504841614e-4,
-            -7.669920597882924e-4,
-            -7.694044570120343e-4,
-        ];
+        // Released x86 pinned atom-0 gradient (-7.64e-4, -7.67e-4, -7.69e-4)
+        // and an anisotropic sigma diagonal (-0.135567, -0.135494, -0.135373)
+        // for this perfectly cubic rocksalt cell — both symmetry violations
+        // caused by the Wigner-Seitz compact-index defect. With the image
+        // indexing fixed the gradient vanishes and the stress diagonal is
+        // isotropic, as the crystal symmetry demands.
+        let expected_gradient_atom0 = [0.0, 0.0, 0.0];
         let expected_sigma_diagonal = [
-            -1.355668776312014e-1,
-            -1.3549444484102885e-1,
-            -1.3537294530185975e-1,
+            -1.0367952888798922e-1,
+            -1.0367952888798922e-1,
+            -1.0367952888798922e-1,
         ];
         let gradient_error = expected_gradient_atom0
             .iter()
@@ -9136,7 +9251,16 @@ mod runtime_guard_tests {
             .unwrap();
         let scf_result = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime).unwrap();
         assert!(scf_result.converged, "NaCl g-xTB SCF must converge");
-        assert_eq!(scf_result.iterations, 15, "released NaCl SCF cycle count");
+        // 15 cycles in the released binary; 11 after the Wigner-Seitz
+        // compact-index fix and the paper-mode periodic TB2/TB3 gates (see
+        // `o12_3c_10d_3_nacl_w_only_...` above). The pinned component values
+        // below likewise deviate from the x86 capture: the diagonal image
+        // sets are no longer shifted by one translation, so the symmetric
+        // crystal produces symmetric values.
+        assert_eq!(
+            scf_result.iterations, 11,
+            "post-PBC-fix NaCl SCF cycle count"
+        );
         wfn.update_energy_weighted_density();
 
         let (h0_basis, shell_potential_handoff, fixed_field_integral) = {
@@ -9360,35 +9484,29 @@ mod runtime_guard_tests {
         let scalar_gradient = &potential_gradient - &multipole_gradient;
         let scalar_sigma = &potential_sigma - &multipole_sigma;
 
-        let expected_gradient_atom0 = [
-            6.920591793172437e-4,
-            7.893118472920784e-4,
-            9.015727608847516e-4,
-        ];
+        // The released x86 capture pinned anisotropic sigma diagonals and
+        // nonzero atom-0 gradients for this cubic rocksalt cell — symmetry
+        // violations produced by the Wigner-Seitz compact-index defect (see
+        // `crate::wignerseitz::get_pairs`). With the image indexing fixed the
+        // gradients vanish and every sigma diagonal is isotropic, so the pins
+        // below deliberately deviate from the released binary.
+        let expected_gradient_atom0 = [0.0, 0.0, 0.0];
         let expected_sigma_diagonal = [
-            1.78222564158363e-1,
-            1.7828693031173942e-1,
-            1.7830236810560113e-1,
+            1.4461447129681637e-1,
+            1.4461447129681637e-1,
+            1.4461447129681637e-1,
         ];
-        let expected_w_gradient_atom0 = [
-            -7.638733504841614e-4,
-            -7.669920597882924e-4,
-            -7.694044570120343e-4,
-        ];
+        let expected_w_gradient_atom0 = [0.0, 0.0, 0.0];
         let expected_w_sigma_diagonal = [
-            -1.355668776312014e-1,
-            -1.3549444484102885e-1,
-            -1.3537294530185975e-1,
+            -1.0367952888798922e-1,
+            -1.0367952888798922e-1,
+            -1.0367952888798922e-1,
         ];
-        let expected_zero_selfenergy_gradient_atom0 = [
-            -1.7111606558514348e-3,
-            -1.7264587809516397e-3,
-            -1.7425699560353585e-3,
-        ];
+        let expected_zero_selfenergy_gradient_atom0 = [0.0, 0.0, 0.0];
         let expected_zero_selfenergy_sigma_diagonal = [
-            -1.9792984580806472e-1,
-            -1.9802015914107468e-1,
-            -1.979739353582032e-1,
+            -1.9137658886030318e-1,
+            -1.9137658886030318e-1,
+            -1.9137658886030318e-1,
         ];
         let expected_potential_gradient_atom0 = std::array::from_fn::<_, 3, _>(|dir| {
             expected_zero_selfenergy_gradient_atom0[dir] - expected_w_gradient_atom0[dir]
@@ -9406,25 +9524,17 @@ mod runtime_guard_tests {
             .enumerate()
             .map(|(dir, expected)| (potential_sigma[[dir, dir]] - expected).abs())
             .fold(0.0_f64, f64::max);
-        let expected_multipole_gradient_atom0 = [
-            -5.5268855699053526e-5,
-            -1.1629356235165911e-5,
-            3.862600211335587e-5,
-        ];
+        let expected_multipole_gradient_atom0 = [0.0, 0.0, 0.0];
         let expected_multipole_sigma_diagonal = [
-            3.493095830833792e-4,
-            2.990767617166712e-4,
-            2.7327372450333676e-4,
+            -2.037721893145955e-8,
+            -2.037721893145955e-8,
+            -2.037721893145955e-8,
         ];
-        let expected_scalar_gradient_atom0 = [
-            -8.920184496702286e-4,
-            -9.47837364929501e-4,
-            -1.0117915011379542e-3,
-        ];
+        let expected_scalar_gradient_atom0 = [0.0, 0.0, 0.0];
         let expected_scalar_sigma_diagonal = [
-            -6.271227775992796e-2,
-            -6.282479106174346e-2,
-            -6.287426378082905e-2,
+            -8.769703959509503e-2,
+            -8.769703959509503e-2,
+            -8.769703959509503e-2,
         ];
         let multipole_gradient_error = expected_multipole_gradient_atom0
             .iter()

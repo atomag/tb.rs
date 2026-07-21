@@ -126,11 +126,16 @@ pub enum GxtbTb2KernelMode {
 }
 
 fn structure_default_gxtb_tb2_kernel_mode(structure: &Structure) -> GxtbTb2KernelMode {
-    if structure.periodic == PeriodicBoundary::None {
-        GxtbTb2KernelMode::PaperScreened
-    } else {
-        GxtbTb2KernelMode::BinaryEffectiveCoulomb
-    }
+    // The released binary's periodic branch drops the g-xTB Hubbard-screening
+    // denominator (`BinaryEffectiveCoulomb`, captured from the Fe3O4/PBC
+    // component dump). That branch is demonstrably unfinished — together with
+    // the zeroed periodic third-order potential it lets periodic SCC charges
+    // disproportionate without bound (rocksalt MgO/SrO collapse into ±5 e
+    // charge-ordered states). Periodic structures therefore follow the same
+    // SI/paper kernel as molecules; the recovered binary mode remains
+    // available through the explicit `..._with_tb2_kernel_mode` constructors.
+    let _ = structure;
+    GxtbTb2KernelMode::PaperScreened
 }
 
 /// Selects third-order g-xTB Fock semantics.
@@ -247,6 +252,11 @@ pub struct GxtbShellTbRuntime {
     second_order_cache: ShellCoulombCache,
     third_order: GxtbThirdOrderShellTb,
     fourth_order: GxtbFourthOrderAtomTb,
+    /// Lattice translations the shell-TB kernels were built with. A single
+    /// zero row for molecules; the shared explicit-image list for crystals.
+    /// The fixed-charge TB3 gradient sums the same images as the TB3 tau
+    /// energy so periodic forces stay consistent with the periodic energy.
+    translations: Array2<Real>,
 }
 
 impl GxtbShellTbRuntime {
@@ -326,12 +336,18 @@ impl GxtbShellTbRuntime {
             translations,
         )?;
         let fourth_order = GxtbFourthOrderAtomTb::from_gxtb_tables(structure, basis)?;
+        let translations = if translations.nrows() == 0 {
+            Array2::zeros((1, 3))
+        } else {
+            translations.to_owned()
+        };
         Ok(Self {
             first_order,
             second_order,
             second_order_cache,
             third_order,
             fourth_order,
+            translations,
         })
     }
 
@@ -816,41 +832,48 @@ impl GxtbShellTbRuntime {
                     // Directed (ish,jsh) only; the reverse is visited separately.
                     let released_ij = gamma_i * qi * qi * qj / 3.0;
 
-                    if iat != jat {
+                    // Differentiate the same image-summed tau the TB3 energy
+                    // uses (`gxtb_tb3_periodic_tau_sum`): every lattice image
+                    // contributes its radial pair force and its hardness/CN
+                    // response. Same-atom images (iat == jat, T != 0) carry no
+                    // position derivative because their distance |T| is
+                    // position independent; the zero-distance slot keeps the
+                    // released onsite tau derivative. For molecules the
+                    // translation list is the single zero row, reproducing the
+                    // finite path exactly.
+                    let mut dtau_ij_dui = 0.0;
+                    let mut dtau_ij_duj = 0.0;
+                    for itrans in 0..self.translations.nrows() {
                         let vec = [
-                            structure.positions[iat].x - structure.positions[jat].x,
-                            structure.positions[iat].y - structure.positions[jat].y,
-                            structure.positions[iat].z - structure.positions[jat].z,
+                            structure.positions[iat].x
+                                - structure.positions[jat].x
+                                - self.translations[[itrans, 0]],
+                            structure.positions[iat].y
+                                - structure.positions[jat].y
+                                - self.translations[[itrans, 1]],
+                            structure.positions[iat].z
+                                - structure.positions[jat].z
+                                - self.translations[[itrans, 2]],
                         ];
-                        let r = (vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]).sqrt();
-                        if r > 1.0e-14 {
+                        let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+                        if r2 <= 1.0e-24 {
+                            if iat == jat {
+                                dtau_ij_dui += gxtb_tb3_onsite_tau_derivative_lhs(ui, uj);
+                                dtau_ij_duj += gxtb_tb3_onsite_tau_derivative_rhs(ui, uj);
+                            }
+                            continue;
+                        }
+                        let r = r2.sqrt();
+                        if iat != jat {
                             let dtau_ij_dr_over_r =
                                 gxtb_tb3_offsite_tau_radial_derivative_over_r(ui, uj, r);
                             let coeff = released_ij * dtau_ij_dr_over_r;
                             let pair = [coeff * vec[0], coeff * vec[1], coeff * vec[2]];
                             add_shell_tb_gradient_pair(&mut out.third_order, iat, jat, &pair);
                         }
+                        dtau_ij_dui += gxtb_tb3_offsite_tau_hardness_derivative_lhs(ui, uj, r);
+                        dtau_ij_duj += gxtb_tb3_offsite_tau_hardness_derivative_rhs(ui, uj, r);
                     }
-
-                    let (dtau_ij_dui, dtau_ij_duj) = if iat == jat {
-                        (
-                            gxtb_tb3_onsite_tau_derivative_lhs(ui, uj),
-                            gxtb_tb3_onsite_tau_derivative_rhs(ui, uj),
-                        )
-                    } else {
-                        (
-                            gxtb_tb3_offsite_tau_hardness_derivative_lhs(
-                                ui,
-                                uj,
-                                distance_between(structure, iat, jat),
-                            ),
-                            gxtb_tb3_offsite_tau_hardness_derivative_rhs(
-                                ui,
-                                uj,
-                                distance_between(structure, iat, jat),
-                            ),
-                        )
-                    };
 
                     d_edcn_tb3[iat] += released_ij * dtau_ij_dui * dui_dcn;
                     d_edcn_tb3[jat] += released_ij * dtau_ij_duj * duj_dcn;
@@ -1896,13 +1919,19 @@ impl GxtbThirdOrderShellTb {
         }
     }
 
-    /// Select the recovered closed-binary gate for periodic Fe3O4-like paths.
+    /// Select the third-order gate for a structure.
+    ///
+    /// The released binary's periodic branch enters the two-body third-order
+    /// producer but contributes exactly zero potential (`BinaryPbcZero`,
+    /// captured on Fe3O4/PBC). Removing the third-order charge stabilization
+    /// under periodic boundary conditions is part of why the released
+    /// periodic SCC collapses into unbounded charge-disproportionated states;
+    /// the SI Sec. 1.13 physics applies to crystals exactly as to molecules,
+    /// so both now use the paper-active gate. `BinaryPbcZero` remains for
+    /// callers reproducing the released binary boundary.
     pub fn binary_gating_for_structure(structure: &Structure) -> GxtbThirdOrderGatingMode {
-        if structure.periodic != PeriodicBoundary::None {
-            GxtbThirdOrderGatingMode::BinaryPbcZero
-        } else {
-            GxtbThirdOrderGatingMode::PaperActive
-        }
+        let _ = structure;
+        GxtbThirdOrderGatingMode::PaperActive
     }
 }
 
@@ -2883,13 +2912,19 @@ mod tests {
     }
 
     #[test]
-    fn gxtb_tb2_periodic_default_keeps_binary_effective_kernel() {
+    fn gxtb_tb2_periodic_default_uses_paper_screened_kernel() {
+        // The released binary's periodic branch used `BinaryEffectiveCoulomb`,
+        // but that unfinished branch (together with the zeroed periodic
+        // third-order potential) lets periodic SCC charges disproportionate
+        // without bound. Crystals now default to the same SI/paper kernel as
+        // molecules; the binary mode stays reachable through the explicit
+        // `..._with_tb2_kernel_mode` constructors.
         let mut structure = h2_structure();
         structure.periodic = PeriodicBoundary::Bulk;
 
         assert_eq!(
             structure_default_gxtb_tb2_kernel_mode(&structure),
-            GxtbTb2KernelMode::BinaryEffectiveCoulomb
+            GxtbTb2KernelMode::PaperScreened
         );
     }
 
