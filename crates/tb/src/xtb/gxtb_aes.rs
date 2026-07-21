@@ -486,9 +486,26 @@ impl GxtbAnisotropicElectrostatics {
         dipoles: &Array2<Real>,
         quadrupoles: &Array2<Real>,
     ) -> Result<Real> {
-        Ok(self
-            .energy_terms(structure, charges, dipoles, quadrupoles)?
-            .total())
+        let terms = self.energy_terms(structure, charges, dipoles, quadrupoles)?;
+        #[cfg(feature = "runtime-diagnostics")]
+        if diagnostic_env_var_os!("TB_DEBUG_AES").is_some() {
+            let mu_norm: Real = dipoles.iter().map(|v| v * v).sum::<Real>().sqrt();
+            let theta_norm: Real = quadrupoles.iter().map(|v| v * v).sum::<Real>().sqrt();
+            let q_norm: Real = charges.iter().map(|v| v * v).sum::<Real>().sqrt();
+            eprintln!(
+                "DBG_GXTB_AES qmu={:.10e} mumu={:.10e} qtheta={:.10e} mutheta={:.10e} thetatheta={:.10e} total={:.10e} |q|={:.6e} |mu|={:.6e} |theta|={:.6e}",
+                terms.charge_dipole,
+                terms.dipole_dipole,
+                terms.charge_quadrupole,
+                terms.dipole_quadrupole,
+                terms.quadrupole_quadrupole,
+                terms.total(),
+                q_norm,
+                mu_norm,
+                theta_norm
+            );
+        }
+        Ok(terms.total())
     }
 
     /// Exact adjoint of the AES energy with respect to the atom-wise dipole
