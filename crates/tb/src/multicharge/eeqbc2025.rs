@@ -2312,14 +2312,21 @@ fn pair_slot(natoms: usize, jat: usize, iat: usize) -> usize {
 }
 
 fn wigner_seitz_pairs(trans: &[[Real; 3]], rij: [Real; 3]) -> Vec<usize> {
+    // Track the original translation index for every surviving distance:
+    // compact positions would point one translation too early whenever the
+    // self-image is skipped (every iat == jat pair), handing consumers an
+    // asymmetric image set that includes the excluded origin and breaks
+    // inversion symmetry of the resulting charges and forces.
     let mut dist = Vec::with_capacity(trans.len());
-    for translation in trans {
+    let mut orig = Vec::with_capacity(trans.len());
+    for (itr, translation) in trans.iter().enumerate() {
         let vec = sub_vec(rij, *translation);
         let r2 = norm2(vec);
         if r2 < EEQBC_EPS {
             continue;
         }
         dist.push(r2);
+        orig.push(itr);
     }
     if dist.is_empty() {
         return Vec::new();
@@ -2333,10 +2340,10 @@ fn wigner_seitz_pairs(trans: &[[Real; 3]], rij: [Real; 3]) -> Vec<usize> {
     }
     let min_dist = dist[min_index];
 
-    let mut pairs = vec![min_index];
+    let mut pairs = vec![orig[min_index]];
     for (idx, &r2) in dist.iter().enumerate() {
         if idx != min_index && (r2 - min_dist).abs() <= WIGNER_SEITZ_TOL {
-            pairs.push(idx);
+            pairs.push(orig[idx]);
         }
     }
     pairs
