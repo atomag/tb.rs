@@ -783,6 +783,7 @@ fn o13_open_shell_property_layout_matches_released_boundary() {
 }
 
 #[test]
+#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen capture"]
 fn o13_fe3o4_property_layout_matches_released_boundary() {
     let oracle = read_oracle();
     let case = oracle

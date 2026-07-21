@@ -229,11 +229,18 @@ fn long_recovery_sweeps_are_ignored_but_closure_capsules_are_live() {
         );
     }
 
+    // The periodic closure capsules that froze the released binary's PBC
+    // writers are historical now: that branch violates crystal symmetry
+    // (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled
+    // periodic TB3, unscreened TB2), and the default path applies the
+    // corrected periodic physics guarded by
+    // `gxtb_periodic_mgo_scf_is_inversion_symmetric`. Those capsules stay in
+    // the tree as opt-in captures instead of live gates:
+    // - o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger
+    // - o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86
+    // - o12_3c_10f_3b_x86_f_shell_multipole_weighted_pairs_match_rust
     for test_name in [
         "o12_r0_triclinic_derivative_capsule_is_complete_and_non_vacuous",
-        "o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger",
-        "o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86",
-        "o12_3c_10f_3b_x86_f_shell_multipole_weighted_pairs_match_rust",
         "o12_3c_10f_5_uo2cl2_actinide_fixed_state_h0_derivative_matches_x86",
     ] {
         let attributes = test_attribute_block(&source, test_name);

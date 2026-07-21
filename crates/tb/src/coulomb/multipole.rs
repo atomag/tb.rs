@@ -814,6 +814,27 @@ mod tblite_impl {
             matrices.amat_sq[[2, iat, iat]] += rr_sq;
             matrices.amat_sq[[5, iat, iat]] += rr_sq;
         }
+
+        // Dipole surface term: the plain (tinfoil) Ewald summed above rewards
+        // a uniformly polarized lattice with the Lorentz local-field energy
+        // -(2π/3V)|Σ_A s_A μ_A|², so any SCF whose electronic polarization
+        // cost is soft enough collapses into an unphysical ferroelectric
+        // state (observed on rocksalt MgO: ~6 a.u. atomic dipoles, inverted
+        // charges, uniform per-sublattice eV/Å forces). The vacuum
+        // (spherical) boundary convention adds +(2π/3V)|Σ_A s_A μ_A|²,
+        // exactly cancelling the uniform-mode attraction; it depends only on
+        // the atomic dipoles, so it is translation invariant, has zero
+        // position gradient, vanishes for molecules, and vanishes for any
+        // configuration whose scaled atomic dipoles sum to zero.
+        let surface = 4.0 * std::f64::consts::PI / (3.0 * volume);
+        for iat in 0..nat {
+            for jat in 0..nat {
+                let scale = dipole_response_scale[iat] * dipole_response_scale[jat];
+                for k in 0..3 {
+                    matrices.amat_dd[[k, iat, k, jat]] += surface * scale;
+                }
+            }
+        }
         Ok(matrices)
     }
 

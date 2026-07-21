@@ -2211,10 +2211,19 @@ pub fn gxtb_h0_binary_anisotropy_reference_distance(
 /// `F_A += scale_AB * 0.5 * (1 + erf(-1.5 * (R_AB - R0_AB))) * R_AB`,
 ///
 /// with `R0_AB` supplied by `get_rvdw`.  The recovered producer visits each
-/// distinct central-cell atom pair once (`jat < iat`).  It receives neither a
-/// lattice nor an image list, so periodic images and same-atom pairs are
-/// structurally absent.  Do not add periodic weighting without a new binary
-/// boundary capture.
+/// distinct central-cell atom pair once (`jat < iat`) and receives neither a
+/// lattice nor an image list — the released binary's field is molecular-only.
+///
+/// For periodic structures that molecular-only sum is simply wrong: an atom at
+/// a cell corner sees partners in one octant only, so every atom in a perfect
+/// crystal acquires a large spurious field along its cell-diagonal direction
+/// (±15–20 eV/Å forces on rocksalt MgO), polarizing the SCF density and
+/// breaking inversion symmetry the lattice demands.  This producer therefore
+/// extends the recovered pair kernel over the full bounded lattice-image set:
+/// each unordered pair {A, B} contributes once per image translation `T` with
+/// `R_AB = r_A - r_B - T`.  Same-atom image pairs (A == B, T != 0) cancel
+/// exactly over ±T and are skipped.  For molecules the translation list is the
+/// single zero vector, reproducing the released binary bit-for-bit.
 pub fn gxtb_h0_binary_anisotropy_field(structure: &Structure) -> Result<Array2<Real>> {
     if structure.natoms != structure.elements.len() || structure.natoms != structure.positions.len()
     {
@@ -2239,6 +2248,9 @@ pub fn gxtb_h0_binary_anisotropy_field(structure: &Structure) -> Result<Array2<R
     }
 
     let cutoff2 = GXTB_H0_BINARY_ANISOTROPY_CUTOFF * GXTB_H0_BINARY_ANISOTROPY_CUTOFF;
+    let translations =
+        crate::xtb::gxtb::gxtb_lattice_translations(structure, GXTB_H0_BINARY_ANISOTROPY_CUTOFF)
+            .map_err(|error| Error::InvalidInput(error.to_string()))?;
     let mut field = Array2::zeros((structure.natoms, 3));
 
     for iat in 0..structure.natoms {
@@ -2251,29 +2263,32 @@ pub fn gxtb_h0_binary_anisotropy_field(structure: &Structure) -> Result<Array2<R
                 atomic_numbers[iat],
                 atomic_numbers[jat],
             )?;
-            let rvec = [
-                position_i.x - position_j.x,
-                position_i.y - position_j.y,
-                position_i.z - position_j.z,
-            ];
-            let r2 = rvec[0] * rvec[0] + rvec[1] * rvec[1] + rvec[2] * rvec[2];
-            if r2 <= Real::EPSILON || r2 > cutoff2 {
-                continue;
-            }
-            let distance = r2.sqrt();
-            let count = 0.5
-                * (1.0
-                    + libm::erf(
-                        -GXTB_H0_BINARY_ANISOTROPY_STEEPNESS * (distance - reference_distance),
-                    ));
-            let prefactor = pair_scale * count;
-            for component in 0..3 {
-                let contribution = prefactor * rvec[component];
-                // x86 `.A` worker 0x136e739..0x136e868 accumulates
-                // `-prefactor*rvec` for iat and atomically adds
-                // `+prefactor*rvec` for jat, with `rvec = r_i - r_j`.
-                field[[iat, component]] -= contribution;
-                field[[jat, component]] += contribution;
+            for itr in 0..translations.nrows() {
+                let rvec = [
+                    position_i.x - position_j.x - translations[[itr, 0]],
+                    position_i.y - position_j.y - translations[[itr, 1]],
+                    position_i.z - position_j.z - translations[[itr, 2]],
+                ];
+                let r2 = rvec[0] * rvec[0] + rvec[1] * rvec[1] + rvec[2] * rvec[2];
+                if r2 <= Real::EPSILON || r2 > cutoff2 {
+                    continue;
+                }
+                let distance = r2.sqrt();
+                let count = 0.5
+                    * (1.0
+                        + libm::erf(
+                            -GXTB_H0_BINARY_ANISOTROPY_STEEPNESS * (distance - reference_distance),
+                        ));
+                let prefactor = pair_scale * count;
+                for component in 0..3 {
+                    let contribution = prefactor * rvec[component];
+                    // x86 `.A` worker 0x136e739..0x136e868 accumulates
+                    // `-prefactor*rvec` for iat and atomically adds
+                    // `+prefactor*rvec` for jat, with `rvec = r_i - r_j` (here
+                    // per lattice image, `rvec = r_i - r_j - T`).
+                    field[[iat, component]] -= contribution;
+                    field[[jat, component]] += contribution;
+                }
             }
         }
     }
@@ -2954,6 +2969,9 @@ pub fn gxtb_h0_anisotropy_field_gradient(
         .map(|element| element.atomic_number() as usize)
         .collect::<Vec<_>>();
     let cutoff2 = GXTB_H0_BINARY_ANISOTROPY_CUTOFF * GXTB_H0_BINARY_ANISOTROPY_CUTOFF;
+    let translations =
+        crate::xtb::gxtb::gxtb_lattice_translations(structure, GXTB_H0_BINARY_ANISOTROPY_CUTOFF)
+            .map_err(|error| Error::InvalidInput(error.to_string()))?;
     let mut result = GxtbCartesianDerivativeComponent::zeros(structure.natoms);
     for iat in 0..structure.natoms {
         let position_i = structure.positions[iat];
@@ -2967,39 +2985,47 @@ pub fn gxtb_h0_anisotropy_field_gradient(
             )?;
             // The released x86 `get_anisotropy_gradient` outlined worker
             // (FUN_01371eb1) traverses only the central-cell lower triangle
-            // (`jat < iat`).  Unlike the integral derivative, it receives no
-            // translation list.  Its scalar contraction uses field[j]-field[i]
-            // and accumulates the resulting pair vector into i while
-            // subtracting it from j.
-            let rvec = [
-                position_i.x - position_j.x,
-                position_i.y - position_j.y,
-                position_i.z - position_j.z,
-            ];
-            let r2 = rvec.iter().map(|value| value * value).sum::<Real>();
-            if r2 <= Real::EPSILON || r2 > cutoff2 {
-                continue;
-            }
-            let distance = r2.sqrt();
-            let argument = GXTB_H0_BINARY_ANISOTROPY_STEEPNESS * (distance - reference_distance);
-            let count = 0.5 * (1.0 + libm::erf(-argument));
-            let count_derivative = -GXTB_H0_BINARY_ANISOTROPY_STEEPNESS
-                / std::f64::consts::PI.sqrt()
-                * (-argument * argument).exp();
+            // (`jat < iat`) with no translation list; like the field producer
+            // above, the pair kernel is extended over the bounded lattice-image
+            // set so the derivative matches the periodic-corrected field
+            // (molecules keep the single zero translation and the released
+            // behavior).  Same-atom image pairs contribute no position
+            // derivative (`rvec = -T` is position-independent) and stay
+            // excluded.  Its scalar contraction uses field[j]-field[i] and
+            // accumulates the resulting pair vector into i while subtracting
+            // it from j.
             let adjoint_difference = [
                 field_adjoint[[jat, 0]] - field_adjoint[[iat, 0]],
                 field_adjoint[[jat, 1]] - field_adjoint[[iat, 1]],
                 field_adjoint[[jat, 2]] - field_adjoint[[iat, 2]],
             ];
-            let dot = adjoint_difference[0] * rvec[0]
-                + adjoint_difference[1] * rvec[1]
-                + adjoint_difference[2] * rvec[2];
-            for component in 0..3 {
-                let pair_gradient = pair_scale
-                    * (count * adjoint_difference[component]
-                        + count_derivative * dot * rvec[component] / distance);
-                result.gradient[[iat, component]] += pair_gradient;
-                result.gradient[[jat, component]] -= pair_gradient;
+            for itr in 0..translations.nrows() {
+                let rvec = [
+                    position_i.x - position_j.x - translations[[itr, 0]],
+                    position_i.y - position_j.y - translations[[itr, 1]],
+                    position_i.z - position_j.z - translations[[itr, 2]],
+                ];
+                let r2 = rvec.iter().map(|value| value * value).sum::<Real>();
+                if r2 <= Real::EPSILON || r2 > cutoff2 {
+                    continue;
+                }
+                let distance = r2.sqrt();
+                let argument =
+                    GXTB_H0_BINARY_ANISOTROPY_STEEPNESS * (distance - reference_distance);
+                let count = 0.5 * (1.0 + libm::erf(-argument));
+                let count_derivative = -GXTB_H0_BINARY_ANISOTROPY_STEEPNESS
+                    / std::f64::consts::PI.sqrt()
+                    * (-argument * argument).exp();
+                let dot = adjoint_difference[0] * rvec[0]
+                    + adjoint_difference[1] * rvec[1]
+                    + adjoint_difference[2] * rvec[2];
+                for component in 0..3 {
+                    let pair_gradient = pair_scale
+                        * (count * adjoint_difference[component]
+                            + count_derivative * dot * rvec[component] / distance);
+                    result.gradient[[iat, component]] += pair_gradient;
+                    result.gradient[[jat, component]] -= pair_gradient;
+                }
             }
         }
     }
