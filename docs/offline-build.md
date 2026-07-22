@@ -140,6 +140,13 @@ integration panels, benchmarks, recovery examples, reference binaries, or
 local reverse-engineering workspaces:
 
 ```sh
+python3 scripts/make_debug_tb_archive.py
+# writes release/tb.rs.zip (release/ is gitignored)
+```
+
+CI still builds with an explicit workspace-root path:
+
+```sh
 python3 scripts/make_debug_tb_archive.py --output tb.rs.zip
 ```
 

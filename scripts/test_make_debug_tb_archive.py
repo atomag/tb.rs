@@ -13,7 +13,7 @@ WORKFLOW = ROOT / ".github" / "workflows" / "debug-tb-package.yml"
 
 class MakeDebugTbArchiveTest(unittest.TestCase):
     def test_defaults_target_tb_rs_zip_source_package(self) -> None:
-        self.assertEqual(archive.DEFAULT_OUTPUT, ROOT / "tb.rs.zip")
+        self.assertEqual(archive.DEFAULT_OUTPUT, ROOT / "release" / "tb.rs.zip")
         self.assertEqual(archive.DEFAULT_PREFIX, "tb.rs")
 
     def test_required_entries_do_not_depend_on_non_build_artifacts(self) -> None:

@@ -16,7 +16,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_OUTPUT = ROOT / "tb.rs.zip"
+DEFAULT_OUTPUT = ROOT / "release" / "tb.rs.zip"
 DEFAULT_PREFIX = "tb.rs"
 MAX_ARCHIVE_BYTES = 10 * 1024 * 1024
 BINARY_SUFFIXES = {".dylib", ".so", ".a", ".rlib", ".exe"}

@@ -15,6 +15,9 @@ target/
 flamegraph*.svg
 tblite*.txt
 
+# Local offline source package output (never track)
+/release/
+
 # Test directories
 test_*/
 tmp_*/
