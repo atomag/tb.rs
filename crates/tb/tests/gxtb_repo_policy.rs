@@ -364,7 +364,7 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
 }
 
 #[test]
-fn rust_crate_and_offline_vendor_use_the_product_tb_layout() {
+fn rust_crate_and_offline_archive_use_the_product_tb_layout() {
     let root = workspace_root();
     let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("read workspace manifest");
     assert!(workspace.contains("\"crates/tb\""));
@@ -379,28 +379,28 @@ fn rust_crate_and_offline_vendor_use_the_product_tb_layout() {
     assert!(app.contains("name = \"tb\""));
     assert!(!app.contains("[[bin]]\nname = \"gxtb_"));
 
-    // Offline builds rely on the checked-in vendor tree, not a packaging Action.
-    let cargo_config =
-        fs::read_to_string(root.join(".cargo/config.toml")).expect("read cargo config");
+    let archive = fs::read_to_string(root.join("scripts/make_debug_tb_archive.py"))
+        .expect("read offline archive builder");
+    for forbidden in [
+        "crates/tb/tests/fixtures/gxtb",
+        "crates/tb/benches",
+        "app/examples/recovery",
+    ] {
+        assert!(
+            archive.contains(forbidden),
+            "archive builder must explicitly reject {forbidden}"
+        );
+    }
+
+    let workflow = fs::read_to_string(root.join(".github/workflows/debug-tb-package.yml"))
+        .expect("read offline package workflow");
     assert!(
-        cargo_config.contains("replace-with = \"vendored-sources\""),
-        "crates.io must resolve through vendored-sources"
+        workflow.contains("cargo +nightly build --workspace --locked --offline"),
+        "package workflow must compile the offline archive"
     );
     assert!(
-        cargo_config.contains("directory = \"vendor\""),
-        "vendored-sources must point at the checked-in vendor/ tree"
-    );
-    assert!(
-        root.join("vendor").is_dir(),
-        "vendor/ must be present so a GitHub source zip builds offline"
-    );
-    assert!(
-        !root.join(".github/workflows/debug-tb-package.yml").exists(),
-        "offline packaging must not depend on a GitHub Action zip job"
-    );
-    assert!(
-        !root.join("scripts/make_debug_tb_archive.py").exists(),
-        "offline packaging must not depend on a custom archive builder"
+        !workflow.contains("cargo test"),
+        "package workflow must not run cargo test"
     );
 }
 
