@@ -37,6 +37,8 @@ class MakeDebugTbArchiveTest(unittest.TestCase):
             "Cargo.lock",
             "app/Cargo.toml",
             "app/src/main.rs",
+            "crates/hdf5-lite/Cargo.toml",
+            "crates/hdf5-lite/src/lib.rs",
             "crates/tb/Cargo.toml",
             "crates/tb/src/lib.rs",
             "crates/tb/src/xtb/gxtb.rs",
@@ -55,6 +57,7 @@ class MakeDebugTbArchiveTest(unittest.TestCase):
             "docs/offline-build.md",
             "bench_data/some_case.dat",
             "app/examples/recovery/gxtb_parity_probe.rs",
+            "crates/hdf5-lite/tests/fixtures/simple_dataset.h5",
             "crates/tb/benches/Cargo.toml",
             "crates/tb/tests/fixtures/gxtb/water/solve_fock.json",
             "crates/tb/tests/fixtures/excitations/questdb_small.tsv",
@@ -71,6 +74,8 @@ class MakeDebugTbArchiveTest(unittest.TestCase):
 
     def test_required_entries_match_minimal_archive_contract(self) -> None:
         self.assertIn("rust-toolchain.toml", archive.REQUIRED_ENTRIES)
+        self.assertIn("crates/hdf5-lite/Cargo.toml", archive.REQUIRED_ENTRIES)
+        self.assertIn("crates/hdf5-lite/src/lib.rs", archive.REQUIRED_ENTRIES)
         self.assertIn("tests/parity_systems/NaCoO2_layered.poscar", archive.REQUIRED_ENTRIES)
         self.assertIn(
             "ref/tblite/src/tblite/solvation/data/alpb/param_alpb_water.fh",
@@ -83,9 +88,14 @@ class MakeDebugTbArchiveTest(unittest.TestCase):
         self.assertFalse(
             any("tests/fixtures/gxtb" in path for path in archive.REQUIRED_ENTRIES)
         )
+        self.assertEqual(
+            archive.PRODUCTION_CRATES,
+            {"algebra", "dftd4", "hdf5-lite", "mctc", "stda", "tb"},
+        )
 
     def test_archive_size_budget_is_small_enough_for_debug_artifacts(self) -> None:
-        self.assertLessEqual(archive.MAX_ARCHIVE_BYTES, 10 * 1024 * 1024)
+        # Workspace build needs hdf5-lite plus the vendored crates.io inventory.
+        self.assertLessEqual(archive.MAX_ARCHIVE_BYTES, 12 * 1024 * 1024)
 
 
 class DebugTbPackageWorkflowTest(unittest.TestCase):

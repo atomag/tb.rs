@@ -47,6 +47,8 @@ jobs:
           unzip -l tb.rs.zip | grep -F 'tb.rs/rust-toolchain.toml'
           unzip -l tb.rs.zip | grep -F 'tb.rs/app/Cargo.toml'
           unzip -l tb.rs.zip | grep -F 'tb.rs/app/src/main.rs'
+          unzip -l tb.rs.zip | grep -F 'tb.rs/crates/hdf5-lite/Cargo.toml'
+          unzip -l tb.rs.zip | grep -F 'tb.rs/crates/hdf5-lite/src/lib.rs'
           unzip -l tb.rs.zip | grep -F 'tb.rs/crates/tb/src/lib.rs'
           unzip -l tb.rs.zip | grep -F 'tb.rs/crates/tb/src/integral/overlap.rs'
           unzip -l tb.rs.zip | grep -F 'tb.rs/crates/tb/src/xtb/gxtb.rs'

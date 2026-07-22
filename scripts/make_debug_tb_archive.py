@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = ROOT / "release" / "tb.rs.zip"
 DEFAULT_PREFIX = "tb.rs"
-MAX_ARCHIVE_BYTES = 10 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 12 * 1024 * 1024
 BINARY_SUFFIXES = {".dylib", ".so", ".a", ".rlib", ".exe"}
 MINIMAL_ROOT_FILES = {
     ".cargo/config.toml",
@@ -33,7 +33,8 @@ MINIMAL_PREFIXES = (
     "tests/parity_systems/",
     "ref/tblite/src/tblite/solvation/data/",
 )
-PRODUCTION_CRATES = {"algebra", "dftd4", "mctc", "stda", "tb"}
+# Every path workspace member under crates/ must ship Cargo.toml + src/.
+PRODUCTION_CRATES = {"algebra", "dftd4", "hdf5-lite", "mctc", "stda", "tb"}
 FORBIDDEN_ARCHIVE_PREFIXES = (
     "crates/tb/tests/fixtures/gxtb/",
     "crates/tb/benches/",
@@ -46,6 +47,8 @@ REQUIRED_ENTRIES = {
     "Cargo.lock",
     "app/Cargo.toml",
     "app/src/main.rs",
+    "crates/hdf5-lite/Cargo.toml",
+    "crates/hdf5-lite/src/lib.rs",
     "crates/tb/Cargo.toml",
     "crates/tb/src/lib.rs",
     "crates/tb/src/integral/overlap.rs",
