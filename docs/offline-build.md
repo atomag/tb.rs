@@ -132,19 +132,24 @@ Adding a new optional feature, benchmark dependency, or test dependency requires
 The Rust toolchain and platform toolchain still need to be installed on the build machine, but
 Cargo package source resolution does not require internet access after checkout.
 
-## Offline Source Package
+## GitHub Source Zip
 
-The checked-in archive builder packages the staged production source tree,
-vendored crates, and g-xTB implementation without recovery fixtures,
-integration panels, benchmarks, recovery examples, reference binaries, or
-local reverse-engineering workspaces:
+Crates.io dependencies are inventoried under the checked-in `vendor/` tree, and
+`.cargo/config.toml` redirects crates.io resolution there. A normal GitHub
+source archive (Download ZIP / `git archive` / the Code → Download ZIP asset)
+is therefore a complete offline workspace: no packaging Action and no network
+access are required for Cargo source resolution.
 
 ```sh
-python3 scripts/make_debug_tb_archive.py --output tb.rs.zip
+# From a clean extraction of the repository source zip:
+CARGO_NET_OFFLINE=true cargo build --workspace --locked --offline
 ```
 
-The package contract is a complete offline workspace build plus the named GFN2
-convergence and g-xTB fused-derivative library regressions. Exhaustive recovery
-tests remain available from a full repository checkout, not from this source
-artifact. The push workflow rebuilds the archive, verifies its checksum and
-production g-xTB entries, then exercises that contract from a clean extraction.
+Keep `Cargo.lock` and `vendor/` in lockstep after dependency changes:
+
+```sh
+cargo vendor --locked --versioned-dirs vendor
+scripts/prune_vendor.sh
+```
+
+The Rust toolchain still needs to be installed on the build machine.
