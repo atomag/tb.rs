@@ -25,12 +25,16 @@ use crate::solvation::{
 };
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::gxtb::{GxtbClassicalEnergyComponents, GxtbModel, GxtbPreparedPreScfComponents};
+use crate::xtb::gxtb::{
+    GxtbClassicalEnergyComponents, GxtbDerivativeCapability, GxtbModel,
+    GxtbPreparedPreScfComponents,
+};
 use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};
 use crate::xtb::{Gfn1Parameters, Ipea1Parameters};
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
+use std::sync::Arc;
 
 /// xTB Calculator containing all components for calculation.
 ///
@@ -85,7 +89,7 @@ pub struct XtbCalculator {
     /// Geometry-specific g-xTB pre-SCF graph produced while lowering the
     /// calculator basis. Normal runtime reuses this graph when the requested
     /// structure is unchanged instead of rebuilding all integrals and ACP/H0.
-    pub(crate) gxtb_pre_scf_components: Option<GxtbPreparedPreScfComponents>,
+    pub(crate) gxtb_pre_scf_components: Option<Arc<GxtbPreparedPreScfComponents>>,
     pub(crate) gxtb_pre_scf_structure: Option<Structure>,
 }
 
@@ -119,6 +123,17 @@ impl XtbCalculator {
     /// structures, EEQBC, CN channels, repulsion, and q-vSZP lowering are all
     /// prepared through one explicit lattice-image set.
     pub fn gxtb(structure: &Structure) -> Result<Self> {
+        Self::gxtb_with_derivative_capability(
+            structure,
+            GxtbDerivativeCapability::NuclearDerivatives,
+        )
+    }
+
+    /// Create a g-xTB calculator with an explicit prepared derivative capability.
+    pub fn gxtb_with_derivative_capability(
+        structure: &Structure,
+        derivative_capability: GxtbDerivativeCapability,
+    ) -> Result<Self> {
         // Source contract: checked-in tblite applies `wrap_to_central_cell`
         // after both API structure creation and geometry update
         // (`ref/tblite/src/tblite/api/structure.f90`). Preparing the
@@ -127,8 +142,11 @@ impl XtbCalculator {
         let canonical_structure = structure.central_cell_canonicalized()?;
         let structure = &canonical_structure;
         let model = GxtbModel::from_gxtb_tables(structure)?;
-        let prepared = model
-            .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)?;
+        let prepared = model.prepare_pre_scf_components_with_gxtb_defaults_for_capability(
+            structure,
+            structure.total_charge,
+            derivative_capability,
+        )?;
         // G1: binary SCF S is normal descriptor q-vSZP, not H0-scaled CGTO.
         let basis = prepared.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(structure, &basis)?;
@@ -159,9 +177,15 @@ impl XtbCalculator {
             solvation_model_type: None,
             solvation_model_label: None,
             spin_polarization,
-            gxtb_pre_scf_components: Some(prepared),
+            gxtb_pre_scf_components: Some(Arc::new(prepared)),
             gxtb_pre_scf_structure: Some(structure.clone()),
         })
+    }
+
+    pub fn gxtb_derivative_capability(&self) -> Option<GxtbDerivativeCapability> {
+        self.gxtb_pre_scf_components
+            .as_ref()
+            .map(|components| components.derivative_capability)
     }
 
     /// Rebuild this g-xTB calculator for a new geometry while preserving the
@@ -191,7 +215,12 @@ impl XtbCalculator {
         let structure = &canonical_structure;
         let rebuilt_dispersion = self.dispersion.rebuilt_for_geometry(structure)?;
 
-        let mut rebuilt = Self::gxtb(structure)?;
+        let derivative_capability = self
+            .gxtb_pre_scf_components
+            .as_ref()
+            .map(|components| components.derivative_capability)
+            .unwrap_or(GxtbDerivativeCapability::NuclearDerivatives);
+        let mut rebuilt = Self::gxtb_with_derivative_capability(structure, derivative_capability)?;
         rebuilt.max_iter = self.max_iter;
         rebuilt.mixer_damping = self.mixer_damping;
         rebuilt.save_integrals = self.save_integrals;
@@ -224,8 +253,11 @@ impl XtbCalculator {
         let canonical_structure = structure.central_cell_canonicalized()?;
         let structure = &canonical_structure;
         let model = GxtbModel::from_gxtb_tables(structure)?;
-        let prepared = model
-            .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)?;
+        let prepared = model.prepare_pre_scf_components_with_gxtb_defaults_for_capability(
+            structure,
+            structure.total_charge,
+            GxtbDerivativeCapability::EnergyOnly,
+        )?;
 
         let ctx = Context::default();
         let mut icache = ContainerCache::new();
@@ -409,10 +441,19 @@ impl XtbCalculator {
     pub(crate) fn prepared_gxtb_components_for_structure(
         &self,
         structure: &Structure,
-    ) -> Option<&GxtbPreparedPreScfComponents> {
+    ) -> Option<Arc<GxtbPreparedPreScfComponents>> {
         (self.gxtb_pre_scf_structure.as_ref() == Some(structure))
-            .then(|| self.gxtb_pre_scf_components.as_ref())
+            .then(|| self.gxtb_pre_scf_components.as_ref().map(Arc::clone))
             .flatten()
+    }
+
+    pub(crate) fn prepared_gxtb_components_for_structure_and_capability(
+        &self,
+        structure: &Structure,
+        requested: GxtbDerivativeCapability,
+    ) -> Option<Arc<GxtbPreparedPreScfComponents>> {
+        self.prepared_gxtb_components_for_structure(structure)
+            .filter(|components| components.derivative_capability.supports(requested))
     }
 
     fn build_gfn1_halogen(structure: &Structure, params: &Gfn1Parameters) -> HalogenCorrection {

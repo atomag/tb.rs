@@ -14,6 +14,7 @@ use crate::error::{Error, Result};
 use crate::scf::{InitialGuess, ScfEigensolver};
 use crate::wavefunction::{get_molecular_dipole_moment, Wavefunction};
 use crate::xtb::calculator::XtbCalculator;
+use crate::xtb::gxtb::GxtbDerivativeCapability;
 use crate::xtb::singlepoint::{
     xtb_singlepoint, AccuracySettings, AtomEnergyMode, SinglepointResult,
 };
@@ -431,7 +432,10 @@ fn build_calculator(
         FixtureMethod::Gfn2 => XtbCalculator::new_gfn2(structure)?,
         FixtureMethod::Gfn1 => XtbCalculator::new_gfn1(structure)?,
         FixtureMethod::Ipea1 => XtbCalculator::new_ipea1(structure)?,
-        FixtureMethod::Gxtb => XtbCalculator::gxtb(structure)?,
+        FixtureMethod::Gxtb => XtbCalculator::gxtb_with_derivative_capability(
+            structure,
+            GxtbDerivativeCapability::for_nuclear_derivatives(request.compute_gradient),
+        )?,
     };
     let calc = match request.dispersion {
         FixtureDispersion::Default => calc,

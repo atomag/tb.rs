@@ -8,7 +8,8 @@ use crate::wavefunction::Wavefunction;
 pub use tblite_impl::Multipole;
 pub(crate) use tblite_impl::{
     build_periodic_multipole_matrices_with_damping,
-    periodic_multipole_gradient_sigma_with_pair_damping, PeriodicMultipoleMatrices,
+    periodic_multipole_gradient_sigma_with_pair_damping, GxtbPeriodicMultipoleDerivativeConvention,
+    PeriodicMultipoleMatrices,
 };
 
 const FORTRAN_TO_INTERNAL_QPAT_INDEX: [usize; 6] = [0, 1, 3, 2, 4, 5];
@@ -702,7 +703,7 @@ mod tblite_impl {
         wsc: WignerSeitzCell,
     }
 
-    /// Three released periodic multipole matrices used by g-xTB AES.
+    /// Three periodic multipole matrices used by g-xTB AES.
     ///
     /// The higher dipole-quadrupole and quadrupole-quadrupole matrices are
     /// exact zeros in the released 3D dispatcher and therefore are not stored.
@@ -713,17 +714,32 @@ mod tblite_impl {
         pub amat_sq: Array3<f64>,
     }
 
-    /// Build the released three-matrix periodic Ewald operator with a
-    /// caller-owned pair damping law.
+    /// Select the documented derivative owner for the periodic g-xTB AES
+    /// kernel. The released branch is pinned by the checked-in
+    /// `crates/tb/tests/fixtures/gxtb/pbc_o12/nacl_rocksalt/aes_derivative_boundary.json`
+    /// capture; the paper branch differentiates the SI Eq. 116/117 energy
+    /// represented by the matrix builder.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum GxtbPeriodicMultipoleDerivativeConvention {
+        PaperVariational,
+        ReleasedBinary,
+    }
+
+    /// Build the three-matrix periodic Ewald operator with a caller-owned pair
+    /// damping law and explicit long-range limits.
     ///
     /// This shares the lattice, Wigner-Seitz, reciprocal, and self-term
     /// implementation with the translated tblite multipole path.  g-xTB owns
     /// a different pair damping callback and atom-wise dipole response scale,
-    /// but the 3D Ewald topology is identical.
+    /// but the 3D Ewald topology is identical. For g-xTB, SI Eq. 117 supplies
+    /// `ewald_asymptote_sd = k3` and `ewald_asymptote_d2 = k5`; every
+    /// reciprocal, self, and surface contribution must carry that limit.
     pub(crate) fn build_periodic_multipole_matrices_with_damping<F>(
         structure: &Structure,
         reference_distances: &Array2<f64>,
         dipole_response_scale: &[f64],
+        ewald_asymptote_sd: f64,
+        ewald_asymptote_d2: f64,
         mut damping: F,
     ) -> Result<PeriodicMultipoleMatrices>
     where
@@ -787,17 +803,21 @@ mod tblite_impl {
                         reference_distance,
                         geometry.alpha,
                         &geometry.dtrans,
+                        ewald_asymptote_sd,
+                        ewald_asymptote_d2,
                         &mut damping,
                     );
                     for k in 0..3 {
-                        matrices.amat_sd[[k, jat, iat]] += wsw * sd_scale * (d_sd[k] + r_sd[k]);
+                        matrices.amat_sd[[k, jat, iat]] +=
+                            wsw * sd_scale * (d_sd[k] + ewald_asymptote_sd * r_sd[k]);
                         for l in 0..3 {
                             matrices.amat_dd[[k, jat, l, iat]] +=
-                                wsw * dd_scale * (d_dd[k][l] + r_dd[k][l]);
+                                wsw * dd_scale * (d_dd[k][l] + ewald_asymptote_d2 * r_dd[k][l]);
                         }
                     }
                     for m in 0..6 {
-                        matrices.amat_sq[[m, jat, iat]] += wsw * (d_sq[m] + r_sq[m]);
+                        matrices.amat_sq[[m, jat, iat]] +=
+                            wsw * (d_sq[m] + ewald_asymptote_d2 * r_sq[m]);
                     }
                 }
             }
@@ -808,11 +828,11 @@ mod tblite_impl {
         for iat in 0..nat {
             let scale2 = dipole_response_scale[iat] * dipole_response_scale[iat];
             for k in 0..3 {
-                matrices.amat_dd[[k, iat, k, iat]] += 2.0 * rr_dd * scale2;
+                matrices.amat_dd[[k, iat, k, iat]] += 2.0 * ewald_asymptote_d2 * rr_dd * scale2;
             }
-            matrices.amat_sq[[0, iat, iat]] += rr_sq;
-            matrices.amat_sq[[2, iat, iat]] += rr_sq;
-            matrices.amat_sq[[5, iat, iat]] += rr_sq;
+            matrices.amat_sq[[0, iat, iat]] += ewald_asymptote_d2 * rr_sq;
+            matrices.amat_sq[[2, iat, iat]] += ewald_asymptote_d2 * rr_sq;
+            matrices.amat_sq[[5, iat, iat]] += ewald_asymptote_d2 * rr_sq;
         }
 
         // Dipole surface term: the plain (tinfoil) Ewald summed above rewards
@@ -831,27 +851,28 @@ mod tblite_impl {
             for jat in 0..nat {
                 let scale = dipole_response_scale[iat] * dipole_response_scale[jat];
                 for k in 0..3 {
-                    matrices.amat_dd[[k, iat, k, jat]] += surface * scale;
+                    matrices.amat_dd[[k, iat, k, jat]] += ewald_asymptote_d2 * surface * scale;
                 }
             }
         }
         Ok(matrices)
     }
 
-    /// Accumulate the derivative of the same released three-matrix periodic
-    /// Ewald operator built by [`build_periodic_multipole_matrices_with_damping`]
-    /// and return the released atom-wise dipole-response-scale adjoint.
+    /// Accumulate the derivative of the three-matrix periodic Ewald operator
+    /// built by [`build_periodic_multipole_matrices_with_damping`] and return
+    /// the worker's atom-wise dipole-response-scale adjoint.
     ///
     /// `damping` returns `(f3, df3/dr, f5, df5/dr)` for the caller-owned pair
     /// damping law.  Dipole response scales are applied to the SD target and
     /// both DD endpoints exactly as in the matrix builder.  The three weights
-    /// select the released SD, DD, and SQ channels; periodic DQ/QQ are absent.
+    /// select the SD, DD, and SQ channels; periodic DQ/QQ are absent.
     ///
     /// The x86 worker's scale adjoint is intentionally not the derivative of
     /// the complete Ewald matrix. It accumulates the two direct-space endpoint
     /// outputs and the analytic DD self correction, but the reciprocal helper
-    /// has no endpoint outputs. Preserve that released contract here rather
-    /// than silently replacing it with a mathematically fuller derivative.
+    /// has no endpoint outputs. The paper caller ignores this partial adjoint
+    /// and contracts the complete cached matrices; the named released caller
+    /// preserves it as part of the captured binary boundary.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn periodic_multipole_gradient_sigma_with_pair_damping<F>(
         structure: &Structure,
@@ -863,6 +884,9 @@ mod tblite_impl {
         alpha_sd: f64,
         alpha_dd: f64,
         alpha_sq: f64,
+        ewald_asymptote_sd: f64,
+        ewald_asymptote_d2: f64,
+        derivative_convention: GxtbPeriodicMultipoleDerivativeConvention,
         mut damping: F,
         gradient: &mut Array2<f64>,
         sigma: &mut Array2<f64>,
@@ -960,9 +984,9 @@ mod tblite_impl {
                         volume,
                         geometry.alpha,
                         &geometry.rtrans,
-                        alpha_sd,
-                        alpha_dd,
-                        alpha_sq,
+                        alpha_sd * ewald_asymptote_sd,
+                        alpha_dd * ewald_asymptote_d2,
+                        alpha_sq * ewald_asymptote_d2,
                     );
                     let (dgd, dsd, endpoint_i, endpoint_j) =
                         get_damat_sdq_dir_gradient_3d_with_pair_damping(
@@ -981,6 +1005,9 @@ mod tblite_impl {
                             alpha_sd,
                             alpha_dd,
                             alpha_sq,
+                            ewald_asymptote_sd,
+                            ewald_asymptote_d2,
+                            derivative_convention,
                             &mut damping,
                         );
                     scale_adjoint[iat] += wsw * endpoint_i;
@@ -1037,9 +1064,9 @@ mod tblite_impl {
                     volume,
                     geometry.alpha,
                     &geometry.rtrans,
-                    alpha_sd,
-                    alpha_dd,
-                    alpha_sq,
+                    alpha_sd * ewald_asymptote_sd,
+                    alpha_dd * ewald_asymptote_d2,
+                    alpha_sq * ewald_asymptote_d2,
                 );
                 let (_, dsd, endpoint_i, _) = get_damat_sdq_dir_gradient_3d_with_pair_damping(
                     vec,
@@ -1057,6 +1084,9 @@ mod tblite_impl {
                     alpha_sd,
                     alpha_dd,
                     alpha_sq,
+                    ewald_asymptote_sd,
+                    ewald_asymptote_d2,
+                    derivative_convention,
                     &mut damping,
                 );
                 // For a self pair the two endpoint derivatives are equal;
@@ -1075,8 +1105,12 @@ mod tblite_impl {
                 let raw_norm2 = (0..3)
                     .map(|axis| dpat[[axis, iat]] * dpat[[axis, iat]])
                     .sum::<f64>();
-                scale_adjoint[iat] +=
-                    alpha_dd * 2.0 * rr_dd * dipole_response_scale[iat] * raw_norm2;
+                scale_adjoint[iat] += alpha_dd
+                    * ewald_asymptote_d2
+                    * 2.0
+                    * rr_dd
+                    * dipole_response_scale[iat]
+                    * raw_norm2;
             }
         }
         Ok(scale_adjoint)
@@ -3069,6 +3103,8 @@ mod tblite_impl {
         reference_distance: f64,
         alpha: f64,
         trans: &Array2<f64>,
+        ewald_asymptote_sd: f64,
+        ewald_asymptote_d2: f64,
         damping: &mut F,
     ) -> ([f64; 3], [[f64; 3]; 3], [f64; 6])
     where
@@ -3100,9 +3136,12 @@ mod tblite_impl {
             let e1 = g1 * g1 * (erft + 2.0 * expt * alpha);
             let e2 = g1 * g1 * (e1 + 4.0 * expt * alpha2 * alpha / 3.0);
 
-            let sd_term = fdmp3 * g3 + e1;
-            let diag_base = fdmp5 * g3 + e1;
-            let rank_term = fdmp5 * g5 + e2;
+            // For a damping law with asymptote c_n, split
+            // f_n K_n = c_n K_n + (f_n-c_n) K_n.  The Ewald
+            // complement belongs to the long-range c_n K_n part.
+            let sd_term = fdmp3 * g3 + ewald_asymptote_sd * e1;
+            let diag_base = fdmp5 * g3 + ewald_asymptote_d2 * e1;
+            let rank_term = fdmp5 * g5 + ewald_asymptote_d2 * e2;
             for k in 0..3 {
                 amat_sd[k] += vec[k] * sd_term;
                 for l in 0..3 {
@@ -3873,6 +3912,9 @@ mod tblite_impl {
         alpha_sd: f64,
         alpha_dd: f64,
         alpha_sq: f64,
+        ewald_asymptote_sd: f64,
+        ewald_asymptote_d2: f64,
+        derivative_convention: GxtbPeriodicMultipoleDerivativeConvention,
         damping: &mut F,
     ) -> ([f64; 3], [[f64; 3]; 3], f64, f64)
     where
@@ -3919,7 +3961,7 @@ mod tblite_impl {
             let edd = dpidpj * r2 - 3.0 * dpiv * dpjv;
 
             if alpha_sd != 0.0 {
-                let sd_kernel = fdmp3 * g3 + e1;
+                let sd_kernel = fdmp3 * g3 + ewald_asymptote_sd * e1;
                 endpoint_i += alpha_sd * dot3(vec, ri) * qj * sd_kernel;
                 endpoint_j -= alpha_sd * dot3(vec, rj) * qi * sd_kernel;
                 let mut g_sd = [
@@ -3933,9 +3975,9 @@ mod tblite_impl {
                 let mut tab = [[0.0; 3]; 3];
                 for b in 0..3 {
                     for a in 0..3 {
-                        tab[a][b] = 3.0 * vec[a] * vec[b] * e2;
+                        tab[a][b] = 3.0 * vec[a] * vec[b] * ewald_asymptote_sd * e2;
                     }
-                    tab[b][b] -= e1;
+                    tab[b][b] -= ewald_asymptote_sd * e1;
                 }
                 for k in 0..3 {
                     g_sd[k] += qj * (tab[0][k] * mi[0] + tab[1][k] * mi[1] + tab[2][k] * mi[2])
@@ -3951,13 +3993,13 @@ mod tblite_impl {
             for c in 0..3 {
                 for b in 0..3 {
                     for a in 0..3 {
-                        tabc[a][b][c] = -15.0 * vec[a] * vec[b] * vec[c] * e3;
+                        tabc[a][b][c] = -15.0 * vec[a] * vec[b] * vec[c] * ewald_asymptote_d2 * e3;
                     }
                 }
                 for a in 0..3 {
-                    tabc[a][a][c] += 3.0 * e2 * vec[c];
-                    tabc[c][a][c] += 3.0 * e2 * vec[a];
-                    tabc[a][c][c] += 3.0 * e2 * vec[a];
+                    tabc[a][a][c] += 3.0 * ewald_asymptote_d2 * e2 * vec[c];
+                    tabc[c][a][c] += 3.0 * ewald_asymptote_d2 * e2 * vec[a];
+                    tabc[a][c][c] += 3.0 * ewald_asymptote_d2 * e2 * vec[a];
                 }
             }
 
@@ -3968,8 +4010,8 @@ mod tblite_impl {
                 // contracts the raw response dipole `ri` against screened
                 // `mj`. The two scalar outputs below are the separate endpoint
                 // response-scale adjoints consumed by the outer worker.
-                let dd_diag = fdmp5 * g3 + e1;
-                let dd_rank = fdmp5 * g5 + e2;
+                let dd_diag = fdmp5 * g3 + ewald_asymptote_d2 * e1;
+                let dd_rank = fdmp5 * g5 + ewald_asymptote_d2 * e2;
                 endpoint_i += alpha_dd
                     * (dot3(ri, mj) * dd_diag - 3.0 * dot3(ri, vec) * dot3(mj, vec) * dd_rank);
                 endpoint_j += alpha_dd
@@ -4000,7 +4042,15 @@ mod tblite_impl {
                                     + tabc[1][2][k] * right[1]
                                     + tabc[2][2][k] * right[2])
                     };
-                    g_dd[k] += contract(ri, mj);
+                    let left = match derivative_convention {
+                        GxtbPeriodicMultipoleDerivativeConvention::PaperVariational => mi,
+                        GxtbPeriodicMultipoleDerivativeConvention::ReleasedBinary => ri,
+                    };
+                    // The paper route differentiates the same DD energy matrix
+                    // built above, so both endpoints carry their response
+                    // scales. The named released route preserves the captured
+                    // x86 helper's raw first endpoint.
+                    g_dd[k] += contract(left, mj);
                     g_dd[k] *= alpha_dd;
                     dg[k] += g_dd[k];
                 }
@@ -4011,13 +4061,29 @@ mod tblite_impl {
                 let (ti_scalar, ti_vec) = quadrupole_scalar_and_vector(&ti, &vec);
                 let (tj_scalar, tj_vec) = quadrupole_scalar_and_vector(&tj, &vec);
                 let eq = qj * ti_scalar + qi * tj_scalar;
+                let trace_weight = qj * (ti[0] + ti[2] + ti[5]) + qi * (tj[0] + tj[2] + tj[5]);
+                // The SQ matrix is
+                //
+                //   A_sq = (f5/r^5 + c5 e2) rr - I (f5/r^3 + c5 e1)/3.
+                //
+                // The historical derivative included the rank-two part but
+                // omitted the derivative of the finite-damping trace term
+                // -I f5/(3 r^3).  Keep its radial derivative explicitly.
+                let ddmp5_diag = r1 * dfdmp5_dr - 3.0 * fdmp5;
+                let trace_gradient_scale = match derivative_convention {
+                    GxtbPeriodicMultipoleDerivativeConvention::PaperVariational => 1.0,
+                    GxtbPeriodicMultipoleDerivativeConvention::ReleasedBinary => 0.0,
+                };
                 let mut g_sq = [
                     -eq * ddmp5 * g7 * vec[0]
-                        - 2.0 * fdmp5 * g5 * (qi * tj_vec[0] + qj * ti_vec[0]),
+                        - 2.0 * fdmp5 * g5 * (qi * tj_vec[0] + qj * ti_vec[0])
+                        + trace_gradient_scale * trace_weight * ddmp5_diag * g5 * vec[0] / 3.0,
                     -eq * ddmp5 * g7 * vec[1]
-                        - 2.0 * fdmp5 * g5 * (qi * tj_vec[1] + qj * ti_vec[1]),
+                        - 2.0 * fdmp5 * g5 * (qi * tj_vec[1] + qj * ti_vec[1])
+                        + trace_gradient_scale * trace_weight * ddmp5_diag * g5 * vec[1] / 3.0,
                     -eq * ddmp5 * g7 * vec[2]
-                        - 2.0 * fdmp5 * g5 * (qi * tj_vec[2] + qj * ti_vec[2]),
+                        - 2.0 * fdmp5 * g5 * (qi * tj_vec[2] + qj * ti_vec[2])
+                        + trace_gradient_scale * trace_weight * ddmp5_diag * g5 * vec[2] / 3.0,
                 ];
                 for k in 0..3 {
                     g_sq[k] += (-qi
@@ -4970,6 +5036,98 @@ mod tblite_impl {
                 kernel_energy,
                 e_total_without_kernel,
                 kernel_energy - e_total_without_kernel
+            );
+        }
+
+        #[test]
+        fn test_periodic_damped_ewald_scales_with_nonunit_asymptote() {
+            // A constant damping f_n(R)=c_n must produce exactly c_n times
+            // the unit-kernel Ewald matrix.  This exercises direct-space
+            // complement, reciprocal-space, and self terms simultaneously.
+            let structure = Structure::new(
+                vec![Element::Sodium, Element::Chlorine],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.1, 1.3, -0.7)],
+            )
+            .unwrap()
+            .with_lattice(
+                Lattice::new(Matrix3::new(7.4, 0.2, 0.1, 0.0, 7.9, 0.3, 0.0, 0.0, 8.3)),
+                PeriodicBoundary::Bulk,
+            );
+            let reference_distances = Array2::from_elem((2, 2), 3.5);
+            let dipole_response_scale = vec![1.0, 0.73];
+
+            let unit = build_periodic_multipole_matrices_with_damping(
+                &structure,
+                &reference_distances,
+                &dipole_response_scale,
+                1.0,
+                1.0,
+                |_r, _r0| (1.0, 1.0),
+            )
+            .unwrap();
+
+            let c3 = 0.340_591_019_1;
+            let c5 = 0.169_131_061_4;
+            let scaled = build_periodic_multipole_matrices_with_damping(
+                &structure,
+                &reference_distances,
+                &dipole_response_scale,
+                c3,
+                c5,
+                |_r, _r0| (c3, c5),
+            )
+            .unwrap();
+
+            let max_sd = scaled
+                .amat_sd
+                .iter()
+                .zip(unit.amat_sd.iter())
+                .map(|(actual, reference)| (actual - c3 * reference).abs())
+                .fold(0.0_f64, f64::max);
+            let max_dd = scaled
+                .amat_dd
+                .iter()
+                .zip(unit.amat_dd.iter())
+                .map(|(actual, reference)| (actual - c5 * reference).abs())
+                .fold(0.0_f64, f64::max);
+            let max_sq = scaled
+                .amat_sq
+                .iter()
+                .zip(unit.amat_sq.iter())
+                .map(|(actual, reference)| (actual - c5 * reference).abs())
+                .fold(0.0_f64, f64::max);
+
+            assert!(max_sd < 2.0e-12, "SD scaling residual = {max_sd:e}");
+            assert!(max_dd < 2.0e-12, "DD scaling residual = {max_dd:e}");
+            assert!(max_sq < 2.0e-12, "SQ scaling residual = {max_sq:e}");
+
+            // Reproduce the old unit-asymptote split and verify that it is not
+            // the requested f_n=c_n physical kernel.
+            let released_split = build_periodic_multipole_matrices_with_damping(
+                &structure,
+                &reference_distances,
+                &dipole_response_scale,
+                1.0,
+                1.0,
+                |_r, _r0| (c3, c5),
+            )
+            .unwrap();
+            let old_dd_error = released_split
+                .amat_dd
+                .iter()
+                .zip(scaled.amat_dd.iter())
+                .map(|(old, corrected)| (old - corrected).abs())
+                .fold(0.0_f64, f64::max);
+            let old_sq_error = released_split
+                .amat_sq
+                .iter()
+                .zip(scaled.amat_sq.iter())
+                .map(|(old, corrected)| (old - corrected).abs())
+                .fold(0.0_f64, f64::max);
+
+            assert!(
+                old_dd_error > 1.0e-4 || old_sq_error > 1.0e-4,
+                "unit-asymptote regression unexpectedly matched the nonunit kernel"
             );
         }
     }

@@ -5,11 +5,10 @@
 //! This module implements the tight-binding Hamiltonian parameters
 //! and construction for GFN methods.
 
-use crate::adjlist::AdjacencyList;
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
 use crate::ceh::diat_trafo::{diat_trafo_grad_tblite_source, diat_trafo_released_gxtb};
-use crate::cutoff::{lattice_points_for_structure_cutoff, lattice_translations_for_cutoff};
+use crate::cutoff::lattice_translations_for_cutoff;
 use crate::integral::multipole::{
     multipole_cgto_into, shift_operator_values as shift_multipole_operator_values,
     MultipoleCgtoWorkspace,
@@ -27,6 +26,7 @@ use crate::integral::overlap::{
     MAXL, MAXL2, MLAO, MSAO, SMAP, SQRT_PI3,
 };
 use crate::parallel::{balanced_ranges, thread_count_from_env};
+use crate::periodic_pair::{PeriodicPair, PeriodicPairList};
 use crate::scf::potential::FinalizedScfPotential;
 use crate::xtb::gfn1::Gfn1Parameters;
 use crate::xtb::ipea1::Ipea1Parameters;
@@ -4277,18 +4277,8 @@ impl CoreHamiltonian {
                 "H0 real-space cutoff must be positive and finite, got {cutoff}"
             )));
         }
-        let translations_started = timing.as_ref().map(|_| Instant::now());
-        let translations = lattice_points_for_structure_cutoff(structure, cutoff)?;
-        if let (Some(stats), Some(started)) = (timing.as_deref_mut(), translations_started) {
-            stats.translations_time += started.elapsed();
-        }
         let adjacency_started = timing.as_ref().map(|_| Instant::now());
-        let adjacency = AdjacencyList::from_structure_with_cartesian_translations(
-            structure,
-            &translations,
-            cutoff,
-            false,
-        );
+        let periodic_pairs = PeriodicPairList::new(structure, cutoff)?;
         if let (Some(stats), Some(started)) = (timing.as_deref_mut(), adjacency_started) {
             stats.adjacency_time += started.elapsed();
         }
@@ -4313,22 +4303,15 @@ impl CoreHamiltonian {
             let type_i = atom_type_indices[iat];
             let is = basis.ish_at[iat];
             let nsh_i = basis.nsh_at[iat];
-            let pos_i = structure.positions[iat];
-            let start = adjacency.inl()[iat];
-            let end = adjacency.inl()[iat + 1];
-
-            for idx in start..end {
-                let jat = adjacency.nlat()[idx];
-                let itr = adjacency.nltr()[idx];
+            for &pair in periodic_pairs.pairs_for_atom(iat) {
+                if pair.is_central_self() {
+                    continue;
+                }
+                let jat = pair.jat;
                 let type_j = atom_type_indices[jat];
                 let js = basis.ish_at[jat];
                 let nsh_j = basis.nsh_at[jat];
-                let pos_j = structure.positions[jat];
-                let vec = [
-                    pos_i.x - pos_j.x - translations[[0, itr]],
-                    pos_i.y - pos_j.y - translations[[1, itr]],
-                    pos_i.z - pos_j.z - translations[[2, itr]],
-                ];
+                let vec = pair.displacement(structure);
                 let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
                 if r2 <= Real::EPSILON {
                     continue;
@@ -4790,13 +4773,7 @@ impl CoreHamiltonian {
         let mut hamiltonian = Array2::<Real>::zeros((nao, nao));
         let mut accumulator = SparseIntegralAccumulator::new(basis.nsh, nao);
         let cutoff = basis.realspace_cutoff(None);
-        let translations = lattice_points_for_structure_cutoff(structure, cutoff)?;
-        let adjacency = AdjacencyList::from_structure_with_cartesian_translations(
-            structure,
-            &translations,
-            cutoff,
-            false,
-        );
+        let periodic_pairs = PeriodicPairList::new(structure, cutoff)?;
         let mut metadata = H0PreparedMetadata::default();
         metadata.ensure(structure, basis, self)?;
         let atom_type_indices = metadata.atom_type_indices();
@@ -4807,19 +4784,15 @@ impl CoreHamiltonian {
             let type_i = atom_type_indices[iat];
             let is = basis.ish_at[iat];
             let nsh_i = basis.nsh_at[iat];
-            let pos_i = structure.positions[iat];
-            for idx in adjacency.inl()[iat]..adjacency.inl()[iat + 1] {
-                let jat = adjacency.nlat()[idx];
-                let itr = adjacency.nltr()[idx];
+            for &pair in periodic_pairs.pairs_for_atom(iat) {
+                if pair.is_central_self() {
+                    continue;
+                }
+                let jat = pair.jat;
                 let type_j = atom_type_indices[jat];
                 let js = basis.ish_at[jat];
                 let nsh_j = basis.nsh_at[jat];
-                let pos_j = structure.positions[jat];
-                let vec = [
-                    pos_i.x - pos_j.x - translations[[0, itr]],
-                    pos_i.y - pos_j.y - translations[[1, itr]],
-                    pos_i.z - pos_j.z - translations[[2, itr]],
-                ];
+                let vec = pair.displacement(structure);
                 let r2 = vec.iter().map(|value| value * value).sum::<Real>();
                 if r2 <= Real::EPSILON {
                     continue;
@@ -6098,10 +6071,12 @@ fn prepare_h0_direct_weights_with_spin<S: H0SpinContraction>(
     jj: usize,
     nao_i: usize,
     nao_j: usize,
+    pair_multiplicity: Real,
     hij: Real,
 ) -> bool {
     workspace.ensure_dims_from_angular(angular_j, angular_i);
     debug_assert_eq!(workspace.nao_i_stride(), nao_i);
+    let pair_scale = 0.5 * pair_multiplicity;
 
     if angular_j <= 1 && angular_i <= 1 {
         let mut any_cart_weight = false;
@@ -6114,9 +6089,9 @@ fn prepare_h0_direct_weights_with_spin<S: H0SpinContraction>(
                     let ij = jao * nao_i + iao;
                     let (pij, overlap_force) = spin.density_and_overlap_force_at(row, col);
                     let hpij = pij * hij;
-                    let dstmp_coeff =
-                        overlap_force + 2.0 * hpij - 2.0 * charge_xmat.value(row, col);
-                    cart_density[ij] = pij;
+                    let dstmp_coeff = pair_scale
+                        * (overlap_force + 2.0 * hpij - 2.0 * charge_xmat.value(row, col));
+                    cart_density[ij] = pair_scale * pij;
                     cart_dstmp_coeff[ij] = dstmp_coeff;
                     any_cart_weight |= pij != 0.0 || dstmp_coeff != 0.0;
                 }
@@ -6136,8 +6111,9 @@ fn prepare_h0_direct_weights_with_spin<S: H0SpinContraction>(
                 let ij = jao * nao_i + iao;
                 let (pij, overlap_force) = spin.density_and_overlap_force_at(row, col);
                 let hpij = pij * hij;
-                let dstmp_coeff = overlap_force + 2.0 * hpij - 2.0 * charge_xmat.value(row, col);
-                sph_density[ij] = pij;
+                let dstmp_coeff =
+                    pair_scale * (overlap_force + 2.0 * hpij - 2.0 * charge_xmat.value(row, col));
+                sph_density[ij] = pair_scale * pij;
                 sph_dstmp_coeff[ij] = dstmp_coeff;
                 any_spherical_weight |= pij != 0.0 || dstmp_coeff != 0.0;
             }
@@ -6186,6 +6162,7 @@ fn gxtb_eht_derivative_components_for_range(
             if distance <= 1.0e-14 {
                 continue;
             }
+            let pair_factor = pair.multiplicity;
 
             let rad_sum = (h0.rad[type_j] + h0.rad[type_i]).max(1.0e-12);
             let sqrt_arg = (distance / rad_sum).sqrt();
@@ -6262,15 +6239,15 @@ fn gxtb_eht_derivative_components_for_range(
                             let block_row = jaosh + nu;
                             let block_col = iaosh + mu;
                             let overlap = overlap_block.scaled_overlap[[block_row, block_col]];
-                            dcni += 2.0 * density * overlap * dhdcni;
-                            dcnj += 2.0 * density * overlap * dhdcnj;
+                            dcni += pair_factor * density * overlap * dhdcni;
+                            dcnj += pair_factor * density * overlap * dhdcnj;
                             for dir in 0..3 {
-                                overlap_force[dir] += 2.0
+                                overlap_force[dir] += pair_factor
                                     * density
                                     * hij
                                     * overlap_block.scaled_doverlap[[dir, block_row, block_col]];
                                 polynomial_force[dir] +=
-                                    2.0 * density * overlap * dhij_dr * vec[dir] / distance;
+                                    pair_factor * density * overlap * dhij_dr * vec[dir] / distance;
                             }
                         }
                     }
@@ -6358,6 +6335,7 @@ fn gxtb_h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
             if distance <= 1.0e-14 {
                 continue;
             }
+            let pair_factor = pair.multiplicity;
 
             if collect_timing {
                 partial.timing.atom_pairs += 1;
@@ -6477,8 +6455,12 @@ fn gxtb_h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                                 overlap_block.h0_basis_derivative_i.as_ref(),
                                 overlap_block.h0_basis_derivative_j.as_ref(),
                             ) {
-                                let density_weight = spin.charge_density_at(row, col)
-                                    + spin.charge_density_at(col, row);
+                                let density_weight = if pair.is_same_atom() {
+                                    spin.charge_density_at(row, col)
+                                } else {
+                                    spin.charge_density_at(row, col)
+                                        + spin.charge_density_at(col, row)
+                                };
                                 partial.h0_qeff_adjoint[iat] +=
                                     density_weight * hij * derivative_i[[jaosh + nu, iaosh + mu]];
                                 partial.h0_qeff_adjoint[jat] +=
@@ -6493,17 +6475,17 @@ fn gxtb_h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                             // already evaluates the identical overlap-gradient
                             // recurrence, so a second normal-basis atom-block
                             // build here would be duplicate work.
-                            let scaled_h0_force = 2.0 * density * hij;
+                            let scaled_h0_force = pair_factor * density * hij;
                             let scaled_overlap = block_overlap[[jaosh + nu, iaosh + mu]];
 
-                            dcni += 2.0 * density * scaled_overlap * dhdcni;
-                            dcnj += 2.0 * density * scaled_overlap * dhdcnj;
+                            dcni += pair_factor * density * scaled_overlap * dhdcni;
+                            dcnj += pair_factor * density * scaled_overlap * dhdcnj;
 
                             for dir in 0..3 {
                                 let dscaled = block_doverlap[[dir, jaosh + nu, iaosh + mu]];
                                 let dhij = dhij_dr * vec[dir] / distance;
                                 d_g[dir] += scaled_h0_force * dscaled
-                                    + 2.0 * density * scaled_overlap * dhij;
+                                    + pair_factor * density * scaled_overlap * dhij;
                             }
                         }
                     }
@@ -6529,6 +6511,7 @@ fn gxtb_h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                             jj,
                             nao_i,
                             nao_j,
+                            pair_factor,
                             0.0,
                         );
                         let has_direct_weights = direct_workspace.cart_weights_nonzero();
@@ -6572,6 +6555,7 @@ fn gxtb_h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                             jj,
                             nao_i,
                             nao_j,
+                            pair_factor,
                             0.0,
                         );
                         let has_direct_weights = direct_workspace.cart_weights_nonzero();
@@ -6739,6 +6723,7 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                             jj,
                             nao_i,
                             nao_j,
+                            pair.multiplicity,
                             hij,
                         );
                         if let Some(started) = contraction_started {
@@ -6781,6 +6766,7 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                             jj,
                             nao_i,
                             nao_j,
+                            pair.multiplicity,
                             hij,
                         );
                         if let Some(started) = contraction_started {
@@ -7234,13 +7220,35 @@ pub(crate) fn gxtb_h0_qvszp_released_offsite_basis_derivative_hamiltonian(
     )
 }
 
-/// Contract every released offsite q-vSZP H0 basis derivative with one AO
-/// density in a single pair traversal.
+/// Contract every SI Eqs. 63/64/68 q-vSZP H0 basis derivative with one AO
+/// density in a single image-complete pair traversal.
 ///
-/// The released formula is unchanged from
-/// [`gxtb_h0_qvszp_released_offsite_basis_derivative_hamiltonian`].  This
-/// execution form avoids rebuilding the lattice list, adjacency, H0 metadata,
-/// and a full AO derivative matrix separately for every target atom.
+/// This execution form avoids rebuilding the periodic pair list, H0 metadata,
+/// and a full AO derivative matrix separately for every target atom. The named
+/// released offsite-only contraction remains available below.
+pub(crate) fn gxtb_h0_qvszp_basis_derivative_adjoint(
+    h0: &CoreHamiltonian,
+    structure: &Structure,
+    basis: &BasisSet,
+    shell_selfenergy: &[Real],
+    derivative_cgtos: &[Vec<Cgto>],
+    density: ArrayView2<'_, Real>,
+) -> Result<Array1<Real>> {
+    // SI Eqs. 63/64/68 differentiate the same image-summed H0 trace energy;
+    // translated same-atom blocks are therefore retained in this production
+    // adjoint. The separately named released helper below preserves the
+    // captured offsite-only binary boundary.
+    gxtb_h0_qvszp_basis_derivative_adjoint_with_same_atom(
+        h0,
+        structure,
+        basis,
+        shell_selfenergy,
+        derivative_cgtos,
+        density,
+        true,
+    )
+}
+
 pub(crate) fn gxtb_h0_qvszp_released_offsite_basis_derivative_adjoint(
     h0: &CoreHamiltonian,
     structure: &Structure,
@@ -7248,6 +7256,26 @@ pub(crate) fn gxtb_h0_qvszp_released_offsite_basis_derivative_adjoint(
     shell_selfenergy: &[Real],
     derivative_cgtos: &[Vec<Cgto>],
     density: ArrayView2<'_, Real>,
+) -> Result<Array1<Real>> {
+    gxtb_h0_qvszp_basis_derivative_adjoint_with_same_atom(
+        h0,
+        structure,
+        basis,
+        shell_selfenergy,
+        derivative_cgtos,
+        density,
+        false,
+    )
+}
+
+fn gxtb_h0_qvszp_basis_derivative_adjoint_with_same_atom(
+    h0: &CoreHamiltonian,
+    structure: &Structure,
+    basis: &BasisSet,
+    shell_selfenergy: &[Real],
+    derivative_cgtos: &[Vec<Cgto>],
+    density: ArrayView2<'_, Real>,
+    include_same_atom: bool,
 ) -> Result<Array1<Real>> {
     if derivative_cgtos.len() != structure.natoms {
         return Err(Error::InvalidInput(format!(
@@ -7268,13 +7296,7 @@ pub(crate) fn gxtb_h0_qvszp_released_offsite_basis_derivative_adjoint(
     }
 
     let cutoff = basis.realspace_cutoff(None);
-    let translations = lattice_points_for_structure_cutoff(structure, cutoff)?;
-    let adjacency = AdjacencyList::from_structure_with_cartesian_translations(
-        structure,
-        &translations,
-        cutoff,
-        false,
-    );
+    let periodic_pairs = PeriodicPairList::new(structure, cutoff)?;
     let mut metadata = H0PreparedMetadata::default();
     metadata.ensure(structure, basis, h0)?;
     let atom_type_indices = metadata.atom_type_indices();
@@ -7285,27 +7307,18 @@ pub(crate) fn gxtb_h0_qvszp_released_offsite_basis_derivative_adjoint(
         let type_i = atom_type_indices[iat];
         let is = basis.ish_at[iat];
         let nsh_i = basis.nsh_at[iat];
-        let pos_i = structure.positions[iat];
-        let start = adjacency.inl()[iat];
-        let end = adjacency.inl()[iat + 1];
-
-        for idx in start..end {
-            let jat = adjacency.nlat()[idx];
-            // The released Eq. 68 callback excludes central self terms and
-            // every nonzero same-atom periodic image.
-            if iat == jat {
+        for &pair in periodic_pairs.pairs_for_atom(iat) {
+            if pair.is_central_self() {
                 continue;
             }
-            let itr = adjacency.nltr()[idx];
+            let jat = pair.jat;
+            if !include_same_atom && iat == jat {
+                continue;
+            }
             let type_j = atom_type_indices[jat];
             let js = basis.ish_at[jat];
             let nsh_j = basis.nsh_at[jat];
-            let pos_j = structure.positions[jat];
-            let rvec = [
-                pos_i.x - pos_j.x - translations[[0, itr]],
-                pos_i.y - pos_j.y - translations[[1, itr]],
-                pos_i.z - pos_j.z - translations[[2, itr]],
-            ];
+            let rvec = pair.displacement(structure);
             let r2 = rvec[0] * rvec[0] + rvec[1] * rvec[1] + rvec[2] * rvec[2];
             if r2 <= Real::EPSILON {
                 continue;
@@ -7366,7 +7379,11 @@ pub(crate) fn gxtb_h0_qvszp_released_offsite_basis_derivative_adjoint(
                         for nu in 0..nao_j {
                             let row = iao_j + nu;
                             let col = iao_i + mu;
-                            let density_weight = density[[row, col]] + density[[col, row]];
+                            let density_weight = if pair.is_same_atom() {
+                                density[[row, col]]
+                            } else {
+                                density[[row, col]] + density[[col, row]]
+                            };
                             adjoint[iat] += density_weight
                                 * hij
                                 * derivative_i[[row_offset + nu, col_offset + mu]];
@@ -7408,13 +7425,7 @@ fn gxtb_h0_qvszp_basis_derivative_hamiltonian_with_same_atom(
     }
 
     let cutoff = basis.realspace_cutoff(None);
-    let translations = lattice_points_for_structure_cutoff(structure, cutoff)?;
-    let adjacency = AdjacencyList::from_structure_with_cartesian_translations(
-        structure,
-        &translations,
-        cutoff,
-        false,
-    );
+    let periodic_pairs = PeriodicPairList::new(structure, cutoff)?;
     let mut metadata = H0PreparedMetadata::default();
     metadata.ensure(structure, basis, h0)?;
     let atom_type_indices = metadata.atom_type_indices();
@@ -7426,29 +7437,22 @@ fn gxtb_h0_qvszp_basis_derivative_hamiltonian_with_same_atom(
         let type_i = atom_type_indices[iat];
         let is = basis.ish_at[iat];
         let nsh_i = basis.nsh_at[iat];
-        let pos_i = structure.positions[iat];
-        let start = adjacency.inl()[iat];
-        let end = adjacency.inl()[iat + 1];
-
-        for idx in start..end {
-            let jat = adjacency.nlat()[idx];
+        for &pair in periodic_pairs.pairs_for_atom(iat) {
+            if pair.is_central_self() {
+                continue;
+            }
+            let jat = pair.jat;
             if iat != target_atom && jat != target_atom {
                 continue;
             }
             if !include_same_atom && iat == jat {
                 continue;
             }
-            let itr = adjacency.nltr()[idx];
             let type_j = atom_type_indices[jat];
             let js = basis.ish_at[jat];
             let nsh_j = basis.nsh_at[jat];
-            let pos_j = structure.positions[jat];
 
-            let rvec = [
-                pos_i.x - pos_j.x - translations[[0, itr]],
-                pos_i.y - pos_j.y - translations[[1, itr]],
-                pos_i.z - pos_j.z - translations[[2, itr]],
-            ];
+            let rvec = pair.displacement(structure);
             let r2 = rvec[0] * rvec[0] + rvec[1] * rvec[1] + rvec[2] * rvec[2];
             if r2 <= Real::EPSILON {
                 continue;
@@ -7513,7 +7517,7 @@ fn gxtb_h0_qvszp_basis_derivative_hamiltonian_with_same_atom(
                             let col = iao_i + mu;
                             let value = hij * scaled_derivative[[row_offset + nu, col_offset + mu]];
                             hamiltonian[[row, col]] += value;
-                            if iat != jat {
+                            if !pair.is_same_atom() {
                                 hamiltonian[[col, row]] += value;
                             }
                         }
@@ -7905,13 +7909,7 @@ pub fn gxtb_h0_pair_block_contributions(
     }
 
     let cutoff = basis.realspace_cutoff(None);
-    let translations = lattice_points_for_structure_cutoff(structure, cutoff)?;
-    let adjacency = AdjacencyList::from_structure_with_cartesian_translations(
-        structure,
-        &translations,
-        cutoff,
-        false,
-    );
+    let periodic_pairs = PeriodicPairList::new(structure, cutoff)?;
 
     let mut metadata = H0PreparedMetadata::default();
     metadata.ensure(structure, basis, h0)?;
@@ -7925,22 +7923,17 @@ pub fn gxtb_h0_pair_block_contributions(
         let type_i = atom_type_indices[iat];
         let is = basis.ish_at[iat];
         let nsh_i = basis.nsh_at[iat];
-        let pos_i = structure.positions[iat];
-        let start = adjacency.inl()[iat];
-        let end = adjacency.inl()[iat + 1];
-
-        for idx in start..end {
-            let jat = adjacency.nlat()[idx];
-            let itr = adjacency.nltr()[idx];
+        for &pair in periodic_pairs.pairs_for_atom(iat) {
+            if pair.is_central_self() {
+                continue;
+            }
+            let jat = pair.jat;
             let type_j = atom_type_indices[jat];
             let js = basis.ish_at[jat];
             let nsh_j = basis.nsh_at[jat];
+            let translation = pair.cartesian_translation(structure);
+            let pos_i = structure.positions[iat];
             let pos_j = structure.positions[jat];
-            let translation = [
-                translations[[0, itr]],
-                translations[[1, itr]],
-                translations[[2, itr]],
-            ];
             let vec = [
                 pos_i.x - pos_j.x - translation[0],
                 pos_i.y - pos_j.y - translation[1],
@@ -8039,7 +8032,7 @@ pub fn gxtb_h0_pair_block_contributions(
                     contributions.push(GxtbH0PairBlockContribution {
                         iat,
                         jat,
-                        translation_index: itr,
+                        translation_index: pair.translation_index,
                         translation,
                         vector: vec,
                         distance,
@@ -8477,6 +8470,7 @@ fn gxtb_h0_qvszp_normal_adjoint_with_spin<S: H0SpinContraction>(
                             jj,
                             nao_i,
                             nao_j,
+                            pair.multiplicity,
                             0.0,
                         );
                         if has_weights {
@@ -8510,6 +8504,7 @@ fn gxtb_h0_qvszp_normal_adjoint_with_spin<S: H0SpinContraction>(
                         continue;
                     }
 
+                    let pair_scale = 0.5 * pair.multiplicity;
                     let mut contract = |target: usize, row_cgto: &Cgto, col_cgto: &Cgto| {
                         multipole_cgto_into(
                             row_cgto,
@@ -8534,24 +8529,28 @@ fn gxtb_h0_qvszp_normal_adjoint_with_spin<S: H0SpinContraction>(
                                     shift_multipole_operator_values(&vec, overlap, &dip_i, &quad_i);
                                 let (density, overlap_force) =
                                     spin.density_and_overlap_force_at(row, col);
-                                let scalar_value = overlap_force * overlap;
-                                let pulay_value = -2.0 * charge_xmat.value(row, col) * overlap;
+                                let scalar_value = pair_scale * overlap_force * overlap;
+                                let pulay_value =
+                                    pair_scale * -2.0 * charge_xmat.value(row, col) * overlap;
                                 let overlap_value = scalar_value + pulay_value;
                                 let mut dipole_value = 0.0;
                                 let mut anisotropy_value = 0.0;
                                 for component in 0..3 {
-                                    dipole_value -= density
+                                    dipole_value -= pair_scale
+                                        * density
                                         * (dip_i[component] * atom_potentials.vdp[iat][component]
                                             + dip_j[component]
                                                 * atom_potentials.vdp[jat][component]);
-                                    anisotropy_value -= density
+                                    anisotropy_value -= pair_scale
+                                        * density
                                         * (dip_i[component] * anisotropy_field[[iat, component]]
                                             + dip_j[component]
                                                 * anisotropy_field[[jat, component]]);
                                 }
                                 let mut quadrupole_value = 0.0;
                                 for component in 0..6 {
-                                    quadrupole_value -= density
+                                    quadrupole_value -= pair_scale
+                                        * density
                                         * (quad_i[component] * atom_potentials.vqp[iat][component]
                                             + quad_j[component]
                                                 * atom_potentials.vqp[jat][component]);
@@ -8659,6 +8658,7 @@ fn gxtb_h0_qvszp_normal_adjoint_with_spin<S: H0SpinContraction>(
                         jj,
                         nao_i,
                         nao_j,
+                        2.0,
                         0.0,
                     );
                     if has_weights {
@@ -8803,20 +8803,11 @@ pub struct GxtbEhtDerivativeComponents {
     pub cn_shell_energy_d_edcn: Array1<Real>,
 }
 
-/// One offsite atom-pair traversal item for H0 derivatives.
-#[derive(Debug, Clone, Copy)]
-struct H0DerivativeAtomPair {
-    jat: u32,
-    translation_idx: u32,
-}
-
-/// Driver-owned periodic traversal objects for the H0 derivative path.
+/// Driver-owned canonical periodic traversal for the H0 derivative path.
 #[derive(Debug, Clone)]
 pub struct HamiltonianDerivativeContext {
-    /// Cartesian lattice translations [3, n_trans], shared by compact atom-pair records.
-    translations: Array2<Real>,
-    /// Offsite atom-pair traversal records in the same atom/list order as `adjacency`.
-    atom_pairs: Vec<H0DerivativeAtomPair>,
+    /// Offsite atom/image records generated by [`PeriodicPairList`].
+    atom_pairs: Vec<PeriodicPair>,
     /// Prefix offsets into `atom_pairs`, one range per source atom.
     atom_pair_offsets: Vec<usize>,
     /// Shell-pair work units per source atom, after self/zero-distance pairs are removed.
@@ -8826,7 +8817,7 @@ pub struct HamiltonianDerivativeContext {
 
 impl HamiltonianDerivativeContext {
     #[inline]
-    fn atom_pairs_for_atom(&self, iat: usize) -> &[H0DerivativeAtomPair] {
+    fn atom_pairs_for_atom(&self, iat: usize) -> &[PeriodicPair] {
         let start = self.atom_pair_offsets[iat];
         let end = self.atom_pair_offsets[iat + 1];
         &self.atom_pairs[start..end]
@@ -8837,24 +8828,11 @@ impl HamiltonianDerivativeContext {
         &self,
         structure: &Structure,
         iat: usize,
-        pair: H0DerivativeAtomPair,
+        pair: PeriodicPair,
     ) -> (usize, [Real; 3]) {
-        let jat = pair.jat as usize;
-        let itr = pair.translation_idx as usize;
-        debug_assert!(iat < structure.natoms);
-        debug_assert!(jat < structure.natoms);
-        debug_assert!(itr < self.translations.ncols());
-
-        let pos_i = structure.positions[iat];
-        let pos_j = structure.positions[jat];
-        (
-            jat,
-            [
-                pos_i.x - pos_j.x - self.translations[[0, itr]],
-                pos_i.y - pos_j.y - self.translations[[1, itr]],
-                pos_i.z - pos_j.z - self.translations[[2, itr]],
-            ],
-        )
+        debug_assert_eq!(pair.iat, iat);
+        debug_assert!(pair.jat < structure.natoms);
+        (pair.jat, pair.displacement(structure))
     }
 
     #[inline]
@@ -8899,7 +8877,7 @@ impl HamiltonianDerivativeContext {
         let tolerance = 2.0e-12;
         let mut matched = None;
         for &pair in self.atom_pairs_for_atom(iat) {
-            if pair.jat as usize != jat {
+            if pair.jat != jat {
                 continue;
             }
             let (_, vector) = self.atom_pair_vector(structure, iat, pair);
@@ -8936,7 +8914,6 @@ impl HamiltonianDerivativeContext {
         atom_pair_offsets.push(atom_pairs.len());
 
         Ok(Self {
-            translations: self.translations.clone(),
             atom_pairs,
             atom_pair_offsets,
             total_shell_pair_work: atom_work[iat],
@@ -8959,118 +8936,35 @@ pub(crate) fn build_hamiltonian_derivative_context_with_cutoff(
     basis: &BasisSet,
     cutoff: Real,
 ) -> Result<HamiltonianDerivativeContext> {
-    let translations = lattice_points_for_structure_cutoff(structure, cutoff)?;
-    let (atom_pairs, atom_pair_offsets, atom_work, total_shell_pair_work) =
-        build_h0_derivative_atom_pair_traversal(structure, basis, cutoff, &translations);
+    let pair_list = PeriodicPairList::new(structure, cutoff)?;
+    let nat = structure.natoms;
+    let mut atom_pairs = Vec::with_capacity(pair_list.pairs().len().saturating_sub(nat));
+    let mut atom_pair_offsets = Vec::with_capacity(nat + 1);
+    let mut atom_work = vec![0usize; nat];
+    let mut total_shell_pair_work = 0usize;
+
+    for iat in 0..nat {
+        atom_pair_offsets.push(atom_pairs.len());
+        let nsh_i = basis.nsh_at[iat];
+        for &pair in pair_list.pairs_for_atom(iat) {
+            if pair.is_central_self() {
+                continue;
+            }
+            let pair_work = nsh_i * basis.nsh_at[pair.jat];
+            atom_work[iat] += pair_work;
+            total_shell_pair_work += pair_work;
+            atom_pairs.push(pair);
+        }
+    }
+    atom_pair_offsets.push(atom_pairs.len());
+    atom_pairs.shrink_to_fit();
 
     Ok(HamiltonianDerivativeContext {
-        translations,
         atom_pairs,
         atom_pair_offsets,
         atom_work,
         total_shell_pair_work,
     })
-}
-
-fn build_h0_derivative_atom_pair_traversal(
-    structure: &Structure,
-    basis: &BasisSet,
-    cutoff: Real,
-    translations: &Array2<Real>,
-) -> (Vec<H0DerivativeAtomPair>, Vec<usize>, Vec<usize>, usize) {
-    let nat = structure.natoms;
-    let mut atom_work = vec![0usize; nat];
-    let mut total_shell_pair_work = 0usize;
-    let cutoff2 = cutoff * cutoff;
-    let self_tol = adjacency_self_tolerance(cutoff2);
-
-    let mut atom_pair_counts = vec![0usize; nat];
-    for iat in 0..nat {
-        let nsh_i = basis.nsh_at[iat];
-        visit_h0_derivative_atom_pairs_for_atom(
-            structure,
-            cutoff2,
-            self_tol,
-            translations,
-            iat,
-            |jat, _translation_idx| {
-                atom_pair_counts[iat] += 1;
-                let pair_work = nsh_i * basis.nsh_at[jat];
-                atom_work[iat] += pair_work;
-                total_shell_pair_work += pair_work;
-            },
-        );
-    }
-
-    let total_atom_pairs = atom_pair_counts.iter().sum();
-    let mut atom_pairs = Vec::with_capacity(total_atom_pairs);
-    let mut atom_pair_offsets = Vec::with_capacity(nat + 1);
-    for iat in 0..nat {
-        atom_pair_offsets.push(atom_pairs.len());
-        visit_h0_derivative_atom_pairs_for_atom(
-            structure,
-            cutoff2,
-            self_tol,
-            translations,
-            iat,
-            |jat, translation_idx| {
-                atom_pairs.push(H0DerivativeAtomPair {
-                    jat: u32::try_from(jat).expect("H0 derivative atom index exceeds u32"),
-                    translation_idx: u32::try_from(translation_idx)
-                        .expect("H0 derivative translation index exceeds u32"),
-                });
-            },
-        );
-    }
-    atom_pair_offsets.push(atom_pairs.len());
-    debug_assert_eq!(atom_pairs.len(), total_atom_pairs);
-
-    (
-        atom_pairs,
-        atom_pair_offsets,
-        atom_work,
-        total_shell_pair_work,
-    )
-}
-
-fn visit_h0_derivative_atom_pairs_for_atom<F>(
-    structure: &Structure,
-    cutoff2: Real,
-    self_tol: Real,
-    translations: &Array2<Real>,
-    iat: usize,
-    mut visit: F,
-) where
-    F: FnMut(usize, usize),
-{
-    let pos_i = structure.positions[iat];
-    for jat in 0..=iat {
-        if iat == jat {
-            continue;
-        }
-        let pos_j = structure.positions[jat];
-        for itr in 0..translations.ncols() {
-            let vec = [
-                pos_i.x - pos_j.x - translations[[0, itr]],
-                pos_i.y - pos_j.y - translations[[1, itr]],
-                pos_i.z - pos_j.z - translations[[2, itr]],
-            ];
-            let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-            if r2 < self_tol || r2 > cutoff2 {
-                continue;
-            }
-            visit(jat, itr);
-        }
-    }
-}
-
-fn adjacency_self_tolerance(value: Real) -> Real {
-    let x = value.abs();
-    if x == 0.0 {
-        Real::from_bits(1)
-    } else {
-        Real::from_bits(x.to_bits() + 1) - x
-    }
 }
 
 fn shift_operator_values(
@@ -11035,7 +10929,7 @@ mod tests {
     }
 
     #[test]
-    fn o12_3c_10c_released_h0_derivative_excludes_same_atom_periodic_images() {
+    fn o12_3c_10c_periodic_context_retains_same_atom_images_for_complete_adjoint() {
         let structure = Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)])
             .unwrap()
             .with_lattice(
@@ -11076,9 +10970,13 @@ mod tests {
         let context =
             build_hamiltonian_derivative_context_with_cutoff(&structure, &basis, 4.0).unwrap();
         assert!(
-            context.atom_pairs_for_atom(0).is_empty(),
-            "released Eq. 68 traversal must reject central self and every nonzero self image"
+            !context.atom_pairs_for_atom(0).is_empty(),
+            "the shared periodic traversal must retain nonzero same-atom images"
         );
+        assert!(context
+            .atom_pairs_for_atom(0)
+            .iter()
+            .all(|pair| pair.iat == 0 && pair.jat == 0 && !pair.is_central_self()));
 
         let released = gxtb_h0_qvszp_released_offsite_basis_derivative_hamiltonian(
             &h0,
@@ -11126,11 +11024,23 @@ mod tests {
     }
 
     #[test]
-    fn test_hamiltonian_derivative_context_uses_compact_atom_pair_records() {
+    fn test_hamiltonian_derivative_context_uses_canonical_periodic_pair_records() {
         assert!(
-            std::mem::size_of::<H0DerivativeAtomPair>() <= 8,
-            "H0 derivative atom-pair traversal should store compact indices, not full Cartesian vectors"
+            std::mem::size_of::<PeriodicPair>() <= 48,
+            "canonical periodic-pair records should retain integer image and multiplicity without Cartesian vectors"
         );
+        let pair = PeriodicPair {
+            iat: 3,
+            jat: 1,
+            translation_index: 17,
+            image: [-1, 2, 0],
+            multiplicity: 2.0,
+        };
+        assert_eq!(pair.iat, 3);
+        assert_eq!(pair.jat, 1);
+        assert_eq!(pair.translation_index, 17);
+        assert_eq!(pair.image, [-1, 2, 0]);
+        assert_eq!(pair.multiplicity, 2.0);
     }
 
     #[test]
@@ -13467,7 +13377,10 @@ mod tests {
             ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
         let offsite = runtime
             .first_order()
-            .offsite_potential_from_kernel(&fixture.basis, runtime.second_order_cache().amat())
+            .offsite_potential_from_kernel(
+                &fixture.basis,
+                runtime.first_order_offsite_cache().amat(),
+            )
             .unwrap();
         for ish in 0..fixture.basis.nsh {
             tb1_offsite_potential.vsh[[ish, 0]] += offsite[ish];
@@ -14401,18 +14314,34 @@ mod tests {
         let bin_vsh =
             read_direct_binary_vector(&dump_dir.join("charge_vsh_delta.bin"), fixture.basis.nsh);
 
-        let mut runtime =
-            crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations_and_tb2_kernel_mode(
+        let first_order =
+            crate::xtb::gxtb_shell_tb::GxtbFirstOrderShellTb::from_gxtb_tables_with_discontinuity_mode(
                 &fixture.structure,
                 &fixture.basis,
                 &fixture.coordination_numbers,
-                fixture.translations.view(),
-                crate::xtb::GxtbTb2KernelMode::BinaryEffectiveCoulomb,
+                crate::xtb::gxtb_shell_tb::GxtbTb1DiscontinuityMode::BinaryHalf,
             )
             .unwrap();
-
-        let recovered_vsh = runtime
-            .binary_recovered_charge_potential(&fixture.basis, bin_qsh.view())
+        let second_order = crate::xtb::GxtbSecondOrderShellTb::from_gxtb_tables(
+            &fixture.structure,
+            &fixture.basis,
+            &fixture.coordination_numbers,
+        )
+        .unwrap();
+        let mut released_component_coulomb = second_order.effective_coulomb().clone();
+        released_component_coulomb.charge.hubbard_screening = None;
+        let mut released_component_cache = crate::coulomb::shell::shell_coulomb_cache(
+            &released_component_coulomb,
+            &fixture.structure,
+            &fixture.basis,
+        )
+        .unwrap();
+        let mut recovered_vsh = Array1::zeros(fixture.basis.nsh);
+        released_component_cache
+            .accumulate_potential_into(&bin_qsh, recovered_vsh.view_mut())
+            .unwrap();
+        recovered_vsh += &first_order
+            .offsite_potential_from_kernel(&fixture.basis, released_component_cache.amat())
             .unwrap();
         let (v_frob, v_max, v_imax) = vector_residual_stats(recovered_vsh.view(), bin_vsh.view());
         println!(

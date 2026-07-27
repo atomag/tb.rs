@@ -21,8 +21,8 @@ use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
-use mctc::io::{PeriodicBoundary, Structure};
-use ndarray::{Array1, Array2, Array4, ArrayView1, ArrayView2, ArrayView3, ArrayViewMut1};
+use mctc::io::Structure;
+use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView3, ArrayViewMut1};
 
 /// Environment gate for per-component shell-TB potential tracing.
 #[cfg(feature = "runtime-diagnostics")]
@@ -109,35 +109,6 @@ pub enum GxtbTb1DiscontinuityMode {
     BinaryHalf,
 }
 
-/// Selects the g-xTB second-order shell Coulomb kernel semantics.
-///
-/// The paper-aligned mode follows the SI screened shell interaction.  The
-/// binary-effective mode reproduces the closed `--gxtb` `charge` builder path
-/// observed in the Fe3O4/PBC direct component dump: the same harmonic shell
-/// Hubbard tensor is retained, but the extra g-xTB exponential Hubbard-screening
-/// denominator is disabled before the `dsymv` contraction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GxtbTb2KernelMode {
-    /// SI/paper mode with the recovered `k^(2),x` denominator screening.
-    PaperScreened,
-    /// Closed-binary component mode: effective Coulomb with no additional
-    /// `hubbard_screening` term in the `charge` potential builder.
-    BinaryEffectiveCoulomb,
-}
-
-fn structure_default_gxtb_tb2_kernel_mode(structure: &Structure) -> GxtbTb2KernelMode {
-    // The released binary's periodic branch drops the g-xTB Hubbard-screening
-    // denominator (`BinaryEffectiveCoulomb`, captured from the Fe3O4/PBC
-    // component dump). That branch is demonstrably unfinished — together with
-    // the zeroed periodic third-order potential it lets periodic SCC charges
-    // disproportionate without bound (rocksalt MgO/SrO collapse into ±5 e
-    // charge-ordered states). Periodic structures therefore follow the same
-    // SI/paper kernel as molecules; the recovered binary mode remains
-    // available through the explicit `..._with_tb2_kernel_mode` constructors.
-    let _ = structure;
-    GxtbTb2KernelMode::PaperScreened
-}
-
 /// Selects third-order g-xTB Fock semantics.
 ///
 /// The paper mode follows SI Sec. 1.13.  The recovered closed-binary
@@ -184,6 +155,12 @@ pub struct GxtbShellTbFixedChargeGradient {
     pub third_order: Array2<Real>,
     pub fourth_order: Array2<Real>,
     pub total: Array2<Real>,
+    pub first_order_onsite_sigma: Array2<Real>,
+    pub first_order_offsite_sigma: Array2<Real>,
+    pub second_order_sigma: Array2<Real>,
+    pub third_order_sigma: Array2<Real>,
+    pub fourth_order_sigma: Array2<Real>,
+    pub total_sigma: Array2<Real>,
     /// TB1 onsite response before contraction with CN derivatives.
     pub first_order_onsite_dedcn: Array1<Real>,
     /// TB1 offsite-kernel response before contraction with CN derivatives.
@@ -203,6 +180,12 @@ impl GxtbShellTbFixedChargeGradient {
             third_order: Array2::zeros((natoms, 3)),
             fourth_order: Array2::zeros((natoms, 3)),
             total: Array2::zeros((natoms, 3)),
+            first_order_onsite_sigma: Array2::zeros((3, 3)),
+            first_order_offsite_sigma: Array2::zeros((3, 3)),
+            second_order_sigma: Array2::zeros((3, 3)),
+            third_order_sigma: Array2::zeros((3, 3)),
+            fourth_order_sigma: Array2::zeros((3, 3)),
+            total_sigma: Array2::zeros((3, 3)),
             first_order_onsite_dedcn: Array1::zeros(natoms),
             first_order_offsite_dedcn: Array1::zeros(natoms),
             second_order_dedcn: Array1::zeros(natoms),
@@ -216,6 +199,12 @@ impl GxtbShellTbFixedChargeGradient {
         self.total += &self.second_order;
         self.total += &self.third_order;
         self.total += &self.fourth_order;
+
+        self.total_sigma.assign(&self.first_order_onsite_sigma);
+        self.total_sigma += &self.first_order_offsite_sigma;
+        self.total_sigma += &self.second_order_sigma;
+        self.total_sigma += &self.third_order_sigma;
+        self.total_sigma += &self.fourth_order_sigma;
     }
 }
 
@@ -238,18 +227,163 @@ pub struct GxtbFirstOrderFockContribution {
     pub fock: Array2<Real>,
 }
 
+/// Variational owner for the quadratic g-xTB shell-charge functional.
+///
+/// The same cached matrix supplies SI Eqs. 100b/101 energy, charge potential,
+/// fixed-charge Cartesian/lattice derivatives, and the Eq. 102 CN adjoint.
+pub struct PaperScreenedCoulombCache {
+    inner: ShellCoulombCache,
+}
+
+impl PaperScreenedCoulombCache {
+    pub fn new(
+        model: &GxtbSecondOrderShellTb,
+        structure: &Structure,
+        basis: &BasisSet,
+    ) -> Result<Self> {
+        Ok(Self {
+            inner: shell_coulomb_cache(model.effective_coulomb(), structure, basis)?,
+        })
+    }
+
+    #[inline]
+    pub fn amat(&self) -> &Array2<Real> {
+        self.inner.amat()
+    }
+
+    /// Clone the built Coulomb cache into a sibling fixed-charge workspace.
+    ///
+    /// The TB1 fixed-reference offsite path differentiates the identical kernel,
+    /// so it reuses this cache's periodic Ewald matrix rather than rebuilding it.
+    pub(crate) fn clone_inner(&self) -> ShellCoulombCache {
+        self.inner.clone()
+    }
+
+    #[inline]
+    pub fn energy(&mut self, qsh: &Array1<Real>) -> Result<Real> {
+        self.inner.energy(qsh)
+    }
+
+    #[inline]
+    pub fn accumulate_potential_into(
+        &mut self,
+        qsh: &Array1<Real>,
+        potential: ArrayViewMut1<'_, Real>,
+    ) -> Result<()> {
+        self.inner.accumulate_potential_into(qsh, potential)
+    }
+
+    pub fn fixed_charge_gradient_sigma(
+        &mut self,
+        model: &GxtbSecondOrderShellTb,
+        structure: &Structure,
+        basis: &BasisSet,
+        qsh: &Array1<Real>,
+    ) -> Result<(Array2<Real>, Array2<Real>)> {
+        self.inner
+            .fixed_charge_gradient_sigma(model.effective_coulomb(), structure, basis, qsh)
+    }
+
+    pub fn coordination_number_adjoint(
+        &mut self,
+        model: &GxtbSecondOrderShellTb,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        qsh: &Array1<Real>,
+    ) -> Result<Array1<Real>> {
+        if qsh.len() != basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "paper-screened TB2 needs {} shell charges, got {}",
+                basis.nsh,
+                qsh.len()
+            )));
+        }
+        if coordination_numbers.len() != structure.natoms {
+            return Err(Error::InvalidInput(format!(
+                "paper-screened TB2 needs {} coordination numbers, got {}",
+                structure.natoms,
+                coordination_numbers.len()
+            )));
+        }
+
+        let dkernel_dgamma =
+            self.inner
+                .gamma_derivative_matrix(model.effective_coulomb(), structure, basis)?;
+        let mut adjoint = Array1::zeros(structure.natoms);
+
+        for ish in 0..basis.nsh {
+            let iat = basis.sh2at[ish];
+            let local_i = ish - basis.ish_at[iat];
+            let ui = model.shell_hardness[[local_i, iat]];
+            let dui_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                structure.elements[iat].atomic_number() as usize,
+                local_i,
+                coordination_numbers[iat],
+            )
+            .unwrap_or(0.0);
+
+            for jsh in 0..=ish {
+                let jat = basis.sh2at[jsh];
+                let local_j = jsh - basis.ish_at[jat];
+                let uj = model.shell_hardness[[local_j, jat]];
+                let duj_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                    structure.elements[jat].atomic_number() as usize,
+                    local_j,
+                    coordination_numbers[jat],
+                )
+                .unwrap_or(0.0);
+                let pair_weight = if ish == jsh {
+                    0.5 * qsh[ish] * qsh[ish]
+                } else {
+                    qsh[ish] * qsh[jsh]
+                };
+                if pair_weight == 0.0 {
+                    continue;
+                }
+                let d_a_dgamma = dkernel_dgamma[[jsh, ish]];
+                let dgamma_dui = harmonic_average_derivative_lhs(ui, uj);
+                let dgamma_duj = harmonic_average_derivative_rhs(ui, uj);
+                if ish == jsh {
+                    adjoint[iat] += pair_weight * d_a_dgamma * (dgamma_dui + dgamma_duj) * dui_dcn;
+                } else {
+                    adjoint[iat] += pair_weight * d_a_dgamma * dgamma_dui * dui_dcn;
+                    adjoint[jat] += pair_weight * d_a_dgamma * dgamma_duj * duj_dcn;
+                }
+            }
+        }
+
+        Ok(adjoint)
+    }
+
+    pub fn rebuild_in_place(
+        &mut self,
+        model: &GxtbSecondOrderShellTb,
+        structure: &Structure,
+        basis: &BasisSet,
+    ) -> Result<()> {
+        self.inner
+            .rebuild_in_place(model.effective_coulomb(), structure, basis)
+    }
+}
+
 /// Runtime shell-TB state for the g-xTB SCC loop.
 ///
 /// This is the first SCF-facing layer above the table-backed TB models: TB1
-/// contributes SI Eqs. 83/86/89 scalar atom/shell potentials, TB2 reuses the
-/// existing shell Coulomb cache with the SI screened kernel for finite molecules
-/// and the recovered binary-effective kernel for periodic replay, TB3 adds the
-/// SI Eq. 138 atom potential at the recovered binary source
-/// boundary, and TB4 adds the shell-resolved onsite potential.
+/// contributes SI Eqs. 83/86/89 scalar atom/shell potentials. Quadratic TB2
+/// uses one SI Eqs. 100b/101/102 cache for energy, potential, and derivatives
+/// in finite and periodic systems. TB1 fixed-reference and TB2 quadratic
+/// contractions both use the paper-screened Eq. 101 kernel. TB3 adds the SI
+/// Eq. 138 atom potential at the recovered binary source boundary, and TB4
+/// adds the shell-resolved onsite potential.
 pub struct GxtbShellTbRuntime {
     first_order: GxtbFirstOrderShellTb,
     second_order: GxtbSecondOrderShellTb,
-    second_order_cache: ShellCoulombCache,
+    /// Separate workspace for the TB1 fixed-reference contraction, using the
+    /// same selected Eq. 101 kernel semantics as quadratic TB2.
+    first_order_offsite_model: GxtbSecondOrderShellTb,
+    first_order_offsite_cache: ShellCoulombCache,
+    second_order_cache: PaperScreenedCoulombCache,
     third_order: GxtbThirdOrderShellTb,
     fourth_order: GxtbFourthOrderAtomTb,
     /// Lattice translations the shell-TB kernels were built with. A single
@@ -280,40 +414,21 @@ impl GxtbShellTbRuntime {
         coordination_numbers: &[Real],
         translations: ArrayView2<'_, Real>,
     ) -> Result<Self> {
-        let tb2_kernel_mode = structure_default_gxtb_tb2_kernel_mode(structure);
-        Self::from_gxtb_tables_with_translations_and_tb2_kernel_mode(
-            structure,
-            basis,
-            coordination_numbers,
-            translations,
-            tb2_kernel_mode,
-        )
-    }
-
-    pub fn from_gxtb_tables_with_translations_and_tb2_kernel_mode(
-        structure: &Structure,
-        basis: &BasisSet,
-        coordination_numbers: &[Real],
-        translations: ArrayView2<'_, Real>,
-        tb2_kernel_mode: GxtbTb2KernelMode,
-    ) -> Result<Self> {
-        Self::from_gxtb_tables_with_translations_and_modes(
+        Self::from_gxtb_tables_with_translations_and_tb1_discontinuity_mode(
             structure,
             basis,
             coordination_numbers,
             translations,
             GxtbTb1DiscontinuityMode::BinaryHalf,
-            tb2_kernel_mode,
         )
     }
 
-    pub fn from_gxtb_tables_with_translations_and_modes(
+    pub fn from_gxtb_tables_with_translations_and_tb1_discontinuity_mode(
         structure: &Structure,
         basis: &BasisSet,
         coordination_numbers: &[Real],
         translations: ArrayView2<'_, Real>,
         tb1_discontinuity_mode: GxtbTb1DiscontinuityMode,
-        tb2_kernel_mode: GxtbTb2KernelMode,
     ) -> Result<Self> {
         let first_order = GxtbFirstOrderShellTb::from_gxtb_tables_with_discontinuity_mode(
             structure,
@@ -321,14 +436,17 @@ impl GxtbShellTbRuntime {
             coordination_numbers,
             tb1_discontinuity_mode,
         )?;
-        let second_order = GxtbSecondOrderShellTb::from_gxtb_tables_with_kernel_mode(
-            structure,
-            basis,
-            coordination_numbers,
-            tb2_kernel_mode,
-        )?;
-        let second_order_cache =
-            shell_coulomb_cache(second_order.effective_coulomb(), structure, basis)?;
+        let second_order =
+            GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
+        let second_order_cache = PaperScreenedCoulombCache::new(&second_order, structure, basis)?;
+
+        // The TB1 fixed-reference offsite contraction uses the identical
+        // paper-screened Eq. 101 kernel and its built periodic Ewald matrix as
+        // quadratic TB2.  Clone the model and the built cache into a separate
+        // workspace instead of recomputing the Wigner-Seitz geometry and Ewald
+        // sum a second time.
+        let first_order_offsite_model = second_order.clone();
+        let first_order_offsite_cache = second_order_cache.clone_inner();
         let third_order = GxtbThirdOrderShellTb::from_gxtb_tables_with_translations(
             structure,
             basis,
@@ -344,6 +462,8 @@ impl GxtbShellTbRuntime {
         Ok(Self {
             first_order,
             second_order,
+            first_order_offsite_model,
+            first_order_offsite_cache,
             second_order_cache,
             third_order,
             fourth_order,
@@ -359,11 +479,16 @@ impl GxtbShellTbRuntime {
         &self.second_order
     }
 
-    pub fn second_order_cache(&self) -> &ShellCoulombCache {
+    #[cfg(test)]
+    pub(crate) fn first_order_offsite_cache(&self) -> &ShellCoulombCache {
+        &self.first_order_offsite_cache
+    }
+
+    pub fn second_order_cache(&self) -> &PaperScreenedCoulombCache {
         &self.second_order_cache
     }
 
-    pub fn second_order_cache_mut(&mut self) -> &mut ShellCoulombCache {
+    pub fn second_order_cache_mut(&mut self) -> &mut PaperScreenedCoulombCache {
         &mut self.second_order_cache
     }
 
@@ -386,39 +511,7 @@ impl GxtbShellTbRuntime {
         // energy by 5.18611297e-4 Eh while leaving the already-correct Fock
         // writer unchanged.
         self.first_order
-            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())
-    }
-
-    /// Reproduce the closed-binary `charge` component potential for direct
-    /// component-matrix parity diagnostics.
-    ///
-    /// Runtime tracing of the Fe3O4/PBC `--gxtb` binary shows two `dsymv`
-    /// contractions in the `charge` builder:
-    ///
-    /// `v = A qsh + A qref`, followed by a local same-atom block subtraction
-    /// `v -= A_same_atom qref`.  Here `A` is the binary-effective TB2 shell
-    /// kernel and `qref` is the TB1 fixed reference shell charge table.
-    pub fn binary_recovered_charge_potential(
-        &mut self,
-        basis: &BasisSet,
-        shell_charges: ArrayView1<'_, Real>,
-    ) -> Result<Array1<Real>> {
-        if shell_charges.len() != basis.nsh {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB binary charge potential needs {} shell charges, got {}",
-                basis.nsh,
-                shell_charges.len()
-            )));
-        }
-        let mut potential = Array1::zeros(basis.nsh);
-        let owned_charges = shell_charges.to_owned();
-        self.second_order_cache
-            .accumulate_potential_into(&owned_charges, potential.view_mut())?;
-        let offsite = self
-            .first_order
-            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
-        potential += &offsite;
-        Ok(potential)
+            .offsite_potential_from_kernel(basis, self.first_order_offsite_cache.amat())
     }
 
     /// Add g-xTB shell/atom TB terms to raw SCF potentials.
@@ -458,7 +551,7 @@ impl GxtbShellTbRuntime {
 
         let offsite = self
             .first_order
-            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
+            .offsite_potential_from_kernel(basis, self.first_order_offsite_cache.amat())?;
         for ish in 0..basis.nsh {
             potential.vsh[[ish, 0]] += offsite[ish];
         }
@@ -536,7 +629,7 @@ impl GxtbShellTbRuntime {
         let atom_delta = Array1::zeros(atomic_charges.len());
         let shell_delta = self
             .first_order
-            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
+            .offsite_potential_from_kernel(basis, self.first_order_offsite_cache.amat())?;
         add_component(
             "tb1_offsite_fixed_reference",
             &atom_delta,
@@ -632,11 +725,34 @@ impl GxtbShellTbRuntime {
     /// include overlap-population derivatives; those enter through the scalar
     /// AO Fock/potential path in relaxed gradients.
     pub fn fixed_charge_explicit_gradient(
-        &self,
+        &mut self,
         structure: &Structure,
         basis: &BasisSet,
         coordination_numbers: &[Real],
         coordination_number_derivatives: ArrayView3<'_, Real>,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+    ) -> Result<GxtbShellTbFixedChargeGradient> {
+        let zero_lattice_derivatives = Array3::zeros((3, 3, structure.natoms));
+        self.fixed_charge_explicit_gradient_with_cn_lattice_derivatives(
+            structure,
+            basis,
+            coordination_numbers,
+            coordination_number_derivatives,
+            zero_lattice_derivatives.view(),
+            atomic_charges,
+            shell_charges,
+        )
+    }
+
+    /// Variational fixed-charge derivative including CN response to lattice strain.
+    pub fn fixed_charge_explicit_gradient_with_cn_lattice_derivatives(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        coordination_number_derivatives: ArrayView3<'_, Real>,
+        coordination_number_lattice_derivatives: ArrayView3<'_, Real>,
         atomic_charges: ArrayView1<'_, Real>,
         shell_charges: ArrayView1<'_, Real>,
     ) -> Result<GxtbShellTbFixedChargeGradient> {
@@ -659,12 +775,39 @@ impl GxtbShellTbRuntime {
                 coordination_number_derivatives.dim()
             )));
         }
+        if coordination_number_lattice_derivatives.dim() != (3, 3, structure.natoms) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB shell-TB fixed-charge gradient CN lattice-derivative tensor needs shape (3, 3, {}), got {:?}",
+                structure.natoms,
+                coordination_number_lattice_derivatives.dim()
+            )));
+        }
 
         let mut out = GxtbShellTbFixedChargeGradient::new(structure.natoms);
         let mut d_edcn_tb1_onsite = Array1::zeros(structure.natoms);
         let mut d_edcn_tb1_offsite = Array1::zeros(structure.natoms);
-        let mut d_edcn_tb2 = Array1::zeros(structure.natoms);
         let mut d_edcn_tb3 = Array1::zeros(structure.natoms);
+
+        // TB2 is evaluated through one variationally closed cache.  The
+        // explicit coordinate derivative and the Hubbard/CN adjoint therefore
+        // differentiate exactly the matrix used by energy and potential
+        // construction, including its periodic Ewald partition.
+        let fixed_shell_charges = shell_charges.to_owned();
+        let (tb2_gradient, tb2_sigma) = self.second_order_cache.fixed_charge_gradient_sigma(
+            &self.second_order,
+            structure,
+            basis,
+            &fixed_shell_charges,
+        )?;
+        out.second_order.assign(&tb2_gradient);
+        out.second_order_sigma.assign(&tb2_sigma);
+        let d_edcn_tb2 = self.second_order_cache.coordination_number_adjoint(
+            &self.second_order,
+            structure,
+            basis,
+            coordination_numbers,
+            &fixed_shell_charges,
+        )?;
 
         for iat in 0..structure.natoms {
             let z = structure.elements[iat].atomic_number() as usize;
@@ -689,113 +832,67 @@ impl GxtbShellTbRuntime {
             }
         }
 
-        let gexp = self.second_order.effective_coulomb.charge.gexp;
-        let hubbard_screening = self.second_order.effective_coulomb.charge.hubbard_screening;
-        let reference = self.first_order.reference_shell_charge();
+        // TB1 offsite uses the same selected Eq. 101 kernel mode as TB2, and
+        // its derivative is the exact derivative of the scalar/Fock owner.
+        // The bilinear cache contraction excludes the complete folded
+        // same-atom shell blocks, matching `offsite_potential_from_kernel`.
+        let reference = self.first_order.reference_shell_charge().clone();
+        let (tb1_offsite_gradient, tb1_offsite_sigma) = self
+            .first_order_offsite_cache
+            .bilinear_fixed_charge_gradient_sigma(
+                self.first_order_offsite_model.effective_coulomb(),
+                structure,
+                basis,
+                &fixed_shell_charges,
+                &reference,
+                true,
+            )?;
+        out.first_order_offsite.assign(&tb1_offsite_gradient);
+        out.first_order_offsite_sigma.assign(&tb1_offsite_sigma);
 
-        for iat in 0..structure.natoms {
-            let ii = basis.ish_at[iat];
-            let nsh_i = basis.nsh_at[iat];
+        // Differentiate the same folded offsite kernel with respect to the
+        // CN-dependent shell Hubbard parameters.  The lower-triangle
+        // coefficient is q_i r_j + q_j r_i; atom-diagonal blocks are excluded
+        // exactly as in the scalar energy.
+        let dkernel_dgamma = self.first_order_offsite_cache.gamma_derivative_matrix(
+            self.first_order_offsite_model.effective_coulomb(),
+            structure,
+            basis,
+        )?;
+        for ish in 0..basis.nsh {
+            let iat = basis.sh2at[ish];
+            let local_i = ish - basis.ish_at[iat];
+            let ui = self.first_order_offsite_model.shell_hardness[[local_i, iat]];
+            let dui_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                structure.elements[iat].atomic_number() as usize,
+                local_i,
+                coordination_numbers[iat],
+            )
+            .unwrap_or(0.0);
 
-            for jat in 0..iat {
-                let jj = basis.ish_at[jat];
-                let nsh_j = basis.nsh_at[jat];
-                let vec = [
-                    structure.positions[iat].x - structure.positions[jat].x,
-                    structure.positions[iat].y - structure.positions[jat].y,
-                    structure.positions[iat].z - structure.positions[jat].z,
-                ];
-                let r = (vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]).sqrt();
-                if r <= 1.0e-14 {
+            for jsh in 0..ish {
+                let jat = basis.sh2at[jsh];
+                if iat == jat {
                     continue;
                 }
-
-                for local_i in 0..nsh_i {
-                    let ish = ii + local_i;
-                    let ui = self.second_order.shell_hardness[[local_i, iat]];
-                    let dui_dcn = gxtb_tb2_shell_hardness_cn_derivative(
-                        structure.elements[iat].atomic_number() as usize,
-                        local_i,
-                        coordination_numbers[iat],
-                    )
-                    .unwrap_or(0.0);
-
-                    for local_j in 0..nsh_j {
-                        let jsh = jj + local_j;
-                        let uj = self.second_order.shell_hardness[[local_j, jat]];
-                        let duj_dcn = gxtb_tb2_shell_hardness_cn_derivative(
-                            structure.elements[jat].atomic_number() as usize,
-                            local_j,
-                            coordination_numbers[jat],
-                        )
-                        .unwrap_or(0.0);
-                        let gam = harmonic_average(ui, uj).max(1.0e-12);
-                        let dgam_dui = harmonic_average_derivative_lhs(ui, uj);
-                        let dgam_duj = harmonic_average_derivative_rhs(ui, uj);
-                        let dkernel_dr_over_r = gxtb_effective_coulomb_radial_derivative_over_r(
-                            r,
-                            gam,
-                            gexp,
-                            hubbard_screening,
-                        );
-                        let dkernel_dgam = gxtb_effective_coulomb_gamma_derivative(
-                            r,
-                            gam,
-                            gexp,
-                            hubbard_screening,
-                        );
-
-                        let tb1_coeff = shell_charges[ish] * reference[jsh]
-                            + shell_charges[jsh] * reference[ish];
-                        let tb2_coeff = shell_charges[ish] * shell_charges[jsh];
-
-                        let mut tb1_pair = [0.0; 3];
-                        let mut tb2_pair = [0.0; 3];
-                        for dir in 0..3 {
-                            tb1_pair[dir] = tb1_coeff * dkernel_dr_over_r * vec[dir];
-                            tb2_pair[dir] = tb2_coeff * dkernel_dr_over_r * vec[dir];
-                        }
-                        add_shell_tb_gradient_pair(
-                            &mut out.first_order_offsite,
-                            iat,
-                            jat,
-                            &tb1_pair,
-                        );
-                        add_shell_tb_gradient_pair(&mut out.second_order, iat, jat, &tb2_pair);
-
-                        d_edcn_tb1_offsite[iat] += tb1_coeff * dkernel_dgam * dgam_dui * dui_dcn;
-                        d_edcn_tb1_offsite[jat] += tb1_coeff * dkernel_dgam * dgam_duj * duj_dcn;
-                        d_edcn_tb2[iat] += tb2_coeff * dkernel_dgam * dgam_dui * dui_dcn;
-                        d_edcn_tb2[jat] += tb2_coeff * dkernel_dgam * dgam_duj * duj_dcn;
-                    }
-                }
-            }
-
-            for local_i in 0..nsh_i {
-                let ish = ii + local_i;
-                let ui = self.second_order.shell_hardness[[local_i, iat]];
-                let dui_dcn = gxtb_tb2_shell_hardness_cn_derivative(
-                    structure.elements[iat].atomic_number() as usize,
-                    local_i,
-                    coordination_numbers[iat],
+                let local_j = jsh - basis.ish_at[jat];
+                let uj = self.first_order_offsite_model.shell_hardness[[local_j, jat]];
+                let duj_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                    structure.elements[jat].atomic_number() as usize,
+                    local_j,
+                    coordination_numbers[jat],
                 )
                 .unwrap_or(0.0);
-                for local_j in 0..nsh_i {
-                    let jsh = ii + local_j;
-                    let uj = self.second_order.shell_hardness[[local_j, iat]];
-                    let duj_dcn = gxtb_tb2_shell_hardness_cn_derivative(
-                        structure.elements[iat].atomic_number() as usize,
-                        local_j,
-                        coordination_numbers[iat],
-                    )
-                    .unwrap_or(0.0);
-                    let dgam_dui = harmonic_average_derivative_lhs(ui, uj);
-                    let dgam_duj = harmonic_average_derivative_rhs(ui, uj);
-                    d_edcn_tb2[iat] += 0.5
-                        * shell_charges[ish]
-                        * shell_charges[jsh]
-                        * (dgam_dui * dui_dcn + dgam_duj * duj_dcn);
+                let pair_weight = fixed_shell_charges[ish] * reference[jsh]
+                    + fixed_shell_charges[jsh] * reference[ish];
+                if pair_weight == 0.0 {
+                    continue;
                 }
+                let d_a_dgamma = dkernel_dgamma[[jsh, ish]];
+                d_edcn_tb1_offsite[iat] +=
+                    pair_weight * d_a_dgamma * harmonic_average_derivative_lhs(ui, uj) * dui_dcn;
+                d_edcn_tb1_offsite[jat] +=
+                    pair_weight * d_a_dgamma * harmonic_average_derivative_rhs(ui, uj) * duj_dcn;
             }
         }
 
@@ -905,6 +1002,27 @@ impl GxtbShellTbRuntime {
             &mut out.third_order,
             &d_edcn_tb3,
             coordination_number_derivatives,
+        );
+
+        chain_shell_tb_cn_sigma(
+            &mut out.first_order_onsite_sigma,
+            &d_edcn_tb1_onsite,
+            coordination_number_lattice_derivatives,
+        );
+        chain_shell_tb_cn_sigma(
+            &mut out.first_order_offsite_sigma,
+            &d_edcn_tb1_offsite,
+            coordination_number_lattice_derivatives,
+        );
+        chain_shell_tb_cn_sigma(
+            &mut out.second_order_sigma,
+            &d_edcn_tb2,
+            coordination_number_lattice_derivatives,
+        );
+        chain_shell_tb_cn_sigma(
+            &mut out.third_order_sigma,
+            &d_edcn_tb3,
+            coordination_number_lattice_derivatives,
         );
 
         out.rebuild_total();
@@ -1399,13 +1517,14 @@ pub struct GxtbSecondOrderShellTb {
 }
 
 impl GxtbSecondOrderShellTb {
-    /// Build the g-xTB second-order shell Coulomb model from real binary tables.
+    /// Build the paper-aligned g-xTB second-order shell Coulomb model.
     ///
-    /// SI Eq. 102 scales each base shell Hubbard value by the atom-local
-    /// coordination number.  The closed x86_64 `get_amat_0d` implementation
-    /// evaluates the printed CN factor as `sqrt(CN + 1e-12) - 1e-6`, matching
-    /// the same finite-zero convention used by TB1.  The decompiled
-    /// `get_shell_hardness` accessor gives `U_lA^0` as
+    /// SI Eq. 101 exponential Hubbard screening is always active; there is no
+    /// runtime selector for an unscreened kernel. SI Eq. 102 scales each base
+    /// shell Hubbard value by the atom-local coordination number. The closed
+    /// x86_64 `get_amat_0d` implementation evaluates the printed CN factor as
+    /// `sqrt(CN + 1e-12) - 1e-6`, matching the same finite-zero convention used
+    /// by TB1. The decompiled `get_shell_hardness` accessor gives `U_lA^0` as
     /// `pa_hubbard_parameter(A) * ps_tb2_shell_hubbard(l, A)`.
     ///
     /// The returned `EffectiveCoulomb` uses atom-local Hubbard types so atoms of
@@ -1414,49 +1533,6 @@ impl GxtbSecondOrderShellTb {
         structure: &Structure,
         basis: &BasisSet,
         coordination_numbers: &[Real],
-    ) -> Result<Self> {
-        Self::from_gxtb_paper_screened_tables(structure, basis, coordination_numbers)
-    }
-
-    /// Build the paper/SI screened second-order shell kernel.
-    pub fn from_gxtb_paper_screened_tables(
-        structure: &Structure,
-        basis: &BasisSet,
-        coordination_numbers: &[Real],
-    ) -> Result<Self> {
-        Self::from_gxtb_tables_with_kernel_mode(
-            structure,
-            basis,
-            coordination_numbers,
-            GxtbTb2KernelMode::PaperScreened,
-        )
-    }
-
-    /// Build the closed-binary effective Coulomb second-order shell kernel.
-    ///
-    /// Static dispatch through `add_coulomb` enters the same table-backed shell
-    /// hardness construction as the SI path, but the component `charge`
-    /// contraction reaches `new_effective_coulomb` without the extra
-    /// exponential Hubbard-screening denominator.  The paper constructor above
-    /// remains available for source-theory tests.
-    pub fn from_gxtb_binary_wired_tables(
-        structure: &Structure,
-        basis: &BasisSet,
-        coordination_numbers: &[Real],
-    ) -> Result<Self> {
-        Self::from_gxtb_tables_with_kernel_mode(
-            structure,
-            basis,
-            coordination_numbers,
-            GxtbTb2KernelMode::BinaryEffectiveCoulomb,
-        )
-    }
-
-    pub fn from_gxtb_tables_with_kernel_mode(
-        structure: &Structure,
-        basis: &BasisSet,
-        coordination_numbers: &[Real],
-        kernel_mode: GxtbTb2KernelMode,
     ) -> Result<Self> {
         validate_gxtb_shell_tb_inputs("TB2", structure, basis, coordination_numbers)?;
 
@@ -1487,10 +1563,7 @@ impl GxtbSecondOrderShellTb {
 
         let mut charge = ChargeCoulomb::from_gfn2();
         charge.gexp = GXTB_TB2_GEXP;
-        charge.hubbard_screening = match kernel_mode {
-            GxtbTb2KernelMode::PaperScreened => Some(GXTB_TB2_SCREENING_KX),
-            GxtbTb2KernelMode::BinaryEffectiveCoulomb => None,
-        };
+        charge.hubbard_screening = Some(GXTB_TB2_SCREENING_KX);
         charge.hubbard = Some(hubbard);
         charge.atom_types = Some(atom_types.clone());
 
@@ -1512,10 +1585,6 @@ impl GxtbSecondOrderShellTb {
 
     pub fn effective_coulomb(&self) -> &EffectiveCoulomb {
         &self.effective_coulomb
-    }
-
-    pub fn into_effective_coulomb(self) -> EffectiveCoulomb {
-        self.effective_coulomb
     }
 
     pub fn shell_hardness(&self) -> &Array2<Real> {
@@ -2248,14 +2317,6 @@ pub fn gxtb_tb2_shell_hardness_cn_derivative(
 }
 
 #[inline]
-fn distance_between(structure: &Structure, iat: usize, jat: usize) -> Real {
-    let dx = structure.positions[iat].x - structure.positions[jat].x;
-    let dy = structure.positions[iat].y - structure.positions[jat].y;
-    let dz = structure.positions[iat].z - structure.positions[jat].z;
-    (dx * dx + dy * dy + dz * dz).sqrt()
-}
-
-#[inline]
 fn harmonic_average_derivative_lhs(lhs: Real, rhs: Real) -> Real {
     let denom = lhs + rhs;
     if denom.abs() <= 1.0e-30 {
@@ -2268,35 +2329,6 @@ fn harmonic_average_derivative_lhs(lhs: Real, rhs: Real) -> Real {
 #[inline]
 fn harmonic_average_derivative_rhs(lhs: Real, rhs: Real) -> Real {
     harmonic_average_derivative_lhs(rhs, lhs)
-}
-
-fn gxtb_effective_coulomb_radial_derivative_over_r(
-    r: Real,
-    gam: Real,
-    gexp: Real,
-    hubbard_screening: Option<Real>,
-) -> Real {
-    let gam = gam.max(1.0e-12);
-    let screening = hubbard_screening.unwrap_or(0.0);
-    let screened_inverse = gam.powf(-gexp) * (-gexp * screening * r).exp();
-    let denom = r.powf(gexp) + screened_inverse;
-    let kernel = 1.0 / denom;
-    let ko = kernel.powf(1.0 / gexp);
-    -((r.powf(gexp - 1.0) - screening * screened_inverse) / r) * kernel * ko
-}
-
-fn gxtb_effective_coulomb_gamma_derivative(
-    r: Real,
-    gam: Real,
-    gexp: Real,
-    hubbard_screening: Option<Real>,
-) -> Real {
-    let gam = gam.max(1.0e-12);
-    let screening = hubbard_screening.unwrap_or(0.0);
-    let screened_inverse = gam.powf(-gexp) * (-gexp * screening * r).exp();
-    let denom = r.powf(gexp) + screened_inverse;
-    let kernel = denom.powf(-1.0 / gexp);
-    kernel * screened_inverse / (denom * gam)
 }
 
 fn gxtb_tb3_offsite_tau_radial_derivative_over_r(
@@ -2379,6 +2411,25 @@ fn chain_shell_tb_cn_gradient(
             for dir in 0..3 {
                 gradient[[moved, dir]] +=
                     weight * coordination_number_derivatives[[dir, moved, source]];
+            }
+        }
+    }
+}
+
+fn chain_shell_tb_cn_sigma(
+    sigma: &mut Array2<Real>,
+    d_edcn: &Array1<Real>,
+    coordination_number_lattice_derivatives: ArrayView3<'_, Real>,
+) {
+    for source in 0..d_edcn.len() {
+        let weight = d_edcn[source];
+        if weight == 0.0 {
+            continue;
+        }
+        for row in 0..3 {
+            for col in 0..3 {
+                sigma[[row, col]] +=
+                    weight * coordination_number_lattice_derivatives[[row, col, source]];
             }
         }
     }
@@ -2889,8 +2940,8 @@ fn format_trace_head(values: &Array1<Real>, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mctc::io::{Element, Structure};
-    use nalgebra::Point3;
+    use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+    use nalgebra::{Matrix3, Point3};
     use ndarray::{array, Array2};
 
     fn h2_structure() -> Structure {
@@ -2904,42 +2955,183 @@ mod tests {
     #[test]
     fn gxtb_tb2_finite_default_uses_paper_screened_kernel() {
         let structure = h2_structure();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let runtime = GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
+            .expect("finite default runtime");
 
-        assert_eq!(
-            structure_default_gxtb_tb2_kernel_mode(&structure),
-            GxtbTb2KernelMode::PaperScreened
-        );
+        assert!(runtime
+            .second_order()
+            .effective_coulomb()
+            .charge
+            .hubbard_screening
+            .is_some());
     }
 
     #[test]
     fn gxtb_tb2_periodic_default_uses_paper_screened_kernel() {
-        // The released binary's periodic branch used `BinaryEffectiveCoulomb`,
-        // but that unfinished branch (together with the zeroed periodic
-        // third-order potential) lets periodic SCC charges disproportionate
-        // without bound. Crystals now default to the same SI/paper kernel as
-        // molecules; the binary mode stays reachable through the explicit
-        // `..._with_tb2_kernel_mode` constructors.
-        let mut structure = h2_structure();
-        structure.periodic = PeriodicBoundary::Bulk;
+        // The released binary's unfinished periodic branch omitted the SI
+        // screening denominator and let SCC charges disproportionate without
+        // bound. Crystals use the same SI/paper kernel as molecules.
+        let structure = periodic_h2_structure();
 
-        assert_eq!(
-            structure_default_gxtb_tb2_kernel_mode(&structure),
-            GxtbTb2KernelMode::PaperScreened
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let runtime = GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
+            .expect("periodic default runtime");
+
+        assert!(runtime
+            .second_order()
+            .effective_coulomb()
+            .charge
+            .hubbard_screening
+            .is_some());
+    }
+
+    fn periodic_h2_structure() -> Structure {
+        h2_structure().with_lattice(
+            Lattice::new(Matrix3::new(8.0, 0.0, 0.0, 0.0, 8.5, 0.0, 0.0, 0.0, 9.0)),
+            PeriodicBoundary::Bulk,
+        )
+    }
+
+    fn tb2_charge_direction_check(structure: &Structure) -> Real {
+        let basis = BasisSet::new_gfn2(structure).expect("basis");
+        let cn = [0.25, 0.30];
+        let model =
+            GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
+        let mut cache =
+            PaperScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
+        let q = array![0.21, -0.17];
+        let direction = array![0.31, -0.23];
+        let eps = 1.0e-6;
+        let q_plus = &q + &direction.mapv(|value| eps * value);
+        let q_minus = &q - &direction.mapv(|value| eps * value);
+        let e_plus = cache.energy(&q_plus).expect("E(q+eps v)");
+        let e_minus = cache.energy(&q_minus).expect("E(q-eps v)");
+        let mut potential = Array1::zeros(basis.nsh);
+        cache
+            .accumulate_potential_into(&q, potential.view_mut())
+            .expect("dE/dq");
+        let analytic = 2.0
+            * eps
+            * direction
+                .iter()
+                .zip(potential.iter())
+                .map(|(lhs, rhs)| lhs * rhs)
+                .sum::<Real>();
+        (e_plus - e_minus - analytic).abs()
+    }
+
+    #[test]
+    fn paper_screened_tb2_charge_direction_derivative_is_variationally_closed() {
+        let finite_error = tb2_charge_direction_check(&h2_structure());
+        let periodic_error = tb2_charge_direction_check(&periodic_h2_structure());
+        assert!(
+            finite_error < 1.0e-12,
+            "finite dE/dq error = {finite_error:.3e}"
+        );
+        assert!(
+            periodic_error < 1.0e-12,
+            "periodic dE/dq error = {periodic_error:.3e}"
+        );
+    }
+
+    fn tb2_fixed_cn_nuclear_gradient_error(structure: &Structure) -> Real {
+        let basis = BasisSet::new_gfn2(structure).expect("basis");
+        let cn = [0.25, 0.30];
+        let model =
+            GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
+        let q = array![0.21, -0.17];
+        let mut cache =
+            PaperScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
+        let (gradient, _) = cache
+            .fixed_charge_gradient_sigma(&model, structure, &basis, &q)
+            .expect("analytic TB2 gradient");
+
+        let step = 2.0e-5;
+        let mut plus = structure.clone();
+        let mut minus = structure.clone();
+        plus.positions[1].x += step;
+        minus.positions[1].x -= step;
+        let mut plus_cache =
+            PaperScreenedCoulombCache::new(&model, &plus, &basis).expect("plus cache");
+        let mut minus_cache =
+            PaperScreenedCoulombCache::new(&model, &minus, &basis).expect("minus cache");
+        let e_plus = plus_cache.energy(&q).expect("plus energy");
+        let e_minus = minus_cache.energy(&q).expect("minus energy");
+        let finite_difference = (e_plus - e_minus) / (2.0 * step);
+        (gradient[[1, 0]] - finite_difference).abs()
+    }
+
+    #[test]
+    fn paper_screened_tb2_fixed_cn_nuclear_derivative_matches_energy() {
+        let finite_error = tb2_fixed_cn_nuclear_gradient_error(&h2_structure());
+        let periodic_error = tb2_fixed_cn_nuclear_gradient_error(&periodic_h2_structure());
+        assert!(
+            finite_error < 1.0e-8,
+            "finite fixed-CN TB2 nuclear error = {finite_error:.3e}"
+        );
+        assert!(
+            periodic_error < 1.0e-7,
+            "periodic fixed-CN TB2 nuclear error = {periodic_error:.3e}"
+        );
+    }
+
+    fn tb2_cn_adjoint_error(structure: &Structure) -> Real {
+        let basis = BasisSet::new_gfn2(structure).expect("basis");
+        let cn = [0.25, 0.30];
+        let model =
+            GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
+        let q = array![0.21, -0.17];
+        let mut cache =
+            PaperScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
+        let adjoint = cache
+            .coordination_number_adjoint(&model, structure, &basis, &cn, &q)
+            .expect("CN adjoint");
+
+        let step = 1.0e-5;
+        let mut cn_plus = cn;
+        let mut cn_minus = cn;
+        cn_plus[0] += step;
+        cn_minus[0] -= step;
+        let plus_model = GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn_plus)
+            .expect("plus model");
+        let minus_model = GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn_minus)
+            .expect("minus model");
+        let mut plus_cache =
+            PaperScreenedCoulombCache::new(&plus_model, structure, &basis).expect("plus cache");
+        let mut minus_cache =
+            PaperScreenedCoulombCache::new(&minus_model, structure, &basis).expect("minus cache");
+        let finite_difference = (plus_cache.energy(&q).expect("plus energy")
+            - minus_cache.energy(&q).expect("minus energy"))
+            / (2.0 * step);
+        (adjoint[0] - finite_difference).abs()
+    }
+
+    #[test]
+    fn paper_screened_tb2_hubbard_cn_adjoint_matches_energy() {
+        let finite_error = tb2_cn_adjoint_error(&h2_structure());
+        let periodic_error = tb2_cn_adjoint_error(&periodic_h2_structure());
+        assert!(
+            finite_error < 1.0e-8,
+            "finite TB2 CN-adjoint error = {finite_error:.3e}"
+        );
+        assert!(
+            periodic_error < 1.0e-7,
+            "periodic TB2 CN-adjoint error = {periodic_error:.3e}"
         );
     }
 
     #[test]
-    fn gxtb_shell_tb_live_runtime_uses_released_tb1_and_finite_tb2_semantics() {
+    fn gxtb_shell_tb_live_runtime_uses_released_tb1_and_paper_tb2_semantics() {
         let structure = h2_structure();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let coordination_numbers = [0.25, 0.25];
         let translations = Array2::zeros((1, 3));
-        let runtime = GxtbShellTbRuntime::from_gxtb_tables_with_translations_and_tb2_kernel_mode(
+        let runtime = GxtbShellTbRuntime::from_gxtb_tables_with_translations(
             &structure,
             &basis,
             &coordination_numbers,
             translations.view(),
-            GxtbTb2KernelMode::PaperScreened,
         )
         .expect("build finite g-xTB shell-TB runtime");
 
@@ -3075,7 +3267,7 @@ mod tests {
 
         let legacy = runtime
             .first_order
-            .offsite_potential_from_kernel(&basis, runtime.second_order_cache.amat())
+            .offsite_potential_from_kernel(&basis, runtime.first_order_offsite_cache.amat())
             .expect("legacy finite offsite potential");
         let recovered = runtime
             .first_order_offsite_potential(&basis)

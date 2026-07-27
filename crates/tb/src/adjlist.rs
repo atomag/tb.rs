@@ -33,7 +33,7 @@ pub struct AdjacencyList {
 }
 
 impl AdjacencyList {
-    fn epsilon_at(value: Real) -> Real {
+    pub(crate) fn epsilon_at(value: Real) -> Real {
         let x = value.abs();
         if x == 0.0 {
             Real::from_bits(1)

@@ -14,6 +14,7 @@ const DENYLIST: &[&str] = &[
 ];
 
 const RECOVERY_RUNTIME_ENV_DENYLIST: &[&str] = &[
+    concat!("TB_GXTB_PBC_TB2_", "MODE"),
     concat!("TB_GXTB_H0_SHPOLY_", "MODE"),
     concat!("TB_GXTB_H0_DIAT_SCALE_", "AVG"),
     concat!("TB_GXTB_H0_HSCALE_", "MODE"),
@@ -25,6 +26,13 @@ const RECOVERY_RUNTIME_ENV_DENYLIST: &[&str] = &[
     concat!("TB_GXTB_STRICT_COULOMB_", "BOUNDARY"),
     concat!("TB_GXTB_SMALL_GAP_", "EV"),
     concat!("TB_GXTB_AUTO_LEVEL_", "SHIFT"),
+];
+
+const TB2_RUNTIME_SELECTOR_DENYLIST: &[&str] = &[
+    concat!("GxtbTb2Kernel", "Mode"),
+    concat!("from_gxtb_tables_with_translations_and_", "tb2_kernel_mode"),
+    concat!("from_gxtb_tables_with_", "kernel_mode"),
+    concat!("from_gxtb_", "binary_wired_tables"),
 ];
 
 const RESIDUAL_MODEL_RUNTIME_DENYLIST: &[&str] = &[
@@ -117,6 +125,14 @@ fn scan_runtime_selectors(path: &Path, hits: &mut Vec<String>) {
                 ));
             }
         }
+        for term in TB2_RUNTIME_SELECTOR_DENYLIST {
+            if text.contains(term) {
+                hits.push(format!(
+                    "{} contains a selectable g-xTB TB2 runtime path {term:?}",
+                    path.display()
+                ));
+            }
+        }
         for term in RESIDUAL_MODEL_RUNTIME_DENYLIST {
             if text.contains(term) {
                 hits.push(format!(
@@ -182,14 +198,14 @@ fn gxtb_bans_fixture_derived_get_kfock_repairs() {
 }
 
 #[test]
-fn gxtb_bans_recovery_algorithm_environment_switches_from_runtime_sources() {
+fn gxtb_bans_recovery_algorithm_selectors_from_runtime_sources() {
     let root = workspace_root();
     let mut hits = Vec::new();
     scan_runtime_selectors(&root.join("crates/tb/src"), &mut hits);
     scan_runtime_selectors(&root.join("app/src"), &mut hits);
     assert!(
         hits.is_empty(),
-        "recovered g-xTB algorithms must have one evidence-bound runtime path; debug trace/dump controls may remain, but recovery selectors and fallbacks may not:\n{}",
+        "recovered g-xTB algorithms must have one evidence-bound runtime path; debug trace/dump controls may remain, but environment switches, mode APIs, and fallbacks may not:\n{}",
         hits.join("\n")
     );
 }

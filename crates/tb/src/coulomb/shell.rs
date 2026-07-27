@@ -17,6 +17,7 @@ const EWD_TOL: f64 = 1.490_116_119_384_765_6e-8;
 const SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD: usize = 150_000;
 
 /// Shared shell-resolved Coulomb cache for the SCF effective Coulomb path.
+#[derive(Clone)]
 pub struct ShellCoulombCache {
     amat: Array2<f64>,
     periodic_geometry: Option<ShellPeriodicGeometry>,
@@ -135,6 +136,166 @@ impl ShellCoulombCache {
             energy += 0.5 * qsh[ish] * self.work_vsh[ish];
         }
         Ok(energy)
+    }
+
+    /// Evaluate the fixed-shell-charge Cartesian gradient and lattice stress
+    /// from the same matrix kernel used by [`Self::energy`] and
+    /// [`Self::accumulate_potential_into`].
+    ///
+    /// This is the variational closure point for a shell Coulomb functional:
+    /// the energy, charge derivative, and explicit nuclear derivative all share
+    /// one cached Ewald/direct-space realization.
+    pub fn fixed_charge_gradient_sigma(
+        &mut self,
+        model: &EffectiveCoulomb,
+        structure: &Structure,
+        basis: &BasisSet,
+        qsh: &Array1<f64>,
+    ) -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
+        if qsh.len() < basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "shell charge length {} is smaller than basis shell count {}",
+                qsh.len(),
+                basis.nsh
+            )));
+        }
+        let mut gradient = Array2::zeros((structure.natoms, 3));
+        let mut sigma = Array2::zeros((3, 3));
+        let mut dadr = Array3::zeros((3, structure.natoms, basis.nsh));
+        let mut dad_l = Array3::zeros((3, 3, basis.nsh));
+        shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
+            model,
+            structure,
+            basis,
+            qsh,
+            Some(self),
+            &mut dadr,
+            &mut dad_l,
+            &mut gradient,
+            &mut sigma,
+        )?;
+        Ok((gradient, sigma))
+    }
+
+    /// Evaluate the fixed-parameter derivative of the bilinear form
+    /// `left^T A right` using the same cached kernel as the quadratic energy.
+    ///
+    /// The polarization identity
+    ///
+    /// `left^T A right = E(left + right) - E(left) - E(right)`
+    ///
+    /// with `E(q) = 1/2 q^T A q` guarantees that this path cannot drift from
+    /// [`Self::fixed_charge_gradient_sigma`].  When
+    /// `exclude_same_atom_blocks` is set, every atom-diagonal shell block
+    /// `A_AA` is removed explicitly.  This is the periodic TB1 offsite
+    /// semantics: translated self images belong to the folded atom-diagonal
+    /// block and must be excluded together with the central onsite block.
+    pub fn bilinear_fixed_charge_gradient_sigma(
+        &mut self,
+        model: &EffectiveCoulomb,
+        structure: &Structure,
+        basis: &BasisSet,
+        left: &Array1<f64>,
+        right: &Array1<f64>,
+        exclude_same_atom_blocks: bool,
+    ) -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
+        if left.len() < basis.nsh || right.len() < basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "shell bilinear derivative needs at least {} entries, got {}/{}",
+                basis.nsh,
+                left.len(),
+                right.len()
+            )));
+        }
+
+        let combine = |lhs: &mut Array2<f64>, rhs: &Array2<f64>, scale: f64| {
+            for (dst, src) in lhs.iter_mut().zip(rhs.iter()) {
+                *dst += scale * src;
+            }
+        };
+        let quadratic_difference = |cache: &mut ShellCoulombCache,
+                                    lhs: &Array1<f64>,
+                                    rhs: &Array1<f64>|
+         -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
+            let mut sum = lhs.clone();
+            sum += rhs;
+            let (mut gradient, mut sigma) =
+                cache.fixed_charge_gradient_sigma(model, structure, basis, &sum)?;
+            let (gradient_lhs, sigma_lhs) =
+                cache.fixed_charge_gradient_sigma(model, structure, basis, lhs)?;
+            let (gradient_rhs, sigma_rhs) =
+                cache.fixed_charge_gradient_sigma(model, structure, basis, rhs)?;
+            combine(&mut gradient, &gradient_lhs, -1.0);
+            combine(&mut gradient, &gradient_rhs, -1.0);
+            combine(&mut sigma, &sigma_lhs, -1.0);
+            combine(&mut sigma, &sigma_rhs, -1.0);
+            Ok((gradient, sigma))
+        };
+
+        let (mut gradient, mut sigma) = quadratic_difference(self, left, right)?;
+        if !exclude_same_atom_blocks {
+            return Ok((gradient, sigma));
+        }
+
+        // Subtract the bilinear contribution of each folded atom-diagonal
+        // shell block.  The vectors are sparse, so the identity selects only
+        // A_AA while retaining the exact Ewald/direct-space implementation.
+        let mut left_atom = Array1::zeros(basis.nsh);
+        let mut right_atom = Array1::zeros(basis.nsh);
+        for iat in 0..structure.natoms {
+            left_atom.fill(0.0);
+            right_atom.fill(0.0);
+            let start = basis.ish_at[iat];
+            let end = start + basis.nsh_at[iat];
+            for ish in start..end {
+                left_atom[ish] = left[ish];
+                right_atom[ish] = right[ish];
+            }
+            let (same_gradient, same_sigma) = quadratic_difference(self, &left_atom, &right_atom)?;
+            combine(&mut gradient, &same_gradient, -1.0);
+            combine(&mut sigma, &same_sigma, -1.0);
+        }
+        Ok((gradient, sigma))
+    }
+
+    /// Derivative of every shell-kernel matrix element with respect to its
+    /// pair Hubbard average `gamma`.
+    ///
+    /// For a periodic model this differentiates the same
+    /// Ewald-plus-short-range-correction partition stored in `amat`; reciprocal
+    /// and Ewald self terms are independent of `gamma`, while the direct
+    /// screened correction and the explicit onsite `gamma` term contribute.
+    pub fn gamma_derivative_matrix(
+        &mut self,
+        model: &EffectiveCoulomb,
+        structure: &Structure,
+        basis: &BasisSet,
+    ) -> crate::error::Result<Array2<f64>> {
+        let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
+            Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
+        })?;
+        let atom_types = model.charge.atom_types.as_deref();
+        if structure.periodic == mctc::io::PeriodicBoundary::None {
+            Ok(build_damat_dgamma_0d(
+                structure,
+                basis,
+                hubbard,
+                atom_types,
+                model.charge.gexp,
+                model.charge.hubbard_screening,
+            ))
+        } else {
+            let geometry_storage;
+            let geometry = if let Some(geometry) = self.periodic_geometry(structure)? {
+                geometry
+            } else {
+                geometry_storage = build_shell_periodic_geometry(structure)?.ok_or_else(|| {
+                    Error::InvalidInput("periodic shell Coulomb requires a lattice".to_string())
+                })?;
+                &geometry_storage
+            };
+            build_damat_dgamma_3d(model, structure, basis, hubbard, atom_types, geometry)
+        }
     }
 
     pub fn clear_state_cache(&mut self) {
@@ -1199,6 +1360,154 @@ fn build_amat_3d(
     Some(amat)
 }
 
+fn build_damat_dgamma_0d(
+    structure: &Structure,
+    basis: &BasisSet,
+    hubbard: &ndarray::Array4<f64>,
+    atom_types: Option<&[usize]>,
+    gexp: f64,
+    hubbard_screening: Option<f64>,
+) -> Array2<f64> {
+    let mut derivative = Array2::zeros((basis.nsh, basis.nsh));
+
+    for iat in 0..structure.natoms {
+        let ii = basis.ish_at[iat];
+        let nsh_i = basis.nsh_at[iat];
+        for jat in 0..=iat {
+            let jj = basis.ish_at[jat];
+            let nsh_j = basis.nsh_at[jat];
+            if jat < iat {
+                let vec = structure.positions[jat] - structure.positions[iat];
+                let r = vec.norm();
+                if r < EWD_TOL {
+                    continue;
+                }
+                for local_ish in 0..nsh_i {
+                    let ish = ii + local_ish;
+                    for local_jsh in 0..nsh_j {
+                        let jsh = jj + local_jsh;
+                        let gam = shell_pair_hubbard(
+                            hubbard, atom_types, basis, structure, iat, jat, local_ish, local_jsh,
+                        );
+                        let value =
+                            effective_coulomb_gamma_derivative(r, gam, gexp, hubbard_screening);
+                        derivative[[jsh, ish]] = value;
+                        derivative[[ish, jsh]] = value;
+                    }
+                }
+            } else {
+                // The finite onsite kernel is exactly the pair Hubbard average.
+                for local_ish in 0..nsh_i {
+                    let ish = ii + local_ish;
+                    for local_jsh in 0..nsh_j {
+                        let jsh = jj + local_jsh;
+                        derivative[[jsh, ish]] = 1.0;
+                    }
+                }
+            }
+        }
+    }
+
+    derivative
+}
+
+fn build_damat_dgamma_3d(
+    model: &EffectiveCoulomb,
+    structure: &Structure,
+    basis: &BasisSet,
+    hubbard: &ndarray::Array4<f64>,
+    atom_types: Option<&[usize]>,
+    geometry: &ShellPeriodicGeometry,
+) -> crate::error::Result<Array2<f64>> {
+    let lattice = structure
+        .lattice
+        .as_ref()
+        .ok_or_else(|| {
+            Error::InvalidInput("periodic shell Coulomb requires a lattice".to_string())
+        })?
+        .vectors;
+    if lattice.determinant().abs() <= EWD_TOL {
+        return Ok(Array2::zeros((basis.nsh, basis.nsh)));
+    }
+
+    let ws = &geometry.ws;
+    let mut derivative = Array2::zeros((basis.nsh, basis.nsh));
+    for iat in 0..structure.natoms {
+        let ii = basis.ish_at[iat];
+        let nsh_i = basis.nsh_at[iat];
+
+        for jat in 0..iat {
+            let jj = basis.ish_at[jat];
+            let nsh_j = basis.nsh_at[jat];
+            let nimg = ws.nimg[[iat, jat]];
+            if nimg == 0 {
+                continue;
+            }
+            let wsw = 1.0 / nimg as f64;
+            for img in 0..nimg {
+                let tr = ws.tridx[[img, iat, jat]];
+                let vec = [
+                    structure.positions[iat].x - structure.positions[jat].x - ws.trans[[0, tr]],
+                    structure.positions[iat].y - structure.positions[jat].y - ws.trans[[1, tr]],
+                    structure.positions[iat].z - structure.positions[jat].z - ws.trans[[2, tr]],
+                ];
+                for local_ish in 0..nsh_i {
+                    let ish = ii + local_ish;
+                    for local_jsh in 0..nsh_j {
+                        let jsh = jj + local_jsh;
+                        let gam = shell_pair_hubbard(
+                            hubbard, atom_types, basis, structure, iat, jat, local_ish, local_jsh,
+                        );
+                        let value = wsw
+                            * amat_dir_gamma_derivative_3d(
+                                vec,
+                                gam,
+                                model.charge.gexp,
+                                model.charge.hubbard_screening,
+                                model.charge.rcut,
+                                &geometry.dtrans,
+                            );
+                        derivative[[jsh, ish]] += value;
+                        derivative[[ish, jsh]] += value;
+                    }
+                }
+            }
+        }
+
+        let nimg = ws.nimg[[iat, iat]];
+        if nimg == 0 {
+            continue;
+        }
+        let wsw = 1.0 / nimg as f64;
+        for img in 0..nimg {
+            let tr = ws.tridx[[img, iat, iat]];
+            let vec = [ws.trans[[0, tr]], ws.trans[[1, tr]], ws.trans[[2, tr]]];
+            for local_ish in 0..nsh_i {
+                let ish = ii + local_ish;
+                for local_jsh in 0..nsh_i {
+                    let jsh = ii + local_jsh;
+                    let gam = shell_pair_hubbard(
+                        hubbard, atom_types, basis, structure, iat, iat, local_ish, local_jsh,
+                    );
+                    // `build_amat_3d` adds the onsite Hubbard average explicitly
+                    // after the Ewald self subtraction, hence the `+ 1`.
+                    derivative[[jsh, ish]] += wsw
+                        * (amat_dir_gamma_derivative_3d(
+                            vec,
+                            gam,
+                            model.charge.gexp,
+                            model.charge.hubbard_screening,
+                            model.charge.rcut,
+                            &geometry.dtrans,
+                        ) + 1.0);
+                }
+            }
+        }
+    }
+
+    Ok(derivative)
+}
+
 fn shell_pair_hubbard(
     hubbard: &ndarray::Array4<f64>,
     atom_types: Option<&[usize]>,
@@ -1234,6 +1543,19 @@ fn screened_hubbard(gam: f64, r: f64, hubbard_screening: Option<f64>) -> f64 {
 fn effective_coulomb_kernel(r: f64, gam: f64, gexp: f64, hubbard_screening: Option<f64>) -> f64 {
     let gam_eff = screened_hubbard(gam, r, hubbard_screening);
     1.0 / (r.powf(gexp) + gam_eff.powf(-gexp)).powf(1.0 / gexp)
+}
+
+fn effective_coulomb_gamma_derivative(
+    r: f64,
+    gam: f64,
+    gexp: f64,
+    hubbard_screening: Option<f64>,
+) -> f64 {
+    let gam = gam.max(1.0e-12);
+    let screening = hubbard_screening.unwrap_or(0.0);
+    let screened_inverse = gam.powf(-gexp) * (-gexp * screening * r).exp();
+    let denom = r.powf(gexp) + screened_inverse;
+    denom.powf(-1.0 / gexp - 1.0) * gam.powf(-gexp - 1.0) * (-gexp * screening * r).exp()
 }
 
 fn effective_coulomb_radial_derivative_over_r(
@@ -1292,6 +1614,31 @@ fn amat_dir_3d(
         value += tmp;
     }
 
+    value
+}
+
+fn amat_dir_gamma_derivative_3d(
+    rij: [f64; 3],
+    gam: f64,
+    gexp: f64,
+    hubbard_screening: Option<f64>,
+    rcut: f64,
+    trans: &Array2<f64>,
+) -> f64 {
+    let mut value = 0.0;
+    for itr in 0..trans.ncols() {
+        let vec = [
+            rij[0] + trans[[0, itr]],
+            rij[1] + trans[[1, itr]],
+            rij[2] + trans[[2, itr]],
+        ];
+        let r = norm3(vec);
+        if r < EWD_TOL {
+            continue;
+        }
+        value +=
+            fsmooth(r, rcut) * effective_coulomb_gamma_derivative(r, gam, gexp, hubbard_screening);
+    }
     value
 }
 

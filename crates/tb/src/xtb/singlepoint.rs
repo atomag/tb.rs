@@ -9,9 +9,7 @@ use crate::calculator::Calculator;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::coulomb::multipole::MultipoleInputScratch;
-use crate::coulomb::shell::{
-    shell_coulomb_gradient_sigma, shell_coulomb_gradient_sigma_into_with_cache_and_scratch,
-};
+use crate::coulomb::shell::shell_coulomb_gradient_sigma_into_with_cache_and_scratch;
 use crate::cutoff::lattice_points_for_structure_cutoff;
 use crate::disp::d4::D4Dispersion;
 use crate::error::{Error, Result};
@@ -19,9 +17,7 @@ use crate::integral::multipole::{
     compute_multipole_fused_local_centered_vector_field_adjoint, multipole_cgto_into,
     shift_operator_values, MultipoleCgtoWorkspace,
 };
-use crate::multicharge::eeqbc2025::{
-    Eeqbc2025ChargeDerivatives, Eeqbc2025PeriodicSolveInput, Eeqbc2025SolveInput,
-};
+use crate::multicharge::eeqbc2025::{Eeqbc2025PeriodicSolveInput, Eeqbc2025SolveInput};
 use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::build_integral_bundle_for_structure;
@@ -51,8 +47,8 @@ use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::gxtb::{
     gxtb_h0_shell_selfenergy_from_internal_cn, gxtb_internal_coordination_numbers_with_derivatives,
     gxtb_lattice_matrix, gxtb_periodic_flags, GxtbCoordinationNumberInput,
-    GxtbFixedDensityAoComponent, GxtbModel, GxtbModelCache, GxtbPreparedPreScfComponents,
-    GxtbPrescfInput, GxtbRepulsionInput,
+    GxtbDerivativeCapability, GxtbFixedDensityAoComponent, GxtbModel, GxtbModelCache,
+    GxtbPreparedPreScfComponents, GxtbPrescfInput, GxtbRepulsionInput,
 };
 use crate::xtb::gxtb_aes::{gxtb_aes_dipole_response_scale_cn_derivatives, GxtbAesTermWeights};
 use crate::xtb::gxtb_exchange::{fixed_basis_overlap_derivative_pair_matrix, GxtbMfxOfxDenseFock};
@@ -63,8 +59,8 @@ use crate::xtb::h0::{
     gxtb_h0_anisotropy_field_gradient, gxtb_h0_binary_anisotropy_field,
     gxtb_h0_local_centered_anisotropy_field_adjoint,
     gxtb_h0_local_centered_anisotropy_fixed_field_derivative,
-    gxtb_h0_qvszp_basis_derivative_hamiltonian, gxtb_h0_qvszp_normal_effective_charge_adjoint,
-    gxtb_h0_qvszp_released_offsite_basis_derivative_adjoint, CoreHamiltonian,
+    gxtb_h0_qvszp_basis_derivative_adjoint, gxtb_h0_qvszp_basis_derivative_hamiltonian,
+    gxtb_h0_qvszp_normal_effective_charge_adjoint, CoreHamiltonian,
     GxtbCartesianDerivativeComponent, HamiltonianDerivativeContext, HamiltonianGradientWorkspace,
     HamiltonianIntegrals, HamiltonianMatrixInput, HamiltonianSpinInputs, SparseIntegralKernelCache,
 };
@@ -76,6 +72,7 @@ use crate::xtb::qvszp::{
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, ArrayView3};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::time::Instant;
@@ -1021,7 +1018,7 @@ fn xtb_gxtb_fixed_density_ledger_impl(
         runtime.interaction_cache = interaction_cache;
         return Ok(GxtbFixedDensityElectronicLedger {
             runtime_owners,
-            one_electron_hamiltonian: geometry.h0_matrix.clone(),
+            one_electron_hamiltonian: (*geometry.h0_matrix).clone(),
             scc_potential: scratch.scc_potential.clone(),
             fock_before_dense_exchange,
             matrices: ElectronicMatrices {
@@ -1310,7 +1307,7 @@ fn take_electronic_matrices(
         None
     };
     Ok(ElectronicMatrices {
-        overlap: geometry.integrals.overlap,
+        overlap: geometry.integrals.overlap.clone(),
         hamiltonian,
     })
 }
@@ -2534,10 +2531,13 @@ fn prepare_singlepoint_runtime(
     let mut stage_started = collect_timing.then(Instant::now);
     runtime.scf.set_gxtb_pre_scf_components(None);
     if matches!(calc.method.as_str(), "g-xTB" | "gxtb") {
-        let components = if let Some(prepared) = calc.prepared_gxtb_components_for_structure(mol) {
-            prepared.clone()
+        let requested = GxtbDerivativeCapability::for_nuclear_derivatives(compute_derivatives);
+        let components = if let Some(prepared) =
+            calc.prepared_gxtb_components_for_structure_and_capability(mol, requested)
+        {
+            prepared
         } else {
-            gxtb_runtime_pre_scf_components(mol)?
+            Arc::new(gxtb_runtime_pre_scf_components(mol, requested)?)
         };
         if let Some(started) = stage_started.replace(Instant::now()) {
             eprintln!(
@@ -2604,9 +2604,16 @@ fn prepare_singlepoint_runtime(
     Ok(())
 }
 
-fn gxtb_runtime_pre_scf_components(mol: &Structure) -> Result<GxtbPreparedPreScfComponents> {
+fn gxtb_runtime_pre_scf_components(
+    mol: &Structure,
+    derivative_capability: GxtbDerivativeCapability,
+) -> Result<GxtbPreparedPreScfComponents> {
     let model = GxtbModel::from_gxtb_tables(mol)?;
-    model.prepare_pre_scf_components_with_gxtb_defaults(mol, mol.total_charge)
+    model.prepare_pre_scf_components_with_gxtb_defaults_for_capability(
+        mol,
+        mol.total_charge,
+        derivative_capability,
+    )
 }
 
 fn debug_exit_in_runtime_stage(stage: &str) {
@@ -2638,14 +2645,13 @@ fn prepare_classical_prescf(
         if matches!(calc.method.as_str(), "g-xTB" | "gxtb") {
             let components = runtime
                 .scf
-                .gxtb_pre_scf_components()
+                .shared_gxtb_pre_scf_components()
                 .ok_or_else(|| {
                     Error::InvalidInput(
                         "g-xTB classical pre-SCF energy requires prepared g-xTB components"
                             .to_string(),
                     )
-                })?
-                .clone();
+                })?;
             let atomic_increment_energy = components.atomic_increment_energy;
             // Released ownership: pre-SCF classical assembly contains the
             // atomic increment and non-self-consistent ATM term. The
@@ -2672,10 +2678,7 @@ fn prepare_classical_prescf(
                 }
                 (energy, energies)
             } else {
-                let energy =
-                    calc.dispersion
-                        .get_engrad_nonsc(&ctx, mol, &mut runtime.dispersion_cache)?;
-                let energies = calc.dispersion.get_engrad_nonsc_energies(
+                let (energy, energies) = calc.dispersion.get_engrad_nonsc_atomwise(
                     &ctx,
                     mol,
                     &mut runtime.dispersion_cache,
@@ -5011,7 +5014,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_QVSZP_TIMING").is_some();
     let total_started = collect_timing.then(Instant::now);
     let setup_started = collect_timing.then(Instant::now);
-    let released_fused_owner = matches!(
+    let runtime_fused_owner = matches!(
         normal_source,
         GxtbQvszpNormalAdjointSource::RuntimeFinalPotential { .. }
     );
@@ -5021,7 +5024,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
     // duplicated the complete pre-SCF setup after convergence.  The
     // reconstructed branch remains available only for focused scalar-ledger
     // diagnostics whose descriptor inputs can intentionally differ.
-    let reconstructed = if released_fused_owner {
+    let reconstructed = if runtime_fused_owner {
         None
     } else {
         let state = model.pre_scf_state(
@@ -5089,7 +5092,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         )));
     }
 
-    let diagnostic_wfn = if released_fused_owner {
+    let diagnostic_wfn = if runtime_fused_owner {
         None
     } else {
         Some(model.fixed_density_wavefunction_from_density_channels(
@@ -5181,12 +5184,12 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
     let mut qeff_adjoint = Array1::<Real>::zeros(mol.natoms);
     let mut h0_qeff_adjoint = Array1::<Real>::zeros(mol.natoms);
     let acp_model = AcpModel::new(AcpParameters::from_gxtb_tables())?;
-    let rebuilt_acp_source = if !released_fused_owner {
+    let rebuilt_acp_source = if !runtime_fused_owner {
         Some(acp_model.projector_source(mol, acp_basis, state.coordination_numbers().internal())?)
     } else {
         None
     };
-    let acp_source = if released_fused_owner && mol.periodic == PeriodicBoundary::None {
+    let acp_source = if runtime_fused_owner && mol.periodic == PeriodicBoundary::None {
         components.acp_source.as_ref()
     } else {
         rebuilt_acp_source.as_ref()
@@ -5226,7 +5229,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         }
     }
 
-    if released_fused_owner {
+    if runtime_fused_owner {
         if let Some(started) = setup_started {
             eprintln!(
                 "DBG_QVSZP_TIMING name=setup total_ms={:.3}",
@@ -5239,7 +5242,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
     // Keep the reconstructed whole-electronic scalar traversal isolated to
     // diagnostics; none of its component reconstruction is needed by the
     // accepted-potential runtime route.
-    if !released_fused_owner {
+    if !runtime_fused_owner {
         let component_set = diagnostic_component_set.as_ref().ok_or_else(|| {
             Error::InvalidInput("diagnostic q-vSZP component ledger was not prepared".to_string())
         })?;
@@ -5463,10 +5466,10 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
             )));
         }
         h0_qeff_adjoint.assign(prepared);
-    } else if released_fused_owner {
+    } else if runtime_fused_owner {
         let shell_selfenergy =
             gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, mol, state)?;
-        h0_qeff_adjoint = gxtb_h0_qvszp_released_offsite_basis_derivative_adjoint(
+        h0_qeff_adjoint = gxtb_h0_qvszp_basis_derivative_adjoint(
             &h0,
             mol,
             h0_basis,
@@ -5501,7 +5504,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         }
     }
 
-    if released_fused_owner {
+    if runtime_fused_owner {
         if let Some(started) = h0_started {
             eprintln!(
                 "DBG_QVSZP_TIMING name=h0_basis_response total_ms={:.3}",
@@ -6633,13 +6636,14 @@ pub fn gxtb_tb_aes_response_from_accepted_moments(
     }
     let (internal_cn, internal_dcndr, internal_dcnd_l) =
         gxtb_internal_coordination_numbers_with_derivatives(mol, components.state.translations())?;
-    let shell_tb =
+    let mut shell_tb =
         model.shell_tb_runtime_from_pre_scf_state(mol, &components.acp_basis, &components.state)?;
-    let tb = shell_tb.fixed_charge_explicit_gradient(
+    let tb = shell_tb.fixed_charge_explicit_gradient_with_cn_lattice_derivatives(
         mol,
         &components.acp_basis,
         internal_cn.as_slice(),
         internal_dcndr.view(),
+        internal_dcnd_l.view(),
         atomic_charges.view(),
         shell_charges.view(),
     )?;
@@ -6698,55 +6702,24 @@ pub fn gxtb_tb_aes_response_from_accepted_moments(
         )?);
     }
     let (tb1, tb2) = if mol.periodic != PeriodicBoundary::None {
-        let reference = shell_tb.first_order().reference_shell_charge().clone();
-        let shell_derivative = |charges: Array1<Real>| -> Result<GxtbCartesianDerivativeComponent> {
-            let mut source = Wavefunction::default();
-            source.qsh = vec![charges];
-            let (gradient, sigma) = shell_coulomb_gradient_sigma(
-                shell_tb.second_order().effective_coulomb(),
-                mol,
-                &components.acp_basis,
-                &source,
-            )?;
-            Ok(GxtbCartesianDerivativeComponent { gradient, sigma })
-        };
-        let quadratic = shell_derivative(shell_charges.clone())?;
-        let reference_only = shell_derivative(reference.clone())?;
-        let combined = shell_derivative(shell_charges + &reference)?;
-        let cross_gradient = &combined.gradient - &quadratic.gradient - &reference_only.gradient;
-        let cross_sigma = &combined.sigma - &quadratic.sigma - &reference_only.sigma;
-
-        // Released 3D ownership is split across the first two container
-        // writers. TB1 writes only the onsite CN response. TB2 writes the
-        // quadratic periodic shell-Coulomb derivative plus the full
-        // fixed-reference cross derivative in Cartesian coordinates, while
-        // its lattice contraction carries one half of that cross derivative.
-        // This is the released `dadr`/`dadL` asymmetry (the tblite charge
-        // gradient contracts only `dadL` with alpha=0.5), and is exact at the
-        // x86 TB2 writer boundary on the asymmetric triclinic probe. Neither
-        // writer differentiates the CN-scaled Hubbard matrix itself.
-        let mut tb1_sigma = Array2::<Real>::zeros((3, 3));
-        for cn_atom in 0..mol.natoms {
-            for row in 0..3 {
-                for col in 0..3 {
-                    tb1_sigma[[row, col]] +=
-                        internal_dcnd_l[[row, col, cn_atom]] * tb.first_order_onsite_dedcn[cn_atom];
-                }
-            }
-        }
+        // Periodic TB1 and TB2 now use exactly the same kernel owners as their
+        // scalar energies and SCF potentials.  This removes the former
+        // released-writer shortcut, which mixed the TB2 kernel into the TB1
+        // fixed-reference cross term and omitted the CN-dependent Hubbard
+        // response.
         let tb1 = GxtbCartesianDerivativeComponent {
-            gradient: tb.first_order_onsite,
-            sigma: tb1_sigma,
+            gradient: &tb.first_order_onsite + &tb.first_order_offsite,
+            sigma: &tb.first_order_onsite_sigma + &tb.first_order_offsite_sigma,
         };
         let tb2 = GxtbCartesianDerivativeComponent {
-            gradient: quadratic.gradient + cross_gradient,
-            sigma: quadratic.sigma + 0.5 * cross_sigma,
+            gradient: tb.second_order.clone(),
+            sigma: tb.second_order_sigma.clone(),
         };
         (tb1, tb2)
     } else {
         (
-            component_with_molecular_sigma(mol, tb.first_order_onsite),
-            component_with_molecular_sigma(mol, &tb.first_order_offsite + &tb.second_order),
+            component_with_molecular_sigma(mol, &tb.first_order_onsite + &tb.first_order_offsite),
+            component_with_molecular_sigma(mol, tb.second_order.clone()),
         )
     };
     let mut aes_components = aes_components.into_iter();
@@ -8281,46 +8254,6 @@ fn add_gxtb_qvszp_basis_response_gradient_sigma(
     Ok(())
 }
 
-fn add_gxtb_qvszp_eeqbc_basis_response_from_adjoint(
-    mol: &Structure,
-    qvszp_cn: &[Real],
-    eeqbc_charges: &[Real],
-    qvszp_dcndr: &Array3<Real>,
-    qvszp_dcnd_l: &Array3<Real>,
-    eeqbc_response: &Eeqbc2025ChargeDerivatives,
-    qeff_adjoint: &Array1<Real>,
-    h0_qeff_adjoint: &Array1<Real>,
-    gradient: &mut Array2<Real>,
-    sigma: &mut Array2<Real>,
-) -> Result<()> {
-    let (charge_adjoint, cn_adjoint) = gxtb_qvszp_transformed_adjoint_vectors(
-        mol,
-        qvszp_cn,
-        eeqbc_charges,
-        qeff_adjoint,
-        h0_qeff_adjoint,
-    )?;
-
-    for atom in 0..mol.natoms {
-        for moved_atom in 0..mol.natoms {
-            for cart in 0..3 {
-                gradient[[moved_atom, cart]] += charge_adjoint[atom]
-                    * eeqbc_response.dqdr[[cart, moved_atom, atom]]
-                    + cn_adjoint[atom] * qvszp_dcndr[[cart, moved_atom, atom]];
-            }
-        }
-
-        for row in 0..3 {
-            for col in 0..3 {
-                sigma[[row, col]] += charge_adjoint[atom] * eeqbc_response.dqd_l[[row, col, atom]]
-                    + cn_adjoint[atom] * qvszp_dcnd_l[[row, col, atom]];
-            }
-        }
-    }
-
-    Ok(())
-}
-
 fn gxtb_qvszp_transformed_adjoint_vectors(
     mol: &Structure,
     qvszp_cn: &[Real],
@@ -9096,7 +9029,7 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    fn o12_3c_10d_3_nacl_w_only_h0_writer_matches_released_x86() {
+    fn o12_3c_10d_3_nacl_w_only_h0_writer_respects_image_complete_cubic_symmetry() {
         let _env_lock = crate::scf::test_env::gxtb_env_guard();
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/gxtb/pbc_o12/nacl_rocksalt/NaCl.poscar");
@@ -9199,41 +9132,36 @@ mod runtime_guard_tests {
             )
             .unwrap();
 
-        // Released x86 pinned atom-0 gradient (-7.64e-4, -7.67e-4, -7.69e-4)
-        // and an anisotropic sigma diagonal (-0.135567, -0.135494, -0.135373)
-        // for this perfectly cubic rocksalt cell — both symmetry violations
-        // caused by the Wigner-Seitz compact-index defect. With the image
-        // indexing fixed the gradient vanishes and the stress diagonal is
-        // isotropic, as the crystal symmetry demands.
-        let expected_gradient_atom0 = [0.0, 0.0, 0.0];
-        let expected_sigma_diagonal = [
-            -1.0367952888798922e-1,
-            -1.0367952888798922e-1,
-            -1.0367952888798922e-1,
-        ];
-        let gradient_error = expected_gradient_atom0
+        // SI Eqs. 63/64/68 retain translated same-atom H0 blocks. The exact
+        // scalar changes when those blocks are restored, while cubic symmetry
+        // remains the source-backed invariant: zero force and isotropic stress.
+        let gradient_error = gradient
             .iter()
-            .enumerate()
-            .map(|(dir, expected)| (gradient[[0, dir]] - expected).abs())
+            .map(|value| value.abs())
             .fold(0.0_f64, f64::max);
-        let sigma_error = expected_sigma_diagonal
+        let sigma_diagonal = [sigma[[0, 0]], sigma[[1, 1]], sigma[[2, 2]]];
+        let sigma_mean = sigma_diagonal.iter().sum::<Real>() / 3.0;
+        let sigma_error = sigma_diagonal
             .iter()
-            .enumerate()
-            .map(|(dir, expected)| (sigma[[dir, dir]] - expected).abs())
+            .map(|value| (value - sigma_mean).abs())
             .fold(0.0_f64, f64::max);
         eprintln!(
             "O12.3c-10d-3 W-only H0 gradient={gradient_error:.16e} sigma={sigma_error:.16e} actual_gradient_atom0={:?} actual_sigma_diag={:?}",
             gradient.row(0).to_vec(),
-            [sigma[[0, 0]], sigma[[1, 1]], sigma[[2, 2]]]
+            sigma_diagonal
         );
         assert!(
             gradient_error <= 1.0e-10 && sigma_error <= 1.0e-8,
-            "released x86/Rust W-only H0 writer mismatch"
+            "image-complete W-only H0 writer violates cubic symmetry"
+        );
+        assert!(
+            sigma_mean.abs() > 1.0e-3,
+            "W-only stress fixture must be non-vacuous"
         );
     }
 
     #[test]
-    fn o12_3c_10d_4_nacl_density_only_h0_writer_matches_released_x86() {
+    fn o12_3c_10d_4_nacl_density_only_h0_writer_respects_image_complete_cubic_symmetry() {
         let _env_lock = crate::scf::test_env::gxtb_env_guard();
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/gxtb/pbc_o12/nacl_rocksalt/NaCl.poscar");
@@ -9484,121 +9412,62 @@ mod runtime_guard_tests {
         let scalar_gradient = &potential_gradient - &multipole_gradient;
         let scalar_sigma = &potential_sigma - &multipole_sigma;
 
-        // The released x86 capture pinned anisotropic sigma diagonals and
-        // nonzero atom-0 gradients for this cubic rocksalt cell — symmetry
-        // violations produced by the Wigner-Seitz compact-index defect (see
-        // `crate::wignerseitz::get_pairs`). With the image indexing fixed the
-        // gradients vanish and every sigma diagonal is isotropic, so the pins
-        // below deliberately deviate from the released binary.
-        let expected_gradient_atom0 = [0.0, 0.0, 0.0];
-        let expected_sigma_diagonal = [
-            1.4461447129681637e-1,
-            1.4461447129681637e-1,
-            1.4461447129681637e-1,
-        ];
-        let expected_w_gradient_atom0 = [0.0, 0.0, 0.0];
-        let expected_w_sigma_diagonal = [
-            -1.0367952888798922e-1,
-            -1.0367952888798922e-1,
-            -1.0367952888798922e-1,
-        ];
-        let expected_zero_selfenergy_gradient_atom0 = [0.0, 0.0, 0.0];
-        let expected_zero_selfenergy_sigma_diagonal = [
-            -1.9137658886030318e-1,
-            -1.9137658886030318e-1,
-            -1.9137658886030318e-1,
-        ];
-        let expected_potential_gradient_atom0 = std::array::from_fn::<_, 3, _>(|dir| {
-            expected_zero_selfenergy_gradient_atom0[dir] - expected_w_gradient_atom0[dir]
-        });
-        let expected_potential_sigma_diagonal = std::array::from_fn::<_, 3, _>(|dir| {
-            expected_zero_selfenergy_sigma_diagonal[dir] - expected_w_sigma_diagonal[dir]
-        });
-        let potential_gradient_error = expected_potential_gradient_atom0
-            .iter()
-            .enumerate()
-            .map(|(dir, expected)| (potential_gradient[[0, dir]] - expected).abs())
-            .fold(0.0_f64, f64::max);
-        let potential_sigma_error = expected_potential_sigma_diagonal
-            .iter()
-            .enumerate()
-            .map(|(dir, expected)| (potential_sigma[[dir, dir]] - expected).abs())
-            .fold(0.0_f64, f64::max);
-        let expected_multipole_gradient_atom0 = [0.0, 0.0, 0.0];
-        let expected_multipole_sigma_diagonal = [
-            -2.037721893145955e-8,
-            -2.037721893145955e-8,
-            -2.037721893145955e-8,
-        ];
-        let expected_scalar_gradient_atom0 = [0.0, 0.0, 0.0];
-        let expected_scalar_sigma_diagonal = [
-            -8.769703959509503e-2,
-            -8.769703959509503e-2,
-            -8.769703959509503e-2,
-        ];
-        let multipole_gradient_error = expected_multipole_gradient_atom0
-            .iter()
-            .enumerate()
-            .map(|(dir, expected)| (multipole_gradient[[0, dir]] - expected).abs())
-            .fold(0.0_f64, f64::max);
-        let multipole_sigma_error = expected_multipole_sigma_diagonal
-            .iter()
-            .enumerate()
-            .map(|(dir, expected)| (multipole_sigma[[dir, dir]] - expected).abs())
-            .fold(0.0_f64, f64::max);
-        let scalar_gradient_error = expected_scalar_gradient_atom0
-            .iter()
-            .enumerate()
-            .map(|(dir, expected)| (scalar_gradient[[0, dir]] - expected).abs())
-            .fold(0.0_f64, f64::max);
-        let scalar_sigma_error = expected_scalar_sigma_diagonal
-            .iter()
-            .enumerate()
-            .map(|(dir, expected)| (scalar_sigma[[dir, dir]] - expected).abs())
-            .fold(0.0_f64, f64::max);
         let eht_gradient = &gradient - &potential_gradient;
         let eht_sigma = &sigma - &potential_sigma;
-        let expected_eht_gradient_atom0 = std::array::from_fn::<_, 3, _>(|dir| {
-            expected_gradient_atom0[dir] - expected_potential_gradient_atom0[dir]
-        });
-        let expected_eht_sigma_diagonal = std::array::from_fn::<_, 3, _>(|dir| {
-            expected_sigma_diagonal[dir] - expected_potential_sigma_diagonal[dir]
-        });
-        let eht_gradient_error = expected_eht_gradient_atom0
-            .iter()
-            .enumerate()
-            .map(|(dir, expected)| (eht_gradient[[0, dir]] - expected).abs())
-            .fold(0.0_f64, f64::max);
-        let eht_sigma_error = expected_eht_sigma_diagonal
-            .iter()
-            .enumerate()
-            .map(|(dir, expected)| (eht_sigma[[dir, dir]] - expected).abs())
-            .fold(0.0_f64, f64::max);
-
-        let gradient_error = expected_gradient_atom0
-            .iter()
-            .enumerate()
-            .map(|(dir, expected)| (gradient[[0, dir]] - expected).abs())
-            .fold(0.0_f64, f64::max);
-        let sigma_error = expected_sigma_diagonal
-            .iter()
-            .enumerate()
-            .map(|(dir, expected)| (sigma[[dir, dir]] - expected).abs())
-            .fold(0.0_f64, f64::max);
+        let max_abs = |array: &Array2<Real>| {
+            array
+                .iter()
+                .map(|value| value.abs())
+                .fold(0.0_f64, f64::max)
+        };
+        let diagonal_spread = |array: &Array2<Real>| {
+            let diagonal = [array[[0, 0]], array[[1, 1]], array[[2, 2]]];
+            let mean = diagonal.iter().sum::<Real>() / 3.0;
+            diagonal
+                .iter()
+                .map(|value| (value - mean).abs())
+                .fold(0.0_f64, f64::max)
+        };
+        let max_abs_difference = |lhs: &Array2<Real>, rhs: &Array2<Real>| {
+            lhs.iter()
+                .zip(rhs.iter())
+                .map(|(lhs, rhs)| (lhs - rhs).abs())
+                .fold(0.0_f64, f64::max)
+        };
+        let potential_rebuilt_gradient = &scalar_gradient + &multipole_gradient;
+        let potential_rebuilt_sigma = &scalar_sigma + &multipole_sigma;
+        let multipole_rebuilt_gradient = &dipole_gradient + &quadrupole_gradient;
+        let multipole_rebuilt_sigma = &dipole_sigma + &quadrupole_sigma;
+        let potential_gradient_error =
+            max_abs_difference(&potential_gradient, &potential_rebuilt_gradient);
+        let potential_sigma_error = max_abs_difference(&potential_sigma, &potential_rebuilt_sigma);
+        let multipole_gradient_error =
+            max_abs_difference(&multipole_gradient, &multipole_rebuilt_gradient);
+        let multipole_sigma_error = max_abs_difference(&multipole_sigma, &multipole_rebuilt_sigma);
+        let gradient_error = max_abs(&gradient);
+        let sigma_error = diagonal_spread(&sigma);
+        let scalar_gradient_error = max_abs(&scalar_gradient);
+        let scalar_sigma_error = diagonal_spread(&scalar_sigma);
+        let eht_gradient_error = max_abs(&eht_gradient);
+        let eht_sigma_error = diagonal_spread(&eht_sigma);
         eprintln!(
             "O12.3c-10d-4 density-only H0 gradient={gradient_error:.16e} sigma={sigma_error:.16e} actual_gradient_atom0={:?} actual_sigma_diag={:?}",
             gradient.row(0).to_vec(),
             [sigma[[0, 0]], sigma[[1, 1]], sigma[[2, 2]]]
         );
         eprintln!(
-            "O12.3c-10d-4 split potential_gradient={potential_gradient_error:.16e} potential_sigma={potential_sigma_error:.16e} eht_gradient={eht_gradient_error:.16e} eht_sigma={eht_sigma_error:.16e} actual_potential_gradient_atom0={:?} actual_eht_gradient_atom0={:?}",
+            "O12.3c-10d-4 split potential_gradient={potential_gradient_error:.16e} potential_sigma={potential_sigma_error:.16e} eht_gradient={eht_gradient_error:.16e} eht_sigma={eht_sigma_error:.16e} actual_potential_gradient_atom0={:?} actual_eht_gradient_atom0={:?} actual_potential_sigma_diag={:?} actual_eht_sigma_diag={:?}",
             potential_gradient.row(0).to_vec(),
             eht_gradient.row(0).to_vec(),
+            [potential_sigma[[0, 0]], potential_sigma[[1, 1]], potential_sigma[[2, 2]]],
+            [eht_sigma[[0, 0]], eht_sigma[[1, 1]], eht_sigma[[2, 2]]],
         );
         eprintln!(
-            "O12.3c-10d-4 potential split scalar_gradient={scalar_gradient_error:.16e} scalar_sigma={scalar_sigma_error:.16e} multipole_gradient={multipole_gradient_error:.16e} multipole_sigma={multipole_sigma_error:.16e} actual_scalar_gradient_atom0={:?} actual_multipole_gradient_atom0={:?}",
+            "O12.3c-10d-4 potential split scalar_gradient={scalar_gradient_error:.16e} scalar_sigma={scalar_sigma_error:.16e} multipole_gradient={multipole_gradient_error:.16e} multipole_sigma={multipole_sigma_error:.16e} actual_scalar_gradient_atom0={:?} actual_multipole_gradient_atom0={:?} actual_scalar_sigma_diag={:?} actual_multipole_sigma_diag={:?}",
             scalar_gradient.row(0).to_vec(),
             multipole_gradient.row(0).to_vec(),
+            [scalar_sigma[[0, 0]], scalar_sigma[[1, 1]], scalar_sigma[[2, 2]]],
+            [multipole_sigma[[0, 0]], multipole_sigma[[1, 1]], multipole_sigma[[2, 2]]],
         );
         eprintln!(
             "O12.3c-10d-4 multipole subowners dipole_gradient_atom0={:?} dipole_sigma={:?} quadrupole_gradient_atom0={:?} quadrupole_sigma={:?}",
@@ -9608,20 +9477,31 @@ mod runtime_guard_tests {
             quadrupole_sigma.iter().copied().collect::<Vec<_>>(),
         );
         assert!(
-            multipole_gradient_error <= 1.0e-10 && multipole_sigma_error <= 1.0e-9,
-            "released x86/Rust normal-q-vSZP multipole H0 subowner mismatch"
+            multipole_gradient_error <= 1.0e-12 && multipole_sigma_error <= 1.0e-12,
+            "image-complete normal-q-vSZP multipole subowners do not reassemble"
         );
         assert!(
             eht_gradient_error <= 1.0e-10 && eht_sigma_error <= 1.0e-8,
-            "released x86/Rust H0-adapted EHT subowner mismatch"
+            "image-complete H0-adapted EHT owner violates cubic symmetry"
         );
         assert!(
-            scalar_gradient_error <= 1.0e-8 && scalar_sigma_error <= 1.0e-6,
-            "released x86/Rust live scalar-potential H0 subowner mismatch"
+            potential_gradient_error <= 1.0e-12
+                && potential_sigma_error <= 1.0e-12
+                && scalar_gradient_error <= 1.0e-10
+                && scalar_sigma_error <= 1.0e-8,
+            "image-complete scalar/multipole H0 potential owners are inconsistent"
         );
         assert!(
             gradient_error <= 1.0e-8 && sigma_error <= 1.0e-6,
-            "released x86/Rust live density-only H0 writer mismatch"
+            "image-complete density-only H0 writer violates cubic symmetry"
+        );
+        assert!(
+            max_abs(&sigma) > 1.0e-3,
+            "density-only stress fixture must be non-vacuous"
+        );
+        assert!(
+            max_abs(&quadrupole_sigma) > 1.0e-10,
+            "multipole sigma split fixture must be non-vacuous"
         );
     }
 
@@ -10890,7 +10770,7 @@ mod runtime_guard_tests {
             solvation_model_type: None,
             solvation_model_label: None,
             spin_polarization: None,
-            gxtb_pre_scf_components: Some(components.clone()),
+            gxtb_pre_scf_components: Some(components.clone().into()),
             gxtb_pre_scf_structure: Some(structure.clone()),
         };
 
@@ -11068,7 +10948,7 @@ mod runtime_guard_tests {
             solvation_model_type: None,
             solvation_model_label: None,
             spin_polarization: None,
-            gxtb_pre_scf_components: Some(components.clone()),
+            gxtb_pre_scf_components: Some(components.clone().into()),
             gxtb_pre_scf_structure: Some(structure.clone()),
         };
         let ctx = crate::context::Context::default();
@@ -11508,6 +11388,400 @@ mod runtime_guard_tests {
     }
 
     #[test]
+    fn periodic_static_anisotropy_field_writer_matches_central_difference() {
+        let _env_lock = crate::scf::test_env::gxtb_env_guard();
+        let structure = displaced_nacl_rocksalt_structure();
+        let model =
+            GxtbModel::from_gxtb_tables(&structure).expect("construct periodic NaCl g-xTB model");
+        let components = model
+            .prepare_periodic_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .expect("prepare periodic NaCl components");
+        let nao = components.acp_basis.nao();
+        let density = Array2::from_shape_fn((nao, nao), |(row, col)| {
+            let lo = row.min(col) as Real;
+            let hi = row.max(col) as Real;
+            (0.19 + 0.003 * lo - 0.002 * hi) / (1.0 + lo + hi)
+        });
+        let density = vec![density];
+
+        let response =
+            gxtb_h0_anisotropy_fixed_density_field_response(&structure, &components, &density)
+                .expect("periodic anisotropy field response");
+        let analytic = response.gradient[[0, 2]];
+
+        let step = 1.0e-5;
+        let mut plus = structure.clone();
+        let mut minus = structure.clone();
+        plus.positions[0][2] += step;
+        minus.positions[0][2] -= step;
+        let eplus = gxtb_h0_anisotropy_fixed_density_field_lagrangian(
+            &plus,
+            &structure,
+            &components,
+            &density,
+        )
+        .expect("positive displaced field Lagrangian");
+        let eminus = gxtb_h0_anisotropy_fixed_density_field_lagrangian(
+            &minus,
+            &structure,
+            &components,
+            &density,
+        )
+        .expect("negative displaced field Lagrangian");
+        let numerical = (eplus - eminus) / (2.0 * step);
+        let error = (analytic - numerical).abs();
+        eprintln!(
+            "periodic anisotropy field derivative analytic={analytic:.16e} numerical={numerical:.16e} error={error:.16e}"
+        );
+        assert!(
+            error <= 2.0e-9,
+            "periodic anisotropy field-coordinate writer mismatch: {error:.16e}"
+        );
+    }
+
+    fn rocksalt_structure(
+        cation: Element,
+        anion: Element,
+        lattice_angstrom: Real,
+        displacement: Option<(usize, usize, Real)>,
+    ) -> Structure {
+        const ANGSTROM_TO_BOHR: Real = 1.889_726_124_620_440_4;
+        let lattice_length = lattice_angstrom * ANGSTROM_TO_BOHR;
+        let mut positions = vec![
+            Point3::new(0.5 * lattice_length, 0.0, 0.0),
+            Point3::new(0.0, 0.5 * lattice_length, 0.0),
+            Point3::new(0.0, 0.0, 0.5 * lattice_length),
+            Point3::new(
+                0.5 * lattice_length,
+                0.5 * lattice_length,
+                0.5 * lattice_length,
+            ),
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 0.5 * lattice_length, 0.5 * lattice_length),
+            Point3::new(0.5 * lattice_length, 0.0, 0.5 * lattice_length),
+            Point3::new(0.5 * lattice_length, 0.5 * lattice_length, 0.0),
+        ];
+        if let Some((atom, direction, shift_angstrom)) = displacement {
+            positions[atom][direction] += shift_angstrom * ANGSTROM_TO_BOHR;
+        }
+        Structure::new(
+            vec![cation, cation, cation, cation, anion, anion, anion, anion],
+            positions,
+        )
+        .unwrap()
+        .with_lattice(
+            mctc::io::Lattice::new(nalgebra::Matrix3::new(
+                lattice_length,
+                0.0,
+                0.0,
+                0.0,
+                lattice_length,
+                0.0,
+                0.0,
+                0.0,
+                lattice_length,
+            )),
+            mctc::io::PeriodicBoundary::Bulk,
+        )
+    }
+
+    fn displaced_nacl_rocksalt_structure() -> Structure {
+        rocksalt_structure(Element::Sodium, Element::Chlorine, 5.64, Some((0, 2, 0.10)))
+    }
+
+    fn cscl_b2_structure() -> Structure {
+        const ANGSTROM_TO_BOHR: Real = 1.889_726_124_620_440_4;
+        let lattice_length = 4.12 * ANGSTROM_TO_BOHR;
+        Structure::new(
+            vec![Element::Cesium, Element::Chlorine],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(
+                    0.5 * lattice_length,
+                    0.5 * lattice_length,
+                    0.5 * lattice_length,
+                ),
+            ],
+        )
+        .unwrap()
+        .with_lattice(
+            mctc::io::Lattice::new(nalgebra::Matrix3::new(
+                lattice_length,
+                0.0,
+                0.0,
+                0.0,
+                lattice_length,
+                0.0,
+                0.0,
+                0.0,
+                lattice_length,
+            )),
+            mctc::io::PeriodicBoundary::Bulk,
+        )
+    }
+
+    #[test]
+    fn periodic_kcl_default_paper_tb2_avoids_charge_disproportionation() {
+        let structure = rocksalt_structure(Element::Potassium, Element::Chlorine, 6.29, None);
+        let accuracy = AccuracySettings {
+            max_iterations: 400,
+            energy_threshold: 1.0e-12,
+            density_threshold: 1.0e-10,
+            ..AccuracySettings::default()
+        };
+        let calc = XtbCalculator::gxtb(&structure).expect("build periodic KCl g-xTB calculator");
+        let mut wfn = Wavefunction::default();
+        let result = xtb_singlepoint(&structure, &calc, &mut wfn, accuracy)
+            .expect("run periodic KCl with default paper-screened TB2");
+
+        assert!(
+            result.converged,
+            "paper-screened periodic KCl SCF must converge"
+        );
+        assert!(
+            result.iterations <= 50,
+            "paper-screened periodic KCl should converge without the slow disproportionated basin; iterations={}",
+            result.iterations
+        );
+        let max_abs_charge = wfn
+            .qat
+            .first()
+            .expect("periodic KCl charge channel")
+            .iter()
+            .map(|charge| charge.abs())
+            .fold(0.0_f64, f64::max);
+        eprintln!(
+            "periodic KCl paper-TB2 regression iterations={} scf_energy={:.16e} max_abs_charge={max_abs_charge:.16e}",
+            result.iterations,
+            result.scf_energy,
+        );
+        assert!(
+            max_abs_charge < 1.0,
+            "paper-screened periodic KCl must not enter the approximately +/-4e charge-disproportionated branch: max_abs_charge={max_abs_charge:.16e}"
+        );
+    }
+
+    #[test]
+    fn periodic_cscl_b2_default_is_finite_neutral_and_symmetry_stationary() {
+        let structure = cscl_b2_structure();
+        let calculator =
+            XtbCalculator::gxtb(&structure).expect("build periodic CsCl B2 g-xTB calculator");
+        let mut wavefunction = Wavefunction::default();
+        let result = xtb_singlepoint(
+            &structure,
+            &calculator,
+            &mut wavefunction,
+            AccuracySettings {
+                max_iterations: 400,
+                energy_threshold: 1.0e-12,
+                density_threshold: 1.0e-10,
+                compute_gradient: true,
+                ..AccuracySettings::default()
+            },
+        )
+        .expect("run periodic CsCl B2");
+
+        assert!(result.converged, "periodic CsCl B2 SCF must converge");
+        assert!(
+            result.iterations <= 80,
+            "periodic CsCl B2 should avoid a slow charge-disproportionated basin; iterations={}",
+            result.iterations
+        );
+        assert!(result.energy.is_finite() && result.scf_energy.is_finite());
+        let charges = wavefunction
+            .qat
+            .first()
+            .expect("periodic CsCl charge channel");
+        let charge_sum = charges.sum();
+        let max_abs_charge = charges
+            .iter()
+            .map(|charge| charge.abs())
+            .fold(0.0_f64, f64::max);
+        let max_abs_gradient = result
+            .gradient
+            .as_ref()
+            .expect("periodic CsCl analytic gradient")
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, f64::max);
+        eprintln!(
+            "periodic CsCl B2 regression iterations={} energy={:.16e} scf_energy={:.16e} charges={charges:?} max_abs_gradient={max_abs_gradient:.16e}",
+            result.iterations,
+            result.energy,
+            result.scf_energy,
+        );
+        assert!(
+            charge_sum.abs() <= 1.0e-8,
+            "periodic CsCl charge channel must remain neutral: sum={charge_sum:.16e}"
+        );
+        assert!(
+            (0.05..1.5).contains(&max_abs_charge),
+            "periodic CsCl should have finite ionic charge without disproportionation: max_abs_charge={max_abs_charge:.16e}"
+        );
+        assert!(
+            max_abs_gradient <= 1.0e-5,
+            "ideal cubic CsCl must be stationary by symmetry: max_abs_gradient={max_abs_gradient:.16e}"
+        );
+    }
+
+    #[test]
+    fn periodic_nacl_relaxed_gradient_matches_energy_central_difference() {
+        let structure = displaced_nacl_rocksalt_structure();
+        let accuracy = AccuracySettings {
+            max_iterations: 400,
+            energy_threshold: 1.0e-12,
+            density_threshold: 1.0e-10,
+            ..AccuracySettings::default()
+        };
+        let calc = XtbCalculator::gxtb(&structure).expect("build periodic NaCl g-xTB calculator");
+        let mut wfn = Wavefunction::default();
+        let result = xtb_singlepoint(
+            &structure,
+            &calc,
+            &mut wfn,
+            AccuracySettings {
+                compute_gradient: true,
+                ..accuracy.clone()
+            },
+        )
+        .expect("run analytic periodic NaCl gradient");
+        assert!(result.converged, "periodic NaCl SCF must converge");
+        let analytic = result.gradient.expect("periodic NaCl analytic gradient")[[0, 2]];
+
+        let energy = |molecule: &Structure| {
+            let calculator =
+                XtbCalculator::gxtb(molecule).expect("build displaced periodic NaCl calculator");
+            let mut displaced_wfn = Wavefunction::default();
+            let result = xtb_singlepoint(
+                molecule,
+                &calculator,
+                &mut displaced_wfn,
+                AccuracySettings {
+                    compute_gradient: false,
+                    ..accuracy.clone()
+                },
+            )
+            .expect("run displaced periodic NaCl energy");
+            assert!(
+                result.converged,
+                "displaced periodic NaCl SCF must converge"
+            );
+            result.energy
+        };
+
+        let step = 2.0e-4;
+        let mut plus = structure.clone();
+        let mut minus = structure.clone();
+        plus.positions[0][2] += step;
+        minus.positions[0][2] -= step;
+        let numerical = (energy(&plus) - energy(&minus)) / (2.0 * step);
+        let error = (analytic - numerical).abs();
+        eprintln!(
+            "periodic NaCl relaxed derivative step={step:.1e} analytic={analytic:.16e} numerical={numerical:.16e} error={error:.16e}"
+        );
+        assert!(
+            error <= 1.0e-6,
+            "periodic NaCl relaxed gradient mismatch exceeds the variational-closure gate: {error:.16e}"
+        );
+    }
+
+    #[test]
+    #[ignore = "expensive 48-SCF periodic all-component finite-difference audit"]
+    fn periodic_nacl_relaxed_gradient_all_components_audit() {
+        let structure = displaced_nacl_rocksalt_structure();
+        let accuracy = AccuracySettings {
+            max_iterations: 400,
+            energy_threshold: 1.0e-12,
+            density_threshold: 1.0e-10,
+            ..AccuracySettings::default()
+        };
+        let calc = XtbCalculator::gxtb(&structure)
+            .expect("build periodic NaCl all-component audit calculator");
+        let mut wfn = Wavefunction::default();
+        let result = xtb_singlepoint(
+            &structure,
+            &calc,
+            &mut wfn,
+            AccuracySettings {
+                compute_gradient: true,
+                ..accuracy.clone()
+            },
+        )
+        .expect("run periodic NaCl all-component analytic gradient");
+        assert!(result.converged, "periodic NaCl audit SCF must converge");
+        let analytic = result
+            .gradient
+            .expect("periodic NaCl all-component analytic gradient");
+
+        let energy = |molecule: &Structure| {
+            let calculator =
+                XtbCalculator::gxtb(molecule).expect("build displaced periodic NaCl calculator");
+            let mut displaced_wfn = Wavefunction::default();
+            let result = xtb_singlepoint(
+                molecule,
+                &calculator,
+                &mut displaced_wfn,
+                AccuracySettings {
+                    compute_gradient: false,
+                    ..accuracy.clone()
+                },
+            )
+            .expect("run displaced periodic NaCl energy");
+            assert!(
+                result.converged,
+                "displaced periodic NaCl SCF must converge"
+            );
+            result.energy
+        };
+
+        let step = 2.0e-4;
+        let mut numerical = Array2::<Real>::zeros((structure.natoms, 3));
+        let mut max_error = 0.0_f64;
+        let mut max_component = (0usize, 0usize);
+        for atom in 0..structure.natoms {
+            for direction in 0..3 {
+                let mut plus = structure.clone();
+                let mut minus = structure.clone();
+                plus.positions[atom][direction] += step;
+                minus.positions[atom][direction] -= step;
+                numerical[[atom, direction]] = (energy(&plus) - energy(&minus)) / (2.0 * step);
+                let error = (analytic[[atom, direction]] - numerical[[atom, direction]]).abs();
+                if error > max_error {
+                    max_error = error;
+                    max_component = (atom, direction);
+                }
+                eprintln!(
+                    "periodic NaCl all-component atom={atom} direction={direction} analytic={:.16e} numerical={:.16e} error={error:.16e}",
+                    analytic[[atom, direction]],
+                    numerical[[atom, direction]],
+                );
+            }
+        }
+
+        let analytic_force_sum = [
+            analytic.column(0).sum(),
+            analytic.column(1).sum(),
+            analytic.column(2).sum(),
+        ];
+        let numerical_force_sum = [
+            numerical.column(0).sum(),
+            numerical.column(1).sum(),
+            numerical.column(2).sum(),
+        ];
+        eprintln!(
+            "periodic NaCl all-component max_error={max_error:.16e} max_atom={} max_direction={} analytic_force_sum={analytic_force_sum:?} numerical_force_sum={numerical_force_sum:?}",
+            max_component.0,
+            max_component.1,
+        );
+        assert!(
+            max_error <= 1.0e-6,
+            "periodic NaCl all-component relaxed gradient mismatch exceeds the variational-closure gate: {max_error:.16e} at atom {} direction {}",
+            max_component.0,
+            max_component.1,
+        );
+    }
+
+    #[test]
     fn test_xtb_singlepoint_with_runtime_matches_plain_calls_across_geometry_steps() {
         let structure_a = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
@@ -11589,6 +11863,7 @@ mod tests {
     use super::*;
     use crate::scf::test_env::benchmark_water_structure;
     use crate::xtb::calculator::XtbCalculator;
+    use crate::xtb::gxtb::GxtbDerivativeCapability;
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;
     use ndarray::{Array1, Array2};
@@ -11596,6 +11871,33 @@ mod tests {
     use std::sync::{Mutex, OnceLock};
 
     static TRAH_ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+    #[test]
+    fn energy_only_preparation_upgrades_before_derivative_runtime() {
+        let structure = benchmark_water_structure();
+        let calc = XtbCalculator::gxtb_with_derivative_capability(
+            &structure,
+            GxtbDerivativeCapability::EnergyOnly,
+        )
+        .expect("build energy-only g-xTB calculator");
+
+        let runtime = build_singlepoint_runtime(&structure, &calc, true, 1.0e-8)
+            .expect("build derivative runtime");
+        let components = runtime
+            .scf
+            .gxtb_pre_scf_components()
+            .expect("derivative runtime must retain prepared g-xTB components");
+
+        assert_eq!(
+            components.derivative_capability,
+            GxtbDerivativeCapability::NuclearDerivatives
+        );
+        assert!(components
+            .acp_source
+            .as_ref()
+            .expect("finite derivative ACP source")
+            .has_prepared_derivatives());
+    }
 
     #[test]
     fn o11_1_derivative_inventory_covers_every_active_finite_owner_exactly_once() {

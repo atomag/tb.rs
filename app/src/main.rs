@@ -37,6 +37,7 @@ use tb::xtb::artifacts::{
 };
 use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::execution::{ensure_shared_xtb_method, execute_xtb_singlepoint};
+use tb::xtb::gxtb::GxtbDerivativeCapability;
 use tb::xtb::optimization::{xtb_optimize, OptimizationSettings};
 use tb::xtb::singlepoint::{
     xtb_singlepoint, AccuracySettings, ElectronicTemperature, ScfTemperatureAnneal,
@@ -987,7 +988,15 @@ fn run() -> Result<()> {
                 parse_poscar_shell_localization_u_input(input_structure.comment.as_deref())?;
             let mut structure = input_structure.structure;
             apply_electronic_state(&mut structure, charge, unpaired);
-            let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
+            let derivative_capability =
+                GxtbDerivativeCapability::for_nuclear_derivatives(grad.is_some());
+            let calculator = build_calculator(
+                method,
+                &structure,
+                spin_pol,
+                &u_input,
+                derivative_capability,
+            )?;
             if shared_features_requested {
                 let xtb_calculator = calculator
                     .as_any()
@@ -1107,7 +1116,13 @@ fn run() -> Result<()> {
             let mut settings = accuracy_settings(accuracy);
             settings.initial_guess = Some(map_initial_guess(guess));
             validate_poscar_shell_localization_u_for_singlepoint(&u_input, &settings)?;
-            let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
+            let calculator = build_calculator(
+                method,
+                &structure,
+                spin_pol,
+                &u_input,
+                GxtbDerivativeCapability::EnergyOnly,
+            )?;
             let result = run_singlepoint(calculator.as_ref(), &structure, false, &settings)?;
             print_result_summary(&result, false);
             if let Some(out) = output {
@@ -1136,7 +1151,13 @@ fn run() -> Result<()> {
             validate_poscar_shell_localization_u_for_gradient_workflow(&u_input, "optimize")?;
             let mut structure = input_structure.structure;
             apply_electronic_state(&mut structure, charge, unpaired);
-            let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
+            let calculator = build_calculator(
+                method,
+                &structure,
+                spin_pol,
+                &u_input,
+                GxtbDerivativeCapability::NuclearDerivatives,
+            )?;
             let mut optimization = OptimizationSettings {
                 max_cycles,
                 optimize_cell: structure.periodic != PeriodicBoundary::None && !fixed_cell,
@@ -1187,7 +1208,13 @@ fn run() -> Result<()> {
                     "frequency workflow is only implemented for non-periodic systems"
                 ));
             }
-            let calculator = build_calculator(method, &structure, false, &u_input)?;
+            let calculator = build_calculator(
+                method,
+                &structure,
+                false,
+                &u_input,
+                GxtbDerivativeCapability::NuclearDerivatives,
+            )?;
             let hessian = finite_difference_hessian(calculator.as_ref(), &structure, step_size)?;
             print_hessian_summary(&hessian);
             if let Some(out) = output {
@@ -1220,7 +1247,13 @@ fn run() -> Result<()> {
             }
             let mut structure = input_structure.structure;
             apply_electronic_state(&mut structure, charge, unpaired);
-            let calculator = build_calculator(method, &structure, spin_pol, &u_input)?;
+            let calculator = build_calculator(
+                method,
+                &structure,
+                spin_pol,
+                &u_input,
+                GxtbDerivativeCapability::EnergyOnly,
+            )?;
             let request = property_request(method, kind, field, states)?;
             let result = match request {
                 PropertyRequest::Excitations(request)
@@ -1293,7 +1326,13 @@ fn run() -> Result<()> {
                     "MD is currently implemented only for non-periodic systems"
                 ));
             }
-            let calculator = build_calculator(method, &structure, false, &u_input)?;
+            let calculator = build_calculator(
+                method,
+                &structure,
+                false,
+                &u_input,
+                GxtbDerivativeCapability::NuclearDerivatives,
+            )?;
             run_molecular_dynamics(
                 calculator.as_ref(),
                 &mut structure,
@@ -1538,6 +1577,7 @@ fn build_calculator(
     structure: &Structure,
     spin_pol: bool,
     u_input: &ShellLocalizationUInput,
+    derivative_capability: GxtbDerivativeCapability,
 ) -> Result<Box<dyn Calculator>> {
     match method {
         Method::Gfn2 => {
@@ -1559,8 +1599,9 @@ fn build_calculator(
             Ok(Box::new(calc))
         }
         Method::Gxtb => {
-            let calc = XtbCalculator::gxtb(structure)
-                .map_err(|err| anyhow!("failed to build g-xTB calculator: {err}"))?;
+            let calc =
+                XtbCalculator::gxtb_with_derivative_capability(structure, derivative_capability)
+                    .map_err(|err| anyhow!("failed to build g-xTB calculator: {err}"))?;
             let calc = if spin_pol {
                 calc.with_spin_polarization(structure)
             } else {
@@ -2377,6 +2418,35 @@ mod tests {
             Commands::Run { method, .. } => assert!(matches!(method, Method::Gxtb)),
             _ => panic!("expected run command"),
         }
+    }
+
+    #[test]
+    fn cli_builder_preserves_requested_gxtb_derivative_capability() {
+        use mctc::io::Element;
+        use nalgebra::Point3;
+
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calculator = build_calculator(
+            Method::Gxtb,
+            &structure,
+            false,
+            &ShellLocalizationUInput::default(),
+            GxtbDerivativeCapability::EnergyOnly,
+        )
+        .expect("build energy-only CLI g-xTB calculator");
+        let gxtb = calculator
+            .as_any()
+            .downcast_ref::<XtbCalculator>()
+            .expect("CLI g-xTB builder must retain the concrete calculator");
+
+        assert_eq!(
+            gxtb.gxtb_derivative_capability(),
+            Some(GxtbDerivativeCapability::EnergyOnly)
+        );
     }
 
     #[test]

@@ -112,6 +112,7 @@ pub mod pairwise;
 pub(crate) mod parallel;
 #[cfg(feature = "param-io")]
 pub mod param;
+pub mod periodic_pair;
 #[cfg(feature = "post-processing")]
 pub mod post_processing;
 pub mod wignerseitz;

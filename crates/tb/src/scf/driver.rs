@@ -720,7 +720,23 @@ impl<'a> ScfAoSigmaResponse<'a> {
             let cn = cn.ok_or_else(|| {
                 Error::InvalidInput("g-xTB TRAH AO sigma response requires CN state".to_string())
             })?;
-            Some(GxtbShellTbRuntime::from_gxtb_tables(structure, basis, cn)?)
+            Some(match gxtb_pre_scf_components {
+                Some(components) => GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+                    structure,
+                    basis,
+                    cn,
+                    components.state.translations(),
+                )?,
+                None if structure.periodic == mctc::io::PeriodicBoundary::None => {
+                    GxtbShellTbRuntime::from_gxtb_tables(structure, basis, cn)?
+                }
+                None => {
+                    return Err(Error::InvalidInput(
+                        "periodic g-xTB TRAH response requires the shared pre-SCF lattice translations"
+                            .to_string(),
+                    ));
+                }
+            })
         } else {
             None
         };
@@ -4947,7 +4963,7 @@ mod tests {
 
         let mut prepared = PreparedSinglepointScfState::default();
         prepared.set_cn(Some(cn));
-        prepared.set_gxtb_pre_scf_components(Some(components.clone()));
+        prepared.set_gxtb_pre_scf_components(Some(components.clone().into()));
         prepared
             .prepare(structure, &basis, &h0, &coulomb_model)
             .expect("prepare g-xTB SCF runtime");
@@ -5516,7 +5532,7 @@ mod tests {
         let coulomb_model = EffectiveCoulomb::from_gfn1();
         let mut prepared = PreparedSinglepointScfState::default();
         prepared.set_cn(Some(coordination_numbers.to_vec()));
-        prepared.set_gxtb_pre_scf_components(Some(components.clone()));
+        prepared.set_gxtb_pre_scf_components(Some(components.clone().into()));
         prepared
             .prepare(&structure, &basis, &h0, &coulomb_model)
             .expect("prepare g-xTB SCF geometry");
@@ -5761,7 +5777,7 @@ mod tests {
         let coulomb_model = EffectiveCoulomb::from_gfn1();
         let mut prepared = PreparedSinglepointScfState::default();
         prepared.set_cn(Some(coordination_numbers.clone()));
-        prepared.set_gxtb_pre_scf_components(Some(components.clone()));
+        prepared.set_gxtb_pre_scf_components(Some(components.clone().into()));
         prepared
             .prepare(&structure, &basis, &h0, &coulomb_model)
             .expect("prepare g-xTB SCF geometry");

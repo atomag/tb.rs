@@ -8,13 +8,14 @@ use nalgebra::Point3;
 use ndarray::{array, Array1, Array2};
 use serde::Deserialize;
 use tb::basis::BasisSet;
+use tb::coulomb::shell::shell_coulomb_cache;
 use tb::multicharge::Eeqbc2025Parameters;
 use tb::scf::build_integral_bundle_for_structure;
 use tb::xtb::acp::{acp_scaled_projector_coefficient, AcpModel, AcpParameters};
 use tb::xtb::gxtb::{GxtbModel, GxtbOneElectronResponseReplaySource, GxtbPrescfInput};
 use tb::xtb::gxtb_shell_tb::{
     gxtb_atom_shell_overlap_potential_to_fock, GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb,
-    GxtbShellTbRuntime, GxtbTb1DiscontinuityMode, GxtbTb2KernelMode, GxtbThirdOrderShellTb,
+    GxtbSecondOrderShellTb, GxtbTb1DiscontinuityMode, GxtbThirdOrderShellTb,
 };
 use tb::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
 use tb::xtb::qvszp::gxtb_qvszp_basis_table;
@@ -26,28 +27,6 @@ fn gxtb_one_electron_env_lock() -> MutexGuard<'static, ()> {
         .get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-struct EnvVarGuard {
-    key: &'static str,
-    old_value: Option<std::ffi::OsString>,
-}
-
-impl EnvVarGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let old_value = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, old_value }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        match self.old_value.take() {
-            Some(value) => std::env::set_var(self.key, value),
-            None => std::env::remove_var(self.key),
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -807,26 +786,42 @@ fn gxtb_finite_tb2_paper_screened_route_uniquely_matches_owner_panel() {
             .expect("released TB2 writer");
         let (structure, state, basis) = owner_panel_tb1_state_and_basis(name, 0.0);
         let qsh = Array1::from(cycle.qsh[..basis.nsh].to_vec());
-        let translations = array![[0.0, 0.0, 0.0]];
-        let build = |mode| {
-            GxtbShellTbRuntime::from_gxtb_tables_with_translations_and_modes(
-                &structure,
-                &basis,
-                state.coordination_numbers().internal(),
-                translations.view(),
-                GxtbTb1DiscontinuityMode::BinaryHalf,
-                mode,
-            )
-            .unwrap_or_else(|err| panic!("{name}: build TB2 route {mode:?}: {err}"))
-        };
-        let mut binary = build(GxtbTb2KernelMode::BinaryEffectiveCoulomb);
-        let mut paper = build(GxtbTb2KernelMode::PaperScreened);
-        let binary_vsh = binary
-            .binary_recovered_charge_potential(&basis, qsh.view())
-            .unwrap_or_else(|err| panic!("{name}: binary TB2 source: {err}"));
-        let paper_vsh = paper
-            .binary_recovered_charge_potential(&basis, qsh.view())
+        let first_order = GxtbFirstOrderShellTb::from_gxtb_tables_with_discontinuity_mode(
+            &structure,
+            &basis,
+            state.coordination_numbers().internal(),
+            GxtbTb1DiscontinuityMode::BinaryHalf,
+        )
+        .unwrap_or_else(|err| panic!("{name}: build released TB1 fixture: {err}"));
+        let paper_model = GxtbSecondOrderShellTb::from_gxtb_tables(
+            &structure,
+            &basis,
+            state.coordination_numbers().internal(),
+        )
+        .unwrap_or_else(|err| panic!("{name}: build paper TB2 route: {err}"));
+        let mut paper_cache =
+            shell_coulomb_cache(paper_model.effective_coulomb(), &structure, &basis)
+                .unwrap_or_else(|err| panic!("{name}: cache paper TB2 route: {err}"));
+        let mut paper_vsh = Array1::zeros(basis.nsh);
+        paper_cache
+            .accumulate_potential_into(&qsh, paper_vsh.view_mut())
             .unwrap_or_else(|err| panic!("{name}: paper TB2 source: {err}"));
+        paper_vsh += &first_order
+            .offsite_potential_from_kernel(&basis, paper_cache.amat())
+            .unwrap_or_else(|err| panic!("{name}: paper TB1 reference source: {err}"));
+
+        let mut released_fixture_coulomb = paper_model.effective_coulomb().clone();
+        released_fixture_coulomb.charge.hubbard_screening = None;
+        let mut released_fixture_cache =
+            shell_coulomb_cache(&released_fixture_coulomb, &structure, &basis)
+                .unwrap_or_else(|err| panic!("{name}: cache released TB2 fixture: {err}"));
+        let mut binary_vsh = Array1::zeros(basis.nsh);
+        released_fixture_cache
+            .accumulate_potential_into(&qsh, binary_vsh.view_mut())
+            .unwrap_or_else(|err| panic!("{name}: released TB2 fixture source: {err}"));
+        binary_vsh += &first_order
+            .offsite_potential_from_kernel(&basis, released_fixture_cache.amat())
+            .unwrap_or_else(|err| panic!("{name}: released TB1 reference source: {err}"));
         let expected = &tb2.vsh_delta[..basis.nsh];
         let binary_error = binary_vsh
             .iter()

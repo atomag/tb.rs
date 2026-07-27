@@ -516,7 +516,7 @@ fn o12_3c_d4_atm_explicit_and_cn_writers_match_released_x86() {
         "D4 post-lattice-CN sigma",
     );
 
-    let d4 = D4Dispersion::from_gxtb(&structure);
+    let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
     let components = d4
         .d4srev_fixed_charge_derivative_components(&structure, &Array1::zeros(structure.natoms))
         .expect("evaluate named D4S-rev derivative owners");
@@ -2172,7 +2172,8 @@ fn nacl_cycle15_aes_boundary() -> (
         .unwrap();
     let aes = model
         .aes_from_pre_scf_state_with_gxtb_defaults(&structure, &prepared.state)
-        .unwrap();
+        .unwrap()
+        .with_released_binary_periodic_boundary();
     let accepted = &fixture["accepted_cycle_15"];
     let charges = finite_array(&accepted["qat"]["values"], structure.natoms, "qat");
     let dipoles = fortran_matrix_from_fixture(&accepted["dpat"], "dpat");
@@ -2977,7 +2978,7 @@ fn o12_6d_ce2o3_d4_atm_explicit_and_cn_writers_match_released_x86() {
         "Ce2O3 D4 post-lattice-CN sigma",
     );
 
-    let d4 = D4Dispersion::from_gxtb(&structure);
+    let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
     let components = d4
         .d4srev_fixed_charge_derivative_components(&structure, &Array1::zeros(structure.natoms))
         .expect("evaluate Ce2O3 named D4S-rev derivative owners");
@@ -4987,55 +4988,6 @@ fn o12_2_released_periodic_exchange_writer_assignment_is_exact() {
 
 #[test]
 #[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
-fn o12_3_nacl_cycle1_charge_potential_matches_released_x86_writer() {
-    let path = fixture_root().join("nacl_rocksalt/NaCl.poscar");
-    let structure = read_poscar(File::open(&path).unwrap(), CoordinateUnit::Angstrom).unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
-    let prepared = model
-        .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
-        .unwrap();
-    let mut runtime = model
-        .shell_tb_runtime_from_pre_scf_state(&structure, &prepared.acp_basis, &prepared.state)
-        .unwrap();
-    assert_eq!(
-        runtime.third_order().binary_gating_mode(),
-        tb::xtb::GxtbThirdOrderGatingMode::BinaryPbcZero,
-        "normal periodic runtime must own TB3 through the recovered zero writer"
-    );
-
-    // First accepted charge state at the released x86
-    // tblite_coulomb_charge_type%get_potential entry.
-    let qsh = Array1::from(vec![
-        0.119_804_021_948_043_99,
-        0.146_623_663_567_002_15,
-        -0.071_386_849_004_630_1,
-        -0.192_861_985_269_023,
-        -0.002_178_851_241_393_070_8,
-    ]);
-    let expected = [
-        -0.039_528_695_857_807_85,
-        -0.037_961_113_159_364_01,
-        -0.154_658_939_896_734_9,
-        -0.128_901_632_254_599_39,
-        -0.133_770_018_561_222_28,
-    ];
-    let actual = runtime
-        .binary_recovered_charge_potential(&prepared.acp_basis, qsh.view())
-        .unwrap();
-    let error = actual
-        .iter()
-        .zip(expected)
-        .map(|(actual, expected)| (actual - expected).abs())
-        .fold(0.0_f64, f64::max);
-    eprintln!("O12.3 NaCl cycle-1 charge-potential max_abs={error:.16e}");
-    assert!(
-        error <= 1.0e-12,
-        "released x86/Rust charge-potential mismatch {error:.16e}: actual={actual:?}, expected={expected:?}"
-    );
-}
-
-#[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
 fn o12_3_nacl_cycle1_tb2_scalar_uses_released_central_cell_owner() {
     let path = fixture_root().join("nacl_rocksalt/NaCl.poscar");
     let structure = read_poscar(File::open(&path).unwrap(), CoordinateUnit::Angstrom).unwrap();
@@ -5662,96 +5614,6 @@ fn o12_3c_6_nacl_complete_aes_writer_matches_released_x86() {
     assert!(
         gradient_error <= 1.0e-12 && sigma_error <= 1.0e-12,
         "released x86/Rust complete AES writer mismatch"
-    );
-}
-
-#[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
-fn o12_3c_7_nacl_tb1_tb2_raw_sigma_matches_released_x86() {
-    let (structure, _, _, _, _, fixture) = nacl_cycle15_aes_boundary();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
-    let prepared = model
-        .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
-        .unwrap();
-    let runtime = model
-        .shell_tb_runtime_from_pre_scf_state(&structure, &prepared.acp_basis, &prepared.state)
-        .unwrap();
-    let qsh = Array1::from_vec(finite_array(
-        &fixture["accepted_cycle_15"]["qsh"]["values"],
-        prepared.acp_basis.nsh,
-        "accepted qsh",
-    ));
-    let qat = Array1::from_vec(finite_array(
-        &fixture["accepted_cycle_15"]["qat"]["values"],
-        structure.natoms,
-        "accepted qat",
-    ));
-    let (internal_cn, internal_dcndr, internal_dcnd_l) =
-        gxtb_internal_coordination_numbers_with_derivatives(
-            &structure,
-            prepared.state.translations(),
-        )
-        .unwrap();
-    let fixed = runtime
-        .fixed_charge_explicit_gradient(
-            &structure,
-            &prepared.acp_basis,
-            &internal_cn,
-            internal_dcndr.view(),
-            qat.view(),
-            qsh.view(),
-        )
-        .unwrap();
-    let reference = runtime.first_order().reference_shell_charge().clone();
-    let derivative = |charges: Array1<f64>| {
-        let mut wfn = Wavefunction::default();
-        wfn.qsh = vec![charges];
-        shell_coulomb_gradient_sigma(
-            runtime.second_order().effective_coulomb(),
-            &structure,
-            &prepared.acp_basis,
-            &wfn,
-        )
-        .unwrap()
-    };
-    let (_, tb2_sigma) = derivative(qsh.clone());
-    let (_, reference_sigma) = derivative(reference.clone());
-    let (_, combined_sigma) = derivative(&qsh + &reference);
-    let tb1_cross_sigma = &combined_sigma - &tb2_sigma - &reference_sigma;
-    let mut tb1_sigma = Array2::<f64>::zeros((3, 3));
-    let tb2_sigma = tb2_sigma + 0.5 * &tb1_cross_sigma;
-    for cn_atom in 0..structure.natoms {
-        let tb1_dedcn = fixed.first_order_onsite_dedcn[cn_atom];
-        for row in 0..3 {
-            for col in 0..3 {
-                tb1_sigma[[row, col]] += internal_dcnd_l[[row, col, cn_atom]] * tb1_dedcn;
-            }
-        }
-    }
-
-    let entry = fortran_matrix_from_fixture(
-        &fixture["coulomb_entry"]["raw_sigma"],
-        "Coulomb entry sigma",
-    );
-    let post_tb1 = fortran_matrix_from_fixture(&fixture["post_tb1"]["raw_sigma"], "post-TB1 sigma");
-    let post_tb2 =
-        fortran_matrix_from_fixture(&fixture["aes_entry"]["raw_sigma"], "post-TB2 sigma");
-    let expected_tb1 = &post_tb1 - &entry;
-    let expected_tb2 = &post_tb2 - &post_tb1;
-    let tb1_error = (&tb1_sigma - &expected_tb1)
-        .iter()
-        .map(|value| value.abs())
-        .fold(0.0_f64, f64::max);
-    let tb2_error = (&tb2_sigma - &expected_tb2)
-        .iter()
-        .map(|value| value.abs())
-        .fold(0.0_f64, f64::max);
-    eprintln!(
-        "O12.3c-7 TB1/TB2 raw sigma tb1_max_abs={tb1_error:.16e} tb2_max_abs={tb2_error:.16e} Rust_TB1={tb1_sigma:?} x86_TB1={expected_tb1:?} Rust_TB2={tb2_sigma:?} x86_TB2={expected_tb2:?}"
-    );
-    assert!(
-        tb1_error <= 1.0e-12 && tb2_error <= 1.0e-12,
-        "released x86/Rust TB1/TB2 raw-sigma mismatch"
     );
 }
 

@@ -14,15 +14,14 @@
 
 use mctc::io::{read_poscar, CoordinateUnit};
 use ndarray::Array2;
+use std::path::PathBuf;
 use tb::coulomb::shell::shell_coulomb_cache;
 use tb::xtb::gxtb::{gxtb_internal_coordination_numbers, GxtbModel};
 use tb::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use tb::xtb::gxtb_shell_tb::GxtbSecondOrderShellTb;
-use std::path::PathBuf;
 
 fn rutile_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/parity_systems/TiO2_rutile.poscar")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/parity_systems/TiO2_rutile.poscar")
 }
 
 /// Symmetric Jacobi eigenvalue iteration; good enough for the ~100x100
@@ -79,8 +78,7 @@ fn jacobi_eigenvalues(mut a: Array2<f64>) -> Vec<f64> {
 #[ignore = "diagnostic analysis, run explicitly with --ignored --nocapture"]
 fn rutile_joint_second_order_quadratic_form_spectrum() {
     let file = std::fs::File::open(rutile_path()).expect("open rutile poscar");
-    let structure =
-        read_poscar(file, CoordinateUnit::Angstrom).expect("read rutile poscar");
+    let structure = read_poscar(file, CoordinateUnit::Angstrom).expect("read rutile poscar");
     let nat = structure.natoms;
 
     // Basis + shell layout via the production pre-SCF preparation path.
@@ -96,10 +94,8 @@ fn rutile_joint_second_order_quadratic_form_spectrum() {
     let cn = cn.as_slice().expect("contiguous CN").to_vec();
 
     // TB2 shell-resolved Ewald matrix (paper-screened kernel).
-    let tb2 =
-        GxtbSecondOrderShellTb::from_gxtb_tables(&structure, basis, &cn).expect("TB2 model");
-    let cache =
-        shell_coulomb_cache(tb2.effective_coulomb(), &structure, basis).expect("TB2 amat");
+    let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, basis, &cn).expect("TB2 model");
+    let cache = shell_coulomb_cache(tb2.effective_coulomb(), &structure, basis).expect("TB2 amat");
     let amat = cache.amat().clone();
 
     // AES model with production tables.

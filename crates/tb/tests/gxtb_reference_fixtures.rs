@@ -22,7 +22,7 @@ use tb::wavefunction::Wavefunction;
 use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::gxtb::{GxtbModel, GxtbPrescfInput, GxtbRepulsionInput};
 use tb::xtb::gxtb_shell_tb::{
-    GxtbSecondOrderShellTb, GxtbShellTbRuntime, GxtbTb1DiscontinuityMode, GxtbTb2KernelMode,
+    GxtbSecondOrderShellTb, GxtbShellTbRuntime, GxtbTb1DiscontinuityMode,
 };
 use tb::xtb::gxtb_spin::GxtbSpinPolarization;
 use tb::xtb::h0::CoreHamiltonian;
@@ -681,13 +681,12 @@ fn binary_fixture_shell_tb_runtime(
     basis: &BasisSet,
     state: &tb::xtb::gxtb::GxtbPreScfState,
 ) -> GxtbShellTbRuntime {
-    GxtbShellTbRuntime::from_gxtb_tables_with_translations_and_modes(
+    GxtbShellTbRuntime::from_gxtb_tables_with_translations_and_tb1_discontinuity_mode(
         structure,
         basis,
         state.coordination_numbers().internal(),
         state.translations(),
         GxtbTb1DiscontinuityMode::BinaryHalf,
-        GxtbTb2KernelMode::BinaryEffectiveCoulomb,
     )
     .expect("build binary fixture shell-TB runtime")
 }
@@ -2731,7 +2730,7 @@ fn gxtb_water_charge_type_shell_tb_potential_matches_binary_delta_fixture() {
     assert_eq!(structure.natoms, fixture.atomic_charges.len());
 
     let runtime = binary_fixture_shell_tb_runtime(&structure, &basis, &state);
-    let second_order = GxtbSecondOrderShellTb::from_gxtb_paper_screened_tables(
+    let second_order = GxtbSecondOrderShellTb::from_gxtb_tables(
         &structure,
         &basis,
         state.coordination_numbers().internal(),
@@ -2855,7 +2854,7 @@ fn gxtb_methane_charge_type_shell_tb_potential_matches_binary_delta_fixture() {
     let runtime = model
         .shell_tb_runtime_from_pre_scf_state(&structure, &basis, &state)
         .expect("build g-xTB shell-TB runtime");
-    let second_order = GxtbSecondOrderShellTb::from_gxtb_paper_screened_tables(
+    let second_order = GxtbSecondOrderShellTb::from_gxtb_tables(
         &structure,
         &basis,
         state.coordination_numbers().internal(),

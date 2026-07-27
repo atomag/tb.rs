@@ -1139,6 +1139,35 @@ impl GxtbOneElectronHamiltonian {
     }
 }
 
+/// Nuclear-derivative products retained by g-xTB pre-SCF preparation.
+///
+/// Both variants assemble the same paper-defined forward Hamiltonian and
+/// energy. `NuclearDerivatives` also retains the finite ACP projector
+/// derivatives used by the analytic Cartesian response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbDerivativeCapability {
+    EnergyOnly,
+    NuclearDerivatives,
+}
+
+impl GxtbDerivativeCapability {
+    /// Return whether this prepared capability serves `requested`.
+    pub const fn supports(self, requested: Self) -> bool {
+        matches!(
+            (self, requested),
+            (Self::NuclearDerivatives, _) | (Self::EnergyOnly, Self::EnergyOnly)
+        )
+    }
+
+    pub const fn for_nuclear_derivatives(required: bool) -> Self {
+        if required {
+            Self::NuclearDerivatives
+        } else {
+            Self::EnergyOnly
+        }
+    }
+}
+
 /// Prepared finite-molecule g-xTB pre-SCF components.
 ///
 /// This is the substrate for a public `gxtb` calculator path: it keeps SI
@@ -1148,6 +1177,8 @@ impl GxtbOneElectronHamiltonian {
 /// image for all source-backed CN channels.
 #[derive(Debug, Clone)]
 pub struct GxtbPreparedPreScfComponents {
+    /// Derivative products retained while constructing this prepared graph.
+    pub derivative_capability: GxtbDerivativeCapability,
     /// Solved EEQBC charge state plus all SI Sec. 1.4 CN channels.
     pub state: GxtbPreScfState,
     /// H0-adapted q-vSZP AO basis for SI Sec. 1.7 EHT/H0 assembly.
@@ -1835,15 +1866,30 @@ impl GxtbModel {
         structure: &Structure,
         total_charge: Real,
     ) -> Result<GxtbPreparedPreScfComponents> {
+        self.prepare_pre_scf_components_with_gxtb_defaults_for_capability(
+            structure,
+            total_charge,
+            GxtbDerivativeCapability::NuclearDerivatives,
+        )
+    }
+
+    /// Prepare g-xTB pre-SCF components with an explicit derivative capability.
+    pub fn prepare_pre_scf_components_with_gxtb_defaults_for_capability(
+        &self,
+        structure: &Structure,
+        total_charge: Real,
+        derivative_capability: GxtbDerivativeCapability,
+    ) -> Result<GxtbPreparedPreScfComponents> {
         let translations = if structure.periodic == PeriodicBoundary::None {
             Array2::zeros((1, 3))
         } else {
             gxtb_lattice_translations(structure, D4S_REV_CN_CUTOFF)?
         };
-        self.prepare_pre_scf_components_with_explicit_translations(
+        self.prepare_pre_scf_components_with_explicit_translations_for_capability(
             structure,
             total_charge,
             translations.view(),
+            derivative_capability,
         )
     }
 
@@ -2127,6 +2173,22 @@ impl GxtbModel {
         total_charge: Real,
         translations: ArrayView2<'_, Real>,
     ) -> Result<GxtbPreparedPreScfComponents> {
+        self.prepare_pre_scf_components_with_explicit_translations_for_capability(
+            structure,
+            total_charge,
+            translations,
+            GxtbDerivativeCapability::NuclearDerivatives,
+        )
+    }
+
+    /// Prepare g-xTB pre-SCF components for an image set and derivative capability.
+    pub fn prepare_pre_scf_components_with_explicit_translations_for_capability(
+        &self,
+        structure: &Structure,
+        total_charge: Real,
+        translations: ArrayView2<'_, Real>,
+        derivative_capability: GxtbDerivativeCapability,
+    ) -> Result<GxtbPreparedPreScfComponents> {
         #[cfg(feature = "runtime-diagnostics")]
         let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_PRESCF_TIMING").is_some();
         #[cfg(feature = "runtime-diagnostics")]
@@ -2234,20 +2296,27 @@ impl GxtbModel {
         mark_stage!("h1_from_scf_integrals");
         let acp_contraction = GxtbPbcAcpContraction::binary_for_structure(structure);
         let acp_source = if structure.periodic == PeriodicBoundary::None {
-            let derivative_cgtos = qvszp_descriptor_derivative_cgtos(
-                structure,
-                state.qvszp_effective_charges(),
-                false,
-            )?;
-            Some(
-                AcpModel::new(AcpParameters::from_gxtb_tables())?
-                    .projector_source_with_derivatives(
+            let model = AcpModel::new(AcpParameters::from_gxtb_tables())?;
+            Some(match derivative_capability {
+                GxtbDerivativeCapability::EnergyOnly => model.projector_source(
+                    structure,
+                    &acp_basis,
+                    state.coordination_numbers().internal(),
+                )?,
+                GxtbDerivativeCapability::NuclearDerivatives => {
+                    let derivative_cgtos = qvszp_descriptor_derivative_cgtos(
+                        structure,
+                        state.qvszp_effective_charges(),
+                        false,
+                    )?;
+                    model.projector_source_with_derivatives(
                         structure,
                         &acp_basis,
                         state.coordination_numbers().internal(),
                         &derivative_cgtos,
-                    )?,
-            )
+                    )?
+                }
+            })
         } else {
             None
         };
@@ -2288,6 +2357,7 @@ impl GxtbModel {
         }
 
         Ok(GxtbPreparedPreScfComponents {
+            derivative_capability,
             state,
             h0_basis,
             acp_basis,
@@ -4609,8 +4679,9 @@ pub(crate) fn gxtb_h0_shell_selfenergy_from_internal_cn(
 mod tests {
     use super::{
         gxtb_h0_shell_selfenergy_from_internal_cn, gxtb_lattice_matrix, gxtb_lattice_translations,
-        gxtb_periodic_flags, GxtbCoordinationNumberInput, GxtbElementRepulsionParameters,
-        GxtbModel, GxtbPreScfInput, GxtbPrescfInput, GxtbRepulsionInput, GxtbRepulsionModel,
+        gxtb_periodic_flags, GxtbCoordinationNumberInput, GxtbDerivativeCapability,
+        GxtbElementRepulsionParameters, GxtbModel, GxtbPreScfInput, GxtbPrescfInput,
+        GxtbRepulsionInput, GxtbRepulsionModel,
     };
     #[cfg(feature = "fixtures")]
     use crate::adjlist::AdjacencyList;
@@ -4756,6 +4827,70 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.7, 0.0, 0.0)],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn derivative_capability_skips_only_prepared_acp_derivatives() {
+        let structure = test_structure();
+        let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+        let energy = model
+            .prepare_pre_scf_components_with_gxtb_defaults_for_capability(
+                &structure,
+                structure.total_charge,
+                GxtbDerivativeCapability::EnergyOnly,
+            )
+            .expect("prepare energy-only components");
+        let derivatives = model
+            .prepare_pre_scf_components_with_gxtb_defaults_for_capability(
+                &structure,
+                structure.total_charge,
+                GxtbDerivativeCapability::NuclearDerivatives,
+            )
+            .expect("prepare derivative-ready components");
+        let legacy = model
+            .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
+            .expect("prepare legacy components");
+
+        assert_eq!(
+            energy.derivative_capability,
+            GxtbDerivativeCapability::EnergyOnly
+        );
+        assert_eq!(
+            derivatives.derivative_capability,
+            GxtbDerivativeCapability::NuclearDerivatives
+        );
+        assert_eq!(
+            legacy.derivative_capability,
+            GxtbDerivativeCapability::NuclearDerivatives
+        );
+        assert!(!energy
+            .acp_source
+            .as_ref()
+            .expect("finite energy ACP source")
+            .has_prepared_derivatives());
+        assert!(derivatives
+            .acp_source
+            .as_ref()
+            .expect("finite derivative ACP source")
+            .has_prepared_derivatives());
+        assert!(legacy
+            .acp_source
+            .as_ref()
+            .expect("finite legacy ACP source")
+            .has_prepared_derivatives());
+        assert_eq!(
+            energy.acp_source.as_ref().unwrap().overlap,
+            derivatives.acp_source.as_ref().unwrap().overlap
+        );
+        assert_eq!(
+            energy.acp_source.as_ref().unwrap().weights,
+            derivatives.acp_source.as_ref().unwrap().weights
+        );
+        assert_eq!(
+            energy.acp_source.as_ref().unwrap().hamiltonian,
+            derivatives.acp_source.as_ref().unwrap().hamiltonian
+        );
+        assert_eq!(energy.one_electron, derivatives.one_electron);
     }
 
     fn magnetite_fe3o4_pbc_structure() -> Structure {
@@ -5295,12 +5430,8 @@ mod tests {
             GxtbTb1DiscontinuityMode::BinaryHalf,
         )
         .expect("reference first-order shell TB");
-        let tb2 = GxtbSecondOrderShellTb::from_gxtb_paper_screened_tables(
-            &structure,
-            &basis,
-            &internal_cn,
-        )
-        .expect("reference second-order shell TB");
+        let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
+            .expect("reference second-order shell TB");
         let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference third-order shell TB");
         let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)
@@ -5403,12 +5534,8 @@ mod tests {
             GxtbTb1DiscontinuityMode::BinaryHalf,
         )
         .expect("reference first-order shell TB");
-        let tb2 = GxtbSecondOrderShellTb::from_gxtb_paper_screened_tables(
-            &structure,
-            &basis,
-            &internal_cn,
-        )
-        .expect("reference second-order shell TB");
+        let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
+            .expect("reference second-order shell TB");
         let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &internal_cn)
             .expect("reference third-order shell TB");
         let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)

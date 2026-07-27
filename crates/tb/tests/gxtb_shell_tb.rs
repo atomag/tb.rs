@@ -761,33 +761,25 @@ fn gxtb_tb2_model_builds_cn_scaled_effective_coulomb_matrix() {
 }
 
 #[test]
-fn gxtb_tb2_modes_distinguish_paper_screened_and_binary_effective_kernels() {
+fn gxtb_tb2_default_is_paper_screened_and_distinct_from_released_fixture_kernel() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let coordination_numbers = [1.75, 0.55, 0.85];
 
-    let paper = GxtbSecondOrderShellTb::from_gxtb_paper_screened_tables(
-        &structure,
-        &basis,
-        &coordination_numbers,
-    )
-    .expect("build paper-screened TB2 object");
-    let binary = GxtbSecondOrderShellTb::from_gxtb_binary_wired_tables(
-        &structure,
-        &basis,
-        &coordination_numbers,
-    )
-    .expect("build closed-binary TB2 object");
+    let paper = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+        .expect("build paper-screened TB2 object");
+    let mut released_fixture_coulomb = paper.effective_coulomb().clone();
+    released_fixture_coulomb.charge.hubbard_screening = None;
 
     assert_eq!(
         paper.effective_coulomb().charge.hubbard_screening,
         Some(GXTB_TB2_SCREENING_KX)
     );
-    assert_eq!(binary.effective_coulomb().charge.hubbard_screening, None);
+    assert_eq!(released_fixture_coulomb.charge.hubbard_screening, None);
 
     let paper_cache = shell_coulomb_cache(paper.effective_coulomb(), &structure, &basis)
         .expect("build paper-screened TB2 shell kernel");
-    let binary_cache = shell_coulomb_cache(binary.effective_coulomb(), &structure, &basis)
+    let binary_cache = shell_coulomb_cache(&released_fixture_coulomb, &structure, &basis)
         .expect("build binary-wired TB2 shell kernel");
 
     let oxygen_p = gxtb_tb2_shell_hardness(8, 1, coordination_numbers[0]).unwrap();
@@ -824,7 +816,7 @@ fn gxtb_tb2_modes_distinguish_paper_screened_and_binary_effective_kernels() {
             .charge
             .hubbard_screening,
         Some(GXTB_TB2_SCREENING_KX),
-        "finite default g-xTB runtime must use the recovered paper-screened TB2 mode"
+        "finite default g-xTB runtime must use the recovered paper-screened TB2 path"
     );
 }
 
@@ -1215,14 +1207,10 @@ fn gxtb_tb2_tb3_tb4_potentials_are_charge_derivatives_under_shell_to_atom_handof
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let coordination_numbers = [1.75, 0.55, 0.85];
-    let tb2 = GxtbSecondOrderShellTb::from_gxtb_binary_wired_tables(
-        &structure,
-        &basis,
-        &coordination_numbers,
-    )
-    .expect("build binary-wired TB2 object");
+    let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+        .expect("build paper-screened TB2 object");
     let mut cache = shell_coulomb_cache(tb2.effective_coulomb(), &structure, &basis)
-        .expect("build binary-wired TB2 kernel");
+        .expect("build paper-screened TB2 kernel");
     let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
         .expect("build TB3 object");
     let tb4 =
@@ -1234,7 +1222,7 @@ fn gxtb_tb2_tb3_tb4_potentials_are_charge_derivatives_under_shell_to_atom_handof
     let mut prepared_shell_potential = Array1::zeros(basis.nsh);
     cache
         .accumulate_potential_into(&shell_charges, prepared_shell_potential.view_mut())
-        .expect("accumulate binary TB2 shell potential");
+        .expect("accumulate paper-screened TB2 shell potential");
 
     let mut tb3_atom = Array1::zeros(structure.natoms);
     let mut tb3_shell = Array1::zeros(basis.nsh);
@@ -1292,7 +1280,7 @@ fn gxtb_shell_tb_fixed_charge_explicit_gradient_matches_central_difference_for_w
         gxtb_internal_coordination_numbers_with_derivatives(&structure, translations.view())
             .expect("build g-xTB internal CN derivatives");
 
-    let runtime =
+    let mut runtime =
         GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, coordination_numbers.as_slice())
             .expect("build water g-xTB shell-TB runtime");
     let atomic_charges: Array1<Real> = array![0.21, -0.11, -0.10];
