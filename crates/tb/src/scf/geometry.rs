@@ -5,7 +5,9 @@ use crate::error::{Error, Result};
 use crate::integral::multipole::{
     compute_multipole_fused, compute_multipole_fused_with_local_centered_vector_field,
 };
-use crate::scf::runtime::{PreparedGfn2ScfRuntime, ScfGeometryCache};
+use crate::scf::runtime::{
+    PreparedGfn2ScfRuntime, ScfGeometryCache, ScfH0Storage, ScfIntegralStorage,
+};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_DERIVS, GFN2_SHELL_HUBBARD_DERIVS};
 use crate::xtb::h0::{
@@ -16,6 +18,7 @@ use mctc::env::Real;
 use mctc::io::Structure;
 use nalgebra::Vector3;
 use ndarray::{Array2, ArrayView2};
+use std::sync::Arc;
 
 /// Local adapter to expose `BasisSet` through the integral traits.
 struct IntegralBasisAdapter<'a> {
@@ -265,10 +268,10 @@ pub(crate) fn build_scf_geometry_cache(
     let mulliken_projection_cache =
         MullikenProjectionCache::from_basis(basis, basis.nsh(), structure.natoms);
     Ok(ScfGeometryCache {
-        integrals,
+        integrals: ScfIntegralStorage::Owned(Arc::new(integrals)),
         sparse_kernel_cache,
         mulliken_projection_cache,
-        h0_matrix,
+        h0_matrix: ScfH0Storage::Owned(Arc::new(h0_matrix)),
     })
 }
 

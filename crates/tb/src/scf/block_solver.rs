@@ -806,13 +806,13 @@ mod tests {
             .prepare_overlap(&geometry.integrals.overlap)
             .expect("prepare overlap");
 
-        let mut block_coeff = geometry.h0_matrix.clone();
+        let mut block_coeff = (*geometry.h0_matrix).clone();
         let mut block_eval = Array1::zeros(basis.nao());
         block_solver
             .solve_into(&mut block_coeff, &mut block_eval)
             .expect("block solve");
 
-        let mut dense_coeff = geometry.h0_matrix.clone();
+        let mut dense_coeff = (*geometry.h0_matrix).clone();
         let mut dense_eval = Array1::zeros(basis.nao());
         dense_solver
             .solve_values_into_prepared_in_place(
@@ -855,7 +855,7 @@ mod tests {
         block_solver.validate_fock_blocks = true;
 
         let first_second_block_ao = block_solver.blocks[1].indices[0];
-        let mut fock = geometry.h0_matrix.clone();
+        let mut fock = (*geometry.h0_matrix).clone();
         fock[[0, first_second_block_ao]] = 1.0e-6;
         let mut eigenvalues = Array1::zeros(basis.nao());
         let err = block_solver
@@ -885,7 +885,7 @@ mod tests {
         block_solver.validate_fock_blocks = true;
 
         let first_second_block_ao = block_solver.blocks[1].indices[0];
-        let mut fock = geometry.h0_matrix.clone();
+        let mut fock = (*geometry.h0_matrix).clone();
         fock[[first_second_block_ao, 0]] = 1.0;
         let mut eigenvalues = Array1::zeros(basis.nao());
         block_solver
@@ -915,13 +915,13 @@ mod tests {
             .prepare_overlap(&geometry.integrals.overlap)
             .expect("prepare overlap");
 
-        let mut block_coeff = geometry.h0_matrix.clone();
+        let mut block_coeff = (*geometry.h0_matrix).clone();
         let mut block_eval = Array1::zeros(basis.nao());
         block_solver
             .solve_into(&mut block_coeff, &mut block_eval)
             .expect("block solve");
 
-        let mut dense_coeff = geometry.h0_matrix.clone();
+        let mut dense_coeff = (*geometry.h0_matrix).clone();
         let mut dense_eval = Array1::zeros(basis.nao());
         dense_solver
             .solve_values_into_prepared_in_place(

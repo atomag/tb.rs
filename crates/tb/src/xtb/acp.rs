@@ -131,6 +131,13 @@ pub struct AcpProjectorSource {
     prepared_derivatives: Option<AcpPreparedProjectorDerivatives>,
 }
 
+#[cfg(test)]
+impl AcpProjectorSource {
+    pub(crate) fn has_prepared_derivatives(&self) -> bool {
+        self.prepared_derivatives.is_some()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct AcpPreparedProjectorDerivatives {
     /// Only unscreened AO-shell/auxiliary-channel pairs are retained. The

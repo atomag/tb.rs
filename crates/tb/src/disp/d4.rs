@@ -709,6 +709,16 @@ impl D4DispersionModel {
 /// Container for self-consistent D4 dispersion interactions
 ///
 /// Reference: tblite/disp/d4.f90::d4_dispersion
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtmGradientMultiplicity {
+    /// Preserve `dftd4/damping/atm.f90`, which omits `triple_scale` only from
+    /// the primitive-cell Cartesian gradient.
+    ReleasedDftd4Source,
+    /// Differentiate the SI Eq. 161 energy with the same unordered-triple
+    /// multiplicity used by its energy, CN adjoint, and lattice derivative.
+    PaperVariational,
+}
+
 #[derive(Debug)]
 pub struct D4Dispersion {
     /// Parameters (backward compatibility)
@@ -719,6 +729,7 @@ pub struct D4Dispersion {
     pub param: RationalDampingParameters,
     /// Released screened pair damping, when this is the D4S-rev constructor.
     screened_pair: Option<ScreenedDampingParameters>,
+    atm_gradient_multiplicity: AtmGradientMultiplicity,
     /// Selected real space cutoffs for this instance
     pub cutoff: RealspaceCutoff,
 }
@@ -743,6 +754,7 @@ impl D4Dispersion {
             model: D4DispersionModel::D4(model),
             param,
             screened_pair: None,
+            atm_gradient_multiplicity: AtmGradientMultiplicity::ReleasedDftd4Source,
             cutoff,
         }
     }
@@ -763,9 +775,15 @@ impl D4Dispersion {
         Self::new(D4Parameters::GFN1_XTB, structure, None)
     }
 
-    /// Create the released D4S-rev dispersion object used by g-xTB.
+    /// Create the production g-xTB D4S-rev object.
+    ///
+    /// The scalar parameters and damping remain those captured from the
+    /// released executable. The periodic ATM Cartesian derivative follows the
+    /// SI Eq. 161 energy multiplicity so the production energy is variational.
     pub fn from_gxtb(structure: &Structure) -> Self {
-        Self::from_gxtb_binary_wired(structure)
+        let mut dispersion = Self::from_gxtb_binary_wired(structure);
+        dispersion.atm_gradient_multiplicity = AtmGradientMultiplicity::PaperVariational;
+        dispersion
     }
 
     /// Create the dispersion object used by the released x86-64 standalone g-xTB
@@ -805,6 +823,7 @@ impl D4Dispersion {
             model: D4DispersionModel::D4SRev(model),
             param,
             screened_pair: Some(screened_pair),
+            atm_gradient_multiplicity: AtmGradientMultiplicity::ReleasedDftd4Source,
             cutoff,
         }
     }
@@ -844,6 +863,7 @@ impl D4Dispersion {
             model: D4DispersionModel::D4(model),
             param,
             screened_pair: None,
+            atm_gradient_multiplicity: AtmGradientMultiplicity::ReleasedDftd4Source,
             cutoff,
         }
     }
@@ -879,6 +899,7 @@ impl D4Dispersion {
             model: D4DispersionModel::D4S(model),
             param,
             screened_pair: None,
+            atm_gradient_multiplicity: AtmGradientMultiplicity::ReleasedDftd4Source,
             cutoff,
         }
     }
@@ -916,6 +937,7 @@ impl D4Dispersion {
             model: D4DispersionModel::D4SRev(model),
             param,
             screened_pair: None,
+            atm_gradient_multiplicity: AtmGradientMultiplicity::PaperVariational,
             cutoff,
         }
     }
@@ -1472,13 +1494,10 @@ impl D4Dispersion {
                                     - 5.0 * (r2ik - r2ij).powi(2) * (r2ik + r2ij))
                                 / r5;
 
-                            // Preserve the released dftd4 ATM derivative contract exactly:
-                            // `dGij/dGik/dGjk` are accumulated into the primitive-cell
-                            // atomic gradient without `triple_scale`, while the virial
-                            // outer products below carry `triple_scale`.  This asymmetry
-                            // matters for repeated atom indices denoting distinct periodic
-                            // images and is visible both in `damping/atm.f90` and at the
-                            // x86 non-SCF pre-CN boundary.
+                            let gradient_triple = match self.atm_gradient_multiplicity {
+                                AtmGradientMultiplicity::ReleasedDftd4Source => 1.0,
+                                AtmGradientMultiplicity::PaperVariational => triple,
+                            };
                             let pref_ij = c9 * (-dang_ij * fdmp + ang * dfdmp_ij) / r2ij;
                             let pref_ik = c9 * (-dang_ik * fdmp + ang * dfdmp_ik) / r2ik;
                             let pref_jk = c9 * (-dang_jk * fdmp + ang * dfdmp_jk) / r2jk;
@@ -1496,9 +1515,12 @@ impl D4Dispersion {
                             }
 
                             for cart in 0..3 {
-                                gradient[[iat, cart]] -= d_gij[cart] + d_gik[cart];
-                                gradient[[jat, cart]] += d_gij[cart] - d_gjk[cart];
-                                gradient[[kat, cart]] += d_gik[cart] + d_gjk[cart];
+                                gradient[[iat, cart]] -=
+                                    gradient_triple * (d_gij[cart] + d_gik[cart]);
+                                gradient[[jat, cart]] +=
+                                    gradient_triple * (d_gij[cart] - d_gjk[cart]);
+                                gradient[[kat, cart]] +=
+                                    gradient_triple * (d_gik[cart] + d_gjk[cart]);
                             }
 
                             for row in 0..3 {
@@ -3245,6 +3267,7 @@ impl DispersionType for D4Dispersion {
         rebuilt.params = self.params.clone();
         rebuilt.param = self.param;
         rebuilt.screened_pair = self.screened_pair;
+        rebuilt.atm_gradient_multiplicity = self.atm_gradient_multiplicity;
         rebuilt.cutoff = self.cutoff;
         Ok(Box::new(rebuilt))
     }
@@ -3278,6 +3301,18 @@ impl DispersionType for D4Dispersion {
         self.update_with_cache(structure, cache)?;
         let d4_cache = self.require_cache(cache)?;
         self.compute_nonsc_energies(structure, d4_cache)
+    }
+
+    fn get_engrad_nonsc_atomwise(
+        &self,
+        _ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<(Real, Array1<Real>)> {
+        self.update_with_cache(structure, cache)?;
+        let d4_cache = self.require_cache(cache)?;
+        let energies = self.compute_nonsc_energies(structure, d4_cache)?;
+        Ok((energies.sum(), energies))
     }
 
     fn get_engrad_nonsc_sigma(
@@ -4035,6 +4070,42 @@ mod tests {
         assert!((combined_energy - energy).abs() < 1.0e-12);
         assert_eq!(combined_gradient, gradient);
         assert_eq!(combined_sigma, sigma);
+    }
+
+    #[test]
+    fn test_get_engrad_nonsc_atomwise_uses_one_d4_traversal() {
+        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.96, 0.0, 0.0),
+            Point3::new(-0.24, 0.93, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let d4 = D4Dispersion::from_gfn2(&structure);
+        let ctx = Context::default();
+
+        let mut split_cache = ContainerCache::new();
+        let split_energy = d4
+            .get_engrad_nonsc(&ctx, &structure, &mut split_cache)
+            .unwrap();
+        let split_energies = d4
+            .get_engrad_nonsc_energies(&ctx, &structure, &mut split_cache)
+            .unwrap();
+
+        reset_d4_nonsc_call_counts_for_tests();
+        let mut combined_cache = ContainerCache::new();
+        let (energy, energies) = d4
+            .get_engrad_nonsc_atomwise(&ctx, &structure, &mut combined_cache)
+            .unwrap();
+
+        assert_eq!(
+            d4_nonsc_atomwise_energy_call_count_for_tests(),
+            1,
+            "combined D4 scalar and atomwise energy must traverse the ATM graph once"
+        );
+        assert!((energy - split_energy).abs() < 1.0e-12);
+        assert_eq!(energies, split_energies);
+        assert!((energy - energies.sum()).abs() < 1.0e-14);
     }
 
     #[test]
@@ -5062,6 +5133,154 @@ mod tests {
         assert!(
             state1.atm_energy.abs() > 1.0e-12,
             "oxide fragment should exercise the nonzero ATM branch"
+        );
+    }
+
+    fn displaced_nacl_d4_pbc_structure() -> Structure {
+        use mctc::io::{Lattice, PeriodicBoundary};
+        use nalgebra::Matrix3;
+
+        const ANGSTROM_TO_BOHR: Real = 1.889_726_124_620_440_4;
+        let a = 5.64 * ANGSTROM_TO_BOHR;
+        let lattice = Lattice::new(Matrix3::new(a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a));
+        let mut positions = vec![
+            Point3::new(0.5 * a, 0.0, 0.0),
+            Point3::new(0.0, 0.5 * a, 0.0),
+            Point3::new(0.0, 0.0, 0.5 * a),
+            Point3::new(0.5 * a, 0.5 * a, 0.5 * a),
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 0.5 * a, 0.5 * a),
+            Point3::new(0.5 * a, 0.0, 0.5 * a),
+            Point3::new(0.5 * a, 0.5 * a, 0.0),
+        ];
+        positions[0][2] += 0.10 * ANGSTROM_TO_BOHR;
+        Structure::new(
+            vec![
+                Element::Sodium,
+                Element::Sodium,
+                Element::Sodium,
+                Element::Sodium,
+                Element::Chlorine,
+                Element::Chlorine,
+                Element::Chlorine,
+                Element::Chlorine,
+            ],
+            positions,
+        )
+        .unwrap()
+        .with_lattice(lattice, PeriodicBoundary::Bulk)
+    }
+
+    #[test]
+    fn gxtb_d4srev_periodic_atm_gradient_matches_energy_central_difference() {
+        let structure = displaced_nacl_d4_pbc_structure();
+        let d4 = D4Dispersion::from_gxtb(&structure);
+        let ctx = Context::default();
+
+        let mut cache = ContainerCache::new();
+        let (_, analytic, _) = d4
+            .get_engrad_nonsc_full(&ctx, &structure, &mut cache)
+            .unwrap();
+        let released = D4Dispersion::from_gxtb_binary_wired(&structure);
+        let mut released_cache = ContainerCache::new();
+        let (_, released_gradient, _) = released
+            .get_engrad_nonsc_full(&ctx, &structure, &mut released_cache)
+            .unwrap();
+        let paper_released_split = analytic
+            .iter()
+            .zip(released_gradient.iter())
+            .map(|(paper, released)| (paper - released).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            paper_released_split > 1.0e-8,
+            "periodic fixture must distinguish the SI Eq. 161 gradient from the named released-dftd4 derivative boundary"
+        );
+
+        let energy = |candidate: &Structure| {
+            let model = D4Dispersion::from_gxtb(candidate);
+            let mut candidate_cache = ContainerCache::new();
+            model
+                .get_engrad_nonsc(&ctx, candidate, &mut candidate_cache)
+                .unwrap()
+        };
+
+        let step = 2.0e-4;
+        let mut worst_error = 0.0_f64;
+        let mut worst_case = None;
+        for atom in 0..structure.natoms {
+            for cart in 0..3 {
+                let mut plus = structure.clone();
+                let mut minus = structure.clone();
+                plus.positions[atom][cart] += step;
+                minus.positions[atom][cart] -= step;
+                let numerical = (energy(&plus) - energy(&minus)) / (2.0 * step);
+                let error = (analytic[[atom, cart]] - numerical).abs();
+                if error > worst_error {
+                    worst_error = error;
+                    worst_case = Some((atom, cart, analytic[[atom, cart]], numerical));
+                }
+            }
+        }
+
+        eprintln!(
+            "periodic g-xTB D4S-rev ATM derivative: error={worst_error:.16e} case={worst_case:?}"
+        );
+        assert!(
+            worst_error <= 1.0e-8,
+            "periodic g-xTB D4S-rev ATM derivative mismatch {worst_error:.16e} {worst_case:?}"
+        );
+    }
+
+    #[test]
+    fn gxtb_d4srev_periodic_fixed_charge_gradient_matches_energy_central_difference() {
+        use crate::wavefunction::Wavefunction;
+
+        let structure = displaced_nacl_d4_pbc_structure();
+        let q = Array1::from_vec(vec![
+            0.033, 0.032, 0.031, 0.030, -0.033, -0.032, -0.031, -0.030,
+        ]);
+        let mut wavefunction = Wavefunction::default();
+        wavefunction.qat = vec![q.clone()];
+        let ctx = Context::default();
+
+        let d4 = D4Dispersion::from_gxtb(&structure);
+        let mut cache = ContainerCache::new();
+        d4.update_with_cache(&structure, &mut cache).unwrap();
+        let analytic = d4
+            .get_gradient(&ctx, &structure, &mut cache, &wavefunction)
+            .unwrap()[[0, 2]];
+
+        let energy = |candidate: &Structure| {
+            let model = D4Dispersion::from_gxtb(candidate);
+            let mut candidate_cache = ContainerCache::new();
+            model
+                .update_with_cache(candidate, &mut candidate_cache)
+                .unwrap();
+            let mut candidate_wavefunction = Wavefunction::default();
+            candidate_wavefunction.qat = vec![q.clone()];
+            model
+                .get_energy(
+                    &ctx,
+                    candidate,
+                    &mut candidate_cache,
+                    &candidate_wavefunction,
+                )
+                .unwrap()
+        };
+
+        let step = 2.0e-4;
+        let mut plus = structure.clone();
+        let mut minus = structure.clone();
+        plus.positions[0][2] += step;
+        minus.positions[0][2] -= step;
+        let numerical = (energy(&plus) - energy(&minus)) / (2.0 * step);
+        let error = (analytic - numerical).abs();
+        eprintln!(
+            "periodic g-xTB D4 fixed-charge derivative step={step:.1e} analytic={analytic:.16e} numerical={numerical:.16e} error={error:.16e}"
+        );
+        assert!(
+            error <= 1.0e-8,
+            "periodic g-xTB D4 fixed-charge derivative is not variationally closed: {error:.16e}"
         );
     }
 

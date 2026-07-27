@@ -50,14 +50,14 @@ pub use fixture::{read_singlepoint_fixture_json, write_singlepoint_fixture_json}
 pub use gfn1::Gfn1Parameters;
 pub use gfn2::Gfn2Parameters;
 pub use gxtb::{
-    GxtbAtomMap, GxtbElementRepulsionParameters, GxtbFixedDensityAoComponent,
-    GxtbFixedDensityElectronicComponentSet, GxtbModel, GxtbModelCache, GxtbOneElectronHamiltonian,
-    GxtbOneElectronResponseReplay, GxtbOneElectronResponseReplaySource,
+    GxtbAtomMap, GxtbDerivativeCapability, GxtbElementRepulsionParameters,
+    GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet, GxtbModel, GxtbModelCache,
+    GxtbOneElectronHamiltonian, GxtbOneElectronResponseReplay, GxtbOneElectronResponseReplaySource,
     GxtbPreparedPreScfComponents, GxtbRepulsionInput, GxtbRepulsionModel,
 };
 pub use gxtb_shell_tb::{
     GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbShellTbEnergy,
-    GxtbShellTbRuntime, GxtbTb2KernelMode, GxtbThirdOrderGatingMode, GxtbThirdOrderShellTb,
+    GxtbShellTbRuntime, GxtbThirdOrderGatingMode, GxtbThirdOrderShellTb,
 };
 pub use h0::CoreHamiltonian;
 pub use ipea1::Ipea1Parameters;

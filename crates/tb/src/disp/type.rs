@@ -60,6 +60,21 @@ pub trait DispersionType {
         }
     }
 
+    /// Evaluate scalar and atom-resolved non-SCF energies in one call.
+    ///
+    /// Implementations may override this compatibility default when their
+    /// scalar is the sum of the atomwise ledger.
+    fn get_engrad_nonsc_atomwise(
+        &self,
+        ctx: &Context,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<(Real, Array1<Real>), crate::error::Error> {
+        let energy = self.get_engrad_nonsc(ctx, structure, cache)?;
+        let energies = self.get_engrad_nonsc_energies(ctx, structure, cache)?;
+        Ok((energy, energies))
+    }
+
     fn get_engrad_nonsc_sigma(
         &self,
         _ctx: &Context,

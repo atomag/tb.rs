@@ -1775,7 +1775,7 @@ mod tests {
             &mut scratch,
         )
         .unwrap();
-        let mut prepared = geometry.h0_matrix.clone();
+        let mut prepared = (*geometry.h0_matrix).clone();
         apply_prepared_density_dependent_potential_from_scratch_integrals(
             &mut prepared,
             &geometry.integrals.overlap,
@@ -1945,7 +1945,7 @@ mod tests {
         )
         .expect("orthogonal fock cache");
 
-        let mut assembled = geometry.h0_matrix.clone();
+        let mut assembled = (*geometry.h0_matrix).clone();
         apply_prepared_density_dependent_potential_from_scratch_integrals_cached(
             &mut assembled,
             &geometry.integrals.overlap,
@@ -2031,7 +2031,7 @@ mod tests {
         )
         .expect("orthogonal fock cache");
 
-        let mut charge = geometry.h0_matrix.clone();
+        let mut charge = (*geometry.h0_matrix).clone();
         apply_prepared_density_dependent_potential_from_scratch_integrals_cached(
             &mut charge,
             &geometry.integrals.overlap,

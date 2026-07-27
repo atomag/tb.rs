@@ -12,7 +12,8 @@
 
 use crate::coulomb::multipole::{
     build_periodic_multipole_matrices_with_damping,
-    periodic_multipole_gradient_sigma_with_pair_damping, PeriodicMultipoleMatrices,
+    periodic_multipole_gradient_sigma_with_pair_damping, GxtbPeriodicMultipoleDerivativeConvention,
+    PeriodicMultipoleMatrices,
 };
 use crate::cutoff::bounded_lattice_translations_for_cutoff;
 use crate::error::{Error, Result};
@@ -103,7 +104,14 @@ pub struct GxtbAnisotropicElectrostatics {
     energy_weights: GxtbAesTermWeights,
     fock_weights: GxtbAesTermWeights,
     dipole_response_scale: Vec<Real>,
+    periodic_convention: GxtbAesPeriodicConvention,
     periodic_matrices: RefCell<Option<GxtbAesPeriodicMatrixCache>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GxtbAesPeriodicConvention {
+    PaperVariational,
+    ReleasedBinary,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -270,6 +278,7 @@ impl GxtbAnisotropicElectrostatics {
             energy_weights: weights,
             fock_weights: GxtbAesTermWeights::binary_parity_fock_defaults(),
             dipole_response_scale,
+            periodic_convention: GxtbAesPeriodicConvention::PaperVariational,
             periodic_matrices: RefCell::new(None),
         })
     }
@@ -292,6 +301,39 @@ impl GxtbAnisotropicElectrostatics {
 
     pub fn dipole_response_scales(&self) -> &[Real] {
         &self.dipole_response_scale
+    }
+
+    /// Preserve the periodic AES operator and derivative behavior captured in
+    /// the released x86-64
+    /// `crates/tb/tests/fixtures/gxtb/pbc_o12/nacl_rocksalt/aes_derivative_boundary.json`
+    /// boundary.
+    ///
+    /// The released Ewald split uses unit reciprocal/self asymptotes and its
+    /// Cartesian worker omits two terms needed to differentiate SI Eq. 116/117.
+    /// Production constructors intentionally retain the paper-variational
+    /// convention; this opt-in route exists only for explicit binary parity.
+    pub fn with_released_binary_periodic_boundary(mut self) -> Self {
+        self.periodic_convention = GxtbAesPeriodicConvention::ReleasedBinary;
+        self.periodic_matrices.get_mut().take();
+        self
+    }
+
+    fn periodic_ewald_asymptotes(&self) -> (Real, Real) {
+        match self.periodic_convention {
+            GxtbAesPeriodicConvention::PaperVariational => (self.damping.k3, self.damping.k5),
+            GxtbAesPeriodicConvention::ReleasedBinary => (1.0, 1.0),
+        }
+    }
+
+    fn periodic_derivative_convention(&self) -> GxtbPeriodicMultipoleDerivativeConvention {
+        match self.periodic_convention {
+            GxtbAesPeriodicConvention::PaperVariational => {
+                GxtbPeriodicMultipoleDerivativeConvention::PaperVariational
+            }
+            GxtbAesPeriodicConvention::ReleasedBinary => {
+                GxtbPeriodicMultipoleDerivativeConvention::ReleasedBinary
+            }
+        }
     }
 
     fn periodic_structure_signature(structure: &Structure) -> u64 {
@@ -325,10 +367,17 @@ impl GxtbAnisotropicElectrostatics {
             .map(|cache| cache.structure_signature != structure_signature)
             .unwrap_or(true);
         if rebuild {
+            // g-xTB SI Eq. 117: f3 and f5 approach k3 and k5, respectively.
+            // The reciprocal, Ewald-self, and surface pieces represent that
+            // long-range asymptote and therefore carry the same constants as
+            // the complementary direct-space kernels.
+            let (ewald_asymptote_sd, ewald_asymptote_d2) = self.periodic_ewald_asymptotes();
             let matrices = build_periodic_multipole_matrices_with_damping(
                 structure,
                 &self.reference_distances,
                 &self.dipole_response_scale,
+                ewald_asymptote_sd,
+                ewald_asymptote_d2,
                 |distance, reference_distance| {
                     let values = self.damping.damping_values(distance, reference_distance);
                     (values.f3, values.f5)
@@ -466,6 +515,92 @@ impl GxtbAnisotropicElectrostatics {
         })
     }
 
+    /// Exact derivative of the periodic q-mu and mu-mu energy with respect
+    /// to the atom-wise dipole response scales.
+    ///
+    /// The cached periodic matrices already contain one target scale in the
+    /// SD channel and one scale at each DD endpoint.  For nonzero s_A,
+    ///
+    /// dE_qmu/ds_A = E_qmu,target=A / s_A
+    /// dE_mumu/ds_A = mu_A^T (A_dd mu)_A / s_A.
+    ///
+    /// The second identity includes both endpoints of the symmetric
+    /// half-weighted DD energy, including reciprocal and self terms. At
+    /// `s_A = 0`, division is avoided by extracting the exact linear and
+    /// quadratic coefficients of the same SI Eq. 116 matrix energy at
+    /// `s_A = {-1, 0, 1}`. This is algebraic differentiation, not a fitted or
+    /// finite-difference correction.
+    fn periodic_dipole_response_scale_energy_adjoint_from_matrices(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        nat: usize,
+    ) -> Result<Array1<Real>> {
+        let mut adjoint = self.with_periodic_matrices(structure, |matrices| {
+            let mut adjoint = Array1::<Real>::zeros(nat);
+            for atom in 0..nat {
+                let scale = self.dipole_response_scale[atom];
+                if scale.abs() <= 1.0e-14 {
+                    continue;
+                }
+
+                if self.energy_weights.charge_dipole != 0.0 {
+                    let mut target_energy = 0.0;
+                    for source in 0..nat {
+                        for axis in 0..3 {
+                            target_energy += dipoles[[axis, atom]]
+                                * matrices.amat_sd[[axis, atom, source]]
+                                * charges[source];
+                        }
+                    }
+                    adjoint[atom] += self.energy_weights.charge_dipole * target_energy / scale;
+                }
+
+                if self.energy_weights.dipole_dipole != 0.0 {
+                    let mut local_contraction = 0.0;
+                    for source in 0..nat {
+                        for target_axis in 0..3 {
+                            for source_axis in 0..3 {
+                                local_contraction += dipoles[[target_axis, atom]]
+                                    * matrices.amat_dd[[target_axis, atom, source_axis, source]]
+                                    * dipoles[[source_axis, source]];
+                            }
+                        }
+                    }
+                    adjoint[atom] += self.energy_weights.dipole_dipole * local_contraction / scale;
+                }
+            }
+            adjoint
+        })?;
+
+        let zero_quadrupoles = Array2::<Real>::zeros((6, nat));
+        for atom in 0..nat {
+            let scale = self.dipole_response_scale[atom];
+            if scale.abs() > 1.0e-14 {
+                continue;
+            }
+
+            let scale_sensitive_energy = |candidate_scale: Real| -> Result<Real> {
+                let mut scales = self.dipole_response_scale.clone();
+                scales[atom] = candidate_scale;
+                let terms = self
+                    .clone()
+                    .with_dipole_response_scales(scales)?
+                    .energy_terms(structure, charges, dipoles, &zero_quadrupoles)?;
+                Ok(terms.charge_dipole + terms.dipole_dipole)
+            };
+            let energy_minus = scale_sensitive_energy(-1.0)?;
+            let energy_zero = scale_sensitive_energy(0.0)?;
+            let energy_plus = scale_sensitive_energy(1.0)?;
+            let linear = 0.5 * (energy_plus - energy_minus);
+            let quadratic = energy_plus + energy_minus - 2.0 * energy_zero;
+            adjoint[atom] = linear + quadratic * scale;
+        }
+
+        Ok(adjoint)
+    }
+
     /// Production-weighted SI Eq. 116 terms.
     pub fn energy_terms(
         &self,
@@ -524,42 +659,9 @@ impl GxtbAnisotropicElectrostatics {
     ) -> Result<Array1<Real>> {
         let nat = self.validated_natoms(structure, charges, dipoles, quadrupoles)?;
         if structure.periodic != PeriodicBoundary::None {
-            let damping = self.damping;
-            let mut unused_gradient = Array2::<Real>::zeros((nat, 3));
-            let mut unused_sigma = Array2::<Real>::zeros((3, 3));
-            let adjoint = periodic_multipole_gradient_sigma_with_pair_damping(
-                structure,
-                &self.reference_distances,
-                &self.dipole_response_scale,
-                charges,
-                dipoles,
-                quadrupoles,
-                self.energy_weights.charge_dipole,
-                self.energy_weights.dipole_dipole,
-                self.energy_weights.charge_quadrupole,
-                move |distance, reference_distance| {
-                    let values = damping.damping_values(distance, reference_distance);
-                    (
-                        values.f3,
-                        aes_damping_distance_derivative(
-                            damping.k3,
-                            damping.k3s,
-                            distance,
-                            reference_distance,
-                        ),
-                        values.f5,
-                        aes_damping_distance_derivative(
-                            damping.k5,
-                            damping.k5s,
-                            distance,
-                            reference_distance,
-                        ),
-                    )
-                },
-                &mut unused_gradient,
-                &mut unused_sigma,
-            )?;
-            return Ok(Array1::from_vec(adjoint));
+            return self.periodic_dipole_response_scale_energy_adjoint_from_matrices(
+                structure, charges, dipoles, nat,
+            );
         }
         let translations =
             aes_lattice_translations(structure, GXTB_AES_PERIODIC_TRANSLATION_CUTOFF)?;
@@ -691,7 +793,13 @@ impl GxtbAnisotropicElectrostatics {
 
         if structure.periodic != PeriodicBoundary::None {
             let damping = self.damping;
-            return periodic_multipole_gradient_sigma_with_pair_damping(
+            let (ewald_asymptote_sd, ewald_asymptote_d2) = self.periodic_ewald_asymptotes();
+            let derivative_convention = self.periodic_derivative_convention();
+            // The geometry derivative comes from the Ewald direct/reciprocal
+            // traversal.  Its historical endpoint output omits reciprocal
+            // response-scale derivatives, so use it only for gradient/sigma
+            // and evaluate the scale adjoint exactly from the same matrices.
+            let released_scale_adjoint = periodic_multipole_gradient_sigma_with_pair_damping(
                 structure,
                 &self.reference_distances,
                 &self.dipole_response_scale,
@@ -701,6 +809,9 @@ impl GxtbAnisotropicElectrostatics {
                 self.energy_weights.charge_dipole,
                 self.energy_weights.dipole_dipole,
                 self.energy_weights.charge_quadrupole,
+                ewald_asymptote_sd,
+                ewald_asymptote_d2,
+                derivative_convention,
                 move |distance, reference_distance| {
                     let values = damping.damping_values(distance, reference_distance);
                     (
@@ -722,8 +833,16 @@ impl GxtbAnisotropicElectrostatics {
                 },
                 gradient,
                 sigma,
-            )
-            .map(Array1::from_vec);
+            )?;
+            return match self.periodic_convention {
+                GxtbAesPeriodicConvention::PaperVariational => self
+                    .periodic_dipole_response_scale_energy_adjoint_from_matrices(
+                        structure, charges, dipoles, nat,
+                    ),
+                GxtbAesPeriodicConvention::ReleasedBinary => {
+                    Ok(Array1::from_vec(released_scale_adjoint))
+                }
+            };
         }
 
         let translations =
@@ -2619,6 +2738,119 @@ mod tests {
         shifted
     }
 
+    #[test]
+    fn periodic_corrected_aes_fixed_moment_gradient_matches_energy_central_difference() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Fluorine],
+            vec![
+                Point3::new(-0.3, 0.2, 0.1),
+                Point3::new(1.4, -0.5, 0.8),
+                Point3::new(-0.7, 1.1, -0.9),
+            ],
+        )
+        .unwrap()
+        .with_lattice(
+            Lattice::new(Matrix3::new(8.2, 0.1, -0.2, 0.0, 8.7, 0.3, 0.0, 0.0, 9.1)),
+            PeriodicBoundary::Bulk,
+        );
+        let reference_distances =
+            Array2::from_shape_vec((3, 3), vec![0.0, 1.1, 1.4, 1.1, 0.0, 1.2, 1.4, 1.2, 0.0])
+                .unwrap();
+        let weights = GxtbAesTermWeights {
+            charge_dipole: 1.0,
+            dipole_dipole: 1.0,
+            charge_quadrupole: 1.0,
+            dipole_quadrupole: 0.0,
+            quadrupole_quadrupole: 0.0,
+        };
+        let model =
+            GxtbAnisotropicElectrostatics::from_reference_distances_with_dipole_response_scales(
+                reference_distances,
+                GxtbAesDampingParameters::gxtb_2025_defaults(),
+                weights,
+                vec![0.91, 1.07, 1.13],
+            )
+            .unwrap()
+            .with_fock_term_weights(weights)
+            .unwrap();
+        let charges = [0.31, -0.27, -0.04];
+        let dipoles = array![
+            [0.18, -0.11, 0.07],
+            [-0.07, 0.16, -0.13],
+            [0.05, 0.09, 0.22]
+        ];
+        let quadrupoles = array![
+            [0.21, -0.14, 0.09],
+            [0.03, 0.08, -0.02],
+            [-0.11, 0.19, 0.04],
+            [0.07, -0.05, 0.12],
+            [-0.04, 0.06, -0.08],
+            [-0.10, -0.05, 0.01],
+        ];
+
+        let mut gradient = Array2::zeros((structure.natoms, 3));
+        let mut sigma = Array2::zeros((3, 3));
+        model
+            .gradient_sigma_into(
+                &structure,
+                &charges,
+                &dipoles,
+                &quadrupoles,
+                &mut gradient,
+                &mut sigma,
+            )
+            .unwrap();
+
+        let step = 2.0e-5;
+        let mut worst: Real = 0.0;
+        for atom in 0..structure.natoms {
+            for axis in 0..3 {
+                let plus = shifted_structure(&structure, atom, axis, step);
+                let minus = shifted_structure(&structure, atom, axis, -step);
+                let plus_energy = model
+                    .energy(&plus, &charges, &dipoles, &quadrupoles)
+                    .unwrap();
+                let minus_energy = model
+                    .energy(&minus, &charges, &dipoles, &quadrupoles)
+                    .unwrap();
+                let numerical = (plus_energy - minus_energy) / (2.0 * step);
+                let error = (gradient[[atom, axis]] - numerical).abs();
+                worst = worst.max(error);
+                assert!(
+                    error <= 2.0e-7,
+                    "periodic corrected AES fixed-moment gradient mismatch atom={atom} axis={axis}: analytic={:.16e} numerical={:.16e} error={:.3e} worst={:.3e}",
+                    gradient[[atom, axis]],
+                    numerical,
+                    error,
+                    worst
+                );
+            }
+        }
+
+        let released = model.clone().with_released_binary_periodic_boundary();
+        let mut released_gradient = Array2::zeros((structure.natoms, 3));
+        let mut released_sigma = Array2::zeros((3, 3));
+        released
+            .gradient_sigma_into(
+                &structure,
+                &charges,
+                &dipoles,
+                &quadrupoles,
+                &mut released_gradient,
+                &mut released_sigma,
+            )
+            .unwrap();
+        let split = gradient
+            .iter()
+            .zip(released_gradient.iter())
+            .map(|(paper, binary)| (paper - binary).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            split > 1.0e-5,
+            "periodic fixture must distinguish the SI Eq. 116/117 derivative from the named released-binary AES boundary"
+        );
+    }
+
     fn assert_aes_fixed_moment_gradient_matches_central_difference(
         weights: GxtbAesTermWeights,
         tolerance: Real,
@@ -2801,32 +3033,107 @@ mod tests {
             [-0.04, 0.06, -0.08],
             [-0.10, -0.05, 0.01],
         ];
+        let periodic = structure.clone().with_lattice(
+            Lattice::new(Matrix3::new(8.2, 0.1, -0.2, 0.0, 8.7, 0.3, 0.0, 0.0, 9.1)),
+            PeriodicBoundary::Bulk,
+        );
+        for candidate in [&structure, &periodic] {
+            let analytic = model
+                .dipole_response_scale_energy_adjoint(candidate, &charges, &dipoles, &quadrupoles)
+                .unwrap();
+            let step = 1.0e-6;
+            let mut worst: Real = 0.0;
+            for atom in 0..candidate.natoms {
+                let mut plus = scales.clone();
+                let mut minus = scales.clone();
+                plus[atom] += step;
+                minus[atom] -= step;
+                let plus_energy = model
+                    .clone()
+                    .with_dipole_response_scales(plus)
+                    .unwrap()
+                    .energy(candidate, &charges, &dipoles, &quadrupoles)
+                    .unwrap();
+                let minus_energy = model
+                    .clone()
+                    .with_dipole_response_scales(minus)
+                    .unwrap()
+                    .energy(candidate, &charges, &dipoles, &quadrupoles)
+                    .unwrap();
+                let numerical = (plus_energy - minus_energy) / (2.0 * step);
+                worst = worst.max((analytic[atom] - numerical).abs());
+            }
+            assert!(
+                worst <= 2.0e-10,
+                "AES scale adjoint error {worst:.16e} periodic={:?}",
+                candidate.periodic
+            );
+        }
+    }
+
+    #[test]
+    fn periodic_aes_zero_dipole_response_scale_adjoint_is_finite_and_variational() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Fluorine],
+            vec![
+                Point3::new(-0.3, 0.2, 0.1),
+                Point3::new(1.4, -0.5, 0.8),
+                Point3::new(-0.7, 1.1, -0.9),
+            ],
+        )
+        .unwrap()
+        .with_lattice(
+            Lattice::new(Matrix3::new(8.2, 0.1, -0.2, 0.0, 8.7, 0.3, 0.0, 0.0, 9.1)),
+            PeriodicBoundary::Bulk,
+        );
+        let reference_distances =
+            Array2::from_shape_vec((3, 3), vec![0.0, 1.1, 1.4, 1.1, 0.0, 1.2, 1.4, 1.2, 0.0])
+                .unwrap();
+        let scales = vec![0.0, 1.07, 1.13];
+        let model =
+            GxtbAnisotropicElectrostatics::from_reference_distances_with_dipole_response_scales(
+                reference_distances,
+                GxtbAesDampingParameters::gxtb_2025_defaults(),
+                GxtbAesTermWeights::all_paper_terms(),
+                scales.clone(),
+            )
+            .unwrap();
+        let charges = [0.31, -0.27, -0.08];
+        let dipoles = array![
+            [0.18, -0.11, 0.07],
+            [-0.07, 0.16, -0.13],
+            [0.05, 0.09, 0.22]
+        ];
+        let quadrupoles = Array2::<Real>::zeros((6, structure.natoms));
+
         let analytic = model
             .dipole_response_scale_energy_adjoint(&structure, &charges, &dipoles, &quadrupoles)
-            .unwrap();
+            .expect("zero response scale has a regular energy derivative");
         let step = 1.0e-6;
-        let mut worst: Real = 0.0;
-        for atom in 0..structure.natoms {
-            let mut plus = scales.clone();
-            let mut minus = scales.clone();
-            plus[atom] += step;
-            minus[atom] -= step;
-            let plus_energy = model
-                .clone()
-                .with_dipole_response_scales(plus)
-                .unwrap()
-                .energy(&structure, &charges, &dipoles, &quadrupoles)
-                .unwrap();
-            let minus_energy = model
-                .clone()
-                .with_dipole_response_scales(minus)
-                .unwrap()
-                .energy(&structure, &charges, &dipoles, &quadrupoles)
-                .unwrap();
-            let numerical = (plus_energy - minus_energy) / (2.0 * step);
-            worst = worst.max((analytic[atom] - numerical).abs());
-        }
-        assert!(worst <= 2.0e-10, "AES scale adjoint error {worst:.16e}");
+        let mut plus = scales.clone();
+        let mut minus = scales;
+        plus[0] += step;
+        minus[0] -= step;
+        let plus_energy = model
+            .clone()
+            .with_dipole_response_scales(plus)
+            .unwrap()
+            .energy(&structure, &charges, &dipoles, &quadrupoles)
+            .unwrap();
+        let minus_energy = model
+            .clone()
+            .with_dipole_response_scales(minus)
+            .unwrap()
+            .energy(&structure, &charges, &dipoles, &quadrupoles)
+            .unwrap();
+        let numerical = (plus_energy - minus_energy) / (2.0 * step);
+
+        assert!(analytic[0].is_finite());
+        assert!(
+            (analytic[0] - numerical).abs() <= 2.0e-10,
+            "zero-scale AES adjoint mismatch: analytic={:.16e} numerical={numerical:.16e}",
+            analytic[0]
+        );
     }
 
     #[test]
