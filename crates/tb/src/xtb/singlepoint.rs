@@ -821,7 +821,7 @@ pub fn xtb_gxtb_fixed_density_full_ledger_from_density(
         )));
     }
     let prepared = calc
-        .prepared_gxtb_components_for_structure(mol)
+        .prepared_gxtb_components_for_structure(mol)?
         .ok_or_else(|| {
             Error::InvalidInput(
                 "fixed-density g-xTB response requires calculator pre-SCF components for the same structure"
@@ -2533,7 +2533,7 @@ fn prepare_singlepoint_runtime(
     if matches!(calc.method.as_str(), "g-xTB" | "gxtb") {
         let requested = GxtbDerivativeCapability::for_nuclear_derivatives(compute_derivatives);
         let components = if let Some(prepared) =
-            calc.prepared_gxtb_components_for_structure_and_capability(mol, requested)
+            calc.prepared_gxtb_components_for_structure_and_capability(mol, requested)?
         {
             prepared
         } else {
@@ -10754,10 +10754,12 @@ mod runtime_guard_tests {
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .expect("prepare finite g-xTB components");
         let basis = components.acp_basis.clone();
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
+        let h0_digest = h0.provenance_digest();
         let gfn1_params = Gfn1Parameters::default();
         let calc = XtbCalculator {
             method: "g-xTB".to_string(),
-            h0: CoreHamiltonian::new_gxtb(&structure, &basis).unwrap(),
+            h0,
             basis,
             coulomb: EffectiveCoulomb::from_gfn1(),
             repulsion: EffectiveRepulsion::from_gfn1_structure(&gfn1_params, &structure),
@@ -10772,6 +10774,7 @@ mod runtime_guard_tests {
             spin_polarization: None,
             gxtb_pre_scf_components: Some(components.clone().into()),
             gxtb_pre_scf_structure: Some(structure.clone()),
+            gxtb_pre_scf_h0_digest: Some(h0_digest),
         };
 
         let mut runtime = build_singlepoint_runtime(
@@ -10932,10 +10935,12 @@ mod runtime_guard_tests {
             "test must exercise a non-zero prepared repulsion component"
         );
         let basis = components.acp_basis.clone();
+        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
+        let h0_digest = h0.provenance_digest();
         let gfn1_params = Gfn1Parameters::default();
         let calc = XtbCalculator {
             method: "g-xTB".to_string(),
-            h0: CoreHamiltonian::new_gxtb(&structure, &basis).unwrap(),
+            h0,
             basis,
             coulomb: EffectiveCoulomb::from_gfn1(),
             repulsion: EffectiveRepulsion::from_gfn1_structure(&gfn1_params, &structure),
@@ -10950,6 +10955,7 @@ mod runtime_guard_tests {
             spin_polarization: None,
             gxtb_pre_scf_components: Some(components.clone().into()),
             gxtb_pre_scf_structure: Some(structure.clone()),
+            gxtb_pre_scf_h0_digest: Some(h0_digest),
         };
         let ctx = crate::context::Context::default();
         let mut dcache = crate::container::ContainerCache::new();
