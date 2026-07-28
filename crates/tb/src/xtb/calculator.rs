@@ -91,6 +91,10 @@ pub struct XtbCalculator {
     /// structure is unchanged instead of rebuilding all integrals and ACP/H0.
     pub(crate) gxtb_pre_scf_components: Option<Arc<GxtbPreparedPreScfComponents>>,
     pub(crate) gxtb_pre_scf_structure: Option<Structure>,
+    /// Digest of the exact H0 parameter bits used to prepare the cached graph.
+    /// Public field mutation must invalidate reuse without retaining a second
+    /// full Hamiltonian parameter graph.
+    pub(crate) gxtb_pre_scf_h0_digest: Option<[u8; 32]>,
 }
 
 /// Recovered source split for the g-xTB printed D4 summary.
@@ -162,6 +166,7 @@ impl XtbCalculator {
         // classical energy paths consume `GxtbPreparedPreScfComponents` instead
         // of these generic GFN-style objects.
         let gfn1_params = Gfn1Parameters::default();
+        let gxtb_pre_scf_h0_digest = h0.provenance_digest();
         Ok(Self {
             method: "g-xTB".to_string(),
             basis,
@@ -179,6 +184,7 @@ impl XtbCalculator {
             spin_polarization,
             gxtb_pre_scf_components: Some(Arc::new(prepared)),
             gxtb_pre_scf_structure: Some(structure.clone()),
+            gxtb_pre_scf_h0_digest: Some(gxtb_pre_scf_h0_digest),
         })
     }
 
@@ -365,6 +371,7 @@ impl XtbCalculator {
             spin_polarization: None,
             gxtb_pre_scf_components: None,
             gxtb_pre_scf_structure: None,
+            gxtb_pre_scf_h0_digest: None,
         })
     }
 
@@ -400,6 +407,7 @@ impl XtbCalculator {
             spin_polarization: None,
             gxtb_pre_scf_components: None,
             gxtb_pre_scf_structure: None,
+            gxtb_pre_scf_h0_digest: None,
         })
     }
 
@@ -435,25 +443,53 @@ impl XtbCalculator {
             spin_polarization: None,
             gxtb_pre_scf_components: None,
             gxtb_pre_scf_structure: None,
+            gxtb_pre_scf_h0_digest: None,
         })
     }
 
     pub(crate) fn prepared_gxtb_components_for_structure(
         &self,
         structure: &Structure,
-    ) -> Option<Arc<GxtbPreparedPreScfComponents>> {
-        (self.gxtb_pre_scf_structure.as_ref() == Some(structure))
-            .then(|| self.gxtb_pre_scf_components.as_ref().map(Arc::clone))
-            .flatten()
+    ) -> Result<Option<Arc<GxtbPreparedPreScfComponents>>> {
+        if self.gxtb_pre_scf_structure.as_ref() != Some(structure) {
+            return Ok(None);
+        }
+        let Some(components) = self.gxtb_pre_scf_components.as_ref() else {
+            return Ok(None);
+        };
+
+        if self.basis != components.acp_basis {
+            return Err(Error::InvalidInput(
+                "g-xTB calculator basis changed after pre-SCF preparation; rebuild the calculator instead of reusing stale integrals"
+                    .to_string(),
+            ));
+        }
+        match self.gxtb_pre_scf_h0_digest {
+            Some(prepared_digest) if prepared_digest == self.h0.provenance_digest() => {}
+            Some(_) => {
+                return Err(Error::InvalidInput(
+                    "g-xTB Hamiltonian parameters changed after pre-SCF preparation; rebuild the calculator instead of reusing stale H0 state"
+                        .to_string(),
+                ));
+            }
+            None => {
+                return Err(Error::InvalidInput(
+                    "g-xTB prepared graph is missing its Hamiltonian provenance digest".to_string(),
+                ));
+            }
+        }
+
+        Ok(Some(Arc::clone(components)))
     }
 
     pub(crate) fn prepared_gxtb_components_for_structure_and_capability(
         &self,
         structure: &Structure,
         requested: GxtbDerivativeCapability,
-    ) -> Option<Arc<GxtbPreparedPreScfComponents>> {
-        self.prepared_gxtb_components_for_structure(structure)
-            .filter(|components| components.derivative_capability.supports(requested))
+    ) -> Result<Option<Arc<GxtbPreparedPreScfComponents>>> {
+        Ok(self
+            .prepared_gxtb_components_for_structure(structure)?
+            .filter(|components| components.derivative_capability.supports(requested)))
     }
 
     fn build_gfn1_halogen(structure: &Structure, params: &Gfn1Parameters) -> HalogenCorrection {
@@ -1156,6 +1192,56 @@ mod tests {
         let public = CalculatorBuilder::gxtb(&structure).expect("build public g-xTB calculator");
         assert_eq!(public.method_name(), "g-xTB");
         assert_eq!(public.nao(), components.acp_basis.nao());
+    }
+
+    #[test]
+    fn gxtb_single_point_rejects_basis_mutation_after_preparation() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let mut calculator = XtbCalculator::gxtb_with_derivative_capability(
+            &structure,
+            GxtbDerivativeCapability::EnergyOnly,
+        )
+        .expect("build energy-only g-xTB calculator");
+        calculator.basis.cgtos[0][0].exponents[0] *= 1.000_001;
+
+        let error = calculator
+            .single_point(&structure, None)
+            .expect_err("mutated basis must invalidate the prepared graph");
+
+        assert!(error.to_string().contains("basis changed"));
+    }
+
+    #[test]
+    fn gxtb_single_point_rejects_h0_mutation_after_preparation() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let mut calculator = XtbCalculator::gxtb_with_derivative_capability(
+            &structure,
+            GxtbDerivativeCapability::EnergyOnly,
+        )
+        .expect("build energy-only g-xTB calculator");
+        calculator.h0.selfenergy[[0, 0]] += 1.0e-8;
+
+        let error = calculator
+            .single_point(&structure, None)
+            .expect_err("mutated H0 must invalidate the prepared graph");
+
+        assert!(error.to_string().contains("Hamiltonian parameters changed"));
     }
 
     #[test]

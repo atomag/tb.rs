@@ -12,7 +12,7 @@ use crate::xtb::gfn2_basis_data as gfn2;
 /// Contracted Gaussian Type Orbital (CGTO)
 ///
 /// Reference: tblite/src/tblite/basis/cgto.f90 (cgto_type)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Cgto {
     /// Angular momentum (0=s, 1=p, 2=d, etc.)
     pub angular: usize,
@@ -117,7 +117,7 @@ pub struct BasisFunction {
 /// Basis set information
 ///
 /// Reference: tblite/src/tblite/basis/type.f90 (basis_type)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BasisSet {
     /// Maximum angular momentum
     pub maxl: usize,
