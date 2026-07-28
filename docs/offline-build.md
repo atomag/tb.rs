@@ -52,11 +52,33 @@ Build with both app JSON output and QCSchema:
 cargo build --locked --offline --release -p tb-cli --bin tb --features json-output,qcschema
 ```
 
-Build with the opt-in fat-LTO release profile when comparing maximum runtime performance:
+Build the opt-in maximum-runtime profile:
 
 ```sh
 cargo build --locked --offline --profile release-lto -p tb-cli --bin tb
 ```
+
+`release-lto` uses `opt-level = 3`, fat LTO, one codegen unit,
+`panic = "abort"`, no debug information or release assertions, and strips the
+symbol table. The normal `release` profile deliberately keeps LTO disabled and
+multiple codegen units for faster development builds.
+
+For a binary dedicated to the build host, enable the host's x86 features and
+avoid requesting extra unwind tables:
+
+```sh
+RUSTFLAGS='-C target-cpu=native -C force-unwind-tables=no' \
+  cargo build --locked --offline --profile release-lto -p tb-cli --bin tb
+```
+
+Keep platform selection compiler-owned. Use `target-cpu=native` only for a
+binary dedicated to the build host; omit it for a portable distribution build.
+The numerical kernels use portable SIMD and do not require a separate
+Linux-specific implementation.
+
+`strip = "symbols"` removes symbol/debug names, not live strings used by CLI
+help and error reporting. Removing those strings changes application behavior
+and is not a linker-strip operation.
 
 Run the focused CLI tests without network access:
 

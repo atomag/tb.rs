@@ -91,7 +91,7 @@ def parse_max_rss_mib(stderr_text: str) -> float:
         return float(bsd_match.group(1)) / (1024.0 * 1024.0)
 
     gnu_match = re.search(
-        r"^Maximum resident set size \(kbytes\):\s*(\d+)\s*$",
+        r"^\s*Maximum resident set size \(kbytes\):\s*(\d+)\s*$",
         stderr_text,
         flags=re.MULTILINE,
     )

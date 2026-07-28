@@ -18,13 +18,19 @@ def test_release_profile_defaults_to_fast_single_core_builds():
     assert release["debug"] is False
 
 
-def test_release_lto_profile_keeps_opt_in_cross_crate_optimization():
+def test_release_lto_profile_is_slim_abort_on_panic_runtime_build():
     cargo_toml = tomllib.loads(Path("Cargo.toml").read_text())
     release_lto = cargo_toml["profile"]["release-lto"]
 
     assert release_lto["inherits"] == "release"
+    assert release_lto["opt-level"] == 3
     assert release_lto["lto"] == "fat"
     assert release_lto["codegen-units"] == 1
+    assert release_lto["panic"] == "abort"
+    assert release_lto["debug"] is False
+    assert release_lto["debug-assertions"] is False
+    assert release_lto["overflow-checks"] is False
+    assert release_lto["strip"] == "symbols"
 
 
 def test_unused_logging_dependencies_are_not_declared():
@@ -44,7 +50,7 @@ def test_unused_logging_dependencies_are_not_declared():
 
 def test_internal_dependencies_disable_defaults_by_default():
     root = load_manifest("Cargo.toml")
-    for dep_name in ["mctc", "dftd4", "tblite"]:
+    for dep_name in ["mctc", "dftd4", "tb"]:
         dep = root["workspace"]["dependencies"][dep_name]
         assert dep["default-features"] is False
 
