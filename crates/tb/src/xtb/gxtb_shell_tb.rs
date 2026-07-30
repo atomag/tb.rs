@@ -56,7 +56,7 @@ pub const GXTB_TB2_CN_SQRT_EPS: Real = 1.0e-12;
 /// Closed-binary shift paired with [`GXTB_TB2_CN_SQRT_EPS`].
 pub const GXTB_TB2_CN_SQRT_SHIFT: Real = 1.0e-6;
 
-const GXTB_TB1_TWO_OVER_SQRT_PI: Real = 1.1283791670955126;
+const GXTB_TB1_TWO_OVER_SQRT_PI: Real = std::f64::consts::FRAC_2_SQRT_PI;
 
 /// Closed-binary constructor literal `__NLITPACK_25` passed to
 /// `new_effective_coulomb` for the g-xTB second-order shell term.

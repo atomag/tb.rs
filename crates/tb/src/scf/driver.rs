@@ -1158,7 +1158,9 @@ fn add_third_order_response_potential(
     potential: &mut ScfPotentialScratch,
 ) {
     const ISPIN: usize = 0;
-    if potential.nspin <= ISPIN {
+    // Spin channel ISPIN only; with ISPIN == 0 this is the "channel absent" test.
+    const _: () = assert!(ISPIN == 0, "guard below assumes spin channel 0");
+    if potential.nspin == 0 {
         return;
     }
     if third_order.shell_resolved {

@@ -437,7 +437,7 @@ fn gxtb_tb1_discontinuity_gate_matches_binary_half_weighted_constructor() {
     let expected_derivative = 0.5
         * GXTB_TB1_DAMPING_STRENGTH
         * GXTB_TB1_ERF_SCALE
-        * 1.1283791670955126
+        * std::f64::consts::FRAC_2_SQRT_PI
         * ((-minus * minus).exp() + (-plus * plus).exp());
 
     assert_close(

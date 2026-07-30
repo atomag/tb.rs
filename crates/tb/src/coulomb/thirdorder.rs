@@ -65,10 +65,9 @@ impl ThirdOrderInteraction {
     /// Compute total third-order atomwise energy into a mutable slice.
     pub fn energy_slice(&self, wfn: &Wavefunction, structure: &Structure, energies: &mut [f64]) {
         const ISPIN: usize = 0;
-        if wfn.qat.is_empty() {
-            return;
-        }
-        if ISPIN >= wfn.qat.len() {
+        // Third-order terms are evaluated on spin channel ISPIN only; bail if
+        // that channel is absent. `get` covers both empty and out-of-range.
+        if wfn.qat.get(ISPIN).is_none() {
             return;
         }
 
@@ -199,10 +198,10 @@ impl ThirdOrderInteraction {
         pot: &mut ScfPotentialScratch,
     ) {
         const ISPIN: usize = 0;
+        // Spin channel ISPIN only. With ISPIN == 0 (asserted at compile time
+        // below) `nspin == 0` is exactly the "channel absent" condition.
+        const _: () = assert!(ISPIN == 0, "guard below assumes spin channel 0");
         if pot.nspin == 0 {
-            return;
-        }
-        if ISPIN >= pot.nspin {
             return;
         }
 
@@ -271,10 +270,10 @@ impl ThirdOrderInteraction {
         pot: &mut Potential,
     ) {
         const ISPIN: usize = 0;
+        // Spin channel ISPIN only. With ISPIN == 0 (asserted at compile time
+        // below) `nspin == 0` is exactly the "channel absent" condition.
+        const _: () = assert!(ISPIN == 0, "guard below assumes spin channel 0");
         if pot.nspin == 0 {
-            return;
-        }
-        if ISPIN >= pot.nspin {
             return;
         }
 

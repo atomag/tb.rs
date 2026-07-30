@@ -81,12 +81,18 @@ mod tests {
     use super::*;
 
     #[test]
+    // The literal is a deliberately truncated 15-digit decimal used to exercise
+    // the formatter, not an approximation of PI; substituting the std constant
+    // would change the input under test.
+    #[allow(clippy::approx_constant)]
     fn test_format_string_real_scientific() {
         let result = format_string_real(3.14159265358979, "es20.13");
         assert!(result.contains("3.1415926535898"));
     }
 
     #[test]
+    // Truncated decimal exercising the fixed-point formatter, not PI.
+    #[allow(clippy::approx_constant)]
     fn test_format_string_real_fixed() {
         let result = format_string_real(3.14159, "f12.6");
         assert!(result.contains("3.141590"));

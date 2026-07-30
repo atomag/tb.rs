@@ -527,6 +527,18 @@ fn scale_diatomic_frame(
 /// * `vec` - Displacement vector (j - i) in Cartesian coordinates
 /// * `trafomat` - Output: transformation matrix of shape [3, dim, dim]
 /// * `dtrafomat` - Output: derivative of transformation matrix w.r.t. each Cartesian direction [3, dim, dim]
+/// Flat index into a conceptual `[3, dim, dim]` array.
+///
+/// The transformation matrices are stored flat but indexed structurally as
+/// `[cartesian_direction, row, column]`. Routing every access through this
+/// helper keeps the row/column structure readable at the call site without
+/// writing out `ic * dim * dim + i * dim + j` (whose literal-zero forms are
+/// correct but trip `clippy::erasing_op` / `identity_op`).
+#[inline(always)]
+fn flat3(ic: usize, row: usize, col: usize, dim: usize) -> usize {
+    (ic * dim + row) * dim + col
+}
+
 fn d_harmtr(
     maxl: usize,
     vec: &[Real; 3],
@@ -545,8 +557,8 @@ fn d_harmtr(
 
     // s functions (1x1): constant = 1
     for ic in 0..3 {
-        trafomat[[ic * dim * dim + 0 * dim + 0]] = 1.0;
-        dtrafomat[[ic * dim * dim + 0 * dim + 0]] = 0.0;
+        trafomat[[flat3(ic, 0, 0, dim)]] = 1.0;
+        dtrafomat[[flat3(ic, 0, 0, dim)]] = 0.0;
     }
 
     if maxl == 0 {
@@ -600,7 +612,7 @@ fn d_harmtr(
     // MSINDO: (2,:)=px -> (4,:)=tblite, (3,:)=py -> (2,:)=tblite, (4,:)=pz -> (3,:)=tblite
     // x-direction (ic=0): uses cosp, sinp
     {
-        let base = 0 * dim * dim;
+        let base = flat3(0, 0, 0, dim);
         trafomat[[base + 3 * dim + 2]] = sint * cosp; // (px, pz)
         trafomat[[base + 1 * dim + 2]] = sint * sinp; // (py, pz)
         trafomat[[base + 2 * dim + 2]] = cost; // (pz, pz)
@@ -629,7 +641,7 @@ fn d_harmtr(
         let base = 2 * dim * dim;
         for i in 0..4 {
             for j in 0..4 {
-                trafomat[[base + i * dim + j]] = trafomat[[0 * dim * dim + i * dim + j]];
+                trafomat[[base + i * dim + j]] = trafomat[[flat3(0, i, j, dim)]];
             }
         }
     }
@@ -698,7 +710,7 @@ fn d_harmtr(
         // dtrafomat[ic, 0:4, 0:4] = dtdz * trafomat_dt (ic=2, z)
         for i in 0..4 {
             for j in 0..4 {
-                let base0 = 0 * dim * dim + i * dim + j;
+                let base0 = flat3(0, i, j, dim);
                 let base1 = 1 * dim * dim + i * dim + j;
                 let base2 = 2 * dim * dim + i * dim + j;
                 dtrafomat[[base0]] = dpdx * trafomat_dp[[i, j]] + dtdx * trafomat_dt[[i, j]];
@@ -736,7 +748,7 @@ fn d_harmtr(
 
     // x-direction (ic=0): uses cosp, sinp
     {
-        let base = 0 * dim * dim;
+        let base = flat3(0, 0, 0, dim);
         // MSINDO dz2 -> tblite dz2
         trafomat[[base + tblite_dz2 * dim + tblite_dz2]] = (3.0 * cost * cost - 1.0) * 0.5;
         trafomat[[base + tblite_dxz * dim + tblite_dz2]] = sqrt3 * sin2t * cosp * 0.5;
@@ -798,7 +810,7 @@ fn d_harmtr(
         let base = 2 * dim * dim;
         for i in 0..9 {
             for j in 0..9 {
-                trafomat[[base + i * dim + j]] = trafomat[[0 * dim * dim + i * dim + j]];
+                trafomat[[base + i * dim + j]] = trafomat[[flat3(0, i, j, dim)]];
             }
         }
     }
@@ -922,7 +934,7 @@ fn d_harmtr(
     if maxl <= 2 {
         for i in 0..9 {
             for j in 0..9 {
-                let b0 = 0 * dim * dim + i * dim + j;
+                let b0 = flat3(0, i, j, dim);
                 let b1 = 1 * dim * dim + i * dim + j;
                 let b2 = 2 * dim * dim + i * dim + j;
                 dtrafomat[[b0]] = dpdx * trafomat_dp[[i, j]] + dtdx * trafomat_dt[[i, j]];
