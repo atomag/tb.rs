@@ -66,13 +66,15 @@ pub(crate) fn dnrm2(n: usize, x: &[Real], incx: isize) -> Real {
 
     let (scl, sumsq) = if abig > ZERO {
         // Combine abig and amed if abig > 0.
-        if (amed > ZERO) || (amed > max_n) || (amed != amed) {
+        // Fortran: AMED.NE.AMED.
+        if (amed > ZERO) || (amed > max_n) || amed.is_nan() {
             abig = abig + (amed * sbig) * sbig;
         }
         (ONE / sbig, abig)
     } else if asml > ZERO {
         // Combine amed and asml if asml > 0.
-        if (amed > ZERO) || (amed > max_n) || (amed != amed) {
+        // Fortran: AMED.NE.AMED.
+        if (amed > ZERO) || (amed > max_n) || amed.is_nan() {
             amed = amed.sqrt();
             asml = asml.sqrt() / ssml;
 

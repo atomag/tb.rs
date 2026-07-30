@@ -59,12 +59,14 @@ pub(crate) fn dnrm2_view(x: ArrayView1<'_, Real>) -> Real {
     }
 
     let (scl, sumsq) = if abig > ZERO {
-        if (amed > ZERO) || (amed > Real::MAX) || (amed != amed) {
+        // Fortran: AMED.NE.AMED.
+        if (amed > ZERO) || (amed > Real::MAX) || amed.is_nan() {
             abig += (amed * sbig) * sbig;
         }
         (ONE / sbig, abig)
     } else if asml > ZERO {
-        if (amed > ZERO) || (amed > Real::MAX) || (amed != amed) {
+        // Fortran: AMED.NE.AMED.
+        if (amed > ZERO) || (amed > Real::MAX) || amed.is_nan() {
             amed = amed.sqrt();
             asml = asml.sqrt() / ssml;
 

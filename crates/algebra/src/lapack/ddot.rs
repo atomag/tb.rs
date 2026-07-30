@@ -17,7 +17,8 @@ use crate::Real;
 pub(crate) fn ddot(n: usize, dx: &[Real], incx: isize, dy: &[Real], incy: isize) -> Real {
     let mut dtemp: Real = 0.0;
 
-    if n <= 0 {
+    // Fortran: N.LE.0.
+    if n == 0 {
         return 0.0;
     }
 

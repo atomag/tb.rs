@@ -1,4 +1,6 @@
 #![feature(portable_simd)]
+// LAPACK reference constants are kept verbatim and must not be shortened.
+#![allow(clippy::excessive_precision)]
 #![cfg_attr(not(feature = "runtime-diagnostics"), allow(unused))]
 
 //! Shared algebra adapters for linear algebra backends.

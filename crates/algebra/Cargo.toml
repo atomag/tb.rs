@@ -14,4 +14,3 @@ num-complex = "0.4"
 [features]
 default = ["runtime-diagnostics"]
 runtime-diagnostics = []
-accelerate-eigensolver = []
