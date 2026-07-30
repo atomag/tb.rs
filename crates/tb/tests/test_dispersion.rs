@@ -349,7 +349,7 @@ fn test_e_d4s_mb01() {
     let mol = get_structure("MB16-43", "01");
     let disp = D4Dispersion::new_d4s_dispersion(&mol, 1.0, 0.95948085, 0.38574991, 4.80688534, 1.0);
 
-    test_e(&mol, &disp, &qat, -2.5035710126985792E-03);
+    test_e(&mol, &disp, &qat, -2.503_571_012_698_579E-3);
 }
 
 #[test]

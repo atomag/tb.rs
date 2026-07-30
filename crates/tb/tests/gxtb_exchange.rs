@@ -1779,13 +1779,13 @@ fn gxtb_mfx_tables_match_x64_symbols_and_accessor_formula() {
     );
     assert_close(
         gxtb_xtb_param_data::FOCK_SHELL_HUBBARD[7][0],
-        5.1575887922000003,
+        5.157_588_792_2,
         1.0e-15,
         "O ps_fock_shell_hubbard(s)",
     );
     assert_close(
         gxtb_xtb_param_data::FOCK_SHELL_HUBBARD[7][1],
-        1.7604336086000001,
+        1.760_433_608_6,
         1.0e-15,
         "O ps_fock_shell_hubbard(p)",
     );
@@ -1810,13 +1810,13 @@ fn gxtb_mfx_tables_match_x64_symbols_and_accessor_formula() {
 
     assert_close(
         gxtb_mfx_shell_hardness(1, 0).unwrap(),
-        1.5943831701693221,
+        1.594_383_170_169_322,
         1.0e-15,
         "H MFX shell Hubbard from get_shell_hardness_exchange",
     );
     assert_close(
         gxtb_mfx_shell_hardness(8, 0).unwrap(),
-        3.0270849480213791,
+        3.027_084_948_021_379,
         1.0e-15,
         "O(s) MFX shell Hubbard from get_shell_hardness_exchange",
     );
@@ -1828,13 +1828,13 @@ fn gxtb_mfx_tables_match_x64_symbols_and_accessor_formula() {
     );
     assert_close(
         gxtb_mfx_coefficient_scale(1).unwrap(),
-        -0.0098632492000000002,
+        -0.009_863_249_2,
         1.0e-18,
         "H pa_fock_cscale from x64 add_exchange copy",
     );
     assert_close(
         gxtb_mfx_coefficient_radius(1).unwrap(),
-        14.383925900099999,
+        14.383_925_900_1,
         1.0e-13,
         "H pa_fock_crad from x64 add_exchange copy",
     );
@@ -1846,7 +1846,7 @@ fn gxtb_mfx_tables_match_x64_symbols_and_accessor_formula() {
     );
     assert_close(
         gxtb_mfx_coefficient_radius(8).unwrap(),
-        2.7996336557000001,
+        2.799_633_655_7,
         1.0e-15,
         "O pa_fock_crad from x64 add_exchange copy",
     );
@@ -2310,7 +2310,7 @@ fn recovered_get_gmulliken_scalar_producer_matches_spdf_periodic_table_panel() {
             6,
             &[
                 &[0.22464510832841703, 0.05856021026018089],
-                &[0.05856021026018089, 0.23346882515475190],
+                &[0.05856021026018089, 0.233_468_825_154_751_9],
             ],
         ),
         (
@@ -2323,7 +2323,7 @@ fn recovered_get_gmulliken_scalar_producer_matches_spdf_periodic_table_panel() {
                 ],
                 &[
                     0.03783160754296305,
-                    0.15041937899174990,
+                    0.150_419_378_991_749_9,
                     0.00789977921887495,
                 ],
                 &[
@@ -2337,18 +2337,18 @@ fn recovered_get_gmulliken_scalar_producer_matches_spdf_periodic_table_panel() {
             26,
             &[
                 &[
-                    0.11587918836553190,
+                    0.115_879_188_365_531_9,
                     0.02300433834253285,
                     0.04825237067050522,
                 ],
                 &[
                     0.02300433834253285,
                     0.06984489320110843,
-                    0.26489164723535010,
+                    0.264_891_647_235_350_1,
                 ],
                 &[
                     0.04825237067050522,
-                    0.26489164723535010,
+                    0.264_891_647_235_350_1,
                     0.30729286420436785,
                 ],
             ],
@@ -2366,19 +2366,19 @@ fn recovered_get_gmulliken_scalar_producer_matches_spdf_periodic_table_panel() {
                     0.00631064442491453,
                     0.01371669827350783,
                     0.03754217540654373,
-                    0.04687132826662790,
+                    0.046_871_328_266_627_9,
                 ],
                 &[
                     0.01852468100389842,
                     0.03754217540654373,
                     0.04269795657723087,
-                    0.18126989697706690,
+                    0.181_269_896_977_066_9,
                 ],
                 &[
                     0.04349553102000391,
-                    0.04687132826662790,
-                    0.18126989697706690,
-                    0.23539372942202080,
+                    0.046_871_328_266_627_9,
+                    0.181_269_896_977_066_9,
+                    0.235_393_729_422_020_8,
                 ],
             ],
         ),
@@ -2393,7 +2393,7 @@ fn recovered_get_gmulliken_scalar_producer_matches_spdf_periodic_table_panel() {
                 ],
                 &[
                     0.01271173439301962,
-                    0.04048103393760030,
+                    0.040_481_033_937_600_3,
                     0.09441719357061826,
                     0.13604033319226172,
                 ],
@@ -2401,13 +2401,13 @@ fn recovered_get_gmulliken_scalar_producer_matches_spdf_periodic_table_panel() {
                     0.01759730346543539,
                     0.09441719357061826,
                     0.07354293199548541,
-                    0.35770733533575300,
+                    0.357_707_335_335_753,
                 ],
                 &[
                     0.04733782849540043,
                     0.13604033319226172,
-                    0.35770733533575300,
-                    0.53218834227389200,
+                    0.357_707_335_335_753,
+                    0.532_188_342_273_892,
                 ],
             ],
         ),
@@ -5619,7 +5619,7 @@ fn kfock_released_binary_shell_class_panel_covers_paper_eq155_classes() {
         row.shell_class == GxtbEq155OnsiteExchangeShellClass::SMinusP
             && row.fixture_name == "water"
             && row.central_atomic_number == 8
-            && row.required_angular_momenta == &[0, 1]
+            && row.required_angular_momenta == [0, 1]
     }));
     assert!(panel.iter().any(|row| {
         row.shell_class == GxtbEq155OnsiteExchangeShellClass::DMinusDPrime
@@ -8762,17 +8762,17 @@ fn kfock_atom_hadamard_after_callsite_target_delta_matches_capture() {
     );
     let delta = after_target - before_target;
     let expected_entries = [
-        ((0usize, 4usize), 4.0772808551066530e-2),
-        ((0, 5), 4.0772808551066600e-2),
+        ((0usize, 4usize), 4.077_280_855_106_653e-2),
+        ((0, 5), 4.077_280_855_106_66e-2),
         ((2, 4), 2.1385803051244615e-2),
-        ((2, 5), 2.1385803051244630e-2),
-        ((3, 4), 4.1437061626374130e-2),
-        ((3, 5), -4.1437061626374170e-2),
+        ((2, 5), 2.138_580_305_124_463e-2),
+        ((3, 4), 4.143_706_162_637_413e-2),
+        ((3, 5), -4.143_706_162_637_417e-2),
         ((4, 0), 2.8969110596500203e-2),
         ((4, 2), 1.5293766184986526e-2),
         ((4, 3), 3.2293403093153185e-2),
-        ((4, 5), 4.7664903259421150e-3),
-        ((5, 0), 2.8969110596500260e-2),
+        ((4, 5), 4.766_490_325_942_115e-3),
+        ((5, 0), 2.896_911_059_650_026e-2),
         ((5, 2), 1.5293766184986537e-2),
         ((5, 3), -3.2293403093153206e-2),
         ((5, 4), 4.7664903259421335e-3),
@@ -8890,13 +8890,13 @@ fn kfock_post3_loop_snapshots_pin_prefinal_cache_owner() {
     );
     assert_close(
         after_first_daxpy[[0, 0]] - first[[0, 0]],
-        6.4674898378790200e-2,
+        6.467_489_837_879_02e-2,
         1.0e-15,
         "post-cluster3 first line-3283 DAXPY cache(0,0) contribution",
     );
     assert_close(
         after_first_scatter[[0, 0]] - after_first_daxpy[[0, 0]],
-        3.6165877027622270e-2,
+        3.616_587_702_762_227e-2,
         1.0e-15,
         "post-cluster3 first line-3297 scalar scatter cache(0,0) contribution",
     );
@@ -8925,7 +8925,7 @@ fn kfock_post3_loop_operand_snapshots_replay_binary_updates() {
         "water call 2 should capture one line-3283 DAXPY operand record per AO"
     );
     let expected_daxpy_scales = [
-        6.4674898378790105e-2,
+        6.467_489_837_879_01e-2,
         3.8879776057075065e-2,
         3.8879776057075065e-2,
         3.8879776057075065e-2,
@@ -9117,10 +9117,10 @@ fn kfock_post3_loop_operands_pin_overlap_sources_and_unmapped_late_scales() {
     }
 
     let expected_onsite_fx_density_overlap_diagonal = [
-        1.2934979675758020e-1,
-        7.7759552114150130e-2,
-        7.7759552114150130e-2,
-        7.7759552114150130e-2,
+        1.293_497_967_575_802e-1,
+        7.775_955_211_415_013e-2,
+        7.775_955_211_415_013e-2,
+        7.775_955_211_415_013e-2,
         0.0,
         0.0,
     ];
@@ -9135,9 +9135,9 @@ fn kfock_post3_loop_operands_pin_overlap_sources_and_unmapped_late_scales() {
 
     let expected_onsite_fx_product_row_sum = [
         1.4466350811048945e-1,
-        9.6366978561706756e-2,
-        9.6366978561706756e-2,
-        9.6366978561706756e-2,
+        9.636_697_856_170_676e-2,
+        9.636_697_856_170_676e-2,
+        9.636_697_856_170_676e-2,
         0.0,
         0.0,
     ];
@@ -9595,31 +9595,31 @@ fn kfock_onsite_fx_target_stack_delta_matches_callsite_capture() {
         (
             "cluster1",
             [
-                ((0usize, 2usize), -4.5851157740448290e-3),
-                ((1, 1), 8.7414104564113027e-3),
-                ((2, 0), -4.6150313505198340e-3),
-                ((2, 2), 7.8975880120732422e-3),
+                ((0usize, 2usize), -4.585_115_774_044_829e-3),
+                ((1, 1), 8.741_410_456_411_303e-3),
+                ((2, 0), -4.615_031_350_519_834e-3),
+                ((2, 2), 7.897_588_012_073_242e-3),
                 ((3, 3), 5.9063647942209085e-3),
             ],
         ),
         (
             "cluster2",
             [
-                ((0usize, 2usize), -5.5620964446710468e-4),
-                ((1, 1), 4.3707052282056453e-3),
-                ((2, 0), -5.5620964446710414e-4),
-                ((2, 2), 4.2683431059584330e-3),
-                ((3, 3), 3.9682051094606418e-3),
+                ((0usize, 2usize), -5.562_096_444_671_047e-4),
+                ((1, 1), 4.370_705_228_205_645e-3),
+                ((2, 0), -5.562_096_444_671_041e-4),
+                ((2, 2), 4.268_343_105_958_433e-3),
+                ((3, 3), 3.968_205_109_460_642e-3),
             ],
         ),
         (
             "cluster3",
             [
-                ((0usize, 2usize), -6.7714126057650051e-3),
-                ((1, 1), 8.7414104564113027e-3),
-                ((2, 0), -6.7714126057650051e-3),
-                ((2, 2), 7.4986690496222086e-3),
-                ((3, 3), 4.3955824006226829e-3),
+                ((0usize, 2usize), -6.771_412_605_765_005e-3),
+                ((1, 1), 8.741_410_456_411_303e-3),
+                ((2, 0), -6.771_412_605_765_005e-3),
+                ((2, 2), 7.498_669_049_622_209e-3),
+                ((3, 3), 4.395_582_400_622_683e-3),
             ],
         ),
     ];
@@ -9709,8 +9709,8 @@ fn kfock_onsite_ri_after_callsite_target_delta_matches_capture() {
             "0x1000cb934",
             [
                 ((1usize, 1usize), -5.8276069709408684e-3),
-                ((2, 2), -5.2650586747154948e-3),
-                ((3, 3), -3.9375765294806242e-3),
+                ((2, 2), -5.265_058_674_715_495e-3),
+                ((3, 3), -3.937_576_529_480_624e-3),
             ],
         ),
         (
@@ -9718,9 +9718,9 @@ fn kfock_onsite_ri_after_callsite_target_delta_matches_capture() {
             "0x1000cbb4c",
             "0x1000cbb50",
             [
-                ((1usize, 1usize), -2.9138034854704299e-3),
-                ((2, 2), -2.8455620706389550e-3),
-                ((3, 3), -2.6454700729737612e-3),
+                ((1usize, 1usize), -2.913_803_485_470_43e-3),
+                ((2, 2), -2.845_562_070_638_955e-3),
+                ((3, 3), -2.645_470_072_973_761e-3),
             ],
         ),
         (
@@ -17296,7 +17296,7 @@ fn kfock_dense_exchange_loop_entry_recovers_required_product_source() {
     );
     assert_close(
         required_product_source[[0, 0]],
-        4.236_160_260_484_363_8,
+        4.236_160_260_484_364,
         1.0e-12,
         "binary-required dense-exchange product source (0,0)",
     );
@@ -17387,7 +17387,7 @@ fn kfock_product_source_residual_pins_three_cluster_boundary() {
     );
     assert_close(
         product_source_residual.required_product_source[[0, 0]],
-        4.236_160_260_484_363_8,
+        4.236_160_260_484_364,
         1.0e-12,
         "binary-required dense-exchange product source (0,0)",
     );
@@ -20895,11 +20895,13 @@ fn kfock_hadamard_cluster_builder_uses_recovered_descriptor_sources() {
         }
     }
 
-    let mut sources = GxtbKfockHadamardDescriptorSources::default();
-    sources.density_overlap_source_matrix = Some(density_overlap_source_matrix.view());
-    sources.cluster2_shell_source = Some(cluster2_shell_source.view());
-    sources.cluster2_atom_source = Some(cluster2_atom_source.view());
-    sources.cluster2_onsite_source = Some(cluster2_onsite_source.view());
+    let sources = GxtbKfockHadamardDescriptorSources {
+        density_overlap_source_matrix: Some(density_overlap_source_matrix.view()),
+        cluster2_shell_source: Some(cluster2_shell_source.view()),
+        cluster2_atom_source: Some(cluster2_atom_source.view()),
+        cluster2_onsite_source: Some(cluster2_onsite_source.view()),
+        ..GxtbKfockHadamardDescriptorSources::default()
+    };
 
     let scales = GxtbKfockHadamardScaleInputs {
         shell_scale: shell_scale.view(),
@@ -25667,10 +25669,10 @@ fn kfock_worker_view_slots_from_matrices_match_explicit_caches() {
     assert_eq!(actual_mirror, expected_mirror);
 
     let mismatched = [
-        slot_inputs[1].clone(),
-        slot_inputs[0].clone(),
-        slot_inputs[2].clone(),
-        slot_inputs[3].clone(),
+        slot_inputs[1],
+        slot_inputs[0],
+        slot_inputs[2],
+        slot_inputs[3],
     ];
     let err = gxtb_kfock_worker_slots_from_matrices(
         &stage,

@@ -249,10 +249,10 @@ pub fn gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
 /// - lines 1487-1495/1510-1512: `var_4a8 -> iStack_800`,
 /// - lines 1543-1550/1564-1566: `var_760` diagonal -> `iStack_860`,
 /// - lines 2274-2490: `iStack_920` row sum -> `iStack_8c0`,
-/// then applies the three `onsite_fx_symv` calls at lines 1529, 1582, and
-/// 2505. It is a source-stage wiring boundary only; activation remains owned by
-/// the combined exchange runtime so standalone descriptor helpers cannot bypass
-/// the live shell-charge source.
+///   then applies the three `onsite_fx_symv` calls at lines 1529, 1582, and
+///   2505. It is a source-stage wiring boundary only; activation remains owned by
+///   the combined exchange runtime so standalone descriptor helpers cannot bypass
+///   the live shell-charge source.
 pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
     density_source_matrix: ArrayView2<'_, Real>,
     one_based_column: usize,
@@ -1089,8 +1089,8 @@ pub fn gxtb_kfock_cluster1_bo_then_onsite_from_density_overlap(
 ) -> Result<()> {
     gxtb_kfock_cluster1_bo_from_density_overlap(
         target,
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
         structure,
         basis,
     )?;
@@ -1444,8 +1444,8 @@ pub fn gxtb_kfock_worker_current_cache_from_matrices<'a>(
 
     Ok(GxtbKfockOutlinedWorkerCurrentSourceViewCache {
         source_count: input.source_count,
-        primary_density_source: density_source_window.clone(),
-        primary_exchange_weight: exchange_source_window.clone(),
+        primary_density_source: density_source_window,
+        primary_exchange_weight: exchange_source_window,
         mixed_exchange_source: exchange_source_window,
         mixed_density_weight: density_source_window,
         diagonal_density_overlap_source: diagonal_density_overlap_window,
@@ -1543,16 +1543,16 @@ pub fn gxtb_kfock_worker_same_views_from_caches<'a>(
     validate_kfock_outlined_worker_source_cache_pair("same-index", fan_in, current)?;
     let views = GxtbKfockOutlinedWorkerSameIndexSourceViews {
         source_count: current.source_count,
-        primary_source: current.primary_density_source.clone(),
-        primary_weight: current.primary_exchange_weight.clone(),
+        primary_source: current.primary_density_source,
+        primary_weight: current.primary_exchange_weight,
         left_column_scale: fan_in.left_density_column_scale,
-        left_source: fan_in.left_product_row_sum_source.clone(),
+        left_source: fan_in.left_product_row_sum_source,
         right_column_scale: fan_in.right_product_row_sum_scale,
-        right_source: fan_in.right_density_column_source.clone(),
+        right_source: fan_in.right_density_column_source,
         quadratic_column_scale: fan_in.quadratic_density_overlap_diagonal_scale,
-        quadratic_source: fan_in.quadratic_density_overlap_diagonal_source.clone(),
-        diagonal_source: current.diagonal_density_overlap_source.clone(),
-        secondary_source: current.secondary_density_overlap_source.clone(),
+        quadratic_source: fan_in.quadratic_density_overlap_diagonal_source,
+        diagonal_source: current.diagonal_density_overlap_source,
+        secondary_source: current.secondary_density_overlap_source,
         curvature_scale: current.curvature_scale,
     };
     gxtb_get_kfock_outlined_worker_same_index_source_inputs_from_views(views.clone())?;
@@ -1572,14 +1572,14 @@ pub fn gxtb_kfock_worker_offdiag_views_from_caches<'a>(
     let views = GxtbKfockOutlinedWorkerOffdiagonalSourceViews {
         source_count: current.source_count,
         left_column_scale: fan_in.left_density_column_scale,
-        left_source: fan_in.left_product_row_sum_source.clone(),
+        left_source: fan_in.left_product_row_sum_source,
         right_column_scale: fan_in.right_product_row_sum_scale,
-        right_source: fan_in.right_density_column_source.clone(),
-        mixed_source: current.mixed_exchange_source.clone(),
-        mixed_weight: current.mixed_density_weight.clone(),
+        right_source: fan_in.right_density_column_source,
+        mixed_source: current.mixed_exchange_source,
+        mixed_weight: current.mixed_density_weight,
         quadratic_column_scale: fan_in.quadratic_density_overlap_diagonal_scale,
-        quadratic_source: fan_in.quadratic_density_overlap_diagonal_source.clone(),
-        diagonal_source: current.diagonal_density_overlap_source.clone(),
+        quadratic_source: fan_in.quadratic_density_overlap_diagonal_source,
+        diagonal_source: current.diagonal_density_overlap_source,
         curvature_scale: current.curvature_scale,
     };
     gxtb_get_kfock_outlined_worker_offdiagonal_source_inputs_from_views(views.clone())?;

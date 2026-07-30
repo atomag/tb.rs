@@ -121,7 +121,7 @@ pub(crate) fn dsymv(
                 }
             } else {
                 for i in 0..n {
-                    y[i] = beta * y[i];
+                    y[i] *= beta;
                 }
             }
         } else {
@@ -133,7 +133,7 @@ pub(crate) fn dsymv(
                 }
             } else {
                 for _ in 0..n {
-                    y[iy as usize] = beta * y[iy as usize];
+                    y[iy as usize] *= beta;
                     iy += incy;
                 }
             }

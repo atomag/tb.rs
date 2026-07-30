@@ -860,7 +860,8 @@ impl GxtbMfxOfxDenseFock {
                     .to_string(),
             )
         })?;
-        let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
+        let collect_timing =
+            diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
         let total_started = collect_timing.then(crate::time::Instant::now);
         let stage_started = collect_timing.then(crate::time::Instant::now);
         kfock.refresh_live_shell_charge_source_from_input(input, true)?;
@@ -975,7 +976,8 @@ impl GxtbMfxOfxDenseFock {
                     .to_string(),
             )
         })?;
-        let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
+        let collect_timing =
+            diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
         let total_started = collect_timing.then(crate::time::Instant::now);
         kfock.refresh_live_shell_charge_source_from_input(input, true)?;
         kfock.validate_input(input, None)?;
@@ -1205,7 +1207,7 @@ impl GxtbMfxOfxDenseFock {
             overlap,
             density,
             nspin,
-            charge_shell_charges.clone(),
+            charge_shell_charges,
         )?;
         let mut derivative = self.overlap_directional_derivative_for_density_with_shell_charges(
             structure,
@@ -3961,11 +3963,7 @@ fn gxtb_bocorr_damping_derivative_pair_values_from_prepared(
     }))
 }
 
-fn gxtb_exchange_cgto_for_shell<'a>(
-    basis: &'a BasisSet,
-    atom: usize,
-    shell: usize,
-) -> Result<&'a Cgto> {
+fn gxtb_exchange_cgto_for_shell(basis: &BasisSet, atom: usize, shell: usize) -> Result<&Cgto> {
     let local_shell = shell - basis.ish_at[atom];
     let atom_type =
         basis.atom_types.get(atom).copied().ok_or_else(|| {

@@ -647,7 +647,7 @@ pub fn read_cif<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<Structu
             continue;
         }
 
-        let fields = parse_line_tags(&trimmed);
+        let fields = parse_line_tags(trimmed);
         if fields.len() != tags.len() {
             continue;
         }
@@ -986,7 +986,7 @@ pub fn read_sdf<R: io::Read>(reader: R, units: CoordinateUnit) -> Result<Structu
                 return false;
             }
             let candidate = lines[*idx].split_whitespace().collect::<Vec<_>>();
-            if candidate.len() < 1 {
+            if candidate.is_empty() {
                 return false;
             }
             candidate[0].parse::<usize>().is_ok()

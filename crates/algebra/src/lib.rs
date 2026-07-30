@@ -46,6 +46,9 @@ macro_rules! diagnostic_env_var_os {
 
 pub mod blas;
 pub(crate) mod blas_backend;
+// LAPACK entry points retain the translated Fortran call shapes and workspace
+// tuple contracts so their source correspondence remains directly auditable.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod lapack;
 pub(crate) mod parallel;
 pub(crate) mod timing;

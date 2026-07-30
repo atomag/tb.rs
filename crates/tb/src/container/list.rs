@@ -272,8 +272,10 @@ impl InteractionType for ContainerList {
         wavefunction: &Wavefunction,
     ) -> Result<InteractionResults> {
         let cache_list = self.require_cache_list(cache)?;
-        let mut results = InteractionResults::default();
-        results.label = Some(self.label().to_string());
+        let results = InteractionResults {
+            label: Some(self.label().to_string()),
+            ..InteractionResults::default()
+        };
         for i in 0..self.nc {
             let _ = self.list[i].raw.get_results(
                 ctx,

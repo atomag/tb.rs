@@ -23,63 +23,6 @@ pub struct ElectricField {
     origin: Option<[Real; 3]>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::scf::info::Resolution;
-    use crate::scf::potential::ScfPotentialScratch;
-    use crate::wavefunction::Wavefunction;
-    use mctc::io::Element;
-    use ndarray::Array1;
-
-    fn h2_structure() -> Structure {
-        Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn electric_field_reports_charge_and_dipole_channels() {
-        let field = ElectricField::from_vector([0.1, -0.2, 0.3]);
-        let info = field.variable_info();
-
-        assert_eq!(info.charge, Resolution::AtomResolved);
-        assert_eq!(info.dipole, Resolution::AtomResolved);
-        assert_eq!(info.quadrupole, Resolution::NotUsed);
-    }
-
-    #[test]
-    fn electric_field_potential_and_energy_match_fortran_signs() {
-        let structure = h2_structure();
-        let field = ElectricField::from_vector([0.5, 0.0, 0.0]);
-        let mut wfn = Wavefunction::default();
-        wfn.qat = vec![Array1::from(vec![0.25, -0.25])];
-        wfn.dpat =
-            vec![Array2::from_shape_vec((3, 2), vec![0.1, 0.2, 0.0, 0.0, 0.0, 0.0]).unwrap()];
-
-        let mut potential = ScfPotentialScratch {
-            nspin: 1,
-            nat: 2,
-            nsh: 0,
-            nao: 0,
-            vat: Array2::zeros((2, 1)),
-            vsh: Array2::zeros((0, 1)),
-            vdp: ndarray::Array3::zeros((3, 2, 1)),
-            vqp: ndarray::Array3::zeros((6, 2, 1)),
-        };
-        field.apply_potential(&structure, &mut potential).unwrap();
-        let energy = field.energy(&structure, &wfn).unwrap();
-
-        assert_eq!(potential.vat[[0, 0]], 0.0);
-        assert_eq!(potential.vat[[1, 0]], -1.0);
-        assert_eq!(potential.vdp[[0, 0, 0]], -0.5);
-        assert_eq!(potential.vdp[[0, 1, 0]], -0.5);
-        assert!((energy - 0.1).abs() < 1.0e-15);
-    }
-}
-
 impl ElectricField {
     /// Create a new electric field from its Cartesian vector in atomic units.
     pub fn from_vector(vector_au: [Real; 3]) -> Self {
@@ -310,5 +253,62 @@ fn normalized_scaled(direction: [Real; 3], strength: Real) -> [Real; 3] {
         ]
     } else {
         [0.0, 0.0, 0.0]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scf::info::Resolution;
+    use crate::scf::potential::ScfPotentialScratch;
+    use crate::wavefunction::Wavefunction;
+    use mctc::io::Element;
+    use ndarray::Array1;
+
+    fn h2_structure() -> Structure {
+        Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn electric_field_reports_charge_and_dipole_channels() {
+        let field = ElectricField::from_vector([0.1, -0.2, 0.3]);
+        let info = field.variable_info();
+
+        assert_eq!(info.charge, Resolution::AtomResolved);
+        assert_eq!(info.dipole, Resolution::AtomResolved);
+        assert_eq!(info.quadrupole, Resolution::NotUsed);
+    }
+
+    #[test]
+    fn electric_field_potential_and_energy_match_fortran_signs() {
+        let structure = h2_structure();
+        let field = ElectricField::from_vector([0.5, 0.0, 0.0]);
+        let mut wfn = Wavefunction::default();
+        wfn.qat = vec![Array1::from(vec![0.25, -0.25])];
+        wfn.dpat =
+            vec![Array2::from_shape_vec((3, 2), vec![0.1, 0.2, 0.0, 0.0, 0.0, 0.0]).unwrap()];
+
+        let mut potential = ScfPotentialScratch {
+            nspin: 1,
+            nat: 2,
+            nsh: 0,
+            nao: 0,
+            vat: Array2::zeros((2, 1)),
+            vsh: Array2::zeros((0, 1)),
+            vdp: ndarray::Array3::zeros((3, 2, 1)),
+            vqp: ndarray::Array3::zeros((6, 2, 1)),
+        };
+        field.apply_potential(&structure, &mut potential).unwrap();
+        let energy = field.energy(&structure, &wfn).unwrap();
+
+        assert_eq!(potential.vat[[0, 0]], 0.0);
+        assert_eq!(potential.vat[[1, 0]], -1.0);
+        assert_eq!(potential.vdp[[0, 0, 0]], -0.5);
+        assert_eq!(potential.vdp[[0, 1, 0]], -0.5);
+        assert!((energy - 0.1).abs() < 1.0e-15);
     }
 }

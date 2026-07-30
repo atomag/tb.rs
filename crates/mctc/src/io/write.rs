@@ -142,7 +142,7 @@ fn write_pdb_field(line: &mut [u8], start: usize, width: usize, value: &str) -> 
 
     line[start..end].fill(b' ');
     let left = start + (width - value.len());
-    line[left..end].copy_from_slice(&value.as_bytes());
+    line[left..end].copy_from_slice(value.as_bytes());
     Ok(())
 }
 
@@ -297,7 +297,7 @@ pub fn write_poscar<W: io::Write>(
         .lattice
         .as_ref()
         .map(|lattice| to_unit_matrix(lattice.vectors, units))
-        .unwrap_or_else(|| Matrix3::zeros());
+        .unwrap_or_else(Matrix3::zeros);
     writeln!(writer, "tb.rs").map_err(Error::from)?;
     writeln!(writer, "1.00000000000000").map_err(Error::from)?;
     for i in 0..3 {

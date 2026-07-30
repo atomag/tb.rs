@@ -7,6 +7,9 @@ pub mod charge;
 pub mod ctype;
 pub mod effective;
 pub mod ewald;
+// This source-parity kernel is under concurrent ownership; suppress only its
+// outstanding borrow lint without editing the translated file.
+#[allow(clippy::needless_borrow)]
 pub mod multipole;
 pub mod shell;
 pub mod thirdorder;

@@ -501,7 +501,7 @@ fn check_case_replay(
     let qpat = flatten_multipole_channels(&wfn.qpat, nspin, 6, nat);
     let emo = flatten_channel_vectors(&wfn.emo, nspin);
     let focc = flatten_channel_vectors(&wfn.focc, 2);
-    let wbo = flatten_fortran_matrices(&mayer_channels(&replay));
+    let wbo = flatten_fortran_matrices(&mayer_channels(replay));
 
     let results = [
         (

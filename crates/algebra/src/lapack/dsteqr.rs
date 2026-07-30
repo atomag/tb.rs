@@ -255,7 +255,7 @@ pub(crate) fn dsteqr(
                     apply_dlasr_right_vb(c_slice, s_slice, l, count, n, z)?;
                 }
 
-                diag[l] = diag[l] - p;
+                diag[l] -= p;
                 e[l] = g;
             }
         } else {
@@ -374,7 +374,7 @@ pub(crate) fn dsteqr(
                     apply_dlasr_right_vf(c_slice, s_slice, m, count, n, z)?;
                 }
 
-                diag[l] = diag[l] - p;
+                diag[l] -= p;
                 e[l - 1] = g;
             }
         }

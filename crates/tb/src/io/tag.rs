@@ -82,7 +82,7 @@ pub fn load_tagged<P: AsRef<Path>>(filename: P) -> Result<TaggedData, TaggedErro
     let filename_str = filename.as_ref().to_string_lossy().to_string();
 
     while let Some(line) = lines.next() {
-        let line = line.map_err(|e| TaggedError::IoError(e))?;
+        let line = line.map_err(TaggedError::IoError)?;
 
         // Parse header line: tag:type:rank:shape...
         let parts: Vec<&str> = line.split(':').collect();
@@ -117,7 +117,7 @@ pub fn load_tagged<P: AsRef<Path>>(filename: P) -> Result<TaggedData, TaggedErro
         let mut raw = Vec::with_capacity(n);
         for _ in 0..n {
             if let Some(data_line) = lines.next() {
-                let data_line = data_line.map_err(|e| TaggedError::IoError(e))?;
+                let data_line = data_line.map_err(TaggedError::IoError)?;
                 let val: f64 =
                     data_line
                         .trim()

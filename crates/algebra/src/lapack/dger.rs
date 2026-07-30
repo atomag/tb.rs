@@ -94,7 +94,7 @@ pub(crate) fn dger(
             if y[jy_u] != ZERO {
                 let temp = alpha * y[jy_u];
                 for i in 0..m {
-                    a[[i, j]] = a[[i, j]] + x[i] * temp;
+                    a[[i, j]] += x[i] * temp;
                 }
             }
             jy += incy;
@@ -113,7 +113,7 @@ pub(crate) fn dger(
                 let mut ix = kx;
                 for i in 0..m {
                     let ix_u = ix as usize;
-                    a[[i, j]] = a[[i, j]] + x[ix_u] * temp;
+                    a[[i, j]] += x[ix_u] * temp;
                     ix += incx;
                 }
             }

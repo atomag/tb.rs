@@ -527,6 +527,7 @@ fn scale_diatomic_frame(
 /// * `vec` - Displacement vector (j - i) in Cartesian coordinates
 /// * `trafomat` - Output: transformation matrix of shape [3, dim, dim]
 /// * `dtrafomat` - Output: derivative of transformation matrix w.r.t. each Cartesian direction [3, dim, dim]
+///
 /// Flat index into a conceptual `[3, dim, dim]` array.
 ///
 /// The transformation matrices are stored flat but indexed structurally as
@@ -614,26 +615,26 @@ fn d_harmtr(
     {
         let base = flat3(0, 0, 0, dim);
         trafomat[[base + 3 * dim + 2]] = sint * cosp; // (px, pz)
-        trafomat[[base + 1 * dim + 2]] = sint * sinp; // (py, pz)
+        trafomat[[base + dim + 2]] = sint * sinp; // (py, pz)
         trafomat[[base + 2 * dim + 2]] = cost; // (pz, pz)
         trafomat[[base + 3 * dim + 3]] = cost * cosp; // (px, px)
-        trafomat[[base + 1 * dim + 3]] = cost * sinp; // (py, px)
+        trafomat[[base + dim + 3]] = cost * sinp; // (py, px)
         trafomat[[base + 2 * dim + 3]] = -sint; // (pz, px)
         trafomat[[base + 3 * dim + 1]] = -sinp; // (px, py)
-        trafomat[[base + 1 * dim + 1]] = cosp; // (py, py)
+        trafomat[[base + dim + 1]] = cosp; // (py, py)
         trafomat[[base + 2 * dim + 1]] = 0.0; // (pz, py)
     }
     // y-direction (ic=1): uses cospy, sinpy
     {
-        let base = 1 * dim * dim;
+        let base = dim * dim;
         trafomat[[base + 3 * dim + 2]] = sint * cospy; // (px, pz)
-        trafomat[[base + 1 * dim + 2]] = sint * sinpy; // (py, pz)
+        trafomat[[base + dim + 2]] = sint * sinpy; // (py, pz)
         trafomat[[base + 2 * dim + 2]] = cost; // (pz, pz)
         trafomat[[base + 3 * dim + 3]] = cost * cospy; // (px, px)
-        trafomat[[base + 1 * dim + 3]] = cost * sinpy; // (py, px)
+        trafomat[[base + dim + 3]] = cost * sinpy; // (py, px)
         trafomat[[base + 2 * dim + 3]] = -sint; // (pz, px)
         trafomat[[base + 3 * dim + 1]] = -sinpy; // (px, py)
-        trafomat[[base + 1 * dim + 1]] = cospy; // (py, py)
+        trafomat[[base + dim + 1]] = cospy; // (py, py)
         trafomat[[base + 2 * dim + 1]] = 0.0; // (pz, py)
     }
     // z-direction (ic=2): same as x
@@ -711,7 +712,7 @@ fn d_harmtr(
         for i in 0..4 {
             for j in 0..4 {
                 let base0 = flat3(0, i, j, dim);
-                let base1 = 1 * dim * dim + i * dim + j;
+                let base1 = dim * dim + i * dim + j;
                 let base2 = 2 * dim * dim + i * dim + j;
                 dtrafomat[[base0]] = dpdx * trafomat_dp[[i, j]] + dtdx * trafomat_dt[[i, j]];
                 dtrafomat[[base1]] = dpdy * trafomat_dpy[[i, j]] + dtdy * trafomat_dty[[i, j]];
@@ -778,7 +779,7 @@ fn d_harmtr(
     }
     // y-direction (ic=1): uses cospy, sinpy
     {
-        let base = 1 * dim * dim;
+        let base = dim * dim;
         trafomat[[base + tblite_dz2 * dim + tblite_dz2]] = (3.0 * cost * cost - 1.0) * 0.5;
         trafomat[[base + tblite_dxz * dim + tblite_dz2]] = sqrt3 * sin2t * cospy * 0.5;
         trafomat[[base + tblite_dyz * dim + tblite_dz2]] = sqrt3 * sin2t * sinpy * 0.5;
@@ -935,7 +936,7 @@ fn d_harmtr(
         for i in 0..9 {
             for j in 0..9 {
                 let b0 = flat3(0, i, j, dim);
-                let b1 = 1 * dim * dim + i * dim + j;
+                let b1 = dim * dim + i * dim + j;
                 let b2 = 2 * dim * dim + i * dim + j;
                 dtrafomat[[b0]] = dpdx * trafomat_dp[[i, j]] + dtdx * trafomat_dt[[i, j]];
                 dtrafomat[[b1]] = dpdy * trafomat_dpy[[i, j]] + dtdy * trafomat_dty[[i, j]];

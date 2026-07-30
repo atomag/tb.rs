@@ -106,7 +106,7 @@ impl StressTensor {
 
     /// Create from ndarray
     pub fn from_ndarray(array: &ndarray::Array2<Real>) -> Result<Self> {
-        if array.shape() != &[3, 3] {
+        if array.shape() != [3, 3] {
             return Err(Error::InvalidInput(format!(
                 "Expected 3x3 array, got {:?}",
                 array.shape()

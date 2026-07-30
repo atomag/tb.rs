@@ -58,24 +58,32 @@ pub mod results;
 pub mod time;
 
 // xTB Hamiltonian
+// Translated numerical interfaces retain their upstream argument groupings and
+// explicit workspace tuple contracts for line-by-line source parity.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod xtb;
 
 // Basis set handling
 pub mod basis;
 
 // Integral calculation
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod integral;
 
 // Coulomb interactions
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod coulomb;
 
 // SCF procedures
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod scf;
 
 // Wavefunction
+#[allow(clippy::type_complexity)]
 pub mod wavefunction;
 
 // Dispersion corrections
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod disp;
 
 // Coordination number
@@ -85,10 +93,12 @@ pub mod ncoord;
 pub mod repulsion;
 
 // Classical corrections
+#[allow(clippy::too_many_arguments)]
 pub mod blas;
 pub mod classical;
 
 // Solvation models
+#[allow(clippy::too_many_arguments)]
 pub mod solvation;
 pub mod spin;
 
@@ -99,7 +109,9 @@ pub mod data;
 pub mod adjlist;
 #[cfg(feature = "api")]
 pub mod api;
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod ceh;
+#[allow(clippy::too_many_arguments)]
 pub mod container;
 pub mod cutoff;
 pub mod external;
@@ -108,7 +120,9 @@ pub mod io;
 pub mod lapack;
 pub mod localization;
 pub mod mesh;
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod multicharge;
+#[allow(clippy::too_many_arguments)]
 pub mod optimize;
 pub mod output;
 pub mod pairwise;

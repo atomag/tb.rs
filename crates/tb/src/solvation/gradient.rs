@@ -842,8 +842,10 @@ mod tests {
     #[test]
     fn test_born_derivatives_without_obc() {
         let structure = create_test_structure(3);
-        let mut params = BornParameters::default();
-        params.obc = [0.0, 0.0, 0.0];
+        let params = BornParameters {
+            obc: [0.0, 0.0, 0.0],
+            ..BornParameters::default()
+        };
 
         let result = calculate_born_radii_derivatives(&structure, &params);
 

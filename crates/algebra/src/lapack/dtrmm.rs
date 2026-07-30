@@ -5,7 +5,7 @@
 //! Computes one of:
 //! - `B := alpha * op(A) * B`, or
 //! - `B := alpha * B * op(A)`,
-//! where `op(A)` is either `A` or `A^T` and `A` is triangular.
+//!   where `op(A)` is either `A` or `A^T` and `A` is triangular.
 
 use crate::parallel::{parallel_for, thread_count_from_env};
 use crate::{Error, Real, Result};
@@ -162,7 +162,7 @@ pub(crate) fn dtrmm_view(
                         if b[[k, j]] != ZERO {
                             let mut temp = alpha * b[[k, j]];
                             for i in 0..k {
-                                b[[i, j]] = b[[i, j]] + temp * a[[i, k]];
+                                b[[i, j]] += temp * a[[i, k]];
                             }
                             if nounit {
                                 temp *= a[[k, k]];
@@ -178,10 +178,10 @@ pub(crate) fn dtrmm_view(
                             let temp = alpha * b[[k, j]];
                             b[[k, j]] = temp;
                             if nounit {
-                                b[[k, j]] = b[[k, j]] * a[[k, k]];
+                                b[[k, j]] *= a[[k, k]];
                             }
                             for i in (k + 1)..m {
-                                b[[i, j]] = b[[i, j]] + temp * a[[i, k]];
+                                b[[i, j]] += temp * a[[i, k]];
                             }
                         }
                     }
@@ -196,7 +196,7 @@ pub(crate) fn dtrmm_view(
                             temp *= a[[i, i]];
                         }
                         for k in 0..i {
-                            temp = temp + a[[k, i]] * b[[k, j]];
+                            temp += a[[k, i]] * b[[k, j]];
                         }
                         b[[i, j]] = alpha * temp;
                     }
@@ -209,7 +209,7 @@ pub(crate) fn dtrmm_view(
                             temp *= a[[i, i]];
                         }
                         for k in (i + 1)..m {
-                            temp = temp + a[[k, i]] * b[[k, j]];
+                            temp += a[[k, i]] * b[[k, j]];
                         }
                         b[[i, j]] = alpha * temp;
                     }
@@ -224,13 +224,13 @@ pub(crate) fn dtrmm_view(
                     temp *= a[[j, j]];
                 }
                 for i in 0..m {
-                    b[[i, j]] = temp * b[[i, j]];
+                    b[[i, j]] *= temp;
                 }
                 for k in 0..j {
                     if a[[k, j]] != ZERO {
                         temp = alpha * a[[k, j]];
                         for i in 0..m {
-                            b[[i, j]] = b[[i, j]] + temp * b[[i, k]];
+                            b[[i, j]] += temp * b[[i, k]];
                         }
                     }
                 }
@@ -242,13 +242,13 @@ pub(crate) fn dtrmm_view(
                     temp *= a[[j, j]];
                 }
                 for i in 0..m {
-                    b[[i, j]] = temp * b[[i, j]];
+                    b[[i, j]] *= temp;
                 }
                 for k in (j + 1)..n {
                     if a[[k, j]] != ZERO {
                         temp = alpha * a[[k, j]];
                         for i in 0..m {
-                            b[[i, j]] = b[[i, j]] + temp * b[[i, k]];
+                            b[[i, j]] += temp * b[[i, k]];
                         }
                     }
                 }
@@ -260,7 +260,7 @@ pub(crate) fn dtrmm_view(
                 if a[[j, k]] != ZERO {
                     let temp = alpha * a[[j, k]];
                     for i in 0..m {
-                        b[[i, j]] = b[[i, j]] + temp * b[[i, k]];
+                        b[[i, j]] += temp * b[[i, k]];
                     }
                 }
             }
@@ -270,7 +270,7 @@ pub(crate) fn dtrmm_view(
             }
             if temp != ONE {
                 for i in 0..m {
-                    b[[i, k]] = temp * b[[i, k]];
+                    b[[i, k]] *= temp;
                 }
             }
         }
@@ -280,7 +280,7 @@ pub(crate) fn dtrmm_view(
                 if a[[j, k]] != ZERO {
                     let temp = alpha * a[[j, k]];
                     for i in 0..m {
-                        b[[i, j]] = b[[i, j]] + temp * b[[i, k]];
+                        b[[i, j]] += temp * b[[i, k]];
                     }
                 }
             }
@@ -290,7 +290,7 @@ pub(crate) fn dtrmm_view(
             }
             if temp != ONE {
                 for i in 0..m {
-                    b[[i, k]] = temp * b[[i, k]];
+                    b[[i, k]] *= temp;
                 }
             }
         }

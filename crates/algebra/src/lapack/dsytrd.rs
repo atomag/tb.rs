@@ -111,7 +111,7 @@ pub(crate) fn dsytrd_with_scratch(
 
     if upper {
         let kk = if nb > 1 {
-            n - ((n - nx + nb - 1) / nb) * nb
+            n - (n - nx).div_ceil(nb) * nb
         } else {
             n
         };

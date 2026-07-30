@@ -52,14 +52,14 @@ pub(crate) fn dnrm2(n: usize, x: &[Real], incx: isize) -> Real {
     for _ in 0..n {
         let ax = x[ix as usize].abs();
         if ax > tbig {
-            abig = abig + (ax * sbig) * (ax * sbig);
+            abig += (ax * sbig) * (ax * sbig);
             notbig = false;
         } else if ax < tsml {
             if notbig {
-                asml = asml + (ax * ssml) * (ax * ssml);
+                asml += (ax * ssml) * (ax * ssml);
             }
         } else {
-            amed = amed + ax * ax;
+            amed += ax * ax;
         }
         ix += incx;
     }
@@ -68,7 +68,7 @@ pub(crate) fn dnrm2(n: usize, x: &[Real], incx: isize) -> Real {
         // Combine abig and amed if abig > 0.
         // Fortran: AMED.NE.AMED.
         if (amed > ZERO) || (amed > max_n) || amed.is_nan() {
-            abig = abig + (amed * sbig) * sbig;
+            abig += (amed * sbig) * sbig;
         }
         (ONE / sbig, abig)
     } else if asml > ZERO {

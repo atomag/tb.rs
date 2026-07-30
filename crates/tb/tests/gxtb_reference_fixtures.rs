@@ -808,7 +808,7 @@ fn gxtb_water_reference_fixture_is_cached_and_parseable() {
     assert_eq!(reference.parsed.wbo[0].atom_j, 2);
     assert_close(
         reference.parsed.wbo[0].value,
-        0.88469865075748189,
+        0.884_698_650_757_481_9,
         1.0e-14,
         "first O-H WBO",
     );
@@ -816,7 +816,7 @@ fn gxtb_water_reference_fixture_is_cached_and_parseable() {
     assert_eq!(reference.parsed.wbo[1].atom_j, 3);
     assert_close(
         reference.parsed.wbo[1].value,
-        0.88469865075748322,
+        0.884_698_650_757_483_2,
         1.0e-14,
         "second O-H WBO",
     );
@@ -1055,8 +1055,10 @@ fn gxtb_water_d4srev_reconstructs_released_accepted_density_scalar() {
 
 #[test]
 fn gxtb_released_d4srev_screened_path_separates_from_legacy_gfn2_references() {
+    type StructureFactory = fn() -> Structure;
+
     let ctx = Context::default();
-    let cases: [(&str, fn() -> Structure); 2] = [
+    let cases: [(&str, StructureFactory); 2] = [
         ("water", gxtb_water_structure_bohr),
         ("methane", gxtb_methane_structure_bohr),
     ];

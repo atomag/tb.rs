@@ -1610,9 +1610,7 @@ fn copy_row_major_columns(
     for row in 0..n {
         let src_base = row * src_cols;
         let dst_base = row * dst_cols + dst_col_offset;
-        for col in 0..count {
-            dst[dst_base + col] = src[src_base + col];
-        }
+        dst[dst_base..dst_base + count].copy_from_slice(&src[src_base..src_base + count]);
     }
 }
 
@@ -2876,8 +2874,8 @@ mod tests {
         let mut tail_s = vec![0.0; n * tail_cols];
 
         // Existing current correction is e₂, stored with row-major tail stride 2.
-        tail_basis[1 * tail_cols] = 1.0;
-        tail_s[1 * tail_cols] = 1.0;
+        tail_basis[tail_cols] = 1.0;
+        tail_s[tail_cols] = 1.0;
         let mut tail_count = 1usize;
 
         let added = append_lobpcg_search_directions(

@@ -232,10 +232,10 @@ pub fn get_molecular_quadrupole_moment(
         // Convert to traceless quadrupole
         let tr = 0.5 * (cart[0] + cart[2] + cart[5]);
         cart[0] = 1.5 * cart[0] - tr; // xx
-        cart[1] = 3.0 * cart[1]; // xy
+        cart[1] *= 3.0; // xy
         cart[2] = 1.5 * cart[2] - tr; // yy
-        cart[3] = 3.0 * cart[3]; // xz
-        cart[4] = 3.0 * cart[4]; // yz
+        cart[3] *= 3.0; // xz
+        cart[4] *= 3.0; // yz
         cart[5] = 1.5 * cart[5] - tr; // zz
 
         // Add atomic quadrupole contributions

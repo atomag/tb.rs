@@ -416,9 +416,11 @@ impl InteractionType for ShellLocalizationU {
         cache: &mut ContainerCache,
         wavefunction: &Wavefunction,
     ) -> Result<InteractionResults> {
-        let mut results = InteractionResults::default();
-        results.label = Some(self.label().to_string());
-        results.energy = Some(self.get_energy(ctx, structure, cache, wavefunction)?);
+        let results = InteractionResults {
+            label: Some(self.label().to_string()),
+            energy: Some(self.get_energy(ctx, structure, cache, wavefunction)?),
+            ..InteractionResults::default()
+        };
         Ok(results)
     }
 }

@@ -773,7 +773,7 @@ fn closed_tda(
         ground,
         orbitals,
         nstates,
-        |transitions, contractions| closed_tda_matrix(transitions, contractions),
+        closed_tda_matrix,
         |transitions, contractions| closed_tda_matrix(transitions, contractions),
     )?;
 

@@ -290,7 +290,7 @@ pub(crate) fn debug_print_atomic_multipoles_if_requested(
     for iat in 0..nat {
         let q = wfn
             .qat
-            .get(0)
+            .first()
             .and_then(|v| v.get(iat))
             .copied()
             .unwrap_or(0.0);
@@ -298,19 +298,19 @@ pub(crate) fn debug_print_atomic_multipoles_if_requested(
 
         let dx = wfn
             .dpat
-            .get(0)
+            .first()
             .and_then(|d| d.get((0, iat)))
             .copied()
             .unwrap_or(0.0);
         let dy = wfn
             .dpat
-            .get(0)
+            .first()
             .and_then(|d| d.get((1, iat)))
             .copied()
             .unwrap_or(0.0);
         let dz = wfn
             .dpat
-            .get(0)
+            .first()
             .and_then(|d| d.get((2, iat)))
             .copied()
             .unwrap_or(0.0);
@@ -318,37 +318,37 @@ pub(crate) fn debug_print_atomic_multipoles_if_requested(
 
         let q_xx = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((0, iat)))
             .copied()
             .unwrap_or(0.0);
         let q_xy = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((1, iat)))
             .copied()
             .unwrap_or(0.0);
         let q_yy = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((2, iat)))
             .copied()
             .unwrap_or(0.0);
         let q_xz = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((3, iat)))
             .copied()
             .unwrap_or(0.0);
         let q_yz = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((4, iat)))
             .copied()
             .unwrap_or(0.0);
         let q_zz = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((5, iat)))
             .copied()
             .unwrap_or(0.0);
@@ -364,37 +364,37 @@ pub(crate) fn debug_print_atomic_multipoles_if_requested(
     if nat > 0 {
         let q = wfn
             .qat
-            .get(0)
+            .first()
             .and_then(|v| v.get(0))
             .copied()
             .unwrap_or(0.0);
         let dx = wfn
             .dpat
-            .get(0)
+            .first()
             .and_then(|d| d.get((0, 0)))
             .copied()
             .unwrap_or(0.0);
         let dy = wfn
             .dpat
-            .get(0)
+            .first()
             .and_then(|d| d.get((1, 0)))
             .copied()
             .unwrap_or(0.0);
         let dz = wfn
             .dpat
-            .get(0)
+            .first()
             .and_then(|d| d.get((2, 0)))
             .copied()
             .unwrap_or(0.0);
         let q_xx = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((0, 0)))
             .copied()
             .unwrap_or(0.0);
         let q_xy = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((1, 0)))
             .copied()
             .unwrap_or(0.0);
@@ -415,13 +415,13 @@ pub(crate) fn debug_print_atomic_multipoles_if_requested(
             .unwrap_or(0.0);
         let qat1 = wfn
             .qat
-            .get(0)
+            .first()
             .and_then(|v| v.get(0))
             .copied()
             .unwrap_or(0.0);
         let qat2 = wfn
             .qat
-            .get(0)
+            .first()
             .and_then(|v| v.get(1))
             .copied()
             .unwrap_or(0.0);
@@ -439,31 +439,31 @@ pub(crate) fn debug_print_atomic_multipoles_if_requested(
             .unwrap_or(0.0);
         let dpat_x = wfn
             .dpat
-            .get(0)
+            .first()
             .and_then(|d| d.get((0, 0)))
             .copied()
             .unwrap_or(0.0);
         let dpat_y = wfn
             .dpat
-            .get(0)
+            .first()
             .and_then(|d| d.get((1, 0)))
             .copied()
             .unwrap_or(0.0);
         let dpat_z = wfn
             .dpat
-            .get(0)
+            .first()
             .and_then(|d| d.get((2, 0)))
             .copied()
             .unwrap_or(0.0);
         let qpat_xx = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((0, 0)))
             .copied()
             .unwrap_or(0.0);
         let qpat_xy = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((1, 0)))
             .copied()
             .unwrap_or(0.0);
@@ -551,61 +551,61 @@ pub(crate) fn debug_print_atomic_multipoles_if_requested(
         let z = structure.elements[iat].atomic_number();
         let q = wfn
             .qat
-            .get(0)
+            .first()
             .and_then(|v| v.get(iat))
             .copied()
             .unwrap_or(0.0);
         let dx = wfn
             .dpat
-            .get(0)
+            .first()
             .and_then(|d| d.get((0, iat)))
             .copied()
             .unwrap_or(0.0);
         let dy = wfn
             .dpat
-            .get(0)
+            .first()
             .and_then(|d| d.get((1, iat)))
             .copied()
             .unwrap_or(0.0);
         let dz = wfn
             .dpat
-            .get(0)
+            .first()
             .and_then(|d| d.get((2, iat)))
             .copied()
             .unwrap_or(0.0);
         let q_xx = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((0, iat)))
             .copied()
             .unwrap_or(0.0);
         let q_xy = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((1, iat)))
             .copied()
             .unwrap_or(0.0);
         let q_xz = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((2, iat)))
             .copied()
             .unwrap_or(0.0);
         let q_yy = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((3, iat)))
             .copied()
             .unwrap_or(0.0);
         let q_yz = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((4, iat)))
             .copied()
             .unwrap_or(0.0);
         let q_zz = wfn
             .qpat
-            .get(0)
+            .first()
             .and_then(|m| m.get((5, iat)))
             .copied()
             .unwrap_or(0.0);

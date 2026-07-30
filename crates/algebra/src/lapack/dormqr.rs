@@ -149,7 +149,7 @@ pub(crate) fn dormqr_with_scratch(
         }
     }
 
-    if work.len() >= 1 {
+    if !work.is_empty() {
         work[0] = lworkopt as Real;
     }
 

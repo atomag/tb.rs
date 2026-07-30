@@ -32,6 +32,27 @@ pub(crate) mod subspace_solver;
 pub(crate) mod trah;
 pub mod types;
 
+pub use convergence::{check_convergence, ConvergenceCriteria, ConvergenceStatus};
+pub use driver::scf_iterate;
+pub use energy::{
+    gxtb_printed_component_layers, scf_dynamic_slot_source_fingerprints,
+    scf_next_scf_dynamic_scalar_content_ownership, scf_next_scf_dynamic_scalar_slots,
+    GxtbPrintedComponentLayer, GxtbPrintedComponentLayerSpec, ScfDynamicScalarContent,
+    ScfDynamicScalarContentOwnership, ScfDynamicSlotSourceFingerprint, ScfNextScfDynamicScalarSlot,
+    ScfPostTracePotentialHook, ScfPostTraceScalarHook, ScfPostTraceScalarObject,
+    ScfPostTraceSourceArray, ScfTheoryStateClass,
+};
+pub use geometry::build_integral_bundle_for_structure;
+pub use info::{ScfInfo, ScfMacrocycleTrace};
+pub use mixer::{AdaptiveBroydenMixer, BroydenMixer, LinearMixer, Mixer, PulayMixer};
+pub use potential::Potential;
+pub use scc_potential::build_scc_potential;
+pub use solver::{check_orthonormality, solve_generalized_eigenvalue, ScfEigensolver};
+pub use types::{
+    InitialGuess, MixerSettings, ScfAutoTrahSettings, ScfKdiisSettings, ScfProgress,
+    ScfProgressCallback, ScfResult, ScfSettings, ScfTrahSettings,
+};
+
 #[cfg(test)]
 pub(crate) mod test_env {
     use mctc::io::{Element, Structure};
@@ -59,24 +80,3 @@ pub(crate) mod test_env {
         .expect("benchmark water structure")
     }
 }
-
-pub use convergence::{check_convergence, ConvergenceCriteria, ConvergenceStatus};
-pub use driver::scf_iterate;
-pub use energy::{
-    gxtb_printed_component_layers, scf_dynamic_slot_source_fingerprints,
-    scf_next_scf_dynamic_scalar_content_ownership, scf_next_scf_dynamic_scalar_slots,
-    GxtbPrintedComponentLayer, GxtbPrintedComponentLayerSpec, ScfDynamicScalarContent,
-    ScfDynamicScalarContentOwnership, ScfDynamicSlotSourceFingerprint, ScfNextScfDynamicScalarSlot,
-    ScfPostTracePotentialHook, ScfPostTraceScalarHook, ScfPostTraceScalarObject,
-    ScfPostTraceSourceArray, ScfTheoryStateClass,
-};
-pub use geometry::build_integral_bundle_for_structure;
-pub use info::{ScfInfo, ScfMacrocycleTrace};
-pub use mixer::{AdaptiveBroydenMixer, BroydenMixer, LinearMixer, Mixer, PulayMixer};
-pub use potential::Potential;
-pub use scc_potential::build_scc_potential;
-pub use solver::{check_orthonormality, solve_generalized_eigenvalue, ScfEigensolver};
-pub use types::{
-    InitialGuess, MixerSettings, ScfAutoTrahSettings, ScfKdiisSettings, ScfProgress,
-    ScfProgressCallback, ScfResult, ScfSettings, ScfTrahSettings,
-};

@@ -758,8 +758,7 @@ fn o12_3c_triclinic_h0_exchange_handoffs_distinguish_final_fock_from_postsolve_s
         &capsule["wdensity_constructor"]["emo"],
         prepared.acp_basis.nao,
         "accepted orbital energies",
-    )
-    .into();
+    );
     let occupations = finite_array(
         &capsule["wdensity_constructor"]["focc"]["values"],
         2 * prepared.acp_basis.nao,
@@ -5043,7 +5042,7 @@ fn o12_3_nacl_periodic_h_eht_uses_released_fused_owner() {
     // symmetry partner.  The complete cycle-1 replay additionally proves the
     // resulting raw Fock to 1.9984e-15.
     let expected = [
-        ((1, 1), 0.141_185_361_553_944_01),
+        ((1, 1), 0.141_185_361_553_944),
         ((2, 2), 0.141_185_361_553_944_3),
         ((3, 3), 0.141_185_361_553_943_96),
         ((5, 1), 0.056_895_356_761_215_314),
@@ -5841,7 +5840,7 @@ fn o12_3c_10d_1_nacl_exchange_wdensity_seed_matches_released_x86() {
     let seed = split.overlap_handoff_adjoint;
     let norm = seed.iter().map(|value| value * value).sum::<f64>().sqrt();
     let expected = [
-        ((0, 0), 8.2580991545840957e-5),
+        ((0, 0), 8.258_099_154_584_096e-5),
         ((1, 0), -1.6595969148841683e-5),
         ((4, 0), 3.6837829118378136e-3),
         ((12, 12), 3.3039161693219504e-6),

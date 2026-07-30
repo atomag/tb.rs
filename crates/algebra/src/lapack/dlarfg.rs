@@ -63,8 +63,8 @@ pub(crate) fn dlarfg(n: usize, alpha: &mut Real, x: &mut [Real], incx: isize) ->
             // 10 CONTINUE
             knt += 1;
             dscal(n - 1, rsafmn, x, incx);
-            beta = beta * rsafmn;
-            *alpha = *alpha * rsafmn;
+            beta *= rsafmn;
+            *alpha *= rsafmn;
 
             if !((beta.abs() < safmin) && (knt < 20)) {
                 break;
@@ -83,7 +83,7 @@ pub(crate) fn dlarfg(n: usize, alpha: &mut Real, x: &mut [Real], incx: isize) ->
     beta = if knt > 0 {
         let mut beta = beta;
         for _ in 0..knt {
-            beta = beta * safmin;
+            beta *= safmin;
         }
         beta
     } else {

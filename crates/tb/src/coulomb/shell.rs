@@ -594,7 +594,7 @@ fn shell_coulomb_gradient_sigma_into_core(
     }
 
     debug_print_shell_deriv_tensors_if_requested(qsh, dadr, dad_l);
-    contract_shell_coulomb_derivs(qsh, &dadr, &dad_l, gradient, sigma);
+    contract_shell_coulomb_derivs(qsh, dadr, dad_l, gradient, sigma);
     Ok(())
 }
 
@@ -1211,7 +1211,7 @@ fn accumulate_shell_coulomb_derivs_3d(
                         vec[2],
                     );
                 }
-                let (dgr, dsr) = damat_rec_3d(vec, volume, alpha, &rtrans);
+                let (dgr, dsr) = damat_rec_3d(vec, volume, alpha, rtrans);
                 for local_ish in 0..nsh_i {
                     let ish = ii + local_ish;
                     let qi = qsh[ish];
@@ -1231,7 +1231,7 @@ fn accumulate_shell_coulomb_derivs_3d(
                             model.charge.hubbard_screening,
                             model.charge.rcut,
                             alpha,
-                            &dtrans,
+                            dtrans,
                         );
                         let d_g = [
                             wsw * (dgd[0] + dgr[0]),
@@ -1284,7 +1284,7 @@ fn accumulate_shell_coulomb_derivs_3d(
         for img in 0..nimg {
             let tr = ws.tridx[[img, iat, iat]];
             let vec = [ws.trans[[0, tr]], ws.trans[[1, tr]], ws.trans[[2, tr]]];
-            let (_dgr, dsr) = damat_rec_3d(vec, volume, alpha, &rtrans);
+            let (_dgr, dsr) = damat_rec_3d(vec, volume, alpha, rtrans);
             for local_ish in 0..nsh_i {
                 let ish = ii + local_ish;
                 let qi = qsh[ish];
@@ -1304,7 +1304,7 @@ fn accumulate_shell_coulomb_derivs_3d(
                         model.charge.hubbard_screening,
                         model.charge.rcut,
                         alpha,
-                        &dtrans,
+                        dtrans,
                     );
                     let d_s = add_scaled_matrices(&dsd, &dsr, wsw);
                     if debug_split {
@@ -1333,7 +1333,7 @@ fn accumulate_shell_coulomb_derivs_3d(
                     model.charge.hubbard_screening,
                     model.charge.rcut,
                     alpha,
-                    &dtrans,
+                    dtrans,
                 );
                 let d_s = add_scaled_matrices(&dsd, &dsr, wsw);
                 if debug_split {
@@ -1606,7 +1606,7 @@ fn build_amat_3d(
                     structure.positions[iat].z - structure.positions[jat].z - ws.trans[[2, tr]],
                 ];
 
-                let rtmp = amat_rec_3d(vec, volume, alpha, &rtrans);
+                let rtmp = amat_rec_3d(vec, volume, alpha, rtrans);
                 for local_ish in 0..nsh_i {
                     let ish = ii + local_ish;
                     for local_jsh in 0..nsh_j {
@@ -1621,7 +1621,7 @@ fn build_amat_3d(
                             model.charge.hubbard_screening,
                             rcut,
                             alpha,
-                            &dtrans,
+                            dtrans,
                         );
                         let aval = (dtmp + rtmp) * wsw;
                         amat[[jsh, ish]] += aval;
@@ -1640,7 +1640,7 @@ fn build_amat_3d(
         for img in 0..nimg_ii {
             let tr = ws.tridx[[img, iat, iat]];
             let vec = [ws.trans[[0, tr]], ws.trans[[1, tr]], ws.trans[[2, tr]]];
-            let rtmp = amat_rec_3d(vec, volume, alpha, &rtrans) - 2.0 * alpha / sqrtpi;
+            let rtmp = amat_rec_3d(vec, volume, alpha, rtrans) - 2.0 * alpha / sqrtpi;
 
             for local_ish in 0..nsh_i {
                 let ish = ii + local_ish;
@@ -1657,7 +1657,7 @@ fn build_amat_3d(
                         model.charge.hubbard_screening,
                         rcut,
                         alpha,
-                        &dtrans,
+                        dtrans,
                     );
                     let aval = (dtmp + rtmp + gam) * wsw;
                     amat[[jsh, ish]] += aval;
@@ -1674,7 +1674,7 @@ fn build_amat_3d(
                     model.charge.hubbard_screening,
                     rcut,
                     alpha,
-                    &dtrans,
+                    dtrans,
                 );
                 let aval = (dtmp + rtmp + gam) * wsw;
                 amat[[ish, ish]] += aval;

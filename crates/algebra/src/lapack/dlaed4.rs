@@ -387,7 +387,7 @@ pub(crate) fn dlaed4(
 
     temp = z[ii] / delta[ii];
     dw = dpsi + dphi + temp * temp;
-    temp = z[ii] * temp;
+    temp *= z[ii];
     w += temp;
     erretm = EIGHT * (phi - psi) + erretm + TWO * rhoinv + THREE * temp.abs() + tau.abs() * dw;
 
@@ -489,7 +489,7 @@ pub(crate) fn dlaed4(
 
     temp = z[ii] / delta[ii];
     dw = dpsi + dphi + temp * temp;
-    temp = z[ii] * temp;
+    temp *= z[ii];
     w = rhoinv + phi + psi + temp;
     erretm = EIGHT * (phi - psi) + erretm + TWO * rhoinv + THREE * temp.abs() + tau.abs() * dw;
 
@@ -626,7 +626,7 @@ pub(crate) fn dlaed4(
 
         temp = z[ii] / delta[ii];
         dw = dpsi + dphi + temp * temp;
-        temp = z[ii] * temp;
+        temp *= z[ii];
         w = rhoinv + phi + psi + temp;
         erretm = EIGHT * (phi - psi) + erretm + TWO * rhoinv + THREE * temp.abs() + tau.abs() * dw;
         if w * prew > ZERO && w.abs() > prew.abs() / TEN {

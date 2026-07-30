@@ -134,10 +134,8 @@ pub(crate) fn dlaed6(
         ubd *= sclfac;
         sclinv = sclinv_local;
     } else {
-        for i in 0..3 {
-            dscale[i] = d[i];
-            zscale[i] = z[i];
-        }
+        dscale.copy_from_slice(d);
+        zscale.copy_from_slice(z);
         sclinv = ONE;
     }
 

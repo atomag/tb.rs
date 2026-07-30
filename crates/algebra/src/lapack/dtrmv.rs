@@ -5,7 +5,7 @@
 //! Computes either
 //! - `x := A*x`, or
 //! - `x := A**T*x`
-//! where `A` is upper/lower triangular.
+//!   where `A` is upper/lower triangular.
 
 use crate::{Error, Real, Result};
 use ndarray::Array2;
@@ -104,7 +104,7 @@ pub(crate) fn dtrmv(
                     let temp = x[j];
                     if temp != ZERO {
                         for i in 0..j {
-                            x[i] = x[i] + temp * a[[i, j]];
+                            x[i] += temp * a[[i, j]];
                         }
                         if nounit {
                             x[j] = temp * a[[j, j]];
@@ -118,7 +118,7 @@ pub(crate) fn dtrmv(
                     if temp != ZERO {
                         let mut ix = kx;
                         for i in 0..j {
-                            x[ix as usize] = x[ix as usize] + temp * a[[i, j]];
+                            x[ix as usize] += temp * a[[i, j]];
                             ix += incx;
                         }
                         if nounit {
@@ -133,7 +133,7 @@ pub(crate) fn dtrmv(
                 let temp = x[j];
                 if temp != ZERO {
                     for i in ((j + 1)..n).rev() {
-                        x[i] = x[i] + temp * a[[i, j]];
+                        x[i] += temp * a[[i, j]];
                     }
                     if nounit {
                         x[j] = temp * a[[j, j]];
@@ -148,7 +148,7 @@ pub(crate) fn dtrmv(
                 if temp != ZERO {
                     let mut ix = base_ix;
                     for i in ((j + 1)..n).rev() {
-                        x[ix as usize] = x[ix as usize] + temp * a[[i, j]];
+                        x[ix as usize] += temp * a[[i, j]];
                         ix -= incx;
                     }
                     if nounit {
@@ -166,7 +166,7 @@ pub(crate) fn dtrmv(
                     temp *= a[[j, j]];
                 }
                 for i in (0..j).rev() {
-                    temp = temp + a[[i, j]] * x[i];
+                    temp += a[[i, j]] * x[i];
                 }
                 x[j] = temp;
             }
@@ -180,7 +180,7 @@ pub(crate) fn dtrmv(
                 }
                 for i in (0..j).rev() {
                     ix -= incx;
-                    temp = temp + a[[i, j]] * x[ix as usize];
+                    temp += a[[i, j]] * x[ix as usize];
                 }
                 x[jx as usize] = temp;
                 jx -= incx;
@@ -193,7 +193,7 @@ pub(crate) fn dtrmv(
                 temp *= a[[j, j]];
             }
             for i in (j + 1)..n {
-                temp = temp + a[[i, j]] * x[i];
+                temp += a[[i, j]] * x[i];
             }
             x[j] = temp;
         }
@@ -207,7 +207,7 @@ pub(crate) fn dtrmv(
             }
             for i in (j + 1)..n {
                 ix += incx;
-                temp = temp + a[[i, j]] * x[ix as usize];
+                temp += a[[i, j]] * x[ix as usize];
             }
             x[jx as usize] = temp;
             jx += incx;

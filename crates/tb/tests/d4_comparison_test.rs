@@ -4,7 +4,6 @@
 
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use ndarray;
 
 use tb::container::ContainerCache;
 use tb::context::Context;

@@ -2226,8 +2226,8 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
 
 #[test]
 fn o7_1_unrestricted_spin_boundaries_are_o0_bound_complete_and_exact() {
-    fn finite_vector<'a>(
-        value: &'a serde_json::Value,
+    fn finite_vector(
+        value: &serde_json::Value,
         field: &str,
         expected_len: usize,
         owner: &str,

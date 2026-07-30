@@ -6,7 +6,6 @@
 
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3};
-use ndarray;
 
 use tb::container::ContainerCache;
 use tb::context::Context;

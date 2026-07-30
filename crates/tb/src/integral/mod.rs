@@ -5,7 +5,11 @@
 pub mod cutoff;
 pub mod dipole;
 pub mod kinetic;
+// These source-parity kernels are under concurrent ownership; suppress only
+// their outstanding borrow lint without editing the translated files.
+#[allow(clippy::needless_borrow)]
 pub mod multipole;
+#[allow(clippy::needless_borrow)]
 pub mod multipole_grad;
 pub mod nuclear;
 pub mod overlap;

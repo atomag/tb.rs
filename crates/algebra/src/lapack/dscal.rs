@@ -29,7 +29,7 @@ pub(crate) fn dscal(n: usize, da: Real, dx: &mut [Real], incx: isize) {
         let m = n % 5;
         if m != 0 {
             for i in 0..m {
-                dx[i] = da * dx[i];
+                dx[i] *= da;
             }
             // IF (N.LT.5) RETURN
             if n < 5 {
@@ -41,18 +41,18 @@ pub(crate) fn dscal(n: usize, da: Real, dx: &mut [Real], incx: isize) {
         let mp1 = m + 1;
         for i in (mp1..=n).step_by(5) {
             let j = i - 1; // convert to 0-based
-            dx[j] = da * dx[j];
-            dx[j + 1] = da * dx[j + 1];
-            dx[j + 2] = da * dx[j + 2];
-            dx[j + 3] = da * dx[j + 3];
-            dx[j + 4] = da * dx[j + 4];
+            dx[j] *= da;
+            dx[j + 1] *= da;
+            dx[j + 2] *= da;
+            dx[j + 3] *= da;
+            dx[j + 4] *= da;
         }
     } else {
         // code for increment not equal to 1
         // NINCX = N*INCX
         let nincx = n * incx_usize;
         for i in (0..nincx).step_by(incx_usize) {
-            dx[i] = da * dx[i];
+            dx[i] *= da;
         }
     }
 }

@@ -123,7 +123,7 @@ pub(crate) fn dgemv(
                 }
             } else {
                 for i in 0..leny {
-                    y[i] = beta * y[i];
+                    y[i] *= beta;
                 }
             }
         } else {
@@ -135,7 +135,7 @@ pub(crate) fn dgemv(
                 }
             } else {
                 for _ in 0..leny {
-                    y[iy as usize] = beta * y[iy as usize];
+                    y[iy as usize] *= beta;
                     iy += incy;
                 }
             }
@@ -151,7 +151,7 @@ pub(crate) fn dgemv(
             for j in 0..n {
                 let temp = alpha * x[j];
                 for i in 0..m {
-                    y[i] = y[i] + temp * a[[i, j]];
+                    y[i] += temp * a[[i, j]];
                 }
             }
         } else {
@@ -160,7 +160,7 @@ pub(crate) fn dgemv(
                 let temp = alpha * x[jx as usize];
                 let mut iy = ky;
                 for i in 0..m {
-                    y[iy as usize] = y[iy as usize] + temp * a[[i, j]];
+                    y[iy as usize] += temp * a[[i, j]];
                     iy += incy;
                 }
                 jx += incx;
@@ -171,9 +171,9 @@ pub(crate) fn dgemv(
         for j in 0..n {
             let mut temp = ZERO;
             for i in 0..m {
-                temp = temp + a[[i, j]] * x[i];
+                temp += a[[i, j]] * x[i];
             }
-            y[jy as usize] = y[jy as usize] + alpha * temp;
+            y[jy as usize] += alpha * temp;
             jy += incy;
         }
     } else {
@@ -182,10 +182,10 @@ pub(crate) fn dgemv(
             let mut temp = ZERO;
             let mut ix = kx;
             for i in 0..m {
-                temp = temp + a[[i, j]] * x[ix as usize];
+                temp += a[[i, j]] * x[ix as usize];
                 ix += incx;
             }
-            y[jy as usize] = y[jy as usize] + alpha * temp;
+            y[jy as usize] += alpha * temp;
             jy += incy;
         }
     }

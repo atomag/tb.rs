@@ -58,14 +58,14 @@ pub(crate) fn dlassq(n: usize, x: &[Real], incx: isize, scale: &mut Real, sumsq:
     for _ in 0..n {
         let ax = x[ix as usize].abs();
         if ax > tbig {
-            abig = abig + (ax * sbig) * (ax * sbig);
+            abig += (ax * sbig) * (ax * sbig);
             notbig = false;
         } else if ax < tsml {
             if notbig {
-                asml = asml + (ax * ssml) * (ax * ssml);
+                asml += (ax * ssml) * (ax * ssml);
             }
         } else {
-            amed = amed + ax * ax;
+            amed += ax * ax;
         }
         ix += incx;
     }
@@ -75,24 +75,24 @@ pub(crate) fn dlassq(n: usize, x: &[Real], incx: isize, scale: &mut Real, sumsq:
         let ax = *scale * (*sumsq).sqrt();
         if ax > tbig {
             if *scale > ONE {
-                *scale = *scale * sbig;
-                abig = abig + *scale * (*scale * *sumsq);
+                *scale *= sbig;
+                abig += *scale * (*scale * *sumsq);
             } else {
                 // sumsq > tbig^2 => (sbig * (sbig * sumsq)) is representable.
-                abig = abig + *scale * (*scale * (sbig * (sbig * *sumsq)));
+                abig += *scale * (*scale * (sbig * (sbig * *sumsq)));
             }
         } else if ax < tsml {
             if notbig {
                 if *scale < ONE {
-                    *scale = *scale * ssml;
-                    asml = asml + *scale * (*scale * *sumsq);
+                    *scale *= ssml;
+                    asml += *scale * (*scale * *sumsq);
                 } else {
                     // sumsq < tsml^2 => (ssml * (ssml * sumsq)) is representable.
-                    asml = asml + *scale * (*scale * (ssml * (ssml * *sumsq)));
+                    asml += *scale * (*scale * (ssml * (ssml * *sumsq)));
                 }
             }
         } else {
-            amed = amed + *scale * (*scale * *sumsq);
+            amed += *scale * (*scale * *sumsq);
         }
     }
 
@@ -101,7 +101,7 @@ pub(crate) fn dlassq(n: usize, x: &[Real], incx: isize, scale: &mut Real, sumsq:
     if abig > ZERO {
         // Combine abig and amed if abig > 0.
         if amed > ZERO || amed.is_nan() {
-            abig = abig + (amed * sbig) * sbig;
+            abig += (amed * sbig) * sbig;
         }
         *scale = ONE / sbig;
         *sumsq = abig;

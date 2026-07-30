@@ -5335,9 +5335,11 @@ mod tests {
             .unwrap_or_else(|err| panic!("project {label} AO sigma vector: {err}"));
         let diagonal_sigma = &problem.hessian_diagonal * &step;
         let response_sigma = &sigma - &diagonal_sigma;
-        let mut trah_settings = ScfTrahSettings::default();
-        trah_settings.orbital_update = ScfTrahOrbitalUpdate::Cayley;
-        trah_settings.inactive_mos = ScfTrahInactiveMOs::NotSet;
+        let trah_settings = ScfTrahSettings {
+            orbital_update: ScfTrahOrbitalUpdate::Cayley,
+            inactive_mos: ScfTrahInactiveMOs::NotSet,
+            ..ScfTrahSettings::default()
+        };
         let epsilon = 1.0e-4;
         let plus_step = step.mapv(|value| epsilon * value);
         let minus_step = step.mapv(|value| -epsilon * value);
@@ -6608,8 +6610,10 @@ mod tests {
         .unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let mut settings = ScfSettings::default();
-        settings.collect_info = false;
+        let settings = ScfSettings {
+            collect_info: false,
+            ..ScfSettings::default()
+        };
 
         let result = scf_iterate(&structure, &basis, &h0, &settings).unwrap();
         assert!(result.info.dipole_history.is_empty());

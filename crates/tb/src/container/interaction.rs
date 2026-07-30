@@ -127,8 +127,10 @@ pub trait InteractionType {
         _cache: &mut super::ContainerCache,
         _wavefunction: &Wavefunction,
     ) -> Result<super::InteractionResults> {
-        let mut results = super::InteractionResults::default();
-        results.label = Some(self.label().to_string());
+        let results = super::InteractionResults {
+            label: Some(self.label().to_string()),
+            ..super::InteractionResults::default()
+        };
         Ok(results)
     }
 }

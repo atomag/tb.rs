@@ -1817,7 +1817,7 @@ fn apply_mixer_opts(
             shrink: 0.5,
         }),
         RunMixer::Pulay | RunMixer::Diis => Some(MixerSettings::Pulay {
-            max_vectors: memory.min(16).max(1),
+            max_vectors: memory.clamp(1, 16),
             damping,
         }),
     };
@@ -2206,6 +2206,188 @@ fn displaced_energy(
     Ok(run_singlepoint(calc, &displaced, false, settings)?.energy)
 }
 
+fn displaced_energy2(
+    calc: &dyn Calculator,
+    structure: &Structure,
+    displacement_a: (usize, usize, Real),
+    displacement_b: (usize, usize, Real),
+    settings: &AccuracySettings,
+) -> Result<Real> {
+    let mut displaced = structure.clone();
+    for (atom, axis, delta) in [displacement_a, displacement_b] {
+        let pos = displaced
+            .positions
+            .get_mut(atom)
+            .ok_or_else(|| anyhow!("invalid atom index {atom}"))?;
+        match axis {
+            0 => pos.x += delta,
+            1 => pos.y += delta,
+            2 => pos.z += delta,
+            _ => return Err(anyhow!("invalid axis {axis}, expected 0,1,2")),
+        };
+    }
+    Ok(run_singlepoint(calc, &displaced, false, settings)?.energy)
+}
+
+fn print_hessian_summary(hessian: &Array2<Real>) {
+    let max_abs = hessian.iter().fold(
+        0.0_f64,
+        |acc: Real, value| if value.abs() > acc { value.abs() } else { acc },
+    );
+    println!(
+        "Computed Hessian: {} x {}",
+        hessian.nrows(),
+        hessian.ncols()
+    );
+    println!("Max |Hessian| = {max_abs:.6e} Ha/bohr^2");
+}
+
+fn dump_matrix_text(path: &PathBuf, matrix: &Array2<Real>) -> Result<()> {
+    let mut output = String::new();
+    output.push_str(&format!(
+        "# Hessian (Hartree/bohr^2) {} x {}\n",
+        matrix.nrows(),
+        matrix.ncols()
+    ));
+    for row in matrix.rows() {
+        for value in row {
+            output.push_str(&format!("{:18.10} ", value));
+        }
+        output.push('\n');
+    }
+    std::fs::write(path, output)
+        .with_context(|| format!("failed to write Hessian output to {}", path.display()))?;
+    println!("Saved Hessian to {}", path.display());
+    Ok(())
+}
+
+fn run_molecular_dynamics(
+    calc: &dyn Calculator,
+    structure: &mut Structure,
+    total_time_ps: f64,
+    temperature: f64,
+    timestep_fs: f64,
+    trajectory: Option<PathBuf>,
+) -> Result<()> {
+    if total_time_ps <= 0.0 {
+        return Err(anyhow!("simulation time must be positive"));
+    }
+    if timestep_fs <= 0.0 {
+        return Err(anyhow!("time step must be positive"));
+    }
+
+    let nsteps = (total_time_ps * 1000.0 / timestep_fs).round() as usize;
+    if nsteps == 0 {
+        return Err(anyhow!(
+            "simulation has zero steps for given time/step values"
+        ));
+    }
+
+    const FS_TO_AU: Real = 1.0 / 0.024_188_843_265_05;
+    const AMU_TO_ME: Real = 1822.888_486_192;
+    let dt = timestep_fs * FS_TO_AU;
+    let masses: Vec<Real> = structure
+        .elements
+        .iter()
+        .map(|element| element.mass() * AMU_TO_ME)
+        .collect();
+    let mut velocities = vec![Vector3::<Real>::zeros(); structure.natoms];
+    let settings = {
+        let mut settings = accuracy_settings(Accuracy::Normal);
+        settings.compute_gradient = true;
+        settings
+    };
+
+    let mut trajectory_writer = if let Some(traj) = trajectory {
+        Some(BufWriter::new(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(traj.clone())
+                .with_context(|| format!("failed to open trajectory file {}", traj.display()))?,
+        ))
+    } else {
+        None
+    };
+    println!("MD target temperature: {temperature:.1} K");
+
+    for step in 0..nsteps {
+        let current = run_singlepoint(calc, structure, true, &settings)?;
+        let gradient = current
+            .gradient
+            .as_ref()
+            .ok_or_else(|| anyhow!("gradient is unavailable for MD integration"))?;
+
+        for (iat, velocity) in velocities.iter_mut().enumerate() {
+            velocity.x -= 0.5 * dt * gradient[[iat, 0]] / masses[iat];
+            velocity.y -= 0.5 * dt * gradient[[iat, 1]] / masses[iat];
+            velocity.z -= 0.5 * dt * gradient[[iat, 2]] / masses[iat];
+
+            structure.positions[iat].x += velocity.x * dt;
+            structure.positions[iat].y += velocity.y * dt;
+            structure.positions[iat].z += velocity.z * dt;
+        }
+
+        let next = run_singlepoint(calc, structure, true, &settings)?;
+        let next_gradient = next
+            .gradient
+            .as_ref()
+            .ok_or_else(|| anyhow!("gradient is unavailable for MD integration"))?;
+        for (iat, velocity) in velocities.iter_mut().enumerate() {
+            velocity.x -= 0.5 * dt * next_gradient[[iat, 0]] / masses[iat];
+            velocity.y -= 0.5 * dt * next_gradient[[iat, 1]] / masses[iat];
+            velocity.z -= 0.5 * dt * next_gradient[[iat, 2]] / masses[iat];
+        }
+
+        let kinetic = 0.5
+            * velocities
+                .iter()
+                .zip(masses.iter())
+                .map(|(v, m)| m * (v.x * v.x + v.y * v.y + v.z * v.z))
+                .sum::<Real>();
+        let time_fs = ((step + 1) as Real) * timestep_fs;
+        println!(
+            "MD step {:5}/{nsteps}: E = {:+.10} Ha, E_kin = {:+.10} Ha",
+            step + 1,
+            next.energy,
+            kinetic,
+        );
+
+        if let Some(writer) = trajectory_writer.as_mut() {
+            write_xyz_frame(writer, structure, time_fs, next.energy)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn write_xyz_frame(
+    writer: &mut BufWriter<std::fs::File>,
+    structure: &Structure,
+    time_fs: Real,
+    energy: Real,
+) -> Result<()> {
+    const BOHR_TO_ANGSTROM: Real = 0.529_177_210_92;
+    writeln!(writer, "{}", structure.natoms)?;
+    writeln!(
+        writer,
+        "tb.rs MD step t={} fs E={:+.10} Ha",
+        time_fs, energy
+    )?;
+    for (element, pos) in structure.elements.iter().zip(structure.positions.iter()) {
+        writeln!(
+            writer,
+            "{:<2} {:>20.12} {:>20.12} {:>20.12}",
+            element.symbol(),
+            pos.x * BOHR_TO_ANGSTROM,
+            pos.y * BOHR_TO_ANGSTROM,
+            pos.z * BOHR_TO_ANGSTROM
+        )?;
+    }
+    writer.flush()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2318,8 +2500,10 @@ mod tests {
             "NaCoO2 tb.u.stabilizer=Co:d:0.05:0.7:0.02",
         )
         .unwrap();
-        let mut settings = AccuracySettings::default();
-        settings.temperature_anneal = ScfTemperatureAnneal::from_spec("auto", 0.0).unwrap();
+        let settings = AccuracySettings {
+            temperature_anneal: ScfTemperatureAnneal::from_spec("auto", 0.0).unwrap(),
+            ..AccuracySettings::default()
+        };
 
         validate_poscar_shell_localization_u_for_singlepoint(&input, &settings).unwrap();
     }
@@ -2947,8 +3131,10 @@ mod tests {
 
     #[test]
     fn mixer_adaptive() {
-        let mut settings = AccuracySettings::default();
-        settings.mixer_damping = Some(0.165);
+        let mut settings = AccuracySettings {
+            mixer_damping: Some(0.165),
+            ..AccuracySettings::default()
+        };
         apply_mixer_opts(
             &mut settings,
             RunMixer::AdaptiveBroyden,
@@ -2984,186 +3170,4 @@ mod tests {
             _ => panic!("expected run command"),
         }
     }
-}
-
-fn displaced_energy2(
-    calc: &dyn Calculator,
-    structure: &Structure,
-    displacement_a: (usize, usize, Real),
-    displacement_b: (usize, usize, Real),
-    settings: &AccuracySettings,
-) -> Result<Real> {
-    let mut displaced = structure.clone();
-    for (atom, axis, delta) in [displacement_a, displacement_b] {
-        let pos = displaced
-            .positions
-            .get_mut(atom)
-            .ok_or_else(|| anyhow!("invalid atom index {atom}"))?;
-        match axis {
-            0 => pos.x += delta,
-            1 => pos.y += delta,
-            2 => pos.z += delta,
-            _ => return Err(anyhow!("invalid axis {axis}, expected 0,1,2")),
-        };
-    }
-    Ok(run_singlepoint(calc, &displaced, false, settings)?.energy)
-}
-
-fn print_hessian_summary(hessian: &Array2<Real>) {
-    let max_abs = hessian.iter().fold(
-        0.0_f64,
-        |acc: Real, value| if value.abs() > acc { value.abs() } else { acc },
-    );
-    println!(
-        "Computed Hessian: {} x {}",
-        hessian.nrows(),
-        hessian.ncols()
-    );
-    println!("Max |Hessian| = {max_abs:.6e} Ha/bohr^2");
-}
-
-fn dump_matrix_text(path: &PathBuf, matrix: &Array2<Real>) -> Result<()> {
-    let mut output = String::new();
-    output.push_str(&format!(
-        "# Hessian (Hartree/bohr^2) {} x {}\n",
-        matrix.nrows(),
-        matrix.ncols()
-    ));
-    for row in matrix.rows() {
-        for value in row {
-            output.push_str(&format!("{:18.10} ", value));
-        }
-        output.push('\n');
-    }
-    std::fs::write(path, output)
-        .with_context(|| format!("failed to write Hessian output to {}", path.display()))?;
-    println!("Saved Hessian to {}", path.display());
-    Ok(())
-}
-
-fn run_molecular_dynamics(
-    calc: &dyn Calculator,
-    structure: &mut Structure,
-    total_time_ps: f64,
-    temperature: f64,
-    timestep_fs: f64,
-    trajectory: Option<PathBuf>,
-) -> Result<()> {
-    if total_time_ps <= 0.0 {
-        return Err(anyhow!("simulation time must be positive"));
-    }
-    if timestep_fs <= 0.0 {
-        return Err(anyhow!("time step must be positive"));
-    }
-
-    let nsteps = (total_time_ps * 1000.0 / timestep_fs).round() as usize;
-    if nsteps == 0 {
-        return Err(anyhow!(
-            "simulation has zero steps for given time/step values"
-        ));
-    }
-
-    const FS_TO_AU: Real = 1.0 / 0.024_188_843_265_05;
-    const AMU_TO_ME: Real = 1822.888_486_192;
-    let dt = timestep_fs * FS_TO_AU;
-    let masses: Vec<Real> = structure
-        .elements
-        .iter()
-        .map(|element| element.mass() * AMU_TO_ME)
-        .collect();
-    let mut velocities = vec![Vector3::<Real>::zeros(); structure.natoms];
-    let settings = {
-        let mut settings = accuracy_settings(Accuracy::Normal);
-        settings.compute_gradient = true;
-        settings
-    };
-
-    let mut trajectory_writer = if let Some(traj) = trajectory {
-        Some(BufWriter::new(
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(traj.clone())
-                .with_context(|| format!("failed to open trajectory file {}", traj.display()))?,
-        ))
-    } else {
-        None
-    };
-    println!("MD target temperature: {temperature:.1} K");
-
-    for step in 0..nsteps {
-        let current = run_singlepoint(calc, structure, true, &settings)?;
-        let gradient = current
-            .gradient
-            .as_ref()
-            .ok_or_else(|| anyhow!("gradient is unavailable for MD integration"))?;
-
-        for (iat, velocity) in velocities.iter_mut().enumerate() {
-            velocity.x -= 0.5 * dt * gradient[[iat, 0]] / masses[iat];
-            velocity.y -= 0.5 * dt * gradient[[iat, 1]] / masses[iat];
-            velocity.z -= 0.5 * dt * gradient[[iat, 2]] / masses[iat];
-
-            structure.positions[iat].x += velocity.x * dt;
-            structure.positions[iat].y += velocity.y * dt;
-            structure.positions[iat].z += velocity.z * dt;
-        }
-
-        let next = run_singlepoint(calc, structure, true, &settings)?;
-        let next_gradient = next
-            .gradient
-            .as_ref()
-            .ok_or_else(|| anyhow!("gradient is unavailable for MD integration"))?;
-        for (iat, velocity) in velocities.iter_mut().enumerate() {
-            velocity.x -= 0.5 * dt * next_gradient[[iat, 0]] / masses[iat];
-            velocity.y -= 0.5 * dt * next_gradient[[iat, 1]] / masses[iat];
-            velocity.z -= 0.5 * dt * next_gradient[[iat, 2]] / masses[iat];
-        }
-
-        let kinetic = 0.5
-            * velocities
-                .iter()
-                .zip(masses.iter())
-                .map(|(v, m)| m * (v.x * v.x + v.y * v.y + v.z * v.z))
-                .sum::<Real>();
-        let time_fs = ((step + 1) as Real) * timestep_fs;
-        println!(
-            "MD step {:5}/{nsteps}: E = {:+.10} Ha, E_kin = {:+.10} Ha",
-            step + 1,
-            next.energy,
-            kinetic,
-        );
-
-        if let Some(writer) = trajectory_writer.as_mut() {
-            write_xyz_frame(writer, structure, time_fs, next.energy)?;
-        }
-    }
-
-    Ok(())
-}
-
-fn write_xyz_frame(
-    writer: &mut BufWriter<std::fs::File>,
-    structure: &Structure,
-    time_fs: Real,
-    energy: Real,
-) -> Result<()> {
-    const BOHR_TO_ANGSTROM: Real = 0.529_177_210_92;
-    writeln!(writer, "{}", structure.natoms)?;
-    writeln!(
-        writer,
-        "tb.rs MD step t={} fs E={:+.10} Ha",
-        time_fs, energy
-    )?;
-    for (element, pos) in structure.elements.iter().zip(structure.positions.iter()) {
-        writeln!(
-            writer,
-            "{:<2} {:>20.12} {:>20.12} {:>20.12}",
-            element.symbol(),
-            pos.x * BOHR_TO_ANGSTROM,
-            pos.y * BOHR_TO_ANGSTROM,
-            pos.z * BOHR_TO_ANGSTROM
-        )?;
-    }
-    writer.flush()?;
-    Ok(())
 }

@@ -91,7 +91,7 @@ pub(crate) fn load_cds_parameters(
     method: MethodFamily,
     alpb: bool,
 ) -> Result<CdsParameterSet> {
-    let normalized = canonical_solvent_key(&solvent.name);
+    let normalized = canonical_solvent_key(solvent.name);
     match (method, alpb, normalized.as_str()) {
         (MethodFamily::Gfn2, true, "water" | "h2o") => cds_block!(
             "../../../../../ref/tblite/src/tblite/solvation/data/cds/param_alpb_water.fh",

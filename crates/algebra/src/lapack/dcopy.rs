@@ -28,9 +28,7 @@ pub(crate) fn dcopy(n: usize, dx: &[Real], incx: isize, dy: &mut [Real], incy: i
         // clean-up loop
         let m = n % 7;
         if m != 0 {
-            for i in 0..m {
-                dy[i] = dx[i];
-            }
+            dy[..m].copy_from_slice(&dx[..m]);
             // IF (N.LT.7) RETURN
             if n < 7 {
                 return;

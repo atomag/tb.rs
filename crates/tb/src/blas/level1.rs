@@ -15,7 +15,7 @@ pub fn asum(x: &Array1<Real>) -> Real {
 pub fn axpy(a: Real, x: &Array1<Real>, y: &mut Array1<Real>) {
     assert_eq!(x.len(), y.len(), "axpy: vector lengths must match");
     for i in 0..x.len() {
-        y[i] = a * x[i] + y[i];
+        y[i] += a * x[i];
     }
 }
 

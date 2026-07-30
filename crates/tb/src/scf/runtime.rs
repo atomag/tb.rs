@@ -188,24 +188,24 @@ impl PreparedSinglepointScfState {
         self.geometry.take()
     }
 
-    pub(crate) fn borrow_parts<'a>(
-        &'a mut self,
+    pub(crate) fn borrow_parts(
+        &mut self,
     ) -> (
-        Option<&'a [Real]>,
-        Option<&'a [Real]>,
-        Option<&'a Multipole>,
-        Option<&'a ThirdOrderInteraction>,
-        Option<&'a ScfGeometryCache>,
-        Option<&'a mut ShellCoulombCache>,
-        Option<&'a GxtbAnisotropicElectrostatics>,
-        Option<&'a mut GxtbShellTbRuntime>,
-        Option<&'a GxtbSpinPolarization>,
-        Option<&'a GxtbPreparedPreScfComponents>,
-        Option<&'a GxtbModel>,
-        Option<&'a mut GxtbModelCache>,
-        Option<&'a mut dyn DenseFockContribution>,
-        Option<&'a dyn DispersionType>,
-        Option<&'a mut ContainerCache>,
+        Option<&[Real]>,
+        Option<&[Real]>,
+        Option<&Multipole>,
+        Option<&ThirdOrderInteraction>,
+        Option<&ScfGeometryCache>,
+        Option<&mut ShellCoulombCache>,
+        Option<&GxtbAnisotropicElectrostatics>,
+        Option<&mut GxtbShellTbRuntime>,
+        Option<&GxtbSpinPolarization>,
+        Option<&GxtbPreparedPreScfComponents>,
+        Option<&GxtbModel>,
+        Option<&mut GxtbModelCache>,
+        Option<&mut dyn DenseFockContribution>,
+        Option<&dyn DispersionType>,
+        Option<&mut ContainerCache>,
     ) {
         let Self {
             cn,

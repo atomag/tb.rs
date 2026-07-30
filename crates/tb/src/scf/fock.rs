@@ -2449,8 +2449,8 @@ mod tests {
 
         let vao0 = 1.0 + 0.5 + 0.25;
         let vao1 = -2.0;
-        let expected_00 = -1.0 * vao0 - 1.0 * 0.3 - 0.7 * 0.4;
-        let expected_11 = -1.0 * vao1;
+        let expected_00 = -vao0 - 1.0 * 0.3 - 0.7 * 0.4;
+        let expected_11 = -vao1;
         let expected_01 = -0.2 * 0.5 * (vao0 + vao1) - 0.2 * 0.5 * 0.3 - 0.1 * 0.5 * 0.4;
 
         assert!((fock[[ao0, ao0]] - expected_00).abs() < 1e-12);

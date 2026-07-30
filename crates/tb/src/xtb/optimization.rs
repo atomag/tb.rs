@@ -48,8 +48,10 @@ pub struct OptimizationSettings {
 
 impl Default for OptimizationSettings {
     fn default() -> Self {
-        let mut accuracy = AccuracySettings::default();
-        accuracy.compute_gradient = true;
+        let accuracy = AccuracySettings {
+            compute_gradient: true,
+            ..AccuracySettings::default()
+        };
         Self {
             max_cycles: 250,
             optimize_cell: true,

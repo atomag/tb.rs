@@ -135,7 +135,7 @@ pub(crate) fn dlaed0_with_scratch(
     while scratch.iwork[subpbs - 1] > smlsiz {
         for j in (1..=subpbs).rev() {
             let matsiz = scratch.iwork[j - 1];
-            scratch.iwork[2 * j - 1] = (matsiz + 1) / 2;
+            scratch.iwork[2 * j - 1] = matsiz.div_ceil(2);
             scratch.iwork[2 * j - 2] = matsiz / 2;
         }
         tlvls += 1;

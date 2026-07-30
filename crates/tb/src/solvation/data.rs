@@ -145,7 +145,7 @@ fn vdw_lookup(table: &[Real], atomic_number: usize) -> Real {
 }
 
 pub fn get_vdw_rad_d3(atomic_number: usize) -> Real {
-    let r = vdw_lookup(&VDW_RADII_D3, atomic_number);
+    let r = vdw_lookup(VDW_RADII_D3, atomic_number);
     if r > 0.0 {
         r * ANGSTROM_TO_BOHR
     } else {
@@ -154,7 +154,7 @@ pub fn get_vdw_rad_d3(atomic_number: usize) -> Real {
 }
 
 pub fn get_vdw_rad_cosmo(atomic_number: usize) -> Real {
-    let r = vdw_lookup(&VDW_RADII_COSMO, atomic_number);
+    let r = vdw_lookup(VDW_RADII_COSMO, atomic_number);
     if r > 0.0 {
         r * ANGSTROM_TO_BOHR
     } else {
@@ -163,7 +163,7 @@ pub fn get_vdw_rad_cosmo(atomic_number: usize) -> Real {
 }
 
 pub fn get_vdw_rad_bondi(atomic_number: usize) -> Real {
-    let r = vdw_lookup(&VDW_RADII_BONDI, atomic_number);
+    let r = vdw_lookup(VDW_RADII_BONDI, atomic_number);
     if r > 0.0 {
         r * ANGSTROM_TO_BOHR
     } else {
@@ -1277,23 +1277,23 @@ mod tests {
     #[test]
     fn test_upstream_style_alias_normalization() {
         assert_eq!(
-            canonical_key(&get_solvent_data("N,N-Dimethylformamide").unwrap().name),
+            canonical_key(get_solvent_data("N,N-Dimethylformamide").unwrap().name),
             "dimethylformamide"
         );
         assert_eq!(
-            canonical_key(&get_solvent_data("CH2Cl2").unwrap().name),
+            canonical_key(get_solvent_data("CH2Cl2").unwrap().name),
             "dichloromethane"
         );
         assert_eq!(
-            canonical_key(&get_solvent_data("n-hexane").unwrap().name),
+            canonical_key(get_solvent_data("n-hexane").unwrap().name),
             "hexane"
         );
         assert_eq!(
-            canonical_key(&get_solvent_data("furan").unwrap().name),
+            canonical_key(get_solvent_data("furan").unwrap().name),
             "furane"
         );
         assert_eq!(
-            canonical_key(&get_solvent_data("mecn").unwrap().name),
+            canonical_key(get_solvent_data("mecn").unwrap().name),
             "acetonitrile"
         );
     }

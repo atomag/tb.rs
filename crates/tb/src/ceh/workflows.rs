@@ -98,9 +98,10 @@ pub struct DynamicsResult {
 }
 
 fn with_default_accuracy(compute_gradient: bool) -> AccuracySettings {
-    let mut settings = AccuracySettings::default();
-    settings.compute_gradient = compute_gradient;
-    settings
+    AccuracySettings {
+        compute_gradient,
+        ..AccuracySettings::default()
+    }
 }
 
 /// Run a finite-difference optimization loop.

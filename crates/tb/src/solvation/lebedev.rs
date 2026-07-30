@@ -36,7 +36,7 @@ pub fn list_bisection(n_points: usize) -> usize {
 
     // Find the largest index where GRID_SIZE[i] <= n_points
     while low < high {
-        let mid = (low + high + 1) / 2;
+        let mid = (low + high).div_ceil(2);
         if GRID_SIZE[mid] <= n_points {
             low = mid;
         } else {

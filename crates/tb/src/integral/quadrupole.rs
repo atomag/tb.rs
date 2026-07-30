@@ -170,10 +170,10 @@ pub(crate) fn quadrupole_cgto(
             let tr = 0.5 * (out[0][[j, i]] + out[3][[j, i]] + out[5][[j, i]]);
 
             out[0][[j, i]] = 1.5 * out[0][[j, i]] - tr; // xx
-            out[1][[j, i]] = 1.5 * out[1][[j, i]]; // xy
-            out[2][[j, i]] = 1.5 * out[2][[j, i]]; // xz
+            out[1][[j, i]] *= 1.5; // xy
+            out[2][[j, i]] *= 1.5; // xz
             out[3][[j, i]] = 1.5 * out[3][[j, i]] - tr; // yy
-            out[4][[j, i]] = 1.5 * out[4][[j, i]]; // yz
+            out[4][[j, i]] *= 1.5; // yz
             out[5][[j, i]] = 1.5 * out[5][[j, i]] - tr; // zz
         }
     }

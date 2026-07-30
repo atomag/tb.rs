@@ -5,7 +5,7 @@
 //! Performs one of:
 //! - `C := alpha*A*B**T + alpha*B*A**T + beta*C`
 //! - `C := alpha*A**T*B + alpha*B**T*A + beta*C`
-//! depending on `TRANS`.
+//!   depending on `TRANS`.
 
 use crate::{Real, Result};
 use ndarray::Array2;

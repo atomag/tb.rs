@@ -183,43 +183,18 @@ fn gxtb_qvszp_effective_charge_parameters_use_ref_basis_tables() {
 
     assert_eq!(parameters.len(), 103);
     assert_close(parameters[0].k0, 1.0, 1.0e-14, "H q-vSZP k0");
-    assert_close(
-        parameters[0].k1,
-        0.22724606550000001,
-        1.0e-14,
-        "H q-vSZP k1",
-    );
-    assert_close(
-        parameters[0].k2,
-        0.42379899189999998,
-        1.0e-14,
-        "H q-vSZP k2",
-    );
-    assert_close(
-        parameters[0].k3,
-        -0.14822353830000001,
-        1.0e-14,
-        "H q-vSZP k3",
-    );
+    assert_close(parameters[0].k1, 0.227_246_065_5, 1.0e-14, "H q-vSZP k1");
+    assert_close(parameters[0].k2, 0.423_798_991_9, 1.0e-14, "H q-vSZP k2");
+    assert_close(parameters[0].k3, -0.148_223_538_3, 1.0e-14, "H q-vSZP k3");
     assert_close(parameters[7].k0, 1.0, 1.0e-14, "O q-vSZP k0");
     assert_close(parameters[7].k1, 0.0118176989, 1.0e-14, "O q-vSZP k1");
-    assert_close(
-        parameters[7].k2,
-        0.31371072210000001,
-        1.0e-14,
-        "O q-vSZP k2",
-    );
-    assert_close(
-        parameters[7].k3,
-        0.17955661370000001,
-        1.0e-14,
-        "O q-vSZP k3",
-    );
+    assert_close(parameters[7].k2, 0.313_710_722_1, 1.0e-14, "O q-vSZP k2");
+    assert_close(parameters[7].k3, 0.179_556_613_7, 1.0e-14, "O q-vSZP k3");
 
     let actual = qvszp_effective_charge(0.25, 2.25, -0.1, parameters[0]);
-    let expected = 0.25 - 0.22724606550000001 * 0.25 * 0.25
-        + 0.42379899189999998 * ((2.25 + 1.0e-12_f64).sqrt() - 1.0e-6)
-        + (-0.14822353830000001) * 2.25 * -0.1;
+    let expected = 0.25 - 0.227_246_065_5 * 0.25 * 0.25
+        + 0.423_798_991_9 * ((2.25 + 1.0e-12_f64).sqrt() - 1.0e-6)
+        + (-0.148_223_538_3) * 2.25 * -0.1;
     assert_close(
         actual,
         expected,
@@ -1348,7 +1323,7 @@ fn h0_qvszp_coefficients_match_decoded_binary_primitive_normalization() {
             &h0_h_neutral,
             0,
             0,
-            0.051598642424087099,
+            0.051_598_642_424_087_1,
             "decoded H s first",
         ),
         (
@@ -1356,11 +1331,11 @@ fn h0_qvszp_coefficients_match_decoded_binary_primitive_normalization() {
             &h0_h_neutral,
             0,
             7,
-            0.038731931331252370,
+            0.038_731_931_331_252_37,
             "decoded H s last",
         ),
         (o, &h0_o, 0, 0, -1.1355455453403607, "decoded O s first"),
-        (o, &h0_o, 1, 0, 3.1744607239317491, "decoded O p first"),
+        (o, &h0_o, 1, 0, 3.174_460_723_931_749, "decoded O p first"),
         (o, &h0_o, 1, 5, 0.038027124502690336, "decoded O p last"),
     ];
 
@@ -1455,9 +1430,13 @@ fn h0_qvszp_descriptor_state_materializes_binary_callback_coefficients() {
         .normalization_state(multipole_o.effective_charge)
         .expect("compute O(s) normal descriptor normalization");
 
-    for (idx, &expected) in [-1.3426343930911839, 1.1402195984456169, 0.30141628011062471]
-        .iter()
-        .enumerate()
+    for (idx, &expected) in [
+        -1.342_634_393_091_184,
+        1.140_219_598_445_617,
+        0.301_416_280_110_624_7,
+    ]
+    .iter()
+    .enumerate()
     {
         assert_close(
             oxygen_s_overlap[idx],
@@ -1466,9 +1445,13 @@ fn h0_qvszp_descriptor_state_materializes_binary_callback_coefficients() {
             "binary H0 overlap O(s) materialized coefficient",
         );
     }
-    for (idx, &expected) in [2.0030395668688263, 2.4355527380660207, 1.7729375164291219]
-        .iter()
-        .enumerate()
+    for (idx, &expected) in [
+        2.0030395668688263,
+        2.4355527380660207,
+        1.772_937_516_429_122,
+    ]
+    .iter()
+    .enumerate()
     {
         assert_close(
             oxygen_p_overlap[idx],
@@ -1479,7 +1462,7 @@ fn h0_qvszp_descriptor_state_materializes_binary_callback_coefficients() {
     }
     for (idx, &expected) in [
         0.036515103352322935,
-        0.063899161321904971,
+        0.063_899_161_321_904_97,
         0.11411514905589239,
     ]
     .iter()

@@ -29,7 +29,7 @@ pub(crate) fn ddot(n: usize, dx: &[Real], incx: isize, dy: &[Real], incy: isize)
         // clean-up loop
         if m != 0 {
             for i in 0..m {
-                dtemp = dtemp + dx[i] * dy[i];
+                dtemp += dx[i] * dy[i];
             }
             if n < 5 {
                 return dtemp;
@@ -58,7 +58,7 @@ pub(crate) fn ddot(n: usize, dx: &[Real], incx: isize, dy: &[Real], incy: isize)
         }
 
         for _ in 0..n {
-            dtemp = dtemp + dx[ix as usize] * dy[iy as usize];
+            dtemp += dx[ix as usize] * dy[iy as usize];
             ix += incx;
             iy += incy;
         }
@@ -75,7 +75,7 @@ mod tests {
     fn test_ddot_incx_eq_1_cleanup_path() {
         let dx = [1.0, 2.0, 3.0, 4.0];
         let dy = [-1.0, 5.0, 7.0, 2.0];
-        let expected = 1.0 * -1.0 + 2.0 * 5.0 + 3.0 * 7.0 + 4.0 * 2.0;
+        let expected = -1.0 + 2.0 * 5.0 + 3.0 * 7.0 + 4.0 * 2.0;
 
         assert!((ddot(4, &dx, 1, &dy, 1) - expected).abs() < 1e-15);
     }
@@ -85,7 +85,7 @@ mod tests {
         let dx = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
         let dy = [2.0, -1.0, 0.0, 3.0, 1.0, 1.0, -2.0];
         let expected =
-            1.0 * 2.0 + 2.0 * -1.0 + 3.0 * 0.0 + 4.0 * 3.0 + 5.0 * 1.0 + 6.0 * 1.0 + 7.0 * -2.0;
+            1.0 * 2.0 + -2.0 + 3.0 * 0.0 + 4.0 * 3.0 + 5.0 * 1.0 + 6.0 * 1.0 + 7.0 * -2.0;
 
         assert!((ddot(7, &dx, 1, &dy, 1) - expected).abs() < 1e-15);
     }

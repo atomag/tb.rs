@@ -603,7 +603,7 @@ impl HamiltonianSpec for Gfn1Parameters {
     fn get_selfenergy(&self, element: Element, shell: usize) -> f64 {
         let z = element.atomic_number() as usize;
         if z < self.selfenergy.len() && shell < self.selfenergy[z].len() {
-            self.selfenergy[z][shell] as f64
+            self.selfenergy[z][shell]
         } else {
             0.0
         }
@@ -612,7 +612,7 @@ impl HamiltonianSpec for Gfn1Parameters {
     fn get_cnshift(&self, cn: f64, element: Element, shell: usize) -> f64 {
         let z = element.atomic_number() as usize;
         if z < self.kcn.len() && shell < self.kcn[z].len() {
-            (self.kcn[z][shell] * cn as Real) as f64
+            self.kcn[z][shell] * cn as Real
         } else {
             0.0
         }
@@ -623,7 +623,7 @@ impl HamiltonianSpec for Gfn1Parameters {
         let z = element.atomic_number() as usize;
         if z < self.kcn.len() && shell < self.kcn[z].len() {
             let base_shift = self.kcn[z][shell] * cn as Real;
-            (base_shift * (1.0 + self.enscale * en as Real)) as f64
+            base_shift * (1.0 + self.enscale * en as Real)
         } else {
             0.0
         }
@@ -633,7 +633,7 @@ impl HamiltonianSpec for Gfn1Parameters {
         // GFN1 uses shell polynomial for charge dependence
         let z = element.atomic_number() as usize;
         if z < self.shpoly.len() && shell < self.shpoly[z].len() {
-            (self.shpoly[z][shell] * q as Real) as f64
+            self.shpoly[z][shell] * q as Real
         } else {
             0.0
         }
@@ -644,7 +644,7 @@ impl HamiltonianSpec for Gfn1Parameters {
         let z = element.atomic_number() as usize;
         if z < self.shpoly.len() && shell < self.shpoly[z].len() {
             let qf = q as Real;
-            (self.shpoly[z][shell] * qf * qf) as f64
+            self.shpoly[z][shell] * qf * qf
         } else {
             0.0
         }
@@ -665,13 +665,13 @@ impl HamiltonianSpec for Gfn1Parameters {
             && shell_i < self.hscale[zi][zj].len()
             && shell_j < self.hscale[zi][zj][shell_i].len()
         {
-            self.hscale[zi][zj][shell_i][shell_j] as f64
+            self.hscale[zi][zj][shell_i][shell_j]
         } else {
             // Fallback: use kshell values
             if shell_i < 3 && shell_j < 3 {
-                self.kshell[shell_i][shell_j] as f64
+                self.kshell[shell_i][shell_j]
             } else if shell_i < 5 && shell_j < 5 {
-                ((self.kdiag[shell_i] + self.kdiag[shell_j]) / 2.0) as f64
+                (self.kdiag[shell_i] + self.kdiag[shell_j]) / 2.0
             } else {
                 1.0
             }
@@ -681,7 +681,7 @@ impl HamiltonianSpec for Gfn1Parameters {
     fn get_shpoly(&self, element: Element, shell: usize) -> f64 {
         let z = element.atomic_number() as usize;
         if z < self.shpoly.len() && shell < self.shpoly[z].len() {
-            self.shpoly[z][shell] as f64
+            self.shpoly[z][shell]
         } else {
             0.0
         }
@@ -690,7 +690,7 @@ impl HamiltonianSpec for Gfn1Parameters {
     fn get_reference_occ(&self, element: Element, shell: usize) -> f64 {
         let z = element.atomic_number() as usize;
         if z < self.refocc.len() && shell < self.refocc[z].len() {
-            self.refocc[z][shell] as f64
+            self.refocc[z][shell]
         } else {
             0.0
         }
@@ -703,21 +703,21 @@ impl HamiltonianSpec for Gfn1Parameters {
         match bond_type {
             BondType::Sigma => {
                 if zi < self.ksig.len() && zj < self.ksig[zi].len() {
-                    self.ksig[zi][zj] as f64
+                    self.ksig[zi][zj]
                 } else {
                     1.0
                 }
             }
             BondType::Pi => {
                 if zi < self.kpi.len() && zj < self.kpi[zi].len() {
-                    self.kpi[zi][zj] as f64
+                    self.kpi[zi][zj]
                 } else {
                     1.0
                 }
             }
             BondType::Delta => {
                 if zi < self.kdel.len() && zj < self.kdel[zi].len() {
-                    self.kdel[zi][zj] as f64
+                    self.kdel[zi][zj]
                 } else {
                     1.0
                 }

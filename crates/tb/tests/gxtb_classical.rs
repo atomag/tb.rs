@@ -72,7 +72,7 @@ fn validate_scalar_writer(record: &Value, label: &str) {
     );
 }
 
-fn numeric_vector<'a>(value: &'a Value, label: &str) -> Vec<f64> {
+fn numeric_vector(value: &Value, label: &str) -> Vec<f64> {
     value
         .as_array()
         .unwrap_or_else(|| panic!("{label} must be an array"))

@@ -269,10 +269,7 @@ impl DispersionModel for D4SModel {
         let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
         let nid = unique_vec.len();
 
-        if gwdcn.is_some() && gwdq.is_some() {
-            let gwdcn = gwdcn.unwrap();
-            let gwdq = gwdq.unwrap();
-
+        if let (Some(gwdcn), Some(gwdq)) = (gwdcn, gwdq) {
             gwvec.fill(0.0);
             gwdcn.fill(0.0);
             gwdq.fill(0.0);
@@ -417,12 +414,7 @@ impl DispersionModel for D4SModel {
         let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
         let nid = unique_vec.len();
 
-        if gwdcn.is_some() && gwdq.is_some() && dc6dcn.is_some() && dc6dq.is_some() {
-            let gwdcn = gwdcn.unwrap();
-            let gwdq = gwdq.unwrap();
-            let dc6dcn = dc6dcn.unwrap();
-            let dc6dq = dc6dq.unwrap();
-
+        if let (Some(gwdcn), Some(gwdq), Some(dc6dcn), Some(dc6dq)) = (gwdcn, gwdq, dc6dcn, dc6dq) {
             c6.fill(0.0);
             dc6dcn.fill(0.0);
             dc6dq.fill(0.0);

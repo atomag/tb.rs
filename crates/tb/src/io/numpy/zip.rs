@@ -64,7 +64,7 @@ pub fn list_zip_file<R: std::io::Read + std::io::Seek>(
 
         // Seek past extra field and data
         let skip_amount = extra_field_size as i64 + nbytes_compressed as i64;
-        reader.seek(std::io::SeekFrom::Current(skip_amount as i64))?;
+        reader.seek(std::io::SeekFrom::Current(skip_amount))?;
     }
 
     // Now check for global header signature

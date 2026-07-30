@@ -109,7 +109,7 @@ impl ThirdOrderInteraction {
             if wfn.qat.is_empty() {
                 return;
             }
-            if energies.len() == 0 {
+            if energies.is_empty() {
                 return;
             }
             let qat = &wfn.qat[ISPIN];

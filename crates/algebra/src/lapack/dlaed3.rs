@@ -190,10 +190,10 @@ pub(crate) fn dlaed3_with_scratch(
 
         for j in 0..k {
             for i in 0..j {
-                w[i] = w[i] * (q[[i, j]] / (d_lambda[i] - d_lambda[j]));
+                w[i] *= q[[i, j]] / (d_lambda[i] - d_lambda[j]);
             }
             for i in (j + 1)..k {
-                w[i] = w[i] * (q[[i, j]] / (d_lambda[i] - d_lambda[j]));
+                w[i] *= q[[i, j]] / (d_lambda[i] - d_lambda[j]);
             }
         }
 
