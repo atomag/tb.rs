@@ -1,5 +1,20 @@
 //! GFN1-xTB parameters and calculator setup
 //!
+//! # ARCHIVED — UNMAINTAINED
+//!
+//! GFN1-xTB is **not a maintained method in this project**. Only GFN2-xTB and
+//! g-xTB are developed and validated here. This module is retained for
+//! reference and for the parameter tables it shares with other code, but it is
+//! not exercised by the validation suite and its results are **known to be
+//! wrong**: the second-order shell electrostatics fall back to the GFN2
+//! Hubbard tables because [`crate::coulomb::charge::ChargeCoulomb::from_gfn1`]
+//! never populates a GFN1 Hubbard tensor.
+//!
+//! Do not build on this module and do not report its energies as GFN1-xTB.
+//! Reviving it requires, at minimum, real GFN1 Hubbard parameters plus a
+//! shell-Coulomb cache in the SCF driver (which is currently gated on
+//! `is_gfn2()`), and an energy-parity test against the Fortran reference.
+//!
 //! Reference: tblite/src/tblite/xtb/gfn1.f90
 //!
 //! This module implements the GFN1-xTB method as described in:

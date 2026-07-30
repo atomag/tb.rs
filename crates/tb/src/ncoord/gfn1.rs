@@ -1,3 +1,11 @@
+//! GFN1 coordination number evaluator.
+//!
+//! # ARCHIVED — UNMAINTAINED
+//!
+//! Part of the archived GFN1-xTB surface; see [`crate::xtb::gfn1`]. Only
+//! GFN2-xTB and g-xTB are maintained in this project. Retained for reference;
+//! not covered by the validation suite.
+
 use super::r#type::NCoordType;
 use crate::cutoff::get_lattice_points_cutoff;
 use mctc::data::covalent_radius_full;

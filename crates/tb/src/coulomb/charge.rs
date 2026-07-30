@@ -48,6 +48,14 @@ impl ChargeCoulomb {
     }
 
     /// Create from GFN1 parameters.
+    ///
+    /// # ARCHIVED — UNMAINTAINED, INCOMPLETE
+    ///
+    /// GFN1-xTB is not maintained here; see [`crate::xtb::gfn1`]. This
+    /// constructor is a **stub**: unlike [`Self::from_gfn2`] it never
+    /// populates `hubbard`, so a model built from it carries no shell Hubbard
+    /// tensor and the SCF silently falls back to the GFN2-hardcoded legacy
+    /// shell-Coulomb path. Energies produced through it are not GFN1-xTB.
     pub fn from_gfn1() -> Self {
         Self {
             cutoff: 40.0, // Bohr
@@ -62,6 +70,12 @@ impl ChargeCoulomb {
     }
 
     /// Create from IPEA1 parameters.
+    ///
+    /// # ARCHIVED — UNMAINTAINED, INCOMPLETE
+    ///
+    /// IPEA1-xTB is not maintained here; see [`crate::xtb::ipea1`]. Like
+    /// [`Self::from_gfn1`] this is a **stub** that never populates `hubbard`.
+    /// Energies produced through it are not IPEA1-xTB.
     pub fn from_ipea1() -> Self {
         Self {
             cutoff: 40.0, // Bohr
