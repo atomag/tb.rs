@@ -15,6 +15,7 @@ use crate::error::FormatError;
 use crate::fractal_heap::FractalHeapHeader;
 use crate::message_type::MessageType;
 use crate::object_header::ObjectHeader;
+use crate::read_util::ensure_len;
 use crate::shared_message;
 use crate::source::FileSource;
 
@@ -29,16 +30,6 @@ pub struct AttributeMessage {
     pub dataspace: Dataspace,
     /// Raw attribute value data.
     pub raw_data: Vec<u8>,
-}
-
-fn ensure_len(data: &[u8], offset: usize, needed: usize) -> Result<(), FormatError> {
-    match offset.checked_add(needed) {
-        Some(end) if end <= data.len() => Ok(()),
-        _ => Err(FormatError::UnexpectedEof {
-            expected: offset.saturating_add(needed),
-            available: data.len(),
-        }),
-    }
 }
 
 /// Round up to the next multiple of 8.

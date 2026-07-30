@@ -21,6 +21,7 @@ use crate::filters::{ChunkContext, decompress_chunk};
 use crate::fixed_array::{
     FixedArrayHeader, read_fixed_array_chunks, read_fixed_array_chunks_from_source,
 };
+use crate::read_util::read_offset;
 use crate::source::FileSource;
 
 #[cfg(feature = "parallel")]
@@ -106,25 +107,6 @@ pub struct ChunkInfo {
     pub offsets: Vec<u64>,
     /// File address of the chunk data.
     pub address: u64,
-}
-
-fn read_offset(data: &[u8], pos: usize, size: u8) -> Result<u64, FormatError> {
-    let s = size as usize;
-    if s > data.len() || pos > data.len() - s {
-        return Err(FormatError::UnexpectedEof {
-            expected: pos.saturating_add(s),
-            available: data.len(),
-        });
-    }
-    let slice = &data[pos..pos + s];
-    Ok(match size {
-        2 => u16::from_le_bytes([slice[0], slice[1]]) as u64,
-        4 => u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]) as u64,
-        8 => u64::from_le_bytes([
-            slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
-        ]),
-        _ => return Err(FormatError::InvalidOffsetSize(size)),
-    })
 }
 
 /// Size of a single key in a version 1 B-tree of type 1 (raw data chunks):

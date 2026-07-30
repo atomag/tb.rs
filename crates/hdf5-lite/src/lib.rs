@@ -172,6 +172,7 @@ pub(crate) mod object_header;
 pub(crate) mod object_header_writer;
 #[cfg(feature = "parallel")]
 pub(crate) mod parallel_read;
+pub(crate) mod read_util;
 pub(crate) mod scaleoffset;
 pub(crate) mod shared_message;
 pub(crate) mod signature;

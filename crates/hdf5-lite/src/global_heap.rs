@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 use crate::convert::TryToUsize;
 use crate::error::FormatError;
+use crate::read_util::ensure_len;
 use crate::source::FileSource;
 
 /// Magic signature for global heap collections.
@@ -30,16 +31,6 @@ pub struct GlobalHeapObjectInfo {
     pub data_address: u64,
     /// Object payload size in bytes.
     pub size: u64,
-}
-
-fn ensure_len(data: &[u8], offset: usize, needed: usize) -> Result<(), FormatError> {
-    match offset.checked_add(needed) {
-        Some(end) if end <= data.len() => Ok(()),
-        _ => Err(FormatError::UnexpectedEof {
-            expected: offset.saturating_add(needed),
-            available: data.len(),
-        }),
-    }
 }
 
 fn read_length(data: &[u8], offset: usize, length_size: u8) -> Result<u64, FormatError> {

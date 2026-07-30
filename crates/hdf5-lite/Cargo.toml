@@ -44,6 +44,10 @@ path = "src/lib.rs"
 doctest = false
 test = false
 
+[[test]]
+name = "read_util"
+path = "tests/read_util.rs"
+
 [lints.clippy]
 too_many_arguments = "allow"
 vec_init_then_push = "allow"
