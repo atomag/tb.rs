@@ -345,7 +345,7 @@ fn write_sized_vector_segment<F>(
     }
     let mut padded = vec![0.0; len];
     write(offset, &mut padded);
-    for (slot, value) in vector.iter_mut().zip(padded.into_iter()) {
+    for (slot, value) in vector.iter_mut().zip(padded) {
         *slot = value;
     }
 }
@@ -430,6 +430,32 @@ pub(crate) fn unpack_mixed_state(
             }
         }
     });
+}
+
+pub(crate) fn recompute_atomic_charges_from_shell(wfn: &mut Wavefunction, basis: &BasisSet) {
+    if wfn.qsh.is_empty() || wfn.qat.is_empty() {
+        return;
+    }
+
+    let nspin = wfn.nspin.min(wfn.qat.len()).min(wfn.qsh.len());
+    for ispin in 0..wfn.qat.len() {
+        if let Some(qat) = wfn.qat.get_mut(ispin) {
+            qat.fill(0.0);
+            if ispin >= nspin {
+                continue;
+            }
+            let Some(qsh) = wfn.qsh.get(ispin) else {
+                continue;
+            };
+            let nsh = basis.sh2at.len().min(qsh.len());
+            for ish in 0..nsh {
+                let iat = basis.sh2at[ish];
+                if iat < qat.len() {
+                    qat[iat] += qsh[ish];
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -586,31 +612,5 @@ mod tests {
             ),
             basis.nsh() + 9 * nat
         );
-    }
-}
-
-pub(crate) fn recompute_atomic_charges_from_shell(wfn: &mut Wavefunction, basis: &BasisSet) {
-    if wfn.qsh.is_empty() || wfn.qat.is_empty() {
-        return;
-    }
-
-    let nspin = wfn.nspin.min(wfn.qat.len()).min(wfn.qsh.len());
-    for ispin in 0..wfn.qat.len() {
-        if let Some(qat) = wfn.qat.get_mut(ispin) {
-            qat.fill(0.0);
-            if ispin >= nspin {
-                continue;
-            }
-            let Some(qsh) = wfn.qsh.get(ispin) else {
-                continue;
-            };
-            let nsh = basis.sh2at.len().min(qsh.len());
-            for ish in 0..nsh {
-                let iat = basis.sh2at[ish];
-                if iat < qat.len() {
-                    qat[iat] += qsh[ish];
-                }
-            }
-        }
     }
 }

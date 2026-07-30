@@ -843,8 +843,7 @@ impl GxtbKfockDenseFock {
         let nao = basis.nao();
         let source_families =
             gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-                density.clone(),
-                overlap.clone(),
+                density, overlap,
             )?;
         let cluster1_scale_fields = if let Some(fields) = self.cluster1_scale_fields.as_ref() {
             fields.clone()
@@ -860,10 +859,7 @@ impl GxtbKfockDenseFock {
         {
             Some(
                 gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
-                    structure,
-                    basis,
-                    overlap.clone(),
-                    density.clone(),
+                    structure, basis, overlap, density,
                 )?,
             )
         } else {
@@ -1208,7 +1204,7 @@ impl GxtbKfockDenseFock {
             parameter_table,
             live_cache_fields,
             rotational_shell_scales.view(),
-            &blocks,
+            blocks,
         )?;
         let product_source_elapsed = product_source_started.elapsed();
         let cluster1_started = crate::time::Instant::now();
@@ -1221,7 +1217,7 @@ impl GxtbKfockDenseFock {
             live_cache_fields,
             rotational_shell_scales.view(),
             structure.periodic,
-            &blocks,
+            blocks,
         )?;
         let cluster1_elapsed = cluster1_started.elapsed();
         let cluster2_started = crate::time::Instant::now();
@@ -1231,7 +1227,7 @@ impl GxtbKfockDenseFock {
             parameter_table,
             live_cache_fields,
             rotational_shell_scales.view(),
-            &blocks,
+            blocks,
         )?;
         let cluster2_elapsed = cluster2_started.elapsed();
         // Captured live-cache topology: cluster 1 is retained, line 3211

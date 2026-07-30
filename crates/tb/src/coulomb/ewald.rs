@@ -716,7 +716,7 @@ impl EwaldSummation {
 
     /// Calculate unit cell volume from lattice vectors
     fn calculate_volume(lattice: &Array2<Real>) -> Result<Real> {
-        if lattice.shape() != &[3, 3] {
+        if lattice.shape() != [3, 3] {
             return Err(Error::InvalidInput(format!(
                 "Lattice must be 3x3, got {:?}",
                 lattice.shape()

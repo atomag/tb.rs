@@ -1136,9 +1136,9 @@ pub fn gxtb_kfock_worker_slots_from_matrices<'a>(
                 )?;
                 let current = gxtb_kfock_worker_current_cache_from_matrices(
                     GxtbKfockOutlinedWorkerCurrentSourceMatrixInput {
-                        current_density_source: current_density_source.clone(),
-                        current_exchange_source: current_exchange_source.clone(),
-                        current_density_overlap_source: current_density_overlap_source.clone(),
+                        current_density_source,
+                        current_exchange_source,
+                        current_density_overlap_source,
                         row_offset_index,
                         outer_source_index,
                         source_count,
@@ -1172,9 +1172,9 @@ pub fn gxtb_kfock_worker_slots_from_matrices<'a>(
                 )?;
                 let current = gxtb_kfock_worker_current_cache_from_matrices(
                     GxtbKfockOutlinedWorkerCurrentSourceMatrixInput {
-                        current_density_source: current_density_source.clone(),
-                        current_exchange_source: current_exchange_source.clone(),
-                        current_density_overlap_source: current_density_overlap_source.clone(),
+                        current_density_source,
+                        current_exchange_source,
+                        current_density_overlap_source,
                         row_offset_index,
                         outer_source_index,
                         source_count,

@@ -437,7 +437,7 @@ impl DispersionCache {
             let dense_kernel_valid = self
                 .disp_kernel
                 .as_ref()
-                .map(|a| a.shape() == &[nat, nat])
+                .map(|a| a.shape() == [nat, nat])
                 .unwrap_or(false);
             if !dense_kernel_valid {
                 self.disp_kernel = Some(Array2::zeros((nat, nat)));
@@ -446,7 +446,7 @@ impl DispersionCache {
             if self
                 .disp_contract
                 .as_ref()
-                .map(|a| a.shape() != &[mref, nat])
+                .map(|a| a.shape() != [mref, nat])
                 .unwrap_or(true)
             {
                 self.disp_contract = Some(Array2::zeros((mref, nat)));
@@ -460,7 +460,7 @@ impl DispersionCache {
             let dense_shape_changed = self
                 .dispmat
                 .as_ref()
-                .map(|a| a.shape() != &[mref, nat, mref, nat])
+                .map(|a| a.shape() != [mref, nat, mref, nat])
                 .unwrap_or(true);
             if dense_shape_changed {
                 self.dispmat = Some(Array4::zeros((mref, nat, mref, nat)));
@@ -475,7 +475,7 @@ impl DispersionCache {
         if self
             .vvec
             .as_ref()
-            .map(|a| a.shape() != &[mref, nat, ncoup])
+            .map(|a| a.shape() != [mref, nat, ncoup])
             .unwrap_or(true)
         {
             self.vvec = Some(Array3::zeros((mref, nat, ncoup)));
@@ -484,7 +484,7 @@ impl DispersionCache {
         if self
             .gwvec
             .as_ref()
-            .map(|a| a.shape() != &[mref, nat, ncoup])
+            .map(|a| a.shape() != [mref, nat, ncoup])
             .unwrap_or(true)
         {
             self.gwvec = Some(Array3::zeros((mref, nat, ncoup)));
@@ -493,7 +493,7 @@ impl DispersionCache {
         if self
             .dgwdq
             .as_ref()
-            .map(|a| a.shape() != &[mref, nat, ncoup])
+            .map(|a| a.shape() != [mref, nat, ncoup])
             .unwrap_or(true)
         {
             self.dgwdq = Some(Array3::zeros((mref, nat, ncoup)));
@@ -502,7 +502,7 @@ impl DispersionCache {
         if self
             .cached_gwdcn
             .as_ref()
-            .map(|a| a.shape() != &[mref, nat, ncoup])
+            .map(|a| a.shape() != [mref, nat, ncoup])
             .unwrap_or(true)
         {
             self.cached_gwdcn = Some(Array3::zeros((mref, nat, ncoup)));
@@ -510,7 +510,7 @@ impl DispersionCache {
         if self
             .cached_c6
             .as_ref()
-            .map(|a| a.shape() != &[nat, nat])
+            .map(|a| a.shape() != [nat, nat])
             .unwrap_or(true)
         {
             self.cached_c6 = Some(Array2::zeros((nat, nat)));
@@ -518,7 +518,7 @@ impl DispersionCache {
         if self
             .cached_dc6dcn
             .as_ref()
-            .map(|a| a.shape() != &[nat, nat])
+            .map(|a| a.shape() != [nat, nat])
             .unwrap_or(true)
         {
             self.cached_dc6dcn = Some(Array2::zeros((nat, nat)));
@@ -526,7 +526,7 @@ impl DispersionCache {
         if self
             .cached_dc6dq
             .as_ref()
-            .map(|a| a.shape() != &[nat, nat])
+            .map(|a| a.shape() != [nat, nat])
             .unwrap_or(true)
         {
             self.cached_dc6dq = Some(Array2::zeros((nat, nat)));
@@ -2452,7 +2452,7 @@ impl D4Dispersion {
             );
             debug_print_d4_gradient_if_requested(
                 "pair_cross",
-                &gradient,
+                gradient,
                 cross_sigma.as_ref().unwrap(),
                 cross_dedcn.as_ref(),
             );
@@ -3985,7 +3985,7 @@ impl D4Dispersion {
                 &gwvec0.to_owned(),
                 &dgwdq0.to_owned(),
                 &vvec_eff,
-                &potential,
+                potential,
             );
         }
 

@@ -26,6 +26,9 @@ pub mod gxtb_shell_tb;
 pub mod gxtb_spin;
 pub(crate) mod gxtb_spin_data;
 pub mod gxtb_xtb_param_data;
+// This module is concurrently maintained as a source-parity translation; keep
+// its remaining mechanical cleanup isolated from workspace lint maintenance.
+#[allow(clippy::assign_op_pattern, clippy::unnecessary_cast)]
 pub mod h0;
 pub mod ipea1;
 pub mod optimization;

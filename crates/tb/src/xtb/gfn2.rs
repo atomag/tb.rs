@@ -1214,12 +1214,13 @@ impl Gfn2Parameters {
     }
 
     pub fn with_d3() -> Self {
-        let mut params = Self::default();
-        params.s6 = 1.0;
-        params.s8 = 2.4;
-        params.a1 = 0.63;
-        params.a2 = 5.0;
-        params
+        Self {
+            s6: 1.0,
+            s8: 2.4,
+            a1: 0.63,
+            a2: 5.0,
+            ..Self::default()
+        }
     }
 }
 
@@ -1227,7 +1228,7 @@ impl HamiltonianSpec for Gfn2Parameters {
     fn get_selfenergy(&self, element: Element, shell: usize) -> f64 {
         let atomic_number = element.atomic_number() as usize;
         if atomic_number < self.selfenergy.len() && shell < self.selfenergy[atomic_number].len() {
-            self.selfenergy[atomic_number][shell] as f64
+            self.selfenergy[atomic_number][shell]
         } else {
             0.0
         }
@@ -1236,7 +1237,7 @@ impl HamiltonianSpec for Gfn2Parameters {
     fn get_cnshift(&self, cn: f64, element: Element, shell: usize) -> f64 {
         let atomic_number = element.atomic_number() as usize;
         if atomic_number < self.kcn.len() && shell < self.kcn[atomic_number].len() {
-            self.kcn[atomic_number][shell] as f64 * cn
+            self.kcn[atomic_number][shell] * cn
         } else {
             0.0
         }
@@ -1249,7 +1250,7 @@ impl HamiltonianSpec for Gfn2Parameters {
     fn get_q1shift(&self, q: f64, element: Element, shell: usize) -> f64 {
         let atomic_number = element.atomic_number() as usize;
         if atomic_number < self.kq1.len() && shell < self.kq1[atomic_number].len() {
-            self.kq1[atomic_number][shell] as f64 * q
+            self.kq1[atomic_number][shell] * q
         } else {
             0.0
         }
@@ -1258,7 +1259,7 @@ impl HamiltonianSpec for Gfn2Parameters {
     fn get_q2shift(&self, q: f64, element: Element, shell: usize) -> f64 {
         let atomic_number = element.atomic_number() as usize;
         if atomic_number < self.kq2.len() && shell < self.kq2[atomic_number].len() {
-            self.kq2[atomic_number][shell] as f64 * q * q
+            self.kq2[atomic_number][shell] * q * q
         } else {
             0.0
         }
@@ -1278,7 +1279,7 @@ impl HamiltonianSpec for Gfn2Parameters {
             && shell_i < self.hscale[ai][aj].len()
             && shell_j < self.hscale[ai][aj][shell_i].len()
         {
-            self.hscale[ai][aj][shell_i][shell_j] as f64
+            self.hscale[ai][aj][shell_i][shell_j]
         } else {
             0.0
         }
@@ -1287,7 +1288,7 @@ impl HamiltonianSpec for Gfn2Parameters {
     fn get_shpoly(&self, element: Element, shell: usize) -> f64 {
         let atomic_number = element.atomic_number() as usize;
         if atomic_number < self.shpoly.len() && shell < self.shpoly[atomic_number].len() {
-            self.shpoly[atomic_number][shell] as f64
+            self.shpoly[atomic_number][shell]
         } else {
             0.0
         }
@@ -1296,7 +1297,7 @@ impl HamiltonianSpec for Gfn2Parameters {
     fn get_reference_occ(&self, element: Element, shell: usize) -> f64 {
         let atomic_number = element.atomic_number() as usize;
         if atomic_number < self.refocc.len() && shell < self.refocc[atomic_number].len() {
-            self.refocc[atomic_number][shell] as f64
+            self.refocc[atomic_number][shell]
         } else {
             0.0
         }
@@ -1308,21 +1309,21 @@ impl HamiltonianSpec for Gfn2Parameters {
         match bond_type {
             BondType::Sigma => {
                 if ai < self.ksig.len() && aj < self.ksig[ai].len() {
-                    self.ksig[ai][aj] as f64
+                    self.ksig[ai][aj]
                 } else {
                     1.0
                 }
             }
             BondType::Pi => {
                 if ai < self.kpi.len() && aj < self.kpi[ai].len() {
-                    self.kpi[ai][aj] as f64
+                    self.kpi[ai][aj]
                 } else {
                     1.0
                 }
             }
             BondType::Delta => {
                 if ai < self.kdel.len() && aj < self.kdel[ai].len() {
-                    self.kdel[ai][aj] as f64
+                    self.kdel[ai][aj]
                 } else {
                     1.0
                 }

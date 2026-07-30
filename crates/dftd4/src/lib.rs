@@ -11,7 +11,10 @@ pub mod charges;
 pub mod damping;
 pub mod data;
 pub mod dispersion;
+// These kernels retain the released D4 argument lists for source-level parity.
+#[allow(clippy::too_many_arguments)]
 pub mod model;
+#[allow(clippy::too_many_arguments)]
 pub mod ncoord;
 pub mod param;
 pub mod reference_data;

@@ -319,11 +319,8 @@ impl D4Model {
         let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
         let nid = unique_vec.len();
 
-        if gwdcn.is_some() && gwdq.is_some() {
+        if let (Some(gwdcn), Some(gwdq)) = (gwdcn, gwdq) {
             // Full calculation with derivatives
-            let gwdcn = gwdcn.unwrap();
-            let gwdq = gwdq.unwrap();
-
             gwvec.fill(0.0);
             gwdcn.fill(0.0);
             gwdq.fill(0.0);
@@ -474,12 +471,7 @@ impl D4Model {
         let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
         let nid = unique_vec.len();
 
-        if gwdcn.is_some() && gwdq.is_some() && dc6dcn.is_some() && dc6dq.is_some() {
-            let gwdcn = gwdcn.unwrap();
-            let gwdq = gwdq.unwrap();
-            let dc6dcn = dc6dcn.unwrap();
-            let dc6dq = dc6dq.unwrap();
-
+        if let (Some(gwdcn), Some(gwdq), Some(dc6dcn), Some(dc6dq)) = (gwdcn, gwdq, dc6dcn, dc6dq) {
             c6.fill(0.0);
             dc6dcn.fill(0.0);
             dc6dq.fill(0.0);
@@ -753,10 +745,7 @@ impl DispersionModel for D4Model {
         let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
         let nid = unique_vec.len();
 
-        if gwdcn.is_some() && gwdq.is_some() {
-            let gwdcn = gwdcn.unwrap();
-            let gwdq = gwdq.unwrap();
-
+        if let (Some(gwdcn), Some(gwdq)) = (gwdcn, gwdq) {
             gwvec.fill(0.0);
             gwdcn.fill(0.0);
             gwdq.fill(0.0);
@@ -890,12 +879,7 @@ impl DispersionModel for D4Model {
         let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
         let nid = unique_vec.len();
 
-        if gwdcn.is_some() && gwdq.is_some() && dc6dcn.is_some() && dc6dq.is_some() {
-            let gwdcn = gwdcn.unwrap();
-            let gwdq = gwdq.unwrap();
-            let dc6dcn = dc6dcn.unwrap();
-            let dc6dq = dc6dq.unwrap();
-
+        if let (Some(gwdcn), Some(gwdq), Some(dc6dcn), Some(dc6dq)) = (gwdcn, gwdq, dc6dcn, dc6dq) {
             c6.fill(0.0);
             dc6dcn.fill(0.0);
             dc6dq.fill(0.0);
@@ -1158,9 +1142,7 @@ pub mod reference {
         let nref = get_nref(atomic_num)
             .min(q.len())
             .min(d4srev_data::REFN[element_idx]);
-        for ir in 0..nref {
-            q[ir] = d4srev_data::GXTBQ[element_idx][ir];
-        }
+        q[..nref].copy_from_slice(&d4srev_data::GXTBQ[element_idx][..nref]);
     }
 
     /// Set reference polarizabilities for EEQ model (Fortran: set_refalpha_eeq_num)

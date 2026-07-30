@@ -7,13 +7,18 @@
 //! It uses typed in-memory wavefunction data and does not route
 //! through the legacy `wfn.xtb` file format.
 
+// The translated sTDA kernels retain source-defined work arrays and active
+// spaces at their call boundaries so the reference equations stay auditable.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 mod basis;
 mod geometry;
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 mod ground;
 mod gxtb;
 #[cfg(test)]
 mod gxtb_kernel;
 mod parameters;
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 mod tda;
 
 pub use parameters::StdaParameterSet;
@@ -763,7 +768,7 @@ mod tests {
         let params = parameters::load(parameters::ParameterKind::Xtb).unwrap();
         let q = vec![0.0; structure.natoms];
         let cn = vec![0.0; structure.natoms];
-        let basis = basis::StdaBasis::new(&structure, &params, &q, &cn).unwrap();
+        let basis = basis::StdaBasis::new(&structure, params, &q, &cn).unwrap();
 
         assert_eq!(basis.nao(), 18);
         assert_eq!(basis.ao_atom().len(), basis.nao());

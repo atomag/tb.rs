@@ -1986,12 +1986,14 @@ fn run_scf(
         .downcast_ref::<crate::xtb::calculator::XtbCalculator>()
         .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
 
-    let mut scf_settings = ScfSettings::default();
-    scf_settings.convergence = crate::scf::convergence::ConvergenceCriteria {
-        max_iter: accuracy.max_iterations,
-        energy: accuracy.energy_threshold,
-        density: accuracy.density_threshold,
-        diis_error: 1e-3,
+    let mut scf_settings = ScfSettings {
+        convergence: crate::scf::convergence::ConvergenceCriteria {
+            max_iter: accuracy.max_iterations,
+            energy: accuracy.energy_threshold,
+            density: accuracy.density_threshold,
+            diis_error: 1e-3,
+        },
+        ..ScfSettings::default()
     };
     scf_settings.mixer = accuracy
         .mixer
@@ -4334,7 +4336,7 @@ pub(crate) fn build_h0_derivative_inputs<'a>(
             .unwrap_or_default();
         let density_alpha = &wfn.density[0];
         let density_beta = &wfn.density[1];
-        let xmat_alpha = wfn.xmat.get(0).filter(|xmat| xmat.dim() == (dim, dim));
+        let xmat_alpha = wfn.xmat.first().filter(|xmat| xmat.dim() == (dim, dim));
         let xmat_beta = wfn.xmat.get(1).filter(|xmat| xmat.dim() == (dim, dim));
 
         if density_alpha.dim() == (dim, dim) && density_beta.dim() == (dim, dim) {
@@ -12362,11 +12364,13 @@ mod tests {
 
     #[test]
     fn scf_accuracy_for_temperature_loosens_only_bootstrap_stages() {
-        let mut accuracy = AccuracySettings::default();
-        accuracy.temperature_anneal = Some(ScfTemperatureAnneal::auto());
-        accuracy.energy_threshold = 1.0e-8;
-        accuracy.density_threshold = 1.0e-7;
-        accuracy.compute_gradient = true;
+        let accuracy = AccuracySettings {
+            temperature_anneal: Some(ScfTemperatureAnneal::auto()),
+            energy_threshold: 1.0e-8,
+            density_threshold: 1.0e-7,
+            compute_gradient: true,
+            ..AccuracySettings::default()
+        };
 
         let bootstrap = scf_accuracy_for_temperature(&accuracy, 0.004, 17, false, true, true);
         assert!(bootstrap.temperature_anneal.is_none());
@@ -12833,11 +12837,13 @@ mod tests {
         .unwrap();
         let calc = XtbCalculator::gxtb(&structure).unwrap();
         let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        let mut accuracy = AccuracySettings::default();
-        accuracy.compute_gradient = true;
-        accuracy.energy_threshold = 1.0e-8;
-        accuracy.density_threshold = 1.0e-7;
-        accuracy.max_iterations = 300;
+        let accuracy = AccuracySettings {
+            compute_gradient: true,
+            energy_threshold: 1.0e-8,
+            density_threshold: 1.0e-7,
+            max_iterations: 300,
+            ..AccuracySettings::default()
+        };
 
         let result = xtb_singlepoint(&structure, &calc, &mut wfn, accuracy).unwrap();
         assert!(
@@ -12942,8 +12948,10 @@ mod tests {
             .unwrap()
             .with_spin_polarization(&structure);
         let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        let mut accuracy = AccuracySettings::default();
-        accuracy.max_iterations = 3;
+        let accuracy = AccuracySettings {
+            max_iterations: 3,
+            ..AccuracySettings::default()
+        };
 
         let result = xtb_singlepoint(&structure, &calc, &mut wfn, accuracy).unwrap();
 
@@ -12962,8 +12970,10 @@ mod tests {
             .unwrap()
             .with_spin_polarization(&structure);
         let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        let mut accuracy = AccuracySettings::default();
-        accuracy.max_iterations = 500;
+        let accuracy = AccuracySettings {
+            max_iterations: 500,
+            ..AccuracySettings::default()
+        };
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, false, accuracy.integral_cutoff).unwrap();
         calc.dispersion

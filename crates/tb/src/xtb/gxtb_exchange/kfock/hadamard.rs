@@ -2018,8 +2018,8 @@ pub fn gxtb_kfock_fold3_density_overlap_factor(
     scatter_target_indices: &[usize],
 ) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
     let stage = gxtb_kfock_pre_stage_density_overlap_factor(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
         density_overlap_scratch,
         one_based_density_column,
         source_factor_data,
@@ -2096,8 +2096,8 @@ pub fn gxtb_kfock_fold3_density_overlap_s(
     scatter_target_indices: &[usize],
 ) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
     let stage = gxtb_kfock_pre_stage_density_overlap_s(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
         density_overlap_scratch,
         one_based_density_column,
         zero_dgemm_workspace_scratch,
@@ -2174,8 +2174,8 @@ pub fn gxtb_kfock_fold3_density_overlap_s_complete<'scales, 'sources>(
     scatter_target_indices: &[usize],
 ) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
     let stage = gxtb_kfock_pre_stage_density_overlap_s(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
         density_overlap_scratch,
         one_based_density_column,
         zero_dgemm_workspace_scratch,
@@ -2256,8 +2256,8 @@ pub fn gxtb_kfock_fold3_density_overlap_s_callsite(
     scatter_target_indices: &[usize],
 ) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
     let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
     )?;
     let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources)?;
 
@@ -2320,8 +2320,8 @@ pub fn gxtb_kfock_fold3_post_density_overlap_s_complete<'scales, 'sources>(
     post_cluster3_worker_scale: Real,
 ) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
     let stage = gxtb_kfock_pre_stage_density_overlap_s(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
         density_overlap_scratch,
         one_based_density_column,
         zero_dgemm_workspace_scratch,
@@ -2405,8 +2405,8 @@ pub fn gxtb_kfock_fold3_post_density_overlap_s_callsite(
     post_cluster3_worker_scale: Real,
 ) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
     let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
     )?;
     let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources)?;
 
@@ -2474,8 +2474,8 @@ pub fn gxtb_kfock_fold3_post_density_overlap_s_complete_x64<'scales, 'sources>(
     post_cluster3_worker_scale: Real,
 ) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
     let stage = gxtb_kfock_pre_stage_density_overlap_s(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
         density_overlap_scratch,
         one_based_density_column,
         zero_dgemm_workspace_scratch,
@@ -2559,8 +2559,8 @@ pub fn gxtb_kfock_fold3_post_density_overlap_s_callsite_x64(
     post_cluster3_worker_scale: Real,
 ) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
     let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
     )?;
     let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources)?;
 
@@ -2628,8 +2628,8 @@ pub fn gxtb_kfock_dense_handoff_density_overlap_s_callsite_x64_sym(
     final_worker_scale: Real,
 ) -> Result<GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput> {
     let stage = gxtb_kfock_pre_stage_density_overlap_s(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
         density_overlap_scratch,
         one_based_density_column,
         zero_dgemm_workspace_scratch,
@@ -2637,8 +2637,8 @@ pub fn gxtb_kfock_dense_handoff_density_overlap_s_callsite_x64_sym(
         tensor,
     )?;
     let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
     )?;
     let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources)?;
     let current_density_source = density_spin_slice.to_owned();
@@ -2733,8 +2733,8 @@ pub fn gxtb_kfock_fold3_post_density_overlap_s(
     post_cluster3_worker_scale: Real,
 ) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
     let stage = gxtb_kfock_pre_stage_density_overlap_s(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
         density_overlap_scratch,
         one_based_density_column,
         zero_dgemm_workspace_scratch,
@@ -2815,8 +2815,8 @@ pub fn gxtb_kfock_fold3_post_density_overlap_s_x64(
     post_cluster3_worker_scale: Real,
 ) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
     let stage = gxtb_kfock_pre_stage_density_overlap_s(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
         density_overlap_scratch,
         one_based_density_column,
         zero_dgemm_workspace_scratch,
@@ -2902,8 +2902,8 @@ pub fn gxtb_kfock_fold3_post_density_overlap_factor(
     post_cluster3_worker_scale: Real,
 ) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
     let stage = gxtb_kfock_pre_stage_density_overlap_factor(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
         density_overlap_scratch,
         one_based_density_column,
         source_factor_data,
@@ -2990,8 +2990,8 @@ pub fn gxtb_kfock_fold3_post_density_overlap_factor_x64(
     post_cluster3_worker_scale: Real,
 ) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
     let stage = gxtb_kfock_pre_stage_density_overlap_factor(
-        density_spin_slice.clone(),
-        overlap.clone(),
+        density_spin_slice,
+        overlap,
         density_overlap_scratch,
         one_based_density_column,
         source_factor_data,
@@ -4566,7 +4566,7 @@ pub fn gxtb_kfock_observed_onsite_target_update(
 ) -> Result<()> {
     gxtb_get_kfock_apply_onsite_fx_observed_sp_target_update(
         target,
-        source.clone(),
+        source,
         onsite_fx_secondary,
         basis,
         atom,
@@ -4639,8 +4639,8 @@ pub fn gxtb_kfock_observed_bo_onsite_from_sources(
     if source_family == GxtbKfockHadamardClusterKind::Cluster1 {
         gxtb_kfock_cluster1_bo_from_density_overlap(
             target,
-            density_spin_slice.clone(),
-            overlap.clone(),
+            density_spin_slice,
+            overlap,
             structure,
             basis,
         )?;
