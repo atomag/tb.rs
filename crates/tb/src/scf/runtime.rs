@@ -702,6 +702,18 @@ pub(crate) struct ScfTimingSummary {
     pub(crate) dipole_diagnostics_time: Duration,
     pub(crate) trah_sigma_time: Duration,
     pub(crate) trah_sigma_fock_time: Duration,
+    /// Dense AO contribution (g-xTB MFX/OFX/KFOCK) evaluated inside the energy
+    /// stage. This is the exchange build that also seeds the next Fock cache.
+    pub(crate) dense_fock_energy_time: Duration,
+    /// Dense AO contribution applied during Fock assembly. In the released
+    /// g-xTB topology this normally replays the cache seeded by the energy
+    /// stage, so it measures the cache application plus the shell lowering.
+    pub(crate) dense_fock_add_time: Duration,
+    /// AO Fock channel assembly from `H0`, overlap and the SCC potential,
+    /// excluding both the SCC potential build and the dense contribution.
+    pub(crate) fock_h0_assembly_time: Duration,
+    pub(crate) dense_fock_energy_calls: usize,
+    pub(crate) dense_fock_add_calls: usize,
     pub(crate) fock_calls: usize,
     pub(crate) solver_calls: usize,
     pub(crate) trah_sigma_calls: usize,
@@ -877,6 +889,48 @@ impl ScfTimingSummary {
             1_000.0 * self.trah_sigma_fock_time.as_secs_f64(),
             trah_sigma_fock_avg_ms,
             Self::pct(self.trah_sigma_fock_time, self.scf_loop_time)
+        );
+
+        let dense_energy_avg_ms = if self.dense_fock_energy_calls > 0 {
+            1_000.0 * self.dense_fock_energy_time.as_secs_f64()
+                / self.dense_fock_energy_calls as f64
+        } else {
+            0.0
+        };
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=energy.dense_fock total_ms={:.3} avg_ms={:.3} pct={:.2} calls={}",
+            1_000.0 * self.dense_fock_energy_time.as_secs_f64(),
+            dense_energy_avg_ms,
+            Self::pct(self.dense_fock_energy_time, self.scf_loop_time),
+            self.dense_fock_energy_calls
+        );
+        let energy_other = self
+            .energy_time
+            .checked_sub(self.dense_fock_energy_time)
+            .unwrap_or_default();
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=energy.other total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            1_000.0 * energy_other.as_secs_f64(),
+            1_000.0 * energy_other.as_secs_f64() / per_iter,
+            Self::pct(energy_other, self.scf_loop_time)
+        );
+        let dense_add_avg_ms = if self.dense_fock_add_calls > 0 {
+            1_000.0 * self.dense_fock_add_time.as_secs_f64() / self.dense_fock_add_calls as f64
+        } else {
+            0.0
+        };
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=fock.dense_fock_add total_ms={:.3} avg_ms={:.3} pct={:.2} calls={}",
+            1_000.0 * self.dense_fock_add_time.as_secs_f64(),
+            dense_add_avg_ms,
+            Self::pct(self.dense_fock_add_time, self.scf_loop_time),
+            self.dense_fock_add_calls
+        );
+        eprintln!(
+            "DBG_SCF_TIMING_BUCKET name=fock.h0_assembly total_ms={:.3} avg_ms={:.3} pct={:.2}",
+            1_000.0 * self.fock_h0_assembly_time.as_secs_f64(),
+            1_000.0 * self.fock_h0_assembly_time.as_secs_f64() / per_iter,
+            Self::pct(self.fock_h0_assembly_time, self.scf_loop_time)
         );
     }
 }

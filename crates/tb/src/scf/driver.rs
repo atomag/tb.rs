@@ -71,6 +71,7 @@ use mctc::io::Structure;
 use ndarray::{Array1, Array2, ArrayView1};
 #[cfg(test)]
 use std::cell::Cell;
+use std::time::Duration;
 
 #[cfg(test)]
 thread_local! {
@@ -1594,16 +1595,22 @@ fn evaluate_wavefunction_scf_energy(
     multipole: Option<&Multipole>,
     external_electric_field: Option<[f64; 3]>,
     dense_fock: Option<&mut dyn DenseFockContribution>,
+    dense_fock_elapsed: Option<&mut Duration>,
 ) -> Result<f64> {
     let e_dense_fock = if let Some(contribution) = dense_fock {
-        contribution.energy(DenseFockInput {
+        let started = dense_fock_elapsed.as_ref().map(|_| Instant::now());
+        let value = contribution.energy(DenseFockInput {
             structure,
             basis,
             overlap,
             density: &wfn.density,
             nspin: wfn.nspin,
             charge_shell_charges: wfn.qsh.first().map(|charges| charges.view()),
-        })?
+        })?;
+        if let (Some(slot), Some(started)) = (dense_fock_elapsed, started) {
+            *slot += started.elapsed();
+        }
+        value
     } else {
         0.0
     };
@@ -1752,6 +1759,8 @@ fn timed_evaluate_wavefunction_scf_energy(
     timing: Option<&mut ScfTimingSummary>,
 ) -> Result<f64> {
     let started = timing.as_ref().map(|_| Instant::now());
+    let mut dense_fock_elapsed = Duration::default();
+    let dense_fock_slot = timing.as_ref().map(|_| &mut dense_fock_elapsed);
     let energy = evaluate_wavefunction_scf_energy(
         iteration,
         wfn,
@@ -1781,9 +1790,14 @@ fn timed_evaluate_wavefunction_scf_energy(
         multipole,
         external_electric_field,
         dense_fock,
+        dense_fock_slot,
     )?;
     if let (Some(stats), Some(started)) = (timing, started) {
         stats.energy_time += started.elapsed();
+        stats.dense_fock_energy_time += dense_fock_elapsed;
+        if dense_fock_elapsed > Duration::default() {
+            stats.dense_fock_energy_calls += 1;
+        }
     }
     Ok(energy)
 }
@@ -2812,6 +2826,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         let potential_elapsed = potential_started.map(|started| started.elapsed());
         debug_print_potential_if_requested(iter + 1, &scratch.scc_potential);
 
+        let h0_assembly_started = timing.as_ref().map(|_| Instant::now());
         if let Some(orthogonal_fock_cache) = orthogonal_fock_cache.as_mut() {
             if wfn.nspin == 2 {
                 if wfn.coeff.len() < 2 {
@@ -2849,6 +2864,10 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 sparse_kernel_cache,
             )?;
         }
+        if let (Some(stats), Some(started)) = (timing.as_mut(), h0_assembly_started) {
+            stats.fock_h0_assembly_time += started.elapsed();
+        }
+        let dense_add_started = timing.as_ref().map(|_| Instant::now());
         if let Some(contribution) = dense_fock.as_mut() {
             let nspin = wfn.nspin;
             let Wavefunction {
@@ -2868,6 +2887,10 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 charge_shell_charges,
                 &mut coeff[..nspin],
             )?;
+            if let (Some(stats), Some(started)) = (timing.as_mut(), dense_add_started) {
+                stats.dense_fock_add_time += started.elapsed();
+                stats.dense_fock_add_calls += 1;
+            }
         }
         // Rust Fock builders may leave the redundant triangle in scratch
         // storage. The released g-xTB mixer consumes a complete symmetric AO
@@ -3110,6 +3133,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                             effective_multipole,
                             external_electric_field,
                             dense_fock_reborrow(&mut dense_fock),
+                            None,
                         )?
                     } else {
                         energy_prev
