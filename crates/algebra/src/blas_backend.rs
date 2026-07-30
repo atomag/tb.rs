@@ -1,3 +1,5 @@
+pub(crate) mod gemm_parallel;
+
 use crate::{Error, Real, Result};
 use ndarray::linalg::general_mat_mul;
 use ndarray::{Array2, ArrayView2, ArrayViewMut2};
@@ -35,8 +37,13 @@ pub(crate) fn dgemm(
         return Ok(());
     }
 
-    // Use the same pure-Rust blocked GEMM kernel on native and WASM.
-    general_mat_mul(alpha, &a, &b, beta, &mut c);
+    // Use the same pure-Rust blocked GEMM kernel on native and WASM, either on
+    // this thread or spread over disjoint blocks of C. Output tiling keeps the
+    // result bit-for-bit identical; see `gemm_parallel`.
+    match gemm_parallel::plan(m, n, k) {
+        Some(plan) => gemm_parallel::execute(&plan, alpha, a, b, beta, c),
+        None => general_mat_mul(alpha, &a, &b, beta, &mut c),
+    }
     Ok(())
 }
 

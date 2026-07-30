@@ -1,7 +1,11 @@
+pub(crate) mod cohort;
+
 use std::cell::Cell;
 use std::ops::Range;
+use std::sync::OnceLock;
 
 const GLOBAL_THREAD_ENV: &str = "TB_THREADS";
+const GEMM_THREAD_ENV: &str = "TB_GEMM_THREADS";
 
 thread_local! {
     static IN_PARALLEL_WORKER: Cell<bool> = const { Cell::new(false) };
@@ -74,6 +78,36 @@ pub(crate) fn thread_count_for_request(
         .max(1)
 }
 
+/// Worker count for a parallel GEMM.
+///
+/// Unlike [`thread_count_from_env`], which keeps its kernels opt-in, GEMM is
+/// parallel by default: it is the single largest bucket of self time in a
+/// gradient run, and leaving it serial wastes the whole machine. `TB_THREADS=1`
+/// or `TB_GEMM_THREADS=1` forces it back to serial for parity debugging.
+///
+/// The environment is read once. This is on the hot path of every matrix
+/// multiply in the program (~880k calls for a 288-atom g-xTB gradient), so it
+/// must not perform an environment lookup per call.
+pub(crate) fn gemm_thread_count(
+    work_items: usize,
+    total_work: usize,
+    min_work_per_thread: usize,
+) -> usize {
+    if total_work < min_work_per_thread || work_items < 2 {
+        return 1;
+    }
+    static REQUEST: OnceLock<ThreadRequest> = OnceLock::new();
+    let requested =
+        *REQUEST.get_or_init(|| requested_threads(GEMM_THREAD_ENV).unwrap_or(ThreadRequest::Auto));
+    thread_count_for_request(
+        work_items,
+        total_work,
+        min_work_per_thread,
+        Some(requested),
+        cohort::capacity(),
+    )
+}
+
 pub(crate) fn requested_threads(kernel_env: &str) -> Option<ThreadRequest> {
     match requested_threads_from_var(kernel_env) {
         ThreadVar::Present(request) => Some(request),
@@ -143,40 +177,40 @@ pub(crate) fn balanced_ranges(item_work: &[usize], thread_count: usize) -> Vec<R
     ranges
 }
 
+/// Run `work(worker)` for every `worker` in `0..worker_count`, in parallel.
+///
+/// Backed by the persistent cohort, so a region costs one wakeup per
+/// participating worker rather than a fresh OS thread team. Semantics are
+/// unchanged: every index runs exactly once, all of them have completed when
+/// this returns, and a nested call runs serially.
 pub(crate) fn parallel_for<F>(worker_count: usize, work: F)
 where
     F: Fn(usize) + Sync,
 {
-    if worker_count == 0 {
-        return;
-    }
-    if in_parallel_worker() {
-        for worker in 0..worker_count {
-            work(worker);
-        }
-        return;
-    }
-    if worker_count == 1 {
-        work(0);
-        return;
-    }
-
-    std::thread::scope(|scope| {
-        let work = &work;
-        for worker in 0..worker_count {
-            scope.spawn(move || {
-                IN_PARALLEL_WORKER.with(|flag| {
-                    let was_in_parallel_worker = flag.replace(true);
-                    work(worker);
-                    flag.set(was_in_parallel_worker);
-                });
-            });
-        }
-    });
+    cohort::cohort().run(worker_count, &work);
 }
 
-fn in_parallel_worker() -> bool {
+pub(crate) fn in_parallel_worker() -> bool {
     IN_PARALLEL_WORKER.with(Cell::get)
+}
+
+/// Mark the current thread as a cohort worker for the rest of its life.
+fn enter_parallel_worker() {
+    IN_PARALLEL_WORKER.with(|flag| flag.set(true));
+}
+
+/// Run `body` with the current thread marked as a cohort worker, restoring the
+/// previous marking afterwards even if `body` unwinds.
+fn with_parallel_worker<R>(body: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IN_PARALLEL_WORKER.with(|flag| flag.set(self.0));
+        }
+    }
+
+    let _restore = Restore(IN_PARALLEL_WORKER.with(|flag| flag.replace(true)));
+    body()
 }
 
 #[cfg(test)]
