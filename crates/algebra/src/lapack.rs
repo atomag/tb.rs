@@ -1,7 +1,5 @@
 //! LAPACK-oriented matrix operations.
 
-#[cfg(all(target_os = "macos", feature = "accelerate-eigensolver"))]
-pub(crate) mod accelerate;
 mod daxpy;
 mod dcopy;
 mod ddot;
@@ -1027,12 +1025,6 @@ fn tridiagonal_ql_in_place(
 pub(crate) fn symmetric_eigenpairs_upper(
     matrix: &Array2<Real>,
 ) -> Result<(Array1<Real>, Array2<Real>)> {
-    #[cfg(all(target_os = "macos", feature = "accelerate-eigensolver"))]
-    {
-        return accelerate::symmetric_eigenpairs_upper_accelerate(matrix);
-    }
-
-    #[allow(unreachable_code)]
     symmetric_eigenpairs_upper_pure_rust(matrix)
 }
 
@@ -1434,6 +1426,11 @@ pub(crate) fn reduce_generalized_to_standard_in_place(
     Ok(())
 }
 
+/// Scratch-reusing form of the `dsygst` reduction.
+///
+/// The `sygvd` solver now reduces with a cached congruence transform instead,
+/// so this survives as the reference that transform is checked against.
+#[allow(dead_code)]
 pub(crate) fn reduce_generalized_to_standard_in_place_with_scratch(
     hamiltonian: &mut Array2<Real>,
     overlap_cholesky_upper: &Array2<Real>,

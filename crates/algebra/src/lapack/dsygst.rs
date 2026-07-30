@@ -1062,6 +1062,7 @@ pub(crate) fn dsygst_itype1_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real
     dsygst_itype1_upper_blocked_checked(a, b, &mut scratch)
 }
 
+#[allow(dead_code)]
 pub(crate) fn dsygst_itype1_upper_in_place_with_scratch(
     a: &mut Array2<Real>,
     b: &Array2<Real>,

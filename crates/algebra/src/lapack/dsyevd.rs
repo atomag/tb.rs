@@ -250,7 +250,28 @@ pub(crate) fn dsyevd_with_scratch_vector_limit_dynamic(
     } else {
         let mut transform_cols = vector_limit.unwrap_or(n).min(n);
         let tridiag_started = debug_timing.then(Instant::now);
-        if transform_cols < n {
+        // A vector limit buys two separate things, and they are worth taking
+        // independently.
+        //
+        // The one that always pays is `dormtr`: it back-transforms only the
+        // requested prefix no matter how the tridiagonal eigenvectors were
+        // obtained.
+        //
+        // The other is recovering just those tridiagonal eigenvectors one at a
+        // time instead of solving the whole tridiagonal problem. That only pays
+        // while the requested set is a small part of the spectrum. Once it is
+        // most of the spectrum, `dstedc` produces every vector for less than
+        // the individual recoveries cost, so routing a large request through
+        // the per-vector path spends more in the tridiagonal stage than the
+        // shorter `dormtr` gives back. Half the spectrum is the natural
+        // dividing line, and at `n = 792` with 444 occupied orbitals the
+        // measured g-xTB SCF sits just past it.
+        let recovers_small_subset = |cols: usize| cols.saturating_mul(2) < n;
+        // A selector cannot choose without the eigenvalues, so that path always
+        // computes them first; it then joins the same decision below.
+        if transform_cols < n
+            && (vector_selector.is_some() || recovers_small_subset(transform_cols))
+        {
             scratch.tridiag_d.resize(n, ZERO);
             scratch.tridiag_d[..n].copy_from_slice(&w[..n]);
             scratch.tridiag_e.resize(n.saturating_sub(1), ZERO);
@@ -261,7 +282,7 @@ pub(crate) fn dsyevd_with_scratch_vector_limit_dynamic(
                 transform_cols = selector(&w[..n], transform_cols).min(n).max(transform_cols);
             }
 
-            if transform_cols < n {
+            if transform_cols < n && recovers_small_subset(transform_cols) {
                 if scratch.z.dim() != (n, transform_cols) {
                     scratch.z = Array2::<Real>::zeros((n, transform_cols));
                 }
@@ -510,20 +531,24 @@ mod tests {
         // separated from the leading 2x2 block.  Compact vector recovery must
         // preserve that split instead of inverse-iterating over the full
         // reducible tridiagonal matrix.
+        // Five columns, not four: two requested vectors must stay under half
+        // the spectrum so this still exercises the compact recovery path.
         let original = array![
-            [1.0, 0.1, 0.0, 0.0],
-            [0.1, 4.0, 1.0e-18, 0.0],
-            [0.0, 1.0e-18, 2.0, 1.0e-18],
-            [0.0, 0.0, 1.0e-18, 3.0],
+            [1.0, 0.1, 0.0, 0.0, 0.0],
+            [0.1, 4.0, 1.0e-18, 0.0, 0.0],
+            [0.0, 1.0e-18, 2.0, 1.0e-18, 0.0],
+            [0.0, 0.0, 1.0e-18, 3.0, 1.0e-18],
+            [0.0, 0.0, 0.0, 1.0e-18, 5.0],
         ];
         let mut full = original.clone();
-        let mut full_w = vec![0.0; 4];
+        let mut full_w = vec![0.0; 5];
         dsyevd('V', 'U', &mut full, &mut full_w).unwrap();
         let full_projector = full.slice(s![.., ..2]).dot(&full.slice(s![.., ..2]).t());
 
         let mut limited = original.clone();
-        let mut limited_w = vec![0.0; 4];
+        let mut limited_w = vec![0.0; 5];
         let mut scratch = DsyevdScratch::new();
+        reset_last_dsyevd_vector_stage_for_tests();
         dsyevd_with_scratch_vector_limit(
             'V',
             'U',
@@ -533,6 +558,10 @@ mod tests {
             Some(2),
         )
         .unwrap();
+        assert_eq!(
+            last_dsyevd_vector_stage_for_tests(),
+            Some(DsyevdVectorStage::SelectedVectors)
+        );
 
         let limited_vectors = limited.slice(s![.., ..2]);
         let limited_projector = limited_vectors.dot(&limited_vectors.t());
@@ -621,9 +650,12 @@ mod tests {
 
         assert_eq!(selector_calls, 1);
         assert_eq!(accepted, 4);
+        // Four of five vectors is most of the spectrum, so the tridiagonal is
+        // solved once by `dstedc`; the limit still shortens `dormtr` and the
+        // trailing column is still cleared.
         assert_eq!(
             last_dsyevd_vector_stage_for_tests(),
-            Some(DsyevdVectorStage::SelectedVectors)
+            Some(DsyevdVectorStage::FullDstedc)
         );
         for i in 0..5 {
             assert!((limited_w[i] - full_w[i]).abs() < 1.0e-11);
@@ -634,6 +666,59 @@ mod tests {
         assert!(max_abs(&(limited_projector - full_projector)) < 1.0e-8);
         for row in 0..5 {
             assert!(limited[[row, 4]].abs() < 1.0e-14);
+        }
+    }
+
+    /// A request covering most of the spectrum solves the tridiagonal once and
+    /// still back-transforms only the requested prefix.
+    #[test]
+    fn dsyevd_large_vector_limit_uses_dstedc_and_still_limits_columns() {
+        let n = 12;
+        let original = Array2::<Real>::from_shape_fn((n, n), |(i, j)| {
+            if i == j {
+                2.0 + 0.37 * i as Real
+            } else {
+                0.21 / (1.0 + i.abs_diff(j) as Real)
+            }
+        });
+        let mut full = original.clone();
+        let mut full_w = vec![0.0; n];
+        dsyevd('V', 'U', &mut full, &mut full_w).unwrap();
+
+        let limit = 8;
+        let mut limited = original;
+        let mut limited_w = vec![0.0; n];
+        let mut scratch = DsyevdScratch::new();
+        reset_last_dsyevd_vector_stage_for_tests();
+        dsyevd_with_scratch_vector_limit(
+            'V',
+            'U',
+            &mut limited,
+            &mut limited_w,
+            &mut scratch,
+            Some(limit),
+        )
+        .unwrap();
+
+        assert_eq!(
+            last_dsyevd_vector_stage_for_tests(),
+            Some(DsyevdVectorStage::FullDstedc)
+        );
+        for i in 0..n {
+            assert!((limited_w[i] - full_w[i]).abs() < 1.0e-12);
+        }
+        let limited_prefix = limited.slice(s![.., ..limit]);
+        let full_prefix = full.slice(s![.., ..limit]);
+        let projector_error = (limited_prefix.dot(&limited_prefix.t())
+            - full_prefix.dot(&full_prefix.t()))
+        .iter()
+        .map(|v| v.abs())
+        .fold(0.0_f64, Real::max);
+        assert!(projector_error < 1.0e-12, "projector {projector_error:e}");
+        for row in 0..n {
+            for col in limit..n {
+                assert!(limited[[row, col]].abs() < 1.0e-14);
+            }
         }
     }
 
