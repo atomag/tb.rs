@@ -31,7 +31,6 @@ post-processing = ["api"]
 restart-json = ["serde", "serde_json"]
 serde = ["dep:serde"]
 slow-tests = []
-accelerate-eigensolver = ["algebra/accelerate-eigensolver"]
 
 [dev-dependencies]
 serde = { version = "1.0", features = ["derive"] }
