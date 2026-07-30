@@ -903,6 +903,108 @@ impl GxtbAnisotropicElectrostatics {
         self.dipole_response_scale_energy_adjoint(structure, charges, dipoles, quadrupoles)
     }
 
+    /// Evaluate the finite explicit derivative of all five AES rank owners,
+    /// together with their dipole-response-scale adjoints, in one traversal.
+    ///
+    /// The gradient assembly needs the five ranks as separate destinations.
+    /// Selecting one rank with a unit term weight and re-running the whole
+    /// `O(N^2)` pair traversal five times recomputes the identical geometry,
+    /// error-function damping and moment contractions every pass; the rank
+    /// weights only gate the final multiply.  This entry point keeps the exact
+    /// per-rank kernels and accumulation order of the weight-selected route
+    /// and evaluates the shared work once.
+    ///
+    /// Finite structures only: the periodic route runs an Ewald traversal with
+    /// its own ownership split and is not restructured here.
+    pub fn finite_rank_gradient_sigma_and_scale_adjoints(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+    ) -> Result<GxtbAesRankDerivatives> {
+        validate_finite_structure(structure)?;
+        if structure.periodic != PeriodicBoundary::None {
+            return Err(Error::InvalidInput(
+                "g-xTB AES fused rank derivative traversal is finite-only".to_string(),
+            ));
+        }
+        let nat = self.validated_natoms(structure, charges, dipoles, quadrupoles)?;
+        let mut ranks = GxtbAesRankDerivatives::zeros(nat);
+        if nat == 0 {
+            return Ok(ranks);
+        }
+
+        for iat in 0..nat {
+            let qi = charges[iat];
+            let mui = dipole_at(dipoles, iat);
+            let theta_i = quadrupole_at(quadrupoles, iat);
+            let si = self.dipole_response_scale[iat];
+            for jat in (iat + 1)..nat {
+                let pair = self.pair_geometry_with_translation(structure, iat, jat, [0.0; 3])?;
+                let qj = charges[jat];
+                let muj = dipole_at(dipoles, jat);
+                let theta_j = quadrupole_at(quadrupoles, jat);
+                let sj = self.dipole_response_scale[jat];
+
+                let rank_energies = aes_pair_rank_dual_energies(
+                    pair,
+                    qi,
+                    qj,
+                    mui,
+                    muj,
+                    theta_i,
+                    theta_j,
+                    si,
+                    sj,
+                    self.damping,
+                );
+                for (rank, energy) in rank_energies.iter().enumerate() {
+                    let vector_gradient = energy.derivative;
+                    let gradient = &mut ranks.gradient[rank];
+                    let sigma = &mut ranks.sigma[rank];
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            sigma[[row, col]] += vector_gradient[row] * pair.vec[col];
+                        }
+                    }
+                    for axis in 0..3 {
+                        gradient[[iat, axis]] -= vector_gradient[axis];
+                        gradient[[jat, axis]] += vector_gradient[axis];
+                    }
+                }
+
+                // Response-scale adjoint of the same pair, split by rank.  Only
+                // the three dipole-carrying ranks can respond; the charge- and
+                // quadrupole-quadrupole ranks carry no scale factor at all.
+                let r = pair.distance;
+                let r3 = r * pair.r2;
+                let r5 = r3 * pair.r2;
+                let r7 = r5 * pair.r2;
+                let r_mui = dot3(pair.vec, mui);
+                let r_muj = dot3(pair.vec, muj);
+                let ti_rr = quadrupole_scalar(theta_i, pair.vec);
+                let tj_rr = quadrupole_scalar(theta_j, pair.vec);
+                let ti_r = quadrupole_vector_contract(theta_i, pair.vec);
+                let tj_r = quadrupole_vector_contract(theta_j, pair.vec);
+                let ti_muj = dot3(ti_r, muj);
+                let tj_mui = dot3(tj_r, mui);
+                let dq_i = 5.0 * ti_rr * r_muj - 2.0 * ti_muj * pair.r2;
+                let dq_j = 5.0 * r_mui * tj_rr - 2.0 * tj_mui * pair.r2;
+                let dipole_dipole_shape = pair.r2 * dot3(mui, muj) - 3.0 * r_mui * r_muj;
+
+                ranks.scale_adjoint[0][iat] += pair.damping.f3 * qj * r_mui / r3;
+                ranks.scale_adjoint[0][jat] += -pair.damping.f3 * qi * r_muj / r3;
+                ranks.scale_adjoint[1][iat] += pair.damping.f5 * sj * dipole_dipole_shape / r5;
+                ranks.scale_adjoint[1][jat] += pair.damping.f5 * si * dipole_dipole_shape / r5;
+                ranks.scale_adjoint[3][iat] += pair.damping.f7 * dq_j / r7;
+                ranks.scale_adjoint[3][jat] += -(pair.damping.f7 * dq_i / r7);
+            }
+        }
+
+        Ok(ranks)
+    }
+
     /// Accumulate the atom-centered AES moment derivative of the scalar energy.
     ///
     /// This is the correct path for fixed-density component derivatives and
@@ -1269,6 +1371,28 @@ pub fn gxtb_aes_dipole_scale_table_value(atomic_number: usize) -> Result<Real> {
     }
 }
 
+/// Explicit derivative of the five AES rank owners from one finite traversal.
+///
+/// Index order is `charge_dipole, dipole_dipole, charge_quadrupole,
+/// dipole_quadrupole, quadrupole_quadrupole`, matching the destination order
+/// of the g-xTB derivative assembly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbAesRankDerivatives {
+    pub gradient: [Array2<Real>; 5],
+    pub sigma: [Array2<Real>; 5],
+    pub scale_adjoint: [Array1<Real>; 5],
+}
+
+impl GxtbAesRankDerivatives {
+    fn zeros(natoms: usize) -> Self {
+        Self {
+            gradient: std::array::from_fn(|_| Array2::<Real>::zeros((natoms, 3))),
+            sigma: std::array::from_fn(|_| Array2::<Real>::zeros((3, 3))),
+            scale_adjoint: std::array::from_fn(|_| Array1::<Real>::zeros(natoms)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct AesPair {
     vec: [Real; 3],
@@ -1587,6 +1711,46 @@ fn aes_pair_weighted_dual_energy(
     weights: GxtbAesTermWeights,
     damping: GxtbAesDampingParameters,
 ) -> Dual3 {
+    let [charge_dipole, dipole_dipole, charge_quadrupole, dipole_quadrupole, quadrupole_quadrupole] =
+        aes_pair_rank_dual_energies(
+            pair,
+            qi,
+            qj,
+            mui,
+            muj,
+            theta_i,
+            theta_j,
+            dipole_response_i,
+            dipole_response_j,
+            damping,
+        );
+
+    charge_dipole * weights.charge_dipole
+        + dipole_dipole * weights.dipole_dipole
+        + charge_quadrupole * weights.charge_quadrupole
+        + dipole_quadrupole * weights.dipole_quadrupole
+        + quadrupole_quadrupole * weights.quadrupole_quadrupole
+}
+
+/// Dual-number SI Eq. 116 pair energy, split into its five rank owners.
+///
+/// The five ranks are returned in the order used by the derivative assembly:
+/// `charge_dipole, dipole_dipole, charge_quadrupole, dipole_quadrupole,
+/// quadrupole_quadrupole`.  Every shared geometry, damping and moment
+/// contraction is evaluated once here, so a caller that needs all five ranks
+/// separately does not have to re-run the traversal per rank.
+fn aes_pair_rank_dual_energies(
+    pair: AesPair,
+    qi: Real,
+    qj: Real,
+    mui: [Real; 3],
+    muj: [Real; 3],
+    theta_i: [Real; 6],
+    theta_j: [Real; 6],
+    dipole_response_i: Real,
+    dipole_response_j: Real,
+    damping: GxtbAesDampingParameters,
+) -> [Dual3; 5] {
     let rvec = [
         Dual3::variable(pair.vec[0], 0),
         Dual3::variable(pair.vec[1], 1),
@@ -1640,22 +1804,24 @@ fn aes_pair_weighted_dual_energy(
     let ti_tj_trace = quadrupole_trace_product(theta_i, theta_j);
     let r4 = r2 * r2;
 
-    let charge_dipole = f3 * (dipole_response_i * qj * r_mui - dipole_response_j * qi * r_muj) / r3
-        * weights.charge_dipole;
+    let charge_dipole = f3 * (dipole_response_i * qj * r_mui - dipole_response_j * qi * r_muj) / r3;
     let dipole_dipole =
         f5 * dipole_response_i * dipole_response_j * (r2 * dot3(mui, muj) - 3.0 * r_mui * r_muj)
-            / r5
-            * weights.dipole_dipole;
-    let charge_quadrupole = f5 * (qj * ti_rr + qi * tj_rr) / r5 * weights.charge_quadrupole;
+            / r5;
+    let charge_quadrupole = f5 * (qj * ti_rr + qi * tj_rr) / r5;
     let dq_i = 5.0 * ti_rr * r_muj - 2.0 * ti_muj * r2;
     let dq_j = 5.0 * r_mui * tj_rr - 2.0 * tj_mui * r2;
-    let dipole_quadrupole = -f7 * (dipole_response_j * dq_i - dipole_response_i * dq_j) / r7
-        * weights.dipole_quadrupole;
+    let dipole_quadrupole = -f7 * (dipole_response_j * dq_i - dipole_response_i * dq_j) / r7;
     let quadrupole_quadrupole =
-        f9 * (35.0 * ti_rr * tj_rr - 20.0 * ti_tj_rr * r2 + 3.0 * ti_tj_trace * r4) / (3.0 * r9)
-            * weights.quadrupole_quadrupole;
+        f9 * (35.0 * ti_rr * tj_rr - 20.0 * ti_tj_rr * r2 + 3.0 * ti_tj_trace * r4) / (3.0 * r9);
 
-    charge_dipole + dipole_dipole + charge_quadrupole + dipole_quadrupole + quadrupole_quadrupole
+    [
+        charge_dipole,
+        dipole_dipole,
+        charge_quadrupole,
+        dipole_quadrupole,
+        quadrupole_quadrupole,
+    ]
 }
 
 fn aes_damping_value_dual(
