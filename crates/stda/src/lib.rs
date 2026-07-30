@@ -1,3 +1,6 @@
+// Reference parameter tables are transcribed verbatim from the Fortran
+// sources and published parametrisations; their digits must not be shortened.
+#![allow(clippy::excessive_precision)]
 //! sTDA-xTB excited-state backend.
 //!
 //! This module is a clean Rust implementation of the molecular sTDA-xTB path.

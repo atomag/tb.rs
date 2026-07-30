@@ -1,5 +1,8 @@
 //! tb - Light-weight tight-binding framework
 #![cfg_attr(not(feature = "runtime-diagnostics"), allow(unused))]
+// Reference parameter tables are transcribed verbatim from the Fortran
+// sources and published parametrisations; their digits must not be shortened.
+#![allow(clippy::excessive_precision)]
 //!
 //! Reference: tblite library (Fortran)
 //!

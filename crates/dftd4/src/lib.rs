@@ -1,3 +1,6 @@
+// Reference parameter tables are transcribed verbatim from the Fortran
+// sources and published parametrisations; their digits must not be shortened.
+#![allow(clippy::excessive_precision)]
 //! DFT-D4 dispersion correction library
 //!
 //! Reference: dftd4 library (Fortran)
