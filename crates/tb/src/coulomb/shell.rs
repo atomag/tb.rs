@@ -180,16 +180,27 @@ impl ShellCoulombCache {
     /// Evaluate the fixed-parameter derivative of the bilinear form
     /// `left^T A right` using the same cached kernel as the quadratic energy.
     ///
-    /// The polarization identity
+    /// The quadratic derivative `D(q)` produced by
+    /// [`Self::fixed_charge_gradient_sigma`] is a symmetric bilinear form
+    /// `D(q) = F(q, q)` in the shell charges: every accumulated pair term is
+    /// linear in the charge that builds `dA/dR` and linear again in the charge
+    /// that contracts it.  The requested quantity is the polarization
     ///
-    /// `left^T A right = E(left + right) - E(left) - E(right)`
+    /// `D(left, right) = D(left + right) - D(left) - D(right) = F(l, r) + F(r, l)`,
     ///
-    /// with `E(q) = 1/2 q^T A q` guarantees that this path cannot drift from
-    /// [`Self::fixed_charge_gradient_sigma`].  When
-    /// `exclude_same_atom_blocks` is set, every atom-diagonal shell block
+    /// and for one shell pair `(i in A, j in B)` both halves carry the same
+    /// symmetric weight `w_ij = l_i r_j + l_j r_i`.  The molecular kernel can
+    /// therefore accumulate the whole form in a single sweep; the three-sweep
+    /// polarization is kept for the periodic Ewald kernel.
+    ///
+    /// When `exclude_same_atom_blocks` is set, every atom-diagonal shell block
     /// `A_AA` is removed explicitly.  This is the periodic TB1 offsite
     /// semantics: translated self images belong to the folded atom-diagonal
-    /// block and must be excluded together with the central onsite block.
+    /// block and must be excluded together with the central onsite block.  In
+    /// a molecular system the atom-diagonal block of `A` is the bare Hubbard
+    /// average (see `build_amat_0d`), which carries no nuclear-coordinate
+    /// dependence, so its derivative vanishes identically and the flag is a
+    /// no-op there.
     pub fn bilinear_fixed_charge_gradient_sigma(
         &mut self,
         model: &EffectiveCoulomb,
@@ -208,6 +219,10 @@ impl ShellCoulombCache {
             )));
         }
 
+        if structure.periodic == mctc::io::PeriodicBoundary::None {
+            return bilinear_shell_coulomb_gradient_sigma_0d(model, structure, basis, left, right);
+        }
+
         let combine = |lhs: &mut Array2<f64>, rhs: &Array2<f64>, scale: f64| {
             for (dst, src) in lhs.iter_mut().zip(rhs.iter()) {
                 *dst += scale * src;
@@ -215,16 +230,32 @@ impl ShellCoulombCache {
         };
         let quadratic_difference = |cache: &mut ShellCoulombCache,
                                     lhs: &Array1<f64>,
-                                    rhs: &Array1<f64>|
+                                    rhs: &Array1<f64>,
+                                    restrict_atom: Option<usize>|
          -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
             let mut sum = lhs.clone();
             sum += rhs;
-            let (mut gradient, mut sigma) =
-                cache.fixed_charge_gradient_sigma(model, structure, basis, &sum)?;
-            let (gradient_lhs, sigma_lhs) =
-                cache.fixed_charge_gradient_sigma(model, structure, basis, lhs)?;
-            let (gradient_rhs, sigma_rhs) =
-                cache.fixed_charge_gradient_sigma(model, structure, basis, rhs)?;
+            let (mut gradient, mut sigma) = cache.restricted_fixed_charge_gradient_sigma(
+                model,
+                structure,
+                basis,
+                &sum,
+                restrict_atom,
+            )?;
+            let (gradient_lhs, sigma_lhs) = cache.restricted_fixed_charge_gradient_sigma(
+                model,
+                structure,
+                basis,
+                lhs,
+                restrict_atom,
+            )?;
+            let (gradient_rhs, sigma_rhs) = cache.restricted_fixed_charge_gradient_sigma(
+                model,
+                structure,
+                basis,
+                rhs,
+                restrict_atom,
+            )?;
             combine(&mut gradient, &gradient_lhs, -1.0);
             combine(&mut gradient, &gradient_rhs, -1.0);
             combine(&mut sigma, &sigma_lhs, -1.0);
@@ -232,7 +263,7 @@ impl ShellCoulombCache {
             Ok((gradient, sigma))
         };
 
-        let (mut gradient, mut sigma) = quadratic_difference(self, left, right)?;
+        let (mut gradient, mut sigma) = quadratic_difference(self, left, right, None)?;
         if !exclude_same_atom_blocks {
             return Ok((gradient, sigma));
         }
@@ -240,6 +271,12 @@ impl ShellCoulombCache {
         // Subtract the bilinear contribution of each folded atom-diagonal
         // shell block.  The vectors are sparse, so the identity selects only
         // A_AA while retaining the exact Ewald/direct-space implementation.
+        //
+        // Because both vectors vanish outside atom `iat`, every interatomic
+        // term of the periodic kernel multiplies an exact zero and is skipped
+        // by the `|q_i q_j| < EWD_TOL` guard, so restricting the sweep to that
+        // atom's own self-image block reproduces the full sweep bit for bit at
+        // O(1) instead of O(natoms^2) work per atom.
         let mut left_atom = Array1::zeros(basis.nsh);
         let mut right_atom = Array1::zeros(basis.nsh);
         for iat in 0..structure.natoms {
@@ -251,10 +288,43 @@ impl ShellCoulombCache {
                 left_atom[ish] = left[ish];
                 right_atom[ish] = right[ish];
             }
-            let (same_gradient, same_sigma) = quadratic_difference(self, &left_atom, &right_atom)?;
+            let (same_gradient, same_sigma) =
+                quadratic_difference(self, &left_atom, &right_atom, Some(iat))?;
             combine(&mut gradient, &same_gradient, -1.0);
             combine(&mut sigma, &same_sigma, -1.0);
         }
+        Ok((gradient, sigma))
+    }
+
+    /// [`Self::fixed_charge_gradient_sigma`] restricted to the self-image
+    /// block of a single atom.  Only meaningful for periodic systems.
+    fn restricted_fixed_charge_gradient_sigma(
+        &mut self,
+        model: &EffectiveCoulomb,
+        structure: &Structure,
+        basis: &BasisSet,
+        qsh: &Array1<f64>,
+        restrict_atom: Option<usize>,
+    ) -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
+        if restrict_atom.is_none() {
+            return self.fixed_charge_gradient_sigma(model, structure, basis, qsh);
+        }
+        let mut gradient = Array2::zeros((structure.natoms, 3));
+        let mut sigma = Array2::zeros((3, 3));
+        let mut dadr = Array3::zeros((3, structure.natoms, basis.nsh));
+        let mut dad_l = Array3::zeros((3, 3, basis.nsh));
+        shell_coulomb_gradient_sigma_into_core(
+            model,
+            structure,
+            basis,
+            qsh,
+            Some(self),
+            restrict_atom,
+            &mut dadr,
+            &mut dad_l,
+            &mut gradient,
+            &mut sigma,
+        )?;
         Ok((gradient, sigma))
     }
 
@@ -440,7 +510,31 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
     structure: &Structure,
     basis: &BasisSet,
     qsh: &Array1<f64>,
+    cache: Option<&mut ShellCoulombCache>,
+    dadr: &mut Array3<f64>,
+    dad_l: &mut Array3<f64>,
+    gradient: &mut Array2<f64>,
+    sigma: &mut Array2<f64>,
+) -> crate::error::Result<()> {
+    shell_coulomb_gradient_sigma_into_core(
+        model, structure, basis, qsh, cache, None, dadr, dad_l, gradient, sigma,
+    )
+}
+
+/// Shared body of the fixed-charge derivative.
+///
+/// `restrict_atom` limits the periodic accumulation to the self-image block of
+/// a single atom.  It is only used by the atom-diagonal correction of
+/// [`ShellCoulombCache::bilinear_fixed_charge_gradient_sigma`], where every
+/// other term is known to be multiplied by an exactly vanishing shell charge.
+#[allow(clippy::too_many_arguments)]
+fn shell_coulomb_gradient_sigma_into_core(
+    model: &EffectiveCoulomb,
+    structure: &Structure,
+    basis: &BasisSet,
+    qsh: &Array1<f64>,
     mut cache: Option<&mut ShellCoulombCache>,
+    restrict_atom: Option<usize>,
     dadr: &mut Array3<f64>,
     dad_l: &mut Array3<f64>,
     gradient: &mut Array2<f64>,
@@ -481,10 +575,11 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
             atom_types,
             qsh,
             periodic_geometry,
+            restrict_atom,
             dadr,
             dad_l,
         )?;
-    } else {
+    } else if restrict_atom.is_none() {
         accumulate_shell_coulomb_derivs_0d(
             structure,
             basis,
@@ -751,9 +846,14 @@ fn accumulate_shell_coulomb_derivs_0d_range(
     dadr: &mut Array3<f64>,
     dad_l: &mut Array3<f64>,
 ) {
+    let blocks = ShellHubbardBlocks::new(hubbard, atom_types);
+    let radial = EffectiveCoulombRadialKernel::new(gexp, hubbard_screening);
+    let mut gam_block = vec![0.0_f64; blocks.block_capacity(basis)];
+
     for iat in atom_range {
         let ii = basis.ish_at[iat];
         let nsh_i = basis.nsh_at[iat];
+        let zi = blocks.row_type(structure, iat);
         for jat in 0..iat {
             let jj = basis.ish_at[jat];
             let nsh_j = basis.nsh_at[jat];
@@ -766,21 +866,18 @@ fn accumulate_shell_coulomb_derivs_0d_range(
             if r1 < EWD_TOL {
                 continue;
             }
-            let _r2 = r1 * r1;
+            // Both the pair Hubbard block and every purely radial factor of
+            // the kernel derivative are invariant over the shell-pair loops.
+            let zj = blocks.column_type(structure, jat);
+            blocks.load(zi, zj, nsh_i, nsh_j, &mut gam_block);
+            let radial_at = radial.at_distance(r1);
             for local_ish in 0..nsh_i {
                 let ish = ii + local_ish;
                 let qi = qsh[ish];
+                let row = &gam_block[local_ish * nsh_j..local_ish * nsh_j + nsh_j];
                 for local_jsh in 0..nsh_j {
                     let jsh = jj + local_jsh;
-                    let gam = shell_pair_hubbard(
-                        hubbard, atom_types, basis, structure, iat, jat, local_ish, local_jsh,
-                    );
-                    let dcoeff = effective_coulomb_radial_derivative_over_r(
-                        r1,
-                        gam,
-                        gexp,
-                        hubbard_screening,
-                    );
+                    let dcoeff = radial_at.eval(row[local_jsh]);
                     let d_g = [dcoeff * vec[0], dcoeff * vec[1], dcoeff * vec[2]];
                     let d_s = [
                         [d_g[0] * vec[0], d_g[0] * vec[1], d_g[0] * vec[2]],
@@ -796,6 +893,217 @@ fn accumulate_shell_coulomb_derivs_0d_range(
     }
 }
 
+/// Single-sweep molecular evaluation of the symmetrized bilinear derivative
+/// `F(left, right) + F(right, left)`.
+///
+/// For one shell pair `(i in A, j in B)` the quadratic kernel accumulates
+/// `dadr[c, A, j] += dG_c q_i`, `dadr[c, B, i] -= dG_c q_j`,
+/// `dadL[c, d, j] += dS_cd q_i` and `dadL[c, d, i] += dS_cd q_j`, which the
+/// contraction turns into `dG_c q_i q_j` on the gradient and `dS_cd q_i q_j`
+/// on the stress (the `1/2` of `E = 1/2 q^T A q` is cancelled by the two
+/// symmetric shell terms).  Replacing the quadratic weight `q_i q_j` by the
+/// polarization weight `w_ij = l_i r_j + l_j r_i` therefore yields exactly the
+/// same quantity that three quadratic sweeps produce, in one sweep and without
+/// the `(3, natoms, nsh)` intermediate.
+///
+/// Because `dG_c = f(r, gamma) * R_c` and `dS_cd = f(r, gamma) * R_c * R_d`
+/// share the atom-pair vector `R`, the shell-pair loop collapses to a single
+/// scalar accumulation.
+fn bilinear_shell_coulomb_gradient_sigma_0d(
+    model: &EffectiveCoulomb,
+    structure: &Structure,
+    basis: &BasisSet,
+    left: &Array1<f64>,
+    right: &Array1<f64>,
+) -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
+    let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
+        Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
+    })?;
+    let atom_types = model.charge.atom_types.as_deref();
+    let left = left
+        .as_slice()
+        .ok_or_else(|| Error::External("left shell vector is not contiguous".to_string()))?;
+    let right = right
+        .as_slice()
+        .ok_or_else(|| Error::External("right shell vector is not contiguous".to_string()))?;
+
+    let mut gradient = Array2::zeros((structure.natoms, 3));
+    let mut sigma_acc = [[0.0_f64; 3]; 3];
+
+    if !try_bilinear_shell_coulomb_gradient_sigma_0d_parallel(
+        model,
+        structure,
+        basis,
+        hubbard,
+        atom_types,
+        left,
+        right,
+        &mut gradient,
+        &mut sigma_acc,
+    ) {
+        accumulate_bilinear_shell_coulomb_0d_range(
+            0..structure.natoms,
+            structure,
+            basis,
+            hubbard,
+            atom_types,
+            model.charge.gexp,
+            model.charge.hubbard_screening,
+            left,
+            right,
+            &mut gradient,
+            &mut sigma_acc,
+        );
+    }
+
+    let mut sigma = Array2::zeros((3, 3));
+    for ic in 0..3 {
+        for jc in 0..3 {
+            sigma[[ic, jc]] = sigma_acc[ic][jc];
+        }
+    }
+    Ok((gradient, sigma))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_bilinear_shell_coulomb_gradient_sigma_0d_parallel(
+    model: &EffectiveCoulomb,
+    structure: &Structure,
+    basis: &BasisSet,
+    hubbard: &ndarray::Array4<f64>,
+    atom_types: Option<&[usize]>,
+    left: &[f64],
+    right: &[f64],
+    gradient: &mut Array2<f64>,
+    sigma: &mut [[f64; 3]; 3],
+) -> bool {
+    let atom_work = shell_coulomb_0d_atom_work(structure, basis);
+    let total_work = atom_work.iter().sum::<usize>();
+    let thread_count = coulomb_gradient_thread_count(
+        "TB_SHELL_COULOMB_THREADS",
+        structure.natoms,
+        total_work,
+        SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD,
+    );
+    if thread_count <= 1 {
+        return false;
+    }
+    let ranges = balanced_ranges(&atom_work, thread_count);
+    if ranges.len() <= 1 {
+        return false;
+    }
+
+    let gexp = model.charge.gexp;
+    let hubbard_screening = model.charge.hubbard_screening;
+    let partials = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            handles.push(scope.spawn(move || {
+                let mut local_gradient = Array2::zeros((structure.natoms, 3));
+                let mut local_sigma = [[0.0_f64; 3]; 3];
+                accumulate_bilinear_shell_coulomb_0d_range(
+                    range,
+                    structure,
+                    basis,
+                    hubbard,
+                    atom_types,
+                    gexp,
+                    hubbard_screening,
+                    left,
+                    right,
+                    &mut local_gradient,
+                    &mut local_sigma,
+                );
+                (local_gradient, local_sigma)
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .expect("parallel shell Coulomb bilinear gradient worker panicked")
+            })
+            .collect::<Vec<_>>()
+    });
+
+    for (local_gradient, local_sigma) in partials {
+        for (dst, src) in gradient.iter_mut().zip(local_gradient.iter()) {
+            *dst += *src;
+        }
+        for ic in 0..3 {
+            for jc in 0..3 {
+                sigma[ic][jc] += local_sigma[ic][jc];
+            }
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_bilinear_shell_coulomb_0d_range(
+    atom_range: Range<usize>,
+    structure: &Structure,
+    basis: &BasisSet,
+    hubbard: &ndarray::Array4<f64>,
+    atom_types: Option<&[usize]>,
+    gexp: f64,
+    hubbard_screening: Option<f64>,
+    left: &[f64],
+    right: &[f64],
+    gradient: &mut Array2<f64>,
+    sigma: &mut [[f64; 3]; 3],
+) {
+    let blocks = ShellHubbardBlocks::new(hubbard, atom_types);
+    let radial = EffectiveCoulombRadialKernel::new(gexp, hubbard_screening);
+    let mut gam_block = vec![0.0_f64; blocks.block_capacity(basis)];
+
+    for iat in atom_range {
+        let ii = basis.ish_at[iat];
+        let nsh_i = basis.nsh_at[iat];
+        let zi = blocks.row_type(structure, iat);
+        for jat in 0..iat {
+            let jj = basis.ish_at[jat];
+            let nsh_j = basis.nsh_at[jat];
+            let vec = [
+                structure.positions[iat].x - structure.positions[jat].x,
+                structure.positions[iat].y - structure.positions[jat].y,
+                structure.positions[iat].z - structure.positions[jat].z,
+            ];
+            let r1 = norm3(vec);
+            if r1 < EWD_TOL {
+                continue;
+            }
+            let zj = blocks.column_type(structure, jat);
+            blocks.load(zi, zj, nsh_i, nsh_j, &mut gam_block);
+            let radial_at = radial.at_distance(r1);
+
+            let mut pair_coeff = 0.0;
+            for local_ish in 0..nsh_i {
+                let ish = ii + local_ish;
+                let left_i = left[ish];
+                let right_i = right[ish];
+                let row = &gam_block[local_ish * nsh_j..local_ish * nsh_j + nsh_j];
+                for local_jsh in 0..nsh_j {
+                    let jsh = jj + local_jsh;
+                    let weight = left_i * right[jsh] + right_i * left[jsh];
+                    pair_coeff += radial_at.eval(row[local_jsh]) * weight;
+                }
+            }
+
+            for ic in 0..3 {
+                let component = pair_coeff * vec[ic];
+                gradient[[iat, ic]] += component;
+                gradient[[jat, ic]] -= component;
+                for jc in 0..3 {
+                    sigma[ic][jc] += component * vec[jc];
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn accumulate_shell_coulomb_derivs_3d(
     model: &EffectiveCoulomb,
     structure: &Structure,
@@ -804,6 +1112,7 @@ fn accumulate_shell_coulomb_derivs_3d(
     atom_types: Option<&[usize]>,
     qsh: &Array1<f64>,
     periodic_geometry: Option<&ShellPeriodicGeometry>,
+    restrict_atom: Option<usize>,
     dadr: &mut Array3<f64>,
     dad_l: &mut Array3<f64>,
 ) -> crate::error::Result<()> {
@@ -851,11 +1160,27 @@ fn accumulate_shell_coulomb_derivs_3d(
     let mut pair_dir_sigma = [[0.0_f64; 3]; 3];
     let mut pair_rec_sigma = [[0.0_f64; 3]; 3];
 
-    for iat in 0..structure.natoms {
+    // `restrict_atom` selects the self-image block of one atom; the caller has
+    // already established that every other term vanishes exactly.
+    let atom_range = match restrict_atom {
+        Some(atom) if atom < structure.natoms => atom..atom + 1,
+        Some(_) => 0..0,
+        None => 0..structure.natoms,
+    };
+    // Every interatomic term of a single-atom block carries a factor
+    // `q_i q_j` with one charge exactly zero and is dropped by the tolerance
+    // guard below, so the offsite pair loop can be skipped outright.
+    let offsite_pairs = if restrict_atom.is_some() {
+        0..0
+    } else {
+        0..structure.natoms
+    };
+
+    for iat in atom_range {
         let ii = basis.ish_at[iat];
         let nsh_i = basis.nsh_at[iat];
 
-        for jat in 0..iat {
+        for jat in offsite_pairs.start..offsite_pairs.end.min(iat) {
             let jj = basis.ish_at[jat];
             let nsh_j = basis.nsh_at[jat];
             let nimg = ws.nimg[[iat, jat]];
@@ -1532,6 +1857,172 @@ fn shell_pair_hubbard(
     gam.max(1.0e-12)
 }
 
+/// Atom-pair view of the shell Hubbard tensor.
+///
+/// [`shell_pair_hubbard`] re-derives both atomic numbers, queries four tensor
+/// extents and clamps four indices on every call, although only the shell
+/// indices vary inside the shell-pair loops.  This type performs the invariant
+/// part once per atom pair and then copies the (at most `mshell x mshell`)
+/// block into a contiguous scratch buffer.  Every returned value is identical
+/// to what [`shell_pair_hubbard`] returns for the same arguments.
+struct ShellHubbardBlocks<'a> {
+    hubbard: &'a ndarray::Array4<f64>,
+    atom_types: Option<&'a [usize]>,
+    max_jsh: usize,
+    max_ish: usize,
+    max_zj: usize,
+    max_zi: usize,
+}
+
+impl<'a> ShellHubbardBlocks<'a> {
+    fn new(hubbard: &'a ndarray::Array4<f64>, atom_types: Option<&'a [usize]>) -> Self {
+        let shape = hubbard.shape();
+        Self {
+            hubbard,
+            atom_types,
+            max_jsh: shape[0].saturating_sub(1),
+            max_ish: shape[1].saturating_sub(1),
+            max_zj: shape[2].saturating_sub(1),
+            max_zi: shape[3].saturating_sub(1),
+        }
+    }
+
+    fn atomic_type(&self, structure: &Structure, iat: usize) -> usize {
+        self.atom_types
+            .and_then(|types| types.get(iat).copied())
+            .unwrap_or_else(|| structure.elements[iat].atomic_number() as usize)
+    }
+
+    /// Clamped type index of the atom that owns the `ish` (row) shells.
+    fn row_type(&self, structure: &Structure, iat: usize) -> usize {
+        self.atomic_type(structure, iat).min(self.max_zi)
+    }
+
+    /// Clamped type index of the atom that owns the `jsh` (column) shells.
+    fn column_type(&self, structure: &Structure, jat: usize) -> usize {
+        self.atomic_type(structure, jat).min(self.max_zj)
+    }
+
+    /// Scratch size that fits the largest shell block of this basis.
+    fn block_capacity(&self, basis: &BasisSet) -> usize {
+        let max_shells = basis.nsh_at.iter().copied().max().unwrap_or(0);
+        max_shells * max_shells
+    }
+
+    /// Copy the `nsh_i x nsh_j` pair block in row-major order.
+    fn load(&self, zi: usize, zj: usize, nsh_i: usize, nsh_j: usize, out: &mut [f64]) {
+        for local_ish in 0..nsh_i {
+            let ish = local_ish.min(self.max_ish);
+            for local_jsh in 0..nsh_j {
+                let jsh = local_jsh.min(self.max_jsh);
+                out[local_ish * nsh_j + local_jsh] = self.hubbard[[jsh, ish, zj, zi]].max(1.0e-12);
+            }
+        }
+    }
+}
+
+/// Which algebraic form the Coulomb kernel exponent takes.
+///
+/// `gexp == 1` is the Mataga-Nishimoto form used by g-xTB TB1/TB2 and is the
+/// only exponent for which the shell-pair loop can drop `pow` calls exactly.
+/// GFN1/GFN2/IPEA1 use `gexp == 2` and fall into `General`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum GexpForm {
+    Linear,
+    General,
+}
+
+/// Factorization of [`effective_coulomb_radial_derivative_over_r`] into a part
+/// that depends only on the atom-pair distance and a part that depends on the
+/// shell-pair Hubbard average.
+///
+/// The distance-dependent factors (`r^gexp`, `r^(gexp-1)` and the screening
+/// exponential) are invariant over the shell-pair loops and are evaluated once
+/// per atom pair.  Only the two rewrites that IEEE-754/C99 mandate exactly are
+/// applied: `pow(x, 1) == x` and `pow(x, 0) == 1`.  Everything else keeps the
+/// library `pow`, so the result is bit-for-bit identical to the reference
+/// expression - this is asserted by
+/// `test_radial_kernel_specializations_are_bitwise_exact`.
+///
+/// The tempting further rewrites are deliberately NOT taken: on this platform
+/// `pow` is not correctly rounded, so `pow(x, 2) != x * x`,
+/// `pow(x, 0.5) != sqrt(x)` and `pow(x, -1) != 1 / x` for roughly 0.1% of
+/// arguments (and `pow(x, -2) != 1 / (x * x)` for 27% of them).  Those
+/// substitutions would be more accurate but would perturb the last bit of the
+/// gradient, and the remaining `pow` calls are no longer hot once the sweep
+/// count is fixed.
+#[derive(Clone, Copy)]
+struct EffectiveCoulombRadialKernel {
+    form: GexpForm,
+    gexp: f64,
+    inv_gexp: f64,
+    screening: f64,
+}
+
+impl EffectiveCoulombRadialKernel {
+    fn new(gexp: f64, hubbard_screening: Option<f64>) -> Self {
+        let form = if gexp == 1.0 {
+            GexpForm::Linear
+        } else {
+            GexpForm::General
+        };
+        Self {
+            form,
+            gexp,
+            inv_gexp: 1.0 / gexp,
+            screening: hubbard_screening.unwrap_or(0.0),
+        }
+    }
+
+    fn at_distance(&self, r: f64) -> EffectiveCoulombRadialAtDistance {
+        // `pow(r, 1) == r` and `pow(r, 0) == 1` are exact; the quadratic and
+        // generic exponents keep the library call, which is free here because
+        // it is hoisted out of the shell-pair loops.
+        let (r_pow_gexp, r_pow_gexp_minus_one) = match self.form {
+            GexpForm::Linear => (r, 1.0),
+            _ => (r.powf(self.gexp), r.powf(self.gexp - 1.0)),
+        };
+        EffectiveCoulombRadialAtDistance {
+            form: self.form,
+            gexp: self.gexp,
+            inv_gexp: self.inv_gexp,
+            screening: self.screening,
+            r,
+            r_pow_gexp,
+            r_pow_gexp_minus_one,
+            screen_exp: (-self.gexp * self.screening * r).exp(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct EffectiveCoulombRadialAtDistance {
+    form: GexpForm,
+    gexp: f64,
+    inv_gexp: f64,
+    screening: f64,
+    r: f64,
+    r_pow_gexp: f64,
+    r_pow_gexp_minus_one: f64,
+    screen_exp: f64,
+}
+
+impl EffectiveCoulombRadialAtDistance {
+    #[inline]
+    fn eval(&self, gam: f64) -> f64 {
+        let gam = gam.max(1.0e-12);
+        let screened_inverse = gam.powf(-self.gexp) * self.screen_exp;
+        let denom = self.r_pow_gexp + screened_inverse;
+        let kernel = 1.0 / denom;
+        // `pow(kernel, 1) == kernel` is exact for `gexp == 1`.
+        let ko = match self.form {
+            GexpForm::Linear => kernel,
+            _ => kernel.powf(self.inv_gexp),
+        };
+        -((self.r_pow_gexp_minus_one - self.screening * screened_inverse) / self.r) * kernel * ko
+    }
+}
+
 fn screened_hubbard(gam: f64, r: f64, hubbard_screening: Option<f64>) -> f64 {
     let gam = gam.max(1.0e-12);
     hubbard_screening
@@ -2102,6 +2593,108 @@ mod tests {
                         ];
                         accumulate_pair_coulomb_derivs(
                             iat, jat, ish, jsh, qi, qj, &d_g, &d_s, dadr, dad_l,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The hoisted/specialized radial kernel must reproduce the reference
+    /// expression bit for bit, for every exponent that occurs in the
+    /// parametrizations and for the generic fallback.
+    #[test]
+    fn test_radial_kernel_specializations_are_bitwise_exact() {
+        let mut state = 0x1234_5678_9abc_def0_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 11) & ((1u64 << 26) - 1)) as f64 / (1u64 << 26) as f64
+        };
+        for (gexp, screening) in [
+            (1.0, None),
+            (1.0, Some(0.294_621_155)),
+            (2.0, None),
+            (2.0, Some(0.294_621_155)),
+            (1.5, None),
+            (3.0, Some(0.1)),
+        ] {
+            // `std::hint::black_box` keeps the exponent opaque so the compiler
+            // cannot constant-fold `powf` in the reference expression and make
+            // the comparison vacuous.
+            let opaque_gexp = std::hint::black_box(gexp);
+            let opaque_screening = std::hint::black_box(screening);
+            let kernel = EffectiveCoulombRadialKernel::new(opaque_gexp, opaque_screening);
+            let mut mismatches = 0usize;
+            let mut worst = 0.0_f64;
+            for _ in 0..200_000 {
+                let r = std::hint::black_box(1.0e-3 + next() * 60.0);
+                let gam = std::hint::black_box(1.0e-12 + next() * 3.0);
+                let want = effective_coulomb_radial_derivative_over_r(
+                    r,
+                    gam,
+                    opaque_gexp,
+                    opaque_screening,
+                );
+                let got = kernel.at_distance(r).eval(gam);
+                if want.to_bits() != got.to_bits() {
+                    mismatches += 1;
+                    worst = worst.max((want - got).abs() / want.abs().max(f64::MIN_POSITIVE));
+                }
+            }
+            assert_eq!(
+                mismatches, 0,
+                "gexp={gexp} screening={screening:?}: {mismatches} bitwise mismatches, \
+                 worst relative deviation {worst:.3e}"
+            );
+        }
+    }
+
+    /// The hoisted Hubbard block accessor must reproduce
+    /// [`shell_pair_hubbard`] exactly, including its index clamping.
+    #[test]
+    fn test_shell_hubbard_blocks_match_scalar_lookup() {
+        let structure = Structure::new(
+            vec![
+                Element::Carbon,
+                Element::Oxygen,
+                Element::Hydrogen,
+                Element::Nitrogen,
+            ],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(2.4, 0.3, -0.2),
+                Point3::new(-1.1, 1.9, 0.7),
+                Point3::new(3.3, -2.1, 1.4),
+            ],
+        )
+        .unwrap();
+        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let basis = calc.basis.clone();
+        let hubbard = calc.coulomb.charge.hubbard.as_ref().unwrap();
+        let atom_types = calc.coulomb.charge.atom_types.as_deref();
+        let blocks = ShellHubbardBlocks::new(hubbard, atom_types);
+        let mut block = vec![0.0_f64; blocks.block_capacity(&basis)];
+
+        for iat in 0..structure.natoms {
+            let nsh_i = basis.nsh_at[iat];
+            let zi = blocks.row_type(&structure, iat);
+            for jat in 0..structure.natoms {
+                let nsh_j = basis.nsh_at[jat];
+                let zj = blocks.column_type(&structure, jat);
+                blocks.load(zi, zj, nsh_i, nsh_j, &mut block);
+                for local_ish in 0..nsh_i {
+                    for local_jsh in 0..nsh_j {
+                        let want = shell_pair_hubbard(
+                            hubbard, atom_types, &basis, &structure, iat, jat, local_ish, local_jsh,
+                        );
+                        let got = block[local_ish * nsh_j + local_jsh];
+                        assert_eq!(
+                            want.to_bits(),
+                            got.to_bits(),
+                            "gamma block mismatch at iat={iat} jat={jat} \
+                             ish={local_ish} jsh={local_jsh}"
                         );
                     }
                 }
