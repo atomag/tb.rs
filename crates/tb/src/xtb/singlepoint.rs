@@ -50,7 +50,9 @@ use crate::xtb::gxtb::{
     GxtbDerivativeCapability, GxtbFixedDensityAoComponent, GxtbModel, GxtbModelCache,
     GxtbPreparedPreScfComponents, GxtbPrescfInput, GxtbRepulsionInput,
 };
-use crate::xtb::gxtb_aes::{gxtb_aes_dipole_response_scale_cn_derivatives, GxtbAesTermWeights};
+use crate::xtb::gxtb_aes::{
+    gxtb_aes_dipole_response_scale_cn_derivatives, GxtbAesRankDerivatives, GxtbAesTermWeights,
+};
 use crate::xtb::gxtb_exchange::{fixed_basis_overlap_derivative_pair_matrix, GxtbMfxOfxDenseFock};
 use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
 use crate::xtb::gxtb_spin::GxtbSpinPolarization;
@@ -2381,6 +2383,9 @@ struct FinalDerivativeTimingSummary {
     gxtb_aes_time: Duration,
     dispersion_time: Duration,
     interactions_time: Duration,
+    dense_exchange_time: Duration,
+    route_b_repulsion_time: Duration,
+    interaction_list_time: Duration,
     hamiltonian_time: Duration,
     hamiltonian_context_time: Duration,
     acp_time: Duration,
@@ -2426,6 +2431,19 @@ impl FinalDerivativeTimingSummary {
             "DBG_FINAL_DERIV_BUCKET name=hamiltonian total_ms={:.3}",
             1_000.0 * self.hamiltonian_time.as_secs_f64()
         );
+        for (name, duration) in [
+            ("interactions.dense_exchange", self.dense_exchange_time),
+            (
+                "interactions.route_b_repulsion",
+                self.route_b_repulsion_time,
+            ),
+            ("interactions.list", self.interaction_list_time),
+        ] {
+            eprintln!(
+                "DBG_FINAL_DERIV_BUCKET name={name} total_ms={:.3}",
+                1_000.0 * duration.as_secs_f64()
+            );
+        }
         for (name, duration) in [
             ("hamiltonian.context", self.hamiltonian_context_time),
             ("hamiltonian.acp", self.acp_time),
@@ -3627,6 +3645,7 @@ fn compute_final_derivatives(
         }
         if let (Some(stats), Some(started)) = (timing.as_mut(), dense_exchange_started) {
             stats.interactions_time += started.elapsed();
+            stats.dense_exchange_time += started.elapsed();
         }
         debug_print_gradient_snapshot("after_dense_exchange", &gradient);
         debug_print_sigma_snapshot("after_dense_exchange", &sigma);
@@ -3672,6 +3691,7 @@ fn compute_final_derivatives(
         }
         if let (Some(stats), Some(started)) = (timing.as_mut(), route_b_started) {
             stats.interactions_time += started.elapsed();
+            stats.route_b_repulsion_time += started.elapsed();
         }
         debug_print_gradient_snapshot("after_gxtb_repulsion_route_b", &gradient);
         debug_print_sigma_snapshot("after_gxtb_repulsion_route_b", &sigma);
@@ -3693,6 +3713,7 @@ fn compute_final_derivatives(
         )?;
         if let (Some(stats), Some(started)) = (timing.as_mut(), interactions_started) {
             stats.interactions_time += started.elapsed();
+            stats.interaction_list_time += started.elapsed();
         }
         debug_print_gradient_snapshot("after_interactions", &gradient);
         debug_print_sigma_snapshot("after_interactions", &sigma);
@@ -3870,27 +3891,32 @@ fn compute_final_derivatives(
                 // into `get_gxtb_hamiltonian_gradient_into_dual_basis` above.
                 if mol.periodic == PeriodicBoundary::None {
                     let acp_started = timing.as_ref().map(|_| Instant::now());
-                    let charge_density =
-                        materialize_hamiltonian_matrix_input(h0_spin_inputs.charge_density);
-                    let (_, internal_dcndr, _) =
+                    let charge_density = grad_stage("acp.materialize_charge_density", || {
+                        materialize_hamiltonian_matrix_input(h0_spin_inputs.charge_density)
+                    });
+                    let (_, internal_dcndr, _) = grad_stage("acp.internal_cn", || {
                         gxtb_internal_coordination_numbers_with_derivatives(
                             mol,
                             components.state.translations(),
-                        )?;
+                        )
+                    })?;
                     let acp = if gradient_components.qvszp_response {
-                        let normal_derivative_cgtos = qvszp_descriptor_derivative_cgtos(
-                            mol,
-                            components.state.qvszp_effective_charges(),
-                            false,
-                        )?;
-                        let (acp, basis_response) =
+                        let normal_derivative_cgtos = grad_stage("acp.qvszp_cgtos", || {
+                            qvszp_descriptor_derivative_cgtos(
+                                mol,
+                                components.state.qvszp_effective_charges(),
+                                false,
+                            )
+                        })?;
+                        let (acp, basis_response) = grad_stage("acp.fused_response", || {
                             gxtb_acp_fixed_density_and_qvszp_basis_response_from_charge_density(
                                 mol,
                                 components,
                                 charge_density.view(),
                                 internal_dcndr.view(),
                                 &normal_derivative_cgtos,
-                            )?;
+                            )
+                        })?;
                         prepared_finite_acp_basis_response = Some(basis_response);
                         prepared_finite_normal_derivative_cgtos = Some(normal_derivative_cgtos);
                         acp
@@ -6537,6 +6563,31 @@ fn aes_component_response_with_cn(
         &mut sigma,
     )?;
     let scale_dcn = gxtb_aes_dipole_response_scale_cn_derivatives(structure, internal_cn)?;
+    apply_aes_scale_adjoint_cn_chain(
+        structure,
+        scale_adjoint.as_slice().ok_or_else(|| {
+            Error::InvalidInput("g-xTB AES response-scale adjoint is not contiguous".to_string())
+        })?,
+        &scale_dcn,
+        internal_dcndr,
+        internal_dcnd_l,
+        &mut gradient,
+        &mut sigma,
+    );
+    Ok(GxtbCartesianDerivativeComponent { gradient, sigma })
+}
+
+/// Push one AES rank's dipole-response-scale adjoint through the internal-CN
+/// chain rule into that rank's gradient and sigma destinations.
+fn apply_aes_scale_adjoint_cn_chain(
+    structure: &Structure,
+    scale_adjoint: &[Real],
+    scale_dcn: &[Real],
+    internal_dcndr: &Array3<Real>,
+    internal_dcnd_l: &Array3<Real>,
+    gradient: &mut Array2<Real>,
+    sigma: &mut Array2<Real>,
+) {
     for cn_atom in 0..structure.natoms {
         let d_edcn = scale_adjoint[cn_atom] * scale_dcn[cn_atom];
         for moved_atom in 0..structure.natoms {
@@ -6551,7 +6602,6 @@ fn aes_component_response_with_cn(
             }
         }
     }
-    Ok(GxtbCartesianDerivativeComponent { gradient, sigma })
 }
 
 /// Evaluate TB1-TB4 and all five AES rank owners at fixed accepted density.
@@ -6634,20 +6684,26 @@ pub fn gxtb_tb_aes_response_from_accepted_moments(
             mol.natoms
         )));
     }
-    let (internal_cn, internal_dcndr, internal_dcnd_l) =
-        gxtb_internal_coordination_numbers_with_derivatives(mol, components.state.translations())?;
-    let mut shell_tb =
-        model.shell_tb_runtime_from_pre_scf_state(mol, &components.acp_basis, &components.state)?;
-    let tb = shell_tb.fixed_charge_explicit_gradient_with_cn_lattice_derivatives(
-        mol,
-        &components.acp_basis,
-        internal_cn.as_slice(),
-        internal_dcndr.view(),
-        internal_dcnd_l.view(),
-        atomic_charges.view(),
-        shell_charges.view(),
-    )?;
-    let aes = model.aes_from_pre_scf_state_with_gxtb_defaults(mol, &components.state)?;
+    let (internal_cn, internal_dcndr, internal_dcnd_l) = grad_stage("tbaes.internal_cn", || {
+        gxtb_internal_coordination_numbers_with_derivatives(mol, components.state.translations())
+    })?;
+    let mut shell_tb = grad_stage("tbaes.shell_tb_runtime", || {
+        model.shell_tb_runtime_from_pre_scf_state(mol, &components.acp_basis, &components.state)
+    })?;
+    let tb = grad_stage("tbaes.shell_tb_gradient", || {
+        shell_tb.fixed_charge_explicit_gradient_with_cn_lattice_derivatives(
+            mol,
+            &components.acp_basis,
+            internal_cn.as_slice(),
+            internal_dcndr.view(),
+            internal_dcnd_l.view(),
+            atomic_charges.view(),
+            shell_charges.view(),
+        )
+    })?;
+    let aes = grad_stage("tbaes.aes_model", || {
+        model.aes_from_pre_scf_state_with_gxtb_defaults(mol, &components.state)
+    })?;
     let weights = [
         GxtbAesTermWeights {
             charge_dipole: 1.0,
@@ -6685,22 +6741,73 @@ pub fn gxtb_tb_aes_response_from_accepted_moments(
             quadrupole_quadrupole: 1.0,
         },
     ];
-    let mut aes_components = Vec::with_capacity(5);
-    for weight in weights {
-        aes_components.push(aes_component_response_with_cn(
-            mol,
-            &aes,
-            weight,
-            atomic_charges.as_slice().ok_or_else(|| {
-                Error::InvalidInput("g-xTB AES accepted charges are not contiguous".to_string())
-            })?,
-            dipoles,
-            quadrupoles,
-            internal_cn.as_slice(),
-            &internal_dcndr,
-            &internal_dcnd_l,
-        )?);
-    }
+    let contiguous_charges = atomic_charges.as_slice().ok_or_else(|| {
+        Error::InvalidInput("g-xTB AES accepted charges are not contiguous".to_string())
+    })?;
+    // Finite structures take the fused traversal: the five rank owners share
+    // every pair geometry, damping value and moment contraction, so running
+    // the weight-selected sweep once per rank recomputes all of it five times.
+    // The periodic route keeps the per-rank calls because its Ewald direct and
+    // reciprocal split is a different traversal with its own ownership.
+    //
+    // `TB_AES_LEGACY_RANK_SWEEP` forces the weight-selected route back on so
+    // the two producers can be A/B-compared inside one binary.  They are
+    // bitwise identical by construction and that is asserted directly in
+    // `tests/gxtb_aes_per_term_gradient_parity.rs`; the switch exists for
+    // timing, not for numerics.
+    let aes_components = if mol.periodic == PeriodicBoundary::None
+        && diagnostic_env_var_os!("TB_AES_LEGACY_RANK_SWEEP").is_none()
+    {
+        let ranks = grad_stage("tbaes.aes_rank_sweep", || {
+            aes.finite_rank_gradient_sigma_and_scale_adjoints(
+                mol,
+                contiguous_charges,
+                dipoles,
+                quadrupoles,
+            )
+        })?;
+        let scale_dcn = gxtb_aes_dipole_response_scale_cn_derivatives(mol, internal_cn.as_slice())?;
+        let GxtbAesRankDerivatives {
+            gradient,
+            sigma,
+            scale_adjoint,
+        } = ranks;
+        grad_stage("tbaes.aes_cn_chain", || {
+            gradient
+                .into_iter()
+                .zip(sigma)
+                .zip(scale_adjoint)
+                .map(|((mut gradient, mut sigma), scale_adjoint)| {
+                    apply_aes_scale_adjoint_cn_chain(
+                        mol,
+                        scale_adjoint.as_slice().expect("contiguous AES adjoint"),
+                        &scale_dcn,
+                        &internal_dcndr,
+                        &internal_dcnd_l,
+                        &mut gradient,
+                        &mut sigma,
+                    );
+                    GxtbCartesianDerivativeComponent { gradient, sigma }
+                })
+                .collect::<Vec<_>>()
+        })
+    } else {
+        let mut aes_components = Vec::with_capacity(5);
+        for weight in weights {
+            aes_components.push(aes_component_response_with_cn(
+                mol,
+                &aes,
+                weight,
+                contiguous_charges,
+                dipoles,
+                quadrupoles,
+                internal_cn.as_slice(),
+                &internal_dcndr,
+                &internal_dcnd_l,
+            )?);
+        }
+        aes_components
+    };
     let (tb1, tb2) = if mol.periodic != PeriodicBoundary::None {
         // Periodic TB1 and TB2 now use exactly the same kernel owners as their
         // scalar energies and SCF potentials.  This removes the former
@@ -7081,6 +7188,29 @@ pub fn gxtb_released_exchange_fixed_density_response_split_with_shell_charges(
 /// handoff produced by the accepted final Fock call and feeds that value to the
 /// fused H0 writer, so rebuilding those diagnostic destinations here would do
 /// duplicate AO work from a different lifecycle boundary.
+/// Sub-stage probe for the g-xTB gradient assembly.
+///
+/// `TB_DEBUG_FINAL_DERIV_TIMING` resolves the assembly down to its writer
+/// buckets; this resolves the expensive buckets one level further, which is
+/// what distinguishes "this owner is inherently costly" from "this owner is
+/// re-running a traversal it already ran".  Enabled only when
+/// `TB_DEBUG_GRAD_STAGE` is set on a `runtime-diagnostics` build; otherwise
+/// the closure runs with no clock and no output.
+#[inline]
+fn grad_stage<T>(name: &str, f: impl FnOnce() -> T) -> T {
+    if diagnostic_env_var_os!("TB_DEBUG_GRAD_STAGE").is_some() {
+        let started = Instant::now();
+        let value = f();
+        eprintln!(
+            "DBG_GRAD_STAGE name={name} total_ms={:.3}",
+            1_000.0 * started.elapsed().as_secs_f64()
+        );
+        value
+    } else {
+        f()
+    }
+}
+
 fn gxtb_released_exchange_runtime_derivative_split_with_shell_charges(
     mol: &Structure,
     model: &GxtbModel,
@@ -7095,19 +7225,23 @@ fn gxtb_released_exchange_runtime_derivative_split_with_shell_charges(
             charge_shell_charges.len()
         )));
     }
-    let mut exchange = model.mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
-        mol,
-        &components.acp_basis,
-        &components.state,
-    )?;
-    let runtime = exchange.released_kfock_runtime_derivative_for_density_with_shell_charges(
-        mol,
-        &components.acp_basis,
-        &components.scf_integrals.overlap,
-        density,
-        density.len(),
-        Some(charge_shell_charges.view()),
-    )?;
+    let mut exchange = grad_stage("exchange.build_dense_fock", || {
+        model.mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
+            mol,
+            &components.acp_basis,
+            &components.state,
+        )
+    })?;
+    let runtime = grad_stage("exchange.kfock_runtime_derivative", || {
+        exchange.released_kfock_runtime_derivative_for_density_with_shell_charges(
+            mol,
+            &components.acp_basis,
+            &components.scf_integrals.overlap,
+            density,
+            density.len(),
+            Some(charge_shell_charges.view()),
+        )
+    })?;
     Ok(GxtbReleasedExchangeRuntimeDerivative {
         explicit_mulliken_bocorr: GxtbCartesianDerivativeComponent {
             gradient: runtime.explicit_mulliken_bocorr_gradient,
