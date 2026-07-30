@@ -897,14 +897,16 @@ fn build_multipole_fock_index(
 }
 
 fn dense_overlap_block_nonzero(overlap: &Array2<Real>, span: AoShellBlockSpan) -> bool {
-    for row in span.row_start..(span.row_start + span.nrows) {
-        for col in span.col_start..(span.col_start + span.ncols) {
-            if overlap[[row, col]] != 0.0 {
-                return true;
-            }
-        }
-    }
-    false
+    // One sliced view instead of a strided `[[row, col]]` lookup per element.
+    // `ArrayView2::iter` walks the block in the same row-major order the nested
+    // loops did, and `any` short-circuits at the same element.
+    overlap
+        .slice(ndarray::s![
+            span.row_start..span.row_start + span.nrows,
+            span.col_start..span.col_start + span.ncols
+        ])
+        .iter()
+        .any(|&value| value != 0.0)
 }
 
 fn sparse_multipole_block_from_dense(
@@ -913,26 +915,39 @@ fn sparse_multipole_block_from_dense(
     quadrupole: &[Array2<Real>; 6],
     values: &mut Vec<Real>,
 ) -> Option<SparseMultipoleBlock> {
-    let mut dipole_values = std::array::from_fn(|_| vec![0.0; span.nrows * span.ncols]);
-    let mut quadrupole_values = std::array::from_fn(|_| vec![0.0; span.nrows * span.ncols]);
+    if span.nrows == 0 || span.ncols == 0 {
+        return None;
+    }
+    let mut dipole_values: [Vec<Real>; 3] =
+        std::array::from_fn(|_| vec![0.0; span.nrows * span.ncols]);
+    let mut quadrupole_values: [Vec<Real>; 6] =
+        std::array::from_fn(|_| vec![0.0; span.nrows * span.ncols]);
     let mut any_nonzero = false;
 
-    for row_offset in 0..span.nrows {
-        let row = span.row_start + row_offset;
-        for col_offset in 0..span.ncols {
-            let col = span.col_start + col_offset;
-            let idx = row_offset * span.ncols + col_offset;
-            for component in 0..3 {
-                let value = dipole[component][[row, col]];
-                dipole_values[component][idx] = value;
-                any_nonzero |= value != 0.0;
-            }
-            for component in 0..6 {
-                let value = quadrupole[component][[row, col]];
-                quadrupole_values[component][idx] = value;
+    // Copy each component block through one sliced view rather than a strided
+    // `[[row, col]]` lookup per element. Every destination element is written
+    // exactly once and `any_nonzero` is a commutative OR, so visiting components
+    // outermost instead of innermost produces identical results.
+    let block = ndarray::s![
+        span.row_start..span.row_start + span.nrows,
+        span.col_start..span.col_start + span.ncols
+    ];
+    let mut copy_component = |source: &Array2<Real>, target: &mut Vec<Real>| {
+        for (target_row, source_row) in target
+            .chunks_exact_mut(span.ncols)
+            .zip(source.slice(block).rows())
+        {
+            for (target_value, &value) in target_row.iter_mut().zip(source_row) {
+                *target_value = value;
                 any_nonzero |= value != 0.0;
             }
         }
+    };
+    for (source, target) in dipole.iter().zip(dipole_values.iter_mut()) {
+        copy_component(source, target);
+    }
+    for (source, target) in quadrupole.iter().zip(quadrupole_values.iter_mut()) {
+        copy_component(source, target);
     }
 
     any_nonzero.then(|| {
@@ -1127,6 +1142,39 @@ struct H0ForwardOneDimMoment {
 const H0_FORWARD_ONE_DIM_CACHE_ANGULAR: usize = 3;
 const H0_FORWARD_MULTIPOLE_COMPONENTS: usize = 10;
 const H0_FORWARD_MAX_CART_BLOCK: usize = 36;
+/// Cartesian functions in the largest shell this kernel accepts (`d`, six terms).
+const H0_FORWARD_MAX_CART_ROWS: usize = 6;
+
+/// The one-dimensional moment cube this kernel rebuilds per primitive pair,
+/// indexed `[cartesian direction][li][lj]`.
+type H0ForwardOneDimCube = [[[H0ForwardOneDimMoment; H0_FORWARD_ONE_DIM_CACHE_ANGULAR];
+    H0_FORWARD_ONE_DIM_CACHE_ANGULAR]; 3];
+
+/// Fetch the three one-dimensional moments selected by a Cartesian exponent pair.
+///
+/// The `min` calls are value-preserving: this kernel rejects shells above `l = 2`
+/// up front, and a Cartesian exponent component of an angular-`L` shell never
+/// exceeds `L` (`test_h0_forward_index_clamps_are_no_ops` pins that against
+/// [`LX`]). They exist so the optimizer can prove the cube indices
+/// are in range, since the exponents reach this point through a stack array that
+/// loses their range.
+#[inline(always)]
+fn h0_forward_one_dim_moments(
+    one_dim: &H0ForwardOneDimCube,
+    li_cart: &[usize; 3],
+    lj_cart: &[usize; 3],
+) -> (
+    H0ForwardOneDimMoment,
+    H0ForwardOneDimMoment,
+    H0ForwardOneDimMoment,
+) {
+    const LAST: usize = H0_FORWARD_ONE_DIM_CACHE_ANGULAR - 1;
+    (
+        one_dim[0][li_cart[0].min(LAST)][lj_cart[0].min(LAST)],
+        one_dim[1][li_cart[1].min(LAST)][lj_cart[1].min(LAST)],
+        one_dim[2][li_cart[2].min(LAST)][lj_cart[2].min(LAST)],
+    )
+}
 #[cfg(test)]
 const H0_FORWARD_MAX_SPH_BLOCK: usize = 25;
 
@@ -1331,6 +1379,17 @@ fn h0_forward_fill_shell_trafo_terms(
     }
 }
 
+/// Narrow a Cartesian block offset to the block's fixed capacity.
+///
+/// Every offset reaching this kernel is built from an s/p/d shell pair, so it is
+/// at most `6 * 6 - 1 = 35` and the clamp preserves it. It is applied once per
+/// offset so the ten per-component reads that follow need no bounds check.
+#[inline(always)]
+fn h0_forward_cart_index(index: usize) -> usize {
+    debug_assert!(index < H0_FORWARD_MAX_CART_BLOCK);
+    index.min(H0_FORWARD_MAX_CART_BLOCK - 1)
+}
+
 #[inline(always)]
 fn h0_forward_transform_cart_block_values(
     cart_cols: usize,
@@ -1343,75 +1402,76 @@ fn h0_forward_transform_cart_block_values(
     let c0 = col_terms.idx[0];
     match (row_terms.n, col_terms.n) {
         (1, 1) => {
-            let idx0 = r0 + c0;
+            let idx0 = h0_forward_cart_index(r0 + c0);
             let scale0 = row_terms.coeff[0] * col_terms.coeff[0];
-            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
-                out[component] = scale0 * cart[component][idx0];
+            for (value, cart_component) in out.iter_mut().zip(cart) {
+                *value = scale0 * cart_component[idx0];
             }
         }
         (2, 1) => {
-            let idx0 = r0 + c0;
-            let idx1 = row_terms.idx[1] * cart_cols + c0;
+            let idx0 = h0_forward_cart_index(r0 + c0);
+            let idx1 = h0_forward_cart_index(row_terms.idx[1] * cart_cols + c0);
             let scale0 = row_terms.coeff[0] * col_terms.coeff[0];
             let scale1 = row_terms.coeff[1] * col_terms.coeff[0];
-            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
-                let cart_component = &cart[component];
-                out[component] = scale0 * cart_component[idx0] + scale1 * cart_component[idx1];
+            for (value, cart_component) in out.iter_mut().zip(cart) {
+                *value = scale0 * cart_component[idx0] + scale1 * cart_component[idx1];
             }
         }
         (3, 1) => {
-            let idx0 = r0 + c0;
-            let idx1 = row_terms.idx[1] * cart_cols + c0;
-            let idx2 = row_terms.idx[2] * cart_cols + c0;
+            let idx0 = h0_forward_cart_index(r0 + c0);
+            let idx1 = h0_forward_cart_index(row_terms.idx[1] * cart_cols + c0);
+            let idx2 = h0_forward_cart_index(row_terms.idx[2] * cart_cols + c0);
             let scale0 = row_terms.coeff[0] * col_terms.coeff[0];
             let scale1 = row_terms.coeff[1] * col_terms.coeff[0];
             let scale2 = row_terms.coeff[2] * col_terms.coeff[0];
-            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
-                let cart_component = &cart[component];
-                out[component] = scale0 * cart_component[idx0]
+            for (value, cart_component) in out.iter_mut().zip(cart) {
+                *value = scale0 * cart_component[idx0]
                     + scale1 * cart_component[idx1]
                     + scale2 * cart_component[idx2];
             }
         }
         (1, 2) => {
-            let idx0 = r0 + c0;
-            let idx1 = r0 + col_terms.idx[1];
+            let idx0 = h0_forward_cart_index(r0 + c0);
+            let idx1 = h0_forward_cart_index(r0 + col_terms.idx[1]);
             let scale0 = row_terms.coeff[0] * col_terms.coeff[0];
             let scale1 = row_terms.coeff[0] * col_terms.coeff[1];
-            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
-                let cart_component = &cart[component];
-                out[component] = scale0 * cart_component[idx0] + scale1 * cart_component[idx1];
+            for (value, cart_component) in out.iter_mut().zip(cart) {
+                *value = scale0 * cart_component[idx0] + scale1 * cart_component[idx1];
             }
         }
         (1, 3) => {
-            let idx0 = r0 + c0;
-            let idx1 = r0 + col_terms.idx[1];
-            let idx2 = r0 + col_terms.idx[2];
+            let idx0 = h0_forward_cart_index(r0 + c0);
+            let idx1 = h0_forward_cart_index(r0 + col_terms.idx[1]);
+            let idx2 = h0_forward_cart_index(r0 + col_terms.idx[2]);
             let scale0 = row_terms.coeff[0] * col_terms.coeff[0];
             let scale1 = row_terms.coeff[0] * col_terms.coeff[1];
             let scale2 = row_terms.coeff[0] * col_terms.coeff[2];
-            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
-                let cart_component = &cart[component];
-                out[component] = scale0 * cart_component[idx0]
+            for (value, cart_component) in out.iter_mut().zip(cart) {
+                *value = scale0 * cart_component[idx0]
                     + scale1 * cart_component[idx1]
                     + scale2 * cart_component[idx2];
             }
         }
         _ => {
-            for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
-                let cart_component = &cart[component];
+            for (value, cart_component) in out.iter_mut().zip(cart) {
                 let mut sum = 0.0;
-                for jt in 0..row_terms.n {
-                    let jj = row_terms.idx[jt];
-                    let dj = row_terms.coeff[jt];
+                for (&jj, &dj) in row_terms
+                    .idx
+                    .iter()
+                    .zip(row_terms.coeff.iter())
+                    .take(row_terms.n)
+                {
                     let row_start = jj * cart_cols;
-                    for it in 0..col_terms.n {
-                        sum += dj
-                            * cart_component[row_start + col_terms.idx[it]]
-                            * col_terms.coeff[it];
+                    for (&ii, &di) in col_terms
+                        .idx
+                        .iter()
+                        .zip(col_terms.coeff.iter())
+                        .take(col_terms.n)
+                    {
+                        sum += dj * cart_component[h0_forward_cart_index(row_start + ii)] * di;
                     }
                 }
-                out[component] = sum;
+                *value = sum;
             }
         }
     }
@@ -1442,20 +1502,24 @@ fn accumulate_h0_shell_pair_direct_spd_from_cart(
         h0_forward_fill_shell_trafo_terms(li, span.ncols, &mut col_terms);
     }
 
-    for row_offset in 0..span.nrows {
+    for (row_offset, row_term) in row_terms.iter().enumerate().take(span.nrows) {
         let row = span.row_start + row_offset;
-        for col_offset in 0..span.ncols {
+        for (col_offset, col_term) in col_terms.iter().enumerate().take(span.ncols) {
             let col = span.col_start + col_offset;
             if direct_copy {
-                let idx = row_offset * cart_cols + col_offset;
-                for component in 0..H0_FORWARD_MULTIPOLE_COMPONENTS {
-                    values[component] = cart[component][idx];
+                // `row_offset < nrows <= 6` and `col_offset < ncols <= 6` for the
+                // s/p/d blocks this kernel handles, so the clamp preserves the
+                // index; it lets the ten component reads below drop their checks.
+                debug_assert!(row_offset * cart_cols + col_offset < H0_FORWARD_MAX_CART_BLOCK);
+                let idx = (row_offset * cart_cols + col_offset).min(H0_FORWARD_MAX_CART_BLOCK - 1);
+                for (value, component) in values.iter_mut().zip(cart) {
+                    *value = component[idx];
                 }
             } else {
                 h0_forward_transform_cart_block_values(
                     cart_cols,
-                    &row_terms[row_offset],
-                    &col_terms[col_offset],
+                    row_term,
+                    col_term,
                     cart,
                     &mut values,
                 );
@@ -1518,10 +1582,11 @@ fn accumulate_h0_shell_pair_direct_spd_from_cart(
 #[inline]
 fn cgto_pair_screening_cutoff2(cgto_j: &Cgto, cgto_i: &Cgto, intcut: Real) -> Real {
     let mut min_factor = Real::INFINITY;
-    for ip in 0..cgto_i.nprim {
-        let ai = cgto_i.exponents[ip];
-        for jp in 0..cgto_j.nprim {
-            let aj = cgto_j.exponents[jp];
+    // Slice the exponent tables to `nprim` once; traversal order is unchanged.
+    let exponents_i = &cgto_i.exponents[..cgto_i.nprim];
+    let exponents_j = &cgto_j.exponents[..cgto_j.nprim];
+    for &ai in exponents_i {
+        for &aj in exponents_j {
             let denom = ai + aj;
             if denom > 0.0 {
                 min_factor = min_factor.min(ai * aj / denom);
@@ -1572,11 +1637,30 @@ fn accumulate_h0_shell_pair_direct_spd(
     let max_lsum = li + lj;
     let mut primitive_contributed = false;
 
-    for ip in 0..cgto_i.nprim {
-        for jp in 0..cgto_j.nprim {
-            let eab = cgto_i.exponents[ip] + cgto_j.exponents[jp];
+    // The Cartesian exponent tables depend only on the shell angular momenta, so
+    // hoist them out of the primitive loops. Values and order are unchanged.
+    let mut li_cart_table = [[0usize; 3]; H0_FORWARD_MAX_CART_ROWS];
+    let mut lj_cart_table = [[0usize; 3]; H0_FORWARD_MAX_CART_ROWS];
+    for (cart_index, entry) in li_cart_table.iter_mut().enumerate().take(cart_cols) {
+        let idx = cart_index + LMAP[li];
+        *entry = [LX[0][idx], LX[1][idx], LX[2][idx]];
+    }
+    for (cart_index, entry) in lj_cart_table.iter_mut().enumerate().take(cart_rows) {
+        let idx = cart_index + LMAP[lj];
+        *entry = [LX[0][idx], LX[1][idx], LX[2][idx]];
+    }
+
+    // Slice the primitive tables to `nprim` once; traversal order is unchanged.
+    let exponents_i = &cgto_i.exponents[..cgto_i.nprim];
+    let coefficients_i = &cgto_i.coefficients[..cgto_i.nprim];
+    let exponents_j = &cgto_j.exponents[..cgto_j.nprim];
+    let coefficients_j = &cgto_j.coefficients[..cgto_j.nprim];
+
+    for (&ai, &ci) in exponents_i.iter().zip(coefficients_i) {
+        for (&aj, &cj) in exponents_j.iter().zip(coefficients_j) {
+            let eab = ai + aj;
             let oab: Real = 1.0 / eab;
-            let est = cgto_i.exponents[ip] * cgto_j.exponents[jp] * r2 * oab;
+            let est = ai * aj * r2 * oab;
             if est > intcut {
                 continue;
             }
@@ -1584,22 +1668,14 @@ fn accumulate_h0_shell_pair_direct_spd(
             let oab_sqrt = oab.sqrt();
             let pre = (-est).exp() * SQRT_PI3 * oab_sqrt * oab_sqrt * oab_sqrt;
             primitive_contributed = true;
-            let rpi = [
-                -vec[0] * cgto_j.exponents[jp] * oab,
-                -vec[1] * cgto_j.exponents[jp] * oab,
-                -vec[2] * cgto_j.exponents[jp] * oab,
-            ];
-            let rpj = [
-                vec[0] * cgto_i.exponents[ip] * oab,
-                vec[1] * cgto_i.exponents[ip] * oab,
-                vec[2] * cgto_i.exponents[ip] * oab,
-            ];
+            let rpi = [-vec[0] * aj * oab, -vec[1] * aj * oab, -vec[2] * aj * oab];
+            let rpj = [vec[0] * ai * oab, vec[1] * ai * oab, vec[2] * ai * oab];
 
             let mut s1d = [0.0; MAXL2 + 3];
-            for l in 0..=max_lsum + 2 {
-                s1d[l] = overlap_1d(l, eab);
+            for (l, value) in s1d.iter_mut().enumerate().take(max_lsum + 3) {
+                *value = overlap_1d(l, eab);
             }
-            let cc = cgto_i.coefficients[ip] * cgto_j.coefficients[jp] * pre;
+            let cc = ci * cj * pre;
 
             let mut one_dim = [[[H0ForwardOneDimMoment::default(); H0_FORWARD_ONE_DIM_CACHE_ANGULAR];
                 H0_FORWARD_ONE_DIM_CACHE_ANGULAR]; 3];
@@ -1612,22 +1688,10 @@ fn accumulate_h0_shell_pair_direct_spd(
                 }
             }
 
-            for mlj in 0..cart_rows {
+            for (mlj, lj_cart) in lj_cart_table.iter().enumerate().take(cart_rows) {
                 let row_offset = mlj * cart_cols;
-                let lj_cart = [
-                    LX[0][mlj + LMAP[lj]],
-                    LX[1][mlj + LMAP[lj]],
-                    LX[2][mlj + LMAP[lj]],
-                ];
-                for mli in 0..cart_cols {
-                    let li_cart = [
-                        LX[0][mli + LMAP[li]],
-                        LX[1][mli + LMAP[li]],
-                        LX[2][mli + LMAP[li]],
-                    ];
-                    let mx = one_dim[0][li_cart[0]][lj_cart[0]];
-                    let my = one_dim[1][li_cart[1]][lj_cart[1]];
-                    let mz = one_dim[2][li_cart[2]][lj_cart[2]];
+                for (mli, li_cart) in li_cart_table.iter().enumerate().take(cart_cols) {
+                    let (mx, my, mz) = h0_forward_one_dim_moments(&one_dim, li_cart, lj_cart);
 
                     let overlap_value = mx.m0 * my.m0 * mz.m0;
                     let mx1 = mx.m1 * my.m0 * mz.m0;
@@ -1655,7 +1719,12 @@ fn accumulate_h0_shell_pair_direct_spd(
                     let xz = px * pz * overlap_value + px * mz1 + pz * mx1 + mxz;
                     let yz = py * pz * overlap_value + py * mz1 + pz * my1 + myz;
 
-                    let idx = row_offset + mli;
+                    // `mlj < cart_rows <= 6` and `mli < cart_cols <= 6` for s/p/d
+                    // shells, so `idx <= 35` and the clamp preserves the value; it
+                    // is written this way so the ten component writes below need
+                    // no bounds check.
+                    debug_assert!(row_offset + mli < H0_FORWARD_MAX_CART_BLOCK);
+                    let idx = (row_offset + mli).min(H0_FORWARD_MAX_CART_BLOCK - 1);
                     cart[0][idx] += cc * overlap_value;
                     cart[1][idx] += cc * dipole_x;
                     cart[2][idx] += cc * dipole_y;
@@ -3933,8 +4002,8 @@ impl CoreHamiltonian {
         en: Option<&[Real]>,
         q: Option<&[Real]>,
         values: &mut [Real],
-        mut dsedcn: Option<&mut [Real]>,
-        mut dsedq: Option<&mut [Real]>,
+        dsedcn: Option<&mut [Real]>,
+        dsedq: Option<&mut [Real]>,
     ) -> Result<()> {
         let n = elements
             .len()
@@ -3969,21 +4038,32 @@ impl CoreHamiltonian {
             }
         }
 
-        values.iter_mut().take(n).for_each(|value| *value = 0.0);
+        // Every input and output is at least `n` long (checked above and by the
+        // `min` that defines `n`), so trim them all to exactly `n` once and let
+        // the loop walk slices of equal length.
+        let elements = &elements[..n];
+        let shells = &shells[..n];
+        let cn = cn.map(|values| &values[..n]);
+        let en = en.map(|values| &values[..n]);
+        let q = q.map(|values| &values[..n]);
+        let values = &mut values[..n];
+        let mut dsedcn = dsedcn.map(|out| &mut out[..n]);
+        let mut dsedq = dsedq.map(|out| &mut out[..n]);
+
+        values.iter_mut().for_each(|value| *value = 0.0);
         if let Some(out) = dsedcn.as_deref_mut() {
-            out.iter_mut().take(n).for_each(|value| *value = 0.0);
+            out.iter_mut().for_each(|value| *value = 0.0);
         }
         if let Some(out) = dsedq.as_deref_mut() {
-            out.iter_mut().take(n).for_each(|value| *value = 0.0);
+            out.iter_mut().for_each(|value| *value = 0.0);
         }
 
-        for i in 0..n {
+        for (i, (&element, &sh)) in elements.iter().zip(shells).enumerate() {
             let et = self
                 .element_map
                 .iter()
-                .position(|&e| e == elements[i])
+                .position(|&e| e == element)
                 .unwrap_or(0);
-            let sh = shells[i];
             if et >= self.ntyp || sh >= self.mshell {
                 continue;
             }
@@ -5877,9 +5957,12 @@ impl H0GradientPartial {
     }
 
     fn add_gradient_pair(&mut self, iat: usize, jat: usize, d_g: &[Real; 3]) {
-        for dir in 0..3 {
-            self.gradient[3 * iat + dir] += d_g[dir];
-            self.gradient[3 * jat + dir] -= d_g[dir];
+        // `iat == jat` is reachable for a periodic self-pair and must still cancel,
+        // so the two atom rows are updated through the same buffer rather than
+        // split into disjoint borrows.
+        for (dir, &value) in d_g.iter().enumerate() {
+            self.gradient[3 * iat + dir] += value;
+            self.gradient[3 * jat + dir] -= value;
         }
     }
 
@@ -6142,21 +6225,34 @@ fn prepare_h0_direct_weights_with_spin<S: H0SpinContraction>(
     debug_assert_eq!(workspace.nao_i_stride(), nao_i);
     let pair_scale = 0.5 * pair_multiplicity;
 
+    // Both weight buffers are laid out `[jao][iao]` with row stride `nao_i`, so a
+    // `chunks_exact_mut(nao_i)` walk visits them contiguously. That means running
+    // `jao` outside `iao` rather than the reverse; every destination element is
+    // written exactly once from pure reads, and the only cross-element state is a
+    // commutative OR, so the values produced are identical.
+    let row_stride = nao_i.max(1);
+
     if angular_j <= 1 && angular_i <= 1 {
         let mut any_cart_weight = false;
         {
             let (cart_density, cart_dstmp_coeff) = workspace.cartesian_weight_buffers_mut();
-            for iao in 0..nao_i {
-                for jao in 0..nao_j {
-                    let row = jj + jao;
+            for (jao, (density_row, coeff_row)) in cart_density
+                .chunks_exact_mut(row_stride)
+                .zip(cart_dstmp_coeff.chunks_exact_mut(row_stride))
+                .take(nao_j)
+                .enumerate()
+            {
+                let row = jj + jao;
+                for (iao, (density, coeff)) in
+                    density_row.iter_mut().zip(coeff_row.iter_mut()).enumerate()
+                {
                     let col = ii + iao;
-                    let ij = jao * nao_i + iao;
                     let (pij, overlap_force) = spin.density_and_overlap_force_at(row, col);
                     let hpij = pij * hij;
                     let dstmp_coeff = pair_scale
                         * (overlap_force + 2.0 * hpij - 2.0 * charge_xmat.value(row, col));
-                    cart_density[ij] = pair_scale * pij;
-                    cart_dstmp_coeff[ij] = dstmp_coeff;
+                    *density = pair_scale * pij;
+                    *coeff = dstmp_coeff;
                     any_cart_weight |= pij != 0.0 || dstmp_coeff != 0.0;
                 }
             }
@@ -6168,17 +6264,23 @@ fn prepare_h0_direct_weights_with_spin<S: H0SpinContraction>(
     let mut any_spherical_weight = false;
     {
         let (sph_density, sph_dstmp_coeff) = workspace.spherical_weight_buffers_mut();
-        for iao in 0..nao_i {
-            for jao in 0..nao_j {
-                let row = jj + jao;
+        for (jao, (density_row, coeff_row)) in sph_density
+            .chunks_exact_mut(row_stride)
+            .zip(sph_dstmp_coeff.chunks_exact_mut(row_stride))
+            .take(nao_j)
+            .enumerate()
+        {
+            let row = jj + jao;
+            for (iao, (density, coeff)) in
+                density_row.iter_mut().zip(coeff_row.iter_mut()).enumerate()
+            {
                 let col = ii + iao;
-                let ij = jao * nao_i + iao;
                 let (pij, overlap_force) = spin.density_and_overlap_force_at(row, col);
                 let hpij = pij * hij;
                 let dstmp_coeff =
                     pair_scale * (overlap_force + 2.0 * hpij - 2.0 * charge_xmat.value(row, col));
-                sph_density[ij] = pair_scale * pij;
-                sph_dstmp_coeff[ij] = dstmp_coeff;
+                *density = pair_scale * pij;
+                *coeff = dstmp_coeff;
                 any_spherical_weight |= pij != 0.0 || dstmp_coeff != 0.0;
             }
         }
@@ -6722,22 +6824,46 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
 
             let rr = ((r2.sqrt()) / (h0.rad[type_j] + h0.rad[type_i]).max(1.0e-12)).sqrt();
 
-            for local_ish in 0..nsh_i {
+            // Slice the per-shell tables to this atom's shell block once, so the
+            // shell loops walk slices of matching length instead of recomputing a
+            // global shell index for every lookup. `shell_pair_key` is
+            // column-major in `ish`, so one column slice serves the whole inner
+            // loop. Traversal order is unchanged.
+            let shell_meta_i = &shell_meta[is..is + nsh_i];
+            let selfenergy_i = &shell_selfenergy[is..is + nsh_i];
+            let dsedcn_i = &dsedcn[is..is + nsh_i];
+            let shell_meta_j = &shell_meta[js..js + nsh_j];
+            let selfenergy_j = &shell_selfenergy[js..js + nsh_j];
+            let dsedcn_j = &dsedcn[js..js + nsh_j];
+
+            for (local_ish, ((&meta_i, &selfenergy_ish), &dsedcn_ish)) in shell_meta_i
+                .iter()
+                .zip(selfenergy_i)
+                .zip(dsedcn_i)
+                .enumerate()
+            {
                 let ish = is + local_ish;
-                let meta_i = shell_meta[ish];
                 let ii = meta_i.iao_start;
                 let nao_i = meta_i.nao;
                 let cgto_i = &basis.cgtos[meta_i.cgto_index][0];
                 let shpolyi = 1.0 + meta_i.shpoly * rr;
+                let screening_column =
+                    &shell_pair_screening_cutoff2[shell_pair_key(basis.nsh, 0, ish)..][..basis.nsh];
+                let screening_j = &screening_column[js..js + nsh_j];
 
-                for local_jsh in 0..nsh_j {
-                    let jsh = js + local_jsh;
-                    let meta_j = shell_meta[jsh];
+                for (local_jsh, (((&meta_j, &selfenergy_jsh), &dsedcn_jsh), &screening)) in
+                    shell_meta_j
+                        .iter()
+                        .zip(selfenergy_j)
+                        .zip(dsedcn_j)
+                        .zip(screening_j)
+                        .enumerate()
+                {
                     let jj = meta_j.iao_start;
                     let nao_j = meta_j.nao;
                     let cgto_j = &basis.cgtos[meta_j.cgto_index][0];
 
-                    if r2 > shell_pair_screening_cutoff2[shell_pair_key(basis.nsh, jsh, ish)] {
+                    if r2 > screening {
                         continue;
                     }
 
@@ -6763,9 +6889,9 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                     debug_assert!(local_jsh < h0.mshell && local_ish < h0.mshell);
                     let hscale = h0.hscale[[local_jsh, local_ish, type_j, type_i]];
                     let hs = hscale * shpoly;
-                    let hij = 0.5 * (shell_selfenergy[ish] + shell_selfenergy[jsh]) * hs;
-                    let dhdcni = dsedcn[ish] * hs;
-                    let dhdcnj = dsedcn[jsh] * hs;
+                    let hij = 0.5 * (selfenergy_ish + selfenergy_jsh) * hs;
+                    let dhdcni = dsedcn_ish * hs;
+                    let dhdcnj = dsedcn_jsh * hs;
                     let mut d_g = [0.0; 3];
                     let mut dcni = 0.0;
                     let mut dcnj = 0.0;
@@ -8219,28 +8345,36 @@ fn prepare_shell_pair_screening_cutoffs(
         )));
     }
     out.resize(basis.nsh * basis.nsh, Real::NEG_INFINITY);
-    for col_shell in 0..basis.nsh {
+    // `shell_pair_key` lays the table out column-major, so one `chunks_exact_mut`
+    // walk over `out` visits exactly the `col_shell` blocks in order and each
+    // block is indexed by `row_shell` alone. Traversal order is unchanged.
+    for (col_shell, (column, &cgto_index_i)) in out
+        .chunks_exact_mut(basis.nsh.max(1))
+        .zip(shell_cgto_indices)
+        .enumerate()
+    {
         let cgto_i = basis
             .cgtos
-            .get(shell_cgto_indices[col_shell])
+            .get(cgto_index_i)
             .and_then(|shells| shells.first())
             .ok_or_else(|| {
                 Error::InvalidInput(format!(
                     "missing CGTO for shell-pair screening column shell {col_shell}"
                 ))
             })?;
-        for row_shell in 0..basis.nsh {
+        for (row_shell, (entry, &cgto_index_j)) in
+            column.iter_mut().zip(shell_cgto_indices).enumerate()
+        {
             let cgto_j = basis
                 .cgtos
-                .get(shell_cgto_indices[row_shell])
+                .get(cgto_index_j)
                 .and_then(|shells| shells.first())
                 .ok_or_else(|| {
                     Error::InvalidInput(format!(
                         "missing CGTO for shell-pair screening row shell {row_shell}"
                     ))
                 })?;
-            out[shell_pair_key(basis.nsh, row_shell, col_shell)] =
-                cgto_pair_screening_cutoff2(cgto_j, cgto_i, intcut);
+            *entry = cgto_pair_screening_cutoff2(cgto_j, cgto_i, intcut);
         }
     }
     Ok(())
@@ -9202,6 +9336,48 @@ mod tests {
     use ndarray::{array, Array1, Array2, ArrayView1, ArrayView2};
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    /// Pins the two invariants the s/p/d forward kernel's index narrowing relies
+    /// on: no Cartesian exponent component of an angular-`L` shell exceeds `L`
+    /// (so the moment-cube clamp never fires), and no s/p/d Cartesian block offset
+    /// reaches the block capacity (so [`h0_forward_cart_index`] never fires).
+    #[test]
+    fn test_h0_forward_index_clamps_are_no_ops() {
+        for (angular, &cart_count) in MLAO.iter().enumerate().take(3) {
+            for cart in 0..cart_count {
+                let idx = cart + LMAP[angular];
+                let exponents = [LX[0][idx], LX[1][idx], LX[2][idx]];
+                assert_eq!(
+                    exponents[0] + exponents[1] + exponents[2],
+                    angular,
+                    "angular={angular} cart={cart} exponents={exponents:?}"
+                );
+                for &component in &exponents {
+                    assert!(
+                        component < H0_FORWARD_ONE_DIM_CACHE_ANGULAR,
+                        "angular={angular} cart={cart} component={component}"
+                    );
+                }
+            }
+        }
+
+        for (lj, &cart_rows) in MLAO.iter().enumerate().take(3) {
+            for (li, &cart_cols) in MLAO.iter().enumerate().take(3) {
+                assert!(cart_rows <= H0_FORWARD_MAX_CART_ROWS);
+                assert!(cart_cols <= H0_FORWARD_MAX_CART_ROWS);
+                for mlj in 0..cart_rows {
+                    for mli in 0..cart_cols {
+                        let flat = mlj * cart_cols + mli;
+                        assert!(
+                            flat < H0_FORWARD_MAX_CART_BLOCK,
+                            "lj={lj} li={li} mlj={mlj} mli={mli} flat={flat}"
+                        );
+                        assert_eq!(h0_forward_cart_index(flat), flat);
+                    }
+                }
+            }
+        }
+    }
 
     fn zeroed_test_multipole_block(span: AoShellBlockSpan) -> (SparseMultipoleBlock, Vec<Real>) {
         let mut values = Vec::new();

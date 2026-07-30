@@ -39,6 +39,36 @@ fn cartesian_exponent_pair<
     )
 }
 
+/// Number of one-dimensional angular values the s/p/d moment cube holds per axis.
+const SPD_ONE_DIM_RANK: usize = 3;
+
+/// The `3x3x3` cube of one-dimensional moments the s/p/d kernels rebuild for every
+/// primitive pair, indexed `[cartesian direction][li][lj]`.
+type SpdOneDimCube = [[[H0OneDimMoment; SPD_ONE_DIM_RANK]; SPD_ONE_DIM_RANK]; SPD_ONE_DIM_RANK];
+
+/// Fetch the three one-dimensional moments selected by a Cartesian exponent pair.
+///
+/// The `min` calls are value-preserving: a Cartesian exponent component of an
+/// angular-`L` shell never exceeds `L`, and these kernels are instantiated only
+/// for `L <= 2` (`test_spd_cartesian_exponents_never_exceed_shell_angular` pins
+/// that against [`LX`]). They are written this way so the optimizer can prove the
+/// cube indices are in range and drop the bounds checks from the innermost
+/// Cartesian contraction, where the exponents arrive through a stack array that
+/// otherwise loses their range.
+#[inline(always)]
+fn spd_one_dim_moments(
+    one_dim: &SpdOneDimCube,
+    li: &[usize; 3],
+    lj: &[usize; 3],
+) -> (H0OneDimMoment, H0OneDimMoment, H0OneDimMoment) {
+    const LAST: usize = SPD_ONE_DIM_RANK - 1;
+    (
+        one_dim[0][li[0].min(LAST)][lj[0].min(LAST)],
+        one_dim[1][li[1].min(LAST)][lj[1].min(LAST)],
+        one_dim[2][li[2].min(LAST)][lj[2].min(LAST)],
+    )
+}
+
 #[inline(always)]
 fn fill_cartesian_exponents(out: &mut [[usize; 3]], angular: usize, cart_count: usize) {
     for (cart, entry) in out.iter_mut().enumerate().take(cart_count) {
@@ -758,45 +788,39 @@ fn multipole_grad_cgto_h0_with_convention_into<const RELEASED_GXTB: bool>(
     fill_cartesian_exponents(&mut li_cart, cgtoi.angular, cart_cols);
     fill_cartesian_exponents(&mut lj_cart, cgtoj.angular, cart_rows);
 
-    for ip in 0..cgtoi.nprim {
-        for jp in 0..cgtoj.nprim {
-            let eab = cgtoi.exponents[ip] + cgtoj.exponents[jp];
+    // Slice the primitive tables to `nprim` once so the primitive loops below
+    // walk slices instead of indexing `Vec`s whose length is unrelated to
+    // `nprim` as far as the optimizer can see. Traversal order is unchanged.
+    let exponents_i = &cgtoi.exponents[..cgtoi.nprim];
+    let coefficients_i = &cgtoi.coefficients[..cgtoi.nprim];
+    let exponents_j = &cgtoj.exponents[..cgtoj.nprim];
+    let coefficients_j = &cgtoj.coefficients[..cgtoj.nprim];
+    let max_s1d_l = cgtoi.angular + cgtoj.angular + 3;
+
+    for (&ai, &ci) in exponents_i.iter().zip(coefficients_i) {
+        for (&aj, &cj) in exponents_j.iter().zip(coefficients_j) {
+            let eab = ai + aj;
             let oab: Real = 1.0 / eab;
-            let est = cgtoi.exponents[ip] * cgtoj.exponents[jp] * r2 * oab;
+            let est = ai * aj * r2 * oab;
             if est > intcut {
                 continue;
             }
 
             let sqrt_pi = std::f64::consts::PI.sqrt();
             let pre = (-est).exp() * sqrt_pi * sqrt_pi * sqrt_pi * oab.sqrt().powi(3);
-            let rpi = [
-                -vec[0] * cgtoj.exponents[jp] * oab,
-                -vec[1] * cgtoj.exponents[jp] * oab,
-                -vec[2] * cgtoj.exponents[jp] * oab,
-            ];
-            let rpj = [
-                vec[0] * cgtoi.exponents[ip] * oab,
-                vec[1] * cgtoi.exponents[ip] * oab,
-                vec[2] * cgtoi.exponents[ip] * oab,
-            ];
+            let rpi = [-vec[0] * aj * oab, -vec[1] * aj * oab, -vec[2] * aj * oab];
+            let rpj = [vec[0] * ai * oab, vec[1] * ai * oab, vec[2] * ai * oab];
 
             let mut s1d = [0.0; MAXL2 + 4];
-            for l in 0..=cgtoi.angular + cgtoj.angular + 3 {
-                s1d[l] = overlap_1d(l, eab);
+            for (l, value) in s1d.iter_mut().enumerate().take(max_s1d_l + 1) {
+                *value = overlap_1d(l, eab);
             }
-            let cc = cgtoi.coefficients[ip] * cgtoj.coefficients[jp] * pre;
+            let cc = ci * cj * pre;
 
             for (mli, li) in li_cart.iter().enumerate().take(cart_cols) {
                 for (mlj, lj) in lj_cart.iter().enumerate().take(cart_rows) {
-                    let (s, d, ds, dd, dq) = multipole_grad_3d_h0::<RELEASED_GXTB>(
-                        &rpj,
-                        &rpi,
-                        cgtoj.exponents[jp],
-                        cgtoi.exponents[ip],
-                        &lj,
-                        &li,
-                        &s1d,
-                    );
+                    let (s, d, ds, dd, dq) =
+                        multipole_grad_3d_h0::<RELEASED_GXTB>(&rpj, &rpi, aj, ai, &lj, &li, &s1d);
 
                     workspace.s3d[[mlj, mli]] += cc * s;
                     for ic in 0..3 {
@@ -1024,7 +1048,13 @@ fn multipole_grad_1d_h0_values(
 }
 
 #[inline(always)]
-fn h0_add_1d_moment(out: &mut [Real; 3], coeff: Real, l: usize, rpc: Real, s1d: &[Real]) {
+fn h0_add_1d_moment(
+    out: &mut [Real; 3],
+    coeff: Real,
+    l: usize,
+    rpc: Real,
+    s1d: &[Real; MAXL2 + 4],
+) {
     if coeff == 0.0 {
         return;
     }
@@ -1041,7 +1071,7 @@ fn multipole_grad_1d_h0_values_spd(
     ai: Real,
     li: usize,
     lj: usize,
-    s1d: &[Real],
+    s1d: &[Real; MAXL2 + 4],
 ) -> H0OneDimMoment {
     debug_assert!(li <= 2);
     debug_assert!(lj <= 2);
@@ -1839,14 +1869,31 @@ fn multipole_coefficient_derivative_h0_weighted_contract_spd_pair<
     let mut derivative_j_adjoint = 0.0;
     let mut derivative_i_adjoint = 0.0;
 
-    for ip in 0..cgtoi.nprim {
-        let ai = cgtoi.exponents[ip];
-        let ci = cgtoi.coefficients[ip];
-        let dci = derivative_cgtoi.coefficients[ip];
-        for jp in 0..cgtoj.nprim {
-            let aj = cgtoj.exponents[jp];
-            let cj = cgtoj.coefficients[jp];
-            let dcj = derivative_cgtoj.coefficients[jp];
+    // Slice the primitive tables to `nprim` once, and the Cartesian weight
+    // buffers to the block size once, so the primitive and Cartesian loops below
+    // iterate over slices of statically related length. Traversal order is
+    // unchanged: `i` primitive outer, `j` primitive inner, row-major over the
+    // Cartesian block.
+    let cart_len = CART_ROWS * CART_COLS;
+    let cart_overlap_weights = &cart_overlap_weights[..cart_len];
+    let cart_density = &cart_density[..cart_len];
+    let exponents_i = &cgtoi.exponents[..cgtoi.nprim];
+    let coefficients_i = &cgtoi.coefficients[..cgtoi.nprim];
+    let derivative_coefficients_i = &derivative_cgtoi.coefficients[..cgtoi.nprim];
+    let exponents_j = &cgtoj.exponents[..cgtoj.nprim];
+    let coefficients_j = &cgtoj.coefficients[..cgtoj.nprim];
+    let derivative_coefficients_j = &derivative_cgtoj.coefficients[..cgtoj.nprim];
+
+    for ((&ai, &ci), &dci) in exponents_i
+        .iter()
+        .zip(coefficients_i)
+        .zip(derivative_coefficients_i)
+    {
+        for ((&aj, &cj), &dcj) in exponents_j
+            .iter()
+            .zip(coefficients_j)
+            .zip(derivative_coefficients_j)
+        {
             let eab = ai + aj;
             let oab = 1.0 / eab;
             let est = ai * aj * r2 * oab;
@@ -1857,8 +1904,8 @@ fn multipole_coefficient_derivative_h0_weighted_contract_spd_pair<
             let rpi = [-vec[0] * aj * oab, -vec[1] * aj * oab, -vec[2] * aj * oab];
             let rpj = [vec[0] * ai * oab, vec[1] * ai * oab, vec[2] * ai * oab];
             let mut s1d = [0.0; MAXL2 + 4];
-            for l in 0..=max_s1d_l {
-                s1d[l] = overlap_1d(l, eab);
+            for (l, value) in s1d.iter_mut().enumerate().take(max_s1d_l + 1) {
+                *value = overlap_1d(l, eab);
             }
             let coefficient_j = ci * dcj * pre;
             let coefficient_i = dci * cj * pre;
@@ -1871,21 +1918,20 @@ fn multipole_coefficient_derivative_h0_weighted_contract_spd_pair<
                     }
                 }
             }
-            for (mlj, lj) in lj_cart.iter().enumerate() {
-                let row_offset = mlj * CART_COLS;
-                for (mli, li) in li_cart.iter().enumerate() {
-                    let cart_idx = row_offset + mli;
-                    let overlap_weight = cart_overlap_weights[cart_idx];
-                    let density_weight = cart_density[cart_idx];
+            for ((lj, overlap_row), density_row) in lj_cart
+                .iter()
+                .zip(cart_overlap_weights.chunks_exact(CART_COLS))
+                .zip(cart_density.chunks_exact(CART_COLS))
+            {
+                for ((li, &overlap_weight), &density_weight) in
+                    li_cart.iter().zip(overlap_row).zip(density_row)
+                {
                     if overlap_weight == 0.0 && density_weight == 0.0 {
                         continue;
                     }
-                    let (overlap, weighted_multipole) = h0_weighted_multipole_value_from_1d(
-                        one_dim[0][li[0]][lj[0]],
-                        one_dim[1][li[1]][lj[1]],
-                        one_dim[2][li[2]][lj[2]],
-                        &weighted_coeff,
-                    );
+                    let (x, y, z) = spd_one_dim_moments(&one_dim, li, lj);
+                    let (overlap, weighted_multipole) =
+                        h0_weighted_multipole_value_from_1d(x, y, z, &weighted_coeff);
                     let contracted = overlap_weight * overlap - density_weight * weighted_multipole;
                     derivative_j_adjoint += coefficient_j * contracted;
                     derivative_i_adjoint += coefficient_i * contracted;
@@ -1934,31 +1980,58 @@ pub fn multipole_grad_cgto_h0_weighted_contract_generic_into(
 
     multipole_grad_cgto_h0_released_gxtb_into(cgtoj, cgtoi, r2, vec, intcut, workspace);
 
-    for ij in 0..n_ao_pair {
-        let a_weight = sph_dstmp_coeff[ij];
-        let p_weight = sph_density[ij];
+    if n_ao_pair == 0 {
+        return;
+    }
+
+    // Slice the workspace tensors down to the block they describe once, so the
+    // AO-pair loop below indexes only slices whose length the optimizer relates
+    // to `n_ao_pair`. Traversal order is unchanged.
+    let stmp = &workspace.stmp[..n_ao_pair];
+    let dstmp = &workspace.dstmp[..3 * n_ao_pair];
+    let ddtmpi = &workspace.ddtmpi[..9 * n_ao_pair];
+    let ddtmpj = &workspace.ddtmpj[..9 * n_ao_pair];
+    let dqtmpi = &workspace.dqtmpi[..18 * n_ao_pair];
+    let dqtmpj = &workspace.dqtmpj[..18 * n_ao_pair];
+
+    for (ij, ((&a_weight, &p_weight), &scaled_s)) in sph_dstmp_coeff
+        .iter()
+        .zip(sph_density.iter())
+        .zip(stmp.iter())
+        .enumerate()
+    {
         if a_weight == 0.0 && p_weight == 0.0 {
             continue;
         }
 
-        let scaled_s = workspace.stmp[ij];
-        for dir in 0..3 {
+        for (((((ds_dir, ddi_dir), ddj_dir), dqi_dir), dqj_dir), (d_g_dir, &dsv_dir)) in dstmp
+            .chunks_exact(n_ao_pair)
+            .zip(ddtmpi.chunks_exact(3 * n_ao_pair))
+            .zip(ddtmpj.chunks_exact(3 * n_ao_pair))
+            .zip(dqtmpi.chunks_exact(6 * n_ao_pair))
+            .zip(dqtmpj.chunks_exact(6 * n_ao_pair))
+            .zip(d_g.iter_mut().zip(dsv.iter()))
+        {
             let mut weighted_multipole_response = 0.0;
-            for comp in 0..3 {
-                weighted_multipole_response +=
-                    workspace.ddtmpi[(dir * 3 + comp) * n_ao_pair + ij] * vdp_i[comp];
-                weighted_multipole_response +=
-                    workspace.ddtmpj[(dir * 3 + comp) * n_ao_pair + ij] * vdp_j[comp];
+            for ((comp_i, comp_j), (&wi, &wj)) in ddi_dir
+                .chunks_exact(n_ao_pair)
+                .zip(ddj_dir.chunks_exact(n_ao_pair))
+                .zip(vdp_i.iter().zip(vdp_j.iter()))
+            {
+                weighted_multipole_response += comp_i[ij] * wi;
+                weighted_multipole_response += comp_j[ij] * wj;
             }
-            for comp in 0..6 {
-                weighted_multipole_response +=
-                    workspace.dqtmpi[(dir * 6 + comp) * n_ao_pair + ij] * vqp_i[comp];
-                weighted_multipole_response +=
-                    workspace.dqtmpj[(dir * 6 + comp) * n_ao_pair + ij] * vqp_j[comp];
+            for ((comp_i, comp_j), (&wi, &wj)) in dqi_dir
+                .chunks_exact(n_ao_pair)
+                .zip(dqj_dir.chunks_exact(n_ao_pair))
+                .zip(vqp_i.iter().zip(vqp_j.iter()))
+            {
+                weighted_multipole_response += comp_i[ij] * wi;
+                weighted_multipole_response += comp_j[ij] * wj;
             }
 
-            d_g[dir] += a_weight * workspace.dstmp[dir * n_ao_pair + ij]
-                + p_weight * (2.0 * hij * dsv[dir] * scaled_s - weighted_multipole_response);
+            *d_g_dir += a_weight * ds_dir[ij]
+                + p_weight * (2.0 * hij * dsv_dir * scaled_s - weighted_multipole_response);
         }
         *dcni += dhdcni * p_weight * scaled_s;
         *dcnj += dhdcnj * p_weight * scaled_s;
@@ -2008,11 +2081,21 @@ fn multipole_grad_cgto_h0_weighted_contract_spd_pair_into<
     const PI_3_OVER_2: Real = 5.56832799683170784528481798212;
     let max_s1d_l = ANGULAR_I + ANGULAR_J + 3;
 
-    for ip in 0..cgtoi.nprim {
-        let ai = cgtoi.exponents[ip];
-        let ci = cgtoi.coefficients[ip];
-        for jp in 0..cgtoj.nprim {
-            let aj = cgtoj.exponents[jp];
+    // Slice the primitive tables to `nprim` once, and the Cartesian weight
+    // buffers to the block size once, so the primitive and Cartesian loops below
+    // iterate over slices of statically related length. Traversal order is
+    // unchanged: `i` primitive outer, `j` primitive inner, row-major over the
+    // Cartesian block.
+    let cart_len = CART_ROWS * CART_COLS;
+    let cart_dstmp_coeff = &cart_dstmp_coeff[..cart_len];
+    let cart_density = &cart_density[..cart_len];
+    let exponents_i = &cgtoi.exponents[..cgtoi.nprim];
+    let coefficients_i = &cgtoi.coefficients[..cgtoi.nprim];
+    let exponents_j = &cgtoj.exponents[..cgtoj.nprim];
+    let coefficients_j = &cgtoj.coefficients[..cgtoj.nprim];
+
+    for (&ai, &ci) in exponents_i.iter().zip(coefficients_i) {
+        for (&aj, &cj) in exponents_j.iter().zip(coefficients_j) {
             let eab = ai + aj;
             let oab: Real = 1.0 / eab;
             let est = ai * aj * r2 * oab;
@@ -2025,10 +2108,10 @@ fn multipole_grad_cgto_h0_weighted_contract_spd_pair_into<
             let rpj = [vec[0] * ai * oab, vec[1] * ai * oab, vec[2] * ai * oab];
 
             let mut s1d = [0.0; MAXL2 + 4];
-            for l in 0..=max_s1d_l {
-                s1d[l] = overlap_1d(l, eab);
+            for (l, value) in s1d.iter_mut().enumerate().take(max_s1d_l + 1) {
+                *value = overlap_1d(l, eab);
             }
-            let cc = ci * cgtoj.coefficients[jp] * pre;
+            let cc = ci * cj * pre;
 
             let mut one_dim = [[[H0OneDimMoment::default(); 3]; 3]; 3];
             for dim in 0..3 {
@@ -2040,19 +2123,17 @@ fn multipole_grad_cgto_h0_weighted_contract_spd_pair_into<
                 }
             }
 
-            for (mlj, lj) in lj_cart.iter().enumerate() {
-                let row_offset = mlj * CART_COLS;
-                for (mli, li) in li_cart.iter().enumerate() {
-                    let cart_idx = row_offset + mli;
-                    let a_weight = cart_dstmp_coeff[cart_idx];
-                    let p_weight = cart_density[cart_idx];
+            for ((lj, dstmp_row), density_row) in lj_cart
+                .iter()
+                .zip(cart_dstmp_coeff.chunks_exact(CART_COLS))
+                .zip(cart_density.chunks_exact(CART_COLS))
+            {
+                for ((li, &a_weight), &p_weight) in li_cart.iter().zip(dstmp_row).zip(density_row) {
                     if a_weight == 0.0 && p_weight == 0.0 {
                         continue;
                     }
 
-                    let x = one_dim[0][li[0]][lj[0]];
-                    let y = one_dim[1][li[1]][lj[1]];
-                    let z = one_dim[2][li[2]][lj[2]];
+                    let (x, y, z) = spd_one_dim_moments(&one_dim, li, lj);
 
                     let scaled_s = accumulate_h0_weighted_products_from_1d(
                         x,
@@ -2392,12 +2473,8 @@ fn multipole_grad_cgto_h0_weighted_spd_pair_into<
 
             for (mlj, lj) in lj_cart.iter().enumerate() {
                 for (mli, li) in li_cart.iter().enumerate() {
-                    let (s, ds, weighted) = h0_weighted_products_from_1d(
-                        one_dim[0][li[0]][lj[0]],
-                        one_dim[1][li[1]][lj[1]],
-                        one_dim[2][li[2]][lj[2]],
-                        &weighted_coeff,
-                    );
+                    let (x, y, z) = spd_one_dim_moments(&one_dim, li, lj);
+                    let (s, ds, weighted) = h0_weighted_products_from_1d(x, y, z, &weighted_coeff);
 
                     workspace.s3d[[mlj, mli]] += cc * s;
                     for dir in 0..3 {
@@ -2485,7 +2562,7 @@ fn multipole_grad_3d<const RELEASED_GXTB: bool>(
     ai: Real,
     lj: &[usize; 3],
     li: &[usize; 3],
-    s1d: &[Real],
+    s1d: &[Real; MAXL2 + 4],
 ) -> (
     Real,
     [Real; 3],
@@ -2608,7 +2685,7 @@ fn multipole_grad_3d_h0<const RELEASED_GXTB: bool>(
     ai: Real,
     lj: &[usize; 3],
     li: &[usize; 3],
-    s1d: &[Real],
+    s1d: &[Real; MAXL2 + 4],
 ) -> (Real, [Real; 3], [Real; 3], [[Real; 3]; 3], [[Real; 6]; 3]) {
     let mut v1d = [[0.0; 3]; 3];
     let mut g1d = [[0.0; 3]; 3];
@@ -2766,40 +2843,52 @@ fn apply_traceless_cartesian_projection(qtmp: &mut [Array2<Real>; 6]) {
 
 fn apply_traceless_cartesian_projection_gradient(dqtmp: &mut [[Array2<Real>; 6]; 3]) {
     let (rows, cols) = dqtmp[0][0].dim();
-    for idir in 0..3 {
+    for direction in dqtmp.iter_mut() {
         for row in 0..rows {
             for col in 0..cols {
-                let dtr = dqtmp[idir][0][[row, col]]
-                    + dqtmp[idir][2][[row, col]]
-                    + dqtmp[idir][5][[row, col]];
-                dqtmp[idir][0][[row, col]] = 1.5 * dqtmp[idir][0][[row, col]] - 0.5 * dtr;
-                dqtmp[idir][1][[row, col]] *= 1.5;
-                dqtmp[idir][2][[row, col]] = 1.5 * dqtmp[idir][2][[row, col]] - 0.5 * dtr;
-                dqtmp[idir][3][[row, col]] *= 1.5;
-                dqtmp[idir][4][[row, col]] *= 1.5;
-                dqtmp[idir][5][[row, col]] = 1.5 * dqtmp[idir][5][[row, col]] - 0.5 * dtr;
+                let dtr =
+                    direction[0][[row, col]] + direction[2][[row, col]] + direction[5][[row, col]];
+                direction[0][[row, col]] = 1.5 * direction[0][[row, col]] - 0.5 * dtr;
+                direction[1][[row, col]] *= 1.5;
+                direction[2][[row, col]] = 1.5 * direction[2][[row, col]] - 0.5 * dtr;
+                direction[3][[row, col]] *= 1.5;
+                direction[4][[row, col]] *= 1.5;
+                direction[5][[row, col]] = 1.5 * direction[5][[row, col]] - 0.5 * dtr;
             }
         }
     }
 }
 
 fn apply_traceless_cartesian_projection_gradient_flat(dqtmp: &mut [Real], n_ao_pair: usize) {
-    for idir in 0..3 {
-        let idir_base = idir * 6 * n_ao_pair;
-        for ij in 0..n_ao_pair {
-            let xx = idir_base + ij;
-            let xy = idir_base + n_ao_pair + ij;
-            let yy = idir_base + 2 * n_ao_pair + ij;
-            let xz = idir_base + 3 * n_ao_pair + ij;
-            let yz = idir_base + 4 * n_ao_pair + ij;
-            let zz = idir_base + 5 * n_ao_pair + ij;
-            let dtr = dqtmp[xx] + dqtmp[yy] + dqtmp[zz];
-            dqtmp[xx] = 1.5 * dqtmp[xx] - 0.5 * dtr;
-            dqtmp[xy] *= 1.5;
-            dqtmp[yy] = 1.5 * dqtmp[yy] - 0.5 * dtr;
-            dqtmp[xz] *= 1.5;
-            dqtmp[yz] *= 1.5;
-            dqtmp[zz] = 1.5 * dqtmp[zz] - 0.5 * dtr;
+    if n_ao_pair == 0 {
+        return;
+    }
+    // Split the flat `[direction][component][ao pair]` buffer into six disjoint
+    // component slices per direction, so the element loop below zips slices of
+    // equal length instead of recomputing six strided offsets per AO pair.
+    // Traversal order is unchanged: direction outer, AO pair inner.
+    let dqtmp = &mut dqtmp[..3 * 6 * n_ao_pair];
+    for direction in dqtmp.chunks_exact_mut(6 * n_ao_pair) {
+        let (xx, rest) = direction.split_at_mut(n_ao_pair);
+        let (xy, rest) = rest.split_at_mut(n_ao_pair);
+        let (yy, rest) = rest.split_at_mut(n_ao_pair);
+        let (xz, rest) = rest.split_at_mut(n_ao_pair);
+        let (yz, zz) = rest.split_at_mut(n_ao_pair);
+        for (((((xx, xy), yy), xz), yz), zz) in xx
+            .iter_mut()
+            .zip(xy.iter_mut())
+            .zip(yy.iter_mut())
+            .zip(xz.iter_mut())
+            .zip(yz.iter_mut())
+            .zip(zz.iter_mut())
+        {
+            let dtr = *xx + *yy + *zz;
+            *xx = 1.5 * *xx - 0.5 * dtr;
+            *xy *= 1.5;
+            *yy = 1.5 * *yy - 0.5 * dtr;
+            *xz *= 1.5;
+            *yz *= 1.5;
+            *zz = 1.5 * *zz - 0.5 * dtr;
         }
     }
 }
@@ -2809,20 +2898,21 @@ fn reorder_quadrupole_to_internal(qtmp: &mut [Array2<Real>; 6]) {
 }
 
 fn reorder_quadrupole_gradient_to_internal(dqtmp: &mut [[Array2<Real>; 6]; 3]) {
-    for idir in 0..3 {
-        dqtmp[idir].as_mut_slice().swap(2, 3);
+    for direction in dqtmp.iter_mut() {
+        direction.as_mut_slice().swap(2, 3);
     }
 }
 
 fn reorder_quadrupole_gradient_to_internal_flat(dqtmp: &mut [Real], n_ao_pair: usize) {
-    for idir in 0..3 {
-        let idir_base = idir * 6 * n_ao_pair;
-        for ij in 0..n_ao_pair {
-            dqtmp.swap(
-                idir_base + 2 * n_ao_pair + ij,
-                idir_base + 3 * n_ao_pair + ij,
-            );
-        }
+    if n_ao_pair == 0 {
+        return;
+    }
+    // The per-element swap of components 2 and 3 is a swap of two disjoint,
+    // equally sized contiguous component blocks within each direction block.
+    let dqtmp = &mut dqtmp[..3 * 6 * n_ao_pair];
+    for direction in dqtmp.chunks_exact_mut(6 * n_ao_pair) {
+        let (head, tail) = direction.split_at_mut(3 * n_ao_pair);
+        head[2 * n_ao_pair..].swap_with_slice(&mut tail[..n_ao_pair]);
     }
 }
 
@@ -2874,6 +2964,75 @@ mod tests {
     use super::*;
     use crate::basis::r#type::Cgto;
     use crate::integral::overlap::overlap_cgto;
+
+    /// Pins the invariant the s/p/d moment-cube lookup relies on.
+    ///
+    /// [`spd_one_dim_moments`] and the H0 forward kernel narrow the Cartesian
+    /// exponent components with `min` so the optimizer can prove the cube index is
+    /// in range. That is only value-preserving because no Cartesian component of an
+    /// angular-`L` shell exceeds `L`. This checks that directly against [`LX`] for
+    /// every shell the recurrence supports, and that the s/p/d shells stay inside
+    /// the cube.
+    #[test]
+    fn test_spd_cartesian_exponents_never_exceed_shell_angular() {
+        for (angular, &cart_count) in MLAO.iter().enumerate().take(MAXL + 1) {
+            for cart in 0..cart_count {
+                let exponents = cartesian_exponent(angular, cart);
+                assert_eq!(
+                    exponents[0] + exponents[1] + exponents[2],
+                    angular,
+                    "angular={angular} cart={cart} exponents={exponents:?}"
+                );
+                for &component in &exponents {
+                    assert!(
+                        component <= angular,
+                        "angular={angular} cart={cart} component={component}"
+                    );
+                    if angular <= 2 {
+                        assert!(
+                            component < SPD_ONE_DIM_RANK,
+                            "angular={angular} cart={cart} component={component}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The `min` in [`spd_one_dim_moments`] must never actually clamp: it has to
+    /// return exactly what direct cube indexing returns.
+    #[test]
+    fn test_spd_one_dim_moments_match_direct_indexing() {
+        let mut cube: SpdOneDimCube = Default::default();
+        let mut counter = 0.0;
+        for dim in cube.iter_mut() {
+            for li in dim.iter_mut() {
+                for entry in li.iter_mut() {
+                    counter += 1.0;
+                    entry.v = [counter, counter + 0.5, counter + 0.25];
+                    entry.g = [-counter, -counter - 0.5, -counter - 0.25];
+                }
+            }
+        }
+
+        for (angular_j, &cart_rows) in MLAO.iter().enumerate().take(3) {
+            for (angular_i, &cart_cols) in MLAO.iter().enumerate().take(3) {
+                for cart_j in 0..cart_rows {
+                    let lj = cartesian_exponent(angular_j, cart_j);
+                    for cart_i in 0..cart_cols {
+                        let li = cartesian_exponent(angular_i, cart_i);
+                        let (x, y, z) = spd_one_dim_moments(&cube, &li, &lj);
+                        assert_eq!(x.v, cube[0][li[0]][lj[0]].v);
+                        assert_eq!(y.v, cube[1][li[1]][lj[1]].v);
+                        assert_eq!(z.v, cube[2][li[2]][lj[2]].v);
+                        assert_eq!(x.g, cube[0][li[0]][lj[0]].g);
+                        assert_eq!(y.g, cube[1][li[1]][lj[1]].g);
+                        assert_eq!(z.g, cube[2][li[2]][lj[2]].g);
+                    }
+                }
+            }
+        }
+    }
     /// Creates a minimal basis set for testing
     fn create_test_basis() -> (Cgto, Cgto) {
         // s orbital
