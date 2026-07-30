@@ -1,5 +1,16 @@
 //! IPEA1-xTB parameters for ionization potentials and electron affinities
 //!
+//! # ARCHIVED — UNMAINTAINED
+//!
+//! IPEA1-xTB is **not a maintained method in this project**. Only GFN2-xTB and
+//! g-xTB are developed and validated here. This module is retained for
+//! reference only: it is not exercised by the validation suite and its results
+//! are **known to be wrong**, for the same reason as [`crate::xtb::gfn1`] —
+//! [`crate::coulomb::charge::ChargeCoulomb::from_ipea1`] never populates a
+//! Hubbard tensor, so the SCF falls back to GFN2 shell electrostatics.
+//!
+//! Do not build on this module and do not report its energies as IPEA1-xTB.
+//!
 //! Reference: tblite/src/tblite/xtb/ipea1.f90
 //!
 //! IPEA1-xTB is a variant of GFN1-xTB specifically parameterized for

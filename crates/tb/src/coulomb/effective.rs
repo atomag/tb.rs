@@ -164,6 +164,11 @@ impl EffectiveCoulomb {
     }
 
     /// Create from GFN1 defaults.
+    ///
+    /// # ARCHIVED — UNMAINTAINED, INCOMPLETE
+    ///
+    /// See [`ChargeCoulomb::from_gfn1`]. No Hubbard tensor is installed, so
+    /// this model cannot produce GFN1-xTB electrostatics.
     pub fn from_gfn1() -> Self {
         Self {
             charge: ChargeCoulomb::from_gfn1(),
@@ -176,6 +181,11 @@ impl EffectiveCoulomb {
     }
 
     /// Create from IPEA1 defaults.
+    ///
+    /// # ARCHIVED — UNMAINTAINED, INCOMPLETE
+    ///
+    /// See [`ChargeCoulomb::from_ipea1`]. No Hubbard tensor is installed, so
+    /// this model cannot produce IPEA1-xTB electrostatics.
     pub fn from_ipea1() -> Self {
         Self {
             charge: ChargeCoulomb::from_ipea1(),

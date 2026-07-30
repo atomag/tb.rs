@@ -143,9 +143,9 @@ enum Commands {
 enum Method {
     /// GFN2-xTB method (default)
     Gfn2,
-    /// GFN1-xTB method
+    /// GFN1-xTB method (ARCHIVED, unmaintained - results are not valid GFN1-xTB)
     Gfn1,
-    /// IPEA1-xTB method for ionization potentials and electron affinities
+    /// IPEA1-xTB method (ARCHIVED, unmaintained - results are not valid IPEA1-xTB)
     Ipea1,
     /// g-xTB method
     Gxtb,
@@ -778,11 +778,24 @@ fn input_arg() -> Arg {
         .value_parser(value_parser!(PathBuf))
 }
 
+/// Warn that an archived, unmaintained method was selected.
+///
+/// GFN1-xTB and IPEA1-xTB are retained for reference only. Their shell
+/// electrostatics fall back to GFN2 tables (no GFN1/IPEA1 Hubbard tensor is
+/// installed), so the energies they report are not valid results for those
+/// methods. Only GFN2-xTB and g-xTB are maintained and validated here.
+fn warn_archived_method(name: &str) {
+    eprintln!(
+        "warning: {name} is ARCHIVED and unmaintained in this project; its results are \
+         not valid {name} energies. Use gfn2 or gxtb."
+    );
+}
+
 fn method_arg() -> Arg {
     Arg::new("method")
         .short('m')
         .long("method")
-        .help("Method to use")
+        .help("Method to use (maintained: gfn2, gxtb; archived/unmaintained: gfn1, ipea1)")
         .value_parser(value_names(Method::VALUES))
         .default_value("gfn2")
 }
@@ -1587,12 +1600,14 @@ fn build_calculator(
             Ok(Box::new(calc))
         }
         Method::Gfn1 => {
+            warn_archived_method("GFN1-xTB");
             let calc = XtbCalculator::new_gfn1(structure)
                 .map_err(|err| anyhow!("failed to build GFN1-xTB calculator: {err}"))?;
             let calc = install_xtb_options(calc, "GFN1-xTB", structure, spin_pol, u_input)?;
             Ok(Box::new(calc))
         }
         Method::Ipea1 => {
+            warn_archived_method("IPEA1-xTB");
             let calc = XtbCalculator::new_ipea1(structure)
                 .map_err(|err| anyhow!("failed to build IPEA1-xTB calculator: {err}"))?;
             let calc = install_xtb_options(calc, "IPEA1-xTB", structure, spin_pol, u_input)?;
