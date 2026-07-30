@@ -175,11 +175,17 @@ struct Tiles<'a>(Vec<UnsafeCell<Tile<'a>>>);
 unsafe impl Sync for Tiles<'_> {}
 
 impl<'a> Tiles<'a> {
+    /// Raw pointer to worker `worker`'s tile.
+    ///
+    /// Returns a pointer rather than `&mut` so the aliasing obligation stays
+    /// visible at the call site: nothing here can prove uniqueness, only the
+    /// cohort's one-call-per-worker contract can.
+    ///
     /// # Safety
     ///
-    /// At most one live borrow per `worker` at a time.
-    unsafe fn claim(&self, worker: usize) -> &mut Tile<'a> {
-        unsafe { &mut *self.0[worker].get() }
+    /// The caller must ensure at most one live mutable borrow per `worker`.
+    fn claim(&self, worker: usize) -> *mut Tile<'a> {
+        self.0[worker].get()
     }
 }
 
@@ -230,8 +236,10 @@ pub(crate) fn execute(
     let tiles = Tiles(tiles);
     let tiles = &tiles;
     parallel::parallel_for(workers, |worker| {
-        // SAFETY: see the `Sync` impl above; each worker index runs once.
-        let tile = unsafe { tiles.claim(worker) };
+        // SAFETY: see the `Sync` impl above. The cohort invokes each worker
+        // index exactly once on exactly one thread, so this is the only live
+        // borrow of `tiles.0[worker]`, and the tiles' `c` views are disjoint.
+        let tile = unsafe { &mut *tiles.claim(worker) };
         general_mat_mul(alpha, &tile.a, &tile.b, beta, &mut tile.c);
     });
 }
