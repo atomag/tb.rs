@@ -129,46 +129,51 @@ pub(crate) fn multipole_cgto_into(
     workspace.reset();
 
     let max_lsum = cgto_i.angular + cgto_j.angular;
-    for ip in 0..cgto_i.nprim {
-        for jp in 0..cgto_j.nprim {
-            let eab = cgto_i.exponents[ip] + cgto_j.exponents[jp];
+
+    // Hoist the Cartesian exponent tables out of the primitive loops: they depend
+    // only on the shell angular momenta, so recomputing them per primitive pair
+    // repeated the same `LX`/`LMAP` lookups. Values and traversal order are
+    // unchanged.
+    let mut li_cart = [[0usize; 3]; MLAO[MAXL]];
+    let mut lj_cart = [[0usize; 3]; MLAO[MAXL]];
+    for (cart, entry) in li_cart.iter_mut().enumerate().take(cart_cols) {
+        let idx = cart + LMAP[cgto_i.angular];
+        *entry = [LX[0][idx], LX[1][idx], LX[2][idx]];
+    }
+    for (cart, entry) in lj_cart.iter_mut().enumerate().take(cart_rows) {
+        let idx = cart + LMAP[cgto_j.angular];
+        *entry = [LX[0][idx], LX[1][idx], LX[2][idx]];
+    }
+
+    // Slice the primitive tables to `nprim` once so the primitive loops walk
+    // slices instead of indexing `Vec`s whose length the optimizer cannot relate
+    // to `nprim`. Traversal order is unchanged.
+    let exponents_i = &cgto_i.exponents[..cgto_i.nprim];
+    let coefficients_i = &cgto_i.coefficients[..cgto_i.nprim];
+    let exponents_j = &cgto_j.exponents[..cgto_j.nprim];
+    let coefficients_j = &cgto_j.coefficients[..cgto_j.nprim];
+
+    for (&ai, &ci) in exponents_i.iter().zip(coefficients_i) {
+        for (&aj, &cj) in exponents_j.iter().zip(coefficients_j) {
+            let eab = ai + aj;
             let oab: Real = 1.0 / eab;
-            let est = cgto_i.exponents[ip] * cgto_j.exponents[jp] * r2 * oab;
+            let est = ai * aj * r2 * oab;
             if est > intcut {
                 continue;
             }
 
             let pre = (-est).exp() * SQRT_PI3 * oab.sqrt().powi(3);
-            let rpi = [
-                -vec[0] * cgto_j.exponents[jp] * oab,
-                -vec[1] * cgto_j.exponents[jp] * oab,
-                -vec[2] * cgto_j.exponents[jp] * oab,
-            ];
-            let rpj = [
-                vec[0] * cgto_i.exponents[ip] * oab,
-                vec[1] * cgto_i.exponents[ip] * oab,
-                vec[2] * cgto_i.exponents[ip] * oab,
-            ];
+            let rpi = [-vec[0] * aj * oab, -vec[1] * aj * oab, -vec[2] * aj * oab];
+            let rpj = [vec[0] * ai * oab, vec[1] * ai * oab, vec[2] * ai * oab];
 
             let mut s1d = [0.0; MAXL2 + 3];
-            for l in 0..=max_lsum + 2 {
-                s1d[l] = overlap_1d(l, eab);
+            for (l, value) in s1d.iter_mut().enumerate().take(max_lsum + 3) {
+                *value = overlap_1d(l, eab);
             }
-            let cc = cgto_i.coefficients[ip] * cgto_j.coefficients[jp] * pre;
+            let cc = ci * cj * pre;
 
-            for mli in 0..cart_cols {
-                for mlj in 0..cart_rows {
-                    let lj = [
-                        LX[0][mlj + LMAP[cgto_j.angular]],
-                        LX[1][mlj + LMAP[cgto_j.angular]],
-                        LX[2][mlj + LMAP[cgto_j.angular]],
-                    ];
-                    let li = [
-                        LX[0][mli + LMAP[cgto_i.angular]],
-                        LX[1][mli + LMAP[cgto_i.angular]],
-                        LX[2][mli + LMAP[cgto_i.angular]],
-                    ];
-
+            for (mli, li) in li_cart.iter().enumerate().take(cart_cols) {
+                for (mlj, lj) in lj_cart.iter().enumerate().take(cart_rows) {
                     let mut m0 = [0.0; 3];
                     let mut m1 = [0.0; 3];
                     let mut m2 = [0.0; 3];
@@ -184,11 +189,13 @@ pub(crate) fn multipole_cgto_into(
                         horizontal_shift(rpj[k], lj[k], &mut vj);
                         form_product(&vi, &vj, li[k], lj[k], &mut vv);
 
-                        for l in 0..=li[k] + lj[k] {
-                            let coeff = vv[l];
-                            m0[k] += s1d[l] * coeff;
-                            m1[k] += s1d[l + 1] * coeff;
-                            m2[k] += s1d[l + 2] * coeff;
+                        // `windows(3)` hands the (l, l+1, l+2) triple of `s1d` to
+                        // the body as one fixed-length slice, so the three shifted
+                        // reads need no separate bounds check.
+                        for (&coeff, s) in vv[..=li[k] + lj[k]].iter().zip(s1d.windows(3)) {
+                            m0[k] += s[0] * coeff;
+                            m1[k] += s[1] * coeff;
+                            m2[k] += s[2] * coeff;
                         }
                     }
 

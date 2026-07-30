@@ -276,18 +276,32 @@ mod tblite_impl {
 
         #[inline(always)]
         fn energy_aes_slices(&self, charges: &[f64], d: &[f64], qpat: &[f64], nat: usize) -> f64 {
+            if nat == 0 {
+                return 0.0;
+            }
+            // Split the flat `[component][atom]` buffers into per-component
+            // slices of exactly `nat` atoms once, so every atom lookup below is
+            // an index into a slice whose length is `nat`.
+            let charges = &charges[..nat];
+            let d = split_atom_components::<3>(d, nat);
+            let q = split_atom_components::<6>(qpat, nat);
             let mut energy = 0.0;
             for a in 0..nat {
                 let start = self.row_start(a);
                 let row = &self.pairs[start..start + nat - a - 1];
-                let da0 = d[a];
-                let da1 = d[nat + a];
-                let da2 = d[2 * nat + a];
+                let da0 = d[0][a];
+                let da1 = d[1][a];
+                let da2 = d[2][a];
                 for (off, &pair) in row.iter().enumerate() {
-                    let b = a + 1 + off;
-                    let db0 = d[b];
-                    let db1 = d[nat + b];
-                    let db2 = d[2 * nat + b];
+                    // `off < row.len() == nat - a - 1`, so `a + 1 + off <= nat - 1`
+                    // and the clamp preserves the partner index; it is written
+                    // this way so the ten partner lookups below need no bounds
+                    // check.
+                    debug_assert!(a + 1 + off < nat);
+                    let b = (a + 1 + off).min(nat - 1);
+                    let db0 = d[0][b];
+                    let db1 = d[1][b];
+                    let db2 = d[2][b];
                     let r_da = pair.rx * da0 + pair.ry * da1 + pair.rz * da2;
                     let r_db = pair.rx * db0 + pair.ry * db1 + pair.rz * db2;
                     let r2 = pair.rx * pair.rx + pair.ry * pair.ry + pair.rz * pair.rz;
@@ -303,18 +317,18 @@ mod tblite_impl {
                     let q4 = 2.0 * pair.ry * pair.rz * pair.q5;
                     let q5 = pair.rz * pair.rz * pair.q5;
 
-                    let qa = qpat[a] * q0
-                        + qpat[nat + a] * q1
-                        + qpat[2 * nat + a] * q2
-                        + qpat[3 * nat + a] * q3
-                        + qpat[4 * nat + a] * q4
-                        + qpat[5 * nat + a] * q5;
-                    let qb = qpat[b] * q0
-                        + qpat[nat + b] * q1
-                        + qpat[2 * nat + b] * q2
-                        + qpat[3 * nat + b] * q3
-                        + qpat[4 * nat + b] * q4
-                        + qpat[5 * nat + b] * q5;
+                    let qa = q[0][a] * q0
+                        + q[1][a] * q1
+                        + q[2][a] * q2
+                        + q[3][a] * q3
+                        + q[4][a] * q4
+                        + q[5][a] * q5;
+                    let qb = q[0][b] * q0
+                        + q[1][b] * q1
+                        + q[2][b] * q2
+                        + q[3][b] * q3
+                        + q[4][b] * q4
+                        + q[5][b] * q5;
                     energy += charges[b] * qa + charges[a] * qb;
                 }
             }
@@ -386,17 +400,29 @@ mod tblite_impl {
             nat: usize,
             energies: &mut [f64],
         ) {
+            if nat == 0 {
+                return;
+            }
+            // Same per-component split as `energy_aes_slices`: every atom lookup
+            // becomes an index into a slice of length `nat`.
+            let charges = &charges[..nat];
+            let energies = &mut energies[..nat];
+            let d = split_atom_components::<3>(d, nat);
+            let q = split_atom_components::<6>(qpat, nat);
             for a in 0..nat {
                 let start = self.row_start(a);
                 let row = &self.pairs[start..start + nat - a - 1];
-                let da0 = d[a];
-                let da1 = d[nat + a];
-                let da2 = d[2 * nat + a];
+                let da0 = d[0][a];
+                let da1 = d[1][a];
+                let da2 = d[2][a];
                 for (off, &pair) in row.iter().enumerate() {
-                    let b = a + 1 + off;
-                    let db0 = d[b];
-                    let db1 = d[nat + b];
-                    let db2 = d[2 * nat + b];
+                    // `off < row.len() == nat - a - 1`, so the clamp preserves the
+                    // partner index; see `energy_aes_slices`.
+                    debug_assert!(a + 1 + off < nat);
+                    let b = (a + 1 + off).min(nat - 1);
+                    let db0 = d[0][b];
+                    let db1 = d[1][b];
+                    let db2 = d[2][b];
                     let r_da = pair.rx * da0 + pair.ry * da1 + pair.rz * da2;
                     let r_db = pair.rx * db0 + pair.ry * db1 + pair.rz * db2;
                     let r2 = pair.rx * pair.rx + pair.ry * pair.ry + pair.rz * pair.rz;
@@ -417,18 +443,18 @@ mod tblite_impl {
                     let q4 = 2.0 * pair.ry * pair.rz * pair.q5;
                     let q5 = pair.rz * pair.rz * pair.q5;
 
-                    let qa = qpat[a] * q0
-                        + qpat[nat + a] * q1
-                        + qpat[2 * nat + a] * q2
-                        + qpat[3 * nat + a] * q3
-                        + qpat[4 * nat + a] * q4
-                        + qpat[5 * nat + a] * q5;
-                    let qb = qpat[b] * q0
-                        + qpat[nat + b] * q1
-                        + qpat[2 * nat + b] * q2
-                        + qpat[3 * nat + b] * q3
-                        + qpat[4 * nat + b] * q4
-                        + qpat[5 * nat + b] * q5;
+                    let qa = q[0][a] * q0
+                        + q[1][a] * q1
+                        + q[2][a] * q2
+                        + q[3][a] * q3
+                        + q[4][a] * q4
+                        + q[5][a] * q5;
+                    let qb = q[0][b] * q0
+                        + q[1][b] * q1
+                        + q[2][b] * q2
+                        + q[3][b] * q3
+                        + q[4][b] * q4
+                        + q[5][b] * q5;
                     energies[a] += charges[b] * qa;
                     energies[b] += charges[a] * qb;
                 }
@@ -579,8 +605,8 @@ mod tblite_impl {
             nat: usize,
             add_vat: &mut FVat,
             write_vat: bool,
-            mut vdp: Option<&mut [f64]>,
-            mut vqp: Option<&mut [f64]>,
+            vdp: Option<&mut [f64]>,
+            vqp: Option<&mut [f64]>,
             alpha_sd: f64,
             alpha_sd_trans: f64,
             alpha_dd: f64,
@@ -594,53 +620,66 @@ mod tblite_impl {
         ) where
             FVat: FnMut(usize, f64),
         {
+            if nat == 0 {
+                return;
+            }
+            // Same per-component split as `energy_aes_slices`: every atom lookup
+            // becomes an index into a slice of length `nat`.
+            let charges = &charges[..nat];
+            let d = split_atom_components::<3>(d, nat);
+            let qpat = split_atom_components::<6>(qpat, nat);
+            let mut vdp = vdp.map(|out| split_atom_components_mut::<3>(out, nat));
+            let mut vqp = vqp.map(|out| split_atom_components_mut::<6>(out, nat));
             for a in 0..nat {
                 let start = self.row_start(a);
                 let row = &self.pairs[start..start + nat - a - 1];
-                let da0 = d[a];
-                let da1 = d[nat + a];
-                let da2 = d[2 * nat + a];
+                let da0 = d[0][a];
+                let da1 = d[1][a];
+                let da2 = d[2][a];
                 for (off, &pair) in row.iter().enumerate() {
-                    let b = a + 1 + off;
+                    // `off < row.len() == nat - a - 1`, so the clamp preserves the
+                    // partner index; see `energy_aes_slices`.
+                    debug_assert!(a + 1 + off < nat);
+                    let b = (a + 1 + off).min(nat - 1);
                     let rxsd = pair.rx * pair.sd;
                     let rysd = pair.ry * pair.sd;
                     let rzsd = pair.rz * pair.sd;
 
-                    if let Some(out) = vdp.as_deref_mut() {
+                    if let Some(out) = vdp.as_mut() {
                         if do_sd {
                             let qb = alpha_sd * charges[b];
                             let qa = alpha_sd * charges[a];
-                            out[a] += rxsd * qb;
-                            out[nat + a] += rysd * qb;
-                            out[2 * nat + a] += rzsd * qb;
-                            out[b] -= rxsd * qa;
-                            out[nat + b] -= rysd * qa;
-                            out[2 * nat + b] -= rzsd * qa;
+                            out[0][a] += rxsd * qb;
+                            out[1][a] += rysd * qb;
+                            out[2][a] += rzsd * qb;
+                            out[0][b] -= rxsd * qa;
+                            out[1][b] -= rysd * qa;
+                            out[2][b] -= rzsd * qa;
                         }
 
                         if do_dd {
-                            let db0 = d[b];
-                            let db1 = d[nat + b];
-                            let db2 = d[2 * nat + b];
+                            let db0 = d[0][b];
+                            let db1 = d[1][b];
+                            let db2 = d[2][b];
                             let r2 = pair.rx * pair.rx + pair.ry * pair.ry + pair.rz * pair.rz;
                             let diag = r2 * pair.q5;
                             let rank_a =
                                 3.0 * pair.q5 * (pair.rx * da0 + pair.ry * da1 + pair.rz * da2);
                             let rank_b =
                                 3.0 * pair.q5 * (pair.rx * db0 + pair.ry * db1 + pair.rz * db2);
-                            out[a] += alpha_dd * (diag * db0 - rank_b * pair.rx);
-                            out[nat + a] += alpha_dd * (diag * db1 - rank_b * pair.ry);
-                            out[2 * nat + a] += alpha_dd * (diag * db2 - rank_b * pair.rz);
-                            out[b] += alpha_dd * (diag * da0 - rank_a * pair.rx);
-                            out[nat + b] += alpha_dd * (diag * da1 - rank_a * pair.ry);
-                            out[2 * nat + b] += alpha_dd * (diag * da2 - rank_a * pair.rz);
+                            out[0][a] += alpha_dd * (diag * db0 - rank_b * pair.rx);
+                            out[1][a] += alpha_dd * (diag * db1 - rank_b * pair.ry);
+                            out[2][a] += alpha_dd * (diag * db2 - rank_b * pair.rz);
+                            out[0][b] += alpha_dd * (diag * da0 - rank_a * pair.rx);
+                            out[1][b] += alpha_dd * (diag * da1 - rank_a * pair.ry);
+                            out[2][b] += alpha_dd * (diag * da2 - rank_a * pair.rz);
                         }
                     }
 
                     if write_vat && do_sd_trans {
-                        let db0 = d[b];
-                        let db1 = d[nat + b];
-                        let db2 = d[2 * nat + b];
+                        let db0 = d[0][b];
+                        let db1 = d[1][b];
+                        let db2 = d[2][b];
                         add_vat(b, alpha_sd_trans * (rxsd * da0 + rysd * da1 + rzsd * da2));
                         add_vat(a, -alpha_sd_trans * (rxsd * db0 + rysd * db1 + rzsd * db2));
                     }
@@ -654,37 +693,37 @@ mod tblite_impl {
                         let q5 = pair.rz * pair.rz * pair.q5;
 
                         if do_sq {
-                            if let Some(out) = vqp.as_deref_mut() {
+                            if let Some(out) = vqp.as_mut() {
                                 let qb = alpha_sq * charges[b];
                                 let qa = alpha_sq * charges[a];
-                                out[a] += q0 * qb;
-                                out[nat + a] += q1 * qb;
-                                out[2 * nat + a] += q2 * qb;
-                                out[3 * nat + a] += q3 * qb;
-                                out[4 * nat + a] += q4 * qb;
-                                out[5 * nat + a] += q5 * qb;
-                                out[b] += q0 * qa;
-                                out[nat + b] += q1 * qa;
-                                out[2 * nat + b] += q2 * qa;
-                                out[3 * nat + b] += q3 * qa;
-                                out[4 * nat + b] += q4 * qa;
-                                out[5 * nat + b] += q5 * qa;
+                                out[0][a] += q0 * qb;
+                                out[1][a] += q1 * qb;
+                                out[2][a] += q2 * qb;
+                                out[3][a] += q3 * qb;
+                                out[4][a] += q4 * qb;
+                                out[5][a] += q5 * qb;
+                                out[0][b] += q0 * qa;
+                                out[1][b] += q1 * qa;
+                                out[2][b] += q2 * qa;
+                                out[3][b] += q3 * qa;
+                                out[4][b] += q4 * qa;
+                                out[5][b] += q5 * qa;
                             }
                         }
 
                         if write_vat && do_sq_trans {
-                            let qa = q0 * qpat[a]
-                                + q1 * qpat[nat + a]
-                                + q2 * qpat[2 * nat + a]
-                                + q3 * qpat[3 * nat + a]
-                                + q4 * qpat[4 * nat + a]
-                                + q5 * qpat[5 * nat + a];
-                            let qb = q0 * qpat[b]
-                                + q1 * qpat[nat + b]
-                                + q2 * qpat[2 * nat + b]
-                                + q3 * qpat[3 * nat + b]
-                                + q4 * qpat[4 * nat + b]
-                                + q5 * qpat[5 * nat + b];
+                            let qa = q0 * qpat[0][a]
+                                + q1 * qpat[1][a]
+                                + q2 * qpat[2][a]
+                                + q3 * qpat[3][a]
+                                + q4 * qpat[4][a]
+                                + q5 * qpat[5][a];
+                            let qb = q0 * qpat[0][b]
+                                + q1 * qpat[1][b]
+                                + q2 * qpat[2][b]
+                                + q3 * qpat[3][b]
+                                + q4 * qpat[4][b]
+                                + q5 * qpat[5][b];
                             add_vat(b, alpha_sq_trans * qa);
                             add_vat(a, alpha_sq_trans * qb);
                         }
@@ -3359,6 +3398,35 @@ mod tblite_impl {
         a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
     }
 
+    /// Split a flat `[component][atom]` buffer into `N` per-component slices of
+    /// exactly `nat` atoms.
+    ///
+    /// The pair kernels below read the same atom column many times per pair, and
+    /// indexing the flat buffer as `component * nat + atom` gives the optimizer no
+    /// way to relate the offset to the buffer length. One split up front turns
+    /// every read into an index into a slice of length `nat`, which the atom loops
+    /// can be shown to respect.
+    #[inline(always)]
+    fn split_atom_components<const N: usize>(flat: &[f64], nat: usize) -> [&[f64]; N] {
+        let mut rest = &flat[..N * nat];
+        std::array::from_fn(|_| {
+            let (head, tail) = rest.split_at(nat);
+            rest = tail;
+            head
+        })
+    }
+
+    /// Mutable counterpart of [`split_atom_components`].
+    #[inline(always)]
+    fn split_atom_components_mut<const N: usize>(flat: &mut [f64], nat: usize) -> [&mut [f64]; N] {
+        let mut rest = &mut flat[..N * nat];
+        std::array::from_fn(|_| {
+            let (head, tail) = std::mem::take(&mut rest).split_at_mut(nat);
+            rest = tail;
+            head
+        })
+    }
+
     fn quadrupole_vector_contract(q: &[f64; 6], vec: &[f64; 3]) -> [f64; 3] {
         [
             vec[0] * q[0] + vec[1] * q[1] + vec[2] * q[3],
@@ -4114,6 +4182,60 @@ mod tblite_impl {
         use super::*;
         use std::alloc::{GlobalAlloc, Layout, System};
         use std::cell::Cell;
+
+        /// Pins the invariant the pair kernels' partner-index narrowing relies on:
+        /// row `a` of the upper-triangle pair list holds exactly `nat - a - 1`
+        /// entries, so `a + 1 + off` never reaches `nat` and the `min(nat - 1)`
+        /// clamp is a no-op.
+        #[test]
+        fn upper_triangle_partner_indices_stay_below_nat() {
+            for nat in 1..24usize {
+                let mut expected = 0usize;
+                for a in 0..nat {
+                    assert_eq!(upper_triangle_row_start(nat, a), expected);
+                    let row_len = nat - a - 1;
+                    for off in 0..row_len {
+                        let b = a + 1 + off;
+                        assert!(b < nat, "nat={nat} a={a} off={off} b={b}");
+                        assert_eq!(b.min(nat - 1), b);
+                    }
+                    expected += row_len;
+                }
+                assert_eq!(expected, unordered_pair_count(nat));
+            }
+        }
+
+        /// `split_atom_components` must reproduce the flat `component * nat + atom`
+        /// addressing the kernels used before, for both the shared and mutable form.
+        #[test]
+        fn split_atom_components_matches_flat_addressing() {
+            let nat = 5usize;
+            let flat: Vec<f64> = (0..6 * nat).map(|i| i as f64).collect();
+            let split = split_atom_components::<6>(&flat, nat);
+            for component in 0..6 {
+                for atom in 0..nat {
+                    assert_eq!(split[component][atom], flat[component * nat + atom]);
+                }
+            }
+
+            let mut flat_mut = flat.clone();
+            let split_mut = split_atom_components_mut::<3>(&mut flat_mut, nat);
+            for (component, slice) in split_mut.into_iter().enumerate() {
+                assert_eq!(slice.len(), nat);
+                for (atom, value) in slice.iter_mut().enumerate() {
+                    assert_eq!(*value, flat[component * nat + atom]);
+                    *value = -*value;
+                }
+            }
+            for component in 0..3 {
+                for atom in 0..nat {
+                    assert_eq!(
+                        flat_mut[component * nat + atom],
+                        -flat[component * nat + atom]
+                    );
+                }
+            }
+        }
 
         use mctc::io::{Element, Lattice, PeriodicBoundary};
         use nalgebra::{Matrix3, Point3};
