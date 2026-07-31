@@ -194,7 +194,7 @@ impl D4SModel {
             None,
         );
 
-        let (_, element_indices) = self.get_element_indices_arrays(structure);
+        let element_indices = self.element_indices(structure);
         let mut alpha = vec![0.0; nat];
         for iat in 0..nat {
             let izp = element_indices[iat];
@@ -204,21 +204,6 @@ impl D4SModel {
             }
         }
         alpha
-    }
-
-    fn get_element_indices_arrays(&self, structure: &Structure) -> (Vec<u8>, Vec<usize>) {
-        let element_indices = structure
-            .elements
-            .iter()
-            .map(|e| {
-                self.unique_vec
-                    .iter()
-                    .position(|&x| x == e.atomic_number())
-                    .unwrap_or(0)
-            })
-            .collect();
-
-        (self.unique_vec.clone(), element_indices)
     }
 }
 
@@ -266,8 +251,8 @@ impl DispersionModel for D4SModel {
     ) {
         let nat = structure.natoms;
         let mref = gwvec.shape()[0];
-        let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
-        let nid = unique_vec.len();
+        let element_indices = self.element_indices(structure);
+        let nid = self.unique_vec.len();
 
         if let (Some(gwdcn), Some(gwdq)) = (gwdcn, gwdq) {
             gwvec.fill(0.0);
@@ -411,8 +396,8 @@ impl DispersionModel for D4SModel {
         dc6dq: Option<&mut Array2<Real>>,
     ) {
         let nat = structure.natoms;
-        let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
-        let nid = unique_vec.len();
+        let element_indices = self.element_indices(structure);
+        let nid = self.unique_vec.len();
 
         if let (Some(gwdcn), Some(gwdq), Some(dc6dcn), Some(dc6dq)) = (gwdcn, gwdq, dc6dcn, dc6dq) {
             c6.fill(0.0);

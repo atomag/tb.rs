@@ -1,3 +1,5 @@
+#![cfg(feature = "slow-tests")]
+
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
@@ -29,7 +31,8 @@ fn fixture_root() -> PathBuf {
 }
 
 #[test]
-#[ignore = "exhaustive six-case central-difference recovery audit; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
 fn o11_4_repulsion_owners_match_component_central_difference() {
     let labels = ["distance", "internal_cn", "accepted_charge"];
     let mut owner_count = 0usize;
@@ -168,7 +171,8 @@ fn o11_4_repulsion_owners_match_component_central_difference() {
 }
 
 #[test]
-#[ignore = "exhaustive six-case central-difference recovery audit; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
 fn o11_5_final_overlap_lagrangian_matches_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_gradient_error = 0.0_f64;
@@ -250,7 +254,8 @@ fn o11_5_final_overlap_lagrangian_matches_central_difference() {
 }
 
 #[test]
-#[ignore = "exhaustive six-case central-difference recovery audit; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
 fn o11_5_owner_panel_total_matches_once_only_component_sum_and_central_difference() {
     let expected_names = [
         "atomic_increment",
@@ -460,7 +465,8 @@ fn deterministic_xmat_channels(density: &[Array2<Real>]) -> Vec<Array2<Real>> {
 }
 
 #[test]
-#[ignore = "exhaustive six-case central-difference recovery audit; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
 fn o11_2_eeqbc_qvszp_geometry_matches_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_gradient_error = 0.0_f64;
@@ -609,7 +615,8 @@ fn max_abs(matrix: &Array2<Real>) -> Real {
 }
 
 #[test]
-#[ignore = "exhaustive six-case central-difference recovery audit; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
 fn o11_2_h0_acp_matches_component_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_gradient_error = 0.0_f64;
@@ -761,7 +768,8 @@ fn o11_2_h0_acp_matches_component_central_difference() {
 }
 
 #[test]
-#[ignore = "exhaustive six-case central-difference recovery audit; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
 fn o11_2_h0_anisotropy_field_writer_matches_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_error = 0.0_f64;
@@ -850,7 +858,8 @@ fn o11_2_h0_anisotropy_field_writer_matches_central_difference() {
 }
 
 #[test]
-#[ignore = "exhaustive six-case central-difference recovery audit; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
 fn o11_6_h0_anisotropy_fixed_field_integral_writer_matches_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_gradient_error = 0.0_f64;
@@ -970,7 +979,8 @@ fn o11_6_h0_anisotropy_fixed_field_integral_writer_matches_central_difference() 
 }
 
 #[test]
-#[ignore = "exhaustive six-case central-difference recovery audit; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
 fn o11_3_tb_aes_owners_match_component_central_difference() {
     let labels = [
         "tb1",
@@ -1124,7 +1134,8 @@ fn o11_3_tb_aes_owners_match_component_central_difference() {
 }
 
 #[test]
-#[ignore = "exhaustive six-case central-difference recovery audit; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
 fn o11_3_released_exchange_matches_component_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_gradient_error = 0.0_f64;
@@ -1255,7 +1266,8 @@ fn o11_3_released_exchange_matches_component_central_difference() {
 }
 
 #[test]
-#[ignore = "exhaustive open-shell central-difference recovery audit; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive open-shell central-difference recovery audit; run with --features slow-tests --release
 fn o11_3_spin_matches_component_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_gradient_error = 0.0_f64;
@@ -1370,7 +1382,8 @@ fn o11_3_spin_matches_component_central_difference() {
 }
 
 #[test]
-#[ignore = "exhaustive six-case central-difference recovery audit; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
 fn o11_4_d4srev_owners_match_component_central_difference() {
     let labels = ["two_body_pair", "two_body_cn", "accepted_charge", "atm"];
     let mut owner_count = 0usize;

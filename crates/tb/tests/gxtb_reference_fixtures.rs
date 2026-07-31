@@ -883,7 +883,8 @@ fn gxtb_water_reference_fixture_is_cached_and_parseable() {
 }
 
 #[test]
-#[ignore = "O9 transition obligation: joint scalar+dense exchange changes the water live-SCF trajectory from the former dense-only heuristic; close against cycle fixtures, not a relaxed iteration bound"]
+#[cfg(feature = "recovery-tests")]
+// Opt-in: O9 transition obligation: joint scalar+dense exchange changes the water live-SCF trajectory from the former dense-only heuristic; close against cycle fixtures, not a relaxed iteration bound
 fn gxtb_public_water_scf_convergence_follows_binary_full_fock_policy_without_duplicate_kfock() {
     let root = fixture_root();
     let fixture = load_fixture(&root.join("fixture.json"));
@@ -930,7 +931,8 @@ fn gxtb_public_water_scf_convergence_follows_binary_full_fock_policy_without_dup
 }
 
 #[test]
-#[ignore = "end-to-end total-energy parity remains gated by remaining dense-Fock/source residuals; convergence behavior is covered by the recovered SCF policy test"]
+#[cfg(feature = "recovery-tests")]
+// Opt-in: end-to-end total-energy parity remains gated by remaining dense-Fock/source residuals; convergence behavior is covered by the recovered SCF policy test
 fn gxtb_public_water_total_parity_regresses_scf_d4_reactivation() {
     let root = fixture_root();
     let fixture = load_fixture(&root.join("fixture.json"));
@@ -3784,7 +3786,8 @@ fn gxtb_water_h0_fixture_reproduces_overlap_and_diagonal_selfenergy() {
 }
 
 #[test]
-#[ignore = "diagnostic Molden/SCF-basis H/S ratios; active H0-addition gate uses production pre-SCF source basis"]
+#[cfg(feature = "recovery-tests")]
+// Opt-in: diagnostic Molden/SCF-basis H/S ratios; active H0-addition gate uses production pre-SCF source basis
 fn gxtb_water_h0_shell_pair_ratios_match_binary_fixture() {
     let root = fixture_root();
     let fixture: GxtbH0MatrixFixture = load_json(&root.join("h0_matrix.json"));
@@ -3825,7 +3828,8 @@ fn gxtb_water_h0_shell_pair_ratios_match_binary_fixture() {
 }
 
 #[test]
-#[ignore = "diagnostic final matrix against exported Molden/SCF basis; active H0-addition gate subtracts captured base matrix"]
+#[cfg(feature = "recovery-tests")]
+// Opt-in: diagnostic final matrix against exported Molden/SCF basis; active H0-addition gate subtracts captured base matrix
 fn gxtb_water_full_h0_matrix_matches_binary_export_fixture() {
     let root = fixture_root();
     let fixture: GxtbH0MatrixFixture = load_json(&root.join("h0_matrix.json"));
@@ -3850,91 +3854,6 @@ fn gxtb_water_full_h0_matrix_matches_binary_export_fixture() {
         3.0e-12,
         "g-xTB binary H0",
     );
-}
-
-#[test]
-#[ignore = "diagnostic dump for Molden/SCF-basis H0 fixture ratios"]
-fn diagnose_gxtb_water_h0_matrix_ratios() {
-    let root = fixture_root();
-    let fixture: GxtbH0MatrixFixture = load_json(&root.join("h0_matrix.json"));
-    let molden = fs::read_to_string(root.join("molden_threshold_export/molden.input")).unwrap();
-    let (structure, basis) = parse_molden_atoms_and_gto(&molden);
-    let integrals = build_integral_bundle_for_structure(&basis, &structure)
-        .expect("build H0 integrals from g-xTB Molden basis");
-    let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
-    let assembly = h0
-        .assemble_hamiltonian_with_shell_selfenergy(
-            None,
-            integrals,
-            &structure,
-            &basis,
-            Some(&fixture.shell_selfenergy),
-        )
-        .expect("assemble g-xTB H0 from binary-exported pre-SCF state");
-    let expected_h0 = matrix_from_rows(&fixture.hamiltonian, fixture.nao, "g-xTB H0");
-    let overlap = matrix_from_rows(&fixture.overlap, fixture.nao, "g-xTB overlap");
-
-    for iat in 0..structure.natoms {
-        for jat in 0..structure.natoms {
-            if iat == jat {
-                continue;
-            }
-            let type_i = basis.atom_types[iat];
-            let type_j = basis.atom_types[jat];
-            let dx = structure.positions[iat].x - structure.positions[jat].x;
-            let dy = structure.positions[iat].y - structure.positions[jat].y;
-            let dz = structure.positions[iat].z - structure.positions[jat].z;
-            let distance = (dx * dx + dy * dy + dz * dz).sqrt();
-            let rad_sum = h0.rad[type_i] + h0.rad[type_j];
-            let linear_arg = distance / rad_sum.max(1.0e-12);
-            let quadratic_arg = distance * linear_arg;
-            for local_ish in 0..basis.nsh_at[iat] {
-                let ish = basis.ish_at[iat] + local_ish;
-                for local_jsh in 0..basis.nsh_at[jat] {
-                    let jsh = basis.ish_at[jat] + local_jsh;
-                    let shpoly_i = 1.0
-                        + h0.get_shpoly2(type_i, local_ish) * linear_arg
-                        + h0.get_shpoly4(type_i, local_ish) * quadratic_arg;
-                    let shpoly_j = 1.0
-                        + h0.get_shpoly2(type_j, local_jsh) * linear_arg
-                        + h0.get_shpoly4(type_j, local_jsh) * quadratic_arg;
-                    let avg_se =
-                        0.5 * (fixture.shell_selfenergy[ish] + fixture.shell_selfenergy[jsh]);
-                    println!(
-                        "pair at=({iat},{jat}) lsh=({local_ish},{local_jsh}) gsh=({ish},{jsh}) dist={distance:.12e} rad_sum={rad_sum:.12e} avg_se={avg_se:+.12e} hscale={:+.12e} shpi={:+.12e} shpj={:+.12e} shprod={:+.12e} ksig={:+.12e} kpi={:+.12e} kdel={:+.12e}",
-                        h0.get_hscale(type_i, type_j, local_ish, local_jsh),
-                        shpoly_i,
-                        shpoly_j,
-                        shpoly_i * shpoly_j,
-                        h0.ksig[[type_i, type_j]],
-                        h0.kpi[[type_i, type_j]],
-                        h0.kdel[[type_i, type_j]],
-                    );
-                }
-            }
-        }
-    }
-
-    for row in 0..fixture.nao {
-        for col in 0..fixture.nao {
-            if row == col || overlap[[row, col]].abs() < 1.0e-12 {
-                continue;
-            }
-            println!(
-                "ao=({row},{col}) sh=({},{}) at=({},{}) S={:+.12e} H_rust={:+.12e} H_bin={:+.12e} ratio_rust={:+.12e} ratio_bin={:+.12e} diff={:+.12e}",
-                basis.ao2sh[row],
-                basis.ao2sh[col],
-                basis.ao2at[row],
-                basis.ao2at[col],
-                overlap[[row, col]],
-                assembly.hamiltonian[[row, col]],
-                expected_h0[[row, col]],
-                assembly.hamiltonian[[row, col]] / overlap[[row, col]],
-                expected_h0[[row, col]] / overlap[[row, col]],
-                assembly.hamiltonian[[row, col]] - expected_h0[[row, col]],
-            );
-        }
-    }
 }
 
 fn parse_molden_atoms_and_gto(source: &str) -> (Structure, BasisSet) {

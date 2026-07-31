@@ -12,6 +12,21 @@ pub trait DispersionModel {
     /// Unique element atomic numbers in first-appearance order.
     fn unique_vec(&self) -> &[u8];
 
+    /// Map every atom to the model's unique-element table.
+    fn element_indices(&self, structure: &Structure) -> Vec<usize> {
+        let unique = self.unique_vec();
+        structure
+            .elements
+            .iter()
+            .map(|element| {
+                unique
+                    .iter()
+                    .position(|&atomic_number| atomic_number == element.atomic_number())
+                    .unwrap_or(0)
+            })
+            .collect()
+    }
+
     /// Covalent radii for coordination number.
     fn rcov(&self) -> &[Real];
 

@@ -1656,8 +1656,8 @@ Current next targets:
   `arg4 -> var_4a8h` and `arg5 -> var_4a0h`. Safe Rust helpers now compose
   the recovered source and pre-worker stages with
   `density spin slice -> var_4a8/var_c80` and `overlap -> var_4a0`, while
-  leaving the unresolved `iStack_920` source factor explicit. Active tests in
-  `crates/tb/tests/gxtb_exchange.rs` pin this against
+  leaving the unresolved `iStack_920` source factor explicit. Recovery tests in
+  `crates/tb/tests/gxtb_exchange_recovery.rs` pin this against
   `water/mfx_get_kfock_call2.json`.
 - Implementation log: raw ARM64 `mfx-get-kfock` LLDB captures can now be
   curated into the checked density/overlap/AO-cache fixture shape with

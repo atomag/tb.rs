@@ -783,7 +783,8 @@ fn o13_open_shell_property_layout_matches_released_boundary() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen capture
 fn o13_fe3o4_property_layout_matches_released_boundary() {
     let oracle = read_oracle();
     let case = oracle
@@ -800,7 +801,8 @@ fn o13_fe3o4_property_layout_matches_released_boundary() {
 }
 
 #[test]
-#[ignore = "heavy MnO2 released final-product sentinel; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: heavy MnO2 released final-product sentinel; run with --features slow-tests --release
 fn o13_mno2_full_product_matches_released_boundary() {
     let oracle = read_oracle();
     let case = oracle
@@ -833,7 +835,8 @@ fn o13_uo2cl2_full_product_matches_released_boundary() {
 }
 
 #[test]
-#[ignore = "conditional portability sentinel; core heavy-element recovery is gated by MnO2, UO2Cl2, and the all-f-element panel"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: conditional portability sentinel; core heavy-element recovery is gated by MnO2, UO2Cl2, and the all-f-element panel
 fn o13_ce2o3_property_layout_matches_released_boundary_conditionally() {
     let oracle = read_oracle();
     let case = oracle
@@ -850,7 +853,8 @@ fn o13_ce2o3_property_layout_matches_released_boundary_conditionally() {
 }
 
 #[test]
-#[ignore = "exhaustive 20-case released-property panel; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive 20-case released-property panel; run with --features slow-tests --release
 fn o13_public_properties_match_frozen_oracles() {
     let oracle = read_oracle();
     assert_eq!(oracle.schema, "gxtb-o13-released-public-property-oracle-v2");

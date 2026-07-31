@@ -5,6 +5,8 @@
 //! energies/occupations, and Mayer bond orders.  Intermediate matrices and
 //! call topology are outside this test's contract.
 
+#![cfg(feature = "slow-tests")]
+
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use serde::Deserialize;
@@ -408,7 +410,8 @@ fn check_case(case: &Case, oracle: &Oracle, failures: &mut Vec<String>) {
 }
 
 #[test]
-#[ignore = "exhaustive 29-element recovery sweep; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive 29-element recovery sweep; run with --features slow-tests --release
 fn o13_all_29_f_elements_match_released_final_products() {
     let oracle = read_oracle();
     assert_eq!(

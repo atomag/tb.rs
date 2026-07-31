@@ -26,8 +26,10 @@ runtime-diagnostics = ["algebra/runtime-diagnostics"]
 api = ["param-io"]
 fixture-json = ["fixtures", "serde", "serde_json"]
 fixtures = []
+binary-audit-tests = []
 param-io = ["serde", "serde_json", "toml"]
 post-processing = ["api"]
+recovery-tests = []
 restart-json = ["serde", "serde_json"]
 serde = ["dep:serde"]
 slow-tests = []
@@ -35,6 +37,26 @@ slow-tests = []
 [dev-dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+
+[[test]]
+name = "gxtb_exchange_recovery"
+path = "tests/gxtb_exchange_recovery.rs"
+required-features = ["recovery-tests"]
+
+[[test]]
+name = "gxtb_gradient"
+path = "tests/gxtb_gradient.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "gxtb_heavy_final_products"
+path = "tests/gxtb_heavy_final_products.rs"
+required-features = ["slow-tests"]
+
+[[test]]
+name = "gxtb_pbc_stability_analysis"
+path = "tests/gxtb_pbc_stability_analysis.rs"
+required-features = ["recovery-tests"]
 
 [[test]]
 name = "solvation_integration"

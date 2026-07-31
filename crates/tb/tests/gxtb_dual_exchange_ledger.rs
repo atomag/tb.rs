@@ -629,7 +629,8 @@ fn o6_4_released_product_source_rejects_current_shared_route_candidate() {
 }
 
 #[test]
-#[ignore = "O6.4d recovery diagnostic: exhaustive rejected candidates and overlap inversion are not release gates"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: O6.4d recovery diagnostic: exhaustive rejected candidates and overlap inversion are not release gates
 fn o6_4_eq153_handoff_candidates_are_exhaustive() {
     let mut evaluated_candidates = 0usize;
     let mut matrix_count = 0usize;
@@ -1443,7 +1444,8 @@ fn o6_7_owner_panel_exchange_assembly_matches_released() {
 }
 
 #[test]
-#[ignore = "O6.7 dependency diagnostic: full pre-exchange parity awaits O7/O10 spin and classical owners"]
+#[cfg(feature = "recovery-tests")]
+// Opt-in: O6.7 dependency diagnostic: full pre-exchange parity awaits O7/O10 spin and classical owners
 fn o6_7_full_preexchange_dependency_diagnostic() {
     let mut failures = Vec::new();
     let mut matrix_count = 0usize;
@@ -1631,7 +1633,8 @@ fn o6_7_full_preexchange_dependency_diagnostic() {
 }
 
 #[test]
-#[ignore = "O6.6 x86 recovery diagnostic: writer-stage orientation and rejected Eq.153 candidates"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: O6.6 x86 recovery diagnostic: writer-stage orientation and rejected Eq.153 candidates
 fn o6_6_x86_writer_stage_recovery_diagnostic() {
     let mut failures = Vec::new();
     let mut matrix_count = 0usize;

@@ -51,6 +51,8 @@ pub(crate) mod blas_backend;
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod lapack;
 pub(crate) mod parallel;
+#[doc(hidden)]
+pub mod threading;
 pub(crate) mod timing;
 
 use std::fmt;

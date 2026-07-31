@@ -560,7 +560,8 @@ fn o12_3c_d4_atm_explicit_and_cn_writers_match_released_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_triclinic_tb_aes_writer_sequence_matches_accepted_x86_moments() {
     let root = fixture_root().join("nacl_triclinic_probe");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -698,7 +699,8 @@ fn o12_3c_triclinic_tb_aes_writer_sequence_matches_accepted_x86_moments() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_triclinic_h0_exchange_handoffs_distinguish_final_fock_from_postsolve_state() {
     let root = fixture_root().join("nacl_triclinic_probe");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -788,7 +790,8 @@ fn o12_3c_triclinic_h0_exchange_handoffs_distinguish_final_fock_from_postsolve_s
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger() {
     let root = fixture_root().join("nacl_triclinic_probe");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -1041,7 +1044,8 @@ fn o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86() {
     let root = fixture_root().join("nacoo2_layered");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -1307,7 +1311,8 @@ fn o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86() {
 }
 
 #[test]
-#[ignore = "discovery-only multi-pass H0 decomposition; run explicitly in release mode"]
+#[cfg(feature = "recovery-tests")]
+// Opt-in: discovery-only multi-pass H0 decomposition; run with --features recovery-tests --release
 fn o12_6b_nacoo2_fused_h0_linear_components_localize_first_mismatch() {
     let root = fixture_root().join("nacoo2_layered");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -1436,7 +1441,8 @@ fn o12_6b_nacoo2_fused_h0_linear_components_localize_first_mismatch() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_6b_nacoo2_fused_h0_pulay_owner_matches_x86() {
     let root = fixture_root().join("nacoo2_layered");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -1492,7 +1498,8 @@ fn o12_6b_nacoo2_fused_h0_pulay_owner_matches_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_6b_nacoo2_fused_h0_density_potential_owner_matches_x86() {
     let root = fixture_root().join("nacoo2_layered");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -1568,7 +1575,8 @@ fn o12_6b_nacoo2_fused_h0_density_potential_owner_matches_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_6b_nacoo2_h0_static_field_integral_writer_matches_x86_argument_mutation() {
     let root = fixture_root().join("nacoo2_layered");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -1630,7 +1638,8 @@ fn o12_6b_nacoo2_h0_static_field_integral_writer_matches_x86_argument_mutation()
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_6b_nacoo2_post_h0_anisotropy_gradient_writer_matches_x86_call_boundary() {
     let root = fixture_root().join("nacoo2_layered");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -2714,7 +2723,8 @@ fn o12_6b_nacoo2_post_h0_fixture_exposes_each_released_contraction_boundary() {
 }
 
 #[test]
-#[ignore = "focused O12 discovery gate: four periodic fixed-state ledgers are intentionally expensive"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: focused O12 discovery gate: four periodic fixed-state ledgers are intentionally expensive
 fn o12_6b_nacoo2_cycles_1_to_4_raw_fock_owners_match_released_x86() {
     let root = fixture_root().join("nacoo2_layered");
     let oracle = read_json(&root.join("released.json"));
@@ -2866,7 +2876,8 @@ fn o12_6b_nacoo2_solve_fock_eigensolve_density_boundary_is_localized() {
 }
 
 #[test]
-#[ignore = "five-cell full-SCF release panel; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: five-cell full-SCF release panel; run with --features slow-tests --release
 fn o12_five_cell_energy_force_stress_matches_release() {
     // Exercise the unrestricted magnetic owner first. Every case runs even if
     // an earlier one fails, so a restricted-cell mismatch cannot hide the
@@ -2919,13 +2930,15 @@ fn assert_heavy_open_shell_energy_force_stress_matches_release(case: &str) {
 }
 
 #[test]
-#[ignore = "heavy MnO2 full-SCF release sentinel; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: heavy MnO2 full-SCF release sentinel; run with --features slow-tests --release
 fn o12_6d_mno2_heavy_open_shell_energy_force_stress_matches_release() {
     assert_heavy_open_shell_energy_force_stress_matches_release("mno2_pyrolusite");
 }
 
 #[test]
-#[ignore = "conditional Ce2O3 full-SCF sentinel; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: conditional Ce2O3 full-SCF sentinel; run with --features slow-tests --release
 fn o12_6d_ce2o3_heavy_open_shell_energy_force_stress_matches_release() {
     assert_heavy_open_shell_energy_force_stress_matches_release("ce2o3_a_type");
 }
@@ -3043,7 +3056,8 @@ fn o12_6d_ce2o3_d4_atm_explicit_and_cn_writers_match_released_x86() {
 }
 
 #[test]
-#[ignore = "discovery-only multi-pass H0 decomposition; run explicitly in release mode"]
+#[cfg(feature = "recovery-tests")]
+// Opt-in: discovery-only multi-pass H0 decomposition; run with --features recovery-tests --release
 fn o12_6d_ce2o3_fused_h0_linear_components_localize_first_mismatch() {
     let root = fixture_root().join("ce2o3_a_type");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -3171,7 +3185,8 @@ fn o12_6d_ce2o3_fused_h0_linear_components_localize_first_mismatch() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_10f_4_ce2o3_h0_static_field_entry_matches_released_x86() {
     let root = fixture_root().join("ce2o3_a_type");
     let fixture = read_json(&root.join("h0_static_field_entry.json"));
@@ -3206,7 +3221,8 @@ fn o12_3c_10f_4_ce2o3_h0_static_field_entry_matches_released_x86() {
 }
 
 #[test]
-#[ignore = "discovery-only multi-pass H0 decomposition; run explicitly in release mode"]
+#[cfg(feature = "recovery-tests")]
+// Opt-in: discovery-only multi-pass H0 decomposition; run with --features recovery-tests --release
 fn o12_3c_10f_3b_ce2o3_density_h0_components_localize_first_mismatch() {
     let root = fixture_root().join("ce2o3_a_type");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -3381,7 +3397,8 @@ fn o12_3c_10f_3b_ce2o3_density_h0_components_localize_first_mismatch() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_10f_3b_x86_f_shell_multipole_weighted_pairs_match_rust() {
     let root = fixture_root().join("ce2o3_a_type");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -3541,7 +3558,8 @@ fn o12_3c_10f_3b_x86_f_shell_multipole_weighted_pairs_match_rust() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_10f_4b_x86_f_f_static_field_weighted_pair_matches_rust() {
     let root = fixture_root().join("ce2o3_a_type");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -4166,7 +4184,8 @@ fn o12_3c_10f_2c3_x86_h0_p_p_shell_scalars_match_rust() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_10f_2c_x86_h0_f_s_caller_pair_reduction_parity() {
     let root = fixture_root().join("ce2o3_a_type");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -4451,7 +4470,8 @@ fn o12_3c_10f_2c_x86_h0_f_s_caller_pair_reduction_parity() {
 }
 
 #[test]
-#[ignore = "heavy Ce2O3 fixed-state derivative recovery capsule; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: heavy Ce2O3 fixed-state derivative recovery capsule; run with --features slow-tests --release
 fn o12_6d_ce2o3_fixed_state_derivative_writers_match_released_x86() {
     let root = fixture_root().join("ce2o3_a_type");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -4660,7 +4680,8 @@ fn o12_6d_ce2o3_fixed_state_derivative_writers_match_released_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_6a_nacoo2_cycle1_solve_fock_matches_released_x86() {
     let root = fixture_root().join("nacoo2_layered");
     let oracle = read_json(&root.join("released.json"));
@@ -4869,7 +4890,8 @@ fn o12_6a_nacoo2_cycle1_solve_fock_matches_released_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_6a_nacoo2_h0_vector_input_matches_released_x86() {
     let root = fixture_root().join("nacoo2_layered");
     let oracle = read_json(&root.join("released.json"));
@@ -4986,7 +5008,8 @@ fn o12_2_released_periodic_exchange_writer_assignment_is_exact() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3_nacl_cycle1_tb2_scalar_uses_released_central_cell_owner() {
     let path = fixture_root().join("nacl_rocksalt/NaCl.poscar");
     let structure = read_poscar(File::open(&path).unwrap(), CoordinateUnit::Angstrom).unwrap();
@@ -5027,7 +5050,8 @@ fn o12_3_nacl_cycle1_tb2_scalar_uses_released_central_cell_owner() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3_nacl_periodic_h_eht_uses_released_fused_owner() {
     let path = fixture_root().join("nacl_rocksalt/NaCl.poscar");
     let structure = read_poscar(File::open(&path).unwrap(), CoordinateUnit::Angstrom).unwrap();
@@ -5062,7 +5086,8 @@ fn o12_3_nacl_periodic_h_eht_uses_released_fused_owner() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3_nacl_cycle1_shell_tb_writers_match_released_x86() {
     let path = fixture_root().join("nacl_rocksalt/NaCl.poscar");
     let structure = read_poscar(File::open(&path).unwrap(), CoordinateUnit::Angstrom).unwrap();
@@ -5143,7 +5168,8 @@ fn o12_3_nacl_cycle1_shell_tb_writers_match_released_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3_nacl_cycle1_aes_potential_matches_released_x86_writer() {
     let path = fixture_root().join("nacl_rocksalt/NaCl.poscar");
     let structure = read_poscar(File::open(&path).unwrap(), CoordinateUnit::Angstrom).unwrap();
@@ -5221,7 +5247,8 @@ fn o12_3_nacl_cycle1_aes_potential_matches_released_x86_writer() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3_nacl_cycle2_full_aes_potential_matches_released_x86_writer() {
     let path = fixture_root().join("nacl_rocksalt/NaCl.poscar");
     let structure = read_poscar(File::open(&path).unwrap(), CoordinateUnit::Angstrom).unwrap();
@@ -5373,7 +5400,8 @@ fn o12_3c_1_nacl_aes_explicit_ewald_atomic_gradient_matches_released_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_2_nacl_aes_explicit_ewald_raw_sigma_matches_released_x86() {
     let (structure, aes, charges, dipoles, quadrupoles, fixture) = nacl_cycle15_aes_boundary();
     let mut gradient = Array2::<f64>::zeros((structure.natoms, 3));
@@ -5407,7 +5435,8 @@ fn o12_3c_2_nacl_aes_explicit_ewald_raw_sigma_matches_released_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_3_nacl_aes_two_endpoint_dedr_matches_released_x86() {
     let (structure, aes, charges, dipoles, quadrupoles, fixture) = nacl_cycle15_aes_boundary();
     let scale_adjoint = aes
@@ -5498,7 +5527,8 @@ fn o12_3c_4_nacl_aes_cartesian_cn_contraction_matches_released_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_5_nacl_aes_lattice_cn_contraction_matches_released_x86() {
     let (structure, aes, charges, dipoles, quadrupoles, fixture) = nacl_cycle15_aes_boundary();
     let scale_adjoint = aes
@@ -5545,7 +5575,8 @@ fn o12_3c_5_nacl_aes_lattice_cn_contraction_matches_released_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_6_nacl_complete_aes_writer_matches_released_x86() {
     let (structure, aes, charges, dipoles, quadrupoles, fixture) = nacl_cycle15_aes_boundary();
     let mut actual_gradient = Array2::<f64>::zeros((structure.natoms, 3));
@@ -5617,7 +5648,8 @@ fn o12_3c_6_nacl_complete_aes_writer_matches_released_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_8_nacl_complete_coulomb_writer_matches_released_x86() {
     let (structure, _, _, _, _, fixture) = nacl_cycle15_aes_boundary();
     let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
@@ -5806,7 +5838,8 @@ fn o12_3c_9_nacl_d4_exchange_repulsion_ledger_matches_released_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_10d_1_nacl_exchange_wdensity_seed_matches_released_x86() {
     let (structure, _, _, _, _, _) = nacl_cycle15_aes_boundary();
     let calculator = XtbCalculator::gxtb(&structure).unwrap();
@@ -5865,7 +5898,8 @@ fn o12_3c_10d_1_nacl_exchange_wdensity_seed_matches_released_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_10_nacl_fused_h0_qvszp_state_and_cartesian_writer_match_released_x86() {
     let (structure, _, _, _, _, fixture) = nacl_cycle15_aes_boundary();
     let calculator = XtbCalculator::gxtb(&structure).unwrap();
@@ -5924,7 +5958,8 @@ fn o12_3c_10_nacl_fused_h0_qvszp_state_and_cartesian_writer_match_released_x86()
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_11_nacl_final_gradient_raw_sigma_ledger_matches_released_x86() {
     let (structure, _, _, _, _, fixture) = nacl_cycle15_aes_boundary();
     let final_lattice_boundary =
@@ -6041,7 +6076,8 @@ fn o12_5_nacoo2_sigma_to_lattice_gradient_layout_matches_released_x86() {
 }
 
 #[test]
-#[ignore = "historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture"]
+#[cfg(feature = "binary-audit-tests")]
+// Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_5_nacl_raw_sigma_and_public_lattice_gradient_match_released_x86() {
     let root = fixture_root().join("nacl_rocksalt");
     let boundary = read_json(&root.join("final_lattice_boundary.json"));

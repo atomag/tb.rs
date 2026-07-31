@@ -10286,7 +10286,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "diagnostic parity reducer for g-xTB H0 overlap_cgto output before diat_trafo"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: diagnostic parity reducer for g-xTB H0 overlap_cgto output before diat_trafo
     fn diagnose_gxtb_h0_overlap_cgto_raw_outputs_against_binary() {
         let table = parse_qvszp_basis_table(
             &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
@@ -10365,7 +10366,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "q-vSZP source-table recovery audit; run explicitly with --ignored"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: q-vSZP source-table recovery audit; run with --features recovery-tests
     fn gxtb_h0_qvszp_descriptor_states_reproduce_binary_overlap_source_block() {
         let table = parse_qvszp_basis_table(
             &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
@@ -10451,7 +10453,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "q-vSZP source-table recovery audit; run explicitly with --ignored"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: q-vSZP source-table recovery audit; run with --features recovery-tests
     fn gxtb_h0_basis_set_reproduces_binary_overlap_source_block_from_qeff_state() {
         let table = parse_qvszp_basis_table(
             &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
@@ -10615,7 +10618,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "diagnostic parity reducer for g-xTB H0-adapted q-vSZP source blocks"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: diagnostic parity reducer for g-xTB H0-adapted q-vSZP source blocks
     fn diagnose_gxtb_h0_qvszp_source_blocks_against_binary() {
         let table = parse_qvszp_basis_table(
             &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
@@ -11837,7 +11841,8 @@ mod tests {
 
     #[test]
     #[cfg(feature = "fixtures")]
-    #[ignore = "diagnostic comparison of the MnO2 H0 q-vSZP source block at the released diat_trafo boundary"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: diagnostic comparison of the MnO2 H0 q-vSZP source block at the released diat_trafo boundary
     fn diagnose_mno2_h0_raw_block_against_released_diat_trafo_entry() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/gxtb/component_boundary/mno2_diat_trafo_dd.json"
@@ -12267,7 +12272,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "diagnostic Fe3O4/PBC H0 field generator comparison"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: diagnostic Fe3O4/PBC H0 field generator comparison
     fn diagnose_fe3o4_h0_binary_field_generator_variants() {
         let structure = fe3o4_fieldgen_test_structure();
         let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
@@ -12430,7 +12436,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires TB_GXTB_BINARY_H0_MATRIX pointing at the recovered 43x43 binary H0 dump"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: requires TB_GXTB_BINARY_H0_MATRIX pointing at the recovered 43x43 binary H0 dump
     fn fe3o4_binary_anisotropy_field_reduces_h0_matrix_residual() {
         let binary_path = std::env::var("TB_GXTB_BINARY_H0_MATRIX")
             .expect("set TB_GXTB_BINARY_H0_MATRIX to the recovered binary H0 matrix dump");
@@ -12546,7 +12553,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires TB_GXTB_BINARY_H0_MATRIX pointing at the recovered 43x43 binary H0 dump"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: requires TB_GXTB_BINARY_H0_MATRIX pointing at the recovered 43x43 binary H0 dump
     fn fe3o4_h0_pair_block_accumulation_rejects_central_only_shortcut() {
         let binary_path = std::env::var("TB_GXTB_BINARY_H0_MATRIX")
             .expect("set TB_GXTB_BINARY_H0_MATRIX to the recovered binary H0 matrix dump");
@@ -13762,7 +13770,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper
     fn fe3o4_direct_binary_component_matrices_reassemble_binary_cycle2_fock() {
         let dump_dir = std::env::var("TB_GXTB_BINARY_COMPONENT_DUMP_DIR")
             .expect("set TB_GXTB_BINARY_COMPONENT_DUMP_DIR to binary_component_dump_cycle2_full");
@@ -13829,7 +13838,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper
     fn fe3o4_direct_binary_component_matrices_compare_current_rust_status() {
         let dump_dir = std::env::var("TB_GXTB_BINARY_COMPONENT_DUMP_DIR")
             .expect("set TB_GXTB_BINARY_COMPONENT_DUMP_DIR to binary_component_dump_cycle2_full");
@@ -14540,7 +14550,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper
     fn fe3o4_direct_binary_charge_component_matches_recovered_binary_semantics() {
         let dump_dir = direct_binary_dump_dir();
         let n = 43usize;
@@ -14616,7 +14627,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper
     fn fe3o4_direct_binary_fourthorder_component_matches_recovered_shell_semantics() {
         let dump_dir = direct_binary_dump_dir();
         let n = 43usize;
@@ -14666,7 +14678,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper
     fn fe3o4_direct_binary_thirdorder_pbc_gate_matches_zero_component() {
         let dump_dir = direct_binary_dump_dir();
         let n = 43usize;
@@ -14701,7 +14714,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump
     fn fe3o4_direct_binary_aes_component_matches_recovered_vmp_semantics() {
         let (basis, overlap, dipole, quadrupole, dir) = direct_binary_fe3o4_maps_and_integrals();
         let aes =
@@ -14727,7 +14741,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump
     fn fe3o4_direct_binary_exchange_component_matches_recovered_kao_semantics() {
         let (basis, overlap, dipole, quadrupole, dir) = direct_binary_fe3o4_maps_and_integrals();
         let exchange = direct_binary_component_matrix(
@@ -14764,7 +14779,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump
     fn fe3o4_direct_binary_exchange_generator_fields_reassemble_exchange_component() {
         let (basis, overlap, dipole, quadrupole, dir) = direct_binary_fe3o4_maps_and_integrals();
         let exchange_from_component = direct_binary_component_matrix(
@@ -14819,7 +14835,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump
     fn fe3o4_direct_binary_d4_and_repulsion_components_match_scalar_vat_semantics() {
         let (basis, overlap, dipole, quadrupole, dir) = direct_binary_fe3o4_maps_and_integrals();
         let d4 = direct_binary_component_matrix(&dir, "d4", &basis, &overlap, &dipole, &quadrupole);
@@ -14851,7 +14868,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump
     fn fe3o4_direct_binary_high_value_components_reassemble_binary_fock_update() {
         let (basis, overlap, dipole, quadrupole, dir) = direct_binary_fe3o4_maps_and_integrals();
         let nao = basis.nao;

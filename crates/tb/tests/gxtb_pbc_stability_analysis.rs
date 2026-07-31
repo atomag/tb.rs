@@ -10,7 +10,10 @@
 //! states) and how much onsite multipole hardness closes the spectrum.
 //!
 //! Run with:
-//!   cargo test -p tb --release --test gxtb_pbc_stability_analysis -- --ignored --nocapture
+//!   cargo test -p tb --release --features recovery-tests \
+//!     --test gxtb_pbc_stability_analysis -- --nocapture
+
+#![cfg(feature = "recovery-tests")]
 
 use mctc::io::{read_poscar, CoordinateUnit};
 use ndarray::Array2;
@@ -75,7 +78,8 @@ fn jacobi_eigenvalues(mut a: Array2<f64>) -> Vec<f64> {
 }
 
 #[test]
-#[ignore = "diagnostic analysis, run explicitly with --ignored --nocapture"]
+#[cfg(feature = "recovery-tests")]
+// Opt-in: diagnostic analysis, run with --features recovery-tests --nocapture
 fn rutile_joint_second_order_quadratic_form_spectrum() {
     let file = std::fs::File::open(rutile_path()).expect("open rutile poscar");
     let structure = read_poscar(file, CoordinateUnit::Angstrom).expect("read rutile poscar");

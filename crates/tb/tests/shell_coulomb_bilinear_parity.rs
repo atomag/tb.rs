@@ -143,21 +143,6 @@ fn all_cases() -> Vec<(&'static str, Vec<f64>)> {
     ]
 }
 
-/// Helper used once to produce the hardcoded tables below.
-/// `cargo test -p tb --test shell_coulomb_bilinear_parity -- --ignored --nocapture`
-#[test]
-#[ignore = "reference capture helper"]
-fn dump_reference_values() {
-    for (name, values) in all_cases() {
-        println!("// {name} ({} values)", values.len());
-        println!("const {}: &[f64] = &[", name.to_uppercase());
-        for value in &values {
-            println!("    {value:.17e},");
-        }
-        println!("];");
-    }
-}
-
 fn expected_for(name: &str) -> &'static [f64] {
     match name {
         "molecular_gexp2" => MOLECULAR_GEXP2,

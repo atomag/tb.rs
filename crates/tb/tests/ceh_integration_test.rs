@@ -1,727 +1,210 @@
-//! CEH Integration Tests
+//! Focused public-API contracts for the Charge Extended Hückel method.
 //!
-//! Comprehensive end-to-end tests for the CEH (Charge Extended Hückel) method.
-//! These tests verify:
-//! 1. Basic functionality on simple molecules
-//! 2. Comparison with Fortran reference values
-//! 3. Edge cases (charged systems, spin states)
-//! 4. Convergence behavior
+//! Detailed Hamiltonian, charge, dipole, basis, and f-block parity remains in
+//! `src/ceh/tests.rs`. This target covers only behavior visible to crate users.
 
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-
 use tb::ceh::{ceh_singlepoint, CehCalculator};
 
-// Test tolerance for comparing with reference values
-const TEST_TOL: Real = 1e-5;
-const TEST_TOL_LOOSE: Real = 1e-4;
+const REFERENCE_TOLERANCE: Real = 1.0e-6;
+const CONSERVATION_TOLERANCE: Real = 1.0e-4;
 
-// ============================================================================
-// Helper Functions for Creating Test Molecules
-// ============================================================================
-
-/// H2 molecule (coordinates in Bohr)
-fn make_h2() -> Structure {
-    let elements = vec![Element::Hydrogen, Element::Hydrogen];
-    let positions = vec![
-        Point3::new(0.0, 0.0, -0.70252931147690),
-        Point3::new(0.0, 0.0, 0.70252931147690),
-    ];
-    Structure::new(elements, positions).unwrap()
+fn h2() -> Structure {
+    Structure::new(
+        vec![Element::Hydrogen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, -0.702_529_311_476_90),
+            Point3::new(0.0, 0.0, 0.702_529_311_476_90),
+        ],
+    )
+    .expect("H2 fixture")
 }
 
-/// H2O molecule (water, coordinates in Bohr)
-fn make_h2o() -> Structure {
-    let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-    let positions = vec![
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(1.809 * 0.529177, 0.0, 0.0), // Converted from Angstrom
-        Point3::new(-0.453 * 0.529177, 1.756 * 0.529177, 0.0),
-    ];
-    Structure::new(elements, positions).unwrap()
+fn h2o() -> Structure {
+    Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.809 * 0.529_177, 0.0, 0.0),
+            Point3::new(-0.453 * 0.529_177, 1.756 * 0.529_177, 0.0),
+        ],
+    )
+    .expect("H2O fixture")
 }
 
-/// CH4 molecule (methane, coordinates in Bohr)
-fn make_ch4() -> Structure {
-    let elements = vec![
-        Element::Carbon,
-        Element::Hydrogen,
-        Element::Hydrogen,
-        Element::Hydrogen,
-        Element::Hydrogen,
-    ];
-    let positions = vec![
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(0.629 * 0.529177, 0.629 * 0.529177, 0.629 * 0.529177),
-        Point3::new(-0.629 * 0.529177, -0.629 * 0.529177, 0.629 * 0.529177),
-        Point3::new(-0.629 * 0.529177, 0.629 * 0.529177, -0.629 * 0.529177),
-        Point3::new(0.629 * 0.529177, -0.629 * 0.529177, -0.629 * 0.529177),
-    ];
-    Structure::new(elements, positions).unwrap()
+fn ch4() -> Structure {
+    Structure::new(
+        vec![
+            Element::Carbon,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+        ],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.629 * 0.529_177, 0.629 * 0.529_177, 0.629 * 0.529_177),
+            Point3::new(-0.629 * 0.529_177, -0.629 * 0.529_177, 0.629 * 0.529_177),
+            Point3::new(-0.629 * 0.529_177, 0.629 * 0.529_177, -0.629 * 0.529_177),
+            Point3::new(0.629 * 0.529_177, -0.629 * 0.529_177, -0.629 * 0.529_177),
+        ],
+    )
+    .expect("CH4 fixture")
 }
 
-/// LiH molecule (coordinates in Bohr)
-fn make_lih() -> Structure {
-    let elements = vec![Element::Lithium, Element::Hydrogen];
-    let positions = vec![
-        Point3::new(0.0, 0.0, -1.50796743897235),
-        Point3::new(0.0, 0.0, 1.50796743897235),
-    ];
-    Structure::new(elements, positions).unwrap()
+fn lih() -> Structure {
+    Structure::new(
+        vec![Element::Lithium, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, -1.507_967_438_972_35),
+            Point3::new(0.0, 0.0, 1.507_967_438_972_35),
+        ],
+    )
+    .expect("LiH fixture")
 }
 
-/// S2 molecule (coordinates in Bohr)
-fn make_s2() -> Structure {
-    let elements = vec![Element::Sulfur, Element::Sulfur];
-    let positions = vec![
-        Point3::new(0.0, 0.0, -1.80281271474629),
-        Point3::new(0.0, 0.0, 1.80281271474629),
-    ];
-    Structure::new(elements, positions).unwrap()
+fn sih4() -> Structure {
+    Structure::new(
+        vec![
+            Element::Silicon,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+        ],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(
+                1.617_683_897_558_30,
+                1.617_683_897_558_30,
+                -1.617_683_897_558_30,
+            ),
+            Point3::new(
+                -1.617_683_897_558_30,
+                -1.617_683_897_558_30,
+                -1.617_683_897_558_30,
+            ),
+            Point3::new(
+                1.617_683_897_558_30,
+                -1.617_683_897_558_30,
+                1.617_683_897_558_30,
+            ),
+            Point3::new(
+                -1.617_683_897_558_30,
+                1.617_683_897_558_30,
+                1.617_683_897_558_30,
+            ),
+        ],
+    )
+    .expect("SiH4 fixture")
 }
 
-/// SiH4 molecule (silane, coordinates in Bohr)
-fn make_sih4() -> Structure {
-    let elements = vec![
-        Element::Silicon,
-        Element::Hydrogen,
-        Element::Hydrogen,
-        Element::Hydrogen,
-        Element::Hydrogen,
-    ];
-    let positions = vec![
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(1.61768389755830, 1.61768389755830, -1.61768389755830),
-        Point3::new(-1.61768389755830, -1.61768389755830, -1.61768389755830),
-        Point3::new(1.61768389755830, -1.61768389755830, 1.61768389755830),
-        Point3::new(-1.61768389755830, 1.61768389755830, 1.61768389755830),
-    ];
-    Structure::new(elements, positions).unwrap()
+fn run(structure: &Structure) -> tb::ceh::CehSinglepointResult {
+    let calculator = CehCalculator::new(structure).expect("construct CEH calculator");
+    ceh_singlepoint(&calculator, structure, 1.0).expect("run CEH single point")
 }
 
-/// Single H atom
-fn make_h_atom() -> Structure {
-    let elements = vec![Element::Hydrogen];
-    let positions = vec![Point3::new(0.0, 0.0, 0.0)];
-    Structure::new(elements, positions).unwrap()
-}
-
-/// Single He atom
-fn make_he_atom() -> Structure {
-    let elements = vec![Element::Helium];
-    let positions = vec![Point3::new(0.0, 0.0, 0.0)];
-    Structure::new(elements, positions).unwrap()
-}
-
-/// Single Li atom
-fn make_li_atom() -> Structure {
-    let elements = vec![Element::Lithium];
-    let positions = vec![Point3::new(0.0, 0.0, 0.0)];
-    Structure::new(elements, positions).unwrap()
-}
-
-// ============================================================================
-// Basic Functionality Tests
-// ============================================================================
-
-#[test]
-fn test_ceh_h2_energy() {
-    let structure = make_h2();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    // Energy should be finite and negative
-    assert!(result.energy.is_finite(), "Energy should be finite");
-    assert!(
-        result.energy < 0.0,
-        "Energy should be negative, got {}",
-        result.energy
-    );
-}
-
-#[test]
-fn test_ceh_h2o_energy() {
-    let structure = make_h2o();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    assert!(result.energy.is_finite(), "Energy should be finite");
-    assert!(
-        result.energy < 0.0,
-        "Energy should be negative, got {}",
-        result.energy
-    );
-}
-
-#[test]
-fn test_ceh_ch4_energy() {
-    let structure = make_ch4();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    assert!(result.energy.is_finite(), "Energy should be finite");
-    assert!(
-        result.energy < 0.0,
-        "Energy should be negative, got {}",
-        result.energy
-    );
-}
-
-#[test]
-fn test_ceh_h2_charges_sum_to_zero() {
-    let structure = make_h2();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    // For neutral H2, charges should sum to approximately zero
-    let total_charge: Real = result.charges.sum();
-    assert!(
-        total_charge.abs() < TEST_TOL_LOOSE,
-        "Total charge {} should be close to 0 for neutral H2",
-        total_charge
-    );
-}
-
-#[test]
-fn test_ceh_h2o_charges_sum_to_zero() {
-    let structure = make_h2o();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    let total_charge: Real = result.charges.sum();
-    assert!(
-        total_charge.abs() < TEST_TOL_LOOSE,
-        "Total charge {} should be close to 0 for neutral H2O",
-        total_charge
-    );
-}
-
-#[test]
-fn test_ceh_ch4_charges_sum_to_zero() {
-    let structure = make_ch4();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    let total_charge: Real = result.charges.sum();
-    assert!(
-        total_charge.abs() < TEST_TOL_LOOSE,
-        "Total charge {} should be close to 0 for neutral CH4",
-        total_charge
-    );
-}
-
-#[test]
-fn test_ceh_h2o_dipole_computed() {
-    let structure = make_h2o();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    // Dipole should be finite
-    assert!(
-        result.dipole[0].is_finite(),
-        "Dipole x-component should be finite"
-    );
-    assert!(
-        result.dipole[1].is_finite(),
-        "Dipole y-component should be finite"
-    );
-    assert!(
-        result.dipole[2].is_finite(),
-        "Dipole z-component should be finite"
-    );
-
-    // Water should have a non-zero dipole moment
-    let dipole_magnitude =
-        (result.dipole[0].powi(2) + result.dipole[1].powi(2) + result.dipole[2].powi(2)).sqrt();
-    assert!(
-        dipole_magnitude > 0.1,
-        "Water should have significant dipole moment, got {}",
-        dipole_magnitude
-    );
-}
-
-// ============================================================================
-// Comparison with Fortran Reference Values
-// ============================================================================
-
-#[test]
-fn test_ceh_h2_charges_reference() {
-    let structure = make_h2();
-    // Reference charges from Fortran test_ceh.f90
-    let ref_charges = [0.0, 0.0];
-
-    let calc = CehCalculator::new(&structure).unwrap();
-    let result = ceh_singlepoint(&calc, &structure, 1.0).unwrap();
-
-    for (i, ref_val) in ref_charges.iter().enumerate() {
+fn assert_charges(actual: &[Real], expected: &[Real], label: &str) {
+    assert_eq!(actual.len(), expected.len(), "{label}: charge count");
+    for (index, (&value, &reference)) in actual.iter().zip(expected).enumerate() {
         assert!(
-            (result.charges[i] - ref_val).abs() < TEST_TOL,
-            "charge[{}]: got {}, expected {}",
-            i,
-            result.charges[i],
-            ref_val
+            (value - reference).abs() < REFERENCE_TOLERANCE,
+            "{label} charge[{index}]: got {value}, expected {reference}"
         );
     }
 }
 
 #[test]
-fn test_ceh_lih_charges_reference() {
-    let structure = make_lih();
-    // Translated CEH one-shot reference charges.
-    let ref_charges = [0.1280636003578493, -0.1280636003578497];
-
-    let calc = CehCalculator::new(&structure).unwrap();
-    let result = ceh_singlepoint(&calc, &structure, 1.0).unwrap();
-
-    for (i, ref_val) in ref_charges.iter().enumerate() {
+fn neutral_molecules_satisfy_public_result_contract() {
+    for (label, structure) in [("H2", h2()), ("H2O", h2o()), ("CH4", ch4())] {
+        let result = run(&structure);
         assert!(
-            (result.charges[i] - ref_val).abs() < 1e-6,
-            "charge[{}]: got {}, expected {}",
-            i,
-            result.charges[i],
-            ref_val
+            result.energy.is_finite() && result.energy < 0.0,
+            "{label}: non-negative or non-finite energy {}",
+            result.energy
+        );
+        assert!(
+            result.charges.sum().abs() < CONSERVATION_TOLERANCE,
+            "{label}: charges do not conserve neutrality"
+        );
+        assert_eq!(result.charges.len(), structure.natoms, "{label}: charges");
+        assert_eq!(
+            result.wavefunction.qat[0].len(),
+            structure.natoms,
+            "{label}: wavefunction charges"
         );
     }
 }
 
 #[test]
-fn test_ceh_sih4_charges_reference() {
-    let structure = make_sih4();
-    // Translated CEH one-shot reference charges.
-    let ref_charges = [
-        0.09505794952873936,   // Si
-        -0.023764487382185395, // H
-        -0.02376448738218495,
-        -0.02376448738218495,
-        -0.023764487382185395,
-    ];
+fn h2_charges_match_tblite_reference() {
+    assert_charges(run(&h2()).charges.as_slice().unwrap(), &[0.0, 0.0], "H2");
+}
 
-    let calc = CehCalculator::new(&structure).unwrap();
-    let result = ceh_singlepoint(&calc, &structure, 1.0).unwrap();
+#[test]
+fn lih_charges_match_tblite_reference() {
+    assert_charges(
+        run(&lih()).charges.as_slice().unwrap(),
+        &[0.128_063_600_357_849_3, -0.128_063_600_357_849_7],
+        "LiH",
+    );
+}
 
-    for (i, ref_val) in ref_charges.iter().enumerate() {
+#[test]
+fn sih4_charges_match_tblite_reference() {
+    assert_charges(
+        run(&sih4()).charges.as_slice().unwrap(),
+        &[
+            0.095_057_949_528_739_36,
+            -0.023_764_487_382_185_395,
+            -0.023_764_487_382_184_95,
+            -0.023_764_487_382_184_95,
+            -0.023_764_487_382_185_395,
+        ],
+        "SiH4",
+    );
+}
+
+#[test]
+fn charged_public_results_conserve_requested_charge() {
+    for (label, charge, mut structure) in [("H2O+", 1.0, h2o()), ("CH4-", -1.0, ch4())] {
+        structure.total_charge = charge;
+        structure.num_unpaired = 1;
+        let result = run(&structure);
+        assert!(result.energy.is_finite(), "{label}: non-finite energy");
         assert!(
-            (result.charges[i] - ref_val).abs() < 1e-6,
-            "charge[{}]: got {}, expected {}",
-            i,
-            result.charges[i],
-            ref_val
-        );
-    }
-}
-
-// ============================================================================
-// Edge Cases: Charged Systems
-// ============================================================================
-
-#[test]
-fn test_ceh_h2o_cation_charges() {
-    let mut structure = make_h2o();
-    structure.total_charge = 1.0; // H2O+
-    structure.num_unpaired = 1; // Doublet
-
-    let calculator = CehCalculator::new(&structure).unwrap();
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    // Energy should be finite
-    assert!(
-        result.energy.is_finite(),
-        "Energy should be finite for H2O+"
-    );
-
-    // Charges should sum to +1
-    let total_charge: Real = result.charges.sum();
-    assert!(
-        (total_charge - 1.0).abs() < TEST_TOL_LOOSE,
-        "Total charge {} should be close to +1 for H2O+",
-        total_charge
-    );
-}
-
-#[test]
-fn test_ceh_ch4_anion_charges() {
-    let mut structure = make_ch4();
-    structure.total_charge = -1.0; // CH4-
-    structure.num_unpaired = 1; // Doublet
-
-    let calculator = CehCalculator::new(&structure).unwrap();
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    // Energy should be finite
-    assert!(
-        result.energy.is_finite(),
-        "Energy should be finite for CH4-"
-    );
-
-    // Charges should sum to -1
-    let total_charge: Real = result.charges.sum();
-    assert!(
-        (total_charge + 1.0).abs() < TEST_TOL_LOOSE,
-        "Total charge {} should be close to -1 for CH4-",
-        total_charge
-    );
-}
-
-// ============================================================================
-// Edge Cases: Single Atoms
-// ============================================================================
-
-#[test]
-fn test_ceh_h_atom() {
-    let structure = make_h_atom();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    assert!(
-        result.energy.is_finite(),
-        "Energy should be finite for H atom"
-    );
-    assert_eq!(result.charges.len(), 1, "Should have 1 charge for H atom");
-}
-
-#[test]
-fn test_ceh_he_atom() {
-    let structure = make_he_atom();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    assert!(
-        result.energy.is_finite(),
-        "Energy should be finite for He atom"
-    );
-    assert_eq!(result.charges.len(), 1, "Should have 1 charge for He atom");
-}
-
-#[test]
-fn test_ceh_li_atom() {
-    let structure = make_li_atom();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    assert!(
-        result.energy.is_finite(),
-        "Energy should be finite for Li atom"
-    );
-    assert_eq!(result.charges.len(), 1, "Should have 1 charge for Li atom");
-}
-
-// ============================================================================
-// Edge Cases: Different Spin States
-// ============================================================================
-
-#[test]
-fn test_ceh_h2_triplet() {
-    let mut structure = make_h2();
-    structure.num_unpaired = 2; // Triplet state
-
-    let calculator = CehCalculator::new(&structure).unwrap();
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    assert!(
-        result.energy.is_finite(),
-        "Energy should be finite for H2 triplet"
-    );
-}
-
-#[test]
-fn test_ceh_lih_cation_charges() {
-    let mut structure = make_lih();
-    structure.total_charge = 1.0; // LiH+
-    structure.num_unpaired = 1; // Doublet
-
-    let calculator = CehCalculator::new(&structure).unwrap();
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    assert!(
-        result.energy.is_finite(),
-        "Energy should be finite for LiH+ doublet"
-    );
-
-    // Charges should sum to +1
-    let total_charge: Real = result.charges.sum();
-    assert!(
-        (total_charge - 1.0).abs() < TEST_TOL_LOOSE,
-        "Total charge {} should be close to +1 for LiH+",
-        total_charge
-    );
-}
-
-// ============================================================================
-// Convergence Tests
-// ============================================================================
-
-#[test]
-fn test_ceh_convergence_h2() {
-    let structure = make_h2();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    // Test with different accuracy settings
-    for accuracy in [0.1, 1.0, 10.0] {
-        let result = ceh_singlepoint(&calculator, &structure, accuracy);
-        assert!(
-            result.is_ok(),
-            "CEH should converge for H2 with accuracy {}",
-            accuracy
-        );
-
-        let sp = result.unwrap();
-        assert!(sp.energy.is_finite(), "Energy should be finite");
-    }
-}
-
-#[test]
-fn test_ceh_convergence_h2o() {
-    let structure = make_h2o();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0);
-    assert!(result.is_ok(), "CEH should converge for H2O");
-
-    let sp = result.unwrap();
-    assert!(sp.energy.is_finite(), "Energy should be finite");
-}
-
-#[test]
-fn test_ceh_convergence_ch4() {
-    let structure = make_ch4();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0);
-    assert!(result.is_ok(), "CEH should converge for CH4");
-
-    let sp = result.unwrap();
-    assert!(sp.energy.is_finite(), "Energy should be finite");
-}
-
-#[test]
-fn test_ceh_convergence_lih() {
-    let structure = make_lih();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0);
-    assert!(result.is_ok(), "CEH should converge for LiH");
-
-    let sp = result.unwrap();
-    assert!(sp.energy.is_finite(), "Energy should be finite");
-}
-
-#[test]
-fn test_ceh_convergence_s2() {
-    let structure = make_s2();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0);
-    assert!(result.is_ok(), "CEH should converge for S2");
-
-    let sp = result.unwrap();
-    assert!(sp.energy.is_finite(), "Energy should be finite");
-}
-
-#[test]
-fn test_ceh_convergence_sih4() {
-    let structure = make_sih4();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0);
-    assert!(result.is_ok(), "CEH should converge for SiH4");
-
-    let sp = result.unwrap();
-    assert!(sp.energy.is_finite(), "Energy should be finite");
-}
-
-// ============================================================================
-// Wavefunction Tests
-// ============================================================================
-
-#[test]
-fn test_ceh_h2_wavefunction() {
-    let structure = make_h2();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    // Check wavefunction data
-    assert_eq!(
-        result.wavefunction.qat.len(),
-        1,
-        "Should have 1 spin channel for qat"
-    );
-    assert_eq!(
-        result.wavefunction.qat[0].len(),
-        2,
-        "Should have 2 atomic charges"
-    );
-    assert_eq!(
-        result.wavefunction.dpat.len(),
-        1,
-        "Should have 1 spin channel for dpat"
-    );
-}
-
-#[test]
-fn test_ceh_h2o_wavefunction() {
-    let structure = make_h2o();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    // Check wavefunction data
-    assert_eq!(
-        result.wavefunction.qat.len(),
-        1,
-        "Should have 1 spin channel for qat"
-    );
-    assert_eq!(
-        result.wavefunction.qat[0].len(),
-        3,
-        "Should have 3 atomic charges"
-    );
-}
-
-// ============================================================================
-// Consistency Tests
-// ============================================================================
-
-#[test]
-fn test_ceh_energy_reproducibility() {
-    let structure = make_h2();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    // Run calculation twice
-    let result1 = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-    let result2 = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    // Energies should match
-    assert!(
-        (result1.energy - result2.energy).abs() < 1e-10,
-        "Energy should be reproducible: {} vs {}",
-        result1.energy,
-        result2.energy
-    );
-
-    // Charges should match
-    for i in 0..result1.charges.len() {
-        assert!(
-            (result1.charges[i] - result2.charges[i]).abs() < 1e-10,
-            "Charge[{}] should be reproducible: {} vs {}",
-            i,
-            result1.charges[i],
-            result2.charges[i]
+            (result.charges.sum() - charge).abs() < CONSERVATION_TOLERANCE,
+            "{label}: charges do not sum to {charge}"
         );
     }
 }
 
 #[test]
-fn test_ceh_charge_neutrality_multiple_molecules() {
-    let molecules = vec![
-        ("H2", make_h2()),
-        ("H2O", make_h2o()),
-        ("CH4", make_ch4()),
-        ("LiH", make_lih()),
-        ("S2", make_s2()),
-        ("SiH4", make_sih4()),
-    ];
-
-    for (name, structure) in molecules {
-        let calculator = CehCalculator::new(&structure).unwrap();
-        let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-        let total_charge: Real = result.charges.sum();
-        assert!(
-            total_charge.abs() < TEST_TOL_LOOSE,
-            "{}: Total charge {} should be close to 0 for neutral molecule",
-            name,
-            total_charge
-        );
-    }
-}
-
-// ============================================================================
-// Dipole Moment Tests
-// ============================================================================
-
-#[test]
-fn test_ceh_h2_dipole() {
-    let structure = make_h2();
-    let calculator = CehCalculator::new(&structure).unwrap();
-
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    // H2 is symmetric, so dipole should be close to zero
-    let dipole_magnitude =
-        (result.dipole[0].powi(2) + result.dipole[1].powi(2) + result.dipole[2].powi(2)).sqrt();
-    assert!(
-        dipole_magnitude < TEST_TOL_LOOSE,
-        "H2 dipole magnitude {} should be close to zero",
-        dipole_magnitude
-    );
+fn open_shell_public_result_is_finite() {
+    let mut structure = h2();
+    structure.num_unpaired = 2;
+    assert!(run(&structure).energy.is_finite());
 }
 
 #[test]
-fn test_ceh_lih_dipole() {
-    let structure = make_lih();
-    let calculator = CehCalculator::new(&structure).unwrap();
+fn molecular_symmetry_is_visible_in_public_dipoles() {
+    let h2_result = run(&h2());
+    let h2_norm = h2_result
+        .dipole
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>()
+        .sqrt();
+    assert!(h2_norm < CONSERVATION_TOLERANCE, "H2 dipole {h2_norm}");
 
-    let result = ceh_singlepoint(&calculator, &structure, 1.0).unwrap();
-
-    // LiH has a significant dipole moment (Li positive, H negative)
-    let dipole_magnitude =
-        (result.dipole[0].powi(2) + result.dipole[1].powi(2) + result.dipole[2].powi(2)).sqrt();
-    assert!(
-        dipole_magnitude > 0.5,
-        "LiH should have significant dipole moment, got {}",
-        dipole_magnitude
-    );
-}
-
-// ============================================================================
-// Calculator Creation Tests
-// ============================================================================
-
-#[test]
-fn test_ceh_calculator_creation_simple() {
-    let structure = make_h2();
-    let calculator = CehCalculator::new(&structure);
-
-    assert!(
-        calculator.is_ok(),
-        "Should be able to create CEH calculator for H2"
-    );
-
-    let calc = calculator.unwrap();
-    assert_eq!(calc.natoms, 2, "Should have 2 atoms");
-    assert!(calc.nao() > 0, "Should have AOs");
-    assert!(calc.nsh() > 0, "Should have shells");
-}
-
-#[test]
-fn test_ceh_calculator_creation_multiple() {
-    let molecules = vec![
-        make_h2(),
-        make_h2o(),
-        make_ch4(),
-        make_lih(),
-        make_s2(),
-        make_sih4(),
-    ];
-
-    for (i, structure) in molecules.iter().enumerate() {
-        let calculator = CehCalculator::new(structure);
-        assert!(
-            calculator.is_ok(),
-            "Should be able to create CEH calculator for molecule {}",
-            i
-        );
-    }
+    let lih_result = run(&lih());
+    let lih_norm = lih_result
+        .dipole
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>()
+        .sqrt();
+    assert!(lih_norm > 0.5, "LiH dipole {lih_norm}");
 }

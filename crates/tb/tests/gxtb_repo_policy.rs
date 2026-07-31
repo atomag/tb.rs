@@ -211,14 +211,11 @@ fn gxtb_bans_recovery_algorithm_selectors_from_runtime_sources() {
 }
 
 #[test]
-fn long_recovery_sweeps_are_ignored_but_closure_capsules_are_live() {
+fn long_recovery_sweeps_are_feature_gated_but_closure_capsules_are_live() {
     let source_path = workspace_root().join("crates/tb/tests/gxtb_pbc.rs");
     let source = fs::read_to_string(&source_path)
         .unwrap_or_else(|err| panic!("read {}: {err}", source_path.display()));
-    let expected_ignore = concat!(
-        "#[ignore = \"discovery-only multi-pass H0 decomposition; ",
-        "run explicitly in release mode\"]"
-    );
+    let recovery_gate = "#[cfg(feature = \"recovery-tests\")]";
 
     for test_name in [
         "o12_6b_nacoo2_fused_h0_linear_components_localize_first_mismatch",
@@ -227,8 +224,8 @@ fn long_recovery_sweeps_are_ignored_but_closure_capsules_are_live() {
     ] {
         let attributes = test_attribute_block(&source, test_name);
         assert!(
-            attributes.contains("#[test]") && attributes.contains(expected_ignore),
-            "multi-pass discovery replay {test_name} must carry {expected_ignore:?}; attributes were {attributes:?}"
+            attributes.contains("#[test]") && attributes.contains(recovery_gate),
+            "multi-pass discovery replay {test_name} must carry {recovery_gate:?}; attributes were {attributes:?}"
         );
     }
 
@@ -240,8 +237,9 @@ fn long_recovery_sweeps_are_ignored_but_closure_capsules_are_live() {
     ] {
         let attributes = test_attribute_block(&source, test_name);
         assert!(
-            attributes.contains("#[test]") && attributes.contains("#[ignore"),
-            "long or conditional recovery sweep {test_name} must remain opt-in; attributes were {attributes:?}"
+            attributes.contains("#[test]")
+                && attributes.contains("#[cfg(feature = \"slow-tests\")]"),
+            "long or conditional recovery sweep {test_name} must use the slow-tests feature; attributes were {attributes:?}"
         );
     }
 
@@ -261,7 +259,10 @@ fn long_recovery_sweeps_are_ignored_but_closure_capsules_are_live() {
     ] {
         let attributes = test_attribute_block(&source, test_name);
         assert!(
-            attributes.contains("#[test]") && !attributes.contains("#[ignore"),
+            attributes.contains("#[test]")
+                && !attributes.contains("#[cfg(feature = \"recovery-tests\")]")
+                && !attributes.contains("#[cfg(feature = \"binary-audit-tests\")]")
+                && !attributes.contains("#[cfg(feature = \"slow-tests\")]"),
             "one-pass closure gate {test_name} must remain live; attributes were {attributes:?}"
         );
     }
@@ -276,7 +277,7 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
             &["o13_all_29_f_elements_match_released_final_products"][..],
         ),
         (
-            "gxtb_exchange.rs",
+            "gxtb_exchange_recovery.rs",
             &["gxtb_exchange_source_tables_cover_supported_elements"][..],
         ),
         (
@@ -318,8 +319,9 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
         for test_name in tests {
             let attributes = test_attribute_block(&source, test_name);
             assert!(
-                attributes.contains("#[test]") && attributes.contains("#[ignore"),
-                "exhaustive recovery audit {test_name} in {file} must remain opt-in; attributes were {attributes:?}"
+                attributes.contains("#[test]")
+                    && attributes.contains("#[cfg(feature = \"slow-tests\")]"),
+                "exhaustive recovery audit {test_name} in {file} must use the slow-tests feature; attributes were {attributes:?}"
             );
         }
     }
@@ -329,51 +331,91 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
         (
             "scf/diis.rs",
             &[
-                "released_mno2_diis_gram_uses_dgetrf_dgetrs_solution",
-                "released_tb_cycle55_diis_solution_matches_mkl_small_kernel_bitwise",
+                (
+                    "released_mno2_diis_gram_uses_dgetrf_dgetrs_solution",
+                    "binary-audit-tests",
+                ),
+                (
+                    "released_tb_cycle55_diis_solution_matches_mkl_small_kernel_bitwise",
+                    "binary-audit-tests",
+                ),
             ][..],
         ),
         (
             "scf/solver.rs",
             &[
-                "test_cecl3_iter8_saved_pair_matches_reference_for_both_rust_solvers",
-                "test_cecl3_branch_window_saved_pairs_match_reference_for_both_rust_solvers",
-                "test_cecl3_saved_pair_partial_sygvr_matches_full_density",
-                "test_cecl3_saved_pair_partial_sygvd_matches_full_density",
+                (
+                    "test_cecl3_iter8_saved_pair_matches_reference_for_both_rust_solvers",
+                    "binary-audit-tests",
+                ),
+                (
+                    "test_cecl3_branch_window_saved_pairs_match_reference_for_both_rust_solvers",
+                    "binary-audit-tests",
+                ),
+                (
+                    "test_cecl3_saved_pair_partial_sygvr_matches_full_density",
+                    "binary-audit-tests",
+                ),
+                (
+                    "test_cecl3_saved_pair_partial_sygvd_matches_full_density",
+                    "binary-audit-tests",
+                ),
             ][..],
         ),
         (
             "scf/driver.rs",
             &[
-                "gxtb_restricted_cycle2_fock_does_not_reuse_stale_mo_triangle",
-                "gxtb_water_trah_builds_ao_basis_sigma_response",
-                "gxtb_fe3o4_pbc_autotrah_orbital_update_smoke",
+                (
+                    "gxtb_restricted_cycle2_fock_does_not_reuse_stale_mo_triangle",
+                    "binary-audit-tests",
+                ),
+                (
+                    "gxtb_water_trah_builds_ao_basis_sigma_response",
+                    "recovery-tests",
+                ),
+                (
+                    "gxtb_fe3o4_pbc_autotrah_orbital_update_smoke",
+                    "recovery-tests",
+                ),
             ][..],
         ),
         (
             "xtb/gxtb_exchange/tests.rs",
-            &["default_combined_exchange_keeps_diagnostic_kfock_source_refresh_available"][..],
+            &[(
+                "default_combined_exchange_keeps_diagnostic_kfock_source_refresh_available",
+                "recovery-tests",
+            )][..],
         ),
         (
             "xtb/h0.rs",
             &[
-                "gxtb_h0_qvszp_descriptor_states_reproduce_binary_overlap_source_block",
-                "gxtb_h0_basis_set_reproduces_binary_overlap_source_block_from_qeff_state",
+                (
+                    "gxtb_h0_qvszp_descriptor_states_reproduce_binary_overlap_source_block",
+                    "recovery-tests",
+                ),
+                (
+                    "gxtb_h0_basis_set_reproduces_binary_overlap_source_block_from_qeff_state",
+                    "recovery-tests",
+                ),
             ][..],
         ),
         (
             "xtb/singlepoint.rs",
-            &["o11_6_runtime_qvszp_adjoint_vectors_match_x86_water_writer_sequence"][..],
+            &[(
+                "o11_6_runtime_qvszp_adjoint_vectors_match_x86_water_writer_sequence",
+                "recovery-tests",
+            )][..],
         ),
     ] {
         let source_path = root.join(file);
         let source = fs::read_to_string(&source_path)
             .unwrap_or_else(|err| panic!("read {}: {err}", source_path.display()));
-        for test_name in tests {
+        for (test_name, feature) in tests {
             let attributes = test_attribute_block(&source, test_name);
+            let expected = format!("#[cfg(feature = \"{feature}\")]");
             assert!(
-                attributes.contains("#[test]") && attributes.contains("#[ignore"),
-                "recovery-only unit test {test_name} in {file} must remain opt-in; attributes were {attributes:?}"
+                attributes.contains("#[test]") && attributes.contains(&expected),
+                "recovery-only unit test {test_name} in {file} must carry {expected}; attributes were {attributes:?}"
             );
         }
     }

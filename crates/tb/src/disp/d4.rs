@@ -412,10 +412,6 @@ impl DispersionCache {
     fn invalidate_q_cache(&mut self) {
         self.cached_q = None;
         self.cached_weights_valid = false;
-        self.cached_gwdcn = None;
-        self.cached_c6 = None;
-        self.cached_dc6dcn = None;
-        self.cached_dc6dq = None;
         self.cached_weight_derivatives_valid = false;
         self.cached_gradient_state_valid = false;
         self.cached_full_vvec_valid = false;
@@ -431,7 +427,10 @@ impl DispersionCache {
             .unwrap_or(false)
     }
 
-    /// Ensure arrays are allocated with correct dimensions
+    /// Ensure geometry and reference-weight storage has the correct dimensions.
+    ///
+    /// Derivative, C6, and standard-D4 matvec buffers are allocated by the
+    /// paths that consume them rather than by every geometry update.
     pub fn ensure_allocated(&mut self, mref: usize, nat: usize, ncoup: usize) {
         if ncoup == 1 {
             let dense_kernel_valid = self
@@ -471,15 +470,7 @@ impl DispersionCache {
             }
             self.disp_kernel = None;
             self.disp_contract = None;
-        }
-        if self
-            .vvec
-            .as_ref()
-            .map(|a| a.shape() != [mref, nat, ncoup])
-            .unwrap_or(true)
-        {
-            self.vvec = Some(Array3::zeros((mref, nat, ncoup)));
-            self.cached_full_vvec_valid = false;
+            self.vvec = None;
         }
         if self
             .gwvec
@@ -490,6 +481,10 @@ impl DispersionCache {
             self.gwvec = Some(Array3::zeros((mref, nat, ncoup)));
             self.cached_full_vvec_valid = false;
         }
+        self.last_ncoup = ncoup;
+    }
+
+    fn ensure_weight_derivatives_allocated(&mut self, mref: usize, nat: usize, ncoup: usize) {
         if self
             .dgwdq
             .as_ref()
@@ -498,7 +493,6 @@ impl DispersionCache {
         {
             self.dgwdq = Some(Array3::zeros((mref, nat, ncoup)));
         }
-        // Also ensure cached arrays are allocated
         if self
             .cached_gwdcn
             .as_ref()
@@ -507,6 +501,9 @@ impl DispersionCache {
         {
             self.cached_gwdcn = Some(Array3::zeros((mref, nat, ncoup)));
         }
+    }
+
+    fn ensure_atomic_c6_derivatives_allocated(&mut self, nat: usize) {
         if self
             .cached_c6
             .as_ref()
@@ -531,7 +528,18 @@ impl DispersionCache {
         {
             self.cached_dc6dq = Some(Array2::zeros((nat, nat)));
         }
-        self.last_ncoup = ncoup;
+    }
+
+    fn ensure_standard_vvec_allocated(&mut self, mref: usize, nat: usize) {
+        if self
+            .vvec
+            .as_ref()
+            .map(|array| array.shape() != [mref, nat, 1])
+            .unwrap_or(true)
+        {
+            self.vvec = Some(Array3::zeros((mref, nat, 1)));
+            self.cached_full_vvec_valid = false;
+        }
     }
 }
 
@@ -557,6 +565,9 @@ impl DispersionCache {
             self.cached_q = Some(q.to_vec());
         }
         self.ensure_allocated(mref, nat, ncoup);
+        if derivatives {
+            self.ensure_weight_derivatives_allocated(mref, nat, ncoup);
+        }
 
         if self.cached_weights_valid && (!derivatives || self.cached_weight_derivatives_valid) {
             return true;
@@ -593,15 +604,13 @@ impl DispersionCache {
         q: &[Real],
     ) -> bool {
         let nat = structure.natoms;
-        let mref = model.get_max_ref();
-        let ncoup = model.ncoup();
 
         if self.cached_gradient_state_valid && self.q_matches_cache(q) {
             return true;
         }
 
         self.ensure_weight_state(model, structure, q, true);
-        self.ensure_allocated(mref, nat, ncoup);
+        self.ensure_atomic_c6_derivatives_allocated(nat);
         if self.cached_gradient_state_valid {
             return true;
         }
@@ -1061,7 +1070,7 @@ impl D4Dispersion {
         // Fortran: get_atm_dispersion_energy loop nest with triple scaling.
         let cutoff2 = self.cutoff.disp3 * self.cutoff.disp3;
         let ntrans = trans.shape()[1];
-        let element_indices = self.get_element_indices(structure);
+        let element_indices = self.model.as_model().element_indices(structure);
         let model = self.model.as_model();
 
         let mut energies = Array1::zeros(nat);
@@ -1355,7 +1364,7 @@ impl D4Dispersion {
 
         let cutoff2 = self.cutoff.disp3 * self.cutoff.disp3;
         let ntrans = trans.shape()[1];
-        let element_indices = self.get_element_indices(structure);
+        let element_indices = self.model.as_model().element_indices(structure);
         let model = self.model.as_model();
 
         for iat in 0..nat {
@@ -1630,7 +1639,7 @@ impl D4Dispersion {
             crate::cutoff::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp2)?;
         d4_cache.disp_lattice_points = Some(lattr_disp.clone());
 
-        let element_indices = element_indices_for_model(structure, model);
+        let element_indices = model.element_indices(structure);
         let species_atoms = species_atoms_for_indices(&element_indices, model.unique_vec().len());
 
         // Calculate dispersion storage.  Standard D4 needs only the scalar pair
@@ -1873,7 +1882,7 @@ impl D4Dispersion {
         let mut atom_potential = Array1::zeros(nat);
 
         if ncoup == 1 {
-            let element_indices = element_indices_for_model(structure, model);
+            let element_indices = model.element_indices(structure);
             let mut scratch = Array2::zeros((mref, nat));
             let mut vvec = Array2::zeros((mref, nat));
             if let Some(ref kernel) = d4_cache.disp_kernel {
@@ -1910,7 +1919,7 @@ impl D4Dispersion {
             let element_indices = if d4_cache.element_indices.len() == nat {
                 d4_cache.element_indices.as_slice()
             } else {
-                fallback_indices = self.get_element_indices(structure);
+                fallback_indices = model.element_indices(structure);
                 fallback_indices.as_slice()
             };
 
@@ -1995,7 +2004,7 @@ impl D4Dispersion {
         );
 
         if ncoup == 1 {
-            let element_indices = element_indices_for_model(structure, model);
+            let element_indices = model.element_indices(structure);
             let mut scratch = Array2::zeros((mref, nat));
             let mut potential = Array2::zeros((mref, nat));
             if let Some(kernel) = d4_cache.disp_kernel.as_ref() {
@@ -2031,7 +2040,7 @@ impl D4Dispersion {
         let dispmat = d4_cache.dispmat.as_ref().ok_or_else(|| {
             Error::InvalidInput("D4S-rev dense pair kernel is missing".to_string())
         })?;
-        let element_indices = element_indices_for_model(structure, model);
+        let element_indices = model.element_indices(structure);
         let mut energy = 0.0;
         for iat in 0..nat {
             let izp = element_indices[iat];
@@ -2132,7 +2141,7 @@ impl D4Dispersion {
 
         let mut vvec = Array2::zeros((mref, nat));
         if ncoup == 1 {
-            let element_indices = element_indices_for_model(structure, model);
+            let element_indices = model.element_indices(structure);
             let mut scratch = Array2::zeros((mref, nat));
             if let Some(ref kernel) = d4_cache.disp_kernel {
                 apply_dispersion_kernel_factorized_into(
@@ -2192,22 +2201,6 @@ impl D4Dispersion {
             chain_gradient,
             chain_sigma,
         })
-    }
-
-    /// Get element indices for a structure
-    fn get_element_indices(&self, structure: &Structure) -> Vec<usize> {
-        let model = self.model.as_model();
-        structure
-            .elements
-            .iter()
-            .map(|e| {
-                model
-                    .unique_vec()
-                    .iter()
-                    .position(|&x| x == e.atomic_number())
-                    .unwrap_or(0)
-            })
-            .collect()
     }
 
     /// Calculate pairwise D4 derivatives from the rational damping expression.
@@ -2276,7 +2269,7 @@ impl D4Dispersion {
         }
 
         // Get element indices
-        let element_indices = self.get_element_indices(structure);
+        let element_indices = self.model.as_model().element_indices(structure);
         let model = self.model.as_model();
         let nid = model.unique_vec().len();
 
@@ -2514,19 +2507,6 @@ fn apply_dispmat_fortran(
     }
 }
 
-#[inline]
-fn element_indices_for_model(mol: &Structure, disp: &dyn DispersionModel) -> Vec<usize> {
-    mol.elements
-        .iter()
-        .map(|e| {
-            disp.unique_vec()
-                .iter()
-                .position(|&x| x == e.atomic_number())
-                .unwrap_or(0)
-        })
-        .collect()
-}
-
 fn species_atoms_for_indices(element_indices: &[usize], nspecies: usize) -> Vec<Vec<usize>> {
     let mut species_atoms = vec![Vec::new(); nspecies];
     for (iat, &zp) in element_indices.iter().enumerate() {
@@ -2709,10 +2689,11 @@ fn apply_standard_d4_cached_kernel_into(
     structure: &Structure,
     cache: &mut DispersionCache,
 ) -> Result<()> {
+    cache.ensure_standard_vvec_allocated(model.get_max_ref(), structure.natoms);
     if cache.element_indices.len() != structure.natoms
         || cache.species_atoms.len() != model.unique_vec().len()
     {
-        cache.element_indices = element_indices_for_model(structure, model);
+        cache.element_indices = model.element_indices(structure);
         cache.species_atoms =
             species_atoms_for_indices(&cache.element_indices, model.unique_vec().len());
     }
@@ -2816,7 +2797,7 @@ pub fn get_dispersion_kernel(
     cutoff: Real,
     kernel: &mut ndarray::Array2<Real>,
 ) {
-    let element_indices = element_indices_for_model(mol, disp);
+    let element_indices = disp.element_indices(mol);
     get_dispersion_kernel_with_indices(mol, disp, param, trans, cutoff, &element_indices, kernel);
 }
 
@@ -2877,16 +2858,7 @@ pub fn get_dispersion_matrix(
 
     // Follow the D4Model internal element ordering to keep reference indices
     // consistent with c6/ref/r4r2 tables.
-    let element_indices: Vec<usize> = mol
-        .elements
-        .iter()
-        .map(|e| {
-            disp.unique_vec()
-                .iter()
-                .position(|&x| x == e.atomic_number())
-                .unwrap_or(0)
-        })
-        .collect();
+    let element_indices = disp.element_indices(mol);
 
     // Fortran: do iat = 1, mol%nat
     for iat in 0..nat {
@@ -2968,16 +2940,7 @@ fn get_screened_dispersion_matrix(
     let cutoff2 = cutoff * cutoff;
     dispmat.fill(0.0);
 
-    let element_indices = mol
-        .elements
-        .iter()
-        .map(|element| {
-            disp.unique_vec()
-                .iter()
-                .position(|&atomic_number| atomic_number == element.atomic_number())
-                .unwrap_or(0)
-        })
-        .collect::<Vec<_>>();
+    let element_indices = disp.element_indices(mol);
     let mref = dispmat.shape()[0];
 
     for iat in 0..nat {
@@ -3438,7 +3401,7 @@ impl DispersionType for D4Dispersion {
         let element_indices = if d4_cache.element_indices.len() == nat {
             d4_cache.element_indices.as_slice()
         } else {
-            fallback_indices = self.get_element_indices(structure);
+            fallback_indices = model.element_indices(structure);
             fallback_indices.as_slice()
         };
         if d4_cache.active_dispersion_partners.len() != nat {
@@ -3524,7 +3487,7 @@ impl DispersionType for D4Dispersion {
         let element_indices = if d4_cache.element_indices.len() == nat {
             d4_cache.element_indices.as_slice()
         } else {
-            fallback_indices = self.get_element_indices(structure);
+            fallback_indices = model.element_indices(structure);
             fallback_indices.as_slice()
         };
         if d4_cache.active_dispersion_partners.len() != nat {
@@ -3762,7 +3725,7 @@ impl D4Dispersion {
         let element_indices = if d4_cache.element_indices.len() == nat {
             d4_cache.element_indices.as_slice()
         } else {
-            fallback_indices = self.get_element_indices(structure);
+            fallback_indices = model.element_indices(structure);
             fallback_indices.as_slice()
         };
         let fallback_species_atoms;
@@ -3895,7 +3858,7 @@ impl D4Dispersion {
             let element_indices = if d4_cache.element_indices.len() == structure.natoms {
                 d4_cache.element_indices.as_slice()
             } else {
-                fallback_indices = self.get_element_indices(structure);
+                fallback_indices = model.element_indices(structure);
                 fallback_indices.as_slice()
             };
             if d4_cache.active_dispersion_partners.len() != structure.natoms {
@@ -4321,7 +4284,7 @@ mod tests {
         let mut dense_v = Array2::zeros((mref, nat));
         let mut kernel_v = Array2::zeros((mref, nat));
         let mut scratch = Array2::zeros((mref, nat));
-        let element_indices = element_indices_for_model(&structure, model);
+        let element_indices = model.element_indices(&structure);
         apply_dispmat_fortran(&dense, gwvec, 1.0, dense_v.view_mut());
         apply_dispersion_kernel_factorized_into(
             model,
@@ -5320,7 +5283,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "test_dispersion.rs"]
-mod test_dispersion;

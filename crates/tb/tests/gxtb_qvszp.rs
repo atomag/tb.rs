@@ -204,7 +204,8 @@ fn gxtb_qvszp_effective_charge_parameters_use_ref_basis_tables() {
 }
 
 #[test]
-#[ignore = "exhaustive 103-element descriptor audit; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive 103-element descriptor audit; run with --features slow-tests --release
 fn o12_3c_10f_0_all_103_h0_descriptors_have_binary_structural_extent() {
     let table = gxtb_qvszp_basis_table();
     assert_eq!(table.elements.len(), gxtb_xtb_param_data::MAX_ELEM);
@@ -290,7 +291,8 @@ fn o12_3c_10f_0_all_103_h0_descriptors_have_binary_structural_extent() {
 }
 
 #[test]
-#[ignore = "exhaustive 29-element f-shell recurrence sweep; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive 29-element f-shell recurrence sweep; run with --features slow-tests --release
 fn o12_3c_10f_4_all_29_f_elements_have_generic_coefficient_and_integral_response() {
     let table = gxtb_qvszp_basis_table();
     let heavy_elements = (58..=71).chain(89..=103).collect::<Vec<_>>();
@@ -2055,7 +2057,8 @@ fn parses_real_qvszp_gxtb_basis_table() {
 }
 
 #[test]
-#[ignore = "exhaustive generated-table source audit; run explicitly with --ignored --release"]
+#[cfg(feature = "slow-tests")]
+// Opt-in: exhaustive generated-table source audit; run with --features slow-tests --release
 fn generated_gxtb_qvszp_basis_table_matches_source_for_all_supported_elements() {
     let basis_file = workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb");
     let parsed = parse_qvszp_basis_table(

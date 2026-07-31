@@ -470,7 +470,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "dense-arithmetic diagnostic: production alignment is forbidden by the dense stop rule"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: dense-arithmetic diagnostic: production alignment is forbidden by the dense stop rule
     fn o12_fe3o4_released_cycle10_high_gain_diis_replays() {
         let capture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../var/gxtb_recovery/o12_periodic/fe3o4_cycles1_11_diis_x86_A.jsonl");
