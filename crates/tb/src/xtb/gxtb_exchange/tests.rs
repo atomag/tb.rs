@@ -134,6 +134,27 @@ mod tests {
     }
 
     #[test]
+    fn exact_zero_scattered_block_product_matches_dense_gemm() {
+        let lhs = array![
+            [0.8, 0.0, -0.2, 0.0],
+            [0.0, -0.4, 0.0, 0.7],
+            [0.3, 0.0, 1.1, 0.0],
+            [0.0, 0.9, 0.0, 0.2],
+        ];
+        let rhs = array![
+            [1.3, 0.0, 0.5, 0.0],
+            [0.0, 0.2, 0.0, -0.8],
+            [-0.1, 0.0, 0.6, 0.0],
+            [0.0, 1.4, 0.0, 0.3],
+        ];
+        let blocks = GxtbExactAoBlocks::from_joint_support(lhs.view(), rhs.view()).unwrap();
+        assert_eq!(blocks.blocks, vec![vec![0, 2], vec![1, 3]]);
+
+        let actual = blocks.product(lhs.view(), rhs.view()).unwrap();
+        assert_eq!(actual, lhs.dot(&rhs));
+    }
+
+    #[test]
     fn full_f64_symmetric_reverse_pair_eliminates_one_exact_product() {
         let density = array![
             [0.8, -0.2, 0.0, 0.0],

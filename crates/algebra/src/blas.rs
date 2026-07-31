@@ -1,7 +1,7 @@
 //! Lightweight BLAS-style wrappers.
 
 use crate::{Error, Real, Result};
-use ndarray::{Array1, Array2};
+use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut2};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SymmetricStorage {
@@ -289,8 +289,17 @@ pub fn gemm(a: &Array2<Real>, b: &Array2<Real>) -> Result<Array2<Real>> {
         ));
     }
     let mut c = Array2::<Real>::zeros((a.nrows(), b.ncols()));
-    crate::blas_backend::dgemm(1.0, a.view(), b.view(), 0.0, c.view_mut())?;
+    gemm_into(a.view(), b.view(), c.view_mut())?;
     Ok(c)
+}
+
+/// Matrix-matrix multiply into an existing view (`C = A B`).
+pub fn gemm_into(
+    a: ArrayView2<'_, Real>,
+    b: ArrayView2<'_, Real>,
+    c: ArrayViewMut2<'_, Real>,
+) -> Result<()> {
+    crate::blas_backend::dgemm(1.0, a, b, 0.0, c)
 }
 
 /// Matrix-matrix multiply with BLAS transpose and alpha/beta controls:
@@ -433,6 +442,25 @@ mod tests {
             .unwrap();
 
         assert_matrix_close(&c, &expected);
+    }
+
+    #[test]
+    fn gemm_into_supports_sliced_inputs_and_destination() {
+        let a_storage = Array2::from_shape_fn((5, 6), |(row, col)| (row * 6 + col) as Real - 7.0);
+        let b_storage = Array2::from_shape_fn((6, 5), |(row, col)| (2 * row + col) as Real - 5.0);
+        let a = a_storage.slice(s![1..4, 2..6]);
+        let b = b_storage.slice(s![1..5, 1..4]);
+        let expected = a.dot(&b);
+        let mut destination = Array2::<Real>::from_elem((6, 7), -1234.0);
+
+        gemm_into(a, b, destination.slice_mut(s![2..5, 3..6])).unwrap();
+
+        assert_matrix_close(&destination.slice(s![2..5, 3..6]).to_owned(), &expected);
+        for ((row, col), value) in destination.indexed_iter() {
+            if !(2..5).contains(&row) || !(3..6).contains(&col) {
+                assert_eq!(*value, -1234.0, "destination changed at ({row}, {col})");
+            }
+        }
     }
 
     #[test]
