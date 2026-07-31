@@ -1155,7 +1155,19 @@ impl GxtbKfockDenseFock {
         let overlap_density = overlap_density_owned
             .as_ref()
             .map_or_else(|| density_overlap.t(), |product| product.view());
-        let half_overlap_density_overlap = blocks.product(overlap_density, overlap)? * 0.5;
+        let half_overlap_density_overlap = if reuse_symmetric_reverse {
+            // Accepted SCF densities are symmetric to roundoff rather than
+            // necessarily bitwise symmetric. This uses the same established
+            // 32-ulp contract as the reverse-product transpose immediately
+            // above. Under that contract, (P*S)^T*S = S*P*S is symmetric:
+            // compute its lower triangle and reflect it, avoiding almost half
+            // of this cubic product in the normal SCF.
+            blocks.symmetric_product(overlap_density, overlap)?
+        } else {
+            // Generic public callers may supply nonsymmetric matrices, in
+            // which case the original full product is semantically required.
+            blocks.product(overlap_density, overlap)?
+        } * 0.5;
         let product_row_sum_source = blocks.hadamard_column_sum(density_overlap.view(), overlap)?;
         let products_elapsed = products_started.elapsed();
         let onsite_started = crate::time::Instant::now();
