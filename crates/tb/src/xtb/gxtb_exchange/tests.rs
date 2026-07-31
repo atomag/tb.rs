@@ -2108,7 +2108,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "intermediate K-Fock source recovery diagnostic; final-product parity is authoritative"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: intermediate K-Fock source recovery diagnostic; final-product parity is authoritative
     fn default_combined_exchange_keeps_diagnostic_kfock_source_refresh_available() {
         let fixture = load_gxtb_kfock_fixture();
         let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();

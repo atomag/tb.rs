@@ -435,7 +435,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "released-capture DIIS/LAPACK recovery audit; run explicitly with --ignored"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: released-capture DIIS/LAPACK recovery audit; run with --features binary-audit-tests
     fn released_mno2_diis_gram_uses_dgetrf_dgetrs_solution() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../var/gxtb_recovery/o13_alignment/mno2_diis_gram.raw.jsonl");
@@ -501,7 +502,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "diagnostic decomposition of the named Fe3O4 cycle-10 DIIS boundary"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: diagnostic decomposition of the named Fe3O4 cycle-10 DIIS boundary
     fn compare_fe3o4_cycle10_diis_components() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../var/gxtb_recovery/o12_periodic/fe3o4_cycles1_11_diis_x86_A.jsonl");
@@ -588,7 +590,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "released-capture bitwise DIIS recovery audit; run explicitly with --ignored"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: released-capture bitwise DIIS recovery audit; run with --features binary-audit-tests
     fn released_tb_cycle55_diis_solution_matches_mkl_small_kernel_bitwise() {
         fn decimal_array<'a>(line: &'a str, marker: &str) -> Vec<&'a str> {
             let tail = line
@@ -812,7 +815,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "diagnostic comparison for the named late-DIIS boundary"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: diagnostic comparison for the named late-DIIS boundary
     fn compare_late_f_element_diis_solvers_to_released_boundary() {
         for (case, relative_path) in [
             (

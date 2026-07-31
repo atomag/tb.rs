@@ -9642,7 +9642,8 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    #[ignore = "discovery-only nine-way x86 H0 owner decomposition; release uses the one-pass capsule ledger"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: discovery-only nine-way x86 H0 owner decomposition; release uses the one-pass capsule ledger
     fn o12_3c_triclinic_h0_linear_owners_match_released_x86() {
         fn values(descriptor: &serde_json::Value, expected: usize, label: &str) -> Vec<Real> {
             let values = descriptor
@@ -11276,7 +11277,8 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    #[ignore = "intermediate x86 q-vSZP vector diagnostic; final-product parity is authoritative"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: intermediate x86 q-vSZP vector diagnostic; final-product parity is authoritative
     fn o11_6_runtime_qvszp_adjoint_vectors_match_x86_water_writer_sequence() {
         let _env_lock = crate::scf::test_env::gxtb_env_guard();
         let structure = Structure::new(
@@ -11828,7 +11830,8 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    #[ignore = "expensive 48-SCF periodic all-component finite-difference audit"]
+    #[cfg(feature = "slow-tests")]
+    // Opt-in: expensive 48-SCF periodic all-component finite-difference audit
     fn periodic_nacl_relaxed_gradient_all_components_audit() {
         let structure = displaced_nacl_rocksalt_structure();
         let accuracy = AccuracySettings {

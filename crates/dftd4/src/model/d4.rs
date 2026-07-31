@@ -316,8 +316,8 @@ impl D4Model {
         let mref = gwvec.nrows();
 
         // Get element indices in the same first-appearance species order used at construction.
-        let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
-        let nid = unique_vec.len();
+        let element_indices = self.element_indices(structure);
+        let nid = self.unique_vec.len();
 
         if let (Some(gwdcn), Some(gwdq)) = (gwdcn, gwdq) {
             // Full calculation with derivatives
@@ -468,8 +468,8 @@ impl D4Model {
         dc6dq: Option<&mut ndarray::Array2<Real>>,
     ) {
         let nat = structure.natoms;
-        let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
-        let nid = unique_vec.len();
+        let element_indices = self.element_indices(structure);
+        let nid = self.unique_vec.len();
 
         if let (Some(gwdcn), Some(gwdq), Some(dc6dcn), Some(dc6dq)) = (gwdcn, gwdq, dc6dcn, dc6dq) {
             c6.fill(0.0);
@@ -551,23 +551,6 @@ impl D4Model {
         }
     }
 
-    /// Get element indices as separate arrays
-    fn get_element_indices_arrays(&self, structure: &Structure) -> (Vec<u8>, Vec<usize>) {
-        // Use the stored unique_vec from construction to maintain consistent ordering
-        let element_indices: Vec<usize> = structure
-            .elements
-            .iter()
-            .map(|e| {
-                self.unique_vec
-                    .iter()
-                    .position(|&x| x == e.atomic_number())
-                    .unwrap_or(0)
-            })
-            .collect();
-
-        (self.unique_vec.clone(), element_indices)
-    }
-
     /// Calculate atomic polarizabilities from coordination numbers and partial charges
     ///
     /// This computes the static polarizability for each atom by weighting
@@ -596,8 +579,8 @@ impl D4Model {
         );
 
         // Build element index mapping
-        let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
-        let nid = unique_vec.len();
+        let element_indices = self.element_indices(structure);
+        let nid = self.unique_vec.len();
 
         // Calculate polarizabilities for each atom
         for iat in 0..nat {
@@ -676,7 +659,7 @@ impl D4Model {
 
         // Use the model's internal element ordering to keep C8 deterministic
         // and consistent with all other reference-indexed arrays.
-        let (_, element_indices) = self.get_element_indices_arrays(structure);
+        let element_indices = self.element_indices(structure);
 
         // Calculate Q values for all atoms (0.5 * sqrt(Z) * r4r2)
         let mut q_values = vec![0.0; nat];
@@ -742,8 +725,8 @@ impl DispersionModel for D4Model {
     ) {
         let nat = structure.natoms;
         let mref = gwvec.shape()[0];
-        let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
-        let nid = unique_vec.len();
+        let element_indices = self.element_indices(structure);
+        let nid = self.unique_vec.len();
 
         if let (Some(gwdcn), Some(gwdq)) = (gwdcn, gwdq) {
             gwvec.fill(0.0);
@@ -876,8 +859,8 @@ impl DispersionModel for D4Model {
         dc6dq: Option<&mut ndarray::Array2<Real>>,
     ) {
         let nat = structure.natoms;
-        let (unique_vec, element_indices) = self.get_element_indices_arrays(structure);
-        let nid = unique_vec.len();
+        let element_indices = self.element_indices(structure);
+        let nid = self.unique_vec.len();
 
         if let (Some(gwdcn), Some(gwdq), Some(dc6dcn), Some(dc6dq)) = (gwdcn, gwdq, dc6dcn, dc6dq) {
             c6.fill(0.0);
@@ -1415,7 +1398,7 @@ mod tests {
 
         assert_eq!(model.unique_vec, vec![57, 17]);
 
-        let (_, element_indices) = model.get_element_indices_arrays(&structure);
+        let element_indices = model.element_indices(&structure);
         assert_eq!(element_indices, vec![0, 1, 1, 0]);
     }
 
@@ -1525,7 +1508,7 @@ mod tests {
         let c6 = model.get_c6_coefficients(&structure, &cn, &charges);
         let c8 = model.get_c8_coefficients(&structure, &cn, &charges);
 
-        let (_, element_indices) = model.get_element_indices_arrays(&structure);
+        let element_indices = model.element_indices(&structure);
 
         // Verify consistency with the defining per-pair relation.
         for i in 0..c6.len() {

@@ -6899,7 +6899,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "released-cycle Fock recovery replay; run explicitly with --ignored"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: released-cycle Fock recovery replay; run with --features binary-audit-tests
     fn gxtb_restricted_cycle2_fock_does_not_reuse_stale_mo_triangle() {
         let structure = stretched_hf_structure_for_gxtb_trace();
         let capture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -7059,7 +7060,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "focused O12 discovery gate: runs the complete asymmetric periodic SCF trace"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: focused O12 discovery gate: runs the complete asymmetric periodic SCF trace
     fn o12_6b_nacoo2_live_trace_reports_first_x86_boundary_divergence() {
         let structure = read_periodic_parity_structure_for_scf_driver("NaCoO2_layered.poscar");
         let capture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -7166,7 +7168,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "focused O12 unrestricted ownership gate: runs one Fe3O4 periodic SCF cycle"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: focused O12 unrestricted ownership gate: runs one Fe3O4 periodic SCF cycle
     fn o12_6c_fe3o4_cycle1_full_unrestricted_fock_matches_x86() {
         let mut input_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         input_path.push("../../app/tests/fixtures/gxtb/fe3o4_pbc/Fe3O4.poscar");
@@ -7253,7 +7256,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "focused O12 exact gate: runs one Ce2O3 periodic SCF cycle"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: focused O12 exact gate: runs one Ce2O3 periodic SCF cycle
     fn o12_6d_ce2o3_cycle1_unrestricted_fock_matches_released_x86() {
         let input_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/parity_systems/Ce2O3_a_type.poscar");
@@ -8665,7 +8669,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "WIP g-xTB TRAH convergence probe; run explicitly with --ignored"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: WIP g-xTB TRAH convergence probe; run with --features recovery-tests
     fn gxtb_water_trah_builds_ao_basis_sigma_response() {
         reset_trah_ao_sigma_response_calls();
         let structure = water_structure_for_gxtb_trace();
@@ -8840,7 +8845,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "long WIP Fe3O4 AutoTRAH convergence probe; run explicitly with --ignored --release"]
+    #[cfg(feature = "recovery-tests")]
+    // Opt-in: long WIP Fe3O4 AutoTRAH convergence probe; run with --features recovery-tests --release
     fn gxtb_fe3o4_pbc_autotrah_orbital_update_smoke() {
         let structure = fe3o4_pbc_structure_for_gxtb_trace();
         let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);

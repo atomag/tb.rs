@@ -788,20 +788,23 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "saved-pair eigensolver recovery audit; run explicitly with --ignored"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: saved-pair eigensolver recovery audit; run with --features binary-audit-tests
     fn test_cecl3_iter8_saved_pair_matches_reference_for_both_rust_solvers() {
         assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers("cecl3_iter8_spin0.json");
     }
 
     #[test]
-    #[ignore = "saved-pair eigensolver recovery audit; run explicitly with --ignored"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: saved-pair eigensolver recovery audit; run with --features binary-audit-tests
     fn test_cecl3_branch_window_saved_pairs_match_reference_for_both_rust_solvers() {
         assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers("cecl3_iter64_spin0.json");
         assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers("cecl3_iter65_spin0.json");
     }
 
     #[test]
-    #[ignore = "saved-pair eigensolver recovery audit; run explicitly with --ignored"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: saved-pair eigensolver recovery audit; run with --features binary-audit-tests
     fn test_cecl3_saved_pair_partial_sygvr_matches_full_density() {
         assert_cecl3_saved_pair_partial_solver_matches_full_density(
             "cecl3_iter8_spin0.json",
@@ -818,7 +821,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "saved-pair eigensolver recovery audit; run explicitly with --ignored"]
+    #[cfg(feature = "binary-audit-tests")]
+    // Opt-in: saved-pair eigensolver recovery audit; run with --features binary-audit-tests
     fn test_cecl3_saved_pair_partial_sygvd_matches_full_density() {
         assert_cecl3_saved_pair_partial_solver_matches_full_density(
             "cecl3_iter8_spin0.json",
