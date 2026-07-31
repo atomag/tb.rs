@@ -25,7 +25,7 @@ use crate::integral::overlap::{
     overlap_grad_cgto_released_gxtb, overlap_left_and_right_coefficient_derivatives_cgto, LMAP, LX,
     MAXL, MAXL2, MLAO, MSAO, SMAP, SQRT_PI3,
 };
-use crate::parallel::{balanced_ranges, thread_count_from_env};
+use crate::parallel::{balanced_ranges, thread_count};
 use crate::periodic_pair::{PeriodicPair, PeriodicPairList};
 use crate::scf::potential::FinalizedScfPotential;
 use crate::xtb::gfn1::Gfn1Parameters;
@@ -5573,7 +5573,7 @@ impl CoreHamiltonian {
 
         let atom_work = context.atom_work();
         let total_work = context.total_shell_pair_work();
-        let thread_count = thread_count_from_env("TB_H0_THREADS", nat, total_work, 20_000);
+        let thread_count = thread_count(nat, total_work, 20_000);
         let ranges = balanced_ranges(atom_work, thread_count);
         let collect_timing = timing.is_some();
         let partials = if ranges.len() == 1 {

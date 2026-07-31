@@ -84,7 +84,7 @@ mod tblite_impl {
     use crate::cutoff::get_lattice_points_cutoff;
     use crate::error::Result;
     use crate::pairwise::{unordered_pair_count, upper_triangle_row_start};
-    use crate::parallel::{balanced_ranges, thread_count_from_env};
+    use crate::parallel::{balanced_ranges, thread_count};
     use crate::scf::potential::{Potential, ScfPotentialScratch};
     use crate::wignerseitz::WignerSeitzCell;
     use crate::xtb::gfn2_coulomb_data::{
@@ -2155,8 +2155,7 @@ mod tblite_impl {
         ) -> bool {
             let atom_work = multipole_0d_atom_work(nat);
             let total_work = atom_work.iter().sum::<usize>();
-            let thread_count = coulomb_gradient_thread_count(
-                "TB_MULTIPOLE_COULOMB_THREADS",
+            let thread_count = thread_count(
                 nat,
                 total_work,
                 MULTIPOLE_COULOMB_GRADIENT_MIN_WORK_PER_THREAD,
@@ -3596,27 +3595,6 @@ mod tblite_impl {
 
     fn multipole_0d_atom_work(nat: usize) -> Vec<usize> {
         (0..nat).map(|iat| iat.max(1)).collect()
-    }
-
-    fn coulomb_gradient_thread_count(
-        primary_env: &str,
-        work_items: usize,
-        total_work: usize,
-        min_work_per_thread: usize,
-    ) -> usize {
-        let count = thread_count_from_env(primary_env, work_items, total_work, min_work_per_thread);
-        if count > 1
-            || std::env::var_os(primary_env).is_some()
-            || std::env::var_os("TB_THREADS").is_some()
-        {
-            return count;
-        }
-        thread_count_from_env(
-            "TB_COULOMB_THREADS",
-            work_items,
-            total_work,
-            min_work_per_thread,
-        )
     }
 
     fn add_slice_in_place(dst: &mut [f64], src: &[f64]) {

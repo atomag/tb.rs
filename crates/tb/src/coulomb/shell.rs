@@ -9,7 +9,7 @@ use std::ops::Range;
 use crate::basis::BasisSet;
 use crate::coulomb::effective::EffectiveCoulomb;
 use crate::error::Error;
-use crate::parallel::{balanced_ranges, thread_count_from_env};
+use crate::parallel::{balanced_ranges, thread_count};
 use crate::wavefunction::Wavefunction;
 use crate::wignerseitz::WignerSeitzCell;
 
@@ -741,8 +741,7 @@ fn try_accumulate_shell_coulomb_derivs_0d_parallel(
 ) -> bool {
     let atom_work = shell_coulomb_0d_atom_work(structure, basis);
     let total_work = atom_work.iter().sum::<usize>();
-    let thread_count = coulomb_gradient_thread_count(
-        "TB_SHELL_COULOMB_THREADS",
+    let thread_count = thread_count(
         structure.natoms,
         total_work,
         SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD,
@@ -803,27 +802,6 @@ fn shell_coulomb_0d_atom_work(structure: &Structure, basis: &BasisSet) -> Vec<us
         prefix_shells = prefix_shells.saturating_add(nsh_i);
     }
     work
-}
-
-fn coulomb_gradient_thread_count(
-    primary_env: &str,
-    work_items: usize,
-    total_work: usize,
-    min_work_per_thread: usize,
-) -> usize {
-    let count = thread_count_from_env(primary_env, work_items, total_work, min_work_per_thread);
-    if count > 1
-        || std::env::var_os(primary_env).is_some()
-        || std::env::var_os("TB_THREADS").is_some()
-    {
-        return count;
-    }
-    thread_count_from_env(
-        "TB_COULOMB_THREADS",
-        work_items,
-        total_work,
-        min_work_per_thread,
-    )
 }
 
 fn add_array3_in_place(dst: &mut Array3<f64>, src: &Array3<f64>) {
@@ -979,8 +957,7 @@ fn try_bilinear_shell_coulomb_gradient_sigma_0d_parallel(
 ) -> bool {
     let atom_work = shell_coulomb_0d_atom_work(structure, basis);
     let total_work = atom_work.iter().sum::<usize>();
-    let thread_count = coulomb_gradient_thread_count(
-        "TB_SHELL_COULOMB_THREADS",
+    let thread_count = thread_count(
         structure.natoms,
         total_work,
         SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD,
