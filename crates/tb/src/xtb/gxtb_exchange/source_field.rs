@@ -137,11 +137,12 @@ impl GxtbExactAoBlocks {
         rhs: ArrayView2<'_, Real>,
     ) -> Result<Array2<Real>> {
         self.validate_matrix_pair("product", lhs, rhs)?;
+        let mut product = Array2::<Real>::zeros((self.nao, self.nao));
         if self.blocks.len() <= 1 {
-            return Ok(lhs.dot(&rhs));
+            Self::product_into(lhs, rhs, product.view_mut())?;
+            return Ok(product);
         }
 
-        let mut product = Array2::<Real>::zeros((self.nao, self.nao));
         for indices in &self.blocks {
             let contiguous = indices
                 .first()
@@ -149,10 +150,11 @@ impl GxtbExactAoBlocks {
                 .filter(|(first, last)| **last - **first + 1 == indices.len())
                 .map(|(first, last)| (*first, *last + 1));
             if let Some((start, end)) = contiguous {
-                let block = lhs
-                    .slice(s![start..end, start..end])
-                    .dot(&rhs.slice(s![start..end, start..end]));
-                product.slice_mut(s![start..end, start..end]).assign(&block);
+                Self::product_into(
+                    lhs.slice(s![start..end, start..end]),
+                    rhs.slice(s![start..end, start..end]),
+                    product.slice_mut(s![start..end, start..end]),
+                )?;
                 continue;
             }
 
@@ -161,7 +163,8 @@ impl GxtbExactAoBlocks {
                 Array2::from_shape_fn((size, size), |(row, col)| lhs[[indices[row], indices[col]]]);
             let right =
                 Array2::from_shape_fn((size, size), |(row, col)| rhs[[indices[row], indices[col]]]);
-            let block = left.dot(&right);
+            let mut block = Array2::<Real>::zeros((size, size));
+            Self::product_into(left.view(), right.view(), block.view_mut())?;
             for (local_row, &row) in indices.iter().enumerate() {
                 for (local_col, &col) in indices.iter().enumerate() {
                     product[[row, col]] = block[[local_row, local_col]];
@@ -169,6 +172,18 @@ impl GxtbExactAoBlocks {
             }
         }
         Ok(product)
+    }
+
+    fn product_into(
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+        product: ArrayViewMut2<'_, Real>,
+    ) -> Result<()> {
+        algebra::blas::gemm_into(lhs, rhs, product).map_err(|error| {
+            Error::Linalg(format!(
+                "g-xTB KFOCK exact AO block product failed: {error}"
+            ))
+        })
     }
 
     #[cfg(test)]
