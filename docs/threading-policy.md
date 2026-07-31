@@ -3,11 +3,10 @@
 The default runtime is serial. Parallel work must be explicitly requested and must stay behind a
 shared policy gate so one-core builds and wasm runs do not pay thread scheduling costs by default.
 
-Use `TB_THREADS` to request threading globally. Every project-owned threaded kernel must inherit
-that setting by default. Use a kernel-specific variable only to override it for a known hotspot; today
-H0 gradients use `TB_H0_THREADS`, generalized reductions use `TB_DSYGST_THREADS`, and triangular
-matrix multiplies use `TB_DTRMM_THREADS`. Valid values are `auto` or a positive integer. Invalid
-values panic instead of silently falling back.
+`TB_THREADS` is the only project-owned threading control. Every threaded kernel inherits it, and
+kernel-specific thread-count or enable flags are not supported. Valid values are `auto` or a positive
+integer. An unset variable keeps the runtime serial. Invalid values panic instead of silently falling
+back.
 
 Thread counts are capped by:
 
@@ -17,14 +16,14 @@ Thread counts are capped by:
 - target support; `wasm32` stays serial
 
 Do not add Rayon as a default dependency. Prefer `std::thread::scope` for coarse, measured kernels
-where the inputs are already split into independent ranges and the merge cost is small. Add a new
-kernel-specific environment override only after profiling shows the serial kernel is a real runtime
-bucket.
+where the inputs are already split into independent ranges and the merge cost is small. Do not add
+kernel-specific threading environment variables. Tune measured crossover thresholds as internal
+constants while preserving `TB_THREADS` as the sole user control.
 
 Candidate future kernels should be evaluated in this order:
 
 1. Reduce allocation and memory traffic in the serial path.
 2. Prove the loop has independent ranges and deterministic reduction.
-3. Use `crate::parallel::thread_count_from_env` and `crate::parallel::balanced_ranges`.
+3. Use `crate::parallel::thread_count` and `crate::parallel::balanced_ranges`.
 4. Benchmark with `TB_THREADS=1`, `TB_THREADS=auto`, and explicit counts on one-core and multicore
    hosts.

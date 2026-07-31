@@ -149,8 +149,7 @@ def strict_lobpcg_env(threads: int, cycles: int) -> Dict[str, str]:
             "TB_SCF_SUBSPACE_DAVIDSON": "1",
             "TB_SCF_SUBSPACE_LOBPCG": "1",
             "TB_SCF_SUBSPACE_LOBPCG_CYCLES": str(cycles),
-            "TB_SCF_SUBSPACE_THREADS": str(threads),
-            "TB_SCF_SUBSPACE_MIN_WORK_PER_THREAD": "1",
+            "TB_THREADS": str(threads),
             "TB_SCF_SUBSPACE_DAVIDSON_PROBE_FACTOR": "1000000",
         }
     )

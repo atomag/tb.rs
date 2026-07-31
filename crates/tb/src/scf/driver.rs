@@ -2607,8 +2607,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
     }
 
-    let parallel_spin_solve_requested =
-        scf_env_flag("TB_PARALLEL_SPIN_SOLVE") || std::env::var_os("TB_SCF_SPIN_THREADS").is_some();
+    let parallel_spin_solve_requested = crate::parallel::thread_count(2, 2, 1) > 1;
     let parallel_spin_prepare_started = timing.as_ref().map(|_| Instant::now());
     let mut parallel_spin_eigensolvers = if parallel_spin_solve_requested
         && block_eigensolver.is_none()

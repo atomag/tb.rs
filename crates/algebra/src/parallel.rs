@@ -5,7 +5,6 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 const GLOBAL_THREAD_ENV: &str = "TB_THREADS";
-const GEMM_THREAD_ENV: &str = "TB_GEMM_THREADS";
 
 thread_local! {
     static IN_PARALLEL_WORKER: Cell<bool> = const { Cell::new(false) };
@@ -17,13 +16,12 @@ pub(crate) enum ThreadRequest {
     Auto,
 }
 
-pub(crate) fn thread_count_from_env(
-    kernel_env: &str,
+pub(crate) fn thread_count(
     work_items: usize,
     total_work: usize,
     min_work_per_thread: usize,
 ) -> usize {
-    let requested = requested_threads(kernel_env);
+    let requested = requested_threads();
     if work_items < 2 || total_work < min_work_per_thread || cfg!(target_arch = "wasm32") {
         return 1;
     }
@@ -80,10 +78,8 @@ pub(crate) fn thread_count_for_request(
 
 /// Worker count for a parallel GEMM.
 ///
-/// Unlike [`thread_count_from_env`], which keeps its kernels opt-in, GEMM is
-/// parallel by default: it is the single largest bucket of self time in a
-/// gradient run, and leaving it serial wastes the whole machine. `TB_THREADS=1`
-/// or `TB_GEMM_THREADS=1` forces it back to serial for parity debugging.
+/// Like every project-owned threaded kernel, GEMM is controlled only by
+/// `TB_THREADS`. An unset variable or `TB_THREADS=1` keeps it serial.
 ///
 /// The environment is read once. This is on the hot path of every matrix
 /// multiply in the program (~880k calls for a 288-atom g-xTB gradient), so it
@@ -96,53 +92,37 @@ pub(crate) fn gemm_thread_count(
     if total_work < min_work_per_thread || work_items < 2 {
         return 1;
     }
-    static REQUEST: OnceLock<ThreadRequest> = OnceLock::new();
-    let requested =
-        *REQUEST.get_or_init(|| requested_threads(GEMM_THREAD_ENV).unwrap_or(ThreadRequest::Auto));
+    static REQUEST: OnceLock<Option<ThreadRequest>> = OnceLock::new();
+    let requested = *REQUEST.get_or_init(requested_threads);
     thread_count_for_request(
         work_items,
         total_work,
         min_work_per_thread,
-        Some(requested),
+        requested,
         cohort::capacity(),
     )
 }
 
-pub(crate) fn requested_threads(kernel_env: &str) -> Option<ThreadRequest> {
-    match requested_threads_from_var(kernel_env) {
-        ThreadVar::Present(request) => Some(request),
-        ThreadVar::Missing => match requested_threads_from_var(GLOBAL_THREAD_ENV) {
-            ThreadVar::Present(request) => Some(request),
-            ThreadVar::Missing => None,
-        },
-    }
-}
-
-enum ThreadVar {
-    Present(ThreadRequest),
-    Missing,
-}
-
-fn requested_threads_from_var(env_name: &str) -> ThreadVar {
-    let value = match std::env::var(env_name) {
+pub(crate) fn requested_threads() -> Option<ThreadRequest> {
+    let value = match std::env::var(GLOBAL_THREAD_ENV) {
         Ok(value) => value,
-        Err(std::env::VarError::NotPresent) => return ThreadVar::Missing,
+        Err(std::env::VarError::NotPresent) => return None,
         Err(std::env::VarError::NotUnicode(value)) => {
-            panic!("{env_name} must be valid UTF-8, got {value:?}")
+            panic!("{GLOBAL_THREAD_ENV} must be valid UTF-8, got {value:?}")
         }
     };
-    ThreadVar::Present(parse_thread_request(env_name, &value))
+    Some(parse_thread_request(&value))
 }
 
-pub(crate) fn parse_thread_request(env_name: &str, value: &str) -> ThreadRequest {
+pub(crate) fn parse_thread_request(value: &str) -> ThreadRequest {
     let value = value.trim();
     if value.eq_ignore_ascii_case("auto") {
         return ThreadRequest::Auto;
     }
     let count = value.parse::<usize>().unwrap_or_else(|_| {
-        panic!("{env_name} must be a positive integer or 'auto', got {value:?}")
+        panic!("{GLOBAL_THREAD_ENV} must be a positive integer or 'auto', got {value:?}")
     });
-    assert!(count > 0, "{env_name} must be positive, got 0");
+    assert!(count > 0, "{GLOBAL_THREAD_ENV} must be positive, got 0");
     ThreadRequest::Count(count)
 }
 
@@ -220,8 +200,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
-    const DSYGST_THREADS: &str = "TB_DSYGST_THREADS";
-    const DTRMM_THREADS: &str = "TB_DTRMM_THREADS";
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     struct EnvRestore {
@@ -289,65 +267,29 @@ mod tests {
     }
 
     #[test]
-    fn kernel_thread_requests_fall_back_to_global_tb_threads() {
+    fn global_thread_request_reads_tb_threads() {
         let _lock = ENV_LOCK.lock().unwrap();
-        let _env = EnvRestore::set(&[
-            (GLOBAL_THREAD_ENV, Some("2")),
-            (DSYGST_THREADS, None),
-            (DTRMM_THREADS, None),
-        ]);
+        let _env = EnvRestore::set(&[(GLOBAL_THREAD_ENV, Some("2"))]);
 
-        assert_eq!(
-            requested_threads(DSYGST_THREADS),
-            Some(ThreadRequest::Count(2))
-        );
-        assert_eq!(
-            requested_threads(DTRMM_THREADS),
-            Some(ThreadRequest::Count(2))
-        );
-    }
-
-    #[test]
-    fn kernel_thread_requests_override_global_tb_threads() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        let _env = EnvRestore::set(&[
-            (GLOBAL_THREAD_ENV, Some("auto")),
-            (DSYGST_THREADS, Some("3")),
-            (DTRMM_THREADS, Some("4")),
-        ]);
-
-        assert_eq!(
-            requested_threads(DSYGST_THREADS),
-            Some(ThreadRequest::Count(3))
-        );
-        assert_eq!(
-            requested_threads(DTRMM_THREADS),
-            Some(ThreadRequest::Count(4))
-        );
+        assert_eq!(requested_threads(), Some(ThreadRequest::Count(2)));
     }
 
     #[test]
     fn parse_thread_request_valid_values() {
-        assert_eq!(
-            parse_thread_request(DTRMM_THREADS, "2"),
-            ThreadRequest::Count(2)
-        );
-        assert_eq!(
-            parse_thread_request(DTRMM_THREADS, " auto "),
-            ThreadRequest::Auto
-        );
+        assert_eq!(parse_thread_request("2"), ThreadRequest::Count(2));
+        assert_eq!(parse_thread_request(" auto "), ThreadRequest::Auto);
     }
 
     #[test]
-    #[should_panic(expected = "TB_DTRMM_THREADS must be positive")]
+    #[should_panic(expected = "TB_THREADS must be positive")]
     fn parse_thread_request_rejects_zero() {
-        let _ = parse_thread_request(DTRMM_THREADS, "0");
+        let _ = parse_thread_request("0");
     }
 
     #[test]
-    #[should_panic(expected = "TB_DTRMM_THREADS must be a positive integer or 'auto'")]
+    #[should_panic(expected = "TB_THREADS must be a positive integer or 'auto'")]
     fn parse_thread_request_rejects_invalid_text() {
-        let _ = parse_thread_request(DTRMM_THREADS, "bogus");
+        let _ = parse_thread_request("bogus");
     }
 
     #[test]

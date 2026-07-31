@@ -7,7 +7,7 @@
 //! - `B := alpha * B * op(A)`,
 //!   where `op(A)` is either `A` or `A^T` and `A` is triangular.
 
-use crate::parallel::{parallel_for, thread_count_from_env};
+use crate::parallel::{parallel_for, thread_count};
 use crate::{Error, Real, Result};
 use ndarray::{Array2, ArrayView2, ArrayViewMut2, ShapeBuilder};
 
@@ -107,8 +107,7 @@ pub(crate) fn dtrmm_view(
 
     if !lside {
         let total_work = m.saturating_mul(n).saturating_mul(n.max(1)) / 2;
-        let thread_count =
-            thread_count_from_env("TB_DTRMM_THREADS", m, total_work, DTRMM_MIN_WORK_PER_THREAD);
+        let thread_count = thread_count(m, total_work, DTRMM_MIN_WORK_PER_THREAD);
 
         if thread_count > 1 {
             let a_row_stride_signed = a.strides()[0];

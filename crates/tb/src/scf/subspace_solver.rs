@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use crate::parallel::thread_count_from_env;
+use crate::parallel::thread_count;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::wavefunction::fermi::get_fermi_filling_into;
 use crate::wavefunction::{Wavefunction, OCC_TAIL_CUTOFF};
@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use crate::time::Instant;
 
-const SUBSPACE_THREAD_ENV: &str = "TB_SCF_SUBSPACE_THREADS";
 const DEFAULT_EXTRA_FRONTIER: usize = 24;
 const DEFAULT_MIN_ITER: usize = 2;
 const DEFAULT_FULL_PERIOD: usize = 4;
@@ -64,7 +63,6 @@ pub(crate) struct ScfSubspaceConfig {
     full_period: usize,
     max_density_error: f64,
     max_residual: f64,
-    min_work_per_thread: usize,
     algorithm: SubspaceAlgorithm,
     davidson_block: usize,
     davidson_precond_shift: f64,
@@ -97,10 +95,6 @@ impl ScfSubspaceConfig {
             full_period: env_usize("TB_SCF_SUBSPACE_FULL_PERIOD", DEFAULT_FULL_PERIOD),
             max_density_error: env_f64("TB_SCF_SUBSPACE_MAX_DENSITY", DEFAULT_MAX_DENSITY_ERROR),
             max_residual: env_f64("TB_SCF_SUBSPACE_RESIDUAL", DEFAULT_MAX_RESIDUAL),
-            min_work_per_thread: env_usize(
-                "TB_SCF_SUBSPACE_MIN_WORK_PER_THREAD",
-                DEFAULT_MIN_WORK_PER_THREAD,
-            ),
             algorithm,
             davidson_block: env_usize("TB_SCF_SUBSPACE_DAVIDSON_BLOCK", DEFAULT_DAVIDSON_BLOCK),
             davidson_precond_shift: env_f64(
@@ -448,7 +442,7 @@ impl ScfSubspaceSolver {
 
         self.ensure_workspace(m)?;
         let basis = &self.basis_by_spin[ispin];
-        let threads = subspace_thread_count(self.n, m, self.config.min_work_per_thread);
+        let threads = subspace_thread_count(self.n, m);
 
         let project_started = Instant::now();
         pack_symmetric_upper_row_major(fock_and_coeff, self.n, &mut self.fock_full)?;
@@ -1169,9 +1163,9 @@ fn ensure_len<T: Clone>(values: &mut Vec<T>, len: usize, fill: T) {
     }
 }
 
-fn subspace_thread_count(n: usize, m: usize, min_work_per_thread: usize) -> usize {
+fn subspace_thread_count(n: usize, m: usize) -> usize {
     let total_work = n.saturating_mul(n).saturating_mul(m).saturating_mul(2);
-    thread_count_from_env(SUBSPACE_THREAD_ENV, n, total_work, min_work_per_thread)
+    thread_count(n, total_work, DEFAULT_MIN_WORK_PER_THREAD)
 }
 
 fn pack_coeff_prefix_row_major(coeff: &Array2<f64>, n: usize, m: usize, out: &mut [f64]) {

@@ -1,4 +1,4 @@
-use crate::parallel::{balanced_ranges, parallel_for, thread_count_from_env};
+use crate::parallel::{balanced_ranges, parallel_for, thread_count};
 use crate::{Error, Real, Result};
 use ndarray::{s, Array2};
 
@@ -362,12 +362,7 @@ fn trsm_right_upper_nonunit_in_place(
         .saturating_mul(col_count)
         .saturating_mul(col_count.max(1))
         / 2;
-    let thread_count = thread_count_from_env(
-        "TB_DSYGST_THREADS",
-        row_count,
-        total_work,
-        DSYGST_PANEL_MIN_WORK_PER_THREAD,
-    );
+    let thread_count = thread_count(row_count, total_work, DSYGST_PANEL_MIN_WORK_PER_THREAD);
 
     if thread_count > 1 {
         let row_work = vec![col_count.saturating_mul(col_count.max(1)); row_count];
@@ -447,12 +442,7 @@ fn symm_left_upper_accumulate(
     let total_work = row_count
         .saturating_mul(row_count)
         .saturating_mul(col_count);
-    let thread_count = thread_count_from_env(
-        "TB_DSYGST_THREADS",
-        row_count,
-        total_work,
-        DSYGST_PANEL_MIN_WORK_PER_THREAD,
-    );
+    let thread_count = thread_count(row_count, total_work, DSYGST_PANEL_MIN_WORK_PER_THREAD);
 
     if thread_count > 1 {
         let row_work = vec![row_count.saturating_mul(col_count); row_count];
@@ -542,12 +532,7 @@ fn try_syr2k_panel_update_threaded(
     }
 
     let total_work = c_count.saturating_mul(c_count).saturating_mul(k_count);
-    let thread_count = thread_count_from_env(
-        "TB_DSYGST_THREADS",
-        c_count,
-        total_work,
-        DSYGST_UPDATE_MIN_WORK_PER_THREAD,
-    );
+    let thread_count = thread_count(c_count, total_work, DSYGST_UPDATE_MIN_WORK_PER_THREAD);
     if thread_count <= 1 {
         return false;
     }

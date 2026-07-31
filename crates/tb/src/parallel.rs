@@ -8,13 +8,12 @@ pub(crate) enum ThreadRequest {
     Auto,
 }
 
-pub(crate) fn thread_count_from_env(
-    kernel_env: &str,
+pub(crate) fn thread_count(
     work_items: usize,
     total_work: usize,
     min_work_per_thread: usize,
 ) -> usize {
-    let requested = requested_threads(kernel_env);
+    let requested = requested_threads();
     if work_items < 2 || total_work < min_work_per_thread || cfg!(target_arch = "wasm32") {
         return 1;
     }
@@ -66,41 +65,26 @@ pub(crate) fn thread_count_for_request(
         .max(1)
 }
 
-pub(crate) fn requested_threads(kernel_env: &str) -> Option<ThreadRequest> {
-    match requested_threads_from_var(kernel_env) {
-        ThreadVar::Present(request) => Some(request),
-        ThreadVar::Missing => match requested_threads_from_var(GLOBAL_THREAD_ENV) {
-            ThreadVar::Present(request) => Some(request),
-            ThreadVar::Missing => None,
-        },
-    }
-}
-
-enum ThreadVar {
-    Present(ThreadRequest),
-    Missing,
-}
-
-fn requested_threads_from_var(env_name: &str) -> ThreadVar {
-    let value = match std::env::var(env_name) {
+pub(crate) fn requested_threads() -> Option<ThreadRequest> {
+    let value = match std::env::var(GLOBAL_THREAD_ENV) {
         Ok(value) => value,
-        Err(std::env::VarError::NotPresent) => return ThreadVar::Missing,
+        Err(std::env::VarError::NotPresent) => return None,
         Err(std::env::VarError::NotUnicode(value)) => {
-            panic!("{env_name} must be valid UTF-8, got {value:?}")
+            panic!("{GLOBAL_THREAD_ENV} must be valid UTF-8, got {value:?}")
         }
     };
-    ThreadVar::Present(parse_thread_request(env_name, &value))
+    Some(parse_thread_request(&value))
 }
 
-pub(crate) fn parse_thread_request(env_name: &str, value: &str) -> ThreadRequest {
+pub(crate) fn parse_thread_request(value: &str) -> ThreadRequest {
     let value = value.trim();
     if value.eq_ignore_ascii_case("auto") {
         return ThreadRequest::Auto;
     }
     let count = value.parse::<usize>().unwrap_or_else(|_| {
-        panic!("{env_name} must be a positive integer or 'auto', got {value:?}")
+        panic!("{GLOBAL_THREAD_ENV} must be a positive integer or 'auto', got {value:?}")
     });
-    assert!(count > 0, "{env_name} must be positive, got 0");
+    assert!(count > 0, "{GLOBAL_THREAD_ENV} must be positive, got 0");
     ThreadRequest::Count(count)
 }
 
@@ -141,7 +125,6 @@ mod tests {
     use std::ffi::OsString;
     use std::sync::Mutex;
 
-    const H0_THREADS: &str = "TB_H0_THREADS";
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     struct EnvRestore {
@@ -209,43 +192,29 @@ mod tests {
     }
 
     #[test]
-    fn h0_thread_request_falls_back_to_global_tb_threads() {
+    fn global_thread_request_reads_tb_threads() {
         let _lock = ENV_LOCK.lock().unwrap();
-        let _env = EnvRestore::set(&[(GLOBAL_THREAD_ENV, Some("2")), (H0_THREADS, None)]);
+        let _env = EnvRestore::set(&[(GLOBAL_THREAD_ENV, Some("2"))]);
 
-        assert_eq!(requested_threads(H0_THREADS), Some(ThreadRequest::Count(2)));
-    }
-
-    #[test]
-    fn h0_thread_request_overrides_global_tb_threads() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        let _env = EnvRestore::set(&[(GLOBAL_THREAD_ENV, Some("auto")), (H0_THREADS, Some("3"))]);
-
-        assert_eq!(requested_threads(H0_THREADS), Some(ThreadRequest::Count(3)));
+        assert_eq!(requested_threads(), Some(ThreadRequest::Count(2)));
     }
 
     #[test]
     fn parse_thread_request_valid_values() {
-        assert_eq!(
-            parse_thread_request(H0_THREADS, "2"),
-            ThreadRequest::Count(2)
-        );
-        assert_eq!(
-            parse_thread_request(H0_THREADS, " auto "),
-            ThreadRequest::Auto
-        );
+        assert_eq!(parse_thread_request("2"), ThreadRequest::Count(2));
+        assert_eq!(parse_thread_request(" auto "), ThreadRequest::Auto);
     }
 
     #[test]
-    #[should_panic(expected = "TB_H0_THREADS must be positive")]
+    #[should_panic(expected = "TB_THREADS must be positive")]
     fn parse_thread_request_rejects_zero() {
-        let _ = parse_thread_request(H0_THREADS, "0");
+        let _ = parse_thread_request("0");
     }
 
     #[test]
-    #[should_panic(expected = "TB_H0_THREADS must be a positive integer or 'auto'")]
+    #[should_panic(expected = "TB_THREADS must be a positive integer or 'auto'")]
     fn parse_thread_request_rejects_invalid_text() {
-        let _ = parse_thread_request(H0_THREADS, "bogus");
+        let _ = parse_thread_request("bogus");
     }
 
     #[test]
