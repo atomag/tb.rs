@@ -302,6 +302,18 @@ pub fn gemm_into(
     crate::blas_backend::dgemm(1.0, a, b, 0.0, c)
 }
 
+/// Matrix-matrix multiply into the lower triangle of an existing square view.
+///
+/// For `C = A B`, elements `C[i, j]` with `j <= i` are written. The strictly
+/// upper triangle is unspecified and must not be read by the caller.
+pub fn gemm_lower_into(
+    a: ArrayView2<'_, Real>,
+    b: ArrayView2<'_, Real>,
+    c: ArrayViewMut2<'_, Real>,
+) -> Result<()> {
+    crate::blas_backend::dgemm_lower(a, b, c)
+}
+
 /// Matrix-matrix multiply with BLAS transpose and alpha/beta controls:
 /// `C = alpha * op(A) * op(B) + beta * C`.
 pub fn gemm2(
@@ -459,6 +471,37 @@ mod tests {
         for ((row, col), value) in destination.indexed_iter() {
             if !(2..5).contains(&row) || !(3..6).contains(&col) {
                 assert_eq!(*value, -1234.0, "destination changed at ({row}, {col})");
+            }
+        }
+    }
+
+    #[test]
+    fn gemm_lower_into_matches_full_product_lower_triangle() {
+        // 137 crosses several row bands and leaves a short tail. The sliced
+        // operands also prove that the lower kernel accepts non-standard
+        // ndarray layouts instead of working only for owned contiguous arrays.
+        let n = 137usize;
+        let k = 131usize;
+        let a_storage = Array2::from_shape_fn((n + 2, k + 3), |(row, col)| {
+            ((row * 17 + col * 11) % 101) as Real / 19.0 - 2.0
+        });
+        let b_storage = Array2::from_shape_fn((k + 3, n + 4), |(row, col)| {
+            ((row * 13 + col * 7) % 103) as Real / 23.0 - 1.5
+        });
+        let a = a_storage.slice(s![1..n + 1, 2..k + 2]);
+        let b = b_storage.slice(s![2..k + 2, 1..n + 1]);
+        let expected = a.dot(&b);
+        let mut actual = Array2::<Real>::from_elem((n, n), -1234.5);
+
+        gemm_lower_into(a, b, actual.view_mut()).unwrap();
+
+        for row in 0..n {
+            for col in 0..=row {
+                assert_eq!(
+                    actual[[row, col]].to_bits(),
+                    expected[[row, col]].to_bits(),
+                    "lower product mismatch at ({row}, {col})"
+                );
             }
         }
     }

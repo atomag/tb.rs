@@ -1,0 +1,540 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{microtype}
+\usepackage[colorlinks=true,linkcolor=black,citecolor=black,urlcolor=blue]{hyperref}
+
+\title{\vspace{-1.2em}Faster GFN2-xTB through Corrected Wigner-Seitz\\
+Image Enumeration and a Cached Congruence Transformation}
+
+\author{Boyu Wu\\[2pt]
+\normalsize\texttt{boyu@atom.li}}
+
+\date{July 31, 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+We report two algorithmic improvements to the GFN2-xTB semiempirical method,
+implemented in a lightweight, self-contained program. First, we correct the
+Wigner-Seitz image sets used in the periodic Coulomb summation. In the
+reference implementation, each diagonal image set is consumed with a
+one-position index offset relative to the producer. This breaks the
+inversion symmetry of the image star and produces spurious forces in
+perfect crystals, up to 0.4~eV/\AA{} in SrTiO$_3$. Our correction restores
+the symmetric star. Second, we restructure the self-consistent charge (SCC)
+eigensolver. The overlap matrix is constant across the SCC loop, so we
+factor it once per geometry and cache the inverse Cholesky factor. The
+per-iteration reduction to standard form and the eigenvector back-transform
+then become blocked matrix products, which makes the reduction 17 times
+faster at 792 basis functions. The implementation is lightweight and
+self-contained: it can be compiled to WebAssembly and run in a browser. We
+validate it against the Fortran implementation \texttt{tblite} to
+near-roundoff agreement: total energies agree to below
+$2\times10^{-13}$~Ha for molecules
+of 6 to 288 atoms. On one CPU core, periodic GFN2 calculations run 2.8 to
+3.7 times faster than the reference. A working deployment is available at
+\url{https://tako.atom.li}.
+\end{abstract}
+
+\section{Introduction}
+
+GFN2-xTB \cite{gfn2} is a self-consistent tight-binding method widely used
+in molecular modeling workflows. It supports conformer searches, reaction
+path scans, and structure pre-optimization at a small fraction of the cost
+of density functional theory \cite{xtb}. The Fortran library
+\texttt{tblite} \cite{tblite} implements the xTB Hamiltonians and serves
+throughout this work as the comparison implementation and numerical
+reference. The method is mature; this work addresses one correctness
+defect and one repeated computational cost in its evaluation.
+
+We present two algorithmic improvements. The first concerns correctness.
+The periodic Coulomb terms of GFN2-xTB are evaluated by Ewald summation
+\cite{ewald}, with each atom pair averaged over a closest-image set drawn
+from a Wigner-Seitz construction \cite{wignerseitz}. We show that the reference
+implementation consumes every diagonal image set with a one-position index
+offset relative to the producer, which silently breaks a symmetry the
+physics requires, and we give the corrected construction
+(Section~\ref{sec:ws}). The second concerns speed. The SCC loop solves a
+generalized symmetric eigenproblem in every iteration, and the standard
+routine repeats work whose inputs do not change across the loop. We cache
+the constant part once per geometry and turn the per-iteration steps into
+blocked matrix products (Section~\ref{sec:solver}).
+
+Both improvements are implemented in a lightweight, pure-Rust program; it
+can be compiled to WebAssembly, even runs in a browser, and is freely
+available at \url{https://tako.atom.li}. To the author's knowledge, this
+is the first implementation of GFN2-xTB, and of many of its companion
+computational chemistry methods, in a lightweight, portable form that runs
+in a browser, validated against the reference to near-roundoff agreement
+in double precision.
+
+We validate against \texttt{tblite} itself, to near-roundoff agreement in
+double precision: energies, gradients, and virials must match the Fortran
+reference on every test system, in every commit. A tolerance of
+$10^{-6}$~Ha accepts a large space of subtly wrong ports; a tolerance near
+$10^{-14}$~Ha accepts almost none, and it turns validation into a pass/fail
+check that continuous integration can enforce. Parity of this kind
+establishes behavioral equivalence with the reference, not physical
+correctness. Its value for this work is sharper: after reference-parity
+residuals had been reduced to the rounding scale, the physical
+inconsistency that remained in the periodic path had to sit in the shared
+algorithm rather than in our translation of it, and it did
+(Section~\ref{sec:ws}). The corrected periodic path is validated
+separately, through symmetry-based force and stress tests.
+
+\section{The GFN2-xTB method}
+
+GFN2-xTB is an extended tight-binding method with a minimal,
+element-specific valence basis. Its energy expansion is carried to third
+order in the density fluctuation \cite{gfn2}. The core algorithm is a
+self-consistent charge (SCC) loop. Each cycle builds a Fock matrix from the
+current shell charges and atomic multipole moments, solves a generalized
+symmetric eigenproblem
+\begin{equation}
+\mathbf{H}\,\mathbf{C} = \mathbf{S}\,\mathbf{C}\,\mathbf{E},
+\label{eq:gevp}
+\end{equation}
+and updates the moments from the new density until self-consistency.
+
+Relative to GFN1-xTB \cite{gfn1}, GFN2 extends the second-order
+electrostatics beyond isotropic monopole terms. The anisotropic expansion
+is truncated at quadrupoles and evaluated over cumulative atomic multipole
+moments; its electrostatic families take the schematic form
+\begin{equation}
+E^{(2)} = \tfrac{1}{2}\sum_{A,B}\Big[\,
+q_A\,\gamma^{qq}_{AB}\,q_B
++ 2\,q_A\,\boldsymbol{\gamma}^{q\mu}_{AB}\!\cdot\!\boldsymbol{\mu}_B
++ \boldsymbol{\mu}_A^{\mathsf T}\boldsymbol{\Gamma}^{\mu\mu}_{AB}\boldsymbol{\mu}_B
++ 2\,q_A\,\boldsymbol{\Gamma}^{q\Theta}_{AB}\!:\!\boldsymbol{\Theta}_B
+\,\Big],
+\label{eq:e2}
+\end{equation}
+where $q_A$, $\boldsymbol{\mu}_A$, and $\boldsymbol{\Theta}_A$ are the
+cumulative atomic charge, dipole, and traceless quadrupole moments. The
+$\gamma$ kernels include the damping functions that keep the anisotropic
+terms short-ranged. Equation~\eqref{eq:e2} shows the electrostatic families only; the full
+second-order energy also contains onsite anisotropic exchange-correlation
+and dispersion contributions \cite{gfn2}. GFN2 resolves the monopole term
+over shells, $q_{A,l}\,\gamma_{AB,ll'}\,q_{B,l'}$, while the anisotropic
+terms are atom-resolved. The third-order term is onsite and shell-resolved,
+\begin{equation}
+E^{(3)} = \tfrac{1}{3}\sum_{A}\sum_{l\in A} \Gamma_{A,l}\, q_{A,l}^{\,3},
+\end{equation}
+and supplies the charge-dependent hardness that stabilizes charged species.
+London dispersion uses the D4 model \cite{gfn2,d4}, evaluated
+self-consistently, so the dispersion coefficients respond to the converged
+partial charges.
+Periodic Coulomb terms are evaluated by Ewald summation \cite{ewald}, with
+each atom pair averaged over the set of closest images supplied by a
+Wigner-Seitz construction. All calculations here start from the
+superposition-of-atomic-densities guess in both implementations.
+
+We did not alter the method itself. Where our results must match the
+reference, the reduction order of every sum is preserved wherever a
+different order would change the rounding. The improvements below change
+the algorithms that evaluate the method, not the method.
+
+\section{A cached-congruence SCC eigensolver}
+\label{sec:solver}
+
+The generalized eigenproblem of Eq.~\eqref{eq:gevp} dominates the cost of
+the SCC loop at large system size. The standard route factors the overlap as
+$\mathbf{S}=\mathbf{U}^{\mathsf T}\mathbf{U}$ (Cholesky), reduces to
+standard form with a two-sided triangular transformation, solves the
+standard problem, and back-transforms the eigenvectors with a triangular
+solve. The reduction and the back-transform traverse their blocks in
+dependency order, and they are repeated in every SCC iteration although
+$\mathbf{S}$, and therefore $\mathbf{U}$, never changes at fixed geometry.
+
+Our solver removes the repeated triangular work from the loop. Once per
+geometry we form the inverse factor
+\begin{equation}
+\mathbf{X} = \mathbf{U}^{-1},
+\end{equation}
+built panel-wise: a panel of the identity right-hand side is zero below the
+row matching its last column, so each panel solves only its leading square
+system. In every SCC iteration the reduction to standard form becomes a
+congruence by $\mathbf{X}$,
+\begin{equation}
+\tilde{\mathbf{H}} = \mathbf{X}^{\mathsf T}\mathbf{H}\,\mathbf{X},
+\qquad
+\tilde{\mathbf{H}}\,\mathbf{Z} = \mathbf{Z}\,\mathbf{E},
+\qquad
+\mathbf{C} = \mathbf{X}\,\mathbf{Z},
+\end{equation}
+so both the reduction and the eigenvector back-transform are ordinary
+matrix products. We block the products in panels that skip the structurally
+zero triangle of $\mathbf{X}$, which approximately halves the
+floating-point work relative to treating $\mathbf{X}$ as dense while
+keeping each panel one large matrix multiplication. Precomputing inverse
+Cholesky factors for repeated solves against a fixed overlap follows
+practice in the ELPA family of eigensolver libraries \cite{elpa}; the
+reuse of the cached factor across SCC iterations, the panel structure, and
+the demonstration that the rearrangement reduces runtime at tight-binding
+problem sizes are the application made here. The congruence route follows
+a different rounding path than the two-sided reduction, and the accuracy
+of an explicit inverse depends on both the conditioning of $\mathbf{S}$
+and the triangular-inversion algorithm \cite{dht,dch}; the
+well-conditioned minimal-basis overlaps here are unaffected, and the
+parity gates of
+Section~\ref{sec:equiv} are enforced on the converged results.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.66\textwidth]{figures/fig_solver.pdf}
+\caption{Eigensolver stage times per SCC iteration at 792 basis functions.}
+\label{fig:solver}
+\end{figure}
+
+The one-time cost of forming $\mathbf{X}$ is comparable to a single
+triangular solve and is repaid within the first iteration. At 792 basis
+functions (the 288-atom cluster of Section~\ref{sec:equiv}), the
+per-iteration reduction falls from 56 to 3.4~ms and the back-transform from
+22 to 3.2~ms (Figure~\ref{fig:solver}). Together with a routing improvement
+in the tridiagonal stage, which solves once with the divide-and-conquer
+path \cite{gu} whenever at least half the spectrum is requested (the
+threshold is an implementation choice), this shortens the
+full generalized eigensolve from about 170 to 107~ms per iteration and the
+complete SCC calculation by a factor of about 1.25.
+
+\section{Corrected Wigner-Seitz image sets}
+\label{sec:ws}
+
+The periodic Coulomb summation needs, for each pair of atoms, the set of
+lattice translations that place the second atom inside or on the boundary
+of the Wigner-Seitz cell of the first. The reference builds these sets in
+two stages. A producer routine (\texttt{get\_pairs} in
+\texttt{wignerseitz.f90}) walks candidate translations and records the
+accepted ones. Consumer routines in the isotropic Coulomb and multipole
+modules (\texttt{coulomb/charge/effective.f90},
+\texttt{coulomb/charge/gamma.f90}, \texttt{coulomb/multipole.f90}) later
+read the sets back to accumulate energies and forces. The
+producer writes accepted positions into a distance list that skips the
+self-image. The consumers index into the full, unskipped translation array.
+
+For an off-diagonal pair of distinct atomic sites, the two indexings
+coincide and nothing goes wrong. For a diagonal pair, where an atom
+interacts with its own periodic images, the skipped entry is the origin
+(the translation enumeration emits the origin first), and the skip offsets
+every stored index by one. Read through the
+shifted index, each accepted image is replaced by the translation that
+precedes it in the enumeration. The origin translation re-enters the set,
+although the construction excludes it on purpose, because an atom does not
+interact with itself. Several members of the symmetric image star are
+dropped, and translations from outside the nearest-image shell can enter
+in their place. The set that remains is no longer symmetric under
+inversion. The corrected construction records, for each accepted distance,
+the index of its original translation, so producer and consumers address
+one array.
+
+Broken inversion symmetry in a self-image set has a direct physical
+consequence. Contributions that should cancel pairwise no longer do. The
+clearest case is the on-site charge-dipole coupling: its image-vector sum
+vanishes by symmetry for an inversion-symmetric star and becomes a spurious
+static field when the star is broken. In the high-symmetry crystals tested
+here, where every atom sits at a site of vanishing force, each atom of a
+sublattice then feels the same spurious force. The magnitude is not negligible: the force on each atom
+reaches 0.06~eV/\AA{} in NaCl and 0.4~eV/\AA{} in SrTiO$_3$. The same
+asymmetry produces anisotropic stress in cubic cells, which symmetry
+requires to be isotropic, and it produced eigensolver failures on displaced
+periodic geometries. The defective indexing sits in the Wigner-Seitz pair
+construction and is consumed by both the isotropic charge-charge Coulomb
+and the anisotropic multipole electrostatics; the same producer pattern
+occurs in the \texttt{multicharge} library \cite{multicharge}. We
+inspected \texttt{tblite} commit \texttt{b4416c6} \cite{tblite} and
+\texttt{multicharge} v0.5.0 on 2026-07-31, and we make no claim about
+later revisions.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.6\textwidth]{figures/fig_ws_defect.pdf}
+\caption{Periodic total-energy deviation from \texttt{tblite} (commit
+\texttt{b4416c6}) before (filled) and after (open) the Wigner-Seitz
+image-set correction. Each marker is a deterministic single-point
+difference.}
+\label{fig:ws}
+\end{figure}
+
+The defect became visible through the parity comparison itself. Our
+implementation, held to near-roundoff parity, first reproduced the
+reference including its defect and agreed on periodic energies to
+$\sim$$10^{-14}$~Ha. With reference-parity residuals at the rounding scale,
+the nonzero force observed in a perfect crystal could not be attributed to
+translation error and was therefore traced to the shared image-set
+construction.
+
+After the correction, this work no longer matches the reference on periodic
+systems, and the divergence is intentional (Figure~\ref{fig:ws}). Periodic
+energy differences against \texttt{tblite} now run from
+$8.6\times10^{-5}$~Ha on LaCl$_3$ to $5.4\times10^{-2}$~Ha on TiO$_2$
+rutile. The separation between the two states in Figure~\ref{fig:ws}
+quantifies the numerical effect of the indexing correction on these
+fixtures. These differences are the consequence of the image-set
+correction, not porting error. Symmetry tests establish that the spurious
+forces are removed; we claim no improved agreement with experiment. Our
+regression suite pins the corrected values. Note that reference parity
+alone, at any tolerance, would have preserved this defect, since a faithful
+port reproduces it exactly; the correctness of the corrected path rests on
+the symmetry-based evidence.
+
+\section{Numerical equivalence}
+\label{sec:equiv}
+
+We measure equivalence with identical command lines against both binaries.
+We compare the total energy, the full Cartesian gradient, and the virial.
+The molecular test set spans a transition-metal complex, a member of the
+MB16-43 benchmark set \cite{gmtkn55} built with the ``mindless'' molecule
+protocol \cite{mindless}, and dense caffeine clusters of up to 288 atoms
+and 792 atomic orbitals.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_equivalence.pdf}
+\caption{Absolute deviation from the Fortran reference in total energy
+(left) and maximum gradient component (right) for the molecular test set.
+The dashed line marks the $10^{-9}$~Ha energy gate; the exact-zero energy
+of caffeine$\times$8 is drawn at the axis floor.}
+\label{fig:equiv}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\small
+\caption{Molecular numerical equivalence against Fortran \texttt{tblite}
+v0.5.0-10-gb4416c6 on identical inputs.}
+\label{tab:main}
+\begin{tabular}{lrcc}
+\toprule
+System & Atoms & $|\Delta E|$ (Ha) & max $|\Delta g|$ (Ha/$a_0$) \\
+\midrule
+KMnO$_4$            &   6 & $1.1\times10^{-14}$ & $1.2\times10^{-10}$ \\
+MB16-43 07          &  16 & $7.1\times10^{-15}$ & $7.4\times10^{-16}$ \\
+caffeine$\times$6   & 144 & $5.7\times10^{-14}$ & $1.6\times10^{-11}$ \\
+caffeine$\times$8   & 192 & $0$                 & $1.3\times10^{-11}$ \\
+caffeine$\times$12  & 288 & $1.7\times10^{-13}$ & $1.6\times10^{-9}$  \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:main} and Figure~\ref{fig:equiv} give the result. All
+total-energy differences fall far below the $10^{-9}$~Ha energy gate used
+in continuous integration; gradient and virial gates are enforced
+separately. Total energies agree to better than $2\times10^{-13}$~Ha across
+the whole range, and the 192-atom cluster reproduces the reference energy
+exactly. The total energies are of order $10^{1}$ to $10^{3}$~Ha, so these
+residuals sit at or near the last representable digit of a double. Maximum
+gradient-component deviations lie between $7.4\times10^{-16}$ and
+$1.2\times10^{-10}$~Ha/$a_0$ on four fixtures, and at
+$1.6\times10^{-9}$~Ha/$a_0$ on the 288-atom cluster. This is still several
+orders of magnitude below any convergence threshold used in geometry
+optimization. For the two fixtures with recorded virials, the maximum
+component deviations are $1.0\times10^{-15}$ and $3.8\times10^{-10}$.
+
+The remaining residuals are consistent with floating-point implementation
+differences: evaluation order where an order-preserving rewrite was
+impossible, and the elementary functions \texttt{exp}, \texttt{erf}, and
+\texttt{powf}. The Rust standard library does not specify
+platform-independent precision for these functions \cite{rustf64}, and
+IEEE~754 does not by itself establish bitwise agreement between distinct
+mathematical-library implementations \cite{goldberg,ieee754}. We did not
+compute a ulp bound for every intermediate.
+
+\section{Performance}
+
+Benchmarks were performed on an Apple M4 Max MacStudio with 128GB RAM, both
+implementations restricted to 1 thread. The reference uses vendor
+BLAS/LAPACK (Apple Accelerate); this work links no numerical libraries. We
+compare complete binaries on identical command lines, so process startup,
+input parsing, and output formatting are inside every number. Timings are
+medians of five runs after one warmup.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_periodic.pdf}
+\caption{Single-thread wall time (left) and per-SCC-iteration time (right)
+for periodic GFN2 calculations, medians of five runs. Speedups relative to
+the reference are annotated above each pair.}
+\label{fig:periodic}
+\end{figure}
+
+Periodic crystals show the largest gains (Figure~\ref{fig:periodic}).
+Across TiO$_2$ rutile, LaCl$_3$, MnO$_2$, layered NaCoO$_2$, and
+spin-polarized Fe$_3$O$_4$, the implementation is 2.8 to 3.7 times faster
+than the reference at matched accuracy settings. These cells hold 6 to 14
+atoms, so dense linear algebra is not the bottleneck; the cost sits in the
+lattice summation and neighbor handling. The per-iteration numbers in
+Figure~\ref{fig:periodic} separate implementation speed from convergence
+behavior. Individual SCC cycles are 1.8 to 3.5 times cheaper. The rest of
+the wall-clock gap comes from the SCF converging in fewer iterations on
+every fixture, for example 17 against 31 on TiO$_2$ rutile and 80 against
+87 on Fe$_3$O$_4$. The corrected image sets of Section~\ref{sec:ws} can
+change the SCF path, so we report iteration counts descriptively and do not
+attribute them to implementation efficiency. Peak resident memory is 10 to
+15~MiB for this work against 10 to 12~MiB for the reference.
+
+On small molecules, where fixed overheads and integral evaluation dominate,
+the two small fixtures (KMnO$_4$ and the MB16-43 system) run 1.30 and 1.25
+times faster end to end. On larger molecular systems the cached-congruence
+solver of Section~\ref{sec:solver} accounts for most of the gain: it
+shortens the generalized eigensolve by a factor of 1.6 per iteration and
+the complete SCC calculation by about 1.25 at 792 basis functions.
+
+\section{Conclusion}
+
+We presented two algorithmic improvements to the evaluation of GFN2-xTB.
+The corrected Wigner-Seitz image sets restore the inversion symmetry that
+the periodic Coulomb summation requires, and remove spurious forces of up
+to 0.4~eV/\AA{} that the reference implementation produces in perfect
+crystals. The cached-congruence eigensolver moves the constant triangular
+work of the SCC loop out of the iteration, making the reduction 17 times
+faster and, together with an improved tridiagonal routing, the complete SCC
+calculation about 1.25 times faster at 792 basis functions. Implemented in
+a lightweight, self-contained program, these algorithms run periodic GFN2
+calculations 2.8 to 3.7 times faster than the reference on one CPU core,
+while total energies stay within $2\times10^{-13}$~Ha of the reference on
+molecular systems of 6 to 288 atoms. Near-roundoff reference parity reduced
+translation error to the rounding scale, which localized the periodic
+defect to the shared algorithm; the corrected path is validated by
+symmetry tests. The implementation can be compiled to WebAssembly and run
+in a browser. The implementation if freely available at \url{https://tako.atom.li}.
+
+\section*{Availability and data}
+
+A working deployment of the implementation is available at
+\url{https://tako.atom.li}. All benchmark and equivalence numbers were
+measured on 2026-07-31 on a single Apple M4 Max machine with MacOS 27 beta 1, with both sides
+restricted to one thread, against Fortran \texttt{tblite}
+v0.5.0-10-gb4416c6 with vendor BLAS/LAPACK (Apple Accelerate). Timings are
+medians of five runs after one warmup.
+
+\begin{thebibliography}{99}
+
+\bibitem{gfn2}
+C.~Bannwarth, S.~Ehlert, and S.~Grimme,
+\emph{GFN2-xTB: An Accurate and Broadly Parametrized Self-Consistent
+Tight-Binding Quantum Chemical Method with Multipole Electrostatics and
+Density-Dependent Dispersion Contributions},
+J. Chem. Theory Comput. \textbf{15}, 1652--1671 (2019).
+DOI: 10.1021/acs.jctc.8b01176.
+
+\bibitem{xtb}
+C.~Bannwarth, E.~Caldeweyher, S.~Ehlert, A.~Hansen, P.~Pracht, J.~Seibert,
+S.~Spicher, and S.~Grimme,
+\emph{Extended tight-binding quantum chemistry methods},
+WIREs Comput. Mol. Sci. \textbf{11}, e1493 (2021).
+DOI: 10.1002/wcms.1493.
+
+\bibitem{tblite}
+The \texttt{tblite} developers,
+\emph{tblite: Light-weight tight-binding framework},
+software, commit \texttt{b4416c6b2c5f950154edb0e9476a742236b23c73}
+(git description v0.5.0-10-gb4416c6),
+\url{https://github.com/tblite/tblite}, accessed 2026-07-31.
+
+\bibitem{ewald}
+P.~P.~Ewald,
+\emph{Die Berechnung optischer und elektrostatischer Gitterpotentiale},
+Ann. Phys. \textbf{369}, 253--287 (1921).
+DOI: 10.1002/andp.19213690304.
+
+\bibitem{wignerseitz}
+E.~Wigner and F.~Seitz,
+\emph{On the Constitution of Metallic Sodium},
+Phys. Rev. \textbf{43}, 804--810 (1933).
+DOI: 10.1103/PhysRev.43.804.
+
+\bibitem{gfn1}
+S.~Grimme, C.~Bannwarth, and P.~Shushkov,
+\emph{A Robust and Accurate Tight-Binding Quantum Chemical Method for
+Structures, Vibrational Frequencies, and Noncovalent Interactions of Large
+Molecular Systems Parametrized for All spd-Block Elements (Z = 1--86)},
+J. Chem. Theory Comput. \textbf{13}, 1989--2009 (2017).
+DOI: 10.1021/acs.jctc.7b00118.
+
+\bibitem{d4}
+E.~Caldeweyher, S.~Ehlert, A.~Hansen, H.~Neugebauer, S.~Spicher,
+C.~Bannwarth, and S.~Grimme,
+\emph{A generally applicable atomic-charge dependent London dispersion
+correction},
+J. Chem. Phys. \textbf{150}, 154122 (2019).
+DOI: 10.1063/1.5090222.
+
+\bibitem{elpa}
+A.~Marek, V.~Blum, R.~Johanni, V.~Havu, B.~Lang, T.~Auckenthaler,
+A.~Heinecke, H.-J.~Bungartz, and H.~Lederer,
+\emph{The ELPA library: scalable parallel eigenvalue solutions for
+electronic structure theory and computational science},
+J. Phys.: Condens. Matter \textbf{26}, 213201 (2014).
+DOI: 10.1088/0953-8984/26/21/213201.
+
+\bibitem{dht}
+P.~I.~Davies, N.~J.~Higham, and F.~Tisseur,
+\emph{Analysis of the Cholesky Method with Iterative Refinement for Solving
+the Symmetric Definite Generalized Eigenproblem},
+SIAM J. Matrix Anal. Appl. \textbf{23}, 472--493 (2001).
+DOI: 10.1137/S0895479800373498.
+
+\bibitem{dch}
+J.~J.~Du~Croz and N.~J.~Higham,
+\emph{Stability of Methods for Matrix Inversion},
+IMA J. Numer. Anal. \textbf{12}, 1--19 (1992).
+DOI: 10.1093/imanum/12.1.1.
+
+\bibitem{gu}
+M.~Gu and S.~C.~Eisenstat,
+\emph{A Divide-and-Conquer Algorithm for the Symmetric Tridiagonal
+Eigenproblem},
+SIAM J. Matrix Anal. Appl. \textbf{16}, 172--191 (1995).
+DOI: 10.1137/S0895479892241287.
+
+\bibitem{multicharge}
+The \texttt{multicharge} developers,
+\emph{multicharge: Electronegativity Equilibration Models for Atomic
+Partial Charges},
+software, version 0.5.0, commit
+\texttt{6a5d63f9e9e29dcf13cc47cc27f33bf9015681bf},
+\url{https://github.com/grimme-lab/multicharge}, accessed 2026-07-31.
+
+\bibitem{gmtkn55}
+L.~Goerigk, A.~Hansen, C.~Bauer, S.~Ehrlich, A.~Najibi, and S.~Grimme,
+\emph{A look at the density functional theory zoo with the advanced GMTKN55
+database for general main group thermochemistry, kinetics and noncovalent
+interactions},
+Phys. Chem. Chem. Phys. \textbf{19}, 32184--32215 (2017).
+DOI: 10.1039/C7CP04913G.
+
+\bibitem{mindless}
+M.~Korth and S.~Grimme,
+\emph{``Mindless'' DFT Benchmarking},
+J. Chem. Theory Comput. \textbf{5}, 993--1003 (2009).
+DOI: 10.1021/ct800511q.
+
+\bibitem{rustf64}
+The Rust Project Developers,
+\emph{\texttt{f64} Primitive Type Documentation},
+Rust Standard Library, software documentation,
+\url{https://doc.rust-lang.org/std/primitive.f64.html}, accessed
+2026-07-31.
+
+\bibitem{goldberg}
+D.~Goldberg,
+\emph{What Every Computer Scientist Should Know About Floating-Point
+Arithmetic},
+ACM Comput. Surv. \textbf{23}(1), 5--48 (1991).
+DOI: 10.1145/103162.103163.
+
+\bibitem{ieee754}
+IEEE,
+\emph{IEEE Standard for Floating-Point Arithmetic},
+IEEE Std 754-2019, 1--84 (2019).
+DOI: 10.1109/IEEESTD.2019.8766229.
+
+\end{thebibliography}
+
+\end{document}

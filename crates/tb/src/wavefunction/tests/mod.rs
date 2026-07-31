@@ -1,3 +1,7 @@
+use super::r#type::{
+    dense_projector_algebra_gemm_call_count_for_tests,
+    reset_dense_projector_algebra_gemm_call_count_for_tests,
+};
 use super::*;
 use crate::basis::BasisSet;
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
@@ -350,6 +354,32 @@ fn test_density_and_xmat_reuse_output_buffers_for_stable_shapes() {
     let xmat_ptr = wfn.xmat[0].as_ptr();
     wfn.update_energy_weighted_density();
     assert_eq!(wfn.xmat[0].as_ptr(), xmat_ptr);
+}
+
+#[test]
+fn test_density_and_xmat_route_dense_products_through_algebra_gemm() {
+    let structure = Structure::new(
+        vec![Element::from_symbol("He").unwrap()],
+        vec![Point3::new(0.0, 0.0, 0.0)],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    wfn.initialize_occupation(2, 1);
+    wfn.coeff[0] = Array2::eye(basis.nao());
+    wfn.emo[0][0] = -0.5;
+    wfn.focc[0][0] = 1.0;
+    wfn.focc[1][0] = 1.0;
+
+    reset_dense_projector_algebra_gemm_call_count_for_tests();
+    wfn.update_density();
+    wfn.update_energy_weighted_density();
+
+    assert_eq!(
+        dense_projector_algebra_gemm_call_count_for_tests(),
+        2,
+        "both dense projector products must enter the project-owned GEMM backend"
+    );
 }
 
 #[test]

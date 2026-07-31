@@ -11,6 +11,29 @@ use crate::model::r#type::DispersionModel;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array2, Array3};
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    static PARTNER_SPECIES_WEIGHT_EVALUATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_partner_species_weight_evaluation_count_for_tests() {
+    PARTNER_SPECIES_WEIGHT_EVALUATIONS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+fn partner_species_weight_evaluation_count_for_tests() -> usize {
+    PARTNER_SPECIES_WEIGHT_EVALUATIONS.with(Cell::get)
+}
+
+#[inline]
+fn record_partner_species_weight_evaluation() {
+    #[cfg(test)]
+    PARTNER_SPECIES_WEIGHT_EVALUATIONS.with(|count| count.set(count.get() + 1));
+}
 
 /// g-xTB D4S-rev dispersion model to evaluate C6 coefficients.
 #[derive(Debug)]
@@ -259,130 +282,167 @@ impl DispersionModel for GxtbD4SRevModel {
             gwdcn.fill(0.0);
             gwdq.fill(0.0);
 
+            let mut species_weights = vec![0.0; mref * nid];
+            let mut species_dcn = vec![0.0; mref * nid];
+            let mut species_dq = vec![0.0; mref * nid];
+            let mut charge_scale = vec![0.0; mref];
+            let mut charge_derivative = vec![0.0; mref];
+
             for iat in 0..nat {
                 let izp = element_indices[iat];
                 if izp >= nid {
                     continue;
                 }
+                let nref_i = self.ref_count[izp];
+                let output_refs = nref_i.min(mref);
+                let [aa, ba, ca, da] = self.tanh_params[izp];
+                let q_mod = q[iat];
 
-                for jat in 0..nat {
-                    let jzp = element_indices[jat];
-                    let nref_i = self.ref_count[izp];
-                    if nref_i == 1 {
-                        // SI Eq. 165: with one reference, the normalized CN
-                        // weight is identically one and its CN derivative is
-                        // identically zero.  Evaluate that identity directly;
-                        // forming exp/sum(exp) at large CN otherwise turns an
-                        // exact cancellation into a large roundoff artifact.
-                        let [aa, ba, ca, da] = self.tanh_params[izp];
-                        let q_ref = self.q[0][izp];
-                        let q_mod = q[iat];
-                        gwvec[[0, iat, jat]] = zeta_tanh(aa, ba, ca, da, q_ref, q_mod);
-                        gwdq[[0, iat, jat]] = dzeta_tanh(aa, ba, ca, da, q_ref, q_mod);
-                        gwdcn[[0, iat, jat]] = 0.0;
-                        continue;
+                // SI Eq. 167 and Eq. 175: D4S-rev scales directly in
+                // partial-charge space, without the standard D4 zeff shift.
+                for iref in 0..output_refs {
+                    let q_ref = self.q[iref][izp];
+                    charge_scale[iref] = zeta_tanh(aa, ba, ca, da, q_ref, q_mod);
+                    charge_derivative[iref] = dzeta_tanh(aa, ba, ca, da, q_ref, q_mod);
+                }
+
+                if nref_i == 1 {
+                    // SI Eq. 165: with one reference, the normalized CN
+                    // weight is identically one and its CN derivative is
+                    // identically zero. It is also independent of partner
+                    // species, so evaluate it once for this center atom.
+                    record_partner_species_weight_evaluation();
+                    for jzp in 0..nid {
+                        species_weights[jzp] = charge_scale[0];
+                        species_dcn[jzp] = 0.0;
+                        species_dq[jzp] = charge_derivative[0];
                     }
-                    let mut norm = 0.0;
-                    let mut dnorm = 0.0;
+                } else {
+                    for jzp in 0..nid {
+                        record_partner_species_weight_evaluation();
+                        let mut norm = 0.0;
+                        let mut dnorm = 0.0;
 
-                    for iref in 0..nref_i {
-                        let ngw_i = self.ngw[izp][iref];
-                        for igw in 1..=ngw_i {
-                            let wf = (igw as Real) * self.wf[izp][jzp];
-                            let cn_ref = self.cn[iref][izp];
-                            let gw = weight_cn(wf, cn[iat], cn_ref);
-                            norm += gw;
-                            dnorm += 2.0 * wf * (cn_ref - cn[iat]) * gw;
+                        for iref in 0..nref_i {
+                            let ngw_i = self.ngw[izp][iref];
+                            for igw in 1..=ngw_i {
+                                let wf = (igw as Real) * self.wf[izp][jzp];
+                                let cn_ref = self.cn[iref][izp];
+                                let gw = weight_cn(wf, cn[iat], cn_ref);
+                                norm += gw;
+                                dnorm += 2.0 * wf * (cn_ref - cn[iat]) * gw;
+                            }
+                        }
+                        norm = 1.0 / norm;
+
+                        for iref in 0..output_refs {
+                            let ngw_i = self.ngw[izp][iref];
+                            let mut expw = 0.0;
+                            let mut expd = 0.0;
+
+                            for igw in 1..=ngw_i {
+                                let wf = (igw as Real) * self.wf[izp][jzp];
+                                let cn_ref = self.cn[iref][izp];
+                                let gw = weight_cn(wf, cn[iat], cn_ref);
+                                expw += gw;
+                                expd += 2.0 * wf * (cn_ref - cn[iat]) * gw;
+                            }
+
+                            let mut gwk = expw * norm;
+                            if !gwk.is_finite() {
+                                gwk = max_cn_reference_weight(iref, nref_i, &self.cn, izp);
+                            }
+                            let slot = iref * nid + jzp;
+                            species_weights[slot] = gwk * charge_scale[iref];
+                            species_dq[slot] = gwk * charge_derivative[iref];
+
+                            let mut dgwk = norm * (expd - expw * dnorm * norm);
+                            if !dgwk.is_finite() {
+                                dgwk = 0.0;
+                            }
+                            species_dcn[slot] = dgwk * charge_scale[iref];
                         }
                     }
-                    norm = 1.0 / norm;
+                }
 
-                    for iref in 0..nref_i.min(mref) {
-                        let ngw_i = self.ngw[izp][iref];
-                        let mut expw = 0.0;
-                        let mut expd = 0.0;
-
-                        for igw in 1..=ngw_i {
-                            let wf = (igw as Real) * self.wf[izp][jzp];
-                            let cn_ref = self.cn[iref][izp];
-                            let gw = weight_cn(wf, cn[iat], cn_ref);
-                            expw += gw;
-                            expd += 2.0 * wf * (cn_ref - cn[iat]) * gw;
-                        }
-
-                        let mut gwk = expw * norm;
-                        if !gwk.is_finite() {
-                            gwk = max_cn_reference_weight(iref, nref_i, &self.cn, izp);
-                        }
-
-                        // SI Eq. 167 and Eq. 175: D4S-rev uses direct tanh
-                        // scaling in partial-charge space, not the D4 zeff shift.
-                        let [aa, ba, ca, da] = self.tanh_params[izp];
-                        let q_ref = self.q[iref][izp];
-                        let q_mod = q[iat];
-                        let z = zeta_tanh(aa, ba, ca, da, q_ref, q_mod);
-                        let dz = dzeta_tanh(aa, ba, ca, da, q_ref, q_mod);
-
-                        gwvec[[iref, iat, jat]] = gwk * z;
-                        gwdq[[iref, iat, jat]] = gwk * dz;
-
-                        let mut dgwk = norm * (expd - expw * dnorm * norm);
-                        if !dgwk.is_finite() {
-                            dgwk = 0.0;
-                        }
-                        gwdcn[[iref, iat, jat]] = dgwk * z;
+                // For fixed (reference, center), `jat` is contiguous in the
+                // output. Expand the species table in that order so the
+                // mandatory O(natom²) writes stay linear.
+                for iref in 0..output_refs {
+                    let species_row = iref * nid;
+                    for jat in 0..nat {
+                        let slot = species_row + element_indices[jat];
+                        gwvec[[iref, iat, jat]] = species_weights[slot];
+                        gwdcn[[iref, iat, jat]] = species_dcn[slot];
+                        gwdq[[iref, iat, jat]] = species_dq[slot];
                     }
                 }
             }
         } else {
             gwvec.fill(0.0);
 
+            let mut species_weights = vec![0.0; mref * nid];
+            let mut charge_scale = vec![0.0; mref];
+
             for iat in 0..nat {
                 let izp = element_indices[iat];
                 if izp >= nid {
                     continue;
                 }
+                let nref_i = self.ref_count[izp];
+                let output_refs = nref_i.min(mref);
+                let [aa, ba, ca, da] = self.tanh_params[izp];
+                let q_mod = q[iat];
 
-                for jat in 0..nat {
-                    let jzp = element_indices[jat];
-                    let nref_i = self.ref_count[izp];
-                    if nref_i == 1 {
-                        let [aa, ba, ca, da] = self.tanh_params[izp];
-                        let q_ref = self.q[0][izp];
-                        gwvec[[0, iat, jat]] = zeta_tanh(aa, ba, ca, da, q_ref, q[iat]);
-                        continue;
+                // SI Eq. 167: direct D4S-rev partial-charge scaling.
+                for iref in 0..output_refs {
+                    charge_scale[iref] = zeta_tanh(aa, ba, ca, da, self.q[iref][izp], q_mod);
+                }
+
+                if nref_i == 1 {
+                    record_partner_species_weight_evaluation();
+                    for jzp in 0..nid {
+                        species_weights[jzp] = charge_scale[0];
                     }
-                    let mut norm = 0.0;
+                } else {
+                    for jzp in 0..nid {
+                        record_partner_species_weight_evaluation();
+                        let mut norm = 0.0;
 
-                    for iref in 0..nref_i {
-                        let ngw_i = self.ngw[izp][iref];
-                        for igw in 1..=ngw_i {
-                            let wf = (igw as Real) * self.wf[izp][jzp];
-                            let cn_ref = self.cn[iref][izp];
-                            norm += weight_cn(wf, cn[iat], cn_ref);
+                        for iref in 0..nref_i {
+                            let ngw_i = self.ngw[izp][iref];
+                            for igw in 1..=ngw_i {
+                                let wf = (igw as Real) * self.wf[izp][jzp];
+                                let cn_ref = self.cn[iref][izp];
+                                norm += weight_cn(wf, cn[iat], cn_ref);
+                            }
+                        }
+                        norm = 1.0 / norm;
+
+                        for iref in 0..output_refs {
+                            let ngw_i = self.ngw[izp][iref];
+                            let mut expw = 0.0;
+
+                            for igw in 1..=ngw_i {
+                                let wf = (igw as Real) * self.wf[izp][jzp];
+                                let cn_ref = self.cn[iref][izp];
+                                expw += weight_cn(wf, cn[iat], cn_ref);
+                            }
+
+                            let mut gwk = expw * norm;
+                            if !gwk.is_finite() {
+                                gwk = max_cn_reference_weight(iref, nref_i, &self.cn, izp);
+                            }
+                            species_weights[iref * nid + jzp] = gwk * charge_scale[iref];
                         }
                     }
-                    norm = 1.0 / norm;
+                }
 
-                    for iref in 0..nref_i.min(mref) {
-                        let ngw_i = self.ngw[izp][iref];
-                        let mut expw = 0.0;
-
-                        for igw in 1..=ngw_i {
-                            let wf = (igw as Real) * self.wf[izp][jzp];
-                            let cn_ref = self.cn[iref][izp];
-                            expw += weight_cn(wf, cn[iat], cn_ref);
-                        }
-
-                        let mut gwk = expw * norm;
-                        if !gwk.is_finite() {
-                            gwk = max_cn_reference_weight(iref, nref_i, &self.cn, izp);
-                        }
-
-                        let [aa, ba, ca, da] = self.tanh_params[izp];
-                        let q_ref = self.q[iref][izp];
-                        let q_mod = q[iat];
-                        gwvec[[iref, iat, jat]] = gwk * zeta_tanh(aa, ba, ca, da, q_ref, q_mod);
+                for iref in 0..output_refs {
+                    let species_row = iref * nid;
+                    for jat in 0..nat {
+                        gwvec[[iref, iat, jat]] =
+                            species_weights[species_row + element_indices[jat]];
                     }
                 }
             }
@@ -600,5 +660,107 @@ fn precompute_c6_fortran(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mctc::io::{Element, Structure};
+    use nalgebra::Point3;
+
+    fn water() -> Structure {
+        Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.8, 0.0, 0.0),
+                Point3::new(-1.8, 0.0, 0.0),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn assert_equal_hydrogen_partner_slices(values: &Array3<Real>) {
+        for iref in 0..values.shape()[0] {
+            for iat in 0..values.shape()[1] {
+                assert_eq!(
+                    values[[iref, iat, 1]].to_bits(),
+                    values[[iref, iat, 2]].to_bits(),
+                    "equal partner species must receive bitwise-identical values"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reference_weights_evaluate_once_per_center_and_partner_species() {
+        let structure = water();
+        let model = GxtbD4SRevModel::new(&structure);
+        let cn = [1.9971068948466963, 0.9985534474233482, 0.9985534474233482];
+        let q = [-0.6553084518194194, 0.3276542259097073, 0.32765422590970616];
+        let mut weights = Array3::zeros((model.get_max_ref(), 3, 3));
+
+        reset_partner_species_weight_evaluation_count_for_tests();
+        model.weight_references(&structure, &cn, &q, &mut weights, None, None);
+
+        assert_eq!(
+            partner_species_weight_evaluation_count_for_tests(),
+            structure.natoms * model.unique_vec.len()
+        );
+        assert_equal_hydrogen_partner_slices(&weights);
+    }
+
+    #[test]
+    fn reference_weight_derivatives_reuse_partner_species_results() {
+        let structure = water();
+        let model = GxtbD4SRevModel::new(&structure);
+        let cn = [1.9971068948466963, 0.9985534474233482, 0.9985534474233482];
+        let q = [-0.6553084518194194, 0.3276542259097073, 0.32765422590970616];
+        let mut weights = Array3::zeros((model.get_max_ref(), 3, 3));
+        let mut dcn = Array3::zeros((model.get_max_ref(), 3, 3));
+        let mut dq = Array3::zeros((model.get_max_ref(), 3, 3));
+
+        reset_partner_species_weight_evaluation_count_for_tests();
+        model.weight_references(
+            &structure,
+            &cn,
+            &q,
+            &mut weights,
+            Some(&mut dcn),
+            Some(&mut dq),
+        );
+
+        assert_eq!(
+            partner_species_weight_evaluation_count_for_tests(),
+            structure.natoms * model.unique_vec.len()
+        );
+        assert_equal_hydrogen_partner_slices(&weights);
+        assert_equal_hydrogen_partner_slices(&dcn);
+        assert_equal_hydrogen_partner_slices(&dq);
+    }
+
+    #[test]
+    fn single_reference_centers_skip_partner_species_evaluations() {
+        let structure = Structure::new(
+            vec![Element::Cerium, Element::Oxygen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(4.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let model = GxtbD4SRevModel::new(&structure);
+        assert_eq!(model.ref_count, vec![1, 4]);
+        let cn = [12.755732583861244, 3.905264172164327];
+        let q = [0.0, 0.0];
+        let mut weights = Array3::zeros((model.get_max_ref(), 2, 2));
+
+        reset_partner_species_weight_evaluation_count_for_tests();
+        model.weight_references(&structure, &cn, &q, &mut weights, None, None);
+
+        assert_eq!(
+            partner_species_weight_evaluation_count_for_tests(),
+            1 + model.unique_vec.len(),
+            "Ce is partner-independent; multi-reference O still evaluates each species"
+        );
+        assert_eq!(weights[[0, 0, 0]].to_bits(), weights[[0, 0, 1]].to_bits());
     }
 }

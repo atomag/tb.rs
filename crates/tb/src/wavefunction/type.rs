@@ -2,10 +2,27 @@ use crate::basis::BasisSet;
 use crate::wavefunction::fermi::{get_aufbau_filling, get_fermi_filling};
 use crate::xtb::h0::{HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache};
 use mctc::io::Structure;
-use ndarray::{linalg::general_mat_mul, s, Array1, Array2, Array3};
+use ndarray::{s, Array1, Array2, Array3};
+#[cfg(test)]
+use std::cell::Cell;
 
 // Keep density/X assembly on the same effective support as range-I acceptance.
 pub(crate) const OCC_TAIL_CUTOFF: f64 = 1.0e-12;
+
+#[cfg(test)]
+thread_local! {
+    static DENSE_PROJECTOR_ALGEBRA_GEMM_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_dense_projector_algebra_gemm_call_count_for_tests() {
+    DENSE_PROJECTOR_ALGEBRA_GEMM_CALLS.with(|calls| calls.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn dense_projector_algebra_gemm_call_count_for_tests() -> usize {
+    DENSE_PROJECTOR_ALGEBRA_GEMM_CALLS.with(Cell::get)
+}
 
 #[derive(Debug, Clone, Copy)]
 struct ActiveOrbital {
@@ -557,8 +574,10 @@ impl Wavefunction {
 
         let coeff_prefix = coeff.slice(s![.., ..norb]);
         let rhs = coeff_prefix.t();
-        let mut target_view = target.view_mut();
-        general_mat_mul(1.0, &scratch.view(), &rhs, 0.0, &mut target_view);
+        #[cfg(test)]
+        DENSE_PROJECTOR_ALGEBRA_GEMM_CALLS.with(|calls| calls.set(calls.get() + 1));
+        algebra::blas::gemm_into(scratch.view(), rhs, target.view_mut())
+            .expect("dense projector dimensions must be internally consistent");
     }
 
     fn active_prefix_column_count<F>(ncols: usize, mut scale_for_column: F) -> usize

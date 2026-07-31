@@ -55,6 +55,22 @@ struct GxtbExactAoBlocks {
     blocks: Vec<Vec<usize>>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static GXTB_KFOCK_SYMMETRIC_PRODUCT_CALLS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_gxtb_kfock_symmetric_product_call_count() {
+    GXTB_KFOCK_SYMMETRIC_PRODUCT_CALLS.with(|calls| calls.set(0));
+}
+
+#[cfg(test)]
+fn gxtb_kfock_symmetric_product_call_count() -> usize {
+    GXTB_KFOCK_SYMMETRIC_PRODUCT_CALLS.with(std::cell::Cell::get)
+}
+
 impl GxtbExactAoBlocks {
     fn from_joint_support(lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>) -> Result<Self> {
         if lhs.nrows() != lhs.ncols() || rhs.dim() != lhs.dim() {
@@ -174,6 +190,55 @@ impl GxtbExactAoBlocks {
         Ok(product)
     }
 
+    /// Multiply a block-preserving pair whose product is known to be
+    /// symmetric, computing only its lower triangle and reflecting that result.
+    fn symmetric_product(
+        &self,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+    ) -> Result<Array2<Real>> {
+        self.validate_matrix_pair("symmetric product", lhs, rhs)?;
+        #[cfg(test)]
+        GXTB_KFOCK_SYMMETRIC_PRODUCT_CALLS.with(|calls| {
+            calls.set(calls.get().saturating_add(1));
+        });
+        let mut product = Array2::<Real>::zeros((self.nao, self.nao));
+        if self.blocks.len() <= 1 {
+            Self::symmetric_product_into(lhs, rhs, product.view_mut())?;
+            return Ok(product);
+        }
+
+        for indices in &self.blocks {
+            let contiguous = indices
+                .first()
+                .zip(indices.last())
+                .filter(|(first, last)| **last - **first + 1 == indices.len())
+                .map(|(first, last)| (*first, *last + 1));
+            if let Some((start, end)) = contiguous {
+                Self::symmetric_product_into(
+                    lhs.slice(s![start..end, start..end]),
+                    rhs.slice(s![start..end, start..end]),
+                    product.slice_mut(s![start..end, start..end]),
+                )?;
+                continue;
+            }
+
+            let size = indices.len();
+            let left =
+                Array2::from_shape_fn((size, size), |(row, col)| lhs[[indices[row], indices[col]]]);
+            let right =
+                Array2::from_shape_fn((size, size), |(row, col)| rhs[[indices[row], indices[col]]]);
+            let mut block = Array2::<Real>::zeros((size, size));
+            Self::symmetric_product_into(left.view(), right.view(), block.view_mut())?;
+            for (local_row, &row) in indices.iter().enumerate() {
+                for (local_col, &col) in indices.iter().enumerate() {
+                    product[[row, col]] = block[[local_row, local_col]];
+                }
+            }
+        }
+        Ok(product)
+    }
+
     fn product_into(
         lhs: ArrayView2<'_, Real>,
         rhs: ArrayView2<'_, Real>,
@@ -184,6 +249,24 @@ impl GxtbExactAoBlocks {
                 "g-xTB KFOCK exact AO block product failed: {error}"
             ))
         })
+    }
+
+    fn symmetric_product_into(
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+        mut product: ArrayViewMut2<'_, Real>,
+    ) -> Result<()> {
+        algebra::blas::gemm_lower_into(lhs, rhs, product.view_mut()).map_err(|error| {
+            Error::Linalg(format!(
+                "g-xTB KFOCK exact AO block symmetric product failed: {error}"
+            ))
+        })?;
+        for row in 0..product.nrows() {
+            for col in 0..row {
+                product[[col, row]] = product[[row, col]];
+            }
+        }
+        Ok(())
     }
 
     #[cfg(test)]

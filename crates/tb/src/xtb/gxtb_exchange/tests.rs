@@ -155,6 +155,80 @@ mod tests {
     }
 
     #[test]
+    fn exact_contiguous_blocks_symmetric_product_matches_dense_lower_triangle() {
+        let density = array![
+            [0.8, -0.2, 0.0, 0.0],
+            [-0.2, 1.1, 0.0, 0.0],
+            [0.0, 0.0, -0.4, 0.7],
+            [0.0, 0.0, 0.7, 0.2],
+        ];
+        let overlap = array![
+            [1.3, 0.5, 0.0, 0.0],
+            [0.5, 0.6, 0.0, 0.0],
+            [0.0, 0.0, 0.2, -0.8],
+            [0.0, 0.0, -0.8, 0.3],
+        ];
+        let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
+        assert_eq!(blocks.blocks, vec![vec![0, 1], vec![2, 3]]);
+        let density_overlap = density.dot(&overlap);
+        let expected = overlap.dot(&density_overlap);
+
+        let actual = blocks
+            .symmetric_product(overlap.view(), density_overlap.view())
+            .unwrap();
+
+        for row in 0..4 {
+            for col in 0..=row {
+                assert_eq!(actual[[row, col]].to_bits(), expected[[row, col]].to_bits());
+                assert_eq!(actual[[col, row]].to_bits(), actual[[row, col]].to_bits());
+            }
+        }
+        assert_matrix_close(
+            "contiguous symmetric product versus full GEMM",
+            &actual,
+            &expected,
+            1.0e-14,
+        );
+    }
+
+    #[test]
+    fn exact_scattered_blocks_symmetric_product_matches_dense_lower_triangle() {
+        let density = array![
+            [0.8, 0.0, -0.2, 0.0],
+            [0.0, -0.4, 0.0, 0.7],
+            [-0.2, 0.0, 1.1, 0.0],
+            [0.0, 0.7, 0.0, 0.2],
+        ];
+        let overlap = array![
+            [1.3, 0.0, 0.5, 0.0],
+            [0.0, 0.2, 0.0, -0.8],
+            [0.5, 0.0, 0.6, 0.0],
+            [0.0, -0.8, 0.0, 0.3],
+        ];
+        let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
+        assert_eq!(blocks.blocks, vec![vec![0, 2], vec![1, 3]]);
+        let density_overlap = density.dot(&overlap);
+        let expected = overlap.dot(&density_overlap);
+
+        let actual = blocks
+            .symmetric_product(overlap.view(), density_overlap.view())
+            .unwrap();
+
+        for row in 0..4 {
+            for col in 0..=row {
+                assert_eq!(actual[[row, col]].to_bits(), expected[[row, col]].to_bits());
+                assert_eq!(actual[[col, row]].to_bits(), actual[[row, col]].to_bits());
+            }
+        }
+        assert_matrix_close(
+            "scattered symmetric product versus full GEMM",
+            &actual,
+            &expected,
+            1.0e-14,
+        );
+    }
+
+    #[test]
     fn full_f64_symmetric_reverse_pair_eliminates_one_exact_product() {
         let density = array![
             [0.8, -0.2, 0.0, 0.0],
@@ -797,6 +871,7 @@ mod tests {
             )
             .expect("full diagnostic KFOCK replay");
         let diagnostic = diagnostic_replay.post_cluster3.final_cache.clone();
+        reset_gxtb_kfock_symmetric_product_call_count();
         let production = kfock
             .production_cache_for_density_with_nspin(
                 &structure,
@@ -807,6 +882,11 @@ mod tests {
             )
             .expect("compact production KFOCK cache");
 
+        assert_eq!(
+            gxtb_kfock_symmetric_product_call_count(),
+            1,
+            "normal finite production KFOCK must execute the triangular S*P*S product"
+        );
         assert_matrix_close(
             "compact production KFOCK versus diagnostic replay",
             &production,

@@ -1,3 +1,4 @@
+mod gemm_lower_parallel;
 pub(crate) mod gemm_parallel;
 
 use crate::{Error, Real, Result};
@@ -44,6 +45,23 @@ pub(crate) fn dgemm(
         Some(plan) => gemm_parallel::execute(&plan, alpha, a, b, beta, c),
         None => general_mat_mul(alpha, &a, &b, beta, &mut c),
     }
+    Ok(())
+}
+
+pub(crate) fn dgemm_lower(
+    a: ArrayView2<'_, Real>,
+    b: ArrayView2<'_, Real>,
+    c: ArrayViewMut2<'_, Real>,
+) -> Result<()> {
+    let n = a.nrows();
+    let k = a.ncols();
+    if b.nrows() != k || b.ncols() != n || c.nrows() != n || c.ncols() != n {
+        return Err(Error::InvalidInput(
+            "lower DGEMM backend: expected A(n,k), B(k,n), and C(n,n)".to_string(),
+        ));
+    }
+
+    gemm_lower_parallel::execute(a, b, c);
     Ok(())
 }
 
