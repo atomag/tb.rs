@@ -205,10 +205,10 @@ pub fn build_scc_potential_with_coulomb(
             wfn,
             structure,
             cn,
-            Some(multipole),
+            multipole,
             potential,
             multipole_input,
-        );
+        )?;
     }
     if let Some(interaction) = spin_polarization {
         interaction.add_potential(structure, wfn, potential);
@@ -229,25 +229,22 @@ pub(crate) fn add_gfn2_multipole_potential_terms(
     wfn: &Wavefunction,
     structure: &Structure,
     _cn: Option<&[f64]>,
-    model: Option<&Multipole>,
+    model: &Multipole,
     potential: &mut ScfPotentialScratch,
     multipole_input: &mut MultipoleInputScratch,
-) {
+) -> Result<()> {
     let ispin = 0usize;
-    let nat = structure
-        .natoms
-        .min(potential.vat.nrows())
-        .min(wfn.qat.get(ispin).map(|q| q.len()).unwrap_or(0));
+    let nat = structure.natoms;
     if nat == 0 {
-        return;
+        return Ok(());
     }
-
-    let Some(inputs) = multipole_input.prepare(wfn, nat, ispin) else {
-        return;
-    };
-    let Some(model) = model else {
-        return;
-    };
+    if potential.vat.nrows() != nat {
+        return Err(Error::InvalidInput(format!(
+            "GFN2 multipole potential needs {nat} atom rows, got {}",
+            potential.vat.nrows()
+        )));
+    }
+    let inputs = multipole_input.prepare(wfn, nat, ispin)?;
 
     model.accumulate_potential_into(
         inputs.charges.as_ref(),
@@ -256,6 +253,7 @@ pub(crate) fn add_gfn2_multipole_potential_terms(
         potential,
         ispin,
     );
+    Ok(())
 }
 
 pub(crate) fn add_gxtb_aes_potential_terms(
@@ -266,16 +264,17 @@ pub(crate) fn add_gxtb_aes_potential_terms(
     multipole_input: &mut MultipoleInputScratch,
 ) -> Result<()> {
     let ispin = 0usize;
-    let nat = structure
-        .natoms
-        .min(potential.vat.nrows())
-        .min(wfn.qat.get(ispin).map(|q| q.len()).unwrap_or(0));
+    let nat = structure.natoms;
     if nat == 0 {
         return Ok(());
     }
-    let Some(inputs) = multipole_input.prepare(wfn, nat, ispin) else {
-        return Ok(());
-    };
+    if potential.vat.nrows() != nat {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB AES potential needs {nat} atom rows, got {}",
+            potential.vat.nrows()
+        )));
+    }
+    let inputs = multipole_input.prepare(wfn, nat, ispin)?;
     model.accumulate_potential_into(
         structure,
         inputs.charges.as_ref(),

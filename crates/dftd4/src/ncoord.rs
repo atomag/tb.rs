@@ -128,7 +128,7 @@ pub fn get_coordination_number_d4(
         .iter()
         .map(|element| element.atomic_number() as usize)
         .max()
-        .unwrap_or(1);
+        .expect("non-empty D4 structure has no maximum atomic number");
 
     let at: Vec<usize> = structure
         .elements

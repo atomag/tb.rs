@@ -322,10 +322,14 @@ pub fn check_generalized_residual(
     coeffs: &Array2<f64>,
     eigenvalues: &Array1<f64>,
 ) -> f64 {
+    assert_eq!(
+        coeffs.ncols(),
+        eigenvalues.len(),
+        "generalized residual eigenvalue count mismatch"
+    );
     let hc = hamiltonian.dot(coeffs);
     let mut sce = overlap.dot(coeffs);
-    let ncols = sce.ncols().min(eigenvalues.len());
-    for col in 0..ncols {
+    for col in 0..sce.ncols() {
         let eval = eigenvalues[col];
         for row in 0..sce.nrows() {
             sce[[row, col]] *= eval;

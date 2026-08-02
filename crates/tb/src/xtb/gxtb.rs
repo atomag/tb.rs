@@ -984,7 +984,9 @@ pub fn gxtb_d4s_rev_coordination_numbers(
         .iter()
         .map(|element| element.atomic_number() as usize)
         .collect::<Vec<_>>();
-    let max_atomic_number = atomic_numbers.iter().copied().max().unwrap_or(0);
+    let max_atomic_number = atomic_numbers.iter().copied().max().ok_or_else(|| {
+        Error::InvalidInput("g-xTB D4S-rev CN needs a non-empty structure".to_string())
+    })?;
     let mut rcov = vec![0.0; max_atomic_number + 1];
     let mut en = vec![0.0; max_atomic_number + 1];
 
@@ -1639,15 +1641,34 @@ fn gxtb_lift_shell_potential_to_ao(
     basis: &BasisSet,
     prepared_shell: &Array1<Real>,
 ) -> Array1<Real> {
+    assert_eq!(
+        prepared_shell.len(),
+        basis.nsh,
+        "g-xTB prepared shell potential length mismatch"
+    );
+    assert_eq!(
+        basis.iao_sh.len(),
+        basis.nsh,
+        "g-xTB shell AO-offset map length mismatch"
+    );
+    assert_eq!(
+        basis.nao_sh.len(),
+        basis.nsh,
+        "g-xTB shell AO-count map length mismatch"
+    );
     let mut ao_potential = Array1::<Real>::zeros(basis.nao());
-    for ish in 0..basis.nsh.min(prepared_shell.len()) {
+    for ish in 0..basis.nsh {
         let start = basis.iao_sh[ish];
         let nbf = basis.nao_sh[ish];
+        assert!(
+            start + nbf <= ao_potential.len(),
+            "g-xTB shell {ish} AO range {start}..{} exceeds {} basis functions",
+            start + nbf,
+            ao_potential.len()
+        );
         for local in 0..nbf {
             let iao = start + local;
-            if iao < ao_potential.len() {
-                ao_potential[iao] = prepared_shell[ish];
-            }
+            ao_potential[iao] = prepared_shell[ish];
         }
     }
     ao_potential
@@ -1655,9 +1676,9 @@ fn gxtb_lift_shell_potential_to_ao(
 
 fn gxtb_mirror_upper_to_lower(matrix: &mut Array2<Real>) {
     let (rows, cols) = matrix.dim();
-    let n = rows.min(cols);
-    for row in 0..n {
-        for col in row + 1..n {
+    assert_eq!(rows, cols, "g-xTB Fock matrix must be square");
+    for row in 0..rows {
+        for col in row + 1..rows {
             matrix[[col, row]] = matrix[[row, col]];
         }
     }
@@ -1781,10 +1802,13 @@ fn gxtb_sum_component_focks(
         .map(|_| Array2::<Real>::zeros((nao, nao)))
         .collect::<Vec<_>>();
     for component in components {
+        assert_eq!(
+            component.fock.len(),
+            spin_channels,
+            "g-xTB component has the wrong number of Fock spin channels"
+        );
         for ispin in 0..spin_channels {
-            if let Some(source) = component.fock.get(ispin) {
-                total[ispin] += source;
-            }
+            total[ispin] += &component.fock[ispin];
         }
     }
     total
@@ -3926,7 +3950,11 @@ impl GxtbModel {
             .kao_exchange
             .first()
             .cloned()
-            .unwrap_or_else(|| Array2::zeros((basis.nao(), basis.nao())));
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB exchange source produced no charge-channel Fock matrix".to_string(),
+                )
+            })?;
 
         let scalar_atom_potential = potential.vat.column(0).to_owned();
         let scalar_shell_potential_before_atom_spread = potential.vsh.column(0).to_owned();

@@ -84,7 +84,7 @@ pub(super) fn execute(
     let total_work = bands
         .iter()
         .fold(0usize, |sum, band| sum.saturating_add(band.work));
-    let workers = parallel::gemm_thread_count(band_count, total_work, WORK_PER_WORKER);
+    let workers = parallel::thread_count(band_count, total_work, WORK_PER_WORKER);
 
     // Largest-processing-time assignment keeps the triangular band costs
     // balanced without requiring contiguous row ranges per worker.

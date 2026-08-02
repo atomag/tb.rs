@@ -755,20 +755,38 @@ pub fn scf_dynamic_slot_source_fingerprints(
         } else {
             None
         };
-        let atom_charge_sum =
-            slot_consumes(&slot, ScfPostTraceSourceArray::AtomCharges).then(|| {
+        let atom_charge_sum = if slot_consumes(&slot, ScfPostTraceSourceArray::AtomCharges) {
+            Some(
                 wfn.qat
                     .first()
-                    .map(|charges| charges.iter().copied().sum::<f64>())
-                    .unwrap_or(0.0)
-            });
-        let shell_charge_sum =
-            slot_consumes(&slot, ScfPostTraceSourceArray::ShellCharges).then(|| {
+                    .ok_or_else(|| {
+                        Error::InvalidInput(
+                            "SCF scalar fingerprint needs an atomic-charge channel".to_string(),
+                        )
+                    })?
+                    .iter()
+                    .copied()
+                    .sum::<f64>(),
+            )
+        } else {
+            None
+        };
+        let shell_charge_sum = if slot_consumes(&slot, ScfPostTraceSourceArray::ShellCharges) {
+            Some(
                 wfn.qsh
                     .first()
-                    .map(|charges| charges.iter().copied().sum::<f64>())
-                    .unwrap_or(0.0)
-            });
+                    .ok_or_else(|| {
+                        Error::InvalidInput(
+                            "SCF scalar fingerprint needs a shell-charge channel".to_string(),
+                        )
+                    })?
+                    .iter()
+                    .copied()
+                    .sum::<f64>(),
+            )
+        } else {
+            None
+        };
         result.push(ScfDynamicSlotSourceFingerprint {
             object: slot.object,
             density_sum,
@@ -967,13 +985,11 @@ pub(crate) fn compute_scf_energy_fortran(
     } else {
         0.0
     };
-    if hamiltonian.is_gfn2() && multipole.is_none() {
-        return Err(Error::InvalidInput(
-            "missing prepared GFN2 multipole model".to_string(),
-        ));
-    }
     let (mut e_aes, e_axc) = if hamiltonian.is_gfn2() {
-        compute_gfn2_multipole_energies(wfn, structure, cn, multipole, multipole_input)
+        let multipole = multipole.ok_or_else(|| {
+            Error::InvalidInput("missing prepared GFN2 multipole model".to_string())
+        })?;
+        compute_gfn2_multipole_energies(wfn, structure, cn, multipole, multipole_input)?
     } else {
         (0.0, 0.0)
     };
@@ -1081,8 +1097,15 @@ pub(crate) fn compute_gxtb_repulsion_energy(
     model: Option<&GxtbModel>,
     cache: Option<&mut GxtbModelCache>,
 ) -> Result<f64> {
-    let (Some(components), Some(model), Some(cache)) = (components, model, cache) else {
-        return Ok(0.0);
+    let (components, model, cache) = match (components, model, cache) {
+        (None, _, _) => return Ok(0.0),
+        (Some(components), Some(model), Some(cache)) => (components, model, cache),
+        _ => {
+            return Err(Error::InvalidInput(
+                "a configured g-xTB repulsion model requires prepared components and cache"
+                    .to_string(),
+            ));
+        }
     };
     let charges = wfn
         .qat
@@ -1119,7 +1142,12 @@ pub(crate) fn electronic_entropy_correction(wfn: &Wavefunction, kt: f64) -> f64 
     }
 
     let mut sum = 0.0;
-    for spin in 0..wfn.raw_spin_channels().min(wfn.focc.len()) {
+    assert_eq!(
+        wfn.focc.len(),
+        wfn.raw_spin_channels(),
+        "entropy occupation-channel count mismatch"
+    );
+    for spin in 0..wfn.raw_spin_channels() {
         for &f in wfn.focc[spin].iter() {
             let occ = f.clamp(0.0, 1.0);
             sum += occ_log_term(occ);
@@ -1133,29 +1161,22 @@ pub(crate) fn compute_gfn2_multipole_energies(
     wfn: &Wavefunction,
     structure: &Structure,
     _cn: Option<&[f64]>,
-    model: Option<&Multipole>,
+    model: &Multipole,
     multipole_input: &mut MultipoleInputScratch,
-) -> (f64, f64) {
+) -> Result<(f64, f64)> {
     let ispin = 0usize;
-    let nat = structure
-        .natoms
-        .min(wfn.qat.get(ispin).map(|q| q.len()).unwrap_or(0));
+    let nat = structure.natoms;
     if nat == 0 {
-        return (0.0, 0.0);
+        return Ok((0.0, 0.0));
     }
 
-    let Some(inputs) = multipole_input.prepare(wfn, nat, ispin) else {
-        return (0.0, 0.0);
-    };
-    let Some(model) = model else {
-        return (0.0, 0.0);
-    };
+    let inputs = multipole_input.prepare(wfn, nat, ispin)?;
 
-    model.energy_terms(
+    Ok(model.energy_terms(
         inputs.charges.as_ref(),
         inputs.dipoles,
         inputs.quadrupoles_fortran,
-    )
+    ))
 }
 
 pub(crate) fn compute_gxtb_aes_energy(
@@ -1167,15 +1188,11 @@ pub(crate) fn compute_gxtb_aes_energy(
     let model =
         model.ok_or_else(|| Error::InvalidInput("missing prepared g-xTB AES model".to_string()))?;
     let ispin = 0usize;
-    let nat = structure
-        .natoms
-        .min(wfn.qat.get(ispin).map(|q| q.len()).unwrap_or(0));
+    let nat = structure.natoms;
     if nat == 0 {
         return Ok(0.0);
     }
-    let Some(inputs) = multipole_input.prepare(wfn, nat, ispin) else {
-        return Ok(0.0);
-    };
+    let inputs = multipole_input.prepare(wfn, nat, ispin)?;
     model.energy(
         structure,
         inputs.charges.as_ref(),
@@ -1190,41 +1207,38 @@ pub(crate) fn compute_third_order_energy(
     structure: &Structure,
     basis: &BasisSet,
 ) -> f64 {
-    if wfn.qat.is_empty() || wfn.qat[0].len() < structure.natoms {
-        return 0.0;
-    }
-
     if hamiltonian.is_gfn2() {
-        let Some((hubbard_derivs, _)) =
-            gfn2_shell_hubbard_derivs(structure, basis, hamiltonian.mshell)
-        else {
-            return 0.0;
-        };
+        let (hubbard_derivs, _) = gfn2_shell_hubbard_derivs(structure, basis, hamiltonian.mshell)
+            .expect("prepared GFN2 basis must have shell Hubbard derivatives");
+        let qsh = wfn
+            .qsh
+            .first()
+            .expect("GFN2 third-order energy needs a shell-charge channel");
+        assert_eq!(
+            qsh.len(),
+            basis.nsh,
+            "GFN2 third-order energy needs one charge per shell"
+        );
 
         let mut energy = 0.0;
         for iat in 0..structure.natoms {
             let z = structure.elements[iat].atomic_number() as usize;
-            if z == 0 || z > hubbard_derivs.len() {
-                continue;
-            }
-
             let is = basis.ish_at[iat];
-            let nsh = basis.nsh_at[iat].min(hamiltonian.mshell);
+            let nsh = basis.nsh_at[iat];
             for local_ish in 0..nsh {
                 let ish = is + local_ish;
                 let gamma = hubbard_derivs[z - 1][local_ish];
                 if gamma.abs() < 1e-15 {
                     continue;
                 }
-                let qsh = if !wfn.qsh.is_empty() && wfn.qsh[0].len() > ish {
-                    wfn.qsh[0][ish]
-                } else {
-                    0.0
-                };
-                energy += gamma * qsh.powi(3) / 3.0;
+                energy += gamma * qsh[ish].powi(3) / 3.0;
             }
         }
         return energy;
+    }
+
+    if wfn.qat.is_empty() || wfn.qat[0].len() < structure.natoms {
+        return 0.0;
     }
 
     let mut energy = 0.0;

@@ -208,13 +208,25 @@ pub fn materialize_ao_overlap_potential(
     potential.vdp.assign(&scratch.vdp);
     potential.vqp.assign(&scratch.vqp);
 
-    let shell_rows = bas.nsh.min(scratch.vsh.nrows());
-    let nspin = scratch.nspin.min(potential.vao.ncols());
-    for spin in 0..nspin {
-        for ish in 0..shell_rows {
+    assert_eq!(
+        scratch.vsh.dim(),
+        (bas.nsh, scratch.nspin),
+        "shell-potential scratch shape mismatch"
+    );
+    assert_eq!(
+        potential.vao.dim(),
+        (bas.nao(), scratch.nspin),
+        "AO-potential output shape mismatch"
+    );
+    for spin in 0..scratch.nspin {
+        for ish in 0..bas.nsh {
             let v_shell = scratch.vsh[[ish, spin]];
             let iao = bas.iao_sh[ish];
             let nbf = bas.nao_sh[ish];
+            assert!(
+                iao + nbf <= bas.nao(),
+                "shell {ish} AO range exceeds the basis dimension"
+            );
             for iao_local in 0..nbf {
                 potential.vao[[iao + iao_local, spin]] = v_shell;
             }
@@ -235,13 +247,20 @@ pub fn materialize_ao_overlap_potential_into(
         vao.fill(0.0);
     }
 
-    let shell_rows = bas.nsh.min(scratch.vsh.nrows());
-    let nspin = scratch.nspin.min(vao.ncols());
-    for spin in 0..nspin {
-        for ish in 0..shell_rows {
+    assert_eq!(
+        scratch.vsh.dim(),
+        (bas.nsh, scratch.nspin),
+        "shell-potential scratch shape mismatch"
+    );
+    for spin in 0..scratch.nspin {
+        for ish in 0..bas.nsh {
             let v_shell = scratch.vsh[[ish, spin]];
             let iao = bas.iao_sh[ish];
             let nbf = bas.nao_sh[ish];
+            assert!(
+                iao + nbf <= scratch.nao,
+                "shell {ish} AO range exceeds the scratch basis dimension"
+            );
             for iao_local in 0..nbf {
                 vao[[iao + iao_local, spin]] = v_shell;
             }

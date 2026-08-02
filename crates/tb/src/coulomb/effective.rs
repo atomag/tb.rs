@@ -10,7 +10,7 @@ use crate::scf::potential::Potential;
 use crate::wavefunction::Wavefunction;
 use crate::wignerseitz::WignerSeitzCell;
 use crate::xtb::gfn2::Gfn2Parameters;
-use mctc::env::{Real, Result};
+use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 
 /// Harmonic average of two values
@@ -28,96 +28,30 @@ pub fn geometric_average(gi: Real, gj: Real) -> Real {
     (gi * gj).sqrt()
 }
 
-fn gather_atomic_dipoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> Array2<f64> {
-    let mut dpat = Array2::zeros((3, nat));
-    for iat in 0..nat {
-        dpat[[0, iat]] = wfn
-            .dpat
-            .get(ispin)
-            .and_then(|d| d.get((0, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        dpat[[1, iat]] = wfn
-            .dpat
-            .get(ispin)
-            .and_then(|d| d.get((1, iat)))
-            .copied()
-            .unwrap_or(0.0);
-        dpat[[2, iat]] = wfn
-            .dpat
-            .get(ispin)
-            .and_then(|d| d.get((2, iat)))
-            .copied()
-            .unwrap_or(0.0);
-    }
-    dpat
+fn atomic_dipoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> &Array2<f64> {
+    let dipoles = wfn
+        .dpat
+        .get(ispin)
+        .expect("effective Coulomb needs a dipole spin channel");
+    assert_eq!(
+        dipoles.dim(),
+        (3, nat),
+        "effective Coulomb dipoles have the wrong shape"
+    );
+    dipoles
 }
 
-fn gather_atomic_quadrupoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> Array2<f64> {
-    let mut qpat = Array2::zeros((6, nat));
-    for iat in 0..nat {
-        for ic in 0..6 {
-            qpat[[ic, iat]] = wfn
-                .qpat
-                .get(ispin)
-                .and_then(|q| q.get((ic, iat)))
-                .copied()
-                .unwrap_or(0.0);
-        }
-    }
-    qpat
-}
-
-fn borrowed_atomic_dipoles_fortran(
-    wfn: &Wavefunction,
-    nat: usize,
-    ispin: usize,
-) -> Option<&Array2<f64>> {
-    let dipoles = wfn.dpat.get(ispin)?;
-    if dipoles.nrows() >= 3 && dipoles.ncols() >= nat {
-        Some(dipoles)
-    } else {
-        None
-    }
-}
-
-fn borrowed_atomic_quadrupoles_fortran(
-    wfn: &Wavefunction,
-    nat: usize,
-    ispin: usize,
-) -> Option<&Array2<f64>> {
-    let quadrupoles = wfn.qpat.get(ispin)?;
-    if quadrupoles.nrows() >= 6 && quadrupoles.ncols() >= nat {
-        Some(quadrupoles)
-    } else {
-        None
-    }
-}
-
-fn dipoles_fortran_or_gather<'a>(
-    wfn: &'a Wavefunction,
-    nat: usize,
-    ispin: usize,
-    fallback: &'a mut Option<Array2<f64>>,
-) -> &'a Array2<f64> {
-    if let Some(dipoles) = borrowed_atomic_dipoles_fortran(wfn, nat, ispin) {
-        dipoles
-    } else {
-        fallback.get_or_insert_with(|| gather_atomic_dipoles_fortran(wfn, nat, ispin))
-    }
-}
-
-fn quadrupoles_fortran_or_gather<'a>(
-    wfn: &'a Wavefunction,
-    nat: usize,
-    ispin: usize,
-    fallback: &'a mut Option<Array2<f64>>,
-) -> &'a Array2<f64> {
-    if let Some(quadrupoles) = borrowed_atomic_quadrupoles_fortran(wfn, nat, ispin) {
-        quadrupoles
-    } else {
-        fallback.get_or_insert_with(|| gather_atomic_quadrupoles_fortran(wfn, nat, ispin))
-    }
+fn atomic_quadrupoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> &Array2<f64> {
+    let quadrupoles = wfn
+        .qpat
+        .get(ispin)
+        .expect("effective Coulomb needs a quadrupole spin channel");
+    assert_eq!(
+        quadrupoles.dim(),
+        (6, nat),
+        "effective Coulomb quadrupoles have the wrong shape"
+    );
+    quadrupoles
 }
 
 /// Effective Coulomb operator for xTB
@@ -222,51 +156,46 @@ impl EffectiveCoulomb {
     /// Create EffectiveCoulomb for periodic systems with Ewald summation
     pub fn new_for_periodic(structure: &Structure, accuracy: Real) -> Result<Self> {
         let mut this = Self::from_gfn2(structure);
-
-        if let Some(ref lattice) = structure.lattice {
-            // Convert nalgebra Matrix3 to ndarray Array2 (columns as lattice vectors)
-            let mut lattice_arr = Array2_nd::zeros((3, 3));
-            for i in 0..3 {
-                for j in 0..3 {
-                    lattice_arr[(i, j)] = lattice.vectors[(i, j)];
-                }
+        let lattice = structure.lattice.as_ref().ok_or_else(|| {
+            Error::InvalidInput("periodic effective Coulomb requires a lattice".to_string())
+        })?;
+        // Convert nalgebra Matrix3 to ndarray Array2 (columns as lattice vectors)
+        let mut lattice_arr = Array2_nd::zeros((3, 3));
+        for i in 0..3 {
+            for j in 0..3 {
+                lattice_arr[(i, j)] = lattice.vectors[(i, j)];
             }
-
-            // Initialize Ewald summation
-            let ewald = EwaldSummation::new(&lattice_arr, accuracy)?;
-            this.ewald = Some(ewald);
-
-            // Initialize Wigner-Seitz cell
-            let ws = WignerSeitzCell::new(structure)?;
-            this.wignerseitz = Some(ws);
         }
 
+        this.ewald = Some(EwaldSummation::new(&lattice_arr, accuracy)?);
+        this.wignerseitz = Some(WignerSeitzCell::new(structure)?);
         Ok(this)
     }
 
     /// Enable periodic Ewald/Wigner-Seitz data on an existing Coulomb model.
     pub fn enable_periodic(&mut self, structure: &Structure, accuracy: Real) -> Result<()> {
-        if let Some(ref lattice) = structure.lattice {
-            let mut lattice_arr = Array2_nd::zeros((3, 3));
-            for i in 0..3 {
-                for j in 0..3 {
-                    lattice_arr[(i, j)] = lattice.vectors[(i, j)];
-                }
+        let lattice = structure.lattice.as_ref().ok_or_else(|| {
+            Error::InvalidInput("periodic effective Coulomb requires a lattice".to_string())
+        })?;
+        let mut lattice_arr = Array2_nd::zeros((3, 3));
+        for i in 0..3 {
+            for j in 0..3 {
+                lattice_arr[(i, j)] = lattice.vectors[(i, j)];
             }
-
-            self.ewald = Some(EwaldSummation::new(&lattice_arr, accuracy)?);
-            self.wignerseitz = Some(WignerSeitzCell::new(structure)?);
         }
+        self.ewald = Some(EwaldSummation::new(&lattice_arr, accuracy)?);
+        self.wignerseitz = Some(WignerSeitzCell::new(structure)?);
         Ok(())
     }
 
     /// Compute Coulomb-only gradient dE/dR for the current model.
     pub fn gradient(&self, charges: &[Real], positions: &[Point3<Real>]) -> Vec<Vector3<Real>> {
         if let Some(ref ewald) = self.ewald {
-            if let Ok(forces) = ewald.compute_forces::<CoulombTerm>(charges, positions) {
-                // compute_forces returns -dE/dR; convert to gradient.
-                return forces.into_iter().map(|f| -f).collect();
-            }
+            let forces = ewald
+                .compute_forces::<CoulombTerm>(charges, positions)
+                .expect("periodic effective Coulomb Ewald force evaluation failed");
+            // compute_forces returns -dE/dR; convert to gradient.
+            return forces.into_iter().map(|f| -f).collect();
         }
 
         self.charge
@@ -285,7 +214,7 @@ impl EffectiveCoulomb {
             return self
                 .charge
                 .calculate_sigma(charges, positions)
-                .unwrap_or_else(|_| Array2_nd::zeros((3, 3)));
+                .expect("effective Coulomb direct-space stress evaluation failed");
         }
 
         let grad = self.gradient(charges, positions);
@@ -315,38 +244,36 @@ impl EffectiveCoulomb {
 
     /// Compute total Coulomb energy
     pub fn energy(&self, wfn: &Wavefunction, structure: &Structure) -> f64 {
+        let charges = wfn
+            .qat
+            .first()
+            .expect("effective Coulomb needs an atomic-charge channel");
+        assert_eq!(
+            charges.len(),
+            structure.natoms,
+            "effective Coulomb needs one charge per atom"
+        );
+        let charges = charges
+            .as_slice()
+            .expect("effective Coulomb charges must be contiguous");
         // Sum charge-charge interactions
         let energy = if let Some(ref ewald) = self.ewald {
             // Use Ewald summation for periodic systems
-            match ewald.compute_energy::<CoulombTerm>(
-                wfn.qat[0].as_slice().unwrap_or(&[]),
-                &structure.positions,
-            ) {
-                Ok(e) => e,
-                Err(_) => {
-                    // Fall back to direct sum if Ewald fails
-                    self.charge
-                        .energy(wfn.qat[0].as_slice().unwrap_or(&[]), &structure.positions)
-                }
-            }
+            ewald
+                .compute_energy::<CoulombTerm>(charges, &structure.positions)
+                .expect("periodic effective Coulomb Ewald energy failed")
         } else {
             // Direct sum for non-periodic systems
-            self.charge
-                .energy(wfn.qat[0].as_slice().unwrap_or(&[]), &structure.positions)
+            self.charge.energy(charges, &structure.positions)
         };
 
         // Add multipole contributions if available
         let mut total_energy = energy;
         if let Some(ref mp) = self.multipole {
-            let nat = structure
-                .natoms
-                .min(wfn.qat.first().map(|q| q.len()).unwrap_or(0));
-            let mut dipoles_storage = None;
-            let mut quadrupoles_storage = None;
-            let dipoles = dipoles_fortran_or_gather(wfn, nat, 0, &mut dipoles_storage);
-            let quadrupoles = quadrupoles_fortran_or_gather(wfn, nat, 0, &mut quadrupoles_storage);
-            let (e_aes, e_axc) =
-                mp.energy_terms(wfn.qat[0].as_slice().unwrap_or(&[]), dipoles, quadrupoles);
+            let nat = structure.natoms;
+            let dipoles = atomic_dipoles_fortran(wfn, nat, 0);
+            let quadrupoles = atomic_quadrupoles_fortran(wfn, nat, 0);
+            let (e_aes, e_axc) = mp.energy_terms(charges, dipoles, quadrupoles);
             total_energy += e_aes + e_axc;
         }
 
@@ -357,29 +284,37 @@ impl EffectiveCoulomb {
     pub fn potential(&self, wfn: &Wavefunction, structure: &Structure) -> Array1<f64> {
         let nat = structure.natoms;
         let mut pot_vec = vec![0.0; nat];
-        if wfn.qat.is_empty() || wfn.qat[0].len() < nat {
-            return Array1::from_vec(pot_vec);
-        }
-
-        let charges = wfn.qat[0].as_slice().unwrap_or(&[]);
+        let charges = wfn
+            .qat
+            .first()
+            .expect("effective Coulomb needs an atomic-charge channel");
+        assert_eq!(
+            charges.len(),
+            nat,
+            "effective Coulomb needs one charge per atom"
+        );
+        let charges = charges
+            .as_slice()
+            .expect("effective Coulomb charges must be contiguous");
         let base = if let Some(ref ewald) = self.ewald {
-            match ewald.compute_potential::<CoulombTerm>(charges, &structure.positions) {
-                Ok(p) => p,
-                Err(_) => self.charge.potential(charges, &structure.positions),
-            }
+            ewald
+                .compute_potential::<CoulombTerm>(charges, &structure.positions)
+                .expect("periodic effective Coulomb Ewald potential failed")
         } else {
             self.charge.potential(charges, &structure.positions)
         };
-
-        for (dst, src) in pot_vec.iter_mut().zip(base.iter()) {
-            *dst += *src;
+        assert_eq!(
+            base.len(),
+            nat,
+            "effective Coulomb potential returned the wrong atom count"
+        );
+        for iat in 0..nat {
+            pot_vec[iat] += base[iat];
         }
 
         if let Some(ref mp) = self.multipole {
-            let mut dipoles_storage = None;
-            let mut quadrupoles_storage = None;
-            let dipoles = dipoles_fortran_or_gather(wfn, nat, 0, &mut dipoles_storage);
-            let quadrupoles = quadrupoles_fortran_or_gather(wfn, nat, 0, &mut quadrupoles_storage);
+            let dipoles = atomic_dipoles_fortran(wfn, nat, 0);
+            let quadrupoles = atomic_quadrupoles_fortran(wfn, nat, 0);
             mp.accumulate_atomic_potential(charges, dipoles, quadrupoles, &mut pot_vec);
         }
 
@@ -393,35 +328,49 @@ impl EffectiveCoulomb {
         structure: &Structure,
         pot: &mut Potential,
     ) {
-        if pot.nspin == 0 || pot.vat.nrows() == 0 {
-            return;
-        }
-
         let ispin = 0;
-        let nat = structure.natoms.min(pot.vat.nrows());
-        if wfn.qat.is_empty() || wfn.qat[ispin].len() < nat {
-            return;
-        }
-        let charges = wfn.qat[ispin].as_slice().unwrap_or(&[]);
+        assert!(
+            pot.nspin > ispin,
+            "effective Coulomb potential needs a spin channel"
+        );
+        let nat = structure.natoms;
+        assert_eq!(
+            pot.vat.nrows(),
+            nat,
+            "effective Coulomb potential has the wrong atom count"
+        );
+        let charges = wfn
+            .qat
+            .get(ispin)
+            .expect("effective Coulomb needs an atomic-charge channel");
+        assert_eq!(
+            charges.len(),
+            nat,
+            "effective Coulomb needs one charge per atom"
+        );
+        let charges = charges
+            .as_slice()
+            .expect("effective Coulomb charges must be contiguous");
 
         let charge_pot = if let Some(ref ewald) = self.ewald {
-            match ewald.compute_potential::<CoulombTerm>(charges, &structure.positions) {
-                Ok(p) => p,
-                Err(_) => self.charge.potential(charges, &structure.positions),
-            }
+            ewald
+                .compute_potential::<CoulombTerm>(charges, &structure.positions)
+                .expect("periodic effective Coulomb Ewald potential failed")
         } else {
             self.charge.potential(charges, &structure.positions)
         };
-        for iat in 0..nat.min(charge_pot.len()) {
+        assert_eq!(
+            charge_pot.len(),
+            nat,
+            "effective Coulomb potential returned the wrong atom count"
+        );
+        for iat in 0..nat {
             pot.vat[[iat, ispin]] += charge_pot[iat];
         }
 
         if let Some(ref mp) = self.multipole {
-            let mut dipoles_storage = None;
-            let mut quadrupoles_storage = None;
-            let dipoles = dipoles_fortran_or_gather(wfn, nat, ispin, &mut dipoles_storage);
-            let quadrupoles =
-                quadrupoles_fortran_or_gather(wfn, nat, ispin, &mut quadrupoles_storage);
+            let dipoles = atomic_dipoles_fortran(wfn, nat, ispin);
+            let quadrupoles = atomic_quadrupoles_fortran(wfn, nat, ispin);
             mp.accumulate_potential_into_potential(charges, dipoles, quadrupoles, pot, ispin);
         }
     }
@@ -442,37 +391,43 @@ impl EffectiveCoulomb {
     ) -> Vec<Real> {
         let nsh = basis.nsh;
         let mut vsh = vec![0.0; nsh];
+        assert_eq!(
+            shell_charges.len(),
+            nsh,
+            "effective Coulomb needs one charge per shell"
+        );
 
         let gexp = self.charge.gexp;
         let rcut = self.charge.rcut;
 
         // Build shell-resolved Coulomb matrix and compute V_sh = A_sh * q_sh
         // This follows get_amat_0d in effective.f90 but computes potential directly
-        let hubbard = match self.charge.hubbard {
-            Some(ref h) => h,
-            None => return vsh,
-        };
+        let hubbard = self
+            .charge
+            .hubbard
+            .as_ref()
+            .expect("shell-resolved effective Coulomb needs a Hubbard tensor");
+        let atom_types = self
+            .charge
+            .atom_types
+            .as_ref()
+            .expect("shell-resolved effective Coulomb needs atom types");
+        assert_eq!(
+            atom_types.len(),
+            structure.natoms,
+            "effective Coulomb needs one atom type per atom"
+        );
 
         for iat in 0..structure.natoms {
             let ii = basis.ish_at[iat];
             let nsh_i = basis.nsh_at[iat];
-            let izp = self
-                .charge
-                .atom_types
-                .as_ref()
-                .map(|at| at[iat])
-                .unwrap_or(0);
+            let izp = atom_types[iat];
 
             for jat in 0..=iat {
                 if jat < iat {
                     let jj = basis.ish_at[jat];
                     let nsh_j = basis.nsh_at[jat];
-                    let jzp = self
-                        .charge
-                        .atom_types
-                        .as_ref()
-                        .map(|at| at[jat])
-                        .unwrap_or(0);
+                    let jzp = atom_types[jat];
 
                     let vec = structure.positions[jat] - structure.positions[iat];
                     let r = vec.norm();
@@ -557,13 +512,24 @@ fn get_shell_pair_hubbard(
     let mshell = hubbard.shape()[0];
     let nzp = hubbard.shape()[2];
 
-    let local_ish = local_ish.min(mshell.saturating_sub(1));
-    let local_jsh = local_jsh.min(mshell.saturating_sub(1));
-    let izp = izp.min(nzp.saturating_sub(1));
-    let jzp = jzp.min(nzp.saturating_sub(1));
+    assert!(
+        izp < nzp && jzp < nzp,
+        "effective Coulomb Hubbard tensor does not cover the requested species pair"
+    );
+    let (hubbard_ish, hubbard_jsh) = if mshell == 1 {
+        // Atom-resolved models such as CEH store exactly one Hubbard value per
+        // species and apply it to every shell on that atom.
+        (0, 0)
+    } else {
+        assert!(
+            local_ish < mshell && local_jsh < mshell,
+            "shell-resolved effective Coulomb Hubbard tensor does not cover the requested shell pair"
+        );
+        (local_ish, local_jsh)
+    };
 
-    let gam_i = hubbard[[local_ish, local_ish, izp, izp]];
-    let gam_j = hubbard[[local_jsh, local_jsh, jzp, jzp]];
+    let gam_i = hubbard[[hubbard_ish, hubbard_ish, izp, izp]];
+    let gam_j = hubbard[[hubbard_jsh, hubbard_jsh, jzp, jzp]];
 
     // Arithmetic average
     0.5 * (gam_i + gam_j)

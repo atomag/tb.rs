@@ -5,7 +5,7 @@
 use crate::{Error, Real, Result};
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 
-use super::dlarfb::dlarfb_view;
+use super::dlarfb::dlarfb_parallel_view;
 use super::dlarft::dlarft_view;
 use super::dorm2l::dorm2l_view;
 use super::ilaenv::ilaenv;
@@ -198,7 +198,7 @@ pub(crate) fn dormql_with_scratch(
 
         ensure_matrix(&mut scratch.work_matrix, nw, ib);
         let a_block = a.slice(s![0..nq_block, i0..(i0 + ib)]);
-        dlarfb_view(
+        dlarfb_parallel_view(
             side,
             trans,
             'B',

@@ -298,14 +298,16 @@ impl ScfSubspaceSolver {
         temperature: f64,
         eigensolver: ScfEigensolver,
     ) -> usize {
+        assert_eq!(
+            wfn.nel.len(),
+            2,
+            "SCF subspace solver needs alpha and beta electron counts"
+        );
         let target = if wfn.nspin == 1 {
-            wfn.nel
-                .first()
-                .copied()
-                .unwrap_or(0.0)
-                .max(wfn.nel.get(1).copied().unwrap_or(0.0))
+            wfn.nel[0].max(wfn.nel[1])
         } else {
-            wfn.nel.get(ispin).copied().unwrap_or(0.0)
+            assert!(ispin < 2, "SCF spin index is out of range");
+            wfn.nel[ispin]
         };
         let occupied = target.ceil().max(1.0) as usize;
         let frontier = if temperature > 0.0 {
@@ -331,7 +333,12 @@ impl ScfSubspaceSolver {
             return;
         }
         let capture_started = Instant::now();
-        let nchannels = wfn.nspin.min(wfn.coeff.len());
+        let nchannels = wfn.nspin.max(1);
+        assert_eq!(
+            wfn.coeff.len(),
+            nchannels,
+            "subspace capture coefficient-channel mismatch"
+        );
         ensure_len(&mut self.basis_by_spin, nchannels, Vec::new());
         ensure_len(&mut self.basis_dim_by_spin, nchannels, 0usize);
         ensure_len(&mut self.valid_by_spin, nchannels, false);
@@ -1018,7 +1025,11 @@ impl ScfSubspaceSolver {
             self.cycle_basis[..n * m].copy_from_slice(&self.z[..n * m]);
             self.cycle_f[..n * m].copy_from_slice(&self.next_f[..n * m]);
             self.cycle_s[..n * m].copy_from_slice(&self.next_s[..n * m]);
-            for col in 0..m.min(self.eig.len()).min(self.aug_eig.len()) {
+            assert!(
+                self.eig.len() >= m && self.aug_eig.len() >= m,
+                "subspace eigenvalue workspace is shorter than the active subspace"
+            );
+            for col in 0..m {
                 self.eig[col] = self.aug_eig[col];
             }
         }
@@ -1708,7 +1719,11 @@ fn project_augmented_from_tail_diagonal(
 ) {
     let d = m + tail_count;
     h.fill(0.0);
-    for i in 0..m.min(projected_diag.len()) {
+    assert!(
+        projected_diag.len() >= m,
+        "projected diagonal is shorter than the active subspace"
+    );
+    for i in 0..m {
         h[[i, i]] = projected_diag[i];
     }
     if tail_count == 0 {

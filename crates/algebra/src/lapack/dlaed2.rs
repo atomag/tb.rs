@@ -131,8 +131,8 @@ pub(crate) fn dlaed2(
     }
 
     // 5) Tolerance.
-    let imax = idamax(n, z, 1).unwrap_or(0);
-    let jmax = idamax(n, d, 1).unwrap_or(0);
+    let imax = idamax(n, z, 1).expect("DLAED2 validated N > 0");
+    let jmax = idamax(n, d, 1).expect("DLAED2 validated N > 0");
     let eps = dlamch_eps();
     let tol = EIGHT * eps * d[jmax].abs().max(z[imax].abs());
 

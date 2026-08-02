@@ -118,7 +118,7 @@ pub(crate) fn plan(m: usize, n: usize, k: usize) -> Option<Plan> {
 
     // `usize::MAX` because the axis choice below, not the item count, is what
     // caps the worker count here.
-    let wanted = parallel::gemm_thread_count(usize::MAX, work, WORK_PER_WORKER);
+    let wanted = parallel::thread_count(usize::MAX, work, WORK_PER_WORKER);
     if wanted < 2 {
         return None;
     }

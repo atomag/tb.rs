@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use mctc::env::Real;
 use ndarray::Array2;
 
+use crate::error::{Error, Result};
 use crate::wavefunction::Wavefunction;
 
 pub use tblite_impl::Multipole;
@@ -31,32 +32,49 @@ impl MultipoleInputScratch {
         wfn: &'a Wavefunction,
         nat: usize,
         ispin: usize,
-    ) -> Option<PreparedMultipoleInputs<'a>> {
-        let charges = if let Some(qat) = wfn.qat.get(ispin) {
-            if qat.len() == nat {
-                if let Some(slice) = qat.as_slice_memory_order() {
-                    Cow::Borrowed(slice)
-                } else {
-                    Cow::Owned(qat.iter().copied().collect())
-                }
-            } else {
-                return None;
-            }
+    ) -> Result<PreparedMultipoleInputs<'a>> {
+        let qat = wfn.qat.get(ispin).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "multipole input has no atomic-charge spin channel {ispin}"
+            ))
+        })?;
+        if qat.len() != nat {
+            return Err(Error::InvalidInput(format!(
+                "multipole input needs {nat} atomic charges, got {}",
+                qat.len()
+            )));
+        }
+        let charges = if let Some(slice) = qat.as_slice_memory_order() {
+            Cow::Borrowed(slice)
         } else {
-            return None;
+            Cow::Owned(qat.iter().copied().collect())
         };
 
-        let dipoles = wfn.dpat.get(ispin)?;
-        if dipoles.nrows() < 3 || dipoles.ncols() < nat {
-            return None;
+        let dipoles = wfn.dpat.get(ispin).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "multipole input has no dipole spin channel {ispin}"
+            ))
+        })?;
+        if dipoles.dim() != (3, nat) {
+            return Err(Error::InvalidInput(format!(
+                "multipole input needs dipole shape (3,{nat}), got {:?}",
+                dipoles.dim()
+            )));
         }
 
-        let quadrupoles = wfn.qpat.get(ispin)?;
-        if quadrupoles.nrows() < 6 || quadrupoles.ncols() < nat {
-            return None;
+        let quadrupoles = wfn.qpat.get(ispin).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "multipole input has no quadrupole spin channel {ispin}"
+            ))
+        })?;
+        if quadrupoles.dim() != (6, nat) {
+            return Err(Error::InvalidInput(format!(
+                "multipole input needs quadrupole shape (6,{nat}), got {:?}",
+                quadrupoles.dim()
+            )));
         }
 
-        Some(PreparedMultipoleInputs {
+        Ok(PreparedMultipoleInputs {
             charges,
             dipoles,
             quadrupoles_fortran: quadrupoles,
@@ -82,7 +100,7 @@ mod tblite_impl {
     use ndarray::{s, Array2, Array3, Array4, ArrayBase, DataMut, Ix2};
 
     use crate::cutoff::get_lattice_points_cutoff;
-    use crate::error::Result;
+    use crate::error::{Error, Result};
     use crate::pairwise::{unordered_pair_count, upper_triangle_row_start};
     use crate::parallel::{balanced_ranges, thread_count};
     use crate::scf::potential::{Potential, ScfPotentialScratch};
@@ -184,7 +202,12 @@ mod tblite_impl {
 
     impl Multipole0dPairOperator {
         pub fn from_structure(structure: &Structure, rad: &[f64], kdmp3: f64, kdmp5: f64) -> Self {
-            let nat = structure.natoms.min(rad.len());
+            let nat = structure.natoms;
+            assert_eq!(
+                rad.len(),
+                nat,
+                "0D multipole operator needs one damping radius per atom"
+            );
             let mut pairs = Vec::with_capacity(unordered_pair_count(nat));
             for a in 0..nat {
                 let pa = structure.positions[a];
@@ -229,13 +252,29 @@ mod tblite_impl {
             std::mem::size_of_val(self.pairs.as_ref())
         }
 
+        #[inline(always)]
+        fn assert_input_shapes(&self, charges: &[f64], dpat: &Array2<f64>, qpat: &Array2<f64>) {
+            assert_eq!(
+                charges.len(),
+                self.nat,
+                "0D multipole operator needs one charge per atom"
+            );
+            assert_eq!(
+                dpat.dim(),
+                (3, self.nat),
+                "0D multipole dipoles have the wrong shape"
+            );
+            assert_eq!(
+                qpat.dim(),
+                (6, self.nat),
+                "0D multipole quadrupoles have the wrong shape"
+            );
+        }
+
         pub fn energy_aes(&self, charges: &[f64], dpat: &Array2<f64>, qpat: &Array2<f64>) -> f64 {
-            let nat = self
-                .nat
-                .min(charges.len())
-                .min(dpat.ncols())
-                .min(qpat.ncols());
-            if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+            self.assert_input_shapes(charges, dpat, qpat);
+            let nat = self.nat;
+            if nat == 0 {
                 return 0.0;
             }
 
@@ -293,12 +332,8 @@ mod tblite_impl {
                 let da1 = d[1][a];
                 let da2 = d[2][a];
                 for (off, &pair) in row.iter().enumerate() {
-                    // `off < row.len() == nat - a - 1`, so `a + 1 + off <= nat - 1`
-                    // and the clamp preserves the partner index; it is written
-                    // this way so the ten partner lookups below need no bounds
-                    // check.
                     debug_assert!(a + 1 + off < nat);
-                    let b = (a + 1 + off).min(nat - 1);
+                    let b = a + 1 + off;
                     let db0 = d[0][b];
                     let db1 = d[1][b];
                     let db2 = d[2][b];
@@ -342,13 +377,14 @@ mod tblite_impl {
             qpat: &Array2<f64>,
             energies: &mut [f64],
         ) {
-            let nat = self
-                .nat
-                .min(charges.len())
-                .min(dpat.ncols())
-                .min(qpat.ncols())
-                .min(energies.len());
-            if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+            self.assert_input_shapes(charges, dpat, qpat);
+            assert_eq!(
+                energies.len(),
+                self.nat,
+                "0D multipole atomwise energy output has the wrong length"
+            );
+            let nat = self.nat;
+            if nat == 0 {
                 return;
             }
 
@@ -416,10 +452,8 @@ mod tblite_impl {
                 let da1 = d[1][a];
                 let da2 = d[2][a];
                 for (off, &pair) in row.iter().enumerate() {
-                    // `off < row.len() == nat - a - 1`, so the clamp preserves the
-                    // partner index; see `energy_aes_slices`.
                     debug_assert!(a + 1 + off < nat);
-                    let b = (a + 1 + off).min(nat - 1);
+                    let b = a + 1 + off;
                     let db0 = d[0][b];
                     let db1 = d[1][b];
                     let db2 = d[2][b];
@@ -483,7 +517,10 @@ mod tblite_impl {
             SVdp: DataMut<Elem = f64>,
             SVqp: DataMut<Elem = f64>,
         {
-            let nat = nat.min(self.nat);
+            assert_eq!(
+                nat, self.nat,
+                "0D multipole contraction atom count does not match the operator"
+            );
             let do_sd = alpha_sd != 0.0;
             let do_sd_trans = alpha_sd_trans != 0.0;
             let do_dd = alpha_dd != 0.0;
@@ -637,10 +674,8 @@ mod tblite_impl {
                 let da1 = d[1][a];
                 let da2 = d[2][a];
                 for (off, &pair) in row.iter().enumerate() {
-                    // `off < row.len() == nat - a - 1`, so the clamp preserves the
-                    // partner index; see `energy_aes_slices`.
                     debug_assert!(a + 1 + off < nat);
-                    let b = (a + 1 + off).min(nat - 1);
+                    let b = a + 1 + off;
                     let rxsd = pair.rx * pair.sd;
                     let rysd = pair.ry * pair.sd;
                     let rzsd = pair.rz * pair.sd;
@@ -784,11 +819,19 @@ mod tblite_impl {
     where
         F: FnMut(f64, f64) -> (f64, f64),
     {
-        let nat = structure
-            .natoms
-            .min(reference_distances.nrows())
-            .min(reference_distances.ncols())
-            .min(dipole_response_scale.len());
+        let nat = structure.natoms;
+        if reference_distances.dim() != (nat, nat) {
+            return Err(Error::InvalidInput(format!(
+                "periodic multipole reference distances have shape {:?}, expected ({nat}, {nat})",
+                reference_distances.dim()
+            )));
+        }
+        if dipole_response_scale.len() != nat {
+            return Err(Error::InvalidInput(format!(
+                "periodic multipole needs {nat} dipole response scales, got {}",
+                dipole_response_scale.len()
+            )));
+        }
         let mut matrices = PeriodicMultipoleMatrices {
             amat_sd: Array3::zeros((3, nat, nat)),
             amat_dd: Array4::zeros((3, nat, 3, nat)),
@@ -809,7 +852,9 @@ mod tblite_impl {
             .vectors;
         let volume = lattice.determinant().abs();
         if volume <= EPS {
-            return Ok(matrices);
+            return Err(Error::InvalidInput(
+                "periodic multipole lattice has zero volume".to_string(),
+            ));
         }
 
         for iat in 0..nat {
@@ -933,15 +978,28 @@ mod tblite_impl {
     where
         F: FnMut(f64, f64) -> (f64, f64, f64, f64),
     {
-        let nat = structure
-            .natoms
-            .min(reference_distances.nrows())
-            .min(reference_distances.ncols())
-            .min(dipole_response_scale.len())
-            .min(charges.len())
-            .min(dpat.ncols())
-            .min(qpat.ncols());
-        if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+        let nat = structure.natoms;
+        if reference_distances.dim() != (nat, nat) {
+            return Err(Error::InvalidInput(format!(
+                "periodic multipole derivative reference distances have shape {:?}, expected ({nat}, {nat})",
+                reference_distances.dim()
+            )));
+        }
+        if dipole_response_scale.len() != nat
+            || charges.len() != nat
+            || dpat.dim() != (3, nat)
+            || qpat.dim() != (6, nat)
+        {
+            return Err(Error::InvalidInput(
+                "periodic multipole derivative inputs do not match the structure".to_string(),
+            ));
+        }
+        if gradient.dim() != (nat, 3) || sigma.dim() != (3, 3) {
+            return Err(Error::InvalidInput(
+                "periodic multipole derivative outputs have the wrong shape".to_string(),
+            ));
+        }
+        if nat == 0 {
             return Ok(vec![0.0; nat]);
         }
         let geometry = Multipole::build_periodic_geometry(structure)?.ok_or_else(|| {
@@ -956,7 +1014,9 @@ mod tblite_impl {
             .vectors;
         let volume = lattice.determinant().abs();
         if volume <= EPS {
-            return Ok(vec![0.0; nat]);
+            return Err(Error::InvalidInput(
+                "periodic multipole lattice has zero volume".to_string(),
+            ));
         }
 
         let mut scale_adjoint = vec![0.0; nat];
@@ -1232,6 +1292,46 @@ mod tblite_impl {
         }
 
         #[inline(always)]
+        fn assert_input_shapes(
+            &self,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+        ) -> usize {
+            let nat = self.channel_natoms();
+            assert_eq!(
+                charges.len(),
+                nat,
+                "GFN2 multipole needs one charge per atom"
+            );
+            assert_eq!(
+                dpat.dim(),
+                (3, nat),
+                "GFN2 multipole dipoles have the wrong shape"
+            );
+            assert_eq!(
+                qpat.dim(),
+                (6, nat),
+                "GFN2 multipole quadrupoles have the wrong shape"
+            );
+            nat
+        }
+
+        #[inline(always)]
+        fn assert_local_kernel_shapes(&self, nat: usize) {
+            assert_eq!(
+                self.dkernel.len(),
+                nat,
+                "GFN2 dipole kernel does not match the multipole atom count"
+            );
+            assert_eq!(
+                self.qkernel.len(),
+                nat,
+                "GFN2 quadrupole kernel does not match the multipole atom count"
+            );
+        }
+
+        #[inline(always)]
         fn set_dense_0d_storage_empty(&mut self) {
             self.amat_sd = Array3::zeros((3, 0, 0));
             self.amat_dd = Array4::zeros((3, 0, 3, 0));
@@ -1260,7 +1360,8 @@ mod tblite_impl {
         #[cfg(test)]
         fn rebuild_dense_0d_for_test(&mut self, structure: &Structure) {
             debug_assert!(!is_periodic_3d(structure));
-            let nat = structure.natoms.min(self.mrad.len());
+            let nat = structure.natoms;
+            assert_eq!(self.mrad.len(), nat);
             self.pair0d = None;
             self.ensure_dense_storage(nat);
             build_multipole_matrix_0d(
@@ -1303,10 +1404,16 @@ mod tblite_impl {
             let lattice_arr = matrix3_to_array2(&lattice);
             let volume = lattice.determinant().abs();
             if volume <= EPS {
-                return Ok(None);
+                return Err(Error::InvalidInput(
+                    "periodic multipole lattice has zero volume".to_string(),
+                ));
             }
 
-            let alpha = search_alpha_charge(&lattice_arr, volume).unwrap_or(0.25);
+            let alpha = search_alpha_charge(&lattice_arr, volume).ok_or_else(|| {
+                Error::Numerical(
+                    "failed to determine periodic multipole Ewald splitting parameter".to_string(),
+                )
+            })?;
             let dtrans = get_dir_trans(&lattice_arr, alpha)?;
             let rtrans = get_rec_trans(&lattice, alpha, volume)?;
             let wsc = WignerSeitzCell::new(structure)?;
@@ -1349,6 +1456,14 @@ mod tblite_impl {
         /// If `cn` is `None`, the GFN2 reference valence CN is used per element.
         pub fn from_gfn2(structure: &Structure, cn: Option<&[f64]>) -> Result<Self> {
             let nat = structure.natoms;
+            if let Some(cn) = cn {
+                if cn.len() != nat {
+                    return Err(Error::InvalidInput(format!(
+                        "GFN2 multipole needs {nat} coordination numbers, got {}",
+                        cn.len()
+                    )));
+                }
+            }
             let mut dkernel = vec![0.0; nat];
             let mut qkernel = vec![0.0; nat];
             let mut mrad = vec![0.0; nat];
@@ -1356,15 +1471,17 @@ mod tblite_impl {
 
             for iat in 0..nat {
                 let z = structure.elements[iat].atomic_number() as usize;
-                let iz = z.min(GFN2_MP_RAD.len().saturating_sub(1));
+                if z >= GFN2_MP_RAD.len() {
+                    return Err(Error::InvalidInput(format!(
+                        "GFN2 multipole has no parameters for atomic number {z}"
+                    )));
+                }
+                let iz = z;
 
                 dkernel[iat] = GFN2_MP_DKERNEL[iz];
                 qkernel[iat] = GFN2_MP_QKERNEL[iz];
 
-                let cn_i = cn
-                    .and_then(|vals| vals.get(iat))
-                    .copied()
-                    .unwrap_or(GFN2_MP_VCN[iz]);
+                let cn_i = cn.map(|vals| vals[iat]).unwrap_or(GFN2_MP_VCN[iz]);
                 let arg = cn_i - GFN2_MP_VCN[iz] - GFN2_MP_SHIFT;
                 let t1 = (-GFN2_MP_KEXP * arg).exp();
                 let t2 = (GFN2_MP_RMAX - GFN2_MP_RAD[iz]) / (1.0 + t1);
@@ -1494,6 +1611,21 @@ mod tblite_impl {
         /// This follows the Fortran pattern where `update()` builds matrices once per
         /// iteration, and both `get_energy()` and `get_potential()` use the cached matrices.
         pub fn update(&mut self, structure: &Structure, cn: Option<&[f64]>) -> Result<bool> {
+            let nat = structure.natoms;
+            if self.mrad.len() != nat {
+                return Err(Error::InvalidInput(format!(
+                    "GFN2 multipole was built for {} atoms but update received {nat}",
+                    self.mrad.len()
+                )));
+            }
+            if let Some(cn) = cn {
+                if cn.len() != nat {
+                    return Err(Error::InvalidInput(format!(
+                        "GFN2 multipole needs {nat} coordination numbers, got {}",
+                        cn.len()
+                    )));
+                }
+            }
             let new_hash = Self::compute_cn_hash(cn);
 
             // Check if CN changed
@@ -1501,17 +1633,17 @@ mod tblite_impl {
                 return Ok(false); // No change, matrices are still valid
             }
 
-            let nat = structure.natoms.min(self.mrad.len());
-
             // Recompute mrad and dmrdcn based on new CN values
             for iat in 0..nat {
                 let z = structure.elements[iat].atomic_number() as usize;
-                let iz = z.min(GFN2_MP_RAD.len().saturating_sub(1));
+                if z >= GFN2_MP_RAD.len() {
+                    return Err(Error::InvalidInput(format!(
+                        "GFN2 multipole has no parameters for atomic number {z}"
+                    )));
+                }
+                let iz = z;
 
-                let cn_i = cn
-                    .and_then(|vals| vals.get(iat))
-                    .copied()
-                    .unwrap_or(GFN2_MP_VCN[iz]);
+                let cn_i = cn.map(|vals| vals[iat]).unwrap_or(GFN2_MP_VCN[iz]);
                 let arg = cn_i - GFN2_MP_VCN[iz] - GFN2_MP_SHIFT;
                 let t1 = (-GFN2_MP_KEXP * arg).exp();
                 let t2 = (GFN2_MP_RMAX - GFN2_MP_RAD[iz]) / (1.0 + t1);
@@ -1569,15 +1701,18 @@ mod tblite_impl {
         ///
         /// `dpat`: `[3, nat]`, `qpat`: `[6, nat]` in Fortran quadrupole order.
         pub fn energy_axc(&self, dpat: &Array2<f64>, qpat: &Array2<f64>) -> f64 {
-            let nat = self
-                .dkernel
-                .len()
-                .min(self.qkernel.len())
-                .min(dpat.ncols())
-                .min(qpat.ncols());
-            if dpat.nrows() < 3 || qpat.nrows() < 6 {
-                return 0.0;
-            }
+            let nat = self.channel_natoms();
+            self.assert_local_kernel_shapes(nat);
+            assert_eq!(
+                dpat.dim(),
+                (3, nat),
+                "GFN2 multipole dipoles have the wrong shape"
+            );
+            assert_eq!(
+                qpat.dim(),
+                (6, nat),
+                "GFN2 multipole quadrupoles have the wrong shape"
+            );
 
             let mut energy = 0.0;
             for iat in 0..nat {
@@ -1600,12 +1735,8 @@ mod tblite_impl {
         ///
         /// `charges`: `[nat]`, `dpat`: `[3, nat]`, `qpat`: `[6, nat]` in Fortran order.
         pub fn energy_aes(&self, charges: &[f64], dpat: &Array2<f64>, qpat: &Array2<f64>) -> f64 {
-            let nat = charges
-                .len()
-                .min(dpat.ncols())
-                .min(qpat.ncols())
-                .min(self.channel_natoms());
-            if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+            let nat = self.assert_input_shapes(charges, dpat, qpat);
+            if nat == 0 {
                 return 0.0;
             }
             if let Some(pair0d) = self.pair0d.as_ref() {
@@ -1692,12 +1823,8 @@ mod tblite_impl {
             dpat: &Array2<f64>,
             qpat: &Array2<f64>,
         ) -> f64 {
-            let nat = charges
-                .len()
-                .min(dpat.ncols())
-                .min(qpat.ncols())
-                .min(self.channel_natoms());
-            if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+            let nat = self.assert_input_shapes(charges, dpat, qpat);
+            if nat == 0 {
                 return 0.0;
             }
 
@@ -1751,15 +1878,14 @@ mod tblite_impl {
             qpat: &Array2<f64>,
             energies: &mut [f64],
         ) {
-            let nat = charges
-                .len()
-                .min(dpat.ncols())
-                .min(qpat.ncols())
-                .min(self.channel_natoms())
-                .min(self.dkernel.len())
-                .min(self.qkernel.len())
-                .min(energies.len());
-            if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+            let nat = self.assert_input_shapes(charges, dpat, qpat);
+            self.assert_local_kernel_shapes(nat);
+            assert_eq!(
+                energies.len(),
+                nat,
+                "GFN2 multipole atomwise energy output has the wrong length"
+            );
+            if nat == 0 {
                 return;
             }
 
@@ -1859,22 +1985,23 @@ mod tblite_impl {
             vdp: &mut Array2<f64>,
             vqp: &mut Array2<f64>,
         ) {
-            let nat = charges
-                .len()
-                .min(vat.len())
-                .min(dpat.ncols())
-                .min(qpat.ncols())
-                .min(vdp.ncols())
-                .min(vqp.ncols())
-                .min(self.channel_natoms());
-            if nat == 0
-                || dpat.nrows() < 3
-                || qpat.nrows() < 6
-                || vdp.nrows() < 3
-                || vqp.nrows() < 6
-            {
-                return;
-            }
+            let nat = self.assert_input_shapes(charges, dpat, qpat);
+            self.assert_local_kernel_shapes(nat);
+            assert_eq!(
+                vat.len(),
+                nat,
+                "GFN2 multipole atomic potential has the wrong length"
+            );
+            assert_eq!(
+                vdp.dim(),
+                (3, nat),
+                "GFN2 multipole dipole potential has the wrong shape"
+            );
+            assert_eq!(
+                vqp.dim(),
+                (6, nat),
+                "GFN2 multipole quadrupole potential has the wrong shape"
+            );
 
             // Use the unified kernel with all alphas = 1.0 for full potential accumulation.
             // All five contractions are computed:
@@ -1923,9 +2050,7 @@ mod tblite_impl {
             let nat = self.compute_contractions_kernel_into_scf_scratch(
                 charges, dpat, qpat, potential, ispin, 1.0, 1.0, 1.0, 1.0, 1.0,
             );
-            if nat == 0 {
-                return;
-            }
+            self.assert_local_kernel_shapes(nat);
 
             let mut vdp_spin = potential.vdp.slice_mut(s![.., ..nat, ispin]);
             let mut vqp_spin = potential.vqp.slice_mut(s![.., ..nat, ispin]);
@@ -1955,9 +2080,7 @@ mod tblite_impl {
             let nat = self.compute_contractions_kernel_into_potential(
                 charges, dpat, qpat, potential, ispin, 1.0, 1.0, 1.0, 1.0, 1.0,
             );
-            if nat == 0 {
-                return;
-            }
+            self.assert_local_kernel_shapes(nat);
 
             let mut vdp_spin = potential.vdp.slice_mut(s![.., ..nat, ispin]);
             let mut vqp_spin = potential.vqp.slice_mut(s![.., ..nat, ispin]);
@@ -1979,15 +2102,12 @@ mod tblite_impl {
             qpat: &Array2<f64>,
             vat: &mut [f64],
         ) {
-            let nat = charges
-                .len()
-                .min(vat.len())
-                .min(dpat.ncols())
-                .min(qpat.ncols())
-                .min(self.channel_natoms());
-            if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
-                return;
-            }
+            let nat = self.assert_input_shapes(charges, dpat, qpat);
+            assert_eq!(
+                vat.len(),
+                nat,
+                "GFN2 multipole atomic potential has the wrong length"
+            );
 
             let mut add_vat = |iat: usize, delta: f64| {
                 vat[iat] += delta;
@@ -2054,14 +2174,37 @@ mod tblite_impl {
             gradient: &mut Array2<f64>,
             sigma: &mut Array2<f64>,
         ) -> Result<()> {
-            let nat = structure
-                .natoms
-                .min(charges.len())
-                .min(dpat.ncols())
-                .min(qpat.ncols())
-                .min(self.mrad.len())
-                .min(self.dmrdcn.len());
-            if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+            let nat = structure.natoms;
+            if charges.len() != nat
+                || dpat.dim() != (3, nat)
+                || qpat.dim() != (6, nat)
+                || self.mrad.len() != nat
+                || self.dmrdcn.len() != nat
+            {
+                return Err(Error::InvalidInput(
+                    "GFN2 multipole gradient inputs do not match the structure".to_string(),
+                ));
+            }
+            if gradient.dim() != (nat, 3) || sigma.dim() != (3, 3) {
+                return Err(Error::InvalidInput(
+                    "GFN2 multipole gradient outputs have the wrong shape".to_string(),
+                ));
+            }
+            if let Some(dcndr) = dcndr {
+                if dcndr.dim() != (3, nat, nat) {
+                    return Err(Error::InvalidInput(
+                        "GFN2 multipole coordination gradient has the wrong shape".to_string(),
+                    ));
+                }
+            }
+            if let Some(dcnd_l) = dcnd_l {
+                if dcnd_l.dim() != (3, 3, nat) {
+                    return Err(Error::InvalidInput(
+                        "GFN2 multipole coordination strain has the wrong shape".to_string(),
+                    ));
+                }
+            }
+            if nat == 0 {
                 return Ok(());
             }
 
@@ -2080,8 +2223,7 @@ mod tblite_impl {
                 d_edr[iat] *= self.dmrdcn[iat];
             }
             if let Some(dcndr) = dcndr {
-                let nat_dc = nat.min(dcndr.shape()[1]).min(dcndr.shape()[2]);
-                for iat in 0..nat_dc {
+                for iat in 0..nat {
                     for jat in 0..nat {
                         let d = d_edr[jat];
                         if d.abs() < 1.0e-18 {
@@ -2094,8 +2236,7 @@ mod tblite_impl {
                 }
             }
             if let Some(dcnd_l) = dcnd_l {
-                let nat_dc = nat.min(dcnd_l.shape()[2]);
-                for iat in 0..nat_dc {
+                for iat in 0..nat {
                     let d = d_edr[iat];
                     if d.abs() < 1.0e-18 {
                         continue;
@@ -2614,23 +2755,39 @@ mod tblite_impl {
             alpha_sq: f64,
             alpha_sq_trans: f64,
         ) -> usize {
-            let nat = charges
-                .len()
-                .min(dpat.ncols())
-                .min(qpat.ncols())
-                .min(potential.vat.nrows())
-                .min(potential.vdp.shape()[1])
-                .min(potential.vqp.shape()[1])
-                .min(self.channel_natoms());
-            if nat == 0
-                || dpat.nrows() < 3
-                || qpat.nrows() < 6
-                || ispin >= potential.vat.ncols()
-                || ispin >= potential.vdp.shape()[2]
-                || ispin >= potential.vqp.shape()[2]
-            {
-                return 0;
-            }
+            let nat = self.assert_input_shapes(charges, dpat, qpat);
+            assert_eq!(
+                potential.vat.nrows(),
+                nat,
+                "SCF multipole atomic potential has the wrong atom count"
+            );
+            assert_eq!(
+                potential.nat, nat,
+                "SCF multipole potential metadata has the wrong atom count"
+            );
+            assert_eq!(
+                potential.vat.ncols(),
+                potential.nspin,
+                "SCF multipole atomic potential has the wrong spin count"
+            );
+            assert_eq!(
+                &potential.vdp.shape()[..2],
+                &[3, nat],
+                "SCF multipole dipole potential has the wrong shape"
+            );
+            assert_eq!(
+                &potential.vqp.shape()[..2],
+                &[6, nat],
+                "SCF multipole quadrupole potential has the wrong shape"
+            );
+            assert_eq!(potential.vdp.shape()[2], potential.nspin);
+            assert_eq!(potential.vqp.shape()[2], potential.nspin);
+            assert!(
+                ispin < potential.vat.ncols()
+                    && ispin < potential.vdp.shape()[2]
+                    && ispin < potential.vqp.shape()[2],
+                "SCF multipole potential is missing the requested spin channel"
+            );
 
             let vat = &mut potential.vat;
             let vdp = &mut potential.vdp;
@@ -2674,23 +2831,39 @@ mod tblite_impl {
             alpha_sq: f64,
             alpha_sq_trans: f64,
         ) -> usize {
-            let nat = charges
-                .len()
-                .min(dpat.ncols())
-                .min(qpat.ncols())
-                .min(potential.vat.nrows())
-                .min(potential.vdp.shape()[1])
-                .min(potential.vqp.shape()[1])
-                .min(self.channel_natoms());
-            if nat == 0
-                || dpat.nrows() < 3
-                || qpat.nrows() < 6
-                || ispin >= potential.vat.ncols()
-                || ispin >= potential.vdp.shape()[2]
-                || ispin >= potential.vqp.shape()[2]
-            {
-                return 0;
-            }
+            let nat = self.assert_input_shapes(charges, dpat, qpat);
+            assert_eq!(
+                potential.vat.nrows(),
+                nat,
+                "multipole atomic potential has the wrong atom count"
+            );
+            assert_eq!(
+                potential.nat, nat,
+                "multipole potential metadata has the wrong atom count"
+            );
+            assert_eq!(
+                potential.vat.ncols(),
+                potential.nspin,
+                "multipole atomic potential has the wrong spin count"
+            );
+            assert_eq!(
+                &potential.vdp.shape()[..2],
+                &[3, nat],
+                "multipole dipole potential has the wrong shape"
+            );
+            assert_eq!(
+                &potential.vqp.shape()[..2],
+                &[6, nat],
+                "multipole quadrupole potential has the wrong shape"
+            );
+            assert_eq!(potential.vdp.shape()[2], potential.nspin);
+            assert_eq!(potential.vqp.shape()[2], potential.nspin);
+            assert!(
+                ispin < potential.vat.ncols()
+                    && ispin < potential.vdp.shape()[2]
+                    && ispin < potential.vqp.shape()[2],
+                "multipole potential is missing the requested spin channel"
+            );
 
             let vat = &mut potential.vat;
             let vdp = &mut potential.vdp;
@@ -2750,26 +2923,32 @@ mod tblite_impl {
             alpha_sq: f64,
             alpha_sq_trans: f64,
         ) -> Option<(f64, f64, f64)> {
-            let nat = charges.len().min(self.channel_natoms());
-            if nat == 0 || dpat.nrows() < 3 || qpat.nrows() < 6 {
+            let nat = self.assert_input_shapes(charges, dpat, qpat);
+            if nat == 0 {
                 return Some((0.0, 0.0, 0.0));
             }
 
             // Validate output buffers if provided
             if let Some(ref v) = vat {
-                if v.len() < nat {
-                    return None;
-                }
+                assert_eq!(
+                    v.len(),
+                    nat,
+                    "GFN2 multipole atomic potential has the wrong length"
+                );
             }
             if let Some(ref v) = vdp {
-                if v.nrows() < 3 || v.ncols() < nat {
-                    return None;
-                }
+                assert_eq!(
+                    v.dim(),
+                    (3, nat),
+                    "GFN2 multipole dipole potential has the wrong shape"
+                );
             }
             if let Some(ref v) = vqp {
-                if v.nrows() < 6 || v.ncols() < nat {
-                    return None;
-                }
+                assert_eq!(
+                    v.dim(),
+                    (6, nat),
+                    "GFN2 multipole quadrupole potential has the wrong shape"
+                );
             }
 
             let write_vat = vat.is_some();
@@ -2865,7 +3044,11 @@ mod tblite_impl {
         amat_dd: &mut Array4<f64>,
         amat_sq: &mut Array3<f64>,
     ) {
-        let nat = structure.natoms.min(rad.len());
+        let nat = structure.natoms;
+        assert_eq!(rad.len(), nat);
+        assert_eq!(amat_sd.shape(), &[3, nat, nat]);
+        assert_eq!(amat_dd.shape(), &[3, nat, 3, nat]);
+        assert_eq!(amat_sq.shape(), &[6, nat, nat]);
 
         for iat in 0..nat {
             for jat in 0..nat {
@@ -2943,7 +3126,9 @@ mod tblite_impl {
             .vectors;
         let volume = lattice.determinant().abs();
         if volume <= EPS {
-            return Ok(());
+            return Err(Error::InvalidInput(
+                "periodic multipole lattice has zero volume".to_string(),
+            ));
         }
         let alpha = geometry.alpha;
         let dtrans = &geometry.dtrans;
@@ -2960,7 +3145,16 @@ mod tblite_impl {
             );
         }
 
-        let nat = structure.natoms.min(rad.len());
+        let nat = structure.natoms;
+        if rad.len() != nat
+            || amat_sd.shape() != [3, nat, nat]
+            || amat_dd.shape() != [3, nat, 3, nat]
+            || amat_sq.shape() != [6, nat, nat]
+        {
+            return Err(Error::InvalidInput(
+                "periodic GFN2 multipole storage does not match the structure".to_string(),
+            ));
+        }
         for iat in 0..nat {
             for jat in 0..nat {
                 let nimg = wsc.nimg[[iat, jat]];

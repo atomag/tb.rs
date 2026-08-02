@@ -9,28 +9,35 @@ thread_local! {
     static IN_PARALLEL_WORKER: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Resolve the worker count for any project-owned algebra kernel.
+///
+/// `TB_THREADS` and the cohort capacity are cached because this function is on
+/// short, repeated kernel paths. An unset variable or `TB_THREADS=1` keeps the
+/// kernel serial.
 pub(crate) fn thread_count(
     work_items: usize,
     total_work: usize,
     min_work_per_thread: usize,
 ) -> usize {
-    let requested = requested_threads();
     if work_items < 2 || total_work < min_work_per_thread || cfg!(target_arch = "wasm32") {
         return 1;
     }
+    let requested = cached_thread_request();
     if requested.is_none() {
         return 1;
     }
-    let available = std::thread::available_parallelism()
-        .map(usize::from)
-        .expect("threading was requested, but available parallelism is unknown");
     thread_count_for_request(
         work_items,
         total_work,
         min_work_per_thread,
         requested,
-        available,
+        cohort::capacity(),
     )
+}
+
+fn cached_thread_request() -> Option<ThreadRequest> {
+    static REQUEST: OnceLock<Option<ThreadRequest>> = OnceLock::new();
+    *REQUEST.get_or_init(requested_threads)
 }
 
 pub(crate) fn thread_count_for_request(
@@ -59,33 +66,6 @@ pub(crate) fn thread_count_for_request(
         min_work_per_thread,
         requested,
         available,
-    )
-}
-
-/// Worker count for a parallel GEMM.
-///
-/// Like every project-owned threaded kernel, GEMM is controlled only by
-/// `TB_THREADS`. An unset variable or `TB_THREADS=1` keeps it serial.
-///
-/// The environment is read once. This is on the hot path of every matrix
-/// multiply in the program (~880k calls for a 288-atom g-xTB gradient), so it
-/// must not perform an environment lookup per call.
-pub(crate) fn gemm_thread_count(
-    work_items: usize,
-    total_work: usize,
-    min_work_per_thread: usize,
-) -> usize {
-    if total_work < min_work_per_thread || work_items < 2 {
-        return 1;
-    }
-    static REQUEST: OnceLock<Option<ThreadRequest>> = OnceLock::new();
-    let requested = *REQUEST.get_or_init(requested_threads);
-    thread_count_for_request(
-        work_items,
-        total_work,
-        min_work_per_thread,
-        requested,
-        cohort::capacity(),
     )
 }
 

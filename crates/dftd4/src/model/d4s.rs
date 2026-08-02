@@ -150,29 +150,25 @@ impl D4SModel {
 
     /// Get maximum reference count across all elements.
     pub fn get_max_ref(&self) -> usize {
-        *self.ref_count.iter().max().unwrap_or(&1)
+        if self.ref_count.is_empty() {
+            0
+        } else {
+            self.ref_count
+                .iter()
+                .copied()
+                .max()
+                .expect("nonempty D4S species table must have a maximum")
+        }
     }
 
     /// Get number of references for a specific element index.
     pub fn get_ref_count(&self, element_idx: usize) -> usize {
-        if element_idx < self.ref_count.len() {
-            self.ref_count[element_idx]
-        } else {
-            0
-        }
+        self.ref_count[element_idx]
     }
 
     /// Get reference C6 coefficient.
     pub fn get_c6_ref(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
-        if isp < self.c6.len()
-            && jsp < self.c6[isp].len()
-            && iref < self.c6[isp][jsp].len()
-            && jref < self.c6[isp][jsp][iref].len()
-        {
-            self.c6[isp][jsp][iref][jref]
-        } else {
-            0.0
-        }
+        self.c6[isp][jsp][iref][jref]
     }
 
     /// Calculate atomic polarizabilities from pairwise D4S reference weights.
@@ -199,7 +195,7 @@ impl D4SModel {
         for iat in 0..nat {
             let izp = element_indices[iat];
             let nref_i = self.ref_count[izp];
-            for iref in 0..nref_i.min(mref) {
+            for iref in 0..nref_i {
                 alpha[iat] += gwvec[[iref, iat, iat]] * self.aiw[0][iref][izp];
             }
         }
@@ -251,19 +247,41 @@ impl DispersionModel for D4SModel {
     ) {
         let nat = structure.natoms;
         let mref = gwvec.shape()[0];
+        assert_eq!(cn.len(), nat, "D4S weights need one CN per atom");
+        assert_eq!(q.len(), nat, "D4S weights need one charge per atom");
+        assert_eq!(
+            gwvec.dim(),
+            (mref, nat, nat),
+            "D4S weight output has the wrong shape"
+        );
+        assert!(
+            mref >= self.get_max_ref(),
+            "D4S weight output has too few reference rows"
+        );
+        assert_eq!(
+            gwdcn.is_some(),
+            gwdq.is_some(),
+            "D4S weight derivatives must be requested together"
+        );
         let element_indices = self.element_indices(structure);
-        let nid = self.unique_vec.len();
 
         if let (Some(gwdcn), Some(gwdq)) = (gwdcn, gwdq) {
+            assert_eq!(
+                gwdcn.dim(),
+                gwvec.dim(),
+                "D4S CN-weight derivative output has the wrong shape"
+            );
+            assert_eq!(
+                gwdq.dim(),
+                gwvec.dim(),
+                "D4S charge-weight derivative output has the wrong shape"
+            );
             gwvec.fill(0.0);
             gwdcn.fill(0.0);
             gwdq.fill(0.0);
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
                 let zi = self.zeff[izp];
                 let gi = self.eta[izp] * self.gc;
 
@@ -285,7 +303,7 @@ impl DispersionModel for D4SModel {
                     }
                     norm = 1.0 / norm;
 
-                    for iref in 0..nref_i.min(mref) {
+                    for iref in 0..nref_i {
                         let ngw_i = self.ngw[izp][iref];
                         let mut expw = 0.0;
                         let mut expd = 0.0;
@@ -332,9 +350,6 @@ impl DispersionModel for D4SModel {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
                 let zi = self.zeff[izp];
                 let gi = self.eta[izp] * self.gc;
 
@@ -353,7 +368,7 @@ impl DispersionModel for D4SModel {
                     }
                     norm = 1.0 / norm;
 
-                    for iref in 0..nref_i.min(mref) {
+                    for iref in 0..nref_i {
                         let ngw_i = self.ngw[izp][iref];
                         let mut expw = 0.0;
 
@@ -397,7 +412,27 @@ impl DispersionModel for D4SModel {
     ) {
         let nat = structure.natoms;
         let element_indices = self.element_indices(structure);
-        let nid = self.unique_vec.len();
+        assert_eq!(
+            gwvec.dim().1,
+            nat,
+            "D4S C6 weights have the wrong center-atom count"
+        );
+        assert_eq!(
+            gwvec.dim().2,
+            nat,
+            "D4S C6 weights have the wrong partner-atom count"
+        );
+        assert_eq!(c6.dim(), (nat, nat), "D4S C6 output has the wrong shape");
+        let derivatives = [
+            gwdcn.is_some(),
+            gwdq.is_some(),
+            dc6dcn.is_some(),
+            dc6dq.is_some(),
+        ];
+        assert!(
+            derivatives.iter().all(|&present| present == derivatives[0]),
+            "D4S C6 derivatives must be supplied as a complete set"
+        );
 
         if let (Some(gwdcn), Some(gwdq), Some(dc6dcn), Some(dc6dq)) = (gwdcn, gwdq, dc6dcn, dc6dq) {
             c6.fill(0.0);
@@ -406,16 +441,10 @@ impl DispersionModel for D4SModel {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
                 let nref_i = self.ref_count[izp];
 
                 for jat in 0..=iat {
                     let jzp = element_indices[jat];
-                    if jzp >= nid {
-                        continue;
-                    }
                     let nref_j = self.ref_count[jzp];
                     let mut dc6_val = 0.0;
                     let mut dc6dcni_val = 0.0;
@@ -450,16 +479,10 @@ impl DispersionModel for D4SModel {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
                 let nref_i = self.ref_count[izp];
 
                 for jat in 0..=iat {
                     let jzp = element_indices[jat];
-                    if jzp >= nid {
-                        continue;
-                    }
                     let nref_j = self.ref_count[jzp];
                     let mut dc6_val = 0.0;
 

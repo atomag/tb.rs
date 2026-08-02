@@ -105,8 +105,8 @@ pub(crate) fn dlaed8(
     }
 
     // Calculate the allowable deflation tolerance.
-    let imax = idamax(n, z, 1).unwrap_or(0);
-    let jmax = idamax(n, d, 1).unwrap_or(0);
+    let imax = idamax(n, z, 1).expect("DLAED8 validated N > 0");
+    let jmax = idamax(n, d, 1).expect("DLAED8 validated N > 0");
     let eps = dlamch_eps();
     let tol = EIGHT * eps * d[jmax].abs();
 

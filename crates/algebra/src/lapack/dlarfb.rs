@@ -2,10 +2,12 @@
 //!
 //! Translated from LAPACK's `dlarfb.f`.
 
+use crate::parallel::{parallel_for, thread_count};
 use crate::{Error, Real, Result};
 #[cfg(test)]
 use ndarray::Array2;
-use ndarray::{s, ArrayView2, ArrayViewMut2};
+use ndarray::{s, ArrayView2, ArrayViewMut2, Axis};
+use std::cell::UnsafeCell;
 
 use super::dgemm::dgemm_view;
 use super::dtrmm::dtrmm_view;
@@ -13,6 +15,11 @@ use super::support::{lsame, xerbla};
 
 const ONE: Real = 1.0;
 const NEG_ONE: Real = -1.0;
+
+// One DLARFB output slice performs two GEMM-scale contractions. Matching the
+// existing 300k-work GEMM policy therefore requires about 600k work units per
+// additional outer worker.
+const DLARFB_MIN_WORK_PER_THREAD: usize = 600_000;
 
 #[allow(clippy::many_single_char_names)]
 #[cfg(test)]
@@ -58,6 +65,153 @@ pub(crate) fn dlarfb_view(
     c: ArrayViewMut2<'_, Real>,
     work: ArrayViewMut2<'_, Real>,
 ) -> Result<()> {
+    let (left, forward) = validate_dlarfb(side, trans, direct, storev, m, n, k, &v, &t, &c, &work)?;
+
+    if m == 0 || n == 0 {
+        return Ok(());
+    }
+
+    apply_dlarfb(left, forward, trans, m, n, k, v, t, c, work)
+}
+
+#[allow(clippy::many_single_char_names)]
+pub(crate) fn dlarfb_parallel_view(
+    side: char,
+    trans: char,
+    direct: char,
+    storev: char,
+    m: usize,
+    n: usize,
+    k: usize,
+    v: ArrayView2<'_, Real>,
+    t: ArrayView2<'_, Real>,
+    c: ArrayViewMut2<'_, Real>,
+    work: ArrayViewMut2<'_, Real>,
+) -> Result<()> {
+    let work_items = if lsame(side, 'L') { n } else { m };
+    let total_work = m.saturating_mul(n).saturating_mul(k).saturating_mul(2);
+    let workers = thread_count(work_items, total_work, DLARFB_MIN_WORK_PER_THREAD);
+    dlarfb_parallel_view_with_threads(side, trans, direct, storev, m, n, k, v, t, c, work, workers)
+}
+
+#[allow(clippy::many_single_char_names)]
+fn dlarfb_parallel_view_with_threads(
+    side: char,
+    trans: char,
+    direct: char,
+    storev: char,
+    m: usize,
+    n: usize,
+    k: usize,
+    v: ArrayView2<'_, Real>,
+    t: ArrayView2<'_, Real>,
+    c: ArrayViewMut2<'_, Real>,
+    work: ArrayViewMut2<'_, Real>,
+    workers: usize,
+) -> Result<()> {
+    assert!(workers > 0, "DLARFB worker count must be positive");
+    let (left, forward) = validate_dlarfb(side, trans, direct, storev, m, n, k, &v, &t, &c, &work)?;
+    if m == 0 || n == 0 {
+        return Ok(());
+    }
+    if workers == 1 {
+        return apply_dlarfb(left, forward, trans, m, n, k, v, t, c, work);
+    }
+
+    let axis_len = if left { n } else { m };
+    let workers = workers.min(axis_len);
+    if workers == 1 {
+        return apply_dlarfb(left, forward, trans, m, n, k, v, t, c, work);
+    }
+    let chunk_len = axis_len.div_ceil(workers);
+    let mut tiles = Vec::with_capacity(workers);
+    let mut rest_c = c;
+    let mut rest_work = work;
+    let mut remaining = axis_len;
+    while remaining > 0 {
+        let len = chunk_len.min(remaining);
+        let (tile_c, next_c);
+        let (tile_work, next_work);
+        if left {
+            (tile_c, next_c) = rest_c.split_at(Axis(1), len);
+            (tile_work, next_work) = rest_work.split_at(Axis(0), len);
+            tiles.push(UnsafeCell::new(DlarfbTile {
+                m,
+                n: len,
+                c: tile_c,
+                work: tile_work,
+            }));
+        } else {
+            (tile_c, next_c) = rest_c.split_at(Axis(0), len);
+            (tile_work, next_work) = rest_work.split_at(Axis(0), len);
+            tiles.push(UnsafeCell::new(DlarfbTile {
+                m: len,
+                n,
+                c: tile_c,
+                work: tile_work,
+            }));
+        }
+        rest_c = next_c;
+        rest_work = next_work;
+        remaining -= len;
+    }
+
+    let tiles = DlarfbTiles(tiles);
+    parallel_for(tiles.0.len(), |worker| {
+        // SAFETY: the cohort invokes every worker index once. C and WORK were
+        // split into disjoint views, while V and T are immutable.
+        let tile = unsafe { &mut *tiles.claim(worker) };
+        dlarfb_view(
+            side,
+            trans,
+            direct,
+            storev,
+            tile.m,
+            tile.n,
+            k,
+            v.view(),
+            t.view(),
+            tile.c.view_mut(),
+            tile.work.view_mut(),
+        )
+        .expect("validated parallel DLARFB partition");
+    });
+    Ok(())
+}
+
+struct DlarfbTile<'a> {
+    m: usize,
+    n: usize,
+    c: ArrayViewMut2<'a, Real>,
+    work: ArrayViewMut2<'a, Real>,
+}
+
+struct DlarfbTiles<'a>(Vec<UnsafeCell<DlarfbTile<'a>>>);
+
+// SAFETY: every mutable view in the collection is disjoint and the cohort
+// claims each worker index exactly once.
+unsafe impl Sync for DlarfbTiles<'_> {}
+
+impl<'a> DlarfbTiles<'a> {
+    fn claim(&self, worker: usize) -> *mut DlarfbTile<'a> {
+        self.0[worker].get()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_dlarfb(
+    side: char,
+    trans: char,
+    direct: char,
+    storev: char,
+    m: usize,
+    n: usize,
+    k: usize,
+    v: &ArrayView2<'_, Real>,
+    t: &ArrayView2<'_, Real>,
+    c: &ArrayViewMut2<'_, Real>,
+    work: &ArrayViewMut2<'_, Real>,
+) -> Result<(bool, bool)> {
     let left = lsame(side, 'L');
     if !left && !lsame(side, 'R') {
         return Err(xerbla("DLARFB", 1));
@@ -96,11 +250,22 @@ pub(crate) fn dlarfb_view(
             "DLARFB: WORK dimensions are too small".to_string(),
         ));
     }
+    Ok((left, forward))
+}
 
-    if m == 0 || n == 0 {
-        return Ok(());
-    }
-
+#[allow(clippy::many_single_char_names)]
+fn apply_dlarfb(
+    left: bool,
+    forward: bool,
+    trans: char,
+    m: usize,
+    n: usize,
+    k: usize,
+    v: ArrayView2<'_, Real>,
+    t: ArrayView2<'_, Real>,
+    c: ArrayViewMut2<'_, Real>,
+    work: ArrayViewMut2<'_, Real>,
+) -> Result<()> {
     let transt = if lsame(trans, 'N') { 'T' } else { 'N' };
     if forward {
         if left {
@@ -597,6 +762,85 @@ mod tests {
                 (lhs - rhs).abs() < 1e-11,
                 "lhs={lhs}, rhs={rhs}, diff={}",
                 (lhs - rhs).abs()
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_dlarfb_is_bitwise_exact_for_independent_output_slices() {
+        let cases = [
+            ('L', 'N', 'F', 67, 53, 8, 3),
+            ('L', 'T', 'B', 73, 61, 8, 4),
+            ('R', 'T', 'F', 59, 71, 8, 3),
+            ('R', 'N', 'B', 65, 69, 8, 4),
+        ];
+
+        for (side, trans, direct, m, n, k, workers) in cases {
+            let nq = if side == 'L' { m } else { n };
+            let v = Array2::from_shape_fn((nq, k), |(row, col)| {
+                (((row * 17 + col * 13) % 31) as Real - 15.0) / 97.0
+            });
+            let t = Array2::from_shape_fn((k, k), |(row, col)| {
+                let used = if direct == 'F' {
+                    row <= col
+                } else {
+                    row >= col
+                };
+                if used {
+                    (((row * 11 + col * 7 + 3) % 19) as Real - 9.0) / 41.0
+                } else {
+                    0.0
+                }
+            });
+            let input = Array2::from_shape_fn((m, n), |(row, col)| {
+                (((row * 23 + col * 29 + 5) % 47) as Real - 23.0) / 53.0
+            });
+            let work_rows = if side == 'L' { n } else { m };
+
+            let mut expected = input.clone();
+            let mut expected_work = Array2::zeros((work_rows, k));
+            dlarfb_view(
+                side,
+                trans,
+                direct,
+                'C',
+                m,
+                n,
+                k,
+                v.view(),
+                t.view(),
+                expected.view_mut(),
+                expected_work.view_mut(),
+            )
+            .unwrap();
+
+            let mut actual = input;
+            let mut actual_work = Array2::zeros((work_rows, k));
+            dlarfb_parallel_view_with_threads(
+                side,
+                trans,
+                direct,
+                'C',
+                m,
+                n,
+                k,
+                v.view(),
+                t.view(),
+                actual.view_mut(),
+                actual_work.view_mut(),
+                workers,
+            )
+            .unwrap();
+
+            assert_eq!(
+                actual.mapv(Real::to_bits),
+                expected.mapv(Real::to_bits),
+                "C differs for side={side}, trans={trans}, direct={direct}"
+            );
+            assert_eq!(
+                actual_work.mapv(Real::to_bits),
+                expected_work.mapv(Real::to_bits),
+                "WORK differs for side={side}, trans={trans}, direct={direct}"
             );
         }
     }

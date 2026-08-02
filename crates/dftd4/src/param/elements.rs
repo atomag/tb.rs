@@ -80,29 +80,35 @@ pub const R4_R2: &[Real] = &[
 
 /// Get chemical hardness for element (eV)
 pub fn get_hardness(atomic_number: usize) -> f64 {
-    CHEMICAL_HARDNESS
-        .get(atomic_number - 1)
-        .copied()
-        .unwrap_or(0.0)
+    element_parameter(CHEMICAL_HARDNESS, atomic_number, "chemical hardness")
 }
 
 /// Get effective nuclear charge for element (a.u.)
 pub fn get_effective_charge(atomic_number: usize) -> f64 {
-    EFFECTIVE_NUCLEAR_CHARGE
-        .get(atomic_number - 1)
-        .copied()
-        .unwrap_or(0.0)
+    element_parameter(
+        EFFECTIVE_NUCLEAR_CHARGE,
+        atomic_number,
+        "effective nuclear charge",
+    )
 }
 
 /// Get r4/r2 expectation value for element (a.u.)
 pub fn get_r4r2_val(atomic_number: usize) -> f64 {
-    let raw = R4_R2.get(atomic_number - 1).copied().unwrap_or(0.0);
-    if raw == 0.0 || atomic_number == 0 {
-        0.0
-    } else {
-        // Fortran parity: dftd4_data_r4r2 returns sqrt(0.5 * r4_over_r2 * sqrt(Z)).
-        (0.5 * raw * (atomic_number as f64).sqrt()).sqrt()
-    }
+    let raw = element_parameter(R4_R2, atomic_number, "r4/r2 expectation value");
+    // Fortran parity: dftd4_data_r4r2 returns sqrt(0.5 * r4_over_r2 * sqrt(Z)).
+    (0.5 * raw * (atomic_number as f64).sqrt()).sqrt()
+}
+
+fn element_parameter(table: &[Real], atomic_number: usize, name: &str) -> Real {
+    let index = atomic_number
+        .checked_sub(1)
+        .unwrap_or_else(|| panic!("D4 {name} requires a positive atomic number"));
+    *table.get(index).unwrap_or_else(|| {
+        panic!(
+            "D4 {name} has no parameter for atomic number {atomic_number} (maximum {})",
+            table.len()
+        )
+    })
 }
 
 #[cfg(test)]

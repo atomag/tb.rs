@@ -316,23 +316,21 @@ impl PaperScreenedCoulombCache {
             let iat = basis.sh2at[ish];
             let local_i = ish - basis.ish_at[iat];
             let ui = model.shell_hardness[[local_i, iat]];
-            let dui_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+            let dui_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
                 structure.elements[iat].atomic_number() as usize,
                 local_i,
                 coordination_numbers[iat],
-            )
-            .unwrap_or(0.0);
+            )?;
 
             for jsh in 0..=ish {
                 let jat = basis.sh2at[jsh];
                 let local_j = jsh - basis.ish_at[jat];
                 let uj = model.shell_hardness[[local_j, jat]];
-                let duj_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                let duj_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
                     structure.elements[jat].atomic_number() as usize,
                     local_j,
                     coordination_numbers[jat],
-                )
-                .unwrap_or(0.0);
+                )?;
                 let pair_weight = if ish == jsh {
                     0.5 * qsh[ish] * qsh[ish]
                 } else {
@@ -545,7 +543,7 @@ impl GxtbShellTbRuntime {
             tb1_atom.view_mut(),
             potential.vsh.column_mut(0),
         )?;
-        for iat in 0..tb1_atom.len().min(potential.vat.nrows()) {
+        for iat in 0..tb1_atom.len() {
             potential.vat[[iat, 0]] += tb1_atom[iat];
         }
 
@@ -567,10 +565,10 @@ impl GxtbShellTbRuntime {
             tb3_atom.view_mut(),
             tb3_shell.view_mut(),
         )?;
-        for iat in 0..tb3_atom.len().min(potential.vat.nrows()) {
+        for iat in 0..tb3_atom.len() {
             potential.vat[[iat, 0]] += tb3_atom[iat];
         }
-        for ish in 0..tb3_shell.len().min(potential.vsh.nrows()) {
+        for ish in 0..tb3_shell.len() {
             potential.vsh[[ish, 0]] += tb3_shell[ish];
         }
         self.fourth_order
@@ -595,10 +593,18 @@ impl GxtbShellTbRuntime {
                              shell_delta: &Array1<Real>,
                              potential: &mut ScfPotentialScratch| {
             trace_shell_tb_potential_component(label, atom_delta, shell_delta);
-            for iat in 0..atom_delta.len().min(potential.vat.nrows()) {
+            assert!(
+                atom_delta.len() <= potential.vat.nrows(),
+                "g-xTB shell-TB atom component exceeds potential storage"
+            );
+            assert!(
+                shell_delta.len() <= potential.vsh.nrows(),
+                "g-xTB shell-TB shell component exceeds potential storage"
+            );
+            for iat in 0..atom_delta.len() {
                 potential.vat[[iat, 0]] += atom_delta[iat];
             }
-            for ish in 0..shell_delta.len().min(potential.vsh.nrows()) {
+            for ish in 0..shell_delta.len() {
                 potential.vsh[[ish, 0]] += shell_delta[ish];
             }
         };
@@ -863,12 +869,11 @@ impl GxtbShellTbRuntime {
             let iat = basis.sh2at[ish];
             let local_i = ish - basis.ish_at[iat];
             let ui = self.first_order_offsite_model.shell_hardness[[local_i, iat]];
-            let dui_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+            let dui_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
                 structure.elements[iat].atomic_number() as usize,
                 local_i,
                 coordination_numbers[iat],
-            )
-            .unwrap_or(0.0);
+            )?;
 
             for jsh in 0..ish {
                 let jat = basis.sh2at[jsh];
@@ -877,12 +882,11 @@ impl GxtbShellTbRuntime {
                 }
                 let local_j = jsh - basis.ish_at[jat];
                 let uj = self.first_order_offsite_model.shell_hardness[[local_j, jat]];
-                let duj_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                let duj_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
                     structure.elements[jat].atomic_number() as usize,
                     local_j,
                     coordination_numbers[jat],
-                )
-                .unwrap_or(0.0);
+                )?;
                 let pair_weight = fixed_shell_charges[ish] * reference[jsh]
                     + fixed_shell_charges[jsh] * reference[ish];
                 if pair_weight == 0.0 {
@@ -905,24 +909,22 @@ impl GxtbShellTbRuntime {
                 let iat = basis.sh2at[ish];
                 let local_i = ish - basis.ish_at[iat];
                 let ui = self.second_order.shell_hardness[[local_i, iat]];
-                let dui_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                let dui_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
                     structure.elements[iat].atomic_number() as usize,
                     local_i,
                     coordination_numbers[iat],
-                )
-                .unwrap_or(0.0);
+                )?;
                 let gamma_i = self.third_order.shell_hubbard_derivatives[ish];
 
                 for jsh in 0..basis.nsh {
                     let jat = basis.sh2at[jsh];
                     let local_j = jsh - basis.ish_at[jat];
                     let uj = self.second_order.shell_hardness[[local_j, jat]];
-                    let duj_dcn = gxtb_tb2_shell_hardness_cn_derivative(
+                    let duj_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
                         structure.elements[jat].atomic_number() as usize,
                         local_j,
                         coordination_numbers[jat],
-                    )
-                    .unwrap_or(0.0);
+                    )?;
                     let qi = shell_charges[ish];
                     let qj = shell_charges[jsh];
                     // Released finite cubic: E = 1/3 Σ_ij Γ_i τ_ij q_i² q_j.
@@ -1604,23 +1606,34 @@ impl GxtbSecondOrderShellTb {
                     "g-xTB TB2 effective Coulomb model has no Hubbard tensor".to_string(),
                 )
             })?;
+        if self.atom_types.len() != basis.nsh_at.len() || basis.ish_at.len() != basis.nsh_at.len() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB TB2 same-atom kernel needs {} atom types and shell offsets, got {} and {}",
+                basis.nsh_at.len(),
+                self.atom_types.len(),
+                basis.ish_at.len()
+            )));
+        }
         let mut kernel = Array2::zeros((basis.nsh, basis.nsh));
         for iat in 0..basis.nsh_at.len() {
             let start = basis.ish_at[iat];
             let nsh = basis.nsh_at[iat];
-            let atom_type = self
-                .atom_types
-                .get(iat)
-                .copied()
-                .unwrap_or(iat)
-                .min(hubbard.shape()[2].saturating_sub(1));
+            let atom_type = self.atom_types[iat];
+            if start + nsh > basis.nsh
+                || nsh > hubbard.shape()[0]
+                || nsh > hubbard.shape()[1]
+                || atom_type >= hubbard.shape()[2]
+                || atom_type >= hubbard.shape()[3]
+            {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB TB2 same-atom kernel dimensions do not cover atom {iat}"
+                )));
+            }
             for local_ish in 0..nsh {
                 let ish = start + local_ish;
-                let h_ish = local_ish.min(hubbard.shape()[1].saturating_sub(1));
                 for local_jsh in 0..nsh {
                     let jsh = start + local_jsh;
-                    let h_jsh = local_jsh.min(hubbard.shape()[0].saturating_sub(1));
-                    kernel[[jsh, ish]] = hubbard[[h_jsh, h_ish, atom_type, atom_type]].max(1.0e-12);
+                    kernel[[jsh, ish]] = hubbard[[local_jsh, local_ish, atom_type, atom_type]];
                 }
             }
         }
@@ -2313,6 +2326,20 @@ pub fn gxtb_tb2_shell_hardness_cn_derivative(
     Some(
         base * gxtb_xtb_param_data::TB2_HUBBARD_CN[z0] * 0.5
             / (coordination_number + GXTB_TB2_CN_SQRT_EPS).sqrt(),
+    )
+}
+
+fn required_gxtb_tb2_shell_hardness_cn_derivative(
+    atomic_number: usize,
+    shell: usize,
+    coordination_number: Real,
+) -> Result<Real> {
+    gxtb_tb2_shell_hardness_cn_derivative(atomic_number, shell, coordination_number).ok_or_else(
+        || {
+            Error::InvalidInput(format!(
+                "g-xTB TB2 has no CN derivative for atomic number {atomic_number}, shell {shell}, CN {coordination_number}"
+            ))
+        },
     )
 }
 

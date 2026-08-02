@@ -333,7 +333,6 @@ impl Wavefunction {
             }
             return match (self.focc.first(), self.focc.get(1)) {
                 (Some(alpha), Some(beta)) if alpha.len() == beta.len() => Some(alpha + beta),
-                (Some(alpha), _) => Some(alpha.clone()),
                 _ => None,
             };
         }
@@ -704,19 +703,41 @@ impl Wavefunction {
             orbital_scratch,
             ..
         } = self;
-        let nchannels = (*nspin).min(coeff.len()).min(density.len());
-        for ispin in 0..nchannels {
+        assert!(
+            matches!(*nspin, 1 | 2),
+            "density construction requires one or two spin channels, got {nspin}"
+        );
+        assert_eq!(
+            coeff.len(),
+            *nspin,
+            "density construction coefficient-channel count mismatch"
+        );
+        assert_eq!(
+            density.len(),
+            *nspin,
+            "density construction output-channel count mismatch"
+        );
+        assert_eq!(
+            focc.len(),
+            (*nspin).max(2),
+            "density construction occupation-channel count mismatch"
+        );
+        for ispin in 0..*nspin {
             let coeff_channel = &coeff[ispin];
             if *nspin == 1 {
-                let Some(alpha) = focc.first() else {
-                    density[ispin].fill(0.0);
-                    continue;
-                };
-                let Some(beta) = focc.get(1) else {
-                    density[ispin].fill(0.0);
-                    continue;
-                };
-                let ncols = coeff_channel.ncols().min(alpha.len()).min(beta.len());
+                let alpha = &focc[0];
+                let beta = &focc[1];
+                assert_eq!(
+                    alpha.len(),
+                    coeff_channel.ncols(),
+                    "restricted alpha occupation length does not match coefficient columns"
+                );
+                assert_eq!(
+                    beta.len(),
+                    coeff_channel.ncols(),
+                    "restricted beta occupation length does not match coefficient columns"
+                );
+                let ncols = coeff_channel.ncols();
                 let norb = Self::active_prefix_column_count(ncols, |col| alpha[col] + beta[col]);
                 if norb == 0 {
                     Self::ensure_square_projector_output(
@@ -742,15 +763,13 @@ impl Wavefunction {
                     norb,
                 );
             } else {
-                let Some(focc_channel) = focc.get(ispin) else {
-                    Self::ensure_square_projector_output(
-                        &mut density[ispin],
-                        coeff_channel.nrows(),
-                    );
-                    density[ispin].fill(0.0);
-                    continue;
-                };
-                let ncols = coeff_channel.ncols().min(focc_channel.len());
+                let focc_channel = &focc[ispin];
+                assert_eq!(
+                    focc_channel.len(),
+                    coeff_channel.ncols(),
+                    "unrestricted occupation length does not match coefficient columns"
+                );
+                let ncols = coeff_channel.ncols();
                 let norb = Self::active_prefix_column_count(ncols, |col| focc_channel[col]);
                 if norb == 0 {
                     Self::ensure_square_projector_output(
@@ -789,27 +808,51 @@ impl Wavefunction {
             orbital_active,
             ..
         } = self;
-        let nchannels = (*nspin).min(coeff.len()).min(density.len());
-        for ispin in 0..nchannels {
+        assert!(
+            matches!(*nspin, 1 | 2),
+            "active density construction requires one or two spin channels, got {nspin}"
+        );
+        assert_eq!(
+            coeff.len(),
+            *nspin,
+            "active density coefficient-channel count mismatch"
+        );
+        assert_eq!(
+            density.len(),
+            *nspin,
+            "active density output-channel count mismatch"
+        );
+        assert_eq!(
+            focc.len(),
+            (*nspin).max(2),
+            "active density occupation-channel count mismatch"
+        );
+        for ispin in 0..*nspin {
             let coeff_channel = &coeff[ispin];
             let active = Self::ensure_active_orbitals(orbital_active, ispin);
             if *nspin == 1 {
-                let Some(alpha) = focc.first() else {
-                    density[ispin].fill(0.0);
-                    continue;
-                };
-                let Some(beta) = focc.get(1) else {
-                    density[ispin].fill(0.0);
-                    continue;
-                };
-                let ncols = coeff_channel.ncols().min(alpha.len()).min(beta.len());
+                let alpha = &focc[0];
+                let beta = &focc[1];
+                assert_eq!(
+                    alpha.len(),
+                    coeff_channel.ncols(),
+                    "restricted alpha occupation length does not match coefficient columns"
+                );
+                assert_eq!(
+                    beta.len(),
+                    coeff_channel.ncols(),
+                    "restricted beta occupation length does not match coefficient columns"
+                );
+                let ncols = coeff_channel.ncols();
                 Self::collect_active_orbitals(active, ncols, |col| alpha[col] + beta[col]);
             } else {
-                let Some(focc_channel) = focc.get(ispin) else {
-                    density[ispin].fill(0.0);
-                    continue;
-                };
-                let ncols = coeff_channel.ncols().min(focc_channel.len());
+                let focc_channel = &focc[ispin];
+                assert_eq!(
+                    focc_channel.len(),
+                    coeff_channel.ncols(),
+                    "unrestricted occupation length does not match coefficient columns"
+                );
+                let ncols = coeff_channel.ncols();
                 Self::collect_active_orbitals(active, ncols, |col| focc_channel[col]);
             }
             let scratch = Self::ensure_orbital_scratch(
@@ -843,25 +886,53 @@ impl Wavefunction {
             orbital_scratch,
             ..
         } = self;
-        let nchannels = (*nspin).min(coeff.len()).min(emo.len()).min(xmat.len());
-        for ispin in 0..nchannels {
+        assert!(
+            matches!(*nspin, 1 | 2),
+            "energy-weighted density construction requires one or two spin channels, got {nspin}"
+        );
+        assert_eq!(
+            coeff.len(),
+            *nspin,
+            "energy-weighted density coefficient-channel count mismatch"
+        );
+        assert_eq!(
+            emo.len(),
+            *nspin,
+            "energy-weighted density energy-channel count mismatch"
+        );
+        assert_eq!(
+            xmat.len(),
+            *nspin,
+            "energy-weighted density output-channel count mismatch"
+        );
+        assert_eq!(
+            focc.len(),
+            (*nspin).max(2),
+            "energy-weighted density occupation-channel count mismatch"
+        );
+        for ispin in 0..*nspin {
             let coeff_channel = &coeff[ispin];
             let emo_channel = &emo[ispin];
+            assert_eq!(
+                emo_channel.len(),
+                coeff_channel.ncols(),
+                "orbital-energy length does not match coefficient columns"
+            );
             Self::ensure_xmat_shape(xmat, ispin, coeff_channel.nrows(), coeff_channel.nrows());
             if *nspin == 1 {
-                let Some(alpha) = focc.first() else {
-                    xmat[ispin].fill(0.0);
-                    continue;
-                };
-                let Some(beta) = focc.get(1) else {
-                    xmat[ispin].fill(0.0);
-                    continue;
-                };
-                let ncols = coeff_channel
-                    .ncols()
-                    .min(alpha.len())
-                    .min(beta.len())
-                    .min(emo_channel.len());
+                let alpha = &focc[0];
+                let beta = &focc[1];
+                assert_eq!(
+                    alpha.len(),
+                    coeff_channel.ncols(),
+                    "restricted alpha occupation length does not match coefficient columns"
+                );
+                assert_eq!(
+                    beta.len(),
+                    coeff_channel.ncols(),
+                    "restricted beta occupation length does not match coefficient columns"
+                );
+                let ncols = coeff_channel.ncols();
                 let norb = Self::active_prefix_column_count(ncols, |col| {
                     let occ = Self::material_occ(alpha[col] + beta[col]);
                     if occ == 0.0 {
@@ -895,14 +966,13 @@ impl Wavefunction {
                     norb,
                 );
             } else {
-                let Some(focc_channel) = focc.get(ispin) else {
-                    xmat[ispin].fill(0.0);
-                    continue;
-                };
-                let ncols = coeff_channel
-                    .ncols()
-                    .min(focc_channel.len())
-                    .min(emo_channel.len());
+                let focc_channel = &focc[ispin];
+                assert_eq!(
+                    focc_channel.len(),
+                    coeff_channel.ncols(),
+                    "unrestricted occupation length does not match coefficient columns"
+                );
+                let ncols = coeff_channel.ncols();
                 let norb = Self::active_prefix_column_count(ncols, |col| {
                     let occ = Self::material_occ(focc_channel[col]);
                     if occ == 0.0 {
@@ -950,37 +1020,53 @@ impl Wavefunction {
             orbital_active,
             ..
         } = self;
-        let nchannels = (*nspin).min(coeff.len()).min(emo.len()).min(xmat.len());
-        for ispin in 0..nchannels {
+        assert!(
+            matches!(*nspin, 1 | 2),
+            "active energy-weighted density requires one or two spin channels, got {nspin}"
+        );
+        assert_eq!(
+            coeff.len(),
+            *nspin,
+            "active energy-weighted density coefficient-channel count mismatch"
+        );
+        assert_eq!(
+            emo.len(),
+            *nspin,
+            "active energy-weighted density energy-channel count mismatch"
+        );
+        assert_eq!(
+            xmat.len(),
+            *nspin,
+            "active energy-weighted density output-channel count mismatch"
+        );
+        assert_eq!(
+            focc.len(),
+            (*nspin).max(2),
+            "active energy-weighted density occupation-channel count mismatch"
+        );
+        for ispin in 0..*nspin {
             let coeff_channel = &coeff[ispin];
             let emo_channel = &emo[ispin];
+            assert_eq!(
+                emo_channel.len(),
+                coeff_channel.ncols(),
+                "orbital-energy length does not match coefficient columns"
+            );
             let active = Self::ensure_active_orbitals(orbital_active, ispin);
             if *nspin == 1 {
-                let Some(alpha) = focc.first() else {
-                    Self::ensure_xmat_shape(
-                        xmat,
-                        ispin,
-                        coeff_channel.nrows(),
-                        coeff_channel.nrows(),
-                    );
-                    xmat[ispin].fill(0.0);
-                    continue;
-                };
-                let Some(beta) = focc.get(1) else {
-                    Self::ensure_xmat_shape(
-                        xmat,
-                        ispin,
-                        coeff_channel.nrows(),
-                        coeff_channel.nrows(),
-                    );
-                    xmat[ispin].fill(0.0);
-                    continue;
-                };
-                let ncols = coeff_channel
-                    .ncols()
-                    .min(alpha.len())
-                    .min(beta.len())
-                    .min(emo_channel.len());
+                let alpha = &focc[0];
+                let beta = &focc[1];
+                assert_eq!(
+                    alpha.len(),
+                    coeff_channel.ncols(),
+                    "restricted alpha occupation length does not match coefficient columns"
+                );
+                assert_eq!(
+                    beta.len(),
+                    coeff_channel.ncols(),
+                    "restricted beta occupation length does not match coefficient columns"
+                );
+                let ncols = coeff_channel.ncols();
                 Self::collect_active_orbitals(active, ncols, |col| {
                     let occ = Self::material_occ(alpha[col] + beta[col]);
                     if occ == 0.0 {
@@ -990,20 +1076,13 @@ impl Wavefunction {
                     }
                 });
             } else {
-                let Some(focc_channel) = focc.get(ispin) else {
-                    Self::ensure_xmat_shape(
-                        xmat,
-                        ispin,
-                        coeff_channel.nrows(),
-                        coeff_channel.nrows(),
-                    );
-                    xmat[ispin].fill(0.0);
-                    continue;
-                };
-                let ncols = coeff_channel
-                    .ncols()
-                    .min(focc_channel.len())
-                    .min(emo_channel.len());
+                let focc_channel = &focc[ispin];
+                assert_eq!(
+                    focc_channel.len(),
+                    coeff_channel.ncols(),
+                    "unrestricted occupation length does not match coefficient columns"
+                );
+                let ncols = coeff_channel.ncols();
                 Self::collect_active_orbitals(active, ncols, |col| {
                     let occ = Self::material_occ(focc_channel[col]);
                     if occ == 0.0 {

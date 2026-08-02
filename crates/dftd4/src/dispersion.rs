@@ -145,7 +145,7 @@ pub fn compute_dispersion_energy(
     let cn = get_coordination_number_d4(structure, model, cutoff.cn);
     let charges = solve_eeq_charges(structure, &cn, structure.total_charge)
         .map(|q| q.charges)
-        .unwrap_or_else(|| vec![0.0; nat]);
+        .expect("D4 EEQ solve failed for a non-empty structure");
 
     compute_dispersion_energy_with_cn_charges(structure, model, params, cutoff, &cn, &charges)
 }
@@ -162,17 +162,17 @@ pub fn compute_dispersion_energy_with_charges(
     charges: &[f64],
 ) -> DispersionEnergy {
     let nat = structure.natoms;
+    assert_eq!(
+        charges.len(),
+        nat,
+        "D4 dispersion needs one charge per atom"
+    );
     if nat < 2 {
         return DispersionEnergy::zero();
     }
 
     let cn = get_coordination_number_d4(structure, model, cutoff.cn);
-    let mut q = vec![0.0; nat];
-    for (dst, src) in q.iter_mut().zip(charges.iter().copied()) {
-        *dst = src;
-    }
-
-    compute_dispersion_energy_with_cn_charges(structure, model, params, cutoff, &cn, &q)
+    compute_dispersion_energy_with_cn_charges(structure, model, params, cutoff, &cn, charges)
 }
 
 fn compute_dispersion_energy_with_cn_charges(
@@ -344,11 +344,10 @@ pub fn get_properties(
     model: &D4Model,
     cutoff: &RealspaceCutoff,
 ) -> Properties {
-    let nat = structure.natoms;
     let cn = get_coordination_number_d4(structure, model, cutoff.cn);
     let charges = solve_eeq_charges(structure, &cn, structure.total_charge)
         .map(|q| q.charges)
-        .unwrap_or_else(|| vec![0.0; nat]);
+        .expect("D4 EEQ solve failed while computing properties");
     let c6_coefficients = model.get_c6_coefficients(structure, &cn, &charges);
     let polarizabilities = model.get_polarizabilities(structure, &cn, &charges);
 
@@ -393,7 +392,7 @@ pub fn get_pairwise_dispersion(
     let cn = get_coordination_number_d4(structure, model, cutoff.cn);
     let charges = solve_eeq_charges(structure, &cn, structure.total_charge)
         .map(|q| q.charges)
-        .unwrap_or_else(|| vec![0.0; nat]);
+        .expect("D4 EEQ solve failed while computing pairwise dispersion");
 
     let c6_matrix = model.get_c6_coefficients(structure, &cn, &charges);
     let c8_matrix = model.get_c8_coefficients(structure, &cn, &charges);

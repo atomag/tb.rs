@@ -901,7 +901,11 @@ pub fn gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_wi
         for local_source in 0..nlocal {
             let source_shell = shell_start + local_source;
             let angular = gxtb_get_gons_shell_angular_momentum(basis, source_shell)?;
-            let normalization = gxtb_get_gons_angular_normalization(angular).unwrap_or(0.0);
+            let normalization = gxtb_get_gons_angular_normalization(angular).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB get_gons has no normalization for angular momentum {angular}"
+                ))
+            })?;
             let kq = charge_exchange_scale[[local_source, atom]];
             if !kq.is_finite() {
                 return Err(Error::InvalidInput(format!(
@@ -986,7 +990,11 @@ pub fn gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_an
         for local_source in 0..nlocal {
             let source_shell = shell_start + local_source;
             let angular = gxtb_get_gons_shell_angular_momentum(basis, source_shell)?;
-            let normalization = gxtb_get_gons_angular_normalization(angular).unwrap_or(0.0);
+            let normalization = gxtb_get_gons_angular_normalization(angular).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB get_gons has no normalization for angular momentum {angular}"
+                ))
+            })?;
             let kq = charge_exchange_scale[[local_source, atom]];
             if !kq.is_finite() {
                 return Err(Error::InvalidInput(format!(

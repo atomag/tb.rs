@@ -22,7 +22,12 @@ pub trait DispersionModel {
                 unique
                     .iter()
                     .position(|&atomic_number| atomic_number == element.atomic_number())
-                    .unwrap_or(0)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "D4 model has no species entry for atomic number {}",
+                            element.atomic_number()
+                        )
+                    })
             })
             .collect()
     }

@@ -293,11 +293,16 @@ pub fn get_eeq_rad(atomic_number: u8) -> f64 {
 }
 
 fn eeq_table_value(table: &[f64], atomic_number: u8) -> f64 {
-    if atomic_number == 0 {
-        -1.0
-    } else {
-        table.get(atomic_number as usize).copied().unwrap_or(-1.0)
-    }
+    assert!(
+        atomic_number != 0,
+        "D4 EEQ parameters require a positive atomic number"
+    );
+    *table.get(atomic_number as usize).unwrap_or_else(|| {
+        panic!(
+            "D4 EEQ has no parameter for atomic number {atomic_number} (maximum {})",
+            table.len() - 1
+        )
+    })
 }
 
 /// Backward compatible D4 API: solve and return only charges.
@@ -348,19 +353,12 @@ pub fn solve_eeq2019_charges(structure: &Structure, total_charge: f64) -> Option
         let rad_i = get_eeq_rad(zi);
         let kcnchi_i = get_eeq_kcnchi(zi);
 
-        if chi_i < 0.0 || eta_i < -0.5 || rad_i <= 0.0 || kcnchi_i < -0.5 {
-            return None;
-        }
-
         b[i] = -chi_i + kcnchi_i * cn[i] / (cn[i] + EEQ_REG).sqrt();
         a[(i, i)] = eta_i + SQRT_2_OVER_PI / rad_i;
 
         for j in (i + 1)..nat {
             let zj = structure.elements[j].atomic_number();
             let rad_j = get_eeq_rad(zj);
-            if rad_j <= 0.0 {
-                return None;
-            }
 
             let r = distance(&structure.positions[i], &structure.positions[j]);
             let value = gaussian_coulomb_kernel(r, rad_i, rad_j);

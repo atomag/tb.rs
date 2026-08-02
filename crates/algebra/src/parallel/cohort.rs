@@ -63,9 +63,7 @@ pub(crate) struct Cohort {
 }
 
 fn lock<'a, T>(mutex: &'a Mutex<T>) -> MutexGuard<'a, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex.lock().expect("parallel cohort state mutex poisoned")
 }
 
 /// Number of workers a parallel region may use, including the calling thread.
@@ -80,7 +78,7 @@ pub(crate) fn capacity() -> usize {
         }
         std::thread::available_parallelism()
             .map(usize::from)
-            .unwrap_or(1)
+            .expect("failed to query available parallelism")
     })
 }
 
@@ -142,7 +140,7 @@ impl Cohort {
                     }
                     state = self.dispatch[index - 1]
                         .wait(state)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        .expect("parallel cohort dispatch mutex poisoned");
                 };
                 drop(state);
                 job
@@ -242,7 +240,7 @@ impl Cohort {
             state = self
                 .complete
                 .wait(state)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .expect("parallel cohort completion mutex poisoned");
         }
         state.job = None;
         state.worker_count = 0;

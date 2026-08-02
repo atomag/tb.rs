@@ -3,6 +3,7 @@
 //! Translated from LAPACK's `dlatrd.f`.
 //! This mirrors the auxiliary blocked reduction used by `DSYTRD`.
 
+use crate::parallel::{parallel_for, thread_count};
 use crate::{Error, Real, Result};
 use ndarray::{linalg::general_mat_vec_mul, s, Array2, ArrayView1, ArrayViewMut1};
 
@@ -12,6 +13,11 @@ use super::vector_view::{ddot_view, dlarfg_view};
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 const HALF: Real = 0.5;
+// A symmetric output entry visits O(n) matrix elements. This floor keeps the
+// 396-AO case serial, uses two workers near 528, and five near 792 when the
+// caller requests enough workers. Those crossover choices passed the paired
+// Apple arm64 campaign recorded with this implementation.
+const DLATRD_SYMV_MIN_WORK_PER_THREAD: usize = 120_000;
 
 pub(crate) struct DlatrdScratch {
     w_col: Vec<Real>,
@@ -102,6 +108,8 @@ pub(crate) fn dlatrd_with_scratch(
         )));
     }
 
+    let symv_workers = thread_count(n, n.saturating_mul(n), DLATRD_SYMV_MIN_WORK_PER_THREAD);
+
     if lsame(uplo, 'U') {
         // Upper triangle: reduce the last NB columns.
         for i1 in ((n - nb + 1)..=n).rev() {
@@ -140,7 +148,17 @@ pub(crate) fn dlatrd_with_scratch(
 
                 // Compute W(1:i, iw).
                 resize_and_zero(&mut scratch.w_col, k);
-                dsymv_upper_submatrix_view(k, ONE, a, 0, v_col, ZERO, &mut scratch.w_col)?;
+                dsymv_submatrix_output_parallel_with_threads(
+                    true,
+                    k,
+                    ONE,
+                    a,
+                    0,
+                    v_col,
+                    ZERO,
+                    &mut scratch.w_col,
+                    symv_workers,
+                )?;
 
                 if i1 < n {
                     let ncols_block = n - i1;
@@ -244,7 +262,17 @@ pub(crate) fn dlatrd_with_scratch(
 
                 // Compute W(i+1:n, i).
                 resize_and_zero(&mut scratch.w_col, len);
-                dsymv_lower_submatrix_view(len, ONE, a, i + 1, v_col, ZERO, &mut scratch.w_col)?;
+                dsymv_submatrix_output_parallel_with_threads(
+                    false,
+                    len,
+                    ONE,
+                    a,
+                    i + 1,
+                    v_col,
+                    ZERO,
+                    &mut scratch.w_col,
+                    symv_workers,
+                )?;
 
                 resize_and_zero(&mut scratch.aux, i);
 
@@ -594,6 +622,111 @@ fn dsymv_lower_submatrix_view(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn dsymv_submatrix_output_parallel_with_threads(
+    upper: bool,
+    n: usize,
+    alpha: Real,
+    a: &Array2<Real>,
+    offset: usize,
+    x: &[Real],
+    beta: Real,
+    y: &mut [Real],
+    workers: usize,
+) -> Result<()> {
+    assert!(workers > 0, "DLATRD SYMV worker count must be positive");
+    if workers == 1 || n < 2 {
+        return if upper {
+            dsymv_upper_submatrix_view(n, alpha, a, offset, x, beta, y)
+        } else {
+            dsymv_lower_submatrix_view(n, alpha, a, offset, x, beta, y)
+        };
+    }
+    if a.nrows() < offset + n || a.ncols() < offset + n || x.len() < n || y.len() < n {
+        return Err(Error::InvalidInput(
+            "DLATRD: parallel submatrix DSYMV dimensions exceed inputs".to_string(),
+        ));
+    }
+
+    let workers = workers.min(n);
+    let cols = a.ncols();
+    let data = a
+        .as_slice_memory_order()
+        .expect("DLATRD: matrix storage must be contiguous");
+    let x = &x[..n];
+    let output = SharedSymvOutput(y.as_mut_ptr());
+
+    parallel_for(workers, |worker| {
+        let start = n * worker / workers;
+        let end = n * (worker + 1) / workers;
+        // SAFETY: worker intervals are deterministic, contiguous, disjoint,
+        // and cover 0..n exactly. A and X remain immutable until the cohort
+        // completes.
+        let owned = unsafe { output.range(start, end - start) };
+        scale_y(owned, beta);
+        if alpha == ZERO {
+            return;
+        }
+
+        if upper {
+            for source in 0..n {
+                let source_base = (offset + source) * cols + offset;
+                let first_target = (source + 1).max(start);
+                if first_target < end {
+                    axpy_slice(
+                        alpha * x[source],
+                        &data[(source_base + first_target)..(source_base + end)],
+                        &mut owned[(first_target - start)..],
+                    );
+                }
+                if (start..end).contains(&source) {
+                    let mut sum = data[source_base + source] * x[source];
+                    if source + 1 < n {
+                        sum += dot_slice(
+                            &data[(source_base + source + 1)..(source_base + n)],
+                            &x[(source + 1)..n],
+                        );
+                    }
+                    owned[source - start] += alpha * sum;
+                }
+            }
+        } else {
+            for source in 0..n {
+                let source_base = (offset + source) * cols + offset;
+                let last_target = source.min(end);
+                if start < last_target {
+                    axpy_slice(
+                        alpha * x[source],
+                        &data[(source_base + start)..(source_base + last_target)],
+                        &mut owned[..(last_target - start)],
+                    );
+                }
+                if (start..end).contains(&source) {
+                    let mut sum = data[source_base + source] * x[source];
+                    if source > 0 {
+                        sum += dot_slice(&data[source_base..(source_base + source)], &x[..source]);
+                    }
+                    owned[source - start] += alpha * sum;
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+struct SharedSymvOutput(*mut Real);
+
+// SAFETY: callers create disjoint output intervals before exposing mutable
+// slices to cohort workers, and do not access the output until the cohort
+// completes.
+unsafe impl Sync for SharedSymvOutput {}
+
+impl SharedSymvOutput {
+    unsafe fn range(&self, start: usize, len: usize) -> &mut [Real] {
+        unsafe { std::slice::from_raw_parts_mut(self.0.add(start), len) }
+    }
+}
+
 fn dot_slice(x: &[Real], y: &[Real]) -> Real {
     debug_assert_eq!(x.len(), y.len());
     x.iter()
@@ -640,6 +773,64 @@ fn write_col(dst: &mut Array2<Real>, col: usize, start: usize, values: &[Real]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_owned_symv_matches_serial_bitwise() {
+        for n in [31usize, 32, 33, 67, 127] {
+            let offset = 3usize;
+            let order = n + offset + 4;
+            let a = Array2::from_shape_fn((order, order), |(row, col)| {
+                let low = row.min(col);
+                let high = row.max(col);
+                (((low * 29 + high * 17 + 11) % 97) as Real - 48.0) / 113.0
+            });
+            let x = (0..n)
+                .map(|index| (((index * 19 + 7) % 53) as Real - 26.0) / 61.0)
+                .collect::<Vec<_>>();
+            let initial = (0..n)
+                .map(|index| (((index * 23 + 5) % 47) as Real - 23.0) / 59.0)
+                .collect::<Vec<_>>();
+
+            for upper in [true, false] {
+                let mut expected = initial.clone();
+                if upper {
+                    dsymv_upper_submatrix_view(n, 0.625, &a, offset, &x, -0.375, &mut expected)
+                        .unwrap();
+                } else {
+                    dsymv_lower_submatrix_view(n, 0.625, &a, offset, &x, -0.375, &mut expected)
+                        .unwrap();
+                }
+
+                for workers in 2..=11 {
+                    let mut actual = initial.clone();
+                    dsymv_submatrix_output_parallel_with_threads(
+                        upper,
+                        n,
+                        0.625,
+                        &a,
+                        offset,
+                        &x,
+                        -0.375,
+                        &mut actual,
+                        workers,
+                    )
+                    .unwrap();
+
+                    assert_eq!(
+                        actual
+                            .iter()
+                            .map(|value| value.to_bits())
+                            .collect::<Vec<_>>(),
+                        expected
+                            .iter()
+                            .map(|value| value.to_bits())
+                            .collect::<Vec<_>>(),
+                        "output-owned SYMV differs for n={n}, upper={upper}, workers={workers}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn dlatrd_panel_column_update_matches_scalar_reference() {

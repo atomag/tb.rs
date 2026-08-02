@@ -133,7 +133,16 @@ impl D4Model {
         }
 
         // Calculate mref = max(ref_count)
-        let mref = *model.ref_count.iter().max().unwrap_or(&1);
+        let mref = if model.ref_count.is_empty() {
+            0
+        } else {
+            model
+                .ref_count
+                .iter()
+                .copied()
+                .max()
+                .expect("nonempty D4 species table must have a maximum")
+        };
 
         // Allocate Fortran-style arrays: [mref, nid]
         model.cn = vec![vec![0.0; nid]; mref];
@@ -169,7 +178,7 @@ impl D4Model {
                     reference::set_refq_gxtb(&mut q_tmp, atomic_num);
                     reference::set_refalpha_gxtb(&mut aiw_tmp, atomic_num);
                 }
-                _ => {
+                D4QMod::Eeq => {
                     reference::set_refq_eeq(&mut q_tmp, atomic_num);
                     reference::set_refalpha_eeq(&mut aiw_tmp, model.ga, model.gc, atomic_num);
                 }
@@ -260,16 +269,20 @@ impl D4Model {
 
     /// Get maximum reference count across all elements
     pub fn get_max_ref(&self) -> usize {
-        *self.ref_count.iter().max().unwrap_or(&1)
+        if self.ref_count.is_empty() {
+            0
+        } else {
+            self.ref_count
+                .iter()
+                .copied()
+                .max()
+                .expect("nonempty D4 species table must have a maximum")
+        }
     }
 
     /// Get number of references for a specific element index
     pub fn get_ref_count(&self, element_idx: usize) -> usize {
-        if element_idx < self.ref_count.len() {
-            self.ref_count[element_idx]
-        } else {
-            0
-        }
+        self.ref_count[element_idx]
     }
 
     /// Get reference C6 coefficient (Fortran-compatible)
@@ -281,15 +294,7 @@ impl D4Model {
     ///
     /// So we need to store in the order: [isp][jsp][iref][jref]
     pub fn get_c6_ref(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
-        if isp < self.c6.len()
-            && jsp < self.c6[isp].len()
-            && iref < self.c6[isp][jsp].len()
-            && jref < self.c6[isp][jsp][iref].len()
-        {
-            self.c6[isp][jsp][iref][jref]
-        } else {
-            0.0
-        }
+        self.c6[isp][jsp][iref][jref]
     }
 
     /// Generate weights for all reference systems (Fortran-compatible)
@@ -314,12 +319,37 @@ impl D4Model {
     ) {
         let nat = structure.natoms;
         let mref = gwvec.nrows();
+        assert_eq!(cn.len(), nat, "D4 weights need one CN per atom");
+        assert_eq!(q.len(), nat, "D4 weights need one charge per atom");
+        assert_eq!(
+            gwvec.ncols(),
+            nat,
+            "D4 weight output has the wrong atom count"
+        );
+        assert!(
+            mref >= self.get_max_ref(),
+            "D4 weight output has too few reference rows"
+        );
+        assert_eq!(
+            gwdcn.is_some(),
+            gwdq.is_some(),
+            "D4 weight derivatives must be requested together"
+        );
 
         // Get element indices in the same first-appearance species order used at construction.
         let element_indices = self.element_indices(structure);
-        let nid = self.unique_vec.len();
 
         if let (Some(gwdcn), Some(gwdq)) = (gwdcn, gwdq) {
+            assert_eq!(
+                gwdcn.dim(),
+                gwvec.dim(),
+                "D4 CN-weight derivative output has the wrong shape"
+            );
+            assert_eq!(
+                gwdq.dim(),
+                gwvec.dim(),
+                "D4 charge-weight derivative output has the wrong shape"
+            );
             // Full calculation with derivatives
             gwvec.fill(0.0);
             gwdcn.fill(0.0);
@@ -327,9 +357,6 @@ impl D4Model {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
 
                 let mut norm = 0.0;
                 let mut dnorm = 0.0;
@@ -350,7 +377,7 @@ impl D4Model {
                 norm = 1.0 / norm;
 
                 // Second pass: compute weights
-                for iref in 0..nref_i.min(mref) {
+                for iref in 0..nref_i {
                     let ngw_i = self.ngw[izp][iref];
                     let mut expw = 0.0;
                     let mut expd = 0.0;
@@ -399,9 +426,6 @@ impl D4Model {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
 
                 let mut norm = 0.0;
 
@@ -419,7 +443,7 @@ impl D4Model {
                 norm = 1.0 / norm;
 
                 // Second pass: compute weights
-                for iref in 0..nref_i.min(mref) {
+                for iref in 0..nref_i {
                     let ngw_i = self.ngw[izp][iref];
                     let mut expw = 0.0;
 
@@ -469,7 +493,22 @@ impl D4Model {
     ) {
         let nat = structure.natoms;
         let element_indices = self.element_indices(structure);
-        let nid = self.unique_vec.len();
+        assert_eq!(
+            gwvec.ncols(),
+            nat,
+            "D4 C6 weights have the wrong atom count"
+        );
+        assert_eq!(c6.dim(), (nat, nat), "D4 C6 output has the wrong shape");
+        let derivatives = [
+            gwdcn.is_some(),
+            gwdq.is_some(),
+            dc6dcn.is_some(),
+            dc6dq.is_some(),
+        ];
+        assert!(
+            derivatives.iter().all(|&present| present == derivatives[0]),
+            "D4 C6 derivatives must be supplied as a complete set"
+        );
 
         if let (Some(gwdcn), Some(gwdq), Some(dc6dcn), Some(dc6dq)) = (gwdcn, gwdq, dc6dcn, dc6dq) {
             c6.fill(0.0);
@@ -478,16 +517,10 @@ impl D4Model {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
                 let nref_i = self.ref_count[izp];
 
                 for jat in 0..=iat {
                     let jzp = element_indices[jat];
-                    if jzp >= nid {
-                        continue;
-                    }
                     let nref_j = self.ref_count[jzp];
 
                     let mut dc6_val = 0.0;
@@ -523,16 +556,10 @@ impl D4Model {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
                 let nref_i = self.ref_count[izp];
 
                 for jat in 0..=iat {
                     let jzp = element_indices[jat];
-                    if jzp >= nid {
-                        continue;
-                    }
                     let nref_j = self.ref_count[jzp];
 
                     let mut dc6_val = 0.0;
@@ -580,17 +607,12 @@ impl D4Model {
 
         // Build element index mapping
         let element_indices = self.element_indices(structure);
-        let nid = self.unique_vec.len();
-
         // Calculate polarizabilities for each atom
         for iat in 0..nat {
             let izp = element_indices[iat];
-            if izp >= nid {
-                continue;
-            }
             let nref_i = self.ref_count[izp];
 
-            for iref in 0..nref_i.min(mref) {
+            for iref in 0..nref_i {
                 // aiw[0][iref][izp] is the static polarizability (frequency = 0)
                 alpha[iat] += gwvec[[iref, iat]] * self.aiw[0][iref][izp];
             }
@@ -725,8 +747,23 @@ impl DispersionModel for D4Model {
     ) {
         let nat = structure.natoms;
         let mref = gwvec.shape()[0];
+        assert_eq!(cn.len(), nat, "D4 weights need one CN per atom");
+        assert_eq!(q.len(), nat, "D4 weights need one charge per atom");
+        assert_eq!(
+            gwvec.dim(),
+            (mref, nat, 1),
+            "D4 weight output has the wrong shape"
+        );
+        assert!(
+            mref >= self.get_max_ref(),
+            "D4 weight output has too few reference rows"
+        );
+        assert_eq!(
+            gwdcn.is_some(),
+            gwdq.is_some(),
+            "D4 weight derivatives must be requested together"
+        );
         let element_indices = self.element_indices(structure);
-        let nid = self.unique_vec.len();
 
         if let (Some(gwdcn), Some(gwdq)) = (gwdcn, gwdq) {
             gwvec.fill(0.0);
@@ -735,9 +772,6 @@ impl DispersionModel for D4Model {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
 
                 let mut norm = 0.0;
                 let mut dnorm = 0.0;
@@ -756,7 +790,7 @@ impl DispersionModel for D4Model {
 
                 norm = 1.0 / norm;
 
-                for iref in 0..nref_i.min(mref) {
+                for iref in 0..nref_i {
                     let ngw_i = self.ngw[izp][iref];
                     let mut expw = 0.0;
                     let mut expd = 0.0;
@@ -799,9 +833,6 @@ impl DispersionModel for D4Model {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
 
                 let mut norm = 0.0;
                 let nref_i = self.ref_count[izp];
@@ -817,7 +848,7 @@ impl DispersionModel for D4Model {
 
                 norm = 1.0 / norm;
 
-                for iref in 0..nref_i.min(mref) {
+                for iref in 0..nref_i {
                     let ngw_i = self.ngw[izp][iref];
                     let mut expw = 0.0;
 
@@ -860,7 +891,27 @@ impl DispersionModel for D4Model {
     ) {
         let nat = structure.natoms;
         let element_indices = self.element_indices(structure);
-        let nid = self.unique_vec.len();
+        assert_eq!(
+            gwvec.shape()[1],
+            nat,
+            "D4 C6 weights have the wrong atom count"
+        );
+        assert_eq!(
+            gwvec.shape()[2],
+            1,
+            "D4 C6 weights have the wrong coupling count"
+        );
+        assert_eq!(c6.dim(), (nat, nat), "D4 C6 output has the wrong shape");
+        let derivatives = [
+            gwdcn.is_some(),
+            gwdq.is_some(),
+            dc6dcn.is_some(),
+            dc6dq.is_some(),
+        ];
+        assert!(
+            derivatives.iter().all(|&present| present == derivatives[0]),
+            "D4 C6 derivatives must be supplied as a complete set"
+        );
 
         if let (Some(gwdcn), Some(gwdq), Some(dc6dcn), Some(dc6dq)) = (gwdcn, gwdq, dc6dcn, dc6dq) {
             c6.fill(0.0);
@@ -869,16 +920,10 @@ impl DispersionModel for D4Model {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
                 let nref_i = self.ref_count[izp];
 
                 for jat in 0..=iat {
                     let jzp = element_indices[jat];
-                    if jzp >= nid {
-                        continue;
-                    }
                     let nref_j = self.ref_count[jzp];
 
                     let mut dc6_val = 0.0;
@@ -914,16 +959,10 @@ impl DispersionModel for D4Model {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
                 let nref_i = self.ref_count[izp];
 
                 for jat in 0..=iat {
                     let jzp = element_indices[jat];
-                    if jzp >= nid {
-                        continue;
-                    }
                     let nref_j = self.ref_count[jzp];
 
                     let mut dc6_val = 0.0;
@@ -1029,27 +1068,26 @@ pub mod reference {
     use super::{zeta, zeta_tanh};
 
     #[inline]
-    fn valid_atomic_num(atomic_num: u8) -> Option<usize> {
+    fn required_atomic_num(atomic_num: u8) -> usize {
         let num = atomic_num as usize;
-        if num > 0 && num < REFN.len() {
-            Some(num)
-        } else {
-            None
-        }
+        assert!(
+            num > 0 && num < REFN.len(),
+            "D4 reference data do not cover atomic number {atomic_num}"
+        );
+        num
     }
 
     /// Get the number of reference systems for a given element
     pub fn get_nref(atomic_num: u8) -> usize {
-        valid_atomic_num(atomic_num).map_or(0, |num| REFN[num])
+        REFN[required_atomic_num(atomic_num)]
     }
 
     /// Set reference coordination numbers (Fortran: refcovcn)
     pub fn set_refcn(cn: &mut [Real], atomic_num: u8) {
         cn.fill(0.0);
-        let Some(num) = valid_atomic_num(atomic_num) else {
-            return;
-        };
-        let nref = get_nref(atomic_num).min(cn.len());
+        let num = required_atomic_num(atomic_num);
+        let nref = get_nref(atomic_num);
+        assert!(cn.len() >= nref, "D4 reference-CN output is too short");
         for ir in 1..=nref {
             cn[ir - 1] = REFCOVCN[ir][num];
         }
@@ -1058,11 +1096,9 @@ pub mod reference {
     /// Set number of gaussian weights (Fortran: set_refgw_num)
     pub fn set_refgw(ngw: &mut [usize], atomic_num: u8) {
         ngw.fill(1);
-        let Some(num) = valid_atomic_num(atomic_num) else {
-            return;
-        };
-
-        let nref = get_nref(atomic_num).min(ngw.len());
+        let num = required_atomic_num(atomic_num);
+        let nref = get_nref(atomic_num);
+        assert!(ngw.len() >= nref, "D4 Gaussian-weight output is too short");
         if nref == 0 {
             return;
         }
@@ -1086,10 +1122,9 @@ pub mod reference {
     /// Set reference charges for EEQ model (Fortran: clsq)
     pub fn set_refq_eeq(q: &mut [Real], atomic_num: u8) {
         q.fill(0.0);
-        let Some(num) = valid_atomic_num(atomic_num) else {
-            return;
-        };
-        let nref = get_nref(atomic_num).min(q.len());
+        let num = required_atomic_num(atomic_num);
+        let nref = get_nref(atomic_num);
+        assert!(q.len() >= nref, "D4 reference-charge output is too short");
         for ir in 1..=nref {
             q[ir - 1] = CLSQ[ir][num];
         }
@@ -1098,16 +1133,15 @@ pub mod reference {
     /// Set reference charges for GFN2 model (Fortran: refq)
     pub fn set_refq_gfn2(q: &mut [Real], atomic_num: u8) {
         q.fill(0.0);
-        let Some(num) = valid_atomic_num(atomic_num) else {
-            return;
-        };
-        let nref = get_nref(atomic_num).min(q.len());
+        let num = required_atomic_num(atomic_num);
+        let nref = get_nref(atomic_num);
+        assert!(q.len() >= nref, "D4 reference-charge output is too short");
         for ir in 1..=nref {
             q[ir - 1] = REFQ[ir][num];
         }
     }
 
-    /// EEQBC fallback currently matches EEQ references.
+    /// EEQBC uses the same reference-charge table as EEQ.
     pub fn set_refq_eeqbc(q: &mut [Real], atomic_num: u8) {
         set_refq_eeq(q, atomic_num);
     }
@@ -1115,16 +1149,22 @@ pub mod reference {
     /// Set g-xTB DFT-revD4 reference charges (Fortran: set_refq_gxtb_num).
     pub fn set_refq_gxtb(q: &mut [Real], atomic_num: u8) {
         q.fill(0.0);
-        let Some(num) = valid_atomic_num(atomic_num) else {
-            return;
-        };
-        if num == 0 || num > d4srev_data::SUPPORTED_MAX_ELEM {
-            return;
-        }
+        let num = required_atomic_num(atomic_num);
+        assert!(
+            num <= d4srev_data::SUPPORTED_MAX_ELEM,
+            "g-xTB D4S-rev reference charges do not cover atomic number {atomic_num}"
+        );
         let element_idx = num - 1;
-        let nref = get_nref(atomic_num)
-            .min(q.len())
-            .min(d4srev_data::REFN[element_idx]);
+        let nref = get_nref(atomic_num);
+        assert_eq!(
+            d4srev_data::REFN[element_idx],
+            nref,
+            "g-xTB D4S-rev reference-count tables disagree"
+        );
+        assert!(
+            q.len() >= nref,
+            "g-xTB D4S-rev reference-charge output is too short"
+        );
         q[..nref].copy_from_slice(&d4srev_data::GXTBQ[element_idx][..nref]);
     }
 
@@ -1136,10 +1176,12 @@ pub mod reference {
             }
         }
 
-        let Some(num) = valid_atomic_num(atomic_num) else {
-            return;
-        };
-        let nref = get_nref(atomic_num).min(alpha.len());
+        let num = required_atomic_num(atomic_num);
+        let nref = get_nref(atomic_num);
+        assert!(
+            alpha.len() >= nref && alpha.iter().take(nref).all(|row| row.len() >= 23),
+            "D4 reference-polarizability output has the wrong shape"
+        );
 
         for ir in 1..=nref {
             let isec = REFSYS[ir][num];
@@ -1172,10 +1214,12 @@ pub mod reference {
             }
         }
 
-        let Some(num) = valid_atomic_num(atomic_num) else {
-            return;
-        };
-        let nref = get_nref(atomic_num).min(alpha.len());
+        let num = required_atomic_num(atomic_num);
+        let nref = get_nref(atomic_num);
+        assert!(
+            alpha.len() >= nref && alpha.iter().take(nref).all(|row| row.len() >= 23),
+            "D4 reference-polarizability output has the wrong shape"
+        );
 
         for ir in 1..=nref {
             let isec = REFSYS[ir][num];
@@ -1209,22 +1253,32 @@ pub mod reference {
             }
         }
 
-        let Some(num) = valid_atomic_num(atomic_num) else {
-            return;
-        };
-        if num == 0 || num > d4srev_data::SUPPORTED_MAX_ELEM {
-            return;
-        }
+        let num = required_atomic_num(atomic_num);
+        assert!(
+            num <= d4srev_data::SUPPORTED_MAX_ELEM,
+            "g-xTB D4S-rev reference polarizabilities do not cover atomic number {atomic_num}"
+        );
         let element_idx = num - 1;
-        let nref = get_nref(atomic_num)
-            .min(alpha.len())
-            .min(d4srev_data::REFN[element_idx]);
+        let nref = get_nref(atomic_num);
+        assert_eq!(
+            d4srev_data::REFN[element_idx],
+            nref,
+            "g-xTB D4S-rev reference-count tables disagree"
+        );
+        assert!(
+            alpha.len() >= nref && alpha.iter().take(nref).all(|row| row.len() >= 23),
+            "g-xTB D4S-rev reference-polarizability output has the wrong shape"
+        );
 
         for ir in 1..=nref {
             let isec = REFSYS[ir][num];
-            if isec == 0 || isec > d4srev_data::SUPPORTED_MAX_ELEM {
+            if isec == 0 {
                 continue;
             }
+            assert!(
+                isec <= d4srev_data::SUPPORTED_MAX_ELEM,
+                "g-xTB D4S-rev secondary reference is out of range"
+            );
 
             let secondary_idx = isec - 1;
             let [aa, ba, ca, da] = d4srev_data::TANH_PARAMS[secondary_idx];
@@ -1241,7 +1295,7 @@ pub mod reference {
         }
     }
 
-    /// EEQBC fallback currently matches EEQ references.
+    /// EEQBC uses the same reference-polarizability table as EEQ.
     pub fn set_refalpha_eeqbc(alpha: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8) {
         set_refalpha_eeq(alpha, ga, gc, atomic_num);
     }

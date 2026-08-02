@@ -422,10 +422,19 @@ impl PreparedSinglepointScfState {
         basis: &BasisSet,
         cn: Option<&[Real]>,
     ) -> Result<()> {
+        if let Some(cn) = cn {
+            if cn.len() != structure.natoms {
+                return Err(Error::InvalidInput(format!(
+                    "SCF runtime needs {} coordination numbers, got {}",
+                    structure.natoms,
+                    cn.len()
+                )));
+            }
+        }
         self.cn_shell.resize(basis.nsh, 0.0);
         let mut offset = 0usize;
         for iat in 0..structure.natoms {
-            let cn_i = cn.and_then(|vals| vals.get(iat)).copied().unwrap_or(0.0);
+            let cn_i = cn.map(|vals| vals[iat]).unwrap_or(0.0);
             for _ in 0..basis.nsh_at[iat] {
                 self.cn_shell[offset] = cn_i;
                 offset += 1;

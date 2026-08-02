@@ -111,7 +111,15 @@ impl GxtbD4SRevModel {
             ngw.push(set_refgw_gxtb(element_idx, nref));
         }
 
-        let mref = *ref_count.iter().max().unwrap_or(&1);
+        let mref = if ref_count.is_empty() {
+            0
+        } else {
+            ref_count
+                .iter()
+                .copied()
+                .max()
+                .expect("nonempty D4S-rev species table must have a maximum")
+        };
         let mut cn = vec![vec![0.0; nid]; mref];
         let mut q = vec![vec![0.0; nid]; mref];
         let mut aiw = vec![vec![vec![0.0; nid]; mref]; d4srev_data::N_FREQ];
@@ -158,29 +166,25 @@ impl GxtbD4SRevModel {
 
     /// Get maximum reference count across all elements.
     pub fn get_max_ref(&self) -> usize {
-        *self.ref_count.iter().max().unwrap_or(&1)
+        if self.ref_count.is_empty() {
+            0
+        } else {
+            self.ref_count
+                .iter()
+                .copied()
+                .max()
+                .expect("nonempty D4S-rev species table must have a maximum")
+        }
     }
 
     /// Get number of references for a specific element index.
     pub fn get_ref_count(&self, element_idx: usize) -> usize {
-        if element_idx < self.ref_count.len() {
-            self.ref_count[element_idx]
-        } else {
-            0
-        }
+        self.ref_count[element_idx]
     }
 
     /// Get reference C6 coefficient.
     pub fn get_c6_ref(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
-        if isp < self.c6.len()
-            && jsp < self.c6[isp].len()
-            && iref < self.c6[isp][jsp].len()
-            && jref < self.c6[isp][jsp][iref].len()
-        {
-            self.c6[isp][jsp][iref][jref]
-        } else {
-            0.0
-        }
+        self.c6[isp][jsp][iref][jref]
     }
 
     /// Calculate atomic polarizabilities from pairwise D4S-rev reference weights.
@@ -207,7 +211,7 @@ impl GxtbD4SRevModel {
         for iat in 0..nat {
             let izp = element_indices[iat];
             let nref_i = self.ref_count[izp];
-            for iref in 0..nref_i.min(mref) {
+            for iref in 0..nref_i {
                 alpha[iat] += gwvec[[iref, iat, iat]] * self.aiw[0][iref][izp];
             }
         }
@@ -259,10 +263,36 @@ impl DispersionModel for GxtbD4SRevModel {
     ) {
         let nat = structure.natoms;
         let mref = gwvec.shape()[0];
+        assert_eq!(cn.len(), nat, "D4S-rev weights need one CN per atom");
+        assert_eq!(q.len(), nat, "D4S-rev weights need one charge per atom");
+        assert_eq!(
+            gwvec.dim(),
+            (mref, nat, nat),
+            "D4S-rev weight output has the wrong shape"
+        );
+        assert!(
+            mref >= self.get_max_ref(),
+            "D4S-rev weight output has too few reference rows"
+        );
+        assert_eq!(
+            gwdcn.is_some(),
+            gwdq.is_some(),
+            "D4S-rev weight derivatives must be requested together"
+        );
         let element_indices = self.element_indices(structure);
         let nid = self.unique_vec.len();
 
         if let (Some(gwdcn), Some(gwdq)) = (gwdcn, gwdq) {
+            assert_eq!(
+                gwdcn.dim(),
+                gwvec.dim(),
+                "D4S-rev CN-weight derivative output has the wrong shape"
+            );
+            assert_eq!(
+                gwdq.dim(),
+                gwvec.dim(),
+                "D4S-rev charge-weight derivative output has the wrong shape"
+            );
             gwvec.fill(0.0);
             gwdcn.fill(0.0);
             gwdq.fill(0.0);
@@ -275,11 +305,8 @@ impl DispersionModel for GxtbD4SRevModel {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
                 let nref_i = self.ref_count[izp];
-                let output_refs = nref_i.min(mref);
+                let output_refs = nref_i;
                 let [aa, ba, ca, da] = self.tanh_params[izp];
                 let q_mod = q[iat];
 
@@ -371,11 +398,8 @@ impl DispersionModel for GxtbD4SRevModel {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
                 let nref_i = self.ref_count[izp];
-                let output_refs = nref_i.min(mref);
+                let output_refs = nref_i;
                 let [aa, ba, ca, da] = self.tanh_params[izp];
                 let q_mod = q[iat];
 
@@ -446,7 +470,31 @@ impl DispersionModel for GxtbD4SRevModel {
     ) {
         let nat = structure.natoms;
         let element_indices = self.element_indices(structure);
-        let nid = self.unique_vec.len();
+        assert_eq!(
+            gwvec.dim().1,
+            nat,
+            "D4S-rev C6 weights have the wrong center-atom count"
+        );
+        assert_eq!(
+            gwvec.dim().2,
+            nat,
+            "D4S-rev C6 weights have the wrong partner-atom count"
+        );
+        assert_eq!(
+            c6.dim(),
+            (nat, nat),
+            "D4S-rev C6 output has the wrong shape"
+        );
+        let derivatives = [
+            gwdcn.is_some(),
+            gwdq.is_some(),
+            dc6dcn.is_some(),
+            dc6dq.is_some(),
+        ];
+        assert!(
+            derivatives.iter().all(|&present| present == derivatives[0]),
+            "D4S-rev C6 derivatives must be supplied as a complete set"
+        );
 
         if let (Some(gwdcn), Some(gwdq), Some(dc6dcn), Some(dc6dq)) = (gwdcn, gwdq, dc6dcn, dc6dq) {
             c6.fill(0.0);
@@ -455,16 +503,10 @@ impl DispersionModel for GxtbD4SRevModel {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
                 let nref_i = self.ref_count[izp];
 
                 for jat in 0..=iat {
                     let jzp = element_indices[jat];
-                    if jzp >= nid {
-                        continue;
-                    }
                     let nref_j = self.ref_count[jzp];
                     let mut dc6_val = 0.0;
                     let mut dc6dcni_val = 0.0;
@@ -499,16 +541,10 @@ impl DispersionModel for GxtbD4SRevModel {
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
-                if izp >= nid {
-                    continue;
-                }
                 let nref_i = self.ref_count[izp];
 
                 for jat in 0..=iat {
                     let jzp = element_indices[jat];
-                    if jzp >= nid {
-                        continue;
-                    }
                     let nref_j = self.ref_count[jzp];
                     let mut dc6_val = 0.0;
 
@@ -563,14 +599,22 @@ fn set_refgw_gxtb(element_idx: usize, nref: usize) -> Vec<usize> {
 
     for iref in 0..nref {
         let icn = d4srev_data::REFCN[element_idx][iref].round() as isize;
-        let icn = icn.clamp(0, (cn_count.len() - 1) as isize) as usize;
+        assert!(
+            (0..cn_count.len() as isize).contains(&icn),
+            "g-xTB D4S-rev reference CN index is out of range"
+        );
+        let icn = icn as usize;
         cn_count[icn] += 1;
     }
 
     let mut ngw = vec![0; nref];
     for iref in 0..nref {
         let icn = d4srev_data::REFCN[element_idx][iref].round() as isize;
-        let icn = icn.clamp(0, (cn_count.len() - 1) as isize) as usize;
+        assert!(
+            (0..cn_count.len() as isize).contains(&icn),
+            "g-xTB D4S-rev reference CN index is out of range"
+        );
+        let icn = icn as usize;
         let count = cn_count[icn];
         ngw[iref] = count * (count + 1) / 2;
     }

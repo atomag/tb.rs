@@ -1194,25 +1194,42 @@ impl GxtbAnisotropicElectrostatics {
         dipoles: &Array2<Real>,
         quadrupoles: &Array2<Real>,
     ) -> Result<usize> {
-        if dipoles.nrows() < 3 {
+        if charges.len() != structure.natoms {
             return Err(Error::InvalidInput(format!(
-                "g-xTB AES dipoles must have at least 3 rows, got {}",
-                dipoles.nrows()
+                "g-xTB AES needs {} atomic charges, got {}",
+                structure.natoms,
+                charges.len()
             )));
         }
-        if quadrupoles.nrows() < 6 {
+        if dipoles.dim() != (3, structure.natoms) {
             return Err(Error::InvalidInput(format!(
-                "g-xTB AES quadrupoles must have at least 6 rows, got {}",
-                quadrupoles.nrows()
+                "g-xTB AES dipoles have shape {:?}, expected (3, {})",
+                dipoles.dim(),
+                structure.natoms
             )));
         }
-        Ok(structure
-            .natoms
-            .min(charges.len())
-            .min(dipoles.ncols())
-            .min(quadrupoles.ncols())
-            .min(self.reference_distances.nrows())
-            .min(self.dipole_response_scale.len()))
+        if quadrupoles.dim() != (6, structure.natoms) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB AES quadrupoles have shape {:?}, expected (6, {})",
+                quadrupoles.dim(),
+                structure.natoms
+            )));
+        }
+        if self.reference_distances.dim() != (structure.natoms, structure.natoms) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB AES reference-distance shape {:?} does not match {} atoms",
+                self.reference_distances.dim(),
+                structure.natoms
+            )));
+        }
+        if self.dipole_response_scale.len() != structure.natoms {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB AES dipole-response scale has length {}, expected {}",
+                self.dipole_response_scale.len(),
+                structure.natoms
+            )));
+        }
+        Ok(structure.natoms)
     }
 
     fn pair_geometry_with_translation(

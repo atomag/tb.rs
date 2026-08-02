@@ -355,8 +355,15 @@ fn solve_reduced_augmented_hessian(
     }
 
     let (eigenvalues, eigenvectors) = lapack::eigenvalues_eigenvectors(&reduced)?;
+    if eigenvectors.ncols() != eigenvalues.len() {
+        return Err(Error::Numerical(format!(
+            "TRAH reduced eigensolver returned {} vectors for {} eigenvalues",
+            eigenvectors.ncols(),
+            eigenvalues.len()
+        )));
+    }
     let mut selected_root = None;
-    for root_idx in 0..eigenvalues.len().min(eigenvectors.ncols()) {
+    for root_idx in 0..eigenvalues.len() {
         let root = eigenvectors.column(root_idx);
         let scalar = root[0];
         if eigenvalues[root_idx].is_finite() && scalar.is_finite() && scalar.abs() > MIN_VECTOR_NORM
@@ -448,9 +455,14 @@ fn precondition_residual_diagonal(
     eigenvalue: f64,
     min_gap: f64,
 ) -> Array1<f64> {
+    assert_eq!(
+        residual.len(),
+        diagonal.len(),
+        "TRAH diagonal preconditioner length mismatch"
+    );
     let min_gap = min_gap.abs().max(1.0e-8);
     let mut correction = Array1::<f64>::zeros(residual.len());
-    for idx in 0..residual.len().min(diagonal.len()) {
+    for idx in 0..residual.len() {
         let denom = (diagonal[idx] - eigenvalue).abs().max(min_gap);
         correction[idx] = -residual[idx] / denom;
     }
@@ -514,6 +526,11 @@ fn initial_basis(
     settings: ScfTrahSettings,
     max_dim: usize,
 ) -> Vec<Array1<f64>> {
+    assert_eq!(
+        gradient.len(),
+        diagonal.len(),
+        "TRAH initial-basis diagonal length mismatch"
+    );
     let mut basis = Vec::new();
     let nstart = settings.nstart.max(1);
     let mut noise = DavidsonStartNoise::from_settings(settings);
@@ -525,7 +542,7 @@ fn initial_basis(
             }
         }
         ScfTrahPreconditioner::Diag | ScfTrahPreconditioner::Full => {
-            for idx in 0..gradient.len().min(diagonal.len()) {
+            for idx in 0..gradient.len() {
                 first[idx] = -gradient[idx] / diagonal[idx].abs().max(1.0e-8);
             }
         }

@@ -1775,45 +1775,14 @@ fn write_dlarrv_style_vector(
                 entry.wgap.max(entry.werr) * eps
             };
             vector_stats.root_fp_calls += 1;
-            if let Err(err) = fp_vector_from_representation_with_work(
+            fp_vector_from_representation_with_work(
                 root_representation,
                 lambda,
                 entry.pivmin,
                 gaptol,
                 vector_work,
                 dlar1v_work,
-            ) {
-                if diagnostic_env_var_os!("TB_DEBUG_MRRR").is_some() {
-                    eprintln!(
-                        "DBG_MRRR root_vector_fallback block={} local_index={} lambda={:.16e} sigma={:.16e} err={}",
-                        entry.block_id,
-                        entry.local_index,
-                        entry.value,
-                        entry.sigma,
-                        err
-                    );
-                }
-                vector_stats.block_vector_calls += 1;
-                return write_block_vector(
-                    d,
-                    e,
-                    entry.block_start,
-                    entry.block_end,
-                    entry.value,
-                    Some(entry.local_index.saturating_sub(1)),
-                    output_col,
-                    cluster_start_col,
-                    safmin,
-                    eps,
-                    tnorm,
-                    global_vectors,
-                    isuppz,
-                    fallback_representation,
-                    vector_work,
-                    dlar1v_work,
-                    vector_stats,
-                );
-            }
+            )?;
 
             orthogonalize_against_previous(
                 vector_work,

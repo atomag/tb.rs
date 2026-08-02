@@ -1,0 +1,10 @@
+{
+  engine: "browser",
+  model: "gpt-5.5-pro",
+  maxFileSizeBytes: 536870912,
+  filesReport: true,
+  browser: {
+    chatgptUrl: "https://chatgpt.com/g/g-p-68c85554c2448191b5c8a2c53cc9a5ad-xtb/project",
+    modelStrategy: "select",
+  },
+}
