@@ -55,10 +55,18 @@ pub(crate) fn apply_spin_occupation_to_wavefunction(
         occ.fill(0.0);
     }
 
-    for i in 0..spin.nalpha.min(wfn.focc[0].len()) {
+    assert!(
+        spin.nalpha <= wfn.focc[0].len(),
+        "alpha electron count exceeds available orbitals"
+    );
+    assert!(
+        spin.nbeta <= wfn.focc[1].len(),
+        "beta electron count exceeds available orbitals"
+    );
+    for i in 0..spin.nalpha {
         wfn.focc[0][i] = 1.0;
     }
-    for i in 0..spin.nbeta.min(wfn.focc[1].len()) {
+    for i in 0..spin.nbeta {
         wfn.focc[1][i] = 1.0;
     }
 }

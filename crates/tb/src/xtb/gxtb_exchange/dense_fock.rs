@@ -350,12 +350,9 @@ fn gxtb_same_center_mfx_scale_for_input(
 }
 
 fn gxtb_center_has_same_center_mfx_tensor(basis: &BasisSet, atom: usize) -> bool {
-    if atom >= basis.ish_at.len() || atom >= basis.nsh_at.len() {
-        return false;
-    }
     let first_shell = basis.ish_at[atom];
     let nshell = basis.nsh_at[atom];
-    (first_shell..first_shell + nshell).any(|ish| basis.nao_sh.get(ish).copied().unwrap_or(1) > 1)
+    (first_shell..first_shell + nshell).any(|ish| basis.nao_sh[ish] > 1)
 }
 
 fn gxtb_apply_same_center_mfx_scale(

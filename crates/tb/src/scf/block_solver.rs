@@ -316,18 +316,47 @@ impl ScfBlockEigensolver {
         } else {
             &mut self.density_clean
         };
-        let nchannels = (*nspin).min(coeff.len()).min(targets.len());
-        while clean.len() < nchannels {
-            clean.push(false);
+        if !matches!(*nspin, 1 | 2) {
+            return Err(Error::InvalidInput(format!(
+                "block SCF projector requires one or two spin channels, got {nspin}"
+            )));
         }
+        let nchannels = *nspin;
+        if coeff.len() != nchannels
+            || targets.len() != nchannels
+            || self.spin_columns.len() != nchannels
+        {
+            return Err(Error::InvalidInput(format!(
+                "block SCF projector channel mismatch: nspin={nchannels}, coefficients={}, targets={}, column maps={}",
+                coeff.len(),
+                targets.len(),
+                self.spin_columns.len()
+            )));
+        }
+        if focc.len() != nchannels.max(2) {
+            return Err(Error::InvalidInput(format!(
+                "block SCF projector occupation-channel mismatch: got {}, expected {}",
+                focc.len(),
+                nchannels.max(2)
+            )));
+        }
+        if energy_weighted && emo.len() != nchannels {
+            return Err(Error::InvalidInput(format!(
+                "block SCF energy-weighted projector energy-channel mismatch: got {}, expected {nchannels}",
+                emo.len()
+            )));
+        }
+        clean.resize(nchannels, false);
 
         for ispin in 0..nchannels {
-            let Some(columns_by_block) = self.spin_columns.get(ispin) else {
-                return Err(Error::InvalidInput(
-                    "block SCF eigensolver: missing spin column map for projector build"
-                        .to_string(),
-                ));
-            };
+            let columns_by_block = &self.spin_columns[ispin];
+            if columns_by_block.len() != self.blocks.len() {
+                return Err(Error::InvalidInput(format!(
+                    "block SCF projector block-column map has {} blocks, expected {}",
+                    columns_by_block.len(),
+                    self.blocks.len()
+                )));
+            }
             let coeff_channel = &coeff[ispin];
             let nao = coeff_channel.nrows();
             if coeff_channel.ncols() != nao {
@@ -335,31 +364,58 @@ impl ScfBlockEigensolver {
                     "block SCF eigensolver: coefficient matrix must be square".to_string(),
                 ));
             }
+            let occupation_channels: &[usize] = if *nspin == 1 { &[0, 1] } else { &[ispin] };
+            for &channel in occupation_channels {
+                if focc[channel].len() != coeff_channel.ncols() {
+                    return Err(Error::InvalidInput(format!(
+                        "block SCF projector occupation channel {channel} has length {}, expected {}",
+                        focc[channel].len(),
+                        coeff_channel.ncols()
+                    )));
+                }
+            }
+            if energy_weighted && emo[ispin].len() != coeff_channel.ncols() {
+                return Err(Error::InvalidInput(format!(
+                    "block SCF projector orbital-energy channel {ispin} has length {}, expected {}",
+                    emo[ispin].len(),
+                    coeff_channel.ncols()
+                )));
+            }
             ensure_projector_target(&mut targets[ispin], nao, &mut clean[ispin]);
             let target = &mut targets[ispin];
 
             for (block_idx, block) in self.blocks.iter().enumerate() {
                 zero_projector_block(target, &block.indices);
-                if let Some(columns) = columns_by_block.get(block_idx) {
-                    for column in columns {
-                        let scale = projector_scale(
-                            *nspin,
-                            ispin,
+                for column in &columns_by_block[block_idx] {
+                    if column.global_col >= coeff_channel.ncols() {
+                        return Err(Error::InvalidInput(format!(
+                            "block SCF projector orbital column {} is out of range for {} columns",
                             column.global_col,
-                            focc,
-                            emo.get(ispin),
-                            energy_weighted,
-                        );
-                        if scale != 0.0 && scale.is_finite() {
-                            for &mu in &block.indices {
-                                let left = scale * coeff_channel[[mu, column.global_col]];
-                                if left == 0.0 {
-                                    continue;
-                                }
-                                for &nu in &block.indices {
-                                    target[[mu, nu]] +=
-                                        left * coeff_channel[[nu, column.global_col]];
-                                }
+                            coeff_channel.ncols()
+                        )));
+                    }
+                    let scale = projector_scale(
+                        *nspin,
+                        ispin,
+                        column.global_col,
+                        focc,
+                        emo.get(ispin),
+                        energy_weighted,
+                    );
+                    if !scale.is_finite() {
+                        return Err(Error::Numerical(format!(
+                            "block SCF projector scale is non-finite for spin {ispin}, orbital {}",
+                            column.global_col
+                        )));
+                    }
+                    if scale != 0.0 {
+                        for &mu in &block.indices {
+                            let left = scale * coeff_channel[[mu, column.global_col]];
+                            if left == 0.0 {
+                                continue;
+                            }
+                            for &nu in &block.indices {
+                                target[[mu, nu]] += left * coeff_channel[[nu, column.global_col]];
                             }
                         }
                     }
@@ -425,28 +481,19 @@ fn projector_scale(
     let occ = if nspin == 1 {
         let alpha = focc
             .first()
-            .and_then(|values| values.get(col))
-            .copied()
-            .unwrap_or(0.0);
+            .expect("restricted projector needs alpha occupations")[col];
         let beta = focc
             .get(1)
-            .and_then(|values| values.get(col))
-            .copied()
-            .unwrap_or(0.0);
+            .expect("restricted projector needs beta occupations")[col];
         alpha + beta
     } else {
         focc.get(ispin)
-            .and_then(|values| values.get(col))
-            .copied()
-            .unwrap_or(0.0)
+            .expect("unrestricted projector is missing an occupation channel")[col]
     };
     if !energy_weighted || occ == 0.0 {
         return occ;
     }
-    occ * emo
-        .and_then(|values| values.get(col))
-        .copied()
-        .unwrap_or(0.0)
+    occ * emo.expect("energy-weighted projector needs orbital energies")[col]
 }
 
 fn symmetrize_array1_channels(channels: &mut [Array1<f64>], blocks: &[Vec<usize>]) {

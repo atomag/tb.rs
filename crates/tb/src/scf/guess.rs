@@ -256,6 +256,26 @@ pub(crate) fn initialize_reference_occupations(
     basis: &BasisSet,
     structure: &Structure,
 ) {
+    assert_eq!(
+        structure.natoms,
+        basis.nsh_at.len(),
+        "reference occupations need shell counts for every atom"
+    );
+    assert_eq!(
+        structure.natoms,
+        basis.ish_at.len(),
+        "reference occupations need shell offsets for every atom"
+    );
+    assert_eq!(
+        wfn.n0at.len(),
+        structure.natoms,
+        "reference occupations need one atomic slot per atom"
+    );
+    assert_eq!(
+        wfn.n0sh.len(),
+        basis.nsh,
+        "reference occupations need one shell slot per basis shell"
+    );
     for value in &mut wfn.n0at {
         *value = 0.0;
     }
@@ -269,32 +289,30 @@ pub(crate) fn initialize_reference_occupations(
             .element_map
             .iter()
             .position(|&e| e == element)
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                panic!(
+                    "Hamiltonian has no reference occupations for atomic number {}",
+                    element.atomic_number()
+                )
+            });
 
         let is = basis.ish_at[iat];
-        let nsh_local = basis
-            .nsh_at
-            .get(iat)
-            .copied()
-            .unwrap_or(0)
-            .min(hamiltonian.mshell);
+        let nsh_local = basis.nsh_at[iat];
+        assert!(
+            type_i < hamiltonian.refocc.ncols()
+                && nsh_local <= hamiltonian.mshell
+                && nsh_local <= hamiltonian.refocc.nrows()
+                && is + nsh_local <= wfn.n0sh.len(),
+            "reference-occupation tables do not cover atom {iat}"
+        );
 
         let mut atom_ref = 0.0;
         for local_ish in 0..nsh_local {
-            let ref_occ =
-                if local_ish < hamiltonian.refocc.nrows() && type_i < hamiltonian.refocc.ncols() {
-                    hamiltonian.refocc[[local_ish, type_i]]
-                } else {
-                    0.0
-                };
-            if is + local_ish < wfn.n0sh.len() {
-                wfn.n0sh[is + local_ish] = ref_occ;
-            }
+            let ref_occ = hamiltonian.refocc[[local_ish, type_i]];
+            wfn.n0sh[is + local_ish] = ref_occ;
             atom_ref += ref_occ;
         }
-        if iat < wfn.n0at.len() {
-            wfn.n0at[iat] = atom_ref;
-        }
+        wfn.n0at[iat] = atom_ref;
     }
 }
 
@@ -303,6 +321,11 @@ pub(crate) fn reference_electron_occupation(
     basis: &BasisSet,
     structure: &Structure,
 ) -> f64 {
+    assert_eq!(
+        structure.natoms,
+        basis.nsh_at.len(),
+        "reference electron count needs shell counts for every atom"
+    );
     let mut nocc = -structure.total_charge;
 
     for iat in 0..structure.natoms {
@@ -311,18 +334,22 @@ pub(crate) fn reference_electron_occupation(
             .element_map
             .iter()
             .position(|&e| e == element)
-            .unwrap_or(0);
-        let nsh_local = basis
-            .nsh_at
-            .get(iat)
-            .copied()
-            .unwrap_or(0)
-            .min(hamiltonian.mshell);
+            .unwrap_or_else(|| {
+                panic!(
+                    "Hamiltonian has no reference occupations for atomic number {}",
+                    element.atomic_number()
+                )
+            });
+        let nsh_local = basis.nsh_at[iat];
+        assert!(
+            type_i < hamiltonian.refocc.ncols()
+                && nsh_local <= hamiltonian.mshell
+                && nsh_local <= hamiltonian.refocc.nrows(),
+            "reference-occupation tables do not cover atom {iat}"
+        );
 
         for local_ish in 0..nsh_local {
-            if local_ish < hamiltonian.refocc.nrows() && type_i < hamiltonian.refocc.ncols() {
-                nocc += hamiltonian.refocc[[local_ish, type_i]];
-            }
+            nocc += hamiltonian.refocc[[local_ish, type_i]];
         }
     }
 

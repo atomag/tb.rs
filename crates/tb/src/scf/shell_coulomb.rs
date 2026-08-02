@@ -6,6 +6,7 @@ use ndarray::{s, Array1, Array2};
 
 use crate::basis::BasisSet;
 use crate::cutoff::get_lattice_points_cutoff;
+use crate::error::{Error, Result};
 use crate::wavefunction::Wavefunction;
 use crate::wignerseitz::WignerSeitzCell;
 use crate::xtb::gfn2_basis_data;
@@ -21,12 +22,16 @@ pub fn shell_coulomb_potential(
     wfn: &Wavefunction,
 ) -> Array1<f64> {
     let mut v = Array1::zeros(basis.nsh);
-    if wfn.qsh.is_empty() {
-        return v;
-    }
-
-    let qsh = &wfn.qsh[0];
-    let n = basis.nsh.min(qsh.len());
+    let qsh = wfn
+        .qsh
+        .first()
+        .expect("shell Coulomb potential needs a shell-charge channel");
+    assert_eq!(
+        qsh.len(),
+        basis.nsh,
+        "shell Coulomb potential needs one charge per shell"
+    );
+    let n = basis.nsh;
     if n == 0 {
         return v;
     }
@@ -44,12 +49,16 @@ pub fn shell_coulomb_potential(
 }
 
 pub fn shell_coulomb_energy(structure: &Structure, basis: &BasisSet, wfn: &Wavefunction) -> f64 {
-    if wfn.qsh.is_empty() {
-        return 0.0;
-    }
-
-    let qsh = &wfn.qsh[0];
-    let n = basis.nsh.min(qsh.len());
+    let qsh = wfn
+        .qsh
+        .first()
+        .expect("shell Coulomb energy needs a shell-charge channel");
+    assert_eq!(
+        qsh.len(),
+        basis.nsh,
+        "shell Coulomb energy needs one charge per shell"
+    );
+    let n = basis.nsh;
     if n == 0 {
         return 0.0;
     }
@@ -71,11 +80,8 @@ fn build_shell_coulomb_matrix(structure: &Structure, basis: &BasisSet) -> Array2
     let hardness = build_shell_hardness(structure, basis);
 
     let amat = if structure.periodic != mctc::io::PeriodicBoundary::None {
-        if let Some(amat) = build_amat_3d(structure, basis, &hardness, GFN2_GEXP, GFN2_RCUT) {
-            amat
-        } else {
-            build_amat_0d(structure, basis, &hardness, GFN2_GEXP)
-        }
+        build_amat_3d(structure, basis, &hardness, GFN2_GEXP, GFN2_RCUT)
+            .expect("periodic GFN2 shell Coulomb matrix construction failed")
     } else {
         build_amat_0d(structure, basis, &hardness, GFN2_GEXP)
     };
@@ -99,24 +105,23 @@ fn build_shell_hardness(structure: &Structure, basis: &BasisSet) -> Vec<f64> {
 
     for ish in 0..basis.nsh {
         let iat = basis.sh2at[ish];
-        if iat >= structure.natoms {
-            continue;
-        }
+        assert!(
+            iat < structure.natoms,
+            "GFN2 shell maps to an out-of-range atom"
+        );
 
         let z = structure.elements[iat].atomic_number() as usize;
         let is = basis.ish_at[iat];
-        let local_ish = ish.saturating_sub(is);
-        let l = if z < gfn2_basis_data::ANG_SHELL.len() && local_ish < gfn2_basis_data::MAX_SHELL {
-            gfn2_basis_data::ANG_SHELL[z][local_ish].min(2)
-        } else {
-            0
-        };
-
-        let base = GFN2_HUBBARD_PARAMETER.get(z).copied().unwrap_or(0.0);
-        let delta = GFN2_SHELL_HUBBARD_DELTA
-            .get(z)
-            .map(|arr| arr[l])
-            .unwrap_or(0.0);
+        let local_ish = ish
+            .checked_sub(is)
+            .expect("GFN2 shell precedes its atom shell offset");
+        assert!(
+            local_ish < gfn2_basis_data::MAX_SHELL,
+            "GFN2 local shell exceeds the parameter table"
+        );
+        let l = gfn2_basis_data::ANG_SHELL[z][local_ish];
+        let base = GFN2_HUBBARD_PARAMETER[z];
+        let delta = GFN2_SHELL_HUBBARD_DELTA[z][l];
         hardness[ish] = base * (1.0 + delta);
     }
 
@@ -183,33 +188,43 @@ fn build_amat_3d(
     hardness: &[f64],
     gexp: f64,
     rcut: f64,
-) -> Option<Array2<f64>> {
-    let lattice = structure.lattice.as_ref()?.vectors;
+) -> Result<Array2<f64>> {
+    let lattice = structure
+        .lattice
+        .as_ref()
+        .ok_or_else(|| Error::InvalidInput("periodic GFN2 structure has no lattice".to_string()))?
+        .vectors;
     let lattice_arr = matrix3_to_array2(&lattice);
 
     let volume = lattice.determinant().abs();
     if volume <= EWD_TOL {
-        return None;
+        return Err(Error::InvalidInput(
+            "periodic GFN2 lattice has zero volume".to_string(),
+        ));
     }
 
-    let alpha = search_alpha_3d(&lattice_arr, volume).unwrap_or(0.25);
+    let alpha = search_alpha_3d(&lattice_arr, volume).ok_or_else(|| {
+        Error::Numerical("failed to determine GFN2 Ewald splitting parameter".to_string())
+    })?;
     let dir_cutoff = get_dir_cutoff(alpha, EWD_TOL);
     let rec_cutoff = get_rec_cutoff(alpha, volume, EWD_TOL);
 
     let periodic = [true, true, true];
-    let dtrans = get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff).ok()?;
+    let dtrans = get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff)?;
 
-    let inv = lattice.try_inverse()?;
+    let inv = lattice.try_inverse().ok_or_else(|| {
+        Error::InvalidInput("periodic GFN2 lattice is not invertible".to_string())
+    })?;
     let rec = (2.0 * PI) * inv.transpose();
     let rec_arr = matrix3_to_array2(&rec);
-    let rtrans_full = get_lattice_points_cutoff(&periodic, rec_arr.view(), rec_cutoff).ok()?;
+    let rtrans_full = get_lattice_points_cutoff(&periodic, rec_arr.view(), rec_cutoff)?;
     let rtrans = if rtrans_full.ncols() > 1 {
         rtrans_full.slice(s![.., 1..]).to_owned()
     } else {
         Array2::zeros((3, 0))
     };
 
-    let ws = WignerSeitzCell::new(structure).ok()?;
+    let ws = WignerSeitzCell::new(structure)?;
     let mut amat = Array2::zeros((basis.nsh, basis.nsh));
     let sqrtpi = PI.sqrt();
 
@@ -283,7 +298,7 @@ fn build_amat_3d(
         }
     }
 
-    Some(amat)
+    Ok(amat)
 }
 
 fn fsmooth(r: f64, rcut: f64) -> f64 {

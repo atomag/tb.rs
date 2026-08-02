@@ -48,7 +48,15 @@ impl ShellCoulombCache {
             None
         };
         let amat = build_shell_coulomb_matrix(model, structure, basis, periodic_geometry.as_ref())?;
-        let dim = amat.nrows().min(amat.ncols());
+        if amat.dim() != (basis.nsh, basis.nsh) {
+            return Err(Error::InvalidInput(format!(
+                "shell Coulomb matrix has shape {:?}, expected ({}, {})",
+                amat.dim(),
+                basis.nsh,
+                basis.nsh
+            )));
+        }
+        let dim = basis.nsh;
         Ok(Self {
             amat,
             periodic_geometry,
@@ -60,7 +68,12 @@ impl ShellCoulombCache {
     }
 
     pub fn dimension(&self) -> usize {
-        self.amat.nrows().min(self.amat.ncols())
+        assert_eq!(
+            self.amat.nrows(),
+            self.amat.ncols(),
+            "shell Coulomb cache matrix must be square"
+        );
+        self.amat.nrows()
     }
 
     pub fn amat(&self) -> &Array2<f64> {
@@ -68,7 +81,13 @@ impl ShellCoulombCache {
     }
 
     fn update_workspace(&mut self, qsh: &Array1<f64>) -> crate::error::Result<()> {
-        let n = self.dimension().min(qsh.len());
+        let n = self.dimension();
+        if qsh.len() != n {
+            return Err(Error::InvalidInput(format!(
+                "shell Coulomb cache needs {n} shell charges, got {}",
+                qsh.len()
+            )));
+        }
         if n == 0 {
             self.work_vsh.fill(0.0);
             self.work_n = 0;
@@ -117,7 +136,14 @@ impl ShellCoulombCache {
         qsh: &Array1<f64>,
         mut vsh: ArrayViewMut1<'_, f64>,
     ) -> crate::error::Result<()> {
-        let n = self.dimension().min(qsh.len()).min(vsh.len());
+        let n = self.dimension();
+        if qsh.len() != n || vsh.len() != n {
+            return Err(Error::InvalidInput(format!(
+                "shell Coulomb potential needs {n} input and output shells, got {}/{}",
+                qsh.len(),
+                vsh.len()
+            )));
+        }
         if n == 0 {
             return Ok(());
         }
@@ -130,7 +156,7 @@ impl ShellCoulombCache {
 
     pub fn energy(&mut self, qsh: &Array1<f64>) -> crate::error::Result<f64> {
         self.update_workspace(qsh)?;
-        let n = self.work_n.min(qsh.len());
+        let n = self.work_n;
         let mut energy = 0.0;
         for ish in 0..n {
             energy += 0.5 * qsh[ish] * self.work_vsh[ish];
@@ -152,9 +178,9 @@ impl ShellCoulombCache {
         basis: &BasisSet,
         qsh: &Array1<f64>,
     ) -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
-        if qsh.len() < basis.nsh {
+        if qsh.len() != basis.nsh {
             return Err(Error::InvalidInput(format!(
-                "shell charge length {} is smaller than basis shell count {}",
+                "shell charge length {} does not match basis shell count {}",
                 qsh.len(),
                 basis.nsh
             )));
@@ -210,9 +236,9 @@ impl ShellCoulombCache {
         right: &Array1<f64>,
         exclude_same_atom_blocks: bool,
     ) -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
-        if left.len() < basis.nsh || right.len() < basis.nsh {
+        if left.len() != basis.nsh || right.len() != basis.nsh {
             return Err(Error::InvalidInput(format!(
-                "shell bilinear derivative needs at least {} entries, got {}/{}",
+                "shell bilinear derivative needs exactly {} entries, got {}/{}",
                 basis.nsh,
                 left.len(),
                 right.len()
@@ -385,7 +411,15 @@ impl ShellCoulombCache {
             None
         };
         let amat = build_shell_coulomb_matrix(model, structure, basis, periodic_geometry.as_ref())?;
-        let dim = amat.nrows().min(amat.ncols());
+        if amat.dim() != (basis.nsh, basis.nsh) {
+            return Err(Error::InvalidInput(format!(
+                "shell Coulomb matrix has shape {:?}, expected ({}, {})",
+                amat.dim(),
+                basis.nsh,
+                basis.nsh
+            )));
+        }
+        let dim = basis.nsh;
         if self.amat.dim() != amat.dim() {
             self.amat = amat;
         } else {
@@ -441,10 +475,11 @@ pub fn shell_coulomb_potential(
     wfn: &Wavefunction,
 ) -> crate::error::Result<Array1<f64>> {
     let mut vsh = Array1::zeros(cache.dimension());
-    if wfn.qsh.is_empty() {
-        return Ok(vsh);
-    }
-    cache.accumulate_potential_into(&wfn.qsh[0], vsh.view_mut())?;
+    let qsh = wfn
+        .qsh
+        .first()
+        .ok_or_else(|| Error::InvalidInput("shell Coulomb needs a charge channel".to_string()))?;
+    cache.accumulate_potential_into(qsh, vsh.view_mut())?;
     Ok(vsh)
 }
 
@@ -453,20 +488,22 @@ pub fn shell_coulomb_potential_into(
     wfn: &Wavefunction,
     vsh: ArrayViewMut1<'_, f64>,
 ) -> crate::error::Result<()> {
-    if wfn.qsh.is_empty() {
-        return Ok(());
-    }
-    cache.accumulate_potential_into(&wfn.qsh[0], vsh)
+    let qsh = wfn
+        .qsh
+        .first()
+        .ok_or_else(|| Error::InvalidInput("shell Coulomb needs a charge channel".to_string()))?;
+    cache.accumulate_potential_into(qsh, vsh)
 }
 
 pub fn shell_coulomb_energy(
     cache: &mut ShellCoulombCache,
     wfn: &Wavefunction,
 ) -> crate::error::Result<f64> {
-    if wfn.qsh.is_empty() {
-        return Ok(0.0);
-    }
-    cache.energy(&wfn.qsh[0])
+    let qsh = wfn
+        .qsh
+        .first()
+        .ok_or_else(|| Error::InvalidInput("shell Coulomb needs a charge channel".to_string()))?;
+    cache.energy(qsh)
 }
 
 pub fn shell_coulomb_gradient_sigma(
@@ -487,12 +524,13 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache(
     gradient: &mut Array2<f64>,
     sigma: &mut Array2<f64>,
 ) -> crate::error::Result<()> {
-    let Some(qsh) = wfn.qsh.first() else {
-        return Ok(());
-    };
-    if qsh.len() < basis.nsh {
+    let qsh = wfn
+        .qsh
+        .first()
+        .ok_or_else(|| Error::InvalidInput("shell Coulomb needs a charge channel".to_string()))?;
+    if qsh.len() != basis.nsh {
         return Err(Error::InvalidInput(format!(
-            "shell charge length {} is smaller than basis shell count {}",
+            "shell charge length {} does not match basis shell count {}",
             qsh.len(),
             basis.nsh
         )));
@@ -544,9 +582,9 @@ fn shell_coulomb_gradient_sigma_into_core(
         Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
     })?;
     let atom_types = model.charge.atom_types.as_deref();
-    if qsh.len() < basis.nsh {
+    if qsh.len() != basis.nsh {
         return Err(Error::InvalidInput(format!(
-            "shell charge length {} is smaller than basis shell count {}",
+            "shell charge length {} does not match basis shell count {}",
             qsh.len(),
             basis.nsh
         )));
@@ -632,25 +670,14 @@ fn build_shell_coulomb_matrix(
     let atom_types = model.charge.atom_types.as_deref();
 
     let amat = if structure.periodic != mctc::io::PeriodicBoundary::None {
-        if let Some(amat) = build_amat_3d(
+        build_amat_3d(
             model,
             structure,
             basis,
             hubbard,
             atom_types,
             periodic_geometry,
-        ) {
-            amat
-        } else {
-            build_amat_0d(
-                structure,
-                basis,
-                hubbard,
-                atom_types,
-                model.charge.gexp,
-                model.charge.hubbard_screening,
-            )
-        }
+        )?
     } else {
         build_amat_0d(
             structure,
@@ -1111,7 +1138,9 @@ fn accumulate_shell_coulomb_derivs_3d(
         .vectors;
     let volume = lattice.determinant().abs();
     if volume <= EWD_TOL {
-        return Ok(());
+        return Err(Error::InvalidInput(
+            "periodic shell Coulomb lattice has zero volume".to_string(),
+        ));
     }
     let alpha = geometry.alpha;
     let dtrans = &geometry.dtrans;
@@ -1141,7 +1170,12 @@ fn accumulate_shell_coulomb_derivs_3d(
     // already established that every other term vanishes exactly.
     let atom_range = match restrict_atom {
         Some(atom) if atom < structure.natoms => atom..atom + 1,
-        Some(_) => 0..0,
+        Some(atom) => {
+            return Err(Error::InvalidInput(format!(
+                "shell Coulomb restricted atom {atom} is outside {} atoms",
+                structure.natoms
+            )));
+        }
         None => 0..structure.natoms,
     };
     // Every interatomic term of a single-atom block carries a factor
@@ -1353,8 +1387,28 @@ fn contract_shell_coulomb_derivs(
     gradient: &mut Array2<f64>,
     sigma: &mut Array2<f64>,
 ) {
-    let nat = gradient.nrows().min(dadr.shape()[1]);
-    let nsh = qsh.len().min(dadr.shape()[2]).min(dad_l.shape()[2]);
+    let nat = gradient.nrows();
+    let nsh = qsh.len();
+    assert_eq!(
+        gradient.ncols(),
+        3,
+        "shell Coulomb gradient must have three Cartesian columns"
+    );
+    assert_eq!(
+        dadr.dim(),
+        (3, nat, nsh),
+        "shell Coulomb coordinate derivatives have the wrong shape"
+    );
+    assert_eq!(
+        dad_l.dim(),
+        (3, 3, nsh),
+        "shell Coulomb lattice derivatives have the wrong shape"
+    );
+    assert_eq!(
+        sigma.dim(),
+        (3, 3),
+        "shell Coulomb stress has the wrong shape"
+    );
     for ic in 0..3 {
         for iat in 0..nat {
             let mut total = 0.0;
@@ -1539,18 +1593,28 @@ fn build_amat_3d(
     hubbard: &ndarray::Array4<f64>,
     atom_types: Option<&[usize]>,
     periodic_geometry: Option<&ShellPeriodicGeometry>,
-) -> Option<Array2<f64>> {
+) -> crate::error::Result<Array2<f64>> {
     let geometry_storage;
     let geometry = if let Some(periodic_geometry) = periodic_geometry {
         periodic_geometry
     } else {
-        geometry_storage = build_shell_periodic_geometry(structure).ok()??;
+        geometry_storage = build_shell_periodic_geometry(structure)?.ok_or_else(|| {
+            Error::InvalidInput("periodic shell Coulomb requires periodic geometry".to_string())
+        })?;
         &geometry_storage
     };
-    let lattice = structure.lattice.as_ref()?.vectors;
+    let lattice = structure
+        .lattice
+        .as_ref()
+        .ok_or_else(|| {
+            Error::InvalidInput("periodic shell Coulomb requires a lattice".to_string())
+        })?
+        .vectors;
     let volume = lattice.determinant().abs();
     if volume <= EWD_TOL {
-        return None;
+        return Err(Error::InvalidInput(
+            "periodic shell Coulomb lattice has zero volume".to_string(),
+        ));
     }
     let alpha = geometry.alpha;
     let dtrans = &geometry.dtrans;
@@ -1659,7 +1723,7 @@ fn build_amat_3d(
         }
     }
 
-    Some(amat)
+    Ok(amat)
 }
 
 fn build_damat_dgamma_0d(
@@ -1820,17 +1884,26 @@ fn shell_pair_hubbard(
     local_ish: usize,
     local_jsh: usize,
 ) -> f64 {
-    let zi = atom_types
-        .and_then(|types| types.get(iat).copied())
-        .unwrap_or_else(|| structure.elements[iat].atomic_number() as usize);
-    let zj = atom_types
-        .and_then(|types| types.get(jat).copied())
-        .unwrap_or_else(|| structure.elements[jat].atomic_number() as usize);
-    let ish = local_ish.min(hubbard.shape()[1].saturating_sub(1));
-    let jsh = local_jsh.min(hubbard.shape()[0].saturating_sub(1));
-    let zi = zi.min(hubbard.shape()[3].saturating_sub(1));
-    let zj = zj.min(hubbard.shape()[2].saturating_sub(1));
-    let gam = hubbard[[jsh, ish, zj, zi]];
+    let zi = match atom_types {
+        Some(types) => *types
+            .get(iat)
+            .expect("shell Coulomb atom-type table is shorter than the structure"),
+        None => structure.elements[iat].atomic_number() as usize,
+    };
+    let zj = match atom_types {
+        Some(types) => *types
+            .get(jat)
+            .expect("shell Coulomb atom-type table is shorter than the structure"),
+        None => structure.elements[jat].atomic_number() as usize,
+    };
+    assert!(
+        local_jsh < hubbard.shape()[0]
+            && local_ish < hubbard.shape()[1]
+            && zj < hubbard.shape()[2]
+            && zi < hubbard.shape()[3],
+        "shell Coulomb Hubbard tensor does not cover the requested shell/species pair"
+    );
+    let gam = hubbard[[local_jsh, local_ish, zj, zi]];
     gam.max(1.0e-12)
 }
 
@@ -1865,19 +1938,32 @@ impl<'a> ShellHubbardBlocks<'a> {
     }
 
     fn atomic_type(&self, structure: &Structure, iat: usize) -> usize {
-        self.atom_types
-            .and_then(|types| types.get(iat).copied())
-            .unwrap_or_else(|| structure.elements[iat].atomic_number() as usize)
+        match self.atom_types {
+            Some(types) => *types
+                .get(iat)
+                .expect("shell Coulomb atom-type table is shorter than the structure"),
+            None => structure.elements[iat].atomic_number() as usize,
+        }
     }
 
-    /// Clamped type index of the atom that owns the `ish` (row) shells.
+    /// Type index of the atom that owns the `ish` (row) shells.
     fn row_type(&self, structure: &Structure, iat: usize) -> usize {
-        self.atomic_type(structure, iat).min(self.max_zi)
+        let atom_type = self.atomic_type(structure, iat);
+        assert!(
+            atom_type <= self.max_zi,
+            "shell Coulomb Hubbard tensor has no row species {atom_type}"
+        );
+        atom_type
     }
 
-    /// Clamped type index of the atom that owns the `jsh` (column) shells.
+    /// Type index of the atom that owns the `jsh` (column) shells.
     fn column_type(&self, structure: &Structure, jat: usize) -> usize {
-        self.atomic_type(structure, jat).min(self.max_zj)
+        let atom_type = self.atomic_type(structure, jat);
+        assert!(
+            atom_type <= self.max_zj,
+            "shell Coulomb Hubbard tensor has no column species {atom_type}"
+        );
+        atom_type
     }
 
     /// Scratch size that fits the largest shell block of this basis.
@@ -1888,11 +1974,18 @@ impl<'a> ShellHubbardBlocks<'a> {
 
     /// Copy the `nsh_i x nsh_j` pair block in row-major order.
     fn load(&self, zi: usize, zj: usize, nsh_i: usize, nsh_j: usize, out: &mut [f64]) {
+        assert!(
+            nsh_i <= self.max_ish + 1 && nsh_j <= self.max_jsh + 1,
+            "shell Coulomb Hubbard tensor has too few shell slots"
+        );
+        assert!(
+            out.len() >= nsh_i * nsh_j,
+            "shell Coulomb Hubbard scratch block is too small"
+        );
         for local_ish in 0..nsh_i {
-            let ish = local_ish.min(self.max_ish);
             for local_jsh in 0..nsh_j {
-                let jsh = local_jsh.min(self.max_jsh);
-                out[local_ish * nsh_j + local_jsh] = self.hubbard[[jsh, ish, zj, zi]].max(1.0e-12);
+                out[local_ish * nsh_j + local_jsh] =
+                    self.hubbard[[local_jsh, local_ish, zj, zi]].max(1.0e-12);
             }
         }
     }
@@ -2264,10 +2357,16 @@ fn build_shell_periodic_geometry(
     let lattice_arr = matrix3_to_array2(&lattice);
     let volume = lattice.determinant().abs();
     if volume <= EWD_TOL {
-        return Ok(None);
+        return Err(Error::InvalidInput(
+            "periodic shell Coulomb lattice has zero volume".to_string(),
+        ));
     }
 
-    let alpha = search_alpha_3d(&lattice_arr, volume).unwrap_or(0.25);
+    let alpha = search_alpha_3d(&lattice_arr, volume).ok_or_else(|| {
+        Error::Numerical(
+            "failed to determine periodic shell Coulomb Ewald splitting parameter".to_string(),
+        )
+    })?;
     let dir_cutoff = get_dir_cutoff(alpha, EWD_TOL);
     let rec_cutoff = get_rec_cutoff(alpha, volume, EWD_TOL);
     let periodic = [true, true, true];

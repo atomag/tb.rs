@@ -245,8 +245,14 @@ impl OrbitalRotationProblem {
                     ))
                 })?;
                 let projected_response = project_fock_to_mo(response_fock.view(), coeff.view())?;
-                let ndiag = delta_energy.len().min(projected_response.nrows());
-                for orbital in 0..ndiag {
+                if projected_response.dim() != (delta_energy.len(), delta_energy.len()) {
+                    let expected = delta_energy.len();
+                    return Err(Error::InvalidInput(format!(
+                        "projected occupation-response Fock for spin {spin} has shape {:?}, expected ({expected}, {expected})",
+                        projected_response.dim(),
+                    )));
+                }
+                for orbital in 0..delta_energy.len() {
                     delta_energy[orbital] += projected_response[[orbital, orbital]];
                 }
             }
@@ -260,9 +266,15 @@ impl OrbitalRotationProblem {
             if delta_occupation.iter().all(|value| value.abs() <= 0.0) {
                 continue;
             }
-            let ncols = coeff.ncols().min(delta_occupation.len());
+            if delta_occupation.len() != coeff.ncols() {
+                return Err(Error::InvalidInput(format!(
+                    "occupation response for spin {spin} has length {}, expected {}",
+                    delta_occupation.len(),
+                    coeff.ncols()
+                )));
+            }
             let mut density_mo = Array2::<f64>::zeros((coeff.ncols(), coeff.ncols()));
-            for orbital in 0..ncols {
+            for orbital in 0..coeff.ncols() {
                 density_mo[[orbital, orbital]] = delta_occupation[orbital];
             }
             if let Some(response) = responses.get_mut(spin) {
@@ -351,7 +363,12 @@ fn fermi_occupation_linear_response(
     temperature: f64,
     max_occupation: f64,
 ) -> Array1<f64> {
-    let len = occupations.len().min(delta_energies.len());
+    assert_eq!(
+        occupations.len(),
+        delta_energies.len(),
+        "Fermi occupation response length mismatch"
+    );
+    let len = occupations.len();
     let mut slopes = Array1::<f64>::zeros(occupations.len());
     if temperature <= 0.0 || max_occupation <= 0.0 || len == 0 {
         return slopes;
@@ -514,8 +531,13 @@ pub(crate) fn perturbative_update(
     hessian_diagonal: ArrayView1<'_, f64>,
     max_norm: f64,
 ) -> Array1<f64> {
+    assert_eq!(
+        gradient.len(),
+        hessian_diagonal.len(),
+        "perturbative orbital-update length mismatch"
+    );
     let mut step = Array1::<f64>::zeros(gradient.len());
-    for idx in 0..gradient.len().min(hessian_diagonal.len()) {
+    for idx in 0..gradient.len() {
         let denom = hessian_diagonal[idx].abs().max(DEFAULT_MIN_GAP);
         step[idx] = -gradient[idx] / denom;
     }

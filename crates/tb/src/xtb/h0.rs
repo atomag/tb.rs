@@ -3911,7 +3911,12 @@ impl CoreHamiltonian {
                 .element_map
                 .iter()
                 .position(|&e| e == element_i)
-                .unwrap_or(0);
+                .unwrap_or_else(|| {
+                    panic!(
+                        "Hamiltonian has no parameters for atomic number {}",
+                        element_i.atomic_number()
+                    )
+                });
             let shell_start = shell_offsets[i];
             let shell_end = shell_offsets[i + 1];
 
@@ -3929,7 +3934,12 @@ impl CoreHamiltonian {
                 .element_map
                 .iter()
                 .position(|&e| e == element_i)
-                .unwrap_or(0);
+                .unwrap_or_else(|| {
+                    panic!(
+                        "Hamiltonian has no parameters for atomic number {}",
+                        element_i.atomic_number()
+                    )
+                });
             let shell_start_i = shell_offsets[i];
             let shell_end_i = shell_offsets[i + 1];
 
@@ -3939,7 +3949,12 @@ impl CoreHamiltonian {
                     .element_map
                     .iter()
                     .position(|&e| e == element_j)
-                    .unwrap_or(0);
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "Hamiltonian has no parameters for atomic number {}",
+                            element_j.atomic_number()
+                        )
+                    });
                 let shell_start_j = shell_offsets[j];
                 let shell_end_j = shell_offsets[j + 1];
 
@@ -3971,12 +3986,27 @@ impl CoreHamiltonian {
         mut dsedcn: Option<&mut [Real]>,
         mut dsedq: Option<&mut [Real]>,
     ) -> Vec<Real> {
-        let n = elements
-            .len()
-            .min(shells.len())
-            .min(cn.map_or(usize::MAX, |v| v.len()))
-            .min(en.map_or(usize::MAX, |v| v.len()))
-            .min(q.map_or(usize::MAX, |v| v.len()));
+        let n = elements.len();
+        assert_eq!(
+            shells.len(),
+            n,
+            "selfenergy batch needs one shell index per element"
+        );
+        if let Some(cn) = cn {
+            assert_eq!(cn.len(), n, "selfenergy batch CN length mismatch");
+        }
+        if let Some(en) = en {
+            assert_eq!(en.len(), n, "selfenergy batch EN length mismatch");
+        }
+        if let Some(q) = q {
+            assert_eq!(q.len(), n, "selfenergy batch charge length mismatch");
+        }
+        if let Some(out) = dsedcn.as_ref() {
+            assert_eq!(out.len(), n, "selfenergy dsedcn output length mismatch");
+        }
+        if let Some(out) = dsedq.as_ref() {
+            assert_eq!(out.len(), n, "selfenergy dsedq output length mismatch");
+        }
 
         let mut values = vec![0.0; n];
         self.get_selfenergy_batch_into(
@@ -4005,50 +4035,55 @@ impl CoreHamiltonian {
         dsedcn: Option<&mut [Real]>,
         dsedq: Option<&mut [Real]>,
     ) -> Result<()> {
-        let n = elements
-            .len()
-            .min(shells.len())
-            .min(cn.map_or(usize::MAX, |v| v.len()))
-            .min(en.map_or(usize::MAX, |v| v.len()))
-            .min(q.map_or(usize::MAX, |v| v.len()));
-
-        if values.len() < n {
+        let n = elements.len();
+        if shells.len() != n {
             return Err(Error::InvalidInput(format!(
-                "selfenergy output length {} is smaller than required {}",
+                "selfenergy shell index length {} does not match element length {n}",
+                shells.len()
+            )));
+        }
+        for (name, len) in [
+            ("coordination-number", cn.map(|v| v.len())),
+            ("electronegativity", en.map(|v| v.len())),
+            ("charge", q.map(|v| v.len())),
+        ] {
+            if let Some(len) = len {
+                if len != n {
+                    return Err(Error::InvalidInput(format!(
+                        "selfenergy {name} length {len} does not match element length {n}"
+                    )));
+                }
+            }
+        }
+
+        if values.len() != n {
+            return Err(Error::InvalidInput(format!(
+                "selfenergy output length {} does not match required {}",
                 values.len(),
                 n
             )));
         }
         if let Some(out) = dsedcn.as_ref() {
-            if out.len() < n {
+            if out.len() != n {
                 return Err(Error::InvalidInput(format!(
-                    "selfenergy dsedcn length {} is smaller than required {}",
+                    "selfenergy dsedcn length {} does not match required {}",
                     out.len(),
                     n
                 )));
             }
         }
         if let Some(out) = dsedq.as_ref() {
-            if out.len() < n {
+            if out.len() != n {
                 return Err(Error::InvalidInput(format!(
-                    "selfenergy dsedq length {} is smaller than required {}",
+                    "selfenergy dsedq length {} does not match required {}",
                     out.len(),
                     n
                 )));
             }
         }
 
-        // Every input and output is at least `n` long (checked above and by the
-        // `min` that defines `n`), so trim them all to exactly `n` once and let
-        // the loop walk slices of equal length.
-        let elements = &elements[..n];
-        let shells = &shells[..n];
-        let cn = cn.map(|values| &values[..n]);
-        let en = en.map(|values| &values[..n]);
-        let q = q.map(|values| &values[..n]);
-        let values = &mut values[..n];
-        let mut dsedcn = dsedcn.map(|out| &mut out[..n]);
-        let mut dsedq = dsedq.map(|out| &mut out[..n]);
+        let mut dsedcn = dsedcn;
+        let mut dsedq = dsedq;
 
         values.iter_mut().for_each(|value| *value = 0.0);
         if let Some(out) = dsedcn.as_deref_mut() {
@@ -4063,10 +4098,16 @@ impl CoreHamiltonian {
                 .element_map
                 .iter()
                 .position(|&e| e == element)
-                .unwrap_or(0);
-            if et >= self.ntyp || sh >= self.mshell {
-                continue;
-            }
+                .unwrap_or_else(|| {
+                    panic!(
+                        "Hamiltonian has no parameters for atomic number {}",
+                        element.atomic_number()
+                    )
+                });
+            assert!(
+                sh < self.mshell,
+                "Hamiltonian has no parameter slot for shell {sh}"
+            );
 
             let mut value = self.selfenergy[[sh, et]];
             let mut d_cn = 0.0;
@@ -9211,7 +9252,12 @@ impl HamiltonianSpec for CoreHamiltonian {
             .element_map
             .iter()
             .position(|&e| e == element)
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                panic!(
+                    "Hamiltonian has no parameters for atomic number {}",
+                    element.atomic_number()
+                )
+            });
         self.get_selfenergy(element_type, shell) as f64
     }
 
@@ -9220,7 +9266,12 @@ impl HamiltonianSpec for CoreHamiltonian {
             .element_map
             .iter()
             .position(|&e| e == element)
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                panic!(
+                    "Hamiltonian has no parameters for atomic number {}",
+                    element.atomic_number()
+                )
+            });
         self.apply_cn_shift(element_type, shell, cn as Real) as f64
     }
 
@@ -9229,7 +9280,12 @@ impl HamiltonianSpec for CoreHamiltonian {
             .element_map
             .iter()
             .position(|&e| e == element)
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                panic!(
+                    "Hamiltonian has no parameters for atomic number {}",
+                    element.atomic_number()
+                )
+            });
         self.apply_cn_en_shift(element_type, shell, cn as Real, en as Real) as f64
     }
 
@@ -9238,12 +9294,13 @@ impl HamiltonianSpec for CoreHamiltonian {
             .element_map
             .iter()
             .position(|&e| e == element)
-            .unwrap_or(0);
-        if element_type < self.ntyp && shell < self.mshell {
-            self.kq1[[shell, element_type]] as f64 * q
-        } else {
-            0.0
-        }
+            .unwrap_or_else(|| {
+                panic!(
+                    "Hamiltonian has no parameters for atomic number {}",
+                    element.atomic_number()
+                )
+            });
+        self.kq1[[shell, element_type]] as f64 * q
     }
 
     fn get_q2shift(&self, q: f64, element: Element, shell: usize) -> f64 {
@@ -9251,12 +9308,13 @@ impl HamiltonianSpec for CoreHamiltonian {
             .element_map
             .iter()
             .position(|&e| e == element)
-            .unwrap_or(0);
-        if element_type < self.ntyp && shell < self.mshell {
-            self.kq2[[shell, element_type]] as f64 * q * q
-        } else {
-            0.0
-        }
+            .unwrap_or_else(|| {
+                panic!(
+                    "Hamiltonian has no parameters for atomic number {}",
+                    element.atomic_number()
+                )
+            });
+        self.kq2[[shell, element_type]] as f64 * q * q
     }
 
     fn get_hscale(
@@ -9270,12 +9328,22 @@ impl HamiltonianSpec for CoreHamiltonian {
             .element_map
             .iter()
             .position(|&e| e == element_i)
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                panic!(
+                    "Hamiltonian has no parameters for atomic number {}",
+                    element_i.atomic_number()
+                )
+            });
         let type_j = self
             .element_map
             .iter()
             .position(|&e| e == element_j)
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                panic!(
+                    "Hamiltonian has no parameters for atomic number {}",
+                    element_j.atomic_number()
+                )
+            });
         self.get_hscale(type_i, type_j, shell_i, shell_j) as f64
     }
 
@@ -9284,7 +9352,12 @@ impl HamiltonianSpec for CoreHamiltonian {
             .element_map
             .iter()
             .position(|&e| e == element)
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                panic!(
+                    "Hamiltonian has no parameters for atomic number {}",
+                    element.atomic_number()
+                )
+            });
         self.get_shpoly(element_type, shell) as f64
     }
 
@@ -9293,7 +9366,12 @@ impl HamiltonianSpec for CoreHamiltonian {
             .element_map
             .iter()
             .position(|&e| e == element)
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                panic!(
+                    "Hamiltonian has no parameters for atomic number {}",
+                    element.atomic_number()
+                )
+            });
         self.get_reference_occ(element_type, shell) as f64
     }
 
@@ -9302,12 +9380,22 @@ impl HamiltonianSpec for CoreHamiltonian {
             .element_map
             .iter()
             .position(|&e| e == element_i)
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                panic!(
+                    "Hamiltonian has no parameters for atomic number {}",
+                    element_i.atomic_number()
+                )
+            });
         let type_j = self
             .element_map
             .iter()
             .position(|&e| e == element_j)
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                panic!(
+                    "Hamiltonian has no parameters for atomic number {}",
+                    element_j.atomic_number()
+                )
+            });
         self.get_diatomic_scale(type_i, type_j, bond_type) as f64
     }
 }

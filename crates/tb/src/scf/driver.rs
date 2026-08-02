@@ -284,14 +284,16 @@ fn build_mixer(settings: &MixerSettings, mixer_dim: usize) -> Box<dyn Mixer> {
 }
 
 fn range_i_nocc_target(wfn: &Wavefunction, ispin: usize) -> f64 {
+    assert_eq!(
+        wfn.nel.len(),
+        2,
+        "SCF range solver needs alpha and beta electron counts"
+    );
     if wfn.nspin == 1 {
-        wfn.nel
-            .first()
-            .copied()
-            .unwrap_or(0.0)
-            .max(wfn.nel.get(1).copied().unwrap_or(0.0))
+        wfn.nel[0].max(wfn.nel[1])
     } else {
-        wfn.nel.get(ispin).copied().unwrap_or(0.0)
+        assert!(ispin < 2, "SCF spin index is out of range");
+        wfn.nel[ispin]
     }
 }
 
@@ -376,13 +378,22 @@ fn resolve_auto_mixer(
 }
 
 fn wavefunction_min_homo_lumo_gap(wfn: &Wavefunction) -> Option<f64> {
+    assert_eq!(
+        wfn.nel.len(),
+        2,
+        "SCF gap analysis needs alpha and beta electron counts"
+    );
+    assert!(
+        wfn.emo.len() >= wfn.nspin,
+        "SCF gap analysis is missing an orbital-energy channel"
+    );
     let mut gap: Option<f64> = None;
-    for ispin in 0..wfn.nspin.min(wfn.emo.len()) {
+    for ispin in 0..wfn.nspin {
         let energies = &wfn.emo[ispin];
         let nel = if wfn.nspin == 1 {
             0.5 * wfn.nel.iter().sum::<f64>()
         } else {
-            *wfn.nel.get(ispin).unwrap_or(&0.0)
+            wfn.nel[ispin]
         };
         let nocc = nel.ceil() as usize;
         if nocc == 0 || nocc >= energies.len() {
@@ -403,15 +414,26 @@ fn apply_virtual_level_shift(
     previous_occ: &[f64],
     shift: f64,
 ) {
-    if shift <= 0.0
-        || fock.nrows() != overlap.nrows()
-        || fock.ncols() != overlap.ncols()
-        || previous_coeff.nrows() != overlap.nrows()
-    {
+    if shift <= 0.0 {
         return;
     }
+    assert_eq!(
+        fock.dim(),
+        overlap.dim(),
+        "level-shift Fock and overlap shape mismatch"
+    );
+    assert_eq!(
+        previous_coeff.nrows(),
+        overlap.nrows(),
+        "level-shift coefficient row count mismatch"
+    );
+    assert_eq!(
+        previous_coeff.ncols(),
+        previous_occ.len(),
+        "level-shift occupation length mismatch"
+    );
     let nao = fock.nrows();
-    let norb = previous_coeff.ncols().min(previous_occ.len());
+    let norb = previous_coeff.ncols();
     if norb == 0 {
         return;
     }
@@ -438,14 +460,11 @@ fn apply_virtual_level_shift(
 fn previous_occupation_for_logical_spin(wfn: &Wavefunction, ispin: usize) -> Option<Vec<f64>> {
     if wfn.nspin == 1 {
         let alpha = wfn.focc.first()?;
-        if let Some(beta) = wfn.focc.get(1) {
-            Some(alpha.iter().zip(beta.iter()).map(|(a, b)| a + b).collect())
-        } else {
-            // Restricted g-xTB stores one spatial occupation vector.  The AO-MO
-            // level-shift projector needs the logical closed-shell occupation,
-            // i.e. twice the stored per-spin occupation.
-            Some(alpha.iter().map(|value| 2.0 * value).collect())
+        let beta = wfn.focc.get(1)?;
+        if alpha.len() != beta.len() {
+            return None;
         }
+        Some(alpha.iter().zip(beta.iter()).map(|(a, b)| a + b).collect())
     } else {
         wfn.focc
             .get(ispin)
@@ -573,7 +592,7 @@ fn build_raw_focks_for_wavefunction(
     let nspin = wfn.nspin.max(1);
     let mut scratch = ScfScratch::new(structure, basis, basis.nao(), nspin);
     if hamiltonian.is_gfn2() && multipole.is_none() {
-        scratch.multipole = Multipole::from_gfn2(structure, cn).ok();
+        scratch.multipole = Some(Multipole::from_gfn2(structure, cn)?);
     }
     update_scc_potential_for_fock(
         hamiltonian,
@@ -920,7 +939,13 @@ impl<'a> ScfAoSigmaResponse<'a> {
             symmetrize_fock_storage(fock);
         }
         if let Some(contribution) = self.dense_fock.as_deref_mut() {
-            let active_nspin = nspin.max(1).min(response_focks.len());
+            let active_nspin = nspin.max(1);
+            if response_focks.len() != active_nspin {
+                return Err(Error::InvalidInput(format!(
+                    "TRAH response Fock channel mismatch: got {}, expected {active_nspin}",
+                    response_focks.len()
+                )));
+            }
             add_dense_fock_contribution_to_channels(
                 contribution,
                 self.structure,
@@ -1017,9 +1042,10 @@ impl<'a> ScfAoSigmaResponse<'a> {
             ..
         } = &mut self.scratch;
         scc_potential.reset();
-        if let Some(qsh) = response_wfn.qsh.first() {
-            shell_cache.accumulate_potential_into(qsh, scc_potential.vsh.column_mut(0))?;
-        }
+        let qsh = response_wfn.qsh.first().ok_or_else(|| {
+            Error::InvalidInput("GFN2 analytic response needs a shell-charge channel".to_string())
+        })?;
+        shell_cache.accumulate_potential_into(qsh, scc_potential.vsh.column_mut(0))?;
         add_third_order_response_potential(
             third_order,
             self.base_wfn,
@@ -1027,21 +1053,22 @@ impl<'a> ScfAoSigmaResponse<'a> {
             self.structure,
             scc_potential,
         );
-        let nat = self
-            .structure
-            .natoms
-            .min(scc_potential.vat.nrows())
-            .min(response_wfn.qat.first().map(|q| q.len()).unwrap_or(0));
+        let nat = self.structure.natoms;
+        if scc_potential.vat.nrows() != nat {
+            return Err(Error::InvalidInput(format!(
+                "GFN2 analytic response needs {nat} atom-potential rows, got {}",
+                scc_potential.vat.nrows()
+            )));
+        }
         if nat > 0 {
-            if let Some(inputs) = multipole_input.prepare(&response_wfn, nat, 0) {
-                multipole.accumulate_potential_into(
-                    inputs.charges.as_ref(),
-                    inputs.dipoles,
-                    inputs.quadrupoles_fortran,
-                    scc_potential,
-                    0,
-                );
-            }
+            let inputs = multipole_input.prepare(&response_wfn, nat, 0)?;
+            multipole.accumulate_potential_into(
+                inputs.charges.as_ref(),
+                inputs.dipoles,
+                inputs.quadrupoles_fortran,
+                scc_potential,
+                0,
+            );
         }
         if let Some(interaction) = self.spin_polarization {
             interaction.add_potential(self.structure, &response_wfn, scc_potential);
@@ -1130,23 +1157,38 @@ impl<'a> ScfAoSigmaResponse<'a> {
 
 fn remove_static_reference_charges_from_response(wfn: &mut Wavefunction) {
     let nref = wfn.n0sh.len();
-    if nref == 0 {
-        return;
-    }
-    let Some(qsh) = wfn.qsh.first_mut() else {
-        return;
-    };
-    let Some(qat) = wfn.qat.first_mut() else {
-        return;
-    };
-    let len = nref.min(qsh.len()).min(wfn.shell_to_atom.len());
-    for ish in 0..len {
+    assert_eq!(
+        wfn.qsh.len(),
+        wfn.nspin.max(1),
+        "response shell-charge channel count mismatch"
+    );
+    assert_eq!(
+        wfn.qat.len(),
+        wfn.nspin.max(1),
+        "response atom-charge channel count mismatch"
+    );
+    assert_eq!(
+        wfn.shell_to_atom.len(),
+        nref,
+        "response shell-to-atom map length mismatch"
+    );
+    let qsh = &mut wfn.qsh[0];
+    let qat = &mut wfn.qat[0];
+    assert_eq!(
+        qsh.len(),
+        nref,
+        "response shell-charge length does not match reference populations"
+    );
+    for ish in 0..nref {
         let reference = wfn.n0sh[ish];
         qsh[ish] -= reference;
         let iat = wfn.shell_to_atom[ish];
-        if iat < qat.len() {
-            qat[iat] -= reference;
-        }
+        assert!(
+            iat < qat.len(),
+            "response shell-to-atom index {iat} is out of range for {} atoms",
+            qat.len()
+        );
+        qat[iat] -= reference;
     }
 }
 
@@ -1160,43 +1202,54 @@ fn add_third_order_response_potential(
     const ISPIN: usize = 0;
     // Spin channel ISPIN only; with ISPIN == 0 this is the "channel absent" test.
     const _: () = assert!(ISPIN == 0, "guard below assumes spin channel 0");
-    if potential.nspin == 0 {
-        return;
-    }
     if third_order.shell_resolved {
-        let (Some(base_qsh), Some(response_qsh)) =
-            (base_wfn.qsh.get(ISPIN), response_wfn.qsh.get(ISPIN))
-        else {
-            return;
-        };
+        assert!(
+            potential.nspin > ISPIN,
+            "GFN2 third-order response needs a spin channel"
+        );
+        let base_qsh = base_wfn
+            .qsh
+            .get(ISPIN)
+            .expect("GFN2 third-order response needs base shell charges");
+        let response_qsh = response_wfn
+            .qsh
+            .get(ISPIN)
+            .expect("GFN2 third-order response needs response shell charges");
         let nsh = potential.vsh.nrows();
-        let nat = structure
-            .natoms
-            .min(third_order.ish_at.len())
-            .min(third_order.nsh_at.len());
-        for iat in 0..nat {
+        assert_eq!(
+            third_order.ish_at.len(),
+            structure.natoms,
+            "GFN2 third-order response needs one shell offset per atom"
+        );
+        assert_eq!(
+            third_order.nsh_at.len(),
+            structure.natoms,
+            "GFN2 third-order response needs one shell count per atom"
+        );
+        assert_eq!(
+            base_qsh.len(),
+            nsh,
+            "GFN2 third-order response base charges have the wrong shell count"
+        );
+        assert_eq!(
+            response_qsh.len(),
+            nsh,
+            "GFN2 third-order response charges have the wrong shell count"
+        );
+        for iat in 0..structure.natoms {
             let izp = structure.elements[iat].atomic_number() as usize - 1;
-            let Some(derivs) = third_order.hubbard_derivs.get(izp) else {
-                continue;
-            };
+            let derivs = &third_order.hubbard_derivs[izp];
             let offset = third_order.ish_at[iat];
-            if offset >= base_qsh.len() || offset >= response_qsh.len() {
-                continue;
-            }
             for local_ish in 0..third_order.nsh_at[iat] {
                 let sh = offset + local_ish;
-                if sh >= base_qsh.len()
-                    || sh >= response_qsh.len()
-                    || sh >= nsh
-                    || local_ish >= derivs.len()
-                {
-                    continue;
-                }
                 potential.vsh[[sh, ISPIN]] +=
                     2.0 * base_qsh[sh] * response_qsh[sh] * derivs[local_ish];
             }
         }
     } else {
+        if potential.nspin == 0 {
+            return;
+        }
         let (Some(base_qat), Some(response_qat)) =
             (base_wfn.qat.get(ISPIN), response_wfn.qat.get(ISPIN))
         else {
@@ -1456,18 +1509,13 @@ fn orbital_gradient_norm_from_focks_and_wavefunction(
     wfn: &Wavefunction,
     min_gap: f64,
 ) -> Result<f64> {
-    let Some(reference) = capture_orbital_update_reference(wfn) else {
-        return Ok(f64::INFINITY);
-    };
-    let nspin = wfn
-        .nspin
-        .max(1)
-        .min(focks.len())
-        .min(reference.coefficients.len())
-        .min(reference.energies.len())
-        .min(reference.occupations.len());
-    if nspin == 0 {
-        return Ok(f64::INFINITY);
+    let reference = capture_orbital_update_reference(wfn)?;
+    let nspin = wfn.nspin.max(1);
+    if focks.len() != nspin {
+        return Err(Error::InvalidInput(format!(
+            "orbital-gradient Fock channel mismatch: got {}, expected {nspin}",
+            focks.len()
+        )));
     }
     Ok(OrbitalRotationProblem::build(
         focks,
@@ -1518,16 +1566,27 @@ fn refresh_trah_trial_occupations_from_focks(
     if temperature <= 0.0 {
         return Ok(false);
     }
-    let nspin = nspin
-        .max(1)
-        .min(wfn.nspin.max(1))
-        .min(focks.len())
-        .min(wfn.coeff.len());
-    if nspin == 0 {
-        return Ok(false);
+    let expected_nspin = wfn.nspin.max(1);
+    if nspin != expected_nspin
+        || focks.len() != expected_nspin
+        || wfn.coeff.len() != expected_nspin
+        || wfn.emo.len() != expected_nspin
+    {
+        return Err(Error::InvalidInput(format!(
+            "TRAH post-step channel mismatch: requested={nspin}, wavefunction={expected_nspin}, Focks={}, coefficients={}, energies={}",
+            focks.len(),
+            wfn.coeff.len(),
+            wfn.emo.len()
+        )));
     }
-    let orbital_energies = rotated_projected_fock_diagonal(focks, &wfn.coeff, nspin)?;
-    for ispin in 0..nspin.min(wfn.emo.len()).min(orbital_energies.len()) {
+    let orbital_energies = rotated_projected_fock_diagonal(focks, &wfn.coeff, expected_nspin)?;
+    if orbital_energies.len() != expected_nspin {
+        return Err(Error::InvalidInput(format!(
+            "TRAH projected orbital-energy channel mismatch: got {}, expected {expected_nspin}",
+            orbital_energies.len()
+        )));
+    }
+    for ispin in 0..expected_nspin {
         if wfn.emo[ispin].len() != orbital_energies[ispin].len() {
             return Err(Error::InvalidInput(format!(
                 "TRAH post-step orbital-energy channel {ispin} has length {}, expected {}",
@@ -1708,7 +1767,13 @@ fn evaluate_orbital_trial_post_step(
         icache,
     )?;
     if let Some(contribution) = dense_fock {
-        let nspin = wfn.nspin.max(1).min(post_build.focks.len());
+        let nspin = wfn.nspin.max(1);
+        if post_build.focks.len() != nspin {
+            return Err(Error::InvalidInput(format!(
+                "orbital-trial Fock channel mismatch: got {}, expected {nspin}",
+                post_build.focks.len()
+            )));
+        }
         add_dense_fock_contribution_to_channels(
             contribution,
             structure,
@@ -1906,11 +1971,10 @@ fn evaluate_trah_trial_state(
         dense_fock_reborrow(dense_fock),
         min_gap,
     )?;
-    let refresh_nspin = wfn.nspin.min(post_step.post_build.focks.len());
     let refreshed_occupations = refresh_trah_trial_occupations_from_focks(
         wfn,
         &post_step.post_build.focks,
-        refresh_nspin,
+        wfn.nspin,
         temperature,
     )?;
     if refreshed_occupations {
@@ -1999,14 +2063,18 @@ fn mixed_state_rmsd_between_wavefunctions(
     for_each_mixed_state_segment(rhs, basis, nat, info, |_, values| {
         right.extend_from_slice(values);
     });
-    let len = left.len().min(right.len());
+    assert_eq!(
+        left.len(),
+        right.len(),
+        "mixed-state RMSD vector length mismatch"
+    );
+    let len = left.len();
     if len == 0 {
         return 0.0;
     }
     let sum_sq = left
         .iter()
         .zip(right.iter())
-        .take(len)
         .map(|(a, b)| {
             let diff = a - b;
             diff * diff
@@ -2119,23 +2187,49 @@ fn max_density_response_delta(lhs: &[Array2<f64>], rhs: &[Array2<f64>]) -> Resul
     Ok(max_delta)
 }
 
-fn capture_orbital_update_reference(wfn: &Wavefunction) -> Option<OrbitalUpdateReference> {
-    let nspin = wfn.nspin.max(1).min(wfn.coeff.len()).min(wfn.emo.len());
-    if nspin == 0 {
-        return None;
+fn capture_orbital_update_reference(wfn: &Wavefunction) -> Result<OrbitalUpdateReference> {
+    let nspin = wfn.nspin.max(1);
+    if !matches!(wfn.nspin, 1 | 2) {
+        return Err(Error::InvalidInput(format!(
+            "orbital update requires one or two spin channels, got {}",
+            wfn.nspin
+        )));
+    }
+    if wfn.coeff.len() != nspin || wfn.emo.len() != nspin {
+        return Err(Error::InvalidInput(format!(
+            "orbital-update reference channel mismatch: nspin={nspin}, coefficients={}, energies={}",
+            wfn.coeff.len(),
+            wfn.emo.len()
+        )));
+    }
+    if wfn.focc.len() != wfn.raw_spin_channels() {
+        return Err(Error::InvalidInput(format!(
+            "orbital-update occupation-channel mismatch: got {}, expected {}",
+            wfn.focc.len(),
+            wfn.raw_spin_channels()
+        )));
     }
     let mut occupations = Vec::with_capacity(nspin);
     for ispin in 0..nspin {
-        let occupation = wfn.logical_occupation(ispin)?;
+        let occupation = wfn.logical_occupation(ispin).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "orbital-update reference is missing logical occupation channel {ispin}"
+            ))
+        })?;
         if occupation.len() != wfn.coeff[ispin].ncols() || occupation.len() != wfn.emo[ispin].len()
         {
-            return None;
+            return Err(Error::InvalidInput(format!(
+                "orbital-update channel {ispin} length mismatch: occupations={}, coefficient columns={}, energies={}",
+                occupation.len(),
+                wfn.coeff[ispin].ncols(),
+                wfn.emo[ispin].len()
+            )));
         }
         occupations.push(occupation);
     }
-    Some(OrbitalUpdateReference {
-        coefficients: wfn.coeff.iter().take(nspin).cloned().collect(),
-        energies: wfn.emo.iter().take(nspin).cloned().collect(),
+    Ok(OrbitalUpdateReference {
+        coefficients: wfn.coeff.clone(),
+        energies: wfn.emo.clone(),
         occupations,
     })
 }
@@ -2145,17 +2239,19 @@ fn assign_rotated_orbital_update(
     rotated_coefficients: Vec<Array2<f64>>,
     orbital_energies: Vec<Array1<f64>>,
 ) -> Result<()> {
-    let nspin = wfn
-        .nspin
-        .max(1)
-        .min(wfn.coeff.len())
-        .min(rotated_coefficients.len())
-        .min(wfn.emo.len())
-        .min(orbital_energies.len());
-    if nspin == 0 {
-        return Err(Error::InvalidInput(
-            "orbital update has no compatible spin channels".to_string(),
-        ));
+    let nspin = wfn.nspin.max(1);
+    if wfn.coeff.len() != nspin
+        || wfn.emo.len() != nspin
+        || rotated_coefficients.len() != nspin
+        || orbital_energies.len() != nspin
+    {
+        return Err(Error::InvalidInput(format!(
+            "rotated orbital-update channel mismatch: nspin={nspin}, coefficients={}, energies={}, rotated coefficients={}, rotated energies={}",
+            wfn.coeff.len(),
+            wfn.emo.len(),
+            rotated_coefficients.len(),
+            orbital_energies.len()
+        )));
     }
     for ispin in 0..nspin {
         if rotated_coefficients[ispin].dim() != wfn.coeff[ispin].dim() {
@@ -2182,11 +2278,13 @@ fn assign_orbital_update_occupations(
     wfn: &mut Wavefunction,
     occupations: &[Array1<f64>],
 ) -> Result<()> {
-    let nspin = wfn.nspin.max(1).min(wfn.focc.len()).min(occupations.len());
-    if nspin == 0 {
-        return Err(Error::InvalidInput(
-            "orbital update has no compatible occupation channels".to_string(),
-        ));
+    let nspin = wfn.nspin.max(1);
+    if wfn.focc.len() != wfn.raw_spin_channels() || occupations.len() != nspin {
+        return Err(Error::InvalidInput(format!(
+            "orbital-update occupation-channel mismatch: logical={nspin}, raw occupations={}, supplied={}",
+            wfn.focc.len(),
+            occupations.len()
+        )));
     }
     for ispin in 0..nspin {
         if occupations[ispin].len() != wfn.focc[ispin].len() {
@@ -2441,7 +2539,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let mut scratch = ScfScratch::new(structure, basis, basis.nao(), spin.nspin.max(1));
 
     if hamiltonian.is_gfn2() && multipole.is_none() {
-        scratch.multipole = Multipole::from_gfn2(structure, cn).ok();
+        scratch.multipole = Some(Multipole::from_gfn2(structure, cn)?);
     }
 
     let resolved_mixer = resolve_auto_mixer(
@@ -2757,38 +2855,64 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             .as_ref()
             .and_then(|policy| policy.level_shift_for_cycle(iter, previous_gap, level_shift))
             .or(level_shift.filter(|shift| !hamiltonian.is_gxtb() && *shift > 0.0));
-        let level_shift_inputs = if iter > 0 {
-            effective_level_shift.filter(|shift| *shift > 0.0).map(|_| {
-                (0..wfn.nspin.min(wfn.coeff.len()))
-                    .filter_map(|ispin| {
-                        previous_occupation_for_logical_spin(&wfn, ispin)
-                            .map(|occ| (ispin, wfn.coeff[ispin].clone(), occ))
-                    })
-                    .collect::<Vec<_>>()
-            })
-        } else {
-            None
-        };
+        let level_shift_inputs =
+            if iter > 0 && effective_level_shift.is_some_and(|shift| shift > 0.0) {
+                let nspin = wfn.nspin.max(1);
+                if wfn.coeff.len() != nspin {
+                    return Err(Error::InvalidInput(format!(
+                        "level-shift coefficient-channel mismatch: got {}, expected {nspin}",
+                        wfn.coeff.len()
+                    )));
+                }
+                let mut inputs = Vec::with_capacity(nspin);
+                for ispin in 0..nspin {
+                    let occupation =
+                        previous_occupation_for_logical_spin(&wfn, ispin).ok_or_else(|| {
+                            Error::InvalidInput(format!(
+                                "level shift is missing occupation channel {ispin}"
+                            ))
+                        })?;
+                    inputs.push((ispin, wfn.coeff[ispin].clone(), occupation));
+                }
+                Some(inputs)
+            } else {
+                None
+            };
         let orbital_update_requested =
             settings.kdiis.enabled || settings.auto_trah.enabled || trah_active;
         let orbital_update_rollback_wfn = orbital_update_requested.then(|| wfn.clone());
-        let orbital_update_reference = orbital_update_requested
-            .then(|| capture_orbital_update_reference(&wfn))
-            .flatten();
+        let orbital_update_reference = if orbital_update_requested {
+            Some(capture_orbital_update_reference(&wfn)?)
+        } else {
+            None
+        };
 
         if let Some(subspace_solver) = subspace_eigensolver.as_mut() {
             subspace_solver.capture_from_wavefunction(&wfn, temperature, iter);
         }
 
         if collect_macrocycle_traces {
-            let source_nspin = wfn.nspin.min(wfn.density.len()).max(1);
-            trace_source_density = Some(wfn.density.iter().take(source_nspin).cloned().collect());
-            trace_source_atomic_charges =
-                Some(wfn.qat.iter().take(source_nspin).cloned().collect());
-            trace_source_shell_charges = Some(wfn.qsh.iter().take(source_nspin).cloned().collect());
-            trace_source_dipoles = Some(wfn.dpat.iter().take(source_nspin).cloned().collect());
-            trace_source_quadrupoles_fortran =
-                Some(wfn.qpat.iter().take(source_nspin).cloned().collect());
+            let source_nspin = wfn.nspin.max(1);
+            if wfn.density.len() != source_nspin
+                || wfn.qat.len() != source_nspin
+                || wfn.qsh.len() != source_nspin
+                || wfn.dpat.len() != source_nspin
+                || wfn.qpat.len() != source_nspin
+            {
+                return Err(Error::InvalidInput(format!(
+                    "macrocycle trace channel mismatch: nspin={source_nspin}, density={}, atom charges={}, shell charges={}, dipoles={}, quadrupoles={}",
+                    wfn.density.len(),
+                    wfn.qat.len(),
+                    wfn.qsh.len(),
+                    wfn.dpat.len(),
+                    wfn.qpat.len()
+                )));
+            }
+            trace_source_density = Some(wfn.density.clone());
+            trace_source_atomic_charges = Some(wfn.qat.clone());
+            trace_source_shell_charges = Some(wfn.qsh.clone());
+            trace_source_dipoles = Some(wfn.dpat.clone());
+            trace_source_quadrupoles_fortran = Some(wfn.qpat.clone());
             trace_mixer_source_vector =
                 Some(mixed_state_vector_from_wfn(&wfn, basis, nat, mixer_info));
         }
@@ -2903,7 +3027,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 symmetrize_fock_storage(fock);
             }
         }
-        let trace_nspin = wfn.nspin.min(wfn.coeff.len()).max(1);
+        let trace_nspin = wfn.nspin.max(1);
+        if wfn.coeff.len() != trace_nspin {
+            return Err(Error::InvalidInput(format!(
+                "SCF Fock channel mismatch: got {}, expected {trace_nspin}",
+                wfn.coeff.len()
+            )));
+        }
         if collect_macrocycle_traces {
             trace_raw_fock = Some(clone_fock_trace_snapshot(&wfn.coeff, trace_nspin));
             trace_raw_h1_delta_fock = Some(clone_raw_h1_delta_trace_snapshot(
@@ -2918,63 +3048,62 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                     .as_ref()
                     .cloned()
                     .unwrap_or_else(|| clone_fock_trace_snapshot(&wfn.coeff, trace_nspin));
-                let nspin = trace_nspin
-                    .min(reference.coefficients.len())
-                    .min(reference.energies.len())
-                    .min(reference.occupations.len())
-                    .min(raw_focks.len());
-                if nspin > 0 {
-                    let problem = OrbitalRotationProblem::build(
-                        &raw_focks,
-                        &reference.coefficients,
-                        &reference.energies,
-                        &reference.occupations,
-                        nspin,
-                        settings.trah.min_gap,
-                    )?;
-                    let raw_gradient_norm = problem.gradient_norm();
-                    let recommendation =
-                        autotrah_monitor.record_gradient(iter + 1, raw_gradient_norm);
-                    if diagnostic_env_var_os!("TB_DEBUG_AUTOTRAH").is_some() {
-                        eprintln!(
-                            "DBG_AUTOTRAH iter={} pairs={} first_g={:.6e} raw_gradient={:.6e} recommend={:?}",
-                            iter + 1,
-                            problem.layout.len(),
-                            problem.gradient.first().copied().unwrap_or(0.0),
-                            raw_gradient_norm,
-                            recommendation
-                        );
-                    }
-                    if apply_autotrah_recommendation(
-                        recommendation,
-                        settings.trah,
-                        &mut trah_phase,
-                        &mut trah_active,
-                        &mut trah_activated_this_macrocycle,
-                        &mut effective_level_shift,
-                    ) {
-                        kdiis_controller.reset();
-                        mixer.reset();
-                        if let Some(fock_diis) = fock_diis.as_mut() {
-                            fock_diis.reset();
-                        }
+                if raw_focks.len() != trace_nspin {
+                    return Err(Error::InvalidInput(format!(
+                        "AutoTRAH Fock channel mismatch: got {}, expected {trace_nspin}",
+                        raw_focks.len()
+                    )));
+                }
+                let problem = OrbitalRotationProblem::build(
+                    &raw_focks,
+                    &reference.coefficients,
+                    &reference.energies,
+                    &reference.occupations,
+                    trace_nspin,
+                    settings.trah.min_gap,
+                )?;
+                let raw_gradient_norm = problem.gradient_norm();
+                let recommendation = autotrah_monitor.record_gradient(iter + 1, raw_gradient_norm);
+                if diagnostic_env_var_os!("TB_DEBUG_AUTOTRAH").is_some() {
+                    eprintln!(
+                        "DBG_AUTOTRAH iter={} pairs={} first_g={:.6e} raw_gradient={:.6e} recommend={:?}",
+                        iter + 1,
+                        problem.layout.len(),
+                        problem.gradient.first().copied().unwrap_or(0.0),
+                        raw_gradient_norm,
+                        recommendation
+                    );
+                }
+                if apply_autotrah_recommendation(
+                    recommendation,
+                    settings.trah,
+                    &mut trah_phase,
+                    &mut trah_active,
+                    &mut trah_activated_this_macrocycle,
+                    &mut effective_level_shift,
+                ) {
+                    kdiis_controller.reset();
+                    mixer.reset();
+                    if let Some(fock_diis) = fock_diis.as_mut() {
+                        fock_diis.reset();
                     }
                 }
             }
         }
         if trah_phase.allow_fock_diis() {
             if let Some(fock_diis) = fock_diis.as_mut() {
-                let nspin = wfn.nspin.min(wfn.coeff.len());
-                if nspin > 0 {
-                    trace_diis_applied = fock_diis.extrapolate_for_cycle(
-                        iter,
-                        &mut wfn.coeff[..nspin],
-                        previous_gap,
-                    )?;
-                    trace_diis_coefficients_accepted = fock_diis.last_coefficients_accepted();
-                    trace_diis_coefficients = fock_diis.last_coefficients().cloned();
-                    gxtb_fock_error_rmsd = fock_diis.latest_error_rmsd();
+                let nspin = wfn.nspin.max(1);
+                if wfn.coeff.len() != nspin {
+                    return Err(Error::InvalidInput(format!(
+                        "Fock-DIIS channel mismatch: got {}, expected {nspin}",
+                        wfn.coeff.len()
+                    )));
                 }
+                trace_diis_applied =
+                    fock_diis.extrapolate_for_cycle(iter, &mut wfn.coeff[..nspin], previous_gap)?;
+                trace_diis_coefficients_accepted = fock_diis.last_coefficients_accepted();
+                trace_diis_coefficients = fock_diis.last_coefficients().cloned();
+                gxtb_fock_error_rmsd = fock_diis.latest_error_rmsd();
             }
         }
         if collect_macrocycle_traces {
@@ -2985,9 +3114,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
         if let (Some(shift), Some(inputs)) = (effective_level_shift, level_shift_inputs.as_ref()) {
             for (ispin, previous_coeff, previous_occ) in inputs {
-                if let Some(fock) = wfn.coeff.get_mut(*ispin) {
-                    apply_virtual_level_shift(fock, overlap, previous_coeff, previous_occ, shift);
-                }
+                apply_virtual_level_shift(
+                    &mut wfn.coeff[*ispin],
+                    overlap,
+                    previous_coeff,
+                    previous_occ,
+                    shift,
+                );
             }
         }
         if collect_macrocycle_traces {
@@ -3001,47 +3134,47 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             orbital_update_reference.as_ref(),
             orbital_fock_snapshot.as_ref(),
         ) {
-            let nspin = trace_nspin
-                .min(reference.coefficients.len())
-                .min(reference.energies.len())
-                .min(reference.occupations.len())
-                .min(focks.len());
-            if nspin > 0 {
-                let min_gap = if trah_active {
-                    settings.trah.min_gap
-                } else {
-                    settings.kdiis.min_gap
-                };
-                Some(OrbitalRotationProblem::build(
-                    focks,
-                    &reference.coefficients,
-                    &reference.energies,
-                    &reference.occupations,
-                    nspin,
-                    min_gap,
-                )?)
-            } else {
-                None
+            if focks.len() != trace_nspin {
+                return Err(Error::InvalidInput(format!(
+                    "orbital-update Fock channel mismatch: got {}, expected {trace_nspin}",
+                    focks.len()
+                )));
             }
+            let min_gap = if trah_active {
+                settings.trah.min_gap
+            } else {
+                settings.kdiis.min_gap
+            };
+            Some(OrbitalRotationProblem::build(
+                focks,
+                &reference.coefficients,
+                &reference.energies,
+                &reference.occupations,
+                trace_nspin,
+                min_gap,
+            )?)
         } else {
             None
         };
         let mut orbital_gradient = if let Some(problem) = orbital_problem.as_ref() {
             problem.gradient_norm()
         } else if collect_info || settings.progress_callback.is_some() {
-            let nspin = wfn.nspin.min(wfn.coeff.len()).min(wfn.density.len());
-            if nspin == 0 {
-                0.0
-            } else {
-                let gradient_focks = clone_fock_trace_snapshot(&wfn.coeff, nspin);
-                crate::scf::orbital_gradient::spin_orbital_gradient_stats(
-                    &gradient_focks,
-                    &wfn.density,
-                    overlap.view(),
-                    nspin,
-                )?
-                .rms
+            let nspin = wfn.nspin.max(1);
+            if wfn.coeff.len() != nspin || wfn.density.len() != nspin {
+                return Err(Error::InvalidInput(format!(
+                    "orbital-gradient channel mismatch: nspin={nspin}, Focks={}, densities={}",
+                    wfn.coeff.len(),
+                    wfn.density.len()
+                )));
             }
+            let gradient_focks = clone_fock_trace_snapshot(&wfn.coeff, nspin);
+            crate::scf::orbital_gradient::spin_orbital_gradient_stats(
+                &gradient_focks,
+                &wfn.density,
+                overlap.view(),
+                nspin,
+            )?
+            .rms
         } else {
             0.0
         };
@@ -3081,13 +3214,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             orbital_update_reference.as_ref(),
             orbital_fock_snapshot.as_ref(),
         ) {
-            let nspin = trace_nspin
-                .min(reference.coefficients.len())
-                .min(reference.energies.len())
-                .min(reference.occupations.len())
-                .min(focks.len())
-                .min(wfn.coeff.len())
-                .min(wfn.emo.len());
+            let nspin = trace_nspin;
             let direct_molecular_trah_start = settings.trah.enabled
                 && iter == 0
                 && structure.periodic == mctc::io::PeriodicBoundary::None;
@@ -3273,7 +3400,12 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 .map(|solvers| solvers.len() >= 2)
                 .unwrap_or(false);
         if orbital_update_applied {
-            for ispin in 0..wfn.nspin.min(wfn.coeff.len()) {
+            assert_eq!(
+                wfn.coeff.len(),
+                wfn.nspin.max(1),
+                "orbital-update coefficient-channel mismatch"
+            );
+            for ispin in 0..wfn.nspin.max(1) {
                 debug_print_coeff_array_if_requested(iter + 1, ispin, &wfn.coeff[ispin]);
             }
         } else if trah_diagonalization_suspended {
@@ -3398,7 +3530,12 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 };
                 let subspace_acceptance = if subspace_eigensolver.is_some() {
                     previous_occupation_for_logical_spin(&wfn, ispin).map(|previous_logical_occ| {
-                        let target_alpha = wfn.nel.get(ispin).copied().unwrap_or(nocc_target);
+                        assert_eq!(
+                            wfn.nel.len(),
+                            2,
+                            "subspace acceptance needs alpha and beta electron counts"
+                        );
+                        let target_alpha = wfn.nel[ispin];
                         let target_beta = if wfn.nspin == 1 {
                             wfn.nel.get(1).copied()
                         } else {
@@ -3782,149 +3919,73 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                             orbital_update_reference.as_ref(),
                             orbital_fock_snapshot.as_ref(),
                         ) {
-                            let nspin = trace_nspin
-                                .min(reference.coefficients.len())
-                                .min(reference.energies.len())
-                                .min(reference.occupations.len())
-                                .min(focks.len())
-                                .min(rollback_wfn.coeff.len())
-                                .min(rollback_wfn.emo.len());
-                            if nspin > 0 {
-                                for attempt in 1..=TRAH_MAX_SAME_MACROCYCLE_RETRIES {
-                                    let trah_settings =
-                                        trah_phase.settings_for_micro_solve(settings.trah);
-                                    let trah_controller = TrahOrbitalController::new(trah_settings);
-                                    if !trah_controller.enabled() {
-                                        break;
-                                    }
-                                    let trah_multipole = multipole.or(scratch.multipole.as_ref());
-                                    let mut ao_response = ScfAoSigmaResponse::new(
-                                        rollback_wfn,
-                                        hamiltonian,
-                                        structure,
-                                        basis,
-                                        overlap,
-                                        integral_bundle,
-                                        sparse_kernel_cache,
-                                        mulliken_projection_cache,
-                                        coulomb,
-                                        generic_spin_polarization,
-                                        gxtb_spin_polarization,
-                                        gxtb_aes,
-                                        gxtb_pre_scf_components,
-                                        gxtb_model,
-                                        cn,
-                                        third_order,
-                                        trah_multipole,
-                                        interactions,
-                                        settings.include_stabilizers,
-                                        dispersion,
-                                        external_electric_field,
-                                        dense_fock_reborrow(&mut dense_fock),
-                                        temperature,
-                                        timing.as_mut(),
-                                    )?;
-                                    let Some(retry_result) =
-                                        trah_controller.solve(problem, Some(&mut ao_response))?
-                                    else {
-                                        break;
-                                    };
-                                    let retry_step_norm = vector_norm(retry_result.step.view());
-                                    let retry_diagnostics = TrahStepDiagnostics {
-                                        previous_energy: diagnostics.previous_energy,
-                                        previous_gradient: problem.gradient_norm(),
-                                        predicted_reduction: retry_result.predicted_reduction,
-                                        step_norm: retry_step_norm,
-                                        trust_radius: trah_phase.trust_radius(),
-                                        trust_radius_hit: retry_result.trust_radius_hit,
-                                    };
-                                    if !orbital_step_is_acceptable(
-                                        problem,
-                                        retry_result.step.view(),
-                                        trah_phase.trust_radius(),
-                                    ) {
-                                        let retry_input = TrahStepAcceptanceInput {
-                                            previous_energy: retry_diagnostics.previous_energy,
-                                            trial_energy: f64::INFINITY,
-                                            previous_gradient: retry_diagnostics.previous_gradient,
-                                            trial_gradient: f64::INFINITY,
-                                            predicted_reduction: retry_diagnostics
-                                                .predicted_reduction,
-                                            step_norm: retry_diagnostics.step_norm,
-                                            trust_radius: retry_diagnostics.trust_radius,
-                                            trust_radius_hit: retry_diagnostics.trust_radius_hit,
-                                        };
-                                        let retry_decision = trah_step_acceptance(retry_input);
-                                        record_trah_step_monitor(
-                                            &mut scf_info,
-                                            iter + 1,
-                                            attempt,
-                                            retry_input,
-                                            retry_decision,
-                                        );
-                                        trah_phase.apply_acceptance(retry_decision);
-                                        continue;
-                                    }
-
-                                    let mut trial_wfn = trah_trial_wavefunction_from_step(
-                                        rollback_wfn,
-                                        reference,
-                                        focks,
-                                        problem,
-                                        retry_result.step.view(),
-                                        nspin,
-                                        settings.trah,
-                                    )?;
-                                    trial_wfn.refresh_mulliken_channels_from_integrals_precomputed(
-                                        integral_bundle,
-                                        sparse_kernel_cache,
-                                        mulliken_projection_cache,
-                                    );
-                                    let effective_multipole =
-                                        scratch.multipole.as_ref().or(multipole);
-                                    let retry_evaluation = evaluate_trah_trial_state(
-                                        iter + 1,
-                                        &mut trial_wfn,
-                                        None,
-                                        hamiltonian,
-                                        structure,
-                                        basis,
-                                        h0_matrix,
-                                        overlap,
-                                        integral_bundle,
-                                        sparse_kernel_cache,
-                                        mulliken_projection_cache,
-                                        coulomb,
-                                        shell_cache.as_deref_mut(),
-                                        generic_spin_polarization,
-                                        gxtb_spin_polarization,
-                                        gxtb_aes,
-                                        gxtb_pre_scf_components,
-                                        gxtb_model,
-                                        gxtb_model_cache.as_deref_mut(),
-                                        shell_tb_runtime.as_deref_mut(),
-                                        cn,
-                                        third_order,
-                                        effective_multipole,
-                                        multipole,
-                                        interactions,
-                                        settings.include_stabilizers,
-                                        temperature,
-                                        dispersion,
-                                        external_electric_field,
-                                        dcache.as_deref_mut(),
-                                        icache.as_deref_mut(),
-                                        &mut scratch.multipole_input,
-                                        &mut dense_fock,
-                                        timing.as_mut(),
-                                        settings.trah.min_gap,
-                                    )?;
-                                    let retry_gradient = retry_evaluation.post_step.gradient;
+                            let nspin = trace_nspin;
+                            if rollback_wfn.coeff.len() != nspin || rollback_wfn.emo.len() != nspin
+                            {
+                                return Err(Error::InvalidInput(format!(
+                                    "TRAH rollback channel mismatch: coefficients={}, energies={}, expected {nspin}",
+                                    rollback_wfn.coeff.len(),
+                                    rollback_wfn.emo.len()
+                                )));
+                            }
+                            for attempt in 1..=TRAH_MAX_SAME_MACROCYCLE_RETRIES {
+                                let trah_settings =
+                                    trah_phase.settings_for_micro_solve(settings.trah);
+                                let trah_controller = TrahOrbitalController::new(trah_settings);
+                                if !trah_controller.enabled() {
+                                    break;
+                                }
+                                let trah_multipole = multipole.or(scratch.multipole.as_ref());
+                                let mut ao_response = ScfAoSigmaResponse::new(
+                                    rollback_wfn,
+                                    hamiltonian,
+                                    structure,
+                                    basis,
+                                    overlap,
+                                    integral_bundle,
+                                    sparse_kernel_cache,
+                                    mulliken_projection_cache,
+                                    coulomb,
+                                    generic_spin_polarization,
+                                    gxtb_spin_polarization,
+                                    gxtb_aes,
+                                    gxtb_pre_scf_components,
+                                    gxtb_model,
+                                    cn,
+                                    third_order,
+                                    trah_multipole,
+                                    interactions,
+                                    settings.include_stabilizers,
+                                    dispersion,
+                                    external_electric_field,
+                                    dense_fock_reborrow(&mut dense_fock),
+                                    temperature,
+                                    timing.as_mut(),
+                                )?;
+                                let Some(retry_result) =
+                                    trah_controller.solve(problem, Some(&mut ao_response))?
+                                else {
+                                    break;
+                                };
+                                let retry_step_norm = vector_norm(retry_result.step.view());
+                                let retry_diagnostics = TrahStepDiagnostics {
+                                    previous_energy: diagnostics.previous_energy,
+                                    previous_gradient: problem.gradient_norm(),
+                                    predicted_reduction: retry_result.predicted_reduction,
+                                    step_norm: retry_step_norm,
+                                    trust_radius: trah_phase.trust_radius(),
+                                    trust_radius_hit: retry_result.trust_radius_hit,
+                                };
+                                if !orbital_step_is_acceptable(
+                                    problem,
+                                    retry_result.step.view(),
+                                    trah_phase.trust_radius(),
+                                ) {
                                     let retry_input = TrahStepAcceptanceInput {
                                         previous_energy: retry_diagnostics.previous_energy,
-                                        trial_energy: retry_evaluation.energy,
+                                        trial_energy: f64::INFINITY,
                                         previous_gradient: retry_diagnostics.previous_gradient,
-                                        trial_gradient: retry_gradient,
+                                        trial_gradient: f64::INFINITY,
                                         predicted_reduction: retry_diagnostics.predicted_reduction,
                                         step_norm: retry_diagnostics.step_norm,
                                         trust_radius: retry_diagnostics.trust_radius,
@@ -3939,19 +4000,93 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                                         retry_decision,
                                     );
                                     trah_phase.apply_acceptance(retry_decision);
-                                    if retry_decision.accept {
-                                        *wfn = trial_wfn;
-                                        energy = retry_evaluation.energy;
-                                        orbital_gradient = retry_gradient;
-                                        accepted_trah_step_norm = Some(retry_diagnostics.step_norm);
-                                        current_gap = wavefunction_min_homo_lumo_gap(&wfn);
-                                        mixer.set_gap(current_gap);
-                                        previous_gap = current_gap;
-                                        scratch.scc_potential =
-                                            retry_evaluation.post_step.post_build.potential;
-                                        retry_accepted = true;
-                                        break;
-                                    }
+                                    continue;
+                                }
+
+                                let mut trial_wfn = trah_trial_wavefunction_from_step(
+                                    rollback_wfn,
+                                    reference,
+                                    focks,
+                                    problem,
+                                    retry_result.step.view(),
+                                    nspin,
+                                    settings.trah,
+                                )?;
+                                trial_wfn.refresh_mulliken_channels_from_integrals_precomputed(
+                                    integral_bundle,
+                                    sparse_kernel_cache,
+                                    mulliken_projection_cache,
+                                );
+                                let effective_multipole = scratch.multipole.as_ref().or(multipole);
+                                let retry_evaluation = evaluate_trah_trial_state(
+                                    iter + 1,
+                                    &mut trial_wfn,
+                                    None,
+                                    hamiltonian,
+                                    structure,
+                                    basis,
+                                    h0_matrix,
+                                    overlap,
+                                    integral_bundle,
+                                    sparse_kernel_cache,
+                                    mulliken_projection_cache,
+                                    coulomb,
+                                    shell_cache.as_deref_mut(),
+                                    generic_spin_polarization,
+                                    gxtb_spin_polarization,
+                                    gxtb_aes,
+                                    gxtb_pre_scf_components,
+                                    gxtb_model,
+                                    gxtb_model_cache.as_deref_mut(),
+                                    shell_tb_runtime.as_deref_mut(),
+                                    cn,
+                                    third_order,
+                                    effective_multipole,
+                                    multipole,
+                                    interactions,
+                                    settings.include_stabilizers,
+                                    temperature,
+                                    dispersion,
+                                    external_electric_field,
+                                    dcache.as_deref_mut(),
+                                    icache.as_deref_mut(),
+                                    &mut scratch.multipole_input,
+                                    &mut dense_fock,
+                                    timing.as_mut(),
+                                    settings.trah.min_gap,
+                                )?;
+                                let retry_gradient = retry_evaluation.post_step.gradient;
+                                let retry_input = TrahStepAcceptanceInput {
+                                    previous_energy: retry_diagnostics.previous_energy,
+                                    trial_energy: retry_evaluation.energy,
+                                    previous_gradient: retry_diagnostics.previous_gradient,
+                                    trial_gradient: retry_gradient,
+                                    predicted_reduction: retry_diagnostics.predicted_reduction,
+                                    step_norm: retry_diagnostics.step_norm,
+                                    trust_radius: retry_diagnostics.trust_radius,
+                                    trust_radius_hit: retry_diagnostics.trust_radius_hit,
+                                };
+                                let retry_decision = trah_step_acceptance(retry_input);
+                                record_trah_step_monitor(
+                                    &mut scf_info,
+                                    iter + 1,
+                                    attempt,
+                                    retry_input,
+                                    retry_decision,
+                                );
+                                trah_phase.apply_acceptance(retry_decision);
+                                if retry_decision.accept {
+                                    *wfn = trial_wfn;
+                                    energy = retry_evaluation.energy;
+                                    orbital_gradient = retry_gradient;
+                                    accepted_trah_step_norm = Some(retry_diagnostics.step_norm);
+                                    current_gap = wavefunction_min_homo_lumo_gap(&wfn);
+                                    mixer.set_gap(current_gap);
+                                    previous_gap = current_gap;
+                                    scratch.scc_potential =
+                                        retry_evaluation.post_step.post_build.potential;
+                                    retry_accepted = true;
+                                    break;
                                 }
                             }
                         }
@@ -5068,13 +5203,8 @@ mod tests {
         multipole: Option<&Multipole>,
         trah_settings: ScfTrahSettings,
     ) -> Result<Array1<f64>> {
-        let nspin = base_wfn
-            .nspin
-            .max(1)
-            .min(reference.coefficients.len())
-            .min(reference.energies.len())
-            .min(reference.occupations.len())
-            .min(focks.len());
+        let nspin = base_wfn.nspin.max(1);
+        assert_eq!(focks.len(), nspin);
         let mut trial_wfn = trah_trial_wavefunction_from_step(
             base_wfn,
             reference,
@@ -5120,13 +5250,8 @@ mod tests {
         )?;
         let trial_reference = capture_orbital_update_reference(&trial_wfn)
             .expect("trial wavefunction should carry orbital occupations");
-        let trial_nspin = trial_wfn
-            .nspin
-            .max(1)
-            .min(post_build.focks.len())
-            .min(trial_reference.coefficients.len())
-            .min(trial_reference.energies.len())
-            .min(trial_reference.occupations.len());
+        let trial_nspin = trial_wfn.nspin.max(1);
+        assert_eq!(post_build.focks.len(), trial_nspin);
         Ok(OrbitalRotationProblem::build(
             &post_build.focks,
             &trial_reference.coefficients,
@@ -5146,13 +5271,8 @@ mod tests {
         step: ArrayView1<'_, f64>,
         trah_settings: ScfTrahSettings,
     ) -> Result<Array1<f64>> {
-        let nspin = base_wfn
-            .nspin
-            .max(1)
-            .min(reference.coefficients.len())
-            .min(reference.energies.len())
-            .min(reference.occupations.len())
-            .min(focks.len());
+        let nspin = base_wfn.nspin.max(1);
+        assert_eq!(focks.len(), nspin);
         let trial_wfn = trah_trial_wavefunction_from_step(
             base_wfn,
             reference,
@@ -5255,14 +5375,8 @@ mod tests {
         .unwrap_or_else(|err| panic!("build consistent {label} base Fock: {err}"));
         let reference = capture_orbital_update_reference(&result.wavefunction)
             .expect("baseline wavefunction should carry orbital occupations");
-        let nspin = result
-            .wavefunction
-            .nspin
-            .max(1)
-            .min(base_build.focks.len())
-            .min(reference.coefficients.len())
-            .min(reference.energies.len())
-            .min(reference.occupations.len());
+        let nspin = result.wavefunction.nspin.max(1);
+        assert_eq!(base_build.focks.len(), nspin);
         let problem = OrbitalRotationProblem::build(
             &base_build.focks,
             &reference.coefficients,

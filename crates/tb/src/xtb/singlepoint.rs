@@ -2309,9 +2309,7 @@ pub(crate) struct FinalDerivativeScratch {
     d_edcn: Array1<Real>,
     shell_dadr: Array3<Real>,
     shell_dad_l: Array3<Real>,
-    charge_density: Array2<Real>,
-    magnet_density: Array2<Real>,
-    charge_xmat: Array2<Real>,
+    lazy_zero_xmat: Array2<Real>,
     final_potential_vao: Array2<Real>,
 }
 
@@ -2842,11 +2840,11 @@ fn prepare_classical_prescf(
         });
     }
 
-    Ok(runtime
+    runtime
         .classical_prescf
         .as_ref()
         .map(|cached| cached.energy)
-        .unwrap_or(0.0))
+        .ok_or_else(|| Error::InvalidInput("missing cached pre-SCF classical result".to_string()))
 }
 
 fn ensure_classical_prescf<'a>(
@@ -2873,8 +2871,18 @@ fn compute_singlepoint_energies_fortran(
     let mut energies = runtime
         .classical_prescf
         .as_ref()
-        .map(|classical| classical.energies.clone())
-        .unwrap_or_else(|| Array1::zeros(mol.natoms));
+        .ok_or_else(|| {
+            Error::InvalidInput("missing cached pre-SCF classical atomwise energies".to_string())
+        })?
+        .energies
+        .clone();
+    if energies.len() != mol.natoms {
+        return Err(Error::InvalidInput(format!(
+            "pre-SCF classical energy has {} atom entries, expected {}",
+            energies.len(),
+            mol.natoms
+        )));
+    }
     let mut eelec = Array1::zeros(mol.natoms);
     if mol.natoms > 0 {
         eelec.fill(crate::scf::energy::electronic_entropy_correction(wfn, kt) / mol.natoms as Real);
@@ -2902,7 +2910,7 @@ fn compute_singlepoint_energies_fortran(
             Error::InvalidInput("missing prepared SCF geometry for per-atom energies".to_string())
         })?;
 
-        accumulate_electronic_h0_energies(&geometry.h0_matrix, &calc.basis, wfn, &mut eelec);
+        accumulate_electronic_h0_energies(&geometry.h0_matrix, &calc.basis, wfn, &mut eelec)?;
 
         if calc.h0.is_gfn2() {
             let shell_cache = shell_cache.ok_or_else(|| {
@@ -2910,7 +2918,7 @@ fn compute_singlepoint_energies_fortran(
                     "missing GFN2 shell Coulomb cache for per-atom energies".to_string(),
                 )
             })?;
-            accumulate_shell_coulomb_energies(shell_cache.amat(), &calc.basis, wfn, &mut eelec);
+            accumulate_shell_coulomb_energies(shell_cache.amat(), &calc.basis, wfn, &mut eelec)?;
 
             let third_order = third_order.ok_or_else(|| {
                 Error::InvalidInput(
@@ -2937,14 +2945,20 @@ fn compute_singlepoint_energies_fortran(
                 mol,
                 &mut multipole_input,
                 &mut eelec,
-            );
+            )?;
         }
 
         if let Some(spin) = calc.spin_polarization.as_ref() {
-            for (iat, value) in spin.get_energy_atomwise(mol, wfn).into_iter().enumerate() {
-                if iat < eelec.len() {
-                    eelec[iat] += value;
-                }
+            let spin_energies = spin.get_energy_atomwise(mol, wfn);
+            if spin_energies.len() != eelec.len() {
+                return Err(Error::InvalidInput(format!(
+                    "spin atomwise energy count {} does not match atom count {}",
+                    spin_energies.len(),
+                    eelec.len()
+                )));
+            }
+            for (iat, value) in spin_energies.into_iter().enumerate() {
+                eelec[iat] += value;
             }
         }
     }
@@ -2970,25 +2984,41 @@ fn accumulate_electronic_h0_energies(
     basis: &BasisSet,
     wfn: &Wavefunction,
     energies: &mut Array1<Real>,
-) {
+) -> Result<()> {
+    let nao = basis.nao;
+    if h0.dim() != (nao, nao) {
+        return Err(Error::InvalidInput(format!(
+            "atomwise H0 matrix has shape {:?}, expected ({nao}, {nao})",
+            h0.dim()
+        )));
+    }
+    if basis.ao2at.len() != nao {
+        return Err(Error::InvalidInput(format!(
+            "AO-to-atom map has length {}, expected {nao}",
+            basis.ao2at.len()
+        )));
+    }
+    if let Some(&iat) = basis.ao2at.iter().find(|&&iat| iat >= energies.len()) {
+        return Err(Error::InvalidInput(format!(
+            "AO-to-atom map contains atom {iat}, but atomwise output has length {}",
+            energies.len()
+        )));
+    }
     for density in &wfn.density {
-        let nao = basis
-            .nao
-            .min(h0.nrows())
-            .min(h0.ncols())
-            .min(density.nrows())
-            .min(density.ncols())
-            .min(basis.ao2at.len());
+        if density.dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "density matrix has shape {:?}, expected ({nao}, {nao})",
+                density.dim()
+            )));
+        }
         for iao in 0..nao {
             let iat = basis.ao2at[iao];
-            if iat >= energies.len() {
-                continue;
-            }
             for jao in 0..nao {
                 energies[iat] += h0[[jao, iao]] * density[[jao, iao]];
             }
         }
     }
+    Ok(())
 }
 
 fn accumulate_shell_coulomb_energies(
@@ -2996,20 +3026,30 @@ fn accumulate_shell_coulomb_energies(
     basis: &BasisSet,
     wfn: &Wavefunction,
     energies: &mut Array1<Real>,
-) {
-    let Some(qsh) = wfn.qsh.first() else {
-        return;
-    };
-    let nsh = basis
-        .nsh
-        .min(qsh.len())
-        .min(amat.nrows())
-        .min(amat.ncols())
-        .min(basis.sh2at.len());
+) -> Result<()> {
+    let qsh = wfn.qsh.first().ok_or_else(|| {
+        Error::InvalidInput("GFN2 atomwise energy needs a shell-charge channel".to_string())
+    })?;
+    let nsh = basis.nsh;
+    if qsh.len() != nsh
+        || amat.dim() != (nsh, nsh)
+        || basis.sh2at.len() != nsh
+        || energies.len() != basis.nsh_at.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "GFN2 atomwise shell energy has inconsistent dimensions: nsh={nsh}, qsh={}, amat={:?}, sh2at={}, atoms={}",
+            qsh.len(),
+            amat.dim(),
+            basis.sh2at.len(),
+            energies.len()
+        )));
+    }
     for ish in 0..nsh {
         let iat = basis.sh2at[ish];
         if iat >= energies.len() {
-            continue;
+            return Err(Error::InvalidInput(format!(
+                "GFN2 shell {ish} maps to out-of-range atom {iat}"
+            )));
         }
         let mut vsh = 0.0;
         for jsh in 0..nsh {
@@ -3017,6 +3057,7 @@ fn accumulate_shell_coulomb_energies(
         }
         energies[iat] += 0.5 * qsh[ish] * vsh;
     }
+    Ok(())
 }
 
 fn accumulate_gfn2_multipole_energies(
@@ -3025,10 +3066,15 @@ fn accumulate_gfn2_multipole_energies(
     mol: &Structure,
     scratch: &mut MultipoleInputScratch,
     energies: &mut Array1<Real>,
-) {
-    let Some(inputs) = scratch.prepare(wfn, mol.natoms, 0) else {
-        return;
-    };
+) -> Result<()> {
+    if energies.len() != mol.natoms {
+        return Err(Error::InvalidInput(format!(
+            "GFN2 atomwise multipole energy needs {} entries, got {}",
+            mol.natoms,
+            energies.len()
+        )));
+    }
+    let inputs = scratch.prepare(wfn, mol.natoms, 0)?;
 
     let values = energies
         .as_slice_mut()
@@ -3039,6 +3085,7 @@ fn accumulate_gfn2_multipole_energies(
         inputs.quadrupoles_fortran,
         values,
     );
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3433,35 +3480,34 @@ fn compute_final_derivatives(
         }
         debug_print_gradient_snapshot("after_shell_coulomb", &gradient);
         debug_print_sigma_snapshot("after_shell_coulomb", &sigma);
-        if let (Some(charges), Some(coord)) = (wfn.qat.first(), coord.as_ref()) {
-            let nat = mol.natoms.min(charges.len());
-            if nat > 0 {
-                let multipole_started = timing.as_ref().map(|_| Instant::now());
-                let model = runtime.scf.multipole().ok_or_else(|| {
-                    Error::InvalidInput("missing cached GFN2 multipole runtime".to_string())
-                })?;
-                if let Some(inputs) = runtime
-                    .final_derivative_scratch
-                    .multipole_input
-                    .prepare(wfn, nat, 0)
-                {
-                    model.gradient_sigma_into(
-                        mol,
-                        inputs.charges.as_ref(),
-                        inputs.dipoles,
-                        inputs.quadrupoles_fortran,
-                        Some(&coord.dcndr),
-                        Some(&coord.dcnd_l),
-                        &mut gradient,
-                        &mut sigma,
-                    )?;
-                    if let (Some(stats), Some(started)) = (timing.as_mut(), multipole_started) {
-                        stats.multipole_coulomb_time += started.elapsed();
-                    }
-                    debug_print_gradient_snapshot("after_multipole_coulomb", &gradient);
-                    debug_print_sigma_snapshot("after_multipole_coulomb", &sigma);
-                }
+        let coord = coord.ok_or_else(|| {
+            Error::InvalidInput("missing cached GFN2 coordination derivatives".to_string())
+        })?;
+        let nat = mol.natoms;
+        if nat > 0 {
+            let multipole_started = timing.as_ref().map(|_| Instant::now());
+            let model = runtime.scf.multipole().ok_or_else(|| {
+                Error::InvalidInput("missing cached GFN2 multipole runtime".to_string())
+            })?;
+            let inputs = runtime
+                .final_derivative_scratch
+                .multipole_input
+                .prepare(wfn, nat, 0)?;
+            model.gradient_sigma_into(
+                mol,
+                inputs.charges.as_ref(),
+                inputs.dipoles,
+                inputs.quadrupoles_fortran,
+                Some(&coord.dcndr),
+                Some(&coord.dcnd_l),
+                &mut gradient,
+                &mut sigma,
+            )?;
+            if let (Some(stats), Some(started)) = (timing.as_mut(), multipole_started) {
+                stats.multipole_coulomb_time += started.elapsed();
             }
+            debug_print_gradient_snapshot("after_multipole_coulomb", &gradient);
+            debug_print_sigma_snapshot("after_multipole_coulomb", &sigma);
         }
     } else if gradient_components.shell_coulomb && !xtb_calc.h0.is_gxtb() {
         if let Some(charges) = wfn.qat.first() {
@@ -4309,14 +4355,6 @@ pub(crate) struct H0DerivativeInputs<'a> {
     pub(crate) potential: FinalizedScfPotential<'a>,
 }
 
-fn prepare_square_scratch(scratch: &mut Array2<Real>, dim: usize) {
-    if scratch.dim() != (dim, dim) {
-        *scratch = Array2::zeros((dim, dim));
-    } else {
-        scratch.fill(0.0);
-    }
-}
-
 pub(crate) enum H0FinalPotentialRef<'a> {
     Owned(&'a Potential),
     Scratch(&'a ScfPotentialScratch),
@@ -4328,70 +4366,58 @@ pub(crate) fn build_h0_derivative_inputs<'a>(
     final_potential: H0FinalPotentialRef<'a>,
     scratch: &'a mut FinalDerivativeScratch,
 ) -> H0DerivativeInputs<'a> {
-    let spin_inputs = if wfn.nspin == 2 && wfn.density.len() >= 2 && wfn.xmat.len() >= 2 {
-        let dim = wfn
+    let dim = basis.nao;
+    let spin_inputs = if wfn.nspin == 2 {
+        let density_alpha = wfn
             .density
             .first()
-            .map(|density| density.nrows())
-            .unwrap_or_default();
-        let density_alpha = &wfn.density[0];
-        let density_beta = &wfn.density[1];
-        let xmat_alpha = wfn.xmat.first().filter(|xmat| xmat.dim() == (dim, dim));
-        let xmat_beta = wfn.xmat.get(1).filter(|xmat| xmat.dim() == (dim, dim));
-
-        if density_alpha.dim() == (dim, dim) && density_beta.dim() == (dim, dim) {
-            if let (Some(xmat_alpha), Some(xmat_beta)) = (xmat_alpha, xmat_beta) {
-                HamiltonianSpinInputs::unrestricted_factorized(
-                    density_alpha,
-                    density_beta,
-                    xmat_alpha,
-                    xmat_beta,
-                )
-            } else {
-                prepare_square_scratch(&mut scratch.charge_density, dim);
-                prepare_square_scratch(&mut scratch.magnet_density, dim);
-                prepare_square_scratch(&mut scratch.charge_xmat, dim);
-
-                for row in 0..dim {
-                    for col in 0..dim {
-                        scratch.charge_density[[row, col]] =
-                            density_alpha[[row, col]] + density_beta[[row, col]];
-                        scratch.magnet_density[[row, col]] =
-                            density_alpha[[row, col]] - density_beta[[row, col]];
-                        let xmat_alpha = xmat_alpha.map(|xmat| xmat[[row, col]]).unwrap_or(0.0);
-                        let xmat_beta = xmat_beta.map(|xmat| xmat[[row, col]]).unwrap_or(0.0);
-                        scratch.charge_xmat[[row, col]] = xmat_alpha + xmat_beta;
-                    }
-                }
-
-                HamiltonianSpinInputs::unrestricted(
-                    &scratch.charge_density,
-                    &scratch.magnet_density,
-                    &scratch.charge_xmat,
-                )
-            }
-        } else {
-            prepare_square_scratch(&mut scratch.charge_density, dim);
-            prepare_square_scratch(&mut scratch.magnet_density, dim);
-            prepare_square_scratch(&mut scratch.charge_xmat, dim);
-            HamiltonianSpinInputs::unrestricted(
-                &scratch.charge_density,
-                &scratch.magnet_density,
-                &scratch.charge_xmat,
-            )
-        }
+            .expect("unrestricted H0 derivatives need an alpha density");
+        let density_beta = wfn
+            .density
+            .get(1)
+            .expect("unrestricted H0 derivatives need a beta density");
+        let xmat_alpha = wfn
+            .xmat
+            .first()
+            .expect("unrestricted H0 derivatives need an alpha energy-weighted density");
+        let xmat_beta = wfn
+            .xmat
+            .get(1)
+            .expect("unrestricted H0 derivatives need a beta energy-weighted density");
+        assert_eq!(density_alpha.dim(), (dim, dim));
+        assert_eq!(density_beta.dim(), (dim, dim));
+        assert_eq!(xmat_alpha.dim(), (dim, dim));
+        assert_eq!(xmat_beta.dim(), (dim, dim));
+        HamiltonianSpinInputs::unrestricted_factorized(
+            density_alpha,
+            density_beta,
+            xmat_alpha,
+            xmat_beta,
+        )
     } else {
         let density = wfn
             .density
             .first()
             .expect("wavefunction density missing logical charge channel");
-        let dim = density.nrows();
-        let xmat = if let Some(xmat) = wfn.xmat.first().filter(|xmat| xmat.dim() == (dim, dim)) {
+        let xmat = wfn
+            .xmat
+            .first()
+            .expect("restricted H0 derivatives need an energy-weighted density");
+        assert_eq!(density.dim(), (dim, dim));
+        let xmat = if xmat.dim() == (dim, dim) {
             xmat
         } else {
-            prepare_square_scratch(&mut scratch.charge_xmat, dim);
-            scratch.charge_xmat.fill(0.0);
-            &scratch.charge_xmat
+            assert_eq!(
+                xmat.dim(),
+                (0, 0),
+                "restricted energy-weighted density must be materialized or use the lazy-zero sentinel"
+            );
+            if scratch.lazy_zero_xmat.dim() != (dim, dim) {
+                scratch.lazy_zero_xmat = Array2::zeros((dim, dim));
+            } else {
+                scratch.lazy_zero_xmat.fill(0.0);
+            }
+            &scratch.lazy_zero_xmat
         };
         HamiltonianSpinInputs::restricted(density, xmat)
     };
@@ -4762,11 +4788,26 @@ fn component_directional_fock_from_integral_derivative(
     derivative_integrals: &HamiltonianIntegrals,
     component: &GxtbFixedDensityAoComponent,
 ) -> Array2<Real> {
+    assert_eq!(
+        component.prepared_shell_potential.len(),
+        basis.nsh,
+        "fixed-density component shell potential has the wrong length"
+    );
+    assert_eq!(
+        component.dipole_potential.dim(),
+        (3, mol.natoms),
+        "fixed-density component dipole potential has the wrong shape"
+    );
+    assert_eq!(
+        component.quadrupole_potential_internal.dim(),
+        (6, mol.natoms),
+        "fixed-density component quadrupole potential has the wrong shape"
+    );
     let mut scratch = ScfPotentialScratch::new(mol, basis, 1);
-    for ish in 0..basis.nsh.min(component.prepared_shell_potential.len()) {
+    for ish in 0..basis.nsh {
         scratch.vsh[[ish, 0]] = component.prepared_shell_potential[ish];
     }
-    for atom in 0..mol.natoms.min(component.dipole_potential.ncols()) {
+    for atom in 0..mol.natoms {
         for cart in 0..3 {
             scratch.vdp[[cart, atom, 0]] = component.dipole_potential[[cart, atom]];
         }
@@ -4794,7 +4835,12 @@ fn component_directional_fock_from_integral_derivative(
 }
 
 fn gxtb_mirror_symmetric_matrix(matrix: &mut Array2<Real>) {
-    let n = matrix.nrows().min(matrix.ncols());
+    assert_eq!(
+        matrix.nrows(),
+        matrix.ncols(),
+        "symmetric g-xTB matrix must be square"
+    );
+    let n = matrix.nrows();
     for row in 0..n {
         for col in (row + 1)..n {
             let value = matrix[[row, col]];
@@ -8537,15 +8583,35 @@ fn apply_cn_chain_rule(
     d_edcn: &Array1<Real>,
 ) {
     let nat = d_edcn.len();
-    for iat in 0..gradient.nrows().min(coord.dcndr.dim().1) {
-        for jat in 0..nat.min(coord.dcndr.dim().2) {
+    assert_eq!(
+        gradient.dim(),
+        (nat, 3),
+        "CN chain-rule gradient has the wrong shape"
+    );
+    assert_eq!(
+        sigma.dim(),
+        (3, 3),
+        "CN chain-rule stress has the wrong shape"
+    );
+    assert_eq!(
+        coord.dcndr.dim(),
+        (3, nat, nat),
+        "CN coordinate derivatives have the wrong shape"
+    );
+    assert_eq!(
+        coord.dcnd_l.dim(),
+        (3, 3, nat),
+        "CN lattice derivatives have the wrong shape"
+    );
+    for iat in 0..nat {
+        for jat in 0..nat {
             for cart in 0..3 {
                 gradient[[iat, cart]] += coord.dcndr[[cart, iat, jat]] * d_edcn[jat];
             }
         }
     }
 
-    for iat in 0..nat.min(coord.dcnd_l.dim().2) {
+    for iat in 0..nat {
         for row in 0..3 {
             for col in 0..3 {
                 sigma[[row, col]] += coord.dcnd_l[[row, col, iat]] * d_edcn[iat];
@@ -9056,9 +9122,6 @@ mod runtime_guard_tests {
         assert!((charge_density_00 - 2.0).abs() < 1.0e-12);
         assert!((magnet_density_00 - 1.0).abs() < 1.0e-12);
         assert!((charge_xmat_00 - 4.0).abs() < 1.0e-12);
-        assert_eq!(scratch.charge_density.dim(), (0, 0));
-        assert_eq!(scratch.magnet_density.dim(), (0, 0));
-        assert_eq!(scratch.charge_xmat.dim(), (0, 0));
     }
 
     /// Periodic g-xTB symmetry regression on ideal rocksalt MgO.

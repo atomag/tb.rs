@@ -36,20 +36,29 @@ impl ThirdOrderInteraction {
             let mut nsh_at = Vec::with_capacity(structure.natoms);
             let mut ish_at = Vec::with_capacity(structure.natoms);
             let mut ind = 0;
-            let mut valid = true;
 
             for element in &structure.elements {
                 let izp = element.atomic_number() as usize - 1; // Species index (0-based)
-                let nsh = nshell.get(izp).copied().unwrap_or(0);
-                if nsh == 0 {
-                    valid = false;
-                }
+                let nsh = *nshell
+                    .get(izp)
+                    .expect("third-order shell counts must cover every species");
+                assert!(
+                    nsh > 0,
+                    "third-order shell-resolved model needs at least one shell per species"
+                );
+                let derivs = hubbard_derivs
+                    .get(izp)
+                    .expect("third-order derivatives must cover every species");
+                assert!(
+                    derivs.len() >= nsh,
+                    "third-order derivatives do not cover every species shell"
+                );
                 nsh_at.push(nsh);
                 ish_at.push(ind);
                 ind += nsh;
             }
 
-            (valid, nsh_at, ish_at)
+            (true, nsh_at, ish_at)
         } else {
             (false, Vec::new(), Vec::new())
         };
@@ -65,70 +74,63 @@ impl ThirdOrderInteraction {
     /// Compute total third-order atomwise energy into a mutable slice.
     pub fn energy_slice(&self, wfn: &Wavefunction, structure: &Structure, energies: &mut [f64]) {
         const ISPIN: usize = 0;
-        // Third-order terms are evaluated on spin channel ISPIN only; bail if
-        // that channel is absent. `get` covers both empty and out-of-range.
-        if wfn.qat.get(ISPIN).is_none() {
-            return;
-        }
+        assert_eq!(
+            energies.len(),
+            structure.natoms,
+            "third-order energy needs one output per atom"
+        );
 
         if self.shell_resolved {
-            if wfn.qsh.is_empty() {
-                return;
-            }
-            let qsh = &wfn.qsh[ISPIN];
-            let nat = structure
-                .natoms
-                .min(self.ish_at.len())
-                .min(self.nsh_at.len())
-                .min(qsh.len());
+            assert_eq!(
+                self.ish_at.len(),
+                structure.natoms,
+                "third-order shell offsets need one entry per atom"
+            );
+            assert_eq!(
+                self.nsh_at.len(),
+                structure.natoms,
+                "third-order shell counts need one entry per atom"
+            );
+            let qsh = wfn
+                .qsh
+                .get(ISPIN)
+                .expect("third-order energy needs a shell-charge channel");
+            let expected_shells = self
+                .ish_at
+                .last()
+                .zip(self.nsh_at.last())
+                .map_or(0, |(offset, count)| offset + count);
+            assert_eq!(
+                qsh.len(),
+                expected_shells,
+                "third-order energy needs one charge per shell"
+            );
 
-            for iat in 0..nat {
+            for iat in 0..structure.natoms {
                 let izp = structure.elements[iat].atomic_number() as usize - 1;
-                let derivs = match self.hubbard_derivs.get(izp) {
-                    Some(derivs) => derivs,
-                    None => continue,
-                };
+                let derivs = &self.hubbard_derivs[izp];
                 let ii = self.ish_at[iat];
-
-                if ii >= qsh.len() {
-                    continue;
-                }
 
                 for ish in 0..self.nsh_at[iat] {
                     let sh = ii + ish;
-                    if sh >= qsh.len() || ish >= derivs.len() {
-                        continue;
-                    }
                     let q = qsh[sh];
-                    if iat < energies.len() {
-                        energies[iat] += q.powi(3) * derivs[ish] / 3.0;
-                    }
+                    energies[iat] += q.powi(3) * derivs[ish] / 3.0;
                 }
             }
         } else {
-            if wfn.qat.is_empty() {
+            let Some(qat) = wfn.qat.get(ISPIN) else {
                 return;
-            }
-            if energies.is_empty() {
-                return;
-            }
-            let qat = &wfn.qat[ISPIN];
-            let nat = energies.len().min(qat.len()).min(structure.natoms);
-
+            };
             for iat in 0..structure.natoms {
-                if iat >= nat {
-                    continue;
-                }
                 let izp = structure.elements[iat].atomic_number() as usize - 1;
-                let derivs = match self.hubbard_derivs.get(izp) {
-                    Some(derivs) => derivs,
-                    None => continue,
-                };
-                if derivs.is_empty() {
+                let Some(derivs) = self.hubbard_derivs.get(izp) else {
                     continue;
-                }
+                };
+                let Some(&gamma) = derivs.first() else {
+                    continue;
+                };
                 let q = qat[iat];
-                energies[iat] += q.powi(3) * derivs[0] / 3.0;
+                energies[iat] += q.powi(3) * gamma / 3.0;
             }
         }
     }
@@ -142,41 +144,16 @@ impl ThirdOrderInteraction {
     pub fn total_energy(&self, wfn: &Wavefunction, structure: &Structure) -> f64 {
         const ISPIN: usize = 0;
         if self.shell_resolved {
-            let Some(qsh) = wfn.qsh.get(ISPIN) else {
-                return 0.0;
-            };
-            let nat = structure
-                .natoms
-                .min(self.ish_at.len())
-                .min(self.nsh_at.len());
-            let mut total = 0.0;
-            for iat in 0..nat {
-                let izp = structure.elements[iat].atomic_number() as usize - 1;
-                let Some(derivs) = self.hubbard_derivs.get(izp) else {
-                    continue;
-                };
-                let ii = self.ish_at[iat];
-                if ii >= qsh.len() {
-                    continue;
-                }
-                for ish in 0..self.nsh_at[iat] {
-                    let sh = ii + ish;
-                    if sh >= qsh.len() || ish >= derivs.len() {
-                        continue;
-                    }
-                    let q = qsh[sh];
-                    total += q.powi(3) * derivs[ish] / 3.0;
-                }
-            }
-            return total;
+            let mut energies = vec![0.0; structure.natoms];
+            self.energy_slice(wfn, structure, &mut energies);
+            return energies.into_iter().sum();
         }
 
         let Some(qat) = wfn.qat.get(ISPIN) else {
             return 0.0;
         };
-        let nat = structure.natoms.min(qat.len());
         let mut total = 0.0;
-        for iat in 0..nat {
+        for iat in 0..structure.natoms {
             let izp = structure.elements[iat].atomic_number() as usize - 1;
             let Some(derivs) = self.hubbard_derivs.get(izp) else {
                 continue;
@@ -184,8 +161,7 @@ impl ThirdOrderInteraction {
             let Some(&gamma) = derivs.first() else {
                 continue;
             };
-            let q = qat[iat];
-            total += q.powi(3) * gamma / 3.0;
+            total += qat[iat].powi(3) * gamma / 3.0;
         }
         total
     }
@@ -201,63 +177,56 @@ impl ThirdOrderInteraction {
         // Spin channel ISPIN only. With ISPIN == 0 (asserted at compile time
         // below) `nspin == 0` is exactly the "channel absent" condition.
         const _: () = assert!(ISPIN == 0, "guard below assumes spin channel 0");
-        if pot.nspin == 0 {
-            return;
-        }
+        assert!(pot.nspin > 0, "third-order potential needs a spin channel");
 
         if self.shell_resolved {
-            if wfn.qsh.is_empty() {
-                return;
-            }
-            let qsh = &wfn.qsh[ISPIN];
+            let qsh = wfn
+                .qsh
+                .get(ISPIN)
+                .expect("third-order potential needs a shell-charge channel");
             let nsh = pot.vsh.nrows();
-            let nat = structure
-                .natoms
-                .min(self.ish_at.len())
-                .min(self.nsh_at.len());
+            assert_eq!(
+                self.ish_at.len(),
+                structure.natoms,
+                "third-order shell offsets need one entry per atom"
+            );
+            assert_eq!(
+                self.nsh_at.len(),
+                structure.natoms,
+                "third-order shell counts need one entry per atom"
+            );
+            assert_eq!(
+                qsh.len(),
+                nsh,
+                "third-order potential needs one charge per output shell"
+            );
 
-            for iat in 0..nat {
+            for iat in 0..structure.natoms {
                 let izp = structure.elements[iat].atomic_number() as usize - 1;
-                let derivs = match self.hubbard_derivs.get(izp) {
-                    Some(derivs) => derivs,
-                    None => continue,
-                };
+                let derivs = &self.hubbard_derivs[izp];
                 let ii = self.ish_at[iat];
-
-                if ii >= qsh.len() {
-                    continue;
-                }
 
                 for ish in 0..self.nsh_at[iat] {
                     let sh = ii + ish;
-                    if sh >= qsh.len() || sh >= nsh || ish >= derivs.len() {
-                        continue;
-                    }
                     let q = qsh[sh];
                     pot.vsh[[sh, ISPIN]] += q.powi(2) * derivs[ish];
                 }
             }
         } else {
-            if wfn.qat.is_empty() {
+            let Some(qat) = wfn.qat.get(ISPIN) else {
                 return;
-            }
-            let qat = &wfn.qat[ISPIN];
-            let nat = pot.vat.nrows().min(structure.natoms).min(qat.len());
+            };
 
             for iat in 0..structure.natoms {
-                if iat >= nat {
-                    continue;
-                }
                 let izp = structure.elements[iat].atomic_number() as usize - 1;
-                let derivs = match self.hubbard_derivs.get(izp) {
-                    Some(derivs) => derivs,
-                    None => continue,
-                };
-                if derivs.is_empty() {
+                let Some(derivs) = self.hubbard_derivs.get(izp) else {
                     continue;
-                }
+                };
+                let Some(&gamma) = derivs.first() else {
+                    continue;
+                };
                 let q = qat[iat];
-                pot.vat[[iat, ISPIN]] += q.powi(2) * derivs[0];
+                pot.vat[[iat, ISPIN]] += q.powi(2) * gamma;
             }
         }
     }
@@ -273,82 +242,115 @@ impl ThirdOrderInteraction {
         // Spin channel ISPIN only. With ISPIN == 0 (asserted at compile time
         // below) `nspin == 0` is exactly the "channel absent" condition.
         const _: () = assert!(ISPIN == 0, "guard below assumes spin channel 0");
-        if pot.nspin == 0 {
-            return;
-        }
 
         if self.shell_resolved {
-            if wfn.qsh.is_empty() {
-                return;
-            }
-            let qsh = &wfn.qsh[ISPIN];
-            let dqdr = wfn.dqshdr.get(ISPIN);
-            let dqdl = wfn.dqshdL.get(ISPIN);
+            assert!(
+                pot.nspin > ISPIN,
+                "GFN2 third-order gradient needs a spin channel"
+            );
+            let qsh = wfn
+                .qsh
+                .get(ISPIN)
+                .expect("GFN2 third-order gradient needs shell charges");
             let mut dvshdr = pot.dvshdr.as_mut();
             let mut dvshdl = pot.dvsh_dl.as_mut();
-
-            if dqdr.is_none() && dqdl.is_none() {
+            if dvshdr.is_none() && dvshdl.is_none() {
                 return;
             }
+            assert_eq!(
+                self.ish_at.len(),
+                structure.natoms,
+                "GFN2 third-order gradient needs one shell offset per atom"
+            );
+            assert_eq!(
+                self.nsh_at.len(),
+                structure.natoms,
+                "GFN2 third-order gradient needs one shell count per atom"
+            );
+            let nsh = self
+                .ish_at
+                .last()
+                .zip(self.nsh_at.last())
+                .map_or(0, |(offset, count)| offset + count);
+            assert_eq!(
+                qsh.len(),
+                nsh,
+                "GFN2 third-order gradient needs one charge per shell"
+            );
 
-            let nat = structure
-                .natoms
-                .min(self.ish_at.len())
-                .min(self.nsh_at.len())
-                .min(qsh.len());
+            let dqdr = if dvshdr.is_some() {
+                let dqdr = wfn
+                    .dqshdr
+                    .get(ISPIN)
+                    .expect("GFN2 third-order Cartesian gradient needs shell-charge derivatives");
+                assert_eq!(
+                    dqdr.dim(),
+                    (3, structure.natoms, nsh),
+                    "GFN2 shell-charge Cartesian derivatives have the wrong shape"
+                );
+                Some(dqdr)
+            } else {
+                None
+            };
+            let dqdl = if dvshdl.is_some() {
+                let dqdl = wfn
+                    .dqshdL
+                    .get(ISPIN)
+                    .expect("GFN2 third-order strain gradient needs shell-charge derivatives");
+                assert_eq!(
+                    dqdl.dim(),
+                    (3, 3, nsh),
+                    "GFN2 shell-charge strain derivatives have the wrong shape"
+                );
+                Some(dqdl)
+            } else {
+                None
+            };
+            if let Some(dvshdr) = dvshdr.as_ref() {
+                assert_eq!(
+                    dvshdr.dim(),
+                    (3, structure.natoms, nsh, pot.nspin),
+                    "GFN2 third-order Cartesian potential derivatives have the wrong shape"
+                );
+            }
+            if let Some(dvshdl) = dvshdl.as_ref() {
+                assert_eq!(
+                    dvshdl.dim(),
+                    (3, 3, nsh, pot.nspin),
+                    "GFN2 third-order strain potential derivatives have the wrong shape"
+                );
+            }
 
-            for iat in 0..nat {
+            for iat in 0..structure.natoms {
                 let izp = structure.elements[iat].atomic_number() as usize - 1;
-                let derivs = match self.hubbard_derivs.get(izp) {
-                    Some(derivs) => derivs,
-                    None => continue,
-                };
+                let derivs = &self.hubbard_derivs[izp];
                 let ii = self.ish_at[iat];
-
-                if ii >= qsh.len() {
-                    continue;
-                }
 
                 for ish in 0..self.nsh_at[iat] {
                     let sh = ii + ish;
-                    if sh >= qsh.len() || ish >= derivs.len() {
-                        continue;
-                    }
-
                     let factor = 2.0 * qsh[sh] * derivs[ish];
 
                     if let (Some(dqdr), Some(dvshdr)) = (dqdr, dvshdr.as_mut()) {
-                        let (nxyz_q, nat_q, nsh_q) = dqdr.dim();
-                        let (nxyz_v, nat_v, nsh_v, nspin_v) = dvshdr.dim();
-                        if sh < nsh_q && sh < nsh_v && ISPIN < nspin_v {
-                            let nxyz = nxyz_q.min(nxyz_v);
-                            let nat = structure.natoms.min(nat_q).min(nat_v);
-                            for ixyz in 0..nxyz {
-                                for jat in 0..nat {
-                                    dvshdr[[ixyz, jat, sh, ISPIN]] +=
-                                        factor * dqdr[(ixyz, jat, sh)];
-                                }
+                        for ixyz in 0..3 {
+                            for jat in 0..structure.natoms {
+                                dvshdr[[ixyz, jat, sh, ISPIN]] += factor * dqdr[(ixyz, jat, sh)];
                             }
                         }
                     }
 
                     if let (Some(dqdl), Some(dvshdl)) = (dqdl, dvshdl.as_mut()) {
-                        let (nxyz_q, ncol_q, nsh_q) = dqdl.dim();
-                        let (nxyz_v, ncol_v, nsh_v, nspin_v) = dvshdl.dim();
-                        if sh < nsh_q && sh < nsh_v && ISPIN < nspin_v {
-                            let nxyz = nxyz_q.min(nxyz_v);
-                            let ncol = ncol_q.min(ncol_v);
-                            for ixyz in 0..nxyz {
-                                for icol in 0..ncol {
-                                    dvshdl[[ixyz, icol, sh, ISPIN]] +=
-                                        factor * dqdl[(ixyz, icol, sh)];
-                                }
+                        for ixyz in 0..3 {
+                            for icol in 0..3 {
+                                dvshdl[[ixyz, icol, sh, ISPIN]] += factor * dqdl[(ixyz, icol, sh)];
                             }
                         }
                     }
                 }
             }
         } else {
+            if pot.nspin == 0 {
+                return;
+            }
             if wfn.qat.is_empty() {
                 return;
             }

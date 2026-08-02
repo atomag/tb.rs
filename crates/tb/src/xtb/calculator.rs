@@ -225,7 +225,11 @@ impl XtbCalculator {
             .gxtb_pre_scf_components
             .as_ref()
             .map(|components| components.derivative_capability)
-            .unwrap_or(GxtbDerivativeCapability::NuclearDerivatives);
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB geometry rebuild needs prepared pre-SCF components".to_string(),
+                )
+            })?;
         let mut rebuilt = Self::gxtb_with_derivative_capability(structure, derivative_capability)?;
         rebuilt.max_iter = self.max_iter;
         rebuilt.mixer_damping = self.mixer_damping;

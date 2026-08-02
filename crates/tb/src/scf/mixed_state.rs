@@ -62,7 +62,6 @@ pub(crate) fn mixer_dimension(basis: &BasisSet, nat: usize, info: PotentialInfo)
     ndim
 }
 
-#[cfg(test)]
 pub(crate) fn mixed_state_len(
     wfn: &Wavefunction,
     basis: &BasisSet,
@@ -78,17 +77,19 @@ pub(crate) fn mixed_state_vector_from_wfn(
     nat: usize,
     info: PotentialInfo,
 ) -> Array1<f64> {
-    let mut vector = Array1::<f64>::zeros(mixer_dimension(basis, nat, info));
+    let mut vector = Array1::<f64>::zeros(mixed_state_len(wfn, basis, nat, info));
     for_each_mixed_state_segment(wfn, basis, nat, info, |offset, values| {
         let end = offset + values.len();
-        if end <= vector.len() {
-            for (slot, value) in vector
-                .slice_mut(s![offset..end])
-                .iter_mut()
-                .zip(values.iter().copied())
-            {
-                *slot = value;
-            }
+        assert!(
+            end <= vector.len(),
+            "mixed-state segment exceeds its layout"
+        );
+        for (slot, value) in vector
+            .slice_mut(s![offset..end])
+            .iter_mut()
+            .zip(values.iter().copied())
+        {
+            *slot = value;
         }
     });
     vector
@@ -147,11 +148,15 @@ pub(crate) fn for_each_mixed_state_segment<F>(
             let offset = layout.charge_offset(ispin);
             match info.charge {
                 Resolution::AtomResolved => {
-                    let values = wfn.qat.get(ispin).and_then(|q| q.as_slice());
+                    let values = wfn.qat[ispin]
+                        .as_slice()
+                        .expect("atomic charges must be contiguous");
                     visit_sized_segment(offset, layout.charge_dim, values, &mut visit);
                 }
                 Resolution::ShellResolved => {
-                    let values = wfn.qsh.get(ispin).and_then(|q| q.as_slice());
+                    let values = wfn.qsh[ispin]
+                        .as_slice()
+                        .expect("shell charges must be contiguous");
                     visit_sized_segment(offset, layout.charge_dim, values, &mut visit);
                 }
                 Resolution::NotUsed | Resolution::OrbitalResolved => {}
@@ -162,11 +167,7 @@ pub(crate) fn for_each_mixed_state_segment<F>(
     if layout.dipole_dim > 0 {
         for ispin in 0..layout.nspin {
             let offset = layout.dipole_offset(ispin);
-            let values = wfn
-                .dpat
-                .get(ispin)
-                .map(|dpat| pack_fortran_moment(dpat, 3, nat))
-                .unwrap_or_else(|| vec![0.0; layout.dipole_dim]);
+            let values = pack_fortran_moment(&wfn.dpat[ispin], 3, nat);
             visit(offset, &values);
         }
     }
@@ -174,11 +175,7 @@ pub(crate) fn for_each_mixed_state_segment<F>(
     if layout.quadrupole_dim > 0 {
         for ispin in 0..layout.nspin {
             let offset = layout.quadrupole_offset(ispin);
-            let values = wfn
-                .qpat
-                .get(ispin)
-                .map(|qpat| pack_fortran_moment(qpat, 6, nat))
-                .unwrap_or_else(|| vec![0.0; layout.quadrupole_dim]);
+            let values = pack_fortran_moment(&wfn.qpat[ispin], 6, nat);
             visit(offset, &values);
         }
     }
@@ -201,14 +198,20 @@ pub(crate) fn write_mixed_state_segments<F>(
             let offset = layout.charge_offset(ispin);
             match info.charge {
                 Resolution::AtomResolved => {
-                    if let Some(qat) = wfn.qat.get_mut(ispin) {
-                        write_sized_vector_segment(qat, offset, layout.charge_dim, &mut write);
-                    }
+                    write_sized_vector_segment(
+                        &mut wfn.qat[ispin],
+                        offset,
+                        layout.charge_dim,
+                        &mut write,
+                    );
                 }
                 Resolution::ShellResolved => {
-                    if let Some(qsh) = wfn.qsh.get_mut(ispin) {
-                        write_sized_vector_segment(qsh, offset, layout.charge_dim, &mut write);
-                    }
+                    write_sized_vector_segment(
+                        &mut wfn.qsh[ispin],
+                        offset,
+                        layout.charge_dim,
+                        &mut write,
+                    );
                 }
                 Resolution::NotUsed | Resolution::OrbitalResolved => {}
             }
@@ -221,21 +224,17 @@ pub(crate) fn write_mixed_state_segments<F>(
 
     if layout.dipole_dim > 0 {
         for ispin in 0..layout.nspin {
-            if let Some(dpat) = wfn.dpat.get_mut(ispin) {
-                let mut values = vec![0.0; layout.dipole_dim];
-                write(layout.dipole_offset(ispin), &mut values);
-                unpack_fortran_moment(dpat, 3, nat, &values);
-            }
+            let mut values = vec![0.0; layout.dipole_dim];
+            write(layout.dipole_offset(ispin), &mut values);
+            unpack_fortran_moment(&mut wfn.dpat[ispin], 3, nat, &values);
         }
     }
 
     if layout.quadrupole_dim > 0 {
         for ispin in 0..layout.nspin {
-            if let Some(qpat) = wfn.qpat.get_mut(ispin) {
-                let mut values = vec![0.0; layout.quadrupole_dim];
-                write(layout.quadrupole_offset(ispin), &mut values);
-                unpack_fortran_moment(qpat, 6, nat, &values);
-            }
+            let mut values = vec![0.0; layout.quadrupole_dim];
+            write(layout.quadrupole_offset(ispin), &mut values);
+            unpack_fortran_moment(&mut wfn.qpat[ispin], 6, nat, &values);
         }
     }
 }
@@ -269,7 +268,6 @@ impl MixedStateLayout {
         self.quadrupole_base() + ispin * self.quadrupole_dim
     }
 
-    #[cfg(test)]
     fn len(self) -> usize {
         self.nspin * (self.charge_dim + self.dipole_dim + self.quadrupole_dim).max(1)
     }
@@ -304,25 +302,19 @@ fn mixed_state_layout(
     }
 }
 
-fn visit_sized_segment<F>(offset: usize, len: usize, values: Option<&[f64]>, visit: &mut F)
+fn visit_sized_segment<F>(offset: usize, len: usize, values: &[f64], visit: &mut F)
 where
     F: FnMut(usize, &[f64]),
 {
     if len == 0 {
         return;
     }
-    let Some(values) = values else {
-        let zeros = vec![0.0; len];
-        visit(offset, &zeros);
-        return;
-    };
-    if values.len() >= len {
-        visit(offset, &values[..len]);
-    } else {
-        let mut padded = vec![0.0; len];
-        padded[..values.len()].copy_from_slice(values);
-        visit(offset, &padded);
-    }
+    assert_eq!(
+        values.len(),
+        len,
+        "mixed-state source segment has the wrong size"
+    );
+    visit(offset, values);
 }
 
 fn write_sized_vector_segment<F>(
@@ -333,29 +325,29 @@ fn write_sized_vector_segment<F>(
 ) where
     F: FnMut(usize, &mut [f64]),
 {
-    vector.fill(0.0);
     if len == 0 {
         return;
     }
-    if let Some(values) = vector.as_slice_mut() {
-        if values.len() >= len {
-            write(offset, &mut values[..len]);
-            return;
-        }
-    }
-    let mut padded = vec![0.0; len];
-    write(offset, &mut padded);
-    for (slot, value) in vector.iter_mut().zip(padded) {
-        *slot = value;
-    }
+    assert_eq!(
+        vector.len(),
+        len,
+        "mixed-state destination segment has the wrong size"
+    );
+    let values = vector
+        .as_slice_mut()
+        .expect("mixed-state destination must be contiguous");
+    write(offset, values);
 }
 
 fn pack_fortran_moment(matrix: &ndarray::Array2<f64>, ncomp: usize, nat: usize) -> Vec<f64> {
+    assert_eq!(
+        matrix.dim(),
+        (ncomp, nat),
+        "mixed-state moment matrix has the wrong shape"
+    );
     let mut values = vec![0.0; ncomp * nat];
-    let ncomp_eff = ncomp.min(matrix.nrows());
-    let nat_eff = nat.min(matrix.ncols());
-    for iat in 0..nat_eff {
-        for ic in 0..ncomp_eff {
+    for iat in 0..nat {
+        for ic in 0..ncomp {
             values[iat * ncomp + ic] = matrix[[ic, iat]];
         }
     }
@@ -368,15 +360,20 @@ fn unpack_fortran_moment(
     nat: usize,
     values: &[f64],
 ) {
-    matrix.fill(0.0);
-    let ncomp_eff = ncomp.min(matrix.nrows());
-    let nat_eff = nat.min(matrix.ncols());
-    for iat in 0..nat_eff {
-        for ic in 0..ncomp_eff {
+    assert_eq!(
+        matrix.dim(),
+        (ncomp, nat),
+        "mixed-state moment matrix has the wrong shape"
+    );
+    assert_eq!(
+        values.len(),
+        ncomp * nat,
+        "mixed-state moment segment has the wrong size"
+    );
+    for iat in 0..nat {
+        for ic in 0..ncomp {
             let idx = iat * ncomp + ic;
-            if idx < values.len() {
-                matrix[[ic, iat]] = values[idx];
-            }
+            matrix[[ic, iat]] = values[idx];
         }
     }
 }
@@ -389,15 +386,18 @@ pub(crate) fn pack_mixed_state_into(
     nat: usize,
     info: PotentialInfo,
 ) {
-    mixed.fill(0.0);
-    debug_assert_eq!(mixed.len(), mixed_state_len(wfn, basis, nat, info));
+    assert_eq!(
+        mixed.len(),
+        mixed_state_len(wfn, basis, nat, info),
+        "mixed-state output length mismatch"
+    );
     for_each_mixed_state_segment(wfn, basis, nat, info, |offset, values| {
-        if offset < mixed.len() {
-            let ncopy = values.len().min(mixed.len() - offset);
-            for idx in 0..ncopy {
-                mixed[offset + idx] = values[idx];
-            }
-        }
+        let end = offset + values.len();
+        assert!(end <= mixed.len(), "mixed-state segment exceeds output");
+        mixed
+            .as_slice_mut()
+            .expect("mixed-state output must be contiguous")[offset..end]
+            .copy_from_slice(values);
     });
 }
 
@@ -421,39 +421,50 @@ pub(crate) fn unpack_mixed_state(
     info: PotentialInfo,
     mixed: &Array1<f64>,
 ) {
+    assert_eq!(
+        mixed.len(),
+        mixed_state_len(wfn, basis, nat, info),
+        "mixed-state input length mismatch"
+    );
     write_mixed_state_segments(wfn, basis, nat, info, |offset, values| {
-        values.fill(0.0);
-        if offset < mixed.len() {
-            let ncopy = values.len().min(mixed.len() - offset);
-            for idx in 0..ncopy {
-                values[idx] = mixed[offset + idx];
-            }
-        }
+        let end = offset + values.len();
+        assert!(end <= mixed.len(), "mixed-state segment exceeds input");
+        values.copy_from_slice(
+            &mixed
+                .as_slice()
+                .expect("mixed-state input must be contiguous")[offset..end],
+        );
     });
 }
 
 pub(crate) fn recompute_atomic_charges_from_shell(wfn: &mut Wavefunction, basis: &BasisSet) {
-    if wfn.qsh.is_empty() || wfn.qat.is_empty() {
-        return;
-    }
-
-    let nspin = wfn.nspin.min(wfn.qat.len()).min(wfn.qsh.len());
-    for ispin in 0..wfn.qat.len() {
-        if let Some(qat) = wfn.qat.get_mut(ispin) {
-            qat.fill(0.0);
-            if ispin >= nspin {
-                continue;
-            }
-            let Some(qsh) = wfn.qsh.get(ispin) else {
-                continue;
-            };
-            let nsh = basis.sh2at.len().min(qsh.len());
-            for ish in 0..nsh {
-                let iat = basis.sh2at[ish];
-                if iat < qat.len() {
-                    qat[iat] += qsh[ish];
-                }
-            }
+    let nspin = wfn.nspin.max(1);
+    assert_eq!(
+        wfn.qsh.len(),
+        nspin,
+        "shell-charge channel count mismatch during atom-charge reconstruction"
+    );
+    assert_eq!(
+        wfn.qat.len(),
+        nspin,
+        "atom-charge channel count mismatch during shell-charge reconstruction"
+    );
+    for ispin in 0..nspin {
+        let qsh = &wfn.qsh[ispin];
+        let qat = &mut wfn.qat[ispin];
+        assert_eq!(
+            qsh.len(),
+            basis.sh2at.len(),
+            "shell-charge length does not match shell-to-atom map"
+        );
+        qat.fill(0.0);
+        for (ish, &iat) in basis.sh2at.iter().enumerate() {
+            assert!(
+                iat < qat.len(),
+                "shell-to-atom index {iat} is out of range for {} atoms",
+                qat.len()
+            );
+            qat[iat] += qsh[ish];
         }
     }
 }

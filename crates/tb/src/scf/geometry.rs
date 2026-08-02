@@ -404,11 +404,16 @@ pub(crate) fn compute_shell_selfenergy_from_cn(
         None,
         None,
     );
+    if values.len() != shell_indices.len() {
+        return Err(Error::InvalidInput(format!(
+            "self-energy batch returned {} values for {} shells",
+            values.len(),
+            shell_indices.len()
+        )));
+    }
     let mut per_shell = vec![0.0; basis.nsh];
     for (idx, &ish) in shell_indices.iter().enumerate() {
-        if ish < per_shell.len() && idx < values.len() {
-            per_shell[ish] = values[idx];
-        }
+        per_shell[ish] = values[idx];
     }
 
     Ok(per_shell)
@@ -418,15 +423,25 @@ pub(crate) fn gfn2_shell_hubbard_derivs(
     structure: &Structure,
     basis: &BasisSet,
     mshell: usize,
-) -> Option<(Vec<Vec<f64>>, Vec<usize>)> {
+) -> Result<(Vec<Vec<f64>>, Vec<usize>)> {
     let max_z = structure
         .elements
         .iter()
         .map(|e| e.atomic_number() as usize)
         .max()
-        .unwrap_or(0);
-    if max_z == 0 || mshell == 0 {
-        return None;
+        .ok_or_else(|| Error::InvalidInput("GFN2 needs a non-empty structure".to_string()))?;
+    if mshell == 0 {
+        return Err(Error::InvalidInput(
+            "GFN2 needs at least one shell slot".to_string(),
+        ));
+    }
+    if basis.ish_at.len() != structure.natoms
+        || basis.nsh_at.len() != structure.natoms
+        || basis.sh2type.len() != basis.nsh
+    {
+        return Err(Error::InvalidInput(
+            "GFN2 basis atom and shell maps are inconsistent".to_string(),
+        ));
     }
 
     let mut hubbard_derivs = vec![vec![0.0_f64; mshell]; max_z];
@@ -435,40 +450,60 @@ pub(crate) fn gfn2_shell_hubbard_derivs(
 
     for iat in 0..structure.natoms {
         let z = structure.elements[iat].atomic_number() as usize;
-        if z == 0 || z > max_z {
-            continue;
+        let base = *GFN2_HUBBARD_DERIVS.get(z).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "GFN2 has no Hubbard derivative for atomic number {z}"
+            ))
+        })?;
+        let is = basis.ish_at[iat];
+        let nsh_local = basis.nsh_at[iat];
+        if nsh_local == 0 || nsh_local > mshell || is + nsh_local > basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "GFN2 basis has invalid shell range for atom {iat}: offset {is}, count {nsh_local}, \
+                 basis shells {}, parameter slots {mshell}",
+                basis.nsh
+            )));
         }
-
-        let base = GFN2_HUBBARD_DERIVS.get(z).copied().unwrap_or(0.0);
-        let is = basis.ish_at.get(iat).copied().unwrap_or(0);
-        let nsh_local = basis.nsh_at.get(iat).copied().unwrap_or(0).min(mshell);
         if nsh_local > 0 {
-            nshell_by_z[z - 1] = nshell_by_z[z - 1].max(nsh_local);
+            let species_shells = &mut nshell_by_z[z - 1];
+            if *species_shells != 0 && *species_shells != nsh_local {
+                return Err(Error::InvalidInput(format!(
+                    "GFN2 species {z} has inconsistent shell counts {} and {nsh_local}",
+                    *species_shells
+                )));
+            }
+            *species_shells = nsh_local;
         }
 
         for local_ish in 0..nsh_local {
             let ish = is + local_ish;
-            let shell_type = basis.sh2type.get(ish).copied().unwrap_or(0);
-            let idx = match local_ish
+            let shell_type = basis.sh2type[ish];
+            let idx = local_ish
                 .checked_mul(ntypes)
                 .and_then(|v| v.checked_add(shell_type))
-            {
-                Some(v) => v,
-                None => continue,
-            };
+                .ok_or_else(|| {
+                    Error::InvalidInput("GFN2 shell basis index overflow".to_string())
+                })?;
             let l = basis
                 .cgtos
                 .get(idx)
                 .and_then(|shells| shells.first())
                 .map(|cgto| cgto.angular)
-                .unwrap_or(0);
-            let l_idx = l.min(GFN2_SHELL_HUBBARD_DERIVS.len().saturating_sub(1));
-            let shell_factor = GFN2_SHELL_HUBBARD_DERIVS[l_idx];
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "GFN2 basis has no contracted shell for atom {iat}, local shell {local_ish}"
+                    ))
+                })?;
+            let shell_factor = *GFN2_SHELL_HUBBARD_DERIVS.get(l).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "GFN2 has no shell Hubbard derivative for angular momentum {l}"
+                ))
+            })?;
             hubbard_derivs[z - 1][local_ish] = base * shell_factor;
         }
     }
 
-    Some((hubbard_derivs, nshell_by_z))
+    Ok((hubbard_derivs, nshell_by_z))
 }
 
 pub(crate) fn build_gfn2_third_order_interaction(
@@ -476,8 +511,7 @@ pub(crate) fn build_gfn2_third_order_interaction(
     basis: &BasisSet,
     mshell: usize,
 ) -> Result<ThirdOrderInteraction> {
-    let (hubbard_derivs, nshell_by_z) = gfn2_shell_hubbard_derivs(structure, basis, mshell)
-        .ok_or_else(|| Error::InvalidInput("missing GFN2 shell Hubbard derivatives".to_string()))?;
+    let (hubbard_derivs, nshell_by_z) = gfn2_shell_hubbard_derivs(structure, basis, mshell)?;
     let nshell_opt = if nshell_by_z.iter().any(|&n| n > 0) {
         Some(nshell_by_z.as_slice())
     } else {
