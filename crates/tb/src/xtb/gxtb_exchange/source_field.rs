@@ -91,11 +91,11 @@ impl GxtbExactAoBlocks {
             }
             parent[node]
         }
-        fn union(parent: &mut [usize], rank: &mut [u8], lhs: usize, rhs: usize) {
+        fn union(parent: &mut [usize], rank: &mut [u8], lhs: usize, rhs: usize) -> bool {
             let mut left = find(parent, lhs);
             let mut right = find(parent, rhs);
             if left == right {
-                return;
+                return false;
             }
             if rank[left] < rank[right] {
                 std::mem::swap(&mut left, &mut right);
@@ -104,14 +104,35 @@ impl GxtbExactAoBlocks {
             if rank[left] == rank[right] {
                 rank[left] = rank[left].saturating_add(1);
             }
+            true
         }
 
-        for row in 0..n {
-            for col in 0..n {
-                if lhs[[row, col]] != 0.0 || rhs[[row, col]] != 0.0 {
-                    union(&mut parent, &mut rank, row, col);
+        // The support graph is undirected even when a diagnostic caller
+        // supplies a nonsymmetric matrix: either orientation establishes the
+        // same connected component.  Scan each pair once and stop as soon as
+        // the graph is connected.  Dense periodic overlap matrices reach this
+        // point after O(n) observed edges instead of paying an O(n^2) scan on
+        // every energy and Fock evaluation.
+        let mut components = n;
+        'support: for row in 0..n {
+            for col in row + 1..n {
+                let coupled = lhs[[row, col]] != 0.0
+                    || lhs[[col, row]] != 0.0
+                    || rhs[[row, col]] != 0.0
+                    || rhs[[col, row]] != 0.0;
+                if coupled && union(&mut parent, &mut rank, row, col) {
+                    components -= 1;
+                    if components == 1 {
+                        break 'support;
+                    }
                 }
             }
+        }
+        if n > 0 && components == 1 {
+            return Ok(Self {
+                nao: n,
+                blocks: vec![(0..n).collect()],
+            });
         }
         let mut root_to_block = vec![usize::MAX; n];
         let mut blocks = Vec::<Vec<usize>>::new();
@@ -237,6 +258,76 @@ impl GxtbExactAoBlocks {
             }
         }
         Ok(product)
+    }
+
+    fn add_scaled_product(
+        &self,
+        target: &mut Array2<Real>,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+        alpha: Real,
+    ) -> Result<()> {
+        self.validate_matrix_pair("scaled product", lhs, rhs)?;
+        if target.dim() != (self.nao, self.nao) || !alpha.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB exact AO scaled product needs a ({},{}) target and finite alpha, got {:?} and {alpha}",
+                self.nao,
+                self.nao,
+                target.dim(),
+            )));
+        }
+        if self.blocks.len() <= 1 {
+            algebra::blas::gemm_update_into(
+                lhs,
+                rhs,
+                target.view_mut(),
+                alpha,
+                1.0,
+            )
+            .map_err(|error| {
+                Error::Linalg(format!(
+                    "g-xTB KFOCK exact AO scaled product failed: {error}"
+                ))
+            })?;
+            return Ok(());
+        }
+
+        for indices in &self.blocks {
+            let contiguous = indices
+                .first()
+                .zip(indices.last())
+                .filter(|(first, last)| **last - **first + 1 == indices.len())
+                .map(|(first, last)| (*first, *last + 1));
+            if let Some((start, end)) = contiguous {
+                algebra::blas::gemm_update_into(
+                    lhs.slice(s![start..end, start..end]),
+                    rhs.slice(s![start..end, start..end]),
+                    target.slice_mut(s![start..end, start..end]),
+                    alpha,
+                    1.0,
+                )
+                .map_err(|error| {
+                    Error::Linalg(format!(
+                        "g-xTB KFOCK exact AO scaled block product failed: {error}"
+                    ))
+                })?;
+                continue;
+            }
+
+            let size = indices.len();
+            let left =
+                Array2::from_shape_fn((size, size), |(row, col)| lhs[[indices[row], indices[col]]]);
+            let right =
+                Array2::from_shape_fn((size, size), |(row, col)| rhs[[indices[row], indices[col]]]);
+            let mut block = Array2::<Real>::zeros((size, size));
+            Self::product_into(left.view(), right.view(), block.view_mut())?;
+            for (local_row, &row) in indices.iter().enumerate() {
+                for (local_col, &col) in indices.iter().enumerate() {
+                    target[[row, col]] += alpha * block[[local_row, local_col]];
+                }
+            }
+        }
+        Ok(())
     }
 
     fn product_into(

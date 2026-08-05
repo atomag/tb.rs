@@ -22,6 +22,8 @@ pub(crate) mod mixed_state;
 pub mod mixer;
 pub(crate) mod orbital_gradient;
 pub(crate) mod orbital_rotation;
+pub(crate) mod periodic_spatial_replay;
+pub(crate) mod periodic_translation_blocks;
 pub mod potential;
 pub mod runtime;
 pub(crate) mod scc_potential;
