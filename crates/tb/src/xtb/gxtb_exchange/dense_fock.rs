@@ -4046,11 +4046,6 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
                 kfock.refresh_live_shell_charge_source_from_input(input, true)?;
             }
             kfock.validate_input(input, Some(fock.len()))?;
-            let scalar_fields = kfock.live_cache_fields.as_ref().ok_or_else(|| {
-                Error::InvalidInput(
-                    "g-xTB released KFOCK source is missing prepared get_gons fields".to_string(),
-                )
-            })?;
             if charge_qsh.len() != input.basis.nsh {
                 return Err(Error::InvalidInput(format!(
                     "g-xTB released KFOCK charge shell source has length {}, expected {}",
@@ -4058,62 +4053,41 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
                     input.basis.nsh
                 )));
             }
-            let spin_scale = gxtb_get_kfock_spin_scale(input.nspin)?;
             let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
             let total_started = crate::time::Instant::now();
-            let scalar_started = crate::time::Instant::now();
             let mut scalar_response = Array1::<Real>::zeros(input.basis.nsh);
-            let (cached_ao, cached_scalar_responses, exact_blocks) = if let Some(cache) = cached {
-                (
-                    Some(cache.ao_caches),
-                    Some(cache.scalar_responses),
-                    Vec::new(),
-                )
-            } else {
-                let mut exact_blocks = Vec::with_capacity(input.nspin);
-                for channel_density in input.density.iter().take(input.nspin) {
-                    exact_blocks.push(GxtbExactAoBlocks::from_joint_support(
-                        channel_density.view(),
-                        input.overlap.view(),
-                    )?);
-                }
-                (None, None, exact_blocks)
-            };
-            if let Some(responses) = cached_scalar_responses.as_ref() {
-                for response in responses {
+            let mut scalar_elapsed = std::time::Duration::default();
+            let fock_started = crate::time::Instant::now();
+            if let Some(cache) = cached {
+                let scalar_started = crate::time::Instant::now();
+                for response in &cache.scalar_responses {
                     scalar_response += response;
                 }
-            } else {
-                for (channel_density, blocks) in input
-                    .density
-                    .iter()
-                    .take(input.nspin)
-                    .zip(exact_blocks.iter())
-                {
-                    scalar_response += &gxtb_get_kfock_scalar_response_replay_with_blocks(
-                        input.basis,
-                        channel_density.view(),
-                        input.overlap.view(),
-                        scalar_fields,
-                        spin_scale,
-                        Some(blocks),
-                    )?;
+                scalar_elapsed = scalar_started.elapsed();
+                for spin in 0..input.nspin {
+                    fock[spin] += &cache.ao_caches[spin];
                 }
-            }
-            let scalar_elapsed = scalar_started.elapsed();
-            let fock_started = crate::time::Instant::now();
-            for spin in 0..input.nspin {
-                if let Some(cached) = cached_ao.as_ref() {
-                    fock[spin] += &cached[spin];
-                } else {
-                    let delta = kfock.production_cache_for_density_with_nspin_and_exact_blocks(
-                        input.structure,
-                        input.basis,
-                        input.overlap.view(),
+            } else {
+                // A cache miss previously evaluated the scalar replay first and
+                // then called `production_cache_for_density`, which internally
+                // rebuilt the same P*S, S*P and 0.5*S*P*S products to compute
+                // and discard another scalar response.  The combined owner
+                // returns both objects from one product set.
+                for spin in 0..input.nspin {
+                    let blocks = GxtbExactAoBlocks::from_joint_support(
                         input.density[spin].view(),
-                        input.nspin,
-                        Some(&exact_blocks[spin]),
+                        input.overlap.view(),
                     )?;
+                    let (delta, response) = kfock
+                        .production_cache_and_scalar_response_with_nspin_and_exact_blocks(
+                            input.structure,
+                            input.basis,
+                            input.overlap.view(),
+                            input.density[spin].view(),
+                            input.nspin,
+                            Some(&blocks),
+                        )?;
+                    scalar_response += &response;
                     fock[spin] += &delta;
                 }
             }

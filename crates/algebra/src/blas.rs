@@ -299,7 +299,23 @@ pub fn gemm_into(
     b: ArrayView2<'_, Real>,
     c: ArrayViewMut2<'_, Real>,
 ) -> Result<()> {
-    crate::blas_backend::dgemm(1.0, a, b, 0.0, c)
+    gemm_update_into(a, b, c, 1.0, 0.0)
+}
+
+/// Matrix-matrix multiply accumulated into an existing view:
+/// `C = alpha * A * B + beta * C`.
+///
+/// Unlike [`gemm2`], this accepts strided ndarray views.  It is intended for
+/// block algorithms that update a submatrix in place without allocating an
+/// owned product or a scaled temporary.
+pub fn gemm_update_into(
+    a: ArrayView2<'_, Real>,
+    b: ArrayView2<'_, Real>,
+    c: ArrayViewMut2<'_, Real>,
+    alpha: Real,
+    beta: Real,
+) -> Result<()> {
+    crate::blas_backend::dgemm(alpha, a, b, beta, c)
 }
 
 /// Matrix-matrix multiply into the lower triangle of an existing square view.
@@ -473,6 +489,35 @@ mod tests {
                 assert_eq!(*value, -1234.0, "destination changed at ({row}, {col})");
             }
         }
+    }
+
+    #[test]
+    fn gemm_update_into_accumulates_into_strided_destination() {
+        let a = Array2::from_shape_fn((3, 4), |(row, col)| (row * 5 + col) as Real - 2.0);
+        let b = Array2::from_shape_fn((4, 2), |(row, col)| (2 * row + col) as Real / 3.0);
+        let mut destination = Array2::<Real>::from_elem((5, 6), 7.0);
+        let mut expected = destination.clone();
+
+        {
+            let mut expected_view = expected.slice_mut(s![1..4, 2..4]);
+            ndarray::linalg::general_mat_mul(
+                0.5,
+                &a.view(),
+                &b.view(),
+                -0.25,
+                &mut expected_view,
+            );
+        }
+        gemm_update_into(
+            a.view(),
+            b.view(),
+            destination.slice_mut(s![1..4, 2..4]),
+            0.5,
+            -0.25,
+        )
+        .unwrap();
+
+        assert_matrix_close(&destination, &expected);
     }
 
     #[test]
