@@ -896,6 +896,74 @@ mod tests {
     }
 
     #[test]
+    fn periodic_local_kfock_block_product_matches_materialized_dense_product() {
+        let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
+        let mut kfock =
+            GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges(&structure, &basis, qsh.view())
+                .expect("build released get_kfock runtime");
+        let input = DenseFockInput {
+            structure: &structure,
+            basis: &basis,
+            overlap: &overlap,
+            density: &densities,
+            nspin: 1,
+            charge_shell_charges: Some(qsh.view()),
+        };
+        kfock
+            .refresh_live_shell_charge_source_from_input(input, true)
+            .expect("refresh live get_gons cache");
+        let fields = kfock.live_cache_fields.as_ref().expect("live fields");
+        let scales = kfock
+            .live_rotational_shell_scales
+            .as_ref()
+            .expect("rotational shell scales");
+        let blocks =
+            GxtbExactAoBlocks::from_joint_support(densities[0].view(), overlap.view()).unwrap();
+
+        let materialized = gxtb_kfock_local_product_source_from_prepared_fields_in_blocks(
+            &basis,
+            densities[0].view(),
+            fields,
+            scales.view(),
+            &blocks,
+        )
+        .unwrap();
+        let expected = overlap.dot(&materialized) * 0.5;
+        let mut actual = Array2::<Real>::zeros((basis.nao, basis.nao));
+        gxtb_kfock_accumulate_overlap_local_product_source(
+            &mut actual,
+            overlap.view(),
+            &basis,
+            densities[0].view(),
+            fields,
+            scales.view(),
+            0.5,
+        )
+        .unwrap();
+        assert_matrix_close(
+            "periodic local KFOCK block product versus materialized dense product",
+            &actual,
+            &expected,
+            2.0e-14,
+        );
+
+        let mut transformed = densities[0].clone();
+        gxtb_kfock_transform_to_local_product_source_in_place(
+            &mut transformed,
+            &basis,
+            fields,
+            scales.view(),
+        )
+        .unwrap();
+        assert_matrix_close(
+            "periodic local KFOCK in-place source transform",
+            &transformed,
+            &materialized,
+            2.0e-14,
+        );
+    }
+
+    #[test]
     fn frozen_qsh_direction_reuses_one_gamma_lowering_and_skips_live_cache_derivatives() {
         let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
         let kfock =
