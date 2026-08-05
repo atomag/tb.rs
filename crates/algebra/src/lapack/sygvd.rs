@@ -317,6 +317,15 @@ impl SygvdSolver {
         Ok(())
     }
 
+    pub(crate) fn prepared_congruence_matrix(&self) -> Result<&Array2<Real>> {
+        if !self.overlap_prepared {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: overlap has not been prepared".to_string(),
+            ));
+        }
+        Ok(&self.congruence.xmat)
+    }
+
     /// Form `X = U^-1` once for this overlap.
     ///
     /// Solved panel by panel rather than as one `n`-column triangular solve.

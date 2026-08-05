@@ -1558,6 +1558,19 @@ impl GeneralizedEigenSolver {
         }
     }
 
+    /// Return the cached `X = U^{-1}` congruence matrix for a prepared
+    /// SYGVD overlap factorization.
+    pub fn prepared_congruence_matrix(&self) -> Result<&Array2<Real>> {
+        match (&self.algorithm, &self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
+                solver.prepared_congruence_matrix()
+            }
+            _ => Err(Error::InvalidInput(
+                "generalized_eigenvalue: prepared congruence matrix requires SYGVD".to_string(),
+            )),
+        }
+    }
+
     /// Solve using pre-prepared overlap data and a mutable Hamiltonian buffer.
     ///
     /// The input `hamiltonian` is overwritten during the solve. This avoids

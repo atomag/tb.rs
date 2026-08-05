@@ -93,7 +93,7 @@ fn enter_parallel_worker() {
 
 /// Run `body` with the current thread marked as a cohort worker, restoring the
 /// previous marking afterwards even if `body` unwinds.
-fn with_parallel_worker<R>(body: impl FnOnce() -> R) -> R {
+pub(crate) fn with_parallel_worker<R>(body: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {

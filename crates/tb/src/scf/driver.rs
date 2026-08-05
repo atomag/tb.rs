@@ -42,6 +42,10 @@ use crate::scf::orbital_rotation::{
     apply_orbital_rotation, canonicalize_inactive_orbitals, rotated_projected_fock_diagonal,
     vector_norm, OrbitalRotationProblem,
 };
+use crate::scf::periodic_spatial_replay::{self, PeriodicSpatialReplay};
+use crate::scf::periodic_translation_blocks::{
+    self, PeriodicTranslationBlockSolver, TranslationBlockCycle,
+};
 use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::runtime::{
     prepare_disp_vat_buffer, PreparedGfn2ScfRuntime, PreparedSinglepointScfState,
@@ -49,6 +53,9 @@ use crate::scf::runtime::{
 };
 use crate::scf::scc_potential::update_scc_potential_for_fock;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
+use crate::scf::spatial_projector::{
+    DiagnosticSpatialProjector, DiagnosticSpatialProjectorConfig, SpatialProjectorCycle,
+};
 use crate::scf::spin::{validate_spin_occupation_model, SpinOccupation};
 use crate::scf::subspace_solver::{ScfSubspaceSolver, SubspaceAcceptanceInput};
 use crate::scf::trah::{TrahAoResponse, TrahOrbitalController};
@@ -2662,6 +2669,80 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let mulliken_projection_cache = &geometry.mulliken_projection_cache;
     let overlap = &integral_bundle.overlap;
     let h0_matrix = &geometry.h0_matrix;
+    let spatial_projector_config = DiagnosticSpatialProjectorConfig::from_env()?;
+    let periodic_replay_requested = periodic_spatial_replay::requested();
+    let translation_blocks_requested = periodic_translation_blocks::requested();
+    if periodic_replay_requested && translation_blocks_requested {
+        return Err(Error::InvalidInput(
+            "periodic spatial replay and periodic translation blocks are mutually exclusive"
+                .to_string(),
+        ));
+    }
+    let periodic_diagnostic_requested = periodic_replay_requested || translation_blocks_requested;
+    if spatial_projector_config.is_some() && periodic_diagnostic_requested {
+        return Err(Error::InvalidInput(
+            "molecular spatial projection and periodic eigensolver diagnostics are mutually exclusive"
+                .to_string(),
+        ));
+    }
+    let eigensolver_diagnostic_requested =
+        spatial_projector_config.is_some() || periodic_diagnostic_requested;
+    if eigensolver_diagnostic_requested
+        && (settings.kdiis.enabled || settings.auto_trah.enabled || settings.trah.enabled)
+    {
+        return Err(Error::InvalidInput(
+            "g-xTB eigensolver diagnostics are incompatible with KDIIS/AutoTRAH/TRAH".to_string(),
+        ));
+    }
+    if eigensolver_diagnostic_requested && eigensolver_algorithm != ScfEigensolver::Sygvd {
+        return Err(Error::InvalidInput(
+            "g-xTB eigensolver diagnostics require the full SYGVD canonical audit".to_string(),
+        ));
+    }
+    if periodic_diagnostic_requested && scf_env_flag("TB_GXTB_RANGE_I") {
+        return Err(Error::InvalidInput(
+            "periodic g-xTB eigensolver diagnostics are incompatible with TB_GXTB_RANGE_I"
+                .to_string(),
+        ));
+    }
+    let mut periodic_replay = if periodic_replay_requested {
+        Some(PeriodicSpatialReplay::new(
+            structure,
+            basis,
+            overlap,
+            hamiltonian.is_gxtb(),
+            temperature,
+            wfn.nspin.max(1),
+        )?)
+    } else {
+        None
+    };
+    let mut spatial_projector = spatial_projector_config
+        .map(|config| {
+            DiagnosticSpatialProjector::new(
+                config,
+                structure,
+                basis,
+                overlap,
+                target_electrons,
+                hamiltonian.is_gxtb(),
+                temperature,
+                wfn.nspin,
+            )
+        })
+        .transpose()?;
+    let mut translation_block_solver = if translation_blocks_requested {
+        Some(PeriodicTranslationBlockSolver::new(
+            structure,
+            basis,
+            overlap,
+            hamiltonian.is_gxtb(),
+            temperature,
+            wfn.nspin.max(1),
+        )?)
+    } else {
+        None
+    };
     let dense_fock_active = dense_fock.is_some();
     let dense_fock_preserves_exact_blocks = dense_fock
         .as_deref()
@@ -2673,17 +2754,19 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         && level_shift.is_none();
 
     let block_prepare_started = timing.as_ref().map(|_| Instant::now());
-    let mut block_eigensolver =
-        if orthogonal_fock_requested || (dense_fock_active && !dense_fock_preserves_exact_blocks) {
-            None
-        } else {
-            ScfBlockEigensolver::from_exact_scf_graph(
-                basis,
-                integral_bundle,
-                h0_matrix,
-                eigensolver_algorithm,
-            )?
-        };
+    let mut block_eigensolver = if eigensolver_diagnostic_requested
+        || orthogonal_fock_requested
+        || (dense_fock_active && !dense_fock_preserves_exact_blocks)
+    {
+        None
+    } else {
+        ScfBlockEigensolver::from_exact_scf_graph(
+            basis,
+            integral_bundle,
+            h0_matrix,
+            eigensolver_algorithm,
+        )?
+    };
     if let (Some(stats), Some(started)) = (timing.as_mut(), block_prepare_started) {
         if block_eigensolver.is_some() {
             stats.eigensolver_prepare_time += started.elapsed();
@@ -2708,6 +2791,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let parallel_spin_solve_requested = crate::parallel::thread_count(2, 2, 1) > 1;
     let parallel_spin_prepare_started = timing.as_ref().map(|_| Instant::now());
     let mut parallel_spin_eigensolvers = if parallel_spin_solve_requested
+        && !eigensolver_diagnostic_requested
         && block_eigensolver.is_none()
         && !orthogonal_fock_requested
         && wfn.nspin > 1
@@ -2729,7 +2813,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
     }
 
-    let mut subspace_eigensolver = if block_eigensolver.is_none()
+    let mut subspace_eigensolver = if !eigensolver_diagnostic_requested
+        && block_eigensolver.is_none()
         && parallel_spin_eigensolvers.is_none()
         && !orthogonal_fock_requested
         && wfn.nspin == 1
@@ -2805,6 +2890,21 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let mut gxtb_convergence_latch = GxtbReleasedConvergenceLatch::default();
     let mut range_i_last_limits: Vec<Option<usize>> = vec![None; wfn.nspin.max(1)];
     for iter in 0..max_iter {
+        if iter + 1 == max_iter
+            && translation_block_solver
+                .as_ref()
+                .is_some_and(|solver| solver.cycle() == TranslationBlockCycle::Constrained)
+        {
+            translation_block_solver
+                .as_mut()
+                .expect("iteration-limit audit requires translation solver state")
+                .begin_iteration_limit_audit();
+            gxtb_convergence_latch = GxtbReleasedConvergenceLatch::default();
+        }
+        let translation_block_cycle = translation_block_solver
+            .as_ref()
+            .map(PeriodicTranslationBlockSolver::cycle);
+        let mut translation_block_density_current = false;
         let iter_started = timing.as_ref().map(|_| Instant::now());
         let mut trace_source_density: Option<Vec<Array2<f64>>> = None;
         let mut trace_source_atomic_charges: Option<Vec<Array1<f64>>> = None;
@@ -2823,6 +2923,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         let mut trace_diis_coefficients_accepted = false;
         let mut gxtb_fock_error_rmsd: Option<f64> = None;
         let mut trah_activated_this_macrocycle = false;
+        let spatial_cycle = spatial_projector
+            .as_ref()
+            .map(DiagnosticSpatialProjector::cycle);
         trah_active = trah_phase.active();
         if iter > 0 && !hamiltonian.is_gxtb() && !trah_phase.suspend_mixer_extrapolation() {
             let mixer_next_started = timing.as_ref().map(|_| Instant::now());
@@ -2915,6 +3018,18 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             trace_source_quadrupoles_fortran = Some(wfn.qpat.clone());
             trace_mixer_source_vector =
                 Some(mixed_state_vector_from_wfn(&wfn, basis, nat, mixer_info));
+        }
+
+        if matches!(spatial_cycle, Some(SpatialProjectorCycle::Approximate)) {
+            let projector = spatial_projector
+                .as_mut()
+                .expect("spatial projector cycle requires spatial projector state");
+            let coefficients = wfn.coeff.first_mut().ok_or_else(|| {
+                Error::InvalidInput(
+                    "spatial projector is missing the restricted coefficient buffer".to_string(),
+                )
+            })?;
+            projector.swap_coefficients_before_fock(coefficients);
         }
 
         let build_started = timing.as_ref().map(|_| Instant::now());
@@ -3126,6 +3241,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         if collect_macrocycle_traces {
             trace_solved_fock = Some(clone_fock_trace_snapshot(&wfn.coeff, trace_nspin));
         }
+        let periodic_replay_focks = periodic_replay
+            .as_ref()
+            .map(|_| clone_fock_trace_snapshot(&wfn.coeff, trace_nspin));
         let orbital_problem_requested =
             settings.kdiis.enabled || settings.auto_trah.enabled || trah_active;
         let orbital_fock_snapshot =
@@ -3393,13 +3511,61 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 }
             }
         }
+        let mut spatial_local_report = None;
+        if let (Some(cycle), Some(projector)) = (spatial_cycle, spatial_projector.as_mut()) {
+            match cycle {
+                SpatialProjectorCycle::CanonicalSeed => {
+                    let fock = wfn.coeff.first().ok_or_else(|| {
+                        Error::InvalidInput(
+                            "spatial projector is missing the seed Fock buffer".to_string(),
+                        )
+                    })?;
+                    spatial_local_report = Some(projector.capture_seed_local_state(fock)?);
+                }
+                SpatialProjectorCycle::Approximate => {
+                    let update_result = {
+                        let Wavefunction { coeff, density, .. } = &mut *wfn;
+                        let fock = coeff.first().ok_or_else(|| {
+                            Error::InvalidInput(
+                                "spatial projector is missing the approximate Fock buffer"
+                                    .to_string(),
+                            )
+                        })?;
+                        let density = density.first_mut().ok_or_else(|| {
+                            Error::InvalidInput(
+                                "spatial projector is missing the restricted density buffer"
+                                    .to_string(),
+                            )
+                        })?;
+                        projector.advance_density(fock, density)
+                    };
+                    // Restore the last canonical coefficient matrix even when a
+                    // local solve reports an error; the diagnostic never leaves
+                    // the restart wavefunction holding a Fock scratch matrix.
+                    let coefficients = wfn.coeff.first_mut().ok_or_else(|| {
+                        Error::InvalidInput(
+                            "spatial projector is missing the coefficient buffer".to_string(),
+                        )
+                    })?;
+                    projector.restore_coefficients_after_fock(coefficients);
+                    spatial_local_report = Some(update_result?);
+                }
+                SpatialProjectorCycle::CanonicalValidation => {}
+            }
+        }
+        let spatial_approximate_cycle =
+            matches!(spatial_cycle, Some(SpatialProjectorCycle::Approximate));
+
         let parallel_spin_solve_active = wfn.nspin == 2
             && !debug_projectors_requested
             && parallel_spin_eigensolvers
                 .as_ref()
                 .map(|solvers| solvers.len() >= 2)
                 .unwrap_or(false);
-        if orbital_update_applied {
+        if spatial_approximate_cycle {
+            // The local exact-complement update has already advanced the
+            // density and restored the last canonical coefficient matrix.
+        } else if orbital_update_applied {
             assert_eq!(
                 wfn.coeff.len(),
                 wfn.nspin.max(1),
@@ -3411,6 +3577,62 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         } else if trah_diagonalization_suspended {
             if let Some(rollback_wfn) = orbital_update_rollback_wfn.as_ref() {
                 *wfn = rollback_wfn.clone();
+            }
+        } else if matches!(
+            translation_block_cycle,
+            Some(TranslationBlockCycle::Constrained)
+        ) {
+            let solver_started = timing.as_ref().map(|_| Instant::now());
+            let sector_solver = translation_block_solver
+                .as_mut()
+                .expect("translation-block cycle requires translation solver state");
+            let nspin = wfn.nspin.max(1);
+            let wfn_ref: &mut Wavefunction = &mut wfn;
+            let Wavefunction {
+                coeff: coeff_channels,
+                emo: emo_channels,
+                density: density_channels,
+                focc: occupation_channels,
+                ..
+            } = wfn_ref;
+            if coeff_channels.len() < nspin
+                || emo_channels.len() < nspin
+                || density_channels.len() < nspin
+                || occupation_channels.len() < nspin.max(2)
+            {
+                return Err(Error::InvalidInput(
+                    "translation-block eigensolver spin-channel mismatch".to_string(),
+                ));
+            }
+            for ispin in 0..nspin {
+                let fock = &mut coeff_channels[ispin];
+                let emo = &mut emo_channels[ispin];
+                let density = &mut density_channels[ispin];
+                let occupations = &occupation_channels[ispin];
+                let paired_occupations = if nspin == 1 {
+                    Some(&occupation_channels[1])
+                } else {
+                    None
+                };
+                crate::scf::debug::debug_print_fock_array_if_requested(iter + 1, ispin, fock);
+                sector_solver.solve_into(
+                    iter + 1,
+                    ispin,
+                    fock,
+                    emo,
+                    occupations,
+                    paired_occupations,
+                    density,
+                )?;
+                debug_print_coeff_array_if_requested(iter + 1, ispin, fock);
+                if let Some(slot) = range_i_last_limits.get_mut(ispin) {
+                    *slot = Some(overlap.nrows());
+                }
+            }
+            translation_block_density_current = true;
+            if let (Some(stats), Some(started)) = (timing.as_mut(), solver_started) {
+                stats.eigensolver_time += started.elapsed();
+                stats.solver_calls += nspin;
             }
         } else if parallel_spin_solve_active {
             let solver_started = timing.as_ref().map(|_| Instant::now());
@@ -3786,11 +4008,17 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         previous_gap = current_gap;
 
         let density_started = timing.as_ref().map(|_| Instant::now());
-        if orbital_update_applied && orbital_update_density_current {
+        if spatial_approximate_cycle {
+            // Density was advanced in-place by the spatial control variate.
+        } else if orbital_update_applied && orbital_update_density_current {
             // The TRAH trial helper has already rebuilt the density from rotated orbitals.
         } else if trah_diagonalization_suspended {
             // Active TRAH owns this macrocycle; if no step was accepted, preserve the
             // pre-Fock wavefunction instead of falling back to a diagonalization update.
+        } else if translation_block_density_current {
+            // The translation-sector solver has already assembled the exact
+            // density from the occupied sector projectors. Avoid a duplicate
+            // global coefficient-times-coefficient transpose.
         } else if orbital_update_applied {
             wfn.update_density();
         } else if let Some(block_solver) = block_eigensolver.as_mut() {
@@ -3800,6 +4028,30 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
         if let (Some(stats), Some(started)) = (timing.as_mut(), density_started) {
             stats.density_build_time += started.elapsed();
+        }
+        if let (Some(cycle), Some(projector)) = (spatial_cycle, spatial_projector.as_mut()) {
+            match cycle {
+                SpatialProjectorCycle::CanonicalSeed => projector.finish_seed_cycle(),
+                SpatialProjectorCycle::Approximate => {}
+                SpatialProjectorCycle::CanonicalValidation => {
+                    projector.record_canonical_validation_cycle()
+                }
+            }
+            projector.emit_cycle(iter + 1, cycle, spatial_local_report);
+        }
+        if matches!(
+            translation_block_cycle,
+            Some(TranslationBlockCycle::CanonicalValidation)
+        ) {
+            translation_block_solver
+                .as_mut()
+                .expect("canonical validation requires translation solver state")
+                .record_canonical_validation_cycle();
+        }
+        if let (Some(replay), Some(focks)) =
+            (periodic_replay.as_mut(), periodic_replay_focks.as_ref())
+        {
+            replay.observe(iter + 1, focks, &wfn)?;
         }
         debug_print_wavefunction_arrays_if_requested(iter + 1, &wfn);
         debug_print_projectors_if_requested(iter + 1, &wfn, &reduced_debug_solutions);
@@ -4284,7 +4536,46 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             trah_orbital_state_converged,
         );
         let convergence_accepted = if hamiltonian.is_gxtb() {
-            gxtb_convergence_latch.observe(iter + 1, status)
+            let released_accepted = gxtb_convergence_latch.observe(iter + 1, status);
+            if let Some(cycle) = spatial_cycle {
+                match cycle {
+                    SpatialProjectorCycle::CanonicalSeed => {
+                        // The seed establishes the exact global control
+                        // variate. Convergence evidence starts with the changed
+                        // trajectory, not with the seed macrocycle.
+                        gxtb_convergence_latch = GxtbReleasedConvergenceLatch::default();
+                        false
+                    }
+                    SpatialProjectorCycle::Approximate if released_accepted => {
+                        spatial_projector
+                            .as_mut()
+                            .expect("approximate spatial cycle requires projector state")
+                            .begin_canonical_validation();
+                        // Final validation must independently satisfy the
+                        // ordinary latch after a full canonical solve.
+                        gxtb_convergence_latch = GxtbReleasedConvergenceLatch::default();
+                        false
+                    }
+                    SpatialProjectorCycle::Approximate => false,
+                    SpatialProjectorCycle::CanonicalValidation => released_accepted,
+                }
+            } else {
+                match translation_block_cycle {
+                    Some(TranslationBlockCycle::Constrained) if released_accepted => {
+                        translation_block_solver
+                            .as_mut()
+                            .expect("translation-block cycle requires solver state")
+                            .begin_canonical_validation();
+                        // The independent full canonical audit must satisfy the
+                        // ordinary checked-in convergence latch from a clean state.
+                        gxtb_convergence_latch = GxtbReleasedConvergenceLatch::default();
+                        false
+                    }
+                    Some(TranslationBlockCycle::Constrained) => false,
+                    Some(TranslationBlockCycle::CanonicalValidation) => released_accepted,
+                    None => released_accepted,
+                }
+            }
         } else {
             matches!(status, ConvergenceStatus::FullyConverged)
         };
@@ -4325,6 +4616,15 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         energy_prev = energy;
 
         if convergence_accepted {
+            if let Some(replay) = periodic_replay.as_ref() {
+                replay.emit_summary();
+            }
+            if let Some(solver) = translation_block_solver.as_ref() {
+                solver.emit_summary(true);
+            }
+            if let Some(projector) = spatial_projector.as_ref() {
+                projector.emit_summary(true);
+            }
             debug_print_atomic_multipoles_if_requested(&wfn, structure, "converged", None, "final");
             if collect_info {
                 let dipole_started = timing.as_ref().map(|_| Instant::now());
@@ -4390,6 +4690,15 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
     }
 
+    if let Some(replay) = periodic_replay.as_ref() {
+        replay.emit_summary();
+    }
+    if let Some(solver) = translation_block_solver.as_ref() {
+        solver.emit_summary(false);
+    }
+    if let Some(projector) = spatial_projector.as_ref() {
+        projector.emit_summary(false);
+    }
     debug_print_atomic_multipoles_if_requested(&wfn, structure, "max-iter", None, "final");
     if collect_info {
         let dipole_started = timing.as_ref().map(|_| Instant::now());

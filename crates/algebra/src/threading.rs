@@ -17,6 +17,15 @@ pub enum ThreadRequest {
     Auto,
 }
 
+/// Execute an externally partitioned worker body as an outer parallel region.
+///
+/// Project-owned kernels invoked inside `body` remain serial, preventing a
+/// caller-managed worker team from nesting the persistent algebra cohort.
+#[doc(hidden)]
+pub fn with_parallel_region<R>(body: impl FnOnce() -> R) -> R {
+    crate::parallel::with_parallel_worker(body)
+}
+
 /// Read the project-wide thread request from `TB_THREADS`.
 pub fn requested_threads() -> Option<ThreadRequest> {
     let value = match std::env::var(GLOBAL_THREAD_ENV) {
@@ -168,6 +177,22 @@ mod tests {
         let _restore = EnvRestore::capture();
         unsafe { std::env::set_var(GLOBAL_THREAD_ENV, "2") };
         assert_eq!(requested_threads(), Some(ThreadRequest::Count(2)));
+    }
+
+    #[test]
+    fn external_parallel_region_disables_nested_algebra_workers() {
+        with_parallel_region(|| {
+            assert_eq!(
+                crate::parallel::thread_count_for_request(
+                    8,
+                    200_000,
+                    20_000,
+                    Some(ThreadRequest::Count(4)),
+                    8,
+                ),
+                1
+            );
+        });
     }
 
     #[test]

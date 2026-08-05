@@ -132,6 +132,10 @@ impl GeneralizedEigenSolver {
         self.inner.prepare_overlap(overlap).map_err(map_error)
     }
 
+    pub fn prepared_congruence_matrix(&self) -> Result<&Array2<Real>> {
+        self.inner.prepared_congruence_matrix().map_err(map_error)
+    }
+
     pub fn solve_into_prepared_in_place(
         &mut self,
         hamiltonian: &mut Array2<Real>,
