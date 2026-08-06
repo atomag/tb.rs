@@ -74,6 +74,7 @@ use crate::xtb::qvszp::{
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, ArrayView3};
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -4454,6 +4455,17 @@ fn materialize_hamiltonian_matrix_input(input: HamiltonianMatrixInput<'_>) -> Ar
     matrix
 }
 
+fn borrow_or_materialize_hamiltonian_matrix_input(
+    input: HamiltonianMatrixInput<'_>,
+) -> Cow<'_, Array2<Real>> {
+    match input {
+        HamiltonianMatrixInput::Materialized(matrix) => Cow::Borrowed(matrix),
+        HamiltonianMatrixInput::Sum(_, _) | HamiltonianMatrixInput::Difference(_, _) => {
+            Cow::Owned(materialize_hamiltonian_matrix_input(input))
+        }
+    }
+}
+
 fn gxtb_spin_density_channels_from_hamiltonian_inputs(
     spin_inputs: &HamiltonianSpinInputs<'_>,
 ) -> Vec<Array2<Real>> {
@@ -5155,13 +5167,20 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
     if diagnostic_env_var_os!("TB_DEBUG_QVSZP_ADJOINT").is_some() {
         eprintln!("DBG_QVSZP_STATE normal_qeff={qeff:?} h0_qeff={h0_qeff:?}");
     }
-    let overlap = scf_integrals.overlap.clone();
-
-    let density_channels = gxtb_spin_density_channels_from_hamiltonian_inputs(spin_inputs);
-    let charge_density = materialize_hamiltonian_matrix_input(spin_inputs.charge_density);
-    let magnet_density = spin_inputs
-        .magnet_density
-        .map(materialize_hamiltonian_matrix_input);
+    let overlap = &scf_integrals.overlap;
+    let charge_density = borrow_or_materialize_hamiltonian_matrix_input(spin_inputs.charge_density);
+    // Fixed-density wavefunction/component reconstruction is a diagnostic
+    // surface. The normal derivative route consumes the accepted SCF views
+    // directly and must not manufacture charge/magnetization channel copies.
+    let density_channels = (!runtime_fused_owner)
+        .then(|| gxtb_spin_density_channels_from_hamiltonian_inputs(spin_inputs));
+    let magnet_density = if runtime_fused_owner {
+        None
+    } else {
+        spin_inputs
+            .magnet_density
+            .map(materialize_hamiltonian_matrix_input)
+    };
     let dim = one_electron.hamiltonian.dim();
     if overlap.dim() != dim || charge_density.dim() != dim || spin_inputs.charge_xmat.dim() != dim {
         return Err(Error::InvalidInput(format!(
@@ -5176,12 +5195,16 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
     let diagnostic_wfn = if runtime_fused_owner {
         None
     } else {
-        Some(model.fixed_density_wavefunction_from_density_channels(
-            mol,
-            acp_basis,
-            scf_integrals,
-            &density_channels,
-        )?)
+        Some(
+            model.fixed_density_wavefunction_from_density_channels(
+                mol,
+                acp_basis,
+                scf_integrals,
+                density_channels
+                    .as_deref()
+                    .expect("diagnostic q-vSZP density channels"),
+            )?,
+        )
     };
     let diagnostic_component_set = if let Some(wfn) = diagnostic_wfn.as_ref() {
         Some(
@@ -5424,8 +5447,10 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
                 .complete_overlap_directional_derivative_for_density_with_shell_charges(
                     mol,
                     acp_basis,
-                    &overlap,
-                    &density_channels,
+                    overlap,
+                    density_channels
+                        .as_deref()
+                        .expect("diagnostic q-vSZP density channels"),
                     wfn.nspin,
                     Some(shell_charges.view()),
                     &derivative_integrals.overlap,
@@ -9129,6 +9154,19 @@ mod runtime_guard_tests {
         assert!((charge_density_00 - 2.0).abs() < 1.0e-12);
         assert!((magnet_density_00 - 1.0).abs() < 1.0e-12);
         assert!((charge_xmat_00 - 4.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn materialized_hamiltonian_input_reuses_its_matrix_storage() {
+        let matrix = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let borrowed = borrow_or_materialize_hamiltonian_matrix_input(
+            HamiltonianMatrixInput::materialized(&matrix),
+        );
+
+        assert!(
+            matches!(borrowed, Cow::Borrowed(_)),
+            "an already materialized density must not be copied for q-vSZP derivatives"
+        );
     }
 
     /// Periodic g-xTB symmetry regression on ideal rocksalt MgO.
