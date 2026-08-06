@@ -188,6 +188,19 @@ impl PreparedSinglepointScfState {
         self.geometry.take()
     }
 
+    pub(crate) fn update_gxtb_dispersion_cache(
+        &self,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<()> {
+        let dispersion = self.gxtb_dispersion.as_ref().ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB SCF preparation did not install its binary-wired D4 object".to_string(),
+            )
+        })?;
+        dispersion.update(structure, cache)
+    }
+
     pub(crate) fn borrow_parts(
         &mut self,
     ) -> (
@@ -323,11 +336,12 @@ impl PreparedSinglepointScfState {
                 let model = GxtbModel::from_gxtb_tables(structure)?;
                 self.gxtb_model_cache = Some(model.new_cache());
                 self.gxtb_model = Some(model);
-                let dispersion = D4Dispersion::from_gxtb_binary_wired(structure);
-                let mut dispersion_cache = ContainerCache::new();
-                dispersion.update(structure, &mut dispersion_cache)?;
-                self.gxtb_dispersion = Some(dispersion);
-                self.gxtb_dispersion_cache = Some(dispersion_cache);
+                self.gxtb_dispersion = Some(D4Dispersion::from_gxtb_binary_wired(structure));
+                // SinglepointRuntime owns the one D4 cache used by both the
+                // pre-SCF classical evaluation and the prepared SCF hook.
+                // Keeping another cache here duplicates the O(N²) D4 geometry
+                // and kernel state for the full SCF lifetime.
+                self.gxtb_dispersion_cache = None;
                 if self.dense_fock_auto_gxtb || self.dense_fock.is_none() {
                     self.dense_fock = Some(Box::new(
                         GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
@@ -534,14 +548,13 @@ impl PreparedSinglepointScfState {
     }
 
     #[cfg(test)]
-    fn gxtb_dispersion_for_tests(&mut self) -> Option<(&D4Dispersion, &mut ContainerCache)> {
-        match (
-            self.gxtb_dispersion.as_ref(),
-            self.gxtb_dispersion_cache.as_mut(),
-        ) {
-            (Some(dispersion), Some(cache)) => Some((dispersion, cache)),
-            _ => None,
-        }
+    fn gxtb_dispersion_for_tests(&self) -> Option<&D4Dispersion> {
+        self.gxtb_dispersion.as_ref()
+    }
+
+    #[cfg(test)]
+    fn has_owned_gxtb_dispersion_cache_for_tests(&self) -> bool {
+        self.gxtb_dispersion_cache.is_some()
     }
 
     #[cfg(test)]
@@ -1152,6 +1165,10 @@ mod tests {
         assert!(
             prepared.gxtb_dispersion_for_tests().is_some(),
             "recovered released-binary D4 dispersion should be installed in the default g-xTB SCF hook"
+        );
+        assert!(
+            !prepared.has_owned_gxtb_dispersion_cache_for_tests(),
+            "default g-xTB SCF preparation must not retain a second D4 cache"
         );
     }
 

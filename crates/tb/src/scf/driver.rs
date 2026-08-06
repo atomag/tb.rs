@@ -4793,10 +4793,13 @@ pub(crate) fn run_prepared_coulomb_scf(
         prepared_dispersion,
         prepared_dcache,
     ) = prepared.borrow_parts();
-    let (dispersion, dcache) = if dispersion.is_some() {
-        (dispersion, dcache)
-    } else {
-        (prepared_dispersion, prepared_dcache)
+    // The prepared state owns the binary-wired g-xTB D4 object, while the
+    // singlepoint runtime owns the sole reusable D4 cache. An explicitly
+    // supplied dispersion still keeps its original cache semantics; only a
+    // prepared dispersion may consume an externally owned cache.
+    let (dispersion, dcache) = match dispersion {
+        Some(dispersion) => (Some(dispersion), dcache),
+        None => (prepared_dispersion, dcache.or(prepared_dcache)),
     };
     scf_iterate_with_coulomb_model(
         structure,
@@ -5436,6 +5439,12 @@ mod tests {
         prepared
             .prepare(structure, &basis, &h0, &coulomb_model)
             .expect("prepare g-xTB SCF runtime");
+        prepared
+            .set_gxtb_dispersion_for_tests(
+                Some(D4Dispersion::from_gxtb_binary_wired(structure)),
+                structure,
+            )
+            .expect("prepare trace-only g-xTB D4 cache");
         (basis, h0, coulomb_model, prepared)
     }
 
