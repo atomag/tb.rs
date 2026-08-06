@@ -141,12 +141,37 @@ struct LocalProblem {
     weight: f64,
     selected_virtual: usize,
     solver: GeneralizedEigenSolver,
-    eigenvalues: Array1<f64>,
-    fock: Array2<f64>,
-    inverse_overlap: Array2<f64>,
     previous_density: Array2<f64>,
     current_density: Array2<f64>,
     initialized: bool,
+}
+
+struct LocalWorkspace {
+    monomer_fock: Array2<f64>,
+    monomer_eigenvalues: Array1<f64>,
+    dimer_fock: Array2<f64>,
+    dimer_eigenvalues: Array1<f64>,
+}
+
+impl LocalWorkspace {
+    fn new(fragment_ao_size: usize) -> Self {
+        let dimer_order = 2 * fragment_ao_size;
+        Self {
+            monomer_fock: Array2::zeros((fragment_ao_size, fragment_ao_size)),
+            monomer_eigenvalues: Array1::zeros(fragment_ao_size),
+            dimer_fock: Array2::zeros((dimer_order, dimer_order)),
+            dimer_eigenvalues: Array1::zeros(dimer_order),
+        }
+    }
+
+    fn buffers(&mut self, order: usize) -> (&mut Array2<f64>, &mut Array1<f64>) {
+        if order == self.monomer_fock.nrows() {
+            (&mut self.monomer_fock, &mut self.monomer_eigenvalues)
+        } else {
+            assert_eq!(order, self.dimer_fock.nrows());
+            (&mut self.dimer_fock, &mut self.dimer_eigenvalues)
+        }
+    }
 }
 
 impl LocalProblem {
@@ -183,20 +208,12 @@ impl LocalProblem {
 
         let mut solver = GeneralizedEigenSolver::new(order, GeneralizedEigenAlgorithm::Sygvd)?;
         solver.prepare_overlap(&local_overlap)?;
-        let xmat = solver.prepared_congruence_matrix()?;
-        let mut inverse_overlap = Array2::zeros((order, order));
-        algebra::blas::gemm2(xmat, xmat, &mut inverse_overlap, 1.0, 0.0, "N", "T")
-            .map_err(|error| Error::Numerical(error.to_string()))?;
-        mirror_upper(&mut inverse_overlap);
 
         Ok(Self {
             indices,
             weight,
             selected_virtual,
             solver,
-            eigenvalues: Array1::zeros(order),
-            fock: Array2::zeros((order, order)),
-            inverse_overlap,
             previous_density: Array2::zeros((order, order)),
             current_density: Array2::zeros((order, order)),
             initialized: false,
@@ -210,39 +227,41 @@ impl LocalProblem {
             .saturating_mul(self.indices.len())
     }
 
-    fn solve_current(&mut self, global_fock: &Array2<f64>) -> Result<LocalTiming> {
+    fn solve_current(
+        &mut self,
+        global_fock: &Array2<f64>,
+        workspace: &mut LocalWorkspace,
+    ) -> Result<LocalTiming> {
         let mut timing = LocalTiming::default();
+        let order = self.indices.len();
+        let (fock, eigenvalues) = workspace.buffers(order);
 
         let started = Instant::now();
         // Solve -F so that the existing lower-index Range-I implementation
         // returns the highest (virtual) eigenvectors of F.  Extraction,
         // sign reversal, and symmetric-storage repair share one memory pass.
-        extract_symmetric_principal(global_fock, &self.indices, &mut self.fock, true);
+        extract_symmetric_principal(global_fock, &self.indices, fock, true);
         timing.extract += started.elapsed();
 
         let started = Instant::now();
         self.solver.solve_values_up_to_prepared_in_place(
-            &mut self.fock,
-            &mut self.eigenvalues,
+            fock,
+            eigenvalues,
             self.selected_virtual,
         )?;
         timing.solve += started.elapsed();
 
         let started = Instant::now();
-        for (target, inverse) in self
-            .current_density
-            .iter_mut()
-            .zip(self.inverse_overlap.iter())
-        {
-            *target = 2.0 * *inverse;
-        }
+        // Only the Fock-dependent part is retained. The constant 2 S_D^-1
+        // cancels exactly between consecutive control-variate projectors.
+        self.current_density.fill(0.0);
         algebra::blas::syrk_view(
-            self.fock.slice(s![.., 0..self.selected_virtual]),
+            fock.slice(s![.., 0..self.selected_virtual]),
             self.current_density.view_mut(),
             "U",
             "N",
             -2.0,
-            1.0,
+            0.0,
         )
         .map_err(|error| Error::Numerical(error.to_string()))?;
         mirror_upper(&mut self.current_density);
@@ -274,8 +293,8 @@ pub(crate) struct DiagnosticSpatialProjector {
     degrees: Vec<usize>,
     problems: Vec<LocalProblem>,
     worker_ranges: Vec<Range<usize>>,
+    workspaces: Vec<LocalWorkspace>,
     worker_count: usize,
-    overlap: Array2<f64>,
     coefficient_swap: Array2<f64>,
     coefficient_is_swapped: bool,
     phase: Phase,
@@ -395,6 +414,9 @@ impl DiagnosticSpatialProjector {
             .map(LocalProblem::cubic_work)
             .collect::<Vec<_>>();
         let worker_ranges = balanced_ranges(&work, worker_count);
+        let workspaces = (0..worker_ranges.len())
+            .map(|_| LocalWorkspace::new(config.fragment_ao_size))
+            .collect();
         let local_cubic_work: usize = work.iter().sum();
         let global_cubic_work = order.saturating_mul(order).saturating_mul(order);
         let work_ratio = if global_cubic_work == 0 {
@@ -427,8 +449,8 @@ impl DiagnosticSpatialProjector {
             degrees,
             problems,
             worker_ranges,
+            workspaces,
             worker_count,
-            overlap: overlap.clone(),
             coefficient_swap: Array2::zeros((order, order)),
             coefficient_is_swapped: false,
             phase: Phase::Seed,
@@ -487,6 +509,7 @@ impl DiagnosticSpatialProjector {
         &mut self,
         fock: &Array2<f64>,
         density: &mut Array2<f64>,
+        overlap: &Array2<f64>,
     ) -> Result<SpatialProjectorCycleReport> {
         if self.phase != Phase::Approximate || !self.coefficient_is_swapped {
             return Err(Error::InvalidInput(
@@ -525,7 +548,7 @@ impl DiagnosticSpatialProjector {
         report.assemble = assemble_started.elapsed();
         report.contribution_l2 = squared_update.sqrt();
         report.contribution_max_abs = max_abs_update;
-        report.electron_count = trace_product(density, &self.overlap);
+        report.electron_count = trace_product(density, overlap);
         if !report.electron_count.is_finite() || density.iter().any(|value| !value.is_finite()) {
             return Err(Error::Numerical(
                 "spatial projector update produced a non-finite density".to_string(),
@@ -549,8 +572,12 @@ impl DiagnosticSpatialProjector {
         let mut timing = LocalTiming::default();
 
         if self.worker_ranges.len() <= 1 {
+            let workspace = self
+                .workspaces
+                .first_mut()
+                .expect("spatial projector requires one local workspace");
             for problem in &mut self.problems {
-                timing.add_assign(problem.solve_current(fock)?);
+                timing.add_assign(problem.solve_current(fock, workspace)?);
             }
         } else {
             let ranges = self.worker_ranges.clone();
@@ -558,7 +585,7 @@ impl DiagnosticSpatialProjector {
                 let mut handles = Vec::with_capacity(ranges.len());
                 let mut remaining = &mut self.problems[..];
                 let mut consumed = 0usize;
-                for range in ranges {
+                for (range, workspace) in ranges.into_iter().zip(&mut self.workspaces) {
                     if range.start != consumed || range.end < range.start {
                         return Err(Error::Numerical(
                             "spatial projector worker partition is inconsistent".to_string(),
@@ -572,7 +599,7 @@ impl DiagnosticSpatialProjector {
                         algebra::threading::with_parallel_region(|| {
                             let mut timing = LocalTiming::default();
                             for problem in chunk {
-                                timing.add_assign(problem.solve_current(fock)?);
+                                timing.add_assign(problem.solve_current(fock, workspace)?);
                             }
                             Ok(timing)
                         })
@@ -856,7 +883,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_virtual_complement_matches_direct_occupied_projector() {
+    fn local_state_contains_only_fock_dependent_virtual_complement() {
         let overlap = ndarray::array![
             [1.00, 0.08, 0.02, 0.00],
             [0.08, 1.10, 0.04, 0.01],
@@ -876,8 +903,9 @@ mod tests {
         }];
         let mut local =
             LocalProblem::new(&[0], &fragments, 2, 1.0, &overlap).expect("local problem");
+        let mut workspace = LocalWorkspace::new(4);
         local
-            .solve_current(&fock)
+            .solve_current(&fock, &mut workspace)
             .expect("virtual-complement solve");
 
         let mut reference_solver = GeneralizedEigenSolver::new(4, GeneralizedEigenAlgorithm::Sygvd)
@@ -885,24 +913,24 @@ mod tests {
         let (_eigenvalues, coefficients) = reference_solver
             .solve(&fock, &overlap)
             .expect("full occupied reference");
-        let mut occupied_density = Array2::zeros((4, 4));
+        let mut variable_density = Array2::zeros((4, 4));
         for row in 0..4 {
             for col in 0..4 {
-                occupied_density[[row, col]] = 2.0
-                    * (0..2)
+                variable_density[[row, col]] = -2.0
+                    * (2..4)
                         .map(|orbital| coefficients[[row, orbital]] * coefficients[[col, orbital]])
                         .sum::<f64>();
             }
         }
 
-        let max_abs = occupied_density
+        let max_abs = variable_density
             .iter()
             .zip(local.current_density.iter())
             .map(|(expected, actual)| (expected - actual).abs())
             .fold(0.0_f64, f64::max);
         assert!(
             max_abs < 2.0e-12,
-            "virtual-complement projector mismatch: {max_abs:.3e}"
+            "variable virtual-complement projector mismatch: {max_abs:.3e}"
         );
     }
 
