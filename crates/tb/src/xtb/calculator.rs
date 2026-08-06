@@ -182,7 +182,7 @@ impl XtbCalculator {
             solvation_model_type: None,
             solvation_model_label: None,
             spin_polarization,
-            gxtb_pre_scf_components: Some(Arc::new(prepared)),
+            gxtb_pre_scf_components: Some(Arc::new(prepared.into_runtime_compact())),
             gxtb_pre_scf_structure: Some(structure.clone()),
             gxtb_pre_scf_h0_digest: Some(gxtb_pre_scf_h0_digest),
         })
@@ -1172,6 +1172,25 @@ mod tests {
         assert_eq!(direct.nao(), components.acp_basis.nao());
         assert_eq!(direct.nsh(), components.acp_basis.nsh);
         assert!(direct.h0.is_gxtb());
+        let runtime_components = direct
+            .prepared_gxtb_components_for_structure(&structure)
+            .unwrap()
+            .expect("calculator-owned g-xTB runtime components");
+        assert!(
+            runtime_components.integrals.overlap.is_empty()
+                && runtime_components.one_electron.h_eht.is_empty()
+                && runtime_components.one_electron.h_h1_anisotropy.is_empty()
+                && runtime_components.one_electron.h_acp.is_empty(),
+            "calculator runtime must not retain the diagnostic H0 integral and component planes"
+        );
+        assert_eq!(
+            runtime_components.one_electron.hamiltonian.dim(),
+            (direct.nao(), direct.nao())
+        );
+        assert_eq!(
+            runtime_components.scf_integrals.overlap.dim(),
+            (direct.nao(), direct.nao())
+        );
         assert!(
             direct.halogen.is_none(),
             "g-xTB must not inherit GFN halogen"

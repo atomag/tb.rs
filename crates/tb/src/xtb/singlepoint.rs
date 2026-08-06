@@ -2635,11 +2635,13 @@ fn gxtb_runtime_pre_scf_components(
     derivative_capability: GxtbDerivativeCapability,
 ) -> Result<GxtbPreparedPreScfComponents> {
     let model = GxtbModel::from_gxtb_tables(mol)?;
-    model.prepare_pre_scf_components_with_gxtb_defaults_for_capability(
-        mol,
-        mol.total_charge,
-        derivative_capability,
-    )
+    Ok(model
+        .prepare_pre_scf_components_with_gxtb_defaults_for_capability(
+            mol,
+            mol.total_charge,
+            derivative_capability,
+        )?
+        .into_runtime_compact())
 }
 
 fn debug_exit_in_runtime_stage(stage: &str) {

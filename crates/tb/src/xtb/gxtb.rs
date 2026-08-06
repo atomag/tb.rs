@@ -1206,6 +1206,19 @@ pub struct GxtbPreparedPreScfComponents {
     pub repulsion_energy: Real,
 }
 
+impl GxtbPreparedPreScfComponents {
+    /// Drop pre-SCF diagnostic planes after the combined runtime owners have
+    /// been assembled. Public model preparation keeps the full ledger; only
+    /// calculator/singlepoint ownership selects this compact form.
+    pub(crate) fn into_runtime_compact(mut self) -> Self {
+        self.integrals = HamiltonianIntegrals::empty();
+        self.one_electron.h_eht = Array2::zeros((0, 0));
+        self.one_electron.h_h1_anisotropy = Array2::zeros((0, 0));
+        self.one_electron.h_acp = Array2::zeros((0, 0));
+        self
+    }
+}
+
 /// Source used for one-electron response replay at a fixed geometry/CN boundary.
 ///
 /// Recovery ledger, 2026-07:
