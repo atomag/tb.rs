@@ -12100,11 +12100,15 @@ mod tests {
             components.derivative_capability,
             GxtbDerivativeCapability::NuclearDerivatives
         );
-        assert!(components
+        let source = components
             .acp_source
             .as_ref()
-            .expect("finite derivative ACP source")
-            .has_prepared_derivatives());
+            .expect("finite derivative ACP source");
+        assert_eq!(source.overlap.nrows(), components.acp_basis.nao());
+        assert_eq!(
+            source.hamiltonian.dim(),
+            (components.acp_basis.nao(), components.acp_basis.nao())
+        );
     }
 
     #[test]

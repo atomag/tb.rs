@@ -19,9 +19,8 @@
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
 use crate::integral::overlap::{
-    overlap_cgto, overlap_grad_and_right_coefficient_derivative_cgto,
-    overlap_grad_and_right_coefficient_derivative_weighted_contract_cgto, overlap_grad_cgto, MAXL,
-    MSAO,
+    overlap_cgto, overlap_grad_and_right_coefficient_derivative_weighted_contract_cgto,
+    overlap_grad_cgto, MAXL, MSAO,
 };
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::{Error, Real, Result};
@@ -125,43 +124,6 @@ pub struct AcpProjectorSource {
     pub weights: Array1<Real>,
     /// Dense ACP Hamiltonian contribution.
     pub hamiltonian: Array2<Real>,
-    /// Geometry and normal q-vSZP coefficient derivatives prepared in the
-    /// same primitive-pair traversal as `overlap` for the production finite
-    /// g-xTB path. Generic ACP callers leave this absent.
-    prepared_derivatives: Option<AcpPreparedProjectorDerivatives>,
-}
-
-#[cfg(test)]
-impl AcpProjectorSource {
-    pub(crate) fn has_prepared_derivatives(&self) -> bool {
-        self.prepared_derivatives.is_some()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct AcpPreparedProjectorDerivatives {
-    /// Only unscreened AO-shell/auxiliary-channel pairs are retained. The
-    /// former dense derivative matrices were mostly zero for replicated
-    /// molecules and had to be scanned again after SCF.
-    blocks: Vec<AcpPreparedDerivativeBlock>,
-    /// Flat row-major derivative blocks, indexed by `block.data_offset`.
-    ao_center_gradient: [Vec<Real>; 3],
-    /// Flat normal q-vSZP coefficient derivative blocks in the same layout.
-    basis_derivative: Vec<Real>,
-    /// Pins the coefficient callback represented by `basis_derivative` so a
-    /// diagnostic caller with another derivative basis falls back safely.
-    derivative_signature: Vec<u64>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AcpPreparedDerivativeBlock {
-    ao_atom: usize,
-    aux_atom: usize,
-    ao_offset: usize,
-    aux_offset: usize,
-    nao: usize,
-    naux: usize,
-    data_offset: usize,
 }
 
 /// Product-rule split of the finite fixed-density ACP derivative.
@@ -309,42 +271,6 @@ impl AcpModel {
             overlap,
             weights,
             hamiltonian,
-            prepared_derivatives: None,
-        })
-    }
-
-    /// Build the finite ACP source together with every post-SCF overlap
-    /// derivative that is independent of the converged density.
-    ///
-    /// `S_ACP`, its Cartesian derivative, and its normal q-vSZP coefficient
-    /// derivative all use the same AO--auxiliary primitive pairs. Preparing
-    /// them together removes the former complete derivative replay after SCF;
-    /// only the density-dependent contractions remain at that stage.
-    pub(crate) fn projector_source_with_derivatives(
-        &self,
-        structure: &Structure,
-        basis: &BasisSet,
-        coordination_numbers: &[Real],
-        derivative_cgtos: &[Vec<Cgto>],
-    ) -> Result<AcpProjectorSource> {
-        let (overlap, prepared_derivatives) = self.overlap_matrix_products(
-            structure,
-            basis,
-            coordination_numbers,
-            Some(derivative_cgtos),
-        )?;
-        let weights = Array1::from_vec(self.auxiliary_weights(structure, coordination_numbers)?);
-        let hamiltonian = acp_hamiltonian_from_weighted_overlap(
-            overlap.view(),
-            weights
-                .as_slice()
-                .expect("owned ACP auxiliary weights are contiguous"),
-        )?;
-        Ok(AcpProjectorSource {
-            overlap,
-            weights,
-            hamiltonian,
-            prepared_derivatives,
         })
     }
 
@@ -514,55 +440,7 @@ impl AcpModel {
         let mut auxiliary_overlap = Array2::zeros((structure.natoms, 3));
         let mut projected_overlap_basis_derivative = Array1::zeros(structure.natoms);
 
-        let matching_prepared = source.prepared_derivatives.as_ref().filter(|prepared| {
-            derivative_cgtos.is_none_or(|derivatives| {
-                acp_derivative_cgto_signature(derivatives) == prepared.derivative_signature
-            })
-        });
-        if let Some(prepared) = matching_prepared {
-            let data_len = prepared.basis_derivative.len();
-            if prepared
-                .ao_center_gradient
-                .iter()
-                .any(|gradient| gradient.len() != data_len)
-            {
-                return Err(Error::InvalidInput(format!(
-                    "prepared ACP derivative buffers have inconsistent lengths"
-                )));
-            }
-            for block in &prepared.blocks {
-                let block_len = block.nao * block.naux;
-                if block.ao_atom >= structure.natoms
-                    || block.aux_atom >= structure.natoms
-                    || block.ao_offset + block.nao > basis.nao
-                    || block.aux_offset + block.naux > source.weights.len()
-                    || block.data_offset + block_len > data_len
-                {
-                    return Err(Error::InvalidInput(
-                        "prepared ACP derivative block is out of bounds".to_string(),
-                    ));
-                }
-                for aux_func in 0..block.naux {
-                    let aux_col = block.aux_offset + aux_func;
-                    let weight = source.weights[aux_col];
-                    for ao_func in 0..block.nao {
-                        let ao_row = block.ao_offset + ao_func;
-                        let data_index = block.data_offset + aux_func * block.nao + ao_func;
-                        let prefactor = 2.0 * weight * projected[[ao_row, aux_col]];
-                        if derivative_cgtos.is_some() {
-                            projected_overlap_basis_derivative[block.ao_atom] +=
-                                prefactor * prepared.basis_derivative[data_index];
-                        }
-                        for direction in 0..3 {
-                            let derivative = prepared.ao_center_gradient[direction][data_index];
-                            auxiliary_overlap[[block.ao_atom, direction]] += prefactor * derivative;
-                            auxiliary_overlap[[block.aux_atom, direction]] -=
-                                prefactor * derivative;
-                        }
-                    }
-                }
-            }
-        } else {
+        {
             let ntypes = basis.nsh_id.len().max(1);
             let mut aux_offset = 0usize;
             for aux_atom in 0..structure.natoms {
@@ -777,48 +655,12 @@ impl AcpModel {
         basis: &BasisSet,
         coordination_numbers: &[Real],
     ) -> Result<Array2<Real>> {
-        Ok(self
-            .overlap_matrix_products(structure, basis, coordination_numbers, None)?
-            .0)
-    }
-
-    fn overlap_matrix_products(
-        &self,
-        structure: &Structure,
-        basis: &BasisSet,
-        coordination_numbers: &[Real],
-        derivative_cgtos: Option<&[Vec<Cgto>]>,
-    ) -> Result<(Array2<Real>, Option<AcpPreparedProjectorDerivatives>)> {
         self.validate_inputs(structure, basis, coordination_numbers)?;
-        if let Some(derivative_cgtos) = derivative_cgtos {
-            if derivative_cgtos.len() != structure.natoms {
-                return Err(Error::InvalidInput(format!(
-                    "prepared ACP derivative needs {} atomic CGTO groups, got {}",
-                    structure.natoms,
-                    derivative_cgtos.len()
-                )));
-            }
-            for (atom, shells) in derivative_cgtos.iter().enumerate() {
-                if shells.len() != basis.nsh_at[atom] {
-                    return Err(Error::InvalidInput(format!(
-                        "prepared ACP derivative atom {atom} needs {} derivative shells, got {}",
-                        basis.nsh_at[atom],
-                        shells.len()
-                    )));
-                }
-            }
-        }
 
         let naux = self.auxiliary_count(structure)?;
         let mut overlap = Array2::zeros((basis.nao, naux));
-        let mut prepared = derivative_cgtos.map(|derivatives| AcpPreparedProjectorDerivatives {
-            blocks: Vec::new(),
-            ao_center_gradient: std::array::from_fn(|_| Vec::new()),
-            basis_derivative: Vec::new(),
-            derivative_signature: acp_derivative_cgto_signature(derivatives),
-        });
         if naux == 0 {
-            return Ok((overlap, prepared));
+            return Ok(overlap);
         }
 
         let ntypes = basis.nsh_id.len().max(1);
@@ -867,55 +709,9 @@ impl AcpModel {
                         if acp_cgto_pair_fully_screened(&aux_cgto, ao_cgto, r2, basis.intcut) {
                             continue;
                         }
-                        let (block, gradient_blocks, basis_derivative_block) =
-                            if let Some(derivative_cgtos) = derivative_cgtos {
-                                let (block, gradient, basis_derivative) =
-                                    overlap_grad_and_right_coefficient_derivative_cgto(
-                                        &aux_cgto,
-                                        ao_cgto,
-                                        &derivative_cgtos[ao_atom][local_shell],
-                                        r2,
-                                        &vec,
-                                        basis.intcut,
-                                    )?;
-                                (block, Some(gradient), Some(basis_derivative))
-                            } else {
-                                (
-                                    overlap_cgto(&aux_cgto, ao_cgto, r2, &vec, basis.intcut),
-                                    None,
-                                    None,
-                                )
-                            };
+                        let block = overlap_cgto(&aux_cgto, ao_cgto, r2, &vec, basis.intcut);
                         let ao_offset = basis.iao_sh[global_shell];
                         let nao_shell = basis.nao_sh[global_shell];
-
-                        if let (
-                            Some(prepared),
-                            Some(gradient_blocks),
-                            Some(basis_derivative_block),
-                        ) = (
-                            prepared.as_mut(),
-                            gradient_blocks.as_ref(),
-                            basis_derivative_block.as_ref(),
-                        ) {
-                            let data_offset = prepared.basis_derivative.len();
-                            prepared.blocks.push(AcpPreparedDerivativeBlock {
-                                ao_atom,
-                                aux_atom,
-                                ao_offset,
-                                aux_offset,
-                                nao: nao_shell,
-                                naux: naux_channel,
-                                data_offset,
-                            });
-                            for direction in 0..3 {
-                                prepared.ao_center_gradient[direction]
-                                    .extend(gradient_blocks[direction].iter().copied());
-                            }
-                            prepared
-                                .basis_derivative
-                                .extend(basis_derivative_block.iter().copied());
-                        }
 
                         for aux_func in 0..naux_channel {
                             for ao_func in 0..nao_shell {
@@ -931,7 +727,7 @@ impl AcpModel {
             }
         }
 
-        Ok((overlap, prepared))
+        Ok(overlap)
     }
 
     /// Derivative of the AO-by-auxiliary ACP overlap with respect to the
@@ -1856,29 +1652,29 @@ fn dot(lhs: [Real; 3], rhs: [Real; 3]) -> Real {
     lhs[0] * rhs[0] + lhs[1] * rhs[1] + lhs[2] * rhs[2]
 }
 
-fn acp_derivative_cgto_signature(groups: &[Vec<Cgto>]) -> Vec<u64> {
-    let mut signature = Vec::new();
-    signature.push(groups.len() as u64);
-    for shells in groups {
-        signature.push(shells.len() as u64);
-        for cgto in shells {
-            signature.push(cgto.angular as u64);
-            signature.push(cgto.nprim as u64);
-            signature.push(cgto.exponents.len() as u64);
-            signature.extend(cgto.exponents.iter().map(|value| value.to_bits()));
-            signature.push(cgto.coefficients.len() as u64);
-            signature.extend(cgto.coefficients.iter().map(|value| value.to_bits()));
-        }
-    }
-    signature
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use mctc::io::Element;
     use nalgebra::Point3;
     use ndarray::array;
+
+    #[test]
+    fn projector_source_contains_only_forward_products() {
+        let source = AcpProjectorSource {
+            overlap: Array2::zeros((1, 1)),
+            weights: Array1::zeros(1),
+            hamiltonian: Array2::zeros((1, 1)),
+        };
+        let AcpProjectorSource {
+            overlap,
+            weights,
+            hamiltonian,
+        } = source;
+        assert_eq!(overlap.dim(), (1, 1));
+        assert_eq!(weights.len(), 1);
+        assert_eq!(hamiltonian.dim(), (1, 1));
+    }
 
     #[test]
     fn projected_qvszp_derivative_contracts_without_a_full_matrix() {
@@ -1984,10 +1780,6 @@ mod tests {
         let source = model
             .projector_source(&structure, &basis, &[0.0, 0.0])
             .unwrap();
-        let prepared_source = model
-            .projector_source_with_derivatives(&structure, &basis, &[0.0, 0.0], &derivative_groups)
-            .unwrap();
-        assert_eq!(prepared_source.overlap, source.overlap);
         let source_projected = density.dot(&source.overlap);
         let dcndr = ndarray::Array3::<Real>::zeros((3, structure.natoms, structure.natoms));
         let independent_gradient = model
@@ -2015,7 +1807,7 @@ mod tests {
                 &structure,
                 &basis,
                 &[0.0, 0.0],
-                &prepared_source,
+                &source,
                 density.view(),
                 dcndr.view(),
                 &derivative_groups,
