@@ -1,0 +1,128 @@
+{
+  "caffeine12_288": {
+    "baseline": {
+      "wallSecondsMedian": 9.023988032946363,
+      "bucketMsMedian": {
+        "energy.gxtb_repulsion": 29.613735999999996,
+        "energy.shell_tb": 22.832497999999998,
+        "potential.gxtb_repulsion": 28.884341999999997,
+        "potential.shell_tb": 18.912244
+      },
+      "bucketCalls": {
+        "potential.shell_tb": 17,
+        "potential.gxtb_repulsion": 17,
+        "energy.shell_tb": 17,
+        "energy.gxtb_repulsion": 17
+      }
+    },
+    "candidate": {
+      "wallSecondsMedian": 8.969802645035088,
+      "bucketMsMedian": {
+        "energy.gxtb_repulsion": 1.4941780000000002,
+        "energy.shell_tb": 9.344834,
+        "potential.gxtb_repulsion": 2.9790210000000004,
+        "potential.shell_tb": 7.8322949999999985
+      },
+      "bucketCalls": {
+        "potential.shell_tb": 17,
+        "potential.gxtb_repulsion": 17,
+        "energy.shell_tb": 17,
+        "energy.gxtb_repulsion": 17
+      }
+    },
+    "bucketDeltaMs": {
+      "energy.gxtb_repulsion": -28.119557999999994,
+      "energy.shell_tb": -13.487663999999997,
+      "potential.gxtb_repulsion": -25.905320999999997,
+      "potential.shell_tb": -11.079949000000003
+    },
+    "changedBucketTotalMs": {
+      "baseline": 100.24281999999998,
+      "candidate": 21.650328
+    }
+  },
+  "eugenol_cluster_384": {
+    "baseline": {
+      "wallSecondsMedian": 11.961863251170143,
+      "bucketMsMedian": {
+        "energy.gxtb_repulsion": 48.791269,
+        "energy.shell_tb": 21.059878,
+        "potential.gxtb_repulsion": 48.22841,
+        "potential.shell_tb": 18.724007999999998
+      },
+      "bucketCalls": {
+        "potential.shell_tb": 10,
+        "potential.gxtb_repulsion": 10,
+        "energy.shell_tb": 10,
+        "energy.gxtb_repulsion": 10
+      }
+    },
+    "candidate": {
+      "wallSecondsMedian": 11.89571775496006,
+      "bucketMsMedian": {
+        "energy.gxtb_repulsion": 1.528832,
+        "energy.shell_tb": 8.643211,
+        "potential.gxtb_repulsion": 6.097445,
+        "potential.shell_tb": 8.948289
+      },
+      "bucketCalls": {
+        "potential.shell_tb": 10,
+        "potential.gxtb_repulsion": 10,
+        "energy.shell_tb": 10,
+        "energy.gxtb_repulsion": 10
+      }
+    },
+    "bucketDeltaMs": {
+      "energy.gxtb_repulsion": -47.262437,
+      "energy.shell_tb": -12.416667,
+      "potential.gxtb_repulsion": -42.130964999999996,
+      "potential.shell_tb": -9.775718999999997
+    },
+    "changedBucketTotalMs": {
+      "baseline": 136.803565,
+      "candidate": 25.217776999999998
+    }
+  },
+  "rho2_rutile_1x1x2": {
+    "baseline": {
+      "wallSecondsMedian": 1.6267722910270095,
+      "bucketMsMedian": {
+        "energy.gxtb_repulsion": 4.862651,
+        "energy.shell_tb": 0.050232,
+        "potential.gxtb_repulsion": 4.904155,
+        "potential.shell_tb": 0.055320999999999995
+      },
+      "bucketCalls": {
+        "potential.shell_tb": 10,
+        "potential.gxtb_repulsion": 10,
+        "energy.shell_tb": 10,
+        "energy.gxtb_repulsion": 10
+      }
+    },
+    "candidate": {
+      "wallSecondsMedian": 1.6193397110328078,
+      "bucketMsMedian": {
+        "energy.gxtb_repulsion": 0.01334,
+        "energy.shell_tb": 0.03252,
+        "potential.gxtb_repulsion": 0.488207,
+        "potential.shell_tb": 0.039111
+      },
+      "bucketCalls": {
+        "potential.shell_tb": 10,
+        "potential.gxtb_repulsion": 10,
+        "energy.shell_tb": 10,
+        "energy.gxtb_repulsion": 10
+      }
+    },
+    "bucketDeltaMs": {
+      "energy.gxtb_repulsion": -4.849310999999999,
+      "energy.shell_tb": -0.017712,
+      "potential.gxtb_repulsion": -4.415948,
+      "potential.shell_tb": -0.016209999999999995
+    },
+    "changedBucketTotalMs": {
+      "baseline": 9.872359,
+      "candidate": 0.573178
+    }
+  }
+}

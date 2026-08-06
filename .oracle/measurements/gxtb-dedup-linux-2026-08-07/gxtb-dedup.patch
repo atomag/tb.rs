@@ -1,0 +1,392 @@
+diff --git a/crates/tb/src/repulsion/gxtb.rs b/crates/tb/src/repulsion/gxtb.rs
+index 08536672..9fa9484c 100644
+--- a/crates/tb/src/repulsion/gxtb.rs
++++ b/crates/tb/src/repulsion/gxtb.rs
+@@ -67,6 +67,25 @@ pub struct GxtbRepulsionCache {
+     pub matrix: Array2<Real>,
+     pub scaled_zeff: Array1<Real>,
+     pub matvec: Array1<Real>,
++    /// Exact inputs that produced the current [`Self::matrix`].
++    ///
++    /// `matrix` depends only on geometry, translations, and the CN-scaled
++    /// atomic alphas; the SCF varies only the charges, which enter through
++    /// `scaled_zeff`/`matvec`. Retaining the producing inputs lets the energy
++    /// and potential owners share one build per geometry instead of each
++    /// rebuilding the same pair loop on every iteration.
++    matrix_inputs: Option<GxtbRepulsionMatrixInputs>,
++}
++
++/// Exact producing inputs of the cached g-xTB repulsion matrix.
++#[derive(Debug, Clone, PartialEq)]
++struct GxtbRepulsionMatrixInputs {
++    positions: Array2<Real>,
++    translations: Array2<Real>,
++    element_ids: Vec<usize>,
++    atomic_alpha: Array1<Real>,
++    pairs: Array2<GxtbRepulsionPairParameters>,
++    cutoff: Real,
+ }
+ 
+ /// Element-wise charge dependence for the g-xTB repulsion effective charge.
+@@ -173,10 +192,23 @@ impl GxtbRepulsionCache {
+             matrix: Array2::zeros((natoms, natoms)),
+             scaled_zeff: Array1::zeros(natoms),
+             matvec: Array1::zeros(natoms),
++            matrix_inputs: None,
+         }
+     }
+ 
+     pub fn resize(&mut self, natoms: usize) {
++        self.resize_atom_vectors(natoms);
++
++        if self.matrix.dim() != (natoms, natoms) {
++            self.matrix = Array2::zeros((natoms, natoms));
++        } else {
++            self.matrix.fill(0.0);
++        }
++        self.matrix_inputs = None;
++    }
++
++    /// Resize the charge-dependent atom vectors without discarding the matrix.
++    fn resize_atom_vectors(&mut self, natoms: usize) {
+         if self.atomic_alpha.len() != natoms {
+             self.atomic_alpha = Array1::zeros(natoms);
+             self.scaled_zeff = Array1::zeros(natoms);
+@@ -186,12 +218,30 @@ impl GxtbRepulsionCache {
+             self.scaled_zeff.fill(0.0);
+             self.matvec.fill(0.0);
+         }
++    }
+ 
+-        if self.matrix.dim() != (natoms, natoms) {
+-            self.matrix = Array2::zeros((natoms, natoms));
+-        } else {
+-            self.matrix.fill(0.0);
+-        }
++    /// Whether [`Self::matrix`] was built from exactly these inputs.
++    ///
++    /// Every value is compared bitwise against the retained producing inputs,
++    /// so any difference at all — including a non-finite coordinate that never
++    /// compares equal — forces a rebuild.
++    fn matrix_matches(
++        &self,
++        positions: ArrayView2<Real>,
++        translations: ArrayView2<Real>,
++        element_ids: &[usize],
++        parameters: &GxtbRepulsionParameters,
++    ) -> bool {
++        let Some(inputs) = self.matrix_inputs.as_ref() else {
++            return false;
++        };
++        self.matrix.dim() == (positions.nrows(), positions.nrows())
++            && inputs.positions == positions
++            && inputs.translations == translations
++            && inputs.element_ids == element_ids
++            && inputs.atomic_alpha == self.atomic_alpha
++            && inputs.pairs == parameters.pairs
++            && inputs.cutoff == parameters.cutoff
+     }
+ }
+ 
+@@ -621,7 +671,7 @@ pub fn update_repulsion_cache(
+         "g-xTB needs one coordination number per atom"
+     );
+ 
+-    cache.resize(natoms);
++    cache.resize_atom_vectors(natoms);
+ 
+     for iat in 0..natoms {
+         let element = atomic_numbers[iat]
+@@ -639,6 +689,20 @@ pub fn update_repulsion_cache(
+             coordination_dependent_alpha(alpha, cn_scale, coordination_numbers[iat]);
+     }
+ 
++    // The pair loop below consumes only the geometry, the translations, the
++    // element/pair parameters, and the CN-scaled atomic alphas recomputed just
++    // above. None of those change while the SCF varies the charges, so the
++    // energy and potential owners share one build per geometry.
++    if cache.matrix_matches(positions, translations, element_ids, parameters) {
++        return;
++    }
++    if cache.matrix.dim() != (natoms, natoms) {
++        cache.matrix = Array2::zeros((natoms, natoms));
++    } else {
++        cache.matrix.fill(0.0);
++    }
++    cache.matrix_inputs = None;
++
+     let cutoff2 = parameters.cutoff * parameters.cutoff;
+     const EPSILON: Real = 1.0e-12;
+ 
+@@ -680,6 +744,15 @@ pub fn update_repulsion_cache(
+             }
+         }
+     }
++
++    cache.matrix_inputs = Some(GxtbRepulsionMatrixInputs {
++        positions: positions.to_owned(),
++        translations: translations.to_owned(),
++        element_ids: element_ids.to_vec(),
++        atomic_alpha: cache.atomic_alpha.clone(),
++        pairs: parameters.pairs.clone(),
++        cutoff: parameters.cutoff,
++    });
+ }
+ 
+ fn update_scaled_zeff_and_matvec(
+@@ -1017,6 +1090,78 @@ mod tests {
+         }
+     }
+ 
++    /// The retained matrix must be bitwise identical to a from-scratch build.
++    ///
++    /// The SCF calls `update_repulsion_cache` once for the energy and once for
++    /// the potential on every iteration with the same geometry, so the reuse
++    /// path is the normal path and may not perturb a single bit.
++    #[test]
++    fn repulsion_cache_reuse_is_bitwise_identical_and_rebuilds_on_change() {
++        let pair = test_pair_parameters();
++        let parameters = GxtbRepulsionParameters {
++            pairs: Array2::from_elem((1, 1), pair),
++            cutoff: 5.0,
++        };
++        let positions = array![[0.0, 0.0, 0.0], [1.7, 0.0, 0.0], [0.0, 2.1, 0.3]];
++        let translations = array![[0.0, 0.0, 0.0]];
++        let element_ids = [0usize, 0, 0];
++        let rep_alpha = [0.6];
++        let rep_cn = [0.2];
++        let atomic_numbers = [1usize, 1, 1];
++        let coordination_numbers = [0.25, 0.81, 1.4];
++
++        let update =
++            |cache: &mut GxtbRepulsionCache, cn: &[Real], pos: ndarray::ArrayView2<Real>| {
++                update_repulsion_cache(
++                    pos,
++                    &element_ids,
++                    &atomic_numbers,
++                    cn,
++                    &rep_alpha,
++                    &rep_cn,
++                    translations.view(),
++                    &parameters,
++                    cache,
++                );
++            };
++
++        let mut cache = GxtbRepulsionCache::new(3);
++        update(&mut cache, &coordination_numbers, positions.view());
++        let first = cache.matrix.clone();
++
++        // Second call with identical inputs must reuse, not rebuild.
++        update(&mut cache, &coordination_numbers, positions.view());
++        assert_eq!(
++            cache.matrix, first,
++            "reused g-xTB repulsion matrix must be bitwise identical"
++        );
++
++        // A changed coordination number must force a rebuild that matches a
++        // fresh cache exactly.
++        let shifted_cn = [0.25, 0.9, 1.4];
++        update(&mut cache, &shifted_cn, positions.view());
++        let mut fresh = GxtbRepulsionCache::new(3);
++        update(&mut fresh, &shifted_cn, positions.view());
++        assert_eq!(
++            cache.matrix, fresh.matrix,
++            "g-xTB repulsion matrix must rebuild when the coordination numbers change"
++        );
++        assert_ne!(
++            cache.matrix, first,
++            "a changed coordination number must change the repulsion matrix"
++        );
++
++        // A changed geometry must likewise force a rebuild.
++        let moved = array![[0.0, 0.0, 0.0], [1.9, 0.0, 0.0], [0.0, 2.1, 0.3]];
++        update(&mut cache, &shifted_cn, moved.view());
++        let mut moved_fresh = GxtbRepulsionCache::new(3);
++        update(&mut moved_fresh, &shifted_cn, moved.view());
++        assert_eq!(
++            cache.matrix, moved_fresh.matrix,
++            "g-xTB repulsion matrix must rebuild when the positions change"
++        );
++    }
++
+     #[test]
+     fn repulsion_cache_update_fills_symmetric_matrix() {
+         let pair = test_pair_parameters();
+diff --git a/crates/tb/src/xtb/gxtb.rs b/crates/tb/src/xtb/gxtb.rs
+index 42c79189..ddd68695 100644
+--- a/crates/tb/src/xtb/gxtb.rs
++++ b/crates/tb/src/xtb/gxtb.rs
+@@ -1580,6 +1580,8 @@ pub struct GxtbModel {
+     repulsion: GxtbRepulsionModel,
+ }
+ 
++/// Shape-checked wrapper around [`hadamard_trace`] for the fixed-density
++/// component boundary, where the operand shapes are caller-supplied.
+ fn gxtb_matrix_dot(lhs: &Array2<Real>, rhs: &Array2<Real>) -> Result<Real> {
+     if lhs.dim() != rhs.dim() {
+         return Err(Error::InvalidInput(format!(
+@@ -1588,7 +1590,7 @@ fn gxtb_matrix_dot(lhs: &Array2<Real>, rhs: &Array2<Real>) -> Result<Real> {
+             rhs.dim()
+         )));
+     }
+-    Ok(lhs.iter().zip(rhs.iter()).map(|(a, b)| a * b).sum())
++    Ok(hadamard_trace(lhs.view(), rhs.view()))
+ }
+ 
+ fn gxtb_total_density(density: &[Array2<Real>], nao: usize) -> Result<Array2<Real>> {
+diff --git a/crates/tb/src/xtb/gxtb_shell_tb.rs b/crates/tb/src/xtb/gxtb_shell_tb.rs
+index 7442d164..be2cf907 100644
+--- a/crates/tb/src/xtb/gxtb_shell_tb.rs
++++ b/crates/tb/src/xtb/gxtb_shell_tb.rs
+@@ -379,6 +379,13 @@ pub struct GxtbShellTbRuntime {
+     /// The fixed-charge TB3 gradient sums the same images as the TB3 tau
+     /// energy so periodic forces stay consistent with the periodic energy.
+     translations: Array2<Real>,
++    /// SI Eq. 86 fixed-reference offsite shell potential.
++    ///
++    /// This contraction consumes only the model's fixed reference shell charges
++    /// and the Eq. 101 kernel, so it is constant for the whole SCF while the
++    /// potential and energy owners each need it once per iteration. Any mutable
++    /// access to the kernel owner drops it.
++    first_order_offsite_potential: Option<Array1<Real>>,
+ }
+ 
+ impl GxtbShellTbRuntime {
+@@ -447,6 +454,7 @@ impl GxtbShellTbRuntime {
+             third_order,
+             fourth_order,
+             translations,
++            first_order_offsite_potential: None,
+         })
+     }
+ 
+@@ -473,6 +481,11 @@ impl GxtbShellTbRuntime {
+     }
+ 
+     pub fn second_order_cache_mut(&mut self) -> &mut PaperScreenedCoulombCache {
++        // Handing out mutable access to the Eq. 101 kernel owner may rebuild
++        // `amat`, which is one of the two producers of the retained Eq. 86
++        // offsite potential. Drop the derived value rather than let it go
++        // stale.
++        self.first_order_offsite_potential = None;
+         &mut self.second_order_cache
+     }
+ 
+@@ -484,6 +497,30 @@ impl GxtbShellTbRuntime {
+         &self.fourth_order
+     }
+ 
++    /// Return the SI Eq. 86 offsite shell potential, building it at most once
++    /// per kernel state.
++    ///
++    /// Both producers are fixed for the whole SCF, so the value is identical on
++    /// every iteration; the potential and energy owners previously rebuilt the
++    /// same `O(nsh^2)` contraction independently.
++    fn ensure_first_order_offsite_potential(&mut self, basis: &BasisSet) -> Result<()> {
++        let stale = self
++            .first_order_offsite_potential
++            .as_ref()
++            .is_none_or(|potential| potential.len() != basis.nsh);
++        if stale {
++            let potential = self.first_order_offsite_potential(basis)?;
++            self.first_order_offsite_potential = Some(potential);
++        }
++        Ok(())
++    }
++
++    fn cached_first_order_offsite_potential(&self) -> &Array1<Real> {
++        self.first_order_offsite_potential
++            .as_ref()
++            .expect("offsite potential must be ensured before use")
++    }
++
+     fn first_order_offsite_potential(&self, basis: &BasisSet) -> Result<Array1<Real>> {
+         // The released `charge` scalar and potential writers both contract the
+         // fixed reference through the central-cell Eq. 86 owner: A != B means
+@@ -533,9 +570,8 @@ impl GxtbShellTbRuntime {
+             potential.vat[[iat, 0]] += tb1_atom[iat];
+         }
+ 
+-        let offsite = self
+-            .first_order
+-            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
++        self.ensure_first_order_offsite_potential(basis)?;
++        let offsite = self.cached_first_order_offsite_potential();
+         for ish in 0..basis.nsh {
+             potential.vsh[[ish, 0]] += offsite[ish];
+         }
+@@ -686,10 +722,11 @@ impl GxtbShellTbRuntime {
+         let first_order_onsite = self
+             .first_order
+             .onsite_energy(basis, qat.view(), qsh.view())?;
+-        let offsite = self.first_order_offsite_potential(basis)?;
+-        let first_order_offsite = self
+-            .first_order
+-            .offsite_energy_from_potential(qsh.view(), offsite.view())?;
++        self.ensure_first_order_offsite_potential(basis)?;
++        let first_order_offsite = self.first_order.offsite_energy_from_potential(
++            qsh.view(),
++            self.cached_first_order_offsite_potential().view(),
++        )?;
+         let second_order = self.second_order_cache.energy(qsh)?;
+         let third_order = self.third_order.energy(basis, qat.view(), qsh.view())?;
+         let fourth_order = self
+@@ -2966,6 +3003,57 @@ mod tests {
+         .unwrap()
+     }
+ 
++    /// The retained SI Eq. 86 offsite potential must equal a fresh contraction.
++    ///
++    /// The SCF potential and energy owners each need this vector once per
++    /// iteration and it is constant for the whole SCF, so it is built once and
++    /// shared; the shared value may not differ by a bit, and mutable access to
++    /// the Eq. 101 kernel owner must drop it.
++    #[test]
++    fn gxtb_tb1_offsite_potential_is_retained_bitwise_and_dropped_on_kernel_access() {
++        let structure = h2_structure();
++        let basis = BasisSet::new_gfn2(&structure).unwrap();
++        let mut runtime = GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
++            .expect("finite default runtime");
++
++        let reference = runtime
++            .first_order_offsite_potential(&basis)
++            .expect("fresh offsite contraction");
++
++        assert!(runtime.first_order_offsite_potential.is_none());
++        runtime
++            .ensure_first_order_offsite_potential(&basis)
++            .expect("first build");
++        assert_eq!(
++            *runtime.cached_first_order_offsite_potential(),
++            reference,
++            "retained offsite potential must be bitwise identical to a fresh build"
++        );
++
++        runtime
++            .ensure_first_order_offsite_potential(&basis)
++            .expect("reuse");
++        assert_eq!(
++            *runtime.cached_first_order_offsite_potential(),
++            reference,
++            "reusing the offsite potential must not perturb it"
++        );
++
++        let _ = runtime.second_order_cache_mut();
++        assert!(
++            runtime.first_order_offsite_potential.is_none(),
++            "mutable kernel access must drop the derived offsite potential"
++        );
++        runtime
++            .ensure_first_order_offsite_potential(&basis)
++            .expect("rebuild after invalidation");
++        assert_eq!(
++            *runtime.cached_first_order_offsite_potential(),
++            reference,
++            "rebuilt offsite potential must match the fresh build"
++        );
++    }
++
+     #[test]
+     fn gxtb_tb2_finite_default_uses_paper_screened_kernel() {
+         let structure = h2_structure();
