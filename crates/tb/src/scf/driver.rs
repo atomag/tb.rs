@@ -12,7 +12,7 @@ use crate::scf::debug::{
     debug_print_projectors_if_requested, debug_print_wavefunction_arrays_if_requested,
     ReducedDebugSolution,
 };
-use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
+use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput, DenseFockStateGeneration};
 use crate::scf::energy::compute_scf_energy_fortran;
 use crate::scf::fock::{
     build_restricted_fock_upper_from_scratch_integrals_cached,
@@ -656,9 +656,10 @@ fn add_dense_fock_contribution_to_channels(
     density: &[Array2<f64>],
     nspin: usize,
     charge_shell_charges: Option<ArrayView1<'_, f64>>,
+    generation: Option<DenseFockStateGeneration>,
     focks: &mut [Array2<f64>],
 ) -> Result<()> {
-    contribution.add_fock(
+    contribution.add_fock_for_generation(
         DenseFockInput {
             structure,
             basis,
@@ -668,6 +669,7 @@ fn add_dense_fock_contribution_to_channels(
             charge_shell_charges,
         },
         focks,
+        generation,
     )
 }
 
@@ -961,6 +963,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
                 &response_wfn.density,
                 active_nspin,
                 response_wfn.qsh.first().map(|charges| charges.view()),
+                None,
                 &mut response_focks[..active_nspin],
             )?;
         }
@@ -1663,18 +1666,22 @@ fn evaluate_wavefunction_scf_energy(
     multipole: Option<&Multipole>,
     external_electric_field: Option<[f64; 3]>,
     dense_fock: Option<&mut dyn DenseFockContribution>,
+    dense_fock_generation: Option<DenseFockStateGeneration>,
     dense_fock_elapsed: Option<&mut Duration>,
 ) -> Result<f64> {
     let e_dense_fock = if let Some(contribution) = dense_fock {
         let started = dense_fock_elapsed.as_ref().map(|_| Instant::now());
-        let value = contribution.energy(DenseFockInput {
-            structure,
-            basis,
-            overlap,
-            density: &wfn.density,
-            nspin: wfn.nspin,
-            charge_shell_charges: wfn.qsh.first().map(|charges| charges.view()),
-        })?;
+        let value = contribution.energy_for_generation(
+            DenseFockInput {
+                structure,
+                basis,
+                overlap,
+                density: &wfn.density,
+                nspin: wfn.nspin,
+                charge_shell_charges: wfn.qsh.first().map(|charges| charges.view()),
+            },
+            dense_fock_generation,
+        )?;
         if let (Some(slot), Some(started)) = (dense_fock_elapsed, started) {
             *slot += started.elapsed();
         }
@@ -1789,6 +1796,7 @@ fn evaluate_orbital_trial_post_step(
             &wfn.density,
             nspin,
             wfn.qsh.first().map(|charges| charges.view()),
+            None,
             &mut post_build.focks[..nspin],
         )?;
     }
@@ -1830,6 +1838,7 @@ fn timed_evaluate_wavefunction_scf_energy(
     multipole: Option<&Multipole>,
     external_electric_field: Option<[f64; 3]>,
     dense_fock: Option<&mut dyn DenseFockContribution>,
+    dense_fock_generation: Option<DenseFockStateGeneration>,
     timing: Option<&mut ScfTimingSummary>,
 ) -> Result<f64> {
     let started = timing.as_ref().map(|_| Instant::now());
@@ -1864,6 +1873,7 @@ fn timed_evaluate_wavefunction_scf_energy(
         multipole,
         external_electric_field,
         dense_fock,
+        dense_fock_generation,
         dense_fock_slot,
     )?;
     if let (Some(stats), Some(started)) = (timing, started) {
@@ -1945,6 +1955,7 @@ fn evaluate_trah_trial_state(
             energy_multipole,
             external_electric_field,
             dense_fock_reborrow(dense_fock),
+            None,
             timing.as_deref_mut(),
         )?,
     };
@@ -2019,6 +2030,7 @@ fn evaluate_trah_trial_state(
             energy_multipole,
             external_electric_field,
             dense_fock_reborrow(dense_fock),
+            None,
             timing.as_deref_mut(),
         )?;
         post_step = evaluate_orbital_trial_post_step(
@@ -2889,6 +2901,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let mut previous_gap: Option<f64> = None;
     let mut gxtb_convergence_latch = GxtbReleasedConvergenceLatch::default();
     let mut range_i_last_limits: Vec<Option<usize>> = vec![None; wfn.nspin.max(1)];
+    let mut next_dense_fock_generation: Option<DenseFockStateGeneration> = None;
     for iter in 0..max_iter {
         if iter + 1 == max_iter
             && translation_block_solver
@@ -2944,6 +2957,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             if let Some(block_solver) = block_eigensolver.as_ref() {
                 let projected =
                     block_solver.symmetrize_equivalent_block_state(&mut wfn, basis, structure)?;
+                if projected {
+                    next_dense_fock_generation = None;
+                }
                 if debug_scf_experiments && projected {
                     eprintln!("DBG_SCF_EXPERIMENTS iter={} symmetrized=input", iter + 1);
                 }
@@ -3125,6 +3141,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 density,
                 nspin,
                 charge_shell_charges,
+                next_dense_fock_generation.take(),
                 &mut coeff[..nspin],
             )?;
             if let (Some(stats), Some(started)) = (timing.as_mut(), dense_add_started) {
@@ -3379,6 +3396,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                             effective_multipole,
                             external_electric_field,
                             dense_fock_reborrow(&mut dense_fock),
+                            None,
                             None,
                         )?
                     } else {
@@ -4075,6 +4093,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
 
         let effective_multipole = scratch.multipole.as_ref().or(multipole);
+        let energy_generation =
+            (!orbital_update_requested).then(|| DenseFockStateGeneration::new((iter + 1) as u64));
         let mut energy = timed_evaluate_wavefunction_scf_energy(
             iter + 1,
             &wfn,
@@ -4104,8 +4124,10 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             effective_multipole,
             external_electric_field,
             dense_fock_reborrow(&mut dense_fock),
+            energy_generation,
             timing.as_mut(),
         )?;
+        next_dense_fock_generation = energy_generation;
 
         let mut orbital_update_rejected = false;
         if orbital_update_applied {
@@ -4634,6 +4656,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 }
                 scf_info.finalize(energy, &wfn, Some(final_dipole));
             }
+            if let Some(contribution) = dense_fock.as_deref_mut() {
+                contribution.clear_transient_cache();
+            }
 
             drop(eigensolver);
             drop(mixer);
@@ -4707,6 +4732,9 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             stats.dipole_diagnostics_time += started.elapsed();
         }
         scf_info.finalize(energy_prev, &wfn, Some(final_dipole));
+    }
+    if let Some(contribution) = dense_fock.as_deref_mut() {
+        contribution.clear_transient_cache();
     }
 
     drop(eigensolver);

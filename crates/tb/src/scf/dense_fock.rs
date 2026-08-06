@@ -20,6 +20,20 @@ pub(crate) struct DenseFockInput<'a> {
     pub charge_shell_charges: Option<ArrayView1<'a, Real>>,
 }
 
+/// Exact logical identity for an energy-to-next-Fock handoff.
+///
+/// The SCF driver issues this only while it owns an unchanged wavefunction
+/// state. Dense contributions may retain expensive computed outputs under the
+/// identity without cloning the input matrices merely to compare them later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DenseFockStateGeneration(u64);
+
+impl DenseFockStateGeneration {
+    pub(crate) fn new(value: u64) -> Self {
+        Self(value)
+    }
+}
+
 /// Density-matrix-dependent dense AO Fock contribution.
 ///
 /// Implementations add directly to the per-spin AO Fock matrices before the
@@ -39,6 +53,32 @@ pub(crate) trait DenseFockContribution {
     fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<Real>]) -> Result<()>;
 
     fn energy(&mut self, input: DenseFockInput<'_>) -> Result<Real>;
+
+    /// Add a Fock contribution for a driver-certified wavefunction generation.
+    ///
+    /// The default ignores the generation. Implementations with an
+    /// energy-to-Fock output cache may use it as the exact handoff identity.
+    fn add_fock_for_generation(
+        &mut self,
+        input: DenseFockInput<'_>,
+        fock: &mut [Array2<Real>],
+        _generation: Option<DenseFockStateGeneration>,
+    ) -> Result<()> {
+        self.add_fock(input, fock)
+    }
+
+    /// Evaluate energy and optionally retain computed outputs for the matching
+    /// next Fock build.
+    fn energy_for_generation(
+        &mut self,
+        input: DenseFockInput<'_>,
+        _generation: Option<DenseFockStateGeneration>,
+    ) -> Result<Real> {
+        self.energy(input)
+    }
+
+    /// Release energy-to-Fock outputs that cannot be consumed after SCF exits.
+    fn clear_transient_cache(&mut self) {}
 
     /// Return the shell-potential source committed by the most recent Fock build.
     ///

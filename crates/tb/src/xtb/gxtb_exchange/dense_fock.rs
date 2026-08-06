@@ -434,45 +434,21 @@ pub struct GxtbMfxOfxDenseFock {
 
 #[derive(Debug, Clone)]
 struct GxtbReleasedNextFockCache {
-    overlap: Array2<Real>,
-    densities: Vec<Array2<Real>>,
-    shell_charges: Array1<Real>,
-    nspin: usize,
+    generation: DenseFockStateGeneration,
     ao_caches: Vec<Array2<Real>>,
     scalar_responses: Vec<Array1<Real>>,
 }
 
 impl GxtbReleasedNextFockCache {
-    fn matches(&self, input: DenseFockInput<'_>) -> bool {
-        let Some(shell_charges) = input.charge_shell_charges else {
-            return false;
-        };
-        self.nspin == input.nspin
+    fn matches(
+        &self,
+        generation: Option<DenseFockStateGeneration>,
+        input: DenseFockInput<'_>,
+    ) -> bool {
+        generation == Some(self.generation)
             && self.ao_caches.len() == input.nspin
             && self.scalar_responses.len() == input.nspin
-            && self.densities.len() == input.nspin
-            && arrays_equal_exact(&self.overlap, input.overlap)
-            && self.shell_charges.len() == shell_charges.len()
-            && self
-                .shell_charges
-                .iter()
-                .zip(shell_charges.iter())
-                .all(|(cached, current)| cached == current)
-            && self
-                .densities
-                .iter()
-                .zip(input.density.iter())
-                .take(input.nspin)
-                .all(|(cached, current)| arrays_equal_exact(cached, current))
     }
-}
-
-fn arrays_equal_exact(left: &Array2<Real>, right: &Array2<Real>) -> bool {
-    left.dim() == right.dim()
-        && left
-            .iter()
-            .zip(right.iter())
-            .all(|(left, right)| left == right)
 }
 
 impl GxtbMfxOfxDenseFock {
@@ -532,6 +508,11 @@ impl GxtbMfxOfxDenseFock {
         self.released_next_fock_cache
             .as_ref()
             .map(|cache| cache.ao_caches.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn released_next_fock_identity_matrix_count_for_test(&self) -> Option<usize> {
+        self.released_next_fock_cache.as_ref().map(|_| 0)
     }
 
     /// Build combined dense exchange from explicit MFX and OFX scalar inputs.
@@ -4020,6 +4001,15 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
     }
 
     fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<Real>]) -> Result<()> {
+        self.add_fock_for_generation(input, fock, None)
+    }
+
+    fn add_fock_for_generation(
+        &mut self,
+        input: DenseFockInput<'_>,
+        fock: &mut [Array2<Real>],
+        generation: Option<DenseFockStateGeneration>,
+    ) -> Result<()> {
         // Released default topology: the paper MFX/OFX diagnostic owners are
         // inactive and the final KFOCK cache is the sole dense owner.  Apply
         // that cache and its shell-potential handoff directly to the caller's
@@ -4033,10 +4023,15 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
                     "g-xTB released KFOCK source needs charge-channel shell charges".to_string(),
                 )
             })?;
-            let cached = self
+            let cached = if self
                 .released_next_fock_cache
-                .take()
-                .filter(|cache| cache.matches(input));
+                .as_ref()
+                .is_some_and(|cache| cache.matches(generation, input))
+            {
+                self.released_next_fock_cache.take()
+            } else {
+                None
+            };
             let kfock = self.kfock.as_mut().ok_or_else(|| {
                 Error::InvalidInput(
                     "g-xTB released KFOCK source is missing its runtime state".to_string(),
@@ -4158,9 +4153,17 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
     }
 
     fn energy(&mut self, input: DenseFockInput<'_>) -> Result<Real> {
+        self.energy_for_generation(input, None)
+    }
+
+    fn energy_for_generation(
+        &mut self,
+        input: DenseFockInput<'_>,
+        generation: Option<DenseFockStateGeneration>,
+    ) -> Result<Real> {
         self.released_next_fock_cache = None;
         if self.uses_released_default_topology() {
-            let shell_charges = input.charge_shell_charges.ok_or_else(|| {
+            input.charge_shell_charges.ok_or_else(|| {
                 Error::InvalidInput(
                     "g-xTB released KFOCK energy needs charge-channel shell charges".to_string(),
                 )
@@ -4193,14 +4196,13 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
                 ao_caches.push(cache);
                 scalar_responses.push(scalar_response);
             }
-            self.released_next_fock_cache = Some(GxtbReleasedNextFockCache {
-                overlap: input.overlap.clone(),
-                densities: input.density.iter().take(input.nspin).cloned().collect(),
-                shell_charges: shell_charges.to_owned(),
-                nspin: input.nspin,
-                ao_caches,
-                scalar_responses,
-            });
+            if let Some(generation) = generation {
+                self.released_next_fock_cache = Some(GxtbReleasedNextFockCache {
+                    generation,
+                    ao_caches,
+                    scalar_responses,
+                });
+            }
             return Ok(energy);
         }
 
@@ -4237,6 +4239,10 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
             );
         }
         Ok(total)
+    }
+
+    fn clear_transient_cache(&mut self) {
+        self.released_next_fock_cache = None;
     }
 
     fn add_gradient_sigma(
