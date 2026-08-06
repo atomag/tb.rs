@@ -3991,6 +3991,13 @@ fn gxtb_mfx_energy_for_input(
 }
 
 impl DenseFockContribution for GxtbMfxOfxDenseFock {
+    fn set_periodic_translation_blocks_active(&mut self, active: bool) {
+        if let Some(kfock) = self.kfock.as_mut() {
+            kfock.set_periodic_translation_blocks_active(active);
+        }
+        self.released_next_fock_cache = None;
+    }
+
     fn preserves_exact_scf_blocks(&self) -> bool {
         // Released default topology. KFOCK is composed solely from P/S
         // products, shell-local Hadamard fields, and a final overlap lowering;

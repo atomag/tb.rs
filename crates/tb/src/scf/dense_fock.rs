@@ -40,6 +40,13 @@ impl DenseFockStateGeneration {
 /// generalized eigensolve and provide the matching energy term for the same
 /// wavefunction state.
 pub(crate) trait DenseFockContribution {
+    /// Select the compact periodic exchange algebra only when the SCF driver
+    /// has actually constructed the Reynolds translation-sector solver.
+    ///
+    /// The default is a no-op for dense contributions without that alternate
+    /// algebraic owner.
+    fn set_periodic_translation_blocks_active(&mut self, _active: bool) {}
+
     /// Whether this contribution preserves the exact disconnected AO blocks
     /// defined by the overlap, sparse multipole integrals, and H0 graph.
     ///

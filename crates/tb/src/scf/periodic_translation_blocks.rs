@@ -1,4 +1,4 @@
-//! Diagnostic translation-sector eigensolver for explicit periodic supercells.
+//! Translation-sector eigensolver for explicit periodic supercells.
 //!
 //! The molecular spatial-projector result does not transfer directly to a
 //! primitive periodic cell: heterogeneous atoms have no natural integer local
@@ -14,13 +14,28 @@
 //! transform block-diagonalizes the generalized pencil without complex
 //! arithmetic.
 //!
-//! This module is diagnostic and evidence-gated:
+//! Mathematical source: de Klerk and Sotirov, "Exploiting group symmetry in
+//! semidefinite programming relaxations of the quadratic assignment problem",
+//! rendered pp. 7 and 9 in
+//! `ref/de-klerk-sotirov-2009-exploiting-group-symmetry.pdf`. Page 7 defines
+//! `R_G(X) = |G|^-1 sum_P P X P^T` as the orthogonal projection onto the
+//! commutant; page 9 gives the Boolean-group character matrix
+//! `Q_ij = 2^(-n/2) (-1)^(i^T j)` and simultaneous block diagonalization.
+//! Stable source URL: <https://optimization-online.org/wp-content/uploads/2007/06/1684.pdf>.
+//! Averaging `P^T A P` below is the same group average because inversion
+//! permutes the finite group.
 //!
-//! * it is opt-in;
+//! This module is evidence-gated:
+//!
+//! * approximate Reynolds projection is selected automatically unless the
+//!   caller explicitly opts out;
 //! * it requires periodic zero-temperature g-xTB and the full SYGVD backend;
-//! * it rejects cells without a nontrivial internal pure-translation group;
+//! * automatic dispatch leaves cells without a nontrivial supported internal
+//!   pure-translation group on the canonical path;
 //! * it rejects non-free AO actions and groups outside `(Z_2)^d`;
 //! * it never silently falls back;
+//! * one ordinary full canonical solve constructs the initial density before
+//!   the constrained trajectory;
 //! * after the symmetry-constrained trajectory satisfies the ordinary g-xTB
 //!   convergence latch, the driver switches permanently to independent full
 //!   canonical solves and requires the ordinary latch again.
@@ -43,28 +58,76 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Force the translation-sector path and emit its detailed diagnostic trace.
 pub(crate) const ENV_NAME: &str = "TB_DIAG_GXTB_PBC_TRANSLATION_BLOCKS";
+/// Enable the translation-sector path without the detailed diagnostic trace.
+pub(crate) const ENABLE_ENV_NAME: &str = "TB_ENABLE_GXTB_PBC_TRANSLATION_BLOCKS";
+/// Explicitly retain the canonical PBC path for controlled comparisons.
+pub(crate) const DISABLE_ENV_NAME: &str = "TB_DISABLE_GXTB_PBC_TRANSLATION_BLOCKS";
 
-pub(crate) fn requested() -> bool {
-    std::env::var(ENV_NAME)
-        .map(|value| {
-            let value = value.trim().to_ascii_lowercase();
-            !(value.is_empty()
-                || value == "0"
-                || value == "false"
-                || value == "off"
-                || value == "no")
-        })
+fn env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .map(|value| flag_value(&value))
         .unwrap_or(false)
+}
+
+fn flag_value(value: &str) -> bool {
+    let value = value.trim().to_ascii_lowercase();
+    !(value.is_empty() || value == "0" || value == "false" || value == "off" || value == "no")
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) enum ActivationPolicy {
+    Automatic,
+    Enabled,
+    ForcedDiagnostic,
+    Disabled,
+}
+
+impl ActivationPolicy {
+    fn from_flags(enable: bool, force: bool, disable: bool) -> Result<Self> {
+        match (enable, force, disable) {
+            (false, false, false) => Ok(Self::Automatic),
+            (true, false, false) => Ok(Self::Enabled),
+            (false, true, false) => Ok(Self::ForcedDiagnostic),
+            (false, false, true) => Ok(Self::Disabled),
+            _ => Err(Error::InvalidInput(format!(
+                "{ENABLE_ENV_NAME}, {ENV_NAME}, and {DISABLE_ENV_NAME} are mutually exclusive"
+            ))),
+        }
+    }
+}
+
+pub(crate) fn activation_policy() -> Result<ActivationPolicy> {
+    ActivationPolicy::from_flags(
+        env_flag(ENABLE_ENV_NAME),
+        env_flag(ENV_NAME),
+        env_flag(DISABLE_ENV_NAME),
+    )
 }
 
 /// The current eigensolver branch.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(crate) enum TranslationBlockCycle {
+    /// Build the initial density through the ordinary full canonical path.
+    ///
+    /// This phase preserves the checked-in `tblite` initialization boundary:
+    /// `ref/tblite/src/tblite/scf/iterator.f90::next_density` delegates to
+    /// `solver%get_density`, while
+    /// `ref/tblite/src/tblite/scf/diag.f90::get_density` performs the full
+    /// generalized eigensolve and density construction.
+    CanonicalSeed,
     /// Solve the Reynolds-projected generalized pencil in translation sectors.
     Constrained,
     /// Solve the original unsymmetrized full pencil through the ordinary path.
     CanonicalValidation,
+}
+
+impl TranslationBlockCycle {
+    fn complete_canonical_seed(&mut self) {
+        debug_assert_eq!(*self, Self::CanonicalSeed);
+        *self = Self::Constrained;
+    }
 }
 
 struct SectorWorkspace {
@@ -787,6 +850,7 @@ impl ElementaryTwoGroup {
 
 pub(crate) struct PeriodicTranslationBlockSolver {
     order: usize,
+    diagnostics: bool,
     group: ElementaryTwoGroup,
     sectors: Vec<SectorWorkspace>,
     block_buffers: Vec<Array2<f64>>,
@@ -800,6 +864,7 @@ pub(crate) struct PeriodicTranslationBlockSolver {
     roundoff_tolerance: f64,
     eta_s: f64,
     max_eta_f: f64,
+    canonical_seed_cycles: usize,
     projected_cycles: usize,
     roundoff_exact_cycles: usize,
     canonical_validation_cycles: usize,
@@ -807,6 +872,9 @@ pub(crate) struct PeriodicTranslationBlockSolver {
 }
 
 impl PeriodicTranslationBlockSolver {
+    /// Force construction and retain the historical diagnostic failure
+    /// semantics. This is the explicit source-level probe boundary used by the
+    /// validation harness.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         structure: &Structure,
@@ -816,6 +884,53 @@ impl PeriodicTranslationBlockSolver {
         temperature: f64,
         nspin: usize,
     ) -> Result<Self> {
+        Self::validate_runtime(structure, basis, overlap, is_gxtb, temperature, nspin)?;
+        let translations = discover_internal_translations(structure, basis)?;
+        Self::from_discovered_translations(basis, overlap, nspin, translations, true)
+    }
+
+    /// Construct the automatic/quiet solver when the runtime and geometry provide a
+    /// supported nontrivial real translation group. `None` is a dispatch
+    /// result, not a mid-trajectory fallback: once this returns `Some`, every
+    /// constrained solve and the independent final canonical audit are
+    /// mandatory.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_if_applicable(
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: &Array2<f64>,
+        is_gxtb: bool,
+        temperature: f64,
+        nspin: usize,
+    ) -> Result<Option<Self>> {
+        if !is_gxtb
+            || structure.periodic == PeriodicBoundary::None
+            || temperature != 0.0
+            || (nspin != 1 && nspin != 2)
+        {
+            return Ok(None);
+        }
+        if overlap.dim() != (basis.nao(), basis.nao()) {
+            return Err(Error::InvalidInput(format!(
+                "{ENV_NAME} overlap/basis dimensions are inconsistent"
+            )));
+        }
+        let translations = discover_internal_translations(structure, basis)?;
+        if !has_nontrivial_involution(basis.nao(), &translations) {
+            return Ok(None);
+        }
+        Self::from_discovered_translations(basis, overlap, nspin, translations, false).map(Some)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn validate_runtime(
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: &Array2<f64>,
+        is_gxtb: bool,
+        temperature: f64,
+        nspin: usize,
+    ) -> Result<()> {
         if !is_gxtb {
             return Err(Error::InvalidInput(format!("{ENV_NAME} requires g-xTB")));
         }
@@ -841,7 +956,17 @@ impl PeriodicTranslationBlockSolver {
                 "{ENV_NAME} overlap/basis dimensions are inconsistent"
             )));
         }
-        let translations = discover_internal_translations(structure, basis)?;
+        Ok(())
+    }
+
+    fn from_discovered_translations(
+        basis: &BasisSet,
+        overlap: &Array2<f64>,
+        nspin: usize,
+        translations: Vec<TranslationSymmetry>,
+        diagnostics: bool,
+    ) -> Result<Self> {
+        let order = basis.nao();
         let maximal_group = ElementaryTwoGroup::from_translations(order, &translations)?;
         let roundoff_tolerance = 64.0 * order as f64 * f64::EPSILON;
         let maximal_eta_s = maximal_group.commutator_ratios(overlap);
@@ -888,14 +1013,16 @@ impl PeriodicTranslationBlockSolver {
 
         let group = if !roundoff_generators.is_empty() {
             let selected = maximal_group.generated_subgroup(&roundoff_generators)?;
-            eprintln!(
-                "DBG_GXTB_PBC_TRANSLATION_SUBGROUP_POLICY                  policy=maximal_roundoff_overlap_subgroup                  available_two_torsion_order={} selected_order={} selected_generators={:?}                  maximal_eta_s={:.16e} all_eta_s={}",
-                maximal_group.order(),
-                selected.order(),
-                roundoff_generators,
-                maximal_eta_s_max,
-                maximal_eta_text,
-            );
+            if diagnostics {
+                eprintln!(
+                    "DBG_GXTB_PBC_TRANSLATION_SUBGROUP_POLICY                  policy=maximal_roundoff_overlap_subgroup                  available_two_torsion_order={} selected_order={} selected_generators={:?}                  maximal_eta_s={:.16e} all_eta_s={}",
+                    maximal_group.order(),
+                    selected.order(),
+                    roundoff_generators,
+                    maximal_eta_s_max,
+                    maximal_eta_text,
+                );
+            }
             selected
         } else {
             let best_mask = (1..maximal_group.order())
@@ -905,14 +1032,16 @@ impl PeriodicTranslationBlockSolver {
                         "{ENV_NAME} has no non-identity two-torsion translation"
                     ))
                 })?;
-            eprintln!(
-                "DBG_GXTB_PBC_TRANSLATION_SUBGROUP_POLICY                  policy=minimum_overlap_commutator_approximate_involution                  available_two_torsion_order={} selected_mask={} selected_eta_s={:.16e}                  maximal_eta_s={:.16e} all_eta_s={}",
-                maximal_group.order(),
-                best_mask,
-                maximal_eta_s[best_mask],
-                maximal_eta_s_max,
-                maximal_eta_text,
-            );
+            if diagnostics {
+                eprintln!(
+                    "DBG_GXTB_PBC_TRANSLATION_SUBGROUP_POLICY                  policy=minimum_overlap_commutator_approximate_involution                  available_two_torsion_order={} selected_mask={} selected_eta_s={:.16e}                  maximal_eta_s={:.16e} all_eta_s={}",
+                    maximal_group.order(),
+                    best_mask,
+                    maximal_eta_s[best_mask],
+                    maximal_eta_s_max,
+                    maximal_eta_text,
+                );
+            }
             maximal_group.single_involution_subgroup(best_mask)?
         };
         let eta_s = group.maximum_commutator_ratio(overlap);
@@ -949,33 +1078,36 @@ impl PeriodicTranslationBlockSolver {
             .collect::<Vec<_>>()
             .join(",");
         let cubic_ratio = group.order() as f64 * (m as f64).powi(3) / (order as f64).powi(3);
-        eprintln!(
-            "DBG_GXTB_PBC_TRANSLATION_INIT nao={} nspin={} discovered_translation_order={} \
-             available_two_torsion_order={} selected_translation_order={} block_size={} \
-             sectors={} translations={} eta_s={:.16e} \
-             overlap_classification={} roundoff_gate={:.16e} leading_cubic_ratio={:.16e} \
-             mode=reynolds_translation_blocks_with_final_canonical_audit",
-            order,
-            nspin,
-            group.discovered_order,
-            group.available_two_torsion_order,
-            group.order(),
-            m,
-            group.order(),
-            translations_text,
-            eta_s,
-            if eta_s <= roundoff_tolerance {
-                "roundoff_exact"
-            } else {
-                "reynolds_projected"
-            },
-            roundoff_tolerance,
-            cubic_ratio,
-        );
+        if diagnostics {
+            eprintln!(
+                "DBG_GXTB_PBC_TRANSLATION_INIT nao={} nspin={} discovered_translation_order={} \
+                 available_two_torsion_order={} selected_translation_order={} block_size={} \
+                 sectors={} translations={} eta_s={:.16e} \
+                 overlap_classification={} roundoff_gate={:.16e} leading_cubic_ratio={:.16e} \
+                 mode=canonical_seed_then_reynolds_translation_blocks_with_final_canonical_audit",
+                order,
+                nspin,
+                group.discovered_order,
+                group.available_two_torsion_order,
+                group.order(),
+                m,
+                group.order(),
+                translations_text,
+                eta_s,
+                if eta_s <= roundoff_tolerance {
+                    "roundoff_exact"
+                } else {
+                    "reynolds_projected"
+                },
+                roundoff_tolerance,
+                cubic_ratio,
+            );
+        }
 
         let selected_group_order = group.order();
         Ok(Self {
             order,
+            diagnostics,
             group,
             sectors,
             block_buffers,
@@ -987,10 +1119,11 @@ impl PeriodicTranslationBlockSolver {
                 .map(|_| Array2::zeros((m, m)))
                 .collect(),
             density_correlation: vec![0.0; selected_group_order],
-            cycle: TranslationBlockCycle::Constrained,
+            cycle: TranslationBlockCycle::CanonicalSeed,
             roundoff_tolerance,
             eta_s,
             max_eta_f: 0.0,
+            canonical_seed_cycles: 0,
             projected_cycles: 0,
             roundoff_exact_cycles: 0,
             canonical_validation_cycles: 0,
@@ -1002,23 +1135,39 @@ impl PeriodicTranslationBlockSolver {
         self.cycle
     }
 
+    pub(crate) fn finish_canonical_seed_cycle(&mut self) {
+        self.canonical_seed_cycles += 1;
+        self.cycle.complete_canonical_seed();
+        if self.diagnostics {
+            eprintln!(
+                "DBG_GXTB_PBC_TRANSLATION_SWITCH mode=constrained \
+                 canonical_seed_cycles={}",
+                self.canonical_seed_cycles
+            );
+        }
+    }
+
     pub(crate) fn begin_canonical_validation(&mut self) {
         self.cycle = TranslationBlockCycle::CanonicalValidation;
-        eprintln!(
-            "DBG_GXTB_PBC_TRANSLATION_SWITCH mode=canonical_validation \
-             constrained_cycles={} max_eta_f={:.16e}",
-            self.projected_cycles, self.max_eta_f
-        );
+        if self.diagnostics {
+            eprintln!(
+                "DBG_GXTB_PBC_TRANSLATION_SWITCH mode=canonical_validation \
+                 constrained_cycles={} max_eta_f={:.16e}",
+                self.projected_cycles, self.max_eta_f
+            );
+        }
     }
 
     pub(crate) fn begin_iteration_limit_audit(&mut self) {
         if self.cycle == TranslationBlockCycle::Constrained {
             self.cycle = TranslationBlockCycle::CanonicalValidation;
-            eprintln!(
-                "DBG_GXTB_PBC_TRANSLATION_SWITCH mode=canonical_validation reason=iteration_limit \
-                 constrained_cycles={} max_eta_f={:.16e}",
-                self.projected_cycles, self.max_eta_f
-            );
+            if self.diagnostics {
+                eprintln!(
+                    "DBG_GXTB_PBC_TRANSLATION_SWITCH mode=canonical_validation reason=iteration_limit \
+                     constrained_cycles={} max_eta_f={:.16e}",
+                    self.projected_cycles, self.max_eta_f
+                );
+            }
         }
     }
 
@@ -1039,7 +1188,7 @@ impl PeriodicTranslationBlockSolver {
     ) -> Result<()> {
         if self.cycle != TranslationBlockCycle::Constrained {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} sector solve requested during canonical validation"
+                "{ENV_NAME} sector solve requested outside the constrained phase"
             )));
         }
         if fock.dim() != (self.order, self.order)
@@ -1149,32 +1298,37 @@ impl PeriodicTranslationBlockSolver {
             self.projected_cycles += 1;
         }
 
-        eprintln!(
-            "DBG_GXTB_PBC_TRANSLATION_CYCLE iter={} spin={} eta_f={:.16e} \
-             classification={} transform_ms={:.6} solve_ms={:.6} reconstruct_ms={:.6} \
-             density_ms={:.6}",
-            iteration,
-            spin,
-            eta_f,
-            if eta_f <= self.roundoff_tolerance {
-                "roundoff_exact"
-            } else {
-                "reynolds_projected"
-            },
-            1.0e3 * transform_elapsed.as_secs_f64(),
-            1.0e3 * solve_elapsed.as_secs_f64(),
-            1.0e3 * reconstruct_elapsed.as_secs_f64(),
-            1.0e3 * density_elapsed.as_secs_f64(),
-        );
+        if self.diagnostics {
+            eprintln!(
+                "DBG_GXTB_PBC_TRANSLATION_CYCLE iter={} spin={} eta_f={:.16e} \
+                 classification={} transform_ms={:.6} solve_ms={:.6} reconstruct_ms={:.6} \
+                 density_ms={:.6}",
+                iteration,
+                spin,
+                eta_f,
+                if eta_f <= self.roundoff_tolerance {
+                    "roundoff_exact"
+                } else {
+                    "reynolds_projected"
+                },
+                1.0e3 * transform_elapsed.as_secs_f64(),
+                1.0e3 * solve_elapsed.as_secs_f64(),
+                1.0e3 * reconstruct_elapsed.as_secs_f64(),
+                1.0e3 * density_elapsed.as_secs_f64(),
+            );
+        }
         Ok(())
     }
 
     pub(crate) fn emit_summary(&self, converged: bool) {
+        if !self.diagnostics {
+            return;
+        }
         eprintln!(
             "DBG_GXTB_PBC_TRANSLATION_SUMMARY converged={} nao={} discovered_translation_order={} \
              available_two_torsion_order={} selected_translation_order={} block_size={} \
              eta_s={:.16e} roundoff_gate={:.16e} \
-             max_eta_f={:.16e} constrained_cycles={} \
+             max_eta_f={:.16e} canonical_seed_cycles={} constrained_cycles={} \
              roundoff_exact_spin_solves={} canonical_validation_cycles={} solve_calls={} \
              transform_ms={:.6} sector_solve_ms={:.6} reconstruct_ms={:.6} \
              density_ms={:.6} no_silent_fallback=true",
@@ -1187,6 +1341,7 @@ impl PeriodicTranslationBlockSolver {
             self.eta_s,
             self.roundoff_tolerance,
             self.max_eta_f,
+            self.canonical_seed_cycles,
             self.projected_cycles,
             self.roundoff_exact_cycles,
             self.canonical_validation_cycles,
@@ -1212,6 +1367,16 @@ fn validate_permutation(permutation: &[usize], order: usize) -> Result<()> {
 
 fn compose_permutations(first: &[usize], second: &[usize]) -> Vec<usize> {
     second.iter().map(|&index| first[index]).collect()
+}
+
+fn has_nontrivial_involution(order: usize, translations: &[TranslationSymmetry]) -> bool {
+    let identity = (0..order).collect::<Vec<_>>();
+    translations.iter().any(|translation| {
+        translation.ao_permutation.len() == order
+            && translation.ao_permutation != identity
+            && compose_permutations(&translation.ao_permutation, &translation.ao_permutation)
+                == identity
+    })
 }
 
 fn character_sign(character: usize, element: usize) -> f64 {
@@ -1270,6 +1435,36 @@ mod tests {
     }
 
     #[test]
+    fn approximate_reynolds_is_automatic_with_explicit_opt_out() {
+        assert_eq!(
+            ActivationPolicy::from_flags(false, false, false).unwrap(),
+            ActivationPolicy::Automatic
+        );
+        assert_eq!(
+            ActivationPolicy::from_flags(true, false, false).unwrap(),
+            ActivationPolicy::Enabled
+        );
+        assert_eq!(
+            ActivationPolicy::from_flags(false, true, false).unwrap(),
+            ActivationPolicy::ForcedDiagnostic
+        );
+        assert_eq!(
+            ActivationPolicy::from_flags(false, false, true).unwrap(),
+            ActivationPolicy::Disabled
+        );
+        assert!(ActivationPolicy::from_flags(true, true, false).is_err());
+        assert!(ActivationPolicy::from_flags(true, false, true).is_err());
+        assert!(ActivationPolicy::from_flags(false, true, true).is_err());
+    }
+
+    #[test]
+    fn translation_schedule_starts_with_one_canonical_seed() {
+        let mut cycle = TranslationBlockCycle::CanonicalSeed;
+        cycle.complete_canonical_seed();
+        assert_eq!(cycle, TranslationBlockCycle::Constrained);
+    }
+
+    #[test]
     fn walsh_hadamard_matches_characters() {
         let mut values = vec![1.0, 2.0, 3.0, 4.0];
         walsh_hadamard_in_place(&mut values);
@@ -1309,8 +1504,9 @@ mod tests {
     #[test]
     fn reynolds_sector_spectrum_matches_full_generalized_solve() {
         let group = z2_group();
-        // Deliberately break translation symmetry.  The sector transform must
-        // solve the Reynolds projection, not the unprojected matrix.
+        // Non-vacuous pin for the cited pp. 7 and 9 equations: deliberately
+        // break symmetry, form the Reynolds projection independently, and
+        // compare its full generalized spectrum with the character sectors.
         let fock = array![
             [-0.50, 0.04, -0.08, 0.01],
             [0.04, 0.20, 0.02, -0.03],

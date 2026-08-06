@@ -15,6 +15,7 @@ const outputRoot = path.join(
   ".oracle/experiments/pbc-approx-2026-08-06",
 );
 const diagnosticEnv = "TB_DIAG_GXTB_PBC_TRANSLATION_BLOCKS";
+const disableEnv = "TB_DISABLE_GXTB_PBC_TRANSLATION_BLOCKS";
 const acceptanceThreshold = 1e-3;
 
 const cases = [
@@ -322,9 +323,11 @@ function runProperties(testCase, mode, threads, executable) {
     TB_THREADS: String(threads),
   };
   if (mode === "candidate") {
+    delete env[disableEnv];
     env[diagnosticEnv] = "1";
   } else {
     delete env[diagnosticEnv];
+    env[disableEnv] = "1";
   }
   const started = performance.now();
   const result = spawnSync(
