@@ -493,6 +493,17 @@ impl MullikenProjectionCache {
 }
 
 impl HamiltonianIntegrals {
+    pub(crate) fn empty() -> Self {
+        Self {
+            overlap: Array2::zeros((0, 0)),
+            overlap_shells: ShellColumnIndex::from_columns(Vec::new()),
+            multipole_blocks: Vec::new(),
+            multipole_values: Vec::new(),
+            multipole_shells: ShellColumnIndex::from_columns(Vec::new()),
+            multipole_fock_shells: ShellColumnIndex::from_columns(Vec::new()),
+        }
+    }
+
     pub fn from_dense(
         basis: &BasisSet,
         overlap: Array2<Real>,

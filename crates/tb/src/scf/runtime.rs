@@ -645,15 +645,18 @@ fn validate_gxtb_pre_scf_components_for_geometry(
             basis.nao()
         )));
     }
-    if components.one_electron.h_eht.dim() != prepared_dim
-        || components.one_electron.h_h1_anisotropy.dim() != prepared_dim
-        || components.one_electron.h_acp.dim() != prepared_dim
-    {
+    let component_dims = [
+        components.one_electron.h_eht.dim(),
+        components.one_electron.h_h1_anisotropy.dim(),
+        components.one_electron.h_acp.dim(),
+    ];
+    let compact_runtime_components = component_dims.iter().all(|dim| *dim == (0, 0));
+    if !compact_runtime_components && component_dims.iter().any(|dim| *dim != prepared_dim) {
         return Err(Error::InvalidInput(format!(
             "g-xTB prepared one-electron component dimensions H_EHT={:?}, H_H1_aniso={:?}, H_ACP={:?} do not match Hamiltonian dimensions {:?}",
-            components.one_electron.h_eht.dim(),
-            components.one_electron.h_h1_anisotropy.dim(),
-            components.one_electron.h_acp.dim(),
+            component_dims[0],
+            component_dims[1],
+            component_dims[2],
             prepared_dim
         )));
     }
