@@ -882,6 +882,7 @@ fn xtb_gxtb_fixed_density_ledger_impl(
     // and external-field archaeology) unless the recovery switch below is set.
     // Keeping the old full-live source mix available is useful for binary
     // archaeology, but it is not the SI Eq. 15 electronic comparison surface.
+    let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
     let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
     {
         let (
@@ -899,7 +900,7 @@ fn xtb_gxtb_fixed_density_ledger_impl(
             mut gxtb_model_cache,
             mut dense_fock,
             gxtb_dispersion,
-            mut gxtb_dispersion_cache,
+            _gxtb_dispersion_cache,
         ) = runtime.scf.borrow_parts();
 
         let geometry = geometry_cache.ok_or_else(|| {
@@ -955,7 +956,7 @@ fn xtb_gxtb_fixed_density_ledger_impl(
                 None
             },
             if include_classical_dynamic_hooks {
-                gxtb_dispersion_cache.as_deref_mut()
+                Some(&mut dispersion_cache)
             } else {
                 None
             },
@@ -1017,6 +1018,7 @@ fn xtb_gxtb_fixed_density_ledger_impl(
         }
 
         let overlap = geometry.integrals.overlap.clone();
+        runtime.dispersion_cache = dispersion_cache;
         runtime.interaction_cache = interaction_cache;
         return Ok(GxtbFixedDensityElectronicLedger {
             runtime_owners,
@@ -2035,11 +2037,11 @@ fn run_scf(
         coulomb_model.enable_periodic(mol, 1.0e-6)?;
     }
 
-    // g-xTB runtime preparation installs the binary-wired D4 object and
-    // initializes its cache. Passing the calculator's legacy dispersion slot
-    // would bypass that prepared cache.
+    // g-xTB runtime preparation installs the binary-wired D4 object. Reuse the
+    // single runtime-owned cache already populated by the classical pre-SCF
+    // evaluation instead of retaining the same O(N²) D4 state twice.
     let (scf_dispersion, scf_dispersion_cache) = if xtb_calc.h0.is_gxtb() {
-        (None, None)
+        (None, Some(&mut dispersion_cache))
     } else {
         (
             Some(xtb_calc.dispersion.as_ref()),
@@ -2600,6 +2602,11 @@ fn prepare_singlepoint_runtime(
     runtime
         .scf
         .prepare(mol, &calc.basis, &calc.h0, &calc.coulomb)?;
+    if calc.h0.is_gxtb() {
+        runtime
+            .scf
+            .update_gxtb_dispersion_cache(mol, &mut runtime.dispersion_cache)?;
+    }
     if let Some(started) = stage_started {
         eprintln!(
             "DBG_RUNTIME_TIMING name=scf_prepare total_ms={:.3}",
@@ -11039,7 +11046,10 @@ mod runtime_guard_tests {
             gxtb_dispersion.is_some(),
             "recovered binary D4 dispersion should be installed in the default g-xTB SCF hook"
         );
-        assert!(gxtb_dispersion_cache.is_some());
+        assert!(
+            gxtb_dispersion_cache.is_none(),
+            "production g-xTB SCF state must reuse SinglepointRuntime's D4 cache instead of retaining a duplicate"
+        );
     }
 
     #[test]
