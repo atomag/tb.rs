@@ -3589,7 +3589,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                                     .to_string(),
                             )
                         })?;
-                        projector.advance_density(fock, density)
+                        projector.advance_density(fock, density, overlap)
                     };
                     // Restore the last canonical coefficient matrix even when a
                     // local solve reports an error; the diagnostic never leaves
