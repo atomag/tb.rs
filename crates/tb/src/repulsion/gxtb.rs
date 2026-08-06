@@ -67,6 +67,25 @@ pub struct GxtbRepulsionCache {
     pub matrix: Array2<Real>,
     pub scaled_zeff: Array1<Real>,
     pub matvec: Array1<Real>,
+    /// Exact inputs that produced the current [`Self::matrix`].
+    ///
+    /// `matrix` depends only on geometry, translations, and the CN-scaled
+    /// atomic alphas; the SCF varies only the charges, which enter through
+    /// `scaled_zeff`/`matvec`. Retaining the producing inputs lets the energy
+    /// and potential owners share one build per geometry instead of each
+    /// rebuilding the same pair loop on every iteration.
+    matrix_inputs: Option<GxtbRepulsionMatrixInputs>,
+}
+
+/// Exact producing inputs of the cached g-xTB repulsion matrix.
+#[derive(Debug, Clone, PartialEq)]
+struct GxtbRepulsionMatrixInputs {
+    positions: Array2<Real>,
+    translations: Array2<Real>,
+    element_ids: Vec<usize>,
+    atomic_alpha: Array1<Real>,
+    pairs: Array2<GxtbRepulsionPairParameters>,
+    cutoff: Real,
 }
 
 /// Element-wise charge dependence for the g-xTB repulsion effective charge.
@@ -173,10 +192,23 @@ impl GxtbRepulsionCache {
             matrix: Array2::zeros((natoms, natoms)),
             scaled_zeff: Array1::zeros(natoms),
             matvec: Array1::zeros(natoms),
+            matrix_inputs: None,
         }
     }
 
     pub fn resize(&mut self, natoms: usize) {
+        self.resize_atom_vectors(natoms);
+
+        if self.matrix.dim() != (natoms, natoms) {
+            self.matrix = Array2::zeros((natoms, natoms));
+        } else {
+            self.matrix.fill(0.0);
+        }
+        self.matrix_inputs = None;
+    }
+
+    /// Resize the charge-dependent atom vectors without discarding the matrix.
+    fn resize_atom_vectors(&mut self, natoms: usize) {
         if self.atomic_alpha.len() != natoms {
             self.atomic_alpha = Array1::zeros(natoms);
             self.scaled_zeff = Array1::zeros(natoms);
@@ -186,12 +218,30 @@ impl GxtbRepulsionCache {
             self.scaled_zeff.fill(0.0);
             self.matvec.fill(0.0);
         }
+    }
 
-        if self.matrix.dim() != (natoms, natoms) {
-            self.matrix = Array2::zeros((natoms, natoms));
-        } else {
-            self.matrix.fill(0.0);
-        }
+    /// Whether [`Self::matrix`] was built from exactly these inputs.
+    ///
+    /// Every value is compared bitwise against the retained producing inputs,
+    /// so any difference at all — including a non-finite coordinate that never
+    /// compares equal — forces a rebuild.
+    fn matrix_matches(
+        &self,
+        positions: ArrayView2<Real>,
+        translations: ArrayView2<Real>,
+        element_ids: &[usize],
+        parameters: &GxtbRepulsionParameters,
+    ) -> bool {
+        let Some(inputs) = self.matrix_inputs.as_ref() else {
+            return false;
+        };
+        self.matrix.dim() == (positions.nrows(), positions.nrows())
+            && inputs.positions == positions
+            && inputs.translations == translations
+            && inputs.element_ids == element_ids
+            && inputs.atomic_alpha == self.atomic_alpha
+            && inputs.pairs == parameters.pairs
+            && inputs.cutoff == parameters.cutoff
     }
 }
 
@@ -621,7 +671,7 @@ pub fn update_repulsion_cache(
         "g-xTB needs one coordination number per atom"
     );
 
-    cache.resize(natoms);
+    cache.resize_atom_vectors(natoms);
 
     for iat in 0..natoms {
         let element = atomic_numbers[iat]
@@ -638,6 +688,20 @@ pub fn update_repulsion_cache(
         cache.atomic_alpha[iat] =
             coordination_dependent_alpha(alpha, cn_scale, coordination_numbers[iat]);
     }
+
+    // The pair loop below consumes only the geometry, the translations, the
+    // element/pair parameters, and the CN-scaled atomic alphas recomputed just
+    // above. None of those change while the SCF varies the charges, so the
+    // energy and potential owners share one build per geometry.
+    if cache.matrix_matches(positions, translations, element_ids, parameters) {
+        return;
+    }
+    if cache.matrix.dim() != (natoms, natoms) {
+        cache.matrix = Array2::zeros((natoms, natoms));
+    } else {
+        cache.matrix.fill(0.0);
+    }
+    cache.matrix_inputs = None;
 
     let cutoff2 = parameters.cutoff * parameters.cutoff;
     const EPSILON: Real = 1.0e-12;
@@ -680,6 +744,15 @@ pub fn update_repulsion_cache(
             }
         }
     }
+
+    cache.matrix_inputs = Some(GxtbRepulsionMatrixInputs {
+        positions: positions.to_owned(),
+        translations: translations.to_owned(),
+        element_ids: element_ids.to_vec(),
+        atomic_alpha: cache.atomic_alpha.clone(),
+        pairs: parameters.pairs.clone(),
+        cutoff: parameters.cutoff,
+    });
 }
 
 fn update_scaled_zeff_and_matvec(
@@ -1015,6 +1088,78 @@ mod tests {
                 secondary_weight: 2.0,
             },
         }
+    }
+
+    /// The retained matrix must be bitwise identical to a from-scratch build.
+    ///
+    /// The SCF calls `update_repulsion_cache` once for the energy and once for
+    /// the potential on every iteration with the same geometry, so the reuse
+    /// path is the normal path and may not perturb a single bit.
+    #[test]
+    fn repulsion_cache_reuse_is_bitwise_identical_and_rebuilds_on_change() {
+        let pair = test_pair_parameters();
+        let parameters = GxtbRepulsionParameters {
+            pairs: Array2::from_elem((1, 1), pair),
+            cutoff: 5.0,
+        };
+        let positions = array![[0.0, 0.0, 0.0], [1.7, 0.0, 0.0], [0.0, 2.1, 0.3]];
+        let translations = array![[0.0, 0.0, 0.0]];
+        let element_ids = [0usize, 0, 0];
+        let rep_alpha = [0.6];
+        let rep_cn = [0.2];
+        let atomic_numbers = [1usize, 1, 1];
+        let coordination_numbers = [0.25, 0.81, 1.4];
+
+        let update =
+            |cache: &mut GxtbRepulsionCache, cn: &[Real], pos: ndarray::ArrayView2<Real>| {
+                update_repulsion_cache(
+                    pos,
+                    &element_ids,
+                    &atomic_numbers,
+                    cn,
+                    &rep_alpha,
+                    &rep_cn,
+                    translations.view(),
+                    &parameters,
+                    cache,
+                );
+            };
+
+        let mut cache = GxtbRepulsionCache::new(3);
+        update(&mut cache, &coordination_numbers, positions.view());
+        let first = cache.matrix.clone();
+
+        // Second call with identical inputs must reuse, not rebuild.
+        update(&mut cache, &coordination_numbers, positions.view());
+        assert_eq!(
+            cache.matrix, first,
+            "reused g-xTB repulsion matrix must be bitwise identical"
+        );
+
+        // A changed coordination number must force a rebuild that matches a
+        // fresh cache exactly.
+        let shifted_cn = [0.25, 0.9, 1.4];
+        update(&mut cache, &shifted_cn, positions.view());
+        let mut fresh = GxtbRepulsionCache::new(3);
+        update(&mut fresh, &shifted_cn, positions.view());
+        assert_eq!(
+            cache.matrix, fresh.matrix,
+            "g-xTB repulsion matrix must rebuild when the coordination numbers change"
+        );
+        assert_ne!(
+            cache.matrix, first,
+            "a changed coordination number must change the repulsion matrix"
+        );
+
+        // A changed geometry must likewise force a rebuild.
+        let moved = array![[0.0, 0.0, 0.0], [1.9, 0.0, 0.0], [0.0, 2.1, 0.3]];
+        update(&mut cache, &shifted_cn, moved.view());
+        let mut moved_fresh = GxtbRepulsionCache::new(3);
+        update(&mut moved_fresh, &shifted_cn, moved.view());
+        assert_eq!(
+            cache.matrix, moved_fresh.matrix,
+            "g-xTB repulsion matrix must rebuild when the positions change"
+        );
     }
 
     #[test]

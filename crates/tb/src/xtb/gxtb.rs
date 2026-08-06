@@ -1580,6 +1580,8 @@ pub struct GxtbModel {
     repulsion: GxtbRepulsionModel,
 }
 
+/// Shape-checked wrapper around [`hadamard_trace`] for the fixed-density
+/// component boundary, where the operand shapes are caller-supplied.
 fn gxtb_matrix_dot(lhs: &Array2<Real>, rhs: &Array2<Real>) -> Result<Real> {
     if lhs.dim() != rhs.dim() {
         return Err(Error::InvalidInput(format!(
@@ -1588,7 +1590,7 @@ fn gxtb_matrix_dot(lhs: &Array2<Real>, rhs: &Array2<Real>) -> Result<Real> {
             rhs.dim()
         )));
     }
-    Ok(lhs.iter().zip(rhs.iter()).map(|(a, b)| a * b).sum())
+    Ok(hadamard_trace(lhs.view(), rhs.view()))
 }
 
 fn gxtb_total_density(density: &[Array2<Real>], nao: usize) -> Result<Array2<Real>> {
