@@ -13,7 +13,7 @@ use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
 use crate::error::{Error, Result};
 use crate::integral::multipole_grad::multipole_grad_cgto;
-use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
+use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput, DenseFockStateGeneration};
 use crate::xtb::gxtb_onecxints_data;
 use crate::xtb::gxtb_param_data;
 use crate::xtb::gxtb_xtb_param_data;

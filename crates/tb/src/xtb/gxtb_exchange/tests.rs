@@ -3,7 +3,9 @@ mod tests {
     use super::*;
     use crate::basis::r#type::Cgto;
     use crate::basis::BasisSet;
-    use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
+    use crate::scf::dense_fock::{
+        DenseFockContribution, DenseFockInput, DenseFockStateGeneration,
+    };
     use crate::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
@@ -1938,10 +1940,20 @@ mod tests {
         uncached.add_fock(input, &mut expected).unwrap();
 
         let mut cached = build();
-        let _energy = cached.energy(input).unwrap();
+        let generation = DenseFockStateGeneration::new(7);
+        let _energy = cached
+            .energy_for_generation(input, Some(generation))
+            .unwrap();
         assert_eq!(cached.released_next_fock_cache_len_for_test(), Some(1));
+        assert_eq!(
+            cached.released_next_fock_identity_matrix_count_for_test(),
+            Some(0),
+            "energy-to-Fock handoff must retain computed outputs, not full overlap/density identity copies"
+        );
         let mut actual = vec![Array2::zeros((basis.nao(), basis.nao()))];
-        cached.add_fock(input, &mut actual).unwrap();
+        cached
+            .add_fock_for_generation(input, &mut actual, Some(generation))
+            .unwrap();
         assert_eq!(cached.released_next_fock_cache_len_for_test(), None);
         assert_matrix_close(
             "released energy-to-Fock AO cache handoff",
@@ -1949,6 +1961,71 @@ mod tests {
             &expected[0],
             0.0,
         );
+    }
+
+    #[test]
+    fn released_exchange_generation_rejects_stale_cache_and_clears_unused_outputs() {
+        let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
+        let build = || {
+            let kfock = GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges(
+                &structure,
+                &basis,
+                qsh.view(),
+            )
+            .unwrap();
+            GxtbMfxOfxDenseFock::with_recovered_kfock_runtime(
+                GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
+                GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
+                kfock,
+                GxtbExchangeTermWeights::binary_parity_defaults(),
+            )
+            .unwrap()
+        };
+        let original = DenseFockInput {
+            structure: &structure,
+            basis: &basis,
+            overlap: &overlap,
+            density: &densities,
+            nspin: 1,
+            charge_shell_charges: Some(qsh.view()),
+        };
+        let mut changed_densities = densities.clone();
+        changed_densities[0][[0, 0]] += 0.125;
+        let changed = DenseFockInput {
+            density: &changed_densities,
+            ..original
+        };
+
+        let mut expected_owner = build();
+        let mut expected = vec![Array2::zeros((basis.nao(), basis.nao()))];
+        expected_owner.add_fock(changed, &mut expected).unwrap();
+
+        let mut cached = build();
+        let original_generation = DenseFockStateGeneration::new(11);
+        cached
+            .energy_for_generation(original, Some(original_generation))
+            .unwrap();
+        let mut actual = vec![Array2::zeros((basis.nao(), basis.nao()))];
+        cached
+            .add_fock_for_generation(
+                changed,
+                &mut actual,
+                Some(DenseFockStateGeneration::new(12)),
+            )
+            .unwrap();
+        assert_matrix_close(
+            "mismatched generation must recompute the changed-density Fock",
+            &actual[0],
+            &expected[0],
+            0.0,
+        );
+        assert_eq!(
+            cached.released_next_fock_cache_len_for_test(),
+            Some(1),
+            "an unrelated auxiliary build must not consume the pending generation"
+        );
+        cached.clear_transient_cache();
+        assert_eq!(cached.released_next_fock_cache_len_for_test(), None);
     }
 
     #[test]
