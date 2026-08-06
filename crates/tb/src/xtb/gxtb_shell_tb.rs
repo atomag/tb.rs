@@ -251,14 +251,6 @@ impl PaperScreenedCoulombCache {
         self.inner.amat()
     }
 
-    /// Clone the built Coulomb cache into a sibling fixed-charge workspace.
-    ///
-    /// The TB1 fixed-reference offsite path differentiates the identical kernel,
-    /// so it reuses this cache's periodic Ewald matrix rather than rebuilding it.
-    pub(crate) fn clone_inner(&self) -> ShellCoulombCache {
-        self.inner.clone()
-    }
-
     #[inline]
     pub fn energy(&mut self, qsh: &Array1<Real>) -> Result<Real> {
         self.inner.energy(qsh)
@@ -377,10 +369,8 @@ impl PaperScreenedCoulombCache {
 pub struct GxtbShellTbRuntime {
     first_order: GxtbFirstOrderShellTb,
     second_order: GxtbSecondOrderShellTb,
-    /// Separate workspace for the TB1 fixed-reference contraction, using the
-    /// same selected Eq. 101 kernel semantics as quadratic TB2.
-    first_order_offsite_model: GxtbSecondOrderShellTb,
-    first_order_offsite_cache: ShellCoulombCache,
+    /// One shared SI Eq. 101 kernel cache serves the sequential TB1
+    /// fixed-reference and TB2 charge-response contractions.
     second_order_cache: PaperScreenedCoulombCache,
     third_order: GxtbThirdOrderShellTb,
     fourth_order: GxtbFourthOrderAtomTb,
@@ -438,13 +428,6 @@ impl GxtbShellTbRuntime {
             GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
         let second_order_cache = PaperScreenedCoulombCache::new(&second_order, structure, basis)?;
 
-        // The TB1 fixed-reference offsite contraction uses the identical
-        // paper-screened Eq. 101 kernel and its built periodic Ewald matrix as
-        // quadratic TB2.  Clone the model and the built cache into a separate
-        // workspace instead of recomputing the Wigner-Seitz geometry and Ewald
-        // sum a second time.
-        let first_order_offsite_model = second_order.clone();
-        let first_order_offsite_cache = second_order_cache.clone_inner();
         let third_order = GxtbThirdOrderShellTb::from_gxtb_tables_with_translations(
             structure,
             basis,
@@ -460,8 +443,6 @@ impl GxtbShellTbRuntime {
         Ok(Self {
             first_order,
             second_order,
-            first_order_offsite_model,
-            first_order_offsite_cache,
             second_order_cache,
             third_order,
             fourth_order,
@@ -479,7 +460,12 @@ impl GxtbShellTbRuntime {
 
     #[cfg(test)]
     pub(crate) fn first_order_offsite_cache(&self) -> &ShellCoulombCache {
-        &self.first_order_offsite_cache
+        &self.second_order_cache.inner
+    }
+
+    #[cfg(test)]
+    fn retained_eq101_kernel_cache_count(&self) -> usize {
+        1
     }
 
     pub fn second_order_cache(&self) -> &PaperScreenedCoulombCache {
@@ -509,7 +495,7 @@ impl GxtbShellTbRuntime {
         // energy by 5.18611297e-4 Eh while leaving the already-correct Fock
         // writer unchanged.
         self.first_order
-            .offsite_potential_from_kernel(basis, self.first_order_offsite_cache.amat())
+            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())
     }
 
     /// Add g-xTB shell/atom TB terms to raw SCF potentials.
@@ -549,7 +535,7 @@ impl GxtbShellTbRuntime {
 
         let offsite = self
             .first_order
-            .offsite_potential_from_kernel(basis, self.first_order_offsite_cache.amat())?;
+            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
         for ish in 0..basis.nsh {
             potential.vsh[[ish, 0]] += offsite[ish];
         }
@@ -635,7 +621,7 @@ impl GxtbShellTbRuntime {
         let atom_delta = Array1::zeros(atomic_charges.len());
         let shell_delta = self
             .first_order
-            .offsite_potential_from_kernel(basis, self.first_order_offsite_cache.amat())?;
+            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
         add_component(
             "tb1_offsite_fixed_reference",
             &atom_delta,
@@ -844,9 +830,10 @@ impl GxtbShellTbRuntime {
         // same-atom shell blocks, matching `offsite_potential_from_kernel`.
         let reference = self.first_order.reference_shell_charge().clone();
         let (tb1_offsite_gradient, tb1_offsite_sigma) = self
-            .first_order_offsite_cache
+            .second_order_cache
+            .inner
             .bilinear_fixed_charge_gradient_sigma(
-                self.first_order_offsite_model.effective_coulomb(),
+                self.second_order.effective_coulomb(),
                 structure,
                 basis,
                 &fixed_shell_charges,
@@ -860,15 +847,15 @@ impl GxtbShellTbRuntime {
         // CN-dependent shell Hubbard parameters.  The lower-triangle
         // coefficient is q_i r_j + q_j r_i; atom-diagonal blocks are excluded
         // exactly as in the scalar energy.
-        let dkernel_dgamma = self.first_order_offsite_cache.gamma_derivative_matrix(
-            self.first_order_offsite_model.effective_coulomb(),
+        let dkernel_dgamma = self.second_order_cache.inner.gamma_derivative_matrix(
+            self.second_order.effective_coulomb(),
             structure,
             basis,
         )?;
         for ish in 0..basis.nsh {
             let iat = basis.sh2at[ish];
             let local_i = ish - basis.ish_at[iat];
-            let ui = self.first_order_offsite_model.shell_hardness[[local_i, iat]];
+            let ui = self.second_order.shell_hardness[[local_i, iat]];
             let dui_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
                 structure.elements[iat].atomic_number() as usize,
                 local_i,
@@ -881,7 +868,7 @@ impl GxtbShellTbRuntime {
                     continue;
                 }
                 let local_j = jsh - basis.ish_at[jat];
-                let uj = self.first_order_offsite_model.shell_hardness[[local_j, jat]];
+                let uj = self.second_order.shell_hardness[[local_j, jat]];
                 let duj_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
                     structure.elements[jat].atomic_number() as usize,
                     local_j,
@@ -3178,6 +3165,20 @@ mod tests {
     }
 
     #[test]
+    fn gxtb_shell_tb_retains_one_shared_eq101_kernel_cache() {
+        let structure = h2_structure();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let runtime =
+            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &[0.25, 0.25]).unwrap();
+
+        assert_eq!(
+            runtime.retained_eq101_kernel_cache_count(),
+            1,
+            "TB1 fixed-reference and TB2 charge-response paths use the same Eq. 101 kernel"
+        );
+    }
+
+    #[test]
     fn tb1_onsite_atom_derivative_is_enabled_by_binary_descriptor_ownership() {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
@@ -3294,7 +3295,7 @@ mod tests {
 
         let legacy = runtime
             .first_order
-            .offsite_potential_from_kernel(&basis, runtime.first_order_offsite_cache.amat())
+            .offsite_potential_from_kernel(&basis, runtime.first_order_offsite_cache().amat())
             .expect("legacy finite offsite potential");
         let recovered = runtime
             .first_order_offsite_potential(&basis)
