@@ -14,3 +14,6 @@ num-complex = "0.4"
 [features]
 default = ["runtime-diagnostics"]
 runtime-diagnostics = []
+# LP64 OpenBLAS DSYEVD for explicit builds; the library must be available to
+# the linker, and its own OpenMP/pthread environment must be capped by the caller.
+openblas-eigensolver = []

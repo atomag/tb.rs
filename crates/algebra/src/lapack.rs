@@ -79,6 +79,8 @@ mod idamax;
 mod iladlc;
 mod iladlr;
 mod ilaenv;
+#[cfg(feature = "openblas-eigensolver")]
+mod openblas_dsyevd;
 mod partial_eigen;
 mod support;
 mod sygvd;

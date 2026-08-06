@@ -15,6 +15,8 @@ use super::dstemr::{selected_eigenvectors_from_eigenvalues_into, DstemrScratch};
 use super::dsterf::dsterf;
 use super::dsytrd::{dsytrd_with_scratch, DsytrdScratch};
 use super::ilaenv::ilaenv;
+#[cfg(feature = "openblas-eigensolver")]
+use super::openblas_dsyevd;
 use super::support::{lsame, xerbla};
 #[cfg(test)]
 use std::cell::Cell;
@@ -149,6 +151,12 @@ pub(crate) fn dsyevd_with_scratch_vector_limit_dynamic(
     }
     if info != 0 {
         return Err(xerbla("DSYEVD", info));
+    }
+
+    #[cfg(feature = "openblas-eigensolver")]
+    if vector_limit.is_none() && vector_selector.is_none() {
+        openblas_dsyevd::dsyevd(jobz, uplo, a, &mut w[..n])?;
+        return Ok(if wantz { n } else { 0 });
     }
 
     let liwmin;

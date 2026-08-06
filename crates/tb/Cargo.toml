@@ -23,6 +23,7 @@ sha2 = "0.10"
 [features]
 default = ["runtime-diagnostics"]
 runtime-diagnostics = ["algebra/runtime-diagnostics"]
+openblas-eigensolver = ["algebra/openblas-eigensolver"]
 api = ["param-io"]
 fixture-json = ["fixtures", "serde", "serde_json"]
 fixtures = []
