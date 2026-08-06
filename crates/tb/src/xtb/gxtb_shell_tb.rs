@@ -379,6 +379,13 @@ pub struct GxtbShellTbRuntime {
     /// The fixed-charge TB3 gradient sums the same images as the TB3 tau
     /// energy so periodic forces stay consistent with the periodic energy.
     translations: Array2<Real>,
+    /// SI Eq. 86 fixed-reference offsite shell potential.
+    ///
+    /// This contraction consumes only the model's fixed reference shell charges
+    /// and the Eq. 101 kernel, so it is constant for the whole SCF while the
+    /// potential and energy owners each need it once per iteration. Any mutable
+    /// access to the kernel owner drops it.
+    first_order_offsite_potential: Option<Array1<Real>>,
 }
 
 impl GxtbShellTbRuntime {
@@ -447,6 +454,7 @@ impl GxtbShellTbRuntime {
             third_order,
             fourth_order,
             translations,
+            first_order_offsite_potential: None,
         })
     }
 
@@ -473,6 +481,11 @@ impl GxtbShellTbRuntime {
     }
 
     pub fn second_order_cache_mut(&mut self) -> &mut PaperScreenedCoulombCache {
+        // Handing out mutable access to the Eq. 101 kernel owner may rebuild
+        // `amat`, which is one of the two producers of the retained Eq. 86
+        // offsite potential. Drop the derived value rather than let it go
+        // stale.
+        self.first_order_offsite_potential = None;
         &mut self.second_order_cache
     }
 
@@ -482,6 +495,30 @@ impl GxtbShellTbRuntime {
 
     pub fn fourth_order(&self) -> &GxtbFourthOrderAtomTb {
         &self.fourth_order
+    }
+
+    /// Return the SI Eq. 86 offsite shell potential, building it at most once
+    /// per kernel state.
+    ///
+    /// Both producers are fixed for the whole SCF, so the value is identical on
+    /// every iteration; the potential and energy owners previously rebuilt the
+    /// same `O(nsh^2)` contraction independently.
+    fn ensure_first_order_offsite_potential(&mut self, basis: &BasisSet) -> Result<()> {
+        let stale = self
+            .first_order_offsite_potential
+            .as_ref()
+            .is_none_or(|potential| potential.len() != basis.nsh);
+        if stale {
+            let potential = self.first_order_offsite_potential(basis)?;
+            self.first_order_offsite_potential = Some(potential);
+        }
+        Ok(())
+    }
+
+    fn cached_first_order_offsite_potential(&self) -> &Array1<Real> {
+        self.first_order_offsite_potential
+            .as_ref()
+            .expect("offsite potential must be ensured before use")
     }
 
     fn first_order_offsite_potential(&self, basis: &BasisSet) -> Result<Array1<Real>> {
@@ -533,9 +570,8 @@ impl GxtbShellTbRuntime {
             potential.vat[[iat, 0]] += tb1_atom[iat];
         }
 
-        let offsite = self
-            .first_order
-            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
+        self.ensure_first_order_offsite_potential(basis)?;
+        let offsite = self.cached_first_order_offsite_potential();
         for ish in 0..basis.nsh {
             potential.vsh[[ish, 0]] += offsite[ish];
         }
@@ -686,10 +722,11 @@ impl GxtbShellTbRuntime {
         let first_order_onsite = self
             .first_order
             .onsite_energy(basis, qat.view(), qsh.view())?;
-        let offsite = self.first_order_offsite_potential(basis)?;
-        let first_order_offsite = self
-            .first_order
-            .offsite_energy_from_potential(qsh.view(), offsite.view())?;
+        self.ensure_first_order_offsite_potential(basis)?;
+        let first_order_offsite = self.first_order.offsite_energy_from_potential(
+            qsh.view(),
+            self.cached_first_order_offsite_potential().view(),
+        )?;
         let second_order = self.second_order_cache.energy(qsh)?;
         let third_order = self.third_order.energy(basis, qat.view(), qsh.view())?;
         let fourth_order = self
@@ -2964,6 +3001,57 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap()
+    }
+
+    /// The retained SI Eq. 86 offsite potential must equal a fresh contraction.
+    ///
+    /// The SCF potential and energy owners each need this vector once per
+    /// iteration and it is constant for the whole SCF, so it is built once and
+    /// shared; the shared value may not differ by a bit, and mutable access to
+    /// the Eq. 101 kernel owner must drop it.
+    #[test]
+    fn gxtb_tb1_offsite_potential_is_retained_bitwise_and_dropped_on_kernel_access() {
+        let structure = h2_structure();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let mut runtime = GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
+            .expect("finite default runtime");
+
+        let reference = runtime
+            .first_order_offsite_potential(&basis)
+            .expect("fresh offsite contraction");
+
+        assert!(runtime.first_order_offsite_potential.is_none());
+        runtime
+            .ensure_first_order_offsite_potential(&basis)
+            .expect("first build");
+        assert_eq!(
+            *runtime.cached_first_order_offsite_potential(),
+            reference,
+            "retained offsite potential must be bitwise identical to a fresh build"
+        );
+
+        runtime
+            .ensure_first_order_offsite_potential(&basis)
+            .expect("reuse");
+        assert_eq!(
+            *runtime.cached_first_order_offsite_potential(),
+            reference,
+            "reusing the offsite potential must not perturb it"
+        );
+
+        let _ = runtime.second_order_cache_mut();
+        assert!(
+            runtime.first_order_offsite_potential.is_none(),
+            "mutable kernel access must drop the derived offsite potential"
+        );
+        runtime
+            .ensure_first_order_offsite_potential(&basis)
+            .expect("rebuild after invalidation");
+        assert_eq!(
+            *runtime.cached_first_order_offsite_potential(),
+            reference,
+            "rebuilt offsite potential must match the fresh build"
+        );
     }
 
     #[test]
