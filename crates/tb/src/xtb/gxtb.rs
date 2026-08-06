@@ -55,8 +55,7 @@ use crate::xtb::h0::{
 use crate::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charges, gxtb_qvszp_basis_table,
     gxtb_qvszp_effective_charge_parameters, qvszp_coordination_numbers_with_translations,
-    qvszp_descriptor_derivative_cgtos, qvszp_effective_charges, QvszpBasisTable,
-    QvszpEffectiveChargeParameters,
+    qvszp_effective_charges, QvszpBasisTable, QvszpEffectiveChargeParameters,
 };
 use crate::{scf::potential::ScfPotentialScratch, wavefunction::Wavefunction};
 use mctc::data::{covalent_radius_full, electronegativity};
@@ -2321,26 +2320,15 @@ impl GxtbModel {
         let acp_contraction = GxtbPbcAcpContraction::binary_for_structure(structure);
         let acp_source = if structure.periodic == PeriodicBoundary::None {
             let model = AcpModel::new(AcpParameters::from_gxtb_tables())?;
-            Some(match derivative_capability {
-                GxtbDerivativeCapability::EnergyOnly => model.projector_source(
-                    structure,
-                    &acp_basis,
-                    state.coordination_numbers().internal(),
-                )?,
-                GxtbDerivativeCapability::NuclearDerivatives => {
-                    let derivative_cgtos = qvszp_descriptor_derivative_cgtos(
-                        structure,
-                        state.qvszp_effective_charges(),
-                        false,
-                    )?;
-                    model.projector_source_with_derivatives(
-                        structure,
-                        &acp_basis,
-                        state.coordination_numbers().internal(),
-                        &derivative_cgtos,
-                    )?
-                }
-            })
+            // Keep only the forward projector source across SCF. Cartesian and
+            // q-vSZP derivatives depend on the accepted density and are
+            // evaluated by the weighted post-SCF traversal instead of being
+            // recorded into a phase-spanning derivative tape here.
+            Some(model.projector_source(
+                structure,
+                &acp_basis,
+                state.coordination_numbers().internal(),
+            )?)
         } else {
             None
         };
@@ -4858,7 +4846,7 @@ mod tests {
     }
 
     #[test]
-    fn derivative_capability_skips_only_prepared_acp_derivatives() {
+    fn derivative_capability_streams_acp_response_without_retained_tape() {
         let structure = test_structure();
         let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
         let energy = model
@@ -4891,21 +4879,6 @@ mod tests {
             legacy.derivative_capability,
             GxtbDerivativeCapability::NuclearDerivatives
         );
-        assert!(!energy
-            .acp_source
-            .as_ref()
-            .expect("finite energy ACP source")
-            .has_prepared_derivatives());
-        assert!(derivatives
-            .acp_source
-            .as_ref()
-            .expect("finite derivative ACP source")
-            .has_prepared_derivatives());
-        assert!(legacy
-            .acp_source
-            .as_ref()
-            .expect("finite legacy ACP source")
-            .has_prepared_derivatives());
         assert_eq!(
             energy.acp_source.as_ref().unwrap().overlap,
             derivatives.acp_source.as_ref().unwrap().overlap
