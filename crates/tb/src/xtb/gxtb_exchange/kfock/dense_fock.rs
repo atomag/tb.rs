@@ -15,6 +15,7 @@ pub struct GxtbKfockDenseFock {
     live_rotational_shell_scales: Option<Array1<Real>>,
     parameter_table: Option<GxtbParameterTable>,
     cluster1_scale_fields: Option<GxtbKfockCluster1ScaleFields>,
+    periodic_translation_blocks_active: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -872,6 +873,7 @@ impl GxtbKfockDenseFock {
             live_rotational_shell_scales: None,
             parameter_table: None,
             cluster1_scale_fields: None,
+            periodic_translation_blocks_active: false,
         })
     }
 
@@ -1382,13 +1384,12 @@ impl GxtbKfockDenseFock {
     ) -> Result<(Array2<Real>, Array1<Real>)> {
         let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
         let total_started = crate::time::Instant::now();
-        // The translation-block algorithm is an explicitly requested runtime
-        // mode, not diagnostic logging.  Query the mode through the SCF owner so
-        // the compact exchange algebra remains active in the required normal
-        // release build as well as in diagnostic builds.
-        let compact_periodic_diagnostic = structure.periodic != PeriodicBoundary::None
-            && crate::scf::periodic_translation_blocks::requested();
-        if (structure.periodic != PeriodicBoundary::None && !compact_periodic_diagnostic)
+        // This state is set by the SCF owner after it has successfully
+        // constructed the translation-sector solver. Keeping the two algebraic
+        // decisions identical avoids applying the compact periodic exchange
+        // route to an ineligible canonical calculation.
+        if (structure.periodic != PeriodicBoundary::None
+            && !self.periodic_translation_blocks_active)
             || self.live_cache_fields.is_none()
             || self.live_rotational_shell_scales.is_none()
             || self.parameter_table.is_none()
@@ -1845,6 +1846,10 @@ pub fn gxtb_kfock_spin_resolved_ao_cache_from_eq156_dual_density_charge_source_a
 }
 
 impl DenseFockContribution for GxtbKfockDenseFock {
+    fn set_periodic_translation_blocks_active(&mut self, active: bool) {
+        self.periodic_translation_blocks_active = active;
+    }
+
     fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<Real>]) -> Result<()> {
         self.refresh_live_shell_charge_source_from_input(input, true)?;
         self.validate_input(input, Some(fock.len()))?;

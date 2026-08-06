@@ -44,7 +44,7 @@ use crate::scf::orbital_rotation::{
 };
 use crate::scf::periodic_spatial_replay::{self, PeriodicSpatialReplay};
 use crate::scf::periodic_translation_blocks::{
-    self, PeriodicTranslationBlockSolver, TranslationBlockCycle,
+    self, ActivationPolicy, PeriodicTranslationBlockSolver, TranslationBlockCycle,
 };
 use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::runtime::{
@@ -2683,40 +2683,86 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let h0_matrix = &geometry.h0_matrix;
     let spatial_projector_config = DiagnosticSpatialProjectorConfig::from_env()?;
     let periodic_replay_requested = periodic_spatial_replay::requested();
-    let translation_blocks_requested = periodic_translation_blocks::requested();
+    let translation_blocks_policy = periodic_translation_blocks::activation_policy()?;
+    let translation_blocks_requested = matches!(
+        translation_blocks_policy,
+        ActivationPolicy::Enabled | ActivationPolicy::ForcedDiagnostic
+    );
     if periodic_replay_requested && translation_blocks_requested {
         return Err(Error::InvalidInput(
             "periodic spatial replay and periodic translation blocks are mutually exclusive"
                 .to_string(),
         ));
     }
-    let periodic_diagnostic_requested = periodic_replay_requested || translation_blocks_requested;
-    if spatial_projector_config.is_some() && periodic_diagnostic_requested {
+    if spatial_projector_config.is_some()
+        && (periodic_replay_requested || translation_blocks_requested)
+    {
         return Err(Error::InvalidInput(
             "molecular spatial projection and periodic eigensolver diagnostics are mutually exclusive"
                 .to_string(),
         ));
     }
-    let eigensolver_diagnostic_requested =
-        spatial_projector_config.is_some() || periodic_diagnostic_requested;
-    if eigensolver_diagnostic_requested
-        && (settings.kdiis.enabled || settings.auto_trah.enabled || settings.trah.enabled)
+    let conflicting_scf_solver =
+        settings.kdiis.enabled || settings.auto_trah.enabled || settings.trah.enabled;
+    if (spatial_projector_config.is_some()
+        || periodic_replay_requested
+        || translation_blocks_requested)
+        && conflicting_scf_solver
     {
         return Err(Error::InvalidInput(
             "g-xTB eigensolver diagnostics are incompatible with KDIIS/AutoTRAH/TRAH".to_string(),
         ));
     }
-    if eigensolver_diagnostic_requested && eigensolver_algorithm != ScfEigensolver::Sygvd {
+    if (spatial_projector_config.is_some()
+        || periodic_replay_requested
+        || translation_blocks_requested)
+        && eigensolver_algorithm != ScfEigensolver::Sygvd
+    {
         return Err(Error::InvalidInput(
             "g-xTB eigensolver diagnostics require the full SYGVD canonical audit".to_string(),
         ));
     }
-    if periodic_diagnostic_requested && scf_env_flag("TB_GXTB_RANGE_I") {
+    let range_i_requested = scf_env_flag("TB_GXTB_RANGE_I");
+    if (periodic_replay_requested || translation_blocks_requested) && range_i_requested {
         return Err(Error::InvalidInput(
             "periodic g-xTB eigensolver diagnostics are incompatible with TB_GXTB_RANGE_I"
                 .to_string(),
         ));
     }
+    let translation_blocks_eligible = spatial_projector_config.is_none()
+        && !periodic_replay_requested
+        && !conflicting_scf_solver
+        && eigensolver_algorithm == ScfEigensolver::Sygvd
+        && !range_i_requested;
+    let mut translation_block_solver = match translation_blocks_policy {
+        ActivationPolicy::Disabled => None,
+        ActivationPolicy::ForcedDiagnostic => Some(PeriodicTranslationBlockSolver::new(
+            structure,
+            basis,
+            overlap,
+            hamiltonian.is_gxtb(),
+            temperature,
+            wfn.nspin.max(1),
+        )?),
+        ActivationPolicy::Automatic | ActivationPolicy::Enabled if translation_blocks_eligible => {
+            PeriodicTranslationBlockSolver::new_if_applicable(
+                structure,
+                basis,
+                overlap,
+                hamiltonian.is_gxtb(),
+                temperature,
+                wfn.nspin.max(1),
+            )?
+        }
+        ActivationPolicy::Automatic | ActivationPolicy::Enabled => None,
+    };
+    let translation_blocks_active = translation_block_solver.is_some();
+    if let Some(contribution) = dense_fock.as_deref_mut() {
+        contribution.set_periodic_translation_blocks_active(translation_blocks_active);
+    }
+    let periodic_diagnostic_requested = periodic_replay_requested || translation_blocks_active;
+    let eigensolver_diagnostic_requested =
+        spatial_projector_config.is_some() || periodic_diagnostic_requested;
     let mut periodic_replay = if periodic_replay_requested {
         Some(PeriodicSpatialReplay::new(
             structure,
@@ -2743,18 +2789,6 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             )
         })
         .transpose()?;
-    let mut translation_block_solver = if translation_blocks_requested {
-        Some(PeriodicTranslationBlockSolver::new(
-            structure,
-            basis,
-            overlap,
-            hamiltonian.is_gxtb(),
-            temperature,
-            wfn.nspin.max(1),
-        )?)
-    } else {
-        None
-    };
     let dense_fock_active = dense_fock.is_some();
     let dense_fock_preserves_exact_blocks = dense_fock
         .as_deref()
@@ -4057,14 +4091,19 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             }
             projector.emit_cycle(iter + 1, cycle, spatial_local_report);
         }
-        if matches!(
-            translation_block_cycle,
-            Some(TranslationBlockCycle::CanonicalValidation)
-        ) {
-            translation_block_solver
+        if let Some(cycle) = translation_block_cycle {
+            let translation_solver = translation_block_solver
                 .as_mut()
-                .expect("canonical validation requires translation solver state")
-                .record_canonical_validation_cycle();
+                .expect("translation-block cycle requires solver state");
+            match cycle {
+                TranslationBlockCycle::CanonicalSeed => {
+                    translation_solver.finish_canonical_seed_cycle()
+                }
+                TranslationBlockCycle::Constrained => {}
+                TranslationBlockCycle::CanonicalValidation => {
+                    translation_solver.record_canonical_validation_cycle()
+                }
+            }
         }
         if let (Some(replay), Some(focks)) =
             (periodic_replay.as_mut(), periodic_replay_focks.as_ref())
@@ -4583,6 +4622,14 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                 }
             } else {
                 match translation_block_cycle {
+                    Some(TranslationBlockCycle::CanonicalSeed) => {
+                        // The checked-in canonical initialization establishes
+                        // the ordinary full-density starting point. Only the
+                        // following constrained trajectory may trigger its
+                        // independent final canonical audit.
+                        gxtb_convergence_latch = GxtbReleasedConvergenceLatch::default();
+                        false
+                    }
                     Some(TranslationBlockCycle::Constrained) if released_accepted => {
                         translation_block_solver
                             .as_mut()
