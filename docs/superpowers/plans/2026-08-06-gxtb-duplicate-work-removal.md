@@ -25,14 +25,14 @@ macOS `/usr/bin/time -l`, `release-lto`.
 - Test: `crates/tb/src/xtb/acp.rs`
 - Test: `crates/tb/src/xtb/gxtb.rs`
 
-- [ ] Change the derivative-capability ownership test to require no prepared ACP
+- [x] Change the derivative-capability ownership test to require no prepared ACP
   derivative tape for either capability.
-- [ ] Run the focused test and verify that it fails because derivative-ready
+- [x] Run the focused test and verify that it fails because derivative-ready
   preparation still retains the tape.
-- [ ] Route finite production preparation through the forward-only projector
+- [x] Route finite production preparation through the forward-only projector
   source and remove the tape structs/builder branch.
-- [ ] Run ACP fused derivative equivalence and g-xTB capability tests.
-- [ ] Run `cargo test -p tb --lib`.
+- [x] Run ACP fused derivative equivalence and g-xTB capability tests.
+- [x] Run `cargo test -p tb --lib`.
 
 ### Task 2: Reuse one D4 cache through all phases
 
@@ -41,12 +41,12 @@ macOS `/usr/bin/time -l`, `release-lto`.
 - Modify: `crates/tb/src/xtb/singlepoint.rs`
 - Test: `crates/tb/src/xtb/singlepoint.rs`
 
-- [ ] Add a runtime test asserting that g-xTB SCF borrows the single-point D4
+- [x] Add a runtime test asserting that g-xTB SCF borrows the single-point D4
   cache rather than installing an independently allocated cache.
-- [ ] Run the focused test and verify the duplicate-owner assertion fails.
-- [ ] Move the prepared cache into SCF for the call and return it afterward.
-- [ ] Remove the independent g-xTB cache construction from SCF runtime setup.
-- [ ] Run D4 cache, SCF runtime, and full library tests.
+- [x] Run the focused test and verify the duplicate-owner assertion fails.
+- [x] Move the prepared cache into SCF for the call and return it afterward.
+- [x] Remove the independent g-xTB cache construction from SCF runtime setup.
+- [x] Run D4 cache, SCF runtime, and full library tests.
 
 ### Task 3: Compact production pre-SCF state
 
@@ -57,13 +57,13 @@ macOS `/usr/bin/time -l`, `release-lto`.
 - Test: `crates/tb/src/xtb/gxtb.rs`
 - Test: `crates/tb/src/scf/runtime.rs`
 
-- [ ] Add tests for a compact production state containing one combined
+- [x] Add tests for a compact production state containing one combined
   one-electron matrix and no retained H0 integral ledger/component planes.
-- [ ] Verify those tests fail on the current component graph.
-- [ ] Introduce a compact runtime owner while preserving public diagnostic
+- [x] Verify those tests fail on the current component graph.
+- [x] Introduce a compact runtime owner while preserving public diagnostic
   generator/replay outputs.
-- [ ] Update SCF and derivative consumers to use the compact fields.
-- [ ] Run focused component reconstruction tests and the full library suite.
+- [x] Update SCF and derivative consumers to use the compact fields.
+- [x] Run focused component reconstruction tests and the full library suite.
 
 ### Task 4: Remove KFOCK identity copies and final cache lifetime
 
@@ -73,13 +73,13 @@ macOS `/usr/bin/time -l`, `release-lto`.
 - Modify: `crates/tb/src/scf/driver.rs`
 - Test: `crates/tb/src/xtb/gxtb_exchange/tests.rs`
 
-- [ ] Add a test that the energy-to-Fock handoff cache carries no full overlap
+- [x] Add a test that the energy-to-Fock handoff cache carries no full overlap
   or density identity matrices.
-- [ ] Verify it fails on the current cache struct.
-- [ ] Add a driver-owned generation identity and retain only computed exchange
+- [x] Verify it fails on the current cache struct.
+- [x] Add a driver-owned generation identity and retain only computed exchange
   outputs plus compact sources.
-- [ ] Add a test that convergence clears the unused next-Fock cache.
-- [ ] Run exchange, SCF-driver, and full library tests.
+- [x] Add a test that convergence clears the unused next-Fock cache.
+- [x] Run exchange, SCF-driver, and full library tests.
 
 ### Task 5: Remove derivative matrix materialization
 
@@ -88,12 +88,12 @@ macOS `/usr/bin/time -l`, `release-lto`.
 - Modify: `crates/tb/src/xtb/h0.rs` if a composite matrix input is required
 - Test: `crates/tb/src/xtb/singlepoint.rs`
 
-- [ ] Add tests that the runtime-fused q-vSZP path accepts lazy restricted
+- [x] Add tests that the runtime-fused q-vSZP path accepts lazy restricted
   density and adjusted-X inputs without diagnostic matrix construction.
-- [ ] Verify the tests fail on current materialization counters/owners.
-- [ ] Move diagnostic materialization into diagnostic-only branches.
-- [ ] Introduce a borrowed/composite matrix input for adjusted X if required.
-- [ ] Run q-vSZP, H0 derivative, periodic stress, and full library tests.
+- [x] Verify the tests fail on current materialization counters/owners.
+- [x] Move diagnostic materialization into diagnostic-only branches.
+- [x] Introduce a borrowed/composite matrix input for adjusted X if required.
+- [x] Run q-vSZP, H0 derivative, periodic stress, and full library tests.
 
 ### Task 6: Share shell-TB model and make Fock-DIIS accumulation in place
 
@@ -103,26 +103,30 @@ macOS `/usr/bin/time -l`, `release-lto`.
 - Test: `crates/tb/src/xtb/gxtb_shell_tb.rs`
 - Test: `crates/tb/src/scf/fock_diis.rs`
 
-- [ ] Add a test proving shell-TB energy and gradient owners share one immutable
+- [x] Add a test proving shell-TB energy and gradient owners share one immutable
   second-order model.
 - [ ] Add a DIIS test that exercises multiple history vectors and pins exact
   mixed-Fock values.
-- [ ] Verify the ownership test fails on the cloned model.
-- [ ] Replace the model clone with shared immutable ownership and separate
+- [x] Verify the ownership test fails on the cloned model.
+- [x] Replace the model clone with shared immutable ownership and separate
   mutable cache state.
 - [ ] Replace allocating DIIS expressions with in-place scaled accumulation.
-- [ ] Run focused and full library tests.
+- [x] Run focused and full library tests.
+
+The DIIS expression rewrite was intentionally excluded after implementation
+review: it is allocator-level microtuning, not removal of a fundamental
+algorithm/dataflow duplication, and the user explicitly excluded microtuning.
 
 ### Task 7: Numerical and performance verification
 
 **Files:**
 - Create: `.oracle/measurements/gxtb-duplicate-removal-2026-08-06/results.json`
 
-- [ ] Run formatting and `git diff --check`.
-- [ ] Run complete `tb` library tests.
-- [ ] Build `cargo build --profile release-lto -p tb --bin tb`.
-- [ ] Run four-thread molecular energy/gradient parity on eugenol and caffeine.
-- [ ] Run RhO2 PBC energy/force/stress before/after parity.
-- [ ] Record median end-to-end wall time and maximum RSS.
-- [ ] Review the complete diff for equation, parameter, fallback, and ownership
+- [x] Run formatting and `git diff --check`.
+- [x] Run complete `tb` library tests.
+- [x] Build `cargo build --profile release-lto -p tb-cli --bin tb`.
+- [x] Run four-thread molecular energy/gradient parity on eugenol and caffeine.
+- [x] Run RhO2 PBC energy/force/stress before/after parity.
+- [x] Record median end-to-end wall time and maximum RSS.
+- [x] Review the complete diff for equation, parameter, fallback, and ownership
   policy compliance.
