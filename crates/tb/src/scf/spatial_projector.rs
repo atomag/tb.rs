@@ -27,7 +27,9 @@
 use crate::{
     basis::BasisSet,
     error::{Error, Result},
-    lapack::{GeneralizedEigenAlgorithm, GeneralizedEigenSolver},
+    lapack::{
+        GeneralizedEigenAlgorithm, GeneralizedEigenExecutionWorkspace, GeneralizedEigenSolver,
+    },
 };
 use algebra::threading::{balanced_ranges, requested_threads, ThreadRequest};
 use mctc::io::{PeriodicBoundary, Structure};
@@ -149,27 +151,52 @@ struct LocalProblem {
 struct LocalWorkspace {
     monomer_fock: Array2<f64>,
     monomer_eigenvalues: Array1<f64>,
+    monomer_solver: GeneralizedEigenExecutionWorkspace,
     dimer_fock: Array2<f64>,
     dimer_eigenvalues: Array1<f64>,
+    dimer_solver: GeneralizedEigenExecutionWorkspace,
 }
 
 impl LocalWorkspace {
-    fn new(fragment_ao_size: usize) -> Self {
+    fn new(fragment_ao_size: usize) -> Result<Self> {
         let dimer_order = 2 * fragment_ao_size;
-        Self {
+        Ok(Self {
             monomer_fock: Array2::zeros((fragment_ao_size, fragment_ao_size)),
             monomer_eigenvalues: Array1::zeros(fragment_ao_size),
+            monomer_solver: GeneralizedEigenExecutionWorkspace::new(
+                fragment_ao_size,
+                GeneralizedEigenAlgorithm::Sygvd,
+            )?,
             dimer_fock: Array2::zeros((dimer_order, dimer_order)),
             dimer_eigenvalues: Array1::zeros(dimer_order),
-        }
+            dimer_solver: GeneralizedEigenExecutionWorkspace::new(
+                dimer_order,
+                GeneralizedEigenAlgorithm::Sygvd,
+            )?,
+        })
     }
 
-    fn buffers(&mut self, order: usize) -> (&mut Array2<f64>, &mut Array1<f64>) {
+    fn buffers(
+        &mut self,
+        order: usize,
+    ) -> (
+        &mut Array2<f64>,
+        &mut Array1<f64>,
+        &mut GeneralizedEigenExecutionWorkspace,
+    ) {
         if order == self.monomer_fock.nrows() {
-            (&mut self.monomer_fock, &mut self.monomer_eigenvalues)
+            (
+                &mut self.monomer_fock,
+                &mut self.monomer_eigenvalues,
+                &mut self.monomer_solver,
+            )
         } else {
             assert_eq!(order, self.dimer_fock.nrows());
-            (&mut self.dimer_fock, &mut self.dimer_eigenvalues)
+            (
+                &mut self.dimer_fock,
+                &mut self.dimer_eigenvalues,
+                &mut self.dimer_solver,
+            )
         }
     }
 }
@@ -208,6 +235,7 @@ impl LocalProblem {
 
         let mut solver = GeneralizedEigenSolver::new(order, GeneralizedEigenAlgorithm::Sygvd)?;
         solver.prepare_overlap(&local_overlap)?;
+        solver.release_preparation_storage()?;
 
         Ok(Self {
             indices,
@@ -234,7 +262,7 @@ impl LocalProblem {
     ) -> Result<LocalTiming> {
         let mut timing = LocalTiming::default();
         let order = self.indices.len();
-        let (fock, eigenvalues) = workspace.buffers(order);
+        let (fock, eigenvalues, solver_workspace) = workspace.buffers(order);
 
         let started = Instant::now();
         // Solve -F so that the existing lower-index Range-I implementation
@@ -244,11 +272,13 @@ impl LocalProblem {
         timing.extract += started.elapsed();
 
         let started = Instant::now();
-        self.solver.solve_values_up_to_prepared_in_place(
-            fock,
-            eigenvalues,
-            self.selected_virtual,
-        )?;
+        self.solver
+            .solve_values_up_to_prepared_in_place_with_workspace(
+                fock,
+                eigenvalues,
+                self.selected_virtual,
+                solver_workspace,
+            )?;
         timing.solve += started.elapsed();
 
         let started = Instant::now();
@@ -416,7 +446,7 @@ impl DiagnosticSpatialProjector {
         let worker_ranges = balanced_ranges(&work, worker_count);
         let workspaces = (0..worker_ranges.len())
             .map(|_| LocalWorkspace::new(config.fragment_ao_size))
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         let local_cubic_work: usize = work.iter().sum();
         let global_cubic_work = order.saturating_mul(order).saturating_mul(order);
         let work_ratio = if global_cubic_work == 0 {
@@ -903,7 +933,7 @@ mod tests {
         }];
         let mut local =
             LocalProblem::new(&[0], &fragments, 2, 1.0, &overlap).expect("local problem");
-        let mut workspace = LocalWorkspace::new(4);
+        let mut workspace = LocalWorkspace::new(4).unwrap();
         local
             .solve_current(&fock, &mut workspace)
             .expect("virtual-complement solve");

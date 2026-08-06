@@ -113,9 +113,22 @@ pub struct GeneralizedEigenSolver {
     backend: GeneralizedEigenBackend,
 }
 
+/// Mutable storage for prepared generalized-eigen solves.
+///
+/// Keeping this separate lets several immutable prepared pencils share one
+/// workspace when they are solved sequentially.
+pub struct GeneralizedEigenExecutionWorkspace {
+    algorithm: GeneralizedEigenAlgorithm,
+    backend: GeneralizedEigenExecutionBackend,
+}
+
 enum GeneralizedEigenBackend {
     Sygvr(sygvr::SygvrSolver),
     Sygvd(sygvd::SygvdSolver),
+}
+
+enum GeneralizedEigenExecutionBackend {
+    Sygvd(sygvd::SygvdExecutionWorkspace),
 }
 
 #[derive(Clone)]
@@ -1502,6 +1515,22 @@ impl GeneralizedEigenSolver {
         Ok(Self { algorithm, backend })
     }
 
+    /// Release setup-only storage after overlap preparation.
+    ///
+    /// The retained prepared transform remains valid. This operation is
+    /// currently available for SYGVD, whose cached `X`/`X^T` matrices contain
+    /// everything later prepared solves read.
+    pub fn release_preparation_storage(&mut self) -> Result<()> {
+        match (&self.algorithm, &mut self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
+                solver.release_preparation_storage()
+            }
+            _ => Err(Error::InvalidInput(
+                "generalized_eigenvalue: releasing preparation storage requires SYGVD".to_string(),
+            )),
+        }
+    }
+
     /// Solve `H C = S C E` using the configured workspace.
     pub fn solve(
         &mut self,
@@ -1638,6 +1667,37 @@ impl GeneralizedEigenSolver {
         }
     }
 
+    /// Solve a prepared pencil with caller-owned reusable execution storage.
+    pub fn solve_values_up_to_prepared_in_place_with_workspace(
+        &self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+        iu: usize,
+        workspace: &mut GeneralizedEigenExecutionWorkspace,
+    ) -> Result<()> {
+        match (
+            &self.algorithm,
+            &self.backend,
+            &workspace.algorithm,
+            &mut workspace.backend,
+        ) {
+            (
+                GeneralizedEigenAlgorithm::Sygvd,
+                GeneralizedEigenBackend::Sygvd(solver),
+                GeneralizedEigenAlgorithm::Sygvd,
+                GeneralizedEigenExecutionBackend::Sygvd(workspace),
+            ) => solver.solve_values_up_to_prepared_in_place_with_workspace(
+                hamiltonian,
+                eigenvalues,
+                iu,
+                workspace,
+            ),
+            _ => Err(Error::InvalidInput(
+                "generalized_eigenvalue: solver/execution-workspace mismatch".to_string(),
+            )),
+        }
+    }
+
     /// Solve using prepared overlap and choose the final selected-vector count
     /// after all eigenvalues are available but before eigenvectors are reconstructed.
     pub fn solve_values_up_to_selected_prepared_in_place(
@@ -1734,6 +1794,24 @@ impl GeneralizedEigenSolver {
                 "generalized_eigenvalue: prepared standard-space solve requires SYGVD".to_string(),
             )),
         }
+    }
+}
+
+impl GeneralizedEigenExecutionWorkspace {
+    /// Allocate reusable execution storage for the requested solver and order.
+    pub fn new(n: usize, algorithm: GeneralizedEigenAlgorithm) -> Result<Self> {
+        let backend = match algorithm {
+            GeneralizedEigenAlgorithm::Sygvd => {
+                GeneralizedEigenExecutionBackend::Sygvd(sygvd::SygvdExecutionWorkspace::new(n))
+            }
+            GeneralizedEigenAlgorithm::Sygvr => {
+                return Err(Error::InvalidInput(
+                    "generalized_eigenvalue: external execution workspace requires SYGVD"
+                        .to_string(),
+                ));
+            }
+        };
+        Ok(Self { algorithm, backend })
     }
 }
 

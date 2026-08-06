@@ -157,8 +157,47 @@ struct CongruenceCache {
     /// `X^T`, lower triangular. Materialized so the second product is a plain
     /// GEMM rather than one over a transposed view.
     xtmat: Array2<Real>,
+}
+
+/// Mutable storage used by a prepared SYGVD solve.
+///
+/// This is deliberately separate from the prepared overlap state. Independent
+/// pencils solved sequentially can retain their own `X`/`X^T` transforms while
+/// sharing one execution workspace.
+pub(crate) struct SygvdExecutionWorkspace {
     /// `n x n` intermediate holding `H X`.
-    work: Array2<Real>,
+    congruence_work: Array2<Real>,
+    dsyevd_scratch: DsyevdScratch,
+    eigenvalues_work: Vec<Real>,
+}
+
+impl SygvdExecutionWorkspace {
+    pub(crate) fn new(n: usize) -> Self {
+        let mut workspace = Self::empty();
+        workspace.ensure_capacity(n);
+        workspace
+    }
+
+    fn empty() -> Self {
+        Self {
+            congruence_work: Array2::zeros((0, 0)),
+            dsyevd_scratch: DsyevdScratch::new(),
+            eigenvalues_work: Vec::new(),
+        }
+    }
+
+    fn ensure_capacity(&mut self, n: usize) {
+        if self.congruence_work.dim() != (n, n) {
+            self.congruence_work = Array2::zeros((n, n));
+        }
+        if self.eigenvalues_work.len() != n {
+            self.eigenvalues_work.resize(n, 0.0);
+        }
+    }
+
+    fn release(&mut self) {
+        *self = Self::empty();
+    }
 }
 
 pub(crate) struct SygvdSolver {
@@ -167,9 +206,8 @@ pub(crate) struct SygvdSolver {
     bmat: Array2<Real>,
     bmat_diag_inv: Vec<Real>,
     congruence: CongruenceCache,
-    trsm_scratch: TrsmBlockedScratch,
-    dsyevd_scratch: DsyevdScratch,
-    eigenvalues_work: Vec<Real>,
+    trsm_scratch: Option<TrsmBlockedScratch>,
+    execution_workspace: SygvdExecutionWorkspace,
     overlap_prepared: bool,
 }
 
@@ -177,7 +215,11 @@ pub(crate) struct SygvdSolver {
 ///
 /// Mirrors the caller's upper triangle into the lower one first, so a dirty
 /// lower triangle is ignored exactly as `dsygst` ignores it.
-fn reduce_by_congruence(a: &mut Array2<Real>, cache: &mut CongruenceCache) -> Result<()> {
+fn reduce_by_congruence(
+    a: &mut Array2<Real>,
+    cache: &CongruenceCache,
+    work: &mut Array2<Real>,
+) -> Result<()> {
     let n = a.nrows();
     if n == 0 {
         return Ok(());
@@ -194,13 +236,7 @@ fn reduce_by_congruence(a: &mut Array2<Real>, cache: &mut CongruenceCache) -> Re
     for j0 in (0..n).step_by(CONGRUENCE_PANEL) {
         let j1 = (j0 + CONGRUENCE_PANEL).min(n);
         let (a_view, x_view) = (a.slice(s![.., ..j1]), cache.xmat.slice(s![..j1, j0..j1]));
-        dgemm_mat_mul(
-            1.0,
-            a_view,
-            x_view,
-            0.0,
-            cache.work.slice_mut(s![.., j0..j1]),
-        )?;
+        dgemm_mat_mul(1.0, a_view, x_view, 0.0, work.slice_mut(s![.., j0..j1]))?;
     }
 
     // a = X^T * work, upper triangle only. Row panel `i0..i1` of X^T is zero
@@ -209,7 +245,7 @@ fn reduce_by_congruence(a: &mut Array2<Real>, cache: &mut CongruenceCache) -> Re
         let i1 = (i0 + CONGRUENCE_PANEL).min(n);
         let (xt_view, work_view) = (
             cache.xtmat.slice(s![i0..i1, ..i1]),
-            cache.work.slice(s![..i1, i0..]),
+            work.slice(s![..i1, i0..]),
         );
         dgemm_mat_mul(1.0, xt_view, work_view, 0.0, a.slice_mut(s![i0..i1, i0..]))?;
     }
@@ -221,7 +257,8 @@ fn reduce_by_congruence(a: &mut Array2<Real>, cache: &mut CongruenceCache) -> Re
 /// inverse instead of a triangular solve against `U`.
 fn back_transform_by_inverse(
     z: &mut Array2<Real>,
-    cache: &mut CongruenceCache,
+    cache: &CongruenceCache,
+    work: &mut Array2<Real>,
     cols: usize,
 ) -> Result<()> {
     let n = z.nrows();
@@ -237,11 +274,11 @@ fn back_transform_by_inverse(
             cache.xmat.slice(s![i0..i1, i0..]),
             z.slice(s![i0.., ..cols]),
             0.0,
-            cache.work.slice_mut(s![i0..i1, ..cols]),
+            work.slice_mut(s![i0..i1, ..cols]),
         )?;
     }
     z.slice_mut(s![.., ..cols])
-        .assign(&cache.work.slice(s![.., ..cols]));
+        .assign(&work.slice(s![.., ..cols]));
     Ok(())
 }
 
@@ -254,20 +291,28 @@ struct SolveResult {
 /// Bundling these keeps the reduce / diagonalize / back-transform helpers to a
 /// single borrow of the solver rather than seven parallel field borrows.
 struct SolveContext<'a> {
-    congruence: &'a mut CongruenceCache,
-    dsyevd_scratch: &'a mut DsyevdScratch,
-    eigenvalues_work: &'a mut Vec<Real>,
+    congruence: &'a CongruenceCache,
+    workspace: &'a mut SygvdExecutionWorkspace,
 }
 
 impl SolveContext<'_> {
     /// Reduce `H C = S C E` to standard form in place.
     fn reduce(&mut self, hamiltonian: &mut Array2<Real>) -> Result<()> {
-        reduce_by_congruence(hamiltonian, self.congruence)
+        reduce_by_congruence(
+            hamiltonian,
+            self.congruence,
+            &mut self.workspace.congruence_work,
+        )
     }
 
     /// Recover the generalized eigenvectors from the standard-form ones.
     fn back_transform(&mut self, vectors: &mut Array2<Real>, cols: usize) -> Result<()> {
-        back_transform_by_inverse(vectors, self.congruence, cols)
+        back_transform_by_inverse(
+            vectors,
+            self.congruence,
+            &mut self.workspace.congruence_work,
+            cols,
+        )
     }
 }
 
@@ -281,11 +326,9 @@ impl SygvdSolver {
             congruence: CongruenceCache {
                 xmat: Array2::zeros((0, 0)),
                 xtmat: Array2::zeros((0, 0)),
-                work: Array2::zeros((0, 0)),
             },
-            trsm_scratch: TrsmBlockedScratch::new(),
-            dsyevd_scratch: DsyevdScratch::new(),
-            eigenvalues_work: Vec::new(),
+            trsm_scratch: Some(TrsmBlockedScratch::new()),
+            execution_workspace: SygvdExecutionWorkspace::empty(),
             overlap_prepared: false,
         };
         solver.ensure_capacity(n);
@@ -341,7 +384,6 @@ impl SygvdSolver {
         if cache.xmat.dim() != (n, n) {
             cache.xmat = Array2::zeros((n, n));
             cache.xtmat = Array2::zeros((n, n));
-            cache.work = Array2::zeros((n, n));
         }
         if n == 0 {
             return Ok(());
@@ -358,7 +400,8 @@ impl SygvdSolver {
                 cache.xmat.slice_mut(s![..j1, j0..j1]),
                 false,
                 Some(&self.bmat_diag_inv[..j1]),
-                &mut self.trsm_scratch,
+                self.trsm_scratch
+                    .get_or_insert_with(TrsmBlockedScratch::new),
             )?;
         }
         for row in 0..n {
@@ -367,6 +410,33 @@ impl SygvdSolver {
             }
         }
         Ok(())
+    }
+
+    /// Release setup-only overlap factorization and unused owned solve storage.
+    ///
+    /// Prepared solves depend only on the retained congruence matrices. Callers
+    /// that route those solves through an external workspace do not need to
+    /// retain the Cholesky factor, its diagonal reciprocals, TRSM packing
+    /// buffers, or this solver's private execution workspace.
+    pub(crate) fn release_preparation_storage(&mut self) -> Result<()> {
+        if !self.prepared_dimensions_match(self.n) {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: overlap not prepared; call prepare_overlap first"
+                    .to_string(),
+            ));
+        }
+        self.bmat = Array2::zeros((0, 0));
+        self.bmat_diag_inv = Vec::new();
+        self.trsm_scratch = None;
+        self.execution_workspace.release();
+        Ok(())
+    }
+
+    fn prepared_dimensions_match(&self, n: usize) -> bool {
+        self.overlap_prepared
+            && self.n == n
+            && self.congruence.xmat.dim() == (n, n)
+            && self.congruence.xtmat.dim() == (n, n)
     }
 
     pub(crate) fn solve(
@@ -396,11 +466,11 @@ impl SygvdSolver {
         if self.hmat.as_ref().map(Array2::dim) != Some((n, n)) {
             self.hmat = Some(Array2::zeros((n, n)));
         }
+        self.execution_workspace.ensure_capacity(n);
         let Self {
             hmat: hmat_slot,
             congruence,
-            dsyevd_scratch,
-            eigenvalues_work,
+            execution_workspace,
             ..
         } = self;
         let hmat = hmat_slot
@@ -409,8 +479,7 @@ impl SygvdSolver {
         copy_symmetric_from_upper_into(hamiltonian, hmat);
         let mut context = SolveContext {
             congruence,
-            dsyevd_scratch,
-            eigenvalues_work,
+            workspace: execution_workspace,
         };
         Self::write_solution_from_hamiltonian(
             hmat,
@@ -438,7 +507,7 @@ impl SygvdSolver {
                 "generalized_eigenvalue: Hamiltonian matrix must be square".to_string(),
             ));
         }
-        if hamiltonian.nrows() != self.n || self.bmat.dim() != (self.n, self.n) {
+        if !self.prepared_dimensions_match(hamiltonian.nrows()) {
             return Err(Error::InvalidInput(
                 "generalized_eigenvalue: Hamiltonian dimension does not match prepared overlap"
                     .to_string(),
@@ -472,7 +541,7 @@ impl SygvdSolver {
                 "generalized_eigenvalue: Hamiltonian matrix must be square".to_string(),
             ));
         }
-        if hamiltonian.nrows() != self.n || self.bmat.dim() != (self.n, self.n) {
+        if !self.prepared_dimensions_match(hamiltonian.nrows()) {
             return Err(Error::InvalidInput(
                 "generalized_eigenvalue: Hamiltonian dimension does not match prepared overlap"
                     .to_string(),
@@ -501,7 +570,7 @@ impl SygvdSolver {
                 "generalized_eigenvalue: Hamiltonian matrix must be square".to_string(),
             ));
         }
-        if hamiltonian.nrows() != self.n || self.bmat.dim() != (self.n, self.n) {
+        if !self.prepared_dimensions_match(hamiltonian.nrows()) {
             return Err(Error::InvalidInput(
                 "generalized_eigenvalue: Hamiltonian dimension does not match prepared overlap"
                     .to_string(),
@@ -512,6 +581,46 @@ impl SygvdSolver {
         let iu = iu.min(n).max(1);
         let mut context = self.solve_context();
         Self::write_values_into_hamiltonian(hamiltonian, n, &mut context, eigenvalues_out, Some(iu))
+    }
+
+    pub(crate) fn solve_values_up_to_prepared_in_place_with_workspace(
+        &self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues_out: &mut Array1<Real>,
+        iu: usize,
+        workspace: &mut SygvdExecutionWorkspace,
+    ) -> Result<()> {
+        if !self.overlap_prepared {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: overlap not prepared; call prepare_overlap first"
+                    .to_string(),
+            ));
+        }
+        if hamiltonian.nrows() != hamiltonian.ncols() {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: Hamiltonian matrix must be square".to_string(),
+            ));
+        }
+        if !self.prepared_dimensions_match(hamiltonian.nrows()) {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: Hamiltonian dimension does not match prepared overlap"
+                    .to_string(),
+            ));
+        }
+
+        let n = hamiltonian.nrows();
+        workspace.ensure_capacity(n);
+        let mut context = SolveContext {
+            congruence: &self.congruence,
+            workspace,
+        };
+        Self::write_values_into_hamiltonian(
+            hamiltonian,
+            n,
+            &mut context,
+            eigenvalues_out,
+            Some(iu.min(n).max(1)),
+        )
     }
 
     pub(crate) fn solve_values_up_to_selected_prepared_in_place(
@@ -532,7 +641,7 @@ impl SygvdSolver {
                 "generalized_eigenvalue: Hamiltonian matrix must be square".to_string(),
             ));
         }
-        if hamiltonian.nrows() != self.n || self.bmat.dim() != (self.n, self.n) {
+        if !self.prepared_dimensions_match(hamiltonian.nrows()) {
             return Err(Error::InvalidInput(
                 "generalized_eigenvalue: Hamiltonian dimension does not match prepared overlap"
                     .to_string(),
@@ -567,7 +676,7 @@ impl SygvdSolver {
                 "generalized_eigenvalue: matrix must be square".to_string(),
             ));
         }
-        if matrix.nrows() != self.n || self.bmat.dim() != (self.n, self.n) {
+        if !self.prepared_dimensions_match(matrix.nrows()) {
             return Err(Error::InvalidInput(
                 "generalized_eigenvalue: matrix dimension does not match prepared overlap"
                     .to_string(),
@@ -621,7 +730,7 @@ impl SygvdSolver {
                 "generalized_eigenvalue: Hamiltonian matrix must be square".to_string(),
             ));
         }
-        if hamiltonian.nrows() != self.n || self.bmat.dim() != (self.n, self.n) {
+        if !self.prepared_dimensions_match(hamiltonian.nrows()) {
             return Err(Error::InvalidInput(
                 "generalized_eigenvalue: Hamiltonian dimension does not match prepared overlap"
                     .to_string(),
@@ -657,7 +766,7 @@ impl SygvdSolver {
                 "generalized_eigenvalue: Hamiltonian matrix must be square".to_string(),
             ));
         }
-        if hamiltonian.nrows() != self.n || self.bmat.dim() != (self.n, self.n) {
+        if !self.prepared_dimensions_match(hamiltonian.nrows()) {
             return Err(Error::InvalidInput(
                 "generalized_eigenvalue: Hamiltonian dimension does not match prepared overlap"
                     .to_string(),
@@ -677,10 +786,10 @@ impl SygvdSolver {
 
     /// Borrow the prepared state and every scratch buffer as one context.
     fn solve_context(&mut self) -> SolveContext<'_> {
+        self.execution_workspace.ensure_capacity(self.n);
         SolveContext {
-            congruence: &mut self.congruence,
-            dsyevd_scratch: &mut self.dsyevd_scratch,
-            eigenvalues_work: &mut self.eigenvalues_work,
+            congruence: &self.congruence,
+            workspace: &mut self.execution_workspace,
         }
     }
 
@@ -692,9 +801,6 @@ impl SygvdSolver {
         }
         if self.bmat_diag_inv.len() != n {
             self.bmat_diag_inv.resize(n, 0.0);
-        }
-        if self.eigenvalues_work.len() != n {
-            self.eigenvalues_work.resize(n, 0.0);
         }
         if self.hmat.as_ref().map(Array2::dim) != Some((n, n)) {
             self.hmat = None;
@@ -717,6 +823,7 @@ impl SygvdSolver {
 
         let m = vector_count.min(n).min(hamiltonian.ncols());
         if context
+            .workspace
             .eigenvalues_work
             .iter()
             .any(|value| !value.is_finite())
@@ -727,7 +834,7 @@ impl SygvdSolver {
             ));
         }
 
-        copy_eigenvalues_out(context.eigenvalues_work, n, eigenvalues_out);
+        copy_eigenvalues_out(&context.workspace.eigenvalues_work, n, eigenvalues_out);
 
         if eigenvectors_out.dim() != (n, n) {
             *eigenvectors_out = Array2::zeros((n, n));
@@ -784,6 +891,7 @@ impl SygvdSolver {
 
         let m = vector_count.min(n).min(hamiltonian.ncols());
         if context
+            .workspace
             .eigenvalues_work
             .iter()
             .any(|value| !value.is_finite())
@@ -794,7 +902,7 @@ impl SygvdSolver {
             ));
         }
 
-        copy_eigenvalues_out(context.eigenvalues_work, n, eigenvalues_out);
+        copy_eigenvalues_out(&context.workspace.eigenvalues_work, n, eigenvalues_out);
         if diagnostic_env_var!("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_values n={} vectors={} ms={:.3}",
@@ -843,6 +951,7 @@ impl SygvdSolver {
 
         let m = vector_count.min(n).min(hamiltonian.ncols());
         if context
+            .workspace
             .eigenvalues_work
             .iter()
             .any(|value| !value.is_finite())
@@ -853,7 +962,7 @@ impl SygvdSolver {
             ));
         }
 
-        copy_eigenvalues_out(context.eigenvalues_work, n, eigenvalues_out);
+        copy_eigenvalues_out(&context.workspace.eigenvalues_work, n, eigenvalues_out);
         if diagnostic_env_var!("TB_DEBUG_EIGEN_TIMING").is_ok() {
             eprintln!(
                 "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_standard_values n={} vectors={} ms={:.3}",
@@ -887,13 +996,16 @@ impl SygvdSolver {
         let solve_started = Timer::start();
         #[cfg(test)]
         record_sygvd_standard_stage(SygvdStandardStage::Dsyevd);
-        context.eigenvalues_work.resize(hamiltonian.nrows(), 0.0);
+        context
+            .workspace
+            .eigenvalues_work
+            .resize(hamiltonian.nrows(), 0.0);
         let vector_count = super::dsyevd::dsyevd_with_scratch_vector_limit_dynamic(
             'V',
             'U',
             hamiltonian,
-            context.eigenvalues_work,
-            context.dsyevd_scratch,
+            &mut context.workspace.eigenvalues_work,
+            &mut context.workspace.dsyevd_scratch,
             vector_limit,
             vector_selector,
         )?;
@@ -925,13 +1037,16 @@ impl SygvdSolver {
         let solve_started = Timer::start();
         #[cfg(test)]
         record_sygvd_standard_stage(SygvdStandardStage::Dsyevd);
-        context.eigenvalues_work.resize(hamiltonian.nrows(), 0.0);
+        context
+            .workspace
+            .eigenvalues_work
+            .resize(hamiltonian.nrows(), 0.0);
         let vector_count = super::dsyevd::dsyevd_with_scratch_vector_limit_dynamic(
             'V',
             'U',
             hamiltonian,
-            context.eigenvalues_work,
-            context.dsyevd_scratch,
+            &mut context.workspace.eigenvalues_work,
+            &mut context.workspace.dsyevd_scratch,
             vector_limit,
             vector_selector,
         )?;
@@ -1129,6 +1244,63 @@ mod tests {
                 assert!((h_work[[i, j]].abs() - vecs_ref[[i, j]].abs()).abs() < 1e-10);
             }
             assert!(h_work[[i, 2]].abs() < 1e-14);
+        }
+    }
+
+    #[test]
+    fn test_sygvd_external_workspace_survives_releasing_preparation_storage() {
+        let h = array![
+            [1.0, 0.5, 0.1, -0.2],
+            [0.5, 2.0, 0.2, 0.1],
+            [0.1, 0.2, 3.0, 0.3],
+            [-0.2, 0.1, 0.3, 4.0],
+        ];
+        let s = array![
+            [1.0, 0.2, 0.0, 0.0],
+            [0.2, 1.0, 0.1, 0.0],
+            [0.0, 0.1, 1.0, 0.1],
+            [0.0, 0.0, 0.1, 1.0],
+        ];
+
+        let mut baseline = SygvdSolver::new(4).unwrap();
+        baseline.prepare_overlap(&s).unwrap();
+        let mut expected_vectors = h.clone();
+        let mut expected_values = Array1::zeros(4);
+        baseline
+            .solve_values_up_to_prepared_in_place(&mut expected_vectors, &mut expected_values, 2)
+            .unwrap();
+
+        let mut prepared = SygvdSolver::new(4).unwrap();
+        prepared.prepare_overlap(&s).unwrap();
+        prepared.release_preparation_storage().unwrap();
+        assert_eq!(prepared.bmat.dim(), (0, 0));
+        assert!(prepared.bmat_diag_inv.is_empty());
+
+        let mut workspace = SygvdExecutionWorkspace::new(4);
+        let mut actual_vectors = h;
+        let mut actual_values = Array1::zeros(4);
+        prepared
+            .solve_values_up_to_prepared_in_place_with_workspace(
+                &mut actual_vectors,
+                &mut actual_values,
+                2,
+                &mut workspace,
+            )
+            .unwrap();
+
+        for index in 0..4 {
+            assert!((actual_values[index] - expected_values[index]).abs() < 1.0e-12);
+        }
+        for row in 0..4 {
+            for column in 0..2 {
+                assert!(
+                    (actual_vectors[[row, column]].abs() - expected_vectors[[row, column]].abs())
+                        .abs()
+                        < 1.0e-10
+                );
+            }
+            assert!(actual_vectors[[row, 2]].abs() < 1.0e-14);
+            assert!(actual_vectors[[row, 3]].abs() < 1.0e-14);
         }
     }
 

@@ -48,7 +48,9 @@
 use crate::{
     basis::BasisSet,
     error::{Error, Result},
-    lapack::{GeneralizedEigenAlgorithm, GeneralizedEigenSolver},
+    lapack::{
+        GeneralizedEigenAlgorithm, GeneralizedEigenExecutionWorkspace, GeneralizedEigenSolver,
+    },
     scf::periodic_spatial_replay::{discover_internal_translations, TranslationSymmetry},
 };
 use mctc::io::{PeriodicBoundary, Structure};
@@ -853,6 +855,7 @@ pub(crate) struct PeriodicTranslationBlockSolver {
     diagnostics: bool,
     group: ElementaryTwoGroup,
     sectors: Vec<SectorWorkspace>,
+    solve_workspace: GeneralizedEigenExecutionWorkspace,
     block_buffers: Vec<Array2<f64>>,
     projection_scratch: ProjectionScratch,
     ordering: Vec<(f64, usize, usize)>,
@@ -1056,11 +1059,14 @@ impl PeriodicTranslationBlockSolver {
         for overlap_block in &overlap_blocks {
             let mut solver = GeneralizedEigenSolver::new(m, GeneralizedEigenAlgorithm::Sygvd)?;
             solver.prepare_overlap(overlap_block)?;
+            solver.release_preparation_storage()?;
             sectors.push(SectorWorkspace {
                 solver,
                 eigenvalues: Array1::zeros(m),
             });
         }
+        let solve_workspace =
+            GeneralizedEigenExecutionWorkspace::new(m, GeneralizedEigenAlgorithm::Sygvd)?;
         let block_buffers = (0..group.order())
             .map(|_| Array2::zeros((m, m)))
             .collect::<Vec<_>>();
@@ -1110,6 +1116,7 @@ impl PeriodicTranslationBlockSolver {
             diagnostics,
             group,
             sectors,
+            solve_workspace,
             block_buffers,
             projection_scratch: ProjectionScratch::new(selected_group_order),
             ordering: Vec::with_capacity(order),
@@ -1222,7 +1229,12 @@ impl PeriodicTranslationBlockSolver {
         for (sector, block) in self.sectors.iter_mut().zip(self.block_buffers.iter_mut()) {
             sector
                 .solver
-                .solve_values_into_prepared_in_place(block, &mut sector.eigenvalues)?;
+                .solve_values_up_to_prepared_in_place_with_workspace(
+                    block,
+                    &mut sector.eigenvalues,
+                    block.nrows(),
+                    &mut self.solve_workspace,
+                )?;
         }
         let solve_elapsed = solve_started.elapsed();
 

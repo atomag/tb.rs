@@ -12,6 +12,10 @@ pub struct GeneralizedEigenSolver {
     inner: algebra_lapack::GeneralizedEigenSolver,
 }
 
+pub struct GeneralizedEigenExecutionWorkspace {
+    inner: algebra_lapack::GeneralizedEigenExecutionWorkspace,
+}
+
 /// Solve A * x = b for x.
 pub fn solve_linear<S1, S2>(
     a: &ndarray::ArrayBase<S1, Ix2>,
@@ -132,6 +136,10 @@ impl GeneralizedEigenSolver {
         self.inner.prepare_overlap(overlap).map_err(map_error)
     }
 
+    pub fn release_preparation_storage(&mut self) -> Result<()> {
+        self.inner.release_preparation_storage().map_err(map_error)
+    }
+
     pub fn prepared_congruence_matrix(&self) -> Result<&Array2<Real>> {
         self.inner.prepared_congruence_matrix().map_err(map_error)
     }
@@ -165,6 +173,23 @@ impl GeneralizedEigenSolver {
     ) -> Result<()> {
         self.inner
             .solve_values_up_to_prepared_in_place(hamiltonian, eigenvalues, iu)
+            .map_err(map_error)
+    }
+
+    pub fn solve_values_up_to_prepared_in_place_with_workspace(
+        &self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues: &mut Array1<Real>,
+        iu: usize,
+        workspace: &mut GeneralizedEigenExecutionWorkspace,
+    ) -> Result<()> {
+        self.inner
+            .solve_values_up_to_prepared_in_place_with_workspace(
+                hamiltonian,
+                eigenvalues,
+                iu,
+                &mut workspace.inner,
+            )
             .map_err(map_error)
     }
 
@@ -227,6 +252,15 @@ impl GeneralizedEigenSolver {
                 vector_selector,
             )
             .map_err(map_error)
+    }
+}
+
+impl GeneralizedEigenExecutionWorkspace {
+    pub fn new(n: usize, algorithm: GeneralizedEigenAlgorithm) -> Result<Self> {
+        Ok(Self {
+            inner: algebra_lapack::GeneralizedEigenExecutionWorkspace::new(n, algorithm)
+                .map_err(map_error)?,
+        })
     }
 }
 
