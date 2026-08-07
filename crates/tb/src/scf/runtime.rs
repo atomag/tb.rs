@@ -344,7 +344,9 @@ impl PreparedSinglepointScfState {
                 self.gxtb_dispersion_cache = None;
                 if self.dense_fock_auto_gxtb || self.dense_fock.is_none() {
                     self.dense_fock = Some(Box::new(
-                        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
+                        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_production_defaults(
+                            structure, basis,
+                        )?,
                     ));
                     self.dense_fock_auto_gxtb = true;
                 }

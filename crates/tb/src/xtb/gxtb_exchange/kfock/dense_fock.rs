@@ -16,6 +16,10 @@ pub struct GxtbKfockDenseFock {
     parameter_table: Option<GxtbParameterTable>,
     cluster1_scale_fields: Option<GxtbKfockCluster1ScaleFields>,
     periodic_translation_blocks_active: bool,
+    /// Monotone exact AO support shared by SCF energy/Fock and final KFOCK
+    /// reverse replay. New density couplings merge blocks but never split
+    /// them, so reuse cannot omit work required by a later state.
+    exact_ao_support: Option<Arc<GxtbExactAoBlocks>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -874,6 +878,7 @@ impl GxtbKfockDenseFock {
             parameter_table: None,
             cluster1_scale_fields: None,
             periodic_translation_blocks_active: false,
+            exact_ao_support: None,
         })
     }
 
@@ -947,6 +952,29 @@ impl GxtbKfockDenseFock {
 
     pub fn onecenter_shell_tensor(&self) -> ArrayView3<'_, Real> {
         self.onecenter_shell_tensor.view()
+    }
+
+    fn exact_blocks_for_density(
+        &mut self,
+        density: ArrayView2<'_, Real>,
+        overlap: ArrayView2<'_, Real>,
+    ) -> Result<Arc<GxtbExactAoBlocks>> {
+        let blocks = match self.exact_ao_support.as_ref() {
+            // A connected support graph cannot grow any further. Retain the
+            // same allocation across every later energy/Fock/gradient owner.
+            Some(existing) if existing.blocks.len() <= 1 => Arc::clone(existing),
+            Some(existing) => {
+                let merged = existing.merged_with_joint_support(density, overlap)?;
+                if merged == **existing {
+                    Arc::clone(existing)
+                } else {
+                    Arc::new(merged)
+                }
+            }
+            None => Arc::new(GxtbExactAoBlocks::from_joint_support(density, overlap)?),
+        };
+        self.exact_ao_support = Some(Arc::clone(&blocks));
+        Ok(blocks)
     }
 
     pub fn onecenter_shell_tensor_source_label(&self) -> &'static str {
@@ -1846,6 +1874,10 @@ pub fn gxtb_kfock_spin_resolved_ao_cache_from_eq156_dual_density_charge_source_a
 }
 
 impl DenseFockContribution for GxtbKfockDenseFock {
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn set_periodic_translation_blocks_active(&mut self, active: bool) {
         self.periodic_translation_blocks_active = active;
     }

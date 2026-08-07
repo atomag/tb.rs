@@ -5799,6 +5799,8 @@ pub enum HamiltonianMatrixInput<'a> {
     Materialized(&'a Array2<Real>),
     Sum(&'a Array2<Real>, &'a Array2<Real>),
     Difference(&'a Array2<Real>, &'a Array2<Real>),
+    Sum3(&'a Array2<Real>, &'a Array2<Real>, &'a Array2<Real>),
+    DifferencePlus(&'a Array2<Real>, &'a Array2<Real>, &'a Array2<Real>),
 }
 
 impl<'a> HamiltonianMatrixInput<'a> {
@@ -5816,11 +5818,26 @@ impl<'a> HamiltonianMatrixInput<'a> {
         Self::Difference(left, right)
     }
 
+    pub fn plus(self, matrix: &'a Array2<Real>) -> Self {
+        debug_assert_eq!(self.dim(), matrix.dim());
+        match self {
+            Self::Materialized(left) => Self::Sum(left, matrix),
+            Self::Sum(left, right) => Self::Sum3(left, right, matrix),
+            Self::Difference(left, right) => Self::DifferencePlus(left, right, matrix),
+            Self::Sum3(_, _, _) | Self::DifferencePlus(_, _, _) => {
+                panic!("Hamiltonian matrix input supports one appended adjoint")
+            }
+        }
+    }
+
     #[inline]
     pub fn dim(self) -> (usize, usize) {
         match self {
             Self::Materialized(matrix) => matrix.dim(),
-            Self::Sum(left, _) | Self::Difference(left, _) => left.dim(),
+            Self::Sum(left, _)
+            | Self::Difference(left, _)
+            | Self::Sum3(left, _, _)
+            | Self::DifferencePlus(left, _, _) => left.dim(),
         }
     }
 
@@ -5830,6 +5847,12 @@ impl<'a> HamiltonianMatrixInput<'a> {
             Self::Materialized(matrix) => matrix[[row, col]],
             Self::Sum(left, right) => left[[row, col]] + right[[row, col]],
             Self::Difference(left, right) => left[[row, col]] - right[[row, col]],
+            Self::Sum3(left, right, third) => {
+                left[[row, col]] + right[[row, col]] + third[[row, col]]
+            }
+            Self::DifferencePlus(left, right, third) => {
+                left[[row, col]] - right[[row, col]] + third[[row, col]]
+            }
         }
     }
 }
@@ -11572,6 +11595,24 @@ mod tests {
         let expected_force = -expected_charge * (0.2 - 0.3) - expected_magnet * (0.5 + 0.7);
         assert!((charge_density - expected_charge).abs() < 1.0e-12);
         assert!((overlap_force - expected_force).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn composite_matrix_input_adds_an_adjoint_without_materialization() {
+        let alpha = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let beta = Array2::from_shape_vec((2, 2), vec![0.25, 0.5, 0.75, 1.0]).unwrap();
+        let adjoint = Array2::from_shape_vec((2, 2), vec![-0.5, 0.2, 0.3, -0.4]).unwrap();
+
+        let input = HamiltonianMatrixInput::sum(&alpha, &beta).plus(&adjoint);
+
+        for row in 0..2 {
+            for col in 0..2 {
+                assert_eq!(
+                    input.value(row, col),
+                    alpha[[row, col]] + beta[[row, col]] + adjoint[[row, col]]
+                );
+            }
+        }
     }
 
     #[test]

@@ -6808,6 +6808,10 @@ mod tests {
     }
 
     impl DenseFockContribution for ProbeDenseFock {
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<f64>]) -> Result<()> {
             let channel = fock
                 .first_mut()
@@ -6841,6 +6845,10 @@ mod tests {
     }
 
     impl DenseFockContribution for LinearDensityDenseFock {
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<f64>]) -> Result<()> {
             *self.calls.borrow_mut() += 1;
             let nspin = input.nspin.max(1).min(fock.len()).min(input.density.len());

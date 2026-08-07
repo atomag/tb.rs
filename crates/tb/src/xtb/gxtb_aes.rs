@@ -12,8 +12,10 @@
 
 use crate::coulomb::multipole::{
     build_periodic_multipole_matrices_with_damping,
-    periodic_multipole_gradient_sigma_with_pair_damping, GxtbPeriodicMultipoleDerivativeConvention,
-    PeriodicMultipoleMatrices,
+    periodic_multipole_gradient_sigma_with_pair_damping,
+    periodic_multipole_rank_derivatives_with_pair_damping,
+    GxtbPeriodicMultipoleDerivativeConvention, PeriodicMultipoleMatrices,
+    PeriodicMultipoleRankDerivatives,
 };
 use crate::cutoff::bounded_lattice_translations_for_cutoff;
 use crate::error::{Error, Result};
@@ -1002,6 +1004,148 @@ impl GxtbAnisotropicElectrostatics {
             }
         }
 
+        Ok(ranks)
+    }
+
+    /// Evaluate the three active periodic Ewald ranks and the two
+    /// dispatcher-defined zero ranks in one direct/reciprocal traversal.
+    pub fn periodic_rank_gradient_sigma_and_scale_adjoints(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+    ) -> Result<GxtbAesRankDerivatives> {
+        validate_finite_structure(structure)?;
+        if structure.periodic == PeriodicBoundary::None {
+            return Err(Error::InvalidInput(
+                "g-xTB AES fused periodic rank traversal requires a periodic structure".to_string(),
+            ));
+        }
+        let nat = self.validated_natoms(structure, charges, dipoles, quadrupoles)?;
+        let mut ranks = GxtbAesRankDerivatives::zeros(nat);
+        if nat == 0 {
+            return Ok(ranks);
+        }
+        let damping = self.damping;
+        let (ewald_asymptote_sd, ewald_asymptote_d2) = self.periodic_ewald_asymptotes();
+        let PeriodicMultipoleRankDerivatives {
+            gradient,
+            sigma,
+            scale_adjoint,
+        } = periodic_multipole_rank_derivatives_with_pair_damping(
+            structure,
+            &self.reference_distances,
+            &self.dipole_response_scale,
+            charges,
+            dipoles,
+            quadrupoles,
+            ewald_asymptote_sd,
+            ewald_asymptote_d2,
+            self.periodic_derivative_convention(),
+            move |distance, reference_distance| {
+                let values = damping.damping_values(distance, reference_distance);
+                (
+                    values.f3,
+                    aes_damping_distance_derivative(
+                        damping.k3,
+                        damping.k3s,
+                        distance,
+                        reference_distance,
+                    ),
+                    values.f5,
+                    aes_damping_distance_derivative(
+                        damping.k5,
+                        damping.k5s,
+                        distance,
+                        reference_distance,
+                    ),
+                )
+            },
+        )?;
+        for (rank, (gradient, sigma)) in gradient.into_iter().zip(sigma).enumerate() {
+            ranks.gradient[rank] = gradient;
+            ranks.sigma[rank] = sigma;
+        }
+        match self.periodic_convention {
+            GxtbAesPeriodicConvention::PaperVariational => {
+                ranks.scale_adjoint =
+                    self.periodic_rank_scale_adjoints_from_matrices(structure, charges, dipoles)?;
+            }
+            GxtbAesPeriodicConvention::ReleasedBinary => {
+                for (rank, adjoint) in scale_adjoint.into_iter().enumerate() {
+                    ranks.scale_adjoint[rank] = Array1::from_vec(adjoint);
+                }
+            }
+        }
+        Ok(ranks)
+    }
+
+    fn periodic_rank_scale_adjoints_from_matrices(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+    ) -> Result<[Array1<Real>; 5]> {
+        let nat = structure.natoms;
+        let mut ranks = self.with_periodic_matrices(structure, |matrices| {
+            let mut ranks = std::array::from_fn(|_| Array1::<Real>::zeros(nat));
+            for atom in 0..nat {
+                let scale = self.dipole_response_scale[atom];
+                if scale.abs() <= 1.0e-14 {
+                    continue;
+                }
+                let mut charge_dipole = 0.0;
+                for source in 0..nat {
+                    for axis in 0..3 {
+                        charge_dipole += dipoles[[axis, atom]]
+                            * matrices.amat_sd[[axis, atom, source]]
+                            * charges[source];
+                    }
+                }
+                ranks[0][atom] = charge_dipole / scale;
+
+                let mut dipole_dipole = 0.0;
+                for source in 0..nat {
+                    for target_axis in 0..3 {
+                        for source_axis in 0..3 {
+                            dipole_dipole += dipoles[[target_axis, atom]]
+                                * matrices.amat_dd[[target_axis, atom, source_axis, source]]
+                                * dipoles[[source_axis, source]];
+                        }
+                    }
+                }
+                ranks[1][atom] = dipole_dipole / scale;
+            }
+            ranks
+        })?;
+
+        let zero_quadrupoles = Array2::<Real>::zeros((6, nat));
+        for atom in 0..nat {
+            if self.dipole_response_scale[atom].abs() > 1.0e-14 {
+                continue;
+            }
+            let scale_sensitive_terms = |candidate_scale: Real| -> Result<GxtbAesEnergyTerms> {
+                let mut scales = self.dipole_response_scale.clone();
+                scales[atom] = candidate_scale;
+                self.clone()
+                    .with_dipole_response_scales(scales)?
+                    .paper_energy_terms(structure, charges, dipoles, &zero_quadrupoles)
+            };
+            let minus = scale_sensitive_terms(-1.0)?;
+            let zero = scale_sensitive_terms(0.0)?;
+            let plus = scale_sensitive_terms(1.0)?;
+            let charge_dipole_linear = 0.5 * (plus.charge_dipole - minus.charge_dipole);
+            let charge_dipole_quadratic =
+                plus.charge_dipole + minus.charge_dipole - 2.0 * zero.charge_dipole;
+            ranks[0][atom] =
+                charge_dipole_linear + charge_dipole_quadratic * self.dipole_response_scale[atom];
+            let dipole_dipole_linear = 0.5 * (plus.dipole_dipole - minus.dipole_dipole);
+            let dipole_dipole_quadratic =
+                plus.dipole_dipole + minus.dipole_dipole - 2.0 * zero.dipole_dipole;
+            ranks[1][atom] =
+                dipole_dipole_linear + dipole_dipole_quadratic * self.dipole_response_scale[atom];
+        }
         Ok(ranks)
     }
 

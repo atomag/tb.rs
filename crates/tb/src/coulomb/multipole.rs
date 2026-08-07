@@ -9,8 +9,10 @@ use crate::wavefunction::Wavefunction;
 pub use tblite_impl::Multipole;
 pub(crate) use tblite_impl::{
     build_periodic_multipole_matrices_with_damping,
-    periodic_multipole_gradient_sigma_with_pair_damping, GxtbPeriodicMultipoleDerivativeConvention,
-    PeriodicMultipoleMatrices,
+    periodic_multipole_gradient_sigma_with_pair_damping,
+    periodic_multipole_rank_derivatives_with_pair_damping,
+    GxtbPeriodicMultipoleDerivativeConvention, PeriodicMultipoleMatrices,
+    PeriodicMultipoleRankDerivatives,
 };
 
 const FORTRAN_TO_INTERNAL_QPAT_INDEX: [usize; 6] = [0, 1, 3, 2, 4, 5];
@@ -1213,6 +1215,256 @@ mod tblite_impl {
             }
         }
         Ok(scale_adjoint)
+    }
+
+    pub(crate) struct PeriodicMultipoleRankDerivatives {
+        pub gradient: [Array2<f64>; 3],
+        pub sigma: [Array2<f64>; 3],
+        pub scale_adjoint: [Vec<f64>; 3],
+    }
+
+    /// Evaluate the three active periodic SD/DD/SQ derivative ranks in one
+    /// Ewald direct/reciprocal traversal.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn periodic_multipole_rank_derivatives_with_pair_damping<F>(
+        structure: &Structure,
+        reference_distances: &Array2<f64>,
+        dipole_response_scale: &[f64],
+        charges: &[f64],
+        dpat: &Array2<f64>,
+        qpat: &Array2<f64>,
+        ewald_asymptote_sd: f64,
+        ewald_asymptote_d2: f64,
+        derivative_convention: GxtbPeriodicMultipoleDerivativeConvention,
+        mut damping: F,
+    ) -> Result<PeriodicMultipoleRankDerivatives>
+    where
+        F: FnMut(f64, f64) -> (f64, f64, f64, f64),
+    {
+        let nat = structure.natoms;
+        if reference_distances.dim() != (nat, nat) {
+            return Err(Error::InvalidInput(format!(
+                "periodic multipole rank derivative reference distances have shape {:?}, expected ({nat}, {nat})",
+                reference_distances.dim()
+            )));
+        }
+        if dipole_response_scale.len() != nat
+            || charges.len() != nat
+            || dpat.dim() != (3, nat)
+            || qpat.dim() != (6, nat)
+        {
+            return Err(Error::InvalidInput(
+                "periodic multipole rank derivative inputs do not match the structure".to_string(),
+            ));
+        }
+        let mut output = PeriodicMultipoleRankDerivatives {
+            gradient: std::array::from_fn(|_| Array2::zeros((nat, 3))),
+            sigma: std::array::from_fn(|_| Array2::zeros((3, 3))),
+            scale_adjoint: std::array::from_fn(|_| vec![0.0; nat]),
+        };
+        if nat == 0 {
+            return Ok(output);
+        }
+        let geometry = Multipole::build_periodic_geometry(structure)?.ok_or_else(|| {
+            mctc::Error::InvalidInput("missing lattice for periodic multipole".to_string())
+        })?;
+        let lattice = structure
+            .lattice
+            .as_ref()
+            .ok_or_else(|| {
+                mctc::Error::InvalidInput("missing lattice for periodic multipole".to_string())
+            })?
+            .vectors;
+        let volume = lattice.determinant().abs();
+        if volume <= EPS {
+            return Err(Error::InvalidInput(
+                "periodic multipole lattice has zero volume".to_string(),
+            ));
+        }
+
+        for iat in 0..nat {
+            for jat in 0..iat {
+                let nimg = geometry.wsc.nimg[[iat, jat]];
+                if nimg == 0 {
+                    continue;
+                }
+                let wsw = 1.0 / nimg as f64;
+                let qi = charges[iat];
+                let qj = charges[jat];
+                let si = dipole_response_scale[iat];
+                let sj = dipole_response_scale[jat];
+                let mi = [
+                    si * dpat[[0, iat]],
+                    si * dpat[[1, iat]],
+                    si * dpat[[2, iat]],
+                ];
+                let mj = [
+                    sj * dpat[[0, jat]],
+                    sj * dpat[[1, jat]],
+                    sj * dpat[[2, jat]],
+                ];
+                let ri = [dpat[[0, iat]], dpat[[1, iat]], dpat[[2, iat]]];
+                let rj = [dpat[[0, jat]], dpat[[1, jat]], dpat[[2, jat]]];
+                let ti = [
+                    qpat[[0, iat]],
+                    qpat[[1, iat]],
+                    qpat[[2, iat]],
+                    qpat[[3, iat]],
+                    qpat[[4, iat]],
+                    qpat[[5, iat]],
+                ];
+                let tj = [
+                    qpat[[0, jat]],
+                    qpat[[1, jat]],
+                    qpat[[2, jat]],
+                    qpat[[3, jat]],
+                    qpat[[4, jat]],
+                    qpat[[5, jat]],
+                ];
+                let mut pair_dg = [[0.0; 3]; 3];
+                let mut pair_ds = [[[0.0; 3]; 3]; 3];
+                for img in 0..nimg {
+                    let tr = geometry.wsc.tridx[[img, iat, jat]];
+                    let vec = [
+                        structure.positions[jat].x - structure.positions[iat].x
+                            + geometry.wsc.trans[[0, tr]],
+                        structure.positions[jat].y - structure.positions[iat].y
+                            + geometry.wsc.trans[[1, tr]],
+                        structure.positions[jat].z - structure.positions[iat].z
+                            + geometry.wsc.trans[[2, tr]],
+                    ];
+                    let (dgr, dsr) = get_damat_sdq_rec_gradient_3d_ranks(
+                        vec,
+                        qi,
+                        qj,
+                        mi,
+                        mj,
+                        ti,
+                        tj,
+                        volume,
+                        geometry.alpha,
+                        &geometry.rtrans,
+                        ewald_asymptote_sd,
+                        ewald_asymptote_d2,
+                    );
+                    let (dgd, dsd, endpoints) =
+                        get_damat_sdq_dir_gradient_3d_ranks_with_pair_damping(
+                            vec,
+                            qi,
+                            qj,
+                            mi,
+                            mj,
+                            ri,
+                            rj,
+                            ti,
+                            tj,
+                            reference_distances[[iat, jat]],
+                            geometry.alpha,
+                            &geometry.dtrans,
+                            ewald_asymptote_sd,
+                            ewald_asymptote_d2,
+                            derivative_convention,
+                            &mut damping,
+                        );
+                    for rank in 0..3 {
+                        output.scale_adjoint[rank][iat] += wsw * endpoints[rank][0];
+                        output.scale_adjoint[rank][jat] += wsw * endpoints[rank][1];
+                        for axis in 0..3 {
+                            pair_dg[rank][axis] += wsw * (dgd[rank][axis] + dgr[rank][axis]);
+                        }
+                        add_scaled_sigma_to_array(&mut pair_ds[rank], &dsd[rank], wsw);
+                        add_scaled_sigma_to_array(&mut pair_ds[rank], &dsr[rank], wsw);
+                    }
+                }
+                for rank in 0..3 {
+                    accumulate_gradient_pair(iat, jat, &pair_dg[rank], &mut output.gradient[rank]);
+                    accumulate_sigma_matrix(&pair_ds[rank], &mut output.sigma[rank], 1.0);
+                }
+            }
+        }
+
+        for iat in 0..nat {
+            let nimg = geometry.wsc.nimg[[iat, iat]];
+            if nimg == 0 {
+                continue;
+            }
+            let wsw = 1.0 / nimg as f64;
+            let qi = charges[iat];
+            let scale = dipole_response_scale[iat];
+            let mi = [
+                scale * dpat[[0, iat]],
+                scale * dpat[[1, iat]],
+                scale * dpat[[2, iat]],
+            ];
+            let ri = [dpat[[0, iat]], dpat[[1, iat]], dpat[[2, iat]]];
+            let ti = [
+                qpat[[0, iat]],
+                qpat[[1, iat]],
+                qpat[[2, iat]],
+                qpat[[3, iat]],
+                qpat[[4, iat]],
+                qpat[[5, iat]],
+            ];
+            let mut self_ds = [[[0.0; 3]; 3]; 3];
+            for img in 0..nimg {
+                let tr = geometry.wsc.tridx[[img, iat, iat]];
+                let vec = [
+                    geometry.wsc.trans[[0, tr]],
+                    geometry.wsc.trans[[1, tr]],
+                    geometry.wsc.trans[[2, tr]],
+                ];
+                let (_, dsr) = get_damat_sdq_rec_gradient_3d_ranks(
+                    vec,
+                    qi,
+                    qi,
+                    mi,
+                    mi,
+                    ti,
+                    ti,
+                    volume,
+                    geometry.alpha,
+                    &geometry.rtrans,
+                    ewald_asymptote_sd,
+                    ewald_asymptote_d2,
+                );
+                let (_, dsd, endpoints) = get_damat_sdq_dir_gradient_3d_ranks_with_pair_damping(
+                    vec,
+                    qi,
+                    qi,
+                    mi,
+                    mi,
+                    ri,
+                    ri,
+                    ti,
+                    ti,
+                    reference_distances[[iat, iat]],
+                    geometry.alpha,
+                    &geometry.dtrans,
+                    ewald_asymptote_sd,
+                    ewald_asymptote_d2,
+                    derivative_convention,
+                    &mut damping,
+                );
+                for rank in 0..3 {
+                    output.scale_adjoint[rank][iat] += wsw * endpoints[rank][0];
+                    add_scaled_sigma_to_array(&mut self_ds[rank], &dsr[rank], wsw);
+                    add_scaled_sigma_to_array(&mut self_ds[rank], &dsd[rank], wsw);
+                }
+            }
+            for rank in 0..3 {
+                accumulate_sigma_matrix(&self_ds[rank], &mut output.sigma[rank], 0.5);
+            }
+        }
+
+        let rr_dd = -2.0 / 3.0 * geometry.alpha.powi(3) / SQRT_PI;
+        for iat in 0..nat {
+            let raw_norm2 = (0..3)
+                .map(|axis| dpat[[axis, iat]] * dpat[[axis, iat]])
+                .sum::<f64>();
+            output.scale_adjoint[1][iat] +=
+                ewald_asymptote_d2 * 2.0 * rr_dd * dipole_response_scale[iat] * raw_norm2;
+        }
+        Ok(output)
     }
 
     /// Direct tblite multipole matrix model used for GFN2 AES/AXC.
@@ -3978,6 +4230,76 @@ mod tblite_impl {
         (dg, ds)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn get_damat_sdq_rec_gradient_3d_ranks(
+        rij: [f64; 3],
+        qi: f64,
+        qj: f64,
+        mi: [f64; 3],
+        mj: [f64; 3],
+        ti: [f64; 6],
+        tj: [f64; 6],
+        volume: f64,
+        alpha: f64,
+        trans: &Array2<f64>,
+        ewald_asymptote_sd: f64,
+        ewald_asymptote_d2: f64,
+    ) -> ([[f64; 3]; 3], [[[f64; 3]; 3]; 3]) {
+        let mut dg = [[0.0; 3]; 3];
+        let mut ds = [[[0.0; 3]; 3]; 3];
+        let fac = 4.0 * PI / volume;
+        let alpha2 = alpha * alpha;
+
+        for itr in 0..trans.ncols() {
+            let vec = [trans[[0, itr]], trans[[1, itr]], trans[[2, itr]]];
+            let g2 = dot3(vec, vec);
+            if g2 < EPS {
+                continue;
+            }
+            let gv = dot3(rij, vec);
+            let expk = fac * (-0.25 * g2 / alpha2).exp() / g2;
+            let cosk = gv.cos() * expk;
+            let sink = gv.sin() * expk;
+            let factor = 2.0 / g2 + 0.5 / alpha2;
+
+            let sd_value = ewald_asymptote_sd * (dot3(vec, mi) * qj - dot3(vec, mj) * qi);
+            for k in 0..3 {
+                dg[0][k] -= 2.0 * vec[k] * cosk * sd_value;
+            }
+            for row in 0..3 {
+                for col in 0..3 {
+                    let delta = if row == col { 1.0 } else { 0.0 };
+                    ds[0][row][col] +=
+                        2.0 * sink * sd_value * (factor * vec[row] * vec[col] - delta);
+                }
+            }
+
+            let dd_value = ewald_asymptote_d2 * dot3(mi, vec) * dot3(mj, vec);
+            for k in 0..3 {
+                dg[1][k] += vec[k] * sink * dd_value;
+            }
+            for row in 0..3 {
+                for col in 0..3 {
+                    let delta = if row == col { 1.0 } else { 0.0 };
+                    ds[1][row][col] += cosk * dd_value * (factor * vec[row] * vec[col] - delta);
+                }
+            }
+
+            let sq_value = ewald_asymptote_d2
+                * (qi * quadrupole_scalar(&tj, &vec) + qj * quadrupole_scalar(&ti, &vec));
+            for k in 0..3 {
+                dg[2][k] += vec[k] * sink * sq_value;
+            }
+            for row in 0..3 {
+                for col in 0..3 {
+                    let delta = if row == col { 1.0 } else { 0.0 };
+                    ds[2][row][col] += cosk * sq_value * (factor * vec[row] * vec[col] - delta);
+                }
+            }
+        }
+        (dg, ds)
+    }
+
     fn get_damat_sdq_dir_gradient_3d(
         rij: [f64; 3],
         qi: f64,
@@ -4347,6 +4669,183 @@ mod tblite_impl {
             }
         }
         (dg, ds, endpoint_i, endpoint_j)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn get_damat_sdq_dir_gradient_3d_ranks_with_pair_damping<F>(
+        rij: [f64; 3],
+        qi: f64,
+        qj: f64,
+        mi: [f64; 3],
+        mj: [f64; 3],
+        ri: [f64; 3],
+        rj: [f64; 3],
+        ti: [f64; 6],
+        tj: [f64; 6],
+        reference_distance: f64,
+        alpha: f64,
+        trans: &Array2<f64>,
+        ewald_asymptote_sd: f64,
+        ewald_asymptote_d2: f64,
+        derivative_convention: GxtbPeriodicMultipoleDerivativeConvention,
+        damping: &mut F,
+    ) -> ([[f64; 3]; 3], [[[f64; 3]; 3]; 3], [[f64; 2]; 3])
+    where
+        F: FnMut(f64, f64) -> (f64, f64, f64, f64),
+    {
+        let mut dg = [[0.0; 3]; 3];
+        let mut ds = [[[0.0; 3]; 3]; 3];
+        let mut endpoints = [[0.0; 2]; 3];
+        let alpha2 = alpha * alpha;
+
+        for itr in 0..trans.ncols() {
+            let vec = [
+                rij[0] + trans[[0, itr]],
+                rij[1] + trans[[1, itr]],
+                rij[2] + trans[[2, itr]],
+            ];
+            let r1 = norm3(vec);
+            if r1 < EPS {
+                continue;
+            }
+            let r2 = r1 * r1;
+            let g1 = 1.0 / r1;
+            let g3 = g1 * g1 * g1;
+            let g5 = g3 * g1 * g1;
+            let g7 = g5 * g1 * g1;
+            let (fdmp3, dfdmp3_dr, fdmp5, dfdmp5_dr) = damping(r1, reference_distance);
+            let ddmp3 = r1 * dfdmp3_dr - 3.0 * fdmp3;
+            let ddmp5 = r1 * dfdmp5_dr - 5.0 * fdmp5;
+
+            let arg = r1 * alpha;
+            let arg2 = arg * arg;
+            let erft = -libm::erf(arg) * g1;
+            let expt = (-arg2).exp() / SQRT_PI;
+            let e1 = g1 * g1 * (erft + expt * (2.0 * alpha2) / alpha);
+            let e2 = g1 * g1 * (e1 + expt * (2.0 * alpha2).powi(2) / (3.0 * alpha));
+            let e3 = g1 * g1 * (e2 + expt * (2.0 * alpha2).powi(3) / (15.0 * alpha));
+
+            let dpiqj = dot3(vec, mi) * qj;
+            let qidpj = dot3(vec, mj) * qi;
+            let dpidpj = dot3(mj, mi);
+            let dpiv = dot3(mi, vec);
+            let dpjv = dot3(mj, vec);
+            let edd = dpidpj * r2 - 3.0 * dpiv * dpjv;
+
+            let sd_kernel = fdmp3 * g3 + ewald_asymptote_sd * e1;
+            endpoints[0][0] += dot3(vec, ri) * qj * sd_kernel;
+            endpoints[0][1] -= dot3(vec, rj) * qi * sd_kernel;
+            let mut g_sd = [
+                -(ddmp3 * g5) * vec[0] * (dpiqj - qidpj) + fdmp3 * g3 * (qi * mj[0] - qj * mi[0]),
+                -(ddmp3 * g5) * vec[1] * (dpiqj - qidpj) + fdmp3 * g3 * (qi * mj[1] - qj * mi[1]),
+                -(ddmp3 * g5) * vec[2] * (dpiqj - qidpj) + fdmp3 * g3 * (qi * mj[2] - qj * mi[2]),
+            ];
+            let mut tab = [[0.0; 3]; 3];
+            for b in 0..3 {
+                for a in 0..3 {
+                    tab[a][b] = 3.0 * vec[a] * vec[b] * ewald_asymptote_sd * e2;
+                }
+                tab[b][b] -= ewald_asymptote_sd * e1;
+            }
+            for k in 0..3 {
+                g_sd[k] += qj * (tab[0][k] * mi[0] + tab[1][k] * mi[1] + tab[2][k] * mi[2])
+                    - qi * (tab[0][k] * mj[0] + tab[1][k] * mj[1] + tab[2][k] * mj[2]);
+                dg[0][k] += g_sd[k];
+            }
+            add_scaled_sigma_to_array(&mut ds[0], &sym_outer_sigma(&vec, &g_sd), 1.0);
+
+            let mut tabc = [[[0.0; 3]; 3]; 3];
+            for c in 0..3 {
+                for b in 0..3 {
+                    for a in 0..3 {
+                        tabc[a][b][c] = -15.0 * vec[a] * vec[b] * vec[c] * ewald_asymptote_d2 * e3;
+                    }
+                }
+                for a in 0..3 {
+                    tabc[a][a][c] += 3.0 * ewald_asymptote_d2 * e2 * vec[c];
+                    tabc[c][a][c] += 3.0 * ewald_asymptote_d2 * e2 * vec[a];
+                    tabc[a][c][c] += 3.0 * ewald_asymptote_d2 * e2 * vec[a];
+                }
+            }
+
+            let dd_diag = fdmp5 * g3 + ewald_asymptote_d2 * e1;
+            let dd_rank = fdmp5 * g5 + ewald_asymptote_d2 * e2;
+            endpoints[1][0] +=
+                dot3(ri, mj) * dd_diag - 3.0 * dot3(ri, vec) * dot3(mj, vec) * dd_rank;
+            endpoints[1][1] +=
+                dot3(mi, rj) * dd_diag - 3.0 * dot3(mi, vec) * dot3(rj, vec) * dd_rank;
+            let mut g_dd = [
+                -2.0 * fdmp5 * g5 * dpidpj * vec[0]
+                    + 3.0 * fdmp5 * g5 * (dpiv * mj[0] + dpjv * mi[0])
+                    - edd * ddmp5 * g7 * vec[0],
+                -2.0 * fdmp5 * g5 * dpidpj * vec[1]
+                    + 3.0 * fdmp5 * g5 * (dpiv * mj[1] + dpjv * mi[1])
+                    - edd * ddmp5 * g7 * vec[1],
+                -2.0 * fdmp5 * g5 * dpidpj * vec[2]
+                    + 3.0 * fdmp5 * g5 * (dpiv * mj[2] + dpjv * mi[2])
+                    - edd * ddmp5 * g7 * vec[2],
+            ];
+            for k in 0..3 {
+                let contract = |left: [f64; 3], right: [f64; 3]| {
+                    left[0]
+                        * (tabc[0][0][k] * right[0]
+                            + tabc[1][0][k] * right[1]
+                            + tabc[2][0][k] * right[2])
+                        + left[1]
+                            * (tabc[0][1][k] * right[0]
+                                + tabc[1][1][k] * right[1]
+                                + tabc[2][1][k] * right[2])
+                        + left[2]
+                            * (tabc[0][2][k] * right[0]
+                                + tabc[1][2][k] * right[1]
+                                + tabc[2][2][k] * right[2])
+                };
+                let left = match derivative_convention {
+                    GxtbPeriodicMultipoleDerivativeConvention::PaperVariational => mi,
+                    GxtbPeriodicMultipoleDerivativeConvention::ReleasedBinary => ri,
+                };
+                g_dd[k] += contract(left, mj);
+                dg[1][k] += g_dd[k];
+            }
+            add_scaled_sigma_to_array(&mut ds[1], &sym_outer_sigma(&vec, &g_dd), 1.0);
+
+            let (ti_scalar, ti_vec) = quadrupole_scalar_and_vector(&ti, &vec);
+            let (tj_scalar, tj_vec) = quadrupole_scalar_and_vector(&tj, &vec);
+            let eq = qj * ti_scalar + qi * tj_scalar;
+            let trace_weight = qj * (ti[0] + ti[2] + ti[5]) + qi * (tj[0] + tj[2] + tj[5]);
+            let ddmp5_diag = r1 * dfdmp5_dr - 3.0 * fdmp5;
+            let trace_gradient_scale = match derivative_convention {
+                GxtbPeriodicMultipoleDerivativeConvention::PaperVariational => 1.0,
+                GxtbPeriodicMultipoleDerivativeConvention::ReleasedBinary => 0.0,
+            };
+            let mut g_sq = [
+                -eq * ddmp5 * g7 * vec[0] - 2.0 * fdmp5 * g5 * (qi * tj_vec[0] + qj * ti_vec[0])
+                    + trace_gradient_scale * trace_weight * ddmp5_diag * g5 * vec[0] / 3.0,
+                -eq * ddmp5 * g7 * vec[1] - 2.0 * fdmp5 * g5 * (qi * tj_vec[1] + qj * ti_vec[1])
+                    + trace_gradient_scale * trace_weight * ddmp5_diag * g5 * vec[1] / 3.0,
+                -eq * ddmp5 * g7 * vec[2] - 2.0 * fdmp5 * g5 * (qi * tj_vec[2] + qj * ti_vec[2])
+                    + trace_gradient_scale * trace_weight * ddmp5_diag * g5 * vec[2] / 3.0,
+            ];
+            for k in 0..3 {
+                g_sq[k] += (-qi
+                    * (tabc[0][0][k] * tj[0]
+                        + 2.0 * tabc[1][0][k] * tj[1]
+                        + 2.0 * tabc[2][0][k] * tj[3]
+                        + tabc[1][1][k] * tj[2]
+                        + 2.0 * tabc[2][1][k] * tj[4]
+                        + tabc[2][2][k] * tj[5])
+                    - qj * (tabc[0][0][k] * ti[0]
+                        + 2.0 * tabc[1][0][k] * ti[1]
+                        + 2.0 * tabc[2][0][k] * ti[3]
+                        + tabc[1][1][k] * ti[2]
+                        + 2.0 * tabc[2][1][k] * ti[4]
+                        + tabc[2][2][k] * ti[5]))
+                    / 3.0;
+                dg[2][k] += g_sq[k];
+            }
+            add_scaled_sigma_to_array(&mut ds[2], &sym_outer_sigma(&vec, &g_sq), 1.0);
+        }
+        (dg, ds, endpoints)
     }
 
     #[cfg(test)]

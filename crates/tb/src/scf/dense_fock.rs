@@ -3,6 +3,7 @@ use crate::error::Result;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array2, ArrayView1};
+use std::any::Any;
 
 /// Inputs shared by dense AO-space SCF Fock contributions.
 ///
@@ -39,7 +40,8 @@ impl DenseFockStateGeneration {
 /// Implementations add directly to the per-spin AO Fock matrices before the
 /// generalized eigensolve and provide the matching energy term for the same
 /// wavefunction state.
-pub(crate) trait DenseFockContribution {
+pub(crate) trait DenseFockContribution: Any {
+    fn as_any_mut(&mut self) -> &mut dyn Any;
     /// Select the compact periodic exchange algebra only when the SCF driver
     /// has actually constructed the Reynolds translation-sector solver.
     ///

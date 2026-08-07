@@ -62,6 +62,7 @@ use mctc::data::{covalent_radius_full, electronegativity};
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, ArrayView3};
+use std::sync::Arc;
 
 const DEFAULT_REPULSION_CUTOFF: Real = 25.0;
 const REPULSION_PRIMARY_EXPONENT: Real = 1.5;
@@ -453,12 +454,16 @@ pub struct GxtbCoordinationNumberInput<'a> {
 pub struct GxtbCoordinationNumbers {
     eeqbc: Array1<Real>,
     qvszp: Array1<Real>,
-    internal: Array1<Real>,
+    internal: Arc<Array1<Real>>,
     d4s_rev: Array1<Real>,
 }
 
 impl GxtbCoordinationNumbers {
-    fn from_input(input: GxtbCoordinationNumberInput<'_>, natoms: usize) -> Result<Self> {
+    fn from_input_with_internal_owner(
+        input: GxtbCoordinationNumberInput<'_>,
+        natoms: usize,
+        internal_owner: Option<Arc<Array1<Real>>>,
+    ) -> Result<Self> {
         validate_cn_channel("EEQBC coordination numbers", input.eeqbc, natoms)?;
         validate_cn_channel("q-vSZP coordination numbers", input.qvszp, natoms)?;
         validate_cn_channel(
@@ -470,7 +475,8 @@ impl GxtbCoordinationNumbers {
         Ok(Self {
             eeqbc: Array1::from_vec(input.eeqbc.to_vec()),
             qvszp: Array1::from_vec(input.qvszp.to_vec()),
-            internal: Array1::from_vec(input.internal.to_vec()),
+            internal: internal_owner
+                .unwrap_or_else(|| Arc::new(Array1::from_vec(input.internal.to_vec()))),
             d4s_rev: Array1::from_vec(input.d4s_rev.to_vec()),
         })
     }
@@ -812,6 +818,18 @@ pub fn gxtb_internal_coordination_numbers_with_derivatives(
     structure: &Structure,
     translations: ArrayView2<'_, Real>,
 ) -> Result<(Vec<Real>, Array3<Real>, Array3<Real>)> {
+    let bundle = gxtb_internal_coordination_derivative_bundle(structure, translations)?;
+    Ok((
+        bundle.coordination_numbers().to_vec(),
+        bundle.cartesian_derivatives,
+        bundle.lattice_derivatives,
+    ))
+}
+
+pub(crate) fn gxtb_internal_coordination_derivative_bundle(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+) -> Result<GxtbInternalCoordinationDerivatives> {
     if structure.natoms != structure.elements.len() || structure.natoms != structure.positions.len()
     {
         return Err(Error::InvalidInput(format!(
@@ -866,7 +884,7 @@ pub fn gxtb_internal_coordination_numbers_with_derivatives(
     let n = structure.natoms;
     let cutoff2 = INTERNAL_CN_CUTOFF * INTERNAL_CN_CUTOFF;
     let ntranslations = translations.nrows().max(1);
-    let mut cn = vec![0.0; n];
+    let mut cn = Array1::zeros(n);
     let mut dcndr = Array3::zeros((3, n, n));
     let mut dcnd_l = Array3::zeros((3, 3, n));
 
@@ -928,7 +946,11 @@ pub fn gxtb_internal_coordination_numbers_with_derivatives(
         }
     }
 
-    Ok((cn, dcndr, dcnd_l))
+    Ok(GxtbInternalCoordinationDerivatives {
+        coordination_numbers: Arc::new(cn),
+        cartesian_derivatives: dcndr,
+        lattice_derivatives: dcnd_l,
+    })
 }
 
 #[inline]
@@ -1151,6 +1173,39 @@ pub enum GxtbDerivativeCapability {
     NuclearDerivatives,
 }
 
+/// One immutable owner for the internal g-xTB CN values and both nuclear
+/// derivative tensors.
+///
+/// Derivative-capable preparation installs the same CN allocation in
+/// [`GxtbPreScfState`], so SCF and final response consumers do not retain a
+/// second value vector or repeat the geometry traversal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GxtbInternalCoordinationDerivatives {
+    coordination_numbers: Arc<Array1<Real>>,
+    cartesian_derivatives: Array3<Real>,
+    lattice_derivatives: Array3<Real>,
+}
+
+impl GxtbInternalCoordinationDerivatives {
+    pub fn coordination_numbers(&self) -> &[Real] {
+        self.coordination_numbers
+            .as_slice()
+            .expect("owned internal g-xTB CN array is contiguous")
+    }
+
+    pub fn cartesian_derivatives(&self) -> ArrayView3<'_, Real> {
+        self.cartesian_derivatives.view()
+    }
+
+    pub fn lattice_derivatives(&self) -> ArrayView3<'_, Real> {
+        self.lattice_derivatives.view()
+    }
+
+    fn shared_coordination_numbers(&self) -> Arc<Array1<Real>> {
+        Arc::clone(&self.coordination_numbers)
+    }
+}
+
 impl GxtbDerivativeCapability {
     /// Return whether this prepared capability serves `requested`.
     pub const fn supports(self, requested: Self) -> bool {
@@ -1180,6 +1235,9 @@ impl GxtbDerivativeCapability {
 pub struct GxtbPreparedPreScfComponents {
     /// Derivative products retained while constructing this prepared graph.
     pub derivative_capability: GxtbDerivativeCapability,
+    /// Shared internal-CN values and derivatives for derivative-capable
+    /// production preparation.
+    pub internal_coordination_derivatives: Option<GxtbInternalCoordinationDerivatives>,
     /// Solved EEQBC charge state plus all SI Sec. 1.4 CN channels.
     pub state: GxtbPreScfState,
     /// H0-adapted q-vSZP AO basis for SI Sec. 1.7 EHT/H0 assembly.
@@ -2281,11 +2339,13 @@ impl GxtbModel {
             &mut cache,
         )?;
         mark_stage!("eeqbc");
-        let state = self.pre_scf_state_from_solved_eeqbc_with_source_coordination_numbers(
-            structure,
-            translations.view(),
-            &cache,
-        )?;
+        let (state, internal_coordination_derivatives) = self
+            .pre_scf_state_from_solved_eeqbc_with_derivative_capability(
+                structure,
+                translations.view(),
+                &cache,
+                derivative_capability,
+            )?;
         mark_stage!("descriptor_state");
         let h0_basis =
             self.h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)?;
@@ -2385,6 +2445,7 @@ impl GxtbModel {
 
         Ok(GxtbPreparedPreScfComponents {
             derivative_capability,
+            internal_coordination_derivatives,
             state,
             h0_basis,
             acp_basis,
@@ -2720,6 +2781,73 @@ impl GxtbModel {
         )
     }
 
+    fn pre_scf_state_from_solved_eeqbc_with_derivative_capability(
+        &self,
+        structure: &Structure,
+        translations: ArrayView2<'_, Real>,
+        cache: &GxtbModelCache,
+        derivative_capability: GxtbDerivativeCapability,
+    ) -> Result<(GxtbPreScfState, Option<GxtbInternalCoordinationDerivatives>)> {
+        let positions = self.positions_from_structure(structure)?;
+        let qvszp_coordination_numbers =
+            qvszp_coordination_numbers_with_translations(structure, translations)?;
+        let d4s_rev_coordination_numbers =
+            gxtb_d4s_rev_coordination_numbers(structure, translations)?;
+        let internal_derivatives = match derivative_capability {
+            GxtbDerivativeCapability::EnergyOnly => None,
+            GxtbDerivativeCapability::NuclearDerivatives => Some(
+                gxtb_internal_coordination_derivative_bundle(structure, translations)?,
+            ),
+        };
+        let scalar_internal;
+        let internal_coordination_numbers = if let Some(bundle) = internal_derivatives.as_ref() {
+            bundle.coordination_numbers()
+        } else {
+            scalar_internal = gxtb_internal_coordination_numbers(structure, translations)?;
+            scalar_internal.as_slice().ok_or_else(|| {
+                Error::InvalidInput("g-xTB internal coordination numbers are not contiguous".into())
+            })?
+        };
+        let eeqbc_coordination_numbers = cache
+            .eeqbc2025
+            .coordination_numbers
+            .as_slice()
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB cached EEQBC coordination numbers are not contiguous".into(),
+                )
+            })?;
+        let eeqbc_charges = cache.eeqbc2025.charges.as_slice().ok_or_else(|| {
+            Error::InvalidInput("g-xTB cached EEQBC charges are not contiguous".into())
+        })?;
+        let qvszp_coordination_numbers =
+            qvszp_coordination_numbers.as_slice().ok_or_else(|| {
+                Error::InvalidInput("g-xTB q-vSZP coordination numbers are not contiguous".into())
+            })?;
+        let d4s_rev_coordination_numbers =
+            d4s_rev_coordination_numbers.as_slice().ok_or_else(|| {
+                Error::InvalidInput("g-xTB D4S-rev coordination numbers are not contiguous".into())
+            })?;
+        let qvszp_parameters = gxtb_qvszp_effective_charge_parameters();
+        let state = self.pre_scf_state_from_parts_with_internal_owner(
+            positions.view(),
+            translations,
+            GxtbCoordinationNumberInput {
+                eeqbc: eeqbc_coordination_numbers,
+                qvszp: qvszp_coordination_numbers,
+                internal: internal_coordination_numbers,
+                d4s_rev: d4s_rev_coordination_numbers,
+            },
+            eeqbc_charges,
+            eeqbc_charges,
+            &qvszp_parameters,
+            internal_derivatives
+                .as_ref()
+                .map(GxtbInternalCoordinationDerivatives::shared_coordination_numbers),
+        )?;
+        Ok((state, internal_derivatives))
+    }
+
     fn pre_scf_state_from_parts(
         &self,
         positions: ArrayView2<'_, Real>,
@@ -2728,6 +2856,27 @@ impl GxtbModel {
         qvszp_charges: &[Real],
         eeqbc_charges: &[Real],
         qvszp_effective_charge_parameters: &[QvszpEffectiveChargeParameters],
+    ) -> Result<GxtbPreScfState> {
+        self.pre_scf_state_from_parts_with_internal_owner(
+            positions,
+            translations,
+            coordination_number_input,
+            qvszp_charges,
+            eeqbc_charges,
+            qvszp_effective_charge_parameters,
+            None,
+        )
+    }
+
+    fn pre_scf_state_from_parts_with_internal_owner(
+        &self,
+        positions: ArrayView2<'_, Real>,
+        translations: ArrayView2<'_, Real>,
+        coordination_number_input: GxtbCoordinationNumberInput<'_>,
+        qvszp_charges: &[Real],
+        eeqbc_charges: &[Real],
+        qvszp_effective_charge_parameters: &[QvszpEffectiveChargeParameters],
+        internal_owner: Option<Arc<Array1<Real>>>,
     ) -> Result<GxtbPreScfState> {
         let natoms = self.atom_map.natoms();
         if positions.nrows() != natoms || positions.ncols() != 3 {
@@ -2751,8 +2900,11 @@ impl GxtbModel {
             ));
         }
 
-        let coordination_numbers =
-            GxtbCoordinationNumbers::from_input(coordination_number_input, natoms)?;
+        let coordination_numbers = GxtbCoordinationNumbers::from_input_with_internal_owner(
+            coordination_number_input,
+            natoms,
+            internal_owner,
+        )?;
         validate_atom_vector("q-vSZP charges", qvszp_charges, natoms)?;
         validate_atom_vector("EEQBC charges", eeqbc_charges, natoms)?;
 
@@ -4547,7 +4699,7 @@ impl GxtbModel {
                         .to_string(),
                 ));
             }
-            source.hamiltonian.clone()
+            source.hamiltonian()?
         } else {
             self.acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
                 structure,
@@ -4894,19 +5046,40 @@ mod tests {
             legacy.derivative_capability,
             GxtbDerivativeCapability::NuclearDerivatives
         );
-        assert_eq!(
-            energy.acp_source.as_ref().unwrap().overlap,
-            derivatives.acp_source.as_ref().unwrap().overlap
-        );
-        assert_eq!(
-            energy.acp_source.as_ref().unwrap().weights,
-            derivatives.acp_source.as_ref().unwrap().weights
-        );
-        assert_eq!(
-            energy.acp_source.as_ref().unwrap().hamiltonian,
-            derivatives.acp_source.as_ref().unwrap().hamiltonian
-        );
+        assert_eq!(energy.acp_source, derivatives.acp_source);
         assert_eq!(energy.one_electron, derivatives.one_electron);
+    }
+
+    #[test]
+    fn derivative_capability_owns_one_internal_cn_derivative_bundle() {
+        let structure = test_structure();
+        let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+        let energy = model
+            .prepare_pre_scf_components_with_gxtb_defaults_for_capability(
+                &structure,
+                structure.total_charge,
+                GxtbDerivativeCapability::EnergyOnly,
+            )
+            .expect("prepare energy-only components");
+        let derivatives = model
+            .prepare_pre_scf_components_with_gxtb_defaults_for_capability(
+                &structure,
+                structure.total_charge,
+                GxtbDerivativeCapability::NuclearDerivatives,
+            )
+            .expect("prepare derivative-ready components");
+
+        assert!(energy.internal_coordination_derivatives.is_none());
+        let bundle = derivatives
+            .internal_coordination_derivatives
+            .as_ref()
+            .expect("derivative-ready preparation must retain one internal-CN bundle");
+        assert_eq!(
+            bundle.coordination_numbers(),
+            derivatives.state.coordination_numbers().internal()
+        );
+        assert_eq!(bundle.cartesian_derivatives().dim(), (3, 2, 2));
+        assert_eq!(bundle.lattice_derivatives().dim(), (3, 3, 2));
     }
 
     fn magnetite_fe3o4_pbc_structure() -> Structure {

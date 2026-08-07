@@ -696,6 +696,10 @@ impl GxtbOfxDenseFock {
 }
 
 impl DenseFockContribution for GxtbOfxDenseFock {
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<Real>]) -> Result<()> {
         self.validate_input(input, Some(fock.len()))?;
         for spin in 0..input.nspin {

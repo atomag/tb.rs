@@ -329,6 +329,33 @@ mod tests {
     }
 
     #[test]
+    fn live_kfock_reuses_monotone_exact_ao_support() {
+        let (structure, basis, overlap, density, _, _) = oxygen_sp_exchange_test_inputs();
+        let mut kfock =
+            GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(&structure, &basis)
+                .unwrap();
+        reset_gxtb_kfock_support_discovery_call_count();
+
+        let first = kfock
+            .exact_blocks_for_density(density.view(), overlap.view())
+            .unwrap();
+        let second = kfock
+            .exact_blocks_for_density(density.view(), overlap.view())
+            .unwrap();
+
+        assert_eq!(first, second);
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "the live KFOCK owner cloned the support partition allocation"
+        );
+        assert_eq!(
+            gxtb_kfock_support_discovery_call_count(),
+            1,
+            "the live KFOCK owner rediscovered unchanged AO support"
+        );
+    }
+
+    #[test]
     fn o11_released_kfock_live_qsh_overlap_directional_derivative_matches_central_difference() {
         let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
         let nao = basis.nao();
@@ -2840,6 +2867,27 @@ mod tests {
         assert!(
             contribution.inactive_exchange_terms().is_empty(),
             "released KFOCK owner leaves no inactive exchange term"
+        );
+    }
+
+    #[test]
+    fn production_released_exchange_retains_no_inactive_paper_matrices() {
+        let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
+        let contribution =
+            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_production_defaults(
+                &structure,
+                &basis,
+            )
+            .expect("build compact production exchange");
+
+        assert_eq!(
+            contribution.exchange_owner().unwrap(),
+            Some(GxtbExchangeOwner::ReleasedKfock)
+        );
+        assert_eq!(
+            contribution.inactive_paper_matrix_count_for_test(),
+            0,
+            "released production must not retain MFX gamma or OFX lambda"
         );
     }
 }

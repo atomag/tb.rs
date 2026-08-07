@@ -23,6 +23,7 @@ use ndarray::{
     s, Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView3, ArrayView4,
     ArrayViewMut1, ArrayViewMut2, ShapeBuilder,
 };
+use std::sync::Arc;
 
 /// Recovered g-xTB base Fock exchange fraction `alpha`.
 const GXTB_MFX_FOCK_EXCHANGE_FRACTION: Real = 0.15;
