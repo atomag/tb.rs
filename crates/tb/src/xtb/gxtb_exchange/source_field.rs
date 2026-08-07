@@ -59,6 +59,8 @@ struct GxtbExactAoBlocks {
 thread_local! {
     static GXTB_KFOCK_SYMMETRIC_PRODUCT_CALLS: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
+    static GXTB_KFOCK_SUPPORT_DISCOVERY_CALLS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -71,8 +73,22 @@ fn gxtb_kfock_symmetric_product_call_count() -> usize {
     GXTB_KFOCK_SYMMETRIC_PRODUCT_CALLS.with(std::cell::Cell::get)
 }
 
+#[cfg(test)]
+fn reset_gxtb_kfock_support_discovery_call_count() {
+    GXTB_KFOCK_SUPPORT_DISCOVERY_CALLS.with(|calls| calls.set(0));
+}
+
+#[cfg(test)]
+fn gxtb_kfock_support_discovery_call_count() -> usize {
+    GXTB_KFOCK_SUPPORT_DISCOVERY_CALLS.with(std::cell::Cell::get)
+}
+
 impl GxtbExactAoBlocks {
     fn from_joint_support(lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>) -> Result<Self> {
+        #[cfg(test)]
+        GXTB_KFOCK_SUPPORT_DISCOVERY_CALLS.with(|calls| {
+            calls.set(calls.get().saturating_add(1));
+        });
         if lhs.nrows() != lhs.ncols() || rhs.dim() != lhs.dim() {
             return Err(Error::InvalidInput(format!(
                 "g-xTB exact AO blocks need same-shaped square matrices, got {:?} and {:?}",
@@ -149,6 +165,99 @@ impl GxtbExactAoBlocks {
             blocks[block].push(index);
         }
         Ok(Self { nao: n, blocks })
+    }
+
+    /// Merge newly observed exact support into an already discovered
+    /// partition. The partition can only become coarser, so reuse across SCF
+    /// cycles never suppresses a coupling that appears in a later density.
+    fn merged_with_joint_support(
+        &self,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+    ) -> Result<Self> {
+        self.validate_matrix_pair("support merge", lhs, rhs)?;
+        if self.blocks.len() <= 1 {
+            return Ok(self.clone());
+        }
+
+        let nblocks = self.blocks.len();
+        let mut block_of_ao = vec![usize::MAX; self.nao];
+        for (block, indices) in self.blocks.iter().enumerate() {
+            for &index in indices {
+                block_of_ao[index] = block;
+            }
+        }
+        let mut parent = (0..nblocks).collect::<Vec<_>>();
+        let mut rank = vec![0u8; nblocks];
+        fn find(parent: &mut [usize], node: usize) -> usize {
+            let direct = parent[node];
+            if direct != node {
+                let root = find(parent, direct);
+                parent[node] = root;
+            }
+            parent[node]
+        }
+        fn union(parent: &mut [usize], rank: &mut [u8], lhs: usize, rhs: usize) -> bool {
+            let mut left = find(parent, lhs);
+            let mut right = find(parent, rhs);
+            if left == right {
+                return false;
+            }
+            if rank[left] < rank[right] {
+                std::mem::swap(&mut left, &mut right);
+            }
+            parent[right] = left;
+            if rank[left] == rank[right] {
+                rank[left] = rank[left].saturating_add(1);
+            }
+            true
+        }
+
+        let mut components = nblocks;
+        'support: for row in 0..self.nao {
+            for col in row + 1..self.nao {
+                let row_block = block_of_ao[row];
+                let col_block = block_of_ao[col];
+                if find(&mut parent, row_block) == find(&mut parent, col_block) {
+                    continue;
+                }
+                let coupled = lhs[[row, col]] != 0.0
+                    || lhs[[col, row]] != 0.0
+                    || rhs[[row, col]] != 0.0
+                    || rhs[[col, row]] != 0.0;
+                if coupled && union(&mut parent, &mut rank, row_block, col_block) {
+                    components -= 1;
+                    if components == 1 {
+                        break 'support;
+                    }
+                }
+            }
+        }
+        if components == 1 {
+            return Ok(Self {
+                nao: self.nao,
+                blocks: vec![(0..self.nao).collect()],
+            });
+        }
+
+        let mut root_to_block = vec![usize::MAX; nblocks];
+        let mut blocks = Vec::<Vec<usize>>::new();
+        for index in 0..self.nao {
+            let root = find(&mut parent, block_of_ao[index]);
+            let block = if root_to_block[root] == usize::MAX {
+                let block = blocks.len();
+                root_to_block[root] = block;
+                blocks.push(Vec::new());
+                block
+            } else {
+                root_to_block[root]
+            };
+            blocks[block].push(index);
+        }
+        Ok(Self {
+            nao: self.nao,
+            blocks,
+        })
     }
 
     fn validate_matrix_pair(

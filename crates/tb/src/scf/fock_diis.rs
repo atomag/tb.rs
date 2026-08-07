@@ -184,10 +184,19 @@ impl FockDiisSettings {
 /// That is, spin-major and AO-column-major inside each spin channel.  This
 /// matches the Fortran two-dimensional view order exposed by the binary DIIS
 /// symbols while keeping the Rust storage independent of ndarray strides.
+#[cfg(test)]
 pub(crate) fn pack_spin_major_column_major_fock(
     focks: &[Array2<f64>],
     nspin: usize,
 ) -> Result<Array1<f64>> {
+    let nspin = nspin.max(1);
+    let nao = validate_fock_channels(focks, nspin)?;
+    let mut packed = Array1::<f64>::zeros(nspin * nao * nao);
+    pack_spin_major_column_major_fock_into(focks, nspin, &mut packed)?;
+    Ok(packed)
+}
+
+fn validate_fock_channels(focks: &[Array2<f64>], nspin: usize) -> Result<usize> {
     let nspin = nspin.max(1);
     if focks.len() < nspin {
         return Err(Error::InvalidInput(
@@ -205,7 +214,24 @@ pub(crate) fn pack_spin_major_column_major_fock(
             )));
         }
     }
-    let mut packed = Array1::<f64>::zeros(nspin * nao * nao);
+    Ok(nao)
+}
+
+fn pack_spin_major_column_major_fock_into(
+    focks: &[Array2<f64>],
+    nspin: usize,
+    packed: &mut Array1<f64>,
+) -> Result<()> {
+    let nspin = nspin.max(1);
+    let nao = validate_fock_channels(focks, nspin)?;
+    let expected = nspin * nao * nao;
+    if packed.len() != expected {
+        return Err(Error::InvalidInput(format!(
+            "DIIS packing workspace length {} does not match expected {}",
+            packed.len(),
+            expected
+        )));
+    }
     let mut k = 0usize;
     for ispin in 0..nspin {
         let fock = &focks[ispin];
@@ -216,7 +242,7 @@ pub(crate) fn pack_spin_major_column_major_fock(
             }
         }
     }
-    Ok(packed)
+    Ok(())
 }
 
 pub(crate) fn unpack_spin_major_column_major_fock(
@@ -263,12 +289,15 @@ pub(crate) fn unpack_spin_major_column_major_fock(
 #[derive(Debug, Clone)]
 pub(crate) struct FockDiisMixer {
     nspin: usize,
-    nao: usize,
     settings: FockDiisSettings,
     raw_focks: Vec<Array1<f64>>,
     errors: Vec<Array1<f64>>,
-    previous_mixed_fock: Option<Array1<f64>>,
-    latest_error: Option<Array1<f64>>,
+    history_len: usize,
+    current_fock: Array1<f64>,
+    previous_mixed_fock: Array1<f64>,
+    has_previous_mixed_fock: bool,
+    latest_error: Array1<f64>,
+    has_latest_error: bool,
     coefficient_solver: DiisCoefficientSolver,
     last_coefficients: Option<Array1<f64>>,
     last_coefficients_accepted: bool,
@@ -278,17 +307,25 @@ impl FockDiisMixer {
     pub(crate) fn new(nao: usize, nspin: usize, settings: FockDiisSettings) -> Self {
         let nspin = nspin.max(1);
         let max_vectors = settings.max_vectors.max(1);
+        let packed_len = nspin * nao * nao;
         Self {
             nspin,
-            nao,
             settings: FockDiisSettings {
                 max_vectors,
                 ..settings
             },
-            raw_focks: Vec::with_capacity(max_vectors),
-            errors: Vec::with_capacity(max_vectors),
-            previous_mixed_fock: None,
-            latest_error: None,
+            raw_focks: (0..max_vectors)
+                .map(|_| Array1::zeros(packed_len))
+                .collect(),
+            errors: (0..max_vectors)
+                .map(|_| Array1::zeros(packed_len))
+                .collect(),
+            history_len: 0,
+            current_fock: Array1::zeros(packed_len),
+            previous_mixed_fock: Array1::zeros(packed_len),
+            has_previous_mixed_fock: false,
+            latest_error: Array1::zeros(packed_len),
+            has_latest_error: false,
             coefficient_solver: DiisCoefficientSolver::new(max_vectors),
             last_coefficients: None,
             last_coefficients_accepted: false,
@@ -296,10 +333,12 @@ impl FockDiisMixer {
     }
 
     pub(crate) fn reset(&mut self) {
-        self.raw_focks.clear();
-        self.errors.clear();
-        self.previous_mixed_fock = None;
-        self.latest_error = None;
+        self.history_len = 0;
+        self.current_fock.fill(0.0);
+        self.previous_mixed_fock.fill(0.0);
+        self.has_previous_mixed_fock = false;
+        self.latest_error.fill(0.0);
+        self.has_latest_error = false;
         self.coefficient_solver.reset();
         self.last_coefficients = None;
         self.last_coefficients_accepted = false;
@@ -319,11 +358,29 @@ impl FockDiisMixer {
 
     #[cfg(test)]
     pub(crate) fn latest_error(&self) -> Option<&Array1<f64>> {
-        self.latest_error.as_ref()
+        self.has_latest_error.then_some(&self.latest_error)
+    }
+
+    #[cfg(test)]
+    fn ao_workspace_storage_addresses_for_test(&self) -> Vec<usize> {
+        let mut addresses = self
+            .raw_focks
+            .iter()
+            .chain(self.errors.iter())
+            .chain([
+                &self.current_fock,
+                &self.previous_mixed_fock,
+                &self.latest_error,
+            ])
+            .map(|workspace| workspace.as_ptr() as usize)
+            .collect::<Vec<_>>();
+        addresses.sort_unstable();
+        addresses
     }
 
     pub(crate) fn latest_error_rmsd(&self) -> Option<f64> {
-        self.latest_error.as_ref().map(|error| {
+        self.has_latest_error.then(|| {
+            let error = &self.latest_error;
             if error.is_empty() {
                 0.0
             } else {
@@ -340,56 +397,81 @@ impl FockDiisMixer {
     ) -> Result<bool> {
         self.last_coefficients = None;
         self.last_coefficients_accepted = false;
-        let current = pack_spin_major_column_major_fock(focks, self.nspin)?;
-        let Some(previous_mixed) = self.previous_mixed_fock.clone() else {
-            self.latest_error = Some(Array1::zeros(current.len()));
-            self.previous_mixed_fock = Some(current);
+        pack_spin_major_column_major_fock_into(focks, self.nspin, &mut self.current_fock)?;
+        if !self.has_previous_mixed_fock {
+            self.latest_error.fill(0.0);
+            self.has_latest_error = true;
+            self.previous_mixed_fock.assign(&self.current_fock);
+            self.has_previous_mixed_fock = true;
             return Ok(false);
-        };
+        }
         let one_based_cycle = zero_based_cycle + 1;
-        let error = &current - &previous_mixed;
-        self.latest_error = Some(error.clone());
+        for ((error, current), previous) in self
+            .latest_error
+            .iter_mut()
+            .zip(self.current_fock.iter())
+            .zip(self.previous_mixed_fock.iter())
+        {
+            *error = *current - *previous;
+        }
+        self.has_latest_error = true;
 
         if one_based_cycle >= self.settings.first_history_cycle {
-            self.commit_history(current.clone(), error.clone());
+            self.commit_history();
         }
 
         if one_based_cycle < self.settings.start_cycle {
-            let mixed = &previous_mixed + &(self.settings.simple_damping * &error);
-            unpack_spin_major_column_major_fock(&mixed, focks, self.nspin)?;
-            self.previous_mixed_fock = Some(mixed);
+            for (mixed, error) in self
+                .previous_mixed_fock
+                .iter_mut()
+                .zip(self.latest_error.iter())
+            {
+                *mixed += self.settings.simple_damping * *error;
+            }
+            unpack_spin_major_column_major_fock(&self.previous_mixed_fock, focks, self.nspin)?;
             return Ok(true);
         }
 
-        if self.raw_focks.len() < 2 {
+        if self.history_len < 2 {
             return Err(Error::InvalidInput(format!(
                 "released g-xTB Fock DIIS cycle {one_based_cycle} has only {} history vectors",
-                self.raw_focks.len()
+                self.history_len
             )));
         }
 
         let coeffs = self
             .coefficient_solver
-            .solve_with_ridge(&self.errors, 0.0)?;
+            .solve_with_ridge(&self.errors[..self.history_len], 0.0)?;
 
-        let mut mixed = Array1::<f64>::zeros(self.nspin * self.nao * self.nao);
-        for (coeff, fock) in coeffs.iter().zip(self.raw_focks.iter()) {
-            mixed = &mixed + &(*coeff * fock);
+        self.previous_mixed_fock.fill(0.0);
+        for (coeff, fock) in coeffs.iter().zip(self.raw_focks[..self.history_len].iter()) {
+            for (mixed, value) in self.previous_mixed_fock.iter_mut().zip(fock.iter()) {
+                *mixed += *coeff * *value;
+            }
         }
-        unpack_spin_major_column_major_fock(&mixed, focks, self.nspin)?;
-        self.previous_mixed_fock = Some(mixed);
+        unpack_spin_major_column_major_fock(&self.previous_mixed_fock, focks, self.nspin)?;
         self.last_coefficients = Some(coeffs);
         self.last_coefficients_accepted = true;
         Ok(true)
     }
 
-    fn commit_history(&mut self, raw_fock: Array1<f64>, error: Array1<f64>) {
-        if self.raw_focks.len() >= self.settings.max_vectors {
-            self.raw_focks.remove(0);
-            self.errors.remove(0);
-        }
-        self.raw_focks.push(raw_fock);
-        self.errors.push(error);
+    fn commit_history(&mut self) {
+        let destination = if self.history_len < self.settings.max_vectors {
+            let destination = self.history_len;
+            self.history_len += 1;
+            destination
+        } else {
+            self.raw_focks.rotate_left(1);
+            self.errors.rotate_left(1);
+            self.settings.max_vectors - 1
+        };
+        self.raw_focks[destination].assign(&self.current_fock);
+        self.errors[destination].assign(&self.latest_error);
+    }
+
+    #[cfg(test)]
+    fn history_len_for_test(&self) -> usize {
+        self.history_len
     }
 }
 
@@ -697,8 +779,7 @@ mod tests {
         assert!(mixer.extrapolate_for_cycle(2, &mut cycle3, None).unwrap());
         assert_eq!(cycle3[0][[0, 0]], 2.8);
         assert_eq!(mixer.latest_error().unwrap().to_vec(), vec![4.0]);
-        assert_eq!(mixer.raw_focks.len(), 1);
-        assert_eq!(mixer.errors.len(), 1);
+        assert_eq!(mixer.history_len_for_test(), 1);
 
         assert!(mixer.extrapolate_for_cycle(3, &mut cycle4, None).unwrap());
         let coefficients = mixer.last_coefficients().unwrap();
@@ -706,6 +787,31 @@ mod tests {
         assert!((coefficients[1] - 20.0 / 9.0).abs() < 1.0e-12);
         assert!((cycle4[0][[0, 0]] - 34.0 / 9.0).abs() < 1.0e-12);
         assert_eq!(mixer.latest_error().unwrap().to_vec(), vec![2.2]);
+    }
+
+    #[test]
+    fn fock_mixer_recycles_all_ao_sized_workspace_storage() {
+        let settings = FockDiisSettings {
+            max_vectors: 2,
+            simple_damping: 0.2,
+            first_history_cycle: 2,
+            start_cycle: 30,
+        };
+        let mut mixer = FockDiisMixer::new(2, 1, settings);
+        let initial_storage = mixer.ao_workspace_storage_addresses_for_test();
+
+        for cycle in 0..12 {
+            let mut fock = vec![Array2::from_shape_fn((2, 2), |(row, col)| {
+                cycle as f64 + 0.25 * row as f64 + 0.5 * col as f64
+            })];
+            mixer.extrapolate_for_cycle(cycle, &mut fock, None).unwrap();
+        }
+
+        assert_eq!(
+            mixer.ao_workspace_storage_addresses_for_test(),
+            initial_storage,
+            "an AO-sized DIIS buffer was replaced instead of recycled"
+        );
     }
 
     #[test]

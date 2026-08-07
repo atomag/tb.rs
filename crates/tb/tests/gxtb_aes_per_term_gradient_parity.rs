@@ -8,8 +8,8 @@
 //! weight-selected traversal so any single-sweep replacement is held to it.
 
 use mctc::env::Real;
-use mctc::io::{Element, Structure};
-use nalgebra::Point3;
+use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+use nalgebra::{Matrix3, Point3};
 use ndarray::Array2;
 use tb::xtb::gxtb_aes::{
     gxtb_aes_dipole_response_scales_from_tables, gxtb_aes_reference_distances_from_tables,
@@ -329,6 +329,63 @@ fn fused_rank_scale_adjoint_matches_on_an_asymmetric_diatomic() {
             .unwrap();
         for (actual, expected) in fused.scale_adjoint[rank].iter().zip(expected.iter()) {
             assert_eq!(actual, expected, "diatomic AES rank {rank} scale adjoint");
+        }
+    }
+}
+
+#[test]
+fn fused_periodic_rank_derivatives_match_weight_selected_ewald_traversals() {
+    let structure = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Fluorine],
+        vec![
+            Point3::new(-0.3, 0.2, 0.1),
+            Point3::new(1.4, -0.5, 0.8),
+            Point3::new(-0.7, 1.1, -0.9),
+        ],
+    )
+    .unwrap()
+    .with_lattice(
+        Lattice::new(Matrix3::new(8.2, 0.1, -0.2, 0.0, 8.7, 0.3, 0.0, 0.0, 9.1)),
+        PeriodicBoundary::Bulk,
+    );
+    let charges = vec![0.31, -0.27, -0.04];
+    let dipoles = dipoles(structure.natoms);
+    let quadrupoles = quadrupoles(structure.natoms);
+    let base = model(&structure);
+    let fused = base
+        .periodic_rank_gradient_sigma_and_scale_adjoints(
+            &structure,
+            &charges,
+            &dipoles,
+            &quadrupoles,
+        )
+        .unwrap();
+
+    for (rank, weights) in unit_selectors().into_iter().enumerate() {
+        let weighted = base.clone().with_term_weights(weights).unwrap();
+        let mut expected_gradient = Array2::<Real>::zeros((structure.natoms, 3));
+        let mut expected_sigma = Array2::<Real>::zeros((3, 3));
+        weighted
+            .gradient_sigma_into(
+                &structure,
+                &charges,
+                &dipoles,
+                &quadrupoles,
+                &mut expected_gradient,
+                &mut expected_sigma,
+            )
+            .unwrap();
+        let expected_scale = weighted
+            .dipole_response_scale_energy_adjoint(&structure, &charges, &dipoles, &quadrupoles)
+            .unwrap();
+        for (actual, expected) in fused.gradient[rank].iter().zip(expected_gradient.iter()) {
+            assert_eq!(actual, expected, "periodic AES rank {rank} gradient");
+        }
+        for (actual, expected) in fused.sigma[rank].iter().zip(expected_sigma.iter()) {
+            assert_eq!(actual, expected, "periodic AES rank {rank} sigma");
+        }
+        for (actual, expected) in fused.scale_adjoint[rank].iter().zip(expected_scale.iter()) {
+            assert_eq!(actual, expected, "periodic AES rank {rank} scale adjoint");
         }
     }
 }

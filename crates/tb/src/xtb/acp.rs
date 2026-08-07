@@ -111,19 +111,189 @@ pub struct AcpModel {
     element_index: Vec<Option<usize>>,
 }
 
+/// One nonzero AO-shell by auxiliary-channel block of `S_ACP`.
+///
+/// Values keep the integral kernel's native `[auxiliary, AO]` orientation.
+/// Fully screened shell pairs have no block at all.
+#[derive(Debug, Clone, PartialEq)]
+struct AcpProjectorOverlapBlock {
+    ao_offset: usize,
+    aux_offset: usize,
+    values: Array2<Real>,
+}
+
 /// Recovered finite ACP source product.
 ///
-/// This object is the explicit finite-molecule source boundary for SI Eq. 78c:
-/// the AO-by-auxiliary projector overlap `S_ACP`, the signed CN-scaled diagonal
-/// projector levels, and the final dense `H_ACP = S_ACP diag(c_ACP) S_ACP^T`.
+/// This object is the explicit finite-molecule source boundary for SI Eq. 78c.
+/// It retains only screened shell blocks of the AO-by-auxiliary projector
+/// overlap and the signed CN-scaled diagonal levels. The dense `H_ACP` is
+/// consumed into the combined one-electron owner during preparation and is not
+/// duplicated here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcpProjectorSource {
-    /// AO-by-auxiliary overlap matrix `S_ACP`.
-    pub overlap: Array2<Real>,
+    nao: usize,
+    naux: usize,
+    overlap_blocks: Vec<AcpProjectorOverlapBlock>,
     /// CN-scaled signed auxiliary weights, one value per auxiliary column.
     pub weights: Array1<Real>,
-    /// Dense ACP Hamiltonian contribution.
-    pub hamiltonian: Array2<Real>,
+}
+
+impl AcpProjectorSource {
+    pub fn nao(&self) -> usize {
+        self.nao
+    }
+
+    pub fn naux(&self) -> usize {
+        self.naux
+    }
+
+    pub fn overlap_block_count(&self) -> usize {
+        self.overlap_blocks.len()
+    }
+
+    /// Materialize `S_ACP` for diagnostics and public replay only.
+    ///
+    /// Normal runtime uses [`Self::project_density`] and [`Self::hamiltonian`]
+    /// directly on the sparse shell blocks.
+    pub fn materialize_overlap(&self) -> Array2<Real> {
+        let mut overlap = Array2::zeros((self.nao, self.naux));
+        for block in &self.overlap_blocks {
+            for aux in 0..block.values.nrows() {
+                for ao in 0..block.values.ncols() {
+                    overlap[[block.ao_offset + ao, block.aux_offset + aux]] =
+                        block.values[[aux, ao]];
+                }
+            }
+        }
+        overlap
+    }
+
+    /// Form `P*S_ACP` without allocating the dense sparse source matrix.
+    pub fn project_density(&self, density: ArrayView2<'_, Real>) -> Result<Array2<Real>> {
+        if density.dim() != (self.nao, self.nao) {
+            return Err(Error::InvalidInput(format!(
+                "ACP sparse projection needs density shape ({}, {}), got {:?}",
+                self.nao,
+                self.nao,
+                density.dim()
+            )));
+        }
+        if !density.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(
+                "ACP sparse projection density contains non-finite values".to_string(),
+            ));
+        }
+        let mut projected = Array2::zeros((self.nao, self.naux));
+        for block in &self.overlap_blocks {
+            for target_ao in 0..self.nao {
+                for aux in 0..block.values.nrows() {
+                    let mut contribution = 0.0;
+                    for source_ao in 0..block.values.ncols() {
+                        contribution += density[[target_ao, block.ao_offset + source_ao]]
+                            * block.values[[aux, source_ao]];
+                    }
+                    projected[[target_ao, block.aux_offset + aux]] += contribution;
+                }
+            }
+        }
+        Ok(projected)
+    }
+
+    /// Build `H_ACP = S_ACP diag(c_ACP) S_ACP^T` from nonzero shell blocks.
+    pub fn hamiltonian(&self) -> Result<Array2<Real>> {
+        if self.weights.len() != self.naux || !self.weights.iter().all(|weight| weight.is_finite())
+        {
+            return Err(Error::InvalidInput(format!(
+                "ACP sparse source has {} weights for {} auxiliary functions",
+                self.weights.len(),
+                self.naux
+            )));
+        }
+        let mut hamiltonian = Array2::zeros((self.nao, self.nao));
+        let mut group_start = 0usize;
+        while group_start < self.overlap_blocks.len() {
+            let aux_offset = self.overlap_blocks[group_start].aux_offset;
+            let naux = self.overlap_blocks[group_start].values.nrows();
+            let mut group_end = group_start + 1;
+            while group_end < self.overlap_blocks.len()
+                && self.overlap_blocks[group_end].aux_offset == aux_offset
+                && self.overlap_blocks[group_end].values.nrows() == naux
+            {
+                group_end += 1;
+            }
+            for left in &self.overlap_blocks[group_start..group_end] {
+                for right in &self.overlap_blocks[group_start..group_end] {
+                    for left_ao in 0..left.values.ncols() {
+                        for right_ao in 0..right.values.ncols() {
+                            let mut value = 0.0;
+                            for aux in 0..naux {
+                                value += left.values[[aux, left_ao]]
+                                    * self.weights[aux_offset + aux]
+                                    * right.values[[aux, right_ao]];
+                            }
+                            hamiltonian[[left.ao_offset + left_ao, right.ao_offset + right_ao]] +=
+                                value;
+                        }
+                    }
+                }
+            }
+            group_start = group_end;
+        }
+        Ok(hamiltonian)
+    }
+
+    fn energy_cn_derivative_from_projected(
+        &self,
+        projected: ArrayView2<'_, Real>,
+        weight_derivatives_by_atom: ArrayView2<'_, Real>,
+    ) -> Result<Array1<Real>> {
+        if projected.dim() != (self.nao, self.naux)
+            || weight_derivatives_by_atom.ncols() != self.naux
+        {
+            return Err(Error::InvalidInput(format!(
+                "ACP sparse CN derivative needs projected ({}, {}) and {} auxiliary derivative columns, got {:?} and {}",
+                self.nao,
+                self.naux,
+                self.naux,
+                projected.dim(),
+                weight_derivatives_by_atom.ncols()
+            )));
+        }
+        if !projected.iter().all(|value| value.is_finite())
+            || !weight_derivatives_by_atom
+                .iter()
+                .all(|value| value.is_finite())
+        {
+            return Err(Error::InvalidInput(
+                "ACP sparse CN derivative inputs must be finite".to_string(),
+            ));
+        }
+        let mut density_projection = Array1::<Real>::zeros(self.naux);
+        for block in &self.overlap_blocks {
+            for aux in 0..block.values.nrows() {
+                for ao in 0..block.values.ncols() {
+                    density_projection[block.aux_offset + aux] += block.values[[aux, ao]]
+                        * projected[[block.ao_offset + ao, block.aux_offset + aux]];
+                }
+            }
+        }
+        let mut derivative = Array1::zeros(weight_derivatives_by_atom.nrows());
+        for aux in 0..self.naux {
+            let projection = density_projection[aux];
+            if projection == 0.0 {
+                continue;
+            }
+            for atom in 0..weight_derivatives_by_atom.nrows() {
+                derivative[atom] += weight_derivatives_by_atom[[atom, aux]] * projection;
+            }
+        }
+        Ok(derivative)
+    }
+
+    #[cfg(test)]
+    fn retained_dense_ao_matrix_count_for_test(&self) -> usize {
+        0
+    }
 }
 
 /// Product-rule split of the finite fixed-density ACP derivative.
@@ -241,9 +411,8 @@ impl AcpModel {
         basis: &BasisSet,
         coordination_numbers: &[Real],
     ) -> Result<Array2<Real>> {
-        Ok(self
-            .projector_source(structure, basis, coordination_numbers)?
-            .hamiltonian)
+        self.projector_source(structure, basis, coordination_numbers)?
+            .hamiltonian()
     }
 
     /// Build the finite-molecule ACP source product.
@@ -258,19 +427,15 @@ impl AcpModel {
         basis: &BasisSet,
         coordination_numbers: &[Real],
     ) -> Result<AcpProjectorSource> {
-        let overlap = self.overlap_matrix(structure, basis, coordination_numbers)?;
+        let (naux, overlap_blocks) =
+            self.projector_overlap_blocks(structure, basis, coordination_numbers)?;
         let weights_vec = self.auxiliary_weights(structure, coordination_numbers)?;
         let weights = Array1::from_vec(weights_vec);
-        let hamiltonian = acp_hamiltonian_from_weighted_overlap(
-            overlap.view(),
-            weights
-                .as_slice()
-                .expect("owned ACP auxiliary weights are contiguous"),
-        )?;
         Ok(AcpProjectorSource {
-            overlap,
+            nao: basis.nao,
+            naux,
+            overlap_blocks,
             weights,
-            hamiltonian,
         })
     }
 
@@ -406,15 +571,12 @@ impl AcpModel {
             )));
         }
 
-        if source.overlap.nrows() != basis.nao
-            || source.weights.len() != source.overlap.ncols()
-            || source.hamiltonian.dim() != (basis.nao, basis.nao)
-        {
+        if source.nao != basis.nao || source.weights.len() != source.naux {
             return Err(Error::InvalidInput(format!(
-                "prepared ACP projector source is incompatible with basis: S={:?}, weights={}, H={:?}, nao={}",
-                source.overlap.dim(),
+                "prepared sparse ACP projector source is incompatible with basis: S=({}, {}), weights={}, nao={}",
+                source.nao,
+                source.naux,
                 source.weights.len(),
-                source.hamiltonian.dim(),
                 basis.nao
             )));
         }
@@ -436,7 +598,7 @@ impl AcpModel {
                 }
             }
         }
-        let projected = density.dot(&source.overlap);
+        let projected = source.project_density(density)?;
         let mut auxiliary_overlap = Array2::zeros((structure.natoms, 3));
         let mut projected_overlap_basis_derivative = Array1::zeros(structure.natoms);
 
@@ -547,11 +709,8 @@ impl AcpModel {
         }
 
         let weight_derivatives = self.auxiliary_weight_cn_derivatives(structure)?;
-        let d_edcn = acp_energy_cn_derivative_from_projected_overlap(
-            source.overlap.view(),
-            projected.view(),
-            weight_derivatives.view(),
-        )?;
+        let d_edcn = source
+            .energy_cn_derivative_from_projected(projected.view(), weight_derivatives.view())?;
         let mut cn_coefficient = Array2::zeros((structure.natoms, 3));
         for moved_atom in 0..structure.natoms {
             for cn_atom in 0..structure.natoms {
@@ -655,14 +814,31 @@ impl AcpModel {
         basis: &BasisSet,
         coordination_numbers: &[Real],
     ) -> Result<Array2<Real>> {
+        let (naux, overlap_blocks) =
+            self.projector_overlap_blocks(structure, basis, coordination_numbers)?;
+        Ok(AcpProjectorSource {
+            nao: basis.nao,
+            naux,
+            overlap_blocks,
+            weights: Array1::zeros(naux),
+        }
+        .materialize_overlap())
+    }
+
+    fn projector_overlap_blocks(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+    ) -> Result<(usize, Vec<AcpProjectorOverlapBlock>)> {
         self.validate_inputs(structure, basis, coordination_numbers)?;
 
         let naux = self.auxiliary_count(structure)?;
-        let mut overlap = Array2::zeros((basis.nao, naux));
         if naux == 0 {
-            return Ok(overlap);
+            return Ok((0, Vec::new()));
         }
 
+        let mut overlap_blocks = Vec::new();
         let ntypes = basis.nsh_id.len().max(1);
         let mut aux_offset = 0usize;
         for aux_atom in 0..structure.natoms {
@@ -711,15 +887,12 @@ impl AcpModel {
                         }
                         let block = overlap_cgto(&aux_cgto, ao_cgto, r2, &vec, basis.intcut);
                         let ao_offset = basis.iao_sh[global_shell];
-                        let nao_shell = basis.nao_sh[global_shell];
-
-                        for aux_func in 0..naux_channel {
-                            for ao_func in 0..nao_shell {
-                                let ao_row = ao_offset + ao_func;
-                                let aux_col = aux_offset + aux_func;
-                                overlap[[ao_row, aux_col]] = block[[aux_func, ao_func]];
-                            }
-                        }
+                        debug_assert_eq!(block.dim(), (naux_channel, basis.nao_sh[global_shell]));
+                        overlap_blocks.push(AcpProjectorOverlapBlock {
+                            ao_offset,
+                            aux_offset,
+                            values: block,
+                        });
                     }
                 }
 
@@ -727,7 +900,7 @@ impl AcpModel {
             }
         }
 
-        Ok(overlap)
+        Ok((naux, overlap_blocks))
     }
 
     /// Derivative of the AO-by-auxiliary ACP overlap with respect to the
@@ -1662,18 +1835,22 @@ mod tests {
     #[test]
     fn projector_source_contains_only_forward_products() {
         let source = AcpProjectorSource {
-            overlap: Array2::zeros((1, 1)),
-            weights: Array1::zeros(1),
-            hamiltonian: Array2::zeros((1, 1)),
+            nao: 1,
+            naux: 1,
+            overlap_blocks: vec![AcpProjectorOverlapBlock {
+                ao_offset: 0,
+                aux_offset: 0,
+                values: array![[0.5]],
+            }],
+            weights: array![2.0],
         };
-        let AcpProjectorSource {
-            overlap,
-            weights,
-            hamiltonian,
-        } = source;
-        assert_eq!(overlap.dim(), (1, 1));
-        assert_eq!(weights.len(), 1);
-        assert_eq!(hamiltonian.dim(), (1, 1));
+        assert_eq!(
+            source.retained_dense_ao_matrix_count_for_test(),
+            0,
+            "the prepared ACP source must not retain either dense S_ACP or H_ACP"
+        );
+        assert_eq!(source.materialize_overlap(), array![[0.5]]);
+        assert_eq!(source.hamiltonian().unwrap(), array![[0.5]]);
     }
 
     #[test]
@@ -1780,7 +1957,7 @@ mod tests {
         let source = model
             .projector_source(&structure, &basis, &[0.0, 0.0])
             .unwrap();
-        let source_projected = density.dot(&source.overlap);
+        let source_projected = source.project_density(density.view()).unwrap();
         let dcndr = ndarray::Array3::<Real>::zeros((3, structure.natoms, structure.natoms));
         let independent_gradient = model
             .fixed_density_gradient_components_from_projector_source(

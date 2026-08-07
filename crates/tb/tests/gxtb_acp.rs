@@ -675,28 +675,22 @@ fn finite_acp_projector_source_reassembles_h0_addition_for_charged_and_oxide_fix
         let source = acp_model
             .projector_source(&structure, &basis, &coordination_numbers)
             .unwrap();
-        assert_eq!(
-            source.overlap.nrows(),
-            basis.nao(),
-            "{label} ACP overlap rows"
-        );
-        assert_eq!(
-            source.weights.len(),
-            source.overlap.ncols(),
-            "{label} ACP weights"
-        );
+        assert_eq!(source.nao(), basis.nao(), "{label} ACP overlap rows");
+        assert_eq!(source.weights.len(), source.naux(), "{label} ACP weights");
         assert!(
             source.weights.iter().any(|value| value.abs() > 1.0e-14),
             "{label} ACP weights must not be all zero"
         );
 
+        let overlap = source.materialize_overlap();
+        let sparse_hamiltonian = source.hamiltonian().unwrap();
         let recontracted = acp_hamiltonian_from_weighted_overlap(
-            source.overlap.view(),
+            overlap.view(),
             source.weights.as_slice().unwrap(),
         )
         .unwrap();
         assert_matrix_close(
-            &source.hamiltonian,
+            &sparse_hamiltonian,
             &recontracted,
             1.0e-12,
             &format!("{label} finite ACP source product"),
@@ -725,7 +719,7 @@ fn finite_acp_projector_source_reassembles_h0_addition_for_charged_and_oxide_fix
 
         assert_matrix_close(
             &one_electron.h_acp,
-            &source.hamiltonian,
+            &sparse_hamiltonian,
             1.0e-10,
             &format!("{label} H_ACP from finite projector source"),
         );
@@ -767,17 +761,20 @@ fn gxtb_acp_default_eq80_source_is_generic_binary_cn_zero_scale() {
             .projector_source(&structure, &basis, &high_cn)
             .unwrap();
 
+        let low_hamiltonian = low_source.hamiltonian().unwrap();
+        let high_hamiltonian = high_source.hamiltonian().unwrap();
         assert_matrix_close(
-            &low_source.hamiltonian,
-            &high_source.hamiltonian,
+            &low_hamiltonian,
+            &high_hamiltonian,
             1.0e-12,
             &format!(
                 "{label} ACP H matrix must be independent of CN when binary Eq.80 scale is zero"
             ),
         );
 
+        let low_overlap = low_source.materialize_overlap();
         let reconstructed = acp_hamiltonian_from_weighted_overlap(
-            low_source.overlap.view(),
+            low_overlap.view(),
             low_source
                 .weights
                 .as_slice()
@@ -785,7 +782,7 @@ fn gxtb_acp_default_eq80_source_is_generic_binary_cn_zero_scale() {
         )
         .unwrap();
         assert_matrix_close(
-            &low_source.hamiltonian,
+            &low_hamiltonian,
             &reconstructed,
             1.0e-12,
             &format!("{label} ACP Eq.78 contraction"),
