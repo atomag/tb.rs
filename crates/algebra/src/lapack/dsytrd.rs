@@ -2,6 +2,7 @@
 //!
 //! Translated from LAPACK's `dsytrd.f`.
 
+use crate::parallel::{balanced_ranges, parallel_for, thread_count};
 use crate::{Error, Real, Result};
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, ShapeBuilder};
 
@@ -15,6 +16,8 @@ const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 const DSYTRD_UPDATE_TILE: usize = 64;
 const DSYTRD_GEMM_UPDATE_MIN_N: usize = 96;
+const DSYTRD_STRIPE_MIN_WORK_PER_THREAD: usize = 1_000_000;
+const DSYTRD_STRIPE_MIN_THREADS: usize = 4;
 
 pub(crate) struct DsytrdScratch {
     work: Array2<Real>,
@@ -354,6 +357,24 @@ fn syr2k_update_from_panel_tiled(
     k: usize,
     update_tile: &mut Array2<Real>,
 ) {
+    if thread_count(DSYTRD_STRIPE_MIN_THREADS, DSYTRD_STRIPE_MIN_THREADS, 1)
+        >= DSYTRD_STRIPE_MIN_THREADS
+    {
+        syr2k_update_from_panel_striped(
+            a,
+            work,
+            uplo,
+            c_offset,
+            v_row_offset,
+            v_col_offset,
+            w_row_offset,
+            w_col_offset,
+            n,
+            k,
+            update_tile,
+        );
+        return;
+    }
     if lsame(uplo, 'U') {
         syr2k_update_upper_tiled(
             a,
@@ -701,6 +722,159 @@ fn syr2k_update_lower_tiled(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn syr2k_update_from_panel_striped(
+    a: &mut Array2<Real>,
+    work: &Array2<Real>,
+    uplo: char,
+    c_offset: usize,
+    v_row_offset: usize,
+    v_col_offset: usize,
+    w_row_offset: usize,
+    w_col_offset: usize,
+    n: usize,
+    k: usize,
+    update_tile: &mut Array2<Real>,
+) {
+    let upper = lsame(uplo, 'U');
+    let a_cols = a.ncols();
+    let work_cols = work.ncols();
+    let a_addr = a
+        .as_slice_memory_order_mut()
+        .expect("DSYTRD: matrix storage must be contiguous")
+        .as_mut_ptr() as usize;
+    let work_addr = work
+        .as_slice_memory_order()
+        .expect("DSYTRD: work storage must be contiguous")
+        .as_ptr() as usize;
+
+    // Each output stripe is disjoint.  Fuse all off-diagonal 64x64 tiles in
+    // one tile row into two rectangular GEMMs, then distribute whole rows of
+    // tiles across the persistent cohort.  The contraction dimension K stays
+    // intact, preserving every output element's summation order.
+    let tile_rows = n.div_ceil(DSYTRD_UPDATE_TILE);
+    let mut row_work = Vec::with_capacity(tile_rows);
+    for tile_row in 0..tile_rows {
+        let row0 = tile_row * DSYTRD_UPDATE_TILE;
+        let row1 = (row0 + DSYTRD_UPDATE_TILE).min(n);
+        let rows = row1 - row0;
+        let cols = if upper { n.saturating_sub(row1) } else { row0 };
+        row_work.push(
+            rows.saturating_mul(cols)
+                .saturating_mul(k)
+                .saturating_mul(2),
+        );
+    }
+    let total_work = row_work.iter().copied().sum::<usize>();
+    let workers = thread_count(tile_rows, total_work, DSYTRD_STRIPE_MIN_WORK_PER_THREAD);
+    let ranges = balanced_ranges(&row_work, workers);
+    parallel_for(ranges.len(), |worker| {
+        let a_ptr = a_addr as *mut Real;
+        let work_ptr = work_addr as *const Real;
+        for tile_row in ranges[worker].clone() {
+            let row0 = tile_row * DSYTRD_UPDATE_TILE;
+            let row1 = (row0 + DSYTRD_UPDATE_TILE).min(n);
+            let col0 = if upper { row1 } else { 0 };
+            let col1 = if upper { n } else { row0 };
+            if col0 >= col1 {
+                continue;
+            }
+            let rows = row1 - row0;
+            let cols = col1 - col0;
+            unsafe {
+                let v_rows = matrix_view_from_ptr(
+                    a_ptr.cast_const(),
+                    a_cols,
+                    v_row_offset + row0,
+                    v_col_offset,
+                    rows,
+                    k,
+                );
+                let w_rows = matrix_view_from_ptr(
+                    work_ptr,
+                    work_cols,
+                    w_row_offset + row0,
+                    w_col_offset,
+                    rows,
+                    k,
+                );
+                let v_cols = matrix_view_from_ptr(
+                    a_ptr.cast_const(),
+                    a_cols,
+                    v_row_offset + col0,
+                    v_col_offset,
+                    cols,
+                    k,
+                );
+                let w_cols_view = matrix_view_from_ptr(
+                    work_ptr,
+                    work_cols,
+                    w_row_offset + col0,
+                    w_col_offset,
+                    cols,
+                    k,
+                );
+                let mut c_block = matrix_view_mut_from_ptr(
+                    a_ptr,
+                    a_cols,
+                    c_offset + row0,
+                    c_offset + col0,
+                    rows,
+                    cols,
+                );
+                dgemm_mat_mul(
+                    -ONE,
+                    v_rows,
+                    w_cols_view.reversed_axes(),
+                    ONE,
+                    c_block.view_mut(),
+                )
+                .expect("DSYTRD: striped update views must be BLAS-compatible");
+                dgemm_mat_mul(
+                    -ONE,
+                    w_rows,
+                    v_cols.reversed_axes(),
+                    ONE,
+                    c_block.view_mut(),
+                )
+                .expect("DSYTRD: striped update views must be BLAS-compatible");
+            }
+        }
+    });
+
+    // Diagonal tiles contain only one triangle, so retain the established
+    // triangular tiled kernel for those small blocks.
+    for row0 in (0..n).step_by(DSYTRD_UPDATE_TILE) {
+        let rows = (row0 + DSYTRD_UPDATE_TILE).min(n) - row0;
+        if upper {
+            syr2k_update_upper_tiled(
+                a,
+                work,
+                c_offset + row0,
+                v_row_offset + row0,
+                v_col_offset,
+                w_row_offset + row0,
+                w_col_offset,
+                rows,
+                k,
+                update_tile,
+            );
+        } else {
+            syr2k_update_lower_tiled(
+                a,
+                work,
+                c_offset + row0,
+                v_row_offset + row0,
+                v_col_offset,
+                w_row_offset + row0,
+                w_col_offset,
+                rows,
+                k,
+                update_tile,
+            );
+        }
+    }
+}
 #[inline(always)]
 unsafe fn matrix_view_from_ptr<'a>(
     ptr: *const Real,
@@ -1229,6 +1403,67 @@ mod tests {
     fn dsytrd_tiled_panel_updates_match_scalar_reference() {
         assert_panel_update_matches_scalar_reference('U', 131, 9);
         assert_panel_update_matches_scalar_reference('L', 131, 9);
+    }
+
+    fn assert_striped_panel_update_matches_tiled_bitwise(uplo: char) {
+        let n = 257usize;
+        let k = 32usize;
+        let c_offset = 0usize;
+        let v_row_offset = 0usize;
+        let v_col_offset = n + 2;
+        let w_row_offset = 0usize;
+        let w_col_offset = 0usize;
+        let a_cols = v_col_offset + k;
+        let mut tiled = Array2::from_shape_fn((n, a_cols), |(i, j)| {
+            (((i + 7) * (j + 13)) as Real).sin() * 0.07 + 0.003 * (2 * i + j) as Real
+        });
+        let work = Array2::from_shape_fn((n, k), |(i, j)| {
+            (((i + 3) * (j + 17)) as Real).cos() * 0.09 - 0.004 * (i + j) as Real
+        });
+        let mut striped = tiled.clone();
+        let mut tiled_scratch = Array2::zeros((0, 0));
+        let mut striped_scratch = Array2::zeros((0, 0));
+
+        syr2k_update_from_panel_tiled(
+            &mut tiled,
+            &work,
+            uplo,
+            c_offset,
+            v_row_offset,
+            v_col_offset,
+            w_row_offset,
+            w_col_offset,
+            n,
+            k,
+            &mut tiled_scratch,
+        );
+        syr2k_update_from_panel_striped(
+            &mut striped,
+            &work,
+            uplo,
+            c_offset,
+            v_row_offset,
+            v_col_offset,
+            w_row_offset,
+            w_col_offset,
+            n,
+            k,
+            &mut striped_scratch,
+        );
+
+        for (index, (lhs, rhs)) in tiled.iter().zip(striped.iter()).enumerate() {
+            assert_eq!(
+                lhs.to_bits(),
+                rhs.to_bits(),
+                "striped DSYTRD update differs bitwise for uplo={uplo} at flat index {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn dsytrd_striped_panel_updates_match_tiled_bitwise() {
+        assert_striped_panel_update_matches_tiled_bitwise('U');
+        assert_striped_panel_update_matches_tiled_bitwise('L');
     }
 
     #[test]

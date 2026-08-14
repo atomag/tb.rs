@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 
 thread_local! {
     static IN_PARALLEL_WORKER: Cell<bool> = const { Cell::new(false) };
+    static SUBTEAM_LANE: Cell<Option<usize>> = const { Cell::new(None) };
+    static SUBTEAM_LIMIT: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// Resolve the worker count for any project-owned algebra kernel.
@@ -31,7 +33,7 @@ pub(crate) fn thread_count(
         total_work,
         min_work_per_thread,
         requested,
-        cohort::capacity(),
+        subteam_limit().unwrap_or_else(cohort::capacity),
     )
 }
 
@@ -79,11 +81,49 @@ pub(crate) fn parallel_for<F>(worker_count: usize, work: F)
 where
     F: Fn(usize) + Sync,
 {
-    cohort::cohort().run(worker_count, &work);
+    if let (Some(lane), Some(worker_limit)) = (subteam_lane(), subteam_limit()) {
+        cohort::subcohort(lane, worker_limit).run(worker_count, &work);
+    } else {
+        cohort::cohort().run(worker_count, &work);
+    }
 }
 
 pub(crate) fn in_parallel_worker() -> bool {
     IN_PARALLEL_WORKER.with(Cell::get)
+}
+
+fn subteam_lane() -> Option<usize> {
+    SUBTEAM_LANE.with(Cell::get)
+}
+
+fn subteam_limit() -> Option<usize> {
+    SUBTEAM_LIMIT.with(Cell::get)
+}
+
+pub(crate) fn with_subteam<R>(lane: usize, worker_limit: usize, body: impl FnOnce() -> R) -> R {
+    assert!(lane < 2, "parallel subteam lane must be 0 or 1");
+    assert!(
+        worker_limit > 0,
+        "parallel subteam worker limit must be positive"
+    );
+    struct Restore {
+        lane: Option<usize>,
+        limit: Option<usize>,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SUBTEAM_LANE.with(|slot| slot.set(self.lane));
+            SUBTEAM_LIMIT.with(|slot| slot.set(self.limit));
+        }
+    }
+
+    let restore = Restore {
+        lane: SUBTEAM_LANE.with(|slot| slot.replace(Some(lane))),
+        limit: SUBTEAM_LIMIT.with(|slot| slot.replace(Some(worker_limit))),
+    };
+    let result = body();
+    drop(restore);
+    result
 }
 
 /// Mark the current thread as a cohort worker for the rest of its life.
@@ -132,6 +172,22 @@ mod tests {
         });
 
         assert_eq!(count.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn subteam_limits_thread_count() {
+        with_subteam(0, 3, || {
+            assert_eq!(
+                thread_count_for_request(
+                    8,
+                    800_000,
+                    20_000,
+                    Some(ThreadRequest::Count(8)),
+                    subteam_limit().unwrap(),
+                ),
+                3
+            );
+        });
     }
 
     #[test]

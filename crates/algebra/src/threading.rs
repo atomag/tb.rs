@@ -26,6 +26,23 @@ pub fn with_parallel_region<R>(body: impl FnOnce() -> R) -> R {
     crate::parallel::with_parallel_worker(body)
 }
 
+/// Execute a caller-managed outer task with access to one of two independent
+/// algebra subteams. The worker limit includes the calling thread.
+#[doc(hidden)]
+pub fn with_parallel_subteam<R>(lane: usize, worker_limit: usize, body: impl FnOnce() -> R) -> R {
+    crate::parallel::with_subteam(lane, worker_limit, body)
+}
+
+/// Resolve the process-wide TB_THREADS request against available hardware.
+#[doc(hidden)]
+pub fn requested_thread_budget() -> Option<usize> {
+    let available = std::thread::available_parallelism().map(usize::from).ok()?;
+    requested_threads().map(|request| match request {
+        ThreadRequest::Count(count) => count.min(available),
+        ThreadRequest::Auto => available,
+    })
+}
+
 /// Read the project-wide thread request from `TB_THREADS`.
 pub fn requested_threads() -> Option<ThreadRequest> {
     let value = match std::env::var(GLOBAL_THREAD_ENV) {
@@ -177,6 +194,14 @@ mod tests {
         let _restore = EnvRestore::capture();
         unsafe { std::env::set_var(GLOBAL_THREAD_ENV, "2") };
         assert_eq!(requested_threads(), Some(ThreadRequest::Count(2)));
+    }
+
+    #[test]
+    fn requested_thread_budget_respects_explicit_count() {
+        let _lock = ENV_LOCK.lock().expect("environment lock poisoned");
+        let _restore = EnvRestore::capture();
+        unsafe { std::env::set_var(GLOBAL_THREAD_ENV, "2") };
+        assert_eq!(requested_thread_budget(), Some(2));
     }
 
     #[test]

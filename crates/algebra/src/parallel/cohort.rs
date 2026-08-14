@@ -82,14 +82,9 @@ pub(crate) fn capacity() -> usize {
     })
 }
 
-/// The process-wide cohort, spawning its helper threads on first use.
-pub(crate) fn cohort() -> &'static Cohort {
-    static COHORT: OnceLock<Cohort> = OnceLock::new();
-    static SPAWNED: Once = Once::new();
-
-    let cohort = COHORT.get_or_init(|| {
-        let capacity = capacity();
-        Cohort {
+impl Cohort {
+    fn new(capacity: usize) -> Self {
+        Self {
             state: Mutex::new(State {
                 generation: 0,
                 worker_count: 0,
@@ -103,17 +98,47 @@ pub(crate) fn cohort() -> &'static Cohort {
             capacity,
             helpers: AtomicUsize::new(0),
         }
-    });
-    SPAWNED.call_once(|| cohort.spawn_helpers());
+    }
+}
+
+/// The process-wide cohort, spawning its helper threads on first use.
+pub(crate) fn cohort() -> &'static Cohort {
+    static COHORT: OnceLock<Cohort> = OnceLock::new();
+    static SPAWNED: Once = Once::new();
+
+    let cohort = COHORT.get_or_init(|| Cohort::new(capacity()));
+    SPAWNED.call_once(|| cohort.spawn_helpers("tb-algebra"));
     cohort
 }
 
+/// One of two independent cohorts used by caller-managed unrestricted spin
+/// subteams. `worker_limit` includes the spin caller itself; two equal lanes
+/// therefore consume at most the resolved process-wide thread budget.
+pub(crate) fn subcohort(lane: usize, worker_limit: usize) -> &'static Cohort {
+    assert!(lane < 2, "parallel subteam lane must be 0 or 1");
+    assert!(
+        worker_limit > 0,
+        "parallel subteam worker limit must be positive"
+    );
+    static COHORTS: OnceLock<[Cohort; 2]> = OnceLock::new();
+    static SPAWNED: Once = Once::new();
+
+    let cohorts = COHORTS.get_or_init(|| [Cohort::new(worker_limit), Cohort::new(worker_limit)]);
+    debug_assert_eq!(cohorts[0].capacity, worker_limit);
+    debug_assert_eq!(cohorts[1].capacity, worker_limit);
+    SPAWNED.call_once(|| {
+        cohorts[0].spawn_helpers("tb-algebra-spin0");
+        cohorts[1].spawn_helpers("tb-algebra-spin1");
+    });
+    &cohorts[lane]
+}
+
 impl Cohort {
-    fn spawn_helpers(&'static self) {
+    fn spawn_helpers(&'static self, name: &'static str) {
         let mut started = 0usize;
         for index in 1..self.capacity {
             let spawned = std::thread::Builder::new()
-                .name(format!("tb-algebra-{index}"))
+                .name(format!("{name}-{index}"))
                 .spawn(move || self.helper_loop(index));
             if spawned.is_err() {
                 // Fewer helpers than requested simply means `run` runs the
