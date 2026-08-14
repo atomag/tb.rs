@@ -2834,7 +2834,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         }
     }
 
+    const PARALLEL_SPIN_SUBTEAM_MIN_AO: usize = 1024;
     let parallel_spin_solve_requested = crate::parallel::thread_count(2, 2, 1) > 1;
+    let parallel_spin_subteam_workers = (overlap.nrows() >= PARALLEL_SPIN_SUBTEAM_MIN_AO)
+        .then(algebra::threading::requested_thread_budget)
+        .flatten()
+        .map(|budget| budget / 2)
+        .filter(|&workers| workers >= 2);
     let parallel_spin_prepare_started = timing.as_ref().map(|_| Instant::now());
     let mut parallel_spin_eigensolvers = if parallel_spin_solve_requested
         && !eigensolver_diagnostic_requested
@@ -3715,28 +3721,42 @@ pub(crate) fn scf_iterate_with_coulomb_model(
 
             std::thread::scope(|scope| -> Result<()> {
                 let h0 = scope.spawn(|| -> Result<()> {
-                    if use_standard_fock {
-                        solver0.solve_standard_values_into_prepared_in_place(fock0, emo0)?;
+                    let mut solve = || -> Result<()> {
+                        if use_standard_fock {
+                            solver0.solve_standard_values_into_prepared_in_place(fock0, emo0)?;
+                        } else {
+                            solver0.solve_values_into_prepared_in_place(fock0, overlap, emo0)?;
+                        }
+                        scale_half_exposed_unrestricted_solver_eigenvalues(
+                            emo0,
+                            half_exposed_unrestricted_fock,
+                        );
+                        Ok(())
+                    };
+                    if let Some(workers) = parallel_spin_subteam_workers {
+                        algebra::threading::with_parallel_subteam(0, workers, solve)
                     } else {
-                        solver0.solve_values_into_prepared_in_place(fock0, overlap, emo0)?;
+                        solve()
                     }
-                    scale_half_exposed_unrestricted_solver_eigenvalues(
-                        emo0,
-                        half_exposed_unrestricted_fock,
-                    );
-                    Ok(())
                 });
                 let h1 = scope.spawn(|| -> Result<()> {
-                    if use_standard_fock {
-                        solver1.solve_standard_values_into_prepared_in_place(fock1, emo1)?;
+                    let mut solve = || -> Result<()> {
+                        if use_standard_fock {
+                            solver1.solve_standard_values_into_prepared_in_place(fock1, emo1)?;
+                        } else {
+                            solver1.solve_values_into_prepared_in_place(fock1, overlap, emo1)?;
+                        }
+                        scale_half_exposed_unrestricted_solver_eigenvalues(
+                            emo1,
+                            half_exposed_unrestricted_fock,
+                        );
+                        Ok(())
+                    };
+                    if let Some(workers) = parallel_spin_subteam_workers {
+                        algebra::threading::with_parallel_subteam(1, workers, solve)
                     } else {
-                        solver1.solve_values_into_prepared_in_place(fock1, overlap, emo1)?;
+                        solve()
                     }
-                    scale_half_exposed_unrestricted_solver_eigenvalues(
-                        emo1,
-                        half_exposed_unrestricted_fock,
-                    );
-                    Ok(())
                 });
                 h0.join().map_err(|_| {
                     Error::Numerical("parallel spin eigensolver worker 0 panicked".to_string())
