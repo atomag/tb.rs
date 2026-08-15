@@ -25,7 +25,10 @@ use crate::integral::overlap::{
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::{Error, Real, Result};
 use mctc::io::{PeriodicBoundary, Structure};
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, ArrayView3};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, ArrayView3, Axis};
+
+const ACP_PROJECT_MIN_TOTAL_TERMS: usize = 1_000_000;
+const ACP_PROJECT_MIN_TERMS_PER_WORKER: usize = 500_000;
 
 /// Global atomic correction potential parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,6 +137,8 @@ pub struct AcpProjectorSource {
     nao: usize,
     naux: usize,
     overlap_blocks: Vec<AcpProjectorOverlapBlock>,
+    /// Number of sparse multiply-add terms needed for one output AO row.
+    projection_terms_per_target: usize,
     /// CN-scaled signed auxiliary weights, one value per auxiliary column.
     pub weights: Array1<Real>,
 }
@@ -184,6 +189,38 @@ impl AcpProjectorSource {
             ));
         }
         let mut projected = Array2::zeros((self.nao, self.naux));
+        let total_terms = self.nao.saturating_mul(self.projection_terms_per_target);
+        if total_terms < ACP_PROJECT_MIN_TOTAL_TERMS {
+            self.project_density_generic_serial(density, &mut projected);
+            return Ok(projected);
+        }
+
+        let Some(density_data) = density.as_slice() else {
+            self.project_density_generic_serial(density, &mut projected);
+            return Ok(projected);
+        };
+        let workers =
+            crate::parallel::thread_count(self.nao, total_terms, ACP_PROJECT_MIN_TERMS_PER_WORKER);
+        if workers == 1 {
+            self.project_density_slice_rows(
+                density_data,
+                projected
+                    .as_slice_mut()
+                    .expect("ACP projection output must be standard-layout"),
+                0,
+                self.nao,
+            );
+        } else {
+            self.project_density_slice_rows_parallel(density_data, &mut projected, workers);
+        }
+        Ok(projected)
+    }
+
+    fn project_density_generic_serial(
+        &self,
+        density: ArrayView2<'_, Real>,
+        projected: &mut Array2<Real>,
+    ) {
         for block in &self.overlap_blocks {
             for target_ao in 0..self.nao {
                 for aux in 0..block.values.nrows() {
@@ -196,7 +233,83 @@ impl AcpProjectorSource {
                 }
             }
         }
-        Ok(projected)
+    }
+
+    fn project_density_slice_rows(
+        &self,
+        density_data: &[Real],
+        output_data: &mut [Real],
+        first_target: usize,
+        row_count: usize,
+    ) {
+        debug_assert_eq!(density_data.len(), self.nao * self.nao);
+        debug_assert_eq!(output_data.len(), row_count * self.naux);
+        for block in &self.overlap_blocks {
+            let nsource = block.values.ncols();
+            let naux_block = block.values.nrows();
+            let block_data = block
+                .values
+                .as_slice()
+                .expect("ACP sparse overlap blocks must be standard-layout");
+            for local_target in 0..row_count {
+                let target_ao = first_target + local_target;
+                let density_row = &density_data[target_ao * self.nao..(target_ao + 1) * self.nao];
+                let output_row =
+                    &mut output_data[local_target * self.naux..(local_target + 1) * self.naux];
+                let density_segment = &density_row[block.ao_offset..block.ao_offset + nsource];
+                for aux in 0..naux_block {
+                    let values = &block_data[aux * nsource..(aux + 1) * nsource];
+                    let mut contribution = 0.0;
+                    for source_ao in 0..nsource {
+                        contribution += density_segment[source_ao] * values[source_ao];
+                    }
+                    output_row[block.aux_offset + aux] += contribution;
+                }
+            }
+        }
+    }
+
+    fn project_density_slice_rows_parallel(
+        &self,
+        density_data: &[Real],
+        projected: &mut Array2<Real>,
+        workers: usize,
+    ) {
+        debug_assert!(workers > 1 && workers <= self.nao);
+        let chunk_rows = self.nao.div_ceil(workers);
+        let chunk_count = self.nao.div_ceil(chunk_rows);
+        std::thread::scope(|scope| {
+            let mut caller_chunk = None;
+            for (chunk_index, mut output) in projected
+                .axis_chunks_iter_mut(Axis(0), chunk_rows)
+                .enumerate()
+            {
+                let first_target = chunk_index * chunk_rows;
+                if chunk_index + 1 == chunk_count {
+                    caller_chunk = Some((first_target, output));
+                    break;
+                }
+                scope.spawn(move || {
+                    let row_count = output.nrows();
+                    let output_data = output
+                        .as_slice_mut()
+                        .expect("ACP row chunks must be standard-layout");
+                    self.project_density_slice_rows(
+                        density_data,
+                        output_data,
+                        first_target,
+                        row_count,
+                    );
+                });
+            }
+            if let Some((first_target, mut output)) = caller_chunk {
+                let row_count = output.nrows();
+                let output_data = output
+                    .as_slice_mut()
+                    .expect("ACP caller row chunk must be standard-layout");
+                self.project_density_slice_rows(density_data, output_data, first_target, row_count);
+            }
+        });
     }
 
     /// Build `H_ACP = S_ACP diag(c_ACP) S_ACP^T` from nonzero shell blocks.
@@ -427,7 +540,7 @@ impl AcpModel {
         basis: &BasisSet,
         coordination_numbers: &[Real],
     ) -> Result<AcpProjectorSource> {
-        let (naux, overlap_blocks) =
+        let (naux, projection_terms_per_target, overlap_blocks) =
             self.projector_overlap_blocks(structure, basis, coordination_numbers)?;
         let weights_vec = self.auxiliary_weights(structure, coordination_numbers)?;
         let weights = Array1::from_vec(weights_vec);
@@ -435,6 +548,7 @@ impl AcpModel {
             nao: basis.nao,
             naux,
             overlap_blocks,
+            projection_terms_per_target,
             weights,
         })
     }
@@ -814,12 +928,13 @@ impl AcpModel {
         basis: &BasisSet,
         coordination_numbers: &[Real],
     ) -> Result<Array2<Real>> {
-        let (naux, overlap_blocks) =
+        let (naux, projection_terms_per_target, overlap_blocks) =
             self.projector_overlap_blocks(structure, basis, coordination_numbers)?;
         Ok(AcpProjectorSource {
             nao: basis.nao,
             naux,
             overlap_blocks,
+            projection_terms_per_target,
             weights: Array1::zeros(naux),
         }
         .materialize_overlap())
@@ -830,15 +945,16 @@ impl AcpModel {
         structure: &Structure,
         basis: &BasisSet,
         coordination_numbers: &[Real],
-    ) -> Result<(usize, Vec<AcpProjectorOverlapBlock>)> {
+    ) -> Result<(usize, usize, Vec<AcpProjectorOverlapBlock>)> {
         self.validate_inputs(structure, basis, coordination_numbers)?;
 
         let naux = self.auxiliary_count(structure)?;
         if naux == 0 {
-            return Ok((0, Vec::new()));
+            return Ok((0, 0, Vec::new()));
         }
 
         let mut overlap_blocks = Vec::new();
+        let mut projection_terms_per_target = 0usize;
         let ntypes = basis.nsh_id.len().max(1);
         let mut aux_offset = 0usize;
         for aux_atom in 0..structure.natoms {
@@ -888,6 +1004,8 @@ impl AcpModel {
                         let block = overlap_cgto(&aux_cgto, ao_cgto, r2, &vec, basis.intcut);
                         let ao_offset = basis.iao_sh[global_shell];
                         debug_assert_eq!(block.dim(), (naux_channel, basis.nao_sh[global_shell]));
+                        projection_terms_per_target =
+                            projection_terms_per_target.saturating_add(block.len());
                         overlap_blocks.push(AcpProjectorOverlapBlock {
                             ao_offset,
                             aux_offset,
@@ -900,7 +1018,7 @@ impl AcpModel {
             }
         }
 
-        Ok((naux, overlap_blocks))
+        Ok((naux, projection_terms_per_target, overlap_blocks))
     }
 
     /// Derivative of the AO-by-auxiliary ACP overlap with respect to the
@@ -1842,6 +1960,7 @@ mod tests {
                 aux_offset: 0,
                 values: array![[0.5]],
             }],
+            projection_terms_per_target: 1,
             weights: array![2.0],
         };
         assert_eq!(
@@ -1851,6 +1970,105 @@ mod tests {
         );
         assert_eq!(source.materialize_overlap(), array![[0.5]]);
         assert_eq!(source.hamiltonian().unwrap(), array![[0.5]]);
+    }
+
+    #[test]
+    fn project_density_row_partitions_match_generic_bitwise() {
+        let source = AcpProjectorSource {
+            nao: 17,
+            naux: 9,
+            overlap_blocks: vec![
+                AcpProjectorOverlapBlock {
+                    ao_offset: 0,
+                    aux_offset: 1,
+                    values: array![[0.5, -0.25, 0.75], [0.125, 0.375, -0.625]],
+                },
+                AcpProjectorOverlapBlock {
+                    ao_offset: 7,
+                    aux_offset: 4,
+                    values: array![[0.2, -0.4], [-0.3, 0.6], [0.7, 0.1], [-0.8, 0.9]],
+                },
+                AcpProjectorOverlapBlock {
+                    ao_offset: 14,
+                    aux_offset: 0,
+                    values: array![[0.33, -0.11, 0.22]],
+                },
+            ],
+            projection_terms_per_target: 17,
+            weights: Array1::zeros(9),
+        };
+        let density = Array2::from_shape_fn((17, 17), |(row, col)| {
+            ((row * 37 + col * 19 + 11) as Real).sin() * 0.25
+        });
+        let mut expected = Array2::zeros((17, 9));
+        source.project_density_generic_serial(density.view(), &mut expected);
+        let density_data = density.as_slice().unwrap();
+
+        for workers in [1usize, 2, 3, 4, 7, 16] {
+            let mut actual = Array2::zeros((17, 9));
+            if workers == 1 {
+                source.project_density_slice_rows(
+                    density_data,
+                    actual.as_slice_mut().unwrap(),
+                    0,
+                    17,
+                );
+            } else {
+                source.project_density_slice_rows_parallel(density_data, &mut actual, workers);
+            }
+            for ((row, col), &value) in actual.indexed_iter() {
+                assert_eq!(
+                    value.to_bits(),
+                    expected[[row, col]].to_bits(),
+                    "ACP projection mismatch at ({row},{col}) with {workers} workers"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn project_density_nonstandard_view_uses_exact_generic_result() {
+        let model = AcpModel::new(AcpParameters {
+            global: AcpGlobalParameters {
+                coefficient_cn_scale: 0.0,
+            },
+            elements: vec![AcpElementParameters {
+                atomic_number: 1,
+                average_coordination_number: 1.0,
+                channels: vec![AcpChannelParameters {
+                    angular: 0,
+                    coefficient: -0.4,
+                    exponent: 0.8,
+                }],
+            }],
+        })
+        .unwrap();
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.7, 0.1, -0.2)],
+        )
+        .unwrap();
+        let cgto = Cgto {
+            angular: 0,
+            nprim: 1,
+            exponents: vec![1.1],
+            coefficients: vec![0.7],
+            gamma: 0.0,
+        };
+        let basis =
+            BasisSet::from_atom_cgtos(&structure, vec![vec![cgto.clone()], vec![cgto]]).unwrap();
+        let source = model
+            .projector_source(&structure, &basis, &[0.0, 0.0])
+            .unwrap();
+        let density_storage = array![[0.8, -0.1], [0.2, 0.45]];
+        let density = density_storage.t();
+        assert!(density.as_slice().is_none());
+        let mut expected = Array2::zeros((2, source.naux));
+        source.project_density_generic_serial(density, &mut expected);
+        let actual = source.project_density(density).unwrap();
+        for ((row, col), &value) in actual.indexed_iter() {
+            assert_eq!(value.to_bits(), expected[[row, col]].to_bits());
+        }
     }
 
     #[test]
