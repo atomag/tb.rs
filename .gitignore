@@ -32,6 +32,21 @@ __pycache__/
 lapack-*/
 vendor-runtime/
 
+# Local eigensolver/performance literature cache
+/papers/dai-et-al-2017-conjugate-gradient-electronic-structure.*
+/papers/di-napoli-berljafa-2012-block-eigensolvers-correlated-sequences.*
+/papers/gu-eisenstat-1992-rank-one-symmetric-eigenproblem.*
+/papers/gu-eisenstat-1995-divide-conquer-symmetric-tridiagonal.*
+/papers/haidar-et-al-2012-two-stage-tridiagonal-reduction.*
+/papers/jakvanic-singer-singer-2014-forward-stable-rank-one-eigendecomposition.*
+/papers/stewart-csaszar-pulay-1982-fast-semiempirical-calculations.*
+/papers/sumita-2022-automatic-differentiation-direct-hartree-fock.*
+/papers/vandevondele-hutter-2003-orbital-transformation.*
+/papers/weber-et-al-2008-direct-energy-functional-minimization.*
+/papers/wen-yin-2013-optimization-orthogonality-constraints.*
+/papers/winkelmann-et-al-2018-chase-sequences-hermitian-eigenproblems.*
+/papers/zhang-et-al-2014-gradient-electronic-structure.*
+
 # IDE
 .vscode/
 .idea/
@@ -42,12 +57,17 @@ check_lx
 # Test XYZ files
 h2o*.xyz
 
-# Local decompiler and xtb scratch outputs
+# Local decompiler, agent, manuscript, and xtb scratch outputs
 /tmp/
 /var/
 /.superpowers/
 /.worktrees/
+/.oracle/downloads/
+/.oracle/probes/
+/.oracle/*.txt
+/impl_paper/p[0-9]*/
 /core
+/coord
 /charges
 /wbo
 /molden.input

@@ -119,12 +119,17 @@ def index_blob(path: str) -> bytes:
     return git(["show", f":{path}"], text=False)
 
 
-def validate_archive(path: Path, prefix: str) -> None:
+def validate_archive(
+    path: Path,
+    prefix: str,
+    extra_archive_paths: set[str] | None = None,
+) -> None:
     size = path.stat().st_size
     if size > MAX_ARCHIVE_BYTES:
         raise SystemExit(
             f"source archive is too large: {size} bytes > {MAX_ARCHIVE_BYTES} byte budget"
         )
+    allowed_extra = extra_archive_paths or set()
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
         stripped = {
@@ -152,7 +157,11 @@ def validate_archive(path: Path, prefix: str) -> None:
             for name in stripped
         ):
             raise SystemExit("source archive is missing tblite solvation reference data")
-        unexpected = sorted(rel for rel in stripped if not is_minimal_source_entry(rel))
+        unexpected = sorted(
+            rel
+            for rel in stripped
+            if rel not in allowed_extra and not is_minimal_source_entry(rel)
+        )
         if unexpected:
             preview = ", ".join(unexpected[:20])
             raise SystemExit(f"source archive contains non-minimal entries: {preview}")
@@ -198,7 +207,11 @@ def build_archive(
                 zip_info(f"{prefix}/{extra.archive_path}", mode or 0o644),
                 extra.source.read_bytes(),
             )
-    validate_archive(output, prefix)
+    validate_archive(
+        output,
+        prefix,
+        {extra.archive_path for extra in extra_files},
+    )
 
 
 def main() -> int:
@@ -222,8 +235,9 @@ def main() -> int:
     output = Path(args.output)
     if not output.is_absolute():
         output = ROOT / output
+    extra_paths = {extra.archive_path for extra in args.extra_file}
     if args.check:
-        validate_archive(output, args.prefix)
+        validate_archive(output, args.prefix, extra_paths)
     else:
         build_archive(output, args.prefix, args.extra_file)
         print(output)

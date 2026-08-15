@@ -1,6 +1,9 @@
 import pathlib
 import sys
+import tempfile
 import unittest
+from unittest import mock
+import zipfile
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -96,6 +99,21 @@ class MakeDebugTbArchiveTest(unittest.TestCase):
     def test_archive_size_budget_is_small_enough_for_debug_artifacts(self) -> None:
         # Workspace build needs hdf5-lite plus the vendored crates.io inventory.
         self.assertLessEqual(archive.MAX_ARCHIVE_BYTES, 12 * 1024 * 1024)
+
+    def test_validation_allows_only_explicit_extra_archive_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            package = pathlib.Path(tmp) / "tb.rs.zip"
+            with zipfile.ZipFile(package, "w") as payload:
+                payload.writestr("tb.rs/vendor/example/Cargo.toml", "")
+                payload.writestr(
+                    "tb.rs/ref/tblite/src/tblite/solvation/data/example.fh", ""
+                )
+                payload.writestr("tb.rs/EXTRA.txt", "generated\n")
+
+            with mock.patch.object(archive, "REQUIRED_ENTRIES", set()):
+                archive.validate_archive(package, "tb.rs", {"EXTRA.txt"})
+                with self.assertRaisesRegex(SystemExit, "non-minimal entries"):
+                    archive.validate_archive(package, "tb.rs")
 
 
 class DebugTbPackageWorkflowTest(unittest.TestCase):
