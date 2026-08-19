@@ -1826,9 +1826,7 @@ pub struct AccuracySettings {
     /// Optional Cartesian electric field in atomic units.
     pub external_electric_field: Option<[Real; 3]>,
     /// Project equivalent disconnected AO-block state variables during SCF.
-    ///
-    /// Default is `false`; the legacy `TB_SCF_SYMMETRIZE_BLOCKS=1` env opt-in is still honored
-    /// by the SCF driver.
+    /// Default is `false`.
     pub symmetrize_blocks: bool,
     /// DIIS acceleration in occupied-virtual orbital-rotation space.
     pub kdiis: ScfKdiisSettings,
@@ -2638,13 +2636,11 @@ fn gxtb_runtime_pre_scf_components(
     derivative_capability: GxtbDerivativeCapability,
 ) -> Result<GxtbPreparedPreScfComponents> {
     let model = GxtbModel::from_gxtb_tables(mol)?;
-    Ok(model
-        .prepare_pre_scf_components_with_gxtb_defaults_for_capability(
-            mol,
-            mol.total_charge,
-            derivative_capability,
-        )?
-        .into_runtime_compact())
+    model.prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
+        mol,
+        mol.total_charge,
+        derivative_capability,
+    )
 }
 
 fn debug_exit_in_runtime_stage(stage: &str) {
@@ -6060,6 +6056,7 @@ fn gxtb_acp_fixed_density_and_qvszp_basis_response_from_charge_density(
 /// finite g-xTB runtime. The combined H0/ACP diagnostic surface below also
 /// evaluates three EHT destinations, which the fused normal H0 writer already
 /// owns and must not rebuild.
+#[cfg(test)]
 fn gxtb_acp_fixed_density_response(
     mol: &Structure,
     components: &GxtbPreparedPreScfComponents,
@@ -12631,11 +12628,7 @@ mod tests {
     }
 
     #[test]
-    fn accuracy_settings_can_enable_block_symmetrization_without_env() {
-        let env_key = "TB_SCF_SYMMETRIZE_BLOCKS";
-        let old_env = std::env::var_os(env_key);
-        std::env::remove_var(env_key);
-
+    fn accuracy_settings_can_enable_block_symmetrization() {
         let mut structure = two_water_structure(120.0);
         structure.total_charge = 1.0;
         structure.num_unpaired = 1;
@@ -12663,10 +12656,6 @@ mod tests {
             },
         )
         .unwrap();
-
-        if let Some(value) = old_env {
-            std::env::set_var(env_key, value);
-        }
 
         assert!(baseline.converged);
         assert!(sym.converged);

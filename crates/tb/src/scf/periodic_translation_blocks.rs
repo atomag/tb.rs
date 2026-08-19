@@ -47,11 +47,11 @@
 
 use crate::{
     basis::BasisSet,
+    cutoff::periodic_flags,
     error::{Error, Result},
     lapack::{
         GeneralizedEigenAlgorithm, GeneralizedEigenExecutionWorkspace, GeneralizedEigenSolver,
     },
-    scf::periodic_spatial_replay::{discover_internal_translations, TranslationSymmetry},
 };
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};
@@ -59,6 +59,177 @@ use std::{
     collections::HashMap,
     time::{Duration, Instant},
 };
+
+const FRACTIONAL_MATCH_TOL: f64 = 1.0e-8;
+
+#[derive(Debug, Clone)]
+struct TranslationSymmetry {
+    fractional: [f64; 3],
+    atom_permutation: Vec<usize>,
+    ao_permutation: Vec<usize>,
+}
+
+fn atom_ao_domains(basis: &BasisSet, structure: &Structure) -> Result<Vec<Vec<usize>>> {
+    if basis.ao2at.len() != basis.nao() || structure.natoms == 0 {
+        return Err(Error::InvalidInput(
+            "translation-block basis atom mapping is incomplete".to_string(),
+        ));
+    }
+    let mut domains = vec![Vec::new(); structure.natoms];
+    for (ao, &atom) in basis.ao2at.iter().enumerate() {
+        let domain = domains.get_mut(atom).ok_or_else(|| {
+            Error::InvalidInput("translation-block AO-to-atom index is out of range".to_string())
+        })?;
+        domain.push(ao);
+    }
+    for (atom, domain) in domains.iter().enumerate() {
+        if domain.is_empty() {
+            return Err(Error::InvalidInput(format!(
+                "translation-block atom {atom} has no AO domain"
+            )));
+        }
+    }
+    Ok(domains)
+}
+
+fn discover_internal_translations(
+    structure: &Structure,
+    basis: &BasisSet,
+) -> Result<Vec<TranslationSymmetry>> {
+    let lattice = structure.lattice.as_ref().ok_or_else(|| {
+        Error::InvalidInput("translation-block structure has no lattice".to_string())
+    })?;
+    let inverse = lattice
+        .vectors
+        .try_inverse()
+        .ok_or_else(|| Error::InvalidInput("translation-block lattice is singular".to_string()))?;
+    let flags = periodic_flags(structure.periodic);
+    let fractional = structure
+        .positions
+        .iter()
+        .map(|position| {
+            let vector = inverse * position.coords;
+            [
+                wrap_fractional(vector[0], flags[0]),
+                wrap_fractional(vector[1], flags[1]),
+                wrap_fractional(vector[2], flags[2]),
+            ]
+        })
+        .collect::<Vec<_>>();
+
+    let first_element = structure.elements.first().ok_or_else(|| {
+        Error::InvalidInput("translation-block structure has no atoms".to_string())
+    })?;
+    let mut candidates = Vec::new();
+    for (atom, element) in structure.elements.iter().enumerate() {
+        if element == first_element {
+            let mut candidate = [0.0; 3];
+            for axis in 0..3 {
+                candidate[axis] = if flags[axis] {
+                    wrap_fractional(fractional[atom][axis] - fractional[0][axis], true)
+                } else {
+                    0.0
+                };
+            }
+            if !candidates.iter().any(|existing: &[f64; 3]| {
+                fractional_distance2(*existing, candidate, flags)
+                    < FRACTIONAL_MATCH_TOL * FRACTIONAL_MATCH_TOL
+            }) {
+                candidates.push(candidate);
+            }
+        }
+    }
+
+    let domains = atom_ao_domains(basis, structure)?;
+    let mut symmetries = Vec::new();
+    for candidate in candidates {
+        let mut permutation = vec![usize::MAX; structure.natoms];
+        let mut used = vec![false; structure.natoms];
+        let mut valid = true;
+        for atom in 0..structure.natoms {
+            let shifted = [
+                wrap_fractional(fractional[atom][0] + candidate[0], flags[0]),
+                wrap_fractional(fractional[atom][1] + candidate[1], flags[1]),
+                wrap_fractional(fractional[atom][2] + candidate[2], flags[2]),
+            ];
+            let mut matched = None;
+            for target in 0..structure.natoms {
+                if used[target] || structure.elements[target] != structure.elements[atom] {
+                    continue;
+                }
+                if fractional_distance2(shifted, fractional[target], flags)
+                    <= FRACTIONAL_MATCH_TOL * FRACTIONAL_MATCH_TOL
+                {
+                    matched = Some(target);
+                    break;
+                }
+            }
+            let Some(target) = matched else {
+                valid = false;
+                break;
+            };
+            if domains[atom].len() != domains[target].len() {
+                valid = false;
+                break;
+            }
+            permutation[atom] = target;
+            used[target] = true;
+        }
+        if !valid {
+            continue;
+        }
+        let mut ao_permutation = vec![usize::MAX; basis.nao()];
+        for atom in 0..structure.natoms {
+            let target = permutation[atom];
+            for (local, &ao) in domains[atom].iter().enumerate() {
+                ao_permutation[ao] = domains[target][local];
+            }
+        }
+        if ao_permutation.iter().any(|&value| value == usize::MAX) {
+            return Err(Error::InvalidInput(
+                "translation-block symmetry discovery failed to build an AO permutation"
+                    .to_string(),
+            ));
+        }
+        symmetries.push(TranslationSymmetry {
+            fractional: candidate,
+            atom_permutation: permutation,
+            ao_permutation,
+        });
+    }
+    symmetries.sort_by(|lhs, rhs| {
+        lhs.fractional
+            .partial_cmp(&rhs.fractional)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    if symmetries.is_empty() {
+        return Err(Error::InvalidInput(
+            "translation-block symmetry discovery failed to retain the identity translation"
+                .to_string(),
+        ));
+    }
+    Ok(symmetries)
+}
+
+fn wrap_fractional(value: f64, periodic: bool) -> f64 {
+    if periodic {
+        value.rem_euclid(1.0)
+    } else {
+        value
+    }
+}
+
+fn fractional_distance2(first: [f64; 3], second: [f64; 3], flags: [bool; 3]) -> f64 {
+    let mut result = 0.0;
+    for axis in 0..3 {
+        let mut delta = first[axis] - second[axis];
+        if flags[axis] {
+            delta -= delta.round();
+        }
+        result += delta * delta;
+    }
+    result
+}
 
 /// Force the translation-sector path and emit its detailed diagnostic trace.
 pub(crate) const ENV_NAME: &str = "TB_DIAG_GXTB_PBC_TRANSLATION_BLOCKS";

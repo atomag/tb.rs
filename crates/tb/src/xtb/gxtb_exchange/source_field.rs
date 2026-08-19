@@ -634,6 +634,7 @@ fn matrix_is_symmetric_within_roundoff(matrix: ArrayView2<'_, Real>) -> bool {
 }
 
 /// Multiply two square AO matrices by their exact joint zero-block graph.
+#[cfg(test)]
 fn gxtb_exact_zero_block_product(
     lhs: ArrayView2<'_, Real>,
     rhs: ArrayView2<'_, Real>,

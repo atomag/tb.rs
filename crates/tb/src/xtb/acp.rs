@@ -1026,6 +1026,7 @@ impl AcpModel {
     ///
     /// The auxiliary projectors and CN-dependent diagonal levels are held fixed.
     /// Only the contracted AO CGTO coefficients of `atom` are differentiated.
+    #[cfg(test)]
     pub(crate) fn overlap_matrix_basis_derivative_for_atom(
         &self,
         structure: &Structure,
