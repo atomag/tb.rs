@@ -6,6 +6,7 @@ use mctc::env::{Error as MctcError, Real};
 use mctc::io::{Lattice, Structure};
 use ndarray::{Array2, ArrayView2};
 use std::array::from_fn;
+use std::sync::OnceLock;
 
 use crate::adjlist::AdjacencyList;
 use crate::basis::r#type::BasisSet;
@@ -502,6 +503,134 @@ impl<'a> DipoleBasis for BasisAdapter<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct MultipoleOffsiteJob<'a> {
+    iat: usize,
+    jat: usize,
+    row_start: usize,
+    col_start: usize,
+    vec: [Real; 3],
+    r2: Real,
+    cgto_j: &'a Cgto,
+    cgto_i: &'a Cgto,
+    work: usize,
+}
+
+struct MultipolePairPacket {
+    nao_i: usize,
+    nao_j: usize,
+    values: Vec<[Real; 10]>,
+}
+
+impl MultipolePairPacket {
+    fn from_workspace(workspace: &MultipoleCgtoWorkspace) -> Self {
+        let (nao_j, nao_i) = workspace.overlap.dim();
+        let mut values = Vec::with_capacity(nao_i * nao_j);
+        for iao in 0..nao_i {
+            for jao in 0..nao_j {
+                values.push([
+                    workspace.overlap[[jao, iao]],
+                    workspace.dipole[0][[jao, iao]],
+                    workspace.dipole[1][[jao, iao]],
+                    workspace.dipole[2][[jao, iao]],
+                    workspace.quadrupole[0][[jao, iao]],
+                    workspace.quadrupole[1][[jao, iao]],
+                    workspace.quadrupole[2][[jao, iao]],
+                    workspace.quadrupole[3][[jao, iao]],
+                    workspace.quadrupole[4][[jao, iao]],
+                    workspace.quadrupole[5][[jao, iao]],
+                ]);
+            }
+        }
+        Self {
+            nao_i,
+            nao_j,
+            values,
+        }
+    }
+
+    #[inline]
+    fn value(&self, iao: usize, jao: usize) -> [Real; 10] {
+        self.values[iao * self.nao_j + jao]
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scatter_offsite_multipole_packet(
+    job: &MultipoleOffsiteJob<'_>,
+    packet: &MultipolePairPacket,
+    overlap: &mut Array2<Real>,
+    dipole: &mut DipoleIntegrals,
+    quadrupole: &mut QuadrupoleIntegrals,
+    local_centered_vector_field: Option<&ArrayView2<'_, Real>>,
+    local_centered_vector_matrix: &mut Option<Array2<Real>>,
+    local_centered_vector_density: Option<&ArrayView2<'_, Real>>,
+    local_centered_vector_adjoint: &mut Option<Array2<Real>>,
+) {
+    debug_assert_eq!(packet.values.len(), packet.nao_i * packet.nao_j);
+    for iao in 0..packet.nao_i {
+        for jao in 0..packet.nao_j {
+            let row = job.row_start + jao;
+            let col = job.col_start + iao;
+            let values = packet.value(iao, jao);
+            let s = values[0];
+            let di = [values[1], values[2], values[3]];
+            let qi = [
+                values[4], values[5], values[6], values[7], values[8], values[9],
+            ];
+
+            overlap[[row, col]] += s;
+            for dim in 0..3 {
+                dipole[dim][[row, col]] += di[dim];
+            }
+            for dim in 0..6 {
+                quadrupole[dim][[row, col]] += qi[dim];
+            }
+
+            if let (Some(field), Some(matrix)) = (
+                local_centered_vector_field,
+                local_centered_vector_matrix.as_mut(),
+            ) {
+                let (dj, _) = shift_operator_values(&job.vec, s, &di, &qi);
+                let mut value = 0.0;
+                for component in 0..3 {
+                    value -= 0.5
+                        * (field[[job.iat, component]] * di[component]
+                            + field[[job.jat, component]] * dj[component]);
+                }
+                matrix[[row, col]] += value;
+                if job.iat != job.jat {
+                    matrix[[col, row]] += value;
+                }
+            }
+
+            if job.iat != job.jat {
+                if let (Some(density), Some(adjoint)) = (
+                    local_centered_vector_density,
+                    local_centered_vector_adjoint.as_mut(),
+                ) {
+                    let (dj, _) = shift_operator_values(&job.vec, s, &di, &qi);
+                    let mut weight = density[[row, col]];
+                    weight += density[[col, row]];
+                    for component in 0..3 {
+                        adjoint[[job.iat, component]] -= 0.5 * weight * di[component];
+                        adjoint[[job.jat, component]] -= 0.5 * weight * dj[component];
+                    }
+                }
+
+                let (dj, qj) = shift_operator_values(&job.vec, s, &di, &qi);
+                overlap[[col, row]] += s;
+                for dim in 0..3 {
+                    dipole[dim][[col, row]] += dj[dim];
+                }
+                for dim in 0..6 {
+                    quadrupole[dim][[col, row]] += qj[dim];
+                }
+            }
+        }
+    }
+}
+
 /// Compute all multipole integrals using fused kernel
 ///
 /// Reference: tblite/src/tblite/integral/multipole.f90::get_multipole_integrals_lat
@@ -514,6 +643,7 @@ fn compute_multipole_fused_impl(
     lattice: Option<&Lattice>,
     local_centered_vector_field: Option<ArrayView2<'_, Real>>,
     local_centered_vector_density: Option<ArrayView2<'_, Real>>,
+    parallel_workers: usize,
 ) -> mctc::env::Result<(
     MultipoleIntegrals,
     Option<Array2<Real>>,
@@ -522,6 +652,7 @@ fn compute_multipole_fused_impl(
     use crate::cutoff::get_lattice_points_cutoff;
 
     BasisAdapter::validate_for_structure(basis, structure)?;
+    let parallel_workers = parallel_workers.max(1);
 
     let nao = basis.nao();
     let mut overlap = Array2::zeros((nao, nao));
@@ -619,119 +750,76 @@ fn compute_multipole_fused_impl(
     // Allocate workspace for CGTO computation
     let mut workspace = MultipoleCgtoWorkspace::default();
 
-    // Get max shell angular momentum for buffer sizing
-    let maxl = basis
-        .cgtos
-        .iter()
-        .filter(|c| !c.is_empty())
-        .map(|c| c[0].angular)
-        .max()
-        .unwrap_or(0);
-
-    // Temporary buffers for accumulating into output matrices (following Fortran pattern)
-    // Fortran: stmp(msao(maxl)**2), dtmp(3, msao(maxl)**2), qtmp(6, msao(maxl)**2)
-    let _max_nao_sq = MSAO[maxl] * MSAO[maxl];
-
     // Canonical half-pair traversal:
     // - offsite shell pairs from adjacency + mirrored matrix fill for i != j
     // - onsite (r = 0) shell-pair triangle with mirrored fill
     let ntypes = basis.nsh_id.len();
     let nat = structure.natoms;
-    for iat in 0..nat {
-        let is = basis.ish_at[iat];
-        let nsh_i = basis.nsh_at[iat];
-        let pos_i = structure.positions[iat];
-        let start = adjacency.inl()[iat];
-        let end = adjacency.inl()[iat + 1];
+    if parallel_workers == 1 {
+        for iat in 0..nat {
+            let is = basis.ish_at[iat];
+            let nsh_i = basis.nsh_at[iat];
+            let pos_i = structure.positions[iat];
+            let start = adjacency.inl()[iat];
+            let end = adjacency.inl()[iat + 1];
 
-        for idx in start..end {
-            let jat = adjacency.nlat()[idx];
-            let itr = adjacency.nltr()[idx];
-            let js = basis.ish_at[jat];
-            let nsh_j = basis.nsh_at[jat];
-            let pos_j = structure.positions[jat];
-            let vec = [
-                pos_i[0] - pos_j[0] - translations_arr[[0, itr]],
-                pos_i[1] - pos_j[1] - translations_arr[[1, itr]],
-                pos_i[2] - pos_j[2] - translations_arr[[2, itr]],
-            ];
-            let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-            if r2 <= Real::EPSILON {
-                continue;
-            }
+            for idx in start..end {
+                let jat = adjacency.nlat()[idx];
+                let itr = adjacency.nltr()[idx];
+                let js = basis.ish_at[jat];
+                let nsh_j = basis.nsh_at[jat];
+                let pos_j = structure.positions[jat];
+                let vec = [
+                    pos_i[0] - pos_j[0] - translations_arr[[0, itr]],
+                    pos_i[1] - pos_j[1] - translations_arr[[1, itr]],
+                    pos_i[2] - pos_j[2] - translations_arr[[2, itr]],
+                ];
+                let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+                if r2 <= Real::EPSILON {
+                    continue;
+                }
 
-            for ish in 0..nsh_i {
-                let i_shell = is + ish;
-                let i_type = basis.sh2type[i_shell];
-                let ii = basis.iao_sh[i_shell];
-                let cgto_i = basis
-                    .cgtos
-                    .get(ish * ntypes + i_type)
-                    .and_then(|shell| shell.first())
-                    .expect("basis internal CGTO missing");
-
-                for jsh in 0..nsh_j {
-                    let j_shell = js + jsh;
-                    let j_type = basis.sh2type[j_shell];
-                    let jj = basis.iao_sh[j_shell];
-                    let cgto_j = basis
+                for ish in 0..nsh_i {
+                    let i_shell = is + ish;
+                    let i_type = basis.sh2type[i_shell];
+                    let ii = basis.iao_sh[i_shell];
+                    let cgto_i = basis
                         .cgtos
-                        .get(jsh * ntypes + j_type)
+                        .get(ish * ntypes + i_type)
                         .and_then(|shell| shell.first())
                         .expect("basis internal CGTO missing");
 
-                    multipole_cgto_into(cgto_j, cgto_i, r2, &vec, intcut, &mut workspace);
-                    let s_block = &workspace.overlap;
-                    let d_block = &workspace.dipole;
-                    let q_block = &workspace.quadrupole;
-                    let (nao_j, nao_i) = s_block.dim();
-                    for iao in 0..nao_i {
-                        for jao in 0..nao_j {
-                            let row = jj + jao;
-                            let col = ii + iao;
-                            let s = s_block[[jao, iao]];
-                            overlap[[row, col]] += s;
-                            for dim in 0..3 {
-                                dipole[dim][[row, col]] += d_block[dim][[jao, iao]];
-                            }
-                            for dim in 0..6 {
-                                quadrupole[dim][[row, col]] += q_block[dim][[jao, iao]];
-                            }
+                    for jsh in 0..nsh_j {
+                        let j_shell = js + jsh;
+                        let j_type = basis.sh2type[j_shell];
+                        let jj = basis.iao_sh[j_shell];
+                        let cgto_j = basis
+                            .cgtos
+                            .get(jsh * ntypes + j_type)
+                            .and_then(|shell| shell.first())
+                            .expect("basis internal CGTO missing");
 
-                            if let (Some(field), Some(matrix)) = (
-                                local_centered_vector_field,
-                                local_centered_vector_matrix.as_mut(),
-                            ) {
-                                let di = [
-                                    d_block[0][[jao, iao]],
-                                    d_block[1][[jao, iao]],
-                                    d_block[2][[jao, iao]],
-                                ];
-                                let qi = [
-                                    q_block[0][[jao, iao]],
-                                    q_block[1][[jao, iao]],
-                                    q_block[2][[jao, iao]],
-                                    q_block[3][[jao, iao]],
-                                    q_block[4][[jao, iao]],
-                                    q_block[5][[jao, iao]],
-                                ];
-                                let (dj, _) = shift_operator_values(&vec, s, &di, &qi);
-                                let mut value = 0.0;
-                                for component in 0..3 {
-                                    value -= 0.5
-                                        * (field[[iat, component]] * di[component]
-                                            + field[[jat, component]] * dj[component]);
+                        multipole_cgto_into(cgto_j, cgto_i, r2, &vec, intcut, &mut workspace);
+                        let s_block = &workspace.overlap;
+                        let d_block = &workspace.dipole;
+                        let q_block = &workspace.quadrupole;
+                        let (nao_j, nao_i) = s_block.dim();
+                        for iao in 0..nao_i {
+                            for jao in 0..nao_j {
+                                let row = jj + jao;
+                                let col = ii + iao;
+                                let s = s_block[[jao, iao]];
+                                overlap[[row, col]] += s;
+                                for dim in 0..3 {
+                                    dipole[dim][[row, col]] += d_block[dim][[jao, iao]];
                                 }
-                                matrix[[row, col]] += value;
-                                if iat != jat {
-                                    matrix[[col, row]] += value;
+                                for dim in 0..6 {
+                                    quadrupole[dim][[row, col]] += q_block[dim][[jao, iao]];
                                 }
-                            }
 
-                            if iat != jat {
-                                if let (Some(density), Some(adjoint)) = (
-                                    local_centered_vector_density,
-                                    local_centered_vector_adjoint.as_mut(),
+                                if let (Some(field), Some(matrix)) = (
+                                    local_centered_vector_field,
+                                    local_centered_vector_matrix.as_mut(),
                                 ) {
                                     let di = [
                                         d_block[0][[jao, iao]],
@@ -747,41 +835,189 @@ fn compute_multipole_fused_impl(
                                         q_block[5][[jao, iao]],
                                     ];
                                     let (dj, _) = shift_operator_values(&vec, s, &di, &qi);
-                                    let mut weight = density[[row, col]];
-                                    weight += density[[col, row]];
+                                    let mut value = 0.0;
                                     for component in 0..3 {
-                                        adjoint[[iat, component]] -= 0.5 * weight * di[component];
-                                        adjoint[[jat, component]] -= 0.5 * weight * dj[component];
+                                        value -= 0.5
+                                            * (field[[iat, component]] * di[component]
+                                                + field[[jat, component]] * dj[component]);
+                                    }
+                                    matrix[[row, col]] += value;
+                                    if iat != jat {
+                                        matrix[[col, row]] += value;
                                     }
                                 }
-                            }
 
-                            if iat != jat {
-                                let di = [
-                                    d_block[0][[jao, iao]],
-                                    d_block[1][[jao, iao]],
-                                    d_block[2][[jao, iao]],
-                                ];
-                                let qi = [
-                                    q_block[0][[jao, iao]],
-                                    q_block[1][[jao, iao]],
-                                    q_block[2][[jao, iao]],
-                                    q_block[3][[jao, iao]],
-                                    q_block[4][[jao, iao]],
-                                    q_block[5][[jao, iao]],
-                                ];
-                                let (dj, qj) = shift_operator_values(&vec, s, &di, &qi);
-                                overlap[[col, row]] += s;
-                                for dim in 0..3 {
-                                    dipole[dim][[col, row]] += dj[dim];
+                                if iat != jat {
+                                    if let (Some(density), Some(adjoint)) = (
+                                        local_centered_vector_density,
+                                        local_centered_vector_adjoint.as_mut(),
+                                    ) {
+                                        let di = [
+                                            d_block[0][[jao, iao]],
+                                            d_block[1][[jao, iao]],
+                                            d_block[2][[jao, iao]],
+                                        ];
+                                        let qi = [
+                                            q_block[0][[jao, iao]],
+                                            q_block[1][[jao, iao]],
+                                            q_block[2][[jao, iao]],
+                                            q_block[3][[jao, iao]],
+                                            q_block[4][[jao, iao]],
+                                            q_block[5][[jao, iao]],
+                                        ];
+                                        let (dj, _) = shift_operator_values(&vec, s, &di, &qi);
+                                        let mut weight = density[[row, col]];
+                                        weight += density[[col, row]];
+                                        for component in 0..3 {
+                                            adjoint[[iat, component]] -=
+                                                0.5 * weight * di[component];
+                                            adjoint[[jat, component]] -=
+                                                0.5 * weight * dj[component];
+                                        }
+                                    }
                                 }
-                                for dim in 0..6 {
-                                    quadrupole[dim][[col, row]] += qj[dim];
+
+                                if iat != jat {
+                                    let di = [
+                                        d_block[0][[jao, iao]],
+                                        d_block[1][[jao, iao]],
+                                        d_block[2][[jao, iao]],
+                                    ];
+                                    let qi = [
+                                        q_block[0][[jao, iao]],
+                                        q_block[1][[jao, iao]],
+                                        q_block[2][[jao, iao]],
+                                        q_block[3][[jao, iao]],
+                                        q_block[4][[jao, iao]],
+                                        q_block[5][[jao, iao]],
+                                    ];
+                                    let (dj, qj) = shift_operator_values(&vec, s, &di, &qi);
+                                    overlap[[col, row]] += s;
+                                    for dim in 0..3 {
+                                        dipole[dim][[col, row]] += dj[dim];
+                                    }
+                                    for dim in 0..6 {
+                                        quadrupole[dim][[col, row]] += qj[dim];
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
+    } else {
+        // Evaluate one atom's canonical shell/image jobs concurrently, then
+        // scatter them in the exact original order. This bounds temporary
+        // storage by one atom and preserves every floating-point accumulation.
+        for iat in 0..nat {
+            let is = basis.ish_at[iat];
+            let nsh_i = basis.nsh_at[iat];
+            let pos_i = structure.positions[iat];
+            let start = adjacency.inl()[iat];
+            let end = adjacency.inl()[iat + 1];
+            let mut jobs = Vec::<MultipoleOffsiteJob<'_>>::new();
+
+            for idx in start..end {
+                let jat = adjacency.nlat()[idx];
+                let itr = adjacency.nltr()[idx];
+                let js = basis.ish_at[jat];
+                let nsh_j = basis.nsh_at[jat];
+                let pos_j = structure.positions[jat];
+                let vec = [
+                    pos_i[0] - pos_j[0] - translations_arr[[0, itr]],
+                    pos_i[1] - pos_j[1] - translations_arr[[1, itr]],
+                    pos_i[2] - pos_j[2] - translations_arr[[2, itr]],
+                ];
+                let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+                if r2 <= Real::EPSILON {
+                    continue;
+                }
+
+                for ish in 0..nsh_i {
+                    let i_shell = is + ish;
+                    let i_type = basis.sh2type[i_shell];
+                    let ii = basis.iao_sh[i_shell];
+                    let cgto_i = basis
+                        .cgtos
+                        .get(ish * ntypes + i_type)
+                        .and_then(|shell| shell.first())
+                        .expect("basis internal CGTO missing");
+
+                    for jsh in 0..nsh_j {
+                        let j_shell = js + jsh;
+                        let j_type = basis.sh2type[j_shell];
+                        let jj = basis.iao_sh[j_shell];
+                        let cgto_j = basis
+                            .cgtos
+                            .get(jsh * ntypes + j_type)
+                            .and_then(|shell| shell.first())
+                            .expect("basis internal CGTO missing");
+                        let work = cgto_i
+                            .nprim
+                            .saturating_mul(cgto_j.nprim)
+                            .saturating_mul(MLAO[cgto_i.angular])
+                            .saturating_mul(MLAO[cgto_j.angular])
+                            .max(1);
+                        jobs.push(MultipoleOffsiteJob {
+                            iat,
+                            jat,
+                            row_start: jj,
+                            col_start: ii,
+                            vec,
+                            r2,
+                            cgto_j,
+                            cgto_i,
+                            work,
+                        });
+                    }
+                }
+            }
+
+            if jobs.is_empty() {
+                continue;
+            }
+            let item_work = jobs.iter().map(|job| job.work).collect::<Vec<_>>();
+            let worker_count = parallel_workers.min(jobs.len());
+            let ranges = algebra::threading::balanced_ranges(&item_work, worker_count);
+            let slots = (0..jobs.len())
+                .map(|_| OnceLock::<MultipolePairPacket>::new())
+                .collect::<Vec<_>>();
+
+            algebra::threading::parallel_for(ranges.len(), |worker| {
+                let mut worker_workspace = MultipoleCgtoWorkspace::default();
+                for job_index in ranges[worker].clone() {
+                    let job = &jobs[job_index];
+                    multipole_cgto_into(
+                        job.cgto_j,
+                        job.cgto_i,
+                        job.r2,
+                        &job.vec,
+                        intcut,
+                        &mut worker_workspace,
+                    );
+                    let packet = MultipolePairPacket::from_workspace(&worker_workspace);
+                    if slots[job_index].set(packet).is_err() {
+                        panic!("normal multipole job {job_index} was evaluated more than once");
+                    }
+                }
+            });
+
+            for (job, slot) in jobs.iter().zip(slots.into_iter()) {
+                let packet = slot
+                    .into_inner()
+                    .expect("normal multipole worker did not produce its assigned job");
+                scatter_offsite_multipole_packet(
+                    job,
+                    &packet,
+                    &mut overlap,
+                    &mut dipole,
+                    &mut quadrupole,
+                    local_centered_vector_field.as_ref(),
+                    &mut local_centered_vector_matrix,
+                    local_centered_vector_density.as_ref(),
+                    &mut local_centered_vector_adjoint,
+                );
             }
         }
     }
@@ -888,7 +1124,7 @@ pub fn compute_multipole_fused(
     structure: &Structure,
     lattice: Option<&Lattice>,
 ) -> mctc::env::Result<MultipoleIntegrals> {
-    Ok(compute_multipole_fused_impl(basis, structure, lattice, None, None)?.0)
+    Ok(compute_multipole_fused_impl(basis, structure, lattice, None, None, 1)?.0)
 }
 
 /// Compute the normal multipole bundle and the released-binary H0 vector
@@ -897,14 +1133,17 @@ pub fn compute_multipole_fused(
 /// The extra matrix is not a paper/SI term. Its per-image subtraction is the
 /// `get_hamiltonian_.A` worker contract and is kept separate from the rendered
 /// SI Eq. 64 EHT matrix.
-pub(crate) fn compute_multipole_fused_with_local_centered_vector_field(
+/// Evaluate independent offsite shell/image recurrences concurrently and
+/// accumulate their blocks in the original canonical order.
+pub(crate) fn compute_multipole_fused_with_local_centered_vector_field_and_workers(
     basis: &BasisSet,
     structure: &Structure,
     lattice: Option<&Lattice>,
     field: ArrayView2<'_, Real>,
+    workers: usize,
 ) -> mctc::env::Result<(MultipoleIntegrals, Array2<Real>)> {
     let (integrals, matrix, _) =
-        compute_multipole_fused_impl(basis, structure, lattice, Some(field), None)?;
+        compute_multipole_fused_impl(basis, structure, lattice, Some(field), None, workers)?;
     Ok((
         integrals,
         matrix.expect("local-centered vector matrix requested from fused traversal"),
@@ -927,7 +1166,7 @@ pub(crate) fn compute_multipole_fused_local_centered_vector_field_adjoint(
     density: ArrayView2<'_, Real>,
 ) -> mctc::env::Result<Array2<Real>> {
     let (_, _, adjoint) =
-        compute_multipole_fused_impl(basis, structure, lattice, None, Some(density))?;
+        compute_multipole_fused_impl(basis, structure, lattice, None, Some(density), 1)?;
     Ok(adjoint.expect("local-centered vector adjoint requested from fused traversal"))
 }
 
@@ -1188,5 +1427,91 @@ mod tests {
                 diff_quad
             );
         }
+    }
+
+    #[test]
+    fn parallel_field_traversal_matches_serial_bitwise() {
+        let workers = std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)
+            .min(4);
+        if workers < 2 {
+            return;
+        }
+
+        let elements = vec![
+            Element::Carbon,
+            Element::Carbon,
+            Element::Oxygen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+            Element::Hydrogen,
+        ];
+        let positions = vec![
+            Point3::new(0.0000, 0.0000, 0.0000),
+            Point3::new(1.5400, 0.0000, 0.0000),
+            Point3::new(2.1000, 1.2400, 0.0000),
+            Point3::new(-0.3600, -0.8900, 0.5200),
+            Point3::new(-0.3600, 0.8900, 0.5200),
+            Point3::new(0.0000, 0.0000, -1.0600),
+            Point3::new(1.8900, -0.5200, 0.8900),
+            Point3::new(1.8900, -0.5200, -0.8900),
+            Point3::new(1.7000, 2.0700, 0.2600),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let field = Array2::from_shape_fn((structure.natoms, 3), |(iat, component)| {
+            (iat as Real + 1.0) * (component as Real + 0.25) * 0.03125
+        });
+
+        let (serial, serial_h1) =
+            compute_multipole_fused_with_local_centered_vector_field_and_workers(
+                &basis,
+                &structure,
+                None,
+                field.view(),
+                1,
+            )
+            .unwrap();
+        let (parallel, parallel_h1) =
+            compute_multipole_fused_with_local_centered_vector_field_and_workers(
+                &basis,
+                &structure,
+                None,
+                field.view(),
+                workers,
+            )
+            .unwrap();
+
+        fn assert_bitwise_equal(label: &str, lhs: &Array2<Real>, rhs: &Array2<Real>) {
+            assert_eq!(lhs.dim(), rhs.dim(), "{label} dimensions differ");
+            for ((row, col), &lhs_value) in lhs.indexed_iter() {
+                assert_eq!(
+                    lhs_value.to_bits(),
+                    rhs[[row, col]].to_bits(),
+                    "{label} differs at ({row}, {col})"
+                );
+            }
+        }
+
+        assert_bitwise_equal("overlap", &serial.overlap, &parallel.overlap);
+        for component in 0..3 {
+            assert_bitwise_equal(
+                &format!("dipole[{component}]"),
+                &serial.dipole[component],
+                &parallel.dipole[component],
+            );
+        }
+        for component in 0..6 {
+            assert_bitwise_equal(
+                &format!("quadrupole[{component}]"),
+                &serial.quadrupole[component],
+                &parallel.quadrupole[component],
+            );
+        }
+        assert_bitwise_equal("local-centered H1", &serial_h1, &parallel_h1);
     }
 }

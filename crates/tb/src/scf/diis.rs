@@ -2,36 +2,20 @@ use crate::error::{Error, Result};
 use crate::lapack;
 use ndarray::{s, Array1, Array2};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DiisCoefficientBackend {
-    Existing,
-    ReleasedFock,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct DiisCoefficientSolver {
     max_vectors: usize,
     b_workspace: Array2<f64>,
     rhs_workspace: Array1<f64>,
-    backend: DiisCoefficientBackend,
 }
 
 impl DiisCoefficientSolver {
     pub(crate) fn new(max_vectors: usize) -> Self {
-        Self::with_backend(max_vectors, DiisCoefficientBackend::Existing)
-    }
-
-    pub(crate) fn new_released_fock(max_vectors: usize) -> Self {
-        Self::with_backend(max_vectors, DiisCoefficientBackend::ReleasedFock)
-    }
-
-    fn with_backend(max_vectors: usize, backend: DiisCoefficientBackend) -> Self {
         let max_vectors = max_vectors.max(1);
         Self {
             max_vectors,
             b_workspace: Array2::zeros((max_vectors + 1, max_vectors + 1)),
             rhs_workspace: Array1::zeros(max_vectors + 1),
-            backend,
         }
     }
 
@@ -59,12 +43,7 @@ impl DiisCoefficientSolver {
             b.fill(0.0);
             for i in 0..n {
                 for j in 0..n {
-                    b[[i, j]] = match self.backend {
-                        DiisCoefficientBackend::Existing => errors[i].dot(&errors[j]),
-                        DiisCoefficientBackend::ReleasedFock => {
-                            dot_released_fock_avx2(&errors[i], &errors[j])
-                        }
-                    };
+                    b[[i, j]] = errors[i].dot(&errors[j]);
                 }
                 b[[i, i]] += ridge.max(0.0);
             }
@@ -80,10 +59,7 @@ impl DiisCoefficientSolver {
 
         let system = self.b_workspace.slice(s![..n + 1, ..n + 1]).to_owned();
         let rhs = self.rhs_workspace.slice(s![..n + 1]).to_owned();
-        let solution = match self.backend {
-            DiisCoefficientBackend::Existing => lapack::solve_linear(&system, &rhs)?,
-            DiisCoefficientBackend::ReleasedFock => lapack::solve_linear(&system, &rhs)?,
-        };
+        let solution = lapack::solve_linear(&system, &rhs)?;
         Ok(solution.slice(s![..n]).to_owned())
     }
 
@@ -106,6 +82,7 @@ impl DiisCoefficientSolver {
 /// tail.  Released allocatable error vectors are 32-byte aligned, so their
 /// alignment prefix is empty; model that stable boundary explicitly instead
 /// of making the result depend on the native Rust allocation address.
+#[cfg(test)]
 fn dot_released_fock_avx2(lhs: &Array1<f64>, rhs: &Array1<f64>) -> f64 {
     debug_assert_eq!(lhs.len(), rhs.len());
     let len = lhs.len();
@@ -162,6 +139,7 @@ fn dot_released_fock_avx2(lhs: &Array1<f64>, rhs: &Array1<f64>) -> f64 {
 /// coefficient solve for augmented dimensions below eight.  Fock DIIS has a
 /// released maximum of seven history vectors, so dimensions above eight are a
 /// call-topology error rather than an implicit fallback.
+#[cfg(test)]
 fn solve_released_fock_diis_lu(system: &Array2<f64>, rhs: &Array1<f64>) -> Result<Array1<f64>> {
     match system.nrows() {
         8 => solve_released_mkl_small_lu(system, rhs),
@@ -186,6 +164,7 @@ fn solve_released_fock_diis_lu(system: &Array2<f64>, rhs: &Array1<f64>) -> Resul
 /// use right-looking unblocked LU with reciprocal column scaling and fused
 /// Schur/triangular updates. The fused order is observable on this captured
 /// ill-conditioned system, so it is binary behavior, not a paper-theory term.
+#[cfg(test)]
 fn solve_released_mkl_small_lu(system: &Array2<f64>, rhs: &Array1<f64>) -> Result<Array1<f64>> {
     if rhs.len() != system.nrows() {
         return Err(Error::InvalidInput(
@@ -196,6 +175,7 @@ fn solve_released_mkl_small_lu(system: &Array2<f64>, rhs: &Array1<f64>) -> Resul
     Ok(solve_released_mkl_small_factors(&factors, &pivots, rhs))
 }
 
+#[cfg(test)]
 fn factor_released_mkl_small_lu(system: &Array2<f64>) -> Result<(Array2<f64>, Vec<usize>)> {
     if system.nrows() != system.ncols() {
         return Err(Error::InvalidInput(
@@ -252,6 +232,7 @@ fn factor_released_mkl_small_lu(system: &Array2<f64>) -> Result<(Array2<f64>, Ve
     Ok((factors, pivots))
 }
 
+#[cfg(test)]
 fn solve_released_mkl_small_factors(
     factors: &Array2<f64>,
     pivots: &[usize],
@@ -350,9 +331,13 @@ fn validate_error_dimensions(errors: &[Array1<f64>]) -> Result<()> {
 mod tests {
     use super::*;
     use ndarray::array;
+    #[cfg(any(feature = "binary-audit-tests", feature = "recovery-tests"))]
     use serde_json::Value;
+    #[cfg(any(feature = "binary-audit-tests", feature = "recovery-tests"))]
     use std::collections::BTreeMap;
+    #[cfg(any(feature = "binary-audit-tests", feature = "recovery-tests"))]
     use std::fs;
+    #[cfg(any(feature = "binary-audit-tests", feature = "recovery-tests"))]
     use std::path::Path;
 
     #[test]

@@ -29,37 +29,6 @@ impl EnvSnapshot {
     }
 }
 
-#[test]
-fn occupied_prefix_preserves_six_case_scf_iterations() {
-    let _env_guard = OCCUPIED_PREFIX_ENV_LOCK.lock().unwrap();
-    let env = EnvSnapshot::capture();
-
-    for case in CASES {
-        env.select(false);
-        let reference = run_case(case, false);
-        env.select(true);
-        let occupied_prefix = run_case(case, false);
-
-        assert!(
-            occupied_prefix.converged,
-            "{} occupied-prefix SCF must converge",
-            case.name
-        );
-        assert_eq!(
-            occupied_prefix.iterations, reference.iterations,
-            "{} occupied-prefix iteration count",
-            case.name
-        );
-        assert_relative_scalar(case.name, occupied_prefix.energy, reference.energy, 1.0e-3);
-        assert_relative_slice(
-            case.name,
-            occupied_prefix.charges.as_slice().unwrap(),
-            reference.charges.as_slice().unwrap(),
-            1.0e-3,
-        );
-    }
-}
-
 impl Drop for EnvSnapshot {
     fn drop(&mut self) {
         if let Some(value) = &self.0 {

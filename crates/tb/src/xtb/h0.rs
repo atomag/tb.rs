@@ -4951,25 +4951,90 @@ impl CoreHamiltonian {
         basis: &BasisSet,
         shell_selfenergy: &[Real],
     ) -> Result<(HamiltonianIntegrals, Array2<Real>)> {
+        self.build_gxtb_overlap_and_hamiltonian_fused_at_cutoff(
+            structure,
+            basis,
+            shell_selfenergy,
+            basis.realspace_cutoff(None),
+        )
+    }
+
+    /// Build the H0 overlap and EHT matrix at a caller-owned periodic boundary.
+    pub(crate) fn build_gxtb_overlap_and_hamiltonian_fused_at_cutoff(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_selfenergy: &[Real],
+        realspace_cutoff: Real,
+    ) -> Result<(HamiltonianIntegrals, Array2<Real>)> {
+        let (integrals, hamiltonian) = self
+            .build_gxtb_overlap_and_hamiltonian_at_cutoff_impl::<true>(
+                structure,
+                basis,
+                shell_selfenergy,
+                realspace_cutoff,
+            )?;
+        Ok((
+            integrals.expect("retained-overlap H0 traversal must return its integral bundle"),
+            hamiltonian,
+        ))
+    }
+
+    /// Build only H_EHT at a caller-owned periodic boundary.
+    ///
+    /// Calculator runtime keeps the final one-electron matrix and the separate
+    /// normal-q-vSZP SCF integral bundle. It has no owner for the H0 overlap, so
+    /// this mode omits the dense overlap matrix, raw-block clones, and sparse
+    /// overlap-span ledger at their producer.
+    pub(crate) fn build_gxtb_hamiltonian_only_at_cutoff(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_selfenergy: &[Real],
+        realspace_cutoff: Real,
+    ) -> Result<Array2<Real>> {
+        let (integrals, hamiltonian) = self
+            .build_gxtb_overlap_and_hamiltonian_at_cutoff_impl::<false>(
+                structure,
+                basis,
+                shell_selfenergy,
+                realspace_cutoff,
+            )?;
+        debug_assert!(integrals.is_none());
+        Ok(hamiltonian)
+    }
+
+    fn build_gxtb_overlap_and_hamiltonian_at_cutoff_impl<const RETAIN_OVERLAP: bool>(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_selfenergy: &[Real],
+        realspace_cutoff: Real,
+    ) -> Result<(Option<HamiltonianIntegrals>, Array2<Real>)> {
+        if !realspace_cutoff.is_finite() || realspace_cutoff <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB H0 cutoff must be positive and finite, got {realspace_cutoff}"
+            )));
+        }
         if !self.is_gxtb() {
             return Err(Error::InvalidInput(
-                "overlap-only fused H0 construction is defined only for g-xTB".to_string(),
+                "specialized H0 construction is defined only for g-xTB".to_string(),
             ));
         }
         if shell_selfenergy.len() != basis.nsh {
             return Err(Error::InvalidInput(format!(
-                "g-xTB overlap-only H0 needs {} shell energies, got {}",
+                "g-xTB H0 needs {} shell energies, got {}",
                 basis.nsh,
                 shell_selfenergy.len()
             )));
         }
 
         let nao = basis.nao();
-        let mut overlap = Array2::<Real>::zeros((nao, nao));
+        let mut overlap = RETAIN_OVERLAP.then(|| Array2::<Real>::zeros((nao, nao)));
         let mut hamiltonian = Array2::<Real>::zeros((nao, nao));
-        let mut accumulator = SparseIntegralAccumulator::new(basis.nsh, nao);
-        let cutoff = basis.realspace_cutoff(None);
-        let periodic_pairs = PeriodicPairList::new(structure, cutoff)?;
+        let mut accumulator =
+            RETAIN_OVERLAP.then(|| SparseIntegralAccumulator::new(basis.nsh, nao));
+        let periodic_pairs = PeriodicPairList::new(structure, realspace_cutoff)?;
         let mut metadata = H0PreparedMetadata::default();
         metadata.ensure(structure, basis, self)?;
         let atom_type_indices = metadata.atom_type_indices();
@@ -4997,9 +5062,16 @@ impl CoreHamiltonian {
                 let (sqrt_arg, linear_arg, quadratic_arg) =
                     Self::shell_polynomial_factors(distance, self.rad[type_j] + self.rad[type_i]);
                 let (raw, scaled) = gxtb_diatomic_overlap_blocks(
-                    basis, iat, jat, type_i, type_j, r2, &vec, self, true,
+                    basis,
+                    iat,
+                    jat,
+                    type_i,
+                    type_j,
+                    r2,
+                    &vec,
+                    self,
+                    RETAIN_OVERLAP,
                 )?;
-                let raw = raw.expect("requested raw g-xTB overlap block");
 
                 for local_ish in 0..nsh_i {
                     let ish = is + local_ish;
@@ -5049,17 +5121,35 @@ impl CoreHamiltonian {
                                 let col = iao_i + mu;
                                 let block_row = SMAP[local_jsh] + nu;
                                 let block_col = SMAP[local_ish] + mu;
-                                let raw_value = raw[[block_row, block_col]];
-                                overlap[[row, col]] += raw_value;
-                                hamiltonian[[row, col]] += hij * scaled[[block_row, block_col]];
-                                nonzero |= raw_value != 0.0;
+                                if RETAIN_OVERLAP {
+                                    let raw_value = raw.as_ref().expect(
+                                        "retained-overlap H0 traversal requires raw blocks",
+                                    )[[block_row, block_col]];
+                                    overlap
+                                        .as_mut()
+                                        .expect("retained-overlap H0 traversal requires output")
+                                        [[row, col]] += raw_value;
+                                    nonzero |= raw_value != 0.0;
+                                }
+                                let value = hij * scaled[[block_row, block_col]];
+                                hamiltonian[[row, col]] += value;
                                 if iat != jat {
-                                    overlap[[col, row]] += raw_value;
-                                    hamiltonian[[col, row]] += hij * scaled[[block_row, block_col]];
+                                    if RETAIN_OVERLAP {
+                                        let raw_value = raw.as_ref().expect(
+                                            "retained-overlap H0 traversal requires raw blocks",
+                                        )[[block_row, block_col]];
+                                        overlap.as_mut().expect(
+                                            "retained-overlap H0 traversal requires output",
+                                        )[[col, row]] += raw_value;
+                                    }
+                                    hamiltonian[[col, row]] += value;
                                 }
                             }
                         }
-                        if nonzero {
+                        if RETAIN_OVERLAP && nonzero {
+                            let accumulator = accumulator
+                                .as_mut()
+                                .expect("retained-overlap H0 traversal requires sparse spans");
                             accumulator.record_overlap_span(span);
                             if iat != jat {
                                 accumulator.record_overlap_span(
@@ -5085,7 +5175,7 @@ impl CoreHamiltonian {
                     .and_then(|shells| shells.first())
                     .ok_or_else(|| {
                         Error::InvalidInput(format!(
-                            "missing onsite overlap-only H0 column CGTO shell={ish}"
+                            "missing onsite specialized H0 column CGTO shell={ish}"
                         ))
                     })?;
                 for local_jsh in 0..=local_ish {
@@ -5101,7 +5191,7 @@ impl CoreHamiltonian {
                         .and_then(|shells| shells.first())
                         .ok_or_else(|| {
                             Error::InvalidInput(format!(
-                                "missing onsite overlap-only H0 row CGTO shell={jsh}"
+                                "missing onsite specialized H0 row CGTO shell={jsh}"
                             ))
                         })?;
                     let block = overlap_cgto(cgto_j, cgto_i, 0.0, &zero, basis.intcut);
@@ -5123,16 +5213,29 @@ impl CoreHamiltonian {
                             let row = iao_j + nu;
                             let col = iao_i + mu;
                             let value = block[[nu, mu]];
-                            overlap[[row, col]] += value;
+                            if RETAIN_OVERLAP {
+                                overlap
+                                    .as_mut()
+                                    .expect("retained-overlap H0 traversal requires output")
+                                    [[row, col]] += value;
+                                nonzero |= value != 0.0;
+                            }
                             hamiltonian[[row, col]] += hij * value;
-                            nonzero |= value != 0.0;
                             if local_ish != local_jsh {
-                                overlap[[col, row]] += value;
+                                if RETAIN_OVERLAP {
+                                    overlap
+                                        .as_mut()
+                                        .expect("retained-overlap H0 traversal requires output")
+                                        [[col, row]] += value;
+                                }
                                 hamiltonian[[col, row]] += hij * value;
                             }
                         }
                     }
-                    if nonzero {
+                    if RETAIN_OVERLAP && nonzero {
+                        let accumulator = accumulator
+                            .as_mut()
+                            .expect("retained-overlap H0 traversal requires sparse spans");
                         accumulator.record_overlap_span(span);
                         if local_ish != local_jsh {
                             accumulator
@@ -5143,7 +5246,19 @@ impl CoreHamiltonian {
             }
         }
 
-        Ok((accumulator.into_integrals(overlap, basis.nsh), hamiltonian))
+        let integrals = if RETAIN_OVERLAP {
+            Some(
+                accumulator
+                    .expect("retained-overlap H0 traversal requires sparse spans")
+                    .into_integrals(
+                        overlap.expect("retained-overlap H0 traversal requires output"),
+                        basis.nsh,
+                    ),
+            )
+        } else {
+            None
+        };
+        Ok((integrals, hamiltonian))
     }
 
     /// Build the fused H0/integral bundle with a caller-owned periodic boundary.
@@ -7466,6 +7581,7 @@ pub(crate) fn gxtb_h0_qvszp_basis_derivative_hamiltonian(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn gxtb_h0_qvszp_released_offsite_basis_derivative_hamiltonian(
     h0: &CoreHamiltonian,
     structure: &Structure,
@@ -7489,8 +7605,7 @@ pub(crate) fn gxtb_h0_qvszp_released_offsite_basis_derivative_hamiltonian(
 /// density in a single image-complete pair traversal.
 ///
 /// This execution form avoids rebuilding the periodic pair list, H0 metadata,
-/// and a full AO derivative matrix separately for every target atom. The named
-/// released offsite-only contraction remains available below.
+/// and a full AO derivative matrix separately for every target atom.
 pub(crate) fn gxtb_h0_qvszp_basis_derivative_adjoint(
     h0: &CoreHamiltonian,
     structure: &Structure,
@@ -7501,8 +7616,7 @@ pub(crate) fn gxtb_h0_qvszp_basis_derivative_adjoint(
 ) -> Result<Array1<Real>> {
     // SI Eqs. 63/64/68 differentiate the same image-summed H0 trace energy;
     // translated same-atom blocks are therefore retained in this production
-    // adjoint. The separately named released helper below preserves the
-    // captured offsite-only binary boundary.
+    // adjoint.
     gxtb_h0_qvszp_basis_derivative_adjoint_with_same_atom(
         h0,
         structure,
@@ -7514,6 +7628,7 @@ pub(crate) fn gxtb_h0_qvszp_basis_derivative_adjoint(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn gxtb_h0_qvszp_released_offsite_basis_derivative_adjoint(
     h0: &CoreHamiltonian,
     structure: &Structure,
@@ -9449,9 +9564,7 @@ mod tests {
     use crate::scf::geometry::build_integral_bundle_for_structure;
     use crate::scf::potential::{Potential, ScfPotentialScratch};
     use crate::xtb::gfn2::Gfn2Parameters;
-    use crate::xtb::qvszp::{
-        gxtb_qvszp_basis_table, parse_qvszp_basis_table, QvszpBasisTable, QvszpDescriptorState,
-    };
+    use crate::xtb::qvszp::{gxtb_qvszp_basis_table, QvszpBasisTable};
     use mctc::data::atomic_radius;
     use mctc::io::{read_structure, CoordinateUnit, Element, Lattice, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3};

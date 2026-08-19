@@ -488,6 +488,7 @@ pub(crate) fn gxtb_unrestricted_occupation(
 mod tests {
     use super::*;
     use serde_json::Value;
+    #[cfg(feature = "recovery-tests")]
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::Path;

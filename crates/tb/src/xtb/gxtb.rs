@@ -29,6 +29,7 @@ use crate::scf::fock::{
 };
 use crate::scf::geometry::{
     build_integral_bundle_and_local_centered_vector_matrix_for_structure,
+    build_integral_bundle_and_local_centered_vector_matrix_for_structure_with_workers,
     build_integral_bundle_for_structure,
 };
 use crate::scf::guess::{
@@ -1173,6 +1174,23 @@ pub enum GxtbDerivativeCapability {
     NuclearDerivatives,
 }
 
+/// Select which pre-SCF planes are constructed and retained.
+///
+/// Public model/audit APIs keep the full component ledger. Normal calculator
+/// ownership needs only the final one-electron matrix and the normal q-vSZP SCF
+/// integrals, so it must avoid producing H0 multipoles and diagnostic matrices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GxtbPreScfRetention {
+    FullLedger,
+    RuntimeCompact,
+}
+
+impl GxtbPreScfRetention {
+    const fn retains_diagnostic_planes(self) -> bool {
+        matches!(self, Self::FullLedger)
+    }
+}
+
 /// One immutable owner for the internal g-xTB CN values and both nuclear
 /// derivative tensors.
 ///
@@ -1262,19 +1280,6 @@ pub struct GxtbPreparedPreScfComponents {
     pub atomic_increment_energy: Real,
     /// SI Sec. 1.6 charge-dependent g-xTB repulsion sum from the pre-SCF EEQBC state.
     pub repulsion_energy: Real,
-}
-
-impl GxtbPreparedPreScfComponents {
-    /// Drop pre-SCF diagnostic planes after the combined runtime owners have
-    /// been assembled. Public model preparation keeps the full ledger; only
-    /// calculator/singlepoint ownership selects this compact form.
-    pub(crate) fn into_runtime_compact(mut self) -> Self {
-        self.integrals = HamiltonianIntegrals::empty();
-        self.one_electron.h_eht = Array2::zeros((0, 0));
-        self.one_electron.h_h1_anisotropy = Array2::zeros((0, 0));
-        self.one_electron.h_acp = Array2::zeros((0, 0));
-        self
-    }
 }
 
 /// Source used for one-electron response replay at a fixed geometry/CN boundary.
@@ -1976,16 +1981,47 @@ impl GxtbModel {
         total_charge: Real,
         derivative_capability: GxtbDerivativeCapability,
     ) -> Result<GxtbPreparedPreScfComponents> {
+        self.prepare_pre_scf_components_with_gxtb_defaults_for_capability_and_retention(
+            structure,
+            total_charge,
+            derivative_capability,
+            GxtbPreScfRetention::FullLedger,
+        )
+    }
+
+    /// Prepare only the quantities owned by the live calculator/SCF runtime.
+    pub(crate) fn prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
+        &self,
+        structure: &Structure,
+        total_charge: Real,
+        derivative_capability: GxtbDerivativeCapability,
+    ) -> Result<GxtbPreparedPreScfComponents> {
+        self.prepare_pre_scf_components_with_gxtb_defaults_for_capability_and_retention(
+            structure,
+            total_charge,
+            derivative_capability,
+            GxtbPreScfRetention::RuntimeCompact,
+        )
+    }
+
+    fn prepare_pre_scf_components_with_gxtb_defaults_for_capability_and_retention(
+        &self,
+        structure: &Structure,
+        total_charge: Real,
+        derivative_capability: GxtbDerivativeCapability,
+        retention: GxtbPreScfRetention,
+    ) -> Result<GxtbPreparedPreScfComponents> {
         let translations = if structure.periodic == PeriodicBoundary::None {
             Array2::zeros((1, 3))
         } else {
             gxtb_lattice_translations(structure, D4S_REV_CN_CUTOFF)?
         };
-        self.prepare_pre_scf_components_with_explicit_translations_for_capability(
+        self.prepare_pre_scf_components_with_explicit_translations_for_capability_and_retention(
             structure,
             total_charge,
             translations.view(),
             derivative_capability,
+            retention,
         )
     }
 
@@ -2285,6 +2321,23 @@ impl GxtbModel {
         translations: ArrayView2<'_, Real>,
         derivative_capability: GxtbDerivativeCapability,
     ) -> Result<GxtbPreparedPreScfComponents> {
+        self.prepare_pre_scf_components_with_explicit_translations_for_capability_and_retention(
+            structure,
+            total_charge,
+            translations,
+            derivative_capability,
+            GxtbPreScfRetention::FullLedger,
+        )
+    }
+
+    fn prepare_pre_scf_components_with_explicit_translations_for_capability_and_retention(
+        &self,
+        structure: &Structure,
+        total_charge: Real,
+        translations: ArrayView2<'_, Real>,
+        derivative_capability: GxtbDerivativeCapability,
+        retention: GxtbPreScfRetention,
+    ) -> Result<GxtbPreparedPreScfComponents> {
         #[cfg(feature = "runtime-diagnostics")]
         let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_PRESCF_TIMING").is_some();
         #[cfg(feature = "runtime-diagnostics")]
@@ -2352,32 +2405,40 @@ impl GxtbModel {
         let acp_basis = self
             .qvszp_descriptor_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)?;
         mark_stage!("dual_bases");
-        // For finite systems the H0 overlap/multipole bundle and H_EHT have
-        // exactly the same shell-pair owner.  Keep them in the checked-in
-        // fused H0 traversal instead of materializing the integrals and then
-        // replaying every pair to assemble H_EHT below.  The periodic released
-        // path retains its explicit caller-owned cutoff handling in the
-        // one-electron builder.
-        let (integrals, prepared_finite_h_eht) = if structure.periodic == PeriodicBoundary::None {
-            let h0 = CoreHamiltonian::new_gxtb(structure, &h0_basis)?;
-            let shell_selfenergy =
-                gxtb_h0_shell_selfenergy_from_internal_cn(&h0, &h0_basis, structure, &state)?;
-            let (integrals, h_eht) = h0.build_gxtb_overlap_and_hamiltonian_fused(
-                structure,
-                &h0_basis,
-                &shell_selfenergy,
-            )?;
-            (integrals, Some(h_eht))
-        } else {
-            (
-                build_integral_bundle_for_structure(&h0_basis, structure)?,
-                None,
-            )
-        };
-        mark_stage!("h0_integrals_and_eht");
-        let scf_integrals = build_integral_bundle_for_structure(&acp_basis, structure)?;
-        mark_stage!("scf_integrals");
-        let prepared_finite_h1_anisotropy = if structure.periodic == PeriodicBoundary::None {
+        // H_EHT and its H0 overlap share one canonical producer. Public audit
+        // preparation retains the full periodic H0 multipole ledger. Runtime
+        // preparation owns only H_EHT, so evaluating H0-basis dipole and
+        // quadrupole recurrences there would be dead work.
+        let h0 = CoreHamiltonian::new_gxtb(structure, &h0_basis)?;
+        let shell_selfenergy =
+            gxtb_h0_shell_selfenergy_from_internal_cn(&h0, &h0_basis, structure, &state)?;
+
+        // The normal-basis traversal owns the SCF overlap/multipoles and the
+        // image-local H1 contraction. After the descriptor state and both bases
+        // exist, it has no dependency on the H0 overlap/EHT traversal.
+        let ((integrals, prepared_h_eht), (scf_integrals, prepared_h1_anisotropy)) = if structure
+            .periodic
+            == PeriodicBoundary::None
+        {
+            let h0_result = match retention {
+                GxtbPreScfRetention::FullLedger => h0.build_gxtb_overlap_and_hamiltonian_fused(
+                    structure,
+                    &h0_basis,
+                    &shell_selfenergy,
+                )?,
+                GxtbPreScfRetention::RuntimeCompact => (
+                    HamiltonianIntegrals::empty(),
+                    h0.build_gxtb_hamiltonian_only_at_cutoff(
+                        structure,
+                        &h0_basis,
+                        &shell_selfenergy,
+                        h0_basis.realspace_cutoff(None),
+                    )?,
+                ),
+            };
+            mark_stage!("h0_integrals_and_eht");
+            let scf_integrals = build_integral_bundle_for_structure(&acp_basis, structure)?;
+            mark_stage!("scf_integrals");
             let field = gxtb_h0_binary_anisotropy_field(structure)?;
             let mut matrix = Array2::zeros((acp_basis.nao(), acp_basis.nao()));
             apply_gxtb_h0_local_centered_anisotropy_field(
@@ -2387,11 +2448,83 @@ impl GxtbModel {
                 field.view(),
                 &scf_integrals,
             )?;
-            Some(matrix)
+            mark_stage!("h1_from_scf_integrals");
+            (h0_result, (scf_integrals, matrix))
         } else {
-            None
+            // Checked-in tblite constructs the periodic adjacency boundary
+            // from the normal calculator basis and passes it into H0.
+            let integral_cutoff = acp_basis.realspace_cutoff(None);
+            let field = gxtb_h0_binary_anisotropy_field(structure)?;
+            match retention {
+                GxtbPreScfRetention::FullLedger => {
+                    let h0_result = h0.build_integrals_and_hamiltonian_fused_at_cutoff(
+                        structure,
+                        &h0_basis,
+                        Some(&shell_selfenergy),
+                        integral_cutoff,
+                        None,
+                    )?;
+                    mark_stage!("h0_integrals_and_eht");
+                    let scf_result =
+                        build_integral_bundle_and_local_centered_vector_matrix_for_structure(
+                            &acp_basis,
+                            structure,
+                            field.view(),
+                        )?;
+                    mark_stage!("scf_integrals_and_h1");
+                    (h0_result, scf_result)
+                }
+                GxtbPreScfRetention::RuntimeCompact => {
+                    let thread_budget = algebra::threading::requested_thread_budget().unwrap_or(1);
+                    if thread_budget < 2 {
+                        let h0_result = (
+                            HamiltonianIntegrals::empty(),
+                            h0.build_gxtb_hamiltonian_only_at_cutoff(
+                                structure,
+                                &h0_basis,
+                                &shell_selfenergy,
+                                integral_cutoff,
+                            )?,
+                        );
+                        mark_stage!("h0_integrals_and_eht");
+                        let scf_result =
+                            build_integral_bundle_and_local_centered_vector_matrix_for_structure(
+                                &acp_basis,
+                                structure,
+                                field.view(),
+                            )?;
+                        mark_stage!("scf_integrals_and_h1");
+                        (h0_result, scf_result)
+                    } else {
+                        let normal_workers = thread_budget.saturating_sub(1).max(1);
+                        let joined = std::thread::scope(|scope| -> Result<_> {
+                            let h0_task = scope.spawn(|| {
+                                h0.build_gxtb_hamiltonian_only_at_cutoff(
+                                    structure,
+                                    &h0_basis,
+                                    &shell_selfenergy,
+                                    integral_cutoff,
+                                )
+                            });
+                            let scf_result = build_integral_bundle_and_local_centered_vector_matrix_for_structure_with_workers(
+                                &acp_basis,
+                                structure,
+                                field.view(),
+                                normal_workers,
+                            );
+                            let h_eht = h0_task.join().map_err(|_| {
+                                Error::InvalidInput(
+                                    "periodic g-xTB H0 preparation task panicked".into(),
+                                )
+                            })??;
+                            Ok(((HamiltonianIntegrals::empty(), h_eht), scf_result?))
+                        })?;
+                        mark_stage!("h0_and_scf_integrals");
+                        joined
+                    }
+                }
+            }
         };
-        mark_stage!("h1_from_scf_integrals");
         let acp_contraction = GxtbPbcAcpContraction::binary_for_structure(structure);
         let acp_source = if structure.periodic == PeriodicBoundary::None {
             let model = AcpModel::new(AcpParameters::from_gxtb_tables())?;
@@ -2412,16 +2545,22 @@ impl GxtbModel {
             .one_electron_hamiltonian_from_pre_scf_state_with_prepared_acp_source(
                 structure,
                 &h0_basis,
-                integrals.clone(),
+                &integrals,
                 &acp_basis,
                 &state,
                 translations.view(),
                 acp_contraction,
                 acp_source.as_ref(),
-                prepared_finite_h_eht.as_ref(),
-                prepared_finite_h1_anisotropy.as_ref(),
+                Some(prepared_h_eht),
+                Some(prepared_h1_anisotropy),
+                retention.retains_diagnostic_planes(),
             )?;
         mark_stage!("one_electron");
+        let integrals = if retention.retains_diagnostic_planes() {
+            integrals
+        } else {
+            HamiltonianIntegrals::empty()
+        };
         let atomic_increment_energies = self.atomic_increment_energies()?;
         let atomic_increment_energy = atomic_increment_energies.sum();
         let mut repulsion_energies = Array1::zeros(structure.natoms);
@@ -4543,7 +4682,7 @@ impl GxtbModel {
         self.one_electron_hamiltonian_from_pre_scf_state_with_prepared_acp_source(
             structure,
             h0_basis,
-            integrals,
+            &integrals,
             acp_basis,
             state,
             translations,
@@ -4551,6 +4690,7 @@ impl GxtbModel {
             None,
             None,
             None,
+            true,
         )
     }
 
@@ -4559,14 +4699,15 @@ impl GxtbModel {
         &self,
         structure: &Structure,
         h0_basis: &BasisSet,
-        integrals: HamiltonianIntegrals,
+        integrals: &HamiltonianIntegrals,
         acp_basis: &BasisSet,
         state: &GxtbPreScfState,
         translations: ArrayView2<'_, Real>,
         acp_contraction: GxtbPbcAcpContraction,
         prepared_finite_acp_source: Option<&AcpProjectorSource>,
-        prepared_finite_h_eht: Option<&Array2<Real>>,
-        prepared_finite_h1_anisotropy: Option<&Array2<Real>>,
+        prepared_h_eht: Option<Array2<Real>>,
+        prepared_h1_anisotropy: Option<Array2<Real>>,
+        retain_component_planes: bool,
     ) -> Result<GxtbOneElectronHamiltonian> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
@@ -4596,25 +4737,7 @@ impl GxtbModel {
         // calls through the non-binary ACP modes below.
         let released_periodic_owner = structure.periodic != PeriodicBoundary::None
             && acp_contraction == GxtbPbcAcpContraction::Binary3dStubZero;
-        let h_eht = if let Some(prepared) = prepared_finite_h_eht {
-            if structure.periodic != PeriodicBoundary::None {
-                return Err(Error::InvalidInput(
-                    "prepared dense H_EHT matrix is valid only for finite structures".to_string(),
-                ));
-            }
-            if prepared.dim() != (h0_basis.nao(), h0_basis.nao()) {
-                return Err(Error::InvalidInput(format!(
-                    "prepared finite H_EHT dimensions {:?} do not match H0 basis {}x{}",
-                    prepared.dim(),
-                    h0_basis.nao(),
-                    h0_basis.nao()
-                )));
-            }
-            prepared.clone()
-        } else if released_periodic_owner {
-            let h0 = CoreHamiltonian::new_gxtb(structure, h0_basis)?;
-            let shell_selfenergy =
-                gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, structure, state)?;
+        if released_periodic_owner {
             let state_translations = state.translations();
             let same_translations = translations.dim() == state_translations.dim()
                 && translations
@@ -4627,6 +4750,26 @@ impl GxtbModel {
                         .to_string(),
                 ));
             }
+        }
+        let h_eht = if let Some(prepared) = prepared_h_eht {
+            if structure.periodic != PeriodicBoundary::None && !released_periodic_owner {
+                return Err(Error::InvalidInput(
+                    "prepared periodic H_EHT requires the released periodic H0 owner".to_string(),
+                ));
+            }
+            if prepared.dim() != (h0_basis.nao(), h0_basis.nao()) {
+                return Err(Error::InvalidInput(format!(
+                    "prepared H_EHT dimensions {:?} do not match H0 basis {}x{}",
+                    prepared.dim(),
+                    h0_basis.nao(),
+                    h0_basis.nao()
+                )));
+            }
+            prepared
+        } else if released_periodic_owner {
+            let h0 = CoreHamiltonian::new_gxtb(structure, h0_basis)?;
+            let shell_selfenergy =
+                gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, structure, state)?;
             // The released singlepoint owner constructs one periodic integral
             // boundary from the normal calculator/q-vSZP basis, then passes
             // that adjacency list into H0. H0-adapted exponents affect each
@@ -4642,13 +4785,12 @@ impl GxtbModel {
                 integral_cutoff,
                 None,
             )?;
-            let _ = integrals;
             h_eht
         } else {
             let h0 = CoreHamiltonian::new_gxtb(structure, h0_basis)?;
             let shell_selfenergy =
                 gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, structure, state)?;
-            h0.assemble_hamiltonian_with_shell_selfenergy_and_translations(
+            h0.assemble_hamiltonian_with_shell_selfenergy_ref_with_translations(
                 None,
                 integrals,
                 structure,
@@ -4664,22 +4806,16 @@ impl GxtbModel {
         // per explicit image, so it must remain inside the normal-basis fused
         // multipole traversal; a dense post-pass loses each image's local
         // origin shift.
-        let h_h1_anisotropy = if let Some(prepared) = prepared_finite_h1_anisotropy {
-            if structure.periodic != PeriodicBoundary::None {
-                return Err(Error::InvalidInput(
-                    "prepared dense H1 anisotropy matrix is valid only for finite structures"
-                        .to_string(),
-                ));
-            }
+        let h_h1_anisotropy = if let Some(prepared) = prepared_h1_anisotropy {
             if prepared.dim() != (acp_basis.nao(), acp_basis.nao()) {
                 return Err(Error::InvalidInput(format!(
-                    "prepared finite H1 anisotropy dimensions {:?} do not match normal basis {}x{}",
+                    "prepared H1 anisotropy dimensions {:?} do not match normal basis {}x{}",
                     prepared.dim(),
                     acp_basis.nao(),
                     acp_basis.nao()
                 )));
             }
-            prepared.clone()
+            prepared
         } else {
             let field = gxtb_h0_binary_anisotropy_field(structure)?;
             let (_h1_integrals, matrix) =
@@ -4690,7 +4826,11 @@ impl GxtbModel {
                 )?;
             matrix
         };
-        let h_acp = if let Some(source) = prepared_finite_acp_source {
+        // The released periodic ACP owner is identically zero. Runtime compact
+        // preparation can omit both its computation and its dense zero matrix.
+        let h_acp = if !retain_component_planes && released_periodic_owner {
+            None
+        } else if let Some(source) = prepared_finite_acp_source {
             if structure.periodic != PeriodicBoundary::None
                 || acp_contraction != GxtbPbcAcpContraction::SumOverlapThenContract
             {
@@ -4699,32 +4839,59 @@ impl GxtbModel {
                         .to_string(),
                 ));
             }
-            source.hamiltonian()?
+            Some(source.hamiltonian()?)
         } else {
-            self.acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
-                structure,
-                acp_basis,
-                state,
-                translations.view(),
-                acp_contraction,
-            )?
+            Some(
+                self.acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
+                    structure,
+                    acp_basis,
+                    state,
+                    translations.view(),
+                    acp_contraction,
+                )?,
+            )
         };
-        if h_eht.dim() != h_h1_anisotropy.dim() || h_eht.dim() != h_acp.dim() {
+        if h_eht.dim() != h_h1_anisotropy.dim() {
             return Err(Error::InvalidInput(format!(
-                "g-xTB one-electron H0 dimensions {:?}, H1-anisotropy dimensions {:?}, and ACP dimensions {:?} do not match",
+                "g-xTB one-electron H0 dimensions {:?} and H1-anisotropy dimensions {:?} do not match",
                 h_eht.dim(),
-                h_h1_anisotropy.dim(),
-                h_acp.dim()
+                h_h1_anisotropy.dim()
             )));
         }
-        let hamiltonian = &(&h_eht + &h_h1_anisotropy) + &h_acp;
+        if let Some(h_acp) = h_acp.as_ref() {
+            if h_eht.dim() != h_acp.dim() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB one-electron H0 dimensions {:?} and ACP dimensions {:?} do not match",
+                    h_eht.dim(),
+                    h_acp.dim()
+                )));
+            }
+        }
 
-        Ok(GxtbOneElectronHamiltonian {
-            h_eht,
-            h_h1_anisotropy,
-            h_acp,
-            hamiltonian,
-        })
+        if retain_component_planes {
+            let h_acp = h_acp.expect("full one-electron ledger requires an ACP component plane");
+            let mut hamiltonian = h_eht.clone();
+            hamiltonian += &h_h1_anisotropy;
+            hamiltonian += &h_acp;
+            Ok(GxtbOneElectronHamiltonian {
+                h_eht,
+                h_h1_anisotropy,
+                h_acp,
+                hamiltonian,
+            })
+        } else {
+            let mut hamiltonian = h_eht;
+            hamiltonian += &h_h1_anisotropy;
+            if let Some(h_acp) = h_acp.as_ref() {
+                hamiltonian += h_acp;
+            }
+            Ok(GxtbOneElectronHamiltonian {
+                h_eht: Array2::zeros((0, 0)),
+                h_h1_anisotropy: Array2::zeros((0, 0)),
+                h_acp: Array2::zeros((0, 0)),
+                hamiltonian,
+            })
+        }
     }
 
     pub fn repulsion_charge_potential(
@@ -6376,6 +6543,92 @@ mod tests {
         assert!(prepared.repulsion_energy.is_finite());
         assert_eq!(prepared.atomic_increment_energies.len(), structure.natoms);
         assert_eq!(prepared.repulsion_energies.len(), structure.natoms);
+        assert!(
+            !prepared.integrals.multipole_blocks.is_empty(),
+            "full-ledger periodic preparation must retain H0 multipoles"
+        );
+
+        let runtime = model
+            .prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
+                &structure,
+                0.0,
+                GxtbDerivativeCapability::NuclearDerivatives,
+            )
+            .expect("prepare runtime-compact periodic g-xTB components");
+        assert!(runtime.integrals.overlap.is_empty());
+        assert!(runtime.integrals.multipole_blocks.is_empty());
+        assert!(runtime.one_electron.h_eht.is_empty());
+        assert!(runtime.one_electron.h_h1_anisotropy.is_empty());
+        assert!(runtime.one_electron.h_acp.is_empty());
+        let runtime_h0_error = matrix_frobenius_diff(
+            runtime.one_electron.hamiltonian.view(),
+            prepared.one_electron.hamiltonian.view(),
+        );
+        assert!(
+            runtime_h0_error <= 2.0e-14,
+            "runtime-compact and full-ledger periodic H0 differ: {runtime_h0_error:.16e}"
+        );
+        let runtime_overlap_error = matrix_frobenius_diff(
+            runtime.scf_integrals.overlap.view(),
+            prepared.scf_integrals.overlap.view(),
+        );
+        assert!(
+            runtime_overlap_error <= 2.0e-14,
+            "runtime-compact and full-ledger normal overlap differ: {runtime_overlap_error:.16e}"
+        );
+        assert_eq!(
+            runtime.scf_integrals.multipole_blocks.len(),
+            prepared.scf_integrals.multipole_blocks.len()
+        );
+
+        // The optimized preparation path supplies H_EHT and H1 directly from
+        // their fused integral producers. Replay the former helper fallback to
+        // pin exact numerical ownership while keeping duplicate traversals out
+        // of the production path.
+        let fallback_integrals = crate::scf::geometry::build_integral_bundle_for_structure(
+            &prepared.h0_basis,
+            &structure,
+        )
+        .expect("build former periodic H0 input bundle");
+        let fallback_one_electron = model
+            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction(
+                &structure,
+                &prepared.h0_basis,
+                fallback_integrals,
+                &prepared.acp_basis,
+                &prepared.state,
+                prepared.state.translations(),
+                GxtbPbcAcpContraction::Binary3dStubZero,
+            )
+            .expect("replay former periodic one-electron fallback");
+        for (label, actual, expected) in [
+            (
+                "H_EHT",
+                prepared.one_electron.h_eht.view(),
+                fallback_one_electron.h_eht.view(),
+            ),
+            (
+                "H1 anisotropy",
+                prepared.one_electron.h_h1_anisotropy.view(),
+                fallback_one_electron.h_h1_anisotropy.view(),
+            ),
+            (
+                "H_ACP",
+                prepared.one_electron.h_acp.view(),
+                fallback_one_electron.h_acp.view(),
+            ),
+            (
+                "assembled one-electron Hamiltonian",
+                prepared.one_electron.hamiltonian.view(),
+                fallback_one_electron.hamiltonian.view(),
+            ),
+        ] {
+            let error = matrix_frobenius_diff(actual, expected);
+            assert!(
+                error <= 2.0e-14,
+                "optimized periodic {label} differs from the former fallback: {error:.16e}"
+            );
+        }
 
         let prepared_default = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)

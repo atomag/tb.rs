@@ -24,12 +24,6 @@ pub(crate) fn dense_projector_algebra_gemm_call_count_for_tests() -> usize {
     DENSE_PROJECTOR_ALGEBRA_GEMM_CALLS.with(Cell::get)
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ActiveOrbital {
-    col: usize,
-    scale: f64,
-}
-
 #[derive(Debug, Clone)]
 #[allow(non_snake_case)]
 pub struct Wavefunction {
@@ -75,9 +69,8 @@ pub struct Wavefunction {
     // Energy-weighted density (X-matrix) for gradients and stress
     // X_mu_nu = sum_i f_i * epsilon_i * C_mu_i * C_nu_i
     pub xmat: Vec<Array2<f64>>, // Energy-weighted density per spin [nao, nao]
-    // Reusable active-orbital workspaces for density/X assembly.
+    // Reusable projector workspace for density/X assembly.
     orbital_scratch: Vec<Array2<f64>>,
-    orbital_active: Vec<Vec<ActiveOrbital>>,
 }
 
 impl Default for Wavefunction {
@@ -107,7 +100,6 @@ impl Default for Wavefunction {
             qpat: vec![Array2::zeros((6, 1))],
             xmat: vec![Array2::zeros((0, 0))],
             orbital_scratch: vec![Array2::zeros((1, 0))],
-            orbital_active: vec![Vec::new()],
             ao_to_atom: Vec::new(),
             ao_to_shell: Vec::new(),
             shell_to_atom: Vec::new(),
@@ -208,18 +200,6 @@ impl Wavefunction {
         }
     }
 
-    fn reset_vec_channels<T>(channels: &mut Vec<Vec<T>>, count: usize) {
-        if channels.len() > count {
-            channels.truncate(count);
-        }
-        for channel in channels.iter_mut() {
-            channel.clear();
-        }
-        while channels.len() < count {
-            channels.push(Vec::new());
-        }
-    }
-
     pub fn copy_from_compatible(&mut self, src: &Self) {
         if self.ao_to_atom != src.ao_to_atom
             || self.ao_to_shell != src.ao_to_shell
@@ -253,7 +233,6 @@ impl Wavefunction {
         Self::copy_array2_vec(&mut self.qpat, &src.qpat);
         Self::copy_array2_vec(&mut self.xmat, &src.xmat);
         Self::copy_array2_vec(&mut self.orbital_scratch, &src.orbital_scratch);
-        self.orbital_active.clone_from(&src.orbital_active);
     }
 
     /// Create new wavefunction from basis and structure
@@ -296,7 +275,6 @@ impl Wavefunction {
             qpat: vec![Array2::zeros((6, nat))],
             xmat: vec![Array2::zeros((0, 0))],
             orbital_scratch: vec![Array2::zeros((nao, 0))],
-            orbital_active: vec![Vec::new()],
             ao_to_atom: basis.ao2at.clone(),
             ao_to_shell: basis.ao2sh.clone(),
             shell_to_atom: basis.sh2at.clone(),
@@ -422,7 +400,6 @@ impl Wavefunction {
             |scratch| scratch.fill(0.0),
             || Array2::zeros(scratch_dim),
         );
-        Self::reset_vec_channels(&mut self.orbital_active, self.nspin);
     }
 
     /// Install tblite's exact real-valued electron target without resetting
@@ -468,16 +445,6 @@ impl Wavefunction {
         }
     }
 
-    fn ensure_active_orbitals(
-        orbital_active: &mut Vec<Vec<ActiveOrbital>>,
-        ispin: usize,
-    ) -> &mut Vec<ActiveOrbital> {
-        if orbital_active.len() <= ispin {
-            orbital_active.resize_with(ispin + 1, Vec::new);
-        }
-        &mut orbital_active[ispin]
-    }
-
     fn occ_is_active(occupation: f64) -> bool {
         occupation.is_finite() && occupation.abs() > OCC_TAIL_CUTOFF
     }
@@ -487,60 +454,6 @@ impl Wavefunction {
             occupation
         } else {
             0.0
-        }
-    }
-
-    fn collect_active_orbitals<F>(
-        active: &mut Vec<ActiveOrbital>,
-        ncols: usize,
-        mut scale_for_column: F,
-    ) where
-        F: FnMut(usize) -> f64,
-    {
-        active.clear();
-        for col in 0..ncols {
-            let scale = Self::material_occ(scale_for_column(col));
-            if scale != 0.0 {
-                active.push(ActiveOrbital { col, scale });
-            }
-        }
-    }
-
-    fn fill_active_orbital_rows(
-        scratch: &mut Array2<f64>,
-        coeff: &Array2<f64>,
-        active: &[ActiveOrbital],
-    ) {
-        for (dst, orbital) in active.iter().enumerate() {
-            for row in 0..coeff.nrows() {
-                scratch[[dst, row]] = coeff[[row, orbital.col]];
-            }
-        }
-    }
-
-    fn fill_scaled_projector_from_active_rows(
-        target: &mut Array2<f64>,
-        scratch: &Array2<f64>,
-        active: &[ActiveOrbital],
-    ) {
-        let nrows = scratch.ncols();
-        if target.dim() != (nrows, nrows) {
-            *target = Array2::zeros((nrows, nrows));
-        } else {
-            target.fill(0.0);
-        }
-
-        for (orbital_index, orbital) in active.iter().enumerate() {
-            let row = scratch.row(orbital_index);
-            for mu in 0..nrows {
-                let left = orbital.scale * row[mu];
-                if left == 0.0 {
-                    continue;
-                }
-                for nu in 0..nrows {
-                    target[[mu, nu]] += left * row[nu];
-                }
-            }
         }
     }
 
@@ -589,10 +502,6 @@ impl Wavefunction {
             }
         }
         0
-    }
-
-    fn active_orbital_density_enabled() -> bool {
-        std::env::var_os("TB_EXPERIMENT_ACTIVE_ORBITAL_DENSITY").is_some()
     }
 
     #[cfg(test)]
@@ -690,11 +599,6 @@ impl Wavefunction {
 
     /// Compute density matrix from coefficients and occupation
     pub fn update_density(&mut self) {
-        if Self::active_orbital_density_enabled() {
-            self.update_density_active_orbitals();
-            return;
-        }
-
         let Wavefunction {
             nspin,
             coeff,
@@ -798,85 +702,12 @@ impl Wavefunction {
         }
     }
 
-    pub(crate) fn update_density_active_orbitals(&mut self) {
-        let Wavefunction {
-            nspin,
-            coeff,
-            density,
-            focc,
-            orbital_scratch,
-            orbital_active,
-            ..
-        } = self;
-        assert!(
-            matches!(*nspin, 1 | 2),
-            "active density construction requires one or two spin channels, got {nspin}"
-        );
-        assert_eq!(
-            coeff.len(),
-            *nspin,
-            "active density coefficient-channel count mismatch"
-        );
-        assert_eq!(
-            density.len(),
-            *nspin,
-            "active density output-channel count mismatch"
-        );
-        assert_eq!(
-            focc.len(),
-            (*nspin).max(2),
-            "active density occupation-channel count mismatch"
-        );
-        for ispin in 0..*nspin {
-            let coeff_channel = &coeff[ispin];
-            let active = Self::ensure_active_orbitals(orbital_active, ispin);
-            if *nspin == 1 {
-                let alpha = &focc[0];
-                let beta = &focc[1];
-                assert_eq!(
-                    alpha.len(),
-                    coeff_channel.ncols(),
-                    "restricted alpha occupation length does not match coefficient columns"
-                );
-                assert_eq!(
-                    beta.len(),
-                    coeff_channel.ncols(),
-                    "restricted beta occupation length does not match coefficient columns"
-                );
-                let ncols = coeff_channel.ncols();
-                Self::collect_active_orbitals(active, ncols, |col| alpha[col] + beta[col]);
-            } else {
-                let focc_channel = &focc[ispin];
-                assert_eq!(
-                    focc_channel.len(),
-                    coeff_channel.ncols(),
-                    "unrestricted occupation length does not match coefficient columns"
-                );
-                let ncols = coeff_channel.ncols();
-                Self::collect_active_orbitals(active, ncols, |col| focc_channel[col]);
-            }
-            let scratch = Self::ensure_orbital_scratch(
-                orbital_scratch,
-                ispin,
-                active.len(),
-                coeff_channel.nrows(),
-            );
-            Self::fill_active_orbital_rows(scratch, coeff_channel, active);
-            Self::fill_scaled_projector_from_active_rows(&mut density[ispin], scratch, active);
-        }
-    }
-
     /// Compute energy-weighted density matrix (X-matrix)
     ///
     /// X_mu_nu = sum_i f_i * epsilon_i * C_mu_i * C_nu_i
     ///
     /// This is used for gradient and stress tensor calculations.
     pub fn update_energy_weighted_density(&mut self) {
-        if Self::active_orbital_density_enabled() {
-            self.update_energy_weighted_density_active_orbitals();
-            return;
-        }
-
         let Wavefunction {
             nspin,
             coeff,
@@ -1006,100 +837,6 @@ impl Wavefunction {
                     norb,
                 );
             }
-        }
-    }
-
-    pub(crate) fn update_energy_weighted_density_active_orbitals(&mut self) {
-        let Wavefunction {
-            nspin,
-            coeff,
-            emo,
-            focc,
-            xmat,
-            orbital_scratch,
-            orbital_active,
-            ..
-        } = self;
-        assert!(
-            matches!(*nspin, 1 | 2),
-            "active energy-weighted density requires one or two spin channels, got {nspin}"
-        );
-        assert_eq!(
-            coeff.len(),
-            *nspin,
-            "active energy-weighted density coefficient-channel count mismatch"
-        );
-        assert_eq!(
-            emo.len(),
-            *nspin,
-            "active energy-weighted density energy-channel count mismatch"
-        );
-        assert_eq!(
-            xmat.len(),
-            *nspin,
-            "active energy-weighted density output-channel count mismatch"
-        );
-        assert_eq!(
-            focc.len(),
-            (*nspin).max(2),
-            "active energy-weighted density occupation-channel count mismatch"
-        );
-        for ispin in 0..*nspin {
-            let coeff_channel = &coeff[ispin];
-            let emo_channel = &emo[ispin];
-            assert_eq!(
-                emo_channel.len(),
-                coeff_channel.ncols(),
-                "orbital-energy length does not match coefficient columns"
-            );
-            let active = Self::ensure_active_orbitals(orbital_active, ispin);
-            if *nspin == 1 {
-                let alpha = &focc[0];
-                let beta = &focc[1];
-                assert_eq!(
-                    alpha.len(),
-                    coeff_channel.ncols(),
-                    "restricted alpha occupation length does not match coefficient columns"
-                );
-                assert_eq!(
-                    beta.len(),
-                    coeff_channel.ncols(),
-                    "restricted beta occupation length does not match coefficient columns"
-                );
-                let ncols = coeff_channel.ncols();
-                Self::collect_active_orbitals(active, ncols, |col| {
-                    let occ = Self::material_occ(alpha[col] + beta[col]);
-                    if occ == 0.0 {
-                        0.0
-                    } else {
-                        occ * emo_channel[col]
-                    }
-                });
-            } else {
-                let focc_channel = &focc[ispin];
-                assert_eq!(
-                    focc_channel.len(),
-                    coeff_channel.ncols(),
-                    "unrestricted occupation length does not match coefficient columns"
-                );
-                let ncols = coeff_channel.ncols();
-                Self::collect_active_orbitals(active, ncols, |col| {
-                    let occ = Self::material_occ(focc_channel[col]);
-                    if occ == 0.0 {
-                        0.0
-                    } else {
-                        occ * emo_channel[col]
-                    }
-                });
-            }
-            let scratch = Self::ensure_orbital_scratch(
-                orbital_scratch,
-                ispin,
-                active.len(),
-                coeff_channel.nrows(),
-            );
-            Self::fill_active_orbital_rows(scratch, coeff_channel, active);
-            Self::fill_scaled_projector_from_active_rows(&mut xmat[ispin], scratch, active);
         }
     }
 

@@ -226,14 +226,6 @@ impl GeneralizedEigenSolver {
         Ok(accepted)
     }
 
-    pub(crate) fn reduce_prepared_symmetric_in_place(
-        &mut self,
-        matrix: &mut Array2<f64>,
-    ) -> Result<()> {
-        self.inner.reduce_prepared_symmetric_in_place(matrix)?;
-        Ok(())
-    }
-
     pub(crate) fn solve_standard_values_into_prepared_in_place(
         &mut self,
         hamiltonian: &mut Array2<f64>,
@@ -242,33 +234,6 @@ impl GeneralizedEigenSolver {
         self.inner
             .solve_standard_values_into_prepared_in_place(hamiltonian, eigenvalues)?;
         Ok(())
-    }
-
-    pub(crate) fn solve_standard_values_up_to_prepared_in_place(
-        &mut self,
-        hamiltonian: &mut Array2<f64>,
-        eigenvalues: &mut Array1<f64>,
-        iu: usize,
-    ) -> Result<()> {
-        self.inner
-            .solve_standard_values_up_to_prepared_in_place(hamiltonian, eigenvalues, iu)?;
-        Ok(())
-    }
-
-    pub(crate) fn solve_standard_values_up_to_selected_prepared_in_place(
-        &mut self,
-        hamiltonian: &mut Array2<f64>,
-        eigenvalues: &mut Array1<f64>,
-        iu: usize,
-        vector_selector: &mut dyn FnMut(&[f64], usize) -> usize,
-    ) -> Result<usize> {
-        self.inner
-            .solve_standard_values_up_to_selected_prepared_in_place(
-                hamiltonian,
-                eigenvalues,
-                iu,
-                vector_selector,
-            )
     }
 }
 

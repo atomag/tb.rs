@@ -146,7 +146,7 @@ impl XtbCalculator {
         let canonical_structure = structure.central_cell_canonicalized()?;
         let structure = &canonical_structure;
         let model = GxtbModel::from_gxtb_tables(structure)?;
-        let prepared = model.prepare_pre_scf_components_with_gxtb_defaults_for_capability(
+        let prepared = model.prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
             structure,
             structure.total_charge,
             derivative_capability,
@@ -182,7 +182,7 @@ impl XtbCalculator {
             solvation_model_type: None,
             solvation_model_label: None,
             spin_polarization,
-            gxtb_pre_scf_components: Some(Arc::new(prepared.into_runtime_compact())),
+            gxtb_pre_scf_components: Some(Arc::new(prepared)),
             gxtb_pre_scf_structure: Some(structure.clone()),
             gxtb_pre_scf_h0_digest: Some(gxtb_pre_scf_h0_digest),
         })

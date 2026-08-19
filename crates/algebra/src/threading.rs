@@ -33,6 +33,19 @@ pub fn with_parallel_subteam<R>(lane: usize, worker_limit: usize, body: impl FnO
     crate::parallel::with_subteam(lane, worker_limit, body)
 }
 
+/// Execute one exact-once body for every worker index on the persistent cohort.
+///
+/// The body has completed for all indices when this function returns. Callers
+/// own the partitioning and must provide disjoint output slots or immutable
+/// work. Nested project kernels stay serial through the cohort worker marker.
+#[doc(hidden)]
+pub fn parallel_for<F>(worker_count: usize, work: F)
+where
+    F: Fn(usize) + Sync,
+{
+    crate::parallel::parallel_for(worker_count, work)
+}
+
 /// Resolve the process-wide TB_THREADS request against available hardware.
 #[doc(hidden)]
 pub fn requested_thread_budget() -> Option<usize> {

@@ -3198,70 +3198,6 @@ fn mfx_gamma_derivative_pair_contraction(
 /// inferred from residuals. The restricted and unrestricted reverse results
 /// are pinned against the retained forward replay by
 /// `finite_runtime_exchange_split_matches_required_diagnostic_destinations`.
-fn recovered_kfock_explicit_source_adjoints_for_input(
-    input: DenseFockInput<'_>,
-    scale: Real,
-    prepared_replays: &[GxtbKfockDenseReplayForDensity],
-) -> Result<GxtbKfockExplicitSourceAdjoints> {
-    let nao = input.basis.nao();
-    let nat = input.structure.natoms;
-    if prepared_replays.len() < input.nspin || input.density.len() < input.nspin {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB explicit source adjoint needs {} spin replays/densities, got {}/{}",
-            input.nspin,
-            prepared_replays.len(),
-            input.density.len()
-        )));
-    }
-    let spin_scale = gxtb_get_kfock_spin_scale(input.nspin)?;
-    let mut gamma = Array2::<Real>::zeros((nao, nao));
-    let mut atom_bond_order_damping = Array2::<Real>::zeros((nat, nat));
-
-    for (spin, density) in input.density.iter().take(input.nspin).enumerate() {
-        if density.dim() != (nao, nao) {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB explicit source adjoint density {spin} needs shape ({nao},{nao}), got {:?}",
-                density.dim()
-            )));
-        }
-        let replay = &prepared_replays[spin];
-        let loop_entry_adjoint = (density + &density.t()) * (-0.125 * spin_scale * scale);
-        let cluster1_adjoint = loop_entry_adjoint.dot(&input.overlap.t());
-        let product_source_adjoint = input
-            .overlap
-            .t()
-            .dot(&loop_entry_adjoint)
-            .dot(&input.overlap.t())
-            * 0.5;
-        let cluster1_source = replay
-            .onsite_ri_bo_sources
-            .source_families
-            .cluster1_overlap_density
-            .view();
-        let cluster2_source = replay
-            .onsite_ri_bo_sources
-            .source_families
-            .cluster2_overlap_density_overlap
-            .view();
-
-        for mu in 0..nao {
-            let row_atom = input.basis.ao2at[mu];
-            for nu in 0..nao {
-                let cluster1_weight = cluster1_adjoint[[mu, nu]] * cluster1_source[[mu, nu]];
-                gamma[[mu, nu]] += loop_entry_adjoint[[mu, nu]] * cluster2_source[[mu, nu]]
-                    + cluster1_weight
-                    + product_source_adjoint[[mu, nu]] * density[[mu, nu]];
-                atom_bond_order_damping[[row_atom, input.basis.ao2at[nu]]] +=
-                    -4.0 * cluster1_weight;
-            }
-        }
-    }
-
-    Ok(GxtbKfockExplicitSourceAdjoints {
-        gamma,
-        atom_bond_order_damping,
-    })
-}
 
 fn recovered_kfock_explicit_source_adjoints_for_compact_input(
     input: DenseFockInput<'_>,
@@ -3320,39 +3256,6 @@ fn recovered_kfock_explicit_source_adjoints_for_compact_input(
     })
 }
 
-fn recovered_kfock_explicit_adjoint_gradient_sigma_for_prepared_input(
-    input: DenseFockInput<'_>,
-    scale: Real,
-    prepared_replays: &[GxtbKfockDenseReplayForDensity],
-) -> Result<(Array2<Real>, Array2<Real>)> {
-    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
-    let explicit_started = collect_timing.then(crate::time::Instant::now);
-    if scale == 0.0 {
-        return Ok((
-            Array2::zeros((input.structure.natoms, 3)),
-            Array2::zeros((3, 3)),
-        ));
-    }
-    if input.structure.periodic != PeriodicBoundary::None {
-        return Err(Error::InvalidInput(
-            "g-xTB scalar-adjoint KFOCK gradients are defined for finite molecules only"
-                .to_string(),
-        ));
-    }
-    let explicit =
-        recovered_kfock_explicit_source_adjoints_for_input(input, scale, prepared_replays)?;
-    if let Some(started) = explicit_started {
-        eprintln!(
-            "DBG_GXTB_EXCHANGE_DERIV_BUCKET name=scalar.explicit_adjoints total_ms={:.3}",
-            1.0e3 * started.elapsed().as_secs_f64()
-        );
-    }
-    recovered_kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
-        input,
-        explicit,
-        collect_timing,
-    )
-}
 
 fn recovered_kfock_explicit_adjoint_gradient_sigma_for_compact_input(
     input: DenseFockInput<'_>,
@@ -4356,30 +4259,6 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
         self.released_next_fock_cache = None;
     }
 
-    fn add_gradient_sigma(
-        &mut self,
-        input: DenseFockInput<'_>,
-        gradient: &mut Array2<Real>,
-        sigma: &mut Array2<Real>,
-    ) -> Result<()> {
-        add_mfx_ofx_gradient_sigma_for_input(
-            self.mfx(),
-            self.ofx(),
-            input,
-            gradient,
-            sigma,
-            self.term_weights.mfx,
-            self.term_weights.ofx,
-        )?;
-        let recovered_weight = self.term_weights.recovered_kfock_hadamard;
-        add_recovered_kfock_hadamard_gradient_sigma_for_input(
-            self.kfock_mut(),
-            input,
-            gradient,
-            sigma,
-            recovered_weight,
-        )
-    }
 }
 
 fn add_scaled_recovered_kfock_hadamard_contribution(

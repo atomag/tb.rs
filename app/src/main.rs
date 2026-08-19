@@ -512,7 +512,7 @@ fn run_cmd() -> ClapCommand {
         .arg(
             Arg::new("scf_symmetrize_blocks")
                 .long("scf-symmetrize-blocks")
-                .help("Project equivalent disconnected SCF AO-block state variables; env opt-in: TB_SCF_SYMMETRIZE_BLOCKS=1")
+                .help("Project equivalent disconnected SCF AO-block state variables")
                 .action(ArgAction::SetTrue),
         )
         .arg(solver_arg())

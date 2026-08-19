@@ -3,7 +3,7 @@ use crate::basis::BasisSet;
 use crate::coulomb::{Multipole, ThirdOrderInteraction};
 use crate::error::{Error, Result};
 use crate::integral::multipole::{
-    compute_multipole_fused, compute_multipole_fused_with_local_centered_vector_field,
+    compute_multipole_fused, compute_multipole_fused_with_local_centered_vector_field_and_workers,
 };
 use crate::scf::runtime::{
     PreparedGfn2ScfRuntime, ScfGeometryCache, ScfH0Storage, ScfIntegralStorage,
@@ -213,11 +213,23 @@ pub(crate) fn build_integral_bundle_and_local_centered_vector_matrix_for_structu
     structure: &Structure,
     field: ArrayView2<'_, Real>,
 ) -> Result<(HamiltonianIntegrals, Array2<Real>)> {
-    let (multipole, matrix) = compute_multipole_fused_with_local_centered_vector_field(
+    build_integral_bundle_and_local_centered_vector_matrix_for_structure_with_workers(
+        basis, structure, field, 1,
+    )
+}
+
+pub(crate) fn build_integral_bundle_and_local_centered_vector_matrix_for_structure_with_workers(
+    basis: &BasisSet,
+    structure: &Structure,
+    field: ArrayView2<'_, Real>,
+    workers: usize,
+) -> Result<(HamiltonianIntegrals, Array2<Real>)> {
+    let (multipole, matrix) = compute_multipole_fused_with_local_centered_vector_field_and_workers(
         basis,
         structure,
         structure.lattice.as_ref(),
         field,
+        workers,
     )?;
     Ok((
         HamiltonianIntegrals::from_dense(

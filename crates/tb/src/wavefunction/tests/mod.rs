@@ -410,32 +410,6 @@ fn test_density_and_xmat_use_active_prefix_with_finite_virtual_energies() {
 }
 
 #[test]
-fn test_active_orbital_density_uses_nonzero_occupation_width() {
-    let structure = Structure::new(
-        vec![Element::from_symbol("He").unwrap()],
-        vec![Point3::new(0.0, 0.0, 0.0)],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    assert!(basis.nao() >= 2);
-
-    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(2, 1);
-    wfn.coeff[0] = Array2::eye(basis.nao());
-    wfn.emo[0][0] = -0.5;
-    wfn.focc[0][0] = 1.0;
-    wfn.focc[1][0] = 1.0;
-
-    wfn.update_density_active_orbitals();
-    assert_eq!(wfn.orbital_scratch_dim(0), Some((1, basis.nao())));
-    assert!((wfn.density[0][[0, 0]] - 2.0).abs() < 1.0e-12);
-
-    wfn.update_energy_weighted_density_active_orbitals();
-    assert_eq!(wfn.orbital_scratch_dim(0), Some((1, basis.nao())));
-    assert!((wfn.xmat[0][[0, 0]] + 1.0).abs() < 1.0e-12);
-}
-
-#[test]
 fn test_fermi_dirac() {
     // Test Fermi-Dirac distribution at T=0
     let temp = 0.0;
