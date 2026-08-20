@@ -17,12 +17,12 @@ use crate::scf::geometry::gfn2_shell_hubbard_derivs;
 use crate::scf::shell_coulomb::shell_coulomb_energy as legacy_shell_coulomb_energy;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::gxtb::{
-    GxtbModel, GxtbModelCache, GxtbPreparedPreScfComponents, GxtbRepulsionInput,
-};
-use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
-use crate::xtb::gxtb_shell_tb::{GxtbShellTbEnergy, GxtbShellTbRuntime};
-use crate::xtb::gxtb_spin::GxtbSpinPolarization;
+use crate::xtb::gxtb::charge::{Energy as ChargeEnergy, Expansion};
+use crate::xtb::gxtb::multipole::Electrostatics;
+use crate::xtb::gxtb::repulsion::Input as RepulsionInput;
+use crate::xtb::gxtb::scf::RuntimeCache;
+use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+use crate::xtb::gxtb::{Model, PreparedSystem};
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
@@ -875,13 +875,13 @@ pub(crate) fn compute_scf_energy_fortran(
     basis: &BasisSet,
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
-    shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    shell_tb_runtime: Option<&mut Expansion>,
     spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
-    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
-    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
-    gxtb_model: Option<&GxtbModel>,
-    gxtb_model_cache: Option<&mut GxtbModelCache>,
+    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    gxtb_aes: Option<&Electrostatics>,
+    gxtb_pre_scf_components: Option<&PreparedSystem>,
+    gxtb_model: Option<&Model>,
+    gxtb_model_cache: Option<&mut RuntimeCache>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     interactions: Option<&InteractionList>,
@@ -948,7 +948,7 @@ pub(crate) fn compute_scf_energy_fortran(
 
     #[cfg(feature = "runtime-diagnostics")]
     let stage_started = collect_timing.then(crate::time::Instant::now);
-    let gxtb_shell_tb_energy: Option<GxtbShellTbEnergy> = match shell_tb_runtime {
+    let gxtb_shell_tb_energy: Option<ChargeEnergy> = match shell_tb_runtime {
         Some(runtime) => Some(runtime.energy(basis, wfn)?),
         None => None,
     };
@@ -1093,9 +1093,9 @@ pub(crate) fn compute_scf_energy_fortran(
 
 pub(crate) fn compute_gxtb_repulsion_energy(
     wfn: &Wavefunction,
-    components: Option<&GxtbPreparedPreScfComponents>,
-    model: Option<&GxtbModel>,
-    cache: Option<&mut GxtbModelCache>,
+    components: Option<&PreparedSystem>,
+    model: Option<&Model>,
+    cache: Option<&mut RuntimeCache>,
 ) -> Result<f64> {
     let (components, model, cache) = match (components, model, cache) {
         (None, _, _) => return Ok(0.0),
@@ -1117,7 +1117,7 @@ pub(crate) fn compute_gxtb_repulsion_energy(
             )
         })?;
     model.repulsion_energy(
-        GxtbRepulsionInput {
+        RepulsionInput {
             positions: components.state.positions(),
             translations: components.state.translations(),
             coordination_numbers: components.state.coordination_numbers().internal(),
@@ -1182,7 +1182,7 @@ pub(crate) fn compute_gfn2_multipole_energies(
 pub(crate) fn compute_gxtb_aes_energy(
     wfn: &Wavefunction,
     structure: &Structure,
-    model: Option<&GxtbAnisotropicElectrostatics>,
+    model: Option<&Electrostatics>,
     multipole_input: &mut MultipoleInputScratch,
 ) -> Result<f64> {
     let model =

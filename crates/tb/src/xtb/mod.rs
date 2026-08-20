@@ -18,12 +18,21 @@ pub mod gfn2_basis_data;
 pub mod gfn2_coulomb_data;
 pub mod gfn2_h0_data;
 pub mod gxtb;
-pub mod gxtb_aes;
-pub mod gxtb_exchange;
+
+// Compatibility module paths for existing downstream callers. New production
+// code should use the physics-oriented `xtb::gxtb::*` tree.
+#[doc(hidden)]
+pub use gxtb::charge as gxtb_shell_tb;
+#[doc(hidden)]
+pub use gxtb::exchange as gxtb_exchange;
+pub(crate) use gxtb::model as gxtb_impl;
+#[doc(hidden)]
+pub use gxtb::multipole::electrostatics as gxtb_aes;
+#[doc(hidden)]
+pub use gxtb::spin as gxtb_spin;
+
 pub(crate) mod gxtb_onecxints_data;
 pub mod gxtb_param_data;
-pub mod gxtb_shell_tb;
-pub mod gxtb_spin;
 pub(crate) mod gxtb_spin_data;
 pub mod gxtb_xtb_param_data;
 // This module is concurrently maintained as a source-parity translation; keep
@@ -52,16 +61,30 @@ pub use fixture::{
 pub use fixture::{read_singlepoint_fixture_json, write_singlepoint_fixture_json};
 pub use gfn1::Gfn1Parameters;
 pub use gfn2::Gfn2Parameters;
-pub use gxtb::{
+
+// Compatibility type names at the broader xTB namespace. The canonical names
+// live under `xtb::gxtb` and its physical submodules.
+#[cfg(feature = "gxtb-audit")]
+pub use gxtb::audit::{GxtbOneElectronResponseReplay, GxtbOneElectronResponseReplaySource};
+pub use gxtb::Model as GxtbModel;
+#[doc(hidden)]
+pub use gxtb_aes::GxtbAnisotropicElectrostatics;
+#[doc(hidden)]
+pub use gxtb_exchange::{
+    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
+};
+pub use gxtb_impl::{
     GxtbAtomMap, GxtbDerivativeCapability, GxtbElementRepulsionParameters,
-    GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet, GxtbModel, GxtbModelCache,
-    GxtbOneElectronHamiltonian, GxtbOneElectronResponseReplay, GxtbOneElectronResponseReplaySource,
-    GxtbPreparedPreScfComponents, GxtbRepulsionInput, GxtbRepulsionModel,
+    GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet, GxtbModelCache,
+    GxtbOneElectronHamiltonian, GxtbPreparedPreScfComponents, GxtbRepulsionInput,
+    GxtbRepulsionModel,
 };
 pub use gxtb_shell_tb::{
     GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbShellTbEnergy,
     GxtbShellTbRuntime, GxtbThirdOrderGatingMode, GxtbThirdOrderShellTb,
 };
+#[doc(hidden)]
+pub use gxtb_spin::GxtbSpinPolarization;
 pub use h0::CoreHamiltonian;
 pub use ipea1::Ipea1Parameters;
 pub use optimization::{

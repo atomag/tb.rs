@@ -65,10 +65,11 @@ use crate::wavefunction::fermi::{
     fermi_occupation_at_slice, fermi_tail_selected_count, get_fermi_occupation_at,
 };
 use crate::wavefunction::{apply_fermi_occupation, Wavefunction, OCC_TAIL_CUTOFF};
-use crate::xtb::gxtb::{GxtbModel, GxtbModelCache, GxtbPreparedPreScfComponents};
-use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
-use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
-use crate::xtb::gxtb_spin::GxtbSpinPolarization;
+use crate::xtb::gxtb::charge::Expansion;
+use crate::xtb::gxtb::multipole::Electrostatics;
+use crate::xtb::gxtb::scf::RuntimeCache;
+use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+use crate::xtb::gxtb::{Model, PreparedSystem};
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, ArrayView1};
@@ -576,12 +577,12 @@ fn build_raw_focks_for_wavefunction(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
-    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
-    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
-    gxtb_model: Option<&GxtbModel>,
-    gxtb_model_cache: Option<&mut GxtbModelCache>,
-    shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    gxtb_aes: Option<&Electrostatics>,
+    gxtb_pre_scf_components: Option<&PreparedSystem>,
+    gxtb_model: Option<&Model>,
+    gxtb_model_cache: Option<&mut RuntimeCache>,
+    shell_tb_runtime: Option<&mut Expansion>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
@@ -689,10 +690,10 @@ struct ScfAoSigmaResponse<'a> {
     coulomb: Option<&'a EffectiveCoulomb>,
     local_shell_coulomb_cache: Option<ShellCoulombCache>,
     spin_polarization: Option<&'a SpinPolarization>,
-    gxtb_spin_polarization: Option<&'a GxtbSpinPolarization>,
-    gxtb_aes: Option<&'a GxtbAnisotropicElectrostatics>,
-    gxtb_pre_scf_components: Option<&'a GxtbPreparedPreScfComponents>,
-    gxtb_model: Option<&'a GxtbModel>,
+    gxtb_spin_polarization: Option<&'a GxtbPolarization>,
+    gxtb_aes: Option<&'a Electrostatics>,
+    gxtb_pre_scf_components: Option<&'a PreparedSystem>,
+    gxtb_model: Option<&'a Model>,
     cn: Option<&'a [f64]>,
     third_order: Option<&'a ThirdOrderInteraction>,
     multipole: Option<&'a Multipole>,
@@ -705,8 +706,8 @@ struct ScfAoSigmaResponse<'a> {
     dense_fock: Option<&'a mut dyn DenseFockContribution>,
     scratch: ScfScratch,
     zero_h0: Array2<f64>,
-    local_shell_tb_runtime: Option<GxtbShellTbRuntime>,
-    local_gxtb_model_cache: Option<GxtbModelCache>,
+    local_shell_tb_runtime: Option<Expansion>,
+    local_gxtb_model_cache: Option<RuntimeCache>,
     temperature: f64,
     timing: Option<&'a mut ScfTimingSummary>,
 }
@@ -724,10 +725,10 @@ impl<'a> ScfAoSigmaResponse<'a> {
         projection_cache: &'a crate::xtb::h0::MullikenProjectionCache,
         coulomb: Option<&'a EffectiveCoulomb>,
         spin_polarization: Option<&'a SpinPolarization>,
-        gxtb_spin_polarization: Option<&'a GxtbSpinPolarization>,
-        gxtb_aes: Option<&'a GxtbAnisotropicElectrostatics>,
-        gxtb_pre_scf_components: Option<&'a GxtbPreparedPreScfComponents>,
-        gxtb_model: Option<&'a GxtbModel>,
+        gxtb_spin_polarization: Option<&'a GxtbPolarization>,
+        gxtb_aes: Option<&'a Electrostatics>,
+        gxtb_pre_scf_components: Option<&'a PreparedSystem>,
+        gxtb_model: Option<&'a Model>,
         cn: Option<&'a [f64]>,
         third_order: Option<&'a ThirdOrderInteraction>,
         multipole: Option<&'a Multipole>,
@@ -746,14 +747,14 @@ impl<'a> ScfAoSigmaResponse<'a> {
                 Error::InvalidInput("g-xTB TRAH AO sigma response requires CN state".to_string())
             })?;
             Some(match gxtb_pre_scf_components {
-                Some(components) => GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+                Some(components) => Expansion::from_gxtb_tables_with_translations(
                     structure,
                     basis,
                     cn,
                     components.state.translations(),
                 )?,
                 None if structure.periodic == mctc::io::PeriodicBoundary::None => {
-                    GxtbShellTbRuntime::from_gxtb_tables(structure, basis, cn)?
+                    Expansion::from_gxtb_tables(structure, basis, cn)?
                 }
                 None => {
                     return Err(Error::InvalidInput(
@@ -1643,13 +1644,13 @@ fn evaluate_wavefunction_scf_energy(
     hamiltonian: &CoreHamiltonian,
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
-    shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    shell_tb_runtime: Option<&mut Expansion>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
-    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
-    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
-    gxtb_model: Option<&GxtbModel>,
-    gxtb_model_cache: Option<&mut GxtbModelCache>,
+    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    gxtb_aes: Option<&Electrostatics>,
+    gxtb_pre_scf_components: Option<&PreparedSystem>,
+    gxtb_model: Option<&Model>,
+    gxtb_model_cache: Option<&mut RuntimeCache>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     interactions: Option<&InteractionList>,
@@ -1730,12 +1731,12 @@ fn evaluate_orbital_trial_post_step(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
-    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
-    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
-    gxtb_model: Option<&GxtbModel>,
-    gxtb_model_cache: Option<&mut GxtbModelCache>,
-    shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    gxtb_aes: Option<&Electrostatics>,
+    gxtb_pre_scf_components: Option<&PreparedSystem>,
+    gxtb_model: Option<&Model>,
+    gxtb_model_cache: Option<&mut RuntimeCache>,
+    shell_tb_runtime: Option<&mut Expansion>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
@@ -1815,13 +1816,13 @@ fn timed_evaluate_wavefunction_scf_energy(
     hamiltonian: &CoreHamiltonian,
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
-    shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    shell_tb_runtime: Option<&mut Expansion>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
-    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
-    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
-    gxtb_model: Option<&GxtbModel>,
-    gxtb_model_cache: Option<&mut GxtbModelCache>,
+    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    gxtb_aes: Option<&Electrostatics>,
+    gxtb_pre_scf_components: Option<&PreparedSystem>,
+    gxtb_model: Option<&Model>,
+    gxtb_model_cache: Option<&mut RuntimeCache>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     interactions: Option<&InteractionList>,
@@ -1898,12 +1899,12 @@ fn evaluate_trah_trial_state(
     coulomb: Option<&EffectiveCoulomb>,
     mut shell_cache: Option<&mut ShellCoulombCache>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
-    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
-    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
-    gxtb_model: Option<&GxtbModel>,
-    mut gxtb_model_cache: Option<&mut GxtbModelCache>,
-    mut shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    gxtb_aes: Option<&Electrostatics>,
+    gxtb_pre_scf_components: Option<&PreparedSystem>,
+    gxtb_model: Option<&Model>,
+    mut gxtb_model_cache: Option<&mut RuntimeCache>,
+    mut shell_tb_runtime: Option<&mut Expansion>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     energy_multipole: Option<&Multipole>,
@@ -2473,12 +2474,12 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     multipole: Option<&Multipole>,
     third_order: Option<&ThirdOrderInteraction>,
     geometry_cache: Option<&ScfGeometryCache>,
-    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
-    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
-    gxtb_model: Option<&GxtbModel>,
-    mut gxtb_model_cache: Option<&mut GxtbModelCache>,
-    mut shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
-    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
+    gxtb_aes: Option<&Electrostatics>,
+    gxtb_pre_scf_components: Option<&PreparedSystem>,
+    gxtb_model: Option<&Model>,
+    mut gxtb_model_cache: Option<&mut RuntimeCache>,
+    mut shell_tb_runtime: Option<&mut Expansion>,
+    gxtb_spin_polarization: Option<&GxtbPolarization>,
     mut dense_fock: Option<&mut dyn DenseFockContribution>,
     interactions: Option<&InteractionList>,
     dispersion: Option<&dyn DispersionType>,
@@ -4641,9 +4642,10 @@ mod tests {
     use crate::scf::geometry::{build_scf_geometry_cache, prepare_gfn2_scf_runtime};
     use crate::scf::runtime::PreparedSinglepointScfState;
     use crate::scf::scc_potential::build_scc_potential_with_coulomb;
-    use crate::xtb::gxtb::{GxtbModel, GxtbRepulsionInput};
-    use crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock;
-    use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
+    use crate::xtb::gxtb::charge::Expansion;
+    use crate::xtb::gxtb::exchange::Fock as ExchangeFock;
+    use crate::xtb::gxtb::repulsion::Input as RepulsionInput;
+    use crate::xtb::gxtb::Model;
     use mctc::io::{read_structure, CoordinateUnit, Element, Lattice, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3};
     use ndarray::{array, Array1, Array2};
@@ -5214,7 +5216,7 @@ mod tests {
         EffectiveCoulomb,
         PreparedSinglepointScfState,
     ) {
-        let model = GxtbModel::from_gxtb_tables(structure).expect("build g-xTB model");
+        let model = Model::from_gxtb_tables(structure).expect("build g-xTB model");
         let components = model
             .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)
             .expect("prepare g-xTB pre-SCF components");
@@ -5760,7 +5762,7 @@ mod tests {
         let _env_lock = crate::scf::test_env::gxtb_env_guard();
 
         let structure = water_structure_for_gfn2_trace();
-        let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+        let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .expect("prepare finite g-xTB components");
@@ -5856,9 +5858,8 @@ mod tests {
         .expect("run one g-xTB shell-TB SCF iteration");
 
         let mut expected_runtime =
-            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-                .unwrap();
-        let gxtb_aes = GxtbAnisotropicElectrostatics::from_gxtb_tables_with_coordination_numbers(
+            Expansion::from_gxtb_tables(&structure, &basis, &coordination_numbers).unwrap();
+        let gxtb_aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(
             &structure,
             &coordination_numbers,
         )
@@ -5955,11 +5956,10 @@ mod tests {
         )
         .unwrap();
         let mut energy_runtime =
-            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-                .unwrap();
+            Expansion::from_gxtb_tables(&structure, &basis, &coordination_numbers).unwrap();
         let shell_tb_energy = energy_runtime.energy(&basis, &result.wavefunction).unwrap();
         let mut dense_exchange =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+            ExchangeFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
         let dense_exchange_energy = dense_exchange
             .energy(DenseFockInput {
                 structure: &structure,
@@ -5977,7 +5977,7 @@ mod tests {
         let mut repulsion_energy_cache = model.new_cache();
         let repulsion_energy = model
             .repulsion_energy(
-                GxtbRepulsionInput {
+                RepulsionInput {
                     positions: components.state.positions(),
                     translations: components.state.translations(),
                     coordination_numbers: components.state.coordination_numbers().internal(),
@@ -6005,7 +6005,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+        let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .expect("prepare finite g-xTB components");
@@ -6056,8 +6056,7 @@ mod tests {
         .expect("run one g-xTB repulsion SCF iteration");
 
         let mut expected_runtime =
-            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-                .unwrap();
+            Expansion::from_gxtb_tables(&structure, &basis, &coordination_numbers).unwrap();
         let mut expected_scratch = ScfScratch::new(&structure, &basis, basis.nao(), 1);
         let mut expected_multipole_input = MultipoleInputScratch::default();
         build_scc_potential_with_coulomb(
@@ -6120,7 +6119,7 @@ mod tests {
         let mut energy_cache = model.new_cache();
         let repulsion_energy = model
             .repulsion_energy(
-                GxtbRepulsionInput {
+                RepulsionInput {
                     positions: components.state.positions(),
                     translations: components.state.translations(),
                     coordination_numbers: components.state.coordination_numbers().internal(),
@@ -6205,11 +6204,10 @@ mod tests {
         .expect("run one spin-polarized g-xTB SCF iteration");
 
         let gxtb_spin =
-            GxtbSpinPolarization::from_gxtb_tables(&structure, &basis).expect("build g-xTB spin");
+            GxtbPolarization::from_gxtb_tables(&structure, &basis).expect("build g-xTB spin");
         let mut expected_runtime =
-            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-                .unwrap();
-        let gxtb_aes = GxtbAnisotropicElectrostatics::from_gxtb_tables_with_coordination_numbers(
+            Expansion::from_gxtb_tables(&structure, &basis, &coordination_numbers).unwrap();
+        let gxtb_aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(
             &structure,
             &coordination_numbers,
         )
@@ -6325,13 +6323,12 @@ mod tests {
         )
         .unwrap();
         let mut shell_tb_runtime =
-            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-                .unwrap();
+            Expansion::from_gxtb_tables(&structure, &basis, &coordination_numbers).unwrap();
         let shell_tb_energy = shell_tb_runtime
             .energy(&basis, &result.wavefunction)
             .unwrap();
         let mut dense_exchange =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+            ExchangeFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
         let dense_exchange_energy = dense_exchange
             .energy(DenseFockInput {
                 structure: &structure,
@@ -6430,7 +6427,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let gxtb_aes = GxtbAnisotropicElectrostatics::from_gxtb_tables_with_coordination_numbers(
+        let gxtb_aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(
             &structure,
             &coordination_numbers,
         )
@@ -6467,13 +6464,12 @@ mod tests {
         )
         .unwrap();
         let mut shell_tb_runtime =
-            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-                .unwrap();
+            Expansion::from_gxtb_tables(&structure, &basis, &coordination_numbers).unwrap();
         let shell_tb_energy = shell_tb_runtime
             .energy(&basis, &result.wavefunction)
             .unwrap();
         let mut dense_exchange =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+            ExchangeFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
         let dense_exchange_energy = dense_exchange
             .energy(DenseFockInput {
                 structure: &structure,
@@ -6698,7 +6694,7 @@ mod tests {
         )
         .unwrap();
         let mut base_multipole_input = MultipoleInputScratch::default();
-        let gxtb_aes = GxtbAnisotropicElectrostatics::from_gxtb_tables_with_coordination_numbers(
+        let gxtb_aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(
             &structure,
             &coordination_numbers,
         )
@@ -6734,8 +6730,7 @@ mod tests {
         )
         .unwrap();
         let mut shell_tb_runtime =
-            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-                .unwrap();
+            Expansion::from_gxtb_tables(&structure, &basis, &coordination_numbers).unwrap();
         let shell_tb_energy = shell_tb_runtime
             .energy(&basis, &result.wavefunction)
             .unwrap();
@@ -7961,6 +7956,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "gxtb-audit")]
     #[test]
     fn gxtb_later_cycle_source_handoff_replays_mixed_source_state_and_exposes_fock_residual() {
         let structure = water_structure_for_gxtb_trace();

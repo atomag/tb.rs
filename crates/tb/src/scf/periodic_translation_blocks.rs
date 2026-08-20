@@ -7,7 +7,9 @@
 //! the geometry admits a finite pure-translation group `G`, its AO action is a
 //! permutation representation.  The Reynolds projection
 //!
-//!     R_G(A) = |G|^{-1} sum_g P_g^T A P_g
+//! ```text
+//! R_G(A) = |G|^{-1} sum_g P_g^T A P_g
+//! ```
 //!
 //! commutes exactly with every translation.  For elementary two-groups
 //! `G ~= (Z_2)^d`, all characters are real (`+1` or `-1`), so a Walsh-Hadamard
@@ -544,12 +546,16 @@ impl ElementaryTwoGroup {
     ///
     /// For orbit representatives `a,b`, first form the group correlation
     ///
-    ///     c_t = |G|^{-1} sum_g A[g a, (g xor t) b].
+    /// ```text
+    /// c_t = |G|^{-1} sum_g A[g a, (g xor t) b].
+    /// ```
     ///
     /// A Walsh-Hadamard transform then gives
     ///
-    ///     A_q = sum_t (-1)^{popcount(q & t)} c_t
-    ///         = V_q^T R_G(A) V_q.
+    /// ```text
+    /// A_q = sum_t (-1)^{popcount(q & t)} c_t
+    ///     = V_q^T R_G(A) V_q.
+    /// ```
     ///
     /// The complete transform is O(n^2), independent of the number of
     /// sectors in the leading order.
@@ -604,10 +610,12 @@ impl ElementaryTwoGroup {
     /// pair of AO orbits, the `|G| x |G|` tile already contains every entry
     /// needed by both operations:
     ///
-    ///     eta_p^2 ||A||_F^2
-    ///       = sum_{g,h} |A_{p g,p h} - A_{g,h}|^2,
+    /// ```text
+    /// eta_p^2 ||A||_F^2
+    ///   = sum_{g,h} |A_{p g,p h} - A_{g,h}|^2,
     ///
-    ///     c_t = |G|^{-1} sum_g A_{g,g xor t}.
+    /// c_t = |G|^{-1} sum_g A_{g,g xor t}.
+    /// ```
     ///
     /// Holding that small tile in scratch therefore preserves the exact
     /// commutator and Reynolds-sector algebra while reducing global matrix
@@ -917,12 +925,16 @@ impl ElementaryTwoGroup {
     /// If `C_q` is the generalized-eigenvector matrix in character sector
     /// `q`, define the occupied sector projector
     ///
-    ///     D_q = C_q diag(f_q) C_q^T.
+    /// ```text
+    /// D_q = C_q diag(f_q) C_q^T.
+    /// ```
     ///
     /// The inverse real character transform gives the AO density without a
     /// global `n x n_occ` matrix product,
     ///
-    ///     P[(a,g),(b,h)] = |G|^-1 sum_q chi_q(g xor h) D_q[a,b].
+    /// ```text
+    /// P[(a,g),(b,h)] = |G|^-1 sum_q chi_q(g xor h) D_q[a,b].
+    /// ```
     ///
     /// `coefficient_blocks` are no longer needed after the complete global
     /// coefficient matrix has been reconstructed, so this routine scales them

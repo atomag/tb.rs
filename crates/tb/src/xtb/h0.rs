@@ -12473,7 +12473,7 @@ mod tests {
         h0: &CoreHamiltonian,
         basis: &BasisSet,
         structure: &Structure,
-        state: &crate::xtb::gxtb::GxtbPreScfState,
+        state: &crate::xtb::gxtb::environment::AtomicEnvironment,
     ) -> Vec<Real> {
         let cn = state.coordination_numbers().internal();
         let mut shell_selfenergy = vec![0.0; basis.nsh];

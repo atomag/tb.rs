@@ -20,10 +20,11 @@ use crate::scf::runtime::{prepare_disp_vat_buffer, ScfScratch};
 use crate::scf::shell_coulomb::shell_coulomb_potential as legacy_shell_coulomb_potential;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::gxtb::{GxtbModel, GxtbModelCache, GxtbPreparedPreScfComponents};
-use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
-use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
-use crate::xtb::gxtb_spin::GxtbSpinPolarization;
+use crate::xtb::gxtb::charge::Expansion;
+use crate::xtb::gxtb::multipole::Electrostatics;
+use crate::xtb::gxtb::scf::RuntimeCache;
+use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+use crate::xtb::gxtb::{Model, PreparedSystem};
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 
@@ -61,7 +62,7 @@ pub fn build_scc_potential_with_scratch(
     };
     let gxtb_spin_polarization = if hamiltonian.is_gxtb() && wfn.nspin >= 2 {
         Some(
-            GxtbSpinPolarization::from_gxtb_tables(structure, basis)
+            GxtbPolarization::from_gxtb_tables(structure, basis)
                 .expect("g-xTB spin-polarization preparation should not fail"),
         )
     } else {
@@ -69,7 +70,7 @@ pub fn build_scc_potential_with_scratch(
     };
     let gxtb_aes = if hamiltonian.is_gxtb() {
         Some(
-            GxtbAnisotropicElectrostatics::from_gxtb_tables_with_coordination_numbers(
+            Electrostatics::from_gxtb_tables_with_coordination_numbers(
                 structure,
                 cn.expect("g-xTB SCC potential requires internal coordination numbers"),
             )
@@ -97,7 +98,7 @@ pub fn build_scc_potential_with_scratch(
     .expect("legacy shell Coulomb path should not fail");
     if hamiltonian.is_gxtb() {
         let cn = cn.expect("g-xTB SCC potential needs internal coordination numbers");
-        let mut runtime = GxtbShellTbRuntime::from_gxtb_tables(structure, basis, cn)
+        let mut runtime = Expansion::from_gxtb_tables(structure, basis, cn)
             .expect("g-xTB shell-TB runtime preparation should not fail");
         runtime
             .add_potential_into(structure, basis, wfn, &mut potential)
@@ -115,8 +116,8 @@ pub fn build_scc_potential_with_coulomb(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
-    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
+    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    gxtb_aes: Option<&Electrostatics>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
@@ -259,7 +260,7 @@ pub(crate) fn add_gfn2_multipole_potential_terms(
 pub(crate) fn add_gxtb_aes_potential_terms(
     wfn: &Wavefunction,
     structure: &Structure,
-    model: &GxtbAnisotropicElectrostatics,
+    model: &Electrostatics,
     potential: &mut ScfPotentialScratch,
     multipole_input: &mut MultipoleInputScratch,
 ) -> Result<()> {
@@ -293,12 +294,12 @@ pub(crate) fn update_scc_potential_for_fock(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbSpinPolarization>,
-    gxtb_aes: Option<&GxtbAnisotropicElectrostatics>,
-    gxtb_pre_scf_components: Option<&GxtbPreparedPreScfComponents>,
-    gxtb_model: Option<&GxtbModel>,
-    gxtb_model_cache: Option<&mut GxtbModelCache>,
-    shell_tb_runtime: Option<&mut GxtbShellTbRuntime>,
+    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    gxtb_aes: Option<&Electrostatics>,
+    gxtb_pre_scf_components: Option<&PreparedSystem>,
+    gxtb_model: Option<&Model>,
+    gxtb_model_cache: Option<&mut RuntimeCache>,
+    shell_tb_runtime: Option<&mut Expansion>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
@@ -443,9 +444,9 @@ pub(crate) fn add_gxtb_repulsion_potential_terms(
     hamiltonian: &CoreHamiltonian,
     wfn: &Wavefunction,
     structure: &Structure,
-    components: Option<&GxtbPreparedPreScfComponents>,
-    model: Option<&GxtbModel>,
-    cache: Option<&mut GxtbModelCache>,
+    components: Option<&PreparedSystem>,
+    model: Option<&Model>,
+    cache: Option<&mut RuntimeCache>,
     potential: &mut ScfPotentialScratch,
     atom_buffer: &mut ndarray::Array1<f64>,
 ) -> Result<()> {
@@ -495,8 +496,9 @@ mod tests {
     use crate::scf::info::PotentialInfo;
     use crate::scf::runtime::ScfScratch;
     use crate::wavefunction::Wavefunction;
-    use crate::xtb::gxtb::{GxtbModel, GxtbPrescfInput};
-    use crate::xtb::gxtb_spin::GxtbSpinPolarization;
+    use crate::xtb::gxtb::environment::ChargeEquilibrationInput;
+    use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+    use crate::xtb::gxtb::Model;
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::env::Real;
     use mctc::io::Element;
@@ -602,8 +604,8 @@ mod tests {
 
     fn gxtb_water_prescf_h0_basis() -> (
         Structure,
-        GxtbModel,
-        crate::xtb::gxtb::GxtbPreScfState,
+        Model,
+        crate::xtb::gxtb::environment::AtomicEnvironment,
         BasisSet,
     ) {
         gxtb_water_prescf_h0_basis_with_charge(0.0)
@@ -613,8 +615,8 @@ mod tests {
         total_charge: Real,
     ) -> (
         Structure,
-        GxtbModel,
-        crate::xtb::gxtb::GxtbPreScfState,
+        Model,
+        crate::xtb::gxtb::environment::AtomicEnvironment,
         BasisSet,
     ) {
         let structure = Structure::new(
@@ -626,7 +628,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+        let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
         let positions = model
             .positions_from_structure(&structure)
             .expect("lower g-xTB positions");
@@ -634,7 +636,7 @@ mod tests {
         let mut cache = model.new_cache();
         model
             .solve_eeqbc2025(
-                GxtbPrescfInput {
+                ChargeEquilibrationInput {
                     positions: positions.view(),
                     translations: translations.view(),
                     external_potential: None,
@@ -711,8 +713,7 @@ mod tests {
 
         let mut expected_scratch = ScfPotentialScratch::new(&structure, &basis, 1);
         let mut multipole_input = MultipoleInputScratch::default();
-        let gxtb_aes =
-            GxtbAnisotropicElectrostatics::from_gxtb_tables(&structure).expect("build g-xTB AES");
+        let gxtb_aes = Electrostatics::from_gxtb_tables(&structure).expect("build g-xTB AES");
         build_scc_potential_with_coulomb(
             &h0,
             &wfn,
@@ -775,7 +776,7 @@ mod tests {
             Some(state.coordination_numbers().internal()),
         );
         let expected_spin =
-            GxtbSpinPolarization::from_gxtb_tables(&structure, &basis).expect("build g-xTB spin");
+            GxtbPolarization::from_gxtb_tables(&structure, &basis).expect("build g-xTB spin");
         let expected_vsh = expected_spin
             .potential_from_shell_magnetizations(wfn.qsh[1].as_slice().unwrap())
             .expect("evaluate g-xTB spin potential");
