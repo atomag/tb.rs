@@ -1,3 +1,5 @@
+#![cfg(feature = "gxtb-audit")]
+
 //! Default g-xTB exchange contracts.
 //!
 //! These tests pin the paper equations and a compact set of released-table and
@@ -11,12 +13,14 @@ use nalgebra::Point3;
 use ndarray::{array, Array2};
 use tb::basis::r#type::Cgto;
 use tb::basis::BasisSet;
-use tb::xtb::gxtb_exchange::{
+use tb::xtb::gxtb::exchange::mulliken::{
     gxtb_bocorr_damping_matrix, gxtb_bocorr_damping_matrix_periodic_images,
-    gxtb_mfx_average_exponent, gxtb_mfx_shell_hardness, gxtb_ofx_lambda_from_onecenter_table,
-    gxtb_onecenter_exchange_integral, mfx_average, mfx_fock_matrix_compact, mfx_screened_gamma,
-    mfx_screened_gamma_radial_derivative, ofx_dual_density, ofx_energy_from_dual_density,
-    ofx_fock_from_dual_density, GxtbMfxKernelParameters,
+    gxtb_mfx_average_exponent, gxtb_mfx_shell_hardness, mfx_average, mfx_fock_matrix_compact,
+    mfx_screened_gamma, mfx_screened_gamma_radial_derivative, GxtbMfxKernelParameters,
+};
+use tb::xtb::gxtb::exchange::onsite::{
+    gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral, ofx_dual_density,
+    ofx_energy_from_dual_density, ofx_fock_from_dual_density,
 };
 
 fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {

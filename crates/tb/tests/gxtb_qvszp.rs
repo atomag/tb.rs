@@ -1,3 +1,5 @@
+#![cfg(feature = "gxtb-audit")]
+
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
@@ -10,10 +12,11 @@ use tb::ceh::diat_trafo::diat_trafo_grad;
 use tb::integral::multipole_grad::{multipole_grad_cgto, multipole_grad_cgto_released_gxtb};
 use tb::integral::overlap::overlap_grad_cgto_released_gxtb;
 use tb::multicharge::eeqbc2025::{Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2025SolveInput};
-use tb::xtb::gxtb::{
-    gxtb_internal_coordination_numbers_with_derivatives, GxtbModel, GxtbPrescfInput,
-    GxtbRepulsionInput,
+use tb::xtb::gxtb::environment::{
+    gxtb_internal_coordination_numbers_with_derivatives, ChargeEquilibrationInput,
 };
+use tb::xtb::gxtb::repulsion::Input as RepulsionInput;
+use tb::xtb::gxtb::Model;
 use tb::xtb::gxtb_xtb_param_data;
 use tb::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_basis_table,
@@ -1668,7 +1671,7 @@ fn gxtb_repulsion_eeqbc_gradient_and_sigma_match_central_difference_water() {
         ],
     )
     .unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let components = model
         .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -1721,11 +1724,11 @@ fn gxtb_repulsion_eeqbc_gradient_and_sigma_match_central_difference_water() {
             plus.positions[atom][cart] += step;
             minus.positions[atom][cart] -= step;
 
-            let plus_model = GxtbModel::from_gxtb_tables(&plus).unwrap();
+            let plus_model = Model::from_gxtb_tables(&plus).unwrap();
             let plus_components = plus_model
                 .prepare_finite_pre_scf_components_with_gxtb_defaults(&plus, 0.0)
                 .unwrap();
-            let minus_model = GxtbModel::from_gxtb_tables(&minus).unwrap();
+            let minus_model = Model::from_gxtb_tables(&minus).unwrap();
             let minus_components = minus_model
                 .prepare_finite_pre_scf_components_with_gxtb_defaults(&minus, 0.0)
                 .unwrap();
@@ -1750,11 +1753,11 @@ fn gxtb_repulsion_eeqbc_gradient_and_sigma_match_central_difference_water() {
                 plus.positions[atom][row] += strain_step * value;
                 minus.positions[atom][row] -= strain_step * value;
             }
-            let plus_model = GxtbModel::from_gxtb_tables(&plus).unwrap();
+            let plus_model = Model::from_gxtb_tables(&plus).unwrap();
             let plus_components = plus_model
                 .prepare_finite_pre_scf_components_with_gxtb_defaults(&plus, 0.0)
                 .unwrap();
-            let minus_model = GxtbModel::from_gxtb_tables(&minus).unwrap();
+            let minus_model = Model::from_gxtb_tables(&minus).unwrap();
             let minus_components = minus_model
                 .prepare_finite_pre_scf_components_with_gxtb_defaults(&minus, 0.0)
                 .unwrap();
@@ -1784,7 +1787,7 @@ fn gxtb_repulsion_fixed_current_charge_gradient_matches_central_difference_water
     .unwrap();
     let charges = vec![-0.37, 0.18, 0.19];
 
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let components = model
         .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -1832,7 +1835,7 @@ fn gxtb_repulsion_fixed_current_charge_gradient_matches_central_difference_water
             plus.positions[atom][cart] += step;
             minus.positions[atom][cart] -= step;
 
-            let plus_model = GxtbModel::from_gxtb_tables(&plus).unwrap();
+            let plus_model = Model::from_gxtb_tables(&plus).unwrap();
             let plus_components = plus_model
                 .prepare_finite_pre_scf_components_with_gxtb_defaults(&plus, 0.0)
                 .unwrap();
@@ -1845,7 +1848,7 @@ fn gxtb_repulsion_fixed_current_charge_gradient_matches_central_difference_water
                 )
                 .unwrap();
 
-            let minus_model = GxtbModel::from_gxtb_tables(&minus).unwrap();
+            let minus_model = Model::from_gxtb_tables(&minus).unwrap();
             let minus_components = minus_model
                 .prepare_finite_pre_scf_components_with_gxtb_defaults(&minus, 0.0)
                 .unwrap();
@@ -1881,7 +1884,7 @@ fn gxtb_periodic_repulsion_source_half_weight_stress_matches_central_difference(
     structure.lattice = Some(lattice);
     structure.periodic = mctc::io::PeriodicBoundary::Bulk;
 
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let components = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -1947,14 +1950,14 @@ fn gxtb_periodic_repulsion_source_half_weight_stress_matches_central_difference(
     plus.lattice = Some(plus_lattice);
     minus.lattice = Some(minus_lattice);
 
-    let plus_model = GxtbModel::from_gxtb_tables(&plus).unwrap();
+    let plus_model = Model::from_gxtb_tables(&plus).unwrap();
     let plus_components = plus_model
         .prepare_pre_scf_components_with_gxtb_defaults(&plus, 0.0)
         .unwrap();
     let mut plus_cache = plus_model.new_cache();
     let plus_energy = plus_model
         .repulsion_energy(
-            GxtbRepulsionInput {
+            RepulsionInput {
                 positions: plus_components.state.positions(),
                 translations: plus_components.state.translations(),
                 coordination_numbers: plus_components.state.coordination_numbers().internal(),
@@ -1963,14 +1966,14 @@ fn gxtb_periodic_repulsion_source_half_weight_stress_matches_central_difference(
             &mut plus_cache,
         )
         .unwrap();
-    let minus_model = GxtbModel::from_gxtb_tables(&minus).unwrap();
+    let minus_model = Model::from_gxtb_tables(&minus).unwrap();
     let minus_components = minus_model
         .prepare_pre_scf_components_with_gxtb_defaults(&minus, 0.0)
         .unwrap();
     let mut minus_cache = minus_model.new_cache();
     let minus_energy = minus_model
         .repulsion_energy(
-            GxtbRepulsionInput {
+            RepulsionInput {
                 positions: minus_components.state.positions(),
                 translations: minus_components.state.translations(),
                 coordination_numbers: minus_components.state.coordination_numbers().internal(),
@@ -2683,13 +2686,13 @@ fn source_qvszp_prescf_handoff_matches_binary_water_fixture() {
         ],
     )
     .unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let positions = model.positions_from_structure(&structure).unwrap();
     let translations = array![[0.0, 0.0, 0.0]];
     let mut cache = model.new_cache();
     model
         .solve_eeqbc2025(
-            GxtbPrescfInput {
+            ChargeEquilibrationInput {
                 positions: positions.view(),
                 translations: translations.view(),
                 external_potential: None,

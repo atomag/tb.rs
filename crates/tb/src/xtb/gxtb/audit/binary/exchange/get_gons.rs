@@ -1,0 +1,904 @@
+use super::*;
+
+/// Spin-resolved SI Eq.155/159 one-center tensors for unrestricted α/β densities.
+///
+/// Pure Fock exchange is same-spin, so the recovered onsite correction keeps the
+/// α and β descriptors separate.  The `charge` and `magnetization` fields expose
+/// the paper's charge/magnetization representation from SI Eq.119 without
+/// collapsing the channel-specific `get_kfock` consumers.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg(feature = "gxtb-audit")]
+pub struct GxtbOfxEq155SpinResolvedGetGonsOnecenterTensors {
+    pub alpha: GxtbOfxEq155GetGonsOnecenterTensors,
+    pub beta: GxtbOfxEq155GetGonsOnecenterTensors,
+    pub charge_eq155_lambda: Array3<Real>,
+    pub magnetization_eq155_lambda: Array3<Real>,
+}
+
+/// Explicit output views for the recovered finite `get_gons` store block.
+///
+/// These are intentionally named after the reviewed source-field stores, not
+/// final BO/onsite-RI descriptors. The final descriptor aliases are still
+/// resolved by the surrounding `get_kfock` wiring.
+#[cfg(feature = "gxtb-audit")]
+pub struct GxtbGetGonsOutputViewsMut<'a> {
+    pub scaled_auxiliary_complement: ArrayViewMut2<'a, Real>,
+    pub negative_scaled_lhs_auxiliary: ArrayViewMut2<'a, Real>,
+    pub normalized_scaled_auxiliary_complement: Option<ArrayViewMut2<'a, Real>>,
+    pub normalized_negative_scaled_lhs_auxiliary: Option<ArrayViewMut2<'a, Real>>,
+}
+
+/// Rust-like semantic operation emitted by the x64 `get_gons` slicer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "gxtb-audit")]
+pub struct GxtbGetGonsSemanticOperation {
+    pub name: &'static str,
+    pub rust_expression: &'static str,
+    pub evidence_lines: &'static [usize],
+}
+
+/// Descriptor pointer binding recovered from the x64 `get_gons` worker call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "gxtb-audit")]
+pub struct GxtbGetGonsWorkerPointerBinding {
+    pub descriptor: &'static str,
+    pub local: &'static str,
+    pub pointer_type: &'static str,
+}
+
+/// Scalar literal recovered from the x64 `get_gons` worker body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg(feature = "gxtb-audit")]
+pub struct GxtbGetGonsScalarConstant {
+    pub hex: &'static str,
+    pub value: Real,
+    pub label: &'static str,
+}
+
+/// Wrapper-level contract for the decompiled finite `get_gons` helper.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg(feature = "gxtb-audit")]
+pub struct GxtbGetGonsWrapperContract {
+    pub worker: &'static str,
+    pub output_descriptors: &'static [&'static str],
+    pub zeroed_descriptors: &'static [&'static str],
+    pub worker_pointer_bindings: &'static [GxtbGetGonsWorkerPointerBinding],
+    pub scalar_constants: &'static [GxtbGetGonsScalarConstant],
+}
+
+/// Register argument passed by x64 `get_onsite_kmatrix_` into `get_gons_`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "gxtb-audit")]
+pub struct GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+    pub get_gons_arg: &'static str,
+    pub x86_64_location: &'static str,
+    pub source_expression: &'static str,
+    pub producer_role: &'static str,
+}
+
+/// Stack argument passed by x64 `get_onsite_kmatrix_` into `get_gons_`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "gxtb-audit")]
+pub struct GxtbGetOnsiteKmatrixGetGonsStackArg {
+    pub get_gons_arg: &'static str,
+    pub stack_offset: &'static str,
+    pub source_expression: &'static str,
+    pub producer_role: &'static str,
+}
+
+/// Rebased runtime descriptor built by x64 `get_onsite_kmatrix_`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "gxtb-audit")]
+pub struct GxtbGetOnsiteKmatrixRuntimeDescriptorContract {
+    pub data_offset: &'static str,
+    pub stride_offset: &'static str,
+    pub lower_bound_offset: &'static str,
+    pub upper_bound_offset: &'static str,
+    pub rebased_pointer_expression: &'static str,
+    pub descriptor_stack_local: &'static str,
+    pub paper_role: &'static str,
+    pub construction: &'static str,
+    pub producer_equations: &'static [&'static str],
+}
+
+/// x64 producer boundary for the live onsite-FX `x6` descriptor.
+///
+/// The reviewed public wrapper does not fill `cache+0x1a0` in `get_kfock`
+/// itself. It constructs the first `get_gons_` output from fixed exchange
+/// object slots and a runtime descriptor built from its third argument, then
+/// `get_kfock` consumes that first output as the onsite-FX `x6` operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "gxtb-audit")]
+pub struct GxtbGetOnsiteKmatrixGetGonsCallContract {
+    pub wrapper_symbol: &'static str,
+    pub wrapper_x64_address: &'static str,
+    pub callee_symbol: &'static str,
+    pub exchange_object_source: &'static str,
+    pub register_args: &'static [GxtbGetOnsiteKmatrixGetGonsRegisterArg],
+    pub stack_args: &'static [GxtbGetOnsiteKmatrixGetGonsStackArg],
+    pub runtime_descriptor: GxtbGetOnsiteKmatrixRuntimeDescriptorContract,
+    pub onsite_fx_x6_output: &'static str,
+    pub fixed_lambda0_slot: &'static str,
+    pub charge_exchange_scale_slot: &'static str,
+    pub paper_shape_constraints: &'static [&'static str],
+}
+
+/// Source memory load recovered from the x64 `get_gons` worker ASM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "gxtb-audit")]
+pub struct GxtbGetGonsSourceLoad {
+    pub name: &'static str,
+    pub value_register: &'static str,
+    pub base_register: &'static str,
+    pub index_register: &'static str,
+    /// Immediate stack/local origin of the source base register before the load.
+    ///
+    /// As with store destinations, this is decompiler evidence for later
+    /// descriptor aliasing, not a final onsite-RI/BO chemistry label.
+    pub base_origin: &'static str,
+    /// Immediate arithmetic origin of the source index register before the load.
+    pub index_origin: &'static str,
+    pub evidence_lines: &'static [usize],
+}
+
+/// Store destination recovered from the x64 `get_gons` worker ASM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "gxtb-audit")]
+pub struct GxtbGetGonsStoreDestination {
+    pub name: &'static str,
+    pub value_register: &'static str,
+    pub base_register: &'static str,
+    pub index_register: &'static str,
+    /// Immediate stack/local origin of the base register before the store.
+    ///
+    /// This is a decompiler audit aid for assigning SI Eq. 154-156 source
+    /// fields to the final onsite-RI/BO descriptors. It deliberately remains a
+    /// register-level origin, not a chemical descriptor label.
+    pub base_origin: &'static str,
+    /// Immediate arithmetic origin of the index register before the store.
+    pub index_origin: &'static str,
+    pub evidence_lines: &'static [usize],
+}
+
+#[cfg(feature = "gxtb-audit")]
+const GXTB_GET_GONS_OUTPUT_DESCRIPTORS: [&str; 4] = ["arg_10h", "arg_18h", "arg_20h", "arg_28h"];
+
+#[cfg(feature = "gxtb-audit")]
+const GXTB_GET_GONS_WORKER_POINTER_BINDINGS: [GxtbGetGonsWorkerPointerBinding; 4] = [
+    GxtbGetGonsWorkerPointerBinding {
+        descriptor: "arg_10h",
+        local: "piVar4",
+        pointer_type: "int32_t **",
+    },
+    GxtbGetGonsWorkerPointerBinding {
+        descriptor: "arg_18h",
+        local: "puVar51",
+        pointer_type: "uint64_t **",
+    },
+    GxtbGetGonsWorkerPointerBinding {
+        descriptor: "arg_20h",
+        local: "piVar11",
+        pointer_type: "int64_t **",
+    },
+    GxtbGetGonsWorkerPointerBinding {
+        descriptor: "arg_28h",
+        local: "piVar52",
+        pointer_type: "int64_t **",
+    },
+];
+
+#[cfg(feature = "gxtb-audit")]
+const GXTB_GET_GONS_SCALAR_CONSTANTS: [GxtbGetGonsScalarConstant; 2] = [
+    GxtbGetGonsScalarConstant {
+        hex: "0x3fe0000000000000",
+        value: 0.5,
+        label: "positive half",
+    },
+    GxtbGetGonsScalarConstant {
+        hex: "0xbfe0000000000000",
+        value: -0.5,
+        label: "negative half",
+    },
+];
+
+#[cfg(feature = "gxtb-audit")]
+const GXTB_GET_GONS_WRAPPER_CONTRACT: GxtbGetGonsWrapperContract = GxtbGetGonsWrapperContract {
+    worker: "fcn.0804d862",
+    output_descriptors: &GXTB_GET_GONS_OUTPUT_DESCRIPTORS,
+    zeroed_descriptors: &GXTB_GET_GONS_OUTPUT_DESCRIPTORS,
+    worker_pointer_bindings: &GXTB_GET_GONS_WORKER_POINTER_BINDINGS,
+    scalar_constants: &GXTB_GET_GONS_SCALAR_CONSTANTS,
+};
+
+#[cfg(feature = "gxtb-audit")]
+const GXTB_GET_ONSITE_KMATRIX_REGISTER_ARGS: [GxtbGetOnsiteKmatrixGetGonsRegisterArg; 6] = [
+    GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+        get_gons_arg: "arg1",
+        x86_64_location: "rdi",
+        source_expression: "get_onsite_kmatrix_ arg2",
+        producer_role: "basis/shell index descriptor",
+    },
+    GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+        get_gons_arg: "arg2",
+        x86_64_location: "rsi",
+        source_expression: "exchange_fock + 0x58",
+        producer_role: "object shell metadata descriptor",
+    },
+    GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+        get_gons_arg: "arg3",
+        x86_64_location: "rdx",
+        source_expression: "exchange_fock + 0xe8",
+        producer_role: "object auxiliary source descriptor",
+    },
+    GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+        get_gons_arg: "arg4",
+        x86_64_location: "rcx",
+        source_expression: "exchange_fock + 0x208",
+        producer_role: "fixed Eq.155 Lambda0 onecenter table",
+    },
+    GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+        get_gons_arg: "arg5",
+        x86_64_location: "r8",
+        source_expression: "exchange_fock + 0x30",
+        producer_role: "MFX/OFX alpha scalar",
+    },
+    GxtbGetOnsiteKmatrixGetGonsRegisterArg {
+        get_gons_arg: "arg6",
+        x86_64_location: "r9",
+        source_expression: "exchange_fock + 0x390",
+        producer_role: "charge-exchange scaling descriptor pg_fock_kq",
+    },
+];
+
+#[cfg(feature = "gxtb-audit")]
+const GXTB_GET_ONSITE_KMATRIX_STACK_ARGS: [GxtbGetOnsiteKmatrixGetGonsStackArg; 5] = [
+    GxtbGetOnsiteKmatrixGetGonsStackArg {
+        get_gons_arg: "arg_8h",
+        stack_offset: "rsp + 0x00",
+        source_expression:
+            "rebased descriptor from get_onsite_kmatrix_ arg3 + 0x308/0x338/0x358/0x360",
+        producer_role:
+            "charge-channel shell-charge scaling source for SI Eq.155/159 onsite-FX Lambda",
+    },
+    GxtbGetOnsiteKmatrixGetGonsStackArg {
+        get_gons_arg: "arg_10h",
+        stack_offset: "rsp + 0x08",
+        source_expression: "cache + 0x1a0",
+        producer_role: "rank-3 charge-scaled Lambda^q[t,s,A]",
+    },
+    GxtbGetOnsiteKmatrixGetGonsStackArg {
+        get_gons_arg: "arg_18h",
+        stack_offset: "rsp + 0x10",
+        source_expression: "cache + 0x290",
+        producer_role:
+            "rank-2 l>0 diagonal rotational scale Lambda^q[l,l,A]/(4l+2); third onsite-RI source",
+    },
+    GxtbGetOnsiteKmatrixGetGonsStackArg {
+        get_gons_arg: "arg_20h",
+        stack_offset: "rsp + 0x18",
+        source_expression: "cache + 0x218",
+        producer_role: "rank-3 shell-charge derivative d Lambda^q[t,s,A] / d q_r",
+    },
+    GxtbGetOnsiteKmatrixGetGonsStackArg {
+        get_gons_arg: "arg_28h",
+        stack_offset: "rsp + 0x20",
+        source_expression: "cache + 0x2f0",
+        producer_role: "rank-2 l>0 derivative of the cache+0x290 rotational scale",
+    },
+];
+
+#[cfg(feature = "gxtb-audit")]
+const GXTB_GET_ONSITE_KMATRIX_PAPER_SHAPES: [&str; 3] = [
+    "SI Eq.155 fixes Lambda_A,kappa,lambda = alpha * Lambda0_A,kappa,lambda",
+    "SI Eq.156 defines the onsite-FX Ptilde source shape",
+    "SI Eq.159 consumes Lambda-family onsite-FX source fields in the Fock builder",
+];
+
+#[cfg(feature = "gxtb-audit")]
+const GXTB_GET_ONSITE_KMATRIX_RUNTIME_DESCRIPTOR_EQUATIONS: [&str; 3] = [
+    "SI Eq.155 Lambda0 onecenter table remains fixed",
+    "SI Eq.156/159 provide the onsite-FX shape consumed by the Fock builder",
+    "x86 get_gons combines pg_fock_kq, q_shell, alpha, and Lambda0 into the live Lambda field",
+];
+
+#[cfg(feature = "gxtb-audit")]
+const GXTB_GET_ONSITE_KMATRIX_GET_GONS_CALL_CONTRACT: GxtbGetOnsiteKmatrixGetGonsCallContract =
+    GxtbGetOnsiteKmatrixGetGonsCallContract {
+        wrapper_symbol: "tblite_exchange_fock_mp_get_onsite_kmatrix_",
+        wrapper_x64_address: "0x1bfabf0",
+        callee_symbol: "tblite_exchange_fock_mp_get_gons_",
+        exchange_object_source: "*(get_onsite_kmatrix_ arg1)",
+        register_args: &GXTB_GET_ONSITE_KMATRIX_REGISTER_ARGS,
+        stack_args: &GXTB_GET_ONSITE_KMATRIX_STACK_ARGS,
+        runtime_descriptor: GxtbGetOnsiteKmatrixRuntimeDescriptorContract {
+            data_offset: "arg3 + 0x308",
+            stride_offset: "arg3 + 0x338",
+            lower_bound_offset: "arg3 + 0x358",
+            upper_bound_offset: "arg3 + 0x360",
+            rebased_pointer_expression: "(arg3 + 0x308) + (1 - *(arg3 + 0x360)) * *(arg3 + 0x358)",
+            descriptor_stack_local: "rbp - 0x50",
+            paper_role:
+                "charge-channel shell-charge scaling source for SI Eq.155/159 onsite-FX Lambda",
+            construction:
+                "rebased charge-channel shell-charge descriptor passed to get_onsite_kmatrix_; \
+         get_gons forms alpha*Lambda0*(1 - pg_fock_kq*q_shell)",
+            producer_equations: &GXTB_GET_ONSITE_KMATRIX_RUNTIME_DESCRIPTOR_EQUATIONS,
+        },
+        onsite_fx_x6_output: "cache + 0x1a0",
+        fixed_lambda0_slot: "exchange_fock + 0x208",
+        charge_exchange_scale_slot: "exchange_fock + 0x390",
+        paper_shape_constraints: &GXTB_GET_ONSITE_KMATRIX_PAPER_SHAPES,
+    };
+
+#[cfg(feature = "gxtb-audit")]
+const GXTB_GET_GONS_SOURCE_LOADS: [GxtbGetGonsSourceLoad; 3] = [
+    GxtbGetGonsSourceLoad {
+        name: "lhs_source",
+        value_register: "xmm13",
+        base_register: "rdx",
+        index_register: "rsi",
+        base_origin: "var_38h",
+        index_origin: "var_90h * rax",
+        evidence_lines: &[562],
+    },
+    GxtbGetGonsSourceLoad {
+        name: "rhs_source",
+        value_register: "xmm19",
+        base_register: "rdi",
+        index_register: "r8",
+        base_origin: "var_c0h",
+        index_origin: "var_98h * rax",
+        evidence_lines: &[563],
+    },
+    GxtbGetGonsSourceLoad {
+        name: "auxiliary_source",
+        value_register: "xmm16",
+        base_register: "r11",
+        index_register: "r12",
+        base_origin: "var_b8h",
+        index_origin: "(r9 + r10) * rax",
+        evidence_lines: &[573],
+    },
+];
+
+#[cfg(feature = "gxtb-audit")]
+const GXTB_GET_GONS_STORE_DESTINATIONS: [GxtbGetGonsStoreDestination; 4] = [
+    GxtbGetGonsStoreDestination {
+        name: "scaled_auxiliary_complement",
+        value_register: "xmm19",
+        base_register: "r15",
+        index_register: "rdx",
+        base_origin: "var_a8h",
+        index_origin: "(r13 + r14) * rax",
+        evidence_lines: &[582],
+    },
+    GxtbGetGonsStoreDestination {
+        name: "negative_scaled_lhs_auxiliary",
+        value_register: "xmm15",
+        base_register: "r8",
+        index_register: "r9",
+        base_origin: "var_f8h",
+        index_origin: "((rsi + rdi) + var_70h) * rax",
+        evidence_lines: &[583],
+    },
+    GxtbGetGonsStoreDestination {
+        name: "normalized_scaled_auxiliary_complement",
+        value_register: "xmm16",
+        base_register: "rsi",
+        index_register: "rdi",
+        base_origin: "var_a0h",
+        index_origin: "rax * var_108h",
+        evidence_lines: &[597],
+    },
+    GxtbGetGonsStoreDestination {
+        name: "normalized_negative_scaled_lhs_auxiliary",
+        value_register: "xmm15",
+        base_register: "rax",
+        index_register: "r10",
+        base_origin: "var_118h",
+        index_origin: "(r8 + r9) * rax",
+        evidence_lines: &[601],
+    },
+];
+
+#[cfg(feature = "gxtb-audit")]
+const GXTB_GET_GONS_SEMANTIC_OPERATIONS: [GxtbGetGonsSemanticOperation; 9] = [
+    GxtbGetGonsSemanticOperation {
+        name: "positive_half_scale",
+        rust_expression: "let positive_half_scale = 0.5 * scale;",
+        evidence_lines: &[201],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "negative_half_scale",
+        rust_expression: "let negative_half_scale = -0.5 * scale;",
+        evidence_lines: &[203],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "lhs_times_positive_half",
+        rust_expression:
+            "lhs_times_positive_half[(row, col)] = lhs[(row, col)] * positive_half_scale;",
+        evidence_lines: &[316, 348],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "lhs_times_rhs",
+        rust_expression: "lhs_times_rhs[(row, col)] = lhs[(row, col)] * rhs[(row, col)];",
+        evidence_lines: &[319, 345],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "scaled_auxiliary_complement",
+        rust_expression: "scaled_auxiliary_complement[(row, col)] = (-scaled_auxiliary).mul_add(lhs_times_rhs[(row, col)], scaled_auxiliary);",
+        evidence_lines: &[563, 573, 577, 579, 582],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "negative_scaled_lhs_auxiliary",
+        rust_expression: "negative_scaled_lhs_auxiliary[(row, col)] = -2.0 * (lhs_times_positive_half[(row, col)] * auxiliary[(row, col)]);",
+        evidence_lines: &[564, 573, 576, 578, 580, 583],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "angular_normalization",
+        rust_expression:
+            "let angular_normalization = 1.0 / (4.0 * angular_momentum as Real + 2.0);",
+        evidence_lines: &[587, 588, 589],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "normalized_scaled_auxiliary_complement",
+        rust_expression: "normalized_scaled_auxiliary_complement[(row, col)] = scaled_auxiliary_complement[(row, col)] * angular_normalization;",
+        evidence_lines: &[595, 597],
+    },
+    GxtbGetGonsSemanticOperation {
+        name: "normalized_negative_scaled_lhs_auxiliary",
+        rust_expression: "normalized_negative_scaled_lhs_auxiliary[(row, col)] = negative_scaled_lhs_auxiliary[(row, col)] * angular_normalization;",
+        evidence_lines: &[596, 601],
+    },
+];
+
+/// Reviewed x64 `get_gons` semantic operations from the generated slice report.
+///
+/// This mirrors
+/// `tmp/decomp/revng/prescf/rizin_exchange/reports/get_kfock_call_slices.json`
+/// `get_gons.worker_semantic_operations`. Keeping the expressions and evidence
+/// lines in production tests ties the safe Rust source-product helper to the
+/// decompile -> semantic slice -> production-port pipeline without carrying raw
+/// generated C into the crate.
+#[cfg(feature = "gxtb-audit")]
+pub fn gxtb_get_gons_semantic_operations() -> &'static [GxtbGetGonsSemanticOperation] {
+    &GXTB_GET_GONS_SEMANTIC_OPERATIONS
+}
+
+/// Reviewed x64 wrapper contract for `get_gons`.
+///
+/// This mirrors
+/// `tmp/decomp/revng/prescf/rizin_exchange/reports/get_kfock_call_slices.json`
+/// `get_gons`: the wrapper zeroes `arg_10h`, `arg_18h`, `arg_20h`, and
+/// `arg_28h`, then calls `fcn.0804d862` with those four descriptors bound to
+/// the recovered local pointer variables. The descriptor-to-chemistry mapping
+/// remains intentionally unresolved; this API records only the reviewed
+/// decompile contract that future safe Rust source-field wiring must preserve.
+#[cfg(feature = "gxtb-audit")]
+pub fn gxtb_get_gons_wrapper_contract() -> &'static GxtbGetGonsWrapperContract {
+    &GXTB_GET_GONS_WRAPPER_CONTRACT
+}
+
+/// Reviewed x64 `get_onsite_kmatrix_` producer call into `get_gons_`.
+///
+/// This is the binary boundary that produces the live onsite-FX `x6` descriptor
+/// later consumed by `get_kfock` from `cache+0x1a0`. It keeps `Lambda0` fixed at
+/// the Eq.155 table slot and records the separate runtime descriptor rebasing
+/// that must be decoded before the Hadamard gate can be promoted.
+#[cfg(feature = "gxtb-audit")]
+pub fn gxtb_get_onsite_kmatrix_get_gons_call_contract(
+) -> &'static GxtbGetOnsiteKmatrixGetGonsCallContract {
+    &GXTB_GET_ONSITE_KMATRIX_GET_GONS_CALL_CONTRACT
+}
+
+/// Reviewed x64 source loads for the first recovered `get_gons` ASM block.
+///
+/// These are the three memory operands feeding the scalar sequence that later
+/// stores `scaled_auxiliary_complement` and
+/// `negative_scaled_lhs_auxiliary`. The names match the safe Rust source-field
+/// helper inputs and remain register-origin metadata until the wrapper output
+/// descriptors are assigned to final BO/onsite-RI chemistry.
+#[cfg(feature = "gxtb-audit")]
+pub fn gxtb_get_gons_source_loads() -> &'static [GxtbGetGonsSourceLoad] {
+    &GXTB_GET_GONS_SOURCE_LOADS
+}
+
+/// Reviewed x64 store destinations for the first recovered `get_gons` ASM block.
+///
+/// These records are intentionally register-level. They connect the safe Rust
+/// source arrays in [`gxtb_get_gons_completed_source_fields`] to the ASM store
+/// instructions, but they do not assign the four stores to BO/onsite-RI
+/// chemistry descriptors yet. That final mapping depends on unresolved Fortran
+/// descriptor aliases around the wrapper output arguments.
+#[cfg(feature = "gxtb-audit")]
+pub fn gxtb_get_gons_store_destinations() -> &'static [GxtbGetGonsStoreDestination] {
+    &GXTB_GET_GONS_STORE_DESTINATIONS
+}
+
+/// Differentiate SI Eq.155/159 with both Eq.156 charge-source and Lambda0 coordinate terms.
+///
+/// The live tensor is
+///
+/// `Lambda_live[t,s,A] = alpha * Lambda0[t,s,A] * (1 - kq[s,A] * q[t,s,A])`.
+///
+/// The full descriptor differential used by the coordinate-gradient assembly is
+///
+/// `d Lambda_live = alpha*dLambda0*(1-kq*q) - alpha*Lambda0*kq*dq`.
+#[cfg(feature = "gxtb-audit")]
+pub fn gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_and_lambda0_derivatives(
+    structure: &Structure,
+    basis: &BasisSet,
+    charge_source_window: ArrayView3<'_, Real>,
+    charge_source_window_derivative: ArrayView3<'_, Real>,
+    lambda0_derivative: ArrayView3<'_, Real>,
+) -> Result<GxtbOfxEq155GetGonsOnecenterTensorDerivative> {
+    let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
+    let expected_shape = lambda0.dim();
+    if charge_source_window.dim() != expected_shape
+        || charge_source_window_derivative.dim() != expected_shape
+        || lambda0_derivative.dim() != expected_shape
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB SI Eq.155/159 full derivative shapes must all match Lambda0 {:?}, got q={:?} dq={:?} dLambda0={:?}",
+            expected_shape,
+            charge_source_window.dim(),
+            charge_source_window_derivative.dim(),
+            lambda0_derivative.dim()
+        )));
+    }
+
+    let charge_exchange_scale = gxtb_fock_charge_exchange_scaling_by_atom_shell(basis)?;
+    let mut eq155_charge_scaled_lambda_derivative = Array3::<Real>::zeros(expected_shape);
+    let mut eq159_negative_charge_derivative_lambda_derivative =
+        Array3::<Real>::zeros(expected_shape);
+    let mut eq159_normalized_charge_scaled_lambda_derivative =
+        Array3::<Real>::zeros(expected_shape);
+    let mut eq159_normalized_negative_charge_derivative_lambda_derivative =
+        Array3::<Real>::zeros(expected_shape);
+
+    for atom in 0..structure.natoms {
+        let shell_start = basis.ish_at[atom];
+        let nlocal = basis.nsh_at[atom];
+        for local_source in 0..nlocal {
+            let source_shell = shell_start + local_source;
+            let angular = gxtb_get_gons_shell_angular_momentum(basis, source_shell)?;
+            let normalization = gxtb_get_gons_angular_normalization(angular).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "g-xTB get_gons has no normalization for angular momentum {angular}"
+                ))
+            })?;
+            let kq = charge_exchange_scale[[local_source, atom]];
+            if !kq.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB SI Eq.155/159 full derivative pg_fock_kq({local_source},{atom}) must be finite, got {kq}"
+                )));
+            }
+            for local_target in 0..nlocal {
+                let fixed_lambda0 = lambda0[[local_target, local_source, atom]];
+                let q = charge_source_window[[local_target, local_source, atom]];
+                let dq = charge_source_window_derivative[[local_target, local_source, atom]];
+                let dlambda0 = lambda0_derivative[[local_target, local_source, atom]];
+                if !fixed_lambda0.is_finite()
+                    || !q.is_finite()
+                    || !dq.is_finite()
+                    || !dlambda0.is_finite()
+                {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB SI Eq.155/159 full derivative invalid slot ({local_target},{local_source},{atom}): Lambda0={fixed_lambda0}, q={q}, dq={dq}, dLambda0={dlambda0}"
+                    )));
+                }
+
+                let source_factor = 1.0 - kq * q;
+                let value = GXTB_MFX_FOCK_EXCHANGE_FRACTION * dlambda0 * source_factor
+                    - GXTB_MFX_FOCK_EXCHANGE_FRACTION * fixed_lambda0 * kq * dq;
+                let negative_value = -GXTB_MFX_FOCK_EXCHANGE_FRACTION * kq * dlambda0;
+                if !value.is_finite() || !negative_value.is_finite() {
+                    return Err(Error::Numerical(format!(
+                        "g-xTB SI Eq.155/159 full derivative result invalid at ({local_target},{local_source},{atom}): dLambda={value}, dNegative={negative_value}"
+                    )));
+                }
+                eq155_charge_scaled_lambda_derivative[[local_target, local_source, atom]] = value;
+                eq159_negative_charge_derivative_lambda_derivative
+                    [[local_target, local_source, atom]] = negative_value;
+                if normalization != 0.0 {
+                    eq159_normalized_charge_scaled_lambda_derivative
+                        [[local_target, local_source, atom]] = value * normalization;
+                    eq159_normalized_negative_charge_derivative_lambda_derivative
+                        [[local_target, local_source, atom]] = negative_value * normalization;
+                }
+            }
+        }
+    }
+
+    Ok(GxtbOfxEq155GetGonsOnecenterTensorDerivative {
+        eq155_charge_scaled_lambda_derivative,
+        eq159_negative_charge_derivative_lambda_derivative,
+        eq159_normalized_charge_scaled_lambda_derivative,
+        eq159_normalized_negative_charge_derivative_lambda_derivative,
+    })
+}
+
+/// Build unrestricted α/β SI Eq.155/159 one-center tensors from source windows.
+#[cfg(feature = "gxtb-audit")]
+pub fn gxtb_ofx_eq155_get_gons_spin_resolved_onecenter_tensors_from_charge_source_windows(
+    structure: &Structure,
+    basis: &BasisSet,
+    alpha_charge_source_window: ArrayView3<'_, Real>,
+    beta_charge_source_window: ArrayView3<'_, Real>,
+) -> Result<GxtbOfxEq155SpinResolvedGetGonsOnecenterTensors> {
+    if alpha_charge_source_window.dim() != beta_charge_source_window.dim() {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB SI Eq.155/159 spin-resolved charge-source windows differ: {:?} vs {:?}",
+            alpha_charge_source_window.dim(),
+            beta_charge_source_window.dim()
+        )));
+    }
+
+    let alpha = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+        structure,
+        basis,
+        alpha_charge_source_window,
+    )?;
+    let beta = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+        structure,
+        basis,
+        beta_charge_source_window,
+    )?;
+    let charge_eq155_lambda = &alpha.eq155_charge_scaled_lambda + &beta.eq155_charge_scaled_lambda;
+    let magnetization_eq155_lambda =
+        &alpha.eq155_charge_scaled_lambda - &beta.eq155_charge_scaled_lambda;
+
+    Ok(GxtbOfxEq155SpinResolvedGetGonsOnecenterTensors {
+        alpha,
+        beta,
+        charge_eq155_lambda,
+        magnetization_eq155_lambda,
+    })
+}
+
+/// Build one-center SI Eq.155/159 tensors through the recovered `get_gons` store block.
+///
+/// This is the tensor-level producer used by the K-Fock replay path. It keeps the
+/// printed Eq.155 `Lambda0` table fixed and applies the live charge-channel
+/// shell source through [`gxtb_ofx_eq155_charge_scaled_lambda_fields`], preserving
+/// the recovered `get_gons` normalized-output branch for `l > 0`.
+///
+/// This function is intentionally a compatibility lowering:
+///
+/// `q_source[target_shell, source_shell, atom] := q_shell[source_shell]`.
+///
+/// The paper-led Eq.156 producer should call
+/// [`gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window`]
+/// directly so target-shell resolution is not lost.
+#[cfg(feature = "gxtb-audit")]
+pub fn gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges(
+    structure: &Structure,
+    basis: &BasisSet,
+    shell_charges: ArrayView1<'_, Real>,
+) -> Result<GxtbOfxEq155GetGonsOnecenterTensors> {
+    if shell_charges.len() != basis.nsh {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB SI Eq.155/159 get_gons one-center tensors need {} shell charges, got {}",
+            basis.nsh,
+            shell_charges.len()
+        )));
+    }
+    for (shell, &charge) in shell_charges.iter().enumerate() {
+        if !charge.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB SI Eq.155/159 get_gons shell charge {shell} must be finite, got {charge}"
+            )));
+        }
+    }
+
+    let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
+    let shape = lambda0.dim();
+    let mut charge_source_window = Array3::<Real>::zeros(shape);
+    for atom in 0..structure.natoms {
+        let shell_start = basis.ish_at[atom];
+        let nlocal = basis.nsh_at[atom];
+        for local_source in 0..nlocal {
+            let source_shell = shell_start + local_source;
+            let q_shell = shell_charges[source_shell];
+            for local_target in 0..nlocal {
+                charge_source_window[[local_target, local_source, atom]] = q_shell;
+            }
+        }
+    }
+
+    gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+        structure,
+        basis,
+        charge_source_window.view(),
+    )
+}
+
+/// Write the recovered finite `get_gons` source fields into explicit outputs.
+///
+/// The x64 worker stores the two unnormalized fields for all angular momenta
+/// and stores the two normalized fields only on the `l > 0` branch. This helper
+/// ports only that safe write boundary. Callers still own descriptor aliasing
+/// to final BO/onsite-RI chemistry and must zero any wrapper outputs before
+/// calling, matching the recovered `get_gons` wrapper contract.
+#[cfg(feature = "gxtb-audit")]
+pub fn gxtb_get_gons_write_completed_source_fields(
+    fields: &GxtbGetGonsCompletedSourceFields,
+    mut outputs: GxtbGetGonsOutputViewsMut<'_>,
+) -> Result<()> {
+    let shape = validate_gons_completed_field_shapes(fields)?;
+
+    validate_gons_output_shape(
+        "scaled_auxiliary_complement",
+        outputs.scaled_auxiliary_complement.dim(),
+        shape,
+    )?;
+    validate_gons_output_shape(
+        "negative_scaled_lhs_auxiliary",
+        outputs.negative_scaled_lhs_auxiliary.dim(),
+        shape,
+    )?;
+
+    outputs
+        .scaled_auxiliary_complement
+        .assign(&fields.scaled_auxiliary_complement);
+    outputs
+        .negative_scaled_lhs_auxiliary
+        .assign(&fields.negative_scaled_lhs_auxiliary);
+
+    match (
+        fields.normalized_scaled_auxiliary_complement.as_ref(),
+        outputs.normalized_scaled_auxiliary_complement.as_mut(),
+    ) {
+        (Some(source), Some(target)) => {
+            validate_gons_output_shape(
+                "normalized_scaled_auxiliary_complement",
+                target.dim(),
+                shape,
+            )?;
+            target.assign(source);
+        }
+        (Some(_), None) => {
+            return Err(Error::InvalidInput(
+                "g-xTB get_gons l>0 normalized_scaled_auxiliary_complement output is missing"
+                    .to_string(),
+            ));
+        }
+        (None, _) => {}
+    }
+
+    match (
+        fields.normalized_negative_scaled_lhs_auxiliary.as_ref(),
+        outputs.normalized_negative_scaled_lhs_auxiliary.as_mut(),
+    ) {
+        (Some(source), Some(target)) => {
+            validate_gons_output_shape(
+                "normalized_negative_scaled_lhs_auxiliary",
+                target.dim(),
+                shape,
+            )?;
+            target.assign(source);
+        }
+        (Some(_), None) => {
+            return Err(Error::InvalidInput(
+                "g-xTB get_gons l>0 normalized_negative_scaled_lhs_auxiliary output is missing"
+                    .to_string(),
+            ));
+        }
+        (None, _) => {}
+    }
+
+    Ok(())
+}
+
+/// Zero the recovered `get_gons` outputs and apply the reviewed store block.
+///
+/// The decompiled wrapper zeroes all four output descriptors before calling the
+/// worker. This helper combines that wrapper behavior with
+/// [`gxtb_get_gons_write_completed_source_fields`], so the `l=0` normalized
+/// outputs remain zero when the worker skips their stores.
+#[cfg(feature = "gxtb-audit")]
+pub fn gxtb_get_gons_zero_and_write_completed_source_fields(
+    fields: &GxtbGetGonsCompletedSourceFields,
+    mut outputs: GxtbGetGonsOutputViewsMut<'_>,
+) -> Result<()> {
+    let shape = validate_gons_completed_field_shapes(fields)?;
+    validate_gons_output_shape(
+        "scaled_auxiliary_complement",
+        outputs.scaled_auxiliary_complement.dim(),
+        shape,
+    )?;
+    validate_gons_output_shape(
+        "negative_scaled_lhs_auxiliary",
+        outputs.negative_scaled_lhs_auxiliary.dim(),
+        shape,
+    )?;
+    if let Some(target) = outputs.normalized_scaled_auxiliary_complement.as_ref() {
+        validate_gons_output_shape(
+            "normalized_scaled_auxiliary_complement",
+            target.dim(),
+            shape,
+        )?;
+    }
+    if let Some(target) = outputs.normalized_negative_scaled_lhs_auxiliary.as_ref() {
+        validate_gons_output_shape(
+            "normalized_negative_scaled_lhs_auxiliary",
+            target.dim(),
+            shape,
+        )?;
+    }
+    if fields.normalized_scaled_auxiliary_complement.is_some()
+        && outputs.normalized_scaled_auxiliary_complement.is_none()
+    {
+        return Err(Error::InvalidInput(
+            "g-xTB get_gons l>0 normalized_scaled_auxiliary_complement output is missing"
+                .to_string(),
+        ));
+    }
+    if fields.normalized_negative_scaled_lhs_auxiliary.is_some()
+        && outputs.normalized_negative_scaled_lhs_auxiliary.is_none()
+    {
+        return Err(Error::InvalidInput(
+            "g-xTB get_gons l>0 normalized_negative_scaled_lhs_auxiliary output is missing"
+                .to_string(),
+        ));
+    }
+
+    outputs.scaled_auxiliary_complement.fill(0.0);
+    outputs.negative_scaled_lhs_auxiliary.fill(0.0);
+    if let Some(target) = outputs.normalized_scaled_auxiliary_complement.as_mut() {
+        target.fill(0.0);
+    }
+    if let Some(target) = outputs.normalized_negative_scaled_lhs_auxiliary.as_mut() {
+        target.fill(0.0);
+    }
+
+    gxtb_get_gons_write_completed_source_fields(fields, outputs)
+}
+
+#[cfg(feature = "gxtb-audit")]
+fn validate_gons_completed_field_shapes(
+    fields: &GxtbGetGonsCompletedSourceFields,
+) -> Result<(usize, usize)> {
+    let shape = fields.scaled_auxiliary_complement.dim();
+    if fields.negative_scaled_lhs_auxiliary.dim() != shape {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_gons completed fields need matching source shapes, got {:?} and {:?}",
+            shape,
+            fields.negative_scaled_lhs_auxiliary.dim()
+        )));
+    }
+    if let Some(source) = fields.normalized_scaled_auxiliary_complement.as_ref() {
+        if source.dim() != shape {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_gons normalized_scaled_auxiliary_complement source needs shape {:?}, got {:?}",
+                shape,
+                source.dim()
+            )));
+        }
+    }
+    if let Some(source) = fields.normalized_negative_scaled_lhs_auxiliary.as_ref() {
+        if source.dim() != shape {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB get_gons normalized_negative_scaled_lhs_auxiliary source needs shape {:?}, got {:?}",
+                shape,
+                source.dim()
+            )));
+        }
+    }
+    Ok(shape)
+}
+
+#[cfg(feature = "gxtb-audit")]
+fn validate_gons_output_shape(
+    label: &str,
+    actual: (usize, usize),
+    expected: (usize, usize),
+) -> Result<()> {
+    if actual != expected {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB get_gons {label} output needs shape {:?}, got {:?}",
+            expected, actual
+        )));
+    }
+    Ok(())
+}

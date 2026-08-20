@@ -380,7 +380,7 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
             ][..],
         ),
         (
-            "xtb/gxtb_exchange/tests.rs",
+            "xtb/gxtb/exchange/tests.rs",
             &[(
                 "default_combined_exchange_keeps_diagnostic_kfock_source_refresh_available",
                 "recovery-tests",

@@ -11,10 +11,13 @@ use ndarray::{Array2, Array3, Axis};
 use tb::calculator::SinglePointResult;
 use tb::error::{Error, Result};
 use tb::xtb::calculator::XtbCalculator;
-use tb::xtb::gxtb_exchange::{
+use tb::xtb::gxtb::exchange::mulliken::{
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_reference_distances_from_tables,
-    gxtb_ofx_lambda_from_onecenter_table, mfx_fock_matrix_compact, ofx_dual_density,
-    ofx_fock_from_dual_density, ofx_fock_from_oriented_dual_density_eq155, GxtbMfxKernelParameters,
+    mfx_fock_matrix_compact, Kernel,
+};
+use tb::xtb::gxtb::exchange::onsite::{
+    gxtb_ofx_lambda_from_onecenter_table, ofx_dual_density, ofx_fock_from_dual_density,
+    ofx_fock_from_oriented_dual_density_eq155,
 };
 use tb::xtb::singlepoint::{xtb_gxtb_fixed_density_full_ledger, AccuracySettings};
 
@@ -149,7 +152,7 @@ fn build_paper_exchange_tda_blocks(
         structure,
         basis,
         reference_distances.view(),
-        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        Kernel::gxtb_2025_defaults(),
     )?;
     let mut shell_gamma = Array2::zeros((basis.nsh, basis.nsh));
     for left_shell in 0..basis.nsh {

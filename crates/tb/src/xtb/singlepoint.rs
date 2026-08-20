@@ -44,16 +44,23 @@ use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::acp::{AcpModel, AcpParameters};
 use crate::xtb::calculator::XtbCalculator;
+use crate::xtb::gxtb::charge::Expansion;
+use crate::xtb::gxtb::environment::{ChargeEquilibrationInput, CoordinationView};
+use crate::xtb::gxtb::exchange::{
+    fixed_basis_overlap_derivative_pair_matrix, Fock as ExchangeFock,
+};
+use crate::xtb::gxtb::multipole::electrostatics::{
+    gxtb_aes_dipole_response_scale_cn_derivatives, RankDerivatives,
+};
+use crate::xtb::gxtb::multipole::Electrostatics;
+use crate::xtb::gxtb::repulsion::Input as RepulsionInput;
+use crate::xtb::gxtb::scf::RuntimeCache;
+use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
 use crate::xtb::gxtb::{
     gxtb_h0_shell_selfenergy_from_internal_cn, gxtb_internal_coordination_numbers_with_derivatives,
-    gxtb_lattice_matrix, gxtb_periodic_flags, GxtbCoordinationNumberInput,
-    GxtbDerivativeCapability, GxtbFixedDensityAoComponent, GxtbModel, GxtbModelCache,
-    GxtbPreparedPreScfComponents, GxtbPrescfInput, GxtbRepulsionInput,
+    gxtb_lattice_matrix, gxtb_periodic_flags, GxtbFixedDensityAoComponent, Model, PreparedSystem,
+    ResponseLevel,
 };
-use crate::xtb::gxtb_aes::{gxtb_aes_dipole_response_scale_cn_derivatives, GxtbAesRankDerivatives};
-use crate::xtb::gxtb_exchange::{fixed_basis_overlap_derivative_pair_matrix, GxtbMfxOfxDenseFock};
-use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
-use crate::xtb::gxtb_spin::GxtbSpinPolarization;
 use crate::xtb::h0::{
     apply_gxtb_h0_local_centered_anisotropy_field, build_hamiltonian_derivative_context,
     gxtb_h0_anisotropy_field_gradient, gxtb_h0_binary_anisotropy_field,
@@ -829,7 +836,7 @@ pub fn xtb_gxtb_fixed_density_full_ledger_from_density(
                     .to_string(),
             )
         })?;
-    let model = GxtbModel::from_gxtb_tables(mol)?;
+    let model = Model::from_gxtb_tables(mol)?;
     let density_channels = [density.to_owned()];
     let wfn = model.fixed_density_wavefunction_from_density_channels(
         mol,
@@ -2548,7 +2555,7 @@ fn prepare_singlepoint_runtime(
     let mut stage_started = collect_timing.then(Instant::now);
     runtime.scf.set_gxtb_pre_scf_components(None);
     if matches!(calc.method.as_str(), "g-xTB" | "gxtb") {
-        let requested = GxtbDerivativeCapability::for_nuclear_derivatives(compute_derivatives);
+        let requested = ResponseLevel::for_nuclear_derivatives(compute_derivatives);
         let components = if let Some(prepared) =
             calc.prepared_gxtb_components_for_structure_and_capability(mol, requested)?
         {
@@ -2633,9 +2640,9 @@ fn prepare_singlepoint_runtime(
 
 fn gxtb_runtime_pre_scf_components(
     mol: &Structure,
-    derivative_capability: GxtbDerivativeCapability,
-) -> Result<GxtbPreparedPreScfComponents> {
-    let model = GxtbModel::from_gxtb_tables(mol)?;
+    derivative_capability: ResponseLevel,
+) -> Result<PreparedSystem> {
+    let model = Model::from_gxtb_tables(mol)?;
     model.prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
         mol,
         mol.total_charge,
@@ -3677,7 +3684,7 @@ fn compute_final_derivatives(
             })?;
             let live_exchange = dense_fock
                 .as_any_mut()
-                .downcast_mut::<GxtbMfxOfxDenseFock>()
+                .downcast_mut::<ExchangeFock>()
                 .ok_or_else(|| {
                     Error::InvalidInput(
                         "normal g-xTB derivative runtime dense-exchange owner has the wrong type"
@@ -4924,8 +4931,8 @@ fn gxtb_mirror_symmetric_matrix(matrix: &mut Array2<Real>) {
 
 fn gxtb_qvszp_total_electronic_lagrangian_scalar(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     spin_inputs: &HamiltonianSpinInputs<'_>,
     qvszp_cn: &[Real],
     qvszp_charges: &[Real],
@@ -4934,7 +4941,7 @@ fn gxtb_qvszp_total_electronic_lagrangian_scalar(
     let state = model.pre_scf_state(
         components.state.positions(),
         components.state.translations(),
-        GxtbCoordinationNumberInput {
+        CoordinationView {
             eeqbc: components.state.coordination_numbers().eeqbc(),
             qvszp: qvszp_cn,
             internal: components.state.coordination_numbers().internal(),
@@ -4965,8 +4972,8 @@ struct GxtbQvszpLagrangianComponents {
 
 fn gxtb_qvszp_lagrangian_components_from_effective_charges(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     spin_inputs: &HamiltonianSpinInputs<'_>,
     qvszp_cn: &[Real],
     qvszp_charges: &[Real],
@@ -4998,7 +5005,7 @@ fn gxtb_qvszp_lagrangian_components_from_effective_charges(
     let state = model.pre_scf_state(
         components.state.positions(),
         components.state.translations(),
-        GxtbCoordinationNumberInput {
+        CoordinationView {
             eeqbc: components.state.coordination_numbers().eeqbc(),
             qvszp: qvszp_cn,
             internal: components.state.coordination_numbers().internal(),
@@ -5096,8 +5103,8 @@ fn gxtb_qvszp_lagrangian_components_from_effective_charges(
 
 fn gxtb_qvszp_total_electronic_lagrangian_scalar_from_effective_charges(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     spin_inputs: &HamiltonianSpinInputs<'_>,
     qvszp_cn: &[Real],
     qvszp_charges: &[Real],
@@ -5150,8 +5157,8 @@ enum GxtbQvszpNormalAdjointSource<'a, 'potential> {
 
 fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     spin_inputs: &HamiltonianSpinInputs<'_>,
     qvszp_cn: &[Real],
     qvszp_charges: &[Real],
@@ -5177,7 +5184,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         let state = model.pre_scf_state(
             components.state.positions(),
             components.state.translations(),
-            GxtbCoordinationNumberInput {
+            CoordinationView {
                 eeqbc: components.state.coordination_numbers().eeqbc(),
                 qvszp: qvszp_cn,
                 internal: components.state.coordination_numbers().internal(),
@@ -5495,8 +5502,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
                         .to_string(),
                 )
             })?;
-            let mut exchange =
-                GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(mol, acp_basis)?;
+            let mut exchange = ExchangeFock::from_gxtb_tables_with_gxtb_defaults(mol, acp_basis)?;
             let exchange_term = exchange
                 .complete_overlap_directional_derivative_for_density_with_shell_charges(
                     mol,
@@ -5686,8 +5692,8 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
 #[allow(dead_code)]
 fn gxtb_qvszp_effective_charge_lagrangian_adjoint_finite_difference_reference(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     spin_inputs: &HamiltonianSpinInputs<'_>,
     qvszp_cn: &[Real],
     qvszp_charges: &[Real],
@@ -5698,7 +5704,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint_finite_difference_reference(
     let state = model.pre_scf_state(
         components.state.positions(),
         components.state.translations(),
-        GxtbCoordinationNumberInput {
+        CoordinationView {
             eeqbc: components.state.coordination_numbers().eeqbc(),
             qvszp: qvszp_cn,
             internal: components.state.coordination_numbers().internal(),
@@ -5775,15 +5781,15 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint_finite_difference_reference(
 
 fn gxtb_qvszp_basis_response_descriptors_for_structure(
     structure: &Structure,
-    model: &GxtbModel,
+    model: &Model,
     translations: ArrayView2<'_, Real>,
 ) -> Result<(Array1<Real>, Array1<Real>)> {
     let (qvszp_cn, _, _) = qvszp_coordination_numbers_with_derivatives(structure, translations)?;
     let positions = model.positions_from_structure(structure)?;
-    let mut cache = GxtbModelCache::new(structure.natoms);
+    let mut cache = RuntimeCache::new(structure.natoms);
     model.solve_eeqbc2025_for_structure(
         structure,
-        GxtbPrescfInput {
+        ChargeEquilibrationInput {
             positions: positions.view(),
             translations,
             external_potential: None,
@@ -5797,8 +5803,8 @@ fn gxtb_qvszp_basis_response_descriptors_for_structure(
 fn gxtb_qvszp_descriptor_lagrangian_scalar_for_structure(
     source_structure: &Structure,
     reference_mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     spin_inputs: &HamiltonianSpinInputs<'_>,
 ) -> Result<Real> {
     let (qvszp_cn, eeqbc_charges) = gxtb_qvszp_basis_response_descriptors_for_structure(
@@ -5840,7 +5846,7 @@ pub struct GxtbQvszpEeqbcFixedDensityResponse {
 
 fn gxtb_fixed_density_hamiltonian_spin_inputs<'a>(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     density: &'a [Array2<Real>],
     xmat: &'a [Array2<Real>],
 ) -> Result<HamiltonianSpinInputs<'a>> {
@@ -5893,8 +5899,8 @@ fn gxtb_fixed_density_hamiltonian_spin_inputs<'a>(
 /// Evaluate the analytic fixed-density EEQBC/q-vSZP descriptor owner.
 pub fn gxtb_qvszp_eeqbc_fixed_density_response(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
     xmat: &[Array2<Real>],
 ) -> Result<GxtbQvszpEeqbcFixedDensityResponse> {
@@ -5975,7 +5981,7 @@ fn molecular_strain_derivative_from_gradient(
 
 fn gxtb_acp_fixed_density_response_from_charge_density(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     charge_density: ArrayView2<'_, Real>,
     internal_dcndr: ArrayView3<'_, Real>,
 ) -> Result<GxtbAcpFixedDensityResponse> {
@@ -6012,7 +6018,7 @@ fn gxtb_acp_fixed_density_response_from_charge_density(
 /// adjoint in their exact shared AO--auxiliary traversal.
 fn gxtb_acp_fixed_density_and_qvszp_basis_response_from_charge_density(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     charge_density: ArrayView2<'_, Real>,
     internal_dcndr: ArrayView3<'_, Real>,
     normal_derivative_cgtos: &[Vec<Cgto>],
@@ -6059,7 +6065,7 @@ fn gxtb_acp_fixed_density_and_qvszp_basis_response_from_charge_density(
 #[cfg(test)]
 fn gxtb_acp_fixed_density_response(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbAcpFixedDensityResponse> {
     let zero_xmat = density
@@ -6086,7 +6092,7 @@ fn gxtb_acp_fixed_density_response(
 /// q-vSZP coefficient adaptation to its already-gated O11.2b owner.
 pub fn gxtb_h0_acp_fixed_density_response(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbH0AcpFixedDensityResponse> {
     if mol.periodic != PeriodicBoundary::None {
@@ -6170,7 +6176,7 @@ pub fn gxtb_h0_acp_fixed_density_response(
 /// density and fixed local-dipole adjoint.
 pub fn gxtb_h0_anisotropy_fixed_density_field_adjoint(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<Array2<Real>> {
     let zero_xmat = density
@@ -6205,7 +6211,7 @@ pub fn gxtb_h0_anisotropy_fixed_density_field_adjoint(
 /// density and fixed local-dipole adjoint.
 pub fn gxtb_h0_anisotropy_fixed_density_field_response(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbCartesianDerivativeComponent> {
     let field_adjoint = gxtb_h0_anisotropy_fixed_density_field_adjoint(mol, components, density)?;
@@ -6219,7 +6225,7 @@ pub fn gxtb_h0_anisotropy_fixed_density_field_response(
 /// released H0 Hamiltonian-gradient writer.
 pub fn gxtb_h0_anisotropy_fixed_field_integral_response(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbCartesianDerivativeComponent> {
     let zero_xmat = density
@@ -6245,7 +6251,7 @@ pub fn gxtb_h0_anisotropy_fixed_field_integral_response(
 /// restricted charge channel or two alpha/beta channels.
 pub fn gxtb_h0_anisotropy_fixed_field_integral_pair_response(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
     iat: usize,
     jat: usize,
@@ -6268,7 +6274,7 @@ pub fn gxtb_h0_anisotropy_fixed_field_integral_pair_response(
 
 fn gxtb_h0_anisotropy_fixed_field_integral_response_from_charge_density(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     charge_density: ArrayView2<'_, Real>,
     isolated_pair: Option<(usize, usize, [Real; 3])>,
 ) -> Result<GxtbCartesianDerivativeComponent> {
@@ -6300,7 +6306,7 @@ fn gxtb_h0_anisotropy_fixed_field_integral_response_from_charge_density(
 /// or fallback.
 pub fn gxtb_fused_h0_fixed_state_response(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
     xmat: &[Array2<Real>],
     potential: &Potential,
@@ -6321,7 +6327,7 @@ pub fn gxtb_fused_h0_fixed_state_response(
 /// Periodic-only facade for the fixed-state fused H0 replay.
 pub fn gxtb_periodic_fused_h0_fixed_state_response(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
     xmat: &[Array2<Real>],
     potential: &Potential,
@@ -6354,7 +6360,7 @@ pub fn gxtb_periodic_fused_h0_fixed_state_response(
 #[allow(clippy::too_many_arguments)]
 pub fn gxtb_periodic_fused_h0_fixed_state_pair_response(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
     xmat: &[Array2<Real>],
     potential: &Potential,
@@ -6383,7 +6389,7 @@ pub fn gxtb_periodic_fused_h0_fixed_state_pair_response(
 #[allow(clippy::too_many_arguments)]
 fn gxtb_fused_h0_fixed_state_response_impl(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
     xmat: &[Array2<Real>],
     potential: &Potential,
@@ -6498,7 +6504,7 @@ fn gxtb_fused_h0_fixed_state_response_impl(
 pub fn gxtb_h0_anisotropy_fixed_field_integral_lagrangian(
     source_structure: &Structure,
     reference_mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<Real> {
     if source_structure.natoms != reference_mol.natoms
@@ -6539,7 +6545,7 @@ pub fn gxtb_h0_anisotropy_fixed_field_integral_lagrangian(
 pub fn gxtb_h0_anisotropy_fixed_density_field_lagrangian(
     source_structure: &Structure,
     reference_mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<Real> {
     let zero_xmat = density
@@ -6572,8 +6578,8 @@ pub fn gxtb_h0_anisotropy_fixed_density_field_lagrangian(
 pub fn gxtb_h0_acp_fixed_density_lagrangian(
     source_structure: &Structure,
     reference_mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<Real> {
     let components = gxtb_h0_acp_fixed_density_component_lagrangian(
@@ -6597,8 +6603,8 @@ pub struct GxtbH0AcpFixedDensityComponentLagrangian {
 pub fn gxtb_h0_acp_fixed_density_component_lagrangian(
     source_structure: &Structure,
     reference_mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbH0AcpFixedDensityComponentLagrangian> {
     if source_structure.natoms != reference_mol.natoms
@@ -6623,7 +6629,7 @@ pub fn gxtb_h0_acp_fixed_density_component_lagrangian(
     let state = model.pre_scf_state(
         positions.view(),
         components.state.translations(),
-        GxtbCoordinationNumberInput {
+        CoordinationView {
             eeqbc: components.state.coordination_numbers().eeqbc(),
             qvszp: components.state.coordination_numbers().qvszp(),
             internal: internal_cn.as_slice(),
@@ -6705,8 +6711,8 @@ fn apply_aes_scale_adjoint_cn_chain(
 /// Evaluate TB1-TB4 and all five AES rank owners at fixed accepted density.
 pub fn gxtb_tb_aes_fixed_density_response(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbTbAesFixedDensityResponse> {
     let wfn = model.fixed_density_wavefunction_from_density_channels(
@@ -6747,8 +6753,8 @@ pub fn gxtb_tb_aes_fixed_density_response(
 /// from a different density or SCF cycle.
 pub fn gxtb_tb_aes_response_from_accepted_moments(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     atomic_charges: &Array1<Real>,
     shell_charges: &Array1<Real>,
     dipoles: &Array2<Real>,
@@ -6774,9 +6780,9 @@ pub fn gxtb_tb_aes_response_from_accepted_moments(
 
 fn gxtb_tb_aes_response_from_live_accepted_moments(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
-    shell_tb: &mut GxtbShellTbRuntime,
-    aes: &crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics,
+    components: &PreparedSystem,
+    shell_tb: &mut Expansion,
+    aes: &Electrostatics,
     atomic_charges: &Array1<Real>,
     shell_charges: &Array1<Real>,
     dipoles: &Array2<Real>,
@@ -6859,7 +6865,7 @@ fn gxtb_tb_aes_response_from_live_accepted_moments(
         }
     })?;
     let scale_dcn = gxtb_aes_dipole_response_scale_cn_derivatives(mol, internal_cn)?;
-    let GxtbAesRankDerivatives {
+    let RankDerivatives {
         gradient,
         sigma,
         scale_adjoint,
@@ -6927,8 +6933,8 @@ pub struct GxtbTbAesFixedDensityLagrangian {
 pub fn gxtb_tb_aes_fixed_density_lagrangian(
     source_structure: &Structure,
     reference_mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbTbAesFixedDensityLagrangian> {
     let wfn = model.fixed_density_wavefunction_from_density_channels(
@@ -6956,7 +6962,7 @@ pub fn gxtb_tb_aes_fixed_density_lagrangian(
     let table = gxtb_qvszp_basis_table();
     let basis = table
         .gxtb_descriptor_basis_set(source_structure, components.state.qvszp_effective_charges())?;
-    let mut shell_tb = GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+    let mut shell_tb = Expansion::from_gxtb_tables_with_translations(
         source_structure,
         &basis,
         internal_cn.as_slice(),
@@ -6966,7 +6972,7 @@ pub fn gxtb_tb_aes_fixed_density_lagrangian(
     fixed_wfn.qat = vec![atomic_charges.clone()];
     fixed_wfn.qsh = vec![shell_charges.clone()];
     let tb = shell_tb.energy(&basis, &fixed_wfn)?;
-    let aes = crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics::from_gxtb_tables_with_coordination_numbers(
+    let aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(
         source_structure,
         internal_cn.as_slice(),
     )?;
@@ -7163,8 +7169,8 @@ fn fixed_density_shell_potential_overlap_response(
 /// explicit Mulliken/bond-order writer.
 pub fn gxtb_released_exchange_fixed_density_response_split(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbReleasedExchangeFixedDensityResponse> {
     let wfn = model.fixed_density_wavefunction_from_density_channels(
@@ -7189,8 +7195,8 @@ pub fn gxtb_released_exchange_fixed_density_response_split(
 
 pub fn gxtb_released_exchange_fixed_density_response_split_with_shell_charges(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
     charge_shell_charges: &Array1<Real>,
 ) -> Result<GxtbReleasedExchangeFixedDensityResponse> {
@@ -7288,8 +7294,8 @@ fn grad_stage<T>(name: &str, f: impl FnOnce() -> T) -> T {
 
 fn gxtb_released_exchange_runtime_derivative_split_with_shell_charges(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
-    exchange: &mut GxtbMfxOfxDenseFock,
+    components: &PreparedSystem,
+    exchange: &mut ExchangeFock,
     density: &[Array2<Real>],
     charge_shell_charges: &Array1<Real>,
 ) -> Result<GxtbReleasedExchangeRuntimeDerivative> {
@@ -7324,8 +7330,8 @@ fn gxtb_released_exchange_runtime_derivative_split_with_shell_charges(
 /// has exactly one owner.
 pub fn gxtb_released_exchange_fixed_density_response(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbCartesianDerivativeComponent> {
     Ok(
@@ -7343,8 +7349,8 @@ pub fn gxtb_released_exchange_fixed_density_response(
 pub fn gxtb_released_exchange_fixed_density_lagrangian(
     source_structure: &Structure,
     reference_mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<Real> {
     if source_structure.periodic != PeriodicBoundary::None
@@ -7379,8 +7385,7 @@ pub fn gxtb_released_exchange_fixed_density_lagrangian(
                 .to_string(),
         )
     })?;
-    let mut exchange =
-        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(source_structure, &basis)?;
+    let mut exchange = ExchangeFock::from_gxtb_tables_with_gxtb_defaults(source_structure, &basis)?;
     Ok(exchange
         .component_energy_for_density_with_shell_charges(
             source_structure,
@@ -7400,8 +7405,8 @@ pub fn gxtb_released_exchange_fixed_density_lagrangian(
 /// alpha-minus-beta shell magnetization.
 pub fn gxtb_spin_fixed_density_response(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbCartesianDerivativeComponent> {
     if mol.periodic != PeriodicBoundary::None {
@@ -7424,7 +7429,7 @@ pub fn gxtb_spin_fixed_density_response(
     let magnetization = wfn.qsh.get(1).ok_or_else(|| {
         Error::InvalidInput("g-xTB spin response is missing shell magnetization".to_string())
     })?;
-    let spin = GxtbSpinPolarization::from_gxtb_tables(mol, &components.acp_basis)?;
+    let spin = GxtbPolarization::from_gxtb_tables(mol, &components.acp_basis)?;
     let shell_potential =
         spin.potential_from_shell_magnetizations(magnetization.as_slice().ok_or_else(|| {
             Error::InvalidInput("g-xTB spin shell magnetization must be contiguous".to_string())
@@ -7485,8 +7490,8 @@ pub fn gxtb_spin_fixed_density_response(
 pub fn gxtb_spin_fixed_density_lagrangian(
     source_structure: &Structure,
     reference_mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<Real> {
     if density.len() != 2 {
@@ -7512,7 +7517,7 @@ pub fn gxtb_spin_fixed_density_lagrangian(
         &integrals,
         density,
     )?;
-    GxtbSpinPolarization::from_gxtb_tables(source_structure, &basis)?.energy(&wfn)
+    GxtbPolarization::from_gxtb_tables(source_structure, &basis)?.energy(&wfn)
 }
 
 /// Four independently gated finite D4S-rev coordinate owners.
@@ -7592,7 +7597,7 @@ fn fixed_density_atomic_charge_overlap_response(
 /// Lagrangian, `-Tr[W S]`, at fixed q-vSZP descriptor coefficients.
 pub fn gxtb_final_overlap_lagrangian_response(
     mol: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     xmat: &[Array2<Real>],
 ) -> Result<GxtbCartesianDerivativeComponent> {
     if xmat.is_empty() {
@@ -7658,7 +7663,7 @@ pub fn gxtb_final_overlap_lagrangian_response(
 /// rebuilt here, while descriptor response remains owned by O11.2b.
 pub fn gxtb_final_overlap_lagrangian_scalar(
     source_structure: &Structure,
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     xmat: &[Array2<Real>],
 ) -> Result<Real> {
     let table = gxtb_qvszp_basis_table();
@@ -7682,8 +7687,8 @@ pub fn gxtb_final_overlap_lagrangian_scalar(
 /// Analytic D4S-rev response at the accepted fixed density.
 pub fn gxtb_d4srev_fixed_density_response(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbD4SRevFixedDensityResponse> {
     if mol.periodic != PeriodicBoundary::None {
@@ -7734,8 +7739,8 @@ pub struct GxtbD4SRevFixedDensityLagrangian {
 pub fn gxtb_d4srev_fixed_density_lagrangian(
     source_structure: &Structure,
     reference_mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbD4SRevFixedDensityLagrangian> {
     if source_structure.natoms != reference_mol.natoms
@@ -7808,8 +7813,8 @@ pub struct GxtbRepulsionFixedDensityResponse {
 /// Analytic g-xTB repulsion response at the accepted fixed density.
 pub fn gxtb_repulsion_fixed_density_response(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbRepulsionFixedDensityResponse> {
     if mol.periodic != PeriodicBoundary::None {
@@ -7899,8 +7904,8 @@ pub struct GxtbRepulsionFixedDensityLagrangian {
 pub fn gxtb_repulsion_fixed_density_lagrangian(
     source_structure: &Structure,
     reference_mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbRepulsionFixedDensityLagrangian> {
     if source_structure.natoms != reference_mol.natoms
@@ -7943,7 +7948,7 @@ pub fn gxtb_repulsion_fixed_density_lagrangian(
     let reference_cn = components.state.coordination_numbers().internal();
     let mut cache = model.new_cache();
     let distance = model.repulsion_energy(
-        GxtbRepulsionInput {
+        RepulsionInput {
             positions: source_positions.view(),
             translations,
             coordination_numbers: reference_cn,
@@ -7956,7 +7961,7 @@ pub fn gxtb_repulsion_fixed_density_lagrangian(
         &mut cache,
     )?;
     let internal_cn = model.repulsion_energy(
-        GxtbRepulsionInput {
+        RepulsionInput {
             positions: reference_positions.view(),
             translations,
             coordination_numbers: source_cn.as_slice(),
@@ -7965,7 +7970,7 @@ pub fn gxtb_repulsion_fixed_density_lagrangian(
         &mut cache,
     )?;
     let accepted_charge = model.repulsion_energy(
-        GxtbRepulsionInput {
+        RepulsionInput {
             positions: reference_positions.view(),
             translations,
             coordination_numbers: reference_cn,
@@ -8028,8 +8033,8 @@ fn sum_gxtb_cartesian_components(
 /// atomic increment and restricted-spin rows.
 pub fn gxtb_o11_fixed_density_owner_panel_response(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
     xmat: &[Array2<Real>],
 ) -> Result<GxtbO11FixedDensityOwnerPanelResponse> {
@@ -8182,8 +8187,8 @@ impl GxtbO11FixedDensityOwnerPanelLagrangian {
 pub fn gxtb_o11_fixed_density_owner_panel_lagrangian(
     source_structure: &Structure,
     reference_mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
     xmat: &[Array2<Real>],
 ) -> Result<GxtbO11FixedDensityOwnerPanelLagrangian> {
@@ -8312,8 +8317,8 @@ pub fn gxtb_o11_fixed_density_owner_panel_lagrangian(
 pub fn gxtb_qvszp_eeqbc_fixed_density_descriptor_lagrangian(
     source_mol: &Structure,
     reference_mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     density: &[Array2<Real>],
     xmat: &[Array2<Real>],
 ) -> Result<Real> {
@@ -8343,8 +8348,8 @@ pub fn gxtb_qvszp_eeqbc_fixed_density_descriptor_lagrangian(
 
 fn add_gxtb_qvszp_basis_response_gradient_sigma(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     spin_inputs: &HamiltonianSpinInputs<'_>,
     normal_source: GxtbQvszpNormalAdjointSource<'_, '_>,
     gradient: &mut Array2<Real>,
@@ -8532,8 +8537,8 @@ fn gxtb_qvszp_transformed_adjoint_vectors(
 #[cfg(test)]
 fn add_gxtb_qvszp_basis_response_gradient_sigma_finite_difference_reference(
     mol: &Structure,
-    model: &GxtbModel,
-    components: &GxtbPreparedPreScfComponents,
+    model: &Model,
+    components: &PreparedSystem,
     spin_inputs: &HamiltonianSpinInputs<'_>,
     gradient: &mut Array2<Real>,
     sigma: &mut Array2<Real>,
@@ -8821,7 +8826,7 @@ mod runtime_guard_tests {
             ],
         )
         .unwrap();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .unwrap();
@@ -8963,7 +8968,7 @@ mod runtime_guard_tests {
         let live_exchange = dense_fock
             .expect("live dense exchange")
             .as_any_mut()
-            .downcast_mut::<GxtbMfxOfxDenseFock>()
+            .downcast_mut::<ExchangeFock>()
             .expect("g-xTB dense exchange type");
         let runtime_split = gxtb_released_exchange_runtime_derivative_split_with_shell_charges(
             &structure,
@@ -10105,7 +10110,7 @@ mod runtime_guard_tests {
             ],
         )
         .unwrap();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .unwrap();
@@ -10215,7 +10220,7 @@ mod runtime_guard_tests {
             ));
         }
         let structure = Structure::new(elements, positions).unwrap();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .unwrap();
@@ -10309,7 +10314,7 @@ mod runtime_guard_tests {
                 .unwrap();
         let structure =
             read_structure(&root.join("water.xyz"), None, CoordinateUnit::Angstrom).unwrap();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .unwrap();
@@ -10426,7 +10431,7 @@ mod runtime_guard_tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/water");
         let structure =
             read_structure(&root.join("water.xyz"), None, CoordinateUnit::Angstrom).unwrap();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .unwrap();
@@ -10991,7 +10996,7 @@ mod runtime_guard_tests {
         use crate::coulomb::effective::EffectiveCoulomb;
         use crate::disp::d4::D4Dispersion;
         use crate::repulsion::effective::EffectiveRepulsion;
-        use crate::xtb::gxtb::GxtbModel;
+        use crate::xtb::gxtb::Model;
         use crate::xtb::h0::CoreHamiltonian;
         use crate::xtb::Gfn1Parameters;
 
@@ -11004,7 +11009,7 @@ mod runtime_guard_tests {
             ],
         )
         .unwrap();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .expect("prepare finite g-xTB components");
@@ -11171,7 +11176,7 @@ mod runtime_guard_tests {
         use crate::coulomb::effective::EffectiveCoulomb;
         use crate::disp::d4::D4Dispersion;
         use crate::repulsion::effective::EffectiveRepulsion;
-        use crate::xtb::gxtb::GxtbModel;
+        use crate::xtb::gxtb::Model;
         use crate::xtb::h0::CoreHamiltonian;
         use crate::xtb::Gfn1Parameters;
 
@@ -11184,7 +11189,7 @@ mod runtime_guard_tests {
             ],
         )
         .unwrap();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .expect("prepare finite g-xTB components");
@@ -11657,7 +11662,7 @@ mod runtime_guard_tests {
         let _env_lock = crate::scf::test_env::gxtb_env_guard();
         let structure = displaced_nacl_rocksalt_structure();
         let model =
-            GxtbModel::from_gxtb_tables(&structure).expect("construct periodic NaCl g-xTB model");
+            Model::from_gxtb_tables(&structure).expect("construct periodic NaCl g-xTB model");
         let components = model
             .prepare_periodic_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .expect("prepare periodic NaCl components");
@@ -12129,7 +12134,7 @@ mod tests {
     use super::*;
     use crate::scf::test_env::benchmark_water_structure;
     use crate::xtb::calculator::XtbCalculator;
-    use crate::xtb::gxtb::GxtbDerivativeCapability;
+    use crate::xtb::gxtb::ResponseLevel;
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;
     use ndarray::{Array1, Array2};
@@ -12141,11 +12146,9 @@ mod tests {
     #[test]
     fn energy_only_preparation_upgrades_before_derivative_runtime() {
         let structure = benchmark_water_structure();
-        let calc = XtbCalculator::gxtb_with_derivative_capability(
-            &structure,
-            GxtbDerivativeCapability::EnergyOnly,
-        )
-        .expect("build energy-only g-xTB calculator");
+        let calc =
+            XtbCalculator::gxtb_with_derivative_capability(&structure, ResponseLevel::EnergyOnly)
+                .expect("build energy-only g-xTB calculator");
 
         let runtime = build_singlepoint_runtime(&structure, &calc, true, 1.0e-8)
             .expect("build derivative runtime");
@@ -12156,7 +12159,7 @@ mod tests {
 
         assert_eq!(
             components.derivative_capability,
-            GxtbDerivativeCapability::NuclearDerivatives
+            ResponseLevel::NuclearDerivatives
         );
         let source = components
             .acp_source

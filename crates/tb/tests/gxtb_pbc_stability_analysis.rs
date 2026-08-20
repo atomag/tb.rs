@@ -19,7 +19,8 @@ use mctc::io::{read_poscar, CoordinateUnit};
 use ndarray::Array2;
 use std::path::PathBuf;
 use tb::coulomb::shell::shell_coulomb_cache;
-use tb::xtb::gxtb::{gxtb_internal_coordination_numbers, GxtbModel};
+use tb::xtb::gxtb::environment::gxtb_internal_coordination_numbers;
+use tb::xtb::gxtb::Model;
 use tb::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use tb::xtb::gxtb_shell_tb::GxtbSecondOrderShellTb;
 
@@ -86,7 +87,7 @@ fn rutile_joint_second_order_quadratic_form_spectrum() {
     let nat = structure.natoms;
 
     // Basis + shell layout via the production pre-SCF preparation path.
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("gxtb model");
+    let model = Model::from_gxtb_tables(&structure).expect("gxtb model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .expect("pre-SCF components");

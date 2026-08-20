@@ -1,3 +1,5 @@
+#![cfg(feature = "gxtb-audit")]
+
 use mctc::io::{read_poscar, read_structure, CoordinateUnit, Structure};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -13,10 +15,10 @@ use tb::scf::solve_generalized_eigenvalue;
 use tb::wavefunction::density::compute_density;
 use tb::wavefunction::Wavefunction;
 use tb::xtb::calculator::XtbCalculator;
-use tb::xtb::gxtb::{
+use tb::xtb::gxtb::environment::{
     gxtb_internal_coordination_numbers, gxtb_internal_coordination_numbers_with_derivatives,
-    GxtbModel,
 };
+use tb::xtb::gxtb::Model;
 use tb::xtb::gxtb_aes::{
     gxtb_aes_dipole_response_scale_cn_derivatives, GxtbAnisotropicElectrostatics,
 };
@@ -571,7 +573,7 @@ fn o12_3c_triclinic_tb_aes_writer_sequence_matches_accepted_x86_moments() {
     )
     .expect("read triclinic NaCl structure");
     let accepted = &capsule["h0_entry"]["accepted_state"];
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare triclinic g-xTB state");
@@ -709,7 +711,7 @@ fn o12_3c_triclinic_h0_exchange_handoffs_distinguish_final_fock_from_postsolve_s
         CoordinateUnit::Angstrom,
     )
     .expect("read triclinic NaCl structure");
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare triclinic g-xTB state");
@@ -1331,7 +1333,7 @@ fn o12_6b_nacoo2_fused_h0_linear_components_localize_first_mismatch() {
     }
 
     let structure = periodic_structure_from_oracle(&oracle, "nacoo2_layered");
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build NaCoO2 g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build NaCoO2 g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare NaCoO2 g-xTB state");
@@ -1455,7 +1457,7 @@ fn o12_6b_nacoo2_fused_h0_pulay_owner_matches_x86() {
     );
 
     let structure = periodic_structure_from_oracle(&oracle, "nacoo2_layered");
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build NaCoO2 g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build NaCoO2 g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare NaCoO2 g-xTB state");
@@ -1512,7 +1514,7 @@ fn o12_6b_nacoo2_fused_h0_density_potential_owner_matches_x86() {
     );
 
     let structure = periodic_structure_from_oracle(&oracle, "nacoo2_layered");
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build NaCoO2 g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build NaCoO2 g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare NaCoO2 g-xTB state");
@@ -1582,7 +1584,7 @@ fn o12_6b_nacoo2_h0_static_field_integral_writer_matches_x86_argument_mutation()
     let capsule = read_json(&root.join("derivative_capsule.json"));
     let oracle = read_json(&root.join("released.json"));
     let structure = periodic_structure_from_oracle(&oracle, "nacoo2_layered");
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build NaCoO2 g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build NaCoO2 g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare NaCoO2 g-xTB state");
@@ -1654,7 +1656,7 @@ fn o12_6b_nacoo2_post_h0_anisotropy_gradient_writer_matches_x86_call_boundary() 
         );
     }
     let structure = periodic_structure_from_oracle(&oracle, "nacoo2_layered");
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build NaCoO2 g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build NaCoO2 g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare NaCoO2 g-xTB state");
@@ -2174,7 +2176,7 @@ fn nacl_cycle15_aes_boundary() -> (
         CoordinateUnit::Angstrom,
     )
     .unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -3070,7 +3072,7 @@ fn o12_6d_ce2o3_fused_h0_linear_components_localize_first_mismatch() {
     );
 
     let structure = periodic_structure_from_oracle(&oracle, "ce2o3_a_type");
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build Ce2O3 g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build Ce2O3 g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare Ce2O3 g-xTB state");
@@ -3244,7 +3246,7 @@ fn o12_3c_10f_3b_ce2o3_density_h0_components_localize_first_mismatch() {
     }
 
     let structure = periodic_structure_from_oracle(&oracle, "ce2o3_a_type");
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build Ce2O3 g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build Ce2O3 g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare Ce2O3 g-xTB state");
@@ -3420,7 +3422,7 @@ fn o12_3c_10f_3b_x86_f_shell_multipole_weighted_pairs_match_rust() {
     }
 
     let structure = periodic_structure_from_oracle(&oracle, "ce2o3_a_type");
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build Ce2O3 g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build Ce2O3 g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare Ce2O3 g-xTB state");
@@ -3585,7 +3587,7 @@ fn o12_3c_10f_4b_x86_f_f_static_field_weighted_pair_matches_rust() {
     }
 
     let structure = periodic_structure_from_oracle(&oracle, "ce2o3_a_type");
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build Ce2O3 g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build Ce2O3 g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare Ce2O3 g-xTB state");
@@ -3689,7 +3691,7 @@ fn o12_3c_10f_5_uo2cl2_actinide_fixed_state_h0_derivative_matches_x86() {
         .expect("read UO2Cl2 actinide fixture");
     structure.total_charge = 0.0;
     structure.num_unpaired = 0;
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build UO2Cl2 g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build UO2Cl2 g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare UO2Cl2 g-xTB state");
@@ -4041,7 +4043,7 @@ fn o12_3c_10f_2c3_x86_h0_p_p_shell_scalars_match_rust() {
     );
 
     let structure = periodic_structure_from_oracle(&oracle, "ce2o3_a_type");
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build Ce2O3 g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build Ce2O3 g-xTB model");
     let generated = model
         .qvszp_h0_source_generator_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("generate Ce2O3 q-vSZP/H0 state");
@@ -4202,7 +4204,7 @@ fn o12_3c_10f_2c_x86_h0_f_s_caller_pair_reduction_parity() {
     );
 
     let structure = periodic_structure_from_oracle(&oracle, "ce2o3_a_type");
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build Ce2O3 g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build Ce2O3 g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare Ce2O3 g-xTB state");
@@ -5013,7 +5015,7 @@ fn o12_2_released_periodic_exchange_writer_assignment_is_exact() {
 fn o12_3_nacl_cycle1_tb2_scalar_uses_released_central_cell_owner() {
     let path = fixture_root().join("nacl_rocksalt/NaCl.poscar");
     let structure = read_poscar(File::open(&path).unwrap(), CoordinateUnit::Angstrom).unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -5055,7 +5057,7 @@ fn o12_3_nacl_cycle1_tb2_scalar_uses_released_central_cell_owner() {
 fn o12_3_nacl_periodic_h_eht_uses_released_fused_owner() {
     let path = fixture_root().join("nacl_rocksalt/NaCl.poscar");
     let structure = read_poscar(File::open(&path).unwrap(), CoordinateUnit::Angstrom).unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -5091,7 +5093,7 @@ fn o12_3_nacl_periodic_h_eht_uses_released_fused_owner() {
 fn o12_3_nacl_cycle1_shell_tb_writers_match_released_x86() {
     let path = fixture_root().join("nacl_rocksalt/NaCl.poscar");
     let structure = read_poscar(File::open(&path).unwrap(), CoordinateUnit::Angstrom).unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -5173,7 +5175,7 @@ fn o12_3_nacl_cycle1_shell_tb_writers_match_released_x86() {
 fn o12_3_nacl_cycle1_aes_potential_matches_released_x86_writer() {
     let path = fixture_root().join("nacl_rocksalt/NaCl.poscar");
     let structure = read_poscar(File::open(&path).unwrap(), CoordinateUnit::Angstrom).unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -5252,7 +5254,7 @@ fn o12_3_nacl_cycle1_aes_potential_matches_released_x86_writer() {
 fn o12_3_nacl_cycle2_full_aes_potential_matches_released_x86_writer() {
     let path = fixture_root().join("nacl_rocksalt/NaCl.poscar");
     let structure = read_poscar(File::open(&path).unwrap(), CoordinateUnit::Angstrom).unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -5442,7 +5444,7 @@ fn o12_3c_3_nacl_aes_two_endpoint_dedr_matches_released_x86() {
     let scale_adjoint = aes
         .dipole_response_scale_energy_adjoint(&structure, &charges, &dipoles, &quadrupoles)
         .unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -5480,7 +5482,7 @@ fn o12_3c_4_nacl_aes_cartesian_cn_contraction_matches_released_x86() {
     let scale_adjoint = aes
         .dipole_response_scale_energy_adjoint(&structure, &charges, &dipoles, &quadrupoles)
         .unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -5534,7 +5536,7 @@ fn o12_3c_5_nacl_aes_lattice_cn_contraction_matches_released_x86() {
     let scale_adjoint = aes
         .dipole_response_scale_energy_adjoint(&structure, &charges, &dipoles, &quadrupoles)
         .unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -5593,7 +5595,7 @@ fn o12_3c_6_nacl_complete_aes_writer_matches_released_x86() {
     let scale_adjoint = aes
         .dipole_response_scale_energy_adjoint(&structure, &charges, &dipoles, &quadrupoles)
         .unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -5652,7 +5654,7 @@ fn o12_3c_6_nacl_complete_aes_writer_matches_released_x86() {
 // Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_8_nacl_complete_coulomb_writer_matches_released_x86() {
     let (structure, _, _, _, _, fixture) = nacl_cycle15_aes_boundary();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -5724,7 +5726,7 @@ fn o12_3c_8_nacl_complete_coulomb_writer_matches_released_x86() {
 #[test]
 fn o12_3c_9_nacl_d4_exchange_repulsion_ledger_matches_released_x86() {
     let (structure, _, _, _, _, fixture) = nacl_cycle15_aes_boundary();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -5857,7 +5859,7 @@ fn o12_3c_10d_1_nacl_exchange_wdensity_seed_matches_released_x86() {
     assert!(result.converged, "NaCl g-xTB SCF must converge");
     assert_eq!(result.iterations, 15, "released NaCl SCF cycle count");
 
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -6137,7 +6139,7 @@ fn o12_5_nacl_raw_sigma_and_public_lattice_gradient_match_released_x86() {
 fn o12_3_periodic_aes_energy_and_potential_have_one_shared_owner() {
     let path = fixture_root().join("nacl_rocksalt/NaCl.poscar");
     let structure = read_poscar(File::open(&path).unwrap(), CoordinateUnit::Angstrom).unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -6256,7 +6258,7 @@ fn o12_3_nacl_exchange_constructor_matches_released_x86_shared_owner() {
         "shared get_kfock constructor; periodicity enters through accepted state and overlap"
     );
 
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();

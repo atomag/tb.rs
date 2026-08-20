@@ -37,7 +37,7 @@ use tb::xtb::artifacts::{
 };
 use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::execution::{ensure_shared_xtb_method, execute_xtb_singlepoint};
-use tb::xtb::gxtb::GxtbDerivativeCapability;
+use tb::xtb::gxtb::ResponseLevel as GxtbDerivativeCapability;
 use tb::xtb::optimization::{xtb_optimize, OptimizationSettings};
 use tb::xtb::singlepoint::{
     xtb_singlepoint, AccuracySettings, ElectronicTemperature, ScfTemperatureAnneal,

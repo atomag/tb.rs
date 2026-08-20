@@ -1,3 +1,5 @@
+#![cfg(feature = "gxtb-audit")]
+
 //! Stage-0 component-boundary fixtures: released TB3 shell-only cubic and
 //! frozen SO₂ / SF₆ restart availability.
 
@@ -1195,7 +1197,7 @@ fn water_exchange_scalar_cache_is_dense_kfock_owned_and_matches_writer_delta() {
 
 #[test]
 fn water_exchange_scalar_worker_store_map_is_complete() {
-    use tb::xtb::gxtb_exchange::gxtb_get_gons_released_cache_fields_from_shell_charges;
+    use tb::xtb::gxtb::exchange::recovery::gxtb_get_gons_released_cache_fields_from_shell_charges;
     use tb::xtb::GxtbModel;
 
     let worker_path = fixture_root().join("water/exchange_scalar_worker.json");
@@ -1472,7 +1474,7 @@ fn water_exchange_scalar_worker_causal_mutations_recompose() {
 
 #[test]
 fn water_exchange_scalar_worker_replay_matches_released_cache() {
-    use tb::xtb::gxtb_exchange::{
+    use tb::xtb::gxtb::exchange::recovery::{
         gxtb_get_gons_released_cache_fields_from_shell_charges,
         gxtb_get_kfock_scalar_response_replay,
     };
@@ -1644,7 +1646,7 @@ fn released_tb3_shell_only_is_element_generic_for_so2_and_sf6_shell_layouts() {
 
 #[test]
 fn tb1_runtime_source_has_no_redundant_atom_derivative_selector() {
-    let source = include_str!("../src/xtb/gxtb_shell_tb.rs");
+    let source = include_str!("../src/xtb/gxtb/charge/mod.rs");
     let selector = ["TB_GXTB_TB1_ATOM", "_DERIVATIVE_SCALE"].concat();
     assert!(
         !source.contains(&selector),
@@ -1654,7 +1656,7 @@ fn tb1_runtime_source_has_no_redundant_atom_derivative_selector() {
 
 #[test]
 fn tb2_runtime_source_has_no_user_selectable_kernel_route() {
-    let source = include_str!("../src/xtb/gxtb_shell_tb.rs");
+    let source = include_str!("../src/xtb/gxtb/charge/mod.rs");
     let selector = ["TB_GXTB_TB2", "_KERNEL"].concat();
     assert!(
         !source.contains(&selector),
@@ -1664,7 +1666,7 @@ fn tb2_runtime_source_has_no_user_selectable_kernel_route() {
 
 #[test]
 fn tb3_runtime_source_has_no_mode_or_fock_scale_selector() {
-    let source = include_str!("../src/xtb/gxtb_shell_tb.rs");
+    let source = include_str!("../src/xtb/gxtb/charge/mod.rs");
     for selector in [
         ["TB_GXTB_TB3", "_MODE"].concat(),
         ["TB_GXTB_TB3", "_SHELL_FOCK_SCALE"].concat(),
@@ -1678,7 +1680,7 @@ fn tb3_runtime_source_has_no_mode_or_fock_scale_selector() {
 
 #[test]
 fn tb4_runtime_source_has_no_owner_mode_selector() {
-    let source = include_str!("../src/xtb/gxtb_shell_tb.rs");
+    let source = include_str!("../src/xtb/gxtb/charge/mod.rs");
     let selector = ["TB_GXTB_TB4", "_MODE"].concat();
     assert!(
         !source.contains(&selector),
@@ -1688,7 +1690,7 @@ fn tb4_runtime_source_has_no_owner_mode_selector() {
 
 #[test]
 fn released_scalar_chain_has_no_local_residual_runtime_selector_or_component() {
-    let shell_tb_source = include_str!("../src/xtb/gxtb_shell_tb.rs");
+    let shell_tb_source = include_str!("../src/xtb/gxtb/charge/mod.rs");
     for selector in [
         ["TB_GXTB_ONE_CENTER_LOCAL_SHELL", "_RESIDUAL_SCALE"].concat(),
         [
@@ -1707,7 +1709,7 @@ fn released_scalar_chain_has_no_local_residual_runtime_selector_or_component() {
         !shell_tb_source.contains(&runtime_component),
         "the diagnostic polynomial must not be a live shell-TB energy component"
     );
-    let model_source = include_str!("../src/xtb/gxtb.rs");
+    let model_source = include_str!("../src/xtb/gxtb/model.rs");
     let fixed_density_component = ["local_scalar", "_residual"].concat();
     assert!(
         !model_source.contains(&fixed_density_component),
@@ -1802,7 +1804,7 @@ fn o8_1_fixed_density_runtime_owner_inventory_is_explicit() {
 
 #[test]
 fn o8_2_h0_acp_owner_has_one_combined_energy_fock_surface() {
-    let model_source = include_str!("../src/xtb/gxtb.rs");
+    let model_source = include_str!("../src/xtb/gxtb/model.rs");
     assert!(
         model_source.contains("pub fn h0_acp_energy_for_density_channels("),
         "O8.2 requires one combined normal-runtime H0/ACP energy owner"
@@ -1815,7 +1817,7 @@ fn o8_2_h0_acp_owner_has_one_combined_energy_fock_surface() {
 
 #[test]
 fn o8_2_shell_tb_owners_have_one_isolated_component_surface() {
-    let model_source = include_str!("../src/xtb/gxtb.rs");
+    let model_source = include_str!("../src/xtb/gxtb/model.rs");
     assert!(
         model_source.contains("pub struct GxtbFixedDensityShellTbComponentSet"),
         "O8.2 requires one explicit TB1-TB4 component owner set"
@@ -1830,7 +1832,7 @@ fn o8_2_shell_tb_owners_have_one_isolated_component_surface() {
 
 #[test]
 fn o8_2_released_exchange_owner_has_one_joint_energy_fock_surface() {
-    let model_source = include_str!("../src/xtb/gxtb.rs");
+    let model_source = include_str!("../src/xtb/gxtb/model.rs");
     assert!(
         model_source.contains(
             "pub fn fixed_density_released_exchange_component_from_spin_densities_pre_scf_state("

@@ -1,11 +1,13 @@
+#![cfg(feature = "gxtb-audit")]
+
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use ndarray::array;
-use tb::xtb::gxtb::{
-    gxtb_d4s_rev_coordination_numbers, gxtb_internal_coordination_numbers, GxtbModel,
-    GxtbPrescfInput,
+use tb::xtb::gxtb::environment::{
+    gxtb_d4s_rev_coordination_numbers, gxtb_internal_coordination_numbers, ChargeEquilibrationInput,
 };
+use tb::xtb::gxtb::Model;
 use tb::xtb::gxtb_xtb_param_data;
 
 #[test]
@@ -88,13 +90,13 @@ fn gxtb_d4s_rev_coordination_numbers_include_periodic_images() {
 #[test]
 fn model_builds_pre_scf_state_from_solved_eeqbc_with_source_internal_cn() {
     let structure = water_structure();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let positions = model.positions_from_structure(&structure).unwrap();
     let translations = array![[0.0, 0.0, 0.0]];
     let mut cache = model.new_cache();
     model
         .solve_eeqbc2025(
-            GxtbPrescfInput {
+            ChargeEquilibrationInput {
                 positions: positions.view(),
                 translations: translations.view(),
                 external_potential: None,
@@ -127,13 +129,13 @@ fn model_builds_pre_scf_state_from_solved_eeqbc_with_source_internal_cn() {
 #[test]
 fn model_builds_pre_scf_state_from_solved_eeqbc_with_all_source_cn_channels() {
     let structure = water_structure();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let positions = model.positions_from_structure(&structure).unwrap();
     let translations = array![[0.0, 0.0, 0.0]];
     let mut cache = model.new_cache();
     model
         .solve_eeqbc2025(
-            GxtbPrescfInput {
+            ChargeEquilibrationInput {
                 positions: positions.view(),
                 translations: translations.view(),
                 external_potential: None,

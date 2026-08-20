@@ -1,3 +1,5 @@
+#![cfg(feature = "gxtb-audit")]
+
 use mctc::env::Real;
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3};
@@ -7,7 +9,7 @@ use tb::basis::BasisSet;
 use tb::coulomb::shell::shell_coulomb_cache;
 use tb::scf::build_integral_bundle_for_structure;
 use tb::wavefunction::Wavefunction;
-use tb::xtb::gxtb::gxtb_internal_coordination_numbers_with_derivatives;
+use tb::xtb::gxtb::environment::gxtb_internal_coordination_numbers_with_derivatives;
 use tb::xtb::gxtb_shell_tb::{
     gxtb_atom_shell_overlap_potential_to_fock, gxtb_tb1_discontinuity_derivative,
     gxtb_tb1_discontinuity_switch, gxtb_tb1_onsite_chemical_potential,

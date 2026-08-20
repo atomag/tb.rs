@@ -1,3 +1,5 @@
+#![cfg(feature = "gxtb-audit")]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -20,7 +22,9 @@ use tb::multicharge::eeqbc2025::{Eeqbc2025Parameters, Eeqbc2025SolveInput};
 use tb::scf::{build_integral_bundle_for_structure, potential::ScfPotentialScratch};
 use tb::wavefunction::Wavefunction;
 use tb::xtb::calculator::XtbCalculator;
-use tb::xtb::gxtb::{GxtbModel, GxtbPrescfInput, GxtbRepulsionInput};
+use tb::xtb::gxtb::environment::ChargeEquilibrationInput;
+use tb::xtb::gxtb::repulsion::Input as RepulsionInput;
+use tb::xtb::gxtb::Model;
 use tb::xtb::gxtb_shell_tb::{
     GxtbSecondOrderShellTb, GxtbShellTbRuntime, GxtbTb1DiscontinuityMode,
 };
@@ -598,8 +602,8 @@ fn shell_selfenergy_from_cn(
 
 fn gxtb_water_prescf_h0_basis() -> (
     Structure,
-    GxtbModel,
-    tb::xtb::gxtb::GxtbPreScfState,
+    Model,
+    tb::xtb::gxtb::environment::AtomicEnvironment,
     BasisSet,
 ) {
     gxtb_prescf_h0_basis_for_structure(gxtb_water_structure_bohr())
@@ -607,8 +611,8 @@ fn gxtb_water_prescf_h0_basis() -> (
 
 fn gxtb_methane_prescf_h0_basis() -> (
     Structure,
-    GxtbModel,
-    tb::xtb::gxtb::GxtbPreScfState,
+    Model,
+    tb::xtb::gxtb::environment::AtomicEnvironment,
     BasisSet,
 ) {
     gxtb_prescf_h0_basis_for_structure(gxtb_methane_structure_bohr())
@@ -616,8 +620,8 @@ fn gxtb_methane_prescf_h0_basis() -> (
 
 fn gxtb_hydroxyl_prescf_h0_basis() -> (
     Structure,
-    GxtbModel,
-    tb::xtb::gxtb::GxtbPreScfState,
+    Model,
+    tb::xtb::gxtb::environment::AtomicEnvironment,
     BasisSet,
 ) {
     gxtb_prescf_h0_basis_for_structure(gxtb_hydroxyl_structure_bohr())
@@ -627,8 +631,8 @@ fn gxtb_prescf_h0_basis_for_structure(
     structure: Structure,
 ) -> (
     Structure,
-    GxtbModel,
-    tb::xtb::gxtb::GxtbPreScfState,
+    Model,
+    tb::xtb::gxtb::environment::AtomicEnvironment,
     BasisSet,
 ) {
     gxtb_prescf_h0_basis_for_structure_and_charge(structure, 0.0)
@@ -639,11 +643,11 @@ fn gxtb_prescf_h0_basis_for_structure_and_charge(
     total_charge: Real,
 ) -> (
     Structure,
-    GxtbModel,
-    tb::xtb::gxtb::GxtbPreScfState,
+    Model,
+    tb::xtb::gxtb::environment::AtomicEnvironment,
     BasisSet,
 ) {
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let positions = model
         .positions_from_structure(&structure)
         .expect("lower g-xTB positions");
@@ -651,7 +655,7 @@ fn gxtb_prescf_h0_basis_for_structure_and_charge(
     let mut cache = model.new_cache();
     model
         .solve_eeqbc2025(
-            GxtbPrescfInput {
+            ChargeEquilibrationInput {
                 positions: positions.view(),
                 translations: translations.view(),
                 external_potential: None,
@@ -679,7 +683,7 @@ fn gxtb_prescf_h0_basis_for_structure_and_charge(
 fn binary_fixture_shell_tb_runtime(
     structure: &Structure,
     basis: &BasisSet,
-    state: &tb::xtb::gxtb::GxtbPreScfState,
+    state: &tb::xtb::gxtb::environment::AtomicEnvironment,
 ) -> GxtbShellTbRuntime {
     GxtbShellTbRuntime::from_gxtb_tables_with_translations_and_tb1_discontinuity_mode(
         structure,
@@ -1232,7 +1236,7 @@ fn gxtb_public_water_classical_components_pin_prescf_and_binary_repulsion_gap() 
         .core_increment_energy_hartree
         .expect("missing cached g-xTB core increment energy");
     let structure = gxtb_water_structure_bohr();
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let prepared = model
         .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare finite g-xTB components");
@@ -2364,7 +2368,7 @@ fn gxtb_water_atomic_increment_matches_binary_core_increment_energy() {
         .core_increment_energy_hartree
         .expect("missing cached g-xTB core increment energy");
     let structure = gxtb_water_structure_bohr();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
 
     let actual = model.atomic_increment_energy().unwrap();
 
@@ -2383,7 +2387,7 @@ fn gxtb_water_h0_addition_matches_legacy_embedded_eeqbc_fixture() {
     let root = fixture_root();
     let fixture: GxtbH0MatrixFixture = load_json(&root.join("h0_matrix.json"));
     let structure = gxtb_water_structure_bohr();
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let positions = model
         .positions_from_structure(&structure)
         .expect("lower water positions");
@@ -2467,7 +2471,7 @@ fn gxtb_water_repulsion_energy_matches_binary_delta_fixture() {
     assert_eq!(fixture.method, "gxtb");
 
     let structure = gxtb_water_structure_bohr();
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let positions = model
         .positions_from_structure(&structure)
         .expect("lower water positions");
@@ -2475,7 +2479,7 @@ fn gxtb_water_repulsion_energy_matches_binary_delta_fixture() {
     let mut cache = model.new_cache();
     model
         .solve_eeqbc2025(
-            GxtbPrescfInput {
+            ChargeEquilibrationInput {
                 positions: positions.view(),
                 translations: translations.view(),
                 external_potential: None,
@@ -2495,7 +2499,7 @@ fn gxtb_water_repulsion_energy_matches_binary_delta_fixture() {
 
     let mut state_cache = model.new_cache();
     let mut atomwise = vec![0.0; structure.natoms];
-    let repulsion_input = GxtbRepulsionInput {
+    let repulsion_input = RepulsionInput {
         positions: state.positions(),
         translations: state.translations(),
         coordination_numbers: state.coordination_numbers().internal(),
@@ -2565,7 +2569,7 @@ fn gxtb_water_repulsion_charge_potential_matches_binary_delta_fixture() {
     assert_eq!(fixture.method, "gxtb");
 
     let structure = gxtb_water_structure_bohr();
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let positions = model
         .positions_from_structure(&structure)
         .expect("lower water positions");
@@ -2573,7 +2577,7 @@ fn gxtb_water_repulsion_charge_potential_matches_binary_delta_fixture() {
     let mut cache = model.new_cache();
     model
         .solve_eeqbc2025(
-            GxtbPrescfInput {
+            ChargeEquilibrationInput {
                 positions: positions.view(),
                 translations: translations.view(),
                 external_potential: None,
@@ -2638,7 +2642,7 @@ fn gxtb_water_repulsion_charge_potential_matches_binary_delta_fixture() {
     let mut seeded_potential = fixture.potential_vat_pre.clone();
     model
         .repulsion_charge_potential(
-            GxtbRepulsionInput {
+            RepulsionInput {
                 positions: state.positions(),
                 translations: state.translations(),
                 coordination_numbers: state.coordination_numbers().internal(),
@@ -2927,7 +2931,7 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
     let root = gxtb_fixture_root("water");
     let fixture: GxtbScalarCycle1Fixture = load_json(&root.join("component_cycle1_scalar.json"));
     let structure = structure_from_scalar_cycle1_fixture(&fixture);
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let source = model
         .qvszp_h0_source_generator_with_gxtb_defaults(&structure, 0.0)
         .expect("build recovered q-vSZP/H0 source state");
@@ -3074,7 +3078,7 @@ fn gxtb_fixed_density_assembled_electronic_boundary_matches_named_dynamic_split_
         .expect("run one prepared methane SCF iteration");
     let wfn = result.wfn;
 
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let source = model
         .qvszp_h0_source_generator_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("build recovered q-vSZP/H0 source state");
@@ -3202,7 +3206,7 @@ fn owner_panel_fixed_density_production_ledger_reassembles_every_named_stage() {
             })
             .collect::<Vec<_>>();
 
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = Model::from_gxtb_tables(&structure).unwrap();
         let source = model
             .qvszp_h0_source_generator_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -3344,7 +3348,7 @@ fn gxtb_fixed_density_aes_component_has_one_generic_multipole_source() {
     let root = gxtb_fixture_root("water");
     let fixture: GxtbScalarCycle1Fixture = load_json(&root.join("component_cycle1_scalar.json"));
     let structure = structure_from_scalar_cycle1_fixture(&fixture);
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let source = model
         .qvszp_h0_source_generator_with_gxtb_defaults(&structure, 0.0)
         .expect("build recovered q-vSZP/H0 source state");
@@ -3422,7 +3426,7 @@ fn gxtb_fixed_density_open_shell_component_set_exposes_spin_fock() {
     let mut structure = structure_from_scalar_cycle1_fixture(&fixture);
     structure.total_charge = 1.0;
     structure.num_unpaired = 1;
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let source = model
         .qvszp_h0_source_generator_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("build recovered q-vSZP/H0 source state");
@@ -3476,7 +3480,7 @@ fn gxtb_open_shell_spin_and_component_focks_are_density_derivatives() {
     let mut structure = structure_from_scalar_cycle1_fixture(&fixture);
     structure.total_charge = 1.0;
     structure.num_unpaired = 1;
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let source = model
         .qvszp_h0_source_generator_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("build recovered q-vSZP/H0 source state");
@@ -3625,7 +3629,7 @@ fn gxtb_water_h0_shell_selfenergy_matches_binary_fixture_from_prescf_state() {
     let root = fixture_root();
     let fixture: GxtbH0MatrixFixture = load_json(&root.join("h0_matrix.json"));
     let structure = gxtb_water_structure_bohr();
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let positions = model
         .positions_from_structure(&structure)
         .expect("lower water positions");
@@ -3633,7 +3637,7 @@ fn gxtb_water_h0_shell_selfenergy_matches_binary_fixture_from_prescf_state() {
     let mut cache = model.new_cache();
     model
         .solve_eeqbc2025(
-            GxtbPrescfInput {
+            ChargeEquilibrationInput {
                 positions: positions.view(),
                 translations: translations.view(),
                 external_potential: None,
@@ -3680,7 +3684,7 @@ fn gxtb_water_h0_shell_selfenergy_matches_binary_fixture_from_prescf_state() {
 #[test]
 fn gxtb_water_h0_oh_shell_scalar_matches_binary_writeback() {
     let structure = gxtb_water_structure_bohr();
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let positions = model
         .positions_from_structure(&structure)
         .expect("lower water positions");
@@ -3688,7 +3692,7 @@ fn gxtb_water_h0_oh_shell_scalar_matches_binary_writeback() {
     let mut cache = model.new_cache();
     model
         .solve_eeqbc2025(
-            GxtbPrescfInput {
+            ChargeEquilibrationInput {
                 positions: positions.view(),
                 translations: translations.view(),
                 external_potential: None,

@@ -1,3 +1,5 @@
+#![cfg(feature = "gxtb-audit")]
+
 use mctc::env::Real;
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3};
@@ -14,9 +16,10 @@ use tb::xtb::acp::{
     AcpChannelParameters, AcpElementParameters, AcpGlobalParameters, AcpModel, AcpParameters,
     GxtbPbcAcpContraction,
 };
-use tb::xtb::gxtb::{
-    gxtb_internal_coordination_numbers_with_derivatives, GxtbCoordinationNumberInput, GxtbModel,
+use tb::xtb::gxtb::environment::{
+    gxtb_internal_coordination_numbers_with_derivatives, CoordinationView,
 };
+use tb::xtb::gxtb::Model;
 use tb::xtb::gxtb_xtb_param_data;
 use tb::xtb::qvszp::qvszp_primitive_gaussian_normalization;
 
@@ -629,18 +632,18 @@ fn acp_recovery_basis(structure: &Structure) -> BasisSet {
 }
 
 fn explicit_prescf_state(
-    model: &GxtbModel,
+    model: &Model,
     structure: &Structure,
     translations: &Array2<Real>,
     coordination_numbers: &[Real],
     charges: &[Real],
-) -> tb::xtb::gxtb::GxtbPreScfState {
+) -> tb::xtb::gxtb::environment::AtomicEnvironment {
     let positions = model.positions_from_structure(structure).unwrap();
     model
         .pre_scf_state(
             positions.view(),
             translations.view(),
-            GxtbCoordinationNumberInput {
+            CoordinationView {
                 eeqbc: coordination_numbers,
                 qvszp: coordination_numbers,
                 internal: coordination_numbers,
@@ -696,7 +699,7 @@ fn finite_acp_projector_source_reassembles_h0_addition_for_charged_and_oxide_fix
             &format!("{label} finite ACP source product"),
         );
 
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = Model::from_gxtb_tables(&structure).unwrap();
         let translations = array![[0.0, 0.0, 0.0]];
         let state = explicit_prescf_state(
             &model,
@@ -855,7 +858,7 @@ fn pbc_acp_default_is_binary_zero_gate_while_paper_gamma_contraction_remains_ava
     let basis = acp_recovery_basis(&structure);
     let coordination_numbers = vec![1.75, 1.42];
     let charges = vec![0.85, -0.85];
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = Model::from_gxtb_tables(&structure).unwrap();
     let a = structure.lattice.as_ref().unwrap().vectors[(0, 0)];
     let translations = array![
         [0.0, 0.0, 0.0],

@@ -11,11 +11,12 @@ use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::geometry::{build_gfn2_third_order_interaction, build_scf_geometry_cache};
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::gxtb::{GxtbModel, GxtbModelCache, GxtbPreparedPreScfComponents};
-use crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
-use crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock;
-use crate::xtb::gxtb_shell_tb::GxtbShellTbRuntime;
-use crate::xtb::gxtb_spin::GxtbSpinPolarization;
+use crate::xtb::gxtb::charge::Expansion;
+use crate::xtb::gxtb::exchange::Fock as ExchangeFock;
+use crate::xtb::gxtb::multipole::Electrostatics;
+use crate::xtb::gxtb::scf::RuntimeCache;
+use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+use crate::xtb::gxtb::{Model, PreparedSystem};
 use crate::xtb::h0::{
     CoreHamiltonian, H0PreparedMetadata, HamiltonianIntegrals, MullikenProjectionCache,
     SparseIntegralKernelCache,
@@ -30,7 +31,7 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub(crate) enum ScfIntegralStorage {
     Owned(Arc<HamiltonianIntegrals>),
-    GxtbPrepared(Arc<GxtbPreparedPreScfComponents>),
+    Prepared(Arc<PreparedSystem>),
 }
 
 impl Deref for ScfIntegralStorage {
@@ -39,7 +40,7 @@ impl Deref for ScfIntegralStorage {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Owned(integrals) => integrals,
-            Self::GxtbPrepared(components) => &components.scf_integrals,
+            Self::Prepared(components) => &components.scf_integrals,
         }
     }
 }
@@ -47,7 +48,7 @@ impl Deref for ScfIntegralStorage {
 #[derive(Debug, Clone)]
 pub(crate) enum ScfH0Storage {
     Owned(Arc<Array2<Real>>),
-    GxtbPrepared(Arc<GxtbPreparedPreScfComponents>),
+    Prepared(Arc<PreparedSystem>),
 }
 
 impl Deref for ScfH0Storage {
@@ -56,7 +57,7 @@ impl Deref for ScfH0Storage {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Owned(matrix) => matrix,
-            Self::GxtbPrepared(components) => &components.one_electron.hamiltonian,
+            Self::Prepared(components) => &components.one_electron.hamiltonian,
         }
     }
 }
@@ -86,14 +87,14 @@ pub(crate) struct PreparedSinglepointScfState {
     shell_cache: Option<ShellCoulombCache>,
     multipole: Option<Multipole>,
     third_order: Option<ThirdOrderInteraction>,
-    gxtb_aes: Option<GxtbAnisotropicElectrostatics>,
-    gxtb_shell_tb_runtime: Option<GxtbShellTbRuntime>,
-    gxtb_spin_polarization: Option<GxtbSpinPolarization>,
+    gxtb_aes: Option<Electrostatics>,
+    gxtb_shell_tb_runtime: Option<Expansion>,
+    gxtb_spin_polarization: Option<GxtbPolarization>,
     gxtb_dispersion: Option<D4Dispersion>,
     gxtb_dispersion_cache: Option<ContainerCache>,
-    gxtb_pre_scf_components: Option<Arc<GxtbPreparedPreScfComponents>>,
-    gxtb_model: Option<GxtbModel>,
-    gxtb_model_cache: Option<GxtbModelCache>,
+    gxtb_pre_scf_components: Option<Arc<PreparedSystem>>,
+    gxtb_model: Option<Model>,
+    gxtb_model_cache: Option<RuntimeCache>,
     dense_fock: Option<Box<dyn DenseFockContribution>>,
     dense_fock_auto_gxtb: bool,
     h0_metadata: H0PreparedMetadata,
@@ -152,21 +153,16 @@ impl PreparedSinglepointScfState {
     /// one-electron matrix `H_EHT + H_ACP` instead of the generic bare H0
     /// matrix. Callers still pass the same H0-adapted q-vSZP basis and internal
     /// CN vector so the runtime can validate AO ordering and CN consistency.
-    pub(crate) fn set_gxtb_pre_scf_components(
-        &mut self,
-        components: Option<Arc<GxtbPreparedPreScfComponents>>,
-    ) {
+    pub(crate) fn set_gxtb_pre_scf_components(&mut self, components: Option<Arc<PreparedSystem>>) {
         self.gxtb_pre_scf_components = components;
     }
 
     #[cfg(test)]
-    pub(crate) fn gxtb_pre_scf_components(&self) -> Option<&GxtbPreparedPreScfComponents> {
+    pub(crate) fn gxtb_pre_scf_components(&self) -> Option<&PreparedSystem> {
         self.gxtb_pre_scf_components.as_deref()
     }
 
-    pub(crate) fn shared_gxtb_pre_scf_components(
-        &self,
-    ) -> Option<Arc<GxtbPreparedPreScfComponents>> {
+    pub(crate) fn shared_gxtb_pre_scf_components(&self) -> Option<Arc<PreparedSystem>> {
         self.gxtb_pre_scf_components.as_ref().map(Arc::clone)
     }
 
@@ -210,12 +206,12 @@ impl PreparedSinglepointScfState {
         Option<&ThirdOrderInteraction>,
         Option<&ScfGeometryCache>,
         Option<&mut ShellCoulombCache>,
-        Option<&GxtbAnisotropicElectrostatics>,
-        Option<&mut GxtbShellTbRuntime>,
-        Option<&GxtbSpinPolarization>,
-        Option<&GxtbPreparedPreScfComponents>,
-        Option<&GxtbModel>,
-        Option<&mut GxtbModelCache>,
+        Option<&Electrostatics>,
+        Option<&mut Expansion>,
+        Option<&GxtbPolarization>,
+        Option<&PreparedSystem>,
+        Option<&Model>,
+        Option<&mut RuntimeCache>,
         Option<&mut dyn DenseFockContribution>,
         Option<&dyn DispersionType>,
         Option<&mut ContainerCache>,
@@ -310,14 +306,14 @@ impl PreparedSinglepointScfState {
                 // an atom crossed a cell face, while the derivative runtime
                 // correctly used the explicit images.
                 self.gxtb_shell_tb_runtime = Some(match self.gxtb_pre_scf_components.as_ref() {
-                    Some(components) => GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+                    Some(components) => Expansion::from_gxtb_tables_with_translations(
                         structure,
                         basis,
                         cn,
                         components.state.translations(),
                     )?,
                     None if structure.periodic == PeriodicBoundary::None => {
-                        GxtbShellTbRuntime::from_gxtb_tables(structure, basis, cn)?
+                        Expansion::from_gxtb_tables(structure, basis, cn)?
                     }
                     None => {
                         return Err(Error::InvalidInput(
@@ -326,14 +322,12 @@ impl PreparedSinglepointScfState {
                         ));
                     }
                 });
-                self.gxtb_aes = Some(
-                    GxtbAnisotropicElectrostatics::from_gxtb_tables_with_coordination_numbers(
-                        structure, cn,
-                    )?,
-                );
+                self.gxtb_aes = Some(Electrostatics::from_gxtb_tables_with_coordination_numbers(
+                    structure, cn,
+                )?);
                 self.gxtb_spin_polarization =
-                    Some(GxtbSpinPolarization::from_gxtb_tables(structure, basis)?);
-                let model = GxtbModel::from_gxtb_tables(structure)?;
+                    Some(GxtbPolarization::from_gxtb_tables(structure, basis)?);
+                let model = Model::from_gxtb_tables(structure)?;
                 self.gxtb_model_cache = Some(model.new_cache());
                 self.gxtb_model = Some(model);
                 self.gxtb_dispersion = Some(D4Dispersion::from_gxtb_binary_wired(structure));
@@ -344,7 +338,7 @@ impl PreparedSinglepointScfState {
                 self.gxtb_dispersion_cache = None;
                 if self.dense_fock_auto_gxtb || self.dense_fock.is_none() {
                     self.dense_fock = Some(Box::new(
-                        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_production_defaults(
+                        ExchangeFock::from_gxtb_tables_with_gxtb_production_defaults(
                             structure, basis,
                         )?,
                     ));
@@ -497,7 +491,7 @@ impl PreparedSinglepointScfState {
             )));
         }
 
-        geometry.h0_matrix = ScfH0Storage::GxtbPrepared(
+        geometry.h0_matrix = ScfH0Storage::Prepared(
             self.gxtb_pre_scf_components
                 .as_ref()
                 .expect("validated g-xTB prepared components")
@@ -542,10 +536,10 @@ impl PreparedSinglepointScfState {
         let mulliken_projection_cache =
             MullikenProjectionCache::from_basis(basis, basis.nsh(), structure.natoms);
         Ok(ScfGeometryCache {
-            integrals: ScfIntegralStorage::GxtbPrepared(prepared_owner.clone()),
+            integrals: ScfIntegralStorage::Prepared(prepared_owner.clone()),
             sparse_kernel_cache,
             mulliken_projection_cache,
-            h0_matrix: ScfH0Storage::GxtbPrepared(prepared_owner),
+            h0_matrix: ScfH0Storage::Prepared(prepared_owner),
         })
     }
 
@@ -582,7 +576,7 @@ impl PreparedSinglepointScfState {
 }
 
 fn validate_gxtb_pre_scf_components_for_geometry(
-    components: &GxtbPreparedPreScfComponents,
+    components: &PreparedSystem,
     structure: &Structure,
     basis: &BasisSet,
     cn: &[Real],
@@ -1021,8 +1015,8 @@ impl Drop for RestartWavefunctionGuard<'_> {
 mod tests {
     use super::*;
     use crate::basis::BasisSet;
-    use crate::xtb::gxtb::GxtbModel;
-    use crate::xtb::gxtb_shell_tb::GxtbThirdOrderShellTb;
+    use crate::xtb::gxtb::Model;
+    use crate::xtb::gxtb_shell_tb::ThirdOrder;
     use mctc::io::{Element, Lattice, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3};
 
@@ -1082,21 +1076,21 @@ mod tests {
             Lattice::new(Matrix3::identity() * lattice_length),
             PeriodicBoundary::Bulk,
         );
-        let model = GxtbModel::from_gxtb_tables(&structure).expect("periodic H2 g-xTB model");
+        let model = Model::from_gxtb_tables(&structure).expect("periodic H2 g-xTB model");
         let components = model
             .prepare_periodic_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .expect("periodic H2 pre-SCF components");
         let h0 = CoreHamiltonian::new_gxtb(&structure, &components.h0_basis)
             .expect("periodic H2 g-xTB H0");
         let coulomb = EffectiveCoulomb::from_gfn1();
-        let expected_periodic = GxtbThirdOrderShellTb::from_gxtb_tables_with_translations(
+        let expected_periodic = ThirdOrder::from_gxtb_tables_with_translations(
             &structure,
             &components.acp_basis,
             components.state.coordination_numbers().internal(),
             components.state.translations(),
         )
         .expect("explicit-image periodic H2 TB3 model");
-        let zero_only = GxtbThirdOrderShellTb::from_gxtb_tables(
+        let zero_only = ThirdOrder::from_gxtb_tables(
             &structure,
             &components.acp_basis,
             components.state.coordination_numbers().internal(),
@@ -1149,7 +1143,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = Model::from_gxtb_tables(&structure).unwrap();
         let components = Arc::new(
             model
                 .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
@@ -1188,7 +1182,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = Model::from_gxtb_tables(&structure).unwrap();
         let components = Arc::new(
             model
                 .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)

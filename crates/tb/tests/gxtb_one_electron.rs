@@ -1,3 +1,5 @@
+#![cfg(feature = "gxtb-audit")]
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -12,7 +14,9 @@ use tb::coulomb::shell::shell_coulomb_cache;
 use tb::multicharge::Eeqbc2025Parameters;
 use tb::scf::build_integral_bundle_for_structure;
 use tb::xtb::acp::{acp_scaled_projector_coefficient, AcpModel, AcpParameters};
-use tb::xtb::gxtb::{GxtbModel, GxtbOneElectronResponseReplaySource, GxtbPrescfInput};
+use tb::xtb::gxtb::audit::replay::OneElectronResponseSource;
+use tb::xtb::gxtb::environment::ChargeEquilibrationInput;
+use tb::xtb::gxtb::Model;
 use tb::xtb::gxtb_shell_tb::{
     gxtb_atom_shell_overlap_potential_to_fock, GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb,
     GxtbSecondOrderShellTb, GxtbTb1DiscontinuityMode, GxtbThirdOrderShellTb,
@@ -266,13 +270,11 @@ fn owner_panel_structure(name: &str) -> Structure {
 fn owner_panel_one_electron_components(
     name: &str,
     total_charge: Real,
-) -> tb::xtb::gxtb::GxtbOneElectronHamiltonian {
+) -> tb::xtb::gxtb::one_electron::Hamiltonian {
     let structure = owner_panel_structure(name);
-    let model = GxtbModel::from_gxtb_tables_with_eeqbc_parameters(
-        &structure,
-        Eeqbc2025Parameters::gxtb_2025(),
-    )
-    .unwrap_or_else(|err| panic!("{name}: build g-xTB model: {err}"));
+    let model =
+        Model::from_gxtb_tables_with_eeqbc_parameters(&structure, Eeqbc2025Parameters::gxtb_2025())
+            .unwrap_or_else(|err| panic!("{name}: build g-xTB model: {err}"));
     let positions = model
         .positions_from_structure(&structure)
         .unwrap_or_else(|err| panic!("{name}: lower positions: {err}"));
@@ -280,7 +282,7 @@ fn owner_panel_one_electron_components(
     let mut cache = model.new_cache();
     model
         .solve_eeqbc2025(
-            GxtbPrescfInput {
+            ChargeEquilibrationInput {
                 positions: positions.view(),
                 translations: translations.view(),
                 external_potential: None,
@@ -317,13 +319,15 @@ fn owner_panel_one_electron_components(
 fn owner_panel_tb1_state_and_basis(
     name: &str,
     total_charge: Real,
-) -> (Structure, tb::xtb::gxtb::GxtbPreScfState, BasisSet) {
+) -> (
+    Structure,
+    tb::xtb::gxtb::environment::AtomicEnvironment,
+    BasisSet,
+) {
     let structure = owner_panel_structure(name);
-    let model = GxtbModel::from_gxtb_tables_with_eeqbc_parameters(
-        &structure,
-        Eeqbc2025Parameters::gxtb_2025(),
-    )
-    .unwrap_or_else(|err| panic!("{name}: build g-xTB model: {err}"));
+    let model =
+        Model::from_gxtb_tables_with_eeqbc_parameters(&structure, Eeqbc2025Parameters::gxtb_2025())
+            .unwrap_or_else(|err| panic!("{name}: build g-xTB model: {err}"));
     let positions = model
         .positions_from_structure(&structure)
         .unwrap_or_else(|err| panic!("{name}: lower positions: {err}"));
@@ -331,7 +335,7 @@ fn owner_panel_tb1_state_and_basis(
     let mut cache = model.new_cache();
     model
         .solve_eeqbc2025(
-            GxtbPrescfInput {
+            ChargeEquilibrationInput {
                 positions: positions.view(),
                 translations: translations.view(),
                 external_potential: None,
@@ -357,8 +361,8 @@ fn owner_panel_tb1_state_and_basis(
 
 fn water_prescf_model_state_basis_and_integrals() -> (
     Structure,
-    GxtbModel,
-    tb::xtb::gxtb::GxtbPreScfState,
+    Model,
+    tb::xtb::gxtb::environment::AtomicEnvironment,
     BasisSet,
     HamiltonianIntegrals,
 ) {
@@ -367,8 +371,8 @@ fn water_prescf_model_state_basis_and_integrals() -> (
 
 fn legacy_embedded_eeqbc_water_prescf_model_state_basis_and_integrals() -> (
     Structure,
-    GxtbModel,
-    tb::xtb::gxtb::GxtbPreScfState,
+    Model,
+    tb::xtb::gxtb::environment::AtomicEnvironment,
     BasisSet,
     HamiltonianIntegrals,
 ) {
@@ -379,13 +383,13 @@ fn water_prescf_model_state_basis_and_integrals_with_eeqbc(
     eeqbc2025_parameters: Eeqbc2025Parameters,
 ) -> (
     Structure,
-    GxtbModel,
-    tb::xtb::gxtb::GxtbPreScfState,
+    Model,
+    tb::xtb::gxtb::environment::AtomicEnvironment,
     BasisSet,
     HamiltonianIntegrals,
 ) {
     let structure = water_structure();
-    let model = GxtbModel::from_gxtb_tables_with_eeqbc_parameters(&structure, eeqbc2025_parameters)
+    let model = Model::from_gxtb_tables_with_eeqbc_parameters(&structure, eeqbc2025_parameters)
         .expect("build g-xTB model");
     let positions = model
         .positions_from_structure(&structure)
@@ -394,7 +398,7 @@ fn water_prescf_model_state_basis_and_integrals_with_eeqbc(
     let mut cache = model.new_cache();
     model
         .solve_eeqbc2025(
-            GxtbPrescfInput {
+            ChargeEquilibrationInput {
                 positions: positions.view(),
                 translations: translations.view(),
                 external_potential: None,
@@ -1241,7 +1245,7 @@ fn gxtb_one_electron_response_replays_qvszp_acp_eht_at_accepted_atom_charges() {
     let _env_lock = gxtb_one_electron_env_lock();
 
     let structure = water_structure();
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build public g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build public g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .expect("prepare public g-xTB pre-SCF components");
@@ -1255,7 +1259,7 @@ fn gxtb_one_electron_response_replays_qvszp_acp_eht_at_accepted_atom_charges() {
             &structure,
             &prepared.state,
             &accepted_atom_charges,
-            GxtbOneElectronResponseReplaySource::AcceptedDensityMullikenAtomCharges,
+            OneElectronResponseSource::AcceptedDensityMullikenAtomCharges,
         )
         .expect("replay one-electron source at accepted-density atom charges");
 
@@ -1336,7 +1340,7 @@ fn gxtb_one_electron_response_separates_qvszp_and_eeqbc_charge_sources() {
     let _env_lock = gxtb_one_electron_env_lock();
 
     let structure = water_structure();
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build public g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build public g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .expect("prepare public g-xTB pre-SCF components");
@@ -1351,7 +1355,7 @@ fn gxtb_one_electron_response_separates_qvszp_and_eeqbc_charge_sources() {
             &prepared.state,
             &accepted_atom_charges,
             prepared.state.eeqbc_charges(),
-            GxtbOneElectronResponseReplaySource::AcceptedDensityQvszpChargeOnly,
+            OneElectronResponseSource::AcceptedDensityQvszpChargeOnly,
         )
         .expect("replay accepted charges only in q-vSZP q_A channel");
     let eeqbc_only = model
@@ -1360,7 +1364,7 @@ fn gxtb_one_electron_response_separates_qvszp_and_eeqbc_charge_sources() {
             &prepared.state,
             prepared.state.qvszp_charges(),
             &accepted_atom_charges,
-            GxtbOneElectronResponseReplaySource::AcceptedDensityEeqbcDescriptorChargeOnly,
+            OneElectronResponseSource::AcceptedDensityEeqbcDescriptorChargeOnly,
         )
         .expect("replay accepted charges only in q_A^EEQBC descriptor channel");
     let both_channels = model
@@ -1368,7 +1372,7 @@ fn gxtb_one_electron_response_separates_qvszp_and_eeqbc_charge_sources() {
             &structure,
             &prepared.state,
             &accepted_atom_charges,
-            GxtbOneElectronResponseReplaySource::AcceptedDensityMullikenAtomCharges,
+            OneElectronResponseSource::AcceptedDensityMullikenAtomCharges,
         )
         .expect("replay accepted charges in both q-vSZP source channels");
 
@@ -1455,7 +1459,7 @@ fn gxtb_acp_response_separates_descriptor_basis_and_cn_coefficient_source() {
     let _env_lock = gxtb_one_electron_env_lock();
 
     let structure = water_structure();
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("build public g-xTB model");
+    let model = Model::from_gxtb_tables(&structure).expect("build public g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .expect("prepare public g-xTB pre-SCF components");
@@ -1505,7 +1509,7 @@ fn gxtb_acp_response_separates_descriptor_basis_and_cn_coefficient_source() {
             &prepared.state,
             &accepted_atom_charges,
             prepared.state.eeqbc_charges(),
-            GxtbOneElectronResponseReplaySource::AcceptedDensityQvszpChargeOnly,
+            OneElectronResponseSource::AcceptedDensityQvszpChargeOnly,
         )
         .expect("replay ACP descriptor-basis source at accepted q_A charges");
     let descriptor_delta = &descriptor_replay.one_electron.h_acp - &default_acp;

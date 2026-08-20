@@ -1,3 +1,5 @@
+#![cfg(feature = "gxtb-audit")]
+
 //! Dual exchange ownership ledger contracts.
 //!
 //! Keeps paper MFX+OFX and released KFOCK exclusive, and documents SO₂ fixture
@@ -9,15 +11,17 @@ use nalgebra::Point3;
 use ndarray::{Array1, Array2};
 use std::path::PathBuf;
 use tb::xtb::calculator::XtbCalculator;
-use tb::xtb::gxtb_exchange::{
+use tb::xtb::gxtb::audit::binary::exchange::{
+    gxtb_kfock_global_upstream_element_shell_source_producer_rules,
+    gxtb_kfock_parameter_table_from_element_shell_rules, gxtb_kfock_recover_parameter_table,
+};
+use tb::xtb::gxtb::exchange::recovery::{
     gxtb_apply_exchange_sources_to_fock, gxtb_apply_exchange_sources_to_spin_fock,
     gxtb_atom_hadamard_add, gxtb_get_gons_cache290_shell_scales,
     gxtb_get_gons_released_cache_fields_from_shell_charges, gxtb_get_kfock_spin_scale,
     gxtb_kfock_default_parameter_table, gxtb_kfock_general_source_producer_source_family,
-    gxtb_kfock_global_upstream_element_shell_source_producer_rules,
     gxtb_kfock_invariant_product_source_from_shell_charges,
-    gxtb_kfock_parameter_table_from_ao_gamma, gxtb_kfock_parameter_table_from_element_shell_rules,
-    gxtb_kfock_product_source_from_parameter_table, gxtb_kfock_recover_parameter_table,
+    gxtb_kfock_parameter_table_from_ao_gamma, gxtb_kfock_product_source_from_parameter_table,
     gxtb_onsite_fx_onecenter_tensor_hadamard_add, gxtb_onsite_ri_hadamard_add,
     gxtb_shell_hadamard_add, GxtbExchangeOwner, GxtbExchangeTermWeights,
     GxtbKfockCluster1ScaleFields, GxtbKfockDenseFock, GxtbMfxDenseFock, GxtbMfxOfxDenseFock,
@@ -1445,11 +1449,12 @@ fn o6_7_owner_panel_exchange_assembly_matches_released() {
 
 #[test]
 #[cfg(feature = "recovery-tests")]
-// Opt-in: O6.7 dependency diagnostic: full pre-exchange parity awaits O7/O10 spin and classical owners
+// Opt-in: O6.7 closure gate for the scalar-overlap handoff and final dense exchange owner.
 fn o6_7_full_preexchange_dependency_diagnostic() {
     let mut failures = Vec::new();
     let mut matrix_count = 0usize;
-    let mut worst_pre_max_abs = 0.0_f64;
+    let mut worst_raw_pre_max_abs = 0.0_f64;
+    let mut worst_scalar_pre_max_abs = 0.0_f64;
     let mut worst_final_max_abs = 0.0_f64;
     for (name, xyz_name, charge, unpaired) in [
         ("water", "water.xyz", 0.0, 0usize),
@@ -1608,26 +1613,27 @@ fn o6_7_full_preexchange_dependency_diagnostic() {
             eprintln!(
                 "O6.7 RED {name} spin {spin}: pre max={pre_max_abs:.16e} rel={pre_relative:.16e}; plus_scalar max={scalar_candidate_max_abs:.16e} rel={scalar_candidate_relative:.16e}"
             );
-            worst_pre_max_abs = worst_pre_max_abs.max(pre_max_abs);
+            worst_raw_pre_max_abs = worst_raw_pre_max_abs.max(pre_max_abs);
+            worst_scalar_pre_max_abs = worst_scalar_pre_max_abs.max(scalar_candidate_max_abs);
             worst_final_max_abs = worst_final_max_abs.max(final_max_abs);
-            if pre_max_abs > 1.0e-10
-                || pre_relative > 1.0e-10
+            if scalar_candidate_max_abs > 1.0e-10
+                || scalar_candidate_relative > 1.0e-10
                 || final_max_abs > 1.0e-10
                 || final_relative > 1.0e-10
             {
                 failures.push(format!(
-                    "{name} spin {spin}: pre max={pre_max_abs:.16e} rel={pre_relative:.16e}; final max={final_max_abs:.16e} rel={final_relative:.16e}"
+                    "{name} spin {spin}: raw pre max={pre_max_abs:.16e} rel={pre_relative:.16e}; scalar-complete pre max={scalar_candidate_max_abs:.16e} rel={scalar_candidate_relative:.16e}; final max={final_max_abs:.16e} rel={final_relative:.16e}"
                 ));
             }
         }
     }
     eprintln!(
-        "O6.7 ten-matrix assembly gate: worst_pre_max_abs={worst_pre_max_abs:.16e} worst_final_max_abs={worst_final_max_abs:.16e}"
+        "O6.7 ten-matrix assembly gate: worst_raw_pre_max_abs={worst_raw_pre_max_abs:.16e} worst_scalar_pre_max_abs={worst_scalar_pre_max_abs:.16e} worst_final_max_abs={worst_final_max_abs:.16e}"
     );
     assert_eq!(matrix_count, 10, "O6.7 owner/spin matrix count");
     assert!(
         failures.is_empty(),
-        "pre-exchange/final Fock mismatches:\n{}",
+        "scalar-complete pre-exchange/final Fock mismatches:\n{}",
         failures.join("\n")
     );
 }

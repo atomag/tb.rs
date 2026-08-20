@@ -1,3 +1,5 @@
+#![cfg(feature = "gxtb-audit")]
+
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
@@ -5,7 +7,7 @@ use ndarray::{array, Array2, Array3};
 use std::path::{Path, PathBuf};
 use tb::basis::BasisSet;
 use tb::scf::potential::ScfPotentialScratch;
-use tb::xtb::gxtb::GxtbModel;
+use tb::xtb::gxtb::Model as GxtbModel;
 use tb::xtb::gxtb_aes::{
     gxtb_aes_dipole_response_scales_from_tables, gxtb_aes_reference_distances_from_tables,
     GxtbAesDampingParameters, GxtbAesEnergyTerms, GxtbAesTermWeights,

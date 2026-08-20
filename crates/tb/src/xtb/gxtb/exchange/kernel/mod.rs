@@ -1,0 +1,113 @@
+use super::*;
+
+pub(super) mod dense_fock;
+pub(super) mod hadamard;
+pub(super) mod handoff;
+pub(super) mod source_stage;
+
+pub(crate) use dense_fock::gxtb_kfock_accumulate_overlap_local_product_source;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::gxtb_kfock_ao_cache_from_eq156_dual_density_charge_source;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::gxtb_kfock_ao_cache_from_onecenter_tensor;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table;
+pub(crate) use dense_fock::gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges;
+pub(crate) use dense_fock::gxtb_kfock_cluster1_product_source_from_prepared_fields_in_blocks;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::gxtb_kfock_cluster1_product_source_from_shell_charges;
+pub(crate) use dense_fock::gxtb_kfock_default_ao_cache_scatter_indices;
+#[cfg(all(test, feature = "gxtb-audit"))]
+pub(crate) use dense_fock::gxtb_kfock_directional_build_counts;
+#[cfg(all(test, feature = "gxtb-audit"))]
+pub(crate) use dense_fock::gxtb_kfock_directional_fock_replay_count;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::gxtb_kfock_eq156_get_gons_source_window_and_onecenter_tensor;
+pub(crate) use dense_fock::gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::gxtb_kfock_invariant_product_source_from_shell_charges;
+pub(crate) use dense_fock::gxtb_kfock_local_product_source_from_prepared_fields;
+#[cfg(all(test, feature = "gxtb-audit"))]
+pub(crate) use dense_fock::gxtb_kfock_local_product_source_from_prepared_fields_in_blocks;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::gxtb_kfock_onsite_ri_bo_replay_sources_from_density_overlap;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::gxtb_kfock_spin_resolved_ao_cache_from_eq156_dual_density_charge_source;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::gxtb_kfock_spin_resolved_ao_cache_from_eq156_dual_density_charge_source_and_parameter_table;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::gxtb_kfock_spin_resolved_ao_cache_from_onecenter_tensor_and_parameter_table;
+pub(crate) use dense_fock::gxtb_kfock_transform_to_local_product_source_in_place;
+#[cfg(all(test, feature = "gxtb-audit"))]
+pub(crate) use dense_fock::gxtb_kfock_unprepared_live_source_build_count;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::note_gxtb_kfock_directional_fock_replay;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::note_gxtb_kfock_directional_parameter_table_build;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::note_gxtb_kfock_live_cache_directional_build;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::note_gxtb_kfock_unprepared_live_source_build;
+#[cfg(all(test, feature = "gxtb-audit"))]
+pub(crate) use dense_fock::reset_gxtb_kfock_directional_build_counts;
+#[cfg(all(test, feature = "gxtb-audit"))]
+pub(crate) use dense_fock::reset_gxtb_kfock_directional_fock_replay_count;
+#[cfg(all(test, feature = "gxtb-audit"))]
+pub(crate) use dense_fock::reset_gxtb_kfock_unprepared_live_source_build_count;
+pub(crate) use dense_fock::GxtbKfockDenseFock;
+pub(crate) use dense_fock::GxtbKfockDenseReplayForDensity;
+pub(crate) use dense_fock::GxtbKfockOnecenterShellTensorSource;
+pub(crate) use dense_fock::GxtbKfockOnsiteRiBoReplaySources;
+#[cfg(feature = "gxtb-audit")]
+pub(crate) use dense_fock::GxtbKfockSpinResolvedAoCache;
+pub(crate) use hadamard::gxtb_atom_hadamard_add;
+pub(crate) use hadamard::gxtb_get_kfock_hadamard_recovered_literal_prefactors;
+pub(crate) use hadamard::gxtb_onsite_fx_onecenter_shell_tensor_symv;
+pub(crate) use hadamard::gxtb_onsite_fx_onecenter_shell_tensor_symv_apply_atom;
+pub(crate) use hadamard::gxtb_onsite_fx_onecenter_tensor_hadamard_add;
+pub(crate) use hadamard::gxtb_onsite_ri_hadamard_add;
+pub(crate) use hadamard::gxtb_shell_hadamard_add;
+pub(crate) use hadamard::GxtbKfockCluster1ScaleFields;
+pub(crate) use hadamard::GxtbKfockHadamardClusterLiteralPrefactorSet;
+pub(crate) use hadamard::GxtbKfockHadamardLiteralPrefactors;
+pub(crate) use hadamard::GxtbKfockHadamardScaleInputs;
+pub(crate) use hadamard::GxtbKfockHadamardScaleViews;
+pub(crate) use handoff::gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment;
+pub(crate) use handoff::gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment;
+pub(crate) use handoff::gxtb_get_kfock_scalar_response_from_prepared_products;
+pub(crate) use handoff::gxtb_get_kfock_scalar_response_replay;
+pub(crate) use handoff::gxtb_get_kfock_scalar_response_replay_with_blocks;
+pub(crate) use handoff::gxtb_get_kfock_spin_scale;
+pub(crate) use handoff::gxtb_kfock_default_parameter_table;
+pub(crate) use handoff::gxtb_kfock_dense_loop_entry_stage_product_sym;
+pub(crate) use handoff::gxtb_kfock_eq153_eq159_source_producer_source_family;
+pub(crate) use handoff::gxtb_kfock_general_source_producer_product_source;
+pub(crate) use handoff::gxtb_kfock_general_source_producer_source_family;
+pub(crate) use handoff::gxtb_kfock_parameter_table_from_ao_gamma;
+pub(crate) use handoff::gxtb_kfock_post3_cache_update_from_late_scales_sym;
+pub(crate) use handoff::gxtb_kfock_post3_cache_update_from_stage_sym;
+pub(crate) use handoff::gxtb_kfock_post3_cache_update_sym;
+pub(crate) use handoff::gxtb_kfock_post3_late_scales;
+pub(crate) use handoff::gxtb_kfock_product_source_from_parameter_table;
+pub(crate) use handoff::gxtb_kfock_validate_global_source_producer_inputs;
+pub(crate) use handoff::GxtbKfockDsymmDgemmSourceFields;
+pub(crate) use handoff::GxtbKfockEq153Eq159SourceProducerSourceFamily;
+pub(crate) use handoff::GxtbKfockGeneralSourceProducerShellPairCoefficients;
+pub(crate) use handoff::GxtbKfockGeneralSourceProducerSourceFamily;
+pub(crate) use handoff::GxtbKfockPostCluster3AoCacheMutation;
+pub(crate) use handoff::GxtbKfockPostCluster3LateScaleVectors;
+pub(crate) use handoff::GxtbParameterTable;
+pub(crate) use source_stage::gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap;
+pub(crate) use source_stage::gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers;
+pub(crate) use source_stage::gxtb_kfock_onsite_fx_vectors_from_inputs_onecenter_all_atoms;
+pub(crate) use source_stage::gxtb_kfock_shell_sources_from_density_overlap;
+pub(crate) use source_stage::gxtb_kfock_stage_density_overlap_s_onecenter;
+pub(crate) use source_stage::gxtb_kfock_stage_matrices_onecenter;
+pub(crate) use source_stage::validate_gxtb_get_kfock_density_overlap_spin_slice;
+pub(crate) use source_stage::GxtbKfockHadamardCallsiteSourceMatrices;
+pub(crate) use source_stage::GxtbKfockOnsiteFxInputVectors;
+pub(crate) use source_stage::GxtbKfockOnsiteFxSourceVectors;
+pub(crate) use source_stage::GxtbKfockRecoveredSourceStage;
+pub(crate) use source_stage::GxtbKfockShellCallsiteSourceArg5Matrices;
