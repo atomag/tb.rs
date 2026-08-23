@@ -45,6 +45,107 @@ impl fmt::Debug for ScfProgressCallback {
     }
 }
 
+/// Experimental reduced-space algorithm used after a previous SCF orbital basis is captured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScfSubspaceAlgorithm {
+    /// Plain Ritz projection.
+    #[default]
+    Ritz,
+    /// Davidson augmentation with preconditioned residuals.
+    Davidson,
+    /// LOBPCG-style augmentation retaining previous search directions.
+    Lobpcg,
+}
+
+/// Explicit reduced-subspace eigensolver settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScfSubspaceSettings {
+    pub enabled: bool,
+    pub extra_frontier: usize,
+    pub min_iter: usize,
+    pub full_period: usize,
+    pub max_density_error: f64,
+    pub max_residual: f64,
+    pub algorithm: ScfSubspaceAlgorithm,
+    pub davidson_block: usize,
+    pub davidson_precond_shift: f64,
+    pub davidson_min_vector_norm: f64,
+    pub davidson_probe_factor: f64,
+    pub lobpcg_max_cycles: usize,
+    pub max_occupation_delta: f64,
+    pub max_reduced_density_delta: f64,
+    pub lobpcg_store_rejected: bool,
+    pub max_aug_dim: Option<usize>,
+    pub debug: bool,
+}
+
+impl Default for ScfSubspaceSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            extra_frontier: 24,
+            min_iter: 2,
+            full_period: 4,
+            max_density_error: 1.0e-3,
+            max_residual: 1.0e-8,
+            algorithm: ScfSubspaceAlgorithm::Ritz,
+            davidson_block: 64,
+            davidson_precond_shift: 1.0e-3,
+            davidson_min_vector_norm: 1.0e-10,
+            davidson_probe_factor: 8.0,
+            lobpcg_max_cycles: 3,
+            max_occupation_delta: 1.0e-8,
+            max_reduced_density_delta: 1.0e-8,
+            lobpcg_store_rejected: false,
+            max_aug_dim: None,
+            debug: false,
+        }
+    }
+}
+
+/// Policy for the periodic g-xTB translation-sector eigensolver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScfTranslationBlockPolicy {
+    /// Select the translation-sector route when its structural contract is satisfied.
+    #[default]
+    Automatic,
+    /// Request the route without detailed matrix diagnostics.
+    Enabled,
+    /// Force the route and emit its detailed diagnostic trace.
+    ForcedDiagnostic,
+    /// Retain the canonical full-matrix route.
+    Disabled,
+}
+
+/// Per-calculation selection of optional SCF execution algorithms.
+///
+/// The library never consults process environment variables for these choices.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScfExecutionPolicy {
+    /// Allow the hard-PBC GFN2 policy to auto-promote standard SCF into WIP AutoTRAH.
+    pub allow_wip_trah_auto_promotion: bool,
+    /// Apply hard-PBC TRAH parameter normalization when the model is eligible.
+    pub hard_pbc_trah_policy: bool,
+    /// Permit index-range generalized eigensolves.
+    pub range_i_enabled: bool,
+    /// Periodic g-xTB translation-block selection.
+    pub translation_blocks: ScfTranslationBlockPolicy,
+    /// Reduced-subspace eigensolver settings.
+    pub subspace: ScfSubspaceSettings,
+}
+
+impl Default for ScfExecutionPolicy {
+    fn default() -> Self {
+        Self {
+            allow_wip_trah_auto_promotion: false,
+            hard_pbc_trah_policy: true,
+            range_i_enabled: true,
+            translation_blocks: ScfTranslationBlockPolicy::Automatic,
+            subspace: ScfSubspaceSettings::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ScfSettings {
     /// Convergence criteria
@@ -87,6 +188,8 @@ pub struct ScfSettings {
     /// The default is disabled. Direct enablement is an explicit experimental
     /// opt-in by the caller.
     pub trah: ScfTrahSettings,
+    /// Explicit optional-algorithm execution policy.
+    pub execution: ScfExecutionPolicy,
     /// Optional callback for per-iteration SCF convergence progress.
     pub progress_callback: Option<ScfProgressCallback>,
 }
@@ -136,7 +239,7 @@ pub struct ScfAutoTrahSettings {
     /// Enable ORCA-style automatic TRAH activation monitoring.
     ///
     /// This is experimental and remains opt-in. The hard-PBC production policy
-    /// also requires the `TB_ENABLE_WIP_TRAH` environment gate before it may
+    /// also requires `ScfExecutionPolicy::allow_wip_trah_auto_promotion` before it may
     /// auto-enable this setting.
     pub enabled: bool,
     /// First one-based macrocycle on which TRAH may be called.
@@ -321,6 +424,7 @@ impl Default for ScfSettings {
             kdiis: ScfKdiisSettings::default(),
             auto_trah: ScfAutoTrahSettings::default(),
             trah: ScfTrahSettings::default(),
+            execution: ScfExecutionPolicy::default(),
             progress_callback: None,
         }
     }
@@ -384,6 +488,44 @@ mod tests {
         assert_eq!(settings.trah.nstart, 2);
         assert!((settings.trah.trust_radius - 0.4).abs() < f64::EPSILON);
         assert!((settings.trah.step_tolerance - 1.0e-5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn execution_policy_defaults_preserve_production_algorithms() {
+        let policy = ScfExecutionPolicy::default();
+
+        assert!(!policy.allow_wip_trah_auto_promotion);
+        assert!(policy.hard_pbc_trah_policy);
+        assert!(policy.range_i_enabled);
+        assert_eq!(
+            policy.translation_blocks,
+            ScfTranslationBlockPolicy::Automatic
+        );
+        assert!(!policy.subspace.enabled);
+    }
+
+    #[test]
+    fn execution_policy_is_independent_per_calculation() {
+        let production = ScfExecutionPolicy::default();
+        let experimental = ScfExecutionPolicy {
+            allow_wip_trah_auto_promotion: true,
+            range_i_enabled: false,
+            translation_blocks: ScfTranslationBlockPolicy::ForcedDiagnostic,
+            subspace: ScfSubspaceSettings {
+                enabled: true,
+                algorithm: ScfSubspaceAlgorithm::Davidson,
+                ..ScfSubspaceSettings::default()
+            },
+            ..ScfExecutionPolicy::default()
+        };
+
+        assert_ne!(production, experimental);
+        assert!(!production.subspace.enabled);
+        assert!(experimental.subspace.enabled);
+        assert_eq!(
+            experimental.subspace.algorithm,
+            ScfSubspaceAlgorithm::Davidson
+        );
     }
 
     #[test]

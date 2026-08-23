@@ -43,12 +43,13 @@ use crate::scf::orbital_rotation::{
     vector_norm, OrbitalRotationProblem,
 };
 use crate::scf::periodic_translation_blocks::{
-    self, ActivationPolicy, PeriodicTranslationBlockSolver, TranslationBlockCycle,
+    PeriodicTranslationBlockSolver, TranslationBlockCycle,
 };
 use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::runtime::{
-    prepare_disp_vat_buffer, PreparedGfn2ScfRuntime, PreparedSinglepointScfState,
-    RestartWavefunctionGuard, ScfGeometryCache, ScfScratch, ScfTimingSummary,
+    prepare_disp_vat_buffer, PreparedGfn2ScfRuntime, PreparedMethodScfRuntimeMut,
+    PreparedSinglepointScfState, RestartWavefunctionGuard, ScfGeometryCache, ScfScratch,
+    ScfTimingSummary,
 };
 use crate::scf::scc_potential::update_scc_potential_for_fock;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
@@ -57,7 +58,7 @@ use crate::scf::subspace_solver::{ScfSubspaceSolver, SubspaceAcceptanceInput};
 use crate::scf::trah::{TrahAoResponse, TrahOrbitalController};
 use crate::scf::types::{
     InitialGuess, MixerSettings, ScfProgress, ScfResult, ScfSettings, ScfTrahInactiveMOs,
-    ScfTrahOrbitalUpdate, ScfTrahSettings,
+    ScfTrahOrbitalUpdate, ScfTrahSettings, ScfTranslationBlockPolicy,
 };
 use crate::spin::SpinPolarization;
 use crate::time::Instant;
@@ -70,7 +71,7 @@ use crate::xtb::gxtb::multipole::Electrostatics;
 use crate::xtb::gxtb::scf::RuntimeCache;
 use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
 use crate::xtb::gxtb::{Model, PreparedSystem};
-use crate::xtb::h0::CoreHamiltonian;
+use crate::xtb::h0::{CoreHamiltonian, CoreMethod};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, ArrayView1};
 #[cfg(test)]
@@ -125,17 +126,285 @@ const TRAH_MAX_SAME_MACROCYCLE_RETRIES: usize = 3;
 const TRAH_OCCUPATION_RESPONSE_MAX_ITERS: usize = 8;
 const TRAH_OCCUPATION_RESPONSE_DENSITY_TOL: f64 = 1.0e-10;
 
+/// Static contract for method-specific SCF semantics.
+///
+/// The main iteration loop is generic over this zero-sized marker. Method selection
+/// therefore happens once at the entry boundary and the compiler monomorphizes the
+/// hot loop for GFN2-xTB and g-xTB independently.
+trait ScfModelContract {
+    const GXTB_FOCK_STORAGE: bool;
+    const GFN2_MULTIPOLE_FALLBACK: bool;
+    const USE_GENERIC_STATE_MIXER: bool;
+    const HALF_EXPOSED_UNRESTRICTED_FOCK: bool;
+    const SUPPORTS_RANGE_I: bool;
+    const SUPPORTS_ATOM_INITIAL_MOMENTS: bool;
+
+    fn validate_prepared_components(third_order: Option<&ThirdOrderInteraction>) -> Result<()>;
+
+    fn generic_spin_polarization<'a>(
+        spin_polarization: Option<&'a SpinPolarization>,
+    ) -> Option<&'a SpinPolarization>;
+
+    fn convergence_thresholds(energy: f64, density: f64) -> (f64, f64);
+
+    fn fock_diis_policy() -> Option<GxtbScfPolicy>;
+
+    fn initial_sad(
+        hamiltonian: &CoreHamiltonian,
+        basis: &BasisSet,
+        structure: &Structure,
+        spin: SpinOccupation,
+        target_electrons: usize,
+        gxtb_pre_scf_components: Option<&PreparedSystem>,
+    ) -> Result<Wavefunction>;
+
+    fn initial_eeq(
+        hamiltonian: &CoreHamiltonian,
+        basis: &BasisSet,
+        structure: &Structure,
+        geometry: &ScfGeometryCache,
+        spin: SpinOccupation,
+        target_electrons: usize,
+        gxtb_pre_scf_components: Option<&PreparedSystem>,
+    ) -> Result<Wavefunction>;
+
+    fn base_convergence_status(
+        iteration: usize,
+        delta_e: f64,
+        delta_p: f64,
+        convergence_energy: f64,
+        convergence_density: f64,
+    ) -> ConvergenceStatus;
+
+    fn convergence_accepted(
+        iteration: usize,
+        status: ConvergenceStatus,
+        translation_block_cycle: Option<TranslationBlockCycle>,
+        latch: &mut GxtbReleasedConvergenceLatch,
+        translation_block_solver: &mut Option<PeriodicTranslationBlockSolver>,
+    ) -> bool;
+}
+
+struct Gfn2ScfModel;
+struct GxtbScfModel;
+
+impl ScfModelContract for Gfn2ScfModel {
+    const GXTB_FOCK_STORAGE: bool = false;
+    const GFN2_MULTIPOLE_FALLBACK: bool = true;
+    const USE_GENERIC_STATE_MIXER: bool = true;
+    const HALF_EXPOSED_UNRESTRICTED_FOCK: bool = true;
+    const SUPPORTS_RANGE_I: bool = true;
+    const SUPPORTS_ATOM_INITIAL_MOMENTS: bool = false;
+
+    fn validate_prepared_components(third_order: Option<&ThirdOrderInteraction>) -> Result<()> {
+        if third_order.is_none() {
+            return Err(Error::InvalidInput(
+                "missing prepared GFN2 third-order interaction".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn generic_spin_polarization<'a>(
+        spin_polarization: Option<&'a SpinPolarization>,
+    ) -> Option<&'a SpinPolarization> {
+        spin_polarization
+    }
+
+    fn convergence_thresholds(energy: f64, density: f64) -> (f64, f64) {
+        (energy, density)
+    }
+
+    fn fock_diis_policy() -> Option<GxtbScfPolicy> {
+        None
+    }
+
+    fn initial_sad(
+        hamiltonian: &CoreHamiltonian,
+        basis: &BasisSet,
+        structure: &Structure,
+        spin: SpinOccupation,
+        target_electrons: usize,
+        _gxtb_pre_scf_components: Option<&PreparedSystem>,
+    ) -> Result<Wavefunction> {
+        initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)
+    }
+
+    fn initial_eeq(
+        hamiltonian: &CoreHamiltonian,
+        basis: &BasisSet,
+        structure: &Structure,
+        geometry: &ScfGeometryCache,
+        spin: SpinOccupation,
+        target_electrons: usize,
+        _gxtb_pre_scf_components: Option<&PreparedSystem>,
+    ) -> Result<Wavefunction> {
+        initial_guess_eeq(
+            hamiltonian,
+            basis,
+            structure,
+            geometry,
+            spin,
+            target_electrons,
+        )
+    }
+
+    fn base_convergence_status(
+        _iteration: usize,
+        delta_e: f64,
+        delta_p: f64,
+        convergence_energy: f64,
+        convergence_density: f64,
+    ) -> ConvergenceStatus {
+        scf_convergence_status(
+            delta_e < convergence_energy,
+            delta_p < convergence_density,
+            false,
+            false,
+        )
+    }
+
+    fn convergence_accepted(
+        _iteration: usize,
+        status: ConvergenceStatus,
+        _translation_block_cycle: Option<TranslationBlockCycle>,
+        _latch: &mut GxtbReleasedConvergenceLatch,
+        _translation_block_solver: &mut Option<PeriodicTranslationBlockSolver>,
+    ) -> bool {
+        matches!(status, ConvergenceStatus::FullyConverged)
+    }
+}
+
+impl ScfModelContract for GxtbScfModel {
+    const GXTB_FOCK_STORAGE: bool = true;
+    const GFN2_MULTIPOLE_FALLBACK: bool = false;
+    const USE_GENERIC_STATE_MIXER: bool = false;
+    const HALF_EXPOSED_UNRESTRICTED_FOCK: bool = false;
+    const SUPPORTS_RANGE_I: bool = false;
+    const SUPPORTS_ATOM_INITIAL_MOMENTS: bool = true;
+
+    fn validate_prepared_components(_third_order: Option<&ThirdOrderInteraction>) -> Result<()> {
+        Ok(())
+    }
+
+    fn generic_spin_polarization<'a>(
+        _spin_polarization: Option<&'a SpinPolarization>,
+    ) -> Option<&'a SpinPolarization> {
+        None
+    }
+
+    fn convergence_thresholds(mut energy: f64, mut density: f64) -> (f64, f64) {
+        if (energy - 1.0e-6).abs() <= f64::EPSILON {
+            energy = GXTB_DEFAULT_ENERGY_CONVERGENCE;
+        }
+        if (density - 1.0e-5).abs() <= f64::EPSILON {
+            density = GXTB_DEFAULT_DENSITY_CONVERGENCE;
+        }
+        (energy, density)
+    }
+
+    fn fock_diis_policy() -> Option<GxtbScfPolicy> {
+        Some(GxtbScfPolicy::recovered_default())
+    }
+
+    fn initial_sad(
+        hamiltonian: &CoreHamiltonian,
+        basis: &BasisSet,
+        structure: &Structure,
+        spin: SpinOccupation,
+        target_electrons: usize,
+        gxtb_pre_scf_components: Option<&PreparedSystem>,
+    ) -> Result<Wavefunction> {
+        if let Some(components) = gxtb_pre_scf_components {
+            initial_guess_gxtb_eeqbc_seed(
+                hamiltonian,
+                basis,
+                structure,
+                spin,
+                target_electrons,
+                components.state.eeqbc_charges(),
+            )
+        } else {
+            initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)
+        }
+    }
+
+    fn initial_eeq(
+        hamiltonian: &CoreHamiltonian,
+        basis: &BasisSet,
+        structure: &Structure,
+        geometry: &ScfGeometryCache,
+        spin: SpinOccupation,
+        target_electrons: usize,
+        gxtb_pre_scf_components: Option<&PreparedSystem>,
+    ) -> Result<Wavefunction> {
+        if let Some(components) = gxtb_pre_scf_components {
+            initial_guess_gxtb_eeqbc_seed(
+                hamiltonian,
+                basis,
+                structure,
+                spin,
+                target_electrons,
+                components.state.eeqbc_charges(),
+            )
+        } else {
+            initial_guess_eeq(
+                hamiltonian,
+                basis,
+                structure,
+                geometry,
+                spin,
+                target_electrons,
+            )
+        }
+    }
+
+    fn base_convergence_status(
+        iteration: usize,
+        delta_e: f64,
+        delta_p: f64,
+        convergence_energy: f64,
+        convergence_density: f64,
+    ) -> ConvergenceStatus {
+        gxtb_convergence_status_for_cycle(
+            iteration,
+            delta_e,
+            delta_p,
+            convergence_energy,
+            convergence_density,
+        )
+    }
+
+    fn convergence_accepted(
+        iteration: usize,
+        status: ConvergenceStatus,
+        translation_block_cycle: Option<TranslationBlockCycle>,
+        latch: &mut GxtbReleasedConvergenceLatch,
+        translation_block_solver: &mut Option<PeriodicTranslationBlockSolver>,
+    ) -> bool {
+        let released_accepted = latch.observe(iteration, status);
+        match translation_block_cycle {
+            Some(TranslationBlockCycle::CanonicalSeed) => {
+                *latch = GxtbReleasedConvergenceLatch::default();
+                false
+            }
+            Some(TranslationBlockCycle::Constrained) if released_accepted => {
+                translation_block_solver
+                    .as_mut()
+                    .expect("translation-block cycle requires solver state")
+                    .begin_canonical_validation();
+                *latch = GxtbReleasedConvergenceLatch::default();
+                false
+            }
+            Some(TranslationBlockCycle::Constrained) => false,
+            Some(TranslationBlockCycle::CanonicalValidation) => released_accepted,
+            None => released_accepted,
+        }
+    }
+}
+
 fn scf_env_flag(name: &str) -> bool {
-    std::env::var(name)
-        .map(|value| {
-            let value = value.trim().to_ascii_lowercase();
-            !(value.is_empty()
-                || value == "0"
-                || value == "false"
-                || value == "off"
-                || value == "no")
-        })
-        .unwrap_or(false)
+    crate::diagnostics::flag(name)
 }
 
 fn print_macrocycle_matrix_jsonl(trace: &ScfMacrocycleTrace) {
@@ -361,20 +630,17 @@ fn scale_half_exposed_unrestricted_solver_eigenvalues(
 fn resolve_auto_mixer(
     settings: &MixerSettings,
     mixer_dim: usize,
-    _structure: &Structure,
-    hamiltonian: &CoreHamiltonian,
-    _spin: SpinOccupation,
-    _spin_polarization: Option<&SpinPolarization>,
+    use_generic_state_mixer: bool,
 ) -> MixerSettings {
     match settings {
         MixerSettings::Auto { memory, damping } => {
-            if hamiltonian.is_gxtb() {
-                MixerSettings::None
-            } else {
+            if use_generic_state_mixer {
                 MixerSettings::Broyden {
                     memory: BroydenMixer::cache_resident_auto_memory_limit(mixer_dim, *memory),
                     damping: *damping,
                 }
+            } else {
+                MixerSettings::None
             }
         }
         other => other.clone(),
@@ -568,6 +834,8 @@ struct RawFockBuild {
 fn build_raw_focks_for_wavefunction(
     wfn: &Wavefunction,
     hamiltonian: &CoreHamiltonian,
+    gfn2_multipole_fallback: bool,
+    gxtb_fock_storage: bool,
     structure: &Structure,
     basis: &BasisSet,
     h0_matrix: &Array2<f64>,
@@ -595,7 +863,7 @@ fn build_raw_focks_for_wavefunction(
 ) -> Result<RawFockBuild> {
     let nspin = wfn.nspin.max(1);
     let mut scratch = ScfScratch::new(structure, basis, basis.nao(), nspin);
-    if hamiltonian.is_gfn2() && multipole.is_none() {
+    if gfn2_multipole_fallback && multipole.is_none() {
         scratch.multipole = Some(Multipole::from_gfn2(structure, cn)?);
     }
     update_scc_potential_for_fock(
@@ -628,7 +896,7 @@ fn build_raw_focks_for_wavefunction(
     build_ao_fock_channels_from_scratch(
         &mut focks,
         nspin,
-        hamiltonian.is_gxtb(),
+        gxtb_fock_storage,
         h0_matrix,
         overlap,
         &scratch.scc_potential,
@@ -681,6 +949,8 @@ fn dense_fock_reborrow<'a>(
 struct ScfAoSigmaResponse<'a> {
     base_wfn: &'a Wavefunction,
     hamiltonian: &'a CoreHamiltonian,
+    gfn2_model: bool,
+    gxtb_fock_storage: bool,
     structure: &'a Structure,
     basis: &'a BasisSet,
     overlap: &'a Array2<f64>,
@@ -717,6 +987,8 @@ impl<'a> ScfAoSigmaResponse<'a> {
     fn new(
         base_wfn: &'a Wavefunction,
         hamiltonian: &'a CoreHamiltonian,
+        gfn2_model: bool,
+        gxtb_fock_storage: bool,
         structure: &'a Structure,
         basis: &'a BasisSet,
         overlap: &'a Array2<f64>,
@@ -742,7 +1014,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
     ) -> Result<Self> {
         let nao = overlap.nrows();
         let nspin = base_wfn.nspin.max(1);
-        let local_shell_tb_runtime = if hamiltonian.is_gxtb() {
+        let local_shell_tb_runtime = if gxtb_fock_storage {
             let cn = cn.ok_or_else(|| {
                 Error::InvalidInput("g-xTB TRAH AO sigma response requires CN state".to_string())
             })?;
@@ -767,7 +1039,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
             None
         };
         let local_gxtb_model_cache = gxtb_model.map(|model| model.new_cache());
-        let local_shell_coulomb_cache = if hamiltonian.is_gfn2() {
+        let local_shell_coulomb_cache = if gfn2_model {
             coulomb
                 .map(|model| ShellCoulombCache::new(model, structure, basis))
                 .transpose()?
@@ -785,6 +1057,8 @@ impl<'a> ScfAoSigmaResponse<'a> {
         Ok(Self {
             base_wfn,
             hamiltonian,
+            gfn2_model,
+            gxtb_fock_storage,
             structure,
             basis,
             overlap,
@@ -933,7 +1207,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         build_ao_fock_channels_from_scratch(
             &mut response_focks,
             nspin,
-            self.hamiltonian.is_gxtb(),
+            self.gxtb_fock_storage,
             &self.zero_h0,
             self.overlap,
             &self.scratch.scc_potential,
@@ -1019,7 +1293,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         if self.has_uncovered_analytic_response_terms() {
             return Ok(None);
         }
-        if !self.hamiltonian.is_gfn2()
+        if !self.gfn2_model
             || problem.nspin() > 2
             || self.gxtb_spin_polarization.is_some()
             || self.gxtb_aes.is_some()
@@ -1112,7 +1386,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         build_ao_fock_channels_from_scratch(
             &mut response_focks,
             problem.nspin(),
-            self.hamiltonian.is_gxtb(),
+            self.gxtb_fock_storage,
             &self.zero_h0,
             self.overlap,
             scc_potential,
@@ -1722,6 +1996,8 @@ fn evaluate_wavefunction_scf_energy(
 fn evaluate_orbital_trial_post_step(
     wfn: &Wavefunction,
     hamiltonian: &CoreHamiltonian,
+    gfn2_multipole_fallback: bool,
+    gxtb_fock_storage: bool,
     structure: &Structure,
     basis: &BasisSet,
     h0_matrix: &Array2<f64>,
@@ -1752,6 +2028,8 @@ fn evaluate_orbital_trial_post_step(
     let mut post_build = build_raw_focks_for_wavefunction(
         wfn,
         hamiltonian,
+        gfn2_multipole_fallback,
+        gxtb_fock_storage,
         structure,
         basis,
         h0_matrix,
@@ -1889,6 +2167,8 @@ fn evaluate_trah_trial_state(
     wfn: &mut Wavefunction,
     initial_energy: Option<f64>,
     hamiltonian: &CoreHamiltonian,
+    gfn2_multipole_fallback: bool,
+    gxtb_fock_storage: bool,
     structure: &Structure,
     basis: &BasisSet,
     h0_matrix: &Array2<f64>,
@@ -1959,6 +2239,8 @@ fn evaluate_trah_trial_state(
     let mut post_step = evaluate_orbital_trial_post_step(
         wfn,
         hamiltonian,
+        gfn2_multipole_fallback,
+        gxtb_fock_storage,
         structure,
         basis,
         h0_matrix,
@@ -2033,6 +2315,8 @@ fn evaluate_trah_trial_state(
         post_step = evaluate_orbital_trial_post_step(
             wfn,
             hamiltonian,
+            gfn2_multipole_fallback,
+            gxtb_fock_storage,
             structure,
             basis,
             h0_matrix,
@@ -2383,7 +2667,7 @@ pub fn scf_iterate_with_cn_dispersion(
     dcache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
     let mut settings_owned = settings.clone();
-    if hamiltonian.is_gfn2() {
+    if matches!(hamiltonian.method_kind(), CoreMethod::Gfn2) {
         let prepared = prepare_gfn2_scf_runtime(structure, basis, hamiltonian, cn)?;
         return scf_iterate_prepared_gfn2(
             structure,
@@ -2433,7 +2717,7 @@ pub(crate) fn scf_iterate_prepared_gfn2(
     dispersion: Option<&dyn DispersionType>,
     dcache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
-    debug_assert!(hamiltonian.is_gfn2());
+    debug_assert_eq!(hamiltonian.method_kind(), CoreMethod::Gfn2);
     scf_iterate_with_coulomb_model(
         structure,
         basis,
@@ -2468,6 +2752,85 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     coulomb: Option<&EffectiveCoulomb>,
     spin_polarization: Option<&SpinPolarization>,
     settings: &mut ScfSettings,
+    shell_cache: Option<&mut ShellCoulombCache>,
+    cn: Option<&[f64]>,
+    shell_selfenergy: Option<&[f64]>,
+    multipole: Option<&Multipole>,
+    third_order: Option<&ThirdOrderInteraction>,
+    geometry_cache: Option<&ScfGeometryCache>,
+    gxtb_aes: Option<&Electrostatics>,
+    gxtb_pre_scf_components: Option<&PreparedSystem>,
+    gxtb_model: Option<&Model>,
+    gxtb_model_cache: Option<&mut RuntimeCache>,
+    shell_tb_runtime: Option<&mut Expansion>,
+    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    dense_fock: Option<&mut dyn DenseFockContribution>,
+    interactions: Option<&InteractionList>,
+    dispersion: Option<&dyn DispersionType>,
+    dcache: Option<&mut ContainerCache>,
+    icache: Option<&mut ContainerCache>,
+) -> Result<ScfResult> {
+    match hamiltonian.method_kind() {
+        CoreMethod::Gfn2 => scf_iterate_with_model::<Gfn2ScfModel>(
+            structure,
+            basis,
+            hamiltonian,
+            coulomb,
+            spin_polarization,
+            settings,
+            shell_cache,
+            cn,
+            shell_selfenergy,
+            multipole,
+            third_order,
+            geometry_cache,
+            gxtb_aes,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            gxtb_model_cache,
+            shell_tb_runtime,
+            gxtb_spin_polarization,
+            dense_fock,
+            interactions,
+            dispersion,
+            dcache,
+            icache,
+        ),
+        CoreMethod::Gxtb => scf_iterate_with_model::<GxtbScfModel>(
+            structure,
+            basis,
+            hamiltonian,
+            coulomb,
+            spin_polarization,
+            settings,
+            shell_cache,
+            cn,
+            shell_selfenergy,
+            multipole,
+            third_order,
+            geometry_cache,
+            gxtb_aes,
+            gxtb_pre_scf_components,
+            gxtb_model,
+            gxtb_model_cache,
+            shell_tb_runtime,
+            gxtb_spin_polarization,
+            dense_fock,
+            interactions,
+            dispersion,
+            dcache,
+            icache,
+        ),
+    }
+}
+
+fn scf_iterate_with_model<M: ScfModelContract>(
+    structure: &Structure,
+    basis: &BasisSet,
+    hamiltonian: &CoreHamiltonian,
+    coulomb: Option<&EffectiveCoulomb>,
+    spin_polarization: Option<&SpinPolarization>,
+    settings: &mut ScfSettings,
     mut shell_cache: Option<&mut ShellCoulombCache>,
     cn: Option<&[f64]>,
     shell_selfenergy: Option<&[f64]>,
@@ -2486,21 +2849,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     mut dcache: Option<&mut ContainerCache>,
     mut icache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
-    if hamiltonian.is_gfn2() && third_order.is_none() {
-        return Err(Error::InvalidInput(
-            "missing prepared GFN2 third-order interaction".to_string(),
-        ));
-    }
+    M::validate_prepared_components(third_order)?;
 
     let target_electrons = reference_electron_count(hamiltonian, basis, structure);
     let target_occupation = reference_electron_occupation(hamiltonian, basis, structure);
     let spin =
         validate_spin_occupation_model(structure, target_electrons, spin_polarization.is_some())?;
-    let generic_spin_polarization = if hamiltonian.is_gxtb() {
-        None
-    } else {
-        spin_polarization
-    };
+    let generic_spin_polarization = M::generic_spin_polarization(spin_polarization);
     let nat = structure.natoms;
     let mixer_info = active_mixer_info(
         coulomb,
@@ -2523,18 +2878,12 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     };
 
     let max_iter = settings.convergence.max_iter;
-    let mut convergence_energy = settings.convergence.energy;
-    if hamiltonian.is_gxtb() && (convergence_energy - 1.0e-6).abs() <= f64::EPSILON {
-        convergence_energy = GXTB_DEFAULT_ENERGY_CONVERGENCE;
-    }
-    let mut convergence_density = settings.convergence.density;
-    if hamiltonian.is_gxtb() && (convergence_density - 1.0e-5).abs() <= f64::EPSILON {
-        convergence_density = GXTB_DEFAULT_DENSITY_CONVERGENCE;
-    }
+    let (convergence_energy, convergence_density) =
+        M::convergence_thresholds(settings.convergence.energy, settings.convergence.density);
     let initial_guess = settings.initial_guess.clone();
     let level_shift = settings.level_shift;
     let temperature = settings.temperature;
-    let gxtb_scf_policy = hamiltonian.is_gxtb().then(GxtbScfPolicy::recovered_default);
+    let gxtb_scf_policy = M::fock_diis_policy();
     let level_shift_projection_requested = level_shift
         .filter(|shift| shift.is_finite() && *shift > 0.0)
         .is_some()
@@ -2554,18 +2903,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let mut timing = ScfTimingSummary::from_env();
     let mut scratch = ScfScratch::new(structure, basis, basis.nao(), spin.nspin.max(1));
 
-    if hamiltonian.is_gfn2() && multipole.is_none() {
+    if M::GFN2_MULTIPOLE_FALLBACK && multipole.is_none() {
         scratch.multipole = Some(Multipole::from_gfn2(structure, cn)?);
     }
 
-    let resolved_mixer = resolve_auto_mixer(
-        &settings.mixer,
-        mixer_dim,
-        structure,
-        hamiltonian,
-        spin,
-        generic_spin_polarization,
-    );
+    let resolved_mixer = resolve_auto_mixer(&settings.mixer, mixer_dim, M::USE_GENERIC_STATE_MIXER);
     let mut mixer = build_mixer(&resolved_mixer, mixer_dim);
 
     let reused_restart = settings.restart_wfn.is_some();
@@ -2576,56 +2918,23 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             InitialGuess::Zero => {
                 initial_guess_zero(hamiltonian, basis, structure, spin, target_electrons)?
             }
-            InitialGuess::Sad => {
-                if hamiltonian.is_gxtb() {
-                    if let Some(components) = gxtb_pre_scf_components {
-                        initial_guess_gxtb_eeqbc_seed(
-                            hamiltonian,
-                            basis,
-                            structure,
-                            spin,
-                            target_electrons,
-                            components.state.eeqbc_charges(),
-                        )?
-                    } else {
-                        initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)?
-                    }
-                } else {
-                    initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)?
-                }
-            }
-            InitialGuess::Eeq => {
-                if hamiltonian.is_gxtb() {
-                    if let Some(components) = gxtb_pre_scf_components {
-                        initial_guess_gxtb_eeqbc_seed(
-                            hamiltonian,
-                            basis,
-                            structure,
-                            spin,
-                            target_electrons,
-                            components.state.eeqbc_charges(),
-                        )?
-                    } else {
-                        initial_guess_eeq(
-                            hamiltonian,
-                            basis,
-                            structure,
-                            geometry,
-                            spin,
-                            target_electrons,
-                        )?
-                    }
-                } else {
-                    initial_guess_eeq(
-                        hamiltonian,
-                        basis,
-                        structure,
-                        geometry,
-                        spin,
-                        target_electrons,
-                    )?
-                }
-            }
+            InitialGuess::Sad => M::initial_sad(
+                hamiltonian,
+                basis,
+                structure,
+                spin,
+                target_electrons,
+                gxtb_pre_scf_components,
+            )?,
+            InitialGuess::Eeq => M::initial_eeq(
+                hamiltonian,
+                basis,
+                structure,
+                geometry,
+                spin,
+                target_electrons,
+                gxtb_pre_scf_components,
+            )?,
             InitialGuess::Ceh => initial_guess_ceh(
                 hamiltonian,
                 basis,
@@ -2641,7 +2950,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     };
     if should_apply_initial_magnetic_moment_seed(reused_restart, &initial_guess) {
         if let Some(moments) = settings.initial_magnetic_moments.as_deref() {
-            if !hamiltonian.is_gxtb() {
+            if !M::SUPPORTS_ATOM_INITIAL_MOMENTS {
                 return Err(Error::InvalidInput(
                     "atom-resolved initial magnetic moments are supported only for g-xTB"
                         .to_string(),
@@ -2678,10 +2987,10 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let mulliken_projection_cache = &geometry.mulliken_projection_cache;
     let overlap = &integral_bundle.overlap;
     let h0_matrix = &geometry.h0_matrix;
-    let translation_blocks_policy = periodic_translation_blocks::activation_policy()?;
+    let translation_blocks_policy = settings.execution.translation_blocks;
     let translation_blocks_requested = matches!(
         translation_blocks_policy,
-        ActivationPolicy::Enabled | ActivationPolicy::ForcedDiagnostic
+        ScfTranslationBlockPolicy::Enabled | ScfTranslationBlockPolicy::ForcedDiagnostic
     );
     let conflicting_scf_solver =
         settings.kdiis.enabled || settings.auto_trah.enabled || settings.trah.enabled;
@@ -2698,26 +3007,28 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     let translation_blocks_eligible =
         !conflicting_scf_solver && eigensolver_algorithm == ScfEigensolver::Sygvd;
     let mut translation_block_solver = match translation_blocks_policy {
-        ActivationPolicy::Disabled => None,
-        ActivationPolicy::ForcedDiagnostic => Some(PeriodicTranslationBlockSolver::new(
+        ScfTranslationBlockPolicy::Disabled => None,
+        ScfTranslationBlockPolicy::ForcedDiagnostic => Some(PeriodicTranslationBlockSolver::new(
             structure,
             basis,
             overlap,
-            hamiltonian.is_gxtb(),
+            M::GXTB_FOCK_STORAGE,
             temperature,
             wfn.nspin.max(1),
         )?),
-        ActivationPolicy::Automatic | ActivationPolicy::Enabled if translation_blocks_eligible => {
+        ScfTranslationBlockPolicy::Automatic | ScfTranslationBlockPolicy::Enabled
+            if translation_blocks_eligible =>
+        {
             PeriodicTranslationBlockSolver::new_if_applicable(
                 structure,
                 basis,
                 overlap,
-                hamiltonian.is_gxtb(),
+                M::GXTB_FOCK_STORAGE,
                 temperature,
                 wfn.nspin.max(1),
             )?
         }
-        ActivationPolicy::Automatic | ActivationPolicy::Enabled => None,
+        ScfTranslationBlockPolicy::Automatic | ScfTranslationBlockPolicy::Enabled => None,
     };
     let translation_blocks_active = translation_block_solver.is_some();
     if let Some(contribution) = dense_fock.as_deref_mut() {
@@ -2798,7 +3109,11 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         && parallel_spin_eigensolvers.is_none()
         && wfn.nspin == 1
     {
-        ScfSubspaceSolver::maybe_new(overlap.nrows(), eigensolver_algorithm)?
+        ScfSubspaceSolver::maybe_new(
+            overlap.nrows(),
+            eigensolver_algorithm,
+            settings.execution.subspace.clone(),
+        )?
     } else {
         None
     };
@@ -2867,7 +3182,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         let mut gxtb_fock_error_rmsd: Option<f64> = None;
         let mut trah_activated_this_macrocycle = false;
         trah_active = trah_phase.active();
-        if iter > 0 && !hamiltonian.is_gxtb() && !trah_phase.suspend_mixer_extrapolation() {
+        if iter > 0 && M::USE_GENERIC_STATE_MIXER && !trah_phase.suspend_mixer_extrapolation() {
             let mixer_next_started = timing.as_ref().map(|_| Instant::now());
             mixer.next()?;
             if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_next_started) {
@@ -2897,7 +3212,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         let mut effective_level_shift = gxtb_scf_policy
             .as_ref()
             .and_then(|policy| policy.level_shift_for_cycle(iter, previous_gap, level_shift))
-            .or(level_shift.filter(|shift| !hamiltonian.is_gxtb() && *shift > 0.0));
+            .or(level_shift.filter(|shift| M::USE_GENERIC_STATE_MIXER && *shift > 0.0));
         let level_shift_inputs =
             if iter > 0 && effective_level_shift.is_some_and(|shift| shift > 0.0) {
                 let nspin = wfn.nspin.max(1);
@@ -2999,7 +3314,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
         build_ao_fock_channels_from_scratch(
             &mut wfn.coeff,
             nspin,
-            hamiltonian.is_gxtb(),
+            M::GXTB_FOCK_STORAGE,
             h0_matrix,
             overlap,
             &scratch.scc_potential,
@@ -3210,7 +3525,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             debug_print_fock_if_requested(iter + 1, fock);
         }
 
-        if !hamiltonian.is_gxtb() && !trah_phase.suspend_mixer_extrapolation() {
+        if M::USE_GENERIC_STATE_MIXER && !trah_phase.suspend_mixer_extrapolation() {
             let mixer_set_started = timing.as_ref().map(|_| Instant::now());
             mixer_set_from_wfn(&mut *mixer, &wfn, basis, nat, mixer_info);
             if let (Some(stats), Some(started)) = (timing.as_mut(), mixer_set_started) {
@@ -3290,6 +3605,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                     let mut ao_response = ScfAoSigmaResponse::new(
                         &wfn,
                         hamiltonian,
+                        M::GFN2_MULTIPOLE_FALLBACK,
+                        M::GXTB_FOCK_STORAGE,
                         structure,
                         basis,
                         overlap,
@@ -3510,7 +3827,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             let (emo0_slice, emo1_slice) = emo_channels.split_at_mut(1);
             let emo0 = &mut emo0_slice[0];
             let emo1 = &mut emo1_slice[0];
-            let half_exposed_unrestricted_fock = !hamiltonian.is_gxtb();
+            let half_exposed_unrestricted_fock = M::HALF_EXPOSED_UNRESTRICTED_FOCK;
 
             crate::scf::debug::debug_print_fock_array_if_requested(iter + 1, 0, fock0);
             crate::scf::debug::debug_print_fock_array_if_requested(iter + 1, 1, fock1);
@@ -3576,17 +3893,18 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             for ispin in 0..wfn.nspin {
                 let solver_started = timing.as_ref().map(|_| Instant::now());
                 let unrestricted_solver = wfn.nspin == 2;
-                let half_exposed_unrestricted_fock = unrestricted_solver && !hamiltonian.is_gxtb();
+                let half_exposed_unrestricted_fock =
+                    unrestricted_solver && M::HALF_EXPOSED_UNRESTRICTED_FOCK;
                 let nocc_target = range_i_nocc_target(&wfn, ispin);
                 // At zero temperature the density and energy-weighted density
                 // use only occupied columns.  The sygvd route still computes
                 // every f64 eigenvalue, but this opt-in avoids forming and
                 // backtransforming virtual eigenvectors.
-                let range_i_iu = if block_eigensolver.is_some() || hamiltonian.is_gxtb() {
+                let range_i_iu = if block_eigensolver.is_some() || !M::SUPPORTS_RANGE_I {
                     None
                 } else {
                     eigensolver_algorithm
-                        .supports_index_range()
+                        .supports_index_range(settings.execution.range_i_enabled)
                         .then(|| !level_shift_projection_requested)
                         .filter(|enabled| *enabled)
                         .map(|_| {
@@ -3934,6 +4252,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                     &mut wfn,
                     Some(energy),
                     hamiltonian,
+                    M::GFN2_MULTIPOLE_FALLBACK,
+                    M::GXTB_FOCK_STORAGE,
                     structure,
                     basis,
                     h0_matrix,
@@ -4010,6 +4330,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                                 let mut ao_response = ScfAoSigmaResponse::new(
                                     rollback_wfn,
                                     hamiltonian,
+                                    M::GFN2_MULTIPOLE_FALLBACK,
+                                    M::GXTB_FOCK_STORAGE,
                                     structure,
                                     basis,
                                     overlap,
@@ -4094,6 +4416,8 @@ pub(crate) fn scf_iterate_with_coulomb_model(
                                     &mut trial_wfn,
                                     None,
                                     hamiltonian,
+                                    M::GFN2_MULTIPOLE_FALLBACK,
+                                    M::GXTB_FOCK_STORAGE,
                                     structure,
                                     basis,
                                     h0_matrix,
@@ -4213,7 +4537,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
 
         let mixer_diff_started = timing.as_ref().map(|_| Instant::now());
         let previous_delta_p_for_guard = previous_delta_p;
-        let state_delta_p = if hamiltonian.is_gxtb() {
+        let state_delta_p = if !M::USE_GENERIC_STATE_MIXER {
             // Released g-xTB owns convergence through the full-Fock residual;
             // its solved density/charge state is handed directly to the next
             // cycle and never enters the generic SCC state mixer.
@@ -4233,7 +4557,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             let error = mixer.get_error();
             error
         };
-        let delta_p = if hamiltonian.is_gxtb() && !orbital_update_rejected {
+        let delta_p = if !M::USE_GENERIC_STATE_MIXER && !orbital_update_rejected {
             gxtb_fock_error_rmsd.ok_or_else(|| {
                 Error::InvalidInput(
                     "missing released g-xTB full-Fock convergence residual".to_string(),
@@ -4243,7 +4567,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             state_delta_p
         };
         previous_delta_p = Some(delta_p);
-        if !hamiltonian.is_gxtb()
+        if M::USE_GENERIC_STATE_MIXER
             && !orbital_update_rejected
             && !trah_phase.suspend_mixer_extrapolation()
         {
@@ -4306,19 +4630,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             "post_mix",
         );
 
-        let base_status = if hamiltonian.is_gxtb() {
-            gxtb_convergence_status_for_cycle(
-                iter + 1,
-                delta_e,
-                delta_p,
-                convergence_energy,
-                convergence_density,
-            )
-        } else {
-            let energy_converged = delta_e < convergence_energy;
-            let density_converged = delta_p < convergence_density;
-            scf_convergence_status(energy_converged, density_converged, false, false)
-        };
+        let base_status = M::base_convergence_status(
+            iter + 1,
+            delta_e,
+            delta_p,
+            convergence_energy,
+            convergence_density,
+        );
         let energy_converged = matches!(
             base_status,
             ConvergenceStatus::FullyConverged | ConvergenceStatus::EnergyConverged
@@ -4354,34 +4672,13 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             trah_active,
             trah_orbital_state_converged,
         );
-        let convergence_accepted = if hamiltonian.is_gxtb() {
-            let released_accepted = gxtb_convergence_latch.observe(iter + 1, status);
-            match translation_block_cycle {
-                Some(TranslationBlockCycle::CanonicalSeed) => {
-                    // The checked-in canonical initialization establishes
-                    // the ordinary full-density starting point. Only the
-                    // following constrained trajectory may trigger its
-                    // independent final canonical audit.
-                    gxtb_convergence_latch = GxtbReleasedConvergenceLatch::default();
-                    false
-                }
-                Some(TranslationBlockCycle::Constrained) if released_accepted => {
-                    translation_block_solver
-                        .as_mut()
-                        .expect("translation-block cycle requires solver state")
-                        .begin_canonical_validation();
-                    // The independent full canonical audit must satisfy the
-                    // ordinary checked-in convergence latch from a clean state.
-                    gxtb_convergence_latch = GxtbReleasedConvergenceLatch::default();
-                    false
-                }
-                Some(TranslationBlockCycle::Constrained) => false,
-                Some(TranslationBlockCycle::CanonicalValidation) => released_accepted,
-                None => released_accepted,
-            }
-        } else {
-            matches!(status, ConvergenceStatus::FullyConverged)
-        };
+        let convergence_accepted = M::convergence_accepted(
+            iter + 1,
+            status,
+            translation_block_cycle,
+            &mut gxtb_convergence_latch,
+            &mut translation_block_solver,
+        );
 
         if let Some(callback) = settings.progress_callback.as_ref() {
             callback.emit(ScfProgress {
@@ -4573,60 +4870,83 @@ pub(crate) fn run_prepared_coulomb_scf(
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
-    let (
-        cn,
-        shell_selfenergy,
-        multipole,
-        third_order,
-        geometry,
-        shell_cache,
-        gxtb_aes,
-        shell_tb_runtime,
-        gxtb_spin_polarization,
-        gxtb_pre_scf_components,
-        gxtb_model,
-        gxtb_model_cache,
-        dense_fock,
-        prepared_dispersion,
-        prepared_dcache,
-    ) = prepared.borrow_parts();
-    // The prepared state owns the binary-wired g-xTB D4 object, while the
-    // singlepoint runtime owns the sole reusable D4 cache. An explicitly
-    // supplied dispersion still keeps its original cache semantics; only a
-    // prepared dispersion may consume an externally owned cache.
-    let (dispersion, dcache) = match dispersion {
-        Some(dispersion) => (Some(dispersion), dcache),
-        None => (prepared_dispersion, dcache.or(prepared_dcache)),
-    };
-    scf_iterate_with_coulomb_model(
-        structure,
-        basis,
-        hamiltonian,
-        coulomb,
-        spin_polarization,
-        settings,
-        shell_cache,
-        cn,
-        shell_selfenergy,
-        multipole,
-        third_order,
-        geometry,
-        gxtb_aes,
-        gxtb_pre_scf_components,
-        gxtb_model,
-        gxtb_model_cache,
-        shell_tb_runtime,
-        gxtb_spin_polarization,
-        dense_fock,
-        interactions,
-        dispersion,
-        dcache,
-        icache,
-    )
+    let view = prepared.runtime_view_mut()?;
+    match view.method {
+        PreparedMethodScfRuntimeMut::Gfn2(runtime) => scf_iterate_with_coulomb_model(
+            structure,
+            basis,
+            hamiltonian,
+            coulomb,
+            spin_polarization,
+            settings,
+            Some(&mut runtime.shell_cache),
+            view.cn,
+            view.shell_selfenergy,
+            Some(&runtime.multipole),
+            Some(&runtime.third_order),
+            view.geometry,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            interactions,
+            dispersion,
+            dcache,
+            icache,
+        ),
+        PreparedMethodScfRuntimeMut::Gxtb(runtime) => {
+            // The prepared state owns the binary-wired g-xTB D4 object, while the
+            // singlepoint runtime normally owns the reusable D4 cache. Tests may
+            // explicitly install a runtime-owned cache together with a D4 override.
+            let prepared_dispersion = runtime
+                .dispersion
+                .as_ref()
+                .map(|dispersion| dispersion as &dyn DispersionType);
+            let (dispersion, dcache) = match dispersion {
+                Some(dispersion) => (Some(dispersion), dcache),
+                None => (
+                    prepared_dispersion,
+                    dcache.or(runtime.dispersion_cache.as_mut()),
+                ),
+            };
+            scf_iterate_with_coulomb_model(
+                structure,
+                basis,
+                hamiltonian,
+                coulomb,
+                spin_polarization,
+                settings,
+                None,
+                view.cn,
+                view.shell_selfenergy,
+                None,
+                None,
+                view.geometry,
+                Some(&runtime.aes),
+                runtime.pre_scf_components.as_deref(),
+                Some(&runtime.model),
+                Some(&mut runtime.model_cache),
+                Some(&mut runtime.shell_tb_runtime),
+                Some(&runtime.spin_polarization),
+                runtime
+                    .dense_fock
+                    .as_deref_mut()
+                    .map(|contribution| contribution as &mut dyn DenseFockContribution),
+                interactions,
+                dispersion,
+                dcache,
+                icache,
+            )
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(dead_code)]
     use super::*;
     use crate::basis::r#type::Cgto;
     use crate::basis::BasisSet;
@@ -5224,7 +5544,7 @@ mod tests {
         let h0 = CoreHamiltonian::new_gxtb(structure, &basis).expect("build g-xTB H0");
         let cn = components.state.coordination_numbers().internal().to_vec();
 
-        let mut coulomb_model = EffectiveCoulomb::from_gfn1();
+        let mut coulomb_model = EffectiveCoulomb::inactive_gxtb_slot();
         if structure.periodic != PeriodicBoundary::None {
             coulomb_model
                 .enable_periodic(structure, 1.0e-6)
@@ -5339,6 +5659,8 @@ mod tests {
         let post_build = build_raw_focks_for_wavefunction(
             &trial_wfn,
             hamiltonian,
+            true,
+            false,
             structure,
             basis,
             &geometry.h0_matrix,
@@ -5440,29 +5762,22 @@ mod tests {
             None,
         )
         .unwrap_or_else(|err| panic!("run one-cycle {label} GFN2 baseline: {err}"));
-        let (
-            cn,
-            _shell_selfenergy,
-            multipole,
-            third_order,
-            geometry,
-            _shell_cache,
-            _gxtb_aes,
-            _shell_tb_runtime,
-            _gxtb_spin_polarization,
-            _gxtb_pre_scf_components,
-            _gxtb_model,
-            _gxtb_model_cache,
-            _dense_fock,
-            _prepared_dispersion,
-            _prepared_dcache,
-        ) = prepared.borrow_parts();
-        let geometry = geometry.expect("prepared GFN2 geometry cache should be present");
+        let cn = prepared.cn();
+        let geometry = prepared
+            .geometry()
+            .expect("prepared GFN2 geometry cache should be present");
+        let gfn2 = prepared
+            .gfn2_runtime()
+            .expect("prepared GFN2 runtime should be present");
+        let multipole = Some(&gfn2.multipole);
+        let third_order = Some(&gfn2.third_order);
         let mut base_shell_cache = ShellCoulombCache::new(&coulomb_model, &structure, &basis)
             .expect("build base GFN2 shell Coulomb cache");
         let base_build = build_raw_focks_for_wavefunction(
             &result.wavefunction,
             &h0,
+            true,
+            false,
             &structure,
             &basis,
             &geometry.h0_matrix,
@@ -5511,6 +5826,8 @@ mod tests {
         let mut ao_response = ScfAoSigmaResponse::new(
             &result.wavefunction,
             &h0,
+            true,
+            false,
             &structure,
             &basis,
             &geometry.integrals.overlap,
@@ -5786,7 +6103,7 @@ mod tests {
         };
         settings.restart_wfn = Some(restart.clone());
 
-        let coulomb_model = EffectiveCoulomb::from_gfn1();
+        let coulomb_model = EffectiveCoulomb::inactive_gxtb_slot();
         let mut prepared = PreparedSinglepointScfState::default();
         prepared.set_cn(Some(coordination_numbers.to_vec()));
         prepared.set_gxtb_pre_scf_components(Some(components.clone().into()));
@@ -5795,24 +6112,17 @@ mod tests {
             .expect("prepare g-xTB SCF geometry");
         let prepared_h0_matrix;
         {
-            let (
-                _,
-                _,
-                _,
-                _,
-                geometry,
-                _,
-                gxtb_aes,
-                _,
-                gxtb_spin,
-                _gxtb_pre_scf_components,
-                gxtb_model,
-                gxtb_model_cache,
-                dense_exchange,
-                gxtb_dispersion,
-                _,
-            ) = prepared.borrow_parts();
-            prepared_h0_matrix = geometry.expect("prepared g-xTB geometry").h0_matrix.clone();
+            let geometry = prepared.geometry().expect("prepared g-xTB geometry");
+            let gxtb = prepared
+                .gxtb_runtime()
+                .expect("prepared g-xTB runtime should be present");
+            let gxtb_aes = Some(&gxtb.aes);
+            let gxtb_spin = Some(&gxtb.spin_polarization);
+            let gxtb_model = Some(&gxtb.model);
+            let gxtb_model_cache = Some(&gxtb.model_cache);
+            let dense_exchange = gxtb.dense_fock.as_deref();
+            let gxtb_dispersion = gxtb.dispersion.as_ref();
+            prepared_h0_matrix = geometry.h0_matrix.clone();
             assert!(
                 gxtb_aes.is_some(),
                 "prepared g-xTB SCF state should install AES"
@@ -6029,7 +6339,7 @@ mod tests {
         };
         settings.restart_wfn = Some(restart.clone());
 
-        let coulomb_model = EffectiveCoulomb::from_gfn1();
+        let coulomb_model = EffectiveCoulomb::inactive_gxtb_slot();
         let mut prepared = PreparedSinglepointScfState::default();
         prepared.set_cn(Some(coordination_numbers.clone()));
         prepared.set_gxtb_pre_scf_components(Some(components.clone().into()));
@@ -6177,7 +6487,7 @@ mod tests {
         };
         settings.restart_wfn = Some(restart.clone());
 
-        let coulomb_model = EffectiveCoulomb::from_gfn1();
+        let coulomb_model = EffectiveCoulomb::inactive_gxtb_slot();
         let mut prepared = PreparedSinglepointScfState::default();
         prepared.set_cn(Some(coordination_numbers.to_vec()));
         prepared
@@ -6240,35 +6550,20 @@ mod tests {
             )
             .unwrap();
         {
-            let (
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                gxtb_pre_scf_components,
-                gxtb_model,
-                gxtb_model_cache,
-                _,
-                _,
-                _,
-            ) = prepared.borrow_parts();
-            if let (Some(components), Some(model), Some(cache)) =
-                (gxtb_pre_scf_components, gxtb_model, gxtb_model_cache)
-            {
-                let mut vat = expected_scratch.scc_potential.vat.column_mut(0);
-                model
-                    .repulsion_charge_potential_from_pre_scf_state_with_charges(
-                        &components.state,
-                        restart.qat[0].as_slice().unwrap(),
-                        cache,
-                        vat.as_slice_mut().unwrap(),
-                    )
-                    .unwrap();
+            if let Some(gxtb) = prepared.gxtb_runtime_mut() {
+                if let Some(components) = gxtb.pre_scf_components.as_deref() {
+                    let model = &gxtb.model;
+                    let cache = &mut gxtb.model_cache;
+                    let mut vat = expected_scratch.scc_potential.vat.column_mut(0);
+                    model
+                        .repulsion_charge_potential_from_pre_scf_state_with_charges(
+                            &components.state,
+                            restart.qat[0].as_slice().unwrap(),
+                            cache,
+                            vat.as_slice_mut().unwrap(),
+                        )
+                        .unwrap();
+                }
             }
         }
         prepare_shell_potential_for_fock(&mut expected_scratch.scc_potential, &basis, &structure);
@@ -6393,7 +6688,7 @@ mod tests {
         };
         settings.restart_wfn = Some(restart);
 
-        let coulomb_model = EffectiveCoulomb::from_gfn1();
+        let coulomb_model = EffectiveCoulomb::inactive_gxtb_slot();
         let mut prepared = PreparedSinglepointScfState::default();
         prepared.set_cn(Some(coordination_numbers.to_vec()));
         prepared
@@ -6630,7 +6925,7 @@ mod tests {
             state: Rc::clone(&dense_state),
         };
 
-        let coulomb_model = EffectiveCoulomb::from_gfn1();
+        let coulomb_model = EffectiveCoulomb::inactive_gxtb_slot();
         let mut prepared = PreparedSinglepointScfState::default();
         prepared.set_cn(Some(coordination_numbers.to_vec()));
         prepared.set_dense_fock_contribution(Some(Box::new(dense)));
@@ -6770,20 +7065,13 @@ mod tests {
         let mut structure =
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         structure.num_unpaired = 1;
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let spin = validate_spin_occupation_model(&structure, 1, true).unwrap();
-
         let resolved = resolve_auto_mixer(
             &MixerSettings::Auto {
                 memory: 250,
                 damping: 0.4,
             },
             4,
-            &structure,
-            &h0,
-            spin,
-            None,
+            true,
         );
 
         match resolved {
@@ -6797,25 +7085,13 @@ mod tests {
 
     #[test]
     fn test_auto_mixer_preserves_native_broyden_for_neutral_closed_shell_systems() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let spin = validate_spin_occupation_model(&structure, 2, false).unwrap();
-
         let resolved = resolve_auto_mixer(
             &MixerSettings::Auto {
                 memory: 250,
                 damping: 0.4,
             },
             4,
-            &structure,
-            &h0,
-            spin,
-            None,
+            true,
         );
 
         match resolved {
@@ -7035,24 +7311,10 @@ mod tests {
             "first g-xTB macrocycle must start from the EEQBC charge seed before any accepted density"
         );
 
-        let (
-            _cn,
-            _shell_selfenergy,
-            _multipole,
-            _third_order,
-            _geometry,
-            _shell_cache,
-            _gxtb_aes,
-            _shell_tb_runtime,
-            _gxtb_spin_polarization,
-            components,
-            _model,
-            _gxtb_model_cache,
-            _dense_fock,
-            _prepared_dispersion,
-            _prepared_dcache,
-        ) = prepared.borrow_parts();
-        let components = components.expect("prepared g-xTB trace state keeps pre-SCF components");
+        let components = prepared
+            .gxtb_runtime()
+            .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
+            .expect("prepared g-xTB trace state keeps pre-SCF components");
         for (iat, (actual, expected)) in first.source_atomic_charges[0]
             .iter()
             .zip(components.state.eeqbc_charges().iter())
@@ -7722,24 +7984,9 @@ mod tests {
             "water cation is an unrestricted target"
         );
 
-        let (
-            _cn,
-            _shell_selfenergy,
-            _multipole,
-            _third_order,
-            geometry,
-            _shell_cache,
-            _gxtb_aes,
-            _shell_tb_runtime,
-            _gxtb_spin_polarization,
-            _components,
-            _model,
-            _gxtb_model_cache,
-            _dense_fock,
-            _prepared_dispersion,
-            _prepared_dcache,
-        ) = prepared.borrow_parts();
-        let geometry = geometry.expect("prepared g-xTB water-cation trace keeps geometry cache");
+        let geometry = prepared
+            .geometry()
+            .expect("prepared g-xTB water-cation trace keeps geometry cache");
 
         let first = &result.info.macrocycle_traces[0];
         assert!(
@@ -7985,26 +8232,17 @@ mod tests {
         )
         .expect("run traced g-xTB water SCF");
 
-        let (
-            _cn,
-            _shell_selfenergy,
-            _multipole,
-            _third_order,
-            geometry,
-            _shell_cache,
-            _gxtb_aes,
-            _shell_tb_runtime,
-            _gxtb_spin_polarization,
-            components,
-            model,
-            _gxtb_model_cache,
-            _dense_fock,
-            _prepared_dispersion,
-            _prepared_dcache,
-        ) = prepared.borrow_parts();
-        let geometry = geometry.expect("prepared g-xTB trace state keeps geometry cache");
-        let components = components.expect("prepared g-xTB trace state keeps pre-SCF components");
-        let model = model.expect("prepared g-xTB trace state keeps model");
+        let geometry = prepared
+            .geometry()
+            .expect("prepared g-xTB trace state keeps geometry cache");
+        let gxtb = prepared
+            .gxtb_runtime()
+            .expect("prepared g-xTB trace state keeps method runtime");
+        let components = gxtb
+            .pre_scf_components
+            .as_deref()
+            .expect("prepared g-xTB trace state keeps pre-SCF components");
+        let model = &gxtb.model;
 
         let later_cycles = result
             .info
@@ -8441,6 +8679,8 @@ mod tests {
         let mut analytic_response = ScfAoSigmaResponse::new(
             &result.wavefunction,
             &h0,
+            true,
+            false,
             &structure,
             &basis,
             &geometry.integrals.overlap,
@@ -8468,6 +8708,8 @@ mod tests {
         let mut finite_difference_response = ScfAoSigmaResponse::new(
             &result.wavefunction,
             &h0,
+            true,
+            false,
             &structure,
             &basis,
             &geometry.integrals.overlap,
@@ -8591,6 +8833,8 @@ mod tests {
         let mut analytic_response = ScfAoSigmaResponse::new(
             &result.wavefunction,
             &h0,
+            true,
+            false,
             &structure,
             &basis,
             &geometry.integrals.overlap,
@@ -8618,6 +8862,8 @@ mod tests {
         let mut finite_difference_response = ScfAoSigmaResponse::new(
             &result.wavefunction,
             &h0,
+            true,
+            false,
             &structure,
             &basis,
             &geometry.integrals.overlap,
@@ -8708,6 +8954,8 @@ mod tests {
         let mut ao_response = ScfAoSigmaResponse::new(
             &result.wavefunction,
             &h0,
+            true,
+            false,
             &structure,
             &basis,
             &geometry.integrals.overlap,
@@ -8814,6 +9062,8 @@ mod tests {
         let mut baseline_response = ScfAoSigmaResponse::new(
             &base_wfn,
             &h0,
+            true,
+            false,
             &structure,
             &basis,
             &geometry.integrals.overlap,
@@ -8846,6 +9096,8 @@ mod tests {
         let mut dense_response = ScfAoSigmaResponse::new(
             &base_wfn,
             &h0,
+            true,
+            false,
             &structure,
             &basis,
             &geometry.integrals.overlap,
@@ -8990,27 +9242,24 @@ mod tests {
         )
         .expect("build orbital response problem");
 
-        let (
-            cn,
-            _shell_selfenergy,
-            multipole,
-            third_order,
-            geometry,
-            _shell_cache,
-            gxtb_aes,
-            _shell_tb_runtime,
-            gxtb_spin_polarization,
-            gxtb_pre_scf_components,
-            gxtb_model,
-            _gxtb_model_cache,
-            _dense_fock,
-            _prepared_dispersion,
-            _prepared_dcache,
-        ) = prepared.borrow_parts();
-        let geometry = geometry.expect("prepared geometry cache should be present");
+        let cn = prepared.cn();
+        let geometry = prepared
+            .geometry()
+            .expect("prepared geometry cache should be present");
+        let gxtb = prepared
+            .gxtb_runtime()
+            .expect("prepared g-xTB runtime should be present");
+        let multipole = None;
+        let third_order = None;
+        let gxtb_aes = Some(&gxtb.aes);
+        let gxtb_spin_polarization = Some(&gxtb.spin_polarization);
+        let gxtb_pre_scf_components = gxtb.pre_scf_components.as_deref();
+        let gxtb_model = Some(&gxtb.model);
         let mut ao_response = ScfAoSigmaResponse::new(
             &result.wavefunction,
             &h0,
+            false,
+            true,
             &structure,
             &basis,
             &geometry.integrals.overlap,

@@ -31,10 +31,45 @@ use crate::xtb::gxtb::{
 };
 use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};
-use crate::xtb::{Gfn1Parameters, Ipea1Parameters};
+use crate::xtb::singlepoint::{
+    xtb_singlepoint_with_runtime, CalculationOptions, CalculationResult, SinglepointRuntime,
+};
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use std::sync::Arc;
+
+/// Maintained xTB Hamiltonian families.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum XtbMethod {
+    /// GFN2-xTB.
+    Gfn2,
+    /// General-purpose g-xTB.
+    Gxtb,
+}
+
+impl XtbMethod {
+    /// Stable user-facing method label.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Gfn2 => "GFN2-xTB",
+            Self::Gxtb => "g-xTB",
+        }
+    }
+
+    pub const fn is_gfn2(self) -> bool {
+        matches!(self, Self::Gfn2)
+    }
+
+    pub const fn is_gxtb(self) -> bool {
+        matches!(self, Self::Gxtb)
+    }
+}
+
+impl std::fmt::Display for XtbMethod {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
 
 /// xTB Calculator containing all components for calculation.
 ///
@@ -44,47 +79,47 @@ use std::sync::Arc;
 /// - Interaction terms (dispersion, repulsion, coulomb, calculator-owned extras)
 /// - SCF settings
 pub struct XtbCalculator {
-    /// Method name (GFN2, GFN1, IPEA1)
-    pub method: String,
+    /// Maintained method name (GFN2-xTB or g-xTB)
+    pub(crate) method: XtbMethod,
 
     /// Basis set
-    pub basis: BasisSet,
+    pub(crate) basis: BasisSet,
 
     /// Core Hamiltonian
-    pub h0: CoreHamiltonian,
+    pub(crate) h0: CoreHamiltonian,
 
     /// Coulomb interaction
-    pub coulomb: EffectiveCoulomb,
+    pub(crate) coulomb: EffectiveCoulomb,
 
     /// Repulsion interaction
-    pub repulsion: EffectiveRepulsion,
+    pub(crate) repulsion: EffectiveRepulsion,
 
     /// Dispersion interaction
-    pub dispersion: Box<dyn DispersionType>,
+    pub(crate) dispersion: Box<dyn DispersionType>,
 
     /// Halogen bonding correction
-    pub halogen: Option<HalogenCorrection>,
+    pub(crate) halogen: Option<HalogenCorrection>,
 
     /// Maximum SCF iterations
-    pub max_iter: usize,
+    pub(crate) max_iter: usize,
 
     /// Mixer damping parameter
-    pub mixer_damping: Real,
+    pub(crate) mixer_damping: Real,
 
     /// Save integrals flag
-    pub save_integrals: bool,
+    pub(crate) save_integrals: bool,
 
     /// Additional calculator-owned interaction containers.
-    pub interactions: InteractionList,
+    pub(crate) interactions: InteractionList,
 
     /// Active solvation model type for reporting.
-    pub solvation_model_type: Option<SolvationModelType>,
+    pub(crate) solvation_model_type: Option<SolvationModelType>,
 
     /// Active solvation model label for reporting.
-    pub solvation_model_label: Option<String>,
+    pub(crate) solvation_model_label: Option<String>,
 
     /// Optional spin-polarization interaction.
-    pub spin_polarization: Option<SpinPolarization>,
+    pub(crate) spin_polarization: Option<SpinPolarization>,
 
     /// Geometry-specific g-xTB pre-SCF graph produced while lowering the
     /// calculator basis. Normal runtime reuses this graph when the requested
@@ -118,6 +153,76 @@ pub struct GxtbD4SummarySource {
 }
 
 impl XtbCalculator {
+    /// Return the closed maintained-method identity.
+    pub const fn method(&self) -> XtbMethod {
+        self.method
+    }
+
+    /// Return the calculator-owned AO basis.
+    pub fn basis(&self) -> &BasisSet {
+        &self.basis
+    }
+
+    /// Return the calculator-owned core Hamiltonian.
+    pub fn h0(&self) -> &CoreHamiltonian {
+        &self.h0
+    }
+
+    /// Return the calculator-owned Coulomb model as a read-only view.
+    pub fn coulomb(&self) -> &EffectiveCoulomb {
+        &self.coulomb
+    }
+
+    /// Return the configured SCF iteration cap.
+    pub const fn max_iterations(&self) -> usize {
+        self.max_iter
+    }
+
+    /// Set the SCF iteration cap.
+    pub fn set_max_iterations(&mut self, max_iterations: usize) {
+        self.max_iter = max_iterations;
+    }
+
+    /// Return the configured mixer damping.
+    pub const fn mixer_damping(&self) -> Real {
+        self.mixer_damping
+    }
+
+    /// Set the mixer damping.
+    pub fn set_mixer_damping(&mut self, mixer_damping: Real) {
+        self.mixer_damping = mixer_damping;
+    }
+
+    /// Return whether integral persistence is enabled.
+    pub const fn saves_integrals(&self) -> bool {
+        self.save_integrals
+    }
+
+    /// Set integral persistence.
+    pub fn set_save_integrals(&mut self, save_integrals: bool) {
+        self.save_integrals = save_integrals;
+    }
+
+    /// Return whether calculator-owned auxiliary interactions are installed.
+    pub fn has_interactions(&self) -> bool {
+        !self.interactions.is_empty()
+    }
+
+    /// Return whether a solvation model is installed.
+    pub const fn has_solvation(&self) -> bool {
+        self.solvation_model_type.is_some() || self.solvation_model_label.is_some()
+    }
+
+    /// Return the active solvation model type.
+    pub const fn solvation_model_type(&self) -> Option<SolvationModelType> {
+        self.solvation_model_type
+    }
+
+    /// Return the active solvation model label.
+    pub fn solvation_model_label(&self) -> Option<&str> {
+        self.solvation_model_label.as_deref()
+    }
+
     /// Create a g-xTB calculator.
     ///
     /// SCF AO basis / overlap ownership is the **normal q-vSZP descriptor**
@@ -165,14 +270,13 @@ impl XtbCalculator {
         // calculator API expects them. g-xTB singlepoint preparation and
         // classical energy paths consume `GxtbPreparedPreScfComponents` instead
         // of these generic GFN-style objects.
-        let gfn1_params = Gfn1Parameters::default();
         let gxtb_pre_scf_h0_digest = h0.provenance_digest();
         Ok(Self {
-            method: "g-xTB".to_string(),
+            method: XtbMethod::Gxtb,
             basis,
             h0,
-            coulomb: EffectiveCoulomb::from_gfn1(),
-            repulsion: EffectiveRepulsion::from_gfn1_structure(&gfn1_params, structure),
+            coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
+            repulsion: EffectiveRepulsion::inactive_gxtb_slot(structure),
             dispersion: Box::new(D4Dispersion::from_gxtb(structure)),
             halogen: None,
             max_iter: 250,
@@ -253,7 +357,7 @@ impl XtbCalculator {
         &self,
         structure: &Structure,
     ) -> Result<GxtbClassicalEnergyComponents> {
-        if !matches!(self.method.as_str(), "g-xTB" | "gxtb") {
+        if self.method != XtbMethod::Gxtb {
             return Err(Error::InvalidInput(format!(
                 "g-xTB classical components requested from {} calculator",
                 self.method
@@ -300,7 +404,7 @@ impl XtbCalculator {
         structure: &Structure,
         wavefunction: &Wavefunction,
     ) -> Result<GxtbD4SummarySource> {
-        if !matches!(self.method.as_str(), "g-xTB" | "gxtb") {
+        if self.method != XtbMethod::Gxtb {
             return Err(Error::InvalidInput(format!(
                 "g-xTB D4 summary source requested from {} calculator",
                 self.method
@@ -359,7 +463,7 @@ impl XtbCalculator {
         ));
 
         Ok(Self {
-            method: "GFN2-xTB".to_string(),
+            method: XtbMethod::Gfn2,
             basis,
             h0,
             coulomb,
@@ -378,79 +482,6 @@ impl XtbCalculator {
             gxtb_pre_scf_h0_digest: None,
         })
     }
-
-    /// Create a new GFN1-xTB calculator
-    pub fn new_gfn1(structure: &Structure) -> Result<Self> {
-        let basis = BasisSet::new_gfn1(structure)?;
-        let h0 = CoreHamiltonian::new_gfn1(structure, &basis)?;
-
-        // Initialize interaction components
-        let mut coulomb = EffectiveCoulomb::from_gfn1();
-        if structure.periodic != mctc::io::PeriodicBoundary::None {
-            coulomb.enable_periodic(structure, 1e-6)?;
-        }
-        let gfn1_params = Gfn1Parameters::default();
-        let repulsion = EffectiveRepulsion::from_gfn1_structure(&gfn1_params, structure);
-        let dispersion: Box<dyn DispersionType> = Box::new(D4Dispersion::from_gfn1(structure));
-        let halogen = Some(Self::build_gfn1_halogen(structure, &gfn1_params));
-
-        Ok(Self {
-            method: "GFN1-xTB".to_string(),
-            basis,
-            h0,
-            coulomb,
-            repulsion,
-            dispersion,
-            halogen,
-            max_iter: 250,
-            mixer_damping: 0.4,
-            save_integrals: false,
-            interactions: InteractionList::new(),
-            solvation_model_type: None,
-            solvation_model_label: None,
-            spin_polarization: None,
-            gxtb_pre_scf_components: None,
-            gxtb_pre_scf_structure: None,
-            gxtb_pre_scf_h0_digest: None,
-        })
-    }
-
-    /// Create a new IPEA1-xTB calculator
-    pub fn new_ipea1(structure: &Structure) -> Result<Self> {
-        let basis = BasisSet::new_gfn1(structure)?;
-        let h0 = CoreHamiltonian::new_ipea1(structure, &basis)?;
-
-        // Initialize interaction components
-        let mut coulomb = EffectiveCoulomb::from_ipea1();
-        if structure.periodic != mctc::io::PeriodicBoundary::None {
-            coulomb.enable_periodic(structure, 1e-6)?;
-        }
-        let ipea1_params = Ipea1Parameters::default();
-        let repulsion = EffectiveRepulsion::from_ipea1_structure(&ipea1_params, structure);
-        let dispersion: Box<dyn DispersionType> = Box::new(D4Dispersion::from_gfn1(structure));
-        let halogen = Some(Self::build_ipea1_halogen(structure, &ipea1_params));
-
-        Ok(Self {
-            method: "IPEA1-xTB".to_string(),
-            basis,
-            h0,
-            coulomb,
-            repulsion,
-            dispersion,
-            halogen,
-            max_iter: 250,
-            mixer_damping: 0.4,
-            save_integrals: false,
-            interactions: InteractionList::new(),
-            solvation_model_type: None,
-            solvation_model_label: None,
-            spin_polarization: None,
-            gxtb_pre_scf_components: None,
-            gxtb_pre_scf_structure: None,
-            gxtb_pre_scf_h0_digest: None,
-        })
-    }
-
     pub(crate) fn prepared_gxtb_components_for_structure(
         &self,
         structure: &Structure,
@@ -495,43 +526,10 @@ impl XtbCalculator {
             .prepared_gxtb_components_for_structure(structure)?
             .filter(|components| components.derivative_capability.supports(requested)))
     }
-
-    fn build_gfn1_halogen(structure: &Structure, params: &Gfn1Parameters) -> HalogenCorrection {
-        let bond_strength = structure
-            .elements
-            .iter()
-            .map(|&element| params.get_halogen_bond(element))
-            .collect::<Vec<_>>();
-
-        HalogenCorrection::new(
-            structure,
-            params.halogen_damping,
-            params.halogen_radscale,
-            bond_strength,
-            None,
-            None,
-        )
-    }
-
-    fn build_ipea1_halogen(structure: &Structure, params: &Ipea1Parameters) -> HalogenCorrection {
-        let bond_strength = structure
-            .elements
-            .iter()
-            .map(|&element| params.get_halogen_bond(element))
-            .collect::<Vec<_>>();
-
-        HalogenCorrection::new(
-            structure,
-            params.halogen_damping,
-            params.halogen_radscale,
-            bond_strength,
-            None,
-            None,
-        )
-    }
-
     fn solvation_method_family(&self) -> MethodFamily {
-        MethodFamily::from_method_name(&self.method)
+        match self.method {
+            XtbMethod::Gfn2 | XtbMethod::Gxtb => MethodFamily::Gfn2,
+        }
     }
 
     fn install_solvation_input(mut self, input: SolvationInput) -> Result<Self> {
@@ -880,7 +878,7 @@ impl Calculator for XtbCalculator {
     }
 
     fn compute_classical_energy(&self, structure: &Structure) -> Result<Real> {
-        if matches!(self.method.as_str(), "g-xTB" | "gxtb") {
+        if self.method == XtbMethod::Gxtb {
             // The default g-xTB dispersion object is the recovered binary-wired
             // standard D4 path. Evaluate it through the named component route so the
             // active pair/ATM branches remain visible in diagnostics.
@@ -928,7 +926,7 @@ impl Calculator for XtbCalculator {
     }
 
     fn method_name(&self) -> &str {
-        &self.method
+        self.method.name()
     }
 
     fn nao(&self) -> usize {
@@ -939,33 +937,78 @@ impl Calculator for XtbCalculator {
         self.basis.nsh()
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
+    fn as_xtb(&self) -> Option<&XtbCalculator> {
+        Some(self)
     }
 }
 
-/// Calculator for a single calculation context
+/// Geometry-prepared calculation with explicit configuration and reusable scratch.
 ///
-/// This wraps the calculator with calculation-specific data
-pub struct Calculation {
-    /// The calculator
-    pub calc: XtbCalculator,
-    /// The molecular structure
-    pub structure: Structure,
-    /// The wavefunction
-    pub wfn: Wavefunction,
+/// The calculator and structure define the prepared system. `options` are immutable
+/// configuration for a run unless changed through [`Self::options_mut`], while
+/// `runtime` and `wavefunction` own reusable state across repeated evaluations.
+pub struct PreparedCalculation {
+    calculator: XtbCalculator,
+    structure: Structure,
+    wavefunction: Wavefunction,
+    options: CalculationOptions,
+    runtime: SinglepointRuntime,
 }
 
-impl Calculation {
-    /// Create a new calculation
-    pub fn new(calc: XtbCalculator, structure: Structure) -> Result<Self> {
-        let wfn = Wavefunction::new(&calc.basis, &structure)?;
+/// Compatibility alias retained for the former calculation-context name.
+pub type Calculation = PreparedCalculation;
 
+impl PreparedCalculation {
+    /// Prepare a calculation with method defaults.
+    pub fn new(calculator: XtbCalculator, structure: Structure) -> Result<Self> {
+        Self::with_options(calculator, structure, CalculationOptions::default())
+    }
+
+    /// Prepare a calculation with explicit canonical options.
+    pub fn with_options(
+        calculator: XtbCalculator,
+        structure: Structure,
+        options: CalculationOptions,
+    ) -> Result<Self> {
+        let wavefunction = Wavefunction::new(&calculator.basis, &structure)?;
         Ok(Self {
-            calc,
+            calculator,
             structure,
-            wfn,
+            wavefunction,
+            options,
+            runtime: SinglepointRuntime::default(),
         })
+    }
+
+    /// Evaluate the prepared system, reusing wavefunction and runtime storage.
+    pub fn run(&mut self) -> Result<CalculationResult> {
+        xtb_singlepoint_with_runtime(
+            &self.structure,
+            &self.calculator,
+            &mut self.wavefunction,
+            self.options.clone(),
+            &mut self.runtime,
+        )
+    }
+
+    pub fn calculator(&self) -> &XtbCalculator {
+        &self.calculator
+    }
+
+    pub fn structure(&self) -> &Structure {
+        &self.structure
+    }
+
+    pub fn wavefunction(&self) -> &Wavefunction {
+        &self.wavefunction
+    }
+
+    pub fn options(&self) -> &CalculationOptions {
+        &self.options
+    }
+
+    pub fn options_mut(&mut self) -> &mut CalculationOptions {
+        &mut self.options
     }
 }
 
@@ -983,6 +1026,62 @@ mod tests {
     use nalgebra::{Matrix3, Point3};
     use ndarray::Array2;
     use std::path::PathBuf;
+
+    #[test]
+    fn prepared_calculation_reuses_runtime_and_keeps_options_separate() {
+        let structure = Structure::new(
+            vec![Element::H, Element::H],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calculator = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calculator_iteration_default = calculator.max_iter;
+        let options = CalculationOptions {
+            max_iterations: 100,
+            atom_energy_mode: crate::xtb::singlepoint::AtomEnergyMode::Atomwise,
+            ..CalculationOptions::default()
+        };
+        let mut calculation =
+            PreparedCalculation::with_options(calculator, structure, options).unwrap();
+
+        assert_eq!(calculation.options().max_iterations, 100);
+        assert_eq!(
+            calculation.calculator().max_iter,
+            calculator_iteration_default,
+            "per-run options must not mutate method configuration"
+        );
+
+        let first = calculation.run().unwrap();
+        let second = calculation.run().unwrap();
+
+        assert!(first.converged && second.converged);
+        assert!((first.energy - second.energy).abs() <= 1.0e-12);
+        assert!(calculation.wavefunction().is_initialized());
+    }
+
+    #[test]
+    fn maintained_method_identity_and_xtb_capability_are_typed() {
+        let structure = Structure::new(
+            vec![Element::H, Element::H],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+
+        let gfn2 = XtbCalculator::new_gfn2(&structure).unwrap();
+        let gxtb = XtbCalculator::gxtb_with_derivative_capability(
+            &structure,
+            GxtbDerivativeCapability::EnergyOnly,
+        )
+        .unwrap();
+
+        assert_eq!(gfn2.method(), XtbMethod::Gfn2);
+        assert_eq!(gfn2.method().name(), "GFN2-xTB");
+        assert_eq!(gxtb.method(), XtbMethod::Gxtb);
+        assert_eq!(gxtb.method().name(), "g-xTB");
+
+        let calculator: &dyn Calculator = &gxtb;
+        assert_eq!(calculator.as_xtb().unwrap().method(), XtbMethod::Gxtb);
+    }
 
     #[derive(Debug)]
     struct DummyNonscInteraction {
@@ -1123,29 +1222,6 @@ mod tests {
         assert!(result.energy.is_finite());
         assert!(result.iterations > 0);
     }
-
-    #[test]
-    fn test_xtb_calculator_gfn1_and_ipea1_have_halogen() {
-        let bohr = 1.8897259886;
-        let elements = vec![Element::Iodine, Element::Carbon, Element::Oxygen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(2.0 * bohr, 0.0, 0.0),
-            Point3::new(-3.5 * bohr, 0.0, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let calc_gfn1 = XtbCalculator::new_gfn1(&structure).unwrap();
-        let halogen_gfn1 = calc_gfn1.halogen.as_ref().unwrap();
-        assert_eq!(calc_gfn1.method, "GFN1-xTB");
-        assert!(halogen_gfn1.get_energy(&structure).is_finite());
-
-        let calc_ipea1 = XtbCalculator::new_ipea1(&structure).unwrap();
-        let halogen_ipea1 = calc_ipea1.halogen.as_ref().unwrap();
-        assert_eq!(calc_ipea1.method, "IPEA1-xTB");
-        assert!(halogen_ipea1.get_energy(&structure).is_finite());
-    }
-
     #[test]
     fn test_gxtb_builder_uses_prepared_basis_and_classical_energy() {
         use crate::xtb::gxtb::GxtbModel;

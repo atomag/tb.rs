@@ -2,8 +2,8 @@
 //!
 //! Reference: tblite/src/tblite/xtb/spec.f90
 //!
-//! This module defines the abstract interface for different tight-binding
-//! Hamiltonian specifications (GFN1, GFN2, IPEA1, etc.)
+//! This module defines the abstract interface shared by maintained
+//! tight-binding Hamiltonian specifications.
 
 use mctc::io::Element;
 
@@ -17,8 +17,8 @@ pub enum BondType {
 
 /// Hamiltonian specification trait
 ///
-/// This trait defines the interface for different tight-binding
-/// Hamiltonian specifications (GFN1, GFN2, IPEA1, etc.)
+/// This trait defines the common interface for tight-binding
+/// Hamiltonian specifications.
 pub trait HamiltonianSpec {
     /// Get self-energy for element and shell
     fn get_selfenergy(&self, element: Element, shell: usize) -> f64;

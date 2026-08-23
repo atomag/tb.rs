@@ -30,9 +30,8 @@ impl ScfEigensolver {
         }
     }
 
-    pub(crate) fn supports_index_range(self) -> bool {
-        matches!(self, Self::Sygvr | Self::Sygvd)
-            && std::env::var_os("TB_DISABLE_RANGE_I_SCF").is_none()
+    pub(crate) fn supports_index_range(self, enabled: bool) -> bool {
+        enabled && matches!(self, Self::Sygvr | Self::Sygvd)
     }
 
     pub(crate) fn index_range_is_profitable(self, iu: usize, ncols: usize) -> bool {
@@ -305,6 +304,7 @@ pub fn check_generalized_residual(
 
 #[cfg(test)]
 mod tests {
+    #![allow(dead_code)]
     use super::*;
     use crate::basis::BasisSet;
     use crate::lapack::{solve_generalized_eigenvalue_sygvd, solve_generalized_eigenvalue_sygvr};

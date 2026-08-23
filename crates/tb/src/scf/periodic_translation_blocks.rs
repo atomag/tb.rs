@@ -47,6 +47,8 @@
 //! only changed operation is the parameter-free Reynolds projection, whose
 //! norm is reported on every cycle.
 
+#[cfg(test)]
+use crate::scf::types::ScfTranslationBlockPolicy;
 use crate::{
     basis::BasisSet,
     cutoff::periodic_flags,
@@ -233,53 +235,10 @@ fn fractional_distance2(first: [f64; 3], second: [f64; 3], flags: [bool; 3]) -> 
     result
 }
 
-/// Force the translation-sector path and emit its detailed diagnostic trace.
-pub(crate) const ENV_NAME: &str = "TB_DIAG_GXTB_PBC_TRANSLATION_BLOCKS";
-/// Enable the translation-sector path without the detailed diagnostic trace.
-pub(crate) const ENABLE_ENV_NAME: &str = "TB_ENABLE_GXTB_PBC_TRANSLATION_BLOCKS";
-/// Explicitly retain the canonical PBC path for controlled comparisons.
-pub(crate) const DISABLE_ENV_NAME: &str = "TB_DISABLE_GXTB_PBC_TRANSLATION_BLOCKS";
-
-fn env_flag(name: &str) -> bool {
-    std::env::var(name)
-        .map(|value| flag_value(&value))
-        .unwrap_or(false)
-}
-
-fn flag_value(value: &str) -> bool {
-    let value = value.trim().to_ascii_lowercase();
-    !(value.is_empty() || value == "0" || value == "false" || value == "off" || value == "no")
-}
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub(crate) enum ActivationPolicy {
-    Automatic,
-    Enabled,
-    ForcedDiagnostic,
-    Disabled,
-}
-
-impl ActivationPolicy {
-    fn from_flags(enable: bool, force: bool, disable: bool) -> Result<Self> {
-        match (enable, force, disable) {
-            (false, false, false) => Ok(Self::Automatic),
-            (true, false, false) => Ok(Self::Enabled),
-            (false, true, false) => Ok(Self::ForcedDiagnostic),
-            (false, false, true) => Ok(Self::Disabled),
-            _ => Err(Error::InvalidInput(format!(
-                "{ENABLE_ENV_NAME}, {ENV_NAME}, and {DISABLE_ENV_NAME} are mutually exclusive"
-            ))),
-        }
-    }
-}
-
-pub(crate) fn activation_policy() -> Result<ActivationPolicy> {
-    ActivationPolicy::from_flags(
-        env_flag(ENABLE_ENV_NAME),
-        env_flag(ENV_NAME),
-        env_flag(DISABLE_ENV_NAME),
-    )
-}
+/// Stable diagnostic label for the translation-sector route.
+const POLICY_LABEL: &str = "g-xTB periodic translation blocks";
+#[cfg(test)]
+type ActivationPolicy = ScfTranslationBlockPolicy;
 
 /// The current eigensolver branch.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -357,13 +316,13 @@ impl ElementaryTwoGroup {
     fn from_translations(order: usize, translations: &[TranslationSymmetry]) -> Result<Self> {
         if translations.len() < 2 {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} requires a nontrivial internal pure-translation group"
+                "{POLICY_LABEL} requires a nontrivial internal pure-translation group"
             )));
         }
         for symmetry in translations {
             if symmetry.ao_permutation.len() != order {
                 return Err(Error::InvalidInput(format!(
-                    "{ENV_NAME} AO translation permutation has length {}, expected {order}",
+                    "{POLICY_LABEL} AO translation permutation has length {}, expected {order}",
                     symmetry.ao_permutation.len()
                 )));
             }
@@ -376,7 +335,7 @@ impl ElementaryTwoGroup {
             .find(|symmetry| symmetry.ao_permutation == identity)
             .ok_or_else(|| {
                 Error::InvalidInput(format!(
-                    "{ENV_NAME} translation discovery did not retain the identity"
+                    "{POLICY_LABEL} translation discovery did not retain the identity"
                 ))
             })?;
 
@@ -401,13 +360,15 @@ impl ElementaryTwoGroup {
                     != compose_permutations(generator, candidate)
                 {
                     return Err(Error::InvalidInput(format!(
-                        "{ENV_NAME} discovered noncommuting AO translations"
+                        "{POLICY_LABEL} discovered noncommuting AO translations"
                     )));
                 }
             }
 
             let new_bit = 1usize.checked_shl(generators.len() as u32).ok_or_else(|| {
-                Error::InvalidInput(format!("{ENV_NAME} has too many independent translations"))
+                Error::InvalidInput(format!(
+                    "{POLICY_LABEL} has too many independent translations"
+                ))
             })?;
             let existing = permutation_to_mask
                 .iter()
@@ -418,7 +379,7 @@ impl ElementaryTwoGroup {
                 if let Some(old_mask) = permutation_to_mask.get(&product) {
                     if *old_mask != (mask | new_bit) {
                         return Err(Error::InvalidInput(format!(
-                            "{ENV_NAME} translation-generator masks are inconsistent"
+                            "{POLICY_LABEL} translation-generator masks are inconsistent"
                         )));
                     }
                 } else {
@@ -431,7 +392,7 @@ impl ElementaryTwoGroup {
         let group_order = permutation_to_mask.len();
         if group_order < 2 {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} discovered translation order {} but its real elementary                  two-torsion subgroup is trivial",
+                "{POLICY_LABEL} discovered translation order {} but its real elementary                  two-torsion subgroup is trivial",
                 translations.len()
             )));
         }
@@ -439,7 +400,7 @@ impl ElementaryTwoGroup {
             || 1usize.checked_shl(generators.len() as u32).unwrap_or(0) != group_order
         {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} failed to construct the elementary two-torsion subgroup"
+                "{POLICY_LABEL} failed to construct the elementary two-torsion subgroup"
             )));
         }
 
@@ -453,12 +414,12 @@ impl ElementaryTwoGroup {
         }
         if permutations.iter().any(Vec::is_empty) {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} failed to map every two-torsion group element back to a                  discovered translation"
+                "{POLICY_LABEL} failed to map every two-torsion group element back to a                  discovered translation"
             )));
         }
         if permutations[0] != identity {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} group mask zero is not the identity"
+                "{POLICY_LABEL} group mask zero is not the identity"
             )));
         }
         // Preserve the exact fractional identity retained by discovery.  This
@@ -471,7 +432,7 @@ impl ElementaryTwoGroup {
             .any(|(i, &j)| i != j)
         {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} identity translation does not fix every atom"
+                "{POLICY_LABEL} identity translation does not fix every atom"
             )));
         }
 
@@ -480,7 +441,7 @@ impl ElementaryTwoGroup {
             for b in 0..group_order {
                 if compose_permutations(&permutations[a], &permutations[b]) != permutations[a ^ b] {
                     return Err(Error::InvalidInput(format!(
-                        "{ENV_NAME} AO translation representation violates the xor group law"
+                        "{POLICY_LABEL} AO translation representation violates the xor group law"
                     )));
                 }
             }
@@ -502,7 +463,7 @@ impl ElementaryTwoGroup {
             unique.dedup();
             if unique.len() != group_order {
                 return Err(Error::InvalidInput(format!(
-                    "{ENV_NAME} AO action is not free: representative {representative} has \
+                    "{POLICY_LABEL} AO action is not free: representative {representative} has \
                      orbit size {}, expected {group_order}",
                     unique.len()
                 )));
@@ -510,7 +471,7 @@ impl ElementaryTwoGroup {
             for &ao in &orbit {
                 if visited[ao] {
                     return Err(Error::InvalidInput(format!(
-                        "{ENV_NAME} AO translation orbits overlap"
+                        "{POLICY_LABEL} AO translation orbits overlap"
                     )));
                 }
                 visited[ao] = true;
@@ -519,7 +480,7 @@ impl ElementaryTwoGroup {
         }
         if visited.iter().any(|value| !*value) || orbits.len() * group_order != order {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} AO translation orbits do not partition the basis"
+                "{POLICY_LABEL} AO translation orbits do not partition the basis"
             )));
         }
 
@@ -563,7 +524,7 @@ impl ElementaryTwoGroup {
         let n = self.orbits.len() * self.order();
         if matrix.dim() != (n, n) {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} matrix dimension {:?} is inconsistent with translation order {n}",
+                "{POLICY_LABEL} matrix dimension {:?} is inconsistent with translation order {n}",
                 matrix.dim()
             )));
         }
@@ -573,7 +534,7 @@ impl ElementaryTwoGroup {
                 .any(|block| block.dim() != (self.block_size(), self.block_size()))
         {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} sector block buffers have inconsistent dimensions"
+                "{POLICY_LABEL} sector block buffers have inconsistent dimensions"
             )));
         }
 
@@ -629,7 +590,7 @@ impl ElementaryTwoGroup {
         let n = self.orbits.len() * self.order();
         if matrix.dim() != (n, n) {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} matrix dimension {:?} is inconsistent with translation order {n}",
+                "{POLICY_LABEL} matrix dimension {:?} is inconsistent with translation order {n}",
                 matrix.dim()
             )));
         }
@@ -639,7 +600,7 @@ impl ElementaryTwoGroup {
                 .any(|block| block.dim() != (self.block_size(), self.block_size()))
         {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} sector block buffers have inconsistent dimensions"
+                "{POLICY_LABEL} sector block buffers have inconsistent dimensions"
             )));
         }
 
@@ -650,7 +611,7 @@ impl ElementaryTwoGroup {
             || scratch.commutator_squares.len() != group_order
         {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} projection scratch is inconsistent with group order {group_order}"
+                "{POLICY_LABEL} projection scratch is inconsistent with group order {group_order}"
             )));
         }
 
@@ -746,14 +707,14 @@ impl ElementaryTwoGroup {
     fn generated_subgroup(&self, generator_masks: &[usize]) -> Result<Self> {
         if generator_masks.is_empty() {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} cannot construct a trivial translation subgroup"
+                "{POLICY_LABEL} cannot construct a trivial translation subgroup"
             )));
         }
         let subgroup_order = 1usize
             .checked_shl(generator_masks.len() as u32)
             .ok_or_else(|| {
                 Error::InvalidInput(format!(
-                    "{ENV_NAME} has too many selected translation generators"
+                    "{POLICY_LABEL} has too many selected translation generators"
                 ))
             })?;
         let mut original_masks = Vec::with_capacity(subgroup_order);
@@ -762,7 +723,7 @@ impl ElementaryTwoGroup {
             for (bit, &generator_mask) in generator_masks.iter().enumerate() {
                 if generator_mask == 0 || generator_mask >= self.order() {
                     return Err(Error::InvalidInput(format!(
-                        "{ENV_NAME} invalid subgroup generator mask {generator_mask}"
+                        "{POLICY_LABEL} invalid subgroup generator mask {generator_mask}"
                     )));
                 }
                 if (local_mask & (1usize << bit)) != 0 {
@@ -776,7 +737,7 @@ impl ElementaryTwoGroup {
         unique.dedup();
         if unique.len() != subgroup_order {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} selected translation generators are linearly dependent"
+                "{POLICY_LABEL} selected translation generators are linearly dependent"
             )));
         }
 
@@ -792,7 +753,7 @@ impl ElementaryTwoGroup {
         let identity = (0..order).collect::<Vec<_>>();
         if permutations[0] != identity {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} generated subgroup does not begin with the identity"
+                "{POLICY_LABEL} generated subgroup does not begin with the identity"
             )));
         }
         for lhs in 0..subgroup_order {
@@ -801,7 +762,7 @@ impl ElementaryTwoGroup {
                     != permutations[lhs ^ rhs]
                 {
                     return Err(Error::InvalidInput(format!(
-                        "{ENV_NAME} generated subgroup violates the xor law"
+                        "{POLICY_LABEL} generated subgroup violates the xor law"
                     )));
                 }
             }
@@ -822,13 +783,13 @@ impl ElementaryTwoGroup {
             orbit_unique.dedup();
             if orbit_unique.len() != subgroup_order {
                 return Err(Error::InvalidInput(format!(
-                    "{ENV_NAME} selected subgroup does not act freely"
+                    "{POLICY_LABEL} selected subgroup does not act freely"
                 )));
             }
             for &ao in &orbit {
                 if visited[ao] {
                     return Err(Error::InvalidInput(format!(
-                        "{ENV_NAME} selected subgroup orbits overlap"
+                        "{POLICY_LABEL} selected subgroup orbits overlap"
                     )));
                 }
                 visited[ao] = true;
@@ -837,7 +798,7 @@ impl ElementaryTwoGroup {
         }
         if visited.iter().any(|value| !*value) || orbits.len() * subgroup_order != order {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} selected subgroup orbits do not partition the basis"
+                "{POLICY_LABEL} selected subgroup orbits do not partition the basis"
             )));
         }
 
@@ -867,12 +828,12 @@ impl ElementaryTwoGroup {
         let n = self.block_size() * self.order();
         if global_eigenvalues.len() != n || global_coefficients.dim() != (n, n) {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} global eigensolution buffers have inconsistent dimensions"
+                "{POLICY_LABEL} global eigensolution buffers have inconsistent dimensions"
             )));
         }
         if sectors.len() != self.order() || coefficient_blocks.len() != self.order() {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} sector count mismatch during reconstruction"
+                "{POLICY_LABEL} sector count mismatch during reconstruction"
             )));
         }
 
@@ -884,7 +845,7 @@ impl ElementaryTwoGroup {
         for (q, sector) in sectors.iter().enumerate() {
             if sector.eigenvalues.len() != m || coefficient_blocks[q].dim() != (m, m) {
                 return Err(Error::InvalidInput(format!(
-                    "{ENV_NAME} sector eigensolution dimension mismatch"
+                    "{POLICY_LABEL} sector eigensolution dimension mismatch"
                 )));
             }
             for local in 0..m {
@@ -962,14 +923,14 @@ impl ElementaryTwoGroup {
             || global_density.dim() != (n, n)
         {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} density-reconstruction buffers have inconsistent dimensions"
+                "{POLICY_LABEL} density-reconstruction buffers have inconsistent dimensions"
             )));
         }
 
         for local in local_occupations.iter_mut() {
             if local.len() != m {
                 return Err(Error::InvalidInput(format!(
-                    "{ENV_NAME} local occupation buffer has inconsistent length"
+                    "{POLICY_LABEL} local occupation buffer has inconsistent length"
                 )));
             }
             local.fill(0.0);
@@ -978,7 +939,7 @@ impl ElementaryTwoGroup {
             let occupation = occupations[column];
             if !occupation.is_finite() || occupation < 0.0 {
                 return Err(Error::InvalidInput(format!(
-                    "{ENV_NAME} requires finite nonnegative zero-temperature occupations, \
+                    "{POLICY_LABEL} requires finite nonnegative zero-temperature occupations, \
                      got {occupation:.16e} at column {column}"
                 )));
             }
@@ -989,7 +950,7 @@ impl ElementaryTwoGroup {
             let coefficients = &mut coefficient_blocks[sector];
             if coefficients.dim() != (m, m) || sector_densities[sector].dim() != (m, m) {
                 return Err(Error::InvalidInput(format!(
-                    "{ENV_NAME} sector density workspace has inconsistent dimensions"
+                    "{POLICY_LABEL} sector density workspace has inconsistent dimensions"
                 )));
             }
             for local in 0..m {
@@ -1005,7 +966,7 @@ impl ElementaryTwoGroup {
             )
             .map_err(|error| {
                 Error::InvalidInput(format!(
-                    "{ENV_NAME} sector density multiplication failed: {error}"
+                    "{POLICY_LABEL} sector density multiplication failed: {error}"
                 ))
             })?;
         }
@@ -1098,7 +1059,7 @@ impl PeriodicTranslationBlockSolver {
         }
         if overlap.dim() != (basis.nao(), basis.nao()) {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} overlap/basis dimensions are inconsistent"
+                "{POLICY_LABEL} overlap/basis dimensions are inconsistent"
             )));
         }
         let translations = discover_internal_translations(structure, basis)?;
@@ -1118,28 +1079,30 @@ impl PeriodicTranslationBlockSolver {
         nspin: usize,
     ) -> Result<()> {
         if !is_gxtb {
-            return Err(Error::InvalidInput(format!("{ENV_NAME} requires g-xTB")));
+            return Err(Error::InvalidInput(format!(
+                "{POLICY_LABEL} requires g-xTB"
+            )));
         }
         if structure.periodic == PeriodicBoundary::None {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} requires a periodic structure"
+                "{POLICY_LABEL} requires a periodic structure"
             )));
         }
         if temperature != 0.0 {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} requires exactly zero electronic temperature"
+                "{POLICY_LABEL} requires exactly zero electronic temperature"
             )));
         }
         if nspin != 1 && nspin != 2 {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} supports one or two spin channels, got {nspin}"
+                "{POLICY_LABEL} supports one or two spin channels, got {nspin}"
             )));
         }
 
         let order = basis.nao();
         if overlap.dim() != (order, order) {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} overlap/basis dimensions are inconsistent"
+                "{POLICY_LABEL} overlap/basis dimensions are inconsistent"
             )));
         }
         Ok(())
@@ -1215,7 +1178,7 @@ impl PeriodicTranslationBlockSolver {
                 .min_by(|&lhs, &rhs| maximal_eta_s[lhs].total_cmp(&maximal_eta_s[rhs]))
                 .ok_or_else(|| {
                     Error::InvalidInput(format!(
-                        "{ENV_NAME} has no non-identity two-torsion translation"
+                        "{POLICY_LABEL} has no non-identity two-torsion translation"
                     ))
                 })?;
             if diagnostics {
@@ -1378,7 +1341,7 @@ impl PeriodicTranslationBlockSolver {
     ) -> Result<()> {
         if self.cycle != TranslationBlockCycle::Constrained {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} sector solve requested outside the constrained phase"
+                "{POLICY_LABEL} sector solve requested outside the constrained phase"
             )));
         }
         if fock.dim() != (self.order, self.order)
@@ -1388,7 +1351,7 @@ impl PeriodicTranslationBlockSolver {
             || density.dim() != (self.order, self.order)
         {
             return Err(Error::InvalidInput(format!(
-                "{ENV_NAME} Fock/eigenvalue/occupation/density buffers have inconsistent dimensions"
+                "{POLICY_LABEL} Fock/eigenvalue/occupation/density buffers have inconsistent dimensions"
             )));
         }
         for column in 0..self.order {
@@ -1444,7 +1407,7 @@ impl PeriodicTranslationBlockSolver {
         let density_elapsed = density_started.elapsed();
 
         #[cfg(feature = "runtime-diagnostics")]
-        if std::env::var_os("TB_DEBUG_GXTB_PBC_DENSITY_COMPARE").is_some() {
+        if diagnostic_env_var_os!("TB_DEBUG_GXTB_PBC_DENSITY_COMPARE").is_some() {
             let mut scaled_coefficients = fock.clone();
             for column in 0..self.order {
                 let scale = self.global_occupations[column].sqrt();
@@ -1460,7 +1423,7 @@ impl PeriodicTranslationBlockSolver {
             )
             .map_err(|error| {
                 Error::InvalidInput(format!(
-                    "{ENV_NAME} diagnostic full density multiplication failed: {error}"
+                    "{POLICY_LABEL} diagnostic full density multiplication failed: {error}"
                 ))
             })?;
             let mut max_abs = 0.0_f64;
@@ -1554,7 +1517,7 @@ fn validate_permutation(permutation: &[usize], order: usize) -> Result<()> {
     values.sort_unstable();
     if values != (0..order).collect::<Vec<_>>() {
         return Err(Error::InvalidInput(format!(
-            "{ENV_NAME} discovered a malformed AO permutation"
+            "{POLICY_LABEL} discovered a malformed AO permutation"
         )));
     }
     Ok(())
@@ -1630,26 +1593,13 @@ mod tests {
     }
 
     #[test]
-    fn approximate_reynolds_is_automatic_with_explicit_opt_out() {
-        assert_eq!(
-            ActivationPolicy::from_flags(false, false, false).unwrap(),
+    fn approximate_reynolds_policy_is_explicit_and_defaults_to_automatic() {
+        assert_eq!(ActivationPolicy::default(), ActivationPolicy::Automatic);
+        assert_ne!(ActivationPolicy::Enabled, ActivationPolicy::Disabled);
+        assert_ne!(
+            ActivationPolicy::ForcedDiagnostic,
             ActivationPolicy::Automatic
         );
-        assert_eq!(
-            ActivationPolicy::from_flags(true, false, false).unwrap(),
-            ActivationPolicy::Enabled
-        );
-        assert_eq!(
-            ActivationPolicy::from_flags(false, true, false).unwrap(),
-            ActivationPolicy::ForcedDiagnostic
-        );
-        assert_eq!(
-            ActivationPolicy::from_flags(false, false, true).unwrap(),
-            ActivationPolicy::Disabled
-        );
-        assert!(ActivationPolicy::from_flags(true, true, false).is_err());
-        assert!(ActivationPolicy::from_flags(true, false, true).is_err());
-        assert!(ActivationPolicy::from_flags(false, true, true).is_err());
     }
 
     #[test]

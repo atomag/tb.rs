@@ -1,6 +1,7 @@
 use crate::error::{Error, Result};
 use crate::parallel::thread_count;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
+use crate::scf::types::{ScfSubspaceAlgorithm, ScfSubspaceSettings};
 use crate::wavefunction::fermi::get_fermi_filling_into;
 use crate::wavefunction::{Wavefunction, OCC_TAIL_CUTOFF};
 use ndarray::{Array1, Array2};
@@ -8,35 +9,7 @@ use std::time::Duration;
 
 use crate::time::Instant;
 
-const DEFAULT_EXTRA_FRONTIER: usize = 24;
-const DEFAULT_MIN_ITER: usize = 2;
-const DEFAULT_FULL_PERIOD: usize = 4;
-const DEFAULT_MAX_DENSITY_ERROR: f64 = 1.0e-3;
-const DEFAULT_MAX_RESIDUAL: f64 = 1.0e-8;
 const DEFAULT_MIN_WORK_PER_THREAD: usize = 2_000_000;
-const DEFAULT_DAVIDSON_BLOCK: usize = 64;
-const DEFAULT_DAVIDSON_PRECOND_SHIFT: f64 = 1.0e-3;
-const DEFAULT_DAVIDSON_MIN_VECTOR_NORM: f64 = 1.0e-10;
-const DEFAULT_DAVIDSON_PROBE_FACTOR: f64 = 8.0;
-const DEFAULT_LOBPCG_MAX_CYCLES: usize = 3;
-const DEFAULT_MAX_OCCUPATION_DELTA: f64 = 1.0e-8;
-const DEFAULT_MAX_REDUCED_DENSITY_DELTA: f64 = 1.0e-8;
-
-/// Experimental reduced-space algorithm used after a previous SCF orbital
-/// basis has been captured.
-///
-/// `Ritz` keeps the 0017 behavior. `Davidson` augments the captured basis
-/// with preconditioned residual directions before the reduced generalized
-/// solve. `Lobpcg` additionally carries a small block of previous search
-/// directions across accepted SCF subspace attempts. The enum is intentionally
-/// private: the production default is still selected only through the existing
-/// environment gate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SubspaceAlgorithm {
-    Ritz,
-    Davidson,
-    Lobpcg,
-}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ScfSubspaceStats {
@@ -55,82 +28,8 @@ pub(crate) struct ScfSubspaceStats {
     pub(crate) density_rejected: usize,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct ScfSubspaceConfig {
-    enabled: bool,
-    extra_frontier: usize,
-    min_iter: usize,
-    full_period: usize,
-    max_density_error: f64,
-    max_residual: f64,
-    algorithm: SubspaceAlgorithm,
-    davidson_block: usize,
-    davidson_precond_shift: f64,
-    davidson_min_vector_norm: f64,
-    davidson_probe_factor: f64,
-    lobpcg_max_cycles: usize,
-    max_occupation_delta: f64,
-    max_reduced_density_delta: f64,
-    lobpcg_store_rejected: bool,
-    debug: bool,
-}
-
-impl ScfSubspaceConfig {
-    pub(crate) fn from_env() -> Self {
-        let enabled = env_flag("TB_SCF_SUBSPACE");
-        let algorithm_name = std::env::var("TB_SCF_SUBSPACE_ALGORITHM")
-            .map(|value| value.trim().to_ascii_lowercase())
-            .unwrap_or_default();
-        let algorithm = if env_flag("TB_SCF_SUBSPACE_LOBPCG") || algorithm_name == "lobpcg" {
-            SubspaceAlgorithm::Lobpcg
-        } else if env_flag("TB_SCF_SUBSPACE_DAVIDSON") || algorithm_name == "davidson" {
-            SubspaceAlgorithm::Davidson
-        } else {
-            SubspaceAlgorithm::Ritz
-        };
-        Self {
-            enabled,
-            extra_frontier: env_usize("TB_SCF_SUBSPACE_EXTRA", DEFAULT_EXTRA_FRONTIER),
-            min_iter: env_usize("TB_SCF_SUBSPACE_MIN_ITER", DEFAULT_MIN_ITER),
-            full_period: env_usize("TB_SCF_SUBSPACE_FULL_PERIOD", DEFAULT_FULL_PERIOD),
-            max_density_error: env_f64("TB_SCF_SUBSPACE_MAX_DENSITY", DEFAULT_MAX_DENSITY_ERROR),
-            max_residual: env_f64("TB_SCF_SUBSPACE_RESIDUAL", DEFAULT_MAX_RESIDUAL),
-            algorithm,
-            davidson_block: env_usize("TB_SCF_SUBSPACE_DAVIDSON_BLOCK", DEFAULT_DAVIDSON_BLOCK),
-            davidson_precond_shift: env_f64(
-                "TB_SCF_SUBSPACE_DAVIDSON_PRECOND_SHIFT",
-                DEFAULT_DAVIDSON_PRECOND_SHIFT,
-            ),
-            davidson_min_vector_norm: env_f64(
-                "TB_SCF_SUBSPACE_DAVIDSON_MIN_VECTOR_NORM",
-                DEFAULT_DAVIDSON_MIN_VECTOR_NORM,
-            ),
-            davidson_probe_factor: env_f64(
-                "TB_SCF_SUBSPACE_DAVIDSON_PROBE_FACTOR",
-                DEFAULT_DAVIDSON_PROBE_FACTOR,
-            ),
-            lobpcg_max_cycles: env_usize(
-                "TB_SCF_SUBSPACE_LOBPCG_CYCLES",
-                DEFAULT_LOBPCG_MAX_CYCLES,
-            )
-            .max(1),
-            max_occupation_delta: env_f64(
-                "TB_SCF_SUBSPACE_MAX_OCC_DELTA",
-                DEFAULT_MAX_OCCUPATION_DELTA,
-            ),
-            max_reduced_density_delta: env_f64(
-                "TB_SCF_SUBSPACE_MAX_REDUCED_DENSITY",
-                DEFAULT_MAX_REDUCED_DENSITY_DELTA,
-            ),
-            lobpcg_store_rejected: env_flag("TB_SCF_SUBSPACE_LOBPCG_STORE_REJECTED"),
-            debug: diagnostic_env_var_os!("TB_DEBUG_SCF_SUBSPACE").is_some(),
-        }
-    }
-
-    pub(crate) fn enabled(&self) -> bool {
-        self.enabled
-    }
-}
+type SubspaceAlgorithm = ScfSubspaceAlgorithm;
+type ScfSubspaceConfig = ScfSubspaceSettings;
 
 /// Experimental SCF Ritz-subspace solver.
 ///
@@ -235,9 +134,12 @@ enum AcceptanceReject {
 }
 
 impl ScfSubspaceSolver {
-    pub(crate) fn maybe_new(n: usize, algorithm: ScfEigensolver) -> Result<Option<Self>> {
-        let config = ScfSubspaceConfig::from_env();
-        if !config.enabled() {
+    pub(crate) fn maybe_new(
+        n: usize,
+        algorithm: ScfEigensolver,
+        config: ScfSubspaceConfig,
+    ) -> Result<Option<Self>> {
+        if !config.enabled {
             return Ok(None);
         }
         if n == 0 {
@@ -687,7 +589,10 @@ impl ScfSubspaceSolver {
             .saturating_mul(3)
             .saturating_div(4)
             .max(m.saturating_add(1));
-        let max_aug_dim = env_usize("TB_SCF_SUBSPACE_MAX_AUG_DIM", max_aug_default)
+        let max_aug_dim = self
+            .config
+            .max_aug_dim
+            .unwrap_or(max_aug_default)
             .max(m.saturating_add(1))
             .min(n);
         if max_aug_dim <= m || self.residual_norms.len() < m || self.residuals.len() < n * m {
@@ -1139,33 +1044,6 @@ impl ScfSubspaceSolver {
             );
         }
     }
-}
-
-fn env_flag(name: &str) -> bool {
-    std::env::var(name)
-        .map(|value| {
-            let value = value.trim().to_ascii_lowercase();
-            !(value.is_empty()
-                || value == "0"
-                || value == "false"
-                || value == "off"
-                || value == "no")
-        })
-        .unwrap_or(false)
-}
-
-fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .unwrap_or(default)
-}
-
-fn env_f64(name: &str, default: f64) -> f64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.trim().parse::<f64>().ok())
-        .unwrap_or(default)
 }
 
 fn ensure_len<T: Clone>(values: &mut Vec<T>, len: usize, fill: T) {
@@ -2672,10 +2550,13 @@ mod tests {
         wfn.emo = vec![Array1::zeros(n)];
         wfn.focc = vec![Array1::zeros(n), Array1::zeros(n)];
 
-        let mut solver = ScfSubspaceSolver::maybe_new(n, ScfEigensolver::Sygvd)
+        let mut config = ScfSubspaceConfig {
+            enabled: true,
+            ..ScfSubspaceConfig::default()
+        };
+        let mut solver = ScfSubspaceSolver::maybe_new(n, ScfEigensolver::Sygvd, config.clone())
             .unwrap()
             .unwrap_or_else(|| {
-                let mut config = ScfSubspaceConfig::from_env();
                 config.enabled = true;
                 ScfSubspaceSolver {
                     n,

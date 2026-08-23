@@ -596,7 +596,7 @@ impl GxtbMfxOfxDenseFock {
         }
     }
 
-    fn kfock(&self) -> Option<&GxtbKfockDenseFock> {
+    pub(crate) fn kfock(&self) -> Option<&GxtbKfockDenseFock> {
         match &self.storage {
             GxtbExchangeStorage::Diagnostic { kfock, .. } => kfock.as_ref(),
             GxtbExchangeStorage::ReleasedProduction { kfock } => Some(kfock),

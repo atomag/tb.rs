@@ -32,9 +32,7 @@ use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, ArrayView2};
 
 use crate::repulsion::r#type::RepulsionType;
-use crate::xtb::gfn1::Gfn1Parameters;
 use crate::xtb::gfn2::Gfn2Parameters;
-use crate::xtb::ipea1::Ipea1Parameters;
 
 /// GFN2-xTB repulsion alpha parameters for elements 1-86 (H-Rn)
 /// These are the element-specific repulsion exponents.
@@ -327,73 +325,6 @@ pub fn gfn2_repulsion_parameters(elements: &[usize], cutoff: Option<Real>) -> Re
         cutoff.unwrap_or(DEFAULT_CUTOFF),
     )
 }
-
-fn gfn_repulsion_parameters(
-    elements: &[usize],
-    cutoff: Option<Real>,
-    rep_alpha: &[Real],
-    rep_zeff: &[Real],
-    kexp: Real,
-    kexp_light: Real,
-    rexp: Real,
-) -> RepulsionParameters {
-    let n_unique = elements.len();
-    let mut alpha = vec![0.0; n_unique];
-    let mut zeff = vec![0.0; n_unique];
-
-    let max_alpha_index = rep_alpha.len().saturating_sub(1).max(0);
-    let max_zeff_index = rep_zeff.len().saturating_sub(1).max(0);
-
-    for (i, &elem) in elements.iter().enumerate() {
-        alpha[i] = rep_alpha[elem.saturating_sub(1).min(max_alpha_index)];
-        zeff[i] = rep_zeff[elem.saturating_sub(1).min(max_zeff_index)];
-    }
-
-    create_repulsion_parameters(
-        &alpha,
-        &zeff,
-        elements,
-        kexp,
-        kexp_light,
-        rexp,
-        cutoff.unwrap_or(DEFAULT_CUTOFF),
-    )
-}
-
-/// Create GFN1-xTB repulsion parameters from parameter values and structure elements
-pub fn gfn1_repulsion_parameters(
-    elements: &[usize],
-    cutoff: Option<Real>,
-    params: &Gfn1Parameters,
-) -> RepulsionParameters {
-    gfn_repulsion_parameters(
-        elements,
-        cutoff,
-        &params.rep_alpha,
-        &params.rep_zeff,
-        params.rep_kexp,
-        params.rep_kexp_light,
-        params.rep_rexp,
-    )
-}
-
-/// Create IPEA1-xTB repulsion parameters from parameter values and structure elements
-pub fn ipea1_repulsion_parameters(
-    elements: &[usize],
-    cutoff: Option<Real>,
-    params: &Ipea1Parameters,
-) -> RepulsionParameters {
-    gfn_repulsion_parameters(
-        elements,
-        cutoff,
-        &params.rep_alpha,
-        &params.rep_zeff,
-        params.rep_kexp,
-        params.rep_kexp_light,
-        params.rep_rexp,
-    )
-}
-
 /// Effective repulsion calculator for xTB Hamiltonian
 ///
 /// This struct provides methods to calculate repulsion energy, potential,
@@ -405,18 +336,18 @@ pub struct EffectiveRepulsion {
 }
 
 impl EffectiveRepulsion {
-    /// Create from GFN1-xTB parameters and full structure
-    pub fn from_gfn1_structure(params: &Gfn1Parameters, structure: &Structure) -> Self {
+    /// Construct the zero-energy generic repulsion slot carried by g-xTB.
+    pub(crate) fn inactive_gxtb_slot(structure: &Structure) -> Self {
         let elements = get_atomic_numbers(&structure.elements);
         let unique_elements = unique_elements(&elements);
-        Self::from_gfn1(&unique_elements, params)
-    }
-
-    /// Create from IPEA1-xTB parameters and full structure
-    pub fn from_ipea1_structure(params: &Ipea1Parameters, structure: &Structure) -> Self {
-        let elements = get_atomic_numbers(&structure.elements);
-        let unique_elements = unique_elements(&elements);
-        Self::from_ipea1(&unique_elements, params)
+        let shape = (unique_elements.len(), unique_elements.len());
+        Self::new(RepulsionParameters {
+            alpha: Array2::zeros(shape),
+            zeff: Array2::zeros(shape),
+            kexp: Array2::from_elem(shape, 1.0),
+            rexp: Array2::from_elem(shape, 1.0),
+            cutoff: 0.0,
+        })
     }
 
     /// Create from GFN2-xTB parameters and full structure
@@ -455,21 +386,6 @@ impl EffectiveRepulsion {
         );
         Self::new(repulsion_parameters)
     }
-
-    /// Create from GFN1-xTB parameters and pre-reduced unique element list
-    pub fn from_gfn1(unique_elements: &[usize], params: &Gfn1Parameters) -> Self {
-        let repulsion_parameters =
-            gfn1_repulsion_parameters(unique_elements, Some(DEFAULT_CUTOFF), params);
-        Self::new(repulsion_parameters)
-    }
-
-    /// Create from IPEA1-xTB parameters and pre-reduced unique element list
-    pub fn from_ipea1(unique_elements: &[usize], params: &Ipea1Parameters) -> Self {
-        let repulsion_parameters =
-            ipea1_repulsion_parameters(unique_elements, Some(DEFAULT_CUTOFF), params);
-        Self::new(repulsion_parameters)
-    }
-
     /// Create a new effective repulsion calculator
     ///
     /// # Arguments

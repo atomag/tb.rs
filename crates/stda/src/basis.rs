@@ -504,15 +504,15 @@ mod tests {
     #[test]
     fn imports_gxtb_water_basis_without_changing_index_maps() {
         let calculator = XtbCalculator::gxtb(&water()).unwrap();
-        let imported = StdaBasis::from_basis_set(&calculator.basis).unwrap();
+        let imported = StdaBasis::from_basis_set(&calculator.basis()).unwrap();
 
-        assert_eq!(imported.nao, calculator.basis.nao);
-        assert_eq!(imported.shells.len(), calculator.basis.nsh);
-        assert_eq!(imported.nsh_at, calculator.basis.nsh_at);
-        assert_eq!(imported.ish_at, calculator.basis.ish_at);
-        assert_eq!(imported.iao_sh, calculator.basis.iao_sh);
-        assert_eq!(imported.ao_atom, calculator.basis.ao2at);
-        assert_eq!(imported.ao_shell, calculator.basis.ao2sh);
+        assert_eq!(imported.nao, calculator.basis().nao);
+        assert_eq!(imported.shells.len(), calculator.basis().nsh);
+        assert_eq!(imported.nsh_at, calculator.basis().nsh_at);
+        assert_eq!(imported.ish_at, calculator.basis().ish_at);
+        assert_eq!(imported.iao_sh, calculator.basis().iao_sh);
+        assert_eq!(imported.ao_atom, calculator.basis().ao2at);
+        assert_eq!(imported.ao_shell, calculator.basis().ao2sh);
         assert!(imported
             .shells
             .iter()
@@ -522,7 +522,7 @@ mod tests {
     #[test]
     fn imports_released_gxtb_f_shell_class_without_truncation() {
         let calculator = XtbCalculator::gxtb(&uranyl_dichloride()).unwrap();
-        let imported = StdaBasis::from_basis_set(&calculator.basis).unwrap();
+        let imported = StdaBasis::from_basis_set(&calculator.basis()).unwrap();
 
         let uranium_shells = imported
             .shells
@@ -535,12 +535,12 @@ mod tests {
                 .iter()
                 .map(|shell| overlap::MSAO[shell.angular])
                 .sum::<usize>(),
-            calculator.basis.nsh_at[0..1]
+            calculator.basis().nsh_at[0..1]
                 .iter()
                 .enumerate()
                 .flat_map(|(atom, &count)| {
-                    let start = calculator.basis.ish_at[atom];
-                    (start..start + count).map(|shell| calculator.basis.nao_sh[shell])
+                    let start = calculator.basis().ish_at[atom];
+                    (start..start + count).map(|shell| calculator.basis().nao_sh[shell])
                 })
                 .sum::<usize>()
         );

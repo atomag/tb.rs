@@ -110,10 +110,9 @@ pub fn optimize(
     structure: &mut Structure,
     settings: &OptimizationSettings,
 ) -> Result<OptimizationResult> {
-    let _xtb = calculator
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
-        .ok_or_else(|| Error::InvalidInput("CEH optimize requires an XtbCalculator".to_string()))?;
+    let xtb = calculator
+        .as_xtb()
+        .ok_or_else(|| Error::InvalidInput("xTB optimize requires an XtbCalculator".to_string()))?;
     let mut accuracy = with_default_accuracy(true);
     accuracy.compute_gradient = true;
     let xtb_settings = XtbOptimizationSettings {
@@ -129,7 +128,7 @@ pub fn optimize(
         accuracy,
         ..XtbOptimizationSettings::default()
     };
-    let result = xtb_optimize(calculator, structure, &xtb_settings)?;
+    let result = xtb_optimize(xtb, structure, &xtb_settings)?;
     Ok(OptimizationResult {
         structure: result.structure,
         converged: result.converged,
@@ -145,20 +144,22 @@ pub fn frequencies(
     structure: &Structure,
     settings: &FrequencySettings,
 ) -> Result<FrequencyResult> {
+    let xtb = calculator.as_xtb().ok_or_else(|| {
+        Error::InvalidInput("xTB frequencies require an XtbCalculator".to_string())
+    })?;
     let nat = structure.natoms;
     let n = 3 * nat;
     let base_settings = with_default_accuracy(false);
     let mut wavefunction = Wavefunction::default();
-    let base = xtb_singlepoint(structure, calculator, &mut wavefunction, base_settings)?.energy;
+    let base = xtb_singlepoint(structure, xtb, &mut wavefunction, base_settings)?.energy;
     let mut hessian = Array2::<Real>::zeros((n, n));
 
     for i in 0..n {
         let atom_i = i / 3;
         let axis_i = i % 3;
-        let displaced_plus =
-            displace_energy(calculator, structure, atom_i, axis_i, settings.step, false)?;
+        let displaced_plus = displace_energy(xtb, structure, atom_i, axis_i, settings.step, false)?;
         let displaced_minus =
-            displace_energy(calculator, structure, atom_i, axis_i, -settings.step, false)?;
+            displace_energy(xtb, structure, atom_i, axis_i, -settings.step, false)?;
         hessian[[i, i]] =
             (displaced_plus - 2.0 * base + displaced_minus) / (settings.step * settings.step);
     }
@@ -171,25 +172,25 @@ pub fn frequencies(
             let axis_j = j % 3;
 
             let e_pp = displace_two_energy(
-                calculator,
+                xtb,
                 structure,
                 (atom_i, axis_i, settings.step),
                 (atom_j, axis_j, settings.step),
             )?;
             let e_pm = displace_two_energy(
-                calculator,
+                xtb,
                 structure,
                 (atom_i, axis_i, settings.step),
                 (atom_j, axis_j, -settings.step),
             )?;
             let e_mp = displace_two_energy(
-                calculator,
+                xtb,
                 structure,
                 (atom_i, axis_i, -settings.step),
                 (atom_j, axis_j, settings.step),
             )?;
             let e_mm = displace_two_energy(
-                calculator,
+                xtb,
                 structure,
                 (atom_i, axis_i, -settings.step),
                 (atom_j, axis_j, -settings.step),
@@ -219,6 +220,9 @@ pub fn dynamics(
     structure: &mut Structure,
     settings: &DynamicsSettings,
 ) -> Result<DynamicsResult> {
+    let xtb = calculator
+        .as_xtb()
+        .ok_or_else(|| Error::InvalidInput("xTB dynamics require an XtbCalculator".to_string()))?;
     const FS_TO_AU: Real = 1.0 / 0.024_188_843_265_05;
     const AMU_TO_ME: Real = 1822.888_486_192;
 
@@ -245,7 +249,7 @@ pub fn dynamics(
 
     for step in 1..=n_steps {
         let mut wf = Wavefunction::default();
-        let forward = xtb_singlepoint(structure, calculator, &mut wf, settings_energy.clone())?;
+        let forward = xtb_singlepoint(structure, xtb, &mut wf, settings_energy.clone())?;
         let gradient = forward
             .gradient
             .ok_or_else(|| Error::InvalidInput("missing gradient".to_string()))?;
@@ -261,8 +265,7 @@ pub fn dynamics(
         }
 
         let mut wf_next = Wavefunction::default();
-        let backward =
-            xtb_singlepoint(structure, calculator, &mut wf_next, settings_energy.clone())?;
+        let backward = xtb_singlepoint(structure, xtb, &mut wf_next, settings_energy.clone())?;
         let gradient_next = backward
             .gradient
             .ok_or_else(|| Error::InvalidInput("missing gradient".to_string()))?;
@@ -290,7 +293,7 @@ pub fn dynamics(
 }
 
 fn displace_energy(
-    calculator: &dyn Calculator,
+    calculator: &XtbCalculator,
     structure: &Structure,
     atom: usize,
     axis: usize,
@@ -317,7 +320,7 @@ fn displace_energy(
 }
 
 fn displace_two_energy(
-    calculator: &dyn Calculator,
+    calculator: &XtbCalculator,
     structure: &Structure,
     first: (usize, usize, Real),
     second: (usize, usize, Real),

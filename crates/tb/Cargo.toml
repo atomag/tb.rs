@@ -29,6 +29,9 @@ fixture-json = ["fixtures", "serde", "serde_json"]
 fixtures = []
 gxtb-audit = []
 binary-audit-tests = []
+parity-tests = []
+periodic-tests = []
+finite-difference-tests = []
 param-io = ["serde", "serde_json", "toml"]
 post-processing = ["api"]
 recovery-tests = ["gxtb-audit"]
@@ -39,6 +42,57 @@ slow-tests = []
 [dev-dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+
+
+[[test]]
+name = "gxtb_properties"
+path = "tests/gxtb_properties.rs"
+required-features = ["parity-tests"]
+
+[[test]]
+name = "gxtb_molecule_charge_parity"
+path = "tests/gxtb_molecule_charge_parity.rs"
+required-features = ["parity-tests"]
+
+[[test]]
+name = "gxtb_one_center_parity"
+path = "tests/gxtb_one_center_parity.rs"
+required-features = ["parity-tests"]
+
+[[test]]
+name = "gxtb_g1_s_parity"
+path = "tests/gxtb_g1_s_parity.rs"
+required-features = ["parity-tests"]
+
+[[test]]
+name = "shell_coulomb_bilinear_parity"
+path = "tests/shell_coulomb_bilinear_parity.rs"
+required-features = ["parity-tests"]
+
+[[test]]
+name = "d4_periodic_test"
+path = "tests/d4_periodic_test.rs"
+required-features = ["periodic-tests"]
+
+[[test]]
+name = "eeqbc2025_pbc"
+path = "tests/eeqbc2025_pbc.rs"
+required-features = ["periodic-tests"]
+
+[[test]]
+name = "gxtb_pbc"
+path = "tests/gxtb_pbc.rs"
+required-features = ["periodic-tests"]
+
+[[test]]
+name = "gxtb_periodic_workflows"
+path = "tests/gxtb_periodic_workflows.rs"
+required-features = ["periodic-tests"]
+
+[[test]]
+name = "gxtb_aes_per_term_gradient_parity"
+path = "tests/gxtb_aes_per_term_gradient_parity.rs"
+required-features = ["finite-difference-tests"]
 
 [[test]]
 name = "gxtb_exchange_recovery"

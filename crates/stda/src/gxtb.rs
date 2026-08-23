@@ -7,7 +7,7 @@ use tb::error::{Error, Result};
 use tb::integral::{compute_overlap, dipole::compute_dipole};
 use tb::properties::ExcitationMethod;
 use tb::wavefunction::Wavefunction;
-use tb::xtb::calculator::XtbCalculator;
+use tb::xtb::calculator::{XtbCalculator, XtbMethod};
 
 use crate::basis::StdaBasis;
 use crate::ground::{
@@ -42,15 +42,15 @@ pub(crate) fn ground_state_from_converged_gxtb_wavefunction(
     calculator: &XtbCalculator,
     wavefunction: &Wavefunction,
 ) -> Result<StdaGroundState> {
-    if calculator.method != "g-xTB" || !calculator.h0.is_gxtb() {
+    if calculator.method() != XtbMethod::Gxtb || !calculator.h0().is_gxtb() {
         return Err(Error::UnsupportedProperty(format!(
             "STDA-g-xTB requires an exact g-xTB calculator boundary, got {}",
-            calculator.method
+            calculator.method()
         )));
     }
     validate_structure_basis_boundary(structure, calculator)?;
 
-    let basis = StdaBasis::from_basis_set(&calculator.basis)?;
+    let basis = StdaBasis::from_basis_set(&calculator.basis())?;
     let orbitals = orbitals_from_wavefunction(structure, basis.nao(), wavefunction)?;
     let lattice = stda_lattice(structure)?;
     let overlap = compute_overlap(&basis, structure, lattice)
@@ -72,14 +72,14 @@ fn validate_structure_basis_boundary(
     calculator: &XtbCalculator,
 ) -> Result<()> {
     if structure.natoms != structure.elements.len()
-        || calculator.basis.atomic_numbers.len() != structure.natoms
+        || calculator.basis().atomic_numbers.len() != structure.natoms
     {
         return Err(Error::InvalidInput(
             "STDA-g-xTB structure and calculator basis atom counts differ".to_string(),
         ));
     }
     for (atom, (&expected_z, element)) in calculator
-        .basis
+        .basis()
         .atomic_numbers
         .iter()
         .zip(structure.elements.iter())
@@ -250,8 +250,8 @@ mod tests {
     fn imports_closed_shell_raw_alpha_beta_occupations_as_one_logical_channel() {
         let structure = hydrogen_pair(0);
         let calculator = XtbCalculator::gxtb(&structure).unwrap();
-        let nao = calculator.basis.nao;
-        let mut wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        let nao = calculator.basis().nao;
+        let mut wfn = Wavefunction::new(&calculator.basis(), &structure).unwrap();
         wfn.nspin = 1;
         wfn.nuhf = 0.0;
         wfn.coeff = vec![Array2::eye(nao)];
@@ -274,8 +274,8 @@ mod tests {
     fn imports_unrestricted_channels_without_averaging_coefficients_or_energies() {
         let structure = hydrogen_pair(2);
         let calculator = XtbCalculator::gxtb(&structure).unwrap();
-        let nao = calculator.basis.nao;
-        let mut wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        let nao = calculator.basis().nao;
+        let mut wfn = Wavefunction::new(&calculator.basis(), &structure).unwrap();
         wfn.nspin = 2;
         wfn.nuhf = 2.0;
         wfn.coeff = vec![Array2::eye(nao), Array2::from_elem((nao, nao), 0.25)];
@@ -304,7 +304,7 @@ mod tests {
     fn rejects_an_unconverged_gxtb_boundary() {
         let structure = hydrogen_pair(0);
         let calculator = XtbCalculator::gxtb(&structure).unwrap();
-        let wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        let wfn = Wavefunction::new(&calculator.basis(), &structure).unwrap();
         let result = result_with_wavefunction(wfn, false);
 
         let error = ground_state_from_gxtb(&structure, &calculator, &result).unwrap_err();
@@ -315,7 +315,7 @@ mod tests {
     fn rejects_a_non_gxtb_calculator_boundary() {
         let structure = hydrogen_pair(0);
         let calculator = XtbCalculator::new_gfn2(&structure).unwrap();
-        let wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        let wfn = Wavefunction::new(&calculator.basis(), &structure).unwrap();
         let result = result_with_wavefunction(wfn, true);
 
         let error = ground_state_from_gxtb(&structure, &calculator, &result).unwrap_err();
@@ -326,7 +326,7 @@ mod tests {
     fn rejects_restricted_open_shell_and_malformed_orbital_dimensions() {
         let mut structure = hydrogen_pair(1);
         let calculator = XtbCalculator::gxtb(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        let mut wfn = Wavefunction::new(&calculator.basis(), &structure).unwrap();
         wfn.nspin = 1;
         wfn.nuhf = 1.0;
         let result = result_with_wavefunction(wfn, true);
@@ -335,8 +335,8 @@ mod tests {
 
         structure.num_unpaired = 0;
         let calculator = XtbCalculator::gxtb(&structure).unwrap();
-        let nao = calculator.basis.nao;
-        let mut wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        let nao = calculator.basis().nao;
+        let mut wfn = Wavefunction::new(&calculator.basis(), &structure).unwrap();
         wfn.coeff[0] = Array2::zeros((nao - 1, nao));
         let result = result_with_wavefunction(wfn, true);
         let error = ground_state_from_gxtb(&structure, &calculator, &result).unwrap_err();
@@ -347,7 +347,7 @@ mod tests {
     fn rejects_non_finite_orbital_values() {
         let structure = hydrogen_pair(0);
         let calculator = XtbCalculator::gxtb(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        let mut wfn = Wavefunction::new(&calculator.basis(), &structure).unwrap();
         wfn.emo[0][0] = f64::NAN;
         let result = result_with_wavefunction(wfn, true);
 

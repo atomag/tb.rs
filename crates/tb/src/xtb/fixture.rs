@@ -30,8 +30,6 @@ const KELVIN_TO_HARTREE: Real = 3.166_808_578_545_117e-6;
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum FixtureMethod {
     Gfn2,
-    Gfn1,
-    Ipea1,
     Gxtb,
 }
 
@@ -430,8 +428,6 @@ fn build_calculator(
 ) -> Result<XtbCalculator> {
     let calc = match request.method {
         FixtureMethod::Gfn2 => XtbCalculator::new_gfn2(structure)?,
-        FixtureMethod::Gfn1 => XtbCalculator::new_gfn1(structure)?,
-        FixtureMethod::Ipea1 => XtbCalculator::new_ipea1(structure)?,
         FixtureMethod::Gxtb => XtbCalculator::gxtb_with_derivative_capability(
             structure,
             GxtbDerivativeCapability::for_nuclear_derivatives(request.compute_gradient),
@@ -621,7 +617,6 @@ fn build_d4_state_fixture(
     let d4 = match request.dispersion {
         FixtureDispersion::Default => match request.method {
             FixtureMethod::Gfn2 => D4Dispersion::from_gfn2(structure),
-            FixtureMethod::Gfn1 | FixtureMethod::Ipea1 => D4Dispersion::from_gfn1(structure),
             FixtureMethod::Gxtb => D4Dispersion::from_gxtb_binary_wired(structure),
         },
         FixtureDispersion::D4 => D4Dispersion::from_gfn2(structure),

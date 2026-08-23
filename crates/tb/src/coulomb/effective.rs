@@ -96,33 +96,10 @@ impl EffectiveCoulomb {
             wignerseitz: None,
         }
     }
-
-    /// Create from GFN1 defaults.
-    ///
-    /// # ARCHIVED — UNMAINTAINED, INCOMPLETE
-    ///
-    /// See [`ChargeCoulomb::from_gfn1`]. No Hubbard tensor is installed, so
-    /// this model cannot produce GFN1-xTB electrostatics.
-    pub fn from_gfn1() -> Self {
+    /// Construct the inactive generic Coulomb slot carried by g-xTB.
+    pub(crate) fn inactive_gxtb_slot() -> Self {
         Self {
-            charge: ChargeCoulomb::from_gfn1(),
-            multipole: None,
-            uses_multipole_channels: false,
-            multipole_cutoff: 15.0,
-            ewald: None,
-            wignerseitz: None,
-        }
-    }
-
-    /// Create from IPEA1 defaults.
-    ///
-    /// # ARCHIVED — UNMAINTAINED, INCOMPLETE
-    ///
-    /// See [`ChargeCoulomb::from_ipea1`]. No Hubbard tensor is installed, so
-    /// this model cannot produce IPEA1-xTB electrostatics.
-    pub fn from_ipea1() -> Self {
-        Self {
-            charge: ChargeCoulomb::from_ipea1(),
+            charge: ChargeCoulomb::inactive_gxtb_slot(),
             multipole: None,
             uses_multipole_channels: false,
             multipole_cutoff: 15.0,

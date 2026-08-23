@@ -68,16 +68,6 @@ impl D3Parameters {
         a2: 0.0,
         alp: 16.0,
     };
-
-    /// GFN1-xTB D3(BJ) parameters
-    pub const GFN1_XTB: Self = Self {
-        s6: 1.0,
-        s8: 2.4,
-        s9: 1.0,
-        a1: 0.63,
-        a2: 5.0,
-        alp: 16.0,
-    };
 }
 
 /// D3 dispersion correction
@@ -195,11 +185,6 @@ impl D3Dispersion {
     /// Create D3 dispersion from GFN2 parameters (note: GFN2 uses D4, not D3)
     pub fn from_gfn2(structure: &Structure) -> Self {
         Self::new(D3Parameters::GFN2_XTB, structure)
-    }
-
-    /// Create D3 dispersion from GFN1 parameters
-    pub fn from_gfn1(structure: &Structure) -> Self {
-        Self::new(D3Parameters::GFN1_XTB, structure)
     }
 }
 
@@ -539,8 +524,7 @@ mod tests {
         ];
         let structure = Structure::new(elements, positions).unwrap();
 
-        // Use GFN1 parameters which actually have D3
-        let d3 = D3Dispersion::from_gfn1(&structure);
+        let d3 = D3Dispersion::new(D3Parameters::new(1.0, 2.4, 1.0, 0.63, 5.0), &structure);
         let ctx = Context::default();
         let wfn = Wavefunction::default();
         let mut dcache = ContainerCache::new();
@@ -568,7 +552,7 @@ mod tests {
         ];
         let structure = Structure::new(elements, positions).unwrap();
 
-        let d3 = D3Dispersion::from_gfn1(&structure);
+        let d3 = D3Dispersion::new(D3Parameters::new(1.0, 2.4, 1.0, 0.63, 5.0), &structure);
         let ctx = Context::default();
         let wfn = Wavefunction::default();
         let mut dcache = ContainerCache::new();
@@ -591,8 +575,8 @@ mod tests {
     }
 
     #[test]
-    fn test_d3_parameters() {
-        let params = D3Parameters::GFN1_XTB;
+    fn test_custom_d3_parameters() {
+        let params = D3Parameters::new(1.0, 2.4, 1.0, 0.63, 5.0);
         assert!((params.s6 - 1.0).abs() < 1e-10);
         assert!((params.s8 - 2.4).abs() < 1e-10);
         assert!((params.a1 - 0.63).abs() < 1e-10);

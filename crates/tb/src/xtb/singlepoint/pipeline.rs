@@ -1,0 +1,225 @@
+pub(super) fn xtb_singlepoint_with_runtime_impl(
+    mol: &Structure,
+    calc: &XtbCalculator,
+    wfn: &mut Wavefunction,
+    accuracy: AccuracySettings,
+    runtime: &mut SinglepointRuntime,
+    collect_electronic_matrices: Option<bool>,
+) -> Result<(SinglepointResult, Option<ElectronicMatrices>)> {
+    let trace_sink = accuracy.trace_sink;
+    crate::diagnostics::with_trace_sink(trace_sink, || {
+        xtb_singlepoint_with_runtime_impl_inner(
+            mol,
+            calc,
+            wfn,
+            accuracy,
+            runtime,
+            collect_electronic_matrices,
+        )
+    })
+}
+
+use super::*;
+
+fn xtb_singlepoint_with_runtime_impl_inner(
+    mol: &Structure,
+    calc: &XtbCalculator,
+    wfn: &mut Wavefunction,
+    accuracy: AccuracySettings,
+    runtime: &mut SinglepointRuntime,
+    collect_electronic_matrices: Option<bool>,
+) -> Result<(SinglepointResult, Option<ElectronicMatrices>)> {
+    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_SINGLEPOINT_TIMING").is_some();
+    let total_started = collect_timing.then(Instant::now);
+    let mut stage_started = collect_timing.then(Instant::now);
+    let xtb_calc = calc;
+    // `tblite_api_structure` canonicalizes coordinates on both construction
+    // and geometry update. Mirror that checked-in source boundary here so all
+    // g-xTB runtime components see the same periodic image. The returned
+    // gradient still maps one-to-one to the caller's atom order because an
+    // integer lattice translation has an identity Cartesian derivative.
+    let canonical_mol = xtb_calc
+        .h0
+        .is_gxtb()
+        .then(|| mol.central_cell_canonicalized())
+        .transpose()?;
+    let mol = canonical_mol.as_ref().unwrap_or(mol);
+    let target_occupation = reference_electron_occupation(&xtb_calc.h0, &xtb_calc.basis, mol);
+    let target_electrons = target_occupation.round().max(0.0) as usize;
+    if accuracy.initial_magnetic_moments.is_some() && !xtb_calc.h0.is_gxtb() {
+        return Err(Error::InvalidInput(
+            "atom-resolved initial magnetic moments are supported only for g-xTB".to_string(),
+        ));
+    }
+    let calculator_unrestricted = calculator_spin_polarized(calc);
+    let baseline_spin =
+        validate_spin_occupation_runtime(mol, target_electrons, calculator_unrestricted)?;
+    let moment_unrestricted = accuracy
+        .initial_magnetic_moments
+        .as_deref()
+        .map(|moments| {
+            validate_atom_resolved_initial_magnetic_moments(mol, baseline_spin.nuhf, moments)
+        })
+        .transpose()?
+        .unwrap_or(false);
+    let spin = validate_spin_occupation_runtime(
+        mol,
+        target_electrons,
+        calculator_unrestricted || moment_unrestricted,
+    )?;
+
+    // 1. Initialize wavefunction if needed.
+    let can_reuse_restart = wavefunction_matches_system(wfn, &xtb_calc.basis, mol);
+    if !can_reuse_restart {
+        *wfn = Wavefunction::new(&xtb_calc.basis, mol)?;
+    }
+    if can_reuse_restart {
+        configure_wavefunction_spin_occupation(wfn, target_occupation, spin);
+    }
+    if let Some(started) = stage_started.replace(Instant::now()) {
+        eprintln!(
+            "DBG_SINGLEPOINT_BUCKET name=initialize total_ms={:.3}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+
+    // 2. Evaluate pre-SCF classical terms (Fortran get_engrad stage).
+    prepare_singlepoint_runtime(
+        runtime,
+        mol,
+        xtb_calc,
+        accuracy.compute_gradient,
+        accuracy.integral_cutoff,
+    )?;
+    if let Some(started) = stage_started.replace(Instant::now()) {
+        eprintln!(
+            "DBG_SINGLEPOINT_BUCKET name=prepare_runtime total_ms={:.3}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+    if debug_exit_after_stage("runtime") {
+        return Ok((debug_stage_result(), None));
+    }
+    let classical_energy =
+        prepare_classical_prescf(mol, xtb_calc, accuracy.compute_gradient, runtime)?;
+    if let Some(started) = stage_started.replace(Instant::now()) {
+        eprintln!(
+            "DBG_SINGLEPOINT_BUCKET name=classical_prescf total_ms={:.3}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+    if debug_exit_after_stage("classical") {
+        return Ok((debug_stage_result(), None));
+    }
+
+    // 3. Setup and run SCF (including SC-coupled D4 potential + energy).
+    let scf_result = run_scf_with_temperature_annealing(mol, calc, wfn, &accuracy, runtime)?;
+    if let Some(started) = stage_started.replace(Instant::now()) {
+        eprintln!(
+            "DBG_SINGLEPOINT_BUCKET name=scf total_ms={:.3}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+
+    // 4. Compute total energy
+    // Follow Fortran tblite directly: no additional post-SCF atomic shift is applied.
+    let scf_energy = scf_result.energy;
+    let total_energy = classical_energy + scf_energy;
+    let energies = if accuracy.atom_energy_mode == AtomEnergyMode::Atomwise {
+        compute_singlepoint_energies_fortran(
+            mol,
+            xtb_calc,
+            wfn,
+            wfn.kt,
+            scf_result.include_stabilizers,
+            runtime,
+        )?
+    } else {
+        Array1::zeros(0)
+    };
+    if let Some(started) = stage_started.replace(Instant::now()) {
+        eprintln!(
+            "DBG_SINGLEPOINT_BUCKET name=atomwise_energy total_ms={:.3}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+
+    // 5. Aggregate interaction-owned solvation reporting data.
+    let solvation_summary = summarize_solvation_interactions(mol, xtb_calc, wfn, runtime)?;
+    if let Some(started) = stage_started.replace(Instant::now()) {
+        eprintln!(
+            "DBG_SINGLEPOINT_BUCKET name=solvation_summary total_ms={:.3}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+
+    // 6. Optionally compute gradient and stress.
+    // Fortran path computes these together in post-SCF when both outputs are requested.
+    let (gradient, stress) = if accuracy.compute_gradient {
+        wfn.ensure_derivative_buffers();
+        let derivs = compute_final_derivatives(
+            mol,
+            calc,
+            wfn,
+            H0FinalPotentialRef::Scratch(&scf_result.final_potential),
+            &accuracy,
+            runtime,
+            false,
+            None,
+        )?;
+        (Some(derivs.gradient), Some(derivs.sigma))
+    } else {
+        (None, None)
+    };
+    if let Some(started) = stage_started.replace(Instant::now()) {
+        eprintln!(
+            "DBG_SINGLEPOINT_BUCKET name=final_derivatives total_ms={:.3}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+
+    let result = SinglepointResult {
+        energy: total_energy,
+        energies,
+        classical_energy,
+        scf_energy,
+        gradient,
+        stress,
+        converged: scf_result.converged,
+        iterations: scf_result.iterations,
+        scf_trah_steps: scf_result.trah_steps,
+        scf_trah_accepted_steps: scf_result.trah_accepted_steps,
+        solvation_energy: solvation_summary.energy,
+        solvation_model: solvation_summary.model,
+        solvation_energy_elec: solvation_summary.energy_elec,
+        solvation_energy_cds: solvation_summary.energy_cds,
+        solvation_energy_cm5: solvation_summary.energy_cm5,
+        solvation_energy_shift: solvation_summary.energy_shift,
+    };
+    let electronic_matrices = collect_electronic_matrices
+        .map(|include_hamiltonian| {
+            take_electronic_matrices(
+                runtime,
+                &xtb_calc.basis,
+                wfn,
+                &scf_result.final_potential,
+                include_hamiltonian,
+            )
+        })
+        .transpose()?;
+
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SINGLEPOINT_BUCKET name=finalize_result total_ms={:.3}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+    if let Some(started) = total_started {
+        eprintln!(
+            "DBG_SINGLEPOINT_TIMING total_ms={:.3}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+
+    Ok((result, electronic_matrices))
+}

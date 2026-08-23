@@ -7,12 +7,12 @@ use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3, Vector3};
 use ndarray::Array2;
 
-use crate::calculator::Calculator;
 use crate::error::{Error, Result};
 use crate::optimize::lbfgs::{
     minimize, LbfgsEvaluation, LbfgsSettings, LbfgsTraceEntry, LineSearchMode, StepController,
 };
 use crate::wavefunction::Wavefunction;
+use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::singlepoint::{
     xtb_singlepoint, xtb_singlepoint_with_runtime, AccuracySettings, SinglepointResult,
     SinglepointRuntime,
@@ -692,7 +692,7 @@ fn ndarray_to_matrix(array: &Array2<Real>) -> Result<Matrix3<Real>> {
 }
 
 fn evaluate_state(
-    calculator: &dyn Calculator,
+    calculator: &XtbCalculator,
     template: &Structure,
     mapper: &CoordinateMapper,
     coordinates: &[Real],
@@ -804,7 +804,7 @@ where
 }
 
 fn evaluate_state_with_workspace(
-    calculator: &dyn Calculator,
+    calculator: &XtbCalculator,
     template: &Structure,
     mapper: &CoordinateMapper,
     coordinates: &[Real],
@@ -1054,16 +1054,13 @@ where
 
 /// Run a geometry optimization using analytical gradients from xTB.
 pub fn xtb_optimize(
-    calculator: &dyn Calculator,
+    calculator: &XtbCalculator,
     structure: &mut Structure,
     settings: &OptimizationSettings,
 ) -> Result<OptimizationResult> {
     validate_optimization_inputs(structure, settings)?;
 
-    let xtb_calc = calculator
-        .as_any()
-        .downcast_ref::<crate::xtb::calculator::XtbCalculator>()
-        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+    let xtb_calc = calculator;
     if xtb_calc.h0.is_gxtb() {
         return xtb_optimize_with_calculator_factory(structure, settings, |geometry| {
             xtb_calc.rebuilt_gxtb_for_structure(geometry)
