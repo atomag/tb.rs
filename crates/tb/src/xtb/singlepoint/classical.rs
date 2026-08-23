@@ -4,7 +4,7 @@ pub(super) fn prepare_classical_prescf(
     mol: &Structure,
     calc: &XtbCalculator,
     compute_derivatives: bool,
-    runtime: &mut SinglepointRuntime,
+    runtime: &mut SinglepointExecutionRuntime,
 ) -> Result<Real> {
     let needs_refresh = runtime
         .classical_prescf
@@ -84,7 +84,7 @@ pub(super) fn prepare_classical_prescf(
                 );
             }
 
-            runtime.classical_prescf = Some(ClassicalPrescfResult {
+            runtime.classical_prescf = Some(ClassicalPreScfOutput {
                 energy: total_energy,
                 energies: total_energies,
                 gradient: total_grad,
@@ -185,7 +185,7 @@ pub(super) fn prepare_classical_prescf(
             );
         }
 
-        runtime.classical_prescf = Some(ClassicalPrescfResult {
+        runtime.classical_prescf = Some(ClassicalPreScfOutput {
             energy: total_energy,
             energies: total_energies,
             gradient: total_grad,
@@ -204,8 +204,8 @@ pub(super) fn ensure_classical_prescf<'a>(
     mol: &Structure,
     calc: &XtbCalculator,
     compute_derivatives: bool,
-    runtime: &'a mut SinglepointRuntime,
-) -> Result<&'a ClassicalPrescfResult> {
+    runtime: &'a mut SinglepointExecutionRuntime,
+) -> Result<&'a ClassicalPreScfOutput> {
     prepare_classical_prescf(mol, calc, compute_derivatives, runtime)?;
     runtime
         .classical_prescf
@@ -219,7 +219,7 @@ pub(super) fn compute_singlepoint_energies_fortran(
     wfn: &Wavefunction,
     kt: Real,
     include_stabilizers: bool,
-    runtime: &mut SinglepointRuntime,
+    runtime: &mut SinglepointExecutionRuntime,
 ) -> Result<Array1<Real>> {
     let mut energies = runtime
         .classical_prescf

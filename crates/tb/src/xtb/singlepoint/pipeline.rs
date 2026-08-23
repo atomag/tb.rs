@@ -3,7 +3,7 @@ pub(super) fn xtb_singlepoint_with_runtime_impl(
     calc: &XtbCalculator,
     wfn: &mut Wavefunction,
     accuracy: AccuracySettings,
-    runtime: &mut SinglepointRuntime,
+    runtime: &mut SinglepointExecutionRuntime,
     collect_electronic_matrices: Option<bool>,
 ) -> Result<(SinglepointResult, Option<ElectronicMatrices>)> {
     let trace_sink = accuracy.trace_sink;
@@ -26,7 +26,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     calc: &XtbCalculator,
     wfn: &mut Wavefunction,
     accuracy: AccuracySettings,
-    runtime: &mut SinglepointRuntime,
+    runtime: &mut SinglepointExecutionRuntime,
     collect_electronic_matrices: Option<bool>,
 ) -> Result<(SinglepointResult, Option<ElectronicMatrices>)> {
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_SINGLEPOINT_TIMING").is_some();

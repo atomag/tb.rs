@@ -14,8 +14,8 @@ use crate::optimize::lbfgs::{
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
 use crate::xtb::singlepoint::{
-    xtb_singlepoint, xtb_singlepoint_with_runtime, AccuracySettings, SinglepointResult,
-    SinglepointRuntime,
+    xtb_singlepoint, xtb_singlepoint_with_runtime, AccuracySettings, SinglepointExecutionRuntime,
+    SinglepointResult,
 };
 
 /// Settings controlling the geometry-optimization loop.
@@ -115,7 +115,7 @@ struct OptimizationWorkspace {
     trial_structure: Structure,
     accepted_wfn: Wavefunction,
     trial_wfn: Wavefunction,
-    runtime: SinglepointRuntime,
+    runtime: SinglepointExecutionRuntime,
 }
 
 #[derive(Debug, Clone)]
@@ -1081,7 +1081,7 @@ pub fn xtb_optimize(
         trial_structure: structure.clone(),
         accepted_wfn: initial.aux.wavefunction.clone(),
         trial_wfn: initial.aux.wavefunction.clone(),
-        runtime: SinglepointRuntime::default(),
+        runtime: SinglepointExecutionRuntime::default(),
     });
     let lbfgs_settings = lbfgs_settings(settings);
     let controller = XtbStepController {
