@@ -502,7 +502,7 @@ impl GxtbExactAoBlocks {
             )));
         }
         if self.blocks.len() <= 1 {
-            algebra::blas::gemm_update_into(lhs, rhs, target.view_mut(), alpha, 1.0).map_err(
+            crate::blas::gemm_update_into(lhs, rhs, target.view_mut(), alpha, 1.0).map_err(
                 |error| {
                     Error::Linalg(format!(
                         "g-xTB KFOCK exact AO scaled product failed: {error}"
@@ -519,7 +519,7 @@ impl GxtbExactAoBlocks {
                 .filter(|(first, last)| **last - **first + 1 == indices.len())
                 .map(|(first, last)| (*first, *last + 1));
             if let Some((start, end)) = contiguous {
-                algebra::blas::gemm_update_into(
+                crate::blas::gemm_update_into(
                     lhs.slice(s![start..end, start..end]),
                     rhs.slice(s![start..end, start..end]),
                     target.slice_mut(s![start..end, start..end]),
@@ -555,7 +555,7 @@ impl GxtbExactAoBlocks {
         rhs: ArrayView2<'_, Real>,
         product: ArrayViewMut2<'_, Real>,
     ) -> Result<()> {
-        algebra::blas::gemm_into(lhs, rhs, product).map_err(|error| {
+        crate::blas::gemm_into(lhs, rhs, product).map_err(|error| {
             Error::Linalg(format!(
                 "g-xTB KFOCK exact AO block product failed: {error}"
             ))
@@ -567,7 +567,7 @@ impl GxtbExactAoBlocks {
         rhs: ArrayView2<'_, Real>,
         mut product: ArrayViewMut2<'_, Real>,
     ) -> Result<()> {
-        algebra::blas::gemm_lower_into(lhs, rhs, product.view_mut()).map_err(|error| {
+        crate::blas::gemm_lower_into(lhs, rhs, product.view_mut()).map_err(|error| {
             Error::Linalg(format!(
                 "g-xTB KFOCK exact AO block symmetric product failed: {error}"
             ))

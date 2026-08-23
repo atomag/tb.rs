@@ -1,9 +1,10 @@
+#![cfg_attr(feature = "gxtb-audit", allow(unused_imports))]
 use super::*;
 
-pub(super) mod dense_fock;
-pub(super) mod hadamard;
-pub(super) mod handoff;
-pub(super) mod source_stage;
+pub(crate) mod dense_fock;
+pub(crate) mod hadamard;
+pub(crate) mod handoff;
+pub(crate) mod source_stage;
 
 #[cfg(feature = "gxtb-audit")]
 pub(crate) use dense_fock::gxtb_kfock_accumulate_overlap_local_product_source;

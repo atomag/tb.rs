@@ -44,11 +44,15 @@ pub(crate) fn d4_nonsc_derivative_call_count_for_tests() -> usize {
 }
 
 // Re-exports from dftd4
+// Crate-private D4 facilities; other tb modules use this owner instead of
+// depending on dftd4 directly.
+pub(crate) use dftd4::charges::{solve_eeq2019_charges, solve_eeq_charges};
 pub use dftd4::damping::RationalDampingParameters;
 pub use dftd4::dispersion::RealspaceCutoff;
 pub use dftd4::model::{
     dzeta, weight_cn, zeta, D4Model, D4QMod, D4SModel, DispersionModel, GxtbD4SRevModel,
 };
+pub(crate) use dftd4::ncoord::{get_coordination_number, get_coordination_number_d4};
 
 /// Legacy paper-constructor DFT-revD4 C6 scale.
 pub const GXTB_D4SREV_S6: Real = 1.0;

@@ -1,3 +1,4 @@
+#![allow(unused_imports)]
 //! Released-binary exchange contracts, descriptors, and replay helpers.
 
 use crate::basis::r#type::Cgto;

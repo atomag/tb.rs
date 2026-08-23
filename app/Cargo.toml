@@ -17,8 +17,8 @@ name = "parity_properties"
 path = "examples/recovery/parity_properties.rs"
 required-features = ["parity-tools"]
 
-[[example]]
-name = "gxtb_parity_probe"
+[[bin]]
+name = "gxtb-audit"
 path = "examples/recovery/gxtb_parity_probe.rs"
 required-features = ["recovery-tools"]
 
@@ -47,5 +47,5 @@ default = []
 json-output = ["dep:serde_json"]
 qcschema = ["mctc/qcschema"]
 parity-tools = ["clap/derive", "tb/fixtures"]
-recovery-tools = ["dep:serde_json"]
+recovery-tools = ["dep:serde_json", "tb/gxtb-audit", "tb/fixtures", "tb/runtime-diagnostics"]
 openblas-eigensolver = ["tb/openblas-eigensolver"]

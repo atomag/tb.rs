@@ -1,3 +1,4 @@
+#![cfg_attr(feature = "gxtb-audit", allow(dead_code))]
 use super::*;
 use super::{hadamard::*, handoff::*, source_stage::*};
 
@@ -603,7 +604,7 @@ pub(crate) fn gxtb_kfock_accumulate_overlap_local_product_source(
             get_gons,
             rotational_shell_scales,
         )?;
-        algebra::blas::gemm_update_into(
+        crate::blas::gemm_update_into(
             overlap.slice(s![.., start..end]),
             block.view(),
             target.slice_mut(s![.., start..end]),
