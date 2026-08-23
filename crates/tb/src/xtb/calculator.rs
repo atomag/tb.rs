@@ -33,7 +33,7 @@ use crate::xtb::gxtb::{
 use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};
 use crate::xtb::singlepoint::{
-    xtb_singlepoint_with_runtime, CalculationOptions, SinglepointRuntime,
+    xtb_singlepoint_with_runtime, CalculationOptions, SinglepointExecutionRuntime,
 };
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
@@ -937,7 +937,7 @@ pub struct PreparedCalculation {
     structure: Structure,
     wavefunction: Wavefunction,
     options: CalculationOptions,
-    runtime: SinglepointRuntime,
+    runtime: SinglepointExecutionRuntime,
 }
 
 /// Compatibility alias retained for the former calculation-context name.
@@ -961,7 +961,7 @@ impl PreparedCalculation {
             structure,
             wavefunction,
             options,
-            runtime: SinglepointRuntime::default(),
+            runtime: SinglepointExecutionRuntime::default(),
         })
     }
 

@@ -5,8 +5,8 @@ pub(super) fn run_scf_with_temperature_annealing(
     calc: &XtbCalculator,
     wfn: &mut Wavefunction,
     accuracy: &AccuracySettings,
-    runtime: &mut SinglepointRuntime,
-) -> Result<ScfResult> {
+    runtime: &mut SinglepointExecutionRuntime,
+) -> Result<SinglepointScfOutput> {
     let xtb_calc = calc;
     let target_temperature = accuracy.electronic_temperature.resolve(xtb_calc)?;
     let Some(anneal) = accuracy.temperature_anneal.as_ref() else {
@@ -94,8 +94,8 @@ pub(super) fn run_scf(
     calc: &XtbCalculator,
     wfn: &mut Wavefunction,
     accuracy: &AccuracySettings,
-    runtime: &mut SinglepointRuntime,
-) -> Result<ScfResult> {
+    runtime: &mut SinglepointExecutionRuntime,
+) -> Result<SinglepointScfOutput> {
     use crate::scf::types::ScfSettings;
 
     // Create SCF settings from accuracy
@@ -200,7 +200,7 @@ pub(super) fn run_scf(
                 .count();
             *wfn = scf_result.wavefunction;
             wfn.kt = electronic_temperature;
-            Ok(ScfResult {
+            Ok(SinglepointScfOutput {
                 converged: scf_result.status.is_fully_converged(),
                 iterations: scf_result.iterations,
                 energy: scf_result.energy,

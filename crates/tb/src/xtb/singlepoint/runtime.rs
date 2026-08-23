@@ -1,0 +1,236 @@
+// Reusable single-point execution state and scratch ownership.
+
+#[derive(Debug)]
+struct FinalDerivativeOutput {
+    gradient: Array2<Real>,
+    sigma: Array2<Real>,
+    periodic_trace: Vec<GxtbPeriodicDerivativeBoundary>,
+}
+
+#[derive(Debug)]
+struct CoordinationDerivatives {
+    dcndr: Array3<Real>,
+    dcnd_l: Array3<Real>,
+}
+
+struct ClassicalPreScfOutput {
+    energy: Real,
+    energies: Array1<Real>,
+    gradient: Option<Array2<Real>>,
+    sigma: Option<Array2<Real>>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct FinalDerivativeScratch {
+    multipole_input: MultipoleInputScratch,
+    gradient: Array2<Real>,
+    sigma: Array2<Real>,
+    d_edcn: Array1<Real>,
+    shell_dadr: Array3<Real>,
+    shell_dad_l: Array3<Real>,
+    lazy_zero_xmat: Array2<Real>,
+    final_potential_vao: Array2<Real>,
+}
+
+impl FinalDerivativeScratch {
+    fn take_gradient_sigma(&mut self, nat: usize) -> (Array2<Real>, Array2<Real>) {
+        let mut gradient = std::mem::take(&mut self.gradient);
+        if gradient.dim() != (nat, 3) {
+            gradient = Array2::zeros((nat, 3));
+        } else {
+            gradient.fill(0.0);
+        }
+
+        let mut sigma = std::mem::take(&mut self.sigma);
+        if sigma.dim() != (3, 3) {
+            sigma = Array2::zeros((3, 3));
+        } else {
+            sigma.fill(0.0);
+        }
+
+        (gradient, sigma)
+    }
+
+    fn take_d_edcn(&mut self, nat: usize) -> Array1<Real> {
+        let mut d_edcn = std::mem::take(&mut self.d_edcn);
+        if d_edcn.len() != nat {
+            d_edcn = Array1::zeros(nat);
+        } else {
+            d_edcn.fill(0.0);
+        }
+        d_edcn
+    }
+
+    fn cache_d_edcn(&mut self, d_edcn: &Array1<Real>) {
+        if self.d_edcn.len() != d_edcn.len() {
+            self.d_edcn = Array1::zeros(d_edcn.len());
+        }
+        self.d_edcn.assign(d_edcn);
+    }
+
+    fn cache_gradient_sigma(&mut self, gradient: &Array2<Real>, sigma: &Array2<Real>) {
+        if self.gradient.dim() != gradient.dim() {
+            self.gradient = Array2::zeros(gradient.dim());
+        }
+        self.gradient.assign(gradient);
+
+        if self.sigma.dim() != sigma.dim() {
+            self.sigma = Array2::zeros(sigma.dim());
+        }
+        self.sigma.assign(sigma);
+    }
+
+    fn prepare_shell_coulomb_derivs(&mut self, nat: usize, nsh: usize) {
+        if self.shell_dadr.dim() != (3, nat, nsh) {
+            self.shell_dadr = Array3::zeros((3, nat, nsh));
+        } else {
+            self.shell_dadr.fill(0.0);
+        }
+        if self.shell_dad_l.dim() != (3, 3, nsh) {
+            self.shell_dad_l = Array3::zeros((3, 3, nsh));
+        } else {
+            self.shell_dad_l.fill(0.0);
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+struct FinalDerivativeTimingSummary {
+    total_time: Duration,
+    shell_coulomb_time: Duration,
+    multipole_coulomb_time: Duration,
+    gxtb_aes_time: Duration,
+    dispersion_time: Duration,
+    interactions_time: Duration,
+    dense_exchange_time: Duration,
+    route_b_repulsion_time: Duration,
+    interaction_list_time: Duration,
+    hamiltonian_time: Duration,
+    hamiltonian_context_time: Duration,
+    acp_time: Duration,
+    fused_h0_time: Duration,
+    fixed_field_time: Duration,
+    anisotropy_time: Duration,
+    tb_writer_time: Duration,
+    qvszp_time: Duration,
+    cn_chain_time: Duration,
+}
+
+impl FinalDerivativeTimingSummary {
+    fn from_env() -> Option<Self> {
+        diagnostic_env_var_os!("TB_DEBUG_FINAL_DERIV_TIMING").map(|_| Self::default())
+    }
+
+    fn emit(&self) {
+        eprintln!(
+            "DBG_FINAL_DERIV_TIMING total_ms={:.3}",
+            1_000.0 * self.total_time.as_secs_f64()
+        );
+        eprintln!(
+            "DBG_FINAL_DERIV_BUCKET name=shell_coulomb total_ms={:.3}",
+            1_000.0 * self.shell_coulomb_time.as_secs_f64()
+        );
+        eprintln!(
+            "DBG_FINAL_DERIV_BUCKET name=multipole_coulomb total_ms={:.3}",
+            1_000.0 * self.multipole_coulomb_time.as_secs_f64()
+        );
+        eprintln!(
+            "DBG_FINAL_DERIV_BUCKET name=gxtb_aes_explicit total_ms={:.3}",
+            1_000.0 * self.gxtb_aes_time.as_secs_f64()
+        );
+        eprintln!(
+            "DBG_FINAL_DERIV_BUCKET name=dispersion total_ms={:.3}",
+            1_000.0 * self.dispersion_time.as_secs_f64()
+        );
+        eprintln!(
+            "DBG_FINAL_DERIV_BUCKET name=interactions total_ms={:.3}",
+            1_000.0 * self.interactions_time.as_secs_f64()
+        );
+        eprintln!(
+            "DBG_FINAL_DERIV_BUCKET name=hamiltonian total_ms={:.3}",
+            1_000.0 * self.hamiltonian_time.as_secs_f64()
+        );
+        for (name, duration) in [
+            ("interactions.dense_exchange", self.dense_exchange_time),
+            (
+                "interactions.route_b_repulsion",
+                self.route_b_repulsion_time,
+            ),
+            ("interactions.list", self.interaction_list_time),
+        ] {
+            eprintln!(
+                "DBG_FINAL_DERIV_BUCKET name={name} total_ms={:.3}",
+                1_000.0 * duration.as_secs_f64()
+            );
+        }
+        for (name, duration) in [
+            ("hamiltonian.context", self.hamiltonian_context_time),
+            ("hamiltonian.acp", self.acp_time),
+            ("hamiltonian.fused_h0", self.fused_h0_time),
+            ("hamiltonian.fixed_field", self.fixed_field_time),
+            ("hamiltonian.anisotropy", self.anisotropy_time),
+            ("hamiltonian.tb_writer", self.tb_writer_time),
+            ("hamiltonian.qvszp", self.qvszp_time),
+        ] {
+            eprintln!(
+                "DBG_FINAL_DERIV_BUCKET name={name} total_ms={:.3}",
+                1_000.0 * duration.as_secs_f64()
+            );
+        }
+        eprintln!(
+            "DBG_FINAL_DERIV_BUCKET name=cn_chain total_ms={:.3}",
+            1_000.0 * self.cn_chain_time.as_secs_f64()
+        );
+    }
+}
+
+pub(crate) struct SinglepointExecutionRuntime {
+    scf: PreparedSinglepointScfState,
+    coord: Option<CoordinationDerivatives>,
+    derivative_context: Option<HamiltonianDerivativeContext>,
+    hamiltonian_workspace: HamiltonianGradientWorkspace,
+    classical_prescf: Option<ClassicalPreScfOutput>,
+    dispersion_cache: ContainerCache,
+    interaction_cache: ContainerCache,
+    final_derivative_scratch: FinalDerivativeScratch,
+}
+
+impl Default for SinglepointExecutionRuntime {
+    fn default() -> Self {
+        Self {
+            scf: PreparedSinglepointScfState::default(),
+            coord: None,
+            derivative_context: None,
+            hamiltonian_workspace: HamiltonianGradientWorkspace::default(),
+            classical_prescf: None,
+            dispersion_cache: ContainerCache::new(),
+            interaction_cache: ContainerCache::new(),
+            final_derivative_scratch: FinalDerivativeScratch::default(),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+struct SolvationSummary {
+    model: Option<String>,
+    energy: Option<Real>,
+    energy_elec: Option<Real>,
+    energy_cds: Option<Real>,
+    energy_cm5: Option<Real>,
+    energy_shift: Option<Real>,
+}
+
+#[cfg(test)]
+fn zero_final_potential(
+    mol: &Structure,
+    calc: &XtbCalculator,
+    wfn: &Wavefunction,
+) -> Result<Potential> {
+    let xtb_calc = calc;
+    Ok(Potential::new(
+        mol,
+        &xtb_calc.basis,
+        wfn.nspin.max(1),
+        false,
+    ))
+}

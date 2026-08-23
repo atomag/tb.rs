@@ -6,8 +6,8 @@ pub(super) fn build_singlepoint_runtime(
     calc: &XtbCalculator,
     compute_derivatives: bool,
     integral_cutoff: Real,
-) -> Result<SinglepointRuntime> {
-    let mut runtime = SinglepointRuntime::default();
+) -> Result<SinglepointExecutionRuntime> {
+    let mut runtime = SinglepointExecutionRuntime::default();
     prepare_singlepoint_runtime(
         &mut runtime,
         mol,
@@ -19,7 +19,7 @@ pub(super) fn build_singlepoint_runtime(
 }
 
 pub(super) fn prepare_singlepoint_runtime(
-    runtime: &mut SinglepointRuntime,
+    runtime: &mut SinglepointExecutionRuntime,
     mol: &Structure,
     calc: &XtbCalculator,
     compute_derivatives: bool,

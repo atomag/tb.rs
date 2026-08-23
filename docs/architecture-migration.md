@@ -65,15 +65,18 @@ Validation record: the workspace compile gate passed without warnings. GFN2 mole
 
 ## Phase 3 — decompose orchestration and normalize vocabulary
 
-- [ ] Split `xtb/singlepoint.rs` by request/options, runtime, pipeline, classical stage, SCF stage, and derivative owners.
-- [ ] Split `scf/driver.rs` by state machine, Fock provider, occupations, convergence, and optional orbital controllers.
-- [ ] Split `xtb/h0.rs` by parameters, integral/assembly ownership, anisotropy, diatomic terms, and derivatives.
-- [ ] Replace ambiguous names (`runtime`, `model`, `state`, `result`, `potential`) with ownership-specific names where scope alone is insufficient.
-- [ ] Move theory-common helpers to neutral modules only when GFN2 and g-xTB semantics are actually identical.
-- [ ] Preserve explicit theory-specific component names where the equations differ.
-- [ ] Commit Phase 3 independently.
+- [x] Split `xtb/singlepoint.rs` by request/options, runtime, pipeline, classical stage, SCF stage, and derivative owners.
+- [x] Split `scf/driver.rs` by state machine, Fock provider, occupations, convergence, and optional orbital controllers.
+- [x] Split `xtb/h0.rs` by parameters, integral/assembly ownership, anisotropy, diatomic terms, and derivatives.
+- [x] Replace ambiguous names (`runtime`, `model`, `state`, `result`, `potential`) with ownership-specific names where scope alone is insufficient.
+- [x] Move theory-common helpers to neutral modules only when GFN2 and g-xTB semantics are actually identical.
+- [x] Preserve explicit theory-specific component names where the equations differ.
+- [x] Commit Phase 3 independently.
 
 Acceptance: module-level tests for moved owners plus GFN2/g-xTB molecular fixtures pass; no numerical source-order changes are introduced by file movement.
+
+Validation record: the SCF driver root decreased from 9,434 to 268 lines and the H0 root from 9,509 to 350 lines. The single-point root decreased from 11,773 to 9,379 lines; its remaining bulk is specialized derivative/audit material assigned to Phase 4. `SinglepointRuntime`, `FinalDerivativeResult`, and `ClassicalPrescfResult` were replaced by ownership-specific names, while the generic `scf::ScfResult` remains the sole `ScfResult` owner. Repository policy verifies extracted owners, root-size limits, public facade compatibility, and exactly-once representative H0, SCF, and derivative kernels. GFN2 convergence completed in 0.03 s, g-xTB driver ownership and runtime preparation in 0.01 s, shared GFN2/g-xTB execution in 0.03 s, and periodic MgO SCF in 6.07 s. The full default workspace suite passed in 85.39 s, including all 1,158 `tb` unit tests.
+
 
 ## Phase 4 — isolate audit/recovery code and eliminate duplicate owners
 

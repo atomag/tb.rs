@@ -363,7 +363,7 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
             ][..],
         ),
         (
-            "scf/driver.rs",
+            "scf/driver/tests.rs",
             &[
                 (
                     "gxtb_restricted_cycle2_fock_does_not_reuse_stale_mo_triangle",
@@ -553,8 +553,9 @@ fn gxtb_h0_gradient_uses_the_source_staged_gemm_boundary() {
     );
 
     let h0_path = root.join("crates/tb/src/xtb/h0.rs");
-    let h0 = fs::read_to_string(&h0_path)
+    let mut h0 = fs::read_to_string(&h0_path)
         .unwrap_or_else(|err| panic!("read {}: {err}", h0_path.display()));
+    collect_rs_sources(&root.join("crates/tb/src/xtb/h0"), &mut h0);
     assert!(
         h0.contains("diat_trafo_grad_tblite_source("),
         "g-xTB H0 gradient must call the separately named checked-in-source transform"
@@ -570,7 +571,15 @@ fn generic_scf_interfaces_use_method_neutral_hooks() {
     let root = workspace_root().join("crates/tb/src");
     let model = fs::read_to_string(root.join("scf/model.rs"))
         .expect("read method-neutral SCF model contract");
-    let driver = fs::read_to_string(root.join("scf/driver.rs")).expect("read generic SCF driver");
+    let driver_root =
+        fs::read_to_string(root.join("scf/driver.rs")).expect("read generic SCF driver root");
+    let state_machine = fs::read_to_string(root.join("scf/driver/state_machine.rs"))
+        .expect("read generic SCF state machine owner");
+    let driver = format!(
+        "{driver_root}
+{state_machine}
+// __SCF_DRIVER_END__"
+    );
     let energy =
         fs::read_to_string(root.join("scf/energy.rs")).expect("read generic SCF energy owner");
     let potential = fs::read_to_string(root.join("scf/scc_potential.rs"))
@@ -637,7 +646,7 @@ fn generic_scf_interfaces_use_method_neutral_hooks() {
     let boundary = region(
         &driver,
         "pub(crate) fn run_prepared_coulomb_scf(",
-        "#[cfg(test)]\nmod tests",
+        "// __SCF_DRIVER_END__",
     );
     assert_eq!(
         boundary.matches("GxtbScfHooks::new").count(),
@@ -672,6 +681,133 @@ fn generic_scf_interfaces_use_method_neutral_hooks() {
                 !source.contains(concrete),
                 "{owner} production interface contains concrete g-xTB type {concrete:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn oversized_orchestrators_are_split_by_owner() {
+    let source_root = workspace_root().join("crates/tb/src");
+    let singlepoint =
+        fs::read_to_string(source_root.join("xtb/singlepoint.rs")).expect("read single-point root");
+    let driver =
+        fs::read_to_string(source_root.join("scf/driver.rs")).expect("read SCF driver root");
+    let h0 = fs::read_to_string(source_root.join("xtb/h0.rs")).expect("read H0 root");
+
+    for owner in [
+        "singlepoint/fixed_density.rs",
+        "singlepoint/runtime.rs",
+        "singlepoint/final_derivatives.rs",
+    ] {
+        assert!(
+            singlepoint.contains(&format!("include!(\"{owner}\")")),
+            "single-point root does not include owner {owner}"
+        );
+    }
+    for owner in [
+        "driver/iteration_policy.rs",
+        "driver/occupations.rs",
+        "driver/fock_provider.rs",
+        "driver/orbital_control.rs",
+        "driver/convergence.rs",
+        "driver/state_machine.rs",
+    ] {
+        assert!(
+            driver.contains(&format!("include!(\"{owner}\")")),
+            "SCF driver root does not include owner {owner}"
+        );
+    }
+    assert!(driver.contains("#[cfg(test)]\nmod tests;"));
+    for owner in [
+        "h0/integrals.rs",
+        "h0/parameters.rs",
+        "h0/anisotropy.rs",
+        "h0/diatomic.rs",
+        "h0/assembly.rs",
+        "h0/derivative_methods.rs",
+        "h0/derivatives.rs",
+    ] {
+        assert!(
+            h0.contains(&format!("include!(\"{owner}\")")),
+            "H0 root does not include owner {owner}"
+        );
+    }
+    assert!(singlepoint.contains("mod options;"));
+    assert!(singlepoint.lines().count() < 10_000);
+    assert!(driver.lines().count() < 500);
+    assert!(h0.lines().count() < 500);
+
+    let required_owner_files = [
+        ("xtb/singlepoint/options.rs", 300usize),
+        ("xtb/singlepoint/runtime.rs", 150),
+        ("xtb/singlepoint/fixed_density.rs", 500),
+        ("xtb/singlepoint/final_derivatives.rs", 500),
+        ("scf/driver/iteration_policy.rs", 150),
+        ("scf/driver/occupations.rs", 100),
+        ("scf/driver/fock_provider.rs", 500),
+        ("scf/driver/orbital_control.rs", 400),
+        ("scf/driver/convergence.rs", 150),
+        ("scf/driver/state_machine.rs", 1_500),
+        ("scf/driver/tests.rs", 3_000),
+        ("xtb/h0/integrals.rs", 1_000),
+        ("xtb/h0/parameters.rs", 100),
+        ("xtb/h0/anisotropy.rs", 500),
+        ("xtb/h0/diatomic.rs", 100),
+        ("xtb/h0/assembly.rs", 1_000),
+        ("xtb/h0/derivative_methods.rs", 300),
+        ("xtb/h0/derivatives.rs", 2_000),
+    ];
+    for (path, minimum_lines) in required_owner_files {
+        let text = fs::read_to_string(source_root.join(path))
+            .unwrap_or_else(|err| panic!("read extracted owner {path}: {err}"));
+        assert!(
+            text.lines().count() >= minimum_lines,
+            "extracted owner {path} is unexpectedly small"
+        );
+    }
+
+    let mut first_party_source = String::new();
+    collect_rs_sources(&source_root, &mut first_party_source);
+    for confusing in [
+        "SinglepointRuntime",
+        "FinalDerivativeResult",
+        "ClassicalPrescfResult",
+    ] {
+        assert!(
+            !first_party_source.contains(confusing),
+            "legacy ambiguous owner name remains: {confusing}"
+        );
+    }
+    assert!(first_party_source.contains("SinglepointExecutionRuntime"));
+    assert!(first_party_source.contains("SinglepointScfOutput"));
+    assert_eq!(
+        first_party_source.matches("pub struct ScfResult").count(),
+        1,
+        "only the generic SCF result may retain the ScfResult name"
+    );
+    for kernel in [
+        "fn compute_final_derivatives(",
+        "fn scf_iterate_with_model<",
+        "fn get_hamiltonian_gradient_into_with_multipole_basis(",
+        "fn gxtb_h0_binary_anisotropy_field(",
+    ] {
+        assert_eq!(
+            first_party_source.matches(kernel).count(),
+            1,
+            "numerical kernel {kernel:?} was duplicated during decomposition"
+        );
+    }
+}
+
+fn collect_rs_sources(directory: &Path, destination: &mut String) {
+    for entry in fs::read_dir(directory).expect("read source directory") {
+        let entry = entry.expect("read source entry");
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs_sources(&path, destination);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+            destination.push_str(&fs::read_to_string(&path).expect("read Rust source"));
+            destination.push('\n');
         }
     }
 }
