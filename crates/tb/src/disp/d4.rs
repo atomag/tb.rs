@@ -171,21 +171,6 @@ impl D4Parameters {
             alp: 16.0,
         },
     };
-
-    /// GFN1-xTB D4 parameters
-    pub const GFN1_XTB: Self = Self {
-        s6: 1.0000,
-        s8: 2.4000,
-        damping: RationalDampingParameters {
-            s6: 1.0000,
-            s8: 2.4000,
-            s9: 1.0000,
-            a1: 0.6300,
-            a2: 5.0000,
-            alp: 16.0,
-        },
-    };
-
     /// Combine top-level scaling factors with damping parameters.
     fn damping(&self) -> RationalDampingParameters {
         let mut damping = self.damping;
@@ -778,12 +763,6 @@ impl D4Dispersion {
         // Fortran parity: tblite GFN2 uses D4 parameters s6=1.0, s8=2.7, a1=0.52, a2=5.0, s9=5.0.
         Self::new_fortran(structure, 1.0, 2.7, 0.52, 5.0, 5.0)
     }
-
-    /// Create D4 dispersion from GFN1 structure-based setup
-    pub fn from_gfn1(structure: &Structure) -> Self {
-        Self::new(D4Parameters::GFN1_XTB, structure, None)
-    }
-
     /// Create the production g-xTB D4S-rev object.
     ///
     /// The scalar parameters and damping remain those captured from the

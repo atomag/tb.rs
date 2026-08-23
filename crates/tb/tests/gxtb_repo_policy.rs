@@ -387,7 +387,7 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
             )][..],
         ),
         (
-            "xtb/h0.rs",
+            "xtb/h0/tests.rs",
             &[
                 (
                     "gxtb_h0_qvszp_descriptor_states_reproduce_binary_overlap_source_block",

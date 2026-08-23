@@ -1935,7 +1935,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                         .fold(0.0_f64, f64::max)
                 };
                 let mut rust_before_dsymm = cluster1_exact.clone();
-                tb::xtb::gxtb_exchange::gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+                tb::xtb::gxtb_exchange::recovery::gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
                     &mut rust_before_dsymm,
                     prepared.scf_integrals.overlap.view(),
                     direct_replay.source_stage.onsite_fx_vectors.onsite_fx_density_column.view(),
@@ -2168,7 +2168,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                     .map(|(actual, expected)| (actual - expected).abs())
                     .fold(0.0_f64, f64::max);
                 let mut rust_before_dsymm = cluster1_exact.clone();
-                tb::xtb::gxtb_exchange::gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+                tb::xtb::gxtb_exchange::recovery::gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
                     &mut rust_before_dsymm,
                     prepared.scf_integrals.overlap.view(),
                     direct_replay.source_stage.onsite_fx_vectors.onsite_fx_density_column.view(),

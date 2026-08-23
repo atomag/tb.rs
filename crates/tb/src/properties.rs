@@ -268,7 +268,6 @@ pub fn d4_reference_atomic_polarizabilities(
 ) -> Result<AtomicPolarizabilities> {
     let qmod = match calculator_method {
         "GFN2-xTB" => Some(D4QMod::Gfn2),
-        "GFN1-xTB" | "IPEA1-xTB" => None,
         method => {
             return Err(Error::UnsupportedProperty(format!(
                 "D4 reference atomic polarizabilities are not defined for {method}"

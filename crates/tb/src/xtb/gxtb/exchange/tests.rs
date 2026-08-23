@@ -2196,7 +2196,7 @@ mod tests {
     #[cfg(feature = "fixtures")]
     fn released_default_exchange_call_topology_is_pinned() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/gxtb/component_boundary/released_exchange_call_topology.json"
+            "../../../../tests/fixtures/gxtb/component_boundary/released_exchange_call_topology.json"
         ))
         .expect("released exchange call topology fixture");
         assert_eq!(
@@ -2282,7 +2282,7 @@ mod tests {
             GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build default g-xTB combined dense exchange");
         assert!(
-            contribution.kfock.is_some(),
+            contribution.kfock().is_some(),
             "default combined dense exchange should carry the recovered K-Fock replay runtime for explicit diagnostics"
         );
 
@@ -2308,8 +2308,7 @@ mod tests {
         )
         .expect("build expected live Eq.155/159 one-center source tensor");
         let actual = contribution
-            .kfock
-            .as_ref()
+            .kfock()
             .expect("default K-Fock runtime")
             .onecenter_shell_tensor();
         assert_eq!(actual.dim(), expected.dim());
@@ -2340,8 +2339,7 @@ mod tests {
         )
         .expect("build expected next live Eq.155/159 one-center source tensor");
         let actual_next = contribution
-            .kfock
-            .as_ref()
+            .kfock()
             .expect("default K-Fock runtime")
             .onecenter_shell_tensor();
         assert_eq!(actual_next.dim(), expected_next.dim());

@@ -196,7 +196,7 @@ fn shell_populations(
     let shell_charges = wavefunction.qsh.first().expect("charge shell channel");
     let mut local_shell = vec![0usize; structure.natoms];
     calculator
-        .basis
+        .basis()
         .sh2at
         .iter()
         .enumerate()
@@ -225,7 +225,7 @@ fn check_case(case: &Case, oracle: &Oracle, failures: &mut Vec<String>) {
     let structure = structure(case, &oracle.geometry);
     let calculator = XtbCalculator::gxtb(&structure)
         .unwrap_or_else(|error| panic!("Z={} calculator: {error}", case.atomic_number));
-    let mut wavefunction = Wavefunction::new(&calculator.basis, &structure)
+    let mut wavefunction = Wavefunction::new(calculator.basis(), &structure)
         .unwrap_or_else(|error| panic!("Z={} wavefunction: {error}", case.atomic_number));
     let (result, overlap) = xtb_singlepoint_with_overlap(
         &structure,
@@ -290,7 +290,7 @@ fn check_case(case: &Case, oracle: &Oracle, failures: &mut Vec<String>) {
     let populations = shell_populations(&structure, &calculator, &wavefunction);
     validate_descriptor(
         &case.shell_populations,
-        &[calculator.basis.nsh],
+        &[calculator.basis().nsh],
         &format!("Z={} shell population", case.atomic_number),
     );
     let shell = check(

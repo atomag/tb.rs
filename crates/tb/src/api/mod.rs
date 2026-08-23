@@ -16,9 +16,8 @@ pub mod solvation;
 pub mod structure;
 
 pub use calculator::{
-    check_calculator_context_api, get_singlepoint_api, new_gfn1_calculator_api,
-    new_gfn2_calculator_api, new_ipea1_calculator_api, new_xtb_calculator_api,
-    push_back_post_processing_param_api, push_back_post_processing_str_api,
+    check_calculator_context_api, get_singlepoint_api, new_gfn2_calculator_api,
+    new_xtb_calculator_api, push_back_post_processing_param_api, push_back_post_processing_str_api,
     set_calculator_accuracy_api, set_calculator_max_iter_api, set_calculator_mixer_damping_api,
     set_calculator_save_integrals_api, set_calculator_temperature_api, VpCalculator,
 };
@@ -31,10 +30,7 @@ pub use error::{
     check_error_api, clear_error_api, delete_error_api, get_error_api, new_error_api,
     set_error_api, VpError,
 };
-pub use param::{
-    dump_param_api, export_gfn1_param_api, export_gfn2_param_api, export_ipea1_param_api,
-    load_param_api, new_param_api, VpParam,
-};
+pub use param::{dump_param_api, export_gfn2_param_api, load_param_api, new_param_api, VpParam};
 pub use result::{
     copy_result_api, delete_result_api, get_post_processing_dict_api, new_result_api, VpResult,
 };

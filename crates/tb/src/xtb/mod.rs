@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/xtb/*.f90
 //!
-//! This module implements the GFN1-xTB, GFN2-xTB, and IPEA1-xTB
+//! This module implements the maintained GFN2-xTB and g-xTB
 //! parameterized tight-binding Hamiltonians.
 
 pub mod acp;
@@ -12,7 +12,6 @@ pub mod calculator;
 pub mod execution;
 #[cfg(feature = "fixtures")]
 pub mod fixture;
-pub mod gfn1;
 pub mod gfn2;
 pub mod gfn2_basis_data;
 pub mod gfn2_coulomb_data;
@@ -39,7 +38,6 @@ pub mod gxtb_xtb_param_data;
 // its remaining mechanical cleanup isolated from workspace lint maintenance.
 #[allow(clippy::assign_op_pattern, clippy::unnecessary_cast)]
 pub mod h0;
-pub mod ipea1;
 pub mod optimization;
 pub mod param;
 pub mod qvszp;
@@ -50,7 +48,7 @@ pub mod singlepoint;
 pub mod spec;
 pub mod stress;
 
-pub use calculator::XtbCalculator;
+pub use calculator::{Calculation, PreparedCalculation, XtbCalculator};
 #[cfg(feature = "fixtures")]
 pub use fixture::{
     generate_singlepoint_fixture, generate_singlepoint_fixture_from_file, D4StateFixture,
@@ -59,7 +57,6 @@ pub use fixture::{
 };
 #[cfg(feature = "fixture-json")]
 pub use fixture::{read_singlepoint_fixture_json, write_singlepoint_fixture_json};
-pub use gfn1::Gfn1Parameters;
 pub use gfn2::Gfn2Parameters;
 
 // Compatibility type names at the broader xTB namespace. The canonical names
@@ -86,9 +83,8 @@ pub use gxtb_shell_tb::{
 #[doc(hidden)]
 pub use gxtb_spin::GxtbSpinPolarization;
 pub use h0::CoreHamiltonian;
-pub use ipea1::Ipea1Parameters;
 pub use optimization::{
     xtb_optimize, xtb_optimize_with_calculator_factory, OptimizationResult, OptimizationSettings,
 };
-pub use singlepoint::xtb_singlepoint;
+pub use singlepoint::{xtb_singlepoint, CalculationOptions, CalculationResult};
 pub use spec::HamiltonianSpec;

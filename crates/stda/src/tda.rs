@@ -6091,7 +6091,7 @@ mod tests {
     fn gxtb_f_shell_coefficients_use_the_tblite_source_transform() {
         let structure = uranyl_dichloride();
         let calculator = tb::xtb::calculator::XtbCalculator::gxtb(&structure).unwrap();
-        let basis = StdaBasis::from_basis_set(&calculator.basis).unwrap();
+        let basis = StdaBasis::from_basis_set(&calculator.basis()).unwrap();
         let cart_basis = cartesian_ao_basis(&basis).unwrap();
         let cart =
             cartesian_coefficients_from_spherical(&basis, &cart_basis, &Array2::eye(basis.nao()))

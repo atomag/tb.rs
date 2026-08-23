@@ -6,13 +6,21 @@
 //!
 //! Reference: tblite library (Fortran)
 //!
-//! This crate implements the extended tight-binding Hamiltonians
-//! for GFN1-xTB, GFN2-xTB, and IPEA1-xTB methods.
+//! This crate implements the maintained GFN2-xTB and g-xTB
+//! extended tight-binding Hamiltonians.
 
-// Keep the native diagnostic surface available by default, but let minimal
-// downstream builds erase every stderr formatting path at macro expansion
-// time. This deliberately shadows the standard prelude macros for descendant
-// modules only when `runtime-diagnostics` is disabled.
+// Runtime diagnostics are routed through an explicit per-calculation sink.
+// Minimal builds erase formatting at macro expansion time.
+#[cfg(feature = "runtime-diagnostics")]
+macro_rules! eprintln {
+    () => {{
+        crate::diagnostics::emit(format_args!(""));
+    }};
+    ($($arg:tt)+) => {{
+        crate::diagnostics::emit(format_args!($($arg)+));
+    }};
+}
+
 #[cfg(not(feature = "runtime-diagnostics"))]
 macro_rules! eprintln {
     ($($arg:tt)*) => {};
@@ -27,7 +35,7 @@ macro_rules! diagnostic_env_var {
     ($name:expr) => {{
         #[cfg(feature = "runtime-diagnostics")]
         {
-            std::env::var($name)
+            crate::diagnostics::var($name)
         }
         #[cfg(not(feature = "runtime-diagnostics"))]
         {
@@ -40,7 +48,7 @@ macro_rules! diagnostic_env_var_os {
     ($name:expr) => {{
         #[cfg(feature = "runtime-diagnostics")]
         {
-            std::env::var_os($name)
+            crate::diagnostics::var_os($name)
         }
         #[cfg(not(feature = "runtime-diagnostics"))]
         {
@@ -48,6 +56,13 @@ macro_rules! diagnostic_env_var_os {
         }
     }};
 }
+
+mod diagnostics;
+pub use diagnostics::TraceSink;
+
+// Canonical public facade.
+pub mod calculation;
+pub mod method;
 
 // Core modules
 pub mod calculator;
@@ -134,9 +149,14 @@ pub mod periodic_pair;
 pub mod post_processing;
 pub mod wignerseitz;
 
-// Public API
-pub use calculator::Calculator;
+// Canonical public API. Implementation namespaces above remain public for
+// compatibility with existing translated and recovery-facing callers.
+pub use calculation::{
+    AtomEnergyMode, CalculationOptions, CalculationResult, Calculator, CalculatorBuilder,
+    ElectronicTemperature, PreparedCalculation, ScfTemperatureAnneal, ScfTemperatureAnnealMode,
+};
 pub use context::Context;
 pub use error::{Error, Result};
+pub use method::{XtbCalculator, XtbMethod};
 pub use properties::{PropertyCapabilities, PropertyRequest, PropertyResult};
 pub use results::Results;

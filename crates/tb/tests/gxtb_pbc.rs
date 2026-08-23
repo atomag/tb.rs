@@ -194,14 +194,14 @@ fn o12_r0_periodic_derivative_replay_rejects_missing_energy_weighted_density() {
     .expect("read NaCl capsule structure");
     let calculator = XtbCalculator::gxtb(&structure).expect("build NaCl g-xTB calculator");
     let mut wavefunction =
-        Wavefunction::new(&calculator.basis, &structure).expect("initialize NaCl wavefunction");
+        Wavefunction::new(calculator.basis(), &structure).expect("initialize NaCl wavefunction");
     wavefunction.initialize_occupation(structure.nelectrons(), 1);
     wavefunction.xmat.clear();
-    let potential = Potential::new(&structure, &calculator.basis, 1, false);
+    let potential = Potential::new(&structure, calculator.basis(), 1, false);
     let input = GxtbPeriodicDerivativeReplayInput {
         wavefunction,
         final_potential: potential,
-        exchange_shell_potential_handoff: Array1::zeros(calculator.basis.nsh),
+        exchange_shell_potential_handoff: Array1::zeros(calculator.basis().nsh),
     };
 
     let error = xtb_gxtb_replay_periodic_derivative_ledger(
@@ -229,7 +229,7 @@ fn o12_r0_periodic_derivative_replay_records_the_complete_production_writer_orde
     .expect("read NaCl replay structure");
     let calculator = XtbCalculator::gxtb(&structure).expect("build NaCl g-xTB calculator");
     let mut wavefunction =
-        Wavefunction::new(&calculator.basis, &structure).expect("initialize NaCl wavefunction");
+        Wavefunction::new(calculator.basis(), &structure).expect("initialize NaCl wavefunction");
     let scf = xtb_singlepoint(
         &structure,
         &calculator,
@@ -244,8 +244,8 @@ fn o12_r0_periodic_derivative_replay_records_the_complete_production_writer_orde
     wavefunction.update_energy_weighted_density();
     let input = GxtbPeriodicDerivativeReplayInput {
         wavefunction,
-        final_potential: Potential::new(&structure, &calculator.basis, 1, false),
-        exchange_shell_potential_handoff: Array1::zeros(calculator.basis.nsh),
+        final_potential: Potential::new(&structure, calculator.basis(), 1, false),
+        exchange_shell_potential_handoff: Array1::zeros(calculator.basis().nsh),
     };
     let trace = xtb_gxtb_replay_periodic_derivative_ledger(
         &structure,
@@ -807,28 +807,29 @@ fn o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger() {
     let accepted = &capsule["h0_entry"]["accepted_state"];
     let constructor = &capsule["wdensity_constructor"];
     let mut wavefunction =
-        Wavefunction::new(&calculator.basis, &structure).expect("initialize capsule wavefunction");
+        Wavefunction::new(calculator.basis(), &structure).expect("initialize capsule wavefunction");
     wavefunction.initialize_occupation(structure.nelectrons(), 1);
     wavefunction.density[0] =
         fortran_matrix_from_fixture(&accepted["density"], "capsule accepted density");
     wavefunction.qat[0] = descriptor_vector(&accepted["qat"], structure.natoms, "accepted qat");
-    wavefunction.qsh[0] = descriptor_vector(&accepted["qsh"], calculator.basis.nsh, "accepted qsh");
+    wavefunction.qsh[0] =
+        descriptor_vector(&accepted["qsh"], calculator.basis().nsh, "accepted qsh");
     wavefunction.dpat[0] = fortran_matrix_from_fixture(&accepted["dpat"], "accepted dpat");
     wavefunction.qpat[0] = fortran_matrix_from_fixture(&accepted["qpat"], "accepted qpat");
     wavefunction.coeff[0] =
         fortran_matrix_from_fixture(&constructor["coeff"], "wdensity coefficients");
     wavefunction.emo[0] = descriptor_vector(
         &constructor["emo"],
-        calculator.basis.nao,
+        calculator.basis().nao,
         "wdensity energies",
     );
     let occupations = finite_array(
         &constructor["focc"]["values"],
-        2 * calculator.basis.nao,
+        2 * calculator.basis().nao,
         "wdensity occupations",
     );
-    wavefunction.focc[0] = Array1::from(occupations[..calculator.basis.nao].to_vec());
-    wavefunction.focc[1] = Array1::from(occupations[calculator.basis.nao..].to_vec());
+    wavefunction.focc[0] = Array1::from(occupations[..calculator.basis().nao].to_vec());
+    wavefunction.focc[1] = Array1::from(occupations[calculator.basis().nao..].to_vec());
     wavefunction.update_energy_weighted_density();
 
     let exchange_seed =
@@ -847,7 +848,7 @@ fn o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger() {
     );
 
     let replay_potential = &capsule["h0_entry"]["replay_potential_before_exchange"];
-    let mut potential = Potential::new(&structure, &calculator.basis, 1, false);
+    let mut potential = Potential::new(&structure, calculator.basis(), 1, false);
     potential.vat = fortran_matrix_from_fixture(&replay_potential["vat"], "replay vat");
     potential.vsh = fortran_matrix_from_fixture(&replay_potential["vsh"], "replay vsh");
     potential.vao = fortran_matrix_from_fixture(&replay_potential["vao"], "replay vao");
@@ -867,7 +868,7 @@ fn o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger() {
         final_potential: potential,
         exchange_shell_potential_handoff: Array1::from(descriptor_vector(
             &capsule["h0_entry"]["exchange_shell_potential_handoff"],
-            calculator.basis.nsh,
+            calculator.basis().nsh,
             "x86 final-Fock exchange shell-potential handoff",
         )),
     };
@@ -1057,7 +1058,7 @@ fn o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86() {
     let accepted = &capsule["h0_entry"]["accepted_state"];
     let constructor = &capsule["wdensity_constructor"];
     let mut wavefunction =
-        Wavefunction::new(&calculator.basis, &structure).expect("initialize capsule wavefunction");
+        Wavefunction::new(calculator.basis(), &structure).expect("initialize capsule wavefunction");
     wavefunction.initialize_occupation(structure.nelectrons(), 1);
     wavefunction.density[0] =
         fortran_matrix_from_fixture(&accepted["density"], "NaCoO2 accepted density");
@@ -1065,7 +1066,7 @@ fn o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86() {
         descriptor_vector(&accepted["qat"], structure.natoms, "NaCoO2 accepted qat");
     wavefunction.qsh[0] = descriptor_vector(
         &accepted["qsh"],
-        calculator.basis.nsh,
+        calculator.basis().nsh,
         "NaCoO2 accepted qsh",
     );
     wavefunction.dpat[0] = fortran_matrix_from_fixture(&accepted["dpat"], "NaCoO2 accepted dpat");
@@ -1074,16 +1075,16 @@ fn o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86() {
         fortran_matrix_from_fixture(&constructor["coeff"], "NaCoO2 coefficients");
     wavefunction.emo[0] = descriptor_vector(
         &constructor["emo"],
-        calculator.basis.nao,
+        calculator.basis().nao,
         "NaCoO2 orbital energies",
     );
     let occupations = finite_array(
         &constructor["focc"]["values"],
-        2 * calculator.basis.nao,
+        2 * calculator.basis().nao,
         "NaCoO2 occupations",
     );
-    wavefunction.focc[0] = Array1::from(occupations[..calculator.basis.nao].to_vec());
-    wavefunction.focc[1] = Array1::from(occupations[calculator.basis.nao..].to_vec());
+    wavefunction.focc[0] = Array1::from(occupations[..calculator.basis().nao].to_vec());
+    wavefunction.focc[1] = Array1::from(occupations[calculator.basis().nao..].to_vec());
     wavefunction.update_energy_weighted_density();
 
     let exchange_seed = fortran_matrix_from_fixture(
@@ -1104,7 +1105,7 @@ fn o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86() {
     );
 
     let replay_potential = &capsule["h0_entry"]["replay_potential_before_exchange"];
-    let mut potential = Potential::new(&structure, &calculator.basis, 1, false);
+    let mut potential = Potential::new(&structure, calculator.basis(), 1, false);
     potential.vat = fortran_matrix_from_fixture(&replay_potential["vat"], "NaCoO2 replay vat");
     potential.vsh = fortran_matrix_from_fixture(&replay_potential["vsh"], "NaCoO2 replay vsh");
     potential.vao = fortran_matrix_from_fixture(&replay_potential["vao"], "NaCoO2 replay vao");
@@ -1124,7 +1125,7 @@ fn o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86() {
         final_potential: potential,
         exchange_shell_potential_handoff: Array1::from(descriptor_vector(
             &capsule["h0_entry"]["exchange_shell_potential_handoff"],
-            calculator.basis.nsh,
+            calculator.basis().nsh,
             "NaCoO2 final-Fock exchange shell handoff",
         )),
     };
@@ -1776,7 +1777,7 @@ fn run_periodic_release_case(case: &str) -> Result<PeriodicReleaseMetrics, Strin
     let structure = periodic_structure_from_oracle(&oracle, case);
     let calculator = XtbCalculator::gxtb(&structure)
         .map_err(|error| format!("{case} build g-xTB calculator: {error}"))?;
-    let mut wfn = Wavefunction::new(&calculator.basis, &structure)
+    let mut wfn = Wavefunction::new(calculator.basis(), &structure)
         .map_err(|error| format!("{case} initialize wavefunction: {error}"))?;
     let result = xtb_singlepoint(
         &structure,
@@ -2740,7 +2741,7 @@ fn o12_6b_nacoo2_cycles_1_to_4_raw_fock_owners_match_released_x86() {
     for checkpoint in &checkpoints[..4] {
         let cycle = checkpoint["cycle"].as_u64().expect("cycle") as usize;
         let source = &checkpoint["records"]["post_mixer_source_state"]["payload"];
-        let mut wfn = Wavefunction::new(&calculator.basis, &structure)
+        let mut wfn = Wavefunction::new(calculator.basis(), &structure)
             .expect("initialize NaCoO2 fixed-state wavefunction");
         wfn.initialize_occupation(structure.nelectrons(), 1);
         wfn.density[0] =
@@ -2752,7 +2753,7 @@ fn o12_6b_nacoo2_cycles_1_to_4_raw_fock_owners_match_released_x86() {
         ));
         wfn.qsh[0] = Array1::from_vec(finite_array(
             &source["qsh"]["values"],
-            calculator.basis.nsh(),
+            calculator.basis().nsh(),
             &format!("NaCoO2 cycle {cycle} qsh"),
         ));
         wfn.dpat[0] =
@@ -4485,7 +4486,7 @@ fn o12_6d_ce2o3_fixed_state_derivative_writers_match_released_x86() {
     let nspin = 2;
 
     let mut wavefunction =
-        Wavefunction::new(&calculator.basis, &structure).expect("initialize Ce2O3 wavefunction");
+        Wavefunction::new(calculator.basis(), &structure).expect("initialize Ce2O3 wavefunction");
     wavefunction.nuhf = structure.num_unpaired as f64;
     wavefunction.initialize_occupation(structure.nelectrons(), nspin);
     for spin in 0..nspin {
@@ -4521,31 +4522,31 @@ fn o12_6d_ce2o3_fixed_state_derivative_writers_match_released_x86() {
     );
     let qsh = finite_array(
         &accepted["qsh"]["values"],
-        calculator.basis.nsh * nspin,
+        calculator.basis().nsh * nspin,
         "Ce2O3 accepted qsh",
     );
     let emo = finite_array(
         &constructor["emo"]["values"],
-        calculator.basis.nao * nspin,
+        calculator.basis().nao * nspin,
         "Ce2O3 orbital energies",
     );
     let occupations = finite_array(
         &constructor["focc"]["values"],
-        calculator.basis.nao * nspin,
+        calculator.basis().nao * nspin,
         "Ce2O3 occupations",
     );
     for spin in 0..nspin {
         let atom_offset = spin * structure.natoms;
-        let shell_offset = spin * calculator.basis.nsh;
-        let ao_offset = spin * calculator.basis.nao;
+        let shell_offset = spin * calculator.basis().nsh;
+        let ao_offset = spin * calculator.basis().nao;
         wavefunction.qat[spin] =
             Array1::from(qat[atom_offset..atom_offset + structure.natoms].to_vec());
         wavefunction.qsh[spin] =
-            Array1::from(qsh[shell_offset..shell_offset + calculator.basis.nsh].to_vec());
+            Array1::from(qsh[shell_offset..shell_offset + calculator.basis().nsh].to_vec());
         wavefunction.emo[spin] =
-            Array1::from(emo[ao_offset..ao_offset + calculator.basis.nao].to_vec());
+            Array1::from(emo[ao_offset..ao_offset + calculator.basis().nao].to_vec());
         wavefunction.focc[spin] =
-            Array1::from(occupations[ao_offset..ao_offset + calculator.basis.nao].to_vec());
+            Array1::from(occupations[ao_offset..ao_offset + calculator.basis().nao].to_vec());
     }
     wavefunction.update_energy_weighted_density();
 
@@ -4575,7 +4576,7 @@ fn o12_6d_ce2o3_fixed_state_derivative_writers_match_released_x86() {
     );
 
     let replay_potential = &capsule["h0_entry"]["replay_potential_before_exchange"];
-    let mut potential = Potential::new(&structure, &calculator.basis, nspin, false);
+    let mut potential = Potential::new(&structure, calculator.basis(), nspin, false);
     potential.vat = fortran_matrix_from_fixture(&replay_potential["vat"], "Ce2O3 replay vat");
     potential.vsh = fortran_matrix_from_fixture(&replay_potential["vsh"], "Ce2O3 replay vsh");
     potential.vao = fortran_matrix_from_fixture(&replay_potential["vao"], "Ce2O3 replay vao");
@@ -4595,7 +4596,7 @@ fn o12_6d_ce2o3_fixed_state_derivative_writers_match_released_x86() {
         final_potential: potential,
         exchange_shell_potential_handoff: descriptor_vector(
             &capsule["h0_entry"]["exchange_shell_potential_handoff"],
-            calculator.basis.nsh,
+            calculator.basis().nsh,
             "Ce2O3 final-Fock exchange shell handoff",
         ),
     };
@@ -4696,7 +4697,7 @@ fn o12_6a_nacoo2_cycle1_solve_fock_matches_released_x86() {
     let structure = periodic_structure_from_oracle(&oracle, "nacoo2_layered");
     let calculator = XtbCalculator::gxtb(&structure).expect("build NaCoO2 g-xTB calculator");
     let mut wfn =
-        Wavefunction::new(&calculator.basis, &structure).expect("initialize NaCoO2 wavefunction");
+        Wavefunction::new(calculator.basis(), &structure).expect("initialize NaCoO2 wavefunction");
     wfn.initialize_occupation(structure.nelectrons(), 1);
     wfn.qat[0] = Array1::from_vec(finite_array(
         &source["qat"]["values"],
@@ -4705,7 +4706,7 @@ fn o12_6a_nacoo2_cycle1_solve_fock_matches_released_x86() {
     ));
     wfn.qsh[0] = Array1::from_vec(finite_array(
         &source["qsh"]["values"],
-        calculator.basis.nsh(),
+        calculator.basis().nsh(),
         "NaCoO2 cycle-1 source qsh",
     ));
     assert!(
@@ -4736,7 +4737,7 @@ fn o12_6a_nacoo2_cycle1_solve_fock_matches_released_x86() {
     );
     let x86_vsh = finite_array(
         &x86_coulomb["vsh"]["values"],
-        calculator.basis.nsh(),
+        calculator.basis().nsh(),
         "x86 cycle-1 vsh",
     );
     let x86_vdp = finite_array(
@@ -4774,8 +4775,8 @@ fn o12_6a_nacoo2_cycle1_solve_fock_matches_released_x86() {
             );
         }
     }
-    for shell in 0..calculator.basis.nsh() {
-        let atom = calculator.basis.sh2at[shell];
+    for shell in 0..calculator.basis().nsh() {
+        let atom = calculator.basis().sh2at[shell];
         vsh_error = vsh_error.max(
             (electronic_ledger.scc_potential.vsh[[shell, 0]] - (x86_vsh[shell] + x86_vat[atom]))
                 .abs(),
@@ -4845,10 +4846,10 @@ fn o12_6a_nacoo2_cycle1_solve_fock_matches_released_x86() {
                 h0_error = entry_h0_error;
                 h0_max = (row, col, actual_h0, expected_h0_value);
             }
-            let row_atom = calculator.basis.ao2at[row];
-            let col_atom = calculator.basis.ao2at[col];
-            let row_shell = calculator.basis.ao2sh[row];
-            let col_shell = calculator.basis.ao2sh[col];
+            let row_atom = calculator.basis().ao2at[row];
+            let col_atom = calculator.basis().ao2at[col];
+            let row_shell = calculator.basis().ao2sh[row];
+            let col_shell = calculator.basis().ao2sh[col];
             if row_atom == col_atom {
                 h0_same_atom_error = h0_same_atom_error.max(entry_h0_error);
                 if row_shell == col_shell {
@@ -4876,10 +4877,10 @@ fn o12_6a_nacoo2_cycle1_solve_fock_matches_released_x86() {
     let (max_row, max_col, max_actual, max_expected) = h0_max;
     eprintln!(
         "O12.6a NaCoO2 H0 classes same_atom={h0_same_atom_error:.16e} same_shell={h0_same_shell_error:.16e} same_atom_different_shell={h0_different_shell_same_atom_error:.16e} different_atom={h0_different_atom_error:.16e} max=({max_row},{max_col}) atoms=({},{}) shells=({},{}) actual={max_actual:.16e} expected={max_expected:.16e}",
-        calculator.basis.ao2at[max_row],
-        calculator.basis.ao2at[max_col],
-        calculator.basis.ao2sh[max_row],
-        calculator.basis.ao2sh[max_col],
+        calculator.basis().ao2at[max_row],
+        calculator.basis().ao2at[max_col],
+        calculator.basis().ao2sh[max_row],
+        calculator.basis().ao2sh[max_col],
     );
     assert!(
         overlap_error <= 2.0e-13,
@@ -5845,7 +5846,7 @@ fn o12_3c_9_nacl_d4_exchange_repulsion_ledger_matches_released_x86() {
 fn o12_3c_10d_1_nacl_exchange_wdensity_seed_matches_released_x86() {
     let (structure, _, _, _, _, _) = nacl_cycle15_aes_boundary();
     let calculator = XtbCalculator::gxtb(&structure).unwrap();
-    let mut wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+    let mut wfn = Wavefunction::new(calculator.basis(), &structure).unwrap();
     let result = xtb_singlepoint(
         &structure,
         &calculator,
@@ -5905,7 +5906,7 @@ fn o12_3c_10d_1_nacl_exchange_wdensity_seed_matches_released_x86() {
 fn o12_3c_10_nacl_fused_h0_qvszp_state_and_cartesian_writer_match_released_x86() {
     let (structure, _, _, _, _, fixture) = nacl_cycle15_aes_boundary();
     let calculator = XtbCalculator::gxtb(&structure).unwrap();
-    let mut wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+    let mut wfn = Wavefunction::new(calculator.basis(), &structure).unwrap();
     let result = xtb_singlepoint(
         &structure,
         &calculator,
@@ -5923,7 +5924,7 @@ fn o12_3c_10_nacl_fused_h0_qvszp_state_and_cartesian_writer_match_released_x86()
     let expected_qat = finite_array(&accepted["qat"]["values"], structure.natoms, "accepted qat");
     let expected_qsh = finite_array(
         &accepted["qsh"]["values"],
-        calculator.basis.nsh,
+        calculator.basis().nsh,
         "accepted qsh",
     );
     let state_error = wfn.qat[0]
@@ -5975,7 +5976,7 @@ fn o12_3c_11_nacl_final_gradient_raw_sigma_ledger_matches_released_x86() {
         "final ledger binary.sha256",
     );
     let calculator = XtbCalculator::gxtb(&structure).unwrap();
-    let mut wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+    let mut wfn = Wavefunction::new(calculator.basis(), &structure).unwrap();
     let result = xtb_singlepoint(
         &structure,
         &calculator,
@@ -6094,7 +6095,7 @@ fn o12_5_nacl_raw_sigma_and_public_lattice_gradient_match_released_x86() {
     )
     .unwrap();
     let calculator = XtbCalculator::gxtb(&structure).unwrap();
-    let mut wfn = Wavefunction::new(&calculator.basis, &structure).unwrap();
+    let mut wfn = Wavefunction::new(calculator.basis(), &structure).unwrap();
     let result = xtb_singlepoint(
         &structure,
         &calculator,

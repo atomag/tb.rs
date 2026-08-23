@@ -1,66 +1,38 @@
 //! Result wrappers for API compatibility.
 
 use crate::api::double_dictionary::DoubleDictionary;
-use crate::results::Results;
-use crate::xtb::singlepoint::{AccuracySettings, SinglepointResult};
+use crate::xtb::singlepoint::{CalculationOptions, CalculationResult};
 use mctc::env::Real;
 
-/// API result container for single-point outputs.
+/// API adapter around the canonical calculation result and options.
 #[derive(Debug, Clone)]
 pub struct VpResult {
-    /// Base results object used by core routines.
-    pub result: Results,
-    /// SCF contribution.
-    pub scf_energy: Real,
-    /// Classical contribution.
-    pub classical_energy: Real,
-    /// Convergence state.
-    pub converged: bool,
-    /// Number of SCF iterations.
-    pub iterations: usize,
-    /// Accuracy settings used for this calculation.
-    pub accuracy: AccuracySettings,
+    /// Canonical result returned by the numerical calculation path.
+    pub result: CalculationResult,
+    /// Canonical options used for this calculation.
+    pub options: CalculationOptions,
+    /// Scalar post-processing metadata retained by the compatibility API.
+    pub post_processing: DoubleDictionary,
+    /// Free-form post-processing metadata retained by the compatibility API.
+    pub post_processing_text: Vec<String>,
 }
 
 impl Default for VpResult {
     fn default() -> Self {
         Self {
-            result: Results::default(),
-            scf_energy: 0.0,
-            classical_energy: 0.0,
-            converged: false,
-            iterations: 0,
-            accuracy: AccuracySettings::default(),
+            result: CalculationResult::default(),
+            options: CalculationOptions::default(),
+            post_processing: DoubleDictionary::new(),
+            post_processing_text: Vec::new(),
         }
     }
 }
 
-impl From<SinglepointResult> for VpResult {
-    fn from(item: SinglepointResult) -> Self {
-        let mut result = Results::new(
-            item.gradient
-                .as_ref()
-                .map_or(0, |gradient| gradient.nrows()),
-        );
-        result.energy = item.energy;
-        result.energies = item.energies.to_vec();
-        result.gradient = item.gradient;
-        result.stress = item.stress;
-        result.converged = item.converged;
-        result.scf_iterations = item.iterations;
-        result.solvation_energy = item.solvation_energy;
-        result.solvation_model = item.solvation_model;
-        result.solvation_energy_elec = item.solvation_energy_elec;
-        result.solvation_energy_cds = item.solvation_energy_cds;
-        result.solvation_energy_cm5 = item.solvation_energy_cm5;
-        result.solvation_energy_shift = item.solvation_energy_shift;
+impl From<CalculationResult> for VpResult {
+    fn from(result: CalculationResult) -> Self {
         Self {
             result,
-            scf_energy: item.scf_energy,
-            classical_energy: item.classical_energy,
-            converged: item.converged,
-            iterations: item.iterations,
-            accuracy: AccuracySettings::default(),
+            ..Self::default()
         }
     }
 }
@@ -80,22 +52,18 @@ pub fn copy_result_api(result: &VpResult) -> VpResult {
 
 /// Build a dictionary of common post-processing values.
 pub fn get_post_processing_dict_api(result: &VpResult) -> DoubleDictionary {
-    let mut dict = DoubleDictionary::new();
+    let mut dict = result.post_processing.clone();
     dict.insert("total_energy", result.result.energy);
-    dict.insert("classical_energy", result.classical_energy);
-    dict.insert("scf_energy", result.scf_energy);
-    dict.insert("iterations", result.iterations as f64);
-    dict.insert("converged", if result.converged { 1.0 } else { 0.0 });
+    dict.insert("classical_energy", result.result.classical_energy);
+    dict.insert("scf_energy", result.result.scf_energy);
+    dict.insert("iterations", result.result.iterations as f64);
+    dict.insert("converged", if result.result.converged { 1.0 } else { 0.0 });
     dict
 }
 
 /// Attach additional scalar output and keep metadata.
 pub fn append_scalar_to_result(result: &mut VpResult, key: &str, value: Real) {
-    result.result.energies.push(value);
-    result.result.energies[0] = value;
-    let mut dict = get_post_processing_dict_api(result);
-    dict.insert(key, value);
-    let _ = dict;
+    result.post_processing.insert(key, value);
 }
 
 /// Consume a result and produce a formatted diagnostic string.
@@ -103,9 +71,45 @@ pub fn result_to_text(result: &VpResult) -> String {
     format!(
         "energy={:.10} converged={} iterations={} classical={:.10} scf={:.10}",
         result.result.energy,
-        result.converged,
-        result.iterations,
-        result.classical_energy,
-        result.scf_energy
+        result.result.converged,
+        result.result.iterations,
+        result.result.classical_energy,
+        result.result.scf_energy
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn append_scalar_retains_per_atom_energies() {
+        let mut result = VpResult::default();
+        result.result.energies = ndarray::Array1::from_vec(vec![1.0, 2.0, 3.0]);
+
+        append_scalar_to_result(&mut result, "custom", 4.5);
+
+        assert_eq!(
+            result.result.energies.as_slice(),
+            Some([1.0, 2.0, 3.0].as_slice())
+        );
+        assert_eq!(result.post_processing.get("custom"), Some(4.5));
+        assert_eq!(
+            get_post_processing_dict_api(&result).get("custom"),
+            Some(4.5)
+        );
+    }
+
+    #[test]
+    fn canonical_result_values_override_reserved_metadata_keys() {
+        let mut result = VpResult::default();
+        result.result.energy = -1.25;
+        result.post_processing.insert("total_energy", 99.0);
+        result.post_processing.insert("custom", 7.0);
+
+        let metadata = get_post_processing_dict_api(&result);
+
+        assert_eq!(metadata.get("total_energy"), Some(-1.25));
+        assert_eq!(metadata.get("custom"), Some(7.0));
+    }
 }

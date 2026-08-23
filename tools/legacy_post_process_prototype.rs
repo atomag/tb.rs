@@ -1,6 +1,8 @@
-//! Post-SCF analysis
+//! Archived post-SCF analysis prototype.
 //!
-//! Provides post-SCF analysis functionality including population analysis and dipole moment calculation.
+//! This file is intentionally outside all crate source trees and is not compiled.
+//! Active population and molecular-moment implementations live under
+//! `crates/tb/src/wavefunction` and `crates/tb/src/post_processing`.
 
 use ndarray::prelude::*;
 

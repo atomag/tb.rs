@@ -46,42 +46,16 @@ impl ChargeCoulomb {
             atom_types: None,
         }
     }
-
-    /// Create from GFN1 parameters.
+    /// Construct the inactive generic Coulomb slot carried by g-xTB.
     ///
-    /// # ARCHIVED — UNMAINTAINED, INCOMPLETE
-    ///
-    /// GFN1-xTB is not maintained here; see [`crate::xtb::gfn1`]. This
-    /// constructor is a **stub**: unlike [`Self::from_gfn2`] it never
-    /// populates `hubbard`, so a model built from it carries no shell Hubbard
-    /// tensor and the SCF silently falls back to the GFN2-hardcoded legacy
-    /// shell-Coulomb path. Energies produced through it are not GFN1-xTB.
-    pub fn from_gfn1() -> Self {
+    /// g-xTB owns charge-fluctuation terms in its prepared model; this value
+    /// exists only until shared calculator storage is split by method.
+    pub(crate) fn inactive_gxtb_slot() -> Self {
         Self {
-            cutoff: 40.0, // Bohr
+            cutoff: 40.0,
             damp: 2.0,
             qref: 0.0,
-            rcut: 10.0, // Long-range cutoff
-            gexp: 2.0,
-            hubbard_screening: None,
-            hubbard: None,
-            atom_types: None,
-        }
-    }
-
-    /// Create from IPEA1 parameters.
-    ///
-    /// # ARCHIVED — UNMAINTAINED, INCOMPLETE
-    ///
-    /// IPEA1-xTB is not maintained here; see [`crate::xtb::ipea1`]. Like
-    /// [`Self::from_gfn1`] this is a **stub** that never populates `hubbard`.
-    /// Energies produced through it are not IPEA1-xTB.
-    pub fn from_ipea1() -> Self {
-        Self {
-            cutoff: 40.0, // Bohr
-            damp: 2.0,
-            qref: 0.0,
-            rcut: 10.0, // Long-range cutoff
+            rcut: 10.0,
             gexp: 2.0,
             hubbard_screening: None,
             hubbard: None,

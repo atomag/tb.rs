@@ -83,3 +83,19 @@ fn gxtb_public_facade_exposes_supported_types() {
     let _: Option<tb::xtb::GxtbSpinPolarization> = None::<Polarization>;
     let _: Option<tb::xtb::GxtbMfxOfxDenseFock> = None::<exchange::Fock>;
 }
+
+#[test]
+fn canonical_facade_exposes_maintained_calculation_types() {
+    use tb::calculation::{CalculationOptions, CalculatorBuilder};
+    use tb::method::{XtbCalculator, XtbMethod};
+
+    let options = CalculationOptions::default();
+    assert!(options.max_iterations > 0);
+    assert_eq!(XtbMethod::Gfn2.name(), "GFN2-xTB");
+    assert_eq!(XtbMethod::Gxtb.name(), "g-xTB");
+
+    let _gfn2_builder: fn(&mctc::io::Structure) -> tb::Result<Box<dyn tb::Calculator>> =
+        CalculatorBuilder::gfn2;
+    let _gxtb_constructor: fn(&mctc::io::Structure) -> tb::Result<XtbCalculator> =
+        XtbCalculator::gxtb;
+}

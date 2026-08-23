@@ -558,14 +558,6 @@ impl BasisSet {
             None => basis_cutoff(self.intcut, self.min_alpha),
         }
     }
-
-    /// Create GFN1-xTB basis set
-    pub fn new_gfn1(structure: &Structure) -> Result<Self> {
-        // GFN1 uses the same minimal CGTO contraction set as GFN2 in this phase.
-        // The Hamiltonian/interaction parameterization diverges later in the stack.
-        Self::new_gfn2(structure)
-    }
-
     /// Get number of atomic orbitals
     pub fn nao(&self) -> usize {
         self.nao
@@ -765,26 +757,6 @@ mod tests {
             println!("cgtos[{}]: {:?}", i, &basis.cgtos[i]);
         }
     }
-
-    #[test]
-    fn test_gfn1_aliases_gfn2() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.75, 0.0, 0.0),
-            Point3::new(0.5, 0.5, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let gfn1 = BasisSet::new_gfn1(&structure).unwrap();
-        let gfn2 = BasisSet::new_gfn2(&structure).unwrap();
-
-        assert_eq!(gfn1.nao, gfn2.nao);
-        assert_eq!(gfn1.nsh, gfn2.nsh);
-        assert_eq!(gfn1.nsh_id, gfn2.nsh_id);
-        assert_eq!(gfn1.ao2sh.len(), gfn2.ao2sh.len());
-    }
-
     #[test]
     fn test_get_atom_shells_returns_global_indices() {
         let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];

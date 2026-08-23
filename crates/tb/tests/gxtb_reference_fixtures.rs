@@ -1147,8 +1147,7 @@ fn gxtb_d4_summary_source_uses_accepted_atom_charge_pair_plus_atm() {
 
     let public = CalculatorBuilder::gxtb(&structure).expect("build public g-xTB calculator");
     let public_xtb = public
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
+        .as_xtb()
         .expect("public g-xTB calculator should downcast to XtbCalculator");
     let summary = public_xtb
         .compute_gxtb_d4_summary_source_from_wavefunction(&structure, &wfn)
@@ -1242,8 +1241,7 @@ fn gxtb_public_water_classical_components_pin_prescf_and_binary_repulsion_gap() 
         .expect("prepare finite g-xTB components");
     let public = CalculatorBuilder::gxtb(&structure).expect("build public g-xTB calculator");
     let public_xtb = public
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
+        .as_xtb()
         .expect("public g-xTB calculator should downcast to XtbCalculator");
 
     let components = public_xtb
@@ -2148,8 +2146,7 @@ fn gxtb_public_water_cation_enables_open_shell_runtime_from_fixture_state() {
 
     let public = CalculatorBuilder::gxtb(&structure).expect("build public g-xTB water cation");
     let public_xtb = public
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
+        .as_xtb()
         .expect("public g-xTB calculator should downcast to XtbCalculator");
     assert!(
         public_xtb.is_spin_polarized(),
@@ -2215,8 +2212,7 @@ fn gxtb_public_hydroxyl_radical_enables_open_shell_runtime_from_fixture_state() 
 
     let public = CalculatorBuilder::gxtb(&structure).expect("build public g-xTB hydroxyl radical");
     let public_xtb = public
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
+        .as_xtb()
         .expect("public g-xTB calculator should downcast to XtbCalculator");
     assert!(
         public_xtb.is_spin_polarized(),
@@ -2273,8 +2269,7 @@ fn gxtb_public_gxtb_infers_unrestricted_runtime_for_odd_electron_systems() {
 
     let public = CalculatorBuilder::gxtb(&structure).expect("build public g-xTB hydroxyl radical");
     let public_xtb = public
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
+        .as_xtb()
         .expect("public g-xTB calculator should downcast to XtbCalculator");
     assert!(
         public_xtb.is_spin_polarized(),

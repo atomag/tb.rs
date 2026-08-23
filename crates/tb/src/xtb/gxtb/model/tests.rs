@@ -3,10 +3,10 @@ use super::{
     gxtb_periodic_flags, AtomicEnvironmentInput, ChargeEquilibrationInput, CoordinationView,
     ElementRepulsionParameters, Model, RepulsionInput, RepulsionModel, ResponseLevel,
 };
-#[cfg(feature = "fixtures")]
+#[cfg(feature = "recovery-tests")]
 use crate::adjlist::AdjacencyList;
 use crate::coulomb::shell::shell_coulomb_cache;
-#[cfg(feature = "fixtures")]
+#[cfg(feature = "recovery-tests")]
 use crate::cutoff::lattice_points_for_structure_cutoff;
 use crate::multicharge::eeqbc2025::Eeqbc2025PeriodicSolveInput;
 use crate::repulsion::gxtb::{
@@ -29,19 +29,19 @@ use crate::xtb::qvszp::{
     QvszpStandaloneScalingParameters,
 };
 use mctc::env::Real;
-#[cfg(feature = "fixtures")]
+#[cfg(feature = "recovery-tests")]
 use mctc::io::{read_structure, CoordinateUnit};
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3};
 use ndarray::{array, Array2};
-#[cfg(feature = "fixtures")]
+#[cfg(feature = "recovery-tests")]
 use std::path::PathBuf;
 
 #[test]
-#[cfg(feature = "fixtures")]
+#[cfg(feature = "recovery-tests")]
 fn released_mno2_h0_uses_normal_qvszp_periodic_boundary() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../tests/fixtures/gxtb/component_boundary/mno2_h0_periodic_cutoff_topology.json"
+        "../../../../tests/fixtures/gxtb/component_boundary/mno2_h0_periodic_cutoff_topology.json"
     ))
     .expect("released MnO2 H0 cutoff fixture");
     assert_eq!(

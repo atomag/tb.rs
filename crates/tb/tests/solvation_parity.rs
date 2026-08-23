@@ -128,9 +128,8 @@ fn load_structure_from_fixture(fixture: &SolvationParityFixture) -> Structure {
 
 fn new_calc_for_method(structure: &Structure, method: &str) -> XtbCalculator {
     match method {
-        "gfn1" => XtbCalculator::new_gfn1(structure).unwrap(),
         "gfn2" => XtbCalculator::new_gfn2(structure).unwrap(),
-        other => panic!("unsupported fixture method: {other}"),
+        other => panic!("unsupported maintained fixture method: {other}"),
     }
 }
 
@@ -230,7 +229,7 @@ fn run_calc_with_gradient(
     calc: &XtbCalculator,
     accuracy_factor: Real,
 ) -> tb::error::Result<tb::xtb::singlepoint::SinglepointResult> {
-    let mut wfn = Wavefunction::new(&calc.basis, structure)?;
+    let mut wfn = Wavefunction::new(calc.basis(), structure)?;
     let accuracy = AccuracySettings {
         compute_gradient: true,
         energy_threshold: 1.0e-6 * accuracy_factor,
@@ -409,8 +408,8 @@ fn test_solvation_parity_fixture_metadata_is_consistent() {
             fixture.name
         );
         assert!(
-            matches!(fixture.method.as_str(), "gfn1" | "gfn2"),
-            "{} fixture method must be gfn1 or gfn2",
+            fixture.method == "gfn2",
+            "{} fixture method must be the maintained gfn2 method",
             fixture.name
         );
         assert!(
@@ -424,9 +423,8 @@ fn test_solvation_parity_fixture_metadata_is_consistent() {
             fixture.name
         );
         assert!(
-            method_family(&fixture.method) == MethodFamily::Gfn1
-                || method_family(&fixture.method) == MethodFamily::Gfn2,
-            "{} fixture method must map into MethodFamily",
+            method_family(&fixture.method) == MethodFamily::Gfn2,
+            "{} fixture method must map to the maintained GFN2 solvation family",
             fixture.name
         );
 

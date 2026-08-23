@@ -59,7 +59,7 @@ fn direct_gfn2_alpb_water_reference(structure: &Structure) -> SinglepointResult 
         .unwrap()
         .with_solvation_input(input)
         .unwrap();
-    let mut wfn = Wavefunction::new(&calc.basis, structure).unwrap();
+    let mut wfn = Wavefunction::new(calc.basis(), structure).unwrap();
     xtb_singlepoint(
         structure,
         &calc,
@@ -120,13 +120,18 @@ fn test_new_alpb_solvation_solvent_api_matches_direct_gfn2_runtime() {
     )
     .unwrap();
     let mut api_calc = new_gfn2_calculator_api(&mol).unwrap();
-    api_calc.accuracy.compute_gradient = true;
+    api_calc.options.compute_gradient = true;
     push_back_api(&mut api_calc, container);
     let api = get_singlepoint_api(&mut api_calc, &mol).unwrap();
 
     assert!((api.result.energy - direct.energy).abs() <= 2.0e-8);
     assert_eq!(api.result.energies.len(), direct.energies.len());
-    assert!(max_abs_diff(&api.result.energies, direct.energies.as_slice().unwrap()) <= 2.0e-8);
+    assert!(
+        max_abs_diff(
+            api.result.energies.as_slice().unwrap(),
+            direct.energies.as_slice().unwrap()
+        ) <= 2.0e-8
+    );
 
     let api_gradient = api.result.gradient.as_ref().unwrap();
     let direct_gradient = direct.gradient.as_ref().unwrap();

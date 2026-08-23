@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 //! O13 released g-xTB public-property parity.
 //!
 //! Oracles are named dynamic boundaries from the released x86_64 executable
@@ -166,7 +168,7 @@ fn replay_case_with_gradient(case: &PropertyCase, compute_gradient: bool) -> Cas
         // though its alpha/beta electron counts are equal.
         calculator = calculator.with_spin_polarization(&structure);
     }
-    let mut wavefunction = Wavefunction::new(&calculator.basis, &structure)
+    let mut wavefunction = Wavefunction::new(calculator.basis(), &structure)
         .expect("released-property wavefunction should initialize");
     let (singlepoint, overlap) = xtb_singlepoint_with_overlap(
         &structure,

@@ -12,12 +12,19 @@ use super::shift::{ShiftInput, ShiftModel};
 use super::{SolvationModel, SolvationModelType, SolvationStack, Solvent};
 use crate::container::InteractionType;
 
+/// Parameter family used to select bundled upstream solvation reference data.
+///
+/// `Gfn1` identifies retained ALPB/GBSA/CDS parameter tables. It does not imply
+/// that a GFN1 electronic Hamiltonian is maintained by this crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MethodFamily {
+pub enum SolvationReferenceFamily {
     Gfn1,
     #[default]
     Gfn2,
 }
+
+/// Compatibility alias for translated API and parameter-table call sites.
+pub type MethodFamily = SolvationReferenceFamily;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElectrostaticFlavor {
@@ -66,7 +73,7 @@ impl ElectrostaticInput {
 
 #[derive(Debug, Clone, Default)]
 pub struct SolvationInput {
-    pub method: MethodFamily,
+    pub method: SolvationReferenceFamily,
     pub cpcm: Option<CpcmInput>,
     pub alpb: Option<AlpbInput>,
     pub cds: Option<CdsInput>,
@@ -81,7 +88,7 @@ pub struct SolvationInteractionAssembly {
 }
 
 impl SolvationInput {
-    pub fn new(method: MethodFamily) -> Self {
+    pub fn new(method: SolvationReferenceFamily) -> Self {
         Self {
             method,
             ..Self::default()
@@ -291,7 +298,7 @@ fn calculator_model_label(model_type: SolvationModelType) -> &'static str {
     model_type.name()
 }
 
-impl MethodFamily {
+impl SolvationReferenceFamily {
     pub fn from_method_name(method: &str) -> Self {
         let method = method.to_ascii_uppercase();
         if method.starts_with("GFN1") || method.starts_with("IPEA1") {

@@ -1,7 +1,7 @@
 /// Type of Coulomb interaction
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoulombType {
-    /// Charge-charge interaction only (GFN1-xTB)
+    /// Legacy charge-only reference interaction.
     Charge,
     /// Charge-charge and charge-dipole interactions (GFN2-xTB)
     Multipole,

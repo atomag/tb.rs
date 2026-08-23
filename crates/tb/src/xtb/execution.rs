@@ -38,7 +38,7 @@ pub fn ensure_shared_xtb_method(calculator: &XtbCalculator) -> Result<()> {
     }
     Err(Error::InvalidInput(format!(
         "shared xTB execution currently supports GFN2-xTB and g-xTB, not {}",
-        calculator.method
+        calculator.method()
     )))
 }
 
@@ -83,16 +83,5 @@ mod tests {
                 (calculator.basis.nao(), calculator.basis.nao())
             );
         }
-    }
-
-    #[test]
-    fn shared_execution_rejects_unmigrated_xtb_methods() {
-        let structure = water();
-        let calculator = XtbCalculator::new_gfn1(&structure).unwrap();
-        let error =
-            execute_xtb_singlepoint(&calculator, &structure, None, AccuracySettings::default())
-                .unwrap_err();
-
-        assert!(error.to_string().contains("GFN2-xTB and g-xTB"));
     }
 }

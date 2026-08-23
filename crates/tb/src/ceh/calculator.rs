@@ -432,10 +432,6 @@ impl Calculator for CehCalculator {
     fn nsh(&self) -> usize {
         self.basis.nsh
     }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
 
 #[cfg(test)]
@@ -458,6 +454,8 @@ mod tests {
         assert_eq!(calc.nao(), 6); // H:1, H:1, O:4
         assert_eq!(calc.nsh(), 4); // H:1, H:1, O:2
         assert_eq!(calc.natoms, 3);
+        let calculator: &dyn Calculator = &calc;
+        assert!(calculator.as_xtb().is_none());
     }
 
     #[test]

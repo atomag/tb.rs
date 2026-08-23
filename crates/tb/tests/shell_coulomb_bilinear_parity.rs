@@ -117,28 +117,28 @@ fn case_values(
 fn all_cases() -> Vec<(&'static str, Vec<f64>)> {
     let molecule = molecular_fixture();
     let mol_calc = XtbCalculator::new_gfn2(&molecule).expect("gfn2 molecular calculator");
-    let mol_basis = mol_calc.basis.clone();
+    let mol_basis = mol_calc.basis().clone();
 
     let crystal = periodic_fixture();
     let pbc_calc = XtbCalculator::new_gfn2(&crystal).expect("gfn2 periodic calculator");
-    let pbc_basis = pbc_calc.basis.clone();
+    let pbc_basis = pbc_calc.basis().clone();
 
     vec![
         (
             "molecular_gexp2",
-            case_values(&molecule, &mol_calc.coulomb, &mol_basis),
+            case_values(&molecule, &mol_calc.coulomb(), &mol_basis),
         ),
         (
             "molecular_gexp1_screened",
-            case_values(&molecule, &screened_model(&mol_calc.coulomb), &mol_basis),
+            case_values(&molecule, &screened_model(&mol_calc.coulomb()), &mol_basis),
         ),
         (
             "periodic_gexp2",
-            case_values(&crystal, &pbc_calc.coulomb, &pbc_basis),
+            case_values(&crystal, &pbc_calc.coulomb(), &pbc_basis),
         ),
         (
             "periodic_gexp1_screened",
-            case_values(&crystal, &screened_model(&pbc_calc.coulomb), &pbc_basis),
+            case_values(&crystal, &screened_model(&pbc_calc.coulomb()), &pbc_basis),
         ),
     ]
 }
@@ -188,8 +188,8 @@ fn shell_coulomb_gradient_kernels_match_captured_reference() {
 fn molecular_same_atom_exclusion_is_a_no_op() {
     let molecule = molecular_fixture();
     let calc = XtbCalculator::new_gfn2(&molecule).expect("calculator");
-    let basis = calc.basis.clone();
-    for model in [calc.coulomb.clone(), screened_model(&calc.coulomb)] {
+    let basis = calc.basis().clone();
+    for model in [calc.coulomb().clone(), screened_model(&calc.coulomb())] {
         let left = pseudo_charges(basis.nsh, 0x5eed_0002, 0.5, 0.03);
         let right = pseudo_charges(basis.nsh, 0x5eed_0003, 0.4, -0.02);
         let mut cache = ShellCoulombCache::new(&model, &molecule, &basis).expect("cache");
@@ -222,8 +222,8 @@ fn molecular_same_atom_exclusion_is_a_no_op() {
 fn bilinear_form_matches_polarization_of_the_quadratic_form() {
     let molecule = molecular_fixture();
     let calc = XtbCalculator::new_gfn2(&molecule).expect("calculator");
-    let basis = calc.basis.clone();
-    for model in [calc.coulomb.clone(), screened_model(&calc.coulomb)] {
+    let basis = calc.basis().clone();
+    for model in [calc.coulomb().clone(), screened_model(&calc.coulomb())] {
         let left = pseudo_charges(basis.nsh, 0x5eed_0011, 0.5, 0.03);
         let right = pseudo_charges(basis.nsh, 0x5eed_0012, 0.4, -0.02);
         let mut sum = left.clone();

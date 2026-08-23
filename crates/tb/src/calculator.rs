@@ -12,8 +12,8 @@ use mctc::io::Structure;
 /// Calculator trait for quantum chemistry methods
 ///
 /// This trait defines the interface for all calculation methods
-/// including GFN1-xTB, GFN2-xTB, and IPEA1-xTB.
-pub trait Calculator: std::any::Any {
+/// including the maintained GFN2-xTB and g-xTB methods.
+pub trait Calculator {
     /// Perform a single-point energy calculation
     fn single_point(
         &self,
@@ -47,8 +47,10 @@ pub trait Calculator: std::any::Any {
     /// Get the number of shells
     fn nsh(&self) -> usize;
 
-    /// Convert to Any for downcasting
-    fn as_any(&self) -> &dyn std::any::Any;
+    /// Return the maintained xTB calculator when this implementation owns one.
+    fn as_xtb(&self) -> Option<&crate::xtb::calculator::XtbCalculator> {
+        None
+    }
 }
 
 /// Result from a single-point calculation
@@ -81,28 +83,10 @@ impl CalculatorBuilder {
         let calc = XtbCalculator::new_gfn2(structure)?;
         Ok(Box::new(calc))
     }
-
-    /// Create a GFN1-xTB calculator
-    pub fn gfn1(structure: &Structure) -> Result<Box<dyn Calculator>> {
-        use crate::xtb::calculator::XtbCalculator;
-
-        let calc = XtbCalculator::new_gfn1(structure)?;
-        Ok(Box::new(calc))
-    }
-
-    /// Create an IPEA1-xTB calculator
-    pub fn ipea1(structure: &Structure) -> Result<Box<dyn Calculator>> {
-        use crate::xtb::calculator::XtbCalculator;
-
-        let calc = XtbCalculator::new_ipea1(structure)?;
-        Ok(Box::new(calc))
-    }
-
-    /// Create a finite g-xTB calculator.
+    /// Create a geometry-prepared g-xTB calculator.
     ///
-    /// The current g-xTB path is finite-only because the pre-SCF substrate needs
-    /// explicit image translations for periodic EEQBC, CN, repulsion, and basis
-    /// preparation.
+    /// Finite and periodic structures are prepared with the explicit image
+    /// translations required by EEQBC, CN, repulsion, and basis construction.
     pub fn gxtb(structure: &Structure) -> Result<Box<dyn Calculator>> {
         use crate::xtb::calculator::XtbCalculator;
 

@@ -14,7 +14,7 @@ fn nacl_structure() -> mctc::io::Structure {
 
 fn gxtb_engrad(structure: &mctc::io::Structure) -> (f64, ndarray::Array2<f64>) {
     let calculator = XtbCalculator::gxtb(structure).unwrap();
-    let mut wavefunction = Wavefunction::new(&calculator.basis, structure).unwrap();
+    let mut wavefunction = Wavefunction::new(calculator.basis(), structure).unwrap();
     let result = xtb_singlepoint(
         structure,
         &calculator,

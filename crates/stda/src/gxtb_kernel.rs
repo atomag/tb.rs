@@ -146,7 +146,7 @@ fn build_paper_exchange_tda_blocks(
         AccuracySettings::default(),
     )?;
     let overlap = accepted.matrices.overlap;
-    let basis = &calculator.basis;
+    let basis = &calculator.basis();
     let reference_distances = gxtb_mfx_reference_distances_from_tables(structure)?;
     let gamma_ao = gxtb_mfx_ao_gamma_from_tables(
         structure,
@@ -790,7 +790,7 @@ mod tests {
         let calculator = XtbCalculator::gxtb(&structure).unwrap();
         let single_point = calculator.single_point(&structure, None).unwrap();
         let transitions =
-            collect_gxtb_tda_transitions(&single_point, calculator.basis.nao()).unwrap();
+            collect_gxtb_tda_transitions(&single_point, calculator.basis().nao()).unwrap();
         let paper = paper_exchange_tda_blocks(&structure, &calculator, &single_point, &transitions)
             .unwrap();
 

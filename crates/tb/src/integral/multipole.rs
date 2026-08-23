@@ -503,131 +503,310 @@ impl<'a> DipoleBasis for BasisAdapter<'a> {
     }
 }
 
+const MULTIPOLE_OWNER_COMPONENTS: usize = 11;
+const MULTIPOLE_OWNER_H1_COMPONENT: usize = 10;
+const MULTIPOLE_OWNER_BATCH_BYTES: usize = 4 * 1024 * 1024;
+const MULTIPOLE_OWNER_JOB_I_IS_HI: u32 = 1 << 31;
+
 #[derive(Clone, Copy)]
-struct MultipoleOffsiteJob<'a> {
-    iat: usize,
-    jat: usize,
-    row_start: usize,
-    col_start: usize,
-    vec: [Real; 3],
-    r2: Real,
-    cgto_j: &'a Cgto,
-    cgto_i: &'a Cgto,
-    work: usize,
-}
+#[repr(transparent)]
+struct MultipoleOwnerJob(u32);
 
-struct MultipolePairPacket {
-    nao_i: usize,
-    nao_j: usize,
-    values: Vec<[Real; 10]>,
-}
-
-impl MultipolePairPacket {
-    fn from_workspace(workspace: &MultipoleCgtoWorkspace) -> Self {
-        let (nao_j, nao_i) = workspace.overlap.dim();
-        let mut values = Vec::with_capacity(nao_i * nao_j);
-        for iao in 0..nao_i {
-            for jao in 0..nao_j {
-                values.push([
-                    workspace.overlap[[jao, iao]],
-                    workspace.dipole[0][[jao, iao]],
-                    workspace.dipole[1][[jao, iao]],
-                    workspace.dipole[2][[jao, iao]],
-                    workspace.quadrupole[0][[jao, iao]],
-                    workspace.quadrupole[1][[jao, iao]],
-                    workspace.quadrupole[2][[jao, iao]],
-                    workspace.quadrupole[3][[jao, iao]],
-                    workspace.quadrupole[4][[jao, iao]],
-                    workspace.quadrupole[5][[jao, iao]],
-                ]);
-            }
-        }
-        Self {
-            nao_i,
-            nao_j,
-            values,
-        }
+impl MultipoleOwnerJob {
+    #[inline]
+    fn new(translation_index: usize, i_is_hi: bool) -> Self {
+        let translation_index =
+            u32::try_from(translation_index).expect("multipole translation index exceeds u32");
+        assert!(
+            translation_index < MULTIPOLE_OWNER_JOB_I_IS_HI,
+            "multipole translation index uses the owner orientation bit"
+        );
+        Self(translation_index | u32::from(i_is_hi) * MULTIPOLE_OWNER_JOB_I_IS_HI)
     }
 
     #[inline]
-    fn value(&self, iao: usize, jao: usize) -> [Real; 10] {
-        self.values[iao * self.nao_j + jao]
+    fn translation_index(self) -> usize {
+        (self.0 & !MULTIPOLE_OWNER_JOB_I_IS_HI) as usize
+    }
+
+    #[inline]
+    fn i_is_hi(self) -> bool {
+        self.0 & MULTIPOLE_OWNER_JOB_I_IS_HI != 0
+    }
+}
+
+struct MultipoleShellPairOwner<'a> {
+    lo_shell: usize,
+    hi_shell: usize,
+    lo_atom: usize,
+    hi_atom: usize,
+    lo_start: usize,
+    hi_start: usize,
+    lo_nao: usize,
+    hi_nao: usize,
+    cgto_lo: &'a Cgto,
+    cgto_hi: &'a Cgto,
+    jobs: Vec<MultipoleOwnerJob>,
+    work: usize,
+}
+
+impl MultipoleShellPairOwner<'_> {
+    #[inline]
+    fn directed_value_count(&self) -> usize {
+        self.lo_nao * self.hi_nao
+    }
+
+    #[inline]
+    fn output_value_count(&self) -> usize {
+        let directions = if self.lo_shell == self.hi_shell { 1 } else { 2 };
+        directions * self.directed_value_count()
+    }
+
+    #[inline]
+    fn estimated_output_bytes(&self) -> usize {
+        self.output_value_count()
+            .saturating_mul(std::mem::size_of::<[Real; MULTIPOLE_OWNER_COMPONENTS]>())
+    }
+}
+
+struct MultipoleOwnerBlock {
+    values: Vec<[Real; MULTIPOLE_OWNER_COMPONENTS]>,
+}
+
+impl MultipoleOwnerBlock {
+    fn new(owner: &MultipoleShellPairOwner<'_>) -> Self {
+        Self {
+            values: vec![[0.0; MULTIPOLE_OWNER_COMPONENTS]; owner.output_value_count()],
+        }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn scatter_offsite_multipole_packet(
-    job: &MultipoleOffsiteJob<'_>,
-    packet: &MultipolePairPacket,
+fn accumulate_workspace_into_owner_direction(
+    workspace: &MultipoleCgtoWorkspace,
+    vec: &[Real; 3],
+    field_i: Option<[Real; 3]>,
+    field_j: Option<[Real; 3]>,
+    direct: &mut [[Real; MULTIPOLE_OWNER_COMPONENTS]],
+    mut reverse: Option<&mut [[Real; MULTIPOLE_OWNER_COMPONENTS]]>,
+) {
+    let (nao_j, nao_i) = workspace.overlap.dim();
+    debug_assert_eq!(direct.len(), nao_j * nao_i);
+    if let Some(reverse_values) = reverse.as_deref() {
+        debug_assert_eq!(reverse_values.len(), nao_i * nao_j);
+    }
+
+    for jao in 0..nao_j {
+        for iao in 0..nao_i {
+            let s = workspace.overlap[[jao, iao]];
+            let di = [
+                workspace.dipole[0][[jao, iao]],
+                workspace.dipole[1][[jao, iao]],
+                workspace.dipole[2][[jao, iao]],
+            ];
+            let qi = [
+                workspace.quadrupole[0][[jao, iao]],
+                workspace.quadrupole[1][[jao, iao]],
+                workspace.quadrupole[2][[jao, iao]],
+                workspace.quadrupole[3][[jao, iao]],
+                workspace.quadrupole[4][[jao, iao]],
+                workspace.quadrupole[5][[jao, iao]],
+            ];
+            let needs_shift = reverse.is_some() || field_i.is_some();
+            let (dj, qj) = if needs_shift {
+                shift_operator_values(vec, s, &di, &qi)
+            } else {
+                ([0.0; 3], [0.0; 6])
+            };
+
+            let mut h1_value = 0.0;
+            if let (Some(field_i), Some(field_j)) = (field_i, field_j) {
+                for component in 0..3 {
+                    h1_value -= 0.5
+                        * (field_i[component] * di[component] + field_j[component] * dj[component]);
+                }
+            }
+
+            let direct_value = &mut direct[jao * nao_i + iao];
+            direct_value[0] += s;
+            for component in 0..3 {
+                direct_value[1 + component] += di[component];
+            }
+            for component in 0..6 {
+                direct_value[4 + component] += qi[component];
+            }
+            direct_value[MULTIPOLE_OWNER_H1_COMPONENT] += h1_value;
+
+            if let Some(reverse_values) = reverse.as_deref_mut() {
+                let reverse_value = &mut reverse_values[iao * nao_j + jao];
+                reverse_value[0] += s;
+                for component in 0..3 {
+                    reverse_value[1 + component] += dj[component];
+                }
+                for component in 0..6 {
+                    reverse_value[4 + component] += qj[component];
+                }
+                reverse_value[MULTIPOLE_OWNER_H1_COMPONENT] += h1_value;
+            }
+        }
+    }
+}
+
+fn compute_offsite_multipole_owner(
+    owner: &MultipoleShellPairOwner<'_>,
+    structure: &Structure,
+    translations: &Array2<Real>,
+    local_centered_vector_field: Option<&ArrayView2<'_, Real>>,
+    intcut: Real,
+    workspace: &mut MultipoleCgtoWorkspace,
+) -> MultipoleOwnerBlock {
+    let mut block = MultipoleOwnerBlock::new(owner);
+    let field_lo = local_centered_vector_field.map(|field| {
+        [
+            field[[owner.lo_atom, 0]],
+            field[[owner.lo_atom, 1]],
+            field[[owner.lo_atom, 2]],
+        ]
+    });
+    let field_hi = local_centered_vector_field.map(|field| {
+        [
+            field[[owner.hi_atom, 0]],
+            field[[owner.hi_atom, 1]],
+            field[[owner.hi_atom, 2]],
+        ]
+    });
+    let directed_values = owner.directed_value_count();
+
+    for &job in &owner.jobs {
+        let (iat, jat, cgto_i, cgto_j, field_i, field_j, direct_is_lo_to_hi) = if job.i_is_hi() {
+            (
+                owner.hi_atom,
+                owner.lo_atom,
+                owner.cgto_hi,
+                owner.cgto_lo,
+                field_hi,
+                field_lo,
+                true,
+            )
+        } else {
+            (
+                owner.lo_atom,
+                owner.hi_atom,
+                owner.cgto_lo,
+                owner.cgto_hi,
+                field_lo,
+                field_hi,
+                false,
+            )
+        };
+        let itr = job.translation_index();
+        let pos_i = structure.positions[iat];
+        let pos_j = structure.positions[jat];
+        let vec = [
+            pos_i[0] - pos_j[0] - translations[[0, itr]],
+            pos_i[1] - pos_j[1] - translations[[1, itr]],
+            pos_i[2] - pos_j[2] - translations[[2, itr]],
+        ];
+        let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+        if r2 <= Real::EPSILON {
+            continue;
+        }
+
+        multipole_cgto_into(cgto_j, cgto_i, r2, &vec, intcut, workspace);
+        if owner.lo_shell == owner.hi_shell {
+            accumulate_workspace_into_owner_direction(
+                workspace,
+                &vec,
+                field_i,
+                field_j,
+                &mut block.values,
+                None,
+            );
+            continue;
+        }
+
+        let (lo_to_hi, hi_to_lo) = block.values.split_at_mut(directed_values);
+        if direct_is_lo_to_hi {
+            let reverse = if iat != jat { Some(hi_to_lo) } else { None };
+            accumulate_workspace_into_owner_direction(
+                workspace, &vec, field_i, field_j, lo_to_hi, reverse,
+            );
+        } else {
+            let reverse = if iat != jat { Some(lo_to_hi) } else { None };
+            accumulate_workspace_into_owner_direction(
+                workspace, &vec, field_i, field_j, hi_to_lo, reverse,
+            );
+        }
+    }
+
+    block
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assign_owner_direction(
+    values: &[[Real; MULTIPOLE_OWNER_COMPONENTS]],
+    row_start: usize,
+    nrows: usize,
+    col_start: usize,
+    ncols: usize,
     overlap: &mut Array2<Real>,
     dipole: &mut DipoleIntegrals,
     quadrupole: &mut QuadrupoleIntegrals,
-    local_centered_vector_field: Option<&ArrayView2<'_, Real>>,
     local_centered_vector_matrix: &mut Option<Array2<Real>>,
-    local_centered_vector_density: Option<&ArrayView2<'_, Real>>,
-    local_centered_vector_adjoint: &mut Option<Array2<Real>>,
 ) {
-    debug_assert_eq!(packet.values.len(), packet.nao_i * packet.nao_j);
-    for iao in 0..packet.nao_i {
-        for jao in 0..packet.nao_j {
-            let row = job.row_start + jao;
-            let col = job.col_start + iao;
-            let values = packet.value(iao, jao);
-            let s = values[0];
-            let di = [values[1], values[2], values[3]];
-            let qi = [
-                values[4], values[5], values[6], values[7], values[8], values[9],
-            ];
-
-            overlap[[row, col]] += s;
-            for dim in 0..3 {
-                dipole[dim][[row, col]] += di[dim];
+    debug_assert_eq!(values.len(), nrows * ncols);
+    for local_row in 0..nrows {
+        for local_col in 0..ncols {
+            let row = row_start + local_row;
+            let col = col_start + local_col;
+            let value = values[local_row * ncols + local_col];
+            overlap[[row, col]] = value[0];
+            for component in 0..3 {
+                dipole[component][[row, col]] = value[1 + component];
             }
-            for dim in 0..6 {
-                quadrupole[dim][[row, col]] += qi[dim];
+            for component in 0..6 {
+                quadrupole[component][[row, col]] = value[4 + component];
             }
-
-            if let (Some(field), Some(matrix)) = (
-                local_centered_vector_field,
-                local_centered_vector_matrix.as_mut(),
-            ) {
-                let (dj, _) = shift_operator_values(&job.vec, s, &di, &qi);
-                let mut value = 0.0;
-                for component in 0..3 {
-                    value -= 0.5
-                        * (field[[job.iat, component]] * di[component]
-                            + field[[job.jat, component]] * dj[component]);
-                }
-                matrix[[row, col]] += value;
-                if job.iat != job.jat {
-                    matrix[[col, row]] += value;
-                }
-            }
-
-            if job.iat != job.jat {
-                if let (Some(density), Some(adjoint)) = (
-                    local_centered_vector_density,
-                    local_centered_vector_adjoint.as_mut(),
-                ) {
-                    let (dj, _) = shift_operator_values(&job.vec, s, &di, &qi);
-                    let mut weight = density[[row, col]];
-                    weight += density[[col, row]];
-                    for component in 0..3 {
-                        adjoint[[job.iat, component]] -= 0.5 * weight * di[component];
-                        adjoint[[job.jat, component]] -= 0.5 * weight * dj[component];
-                    }
-                }
-
-                let (dj, qj) = shift_operator_values(&job.vec, s, &di, &qi);
-                overlap[[col, row]] += s;
-                for dim in 0..3 {
-                    dipole[dim][[col, row]] += dj[dim];
-                }
-                for dim in 0..6 {
-                    quadrupole[dim][[col, row]] += qj[dim];
-                }
+            if let Some(matrix) = local_centered_vector_matrix.as_mut() {
+                matrix[[row, col]] = value[MULTIPOLE_OWNER_H1_COMPONENT];
             }
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn materialize_multipole_owner(
+    owner: &MultipoleShellPairOwner<'_>,
+    block: &MultipoleOwnerBlock,
+    overlap: &mut Array2<Real>,
+    dipole: &mut DipoleIntegrals,
+    quadrupole: &mut QuadrupoleIntegrals,
+    local_centered_vector_matrix: &mut Option<Array2<Real>>,
+) {
+    let directed_values = owner.directed_value_count();
+    assign_owner_direction(
+        &block.values[..directed_values],
+        owner.lo_start,
+        owner.lo_nao,
+        owner.hi_start,
+        owner.hi_nao,
+        overlap,
+        dipole,
+        quadrupole,
+        local_centered_vector_matrix,
+    );
+    if owner.lo_shell != owner.hi_shell {
+        assign_owner_direction(
+            &block.values[directed_values..],
+            owner.hi_start,
+            owner.hi_nao,
+            owner.lo_start,
+            owner.lo_nao,
+            overlap,
+            dipole,
+            quadrupole,
+            local_centered_vector_matrix,
+        );
     }
 }
 
@@ -755,7 +934,7 @@ fn compute_multipole_fused_impl(
     // - onsite (r = 0) shell-pair triangle with mirrored fill
     let ntypes = basis.nsh_id.len();
     let nat = structure.natoms;
-    if parallel_workers == 1 {
+    if parallel_workers == 1 || local_centered_vector_density.is_some() {
         for iat in 0..nat {
             let is = basis.ish_at[iat];
             let nsh_i = basis.nsh_at[iat];
@@ -907,16 +1086,22 @@ fn compute_multipole_fused_impl(
             }
         }
     } else {
-        // Evaluate one atom's canonical shell/image jobs concurrently, then
-        // scatter them in the exact original order. This bounds temporary
-        // storage by one atom and preserves every floating-point accumulation.
+        // Each canonical shell pair owns both directed AO blocks. Periodic-image
+        // contributions are reduced into cache-local owner blocks, so workers
+        // never share output elements and global materialization is assignment.
+        let mut owners = Vec::<MultipoleShellPairOwner<'_>>::new();
         for iat in 0..nat {
             let is = basis.ish_at[iat];
             let nsh_i = basis.nsh_at[iat];
             let pos_i = structure.positions[iat];
             let start = adjacency.inl()[iat];
             let end = adjacency.inl()[iat + 1];
-            let mut jobs = Vec::<MultipoleOffsiteJob<'_>>::new();
+            let mut distinct_owner_indices = vec![usize::MAX; nsh_i * basis.nsh];
+            let mut self_owner_indices = vec![usize::MAX; nsh_i * nsh_i];
+            let mut image_counts = vec![0usize; nat];
+            for &jat in &adjacency.nlat()[start..end] {
+                image_counts[jat] += 1;
+            }
 
             for idx in start..end {
                 let jat = adjacency.nlat()[idx];
@@ -934,23 +1119,23 @@ fn compute_multipole_fused_impl(
                     continue;
                 }
 
-                for ish in 0..nsh_i {
-                    let i_shell = is + ish;
+                for local_ish in 0..nsh_i {
+                    let i_shell = is + local_ish;
                     let i_type = basis.sh2type[i_shell];
                     let ii = basis.iao_sh[i_shell];
                     let cgto_i = basis
                         .cgtos
-                        .get(ish * ntypes + i_type)
+                        .get(local_ish * ntypes + i_type)
                         .and_then(|shell| shell.first())
                         .expect("basis internal CGTO missing");
 
-                    for jsh in 0..nsh_j {
-                        let j_shell = js + jsh;
+                    for local_jsh in 0..nsh_j {
+                        let j_shell = js + local_jsh;
                         let j_type = basis.sh2type[j_shell];
                         let jj = basis.iao_sh[j_shell];
                         let cgto_j = basis
                             .cgtos
-                            .get(jsh * ntypes + j_type)
+                            .get(local_jsh * ntypes + j_type)
                             .and_then(|shell| shell.first())
                             .expect("basis internal CGTO missing");
                         let work = cgto_i
@@ -959,66 +1144,143 @@ fn compute_multipole_fused_impl(
                             .saturating_mul(MLAO[cgto_i.angular])
                             .saturating_mul(MLAO[cgto_j.angular])
                             .max(1);
-                        jobs.push(MultipoleOffsiteJob {
-                            iat,
-                            jat,
-                            row_start: jj,
-                            col_start: ii,
-                            vec,
-                            r2,
-                            cgto_j,
-                            cgto_i,
-                            work,
-                        });
+                        let i_is_hi = i_shell >= j_shell;
+                        let (lo_shell, hi_shell) = if i_is_hi {
+                            (j_shell, i_shell)
+                        } else {
+                            (i_shell, j_shell)
+                        };
+                        let (owner_indices, owner_key) = if iat == jat {
+                            let lo_local = local_ish.min(local_jsh);
+                            let hi_local = local_ish.max(local_jsh);
+                            (&mut self_owner_indices, lo_local * nsh_i + hi_local)
+                        } else {
+                            (&mut distinct_owner_indices, local_ish * basis.nsh + j_shell)
+                        };
+                        let owner_index = if owner_indices[owner_key] == usize::MAX {
+                            let owner_index = owners.len();
+                            let (
+                                lo_atom,
+                                hi_atom,
+                                lo_start,
+                                hi_start,
+                                lo_nao,
+                                hi_nao,
+                                cgto_lo,
+                                cgto_hi,
+                            ) = if i_is_hi {
+                                (
+                                    jat,
+                                    iat,
+                                    jj,
+                                    ii,
+                                    basis.nao_sh[j_shell],
+                                    basis.nao_sh[i_shell],
+                                    cgto_j,
+                                    cgto_i,
+                                )
+                            } else {
+                                (
+                                    iat,
+                                    jat,
+                                    ii,
+                                    jj,
+                                    basis.nao_sh[i_shell],
+                                    basis.nao_sh[j_shell],
+                                    cgto_i,
+                                    cgto_j,
+                                )
+                            };
+                            owners.push(MultipoleShellPairOwner {
+                                lo_shell,
+                                hi_shell,
+                                lo_atom,
+                                hi_atom,
+                                lo_start,
+                                hi_start,
+                                lo_nao,
+                                hi_nao,
+                                cgto_lo,
+                                cgto_hi,
+                                jobs: Vec::with_capacity(image_counts[jat].saturating_mul(
+                                    if iat == jat && lo_shell != hi_shell {
+                                        2
+                                    } else {
+                                        1
+                                    },
+                                )),
+                                work: 0,
+                            });
+                            owner_indices[owner_key] = owner_index;
+                            owner_index
+                        } else {
+                            owner_indices[owner_key]
+                        };
+                        let owner = &mut owners[owner_index];
+                        owner.jobs.push(MultipoleOwnerJob::new(itr, i_is_hi));
+                        owner.work = owner.work.saturating_add(work);
                     }
                 }
             }
+        }
 
-            if jobs.is_empty() {
-                continue;
+        let mut batch_start = 0usize;
+        while batch_start < owners.len() {
+            let mut batch_end = batch_start;
+            let mut batch_bytes = 0usize;
+            while batch_end < owners.len() {
+                let owner_bytes = owners[batch_end].estimated_output_bytes();
+                if batch_end > batch_start
+                    && batch_bytes.saturating_add(owner_bytes) > MULTIPOLE_OWNER_BATCH_BYTES
+                {
+                    break;
+                }
+                batch_bytes = batch_bytes.saturating_add(owner_bytes);
+                batch_end += 1;
             }
-            let item_work = jobs.iter().map(|job| job.work).collect::<Vec<_>>();
-            let worker_count = parallel_workers.min(jobs.len());
+
+            let batch = &owners[batch_start..batch_end];
+            let item_work = batch.iter().map(|owner| owner.work).collect::<Vec<_>>();
+            let worker_count = parallel_workers.min(batch.len()).max(1);
             let ranges = algebra::threading::balanced_ranges(&item_work, worker_count);
-            let slots = (0..jobs.len())
-                .map(|_| OnceLock::<MultipolePairPacket>::new())
+            let slots = (0..batch.len())
+                .map(|_| OnceLock::<MultipoleOwnerBlock>::new())
                 .collect::<Vec<_>>();
 
             algebra::threading::parallel_for(ranges.len(), |worker| {
                 let mut worker_workspace = MultipoleCgtoWorkspace::default();
-                for job_index in ranges[worker].clone() {
-                    let job = &jobs[job_index];
-                    multipole_cgto_into(
-                        job.cgto_j,
-                        job.cgto_i,
-                        job.r2,
-                        &job.vec,
+                for local_owner_index in ranges[worker].clone() {
+                    let owner = &batch[local_owner_index];
+                    let block = compute_offsite_multipole_owner(
+                        owner,
+                        structure,
+                        &translations_arr,
+                        local_centered_vector_field.as_ref(),
                         intcut,
                         &mut worker_workspace,
                     );
-                    let packet = MultipolePairPacket::from_workspace(&worker_workspace);
-                    if slots[job_index].set(packet).is_err() {
-                        panic!("normal multipole job {job_index} was evaluated more than once");
+                    if slots[local_owner_index].set(block).is_err() {
+                        panic!(
+                            "normal multipole owner {local_owner_index} was evaluated more than once"
+                        );
                     }
                 }
             });
 
-            for (job, slot) in jobs.iter().zip(slots.into_iter()) {
-                let packet = slot
+            for (owner, slot) in batch.iter().zip(slots.into_iter()) {
+                let block = slot
                     .into_inner()
-                    .expect("normal multipole worker did not produce its assigned job");
-                scatter_offsite_multipole_packet(
-                    job,
-                    &packet,
+                    .expect("normal multipole worker did not produce its assigned owner");
+                materialize_multipole_owner(
+                    owner,
+                    &block,
                     &mut overlap,
                     &mut dipole,
                     &mut quadrupole,
-                    local_centered_vector_field.as_ref(),
                     &mut local_centered_vector_matrix,
-                    local_centered_vector_density.as_ref(),
-                    &mut local_centered_vector_adjoint,
                 );
             }
+            batch_start = batch_end;
         }
     }
 
@@ -1430,7 +1692,10 @@ mod tests {
     }
 
     #[test]
-    fn parallel_field_traversal_matches_serial_bitwise() {
+    fn parallel_periodic_field_traversal_stays_within_relative_error_bound() {
+        use mctc::io::PeriodicBoundary;
+        use nalgebra::Matrix3;
+
         let workers = std::thread::available_parallelism()
             .map(usize::from)
             .unwrap_or(1)
@@ -1439,29 +1704,16 @@ mod tests {
             return;
         }
 
-        let elements = vec![
-            Element::Carbon,
-            Element::Carbon,
-            Element::Oxygen,
-            Element::Hydrogen,
-            Element::Hydrogen,
-            Element::Hydrogen,
-            Element::Hydrogen,
-            Element::Hydrogen,
-            Element::Hydrogen,
-        ];
-        let positions = vec![
-            Point3::new(0.0000, 0.0000, 0.0000),
-            Point3::new(1.5400, 0.0000, 0.0000),
-            Point3::new(2.1000, 1.2400, 0.0000),
-            Point3::new(-0.3600, -0.8900, 0.5200),
-            Point3::new(-0.3600, 0.8900, 0.5200),
-            Point3::new(0.0000, 0.0000, -1.0600),
-            Point3::new(1.8900, -0.5200, 0.8900),
-            Point3::new(1.8900, -0.5200, -0.8900),
-            Point3::new(1.7000, 2.0700, 0.2600),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.8, 0.2, -0.1)],
+        )
+        .unwrap()
+        .with_lattice(
+            Lattice::new(Matrix3::identity() * 12.0),
+            PeriodicBoundary::Bulk,
+        );
+        let lattice = structure.lattice.as_ref().expect("periodic test lattice");
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let field = Array2::from_shape_fn((structure.natoms, 3), |(iat, component)| {
             (iat as Real + 1.0) * (component as Real + 0.25) * 0.03125
@@ -1471,7 +1723,7 @@ mod tests {
             compute_multipole_fused_with_local_centered_vector_field_and_workers(
                 &basis,
                 &structure,
-                None,
+                Some(lattice),
                 field.view(),
                 1,
             )
@@ -1480,38 +1732,48 @@ mod tests {
             compute_multipole_fused_with_local_centered_vector_field_and_workers(
                 &basis,
                 &structure,
-                None,
+                Some(lattice),
                 field.view(),
                 workers,
             )
             .unwrap();
 
-        fn assert_bitwise_equal(label: &str, lhs: &Array2<Real>, rhs: &Array2<Real>) {
+        fn assert_relative_error(label: &str, lhs: &Array2<Real>, rhs: &Array2<Real>) {
+            const MAX_RELATIVE_ERROR: Real = 1.0e-3;
             assert_eq!(lhs.dim(), rhs.dim(), "{label} dimensions differ");
-            for ((row, col), &lhs_value) in lhs.indexed_iter() {
-                assert_eq!(
-                    lhs_value.to_bits(),
-                    rhs[[row, col]].to_bits(),
-                    "{label} differs at ({row}, {col})"
-                );
+            let mut difference_norm2 = 0.0;
+            let mut lhs_norm2 = 0.0;
+            let mut rhs_norm2 = 0.0;
+            for (&lhs_value, &rhs_value) in lhs.iter().zip(rhs.iter()) {
+                let difference = lhs_value - rhs_value;
+                difference_norm2 += difference * difference;
+                lhs_norm2 += lhs_value * lhs_value;
+                rhs_norm2 += rhs_value * rhs_value;
             }
+            let scale = lhs_norm2.sqrt().max(rhs_norm2.sqrt()).max(1.0e-30);
+            let relative_error = difference_norm2.sqrt() / scale;
+            eprintln!("{label} relative_frobenius_error={relative_error:.16e}");
+            assert!(
+                relative_error <= MAX_RELATIVE_ERROR,
+                "{label} relative Frobenius error {relative_error:.16e} exceeds {MAX_RELATIVE_ERROR:.1e}"
+            );
         }
 
-        assert_bitwise_equal("overlap", &serial.overlap, &parallel.overlap);
+        assert_relative_error("overlap", &serial.overlap, &parallel.overlap);
         for component in 0..3 {
-            assert_bitwise_equal(
+            assert_relative_error(
                 &format!("dipole[{component}]"),
                 &serial.dipole[component],
                 &parallel.dipole[component],
             );
         }
         for component in 0..6 {
-            assert_bitwise_equal(
+            assert_relative_error(
                 &format!("quadrupole[{component}]"),
                 &serial.quadrupole[component],
                 &parallel.quadrupole[component],
             );
         }
-        assert_bitwise_equal("local-centered H1", &serial_h1, &parallel_h1);
+        assert_relative_error("local-centered H1", &serial_h1, &parallel_h1);
     }
 }

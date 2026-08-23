@@ -1,0 +1,380 @@
+use super::*;
+
+pub(super) fn run_scf_with_temperature_annealing(
+    mol: &Structure,
+    calc: &XtbCalculator,
+    wfn: &mut Wavefunction,
+    accuracy: &AccuracySettings,
+    runtime: &mut SinglepointRuntime,
+) -> Result<ScfResult> {
+    let xtb_calc = calc;
+    let target_temperature = accuracy.electronic_temperature.resolve(xtb_calc)?;
+    let Some(anneal) = accuracy.temperature_anneal.as_ref() else {
+        return run_scf(mol, calc, wfn, accuracy, runtime);
+    };
+
+    let mut total_iterations = 0usize;
+    if anneal.mode == ScfTemperatureAnnealMode::Fallback {
+        let probe_accuracy = scf_accuracy_for_temperature(
+            accuracy,
+            target_temperature,
+            accuracy.max_iterations,
+            accuracy.compute_gradient,
+            false,
+            false,
+        );
+        let probe_result = run_scf(mol, calc, wfn, &probe_accuracy, runtime)?;
+        if probe_result.converged {
+            return Ok(probe_result);
+        }
+        total_iterations = total_iterations.saturating_add(probe_result.iterations);
+    }
+
+    let temperatures = anneal.schedule(target_temperature)?;
+    let Some((&target_temperature, stage_temperatures)) = temperatures.split_last() else {
+        return Err(Error::InvalidInput(
+            "empty temperature anneal schedule".to_string(),
+        ));
+    };
+
+    for temperature in stage_temperatures.iter().copied() {
+        let stage_accuracy = scf_accuracy_for_temperature(
+            accuracy,
+            temperature,
+            anneal.stage_iterations,
+            false,
+            true,
+            true,
+        );
+        let stage_result = run_scf(mol, calc, wfn, &stage_accuracy, runtime)?;
+        total_iterations = total_iterations.saturating_add(stage_result.iterations);
+    }
+
+    let final_accuracy = scf_accuracy_for_temperature(
+        accuracy,
+        target_temperature,
+        accuracy.max_iterations,
+        accuracy.compute_gradient,
+        false,
+        false,
+    );
+    let mut final_result = run_scf(mol, calc, wfn, &final_accuracy, runtime)?;
+    final_result.iterations = total_iterations.saturating_add(final_result.iterations);
+    Ok(final_result)
+}
+
+pub(super) fn scf_accuracy_for_temperature(
+    accuracy: &AccuracySettings,
+    electronic_temperature: Real,
+    max_iterations: usize,
+    compute_gradient: bool,
+    bootstrap_stage: bool,
+    include_stabilizers: bool,
+) -> AccuracySettings {
+    let mut stage_accuracy = accuracy.clone();
+    stage_accuracy.temperature_anneal = None;
+    stage_accuracy.electronic_temperature = ElectronicTemperature::Explicit(electronic_temperature);
+    stage_accuracy.max_iterations = max_iterations;
+    stage_accuracy.compute_gradient = compute_gradient;
+    stage_accuracy.include_stabilizers = include_stabilizers;
+    if bootstrap_stage {
+        stage_accuracy.energy_threshold = stage_accuracy
+            .energy_threshold
+            .max(SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD);
+        stage_accuracy.density_threshold = stage_accuracy
+            .density_threshold
+            .max(SCF_ANNEAL_BOOTSTRAP_DENSITY_THRESHOLD);
+    }
+    stage_accuracy
+}
+
+/// Run SCF iterations
+pub(super) fn run_scf(
+    mol: &Structure,
+    calc: &XtbCalculator,
+    wfn: &mut Wavefunction,
+    accuracy: &AccuracySettings,
+    runtime: &mut SinglepointRuntime,
+) -> Result<ScfResult> {
+    use crate::scf::types::ScfSettings;
+
+    // Create SCF settings from accuracy
+    // For XtbCalculator, we need to downcast to access xTB-specific setup.
+    let xtb_calc = calc;
+
+    let mut scf_settings = ScfSettings {
+        convergence: crate::scf::convergence::ConvergenceCriteria {
+            max_iter: accuracy.max_iterations,
+            energy: accuracy.energy_threshold,
+            density: accuracy.density_threshold,
+            diis_error: 1e-3,
+        },
+        ..ScfSettings::default()
+    };
+    scf_settings.mixer = accuracy
+        .mixer
+        .clone()
+        .unwrap_or_else(|| MixerSettings::Auto {
+            memory: accuracy.max_iterations,
+            damping: accuracy.mixer_damping.unwrap_or(xtb_calc.mixer_damping),
+        });
+    let mut fallback_wfn = Some(std::mem::take(wfn));
+    if fallback_wfn
+        .as_ref()
+        .map(|owned| owned.is_initialized())
+        .unwrap_or(false)
+    {
+        scf_settings.restart_wfn = fallback_wfn.take();
+    }
+    if let Some(initial_guess) = accuracy.initial_guess.as_ref() {
+        scf_settings.initial_guess = initial_guess.clone();
+    }
+    scf_settings.initial_magnetic_moments = accuracy.initial_magnetic_moments.clone();
+    let electronic_temperature = effective_electronic_temperature(xtb_calc, accuracy)?;
+    scf_settings.temperature = electronic_temperature;
+    scf_settings.eigensolver = accuracy.eigensolver;
+    scf_settings.build_xmat = accuracy.compute_gradient;
+    scf_settings.collect_info = false;
+    scf_settings.external_electric_field = accuracy.external_electric_field;
+    scf_settings.symmetrize_blocks = accuracy.symmetrize_blocks;
+    scf_settings.include_stabilizers = accuracy.include_stabilizers;
+    scf_settings.kdiis = accuracy.kdiis.clone();
+    scf_settings.auto_trah = accuracy.auto_trah;
+    scf_settings.trah = accuracy.trah;
+    scf_settings.execution = accuracy.execution.clone();
+    apply_hard_pbc_trah_policy(mol, xtb_calc, &mut scf_settings);
+    scf_settings.progress_callback = accuracy.scf_progress.clone();
+    let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
+    let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
+
+    let mut coulomb_model = xtb_calc.coulomb.clone();
+    if mol.periodic != mctc::io::PeriodicBoundary::None {
+        coulomb_model.enable_periodic(mol, 1.0e-6)?;
+    }
+
+    // g-xTB runtime preparation installs the binary-wired D4 object. Reuse the
+    // single runtime-owned cache already populated by the classical pre-SCF
+    // evaluation instead of retaining the same O(N²) D4 state twice.
+    let (scf_dispersion, scf_dispersion_cache) = if xtb_calc.h0.is_gxtb() {
+        (None, Some(&mut dispersion_cache))
+    } else {
+        (
+            Some(xtb_calc.dispersion.as_ref()),
+            Some(&mut dispersion_cache),
+        )
+    };
+    let moment_spin_polarization = accuracy
+        .initial_magnetic_moments
+        .as_ref()
+        .filter(|moments| moments.iter().any(|moment| moment.abs() > 1.0e-14))
+        .map(|_| SpinPolarization::new(mol, &xtb_calc.basis));
+    let scf_spin_polarization = xtb_calc
+        .spin_polarization
+        .as_ref()
+        .or(moment_spin_polarization.as_ref());
+    let scf_result = run_prepared_coulomb_scf(
+        mol,
+        &xtb_calc.basis,
+        &xtb_calc.h0,
+        Some(&coulomb_model),
+        scf_spin_polarization,
+        &mut scf_settings,
+        &mut runtime.scf,
+        Some(&xtb_calc.interactions),
+        scf_dispersion,
+        scf_dispersion_cache,
+        Some(&mut interaction_cache),
+    );
+
+    runtime.dispersion_cache = dispersion_cache;
+    runtime.interaction_cache = interaction_cache;
+
+    match scf_result {
+        Ok(scf_result) => {
+            let trah_steps = scf_result.info.trah_step_history.len();
+            let trah_accepted_steps = scf_result
+                .info
+                .trah_step_history
+                .iter()
+                .filter(|record| record.accepted)
+                .count();
+            *wfn = scf_result.wavefunction;
+            wfn.kt = electronic_temperature;
+            Ok(ScfResult {
+                converged: scf_result.status.is_fully_converged(),
+                iterations: scf_result.iterations,
+                energy: scf_result.energy,
+                final_potential: scf_result.final_potential,
+                include_stabilizers: accuracy.include_stabilizers,
+                trah_steps,
+                trah_accepted_steps,
+            })
+        }
+        Err(err) => {
+            if let Some(restored) = scf_settings
+                .restart_wfn
+                .take()
+                .or_else(|| fallback_wfn.take())
+            {
+                *wfn = restored;
+            }
+            Err(err)
+        }
+    }
+}
+
+pub(super) fn effective_electronic_temperature(
+    xtb_calc: &XtbCalculator,
+    accuracy: &AccuracySettings,
+) -> Result<Real> {
+    accuracy.electronic_temperature.resolve(xtb_calc)
+}
+
+pub(super) fn apply_hard_pbc_trah_policy(
+    mol: &Structure,
+    xtb_calc: &XtbCalculator,
+    settings: &mut crate::scf::types::ScfSettings,
+) {
+    if !settings.execution.hard_pbc_trah_policy {
+        return;
+    }
+    if !hard_pbc_gfn2_trah_policy_applies(mol, xtb_calc) {
+        return;
+    }
+
+    let explicitly_requested = settings.auto_trah.enabled || settings.trah.enabled;
+    if !explicitly_requested && !settings.execution.allow_wip_trah_auto_promotion {
+        return;
+    }
+
+    if !explicitly_requested {
+        settings.auto_trah.enabled = true;
+        settings.auto_trah.min_iterations = 5;
+        settings.auto_trah.interpolation_points = 3;
+        settings.auto_trah.trigger_decades = 100.0;
+        settings.trah.pseudo_random = true;
+    }
+
+    let defaults = ScfTrahSettings::default();
+    if (settings.trah.trust_radius - defaults.trust_radius).abs() <= f64::EPSILON {
+        settings.trah.trust_radius = 0.10;
+    }
+    settings.trah.max_reduced_dimension = settings.trah.max_reduced_dimension.max(32);
+    settings.trah.nstart = settings.trah.nstart.max(4);
+    settings.trah.tol_fac_micro = settings.trah.tol_fac_micro.min(0.05);
+    settings.trah.min_tol_micro = settings.trah.min_tol_micro.min(1.0e-6);
+}
+
+pub(super) fn hard_pbc_gfn2_trah_policy_applies(mol: &Structure, xtb_calc: &XtbCalculator) -> bool {
+    xtb_calc.h0.is_gfn2()
+        && mol.periodic != PeriodicBoundary::None
+        && xtb_calc.is_spin_polarized()
+        && structure_contains_hard_scf_metal(mol)
+}
+
+pub(super) fn structure_contains_hard_scf_metal(mol: &Structure) -> bool {
+    mol.elements
+        .iter()
+        .any(|element| hard_scf_metal_atomic_number(element.atomic_number() as usize))
+}
+
+pub(super) fn hard_scf_metal_atomic_number(z: usize) -> bool {
+    (21..=30).contains(&z)
+        || (39..=48).contains(&z)
+        || (57..=80).contains(&z)
+        || (89..=103).contains(&z)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SpinOccupation {
+    pub(super) nspin: usize,
+    pub(super) nuhf: usize,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) nalpha: usize,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) nbeta: usize,
+}
+
+pub(super) fn calculator_spin_polarized(calc: &XtbCalculator) -> bool {
+    calc.is_spin_polarized()
+}
+
+pub(super) fn validate_spin_occupation_runtime(
+    mol: &Structure,
+    total_electrons: usize,
+    spin_polarized: bool,
+) -> Result<SpinOccupation> {
+    let requested_unpaired = mol.num_unpaired;
+
+    let nuhf = if requested_unpaired % 2 == total_electrons % 2 {
+        requested_unpaired
+    } else if requested_unpaired != 0 {
+        return Err(Error::InvalidInput(format!(
+            "electron/spin parity mismatch: nelectrons={} num_unpaired={} (requires matching nelectrons/num_unpaired parity for alpha/beta split)",
+            total_electrons, requested_unpaired
+        )));
+    } else {
+        total_electrons % 2
+    };
+
+    let diff = nuhf.min(total_electrons);
+    let ntmp = total_electrons - diff;
+    let nalpha = ntmp / 2 + diff;
+    let nbeta = ntmp / 2;
+    let nspin = if spin_polarized { 2 } else { 1 };
+
+    Ok(SpinOccupation {
+        nspin,
+        nuhf,
+        nalpha,
+        nbeta,
+    })
+}
+
+pub(super) fn configure_wavefunction_spin_occupation(
+    wfn: &mut Wavefunction,
+    total_electrons: Real,
+    spin: SpinOccupation,
+) {
+    wfn.nuhf = spin.nuhf as f64;
+    let raw_spin_channels = spin.nspin.max(2);
+    let compatible = wfn.nspin == spin.nspin
+        && wfn.density.len() == spin.nspin
+        && wfn.coeff.len() == spin.nspin
+        && wfn.emo.len() == spin.nspin
+        && wfn.focc.len() == raw_spin_channels
+        && wfn.qat.len() == spin.nspin
+        && wfn.qsh.len() == spin.nspin
+        && wfn.dpat.len() == spin.nspin
+        && wfn.qpat.len() == spin.nspin
+        && wfn.xmat.len() == spin.nspin;
+    if compatible {
+        wfn.nspin = spin.nspin;
+    } else {
+        wfn.initialize_occupation(total_electrons.round().max(0.0) as usize, spin.nspin);
+    }
+    wfn.set_fractional_electron_occupation(total_electrons);
+}
+
+pub(super) fn wavefunction_matches_system(
+    wfn: &Wavefunction,
+    basis: &BasisSet,
+    mol: &Structure,
+) -> bool {
+    let nao = basis.nao();
+    let nsh = basis.nsh();
+    let nat = mol.natoms;
+    wfn.is_initialized()
+        && wfn.density.first().map(|density| density.nrows()) == Some(nao)
+        && wfn.density.first().map(|density| density.ncols()) == Some(nao)
+        && wfn.coeff.first().map(|coeff| coeff.nrows()) == Some(nao)
+        && wfn.coeff.first().map(|coeff| coeff.ncols()) == Some(nao)
+        && wfn.emo.first().map(|emo| emo.len()) == Some(nao)
+        && wfn.focc.first().map(|focc| focc.len()) == Some(nao)
+        && wfn.qat.first().map(|qat| qat.len()) == Some(nat)
+        && wfn.qsh.first().map(|qsh| qsh.len()) == Some(nsh)
+        && wfn.dpat.first().map(|dpat| dpat.nrows()) == Some(3)
+        && wfn.dpat.first().map(|dpat| dpat.ncols()) == Some(nat)
+        && wfn.qpat.first().map(|qpat| qpat.nrows()) == Some(6)
+        && wfn.qpat.first().map(|qpat| qpat.ncols()) == Some(nat)
+}

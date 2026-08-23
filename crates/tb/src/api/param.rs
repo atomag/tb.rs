@@ -145,18 +145,7 @@ fn default_interactions() -> Vec<InteractionParameters> {
         },
     ]
 }
-
-/// Return a minimal GFN1-style parameter set.
-pub fn export_gfn1_param_api() -> VpParam {
-    VpParam::from_atomic_pairs("gfn1", halogen_defaults(), default_interactions())
-}
-
 /// Return a minimal GFN2-style parameter set.
 pub fn export_gfn2_param_api() -> VpParam {
     VpParam::from_atomic_pairs("gfn2", halogen_defaults(), default_interactions())
-}
-
-/// Return a minimal IPEA1-style parameter set.
-pub fn export_ipea1_param_api() -> VpParam {
-    VpParam::from_atomic_pairs("ipea1", halogen_defaults(), default_interactions())
 }

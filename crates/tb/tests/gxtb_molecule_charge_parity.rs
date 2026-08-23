@@ -323,7 +323,7 @@ struct FinalObservables {
 fn run_case(case: &MoleculeChargeCase, compute_gradient: bool) -> FinalObservables {
     let structure = structure_from_case(case);
     let calc = XtbCalculator::gxtb(&structure).expect("g-xTB calculator should build");
-    let mut wfn = Wavefunction::new(&calc.basis, &structure).expect("wavefunction should build");
+    let mut wfn = Wavefunction::new(calc.basis(), &structure).expect("wavefunction should build");
     let result = xtb_singlepoint(
         &structure,
         &calc,

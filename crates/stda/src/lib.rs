@@ -33,7 +33,7 @@ use tb::properties::{
 };
 use tb::scf::spin::validate_spin_occupation_model;
 use tb::wavefunction::Wavefunction;
-use tb::xtb::calculator::XtbCalculator;
+use tb::xtb::calculator::{XtbCalculator, XtbMethod};
 
 /// Compute a molecular sTDA-xTB excitation spectrum.
 pub fn compute_spectrum(
@@ -184,10 +184,10 @@ fn validate_gxtb_tda_request(
             "g-xTB TDA request must ask for at least one state".to_string(),
         ));
     }
-    if calculator.method != "g-xTB" || !calculator.h0.is_gxtb() {
+    if calculator.method() != XtbMethod::Gxtb || !calculator.h0().is_gxtb() {
         return Err(Error::UnsupportedProperty(format!(
             "g-xTB TDA requires an exact g-xTB calculator boundary, got {}",
-            calculator.method
+            calculator.method()
         )));
     }
     if structure.periodic != PeriodicBoundary::None {
@@ -209,12 +209,12 @@ fn validate_gxtb_tda_request(
             "g-xTB TDA currently supports restricted closed-shell states only".to_string(),
         ));
     }
-    if calculator.solvation_model_type.is_some() || calculator.solvation_model_label.is_some() {
+    if calculator.has_solvation() {
         return Err(Error::UnsupportedProperty(
             "g-xTB TDA does not yet include a solvation response kernel".to_string(),
         ));
     }
-    if !calculator.interactions.is_empty() {
+    if calculator.has_interactions() {
         return Err(Error::UnsupportedProperty(
             "g-xTB TDA does not yet include calculator-owned interaction response kernels"
                 .to_string(),
@@ -483,7 +483,7 @@ mod tests {
         calculator: &XtbCalculator,
         structure: &Structure,
     ) -> SinglePointResult {
-        let mut wfn = Wavefunction::new(&calculator.basis, structure).unwrap();
+        let mut wfn = Wavefunction::new(&calculator.basis(), structure).unwrap();
         wfn.initialize_occupation(structure.nelectrons(), 1);
         SinglePointResult {
             energy: -1.0,

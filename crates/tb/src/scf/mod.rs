@@ -50,8 +50,9 @@ pub use potential::Potential;
 pub use scc_potential::build_scc_potential;
 pub use solver::{check_orthonormality, solve_generalized_eigenvalue, ScfEigensolver};
 pub use types::{
-    InitialGuess, MixerSettings, ScfAutoTrahSettings, ScfKdiisSettings, ScfProgress,
-    ScfProgressCallback, ScfResult, ScfSettings, ScfTrahSettings,
+    InitialGuess, MixerSettings, ScfAutoTrahSettings, ScfExecutionPolicy, ScfKdiisSettings,
+    ScfProgress, ScfProgressCallback, ScfResult, ScfSettings, ScfSubspaceAlgorithm,
+    ScfSubspaceSettings, ScfTrahSettings, ScfTranslationBlockPolicy,
 };
 
 #[cfg(test)]

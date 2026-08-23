@@ -5,20 +5,20 @@
 use crate::adjlist::AdjacencyList;
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
-use crate::calculator::Calculator;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::coulomb::shell::shell_coulomb_gradient_sigma_into_with_cache_and_scratch;
 use crate::cutoff::lattice_points_for_structure_cutoff;
 use crate::disp::d4::D4Dispersion;
+use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::integral::multipole::{
     compute_multipole_fused_local_centered_vector_field_adjoint, multipole_cgto_into,
     shift_operator_values, MultipoleCgtoWorkspace,
 };
 use crate::multicharge::eeqbc2025::{Eeqbc2025PeriodicSolveInput, Eeqbc2025SolveInput};
-use crate::ncoord::{Gfn1NCoord, Gfn2NCoord, NCoordType};
+use crate::ncoord::{Gfn2NCoord, NCoordType};
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::build_integral_bundle_for_structure;
 use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
@@ -33,17 +33,17 @@ use crate::scf::guess::{
 use crate::scf::potential::{
     finalize_scf_potential_from_scratch, FinalizedScfPotential, Potential, ScfPotentialScratch,
 };
-use crate::scf::runtime::{PreparedSinglepointScfState, ScfScratch};
+use crate::scf::runtime::{PreparedMethodScfRuntimeMut, PreparedSinglepointScfState, ScfScratch};
 use crate::scf::scc_potential::update_scc_potential_for_fock;
 use crate::scf::types::{
-    InitialGuess, MixerSettings, ScfAutoTrahSettings, ScfKdiisSettings, ScfProgressCallback,
-    ScfTrahSettings,
+    InitialGuess, MixerSettings, ScfAutoTrahSettings, ScfExecutionPolicy, ScfKdiisSettings,
+    ScfProgressCallback, ScfTrahSettings,
 };
 use crate::scf::ScfEigensolver;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::acp::{AcpModel, AcpParameters};
-use crate::xtb::calculator::XtbCalculator;
+use crate::xtb::calculator::{XtbCalculator, XtbMethod};
 use crate::xtb::gxtb::charge::Expansion;
 use crate::xtb::gxtb::environment::{ChargeEquilibrationInput, CoordinationView};
 use crate::xtb::gxtb::exchange::{
@@ -87,17 +87,6 @@ use crate::time::Instant;
 
 const DEFAULT_ELECTRONIC_TEMPERATURE_AU: f64 = 300.0 * 3.166_808_578_545_117e-6;
 const GXTB_ELECTRONIC_TEMPERATURE_AU: f64 = 0.0;
-/// Opt-in gate for the WIP hard-PBC AutoTRAH policy.
-///
-/// Set this to a truthy value such as `1`, `true`, or `on` to allow the
-/// spin-polarized GFN2 periodic hard-metal policy to promote standard SCF into
-/// AutoTRAH. The gate is intentionally separate from manual API settings:
-/// callers that set `ScfAutoTrahSettings::enabled` or `ScfTrahSettings::enabled`
-/// have already opted into the experimental TRAH path.
-const TB_ENABLE_WIP_TRAH: &str = "TB_ENABLE_WIP_TRAH";
-/// Override that disables the hard-PBC AutoTRAH policy even when the WIP gate is set.
-const TB_DISABLE_HARD_PBC_TRAH_POLICY: &str = "TB_DISABLE_HARD_PBC_TRAH_POLICY";
-
 /// Perform a single-point energy calculation
 ///
 /// # Arguments
@@ -115,7 +104,7 @@ const TB_DISABLE_HARD_PBC_TRAH_POLICY: &str = "TB_DISABLE_HARD_PBC_TRAH_POLICY";
 /// Reference: tblite/src/tblite/xtb/singlepoint.f90
 pub fn xtb_singlepoint(
     mol: &Structure,
-    calc: &dyn Calculator,
+    calc: &XtbCalculator,
     wfn: &mut Wavefunction,
     accuracy: AccuracySettings,
 ) -> Result<SinglepointResult> {
@@ -132,7 +121,7 @@ pub fn xtb_singlepoint(
 /// cloning the dense matrix.
 pub fn xtb_singlepoint_with_overlap(
     mol: &Structure,
-    calc: &dyn Calculator,
+    calc: &XtbCalculator,
     wfn: &mut Wavefunction,
     accuracy: AccuracySettings,
 ) -> Result<(SinglepointResult, Array2<Real>)> {
@@ -143,7 +132,7 @@ pub fn xtb_singlepoint_with_overlap(
 
 pub fn xtb_singlepoint_with_electronic_matrices(
     mol: &Structure,
-    calc: &dyn Calculator,
+    calc: &XtbCalculator,
     wfn: &mut Wavefunction,
     accuracy: AccuracySettings,
     include_hamiltonian: bool,
@@ -172,7 +161,7 @@ pub fn xtb_singlepoint_with_electronic_matrices(
 /// The input wavefunction is treated as immutable fixed-density state.
 pub fn xtb_gxtb_fixed_density_electronic_matrices(
     mol: &Structure,
-    calc: &dyn Calculator,
+    calc: &XtbCalculator,
     wfn: &Wavefunction,
     accuracy: AccuracySettings,
 ) -> Result<ElectronicMatrices> {
@@ -787,7 +776,7 @@ pub fn gxtb_finite_derivative_owner_inventory() -> &'static [GxtbFiniteDerivativ
 
 pub fn xtb_gxtb_fixed_density_electronic_ledger(
     mol: &Structure,
-    calc: &dyn Calculator,
+    calc: &XtbCalculator,
     wfn: &Wavefunction,
     accuracy: AccuracySettings,
 ) -> Result<GxtbFixedDensityElectronicLedger> {
@@ -801,7 +790,7 @@ pub fn xtb_gxtb_fixed_density_electronic_ledger(
 /// The choice is an API boundary rather than an environment-selected route.
 pub fn xtb_gxtb_fixed_density_full_ledger(
     mol: &Structure,
-    calc: &dyn Calculator,
+    calc: &XtbCalculator,
     wfn: &Wavefunction,
     accuracy: AccuracySettings,
 ) -> Result<GxtbFixedDensityElectronicLedger> {
@@ -822,10 +811,10 @@ pub fn xtb_gxtb_fixed_density_full_ledger_from_density(
     density: ArrayView2<'_, Real>,
     accuracy: AccuracySettings,
 ) -> Result<GxtbFixedDensityElectronicLedger> {
-    if !calc.h0.is_gxtb() || calc.method != "g-xTB" {
+    if !calc.h0.is_gxtb() || calc.method() != XtbMethod::Gxtb {
         return Err(Error::UnsupportedProperty(format!(
             "fixed-density g-xTB response requires an exact g-xTB calculator, got {}",
-            calc.method
+            calc.method()
         )));
     }
     let prepared = calc
@@ -849,16 +838,13 @@ pub fn xtb_gxtb_fixed_density_full_ledger_from_density(
 
 fn xtb_gxtb_fixed_density_ledger_impl(
     mol: &Structure,
-    calc: &dyn Calculator,
+    calc: &XtbCalculator,
     wfn: &Wavefunction,
     accuracy: AccuracySettings,
     include_classical_dynamic_hooks: bool,
 ) -> Result<GxtbFixedDensityElectronicLedger> {
     let runtime_owners = gxtb_fixed_density_runtime_owner_inventory()?;
-    let xtb_calc = calc
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
-        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+    let xtb_calc = calc;
     if !xtb_calc.h0.is_gxtb() {
         return Err(Error::InvalidInput(
             "fixed-density electronic matrices are currently recovered only for g-xTB".to_string(),
@@ -891,27 +877,24 @@ fn xtb_gxtb_fixed_density_ledger_impl(
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
     let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
     {
-        let (
-            cn,
-            _shell_selfenergy,
-            multipole,
-            third_order,
-            geometry_cache,
-            mut shell_cache,
-            gxtb_aes,
-            mut shell_tb_runtime,
-            gxtb_spin_polarization,
-            gxtb_pre_scf_components,
-            gxtb_model,
-            mut gxtb_model_cache,
-            mut dense_fock,
-            gxtb_dispersion,
-            _gxtb_dispersion_cache,
-        ) = runtime.scf.borrow_parts();
-
-        let geometry = geometry_cache.ok_or_else(|| {
+        let prepared = runtime.scf.runtime_view_mut()?;
+        let geometry = prepared.geometry.ok_or_else(|| {
             Error::InvalidInput("fixed-density g-xTB Fock build missing geometry cache".to_string())
         })?;
+        let PreparedMethodScfRuntimeMut::Gxtb(gxtb) = prepared.method else {
+            return Err(Error::InvalidInput(
+                "fixed-density g-xTB Fock build requires a prepared g-xTB runtime".to_string(),
+            ));
+        };
+        let cn = prepared.cn;
+        let gxtb_aes = Some(&gxtb.aes);
+        let gxtb_spin_polarization = Some(&gxtb.spin_polarization);
+        let gxtb_pre_scf_components = gxtb.pre_scf_components.as_deref();
+        let gxtb_model = Some(&gxtb.model);
+        let gxtb_dispersion = gxtb
+            .dispersion
+            .as_ref()
+            .map(|dispersion| dispersion as &dyn DispersionType);
         let nspin = wfn.nspin.max(1);
         let nao = xtb_calc.basis.nao();
         let mut scratch = ScfScratch::new(mol, &xtb_calc.basis, nao, nspin);
@@ -922,7 +905,7 @@ fn xtb_gxtb_fixed_density_ledger_impl(
             mol,
             &xtb_calc.basis,
             Some(&coulomb_model),
-            shell_cache.as_deref_mut(),
+            None,
             None,
             gxtb_spin_polarization,
             gxtb_aes,
@@ -937,14 +920,14 @@ fn xtb_gxtb_fixed_density_ledger_impl(
                 None
             },
             if include_classical_dynamic_hooks {
-                gxtb_model_cache.as_deref_mut()
+                Some(&mut gxtb.model_cache)
             } else {
                 None
             },
-            shell_tb_runtime.as_deref_mut(),
+            Some(&mut gxtb.shell_tb_runtime),
             cn,
-            third_order,
-            multipole,
+            None,
+            None,
             if include_classical_dynamic_hooks {
                 Some(&xtb_calc.interactions)
             } else {
@@ -1005,7 +988,7 @@ fn xtb_gxtb_fixed_density_ledger_impl(
             mirror_upper_to_lower_local(matrix);
         }
 
-        if let Some(contribution) = dense_fock.as_mut() {
+        if let Some(contribution) = gxtb.dense_fock.as_deref_mut() {
             (*contribution).add_fock(
                 DenseFockInput {
                     structure: mol,
@@ -1050,7 +1033,7 @@ fn mirror_upper_to_lower_local(matrix: &mut Array2<Real>) {
 
 pub(crate) fn xtb_singlepoint_with_runtime(
     mol: &Structure,
-    calc: &dyn Calculator,
+    calc: &XtbCalculator,
     wfn: &mut Wavefunction,
     accuracy: AccuracySettings,
     runtime: &mut SinglepointRuntime,
@@ -1059,211 +1042,8 @@ pub(crate) fn xtb_singlepoint_with_runtime(
     Ok(result)
 }
 
-fn xtb_singlepoint_with_runtime_impl(
-    mol: &Structure,
-    calc: &dyn Calculator,
-    wfn: &mut Wavefunction,
-    accuracy: AccuracySettings,
-    runtime: &mut SinglepointRuntime,
-    collect_electronic_matrices: Option<bool>,
-) -> Result<(SinglepointResult, Option<ElectronicMatrices>)> {
-    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_SINGLEPOINT_TIMING").is_some();
-    let total_started = collect_timing.then(Instant::now);
-    let mut stage_started = collect_timing.then(Instant::now);
-    let xtb_calc = calc
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
-        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
-    // `tblite_api_structure` canonicalizes coordinates on both construction
-    // and geometry update. Mirror that checked-in source boundary here so all
-    // g-xTB runtime components see the same periodic image. The returned
-    // gradient still maps one-to-one to the caller's atom order because an
-    // integer lattice translation has an identity Cartesian derivative.
-    let canonical_mol = xtb_calc
-        .h0
-        .is_gxtb()
-        .then(|| mol.central_cell_canonicalized())
-        .transpose()?;
-    let mol = canonical_mol.as_ref().unwrap_or(mol);
-    let target_occupation = reference_electron_occupation(&xtb_calc.h0, &xtb_calc.basis, mol);
-    let target_electrons = target_occupation.round().max(0.0) as usize;
-    if accuracy.initial_magnetic_moments.is_some() && !xtb_calc.h0.is_gxtb() {
-        return Err(Error::InvalidInput(
-            "atom-resolved initial magnetic moments are supported only for g-xTB".to_string(),
-        ));
-    }
-    let calculator_unrestricted = calculator_spin_polarized(calc);
-    let baseline_spin =
-        validate_spin_occupation_runtime(mol, target_electrons, calculator_unrestricted)?;
-    let moment_unrestricted = accuracy
-        .initial_magnetic_moments
-        .as_deref()
-        .map(|moments| {
-            validate_atom_resolved_initial_magnetic_moments(mol, baseline_spin.nuhf, moments)
-        })
-        .transpose()?
-        .unwrap_or(false);
-    let spin = validate_spin_occupation_runtime(
-        mol,
-        target_electrons,
-        calculator_unrestricted || moment_unrestricted,
-    )?;
-
-    // 1. Initialize wavefunction if needed.
-    let can_reuse_restart = wavefunction_matches_system(wfn, &xtb_calc.basis, mol);
-    if !can_reuse_restart {
-        *wfn = Wavefunction::new(&xtb_calc.basis, mol)?;
-    }
-    if can_reuse_restart {
-        configure_wavefunction_spin_occupation(wfn, target_occupation, spin);
-    }
-    if let Some(started) = stage_started.replace(Instant::now()) {
-        eprintln!(
-            "DBG_SINGLEPOINT_BUCKET name=initialize total_ms={:.3}",
-            1.0e3 * started.elapsed().as_secs_f64()
-        );
-    }
-
-    // 2. Evaluate pre-SCF classical terms (Fortran get_engrad stage).
-    prepare_singlepoint_runtime(
-        runtime,
-        mol,
-        xtb_calc,
-        accuracy.compute_gradient,
-        accuracy.integral_cutoff,
-    )?;
-    if let Some(started) = stage_started.replace(Instant::now()) {
-        eprintln!(
-            "DBG_SINGLEPOINT_BUCKET name=prepare_runtime total_ms={:.3}",
-            1.0e3 * started.elapsed().as_secs_f64()
-        );
-    }
-    if debug_exit_after_stage("runtime") {
-        return Ok((debug_stage_result(), None));
-    }
-    let classical_energy =
-        prepare_classical_prescf(mol, xtb_calc, accuracy.compute_gradient, runtime)?;
-    if let Some(started) = stage_started.replace(Instant::now()) {
-        eprintln!(
-            "DBG_SINGLEPOINT_BUCKET name=classical_prescf total_ms={:.3}",
-            1.0e3 * started.elapsed().as_secs_f64()
-        );
-    }
-    if debug_exit_after_stage("classical") {
-        return Ok((debug_stage_result(), None));
-    }
-
-    // 3. Setup and run SCF (including SC-coupled D4 potential + energy).
-    let scf_result = run_scf_with_temperature_annealing(mol, calc, wfn, &accuracy, runtime)?;
-    if let Some(started) = stage_started.replace(Instant::now()) {
-        eprintln!(
-            "DBG_SINGLEPOINT_BUCKET name=scf total_ms={:.3}",
-            1.0e3 * started.elapsed().as_secs_f64()
-        );
-    }
-
-    // 4. Compute total energy
-    // Follow Fortran tblite directly: no additional post-SCF atomic shift is applied.
-    let scf_energy = scf_result.energy;
-    let total_energy = classical_energy + scf_energy;
-    let energies = if accuracy.atom_energy_mode == AtomEnergyMode::Atomwise {
-        compute_singlepoint_energies_fortran(
-            mol,
-            xtb_calc,
-            wfn,
-            wfn.kt,
-            scf_result.include_stabilizers,
-            runtime,
-        )?
-    } else {
-        Array1::zeros(0)
-    };
-    if let Some(started) = stage_started.replace(Instant::now()) {
-        eprintln!(
-            "DBG_SINGLEPOINT_BUCKET name=atomwise_energy total_ms={:.3}",
-            1.0e3 * started.elapsed().as_secs_f64()
-        );
-    }
-
-    // 5. Aggregate interaction-owned solvation reporting data.
-    let solvation_summary = summarize_solvation_interactions(mol, xtb_calc, wfn, runtime)?;
-    if let Some(started) = stage_started.replace(Instant::now()) {
-        eprintln!(
-            "DBG_SINGLEPOINT_BUCKET name=solvation_summary total_ms={:.3}",
-            1.0e3 * started.elapsed().as_secs_f64()
-        );
-    }
-
-    // 6. Optionally compute gradient and stress.
-    // Fortran path computes these together in post-SCF when both outputs are requested.
-    let (gradient, stress) = if accuracy.compute_gradient {
-        wfn.ensure_derivative_buffers();
-        let derivs = compute_final_derivatives(
-            mol,
-            calc,
-            wfn,
-            H0FinalPotentialRef::Scratch(&scf_result.final_potential),
-            &accuracy,
-            runtime,
-            false,
-            None,
-        )?;
-        (Some(derivs.gradient), Some(derivs.sigma))
-    } else {
-        (None, None)
-    };
-    if let Some(started) = stage_started.replace(Instant::now()) {
-        eprintln!(
-            "DBG_SINGLEPOINT_BUCKET name=final_derivatives total_ms={:.3}",
-            1.0e3 * started.elapsed().as_secs_f64()
-        );
-    }
-
-    let result = SinglepointResult {
-        energy: total_energy,
-        energies,
-        classical_energy,
-        scf_energy,
-        gradient,
-        stress,
-        converged: scf_result.converged,
-        iterations: scf_result.iterations,
-        scf_trah_steps: scf_result.trah_steps,
-        scf_trah_accepted_steps: scf_result.trah_accepted_steps,
-        solvation_energy: solvation_summary.energy,
-        solvation_model: solvation_summary.model,
-        solvation_energy_elec: solvation_summary.energy_elec,
-        solvation_energy_cds: solvation_summary.energy_cds,
-        solvation_energy_cm5: solvation_summary.energy_cm5,
-        solvation_energy_shift: solvation_summary.energy_shift,
-    };
-    let electronic_matrices = collect_electronic_matrices
-        .map(|include_hamiltonian| {
-            take_electronic_matrices(
-                runtime,
-                &xtb_calc.basis,
-                wfn,
-                &scf_result.final_potential,
-                include_hamiltonian,
-            )
-        })
-        .transpose()?;
-
-    if let Some(started) = stage_started {
-        eprintln!(
-            "DBG_SINGLEPOINT_BUCKET name=finalize_result total_ms={:.3}",
-            1.0e3 * started.elapsed().as_secs_f64()
-        );
-    }
-    if let Some(started) = total_started {
-        eprintln!(
-            "DBG_SINGLEPOINT_TIMING total_ms={:.3}",
-            1.0e3 * started.elapsed().as_secs_f64()
-        );
-    }
-
-    Ok((result, electronic_matrices))
-}
+mod pipeline;
+use pipeline::xtb_singlepoint_with_runtime_impl;
 
 fn debug_exit_after_stage(stage: &str) -> bool {
     diagnostic_env_var_os!("TB_DEBUG_EXIT_AFTER_STAGE")
@@ -1339,9 +1119,9 @@ pub struct ElectronicMatrices {
     pub hamiltonian: Option<Vec<Array2<Real>>>,
 }
 
-/// Single-point result structure
-#[derive(Debug, Clone)]
-pub struct SinglepointResult {
+/// Canonical result of one xTB calculation.
+#[derive(Debug, Clone, Default)]
+pub struct CalculationResult {
     pub energy: Real,
     pub energies: Array1<Real>,
     pub classical_energy: Real,
@@ -1367,6 +1147,9 @@ pub struct SinglepointResult {
     /// Solvation state (shift contribution)
     pub solvation_energy_shift: Option<Real>,
 }
+
+/// Compatibility alias retained for existing single-point callers.
+pub type SinglepointResult = CalculationResult;
 
 fn summarize_solvation_interactions(
     mol: &Structure,
@@ -1799,9 +1582,9 @@ impl ScfTemperatureAnneal {
     }
 }
 
-/// Accuracy settings for single-point calculation
+/// Canonical options for one xTB calculation.
 #[derive(Debug, Clone)]
-pub struct AccuracySettings {
+pub struct CalculationOptions {
     /// SCF energy convergence threshold
     pub energy_threshold: Real,
     /// SCF density convergence threshold
@@ -1830,6 +1613,8 @@ pub struct AccuracySettings {
     pub mixer: Option<MixerSettings>,
     /// Atomwise energy reporting mode.
     pub atom_energy_mode: AtomEnergyMode,
+    /// Retain integral data requested by compatibility or artifact layers.
+    pub save_integrals: bool,
     /// Optional Cartesian electric field in atomic units.
     pub external_electric_field: Option<[Real; 3]>,
     /// Project equivalent disconnected AO-block state variables during SCF.
@@ -1840,18 +1625,25 @@ pub struct AccuracySettings {
     /// WIP automatic switch monitor for trust-region augmented-Hessian SCF.
     ///
     /// This remains disabled by default. The hard-PBC GFN2 policy will not
-    /// auto-enable it unless `TB_ENABLE_WIP_TRAH` is set to a truthy value.
+    /// auto-enable it unless the explicit execution policy permits WIP TRAH promotion.
     pub auto_trah: ScfAutoTrahSettings,
     /// WIP trust-region augmented-Hessian orbital-rotation SCF controls.
     ///
     /// Direct enablement is treated as an explicit experimental opt-in by the
     /// caller.
     pub trah: ScfTrahSettings,
+    /// Explicit optional-algorithm execution policy.
+    pub execution: ScfExecutionPolicy,
     /// Optional per-iteration SCF progress callback.
     pub scf_progress: Option<ScfProgressCallback>,
+    /// Destination for diagnostic traces generated by this calculation.
+    pub trace_sink: crate::TraceSink,
 }
 
-impl Default for AccuracySettings {
+/// Compatibility alias retained for existing callers and translated interfaces.
+pub type AccuracySettings = CalculationOptions;
+
+impl Default for CalculationOptions {
     fn default() -> Self {
         Self {
             energy_threshold: 1e-6,
@@ -1868,12 +1660,15 @@ impl Default for AccuracySettings {
             mixer_damping: None,
             mixer: None,
             atom_energy_mode: AtomEnergyMode::Off,
+            save_integrals: false,
             external_electric_field: None,
             symmetrize_blocks: false,
             kdiis: ScfKdiisSettings::default(),
             auto_trah: ScfAutoTrahSettings::default(),
             trah: ScfTrahSettings::default(),
+            execution: ScfExecutionPolicy::default(),
             scf_progress: None,
+            trace_sink: crate::TraceSink::default(),
         }
     }
 }
@@ -1884,408 +1679,8 @@ impl Default for AccuracySettings {
 /// restart wavefunction for the next stage, while constructing a fresh SCF mixer
 /// for each stage. The returned energy and final potential always come from the
 /// final target-temperature stage.
-fn run_scf_with_temperature_annealing(
-    mol: &Structure,
-    calc: &dyn Calculator,
-    wfn: &mut Wavefunction,
-    accuracy: &AccuracySettings,
-    runtime: &mut SinglepointRuntime,
-) -> Result<ScfResult> {
-    let xtb_calc = calc
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
-        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
-    let target_temperature = accuracy.electronic_temperature.resolve(xtb_calc)?;
-    let Some(anneal) = accuracy.temperature_anneal.as_ref() else {
-        return run_scf(mol, calc, wfn, accuracy, runtime);
-    };
-
-    let mut total_iterations = 0usize;
-    if anneal.mode == ScfTemperatureAnnealMode::Fallback {
-        let probe_accuracy = scf_accuracy_for_temperature(
-            accuracy,
-            target_temperature,
-            accuracy.max_iterations,
-            accuracy.compute_gradient,
-            false,
-            false,
-        );
-        let probe_result = run_scf(mol, calc, wfn, &probe_accuracy, runtime)?;
-        if probe_result.converged {
-            return Ok(probe_result);
-        }
-        total_iterations = total_iterations.saturating_add(probe_result.iterations);
-    }
-
-    let temperatures = anneal.schedule(target_temperature)?;
-    let Some((&target_temperature, stage_temperatures)) = temperatures.split_last() else {
-        return Err(Error::InvalidInput(
-            "empty temperature anneal schedule".to_string(),
-        ));
-    };
-
-    for temperature in stage_temperatures.iter().copied() {
-        let stage_accuracy = scf_accuracy_for_temperature(
-            accuracy,
-            temperature,
-            anneal.stage_iterations,
-            false,
-            true,
-            true,
-        );
-        let stage_result = run_scf(mol, calc, wfn, &stage_accuracy, runtime)?;
-        total_iterations = total_iterations.saturating_add(stage_result.iterations);
-    }
-
-    let final_accuracy = scf_accuracy_for_temperature(
-        accuracy,
-        target_temperature,
-        accuracy.max_iterations,
-        accuracy.compute_gradient,
-        false,
-        false,
-    );
-    let mut final_result = run_scf(mol, calc, wfn, &final_accuracy, runtime)?;
-    final_result.iterations = total_iterations.saturating_add(final_result.iterations);
-    Ok(final_result)
-}
-
-fn scf_accuracy_for_temperature(
-    accuracy: &AccuracySettings,
-    electronic_temperature: Real,
-    max_iterations: usize,
-    compute_gradient: bool,
-    bootstrap_stage: bool,
-    include_stabilizers: bool,
-) -> AccuracySettings {
-    let mut stage_accuracy = accuracy.clone();
-    stage_accuracy.temperature_anneal = None;
-    stage_accuracy.electronic_temperature = ElectronicTemperature::Explicit(electronic_temperature);
-    stage_accuracy.max_iterations = max_iterations;
-    stage_accuracy.compute_gradient = compute_gradient;
-    stage_accuracy.include_stabilizers = include_stabilizers;
-    if bootstrap_stage {
-        stage_accuracy.energy_threshold = stage_accuracy
-            .energy_threshold
-            .max(SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD);
-        stage_accuracy.density_threshold = stage_accuracy
-            .density_threshold
-            .max(SCF_ANNEAL_BOOTSTRAP_DENSITY_THRESHOLD);
-    }
-    stage_accuracy
-}
-
-/// Run SCF iterations
-fn run_scf(
-    mol: &Structure,
-    calc: &dyn Calculator,
-    wfn: &mut Wavefunction,
-    accuracy: &AccuracySettings,
-    runtime: &mut SinglepointRuntime,
-) -> Result<ScfResult> {
-    use crate::scf::types::ScfSettings;
-
-    // Create SCF settings from accuracy
-    // For XtbCalculator, we need to downcast to access xTB-specific setup.
-    let xtb_calc = calc
-        .as_any()
-        .downcast_ref::<crate::xtb::calculator::XtbCalculator>()
-        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
-
-    let mut scf_settings = ScfSettings {
-        convergence: crate::scf::convergence::ConvergenceCriteria {
-            max_iter: accuracy.max_iterations,
-            energy: accuracy.energy_threshold,
-            density: accuracy.density_threshold,
-            diis_error: 1e-3,
-        },
-        ..ScfSettings::default()
-    };
-    scf_settings.mixer = accuracy
-        .mixer
-        .clone()
-        .unwrap_or_else(|| MixerSettings::Auto {
-            memory: accuracy.max_iterations,
-            damping: accuracy.mixer_damping.unwrap_or(xtb_calc.mixer_damping),
-        });
-    let mut fallback_wfn = Some(std::mem::take(wfn));
-    if fallback_wfn
-        .as_ref()
-        .map(|owned| owned.is_initialized())
-        .unwrap_or(false)
-    {
-        scf_settings.restart_wfn = fallback_wfn.take();
-    }
-    if let Some(initial_guess) = accuracy.initial_guess.as_ref() {
-        scf_settings.initial_guess = initial_guess.clone();
-    }
-    scf_settings.initial_magnetic_moments = accuracy.initial_magnetic_moments.clone();
-    let electronic_temperature = effective_electronic_temperature(xtb_calc, accuracy)?;
-    scf_settings.temperature = electronic_temperature;
-    scf_settings.eigensolver = accuracy.eigensolver;
-    scf_settings.build_xmat = accuracy.compute_gradient;
-    scf_settings.collect_info = false;
-    scf_settings.external_electric_field = accuracy.external_electric_field;
-    scf_settings.symmetrize_blocks = accuracy.symmetrize_blocks;
-    scf_settings.include_stabilizers = accuracy.include_stabilizers;
-    scf_settings.kdiis = accuracy.kdiis.clone();
-    scf_settings.auto_trah = accuracy.auto_trah;
-    scf_settings.trah = accuracy.trah;
-    apply_hard_pbc_trah_policy(mol, xtb_calc, &mut scf_settings);
-    scf_settings.progress_callback = accuracy.scf_progress.clone();
-    let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
-    let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
-
-    let mut coulomb_model = xtb_calc.coulomb.clone();
-    if mol.periodic != mctc::io::PeriodicBoundary::None {
-        coulomb_model.enable_periodic(mol, 1.0e-6)?;
-    }
-
-    // g-xTB runtime preparation installs the binary-wired D4 object. Reuse the
-    // single runtime-owned cache already populated by the classical pre-SCF
-    // evaluation instead of retaining the same O(N²) D4 state twice.
-    let (scf_dispersion, scf_dispersion_cache) = if xtb_calc.h0.is_gxtb() {
-        (None, Some(&mut dispersion_cache))
-    } else {
-        (
-            Some(xtb_calc.dispersion.as_ref()),
-            Some(&mut dispersion_cache),
-        )
-    };
-    let moment_spin_polarization = accuracy
-        .initial_magnetic_moments
-        .as_ref()
-        .filter(|moments| moments.iter().any(|moment| moment.abs() > 1.0e-14))
-        .map(|_| SpinPolarization::new(mol, &xtb_calc.basis));
-    let scf_spin_polarization = xtb_calc
-        .spin_polarization
-        .as_ref()
-        .or(moment_spin_polarization.as_ref());
-    let scf_result = run_prepared_coulomb_scf(
-        mol,
-        &xtb_calc.basis,
-        &xtb_calc.h0,
-        Some(&coulomb_model),
-        scf_spin_polarization,
-        &mut scf_settings,
-        &mut runtime.scf,
-        Some(&xtb_calc.interactions),
-        scf_dispersion,
-        scf_dispersion_cache,
-        Some(&mut interaction_cache),
-    );
-
-    runtime.dispersion_cache = dispersion_cache;
-    runtime.interaction_cache = interaction_cache;
-
-    match scf_result {
-        Ok(scf_result) => {
-            let trah_steps = scf_result.info.trah_step_history.len();
-            let trah_accepted_steps = scf_result
-                .info
-                .trah_step_history
-                .iter()
-                .filter(|record| record.accepted)
-                .count();
-            *wfn = scf_result.wavefunction;
-            wfn.kt = electronic_temperature;
-            Ok(ScfResult {
-                converged: scf_result.status.is_fully_converged(),
-                iterations: scf_result.iterations,
-                energy: scf_result.energy,
-                final_potential: scf_result.final_potential,
-                include_stabilizers: accuracy.include_stabilizers,
-                trah_steps,
-                trah_accepted_steps,
-            })
-        }
-        Err(err) => {
-            if let Some(restored) = scf_settings
-                .restart_wfn
-                .take()
-                .or_else(|| fallback_wfn.take())
-            {
-                *wfn = restored;
-            }
-            Err(err)
-        }
-    }
-}
-
-fn effective_electronic_temperature(
-    xtb_calc: &XtbCalculator,
-    accuracy: &AccuracySettings,
-) -> Result<Real> {
-    accuracy.electronic_temperature.resolve(xtb_calc)
-}
-
-fn apply_hard_pbc_trah_policy(
-    mol: &Structure,
-    xtb_calc: &XtbCalculator,
-    settings: &mut crate::scf::types::ScfSettings,
-) {
-    if std::env::var_os(TB_DISABLE_HARD_PBC_TRAH_POLICY).is_some() {
-        return;
-    }
-    if !hard_pbc_gfn2_trah_policy_applies(mol, xtb_calc) {
-        return;
-    }
-
-    let explicitly_requested = settings.auto_trah.enabled || settings.trah.enabled;
-    if !explicitly_requested && !wip_trah_policy_enabled() {
-        return;
-    }
-
-    if !explicitly_requested {
-        settings.auto_trah.enabled = true;
-        settings.auto_trah.min_iterations = 5;
-        settings.auto_trah.interpolation_points = 3;
-        settings.auto_trah.trigger_decades = 100.0;
-        settings.trah.pseudo_random = true;
-    }
-
-    let defaults = ScfTrahSettings::default();
-    if (settings.trah.trust_radius - defaults.trust_radius).abs() <= f64::EPSILON {
-        settings.trah.trust_radius = 0.10;
-    }
-    settings.trah.max_reduced_dimension = settings.trah.max_reduced_dimension.max(32);
-    settings.trah.nstart = settings.trah.nstart.max(4);
-    settings.trah.tol_fac_micro = settings.trah.tol_fac_micro.min(0.05);
-    settings.trah.min_tol_micro = settings.trah.min_tol_micro.min(1.0e-6);
-}
-
-/// Return whether the WIP TRAH auto-promotion policy may run.
-///
-/// The current hard-PBC AutoTRAH implementation is kept behind this gate
-/// because convergence analysis on Fe3O4, Ce2O3, and MnO2 PBC systems showed
-/// false-convergence risk: accepted orbital rotations can be followed by exact
-/// zero density and energy deltas without an independent standard-SCF restart
-/// remaining at the same state.
-fn wip_trah_policy_enabled() -> bool {
-    std::env::var(TB_ENABLE_WIP_TRAH)
-        .map(|value| {
-            let value = value.trim().to_ascii_lowercase();
-            !(value.is_empty()
-                || value == "0"
-                || value == "false"
-                || value == "off"
-                || value == "no")
-        })
-        .unwrap_or(false)
-}
-
-fn hard_pbc_gfn2_trah_policy_applies(mol: &Structure, xtb_calc: &XtbCalculator) -> bool {
-    xtb_calc.h0.is_gfn2()
-        && mol.periodic != PeriodicBoundary::None
-        && xtb_calc.is_spin_polarized()
-        && structure_contains_hard_scf_metal(mol)
-}
-
-fn structure_contains_hard_scf_metal(mol: &Structure) -> bool {
-    mol.elements
-        .iter()
-        .any(|element| hard_scf_metal_atomic_number(element.atomic_number() as usize))
-}
-
-fn hard_scf_metal_atomic_number(z: usize) -> bool {
-    (21..=30).contains(&z)
-        || (39..=48).contains(&z)
-        || (57..=80).contains(&z)
-        || (89..=103).contains(&z)
-}
-
-#[derive(Debug, Clone, Copy)]
-struct SpinOccupation {
-    nspin: usize,
-    nuhf: usize,
-    #[cfg_attr(not(test), allow(dead_code))]
-    nalpha: usize,
-    #[cfg_attr(not(test), allow(dead_code))]
-    nbeta: usize,
-}
-
-fn calculator_spin_polarized(calc: &dyn Calculator) -> bool {
-    calc.as_any()
-        .downcast_ref::<XtbCalculator>()
-        .map(|xtb_calc| xtb_calc.is_spin_polarized())
-        .unwrap_or(false)
-}
-
-fn validate_spin_occupation_runtime(
-    mol: &Structure,
-    total_electrons: usize,
-    spin_polarized: bool,
-) -> Result<SpinOccupation> {
-    let requested_unpaired = mol.num_unpaired;
-
-    let nuhf = if requested_unpaired % 2 == total_electrons % 2 {
-        requested_unpaired
-    } else if requested_unpaired != 0 {
-        return Err(Error::InvalidInput(format!(
-            "electron/spin parity mismatch: nelectrons={} num_unpaired={} (requires matching nelectrons/num_unpaired parity for alpha/beta split)",
-            total_electrons, requested_unpaired
-        )));
-    } else {
-        total_electrons % 2
-    };
-
-    let diff = nuhf.min(total_electrons);
-    let ntmp = total_electrons - diff;
-    let nalpha = ntmp / 2 + diff;
-    let nbeta = ntmp / 2;
-    let nspin = if spin_polarized { 2 } else { 1 };
-
-    Ok(SpinOccupation {
-        nspin,
-        nuhf,
-        nalpha,
-        nbeta,
-    })
-}
-
-fn configure_wavefunction_spin_occupation(
-    wfn: &mut Wavefunction,
-    total_electrons: Real,
-    spin: SpinOccupation,
-) {
-    wfn.nuhf = spin.nuhf as f64;
-    let raw_spin_channels = spin.nspin.max(2);
-    let compatible = wfn.nspin == spin.nspin
-        && wfn.density.len() == spin.nspin
-        && wfn.coeff.len() == spin.nspin
-        && wfn.emo.len() == spin.nspin
-        && wfn.focc.len() == raw_spin_channels
-        && wfn.qat.len() == spin.nspin
-        && wfn.qsh.len() == spin.nspin
-        && wfn.dpat.len() == spin.nspin
-        && wfn.qpat.len() == spin.nspin
-        && wfn.xmat.len() == spin.nspin;
-    if compatible {
-        wfn.nspin = spin.nspin;
-    } else {
-        wfn.initialize_occupation(total_electrons.round().max(0.0) as usize, spin.nspin);
-    }
-    wfn.set_fractional_electron_occupation(total_electrons);
-}
-
-fn wavefunction_matches_system(wfn: &Wavefunction, basis: &BasisSet, mol: &Structure) -> bool {
-    let nao = basis.nao();
-    let nsh = basis.nsh();
-    let nat = mol.natoms;
-    wfn.is_initialized()
-        && wfn.density.first().map(|density| density.nrows()) == Some(nao)
-        && wfn.density.first().map(|density| density.ncols()) == Some(nao)
-        && wfn.coeff.first().map(|coeff| coeff.nrows()) == Some(nao)
-        && wfn.coeff.first().map(|coeff| coeff.ncols()) == Some(nao)
-        && wfn.emo.first().map(|emo| emo.len()) == Some(nao)
-        && wfn.focc.first().map(|focc| focc.len()) == Some(nao)
-        && wfn.qat.first().map(|qat| qat.len()) == Some(nat)
-        && wfn.qsh.first().map(|qsh| qsh.len()) == Some(nsh)
-        && wfn.dpat.first().map(|dpat| dpat.nrows()) == Some(3)
-        && wfn.dpat.first().map(|dpat| dpat.ncols()) == Some(nat)
-        && wfn.qpat.first().map(|qpat| qpat.nrows()) == Some(6)
-        && wfn.qpat.first().map(|qpat| qpat.ncols()) == Some(nat)
-}
+mod scf_execution;
+use scf_execution::*;
 
 #[derive(Debug)]
 struct FinalDerivativeResult {
@@ -2510,13 +1905,10 @@ struct SolvationSummary {
 #[cfg(test)]
 fn zero_final_potential(
     mol: &Structure,
-    calc: &dyn Calculator,
+    calc: &XtbCalculator,
     wfn: &Wavefunction,
 ) -> Result<Potential> {
-    let xtb_calc = calc
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
-        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+    let xtb_calc = calc;
     Ok(Potential::new(
         mol,
         &xtb_calc.basis,
@@ -2525,584 +1917,13 @@ fn zero_final_potential(
     ))
 }
 
-#[cfg(test)]
-fn build_singlepoint_runtime(
-    mol: &Structure,
-    calc: &XtbCalculator,
-    compute_derivatives: bool,
-    integral_cutoff: Real,
-) -> Result<SinglepointRuntime> {
-    let mut runtime = SinglepointRuntime::default();
-    prepare_singlepoint_runtime(
-        &mut runtime,
-        mol,
-        calc,
-        compute_derivatives,
-        integral_cutoff,
-    )?;
-    Ok(runtime)
-}
+mod preparation;
+use preparation::*;
 
-fn prepare_singlepoint_runtime(
-    runtime: &mut SinglepointRuntime,
-    mol: &Structure,
-    calc: &XtbCalculator,
-    compute_derivatives: bool,
-    _integral_cutoff: Real,
-) -> Result<()> {
-    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_RUNTIME_TIMING").is_some();
-    let total_started = collect_timing.then(Instant::now);
-    let mut stage_started = collect_timing.then(Instant::now);
-    runtime.scf.set_gxtb_pre_scf_components(None);
-    if matches!(calc.method.as_str(), "g-xTB" | "gxtb") {
-        let requested = ResponseLevel::for_nuclear_derivatives(compute_derivatives);
-        let components = if let Some(prepared) =
-            calc.prepared_gxtb_components_for_structure_and_capability(mol, requested)?
-        {
-            prepared
-        } else {
-            Arc::new(gxtb_runtime_pre_scf_components(mol, requested)?)
-        };
-        if let Some(started) = stage_started.replace(Instant::now()) {
-            eprintln!(
-                "DBG_RUNTIME_TIMING name=gxtb_components total_ms={:.3}",
-                1.0e3 * started.elapsed().as_secs_f64()
-            );
-        }
-        runtime.scf.set_cn(Some(
-            components.state.coordination_numbers().internal().to_vec(),
-        ));
-        if compute_derivatives {
-            components
-                .internal_coordination_derivatives
-                .as_ref()
-                .ok_or_else(|| {
-                    Error::InvalidInput(
-                        "derivative-capable g-xTB runtime is missing its prepared internal-CN derivative bundle"
-                            .to_string(),
-                    )
-                })?;
-        }
-        // Generic GFN coordination derivatives remain runtime-owned. g-xTB
-        // keeps its values and both derivative tensors in the shared prepared
-        // component graph so every post-SCF writer borrows the same bundle.
-        runtime.coord = None;
-        if let Some(started) = stage_started.replace(Instant::now()) {
-            eprintln!(
-                "DBG_RUNTIME_TIMING name=coordination_derivatives total_ms={:.3}",
-                1.0e3 * started.elapsed().as_secs_f64()
-            );
-        }
-        runtime.scf.set_gxtb_pre_scf_components(Some(components));
-    } else if compute_derivatives {
-        let (cn, coord) = compute_coordination_derivatives(mol, calc).ok_or_else(|| {
-            Error::InvalidInput("missing coordination derivative builder".to_string())
-        })?;
-        runtime.scf.set_cn(Some(cn));
-        runtime.coord = Some(coord);
-    } else {
-        match calc.method.as_str() {
-            "GFN2-xTB" => runtime.scf.set_cn(Some(Gfn2NCoord::new(mol).get_cn(mol))),
-            "GFN1-xTB" | "IPEA1-xTB" => runtime.scf.set_cn(Some(Gfn1NCoord::new(mol).get_cn(mol))),
-            _ => runtime.scf.set_cn(None),
-        }
-        runtime.coord = None;
-    }
-    runtime
-        .scf
-        .prepare(mol, &calc.basis, &calc.h0, &calc.coulomb)?;
-    if calc.h0.is_gxtb() {
-        runtime
-            .scf
-            .update_gxtb_dispersion_cache(mol, &mut runtime.dispersion_cache)?;
-    }
-    if let Some(started) = stage_started {
-        eprintln!(
-            "DBG_RUNTIME_TIMING name=scf_prepare total_ms={:.3}",
-            1.0e3 * started.elapsed().as_secs_f64()
-        );
-    }
-    if let Some(started) = total_started {
-        eprintln!(
-            "DBG_RUNTIME_TIMING name=total total_ms={:.3}",
-            1.0e3 * started.elapsed().as_secs_f64()
-        );
-    }
-    debug_exit_in_runtime_stage("shell_terms");
-    debug_exit_in_runtime_stage("shell_cache");
-    debug_exit_in_runtime_stage("third_order");
-    debug_exit_in_runtime_stage("multipole");
-    debug_exit_in_runtime_stage("geometry");
-    runtime.derivative_context = None;
-    runtime.classical_prescf = None;
-    Ok(())
-}
-
-fn gxtb_runtime_pre_scf_components(
-    mol: &Structure,
-    derivative_capability: ResponseLevel,
-) -> Result<PreparedSystem> {
-    let model = Model::from_gxtb_tables(mol)?;
-    model.prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
-        mol,
-        mol.total_charge,
-        derivative_capability,
-    )
-}
-
-fn debug_exit_in_runtime_stage(stage: &str) {
-    if diagnostic_env_var_os!("TB_DEBUG_RUNTIME_STAGE").is_none() {
-        return;
-    }
-    eprintln!("DBG_RUNTIME_STAGE stage={stage}");
-    if diagnostic_env_var_os!("TB_DEBUG_EXIT_AFTER_RUNTIME_STAGE")
-        .map(|value| value == stage)
-        .unwrap_or(false)
-    {
-        std::process::exit(0);
-    }
-}
-
-fn prepare_classical_prescf(
-    mol: &Structure,
-    calc: &XtbCalculator,
-    compute_derivatives: bool,
-    runtime: &mut SinglepointRuntime,
-) -> Result<Real> {
-    let needs_refresh = runtime
-        .classical_prescf
-        .as_ref()
-        .map(|cached| compute_derivatives && cached.gradient.is_none())
-        .unwrap_or(true);
-    if needs_refresh {
-        let ctx = Context::default();
-        if matches!(calc.method.as_str(), "g-xTB" | "gxtb") {
-            let components = runtime
-                .scf
-                .shared_gxtb_pre_scf_components()
-                .ok_or_else(|| {
-                    Error::InvalidInput(
-                        "g-xTB classical pre-SCF energy requires prepared g-xTB components"
-                            .to_string(),
-                    )
-                })?;
-            let atomic_increment_energy = components.atomic_increment_energy;
-            // Released ownership: pre-SCF classical assembly contains the
-            // atomic increment and non-self-consistent ATM term. The
-            // current-charge repulsion scalar and matching potential are both
-            // owned exactly once by the live SCF assembly.
-            let mut total_energies = components.atomic_increment_energies.clone();
-            let mut total_grad = compute_derivatives.then(|| Array2::zeros((mol.natoms, 3)));
-            let mut total_sigma = compute_derivatives.then(|| Array2::zeros((3, 3)));
-
-            // Every D4 non-SCF entry point owns its geometry-cache refresh.
-            // Calling `update` here rebuilt CN derivatives and the complete
-            // D4S-rev reference tensor immediately before the selected entry
-            // point rebuilt the same state again.
-            let (dispersion_energy, dispersion_energies) = if compute_derivatives {
-                let (energy, energies, gradient, sigma) = calc
-                    .dispersion
-                    .get_engrad_nonsc_full_atomwise(&ctx, mol, &mut runtime.dispersion_cache)?;
-                debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
-                if let Some(total_grad) = total_grad.as_mut() {
-                    *total_grad += &gradient;
-                }
-                if let Some(total_sigma) = total_sigma.as_mut() {
-                    *total_sigma += &sigma;
-                }
-                (energy, energies)
-            } else {
-                let (energy, energies) = calc.dispersion.get_engrad_nonsc_atomwise(
-                    &ctx,
-                    mol,
-                    &mut runtime.dispersion_cache,
-                )?;
-                debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
-                (energy, energies)
-            };
-            total_energies += &dispersion_energies;
-
-            calc.interactions
-                .update(mol, &mut runtime.interaction_cache)?;
-            let interaction_energy = calc.interactions.get_engrad_nonsc(
-                &ctx,
-                mol,
-                &mut runtime.interaction_cache,
-                total_grad.as_mut(),
-                total_sigma.as_mut(),
-            )?;
-            let interaction_energies = calc.interactions.get_engrad_nonsc_energies(
-                &ctx,
-                mol,
-                &mut runtime.interaction_cache,
-            )?;
-            debug_assert!((interaction_energies.sum() - interaction_energy).abs() <= 1.0e-8);
-            total_energies += &interaction_energies;
-            let total_energy = total_energies.sum();
-
-            if diagnostic_env_var!("TB_DEBUG_CLASSICAL").is_ok() {
-                eprintln!(
-                    "DBG_CLASSICAL_GXTB increment={:.12} d4srev_nonsc={:.12} interactions={:.12} total={:.12}",
-                    atomic_increment_energy, dispersion_energy, interaction_energy, total_energy
-                );
-            }
-
-            runtime.classical_prescf = Some(ClassicalPrescfResult {
-                energy: total_energy,
-                energies: total_energies,
-                gradient: total_grad,
-                sigma: total_sigma,
-            });
-            return Ok(total_energy);
-        }
-
-        let (repulsion_energies, repulsion_grad, repulsion_sigma) = if compute_derivatives {
-            calc.repulsion.get_engrad_sigma_atomwise(mol)
-        } else {
-            (
-                calc.repulsion.get_potential(mol),
-                Array2::zeros((mol.natoms, 3)),
-                Array2::zeros((3, 3)),
-            )
-        };
-        let (dispersion_energies, dispersion_grad, dispersion_sigma) = if compute_derivatives {
-            let (energy, energies, gradient, sigma) = calc
-                .dispersion
-                .get_engrad_nonsc_full_atomwise(&ctx, mol, &mut runtime.dispersion_cache)?;
-            debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
-            (energies, gradient, sigma)
-        } else {
-            (
-                calc.dispersion.get_engrad_nonsc_energies(
-                    &ctx,
-                    mol,
-                    &mut runtime.dispersion_cache,
-                )?,
-                Array2::zeros((mol.natoms, 3)),
-                Array2::zeros((3, 3)),
-            )
-        };
-
-        let mut total_energies = &repulsion_energies + &dispersion_energies;
-        let mut total_grad = compute_derivatives.then(|| repulsion_grad + &dispersion_grad);
-        let mut total_sigma = compute_derivatives.then(|| repulsion_sigma + &dispersion_sigma);
-
-        if let Some(halogen) = &calc.halogen {
-            let mut halogen_energies = vec![0.0; mol.natoms];
-            if compute_derivatives {
-                let mut halogen_grad = Array2::zeros((mol.natoms, 3));
-                let mut halogen_sigma = Array2::zeros((3, 3));
-                halogen.get_engrad(
-                    mol,
-                    &mut ContainerCache::new(),
-                    &mut halogen_energies,
-                    Some(&mut halogen_grad),
-                    Some(&mut halogen_sigma),
-                );
-                if let Some(total_grad) = total_grad.as_mut() {
-                    *total_grad += &halogen_grad;
-                }
-                if let Some(total_sigma) = total_sigma.as_mut() {
-                    *total_sigma += &halogen_sigma;
-                }
-            } else {
-                halogen.get_engrad(
-                    mol,
-                    &mut ContainerCache::new(),
-                    &mut halogen_energies,
-                    None,
-                    None,
-                );
-            }
-            for (atom, value) in halogen_energies.iter().copied().enumerate() {
-                total_energies[atom] += value;
-            }
-        }
-
-        calc.interactions
-            .update(mol, &mut runtime.interaction_cache)?;
-        let interaction_energy = calc.interactions.get_engrad_nonsc(
-            &ctx,
-            mol,
-            &mut runtime.interaction_cache,
-            total_grad.as_mut(),
-            total_sigma.as_mut(),
-        )?;
-        let interaction_energies = calc.interactions.get_engrad_nonsc_energies(
-            &ctx,
-            mol,
-            &mut runtime.interaction_cache,
-        )?;
-        debug_assert!((interaction_energies.sum() - interaction_energy).abs() <= 1.0e-8);
-        total_energies += &interaction_energies;
-        let total_energy = total_energies.sum();
-
-        if diagnostic_env_var!("TB_DEBUG_CLASSICAL").is_ok() {
-            eprintln!(
-                "DBG_CLASSICAL {:.12} {:.12} {:.12} {:.12} {:.12}",
-                repulsion_energies.sum(),
-                dispersion_energies.sum(),
-                total_energy - repulsion_energies.sum() - dispersion_energies.sum(),
-                total_energy,
-                0.0
-            );
-        }
-
-        runtime.classical_prescf = Some(ClassicalPrescfResult {
-            energy: total_energy,
-            energies: total_energies,
-            gradient: total_grad,
-            sigma: total_sigma,
-        });
-    }
-
-    runtime
-        .classical_prescf
-        .as_ref()
-        .map(|cached| cached.energy)
-        .ok_or_else(|| Error::InvalidInput("missing cached pre-SCF classical result".to_string()))
-}
-
-fn ensure_classical_prescf<'a>(
-    mol: &Structure,
-    calc: &XtbCalculator,
-    compute_derivatives: bool,
-    runtime: &'a mut SinglepointRuntime,
-) -> Result<&'a ClassicalPrescfResult> {
-    prepare_classical_prescf(mol, calc, compute_derivatives, runtime)?;
-    runtime
-        .classical_prescf
-        .as_ref()
-        .ok_or_else(|| Error::InvalidInput("missing cached pre-SCF classical result".to_string()))
-}
-
-fn compute_singlepoint_energies_fortran(
-    mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &Wavefunction,
-    kt: Real,
-    include_stabilizers: bool,
-    runtime: &mut SinglepointRuntime,
-) -> Result<Array1<Real>> {
-    let mut energies = runtime
-        .classical_prescf
-        .as_ref()
-        .ok_or_else(|| {
-            Error::InvalidInput("missing cached pre-SCF classical atomwise energies".to_string())
-        })?
-        .energies
-        .clone();
-    if energies.len() != mol.natoms {
-        return Err(Error::InvalidInput(format!(
-            "pre-SCF classical energy has {} atom entries, expected {}",
-            energies.len(),
-            mol.natoms
-        )));
-    }
-    let mut eelec = Array1::zeros(mol.natoms);
-    if mol.natoms > 0 {
-        eelec.fill(crate::scf::energy::electronic_entropy_correction(wfn, kt) / mol.natoms as Real);
-    }
-
-    {
-        let (
-            _cn,
-            _shell_selfenergy,
-            multipole,
-            third_order,
-            geometry,
-            shell_cache,
-            _gxtb_aes,
-            _shell_tb_runtime,
-            _gxtb_spin_polarization,
-            _gxtb_pre_scf_components,
-            _gxtb_model,
-            _gxtb_model_cache,
-            _dense_fock,
-            _gxtb_dispersion,
-            _gxtb_dispersion_cache,
-        ) = runtime.scf.borrow_parts();
-        let geometry = geometry.ok_or_else(|| {
-            Error::InvalidInput("missing prepared SCF geometry for per-atom energies".to_string())
-        })?;
-
-        accumulate_electronic_h0_energies(&geometry.h0_matrix, &calc.basis, wfn, &mut eelec)?;
-
-        if calc.h0.is_gfn2() {
-            let shell_cache = shell_cache.ok_or_else(|| {
-                Error::InvalidInput(
-                    "missing GFN2 shell Coulomb cache for per-atom energies".to_string(),
-                )
-            })?;
-            accumulate_shell_coulomb_energies(shell_cache.amat(), &calc.basis, wfn, &mut eelec)?;
-
-            let third_order = third_order.ok_or_else(|| {
-                Error::InvalidInput(
-                    "missing GFN2 third-order interaction for per-atom energies".to_string(),
-                )
-            })?;
-            if let Some(energies) = eelec.as_slice_mut() {
-                third_order.energy_slice(wfn, mol, energies);
-            } else {
-                let mut third_order_energies = eelec.to_vec();
-                third_order.energy(wfn, mol, &mut third_order_energies);
-                eelec = Array1::from(third_order_energies);
-            }
-
-            let multipole = multipole.ok_or_else(|| {
-                Error::InvalidInput(
-                    "missing GFN2 multipole model for per-atom energies".to_string(),
-                )
-            })?;
-            let mut multipole_input = MultipoleInputScratch::default();
-            accumulate_gfn2_multipole_energies(
-                multipole,
-                wfn,
-                mol,
-                &mut multipole_input,
-                &mut eelec,
-            )?;
-        }
-
-        if let Some(spin) = calc.spin_polarization.as_ref() {
-            let spin_energies = spin.get_energy_atomwise(mol, wfn);
-            if spin_energies.len() != eelec.len() {
-                return Err(Error::InvalidInput(format!(
-                    "spin atomwise energy count {} does not match atom count {}",
-                    spin_energies.len(),
-                    eelec.len()
-                )));
-            }
-            for (iat, value) in spin_energies.into_iter().enumerate() {
-                eelec[iat] += value;
-            }
-        }
-    }
-
-    let ctx = Context::default();
-    eelec += &calc
-        .dispersion
-        .get_energy_energies(&ctx, mol, &mut runtime.dispersion_cache, wfn)?;
-    eelec += &calc.interactions.get_energy_energies_for_scf(
-        &ctx,
-        mol,
-        &mut runtime.interaction_cache,
-        wfn,
-        include_stabilizers,
-    )?;
-
-    energies += &eelec;
-    Ok(energies)
-}
-
-fn accumulate_electronic_h0_energies(
-    h0: &Array2<Real>,
-    basis: &BasisSet,
-    wfn: &Wavefunction,
-    energies: &mut Array1<Real>,
-) -> Result<()> {
-    let nao = basis.nao;
-    if h0.dim() != (nao, nao) {
-        return Err(Error::InvalidInput(format!(
-            "atomwise H0 matrix has shape {:?}, expected ({nao}, {nao})",
-            h0.dim()
-        )));
-    }
-    if basis.ao2at.len() != nao {
-        return Err(Error::InvalidInput(format!(
-            "AO-to-atom map has length {}, expected {nao}",
-            basis.ao2at.len()
-        )));
-    }
-    if let Some(&iat) = basis.ao2at.iter().find(|&&iat| iat >= energies.len()) {
-        return Err(Error::InvalidInput(format!(
-            "AO-to-atom map contains atom {iat}, but atomwise output has length {}",
-            energies.len()
-        )));
-    }
-    for density in &wfn.density {
-        if density.dim() != (nao, nao) {
-            return Err(Error::InvalidInput(format!(
-                "density matrix has shape {:?}, expected ({nao}, {nao})",
-                density.dim()
-            )));
-        }
-        for iao in 0..nao {
-            let iat = basis.ao2at[iao];
-            for jao in 0..nao {
-                energies[iat] += h0[[jao, iao]] * density[[jao, iao]];
-            }
-        }
-    }
-    Ok(())
-}
-
-fn accumulate_shell_coulomb_energies(
-    amat: &Array2<Real>,
-    basis: &BasisSet,
-    wfn: &Wavefunction,
-    energies: &mut Array1<Real>,
-) -> Result<()> {
-    let qsh = wfn.qsh.first().ok_or_else(|| {
-        Error::InvalidInput("GFN2 atomwise energy needs a shell-charge channel".to_string())
-    })?;
-    let nsh = basis.nsh;
-    if qsh.len() != nsh
-        || amat.dim() != (nsh, nsh)
-        || basis.sh2at.len() != nsh
-        || energies.len() != basis.nsh_at.len()
-    {
-        return Err(Error::InvalidInput(format!(
-            "GFN2 atomwise shell energy has inconsistent dimensions: nsh={nsh}, qsh={}, amat={:?}, sh2at={}, atoms={}",
-            qsh.len(),
-            amat.dim(),
-            basis.sh2at.len(),
-            energies.len()
-        )));
-    }
-    for ish in 0..nsh {
-        let iat = basis.sh2at[ish];
-        if iat >= energies.len() {
-            return Err(Error::InvalidInput(format!(
-                "GFN2 shell {ish} maps to out-of-range atom {iat}"
-            )));
-        }
-        let mut vsh = 0.0;
-        for jsh in 0..nsh {
-            vsh += amat[[ish, jsh]] * qsh[jsh];
-        }
-        energies[iat] += 0.5 * qsh[ish] * vsh;
-    }
-    Ok(())
-}
-
-fn accumulate_gfn2_multipole_energies(
-    multipole: &crate::coulomb::multipole::Multipole,
-    wfn: &Wavefunction,
-    mol: &Structure,
-    scratch: &mut MultipoleInputScratch,
-    energies: &mut Array1<Real>,
-) -> Result<()> {
-    if energies.len() != mol.natoms {
-        return Err(Error::InvalidInput(format!(
-            "GFN2 atomwise multipole energy needs {} entries, got {}",
-            mol.natoms,
-            energies.len()
-        )));
-    }
-    let inputs = scratch.prepare(wfn, mol.natoms, 0)?;
-
-    let values = energies
-        .as_slice_mut()
-        .expect("atomwise energy storage must be contiguous");
-    multipole.accumulate_energy_by_atom(
-        inputs.charges.as_ref(),
-        inputs.dipoles,
-        inputs.quadrupoles_fortran,
-        values,
-    );
-    Ok(())
-}
+mod classical;
+use classical::*;
+mod derivatives;
+use derivatives::{apply_gfn2_shell_and_multipole, apply_gxtb_tb_aes};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FinalDerivativeComponentMask {
@@ -3416,7 +2237,7 @@ impl GxtbPeriodicDerivativeWriterLedger {
 /// Compute the full post-SCF gradient and stress ladder in tblite order.
 fn compute_final_derivatives(
     mol: &Structure,
-    calc: &dyn Calculator,
+    calc: &XtbCalculator,
     wfn: &Wavefunction,
     final_potential: H0FinalPotentialRef<'_>,
     accuracy: &AccuracySettings,
@@ -3424,10 +2245,7 @@ fn compute_final_derivatives(
     capture_periodic_trace: bool,
     replay_exchange_shell_potential_handoff: Option<ArrayView1<'_, Real>>,
 ) -> Result<FinalDerivativeResult> {
-    let xtb_calc = calc
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
-        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+    let xtb_calc = calc;
 
     let gradient_components = FinalDerivativeComponentMask::all();
 
@@ -3471,60 +2289,20 @@ fn compute_final_derivatives(
     debug_print_sigma_snapshot("classical_total", &sigma);
 
     if gradient_components.shell_coulomb && xtb_calc.h0.is_gfn2() && !wfn.qsh.is_empty() {
-        let shell_started = timing.as_ref().map(|_| Instant::now());
-        runtime
-            .final_derivative_scratch
-            .prepare_shell_coulomb_derivs(mol.natoms, xtb_calc.basis.nsh);
-        let qsh = wfn.qsh.first().ok_or_else(|| {
-            Error::InvalidInput(
-                "missing shell charge channel for shell Coulomb derivatives".to_string(),
-            )
-        })?;
-        shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
-            &xtb_calc.coulomb,
-            mol,
-            &xtb_calc.basis,
-            qsh,
-            runtime.scf.shell_cache_mut(),
-            &mut runtime.final_derivative_scratch.shell_dadr,
-            &mut runtime.final_derivative_scratch.shell_dad_l,
-            &mut gradient,
-            &mut sigma,
-        )?;
-        if let (Some(stats), Some(started)) = (timing.as_mut(), shell_started) {
-            stats.shell_coulomb_time += started.elapsed();
-        }
-        debug_print_gradient_snapshot("after_shell_coulomb", &gradient);
-        debug_print_sigma_snapshot("after_shell_coulomb", &sigma);
         let coord = coord.ok_or_else(|| {
             Error::InvalidInput("missing cached GFN2 coordination derivatives".to_string())
         })?;
-        let nat = mol.natoms;
-        if nat > 0 {
-            let multipole_started = timing.as_ref().map(|_| Instant::now());
-            let model = runtime.scf.multipole().ok_or_else(|| {
-                Error::InvalidInput("missing cached GFN2 multipole runtime".to_string())
-            })?;
-            let inputs = runtime
-                .final_derivative_scratch
-                .multipole_input
-                .prepare(wfn, nat, 0)?;
-            model.gradient_sigma_into(
-                mol,
-                inputs.charges.as_ref(),
-                inputs.dipoles,
-                inputs.quadrupoles_fortran,
-                Some(&coord.dcndr),
-                Some(&coord.dcnd_l),
-                &mut gradient,
-                &mut sigma,
-            )?;
-            if let (Some(stats), Some(started)) = (timing.as_mut(), multipole_started) {
-                stats.multipole_coulomb_time += started.elapsed();
-            }
-            debug_print_gradient_snapshot("after_multipole_coulomb", &gradient);
-            debug_print_sigma_snapshot("after_multipole_coulomb", &sigma);
-        }
+        apply_gfn2_shell_and_multipole(
+            mol,
+            xtb_calc,
+            wfn,
+            &mut runtime.scf,
+            &mut runtime.final_derivative_scratch,
+            coord,
+            &mut timing,
+            &mut gradient,
+            &mut sigma,
+        )?;
     } else if gradient_components.shell_coulomb && !xtb_calc.h0.is_gxtb() {
         if let Some(charges) = wfn.qat.first() {
             let shell_started = timing.as_ref().map(|_| Instant::now());
@@ -3550,93 +2328,21 @@ fn compute_final_derivatives(
     debug_print_sigma_snapshot("after_coulomb", &sigma);
 
     if xtb_calc.h0.is_gxtb() && gradient_components.gxtb_aes {
-        let (
-            _,
-            _,
-            _,
-            _,
-            _,
-            _,
-            gxtb_aes,
-            gxtb_shell_tb_runtime,
-            _,
-            gxtb_pre_scf_components,
-            _,
-            _,
-            _,
-            _,
-            _,
-        ) = runtime.scf.borrow_parts();
-        if let (Some(components), Some(shell_tb), Some(aes)) =
-            (gxtb_pre_scf_components, gxtb_shell_tb_runtime, gxtb_aes)
-        {
-            let aes_started = timing.as_ref().map(|_| Instant::now());
-            let atomic_charges = wfn.qat.first().ok_or_else(|| {
-                Error::InvalidInput(
-                    "normal g-xTB TB/AES derivative route is missing accepted atomic charges"
-                        .to_string(),
-                )
-            })?;
-            let shell_charges = wfn.qsh.first().ok_or_else(|| {
-                Error::InvalidInput(
-                    "normal g-xTB TB/AES derivative route is missing accepted shell charges"
-                        .to_string(),
-                )
-            })?;
-            let dipoles = wfn.dpat.first().ok_or_else(|| {
-                Error::InvalidInput(
-                    "normal g-xTB TB/AES derivative route is missing accepted dipoles".to_string(),
-                )
-            })?;
-            let quadrupoles = wfn.qpat.first().ok_or_else(|| {
-                Error::InvalidInput(
-                    "normal g-xTB TB/AES derivative route is missing accepted quadrupoles"
-                        .to_string(),
-                )
-            })?;
-            let response = gxtb_tb_aes_response_from_live_accepted_moments(
-                mol,
-                components,
-                shell_tb,
-                aes,
-                atomic_charges,
-                shell_charges,
-                dipoles,
-                quadrupoles,
-            )?;
-            let mut owners = vec![
-                &response.aes_charge_dipole,
-                &response.aes_dipole_dipole,
-                &response.aes_charge_quadrupole,
-                &response.aes_dipole_quadrupole,
-                &response.aes_quadrupole_quadrupole,
-            ];
-            if mol.periodic != PeriodicBoundary::None {
-                owners.splice(
-                    0..0,
-                    [&response.tb1, &response.tb2, &response.tb3, &response.tb4],
-                );
-            }
-            for owner in owners {
-                gradient += &owner.gradient;
-                sigma += &owner.sigma;
-            }
-            if mol.periodic == PeriodicBoundary::None {
-                gxtb_finite_tb_aes_response = Some(response);
-            }
-            if let (Some(stats), Some(started)) = (timing.as_mut(), aes_started) {
-                stats.gxtb_aes_time += started.elapsed();
-            }
-            debug_print_gradient_snapshot("after_gxtb_aes_explicit", &gradient);
-            debug_print_sigma_snapshot("after_gxtb_aes_explicit", &sigma);
-            if mol.periodic != PeriodicBoundary::None {
-                gxtb_periodic_writer_ledger.record(
-                    GxtbPeriodicDerivativeWriter::TbAes,
-                    &gradient,
-                    &sigma,
-                    &d_edcn,
-                );
-            }
+        let aes_started = timing.as_ref().map(|_| Instant::now());
+        gxtb_finite_tb_aes_response =
+            apply_gxtb_tb_aes(mol, wfn, &mut runtime.scf, &mut gradient, &mut sigma)?;
+        if let (Some(stats), Some(started)) = (timing.as_mut(), aes_started) {
+            stats.gxtb_aes_time += started.elapsed();
+        }
+        debug_print_gradient_snapshot("after_gxtb_aes_explicit", &gradient);
+        debug_print_sigma_snapshot("after_gxtb_aes_explicit", &sigma);
+        if mol.periodic != PeriodicBoundary::None {
+            gxtb_periodic_writer_ledger.record(
+                GxtbPeriodicDerivativeWriter::TbAes,
+                &gradient,
+                &sigma,
+                &d_edcn,
+            );
         }
     }
 
@@ -3667,16 +2373,19 @@ fn compute_final_derivatives(
 
     if xtb_calc.h0.is_gxtb() && gradient_components.dense_exchange {
         let dense_exchange_started = timing.as_ref().map(|_| Instant::now());
-        let (_, _, _, _, _, _, _, _, _, components, _, _, dense_fock, _, _) =
-            runtime.scf.borrow_parts();
-        if let Some(components) = components {
+        if let Some(gxtb) = runtime.scf.gxtb_runtime_mut() {
+            let components = gxtb.pre_scf_components.as_deref().ok_or_else(|| {
+                Error::InvalidInput(
+                    "normal g-xTB derivative runtime is missing prepared components".to_string(),
+                )
+            })?;
             let charge_shell_charges = wfn.qsh.first().ok_or_else(|| {
                 Error::InvalidInput(
                     "normal g-xTB derivative runtime is missing accepted charge-channel qsh"
                         .to_string(),
                 )
             })?;
-            let dense_fock = dense_fock.ok_or_else(|| {
+            let dense_fock = gxtb.dense_fock.as_deref_mut().ok_or_else(|| {
                 Error::InvalidInput(
                     "normal g-xTB derivative runtime is missing its live dense-exchange owner"
                         .to_string(),
@@ -3749,14 +2458,17 @@ fn compute_final_derivatives(
 
     if xtb_calc.h0.is_gxtb() && gradient_components.route_b_repulsion {
         let route_b_started = timing.as_ref().map(|_| Instant::now());
-        let (_, _, _, _, _, _, _, _, _, gxtb_pre_scf_components, gxtb_model, gxtb_cache, _, _, _) =
-            runtime.scf.borrow_parts();
-        if let (Some(components), Some(model), Some(cache), Some(charges)) = (
-            gxtb_pre_scf_components,
-            gxtb_model,
-            gxtb_cache,
+        if let (Some(gxtb), Some(charges)) = (
+            runtime.scf.gxtb_runtime_mut(),
             wfn.qat.first().and_then(|qat| qat.as_slice()),
         ) {
+            let components = gxtb.pre_scf_components.as_deref().ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB repulsion response is missing prepared components".to_string(),
+                )
+            })?;
+            let model = &gxtb.model;
+            let cache = &mut gxtb.model_cache;
             let internal_coordination = components
                 .internal_coordination_derivatives
                 .as_ref()
@@ -3921,12 +2633,15 @@ fn compute_final_derivatives(
         debug_print_h0_density_inputs_if_requested(&h0_inputs.spin_inputs, &h0_inputs.potential);
         let mut gxtb_h0_effective_charges = None;
         let gxtb_h0_derivative_basis = if xtb_calc.h0.is_gxtb() {
-            let (_, _, _, _, _, _, _, _, _, components, _, _, _, _, _) = runtime.scf.borrow_parts();
-            let components = components.as_ref().ok_or_else(|| {
-                Error::InvalidInput(
-                    "g-xTB H0 derivative is missing its prepared dual-basis state".to_string(),
-                )
-            })?;
+            let components = runtime
+                .scf
+                .gxtb_runtime()
+                .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
+                .ok_or_else(|| {
+                    Error::InvalidInput(
+                        "g-xTB H0 derivative is missing its prepared dual-basis state".to_string(),
+                    )
+                })?;
             gxtb_h0_effective_charges =
                 Some(components.state.h0_qvszp_effective_charges().to_vec());
             Some(components.h0_basis.clone())
@@ -3970,14 +2685,16 @@ fn compute_final_derivatives(
 
         if gradient_components.hamiltonian {
             if xtb_calc.h0.is_gxtb() {
-                let (_, _, _, _, _, _, _, _, _, gxtb_pre_scf_components, _, _, _, _, _) =
-                    runtime.scf.borrow_parts();
-                let components = gxtb_pre_scf_components.as_ref().ok_or_else(|| {
-                    Error::InvalidInput(
-                        "g-xTB ACP derivative owner is missing its prepared pre-SCF state"
-                            .to_string(),
-                    )
-                })?;
+                let components = runtime
+                    .scf
+                    .gxtb_runtime()
+                    .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
+                    .ok_or_else(|| {
+                        Error::InvalidInput(
+                            "g-xTB ACP derivative owner is missing its prepared pre-SCF state"
+                                .to_string(),
+                        )
+                    })?;
                 // The released 3D H0 call receives an anisotropy descriptor,
                 // but the NaCl mutation capture proves it is inactive: zeroing
                 // that argument leaves the complete writer unchanged.  The
@@ -4141,14 +2858,16 @@ fn compute_final_derivatives(
             debug_print_gradient_snapshot("after_h0_final_potential", &gradient);
             debug_print_sigma_snapshot("after_h0_final_potential", &sigma);
             if xtb_calc.h0.is_gxtb() {
-                let (_, _, _, _, _, _, _, _, _, gxtb_pre_scf_components, _, _, _, _, _) =
-                    runtime.scf.borrow_parts();
-                let components = gxtb_pre_scf_components.as_ref().ok_or_else(|| {
-                    Error::InvalidInput(
+                let components = runtime
+                    .scf
+                    .gxtb_runtime()
+                    .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
+                    .ok_or_else(|| {
+                        Error::InvalidInput(
                         "g-xTB anisotropy derivative owner is missing its prepared pre-SCF state"
                             .to_string(),
                     )
-                })?;
+                    })?;
                 if mol.periodic == PeriodicBoundary::None {
                     let anisotropy_started = timing.as_ref().map(|_| Instant::now());
                     let anisotropy = gxtb_h0_anisotropy_fixed_density_field_response(
@@ -4208,9 +2927,13 @@ fn compute_final_derivatives(
         // sigma look like the public result when it is only an intermediate.
         if xtb_calc.h0.is_gxtb() && gradient_components.qvszp_response {
             let qvszp_response_started = timing.as_ref().map(|_| Instant::now());
-            let (_, _, _, _, _, _, _, _, _, gxtb_pre_scf_components, gxtb_model, _, _, _, _) =
-                runtime.scf.borrow_parts();
-            if let (Some(components), Some(model)) = (gxtb_pre_scf_components, gxtb_model) {
+            if let Some(gxtb) = runtime.scf.gxtb_runtime() {
+                let components = gxtb.pre_scf_components.as_deref().ok_or_else(|| {
+                    Error::InvalidInput(
+                        "g-xTB q-vSZP response is missing prepared components".to_string(),
+                    )
+                })?;
+                let model = &gxtb.model;
                 add_gxtb_qvszp_basis_response_gradient_sigma(
                     mol,
                     model,
@@ -4276,9 +2999,10 @@ fn compute_final_derivatives(
                 );
             }
             if xtb_calc.h0.is_gxtb() {
-                let (_, _, _, _, _, _, _, _, _, components, _, _, _, _, _) =
-                    runtime.scf.borrow_parts();
-                let internal = components
+                let internal = runtime
+                    .scf
+                    .gxtb_runtime()
+                    .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
                     .and_then(|components| components.internal_coordination_derivatives.as_ref())
                     .ok_or_else(|| {
                         Error::InvalidInput(
@@ -4322,14 +3046,16 @@ fn compute_final_derivatives(
             && mol.periodic != PeriodicBoundary::None
             && gradient_components.hamiltonian
         {
-            let (_, _, _, _, _, _, _, _, _, gxtb_pre_scf_components, _, _, _, _, _) =
-                runtime.scf.borrow_parts();
-            let components = gxtb_pre_scf_components.as_ref().ok_or_else(|| {
-                Error::InvalidInput(
-                    "g-xTB post-H0 anisotropy writer is missing its prepared pre-SCF state"
-                        .to_string(),
-                )
-            })?;
+            let components = runtime
+                .scf
+                .gxtb_runtime()
+                .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
+                .ok_or_else(|| {
+                    Error::InvalidInput(
+                        "g-xTB post-H0 anisotropy writer is missing its prepared pre-SCF state"
+                            .to_string(),
+                    )
+                })?;
             let anisotropy =
                 gxtb_h0_anisotropy_fixed_density_field_response(mol, components, &wfn.density)?;
             gradient += &anisotropy.gradient;
@@ -4375,14 +3101,11 @@ fn compute_final_derivatives(
 #[cfg(test)]
 fn compute_stress(
     mol: &Structure,
-    calc: &dyn Calculator,
+    calc: &XtbCalculator,
     wfn: &Wavefunction,
 ) -> Result<ndarray::Array2<Real>> {
     let potential = zero_final_potential(mol, calc, wfn)?;
-    let xtb_calc = calc
-        .as_any()
-        .downcast_ref::<XtbCalculator>()
-        .ok_or_else(|| Error::InvalidInput("Calculator is not an XtbCalculator".to_string()))?;
+    let xtb_calc = calc;
     let mut runtime = build_singlepoint_runtime(
         mol,
         xtb_calc,
@@ -4406,18 +3129,13 @@ fn compute_coordination_derivatives(
     mol: &Structure,
     calc: &XtbCalculator,
 ) -> Option<(Vec<Real>, CoordinationDerivatives)> {
-    match calc.method.as_str() {
-        "GFN2-xTB" => {
+    match calc.method() {
+        XtbMethod::Gfn2 => {
             let ncoord = Gfn2NCoord::new(mol);
             let (cn, dcndr, dcnd_l) = ncoord.get_cn_with_derivatives(mol);
             Some((cn, CoordinationDerivatives { dcndr, dcnd_l }))
         }
-        "GFN1-xTB" | "IPEA1-xTB" => {
-            let ncoord = Gfn1NCoord::new(mol);
-            let (cn, dcndr, dcnd_l) = ncoord.get_cn_with_derivatives(mol);
-            Some((cn, CoordinationDerivatives { dcndr, dcnd_l }))
-        }
-        _ => None,
+        XtbMethod::Gxtb => None,
     }
 }
 
@@ -8952,10 +7670,15 @@ mod runtime_guard_tests {
             .expect("converge finite exchange runtime fixture");
         assert!(scf.converged);
 
-        let (_, _, _, _, _, _, _, _, _, components, model, _, dense_fock, _, _) =
-            runtime.scf.borrow_parts();
-        let components = components.as_ref().expect("prepared g-xTB components");
-        let model = model.as_ref().expect("prepared g-xTB model");
+        let gxtb = runtime
+            .scf
+            .gxtb_runtime_mut()
+            .expect("prepared g-xTB runtime");
+        let components = gxtb
+            .pre_scf_components
+            .as_deref()
+            .expect("prepared g-xTB components");
+        let model = &gxtb.model;
         let charge_qsh = wfn.qsh.first().expect("accepted shell charges");
         let diagnostic = gxtb_released_exchange_fixed_density_response_split_with_shell_charges(
             &structure,
@@ -8965,7 +7688,9 @@ mod runtime_guard_tests {
             charge_qsh,
         )
         .expect("diagnostic exchange response");
-        let live_exchange = dense_fock
+        let live_exchange = gxtb
+            .dense_fock
+            .as_deref_mut()
             .expect("live dense exchange")
             .as_any_mut()
             .downcast_mut::<ExchangeFock>()
@@ -9031,8 +7756,11 @@ mod runtime_guard_tests {
             .expect("converge finite ACP runtime fixture");
         assert!(scf.converged);
 
-        let (_, _, _, _, _, _, _, _, _, components, _, _, _, _, _) = runtime.scf.borrow_parts();
-        let components = components.as_ref().expect("prepared g-xTB components");
+        let components = runtime
+            .scf
+            .gxtb_runtime()
+            .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
+            .expect("prepared g-xTB components");
         let diagnostic = gxtb_h0_acp_fixed_density_response(&structure, components, &wfn.density)
             .expect("diagnostic H0/ACP response");
         let runtime_acp = gxtb_acp_fixed_density_response(&structure, components, &wfn.density)
@@ -9320,14 +8048,15 @@ mod runtime_guard_tests {
         wfn.update_energy_weighted_density();
 
         let (h0_basis, exchange_seed) = {
-            let (_, _, _, _, _, _, _, _, _, components, model, _, _, _, _) =
-                runtime.scf.borrow_parts();
-            let components = components
-                .as_ref()
+            let gxtb = runtime
+                .scf
+                .gxtb_runtime()
+                .expect("W-only H0 gate needs prepared g-xTB runtime");
+            let components = gxtb
+                .pre_scf_components
+                .as_deref()
                 .expect("W-only H0 gate needs prepared g-xTB components");
-            let model = model
-                .as_ref()
-                .expect("W-only H0 gate needs prepared g-xTB model");
+            let model = &gxtb.model;
             let qsh = wfn
                 .qsh
                 .first()
@@ -9451,14 +8180,15 @@ mod runtime_guard_tests {
         wfn.update_energy_weighted_density();
 
         let (h0_basis, shell_potential_handoff, fixed_field_integral) = {
-            let (_, _, _, _, _, _, _, _, _, components, model, _, _, _, _) =
-                runtime.scf.borrow_parts();
-            let components = components
-                .as_ref()
+            let gxtb = runtime
+                .scf
+                .gxtb_runtime()
+                .expect("density-only H0 gate needs prepared g-xTB runtime");
+            let components = gxtb
+                .pre_scf_components
+                .as_deref()
                 .expect("density-only H0 gate needs prepared g-xTB components");
-            let model = model
-                .as_ref()
-                .expect("density-only H0 gate needs prepared g-xTB model");
+            let model = &gxtb.model;
             let qsh = wfn
                 .qsh
                 .first()
@@ -9839,12 +8569,13 @@ mod runtime_guard_tests {
         let accuracy = AccuracySettings::default();
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, true, accuracy.integral_cutoff).unwrap();
-        let components = {
-            let (_, _, _, _, _, _, _, _, _, components, _, _, _, _, _) = runtime.scf.borrow_parts();
-            components
-                .expect("triclinic H0 gate needs prepared g-xTB components")
-                .clone()
-        };
+        let components = runtime
+            .scf
+            .gxtb_runtime()
+            .and_then(|gxtb| gxtb.pre_scf_components.as_ref())
+            .expect("triclinic H0 gate needs prepared g-xTB components")
+            .as_ref()
+            .clone();
         let shell_selfenergy = runtime
             .scf
             .shell_selfenergy()
@@ -10998,7 +9729,6 @@ mod runtime_guard_tests {
         use crate::repulsion::effective::EffectiveRepulsion;
         use crate::xtb::gxtb::Model;
         use crate::xtb::h0::CoreHamiltonian;
-        use crate::xtb::Gfn1Parameters;
 
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
@@ -11016,14 +9746,13 @@ mod runtime_guard_tests {
         let basis = components.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
         let h0_digest = h0.provenance_digest();
-        let gfn1_params = Gfn1Parameters::default();
         let calc = XtbCalculator {
-            method: "g-xTB".to_string(),
+            method: XtbMethod::Gxtb,
             h0,
             basis,
-            coulomb: EffectiveCoulomb::from_gfn1(),
-            repulsion: EffectiveRepulsion::from_gfn1_structure(&gfn1_params, &structure),
-            dispersion: Box::new(D4Dispersion::from_gfn1(&structure)),
+            coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
+            repulsion: EffectiveRepulsion::inactive_gxtb_slot(&structure),
+            dispersion: Box::new(D4Dispersion::from_gxtb_binary_wired(&structure)),
             halogen: None,
             max_iter: 250,
             mixer_damping: 0.4,
@@ -11037,7 +9766,7 @@ mod runtime_guard_tests {
             gxtb_pre_scf_h0_digest: Some(h0_digest),
         };
 
-        let mut runtime = build_singlepoint_runtime(
+        let runtime = build_singlepoint_runtime(
             &structure,
             &calc,
             false,
@@ -11046,23 +9775,22 @@ mod runtime_guard_tests {
         .unwrap();
 
         let expected_cn = components.state.coordination_numbers().internal();
-        let (
-            cn,
-            _,
-            _,
-            _,
-            geometry,
-            shell_cache,
-            gxtb_aes,
-            shell_tb_runtime,
-            gxtb_spin,
-            gxtb_pre_scf_components,
-            gxtb_model,
-            gxtb_model_cache,
-            dense_exchange,
-            gxtb_dispersion,
-            gxtb_dispersion_cache,
-        ) = runtime.scf.borrow_parts();
+        let cn = runtime.scf.cn();
+        let geometry = runtime.scf.geometry();
+        let shell_cache = runtime.scf.gfn2_runtime().map(|gfn2| &gfn2.shell_cache);
+        let gxtb = runtime
+            .scf
+            .gxtb_runtime()
+            .expect("finite g-xTB runtime should keep typed method state");
+        let gxtb_aes = Some(&gxtb.aes);
+        let shell_tb_runtime = Some(&gxtb.shell_tb_runtime);
+        let gxtb_spin = Some(&gxtb.spin_polarization);
+        let gxtb_pre_scf_components = gxtb.pre_scf_components.as_deref();
+        let gxtb_model = Some(&gxtb.model);
+        let gxtb_model_cache = Some(&gxtb.model_cache);
+        let dense_exchange = gxtb.dense_fock.as_deref();
+        let gxtb_dispersion = gxtb.dispersion.as_ref();
+        let gxtb_dispersion_cache = gxtb.dispersion_cache.as_ref();
         assert_eq!(
             cn.unwrap(),
             expected_cn,
@@ -11178,7 +9906,6 @@ mod runtime_guard_tests {
         use crate::repulsion::effective::EffectiveRepulsion;
         use crate::xtb::gxtb::Model;
         use crate::xtb::h0::CoreHamiltonian;
-        use crate::xtb::Gfn1Parameters;
 
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
@@ -11200,13 +9927,12 @@ mod runtime_guard_tests {
         let basis = components.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
         let h0_digest = h0.provenance_digest();
-        let gfn1_params = Gfn1Parameters::default();
         let calc = XtbCalculator {
-            method: "g-xTB".to_string(),
+            method: XtbMethod::Gxtb,
             h0,
             basis,
-            coulomb: EffectiveCoulomb::from_gfn1(),
-            repulsion: EffectiveRepulsion::from_gfn1_structure(&gfn1_params, &structure),
+            coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
+            repulsion: EffectiveRepulsion::inactive_gxtb_slot(&structure),
             dispersion: Box::new(D4Dispersion::from_gxtb_binary_wired(&structure)),
             halogen: None,
             max_iter: 250,
@@ -11355,23 +10081,14 @@ mod runtime_guard_tests {
                 "audit must expose actual converged AES quadrupole moments"
             );
 
-            let (
-                _cn,
-                _dcndr,
-                _dcnd_l,
-                _spread,
-                geometry,
-                _shell_cache,
-                gxtb_aes,
-                _shell_tb_runtime,
-                _gxtb_spin,
-                gxtb_pre_scf_components,
-                _gxtb_model,
-                _gxtb_model_cache,
-                dense_fock,
-                _gxtb_dispersion,
-                _gxtb_dispersion_cache,
-            ) = runtime.scf.borrow_parts();
+            let geometry = runtime.scf.geometry();
+            let gxtb = runtime
+                .scf
+                .gxtb_runtime()
+                .expect("audit must keep typed g-xTB runtime");
+            let gxtb_aes = Some(&gxtb.aes);
+            let gxtb_pre_scf_components = gxtb.pre_scf_components.as_deref();
+            let dense_fock = gxtb.dense_fock.as_deref();
             assert!(
                 geometry.is_some(),
                 "audit must keep the SCF geometry/integral state"
@@ -11430,13 +10147,15 @@ mod runtime_guard_tests {
             .expect("run accepted-density g-xTB water SCF");
         wfn.update_energy_weighted_density();
 
-        let (_, _, _, _, _, _, _, _, _, components, model, _, _, _, _) = runtime.scf.borrow_parts();
-        let components = components
-            .as_ref()
+        let gxtb = runtime
+            .scf
+            .gxtb_runtime()
+            .expect("runtime q-vSZP vector gate needs prepared g-xTB runtime");
+        let components = gxtb
+            .pre_scf_components
+            .as_deref()
             .expect("runtime q-vSZP vector gate needs prepared components");
-        let model = model
-            .as_ref()
-            .expect("runtime q-vSZP vector gate needs the g-xTB model");
+        let model = &gxtb.model;
         let charge_qsh = wfn
             .qsh
             .first()
@@ -12139,10 +10858,6 @@ mod tests {
     use nalgebra::Point3;
     use ndarray::{Array1, Array2};
     use std::path::PathBuf;
-    use std::sync::{Mutex, OnceLock};
-
-    static TRAH_ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-
     #[test]
     fn energy_only_preparation_upgrades_before_derivative_runtime() {
         let structure = benchmark_water_structure();
@@ -12245,36 +10960,6 @@ mod tests {
         let mut invalid = inventory.to_vec();
         invalid[0].derivative_producer = "";
         assert!(validate_gxtb_finite_derivative_owner_inventory(&invalid).is_err());
-    }
-
-    fn with_trah_env<F>(enable_wip_trah: Option<&str>, disable_hard_pbc: bool, f: F)
-    where
-        F: FnOnce(),
-    {
-        let _guard = TRAH_ENV_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .expect("TRAH env test lock");
-        let old_enable = std::env::var_os("TB_ENABLE_WIP_TRAH");
-        let old_disable = std::env::var_os("TB_DISABLE_HARD_PBC_TRAH_POLICY");
-        match enable_wip_trah {
-            Some(value) => std::env::set_var("TB_ENABLE_WIP_TRAH", value),
-            None => std::env::remove_var("TB_ENABLE_WIP_TRAH"),
-        }
-        if disable_hard_pbc {
-            std::env::set_var("TB_DISABLE_HARD_PBC_TRAH_POLICY", "1");
-        } else {
-            std::env::remove_var("TB_DISABLE_HARD_PBC_TRAH_POLICY");
-        }
-        f();
-        match old_enable {
-            Some(value) => std::env::set_var("TB_ENABLE_WIP_TRAH", value),
-            None => std::env::remove_var("TB_ENABLE_WIP_TRAH"),
-        }
-        match old_disable {
-            Some(value) => std::env::set_var("TB_DISABLE_HARD_PBC_TRAH_POLICY", value),
-            None => std::env::remove_var("TB_DISABLE_HARD_PBC_TRAH_POLICY"),
-        }
     }
 
     fn dense_fortran_style_qsh(
@@ -12565,9 +11250,7 @@ mod tests {
             .with_spin_polarization(&structure);
         let mut settings = crate::scf::types::ScfSettings::default();
 
-        with_trah_env(None, false, || {
-            apply_hard_pbc_trah_policy(&structure, &calc, &mut settings);
-        });
+        apply_hard_pbc_trah_policy(&structure, &calc, &mut settings);
 
         assert!(!settings.auto_trah.enabled);
         assert!(!settings.trah.enabled);
@@ -12582,9 +11265,8 @@ mod tests {
             .with_spin_polarization(&structure);
         let mut settings = crate::scf::types::ScfSettings::default();
 
-        with_trah_env(Some("1"), false, || {
-            apply_hard_pbc_trah_policy(&structure, &calc, &mut settings);
-        });
+        settings.execution.allow_wip_trah_auto_promotion = true;
+        apply_hard_pbc_trah_policy(&structure, &calc, &mut settings);
 
         assert!(settings.auto_trah.enabled);
         assert!(settings.trah.pseudo_random);
@@ -12599,24 +11281,20 @@ mod tests {
             .with_spin_polarization(&structure);
         let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
 
-        let result = {
-            let mut result = None;
-            with_trah_env(Some("1"), false, || {
-                result = Some(
-                    xtb_singlepoint(
-                        &structure,
-                        &calc,
-                        &mut wfn,
-                        AccuracySettings {
-                            max_iterations: 8,
-                            ..AccuracySettings::default()
-                        },
-                    )
-                    .unwrap(),
-                );
-            });
-            result.expect("hard PBC AutoTRAH result")
-        };
+        let result = xtb_singlepoint(
+            &structure,
+            &calc,
+            &mut wfn,
+            AccuracySettings {
+                max_iterations: 8,
+                execution: ScfExecutionPolicy {
+                    allow_wip_trah_auto_promotion: true,
+                    ..ScfExecutionPolicy::default()
+                },
+                ..AccuracySettings::default()
+            },
+        )
+        .unwrap();
 
         assert!(!result.converged);
         assert_eq!(result.iterations, 8);
@@ -13109,8 +11787,10 @@ mod tests {
         let result = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime).unwrap();
         assert!(result.converged);
 
-        let (_, _, _, _, geometry, _, _, _, _, _, _, _, _, _, _) = runtime.scf.borrow_parts();
-        let geometry = geometry.expect("expected prepared SCF geometry");
+        let geometry = runtime
+            .scf
+            .geometry()
+            .expect("expected prepared SCF geometry");
         let direct_qsh = dense_fortran_style_qsh(&wfn, &geometry.integrals.overlap);
 
         assert_eq!(wfn.qsh.len(), direct_qsh.len());
