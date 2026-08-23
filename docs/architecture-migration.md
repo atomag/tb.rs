@@ -80,15 +80,18 @@ Validation record: the SCF driver root decreased from 9,434 to 268 lines and the
 
 ## Phase 4 — isolate audit/recovery code and eliminate duplicate owners
 
-- [ ] Move g-xTB binary/recovery analysis behind a dedicated tool or audit crate boundary.
-- [ ] Replace production-facing recovery internals with narrow observation/replay interfaces.
-- [ ] Consolidate the duplicate Lebedev implementation under one canonical owner.
-- [ ] Remove orphan/stale Rust source files.
-- [ ] Narrow BLAS/LAPACK, D4, and persistence adapters so one layer owns each generic facility.
-- [ ] Add an orphan-source repository check.
-- [ ] Commit Phase 4 independently.
+- [x] Move g-xTB binary/recovery analysis behind a dedicated tool or audit crate boundary.
+- [x] Replace production-facing recovery internals with narrow observation/replay interfaces.
+- [x] Consolidate the duplicate Lebedev implementation under one canonical owner.
+- [x] Remove orphan/stale Rust source files.
+- [x] Narrow BLAS/LAPACK, D4, and persistence adapters so one layer owns each generic facility.
+- [x] Add an orphan-source repository check.
+- [x] Commit Phase 4 independently.
 
 Acceptance: repository policy/orphan checks and affected scientific tests pass; production default build contains no recovery algorithm selectors.
+
+Validation record: `gxtb-audit` is now an explicit feature-gated binary backed by the crate-root `tb::audit` observation/replay facade; exchange recovery APIs no longer reside in the production exchange namespace. The unreachable `mesh/lebedev.rs` owner and fourteen additional stale or implicit Rust targets were removed, leaving `solvation/lebedev.rs` as the single Lebedev owner. BLAS, LAPACK, threading, D4, and production HDF5 access are mechanically constrained to their canonical adapters. All fourteen repository-policy tests pass, including parent-aware module/include reachability. The offline archive rebuilt successfully. Focused validation passed 5 orthogonalization, 29 D4, 5 multipole, 6 periodic-block, 28 Lebedev, 22 CPCM, 32 audit component-boundary, 8 paper-exchange, 37 persistence, and 298 recovery tests. Three recovery derivative probes remain failing with identical messages and values at the committed Phase 3 baseline; they were measured in a detached baseline worktree and were not changed or hidden. GFN2 convergence completed in 0.02 s, shared GFN2/g-xTB execution in 0.03 s, and periodic MgO SCF in 6.19 s. Default, audit-enabled, and dedicated-audit compile graphs are warning-free. The full default workspace suite passed in 84.26 s, including all 1,158 `tb` unit tests.
+
 
 ## Phase 5 — finalize package boundaries and governance
 

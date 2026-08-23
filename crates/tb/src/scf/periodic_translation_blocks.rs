@@ -959,7 +959,7 @@ impl ElementaryTwoGroup {
                     coefficients[[row, local]] *= scale;
                 }
             }
-            algebra::blas::gemm_into(
+            crate::blas::gemm_into(
                 coefficients.view(),
                 coefficients.t(),
                 sector_densities[sector].view_mut(),
@@ -1416,7 +1416,7 @@ impl PeriodicTranslationBlockSolver {
                 }
             }
             let mut reference_density = Array2::zeros((self.order, self.order));
-            algebra::blas::gemm_into(
+            crate::blas::gemm_into(
                 scaled_coefficients.view(),
                 scaled_coefficients.t(),
                 reference_density.view_mut(),

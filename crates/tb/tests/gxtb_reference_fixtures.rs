@@ -1,3 +1,4 @@
+#![cfg_attr(feature = "gxtb-audit", allow(dead_code))]
 #![cfg(feature = "gxtb-audit")]
 
 use std::fs;
@@ -2163,11 +2164,15 @@ fn gxtb_public_water_cation_enables_open_shell_runtime_from_fixture_state() {
     let result = direct
         .single_point(&structure, None)
         .expect("open-shell g-xTB water cation should run one prepared SCF iteration");
+    let wfn = result
+        .electronic_state
+        .as_ref()
+        .expect("water-cation fixture requires the accepted electronic state");
 
     assert_eq!(result.iterations, 1);
-    assert_eq!(result.wfn.nspin, 2);
+    assert_eq!(wfn.nspin, 2);
     assert_close(
-        result.wfn.nuhf,
+        wfn.nuhf,
         fixture.input.unpaired as Real,
         1.0e-12,
         "public g-XTB water cation unpaired electron count",
@@ -2185,7 +2190,7 @@ fn gxtb_public_water_cation_enables_open_shell_runtime_from_fixture_state() {
         "g-XTB water cation fixture valence electron count",
     );
     assert_slice_close(
-        &result.wfn.nel,
+        &wfn.nel,
         &GXTB_RELEASED_OH_OPEN_SHELL_ELECTRONS,
         1.0e-12,
         "public g-XTB water cation released alpha/beta electron counts",
@@ -2225,11 +2230,15 @@ fn gxtb_public_hydroxyl_radical_enables_open_shell_runtime_from_fixture_state() 
     let result = direct
         .single_point(&structure, None)
         .expect("open-shell g-xTB hydroxyl radical should run one prepared SCF iteration");
+    let wfn = result
+        .electronic_state
+        .as_ref()
+        .expect("hydroxyl fixture requires the accepted electronic state");
 
     assert_eq!(result.iterations, 1);
-    assert_eq!(result.wfn.nspin, 2);
+    assert_eq!(wfn.nspin, 2);
     assert_close(
-        result.wfn.nuhf,
+        wfn.nuhf,
         fixture.input.unpaired as Real,
         1.0e-12,
         "public g-XTB hydroxyl radical unpaired electron count",
@@ -2247,7 +2256,7 @@ fn gxtb_public_hydroxyl_radical_enables_open_shell_runtime_from_fixture_state() 
         "g-XTB hydroxyl radical fixture valence electron count",
     );
     assert_slice_close(
-        &result.wfn.nel,
+        &wfn.nel,
         &GXTB_RELEASED_OH_OPEN_SHELL_ELECTRONS,
         1.0e-12,
         "public g-XTB hydroxyl radical released alpha/beta electron counts",
@@ -2282,17 +2291,21 @@ fn gxtb_public_gxtb_infers_unrestricted_runtime_for_odd_electron_systems() {
     let result = direct
         .single_point(&structure, None)
         .expect("inferred open-shell g-xTB hydroxyl radical should run one prepared SCF iteration");
+    let wfn = result
+        .electronic_state
+        .as_ref()
+        .expect("inferred radical fixture requires the accepted electronic state");
 
     assert_eq!(result.iterations, 1);
-    assert_eq!(result.wfn.nspin, 2);
+    assert_eq!(wfn.nspin, 2);
     assert_close(
-        result.wfn.nuhf,
+        wfn.nuhf,
         1.0,
         1.0e-12,
         "g-xTB inferred odd-electron unrestricted unpaired count",
     );
     assert_slice_close(
-        &result.wfn.nel,
+        &wfn.nel,
         &GXTB_RELEASED_OH_OPEN_SHELL_ELECTRONS,
         1.0e-12,
         "g-xTB inferred odd-electron released alpha/beta valence electron counts",
@@ -3071,7 +3084,9 @@ fn gxtb_fixed_density_assembled_electronic_boundary_matches_named_dynamic_split_
     let result = calc
         .single_point(&structure, None)
         .expect("run one prepared methane SCF iteration");
-    let wfn = result.wfn;
+    let wfn = result
+        .electronic_state
+        .expect("methane fixture requires the accepted electronic state");
 
     let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let source = model

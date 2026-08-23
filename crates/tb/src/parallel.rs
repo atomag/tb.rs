@@ -1,4 +1,6 @@
-pub(crate) use algebra::threading::balanced_ranges;
+pub(crate) use algebra::threading::{
+    balanced_ranges, parallel_for, requested_thread_budget, with_parallel_subteam,
+};
 use algebra::threading::{configured_thread_count, requested_threads};
 
 /// Select a worker count using the shared `TB_THREADS` policy.

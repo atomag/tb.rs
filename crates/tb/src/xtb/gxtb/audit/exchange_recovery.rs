@@ -3,14 +3,16 @@
 //! This module is feature-gated and keeps binary-recovery contracts separate
 //! from the production exchange façade.
 
-pub use super::{GxtbMfxDenseFock, GxtbMfxOfxDenseFock, GXTB_KFOCK_HADAMARD_GATE};
+pub use crate::xtb::gxtb::exchange::{
+    GxtbMfxDenseFock, GxtbMfxOfxDenseFock, GXTB_KFOCK_HADAMARD_GATE,
+};
 
-pub use super::dense_fock::{
+pub use crate::xtb::gxtb::exchange::dense_fock::{
     gxtb_apply_exchange_sources_to_fock, gxtb_apply_exchange_sources_to_spin_fock,
     gxtb_exchange_source_generator_from_gxtb_tables, GxtbExchangeOwner, GxtbExchangeTermWeights,
 };
 
-pub use super::get_gons::{
+pub use crate::xtb::gxtb::exchange::get_gons::{
     gxtb_get_gons_angular_normalization, gxtb_get_gons_cache290_shell_scales,
     gxtb_get_gons_completed_source_fields, gxtb_get_gons_released_cache_fields_from_shell_charges,
     gxtb_get_gons_source_products, gxtb_ofx_eq155_charge_scaled_lambda_fields,
@@ -18,7 +20,7 @@ pub use super::get_gons::{
     gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window,
 };
 
-pub use super::kernel::dense_fock::{
+pub use crate::xtb::gxtb::exchange::kernel::dense_fock::{
     gxtb_kfock_ao_cache_from_eq156_dual_density_charge_source,
     gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table,
     gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density,
@@ -31,14 +33,14 @@ pub use super::kernel::dense_fock::{
     GxtbKfockDenseFock,
 };
 
-pub use super::kernel::hadamard::{
+pub use crate::xtb::gxtb::exchange::kernel::hadamard::{
     gxtb_atom_hadamard_add, gxtb_get_kfock_hadamard_recovered_literal_prefactors,
     gxtb_onsite_fx_onecenter_tensor_hadamard_add, gxtb_onsite_ri_hadamard_add,
     gxtb_shell_hadamard_add, GxtbKfockCluster1ScaleFields, GxtbKfockHadamardScaleInputs,
     GxtbKfockHadamardScaleViews,
 };
 
-pub use super::kernel::handoff::{
+pub use crate::xtb::gxtb::exchange::kernel::handoff::{
     gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment,
     gxtb_get_kfock_scalar_response_replay, gxtb_get_kfock_spin_scale,
@@ -50,14 +52,14 @@ pub use super::kernel::handoff::{
     GxtbKfockPostCluster3AoCacheMutation,
 };
 
-pub use super::kernel::source_stage::{
+pub use crate::xtb::gxtb::exchange::kernel::source_stage::{
     gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap,
     gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers,
     gxtb_kfock_shell_sources_from_density_overlap, gxtb_kfock_stage_density_overlap_s_onecenter,
     GxtbKfockOnsiteFxInputVectors, GxtbKfockOnsiteFxSourceVectors, GxtbKfockRecoveredSourceStage,
 };
 
-pub use super::mulliken::{
+pub use crate::xtb::gxtb::exchange::mulliken::{
     gxtb_bocorr_damping_matrix, gxtb_bocorr_damping_matrix_from_tables,
     gxtb_bocorr_damping_matrix_periodic_images,
     gxtb_bocorr_damping_matrix_periodic_images_from_tables,
@@ -75,14 +77,14 @@ pub use super::mulliken::{
     mfx_screened_gamma_radial_derivative, GxtbMfxKernelParameters,
 };
 
-pub use super::onsite::{
+pub use crate::xtb::gxtb::exchange::onsite::{
     gxtb_fock_onecenter_exchange_tensor_from_tables, gxtb_ofx_lambda_from_onecenter_table,
     gxtb_onecenter_exchange_integral, ofx_dual_density, ofx_energy_eq155_directional_derivative,
     ofx_energy_from_dual_density, ofx_fock_from_dual_density, ofx_fock_matrix_eq159_assembly,
     GxtbOfxDenseFock,
 };
 
-pub use super::source_field::{
+pub use crate::xtb::gxtb::exchange::source_field::{
     gxtb_get_kfock_apply_density_overlap_dsymm_update,
     gxtb_get_kfock_apply_line2524_zero_dgemm_update, gxtb_get_kfock_apply_recovered_daxpy_updates,
     gxtb_get_kfock_apply_recovered_quarter_scatter_add,

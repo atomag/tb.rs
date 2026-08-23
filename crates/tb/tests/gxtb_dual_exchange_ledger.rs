@@ -1,3 +1,4 @@
+#![cfg_attr(feature = "gxtb-audit", allow(unused_imports, dead_code))]
 #![cfg(feature = "gxtb-audit")]
 
 //! Dual exchange ownership ledger contracts.
@@ -10,12 +11,11 @@ use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
 use nalgebra::Point3;
 use ndarray::{Array1, Array2};
 use std::path::PathBuf;
-use tb::xtb::calculator::XtbCalculator;
-use tb::xtb::gxtb::audit::binary::exchange::{
+use tb::audit::binary::exchange::{
     gxtb_kfock_global_upstream_element_shell_source_producer_rules,
     gxtb_kfock_parameter_table_from_element_shell_rules, gxtb_kfock_recover_parameter_table,
 };
-use tb::xtb::gxtb::exchange::recovery::{
+use tb::audit::exchange_recovery::{
     gxtb_apply_exchange_sources_to_fock, gxtb_apply_exchange_sources_to_spin_fock,
     gxtb_atom_hadamard_add, gxtb_get_gons_cache290_shell_scales,
     gxtb_get_gons_released_cache_fields_from_shell_charges, gxtb_get_kfock_spin_scale,
@@ -27,6 +27,7 @@ use tb::xtb::gxtb::exchange::recovery::{
     GxtbKfockCluster1ScaleFields, GxtbKfockDenseFock, GxtbMfxDenseFock, GxtbMfxOfxDenseFock,
     GxtbOfxDenseFock,
 };
+use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::gxtb_spin::{gxtb_spin_channel, GxtbSpinPolarization};
 use tb::xtb::singlepoint::{
     xtb_gxtb_fixed_density_electronic_ledger, xtb_gxtb_fixed_density_full_ledger, AccuracySettings,
@@ -1935,7 +1936,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                         .fold(0.0_f64, f64::max)
                 };
                 let mut rust_before_dsymm = cluster1_exact.clone();
-                tb::xtb::gxtb_exchange::recovery::gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+                tb::audit::exchange_recovery::gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
                     &mut rust_before_dsymm,
                     prepared.scf_integrals.overlap.view(),
                     direct_replay.source_stage.onsite_fx_vectors.onsite_fx_density_column.view(),
@@ -2168,7 +2169,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                     .map(|(actual, expected)| (actual - expected).abs())
                     .fold(0.0_f64, f64::max);
                 let mut rust_before_dsymm = cluster1_exact.clone();
-                tb::xtb::gxtb_exchange::recovery::gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+                tb::audit::exchange_recovery::gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
                     &mut rust_before_dsymm,
                     prepared.scf_integrals.overlap.view(),
                     direct_replay.source_stage.onsite_fx_vectors.onsite_fx_density_column.view(),

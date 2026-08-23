@@ -416,7 +416,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     const PARALLEL_SPIN_SUBTEAM_MIN_AO: usize = 1024;
     let parallel_spin_solve_requested = crate::parallel::thread_count(2, 2, 1) > 1;
     let parallel_spin_subteam_workers = (overlap.nrows() >= PARALLEL_SPIN_SUBTEAM_MIN_AO)
-        .then(algebra::threading::requested_thread_budget)
+        .then(crate::parallel::requested_thread_budget)
         .flatten()
         .map(|budget| budget / 2)
         .filter(|&workers| workers >= 2);
@@ -1169,7 +1169,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                         Ok(())
                     };
                     if let Some(workers) = parallel_spin_subteam_workers {
-                        algebra::threading::with_parallel_subteam(0, workers, solve)
+                        crate::parallel::with_parallel_subteam(0, workers, solve)
                     } else {
                         solve()
                     }
@@ -1184,7 +1184,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                         Ok(())
                     };
                     if let Some(workers) = parallel_spin_subteam_workers {
-                        algebra::threading::with_parallel_subteam(1, workers, solve)
+                        crate::parallel::with_parallel_subteam(1, workers, solve)
                     } else {
                         solve()
                     }

@@ -9,6 +9,8 @@ pub mod level1;
 pub mod level2;
 pub mod level3;
 
+pub(crate) use algebra::blas::{gemm_into, gemm_lower_into, gemm_update_into};
+
 // Re-export all items from level modules for convenience
 pub use level1::*;
 pub use level2::*;

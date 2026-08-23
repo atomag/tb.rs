@@ -1197,7 +1197,7 @@ fn water_exchange_scalar_cache_is_dense_kfock_owned_and_matches_writer_delta() {
 
 #[test]
 fn water_exchange_scalar_worker_store_map_is_complete() {
-    use tb::xtb::gxtb::exchange::recovery::gxtb_get_gons_released_cache_fields_from_shell_charges;
+    use tb::audit::exchange_recovery::gxtb_get_gons_released_cache_fields_from_shell_charges;
     use tb::xtb::GxtbModel;
 
     let worker_path = fixture_root().join("water/exchange_scalar_worker.json");
@@ -1474,7 +1474,7 @@ fn water_exchange_scalar_worker_causal_mutations_recompose() {
 
 #[test]
 fn water_exchange_scalar_worker_replay_matches_released_cache() {
-    use tb::xtb::gxtb::exchange::recovery::{
+    use tb::audit::exchange_recovery::{
         gxtb_get_gons_released_cache_fields_from_shell_charges,
         gxtb_get_kfock_scalar_response_replay,
     };
@@ -2047,7 +2047,7 @@ fn o8_owner_panel_fixed_density_electronic_energy_is_exactly_owned_and_dual() {
 
 #[test]
 fn o8_4_fixed_density_electronic_and_full_ledgers_have_explicit_exclusive_routes() {
-    let source = include_str!("../src/xtb/singlepoint.rs");
+    let source = include_str!("../src/xtb/singlepoint/fixed_density.rs");
     assert!(
         !source.contains("TB_GXTB_FIXED_DENSITY_INCLUDE_CLASSICAL_DYNAMIC"),
         "O8.4 forbids an environment-selected classical accounting fallback"

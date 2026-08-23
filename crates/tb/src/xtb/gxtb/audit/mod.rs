@@ -7,6 +7,7 @@
 
 #[cfg(feature = "gxtb-audit")]
 pub mod binary;
+pub mod exchange_recovery;
 pub mod fixed_density;
 pub mod replay;
 

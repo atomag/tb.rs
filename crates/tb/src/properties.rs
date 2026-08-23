@@ -4,9 +4,7 @@
 //! ground-state single-point path. Calculators opt in through explicit
 //! capability flags and fail loudly for unsupported requests.
 
-use dftd4::charges::solve_eeq_charges;
-use dftd4::model::{D4Model, D4QMod};
-use dftd4::ncoord::get_coordination_number_d4;
+use crate::disp::d4::{get_coordination_number_d4, solve_eeq_charges, D4Model, D4QMod};
 use mctc::env::Real;
 use mctc::io::Structure;
 

@@ -5,7 +5,7 @@
 //! - Canonical orthogonalization: U s^(-1/2) U^†
 //! - Gram-Schmidt orthogonalization: sequential orthogonalization
 
-use algebra::lapack::eigenvalues_eigenvectors;
+use crate::lapack::eigenvalues_eigenvectors;
 use mctc::env::{Real, Result};
 use ndarray::{Array1, Array2};
 
@@ -190,10 +190,7 @@ pub fn canonical_orthogonalization(
 
 /// Diagonalize a symmetric matrix (helper function)
 fn diagonalize_symmetric(s: &Array2<Real>) -> Result<(Array1<Real>, Array2<Real>)> {
-    eigenvalues_eigenvectors(s).map_err(|e| match e {
-        algebra::Error::InvalidInput(msg) => mctc::env::Error::InvalidInput(msg),
-        algebra::Error::Numerical(msg) => mctc::env::Error::Numerical(msg),
-    })
+    eigenvalues_eigenvectors(s).map_err(|error| mctc::env::Error::Numerical(error.to_string()))
 }
 
 #[cfg(test)]

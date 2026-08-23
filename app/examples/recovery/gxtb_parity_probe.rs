@@ -12,6 +12,16 @@ use mctc::env::Real;
 use mctc::io::{read_structure, CoordinateUnit, Structure};
 use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, Array3};
+use tb::audit::binary::exchange::{
+    gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage,
+    gxtb_get_kfock_third_onsite_ri_propagation_from_shell_charges_for_nspin,
+    gxtb_kfock_hadamard_add_aliases, gxtb_kfock_pre_stage_symmetric_factor,
+};
+use tb::audit::exchange_recovery::{
+    gxtb_fock_charge_exchange_scaling_by_atom_shell, GxtbKfockCluster1ScaleFields,
+    GxtbMfxOfxDenseFock,
+};
+use tb::audit::OneElectronResponseSource as GxtbOneElectronResponseReplaySource;
 use tb::basis::BasisSet;
 use tb::container::ContainerCache;
 use tb::disp::{D4Dispersion, DispersionType};
@@ -25,13 +35,7 @@ use tb::wavefunction::{get_mayer_bond_order_channels_released_gxtb, Wavefunction
 use tb::xtb::acp::GxtbPbcAcpContraction;
 use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
-use tb::xtb::gxtb_exchange::{
-    gxtb_fock_charge_exchange_scaling_by_atom_shell,
-    gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage,
-    gxtb_get_kfock_third_onsite_ri_propagation_from_shell_charges_for_nspin,
-    gxtb_kfock_hadamard_add_aliases, gxtb_kfock_pre_stage_symmetric_factor,
-    GxtbKfockCluster1ScaleFields, GxtbMfxOfxDenseFock, GXTB_EXCHANGE_TRACE_ENV,
-};
+use tb::xtb::gxtb_exchange::GXTB_EXCHANGE_TRACE_ENV;
 use tb::xtb::gxtb_shell_tb::{GxtbShellTbRuntime, GXTB_SHELL_TB_POTENTIAL_TRACE_ENV};
 use tb::xtb::gxtb_spin::{GxtbSpinPolarization, GXTB_SPIN_TRACE_ENV};
 use tb::xtb::h0::HamiltonianIntegrals;
@@ -42,7 +46,7 @@ use tb::xtb::singlepoint::{
 use tb::xtb::stress::sigma_to_lattice_gradient;
 use tb::xtb::{
     GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet, GxtbModel, GxtbModelCache,
-    GxtbOneElectronResponseReplaySource, GxtbRepulsionInput,
+    GxtbRepulsionInput,
 };
 use tb::Context as TbliteContext;
 
@@ -254,7 +258,7 @@ fn run() -> Result<()> {
     // makes `wavefunction_matches_system` classify this buffer as a restart
     // and silently bypasses the g-xTB EEQBC seed path.  Explicit restart and
     // fixed-density replay initialize their supplied state below.
-    let mut wfn = Wavefunction::new(&calc.basis, &structure)?;
+    let mut wfn = Wavefunction::new(calc.basis(), &structure)?;
     let mut settings = AccuracySettings {
         initial_guess: Some(InitialGuess::Sad),
         eigensolver: ScfEigensolver::Sygvd,
@@ -282,7 +286,7 @@ fn run() -> Result<()> {
             &restart,
             &wfn,
             &adapted_density,
-            &calc.basis,
+            calc.basis(),
             Some(&prepared_components.scf_integrals),
         )?;
     }
@@ -941,7 +945,7 @@ fn decode_gxtbrestart_records(
 
     let nao = calc.nao();
     let nshells = calc.nsh();
-    let binary_to_rust_ao = gxtb_binary_to_rust_ao_order(&calc.basis);
+    let binary_to_rust_ao = gxtb_binary_to_rust_ao_order(calc.basis());
     let density_record = read_f64_record(&records[0])?;
     let density = decode_upper_packed_density_record(&density_record, nao)
         .with_context(|| {
@@ -1763,25 +1767,25 @@ fn initialize_reference_occupations_for_probe(
     for iat in 0..structure.natoms {
         let element = structure.elements[iat];
         let Some(type_i) = calc
-            .h0
+            .h0()
             .element_map
             .iter()
             .position(|&candidate| candidate == element)
         else {
             continue;
         };
-        let is = calc.basis.ish_at.get(iat).copied().unwrap_or(0);
+        let is = calc.basis().ish_at.get(iat).copied().unwrap_or(0);
         let nsh_local = calc
-            .basis
+            .basis()
             .nsh_at
             .get(iat)
             .copied()
             .unwrap_or(0)
-            .min(calc.h0.refocc.nrows());
+            .min(calc.h0().refocc.nrows());
 
         let mut atom_ref = 0.0;
         for local_ish in 0..nsh_local {
-            let ref_occ = calc.h0.refocc[[local_ish, type_i]];
+            let ref_occ = calc.h0().refocc[[local_ish, type_i]];
             if is + local_ish < wfn.n0sh.len() {
                 wfn.n0sh[is + local_ish] = ref_occ;
             }
@@ -1800,7 +1804,7 @@ fn print_xtbrestart_report(
     calc: &XtbCalculator,
     wfn: &Wavefunction,
     prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
-    classical_components: Option<&tb::xtb::gxtb::GxtbClassicalEnergyComponents>,
+    classical_components: Option<&tb::audit::GxtbClassicalEnergyComponents>,
     overlap: Option<&Array2<Real>>,
     hamiltonian: Option<&[Array2<Real>]>,
     trace_kfock_audit: bool,
@@ -1874,7 +1878,7 @@ fn print_xtbrestart_report(
     if let Some(overlap) = overlap {
         let pmat = densities_to_array3(&adapted_density)?;
         let derived_qsh = get_mulliken_shell_charges(
-            &calc.basis,
+            calc.basis(),
             overlap,
             &pmat,
             &Array1::from_vec(wfn.n0sh.clone()),
@@ -1934,7 +1938,7 @@ fn print_xtbrestart_report(
                 restart,
                 wfn,
                 &adapted_density,
-                &calc.basis,
+                calc.basis(),
                 Some(&prepared_components.scf_integrals),
             )?;
             print_xtbrestart_dynamic_slot_source_audit(&restart_wfn, overlap)?;
@@ -1983,7 +1987,7 @@ fn print_xtbrestart_report(
             // Prefer production descriptor SCF basis + prepared one-electron
             // (H0/ACP matrices) with descriptor integrals rebuilt from calc.basis.
             let scf_integrals =
-                tb::scf::build_integral_bundle_for_structure(&calc.basis, structure)?;
+                tb::scf::build_integral_bundle_for_structure(calc.basis(), structure)?;
             println!("fixed_density_use_mulliken_h0_replay=false");
             println!("fixed_density_scf_basis_owner=descriptor_qvszp_acp_basis");
             println!(
@@ -2009,7 +2013,7 @@ fn print_xtbrestart_report(
                     }
                 }
             );
-            let fd_basis = &calc.basis;
+            let fd_basis = calc.basis();
             let fd_integrals = &scf_integrals;
             let fd_state = &prepared_components.state;
             let fd_one_electron = &prepared_components.one_electron;
@@ -2085,7 +2089,7 @@ fn print_xtbrestart_report(
                         binary_molden,
                         restart,
                         structure,
-                        &calc.basis,
+                        calc.basis(),
                         overlap,
                         &adapted_density,
                         restart_wfn.qsh.first(),
@@ -3479,7 +3483,7 @@ fn print_xtbrestart_component_energy(
 
 fn print_fixed_density_binary_component_comparison(
     binary_log: &Path,
-    classical_components: &tb::xtb::gxtb::GxtbClassicalEnergyComponents,
+    classical_components: &tb::audit::GxtbClassicalEnergyComponents,
     values: &FixedDensityComponentValues,
 ) -> Result<()> {
     let reference = read_binary_component_reference(binary_log)?;
@@ -5303,7 +5307,7 @@ mod tests {
         assert_eq!(restart.density[0].dim(), (43, 43));
         assert_eq!(restart.density[1].dim(), (43, 43));
 
-        let mut wfn = Wavefunction::new(&calc.basis, &structure)?;
+        let mut wfn = Wavefunction::new(calc.basis(), &structure)?;
         initialize_reference_occupations_for_probe(&mut wfn, &calc, &structure);
         wfn.nuhf = 4.0;
         wfn.initialize_occupation(structure.nelectrons(), 2);
@@ -5313,7 +5317,7 @@ mod tests {
             &restart,
             &wfn,
             &adapted_density,
-            &calc.basis,
+            calc.basis(),
             None,
         )?;
         assert!(
@@ -5367,7 +5371,7 @@ mod tests {
 
         let pmat = densities_to_array3(&adapted_density)?;
         let derived_qsh = get_mulliken_shell_charges(
-            &calc.basis,
+            calc.basis(),
             &matrices.overlap,
             &pmat,
             &Array1::from_vec(restart_wfn.n0sh.clone()),

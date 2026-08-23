@@ -811,3 +811,311 @@ fn collect_rs_sources(directory: &Path, destination: &mut String) {
         }
     }
 }
+
+#[test]
+fn audit_recovery_is_feature_gated_and_tool_owned() {
+    let root = workspace_root();
+    let lib = fs::read_to_string(root.join("crates/tb/src/lib.rs")).expect("read tb lib root");
+    let audit =
+        fs::read_to_string(root.join("crates/tb/src/audit.rs")).expect("read root audit facade");
+    let audit_mod = fs::read_to_string(root.join("crates/tb/src/xtb/gxtb/audit/mod.rs"))
+        .expect("read g-xTB audit module");
+    let exchange = fs::read_to_string(root.join("crates/tb/src/xtb/gxtb/exchange/mod.rs"))
+        .expect("read production exchange module");
+    let app_manifest = fs::read_to_string(root.join("app/Cargo.toml")).expect("read app manifest");
+    let audit_tool = fs::read_to_string(root.join("app/examples/recovery/gxtb_parity_probe.rs"))
+        .expect("read explicit audit tool");
+
+    assert!(lib.contains("#[cfg(feature = \"gxtb-audit\")]\npub mod audit;"));
+    assert!(audit_mod.contains("pub mod exchange_recovery;"));
+    assert!(audit.contains("pub mod exchange_recovery"));
+    assert!(audit.contains("pub mod binary"));
+    assert!(!exchange.contains("mod recovery;"));
+    assert!(!root
+        .join("crates/tb/src/xtb/gxtb/exchange/recovery.rs")
+        .exists());
+
+    assert!(app_manifest.contains("name = \"gxtb-audit\""));
+    assert!(app_manifest.contains("path = \"examples/recovery/gxtb_parity_probe.rs\""));
+    assert!(app_manifest.contains("required-features = [\"recovery-tools\"]"));
+    assert!(app_manifest.contains("\"tb/gxtb-audit\""));
+    assert!(audit_tool.contains("use tb::audit::"));
+    for legacy in [
+        "gxtb_exchange::recovery",
+        "gxtb::exchange::recovery",
+        "xtb::gxtb::audit::binary",
+    ] {
+        assert!(
+            !audit_tool.contains(legacy),
+            "audit tool still bypasses the root audit facade through {legacy:?}"
+        );
+    }
+
+    let mut legacy_hits = Vec::new();
+    for directory in [root.join("app"), root.join("crates/tb/tests")] {
+        visit_rust_files(&directory, &mut |path, source| {
+            if path.file_name().and_then(|name| name.to_str()) == Some("gxtb_repo_policy.rs") {
+                return;
+            }
+            for legacy in [
+                concat!("gxtb_exchange::", "recovery"),
+                concat!("gxtb::exchange::", "recovery"),
+            ] {
+                if source.contains(legacy) {
+                    legacy_hits.push(format!("{} uses {legacy:?}", path.display()));
+                }
+            }
+        });
+    }
+    assert!(
+        legacy_hits.is_empty(),
+        "first-party audit consumers still use legacy recovery paths:
+{}",
+        legacy_hits.join(
+            "
+"
+        )
+    );
+}
+
+#[test]
+fn canonical_generic_facility_owners_are_enforced() {
+    let source_root = workspace_root().join("crates/tb/src");
+    let mut violations = Vec::new();
+    visit_rust_files(&source_root, &mut |path, source| {
+        let relative = path
+            .strip_prefix(&source_root)
+            .expect("source path under source root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        for (needle, allowed) in [
+            ("algebra::blas", relative.starts_with("blas/")),
+            ("algebra::lapack", relative.starts_with("lapack/")),
+            ("algebra::threading", relative == "parallel.rs"),
+            ("dftd4::", relative == "disp/d4.rs"),
+            (
+                "hdf5_lite",
+                relative == "wavefunction/hdf5.rs"
+                    || relative.contains("/tests/")
+                    || relative.starts_with("tests/"),
+            ),
+        ] {
+            if production.contains(needle) && !allowed {
+                violations.push(format!(
+                    "{relative} bypasses the canonical facility owner with {needle:?}"
+                ));
+            }
+        }
+    });
+    assert!(
+        violations.is_empty(),
+        "generic facility ownership violations:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn lebedev_has_one_canonical_owner() {
+    let source_root = workspace_root().join("crates/tb/src");
+    let mut owners = Vec::new();
+    visit_rust_files(&source_root, &mut |path, _| {
+        if path.file_name().and_then(|name| name.to_str()) == Some("lebedev.rs") {
+            owners.push(
+                path.strip_prefix(&source_root)
+                    .expect("Lebedev path under source root")
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    });
+    owners.sort();
+    assert_eq!(owners, vec!["solvation/lebedev.rs"]);
+    let mesh = fs::read_to_string(source_root.join("mesh/mod.rs")).expect("read mesh module");
+    assert!(!mesh.contains("mod lebedev"));
+}
+
+#[test]
+fn workspace_has_no_orphan_rust_sources() {
+    let root = workspace_root();
+    let mut violations = Vec::new();
+
+    for package in workspace_packages(&root) {
+        let source_root = package.join("src");
+        if source_root.exists() {
+            verify_source_module_graph(&source_root, &mut violations);
+        }
+        verify_explicit_target_directory(
+            &package,
+            "examples",
+            "autoexamples = false",
+            &mut violations,
+        );
+        verify_explicit_target_directory(
+            &package,
+            "benches",
+            "autobenches = false",
+            &mut violations,
+        );
+
+        for entry in fs::read_dir(&package).expect("read package root") {
+            let path = entry.expect("read package root entry").path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("rs")
+                && path.file_name().and_then(|name| name.to_str()) != Some("build.rs")
+            {
+                violations.push(format!(
+                    "{} is a Rust source outside src/tests/examples/benches",
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "orphan or implicit Rust sources:\n{}",
+        violations.join("\n")
+    );
+}
+
+fn visit_rust_files(directory: &Path, visitor: &mut dyn FnMut(&Path, &str)) {
+    if !directory.exists() {
+        return;
+    }
+    for entry in fs::read_dir(directory).expect("read Rust source directory") {
+        let path = entry.expect("read Rust source entry").path();
+        if path.is_dir() {
+            visit_rust_files(&path, visitor);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+            let source = fs::read_to_string(&path).expect("read Rust source");
+            visitor(&path, &source);
+        }
+    }
+}
+
+fn workspace_packages(root: &Path) -> Vec<PathBuf> {
+    let mut packages = Vec::new();
+    let app = root.join("app");
+    if app.join("Cargo.toml").exists() {
+        packages.push(app);
+    }
+    let crates = root.join("crates");
+    for entry in fs::read_dir(crates).expect("read workspace crates") {
+        let path = entry.expect("read workspace crate entry").path();
+        if path.join("Cargo.toml").exists() {
+            packages.push(path);
+        }
+    }
+    packages.sort();
+    packages
+}
+
+fn verify_source_module_graph(source_root: &Path, violations: &mut Vec<String>) {
+    let mut files = Vec::new();
+    visit_rust_files(source_root, &mut |path, source| {
+        files.push((path.to_path_buf(), source.to_string()));
+    });
+
+    let mut literal_references = std::collections::BTreeSet::new();
+    for (owner, source) in &files {
+        for (prefix, suffix) in [("include!(\"", "\")"), ("#[path = \"", "\"]")] {
+            let mut remainder = source.as_str();
+            while let Some(index) = remainder.find(prefix) {
+                remainder = &remainder[index + prefix.len()..];
+                let Some(end) = remainder.find(suffix) else {
+                    break;
+                };
+                let candidate = owner
+                    .parent()
+                    .expect("literal source owner has parent")
+                    .join(&remainder[..end]);
+                if candidate.exists() {
+                    literal_references.insert(candidate);
+                }
+                remainder = &remainder[end + suffix.len()..];
+            }
+        }
+    }
+
+    for (path, _) in &files {
+        if literal_references.contains(path)
+            || path == &source_root.join("lib.rs")
+            || path == &source_root.join("main.rs")
+            || path.starts_with(source_root.join("bin"))
+        {
+            continue;
+        }
+        let is_mod_root = path.file_name().and_then(|name| name.to_str()) == Some("mod.rs");
+        let module_name = if is_mod_root {
+            path.parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .expect("mod.rs parent has UTF-8 name")
+        } else {
+            path.file_stem()
+                .and_then(|name| name.to_str())
+                .expect("Rust source has UTF-8 stem")
+        };
+        let declarations = [
+            format!("mod {module_name};"),
+            format!("mod r#{module_name};"),
+        ];
+        let module_directory = path.parent().expect("Rust source has parent");
+        let owner_directory = if is_mod_root {
+            module_directory
+                .parent()
+                .expect("module directory has parent")
+        } else {
+            module_directory
+        };
+        let mut owners = Vec::new();
+        if owner_directory == source_root {
+            owners.push(source_root.join("lib.rs"));
+            owners.push(source_root.join("main.rs"));
+        } else {
+            owners.push(owner_directory.join("mod.rs"));
+            owners.push(owner_directory.with_extension("rs"));
+        }
+        let declared = owners.iter().filter(|owner| owner.exists()).any(|owner| {
+            let source = fs::read_to_string(owner).expect("read module owner");
+            declarations
+                .iter()
+                .any(|declaration| source.contains(declaration))
+        });
+        if !declared {
+            violations.push(format!(
+                "{} has no parent module declaration or literal include/path",
+                path.display()
+            ));
+        }
+    }
+}
+
+fn verify_explicit_target_directory(
+    package: &Path,
+    directory: &str,
+    disabled_marker: &str,
+    violations: &mut Vec<String>,
+) {
+    let target_root = package.join(directory);
+    if !target_root.exists() {
+        return;
+    }
+    let manifest = fs::read_to_string(package.join("Cargo.toml")).expect("read package manifest");
+    if !manifest.contains(disabled_marker) {
+        return;
+    }
+    visit_rust_files(&target_root, &mut |path, _| {
+        let relative = path
+            .strip_prefix(package)
+            .expect("target path under package")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !manifest.contains(&format!("path = \"{relative}\"")) {
+            violations.push(format!(
+                "{} is not listed as an explicit Cargo target while {disabled_marker}",
+                path.display()
+            ));
+        }
+    });
+}

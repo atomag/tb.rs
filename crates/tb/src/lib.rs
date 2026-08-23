@@ -60,6 +60,9 @@ macro_rules! diagnostic_env_var_os {
 mod diagnostics;
 pub use diagnostics::TraceSink;
 
+#[cfg(feature = "gxtb-audit")]
+pub mod audit;
+
 // Canonical public facade.
 pub mod calculation;
 pub mod method;

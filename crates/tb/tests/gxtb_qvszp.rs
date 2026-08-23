@@ -1,3 +1,4 @@
+#![cfg_attr(feature = "gxtb-audit", allow(unused_imports))]
 #![cfg(feature = "gxtb-audit")]
 
 use mctc::env::Real;

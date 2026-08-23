@@ -1,3 +1,4 @@
+#![cfg_attr(feature = "gxtb-audit", allow(dead_code))]
 use super::*;
 
 #[cfg(test)]

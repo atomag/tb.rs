@@ -1135,7 +1135,7 @@ pub fn gxtb_d4s_rev_coordination_numbers(
     }
 
     let mut coordination_numbers = Array1::zeros(structure.natoms);
-    dftd4::get_coordination_number(
+    crate::disp::d4::get_coordination_number(
         structure.natoms,
         &atomic_numbers,
         &xyz,
@@ -2446,7 +2446,7 @@ impl Model {
                     (h0_result, scf_result)
                 }
                 GxtbPreScfRetention::RuntimeCompact => {
-                    let thread_budget = algebra::threading::requested_thread_budget().unwrap_or(1);
+                    let thread_budget = crate::parallel::requested_thread_budget().unwrap_or(1);
                     if thread_budget < 2 {
                         let h0_result = (
                             HamiltonianIntegrals::empty(),

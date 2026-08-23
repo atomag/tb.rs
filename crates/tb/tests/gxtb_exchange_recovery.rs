@@ -6,10 +6,7 @@ use mctc::env::Real;
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3};
 use ndarray::{array, Array1, Array2, Array3, Array4, ArrayView1};
-use tb::basis::r#type::Cgto;
-use tb::basis::BasisSet;
-use tb::integral::overlap::compute_overlap;
-use tb::xtb::gxtb::audit::binary::exchange::{
+use tb::audit::binary::exchange::{
     gxtb_eq155_released_binary_shell_class_fixture_panel, gxtb_exchange_fock_source_spans,
     gxtb_get_bocorr_kmatrix_architecture_scale_descriptor_contract,
     gxtb_get_bocorr_kmatrix_finite_dispatch_contract,
@@ -176,10 +173,9 @@ use tb::xtb::gxtb::audit::binary::exchange::{
     GxtbKfockThreeClusterDescriptorFoldOutput, GxtbKfockThreeClusterPostWorkerFoldOutput,
     GxtbNewExchangeFockAtomPairFieldRole,
 };
-use tb::xtb::gxtb::environment::CoordinationView as GxtbCoordinationNumberInput;
 #[cfg(feature = "slow-tests")]
-use tb::xtb::gxtb::exchange::recovery::gxtb_kfock_default_parameter_table;
-use tb::xtb::gxtb::exchange::recovery::{
+use tb::audit::exchange_recovery::gxtb_kfock_default_parameter_table;
+use tb::audit::exchange_recovery::{
     gxtb_apply_exchange_sources_to_fock, gxtb_atom_hadamard_add, gxtb_bocorr_damping_matrix,
     gxtb_bocorr_damping_matrix_from_tables, gxtb_bocorr_damping_matrix_periodic_images,
     gxtb_bocorr_damping_matrix_periodic_images_from_tables,
@@ -253,6 +249,10 @@ use tb::xtb::gxtb::exchange::recovery::{
     GxtbOfxEq156Eq155SymvAtomSampleSet, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose,
     GxtbSourceFieldTriangle, GXTB_KFOCK_HADAMARD_GATE,
 };
+use tb::basis::r#type::Cgto;
+use tb::basis::BasisSet;
+use tb::integral::overlap::compute_overlap;
+use tb::xtb::gxtb::environment::CoordinationView as GxtbCoordinationNumberInput;
 use tb::xtb::gxtb::Model as GxtbModel;
 use tb::xtb::gxtb_xtb_param_data;
 
@@ -30058,7 +30058,7 @@ struct GxtbRecoveredPostThirdOnsiteRiVectors {
 fn replay_recovered_post_third_fixture(
     fixture: &GxtbRecoveredPostThirdOnsiteRiFixture,
     cluster3_target: ndarray::ArrayView2<'_, Real>,
-) -> tb::Result<tb::xtb::gxtb::audit::binary::exchange::GxtbKfockPostThirdOnsiteRiSequence> {
+) -> tb::Result<tb::audit::binary::exchange::GxtbKfockPostThirdOnsiteRiSequence> {
     let overlap = matrix_from_rows(&fixture.matrices.overlap, "post-third overlap");
     let cbase = matrix_from_rows(
         &fixture.matrices.pre_dsymm_accumulator_base,

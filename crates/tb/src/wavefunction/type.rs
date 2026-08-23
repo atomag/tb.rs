@@ -488,7 +488,7 @@ impl Wavefunction {
         let rhs = coeff_prefix.t();
         #[cfg(test)]
         DENSE_PROJECTOR_ALGEBRA_GEMM_CALLS.with(|calls| calls.set(calls.get() + 1));
-        algebra::blas::gemm_into(scratch.view(), rhs, target.view_mut())
+        crate::blas::gemm_into(scratch.view(), rhs, target.view_mut())
             .expect("dense projector dimensions must be internally consistent");
     }
 

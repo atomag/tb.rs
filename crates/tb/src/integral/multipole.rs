@@ -1242,12 +1242,12 @@ fn compute_multipole_fused_impl(
             let batch = &owners[batch_start..batch_end];
             let item_work = batch.iter().map(|owner| owner.work).collect::<Vec<_>>();
             let worker_count = parallel_workers.min(batch.len()).max(1);
-            let ranges = algebra::threading::balanced_ranges(&item_work, worker_count);
+            let ranges = crate::parallel::balanced_ranges(&item_work, worker_count);
             let slots = (0..batch.len())
                 .map(|_| OnceLock::<MultipoleOwnerBlock>::new())
                 .collect::<Vec<_>>();
 
-            algebra::threading::parallel_for(ranges.len(), |worker| {
+            crate::parallel::parallel_for(ranges.len(), |worker| {
                 let mut worker_workspace = MultipoleCgtoWorkspace::default();
                 for local_owner_index in ranges[worker].clone() {
                     let owner = &batch[local_owner_index];

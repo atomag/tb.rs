@@ -20,6 +20,7 @@ use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 #[cfg(feature = "gxtb-audit")]
+#[allow(unused_imports)]
 use ndarray::ShapeBuilder;
 use ndarray::{
     s, Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView3, ArrayView4,
@@ -79,15 +80,13 @@ pub const GXTB_KFOCK_HADAMARD_GATE: Real = 1.0;
 /// Environment flag used by the parity probe to emit MFX/OFX scalar splits.
 #[cfg(feature = "runtime-diagnostics")]
 pub const GXTB_EXCHANGE_TRACE_ENV: &str = "TB_DEBUG_GXTB_EXCHANGE";
-mod dense_fock;
-mod get_gons;
-mod helpers;
-mod kernel;
+pub(crate) mod dense_fock;
+pub(crate) mod get_gons;
+pub(crate) mod helpers;
+pub(crate) mod kernel;
 pub mod mulliken;
 pub mod onsite;
-#[cfg(any(feature = "gxtb-audit", feature = "recovery-tests"))]
-pub mod recovery;
-mod source_field;
+pub(crate) mod source_field;
 
 #[cfg(all(test, feature = "gxtb-audit"))]
 mod tests;

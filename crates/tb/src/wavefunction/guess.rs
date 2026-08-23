@@ -2,8 +2,8 @@
 //!
 //! Reference: tblite/src/tblite/wavefunction/guess.f90
 
+use crate::disp::d4::solve_eeq2019_charges;
 use crate::error::{Error, Result};
-use dftd4::charges::solve_eeq2019_charges;
 use mctc::io::Structure;
 use ndarray::Array1;
 
