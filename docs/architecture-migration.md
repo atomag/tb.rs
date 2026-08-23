@@ -51,15 +51,17 @@ Acceptance: public API/repository-policy tests plus one CEH, one GFN2, and one g
 
 ## Phase 2 — invert SCF ownership
 
-- [ ] Define a model-facing SCF contract with method-neutral input/output/state types.
-- [ ] Move method selection out of the generic SCF loop.
-- [ ] Implement the contract for GFN2 and g-xTB while preserving static dispatch in hot paths.
-- [ ] Remove concrete g-xTB model/cache types from generic SCF interfaces.
-- [ ] Drive `crate::scf -> crate::xtb` references toward zero and enforce the remaining intentional exceptions.
-- [ ] Merge genuinely common GFN2/g-xTB SCF behavior behind shared helpers instead of method-name branches.
-- [ ] Commit Phase 2 independently.
+- [x] Define a model-facing SCF contract with method-neutral input/output/state types.
+- [x] Move method selection out of the generic SCF loop.
+- [x] Implement the contract for GFN2 and g-xTB while preserving static dispatch in hot paths.
+- [x] Remove concrete g-xTB model/cache types from generic SCF interfaces.
+- [x] Drive `crate::scf -> crate::xtb` references toward zero and enforce the remaining intentional exceptions.
+- [x] Merge genuinely common GFN2/g-xTB SCF behavior behind shared helpers instead of method-name branches.
+- [x] Commit Phase 2 independently.
 
 Acceptance: targeted GFN2/g-xTB SCF fixtures, periodic smoke, workspace check, and the full default workspace test suite pass. Compare small-fixture timings to the pre-migration baseline.
+
+Validation record: the workspace compile gate passed without warnings. GFN2 molecular convergence completed in 0.02 s, shared GFN2/g-xTB final-state execution in 0.03 s, direct g-xTB potential/energy ownership in 0.01 s, periodic prepared-runtime ownership in 0.03 s, and the periodic MgO SCF regression in 6.03 s. The 0.01–0.03 s molecular microfixtures match the Phase 1 baseline. The full default workspace suite passed in 82.52 s, including 1,158 `tb` unit tests. Remaining `scf -> xtb` dependencies are constrained to the prepared-runtime/H0 adaptation boundary and source parameter ownership; the generic SCF hot loop, energy interface, and SCC-potential interface are mechanically checked to remain method-neutral.
 
 ## Phase 3 — decompose orchestration and normalize vocabulary
 

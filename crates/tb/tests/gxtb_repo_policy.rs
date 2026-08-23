@@ -564,3 +564,114 @@ fn gxtb_h0_gradient_uses_the_source_staged_gemm_boundary() {
         "g-xTB H0 value path must retain its separately named released accumulation boundary"
     );
 }
+
+#[test]
+fn generic_scf_interfaces_use_method_neutral_hooks() {
+    let root = workspace_root().join("crates/tb/src");
+    let model = fs::read_to_string(root.join("scf/model.rs"))
+        .expect("read method-neutral SCF model contract");
+    let driver = fs::read_to_string(root.join("scf/driver.rs")).expect("read generic SCF driver");
+    let energy =
+        fs::read_to_string(root.join("scf/energy.rs")).expect("read generic SCF energy owner");
+    let potential = fs::read_to_string(root.join("scf/scc_potential.rs"))
+        .expect("read generic SCF potential owner");
+    let gxtb_hooks = fs::read_to_string(root.join("xtb/gxtb/scf/hooks.rs"))
+        .expect("read g-xTB SCF hook adapter");
+
+    for required in [
+        "trait ScfMethodHooks",
+        "fn add_potential(",
+        "fn energy(",
+        "fn fork_for_response(",
+    ] {
+        assert!(
+            model.contains(required),
+            "method-neutral SCF contract is missing {required:?}"
+        );
+    }
+    assert!(gxtb_hooks.contains("impl ScfMethodHooks for GxtbScfHooks"));
+    assert!(gxtb_hooks.contains("impl ScfMethodHooks for OwnedGxtbScfHooks"));
+
+    fn region<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+        let start = text
+            .find(start)
+            .unwrap_or_else(|| panic!("missing region start {start:?}"));
+        let rest = &text[start..];
+        let end = rest
+            .find(end)
+            .unwrap_or_else(|| panic!("missing region end {end:?}"));
+        &rest[..end]
+    }
+
+    let dispatch = region(
+        &driver,
+        "fn scf_iterate_with_method_hooks(",
+        "fn scf_iterate_with_model<",
+    );
+    assert!(dispatch.contains("&mut dyn ScfMethodHooks"));
+    assert!(dispatch.contains("CoreMethod::Gfn2"));
+    assert!(dispatch.contains("CoreMethod::Gxtb"));
+
+    let hot_loop = region(
+        &driver,
+        "fn scf_iterate_with_model<",
+        "pub(crate) fn run_prepared_coulomb_scf(",
+    );
+    for concrete in [
+        "Electrostatics",
+        "PreparedSystem",
+        "RuntimeCache",
+        "GxtbPolarization",
+        "Expansion",
+        "GxtbScfHooks",
+        "GxtbSinglepointScfRuntime",
+    ] {
+        assert!(
+            !hot_loop.contains(concrete),
+            "generic SCF hot loop contains concrete method type {concrete:?}"
+        );
+    }
+    assert!(hot_loop.contains("method_hooks: &mut dyn ScfMethodHooks"));
+    assert!(!driver.contains("fn scf_iterate_with_coulomb_model("));
+
+    let boundary = region(
+        &driver,
+        "pub(crate) fn run_prepared_coulomb_scf(",
+        "#[cfg(test)]\nmod tests",
+    );
+    assert_eq!(
+        boundary.matches("GxtbScfHooks::new").count(),
+        1,
+        "prepared-runtime boundary should construct exactly one g-xTB SCF adapter"
+    );
+
+    let production_energy = region(
+        &energy,
+        "pub(crate) fn compute_scf_energy_with_method_hooks(",
+        "#[cfg(test)]\npub(crate) fn compute_scf_energy_fortran(",
+    );
+    let production_potential = region(
+        &potential,
+        "pub(crate) fn update_scc_potential_for_fock_with_method_hooks(",
+        "#[cfg(test)]\npub(crate) fn update_scc_potential_for_fock(",
+    );
+    for (owner, source) in [
+        ("SCF energy", production_energy),
+        ("SCF potential", production_potential),
+    ] {
+        assert!(source.contains("ScfMethodHooks"));
+        for concrete in [
+            "Electrostatics",
+            "PreparedSystem",
+            "RuntimeCache",
+            "GxtbPolarization",
+            "Expansion",
+            "Model",
+        ] {
+            assert!(
+                !source.contains(concrete),
+                "{owner} production interface contains concrete g-xTB type {concrete:?}"
+            );
+        }
+    }
+}
