@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  fast:
+    name: Fast build and scientific smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust nightly
+        run: |
+          rustup toolchain install nightly --profile minimal --component rustfmt
+          rustc +nightly --version
+          cargo +nightly --version
+      - name: Format
+        run: cargo +nightly fmt --all -- --check
+      - name: Check workspace
+        run: CARGO_NET_OFFLINE=true cargo +nightly check --workspace --all-targets --locked --offline
+      - name: Public API contract
+        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --test gxtb_public_api --locked --offline
+      - name: Repository policy
+        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --test gxtb_repo_policy --locked --offline
+      - name: GFN2 molecular smoke
+        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb xtb::gfn2::test_gfn2_xtb::test_convergence --locked --offline -- --exact
+      - name: g-xTB molecular smoke
+        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb xtb::singlepoint::runtime_guard_tests::test_build_singlepoint_runtime_auto_prepares_gxtb_internal_cn --locked --offline -- --exact
+
+  scientific-smoke:
+    name: Feature-gated scientific smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust nightly
+        run: rustup toolchain install nightly --profile minimal
+      - name: Periodic smoke
+        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --features periodic-tests --test d4_periodic_test --locked --offline
+      - name: Finite-difference smoke
+        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --features finite-difference-tests --test gxtb_aes_per_term_gradient_parity --locked --offline
