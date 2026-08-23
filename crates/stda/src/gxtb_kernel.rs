@@ -8,8 +8,9 @@ use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array2, Array3, Axis};
 
-use tb::calculator::SinglePointResult;
+use tb::calculation::CalculationResult;
 use tb::error::{Error, Result};
+use tb::wavefunction::Wavefunction;
 use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::gxtb::exchange::mulliken::{
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_reference_distances_from_tables,
@@ -41,14 +42,24 @@ struct PaperExchangeTdaBuild {
     apb: Option<Array2<Real>>,
 }
 
+fn accepted_electronic_state(result: &CalculationResult) -> Result<&Wavefunction> {
+    result.electronic_state().ok_or_else(|| {
+        Error::InvalidInput(
+            "g-xTB TDA response requires the accepted electronic state in CalculationResult"
+                .to_string(),
+        )
+    })
+}
+
 fn collect_gxtb_tda_transitions(
-    ground_state: &SinglePointResult,
+    ground_state: &CalculationResult,
     nao: usize,
 ) -> Result<Vec<GxtbTdaTransition>> {
-    let energies = ground_state.wfn.emo.first().ok_or_else(|| {
+    let wavefunction = accepted_electronic_state(ground_state)?;
+    let energies = wavefunction.emo.first().ok_or_else(|| {
         Error::InvalidInput("g-xTB TDA response is missing MO energies".to_string())
     })?;
-    let occupation = ground_state.wfn.logical_occupation(0).ok_or_else(|| {
+    let occupation = wavefunction.logical_occupation(0).ok_or_else(|| {
         Error::InvalidInput("g-xTB TDA response is missing occupations".to_string())
     })?;
     if energies.len() != nao || occupation.len() != nao {
@@ -108,7 +119,7 @@ fn mo_matrix_element(
 pub(crate) fn paper_exchange_tda_blocks(
     structure: &Structure,
     calculator: &XtbCalculator,
-    ground_state: &SinglePointResult,
+    ground_state: &CalculationResult,
     transitions: &[GxtbTdaTransition],
 ) -> Result<PaperExchangeTdaBlocks> {
     let build =
@@ -127,7 +138,7 @@ pub(crate) fn paper_exchange_tda_blocks(
 fn build_paper_exchange_tda_blocks(
     structure: &Structure,
     calculator: &XtbCalculator,
-    ground_state: &SinglePointResult,
+    ground_state: &CalculationResult,
     transitions: &[GxtbTdaTransition],
     include_validation_blocks: bool,
 ) -> Result<PaperExchangeTdaBuild> {
@@ -136,13 +147,14 @@ fn build_paper_exchange_tda_blocks(
             "paper g-xTB exchange control needs at least one transition".to_string(),
         ));
     }
-    let coefficients = ground_state.wfn.coeff.first().ok_or_else(|| {
+    let wavefunction = accepted_electronic_state(ground_state)?;
+    let coefficients = wavefunction.coeff.first().ok_or_else(|| {
         Error::InvalidInput("paper g-xTB exchange control is missing coefficients".to_string())
     })?;
     let accepted = xtb_gxtb_fixed_density_full_ledger(
         structure,
         calculator,
-        &ground_state.wfn,
+        wavefunction,
         AccuracySettings::default(),
     )?;
     let overlap = accepted.matrices.overlap;
@@ -502,7 +514,7 @@ pub(crate) fn mfx_exchange_b_block(
 mod tests {
     use mctc::io::{Element, Structure};
     use ndarray::{array, s, Array1, Array2, Array3, Axis};
-    use tb::calculator::Calculator;
+    use tb::calculation::Calculator;
     use tb::xtb::calculator::XtbCalculator;
 
     use super::{

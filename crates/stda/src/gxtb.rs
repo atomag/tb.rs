@@ -2,7 +2,7 @@ use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 
-use tb::calculator::SinglePointResult;
+use tb::calculation::CalculationResult;
 use tb::error::{Error, Result};
 use tb::integral::{compute_overlap, dipole::compute_dipole};
 use tb::properties::ExcitationMethod;
@@ -25,14 +25,19 @@ use crate::ground::{
 pub(crate) fn ground_state_from_gxtb(
     structure: &Structure,
     calculator: &XtbCalculator,
-    result: &SinglePointResult,
+    result: &CalculationResult,
 ) -> Result<StdaGroundState> {
     if !result.converged {
         return Err(Error::Convergence(
             "STDA-g-xTB requires a converged g-xTB single point".to_string(),
         ));
     }
-    ground_state_from_converged_gxtb_wavefunction(structure, calculator, &result.wfn)
+    let electronic_state = result.electronic_state().ok_or_else(|| {
+        Error::InvalidInput(
+            "STDA-g-xTB requires the accepted electronic state in CalculationResult".to_string(),
+        )
+    })?;
+    ground_state_from_converged_gxtb_wavefunction(structure, calculator, electronic_state)
 }
 
 /// Import a caller-verified converged g-xTB wavefunction without cloning or
@@ -216,8 +221,7 @@ fn import_orbitals(
 mod tests {
     use mctc::io::{Element, Structure};
     use ndarray::{Array1, Array2};
-    use tb::calculator::SinglePointResult;
-    use tb::results::Results;
+    use tb::calculation::CalculationResult;
     use tb::wavefunction::Wavefunction;
     use tb::xtb::calculator::XtbCalculator;
 
@@ -234,15 +238,15 @@ mod tests {
         structure
     }
 
-    fn result_with_wavefunction(wfn: Wavefunction, converged: bool) -> SinglePointResult {
-        SinglePointResult {
+    fn result_with_wavefunction(wfn: Wavefunction, converged: bool) -> CalculationResult {
+        CalculationResult {
             energy: -1.0,
             classical_energy: 0.0,
             scf_energy: -1.0,
-            wfn,
-            results: Results::new(2),
             converged,
             iterations: 1,
+            electronic_state: Some(wfn),
+            ..CalculationResult::default()
         }
     }
 

@@ -3,7 +3,8 @@
 //! Reference: tblite/src/tblite/xtb/calculator.f90
 
 use crate::basis::BasisSet;
-use crate::calculator::{Calculator, SinglePointResult};
+use crate::calculation::{CalculationRequest, CalculationResult};
+use crate::calculator::Calculator;
 use crate::classical::halogen::HalogenCorrection;
 use crate::container::{ContainerCache, InteractionList, InteractionType};
 use crate::context::Context;
@@ -32,7 +33,7 @@ use crate::xtb::gxtb::{
 use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};
 use crate::xtb::singlepoint::{
-    xtb_singlepoint_with_runtime, CalculationOptions, CalculationResult, SinglepointRuntime,
+    xtb_singlepoint_with_runtime, CalculationOptions, SinglepointRuntime,
 };
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
@@ -824,57 +825,41 @@ fn molecular_dipole_from_wavefunction(
 }
 
 impl Calculator for XtbCalculator {
+    fn calculate(
+        &self,
+        structure: &Structure,
+        request: CalculationRequest,
+    ) -> Result<CalculationResult> {
+        use crate::xtb::singlepoint::xtb_singlepoint;
+
+        let CalculationRequest {
+            options,
+            initial_electronic_state,
+            retain_electronic_state,
+        } = request;
+        let mut electronic_state = match initial_electronic_state {
+            Some(state) => state,
+            None => Wavefunction::new(&self.basis, structure)?,
+        };
+        let mut result = xtb_singlepoint(structure, self, &mut electronic_state, options)?;
+        if retain_electronic_state {
+            result.electronic_state = Some(electronic_state);
+        }
+        Ok(result)
+    }
+
     fn single_point(
         &self,
         structure: &Structure,
         wfn: Option<&Wavefunction>,
-    ) -> Result<SinglePointResult> {
-        use crate::results::Results;
-        use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
-
-        // Keep API semantics (`Option<&Wavefunction>`) while following the
-        // central xtb_singlepoint orchestration path.
-        let mut working_wfn = match wfn {
-            Some(w) => w.clone(),
-            None => Wavefunction::new(&self.basis, structure)?,
-        };
-
-        let accuracy = AccuracySettings {
+    ) -> Result<CalculationResult> {
+        let mut request = CalculationRequest::with_options(CalculationOptions {
             max_iterations: self.max_iter,
-            ..AccuracySettings::default()
-        };
-        let sp = xtb_singlepoint(structure, self, &mut working_wfn, accuracy)?;
-
-        // Create results
-        let mut results = Results::new(structure.natoms);
-        results.energy = sp.energy;
-        results.gradient = sp.gradient.clone();
-        results.stress = sp.stress.clone();
-        results.converged = sp.converged;
-        results.scf_iterations = sp.iterations;
-        results.density = working_wfn.density.first().cloned();
-
-        // Add aggregated interaction-owned solvation reporting data to results if available.
-        if let Some(sol_energy) = sp.solvation_energy {
-            results = results.with_solvation(
-                sol_energy,
-                sp.solvation_model.unwrap_or_else(|| "Unknown".to_string()),
-                sp.solvation_energy_elec,
-                sp.solvation_energy_cds,
-                sp.solvation_energy_cm5,
-                sp.solvation_energy_shift,
-            );
-        }
-
-        Ok(SinglePointResult {
-            energy: sp.energy,
-            classical_energy: sp.classical_energy,
-            scf_energy: sp.scf_energy,
-            wfn: working_wfn,
-            results,
-            converged: sp.converged,
-            iterations: sp.iterations,
+            ..CalculationOptions::default()
         })
+        .retain_electronic_state(true);
+        request.initial_electronic_state = wfn.cloned();
+        self.calculate(structure, request)
     }
 
     fn compute_classical_energy(&self, structure: &Structure) -> Result<Real> {
@@ -1147,7 +1132,7 @@ mod tests {
         structure
     }
 
-    fn assert_converged_hard_pbc_case(label: &str, result: &SinglePointResult) {
+    fn assert_converged_hard_pbc_case(label: &str, result: &CalculationResult) {
         eprintln!(
             "{label} PBC total energy: {:.12}, scf: {:.12}, classical: {:.12}, converged: {}, iterations: {}",
             result.energy,
@@ -1827,7 +1812,14 @@ mod tests {
             .with_spin_polarization(&structure);
         let result = calc.single_point(&structure, None).unwrap();
 
-        assert_eq!(result.wfn.nspin, 2);
+        assert_eq!(
+            result
+                .electronic_state
+                .as_ref()
+                .expect("single_point retains electronic state")
+                .nspin,
+            2
+        );
         assert_converged_hard_pbc_case("Fe3O4 magnetite", &result);
     }
 
@@ -1842,7 +1834,14 @@ mod tests {
             .with_spin_polarization(&structure);
         let result = calc.single_point(&structure, None).unwrap();
 
-        assert_eq!(result.wfn.nspin, 2);
+        assert_eq!(
+            result
+                .electronic_state
+                .as_ref()
+                .expect("single_point retains electronic state")
+                .nspin,
+            2
+        );
         assert_converged_hard_pbc_case("Ce2O3 A-type", &result);
     }
 
@@ -1857,7 +1856,14 @@ mod tests {
             .with_spin_polarization(&structure);
         let result = calc.single_point(&structure, None).unwrap();
 
-        assert_eq!(result.wfn.nspin, 2);
+        assert_eq!(
+            result
+                .electronic_state
+                .as_ref()
+                .expect("single_point retains electronic state")
+                .nspin,
+            2
+        );
         assert_converged_hard_pbc_case("MnO2 pyrolusite", &result);
     }
 
@@ -1938,16 +1944,16 @@ mod tests {
         let result = calc.single_point(&structure, None).unwrap();
         assert!(result.converged);
         assert!(result.energy.is_finite());
-        assert!(result.results.solvation_energy.is_some());
-        assert_eq!(result.results.solvation_model, Some("ALPB".to_string()));
+        assert!(result.solvation_energy.is_some());
+        assert_eq!(result.solvation_model, Some("ALPB".to_string()));
         eprintln!("Total energy with ALPB: {:.8} Hartree", result.energy);
         eprintln!(
             "  Vacuum energy: {:.8} Hartree",
-            result.energy - result.results.solvation_energy.unwrap_or(0.0)
+            result.energy - result.solvation_energy.unwrap_or(0.0)
         );
         eprintln!(
             "  Solvation energy: {:.8} Hartree",
-            result.results.solvation_energy.unwrap_or(0.0)
+            result.solvation_energy.unwrap_or(0.0)
         );
     }
 
@@ -1970,8 +1976,8 @@ mod tests {
         let result = calc.single_point(&structure, None).unwrap();
         assert!(result.converged);
         assert!(result.energy.is_finite());
-        assert!(result.results.solvation_energy.is_some());
-        assert_eq!(result.results.solvation_model, Some("C-PCM".to_string()));
+        assert!(result.solvation_energy.is_some());
+        assert_eq!(result.solvation_model, Some("C-PCM".to_string()));
         eprintln!("Total energy with C-PCM: {:.8} Hartree", result.energy);
     }
 
@@ -1994,8 +2000,8 @@ mod tests {
         let result = calc.single_point(&structure, None).unwrap();
         assert!(result.converged);
         assert!(result.energy.is_finite());
-        assert!(result.results.solvation_energy.is_some());
-        assert_eq!(result.results.solvation_model, Some("CDS".to_string()));
+        assert!(result.solvation_energy.is_some());
+        assert_eq!(result.solvation_model, Some("CDS".to_string()));
         eprintln!("Total energy with CDS: {:.8} Hartree", result.energy);
     }
 
@@ -2018,8 +2024,8 @@ mod tests {
         let result = calc.single_point(&structure, None).unwrap();
         assert!(result.converged);
         assert!(result.energy.is_finite());
-        assert!(result.results.solvation_energy.is_some());
-        assert_eq!(result.results.solvation_model, Some("ALPB+CDS".to_string()));
+        assert!(result.solvation_energy.is_some());
+        assert_eq!(result.solvation_model, Some("ALPB+CDS".to_string()));
         eprintln!("Total energy with ALPB+CDS: {:.8} Hartree", result.energy);
     }
 
@@ -2042,12 +2048,12 @@ mod tests {
         let result = calc.single_point(&structure, None).unwrap();
         assert!(result.converged);
         assert!(result.energy.is_finite());
-        assert_eq!(result.results.solvation_model, Some("Shift".to_string()));
-        assert_eq!(result.results.solvation_energy_elec, Some(0.0));
-        assert_eq!(result.results.solvation_energy_cds, Some(0.0));
-        assert_eq!(result.results.solvation_energy_cm5, Some(0.0));
-        assert!(result.results.solvation_energy_shift.unwrap().is_finite());
-        assert_ne!(result.results.solvation_energy_shift, Some(0.0));
+        assert_eq!(result.solvation_model, Some("Shift".to_string()));
+        assert_eq!(result.solvation_energy_elec, Some(0.0));
+        assert_eq!(result.solvation_energy_cds, Some(0.0));
+        assert_eq!(result.solvation_energy_cm5, Some(0.0));
+        assert!(result.solvation_energy_shift.unwrap().is_finite());
+        assert_ne!(result.solvation_energy_shift, Some(0.0));
     }
 
     #[test]
@@ -2073,10 +2079,10 @@ mod tests {
         let result = calc.single_point(&structure, None).unwrap();
         assert!(result.converged);
         assert!(result.energy.is_finite());
-        assert_eq!(result.results.solvation_model, Some("ALPB".to_string()));
-        assert!(result.results.solvation_energy.unwrap().is_finite());
-        assert!(result.results.solvation_energy_elec.unwrap().abs() > 0.0);
-        assert!(result.results.solvation_energy_shift.unwrap().abs() > 0.0);
+        assert_eq!(result.solvation_model, Some("ALPB".to_string()));
+        assert!(result.solvation_energy.unwrap().is_finite());
+        assert!(result.solvation_energy_elec.unwrap().abs() > 0.0);
+        assert!(result.solvation_energy_shift.unwrap().abs() > 0.0);
     }
 
     #[test]
@@ -2104,7 +2110,7 @@ mod tests {
         // Check that interaction-owned solvation bookkeeping is different and valid.
         let vacuum_energy = result_vac.energy;
         let solvated_energy = result_sol.energy;
-        let solvation_energy = result_sol.results.solvation_energy.unwrap();
+        let solvation_energy = result_sol.solvation_energy.unwrap();
 
         assert!(solvation_energy.is_finite());
         // Total energy should be vacuum + solvation (approximately)

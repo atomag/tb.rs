@@ -5,6 +5,7 @@
 use crate::adjlist::AdjacencyList;
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
+pub use crate::calculation::CalculationResult;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::coulomb::multipole::MultipoleInputScratch;
@@ -1069,6 +1070,7 @@ fn debug_stage_result() -> SinglepointResult {
         solvation_energy_cds: None,
         solvation_energy_cm5: None,
         solvation_energy_shift: None,
+        electronic_state: None,
     }
 }
 
@@ -1117,35 +1119,6 @@ pub struct ScfResult {
 pub struct ElectronicMatrices {
     pub overlap: Array2<Real>,
     pub hamiltonian: Option<Vec<Array2<Real>>>,
-}
-
-/// Canonical result of one xTB calculation.
-#[derive(Debug, Clone, Default)]
-pub struct CalculationResult {
-    pub energy: Real,
-    pub energies: Array1<Real>,
-    pub classical_energy: Real,
-    pub scf_energy: Real,
-    pub gradient: Option<ndarray::Array2<Real>>,
-    pub stress: Option<ndarray::Array2<Real>>,
-    pub converged: bool,
-    pub iterations: usize,
-    /// Number of TRAH trust-region trial records observed during SCF.
-    pub scf_trah_steps: usize,
-    /// Number of accepted TRAH trust-region trials observed during SCF.
-    pub scf_trah_accepted_steps: usize,
-    /// Solvation energy contribution (Hartree)
-    pub solvation_energy: Option<Real>,
-    /// Solvation model name
-    pub solvation_model: Option<String>,
-    /// Solvation state (electrostatic contribution)
-    pub solvation_energy_elec: Option<Real>,
-    /// Solvation state (CDS contribution)
-    pub solvation_energy_cds: Option<Real>,
-    /// Solvation state (CM5 contribution)
-    pub solvation_energy_cm5: Option<Real>,
-    /// Solvation state (shift contribution)
-    pub solvation_energy_shift: Option<Real>,
 }
 
 /// Compatibility alias retained for existing single-point callers.

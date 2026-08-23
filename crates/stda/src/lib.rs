@@ -25,7 +25,7 @@ pub use parameters::StdaParameterSet;
 
 use mctc::io::{PeriodicBoundary, Structure};
 
-use tb::calculator::SinglePointResult;
+use tb::calculation::CalculationResult;
 use tb::error::{Error, Result};
 use tb::properties::{
     ExcitationMethod, ExcitationRequest, PropertyResult, TransitionResponseMethod,
@@ -89,7 +89,7 @@ pub fn compute_transition_response_with_parameters(
 pub fn compute_gxtb_spectrum(
     structure: &Structure,
     calculator: &XtbCalculator,
-    ground_state: &SinglePointResult,
+    ground_state: &CalculationResult,
     request: ExcitationRequest,
 ) -> Result<PropertyResult> {
     validate_gxtb_request(structure, request)?;
@@ -129,7 +129,7 @@ pub fn compute_gxtb_spectrum_from_converged_wavefunction(
 pub fn compute_gxtb_tda_spectrum(
     structure: &Structure,
     calculator: &XtbCalculator,
-    ground_state: &SinglePointResult,
+    ground_state: &CalculationResult,
     request: ExcitationRequest,
 ) -> Result<PropertyResult> {
     validate_gxtb_tda_request(structure, calculator, ground_state, request)?;
@@ -143,7 +143,7 @@ pub fn compute_gxtb_tda_spectrum(
 pub fn compute_gxtb_transition_response(
     structure: &Structure,
     calculator: &XtbCalculator,
-    ground_state: &SinglePointResult,
+    ground_state: &CalculationResult,
     request: TransitionResponseRequest,
 ) -> Result<PropertyResult> {
     validate_gxtb_response_request(structure, &request)?;
@@ -170,7 +170,7 @@ fn validate_gxtb_request(structure: &Structure, request: ExcitationRequest) -> R
 fn validate_gxtb_tda_request(
     structure: &Structure,
     calculator: &XtbCalculator,
-    ground_state: &SinglePointResult,
+    ground_state: &CalculationResult,
     request: ExcitationRequest,
 ) -> Result<()> {
     if request.method != ExcitationMethod::GxtbTda {
@@ -200,10 +200,15 @@ fn validate_gxtb_tda_request(
             "g-xTB TDA currently requires a finite integral total charge".to_string(),
         ));
     }
+    let electronic_state = ground_state.electronic_state().ok_or_else(|| {
+        Error::InvalidInput(
+            "g-xTB TDA requires the accepted electronic state in CalculationResult".to_string(),
+        )
+    })?;
     if structure.num_unpaired != 0
-        || ground_state.wfn.nspin != 1
-        || !ground_state.wfn.nuhf.is_finite()
-        || ground_state.wfn.nuhf.abs() > 1.0e-8
+        || electronic_state.nspin != 1
+        || !electronic_state.nuhf.is_finite()
+        || electronic_state.nuhf.abs() > 1.0e-8
     {
         return Err(Error::UnsupportedProperty(
             "g-xTB TDA currently supports restricted closed-shell states only".to_string(),
@@ -226,7 +231,7 @@ fn validate_gxtb_tda_request(
         ));
     }
 
-    let occupation = ground_state.wfn.logical_occupation(0).ok_or_else(|| {
+    let occupation = electronic_state.logical_occupation(0).ok_or_else(|| {
         Error::InvalidInput("g-xTB TDA restricted wavefunction is missing occupations".to_string())
     })?;
     if occupation.iter().any(|&value| {
@@ -451,9 +456,8 @@ mod tests {
     use super::*;
     use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
     use nalgebra::Matrix3;
-    use tb::calculator::{Calculator, SinglePointResult};
+    use tb::calculation::{CalculationResult, Calculator};
     use tb::container::InteractionType;
-    use tb::results::Results;
     use tb::solvation::Solvent;
     use tb::wavefunction::Wavefunction;
     use tb::xtb::calculator::XtbCalculator;
@@ -482,17 +486,17 @@ mod tests {
     fn synthetic_gxtb_result(
         calculator: &XtbCalculator,
         structure: &Structure,
-    ) -> SinglePointResult {
+    ) -> CalculationResult {
         let mut wfn = Wavefunction::new(&calculator.basis(), structure).unwrap();
         wfn.initialize_occupation(structure.nelectrons(), 1);
-        SinglePointResult {
+        CalculationResult {
             energy: -1.0,
             classical_energy: 0.0,
             scf_energy: -1.0,
-            wfn,
-            results: Results::new(structure.natoms),
             converged: true,
             iterations: 1,
+            electronic_state: Some(wfn),
+            ..CalculationResult::default()
         }
     }
 
@@ -541,8 +545,8 @@ mod tests {
         periodic.num_unpaired = 2;
         let open_shell_calculator = XtbCalculator::gxtb(&periodic).unwrap();
         let mut open_shell_result = synthetic_gxtb_result(&open_shell_calculator, &periodic);
-        open_shell_result.wfn.nspin = 2;
-        open_shell_result.wfn.nuhf = 2.0;
+        open_shell_result.electronic_state.as_mut().unwrap().nspin = 2;
+        open_shell_result.electronic_state.as_mut().unwrap().nuhf = 2.0;
         assert!(matches!(
             validate_gxtb_tda_request(
                 &periodic,
@@ -554,7 +558,7 @@ mod tests {
         ));
 
         let mut fractional = synthetic_gxtb_result(&calculator, &structure);
-        fractional.wfn.focc[0][0] = 0.75;
+        fractional.electronic_state.as_mut().unwrap().focc[0][0] = 0.75;
         assert!(matches!(
             validate_gxtb_tda_request(&structure, &calculator, &fractional, gxtb_tda_request(),),
             Err(Error::UnsupportedProperty(_))
@@ -837,17 +841,20 @@ mod tests {
         .unwrap();
         let calculator = XtbCalculator::gxtb(&structure).unwrap();
         let single_point = calculator.single_point(&structure, None).unwrap();
+        let electronic_state = single_point
+            .electronic_state()
+            .expect("single_point compatibility retains electronic state");
         let accepted = xtb_gxtb_fixed_density_full_ledger(
             &structure,
             &calculator,
-            &single_point.wfn,
+            electronic_state,
             AccuracySettings::default(),
         )
         .unwrap();
         let rebuilt = xtb_gxtb_fixed_density_full_ledger_from_density(
             &structure,
             &calculator,
-            single_point.wfn.density[0].view(),
+            electronic_state.density[0].view(),
             AccuracySettings::default(),
         )
         .unwrap();

@@ -195,6 +195,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
         solvation_energy_cds: solvation_summary.energy_cds,
         solvation_energy_cm5: solvation_summary.energy_cm5,
         solvation_energy_shift: solvation_summary.energy_shift,
+        electronic_state: None,
     };
     let electronic_matrices = collect_electronic_matrices
         .map(|include_hamiltonian| {

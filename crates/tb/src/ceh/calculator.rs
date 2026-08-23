@@ -9,7 +9,8 @@
 //! - Coulomb interactions (add_coulomb)
 
 use crate::basis::BasisSet;
-use crate::calculator::{Calculator, SinglePointResult};
+use crate::calculation::{CalculationRequest, CalculationResult};
+use crate::calculator::Calculator;
 use crate::ceh::basis::build_ceh_basis;
 use crate::ceh::ceh_data;
 use crate::ceh::hamiltonian::CehHamiltonian;
@@ -18,8 +19,6 @@ use crate::coulomb::charge::ChargeCoulomb;
 use crate::coulomb::effective::EffectiveCoulomb;
 use crate::coulomb::thirdorder::ThirdOrderInteraction;
 use crate::error::Result;
-use crate::results::Results;
-use crate::wavefunction::Wavefunction;
 use mctc::data::COVALENT_RADII_FULL;
 use mctc::data::PAULING_EN_FULL;
 use mctc::env::Real;
@@ -387,32 +386,22 @@ fn get_hubbard_derivs(structure: &Structure, basis: &BasisSet) -> Vec<Vec<Real>>
 }
 
 impl Calculator for CehCalculator {
-    fn single_point(
+    fn calculate(
         &self,
         structure: &Structure,
-        _wfn: Option<&Wavefunction>,
-    ) -> Result<SinglePointResult> {
-        // Run CEH singlepoint calculation
+        request: CalculationRequest,
+    ) -> Result<CalculationResult> {
         let ceh_result = ceh_singlepoint(self, structure, 1.0)?;
-
-        // Create Results structure
-        let mut results = Results::new(structure.natoms);
-        results.energy = ceh_result.energy;
-        results.gradient = None; // CEH doesn't compute gradients yet
-        results.stress = None;
-        results.converged = true; // CEH is non-iterative
-        results.scf_iterations = 1;
-        results.density = ceh_result.wavefunction.density.first().cloned();
-
-        // Create SinglePointResult
-        Ok(SinglePointResult {
+        Ok(CalculationResult {
             energy: ceh_result.energy,
-            classical_energy: 0.0, // CEH has no classical pre-SCF energy
+            classical_energy: 0.0,
             scf_energy: ceh_result.energy,
-            wfn: ceh_result.wavefunction,
-            results,
             converged: true,
             iterations: 1,
+            electronic_state: request
+                .retain_electronic_state
+                .then_some(ceh_result.wavefunction),
+            ..CalculationResult::default()
         })
     }
 
