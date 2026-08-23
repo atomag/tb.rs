@@ -35,7 +35,7 @@ use crate::scf::potential::{
     finalize_scf_potential_from_scratch, FinalizedScfPotential, Potential, ScfPotentialScratch,
 };
 use crate::scf::runtime::{PreparedMethodScfRuntimeMut, PreparedSinglepointScfState, ScfScratch};
-use crate::scf::scc_potential::update_scc_potential_for_fock;
+use crate::scf::scc_potential::update_scc_potential_for_fock_with_method_hooks;
 use crate::scf::types::{
     InitialGuess, MixerSettings, ScfAutoTrahSettings, ScfExecutionPolicy, ScfKdiisSettings,
     ScfProgressCallback, ScfTrahSettings,
@@ -888,10 +888,6 @@ fn xtb_gxtb_fixed_density_ledger_impl(
             ));
         };
         let cn = prepared.cn;
-        let gxtb_aes = Some(&gxtb.aes);
-        let gxtb_spin_polarization = Some(&gxtb.spin_polarization);
-        let gxtb_pre_scf_components = gxtb.pre_scf_components.as_deref();
-        let gxtb_model = Some(&gxtb.model);
         let gxtb_dispersion = gxtb
             .dispersion
             .as_ref()
@@ -900,7 +896,18 @@ fn xtb_gxtb_fixed_density_ledger_impl(
         let nao = xtb_calc.basis.nao();
         let mut scratch = ScfScratch::new(mol, &xtb_calc.basis, nao, nspin);
 
-        update_scc_potential_for_fock(
+        let mut method_hooks = crate::xtb::gxtb::scf::hooks::GxtbScfHooks::new(
+            &gxtb.aes,
+            &mut gxtb.shell_tb_runtime,
+            &gxtb.spin_polarization,
+            gxtb.pre_scf_components.as_deref(),
+            &gxtb.model,
+            &mut gxtb.model_cache,
+        );
+        if !include_classical_dynamic_hooks {
+            method_hooks = method_hooks.without_repulsion();
+        }
+        update_scc_potential_for_fock_with_method_hooks(
             &xtb_calc.h0,
             wfn,
             mol,
@@ -908,24 +915,7 @@ fn xtb_gxtb_fixed_density_ledger_impl(
             Some(&coulomb_model),
             None,
             None,
-            gxtb_spin_polarization,
-            gxtb_aes,
-            if include_classical_dynamic_hooks {
-                gxtb_pre_scf_components
-            } else {
-                None
-            },
-            if include_classical_dynamic_hooks {
-                gxtb_model
-            } else {
-                None
-            },
-            if include_classical_dynamic_hooks {
-                Some(&mut gxtb.model_cache)
-            } else {
-                None
-            },
-            Some(&mut gxtb.shell_tb_runtime),
+            &mut method_hooks,
             cn,
             None,
             None,

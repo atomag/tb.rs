@@ -13,7 +13,7 @@ use crate::scf::debug::{
     ReducedDebugSolution,
 };
 use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput, DenseFockStateGeneration};
-use crate::scf::energy::compute_scf_energy_fortran;
+use crate::scf::energy::compute_scf_energy_with_method_hooks;
 use crate::scf::fock::{
     build_restricted_fock_upper_from_scratch_integrals_cached,
     build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch,
@@ -38,6 +38,7 @@ use crate::scf::mixed_state::{
     mixer_diff_from_wfn, mixer_dimension, mixer_get_into_wfn, mixer_set_from_wfn,
 };
 use crate::scf::mixer::{AdaptiveBroydenMixer, BroydenMixer, LinearMixer, Mixer, PulayMixer};
+use crate::scf::model::{NoScfMethodHooks, ScfMethodHooks, ScfMethodResponseInput};
 use crate::scf::orbital_rotation::{
     apply_orbital_rotation, canonicalize_inactive_orbitals, rotated_projected_fock_diagonal,
     vector_norm, OrbitalRotationProblem,
@@ -47,11 +48,11 @@ use crate::scf::periodic_translation_blocks::{
 };
 use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::runtime::{
-    prepare_disp_vat_buffer, PreparedGfn2ScfRuntime, PreparedMethodScfRuntimeMut,
-    PreparedSinglepointScfState, RestartWavefunctionGuard, ScfGeometryCache, ScfScratch,
-    ScfTimingSummary,
+    prepare_disp_vat_buffer, GxtbSinglepointScfRuntime, PreparedGfn2ScfRuntime,
+    PreparedMethodScfRuntimeMut, PreparedSinglepointScfState, RestartWavefunctionGuard,
+    ScfGeometryCache, ScfScratch, ScfTimingSummary,
 };
-use crate::scf::scc_potential::update_scc_potential_for_fock;
+use crate::scf::scc_potential::update_scc_potential_for_fock_with_method_hooks;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::scf::spin::{validate_spin_occupation_model, SpinOccupation};
 use crate::scf::subspace_solver::{ScfSubspaceSolver, SubspaceAcceptanceInput};
@@ -66,10 +67,16 @@ use crate::wavefunction::fermi::{
     fermi_occupation_at_slice, fermi_tail_selected_count, get_fermi_occupation_at,
 };
 use crate::wavefunction::{apply_fermi_occupation, Wavefunction, OCC_TAIL_CUTOFF};
+#[cfg(test)]
 use crate::xtb::gxtb::charge::Expansion;
+#[cfg(test)]
 use crate::xtb::gxtb::multipole::Electrostatics;
+use crate::xtb::gxtb::scf::hooks::GxtbScfHooks;
+#[cfg(test)]
 use crate::xtb::gxtb::scf::RuntimeCache;
+#[cfg(test)]
 use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+#[cfg(test)]
 use crate::xtb::gxtb::{Model, PreparedSystem};
 use crate::xtb::h0::{CoreHamiltonian, CoreMethod};
 use mctc::io::Structure;
@@ -131,7 +138,7 @@ const TRAH_OCCUPATION_RESPONSE_DENSITY_TOL: f64 = 1.0e-10;
 /// The main iteration loop is generic over this zero-sized marker. Method selection
 /// therefore happens once at the entry boundary and the compiler monomorphizes the
 /// hot loop for GFN2-xTB and g-xTB independently.
-trait ScfModelContract {
+trait ScfIterationPolicy {
     const GXTB_FOCK_STORAGE: bool;
     const GFN2_MULTIPOLE_FALLBACK: bool;
     const USE_GENERIC_STATE_MIXER: bool;
@@ -155,7 +162,7 @@ trait ScfModelContract {
         structure: &Structure,
         spin: SpinOccupation,
         target_electrons: usize,
-        gxtb_pre_scf_components: Option<&PreparedSystem>,
+        initial_charge_seed: Option<&[f64]>,
     ) -> Result<Wavefunction>;
 
     fn initial_eeq(
@@ -165,7 +172,7 @@ trait ScfModelContract {
         geometry: &ScfGeometryCache,
         spin: SpinOccupation,
         target_electrons: usize,
-        gxtb_pre_scf_components: Option<&PreparedSystem>,
+        initial_charge_seed: Option<&[f64]>,
     ) -> Result<Wavefunction>;
 
     fn base_convergence_status(
@@ -185,10 +192,10 @@ trait ScfModelContract {
     ) -> bool;
 }
 
-struct Gfn2ScfModel;
-struct GxtbScfModel;
+struct Gfn2IterationPolicy;
+struct GxtbIterationPolicy;
 
-impl ScfModelContract for Gfn2ScfModel {
+impl ScfIterationPolicy for Gfn2IterationPolicy {
     const GXTB_FOCK_STORAGE: bool = false;
     const GFN2_MULTIPOLE_FALLBACK: bool = true;
     const USE_GENERIC_STATE_MIXER: bool = true;
@@ -225,7 +232,7 @@ impl ScfModelContract for Gfn2ScfModel {
         structure: &Structure,
         spin: SpinOccupation,
         target_electrons: usize,
-        _gxtb_pre_scf_components: Option<&PreparedSystem>,
+        _initial_charge_seed: Option<&[f64]>,
     ) -> Result<Wavefunction> {
         initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)
     }
@@ -237,7 +244,7 @@ impl ScfModelContract for Gfn2ScfModel {
         geometry: &ScfGeometryCache,
         spin: SpinOccupation,
         target_electrons: usize,
-        _gxtb_pre_scf_components: Option<&PreparedSystem>,
+        _initial_charge_seed: Option<&[f64]>,
     ) -> Result<Wavefunction> {
         initial_guess_eeq(
             hamiltonian,
@@ -275,7 +282,7 @@ impl ScfModelContract for Gfn2ScfModel {
     }
 }
 
-impl ScfModelContract for GxtbScfModel {
+impl ScfIterationPolicy for GxtbIterationPolicy {
     const GXTB_FOCK_STORAGE: bool = true;
     const GFN2_MULTIPOLE_FALLBACK: bool = false;
     const USE_GENERIC_STATE_MIXER: bool = false;
@@ -313,16 +320,16 @@ impl ScfModelContract for GxtbScfModel {
         structure: &Structure,
         spin: SpinOccupation,
         target_electrons: usize,
-        gxtb_pre_scf_components: Option<&PreparedSystem>,
+        initial_charge_seed: Option<&[f64]>,
     ) -> Result<Wavefunction> {
-        if let Some(components) = gxtb_pre_scf_components {
+        if let Some(seed) = initial_charge_seed {
             initial_guess_gxtb_eeqbc_seed(
                 hamiltonian,
                 basis,
                 structure,
                 spin,
                 target_electrons,
-                components.state.eeqbc_charges(),
+                seed,
             )
         } else {
             initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)
@@ -336,16 +343,16 @@ impl ScfModelContract for GxtbScfModel {
         geometry: &ScfGeometryCache,
         spin: SpinOccupation,
         target_electrons: usize,
-        gxtb_pre_scf_components: Option<&PreparedSystem>,
+        initial_charge_seed: Option<&[f64]>,
     ) -> Result<Wavefunction> {
-        if let Some(components) = gxtb_pre_scf_components {
+        if let Some(seed) = initial_charge_seed {
             initial_guess_gxtb_eeqbc_seed(
                 hamiltonian,
                 basis,
                 structure,
                 spin,
                 target_electrons,
-                components.state.eeqbc_charges(),
+                seed,
             )
         } else {
             initial_guess_eeq(
@@ -831,6 +838,80 @@ struct RawFockBuild {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn build_raw_focks_for_wavefunction_with_method_hooks(
+    wfn: &Wavefunction,
+    hamiltonian: &CoreHamiltonian,
+    gfn2_multipole_fallback: bool,
+    gxtb_fock_storage: bool,
+    structure: &Structure,
+    basis: &BasisSet,
+    h0_matrix: &Array2<f64>,
+    overlap: &Array2<f64>,
+    integrals: &crate::xtb::h0::HamiltonianIntegrals,
+    sparse_cache: &crate::xtb::h0::SparseIntegralKernelCache,
+    coulomb: Option<&EffectiveCoulomb>,
+    shell_cache: Option<&mut ShellCoulombCache>,
+    generic_spin_polarization: Option<&SpinPolarization>,
+    method_hooks: &mut dyn ScfMethodHooks,
+    cn: Option<&[f64]>,
+    third_order: Option<&ThirdOrderInteraction>,
+    multipole: Option<&Multipole>,
+    interactions: Option<&InteractionList>,
+    include_stabilizers: bool,
+    dispersion: Option<&dyn DispersionType>,
+    external_electric_field: Option<[f64; 3]>,
+    dcache: Option<&mut ContainerCache>,
+    icache: Option<&mut ContainerCache>,
+) -> Result<RawFockBuild> {
+    let nspin = wfn.nspin.max(1);
+    let mut scratch = ScfScratch::new(structure, basis, basis.nao(), nspin);
+    if gfn2_multipole_fallback && multipole.is_none() {
+        scratch.multipole = Some(Multipole::from_gfn2(structure, cn)?);
+    }
+    update_scc_potential_for_fock_with_method_hooks(
+        hamiltonian,
+        wfn,
+        structure,
+        basis,
+        coulomb,
+        shell_cache,
+        generic_spin_polarization,
+        method_hooks,
+        cn,
+        third_order,
+        multipole,
+        interactions,
+        include_stabilizers,
+        dispersion,
+        external_electric_field,
+        dcache,
+        icache,
+        &mut scratch,
+    )?;
+
+    let mut focks = vec![Array2::<f64>::zeros((overlap.nrows(), overlap.ncols())); nspin];
+    build_ao_fock_channels_from_scratch(
+        &mut focks,
+        nspin,
+        gxtb_fock_storage,
+        h0_matrix,
+        overlap,
+        &scratch.scc_potential,
+        basis,
+        integrals,
+        sparse_cache,
+    )?;
+    for fock in &mut focks {
+        symmetrize_fock_storage(fock);
+    }
+    Ok(RawFockBuild {
+        focks,
+        potential: scratch.scc_potential,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 fn build_raw_focks_for_wavefunction(
     wfn: &Wavefunction,
     hamiltonian: &CoreHamiltonian,
@@ -866,7 +947,7 @@ fn build_raw_focks_for_wavefunction(
     if gfn2_multipole_fallback && multipole.is_none() {
         scratch.multipole = Some(Multipole::from_gfn2(structure, cn)?);
     }
-    update_scc_potential_for_fock(
+    crate::scf::scc_potential::update_scc_potential_for_fock(
         hamiltonian,
         wfn,
         structure,
@@ -891,7 +972,6 @@ fn build_raw_focks_for_wavefunction(
         icache,
         &mut scratch,
     )?;
-
     let mut focks = vec![Array2::<f64>::zeros((overlap.nrows(), overlap.ncols())); nspin];
     build_ao_fock_channels_from_scratch(
         &mut focks,
@@ -960,10 +1040,7 @@ struct ScfAoSigmaResponse<'a> {
     coulomb: Option<&'a EffectiveCoulomb>,
     local_shell_coulomb_cache: Option<ShellCoulombCache>,
     spin_polarization: Option<&'a SpinPolarization>,
-    gxtb_spin_polarization: Option<&'a GxtbPolarization>,
-    gxtb_aes: Option<&'a Electrostatics>,
-    gxtb_pre_scf_components: Option<&'a PreparedSystem>,
-    gxtb_model: Option<&'a Model>,
+    method_hooks: Box<dyn ScfMethodHooks>,
     cn: Option<&'a [f64]>,
     third_order: Option<&'a ThirdOrderInteraction>,
     multipole: Option<&'a Multipole>,
@@ -976,15 +1053,13 @@ struct ScfAoSigmaResponse<'a> {
     dense_fock: Option<&'a mut dyn DenseFockContribution>,
     scratch: ScfScratch,
     zero_h0: Array2<f64>,
-    local_shell_tb_runtime: Option<Expansion>,
-    local_gxtb_model_cache: Option<RuntimeCache>,
     temperature: f64,
     timing: Option<&'a mut ScfTimingSummary>,
 }
 
 impl<'a> ScfAoSigmaResponse<'a> {
     #[allow(clippy::too_many_arguments)]
-    fn new(
+    fn new_with_method_hooks(
         base_wfn: &'a Wavefunction,
         hamiltonian: &'a CoreHamiltonian,
         gfn2_model: bool,
@@ -997,10 +1072,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         projection_cache: &'a crate::xtb::h0::MullikenProjectionCache,
         coulomb: Option<&'a EffectiveCoulomb>,
         spin_polarization: Option<&'a SpinPolarization>,
-        gxtb_spin_polarization: Option<&'a GxtbPolarization>,
-        gxtb_aes: Option<&'a Electrostatics>,
-        gxtb_pre_scf_components: Option<&'a PreparedSystem>,
-        gxtb_model: Option<&'a Model>,
+        method_hooks: &dyn ScfMethodHooks,
         cn: Option<&'a [f64]>,
         third_order: Option<&'a ThirdOrderInteraction>,
         multipole: Option<&'a Multipole>,
@@ -1014,31 +1086,11 @@ impl<'a> ScfAoSigmaResponse<'a> {
     ) -> Result<Self> {
         let nao = overlap.nrows();
         let nspin = base_wfn.nspin.max(1);
-        let local_shell_tb_runtime = if gxtb_fock_storage {
-            let cn = cn.ok_or_else(|| {
-                Error::InvalidInput("g-xTB TRAH AO sigma response requires CN state".to_string())
-            })?;
-            Some(match gxtb_pre_scf_components {
-                Some(components) => Expansion::from_gxtb_tables_with_translations(
-                    structure,
-                    basis,
-                    cn,
-                    components.state.translations(),
-                )?,
-                None if structure.periodic == mctc::io::PeriodicBoundary::None => {
-                    Expansion::from_gxtb_tables(structure, basis, cn)?
-                }
-                None => {
-                    return Err(Error::InvalidInput(
-                        "periodic g-xTB TRAH response requires the shared pre-SCF lattice translations"
-                            .to_string(),
-                    ));
-                }
-            })
-        } else {
-            None
-        };
-        let local_gxtb_model_cache = gxtb_model.map(|model| model.new_cache());
+        let method_hooks = method_hooks.fork_for_response(ScfMethodResponseInput {
+            structure,
+            basis,
+            coordination_numbers: cn,
+        })?;
         let local_shell_coulomb_cache = if gfn2_model {
             coulomb
                 .map(|model| ShellCoulombCache::new(model, structure, basis))
@@ -1068,10 +1120,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
             coulomb,
             local_shell_coulomb_cache,
             spin_polarization,
-            gxtb_spin_polarization,
-            gxtb_aes,
-            gxtb_pre_scf_components,
-            gxtb_model,
+            method_hooks,
             cn,
             third_order,
             multipole,
@@ -1084,11 +1133,125 @@ impl<'a> ScfAoSigmaResponse<'a> {
             dense_fock,
             scratch: ScfScratch::new(structure, basis, nao, nspin),
             zero_h0: Array2::<f64>::zeros((nao, nao)),
-            local_shell_tb_runtime,
-            local_gxtb_model_cache,
             temperature,
             timing,
         })
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        base_wfn: &'a Wavefunction,
+        hamiltonian: &'a CoreHamiltonian,
+        gfn2_model: bool,
+        gxtb_fock_storage: bool,
+        structure: &'a Structure,
+        basis: &'a BasisSet,
+        overlap: &'a Array2<f64>,
+        integrals: &'a crate::xtb::h0::HamiltonianIntegrals,
+        sparse_cache: &'a crate::xtb::h0::SparseIntegralKernelCache,
+        projection_cache: &'a crate::xtb::h0::MullikenProjectionCache,
+        coulomb: Option<&'a EffectiveCoulomb>,
+        spin_polarization: Option<&'a SpinPolarization>,
+        gxtb_spin_polarization: Option<&'a GxtbPolarization>,
+        gxtb_aes: Option<&'a Electrostatics>,
+        gxtb_pre_scf_components: Option<&'a PreparedSystem>,
+        gxtb_model: Option<&'a Model>,
+        cn: Option<&'a [f64]>,
+        third_order: Option<&'a ThirdOrderInteraction>,
+        multipole: Option<&'a Multipole>,
+        interactions: Option<&'a InteractionList>,
+        include_stabilizers: bool,
+        dispersion: Option<&'a dyn DispersionType>,
+        external_electric_field: Option<[f64; 3]>,
+        dense_fock: Option<&'a mut dyn DenseFockContribution>,
+        temperature: f64,
+        timing: Option<&'a mut ScfTimingSummary>,
+    ) -> Result<Self> {
+        if gxtb_fock_storage {
+            let spin = gxtb_spin_polarization.ok_or_else(|| {
+                Error::InvalidInput("g-xTB TRAH response test requires spin state".to_string())
+            })?;
+            let aes = gxtb_aes.ok_or_else(|| {
+                Error::InvalidInput("g-xTB TRAH response test requires AES state".to_string())
+            })?;
+            let model = gxtb_model.ok_or_else(|| {
+                Error::InvalidInput("g-xTB TRAH response test requires model state".to_string())
+            })?;
+            let cn_values = cn.ok_or_else(|| {
+                Error::InvalidInput("g-xTB TRAH response test requires CN state".to_string())
+            })?;
+            let mut shell_charge = match gxtb_pre_scf_components {
+                Some(prepared) => Expansion::from_gxtb_tables_with_translations(
+                    structure,
+                    basis,
+                    cn_values,
+                    prepared.state.translations(),
+                )?,
+                None => Expansion::from_gxtb_tables(structure, basis, cn_values)?,
+            };
+            let mut model_cache = model.new_cache();
+            let hooks = GxtbScfHooks::new(
+                aes,
+                &mut shell_charge,
+                spin,
+                gxtb_pre_scf_components,
+                model,
+                &mut model_cache,
+            );
+            Self::new_with_method_hooks(
+                base_wfn,
+                hamiltonian,
+                gfn2_model,
+                gxtb_fock_storage,
+                structure,
+                basis,
+                overlap,
+                integrals,
+                sparse_cache,
+                projection_cache,
+                coulomb,
+                spin_polarization,
+                &hooks,
+                cn,
+                third_order,
+                multipole,
+                interactions,
+                include_stabilizers,
+                dispersion,
+                external_electric_field,
+                dense_fock,
+                temperature,
+                timing,
+            )
+        } else {
+            let hooks = NoScfMethodHooks;
+            Self::new_with_method_hooks(
+                base_wfn,
+                hamiltonian,
+                gfn2_model,
+                gxtb_fock_storage,
+                structure,
+                basis,
+                overlap,
+                integrals,
+                sparse_cache,
+                projection_cache,
+                coulomb,
+                spin_polarization,
+                &hooks,
+                cn,
+                third_order,
+                multipole,
+                interactions,
+                include_stabilizers,
+                dispersion,
+                external_electric_field,
+                dense_fock,
+                temperature,
+                timing,
+            )
+        }
     }
 
     fn response_wavefunction(
@@ -1177,7 +1340,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         let started = Instant::now();
         let nao = self.overlap.nrows();
         let shell_cache = self.local_shell_coulomb_cache.as_mut();
-        update_scc_potential_for_fock(
+        update_scc_potential_for_fock_with_method_hooks(
             self.hamiltonian,
             response_wfn,
             self.structure,
@@ -1185,12 +1348,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
             self.coulomb,
             shell_cache,
             self.spin_polarization,
-            self.gxtb_spin_polarization,
-            self.gxtb_aes,
-            self.gxtb_pre_scf_components,
-            self.gxtb_model,
-            self.local_gxtb_model_cache.as_mut(),
-            self.local_shell_tb_runtime.as_mut(),
+            self.method_hooks.as_mut(),
             self.cn,
             self.third_order,
             self.multipole,
@@ -1295,10 +1453,8 @@ impl<'a> ScfAoSigmaResponse<'a> {
         }
         if !self.gfn2_model
             || problem.nspin() > 2
-            || self.gxtb_spin_polarization.is_some()
-            || self.gxtb_aes.is_some()
-            || self.gxtb_pre_scf_components.is_some()
-            || self.gxtb_model.is_some()
+            || self.method_hooks.has_shell_charge_state()
+            || self.method_hooks.has_anisotropic_state()
         {
             return Ok(None);
         }
@@ -1918,13 +2074,8 @@ fn evaluate_wavefunction_scf_energy(
     hamiltonian: &CoreHamiltonian,
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
-    shell_tb_runtime: Option<&mut Expansion>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbPolarization>,
-    gxtb_aes: Option<&Electrostatics>,
-    gxtb_pre_scf_components: Option<&PreparedSystem>,
-    gxtb_model: Option<&Model>,
-    gxtb_model_cache: Option<&mut RuntimeCache>,
+    method_hooks: &mut dyn ScfMethodHooks,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     interactions: Option<&InteractionList>,
@@ -1961,7 +2112,7 @@ fn evaluate_wavefunction_scf_energy(
         0.0
     };
 
-    compute_scf_energy_fortran(
+    compute_scf_energy_with_method_hooks(
         iteration,
         h0_matrix,
         wfn,
@@ -1970,13 +2121,8 @@ fn evaluate_wavefunction_scf_energy(
         basis,
         coulomb,
         shell_cache,
-        shell_tb_runtime,
         generic_spin_polarization,
-        gxtb_spin_polarization,
-        gxtb_aes,
-        gxtb_pre_scf_components,
-        gxtb_model,
-        gxtb_model_cache,
+        method_hooks,
         cn,
         third_order,
         interactions,
@@ -2007,12 +2153,7 @@ fn evaluate_orbital_trial_post_step(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbPolarization>,
-    gxtb_aes: Option<&Electrostatics>,
-    gxtb_pre_scf_components: Option<&PreparedSystem>,
-    gxtb_model: Option<&Model>,
-    gxtb_model_cache: Option<&mut RuntimeCache>,
-    shell_tb_runtime: Option<&mut Expansion>,
+    method_hooks: &mut dyn ScfMethodHooks,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
@@ -2025,7 +2166,7 @@ fn evaluate_orbital_trial_post_step(
     dense_fock: Option<&mut dyn DenseFockContribution>,
     min_gap: f64,
 ) -> Result<OrbitalTrialPostStep> {
-    let mut post_build = build_raw_focks_for_wavefunction(
+    let mut post_build = build_raw_focks_for_wavefunction_with_method_hooks(
         wfn,
         hamiltonian,
         gfn2_multipole_fallback,
@@ -2039,12 +2180,7 @@ fn evaluate_orbital_trial_post_step(
         coulomb,
         shell_cache,
         generic_spin_polarization,
-        gxtb_spin_polarization,
-        gxtb_aes,
-        gxtb_pre_scf_components,
-        gxtb_model,
-        gxtb_model_cache,
-        shell_tb_runtime,
+        method_hooks,
         cn,
         third_order,
         multipole,
@@ -2094,13 +2230,8 @@ fn timed_evaluate_wavefunction_scf_energy(
     hamiltonian: &CoreHamiltonian,
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
-    shell_tb_runtime: Option<&mut Expansion>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbPolarization>,
-    gxtb_aes: Option<&Electrostatics>,
-    gxtb_pre_scf_components: Option<&PreparedSystem>,
-    gxtb_model: Option<&Model>,
-    gxtb_model_cache: Option<&mut RuntimeCache>,
+    method_hooks: &mut dyn ScfMethodHooks,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     interactions: Option<&InteractionList>,
@@ -2129,13 +2260,8 @@ fn timed_evaluate_wavefunction_scf_energy(
         hamiltonian,
         coulomb,
         shell_cache,
-        shell_tb_runtime,
         generic_spin_polarization,
-        gxtb_spin_polarization,
-        gxtb_aes,
-        gxtb_pre_scf_components,
-        gxtb_model,
-        gxtb_model_cache,
+        method_hooks,
         cn,
         third_order,
         interactions,
@@ -2179,12 +2305,7 @@ fn evaluate_trah_trial_state(
     coulomb: Option<&EffectiveCoulomb>,
     mut shell_cache: Option<&mut ShellCoulombCache>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbPolarization>,
-    gxtb_aes: Option<&Electrostatics>,
-    gxtb_pre_scf_components: Option<&PreparedSystem>,
-    gxtb_model: Option<&Model>,
-    mut gxtb_model_cache: Option<&mut RuntimeCache>,
-    mut shell_tb_runtime: Option<&mut Expansion>,
+    method_hooks: &mut dyn ScfMethodHooks,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     energy_multipole: Option<&Multipole>,
@@ -2213,13 +2334,8 @@ fn evaluate_trah_trial_state(
             hamiltonian,
             coulomb,
             shell_cache.as_deref_mut(),
-            shell_tb_runtime.as_deref_mut(),
             generic_spin_polarization,
-            gxtb_spin_polarization,
-            gxtb_aes,
-            gxtb_pre_scf_components,
-            gxtb_model,
-            gxtb_model_cache.as_deref_mut(),
+            &mut *method_hooks,
             cn,
             third_order,
             interactions,
@@ -2250,12 +2366,7 @@ fn evaluate_trah_trial_state(
         coulomb,
         shell_cache.as_deref_mut(),
         generic_spin_polarization,
-        gxtb_spin_polarization,
-        gxtb_aes,
-        gxtb_pre_scf_components,
-        gxtb_model,
-        gxtb_model_cache.as_deref_mut(),
-        shell_tb_runtime.as_deref_mut(),
+        &mut *method_hooks,
         cn,
         third_order,
         post_step_multipole,
@@ -2290,13 +2401,8 @@ fn evaluate_trah_trial_state(
             hamiltonian,
             coulomb,
             shell_cache.as_deref_mut(),
-            shell_tb_runtime.as_deref_mut(),
             generic_spin_polarization,
-            gxtb_spin_polarization,
-            gxtb_aes,
-            gxtb_pre_scf_components,
-            gxtb_model,
-            gxtb_model_cache.as_deref_mut(),
+            &mut *method_hooks,
             cn,
             third_order,
             interactions,
@@ -2326,12 +2432,7 @@ fn evaluate_trah_trial_state(
             coulomb,
             shell_cache.as_deref_mut(),
             generic_spin_polarization,
-            gxtb_spin_polarization,
-            gxtb_aes,
-            gxtb_pre_scf_components,
-            gxtb_model,
-            gxtb_model_cache.as_deref_mut(),
-            shell_tb_runtime.as_deref_mut(),
+            &mut *method_hooks,
             cn,
             third_order,
             post_step_multipole,
@@ -2680,30 +2781,26 @@ pub fn scf_iterate_with_cn_dispersion(
             dcache,
         );
     }
-    scf_iterate_with_coulomb_model(
+    let mut method_hooks = NoScfMethodHooks;
+    scf_iterate_with_method_hooks(
         structure,
         basis,
         hamiltonian,
-        None, // coulomb
-        None, // spin_polarization
+        None,
+        None,
         &mut settings_owned,
-        None, // shell_cache
+        None,
         cn,
-        None, // shell_selfenergy
-        None, // multipole
-        None, // third_order
-        None, // geometry_cache
-        None, // gxtb_aes
-        None, // gxtb_pre_scf_components
-        None, // gxtb_model
-        None, // gxtb_model_cache
-        None, // shell_tb_runtime
-        None, // gxtb_spin_polarization
-        None, // dense_fock
-        None, // interactions
+        None,
+        None,
+        None,
+        None,
+        &mut method_hooks,
+        None,
+        None,
         dispersion,
         dcache,
-        None, // icache
+        None,
     )
 }
 
@@ -2718,7 +2815,8 @@ pub(crate) fn scf_iterate_prepared_gfn2(
     dcache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
     debug_assert_eq!(hamiltonian.method_kind(), CoreMethod::Gfn2);
-    scf_iterate_with_coulomb_model(
+    let mut method_hooks = NoScfMethodHooks;
+    scf_iterate_with_method_hooks(
         structure,
         basis,
         hamiltonian,
@@ -2731,12 +2829,7 @@ pub(crate) fn scf_iterate_prepared_gfn2(
         Some(prepared.multipole()),
         Some(prepared.third_order()),
         Some(prepared.geometry()),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        &mut method_hooks,
         None,
         None,
         dispersion,
@@ -2745,7 +2838,7 @@ pub(crate) fn scf_iterate_prepared_gfn2(
     )
 }
 
-pub(crate) fn scf_iterate_with_coulomb_model(
+fn scf_iterate_with_method_hooks(
     structure: &Structure,
     basis: &BasisSet,
     hamiltonian: &CoreHamiltonian,
@@ -2758,12 +2851,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     multipole: Option<&Multipole>,
     third_order: Option<&ThirdOrderInteraction>,
     geometry_cache: Option<&ScfGeometryCache>,
-    gxtb_aes: Option<&Electrostatics>,
-    gxtb_pre_scf_components: Option<&PreparedSystem>,
-    gxtb_model: Option<&Model>,
-    gxtb_model_cache: Option<&mut RuntimeCache>,
-    shell_tb_runtime: Option<&mut Expansion>,
-    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    method_hooks: &mut dyn ScfMethodHooks,
     dense_fock: Option<&mut dyn DenseFockContribution>,
     interactions: Option<&InteractionList>,
     dispersion: Option<&dyn DispersionType>,
@@ -2771,7 +2859,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     icache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
     match hamiltonian.method_kind() {
-        CoreMethod::Gfn2 => scf_iterate_with_model::<Gfn2ScfModel>(
+        CoreMethod::Gfn2 => scf_iterate_with_model::<Gfn2IterationPolicy>(
             structure,
             basis,
             hamiltonian,
@@ -2784,19 +2872,14 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             multipole,
             third_order,
             geometry_cache,
-            gxtb_aes,
-            gxtb_pre_scf_components,
-            gxtb_model,
-            gxtb_model_cache,
-            shell_tb_runtime,
-            gxtb_spin_polarization,
+            method_hooks,
             dense_fock,
             interactions,
             dispersion,
             dcache,
             icache,
         ),
-        CoreMethod::Gxtb => scf_iterate_with_model::<GxtbScfModel>(
+        CoreMethod::Gxtb => scf_iterate_with_model::<GxtbIterationPolicy>(
             structure,
             basis,
             hamiltonian,
@@ -2809,12 +2892,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
             multipole,
             third_order,
             geometry_cache,
-            gxtb_aes,
-            gxtb_pre_scf_components,
-            gxtb_model,
-            gxtb_model_cache,
-            shell_tb_runtime,
-            gxtb_spin_polarization,
+            method_hooks,
             dense_fock,
             interactions,
             dispersion,
@@ -2824,7 +2902,7 @@ pub(crate) fn scf_iterate_with_coulomb_model(
     }
 }
 
-fn scf_iterate_with_model<M: ScfModelContract>(
+fn scf_iterate_with_model<M: ScfIterationPolicy>(
     structure: &Structure,
     basis: &BasisSet,
     hamiltonian: &CoreHamiltonian,
@@ -2837,12 +2915,7 @@ fn scf_iterate_with_model<M: ScfModelContract>(
     multipole: Option<&Multipole>,
     third_order: Option<&ThirdOrderInteraction>,
     geometry_cache: Option<&ScfGeometryCache>,
-    gxtb_aes: Option<&Electrostatics>,
-    gxtb_pre_scf_components: Option<&PreparedSystem>,
-    gxtb_model: Option<&Model>,
-    mut gxtb_model_cache: Option<&mut RuntimeCache>,
-    mut shell_tb_runtime: Option<&mut Expansion>,
-    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    method_hooks: &mut dyn ScfMethodHooks,
     mut dense_fock: Option<&mut dyn DenseFockContribution>,
     interactions: Option<&InteractionList>,
     dispersion: Option<&dyn DispersionType>,
@@ -2863,8 +2936,8 @@ fn scf_iterate_with_model<M: ScfModelContract>(
         generic_spin_polarization,
         dispersion,
         interactions,
-        shell_tb_runtime.is_some() || gxtb_spin_polarization.is_some(),
-        gxtb_aes.is_some(),
+        method_hooks.has_shell_charge_state(),
+        method_hooks.has_anisotropic_state(),
     );
     let mixer_block_dim = mixer_dimension(basis, nat, mixer_info).max(1);
     let mixer_dim = (spin.nspin.max(1) * mixer_block_dim).max(1);
@@ -2910,6 +2983,7 @@ fn scf_iterate_with_model<M: ScfModelContract>(
     let resolved_mixer = resolve_auto_mixer(&settings.mixer, mixer_dim, M::USE_GENERIC_STATE_MIXER);
     let mut mixer = build_mixer(&resolved_mixer, mixer_dim);
 
+    let initial_charge_seed = method_hooks.initial_charge_seed();
     let reused_restart = settings.restart_wfn.is_some();
     let mut initial_wfn = if let Some(restart_wfn) = settings.restart_wfn.take() {
         restart_wfn
@@ -2924,7 +2998,7 @@ fn scf_iterate_with_model<M: ScfModelContract>(
                 structure,
                 spin,
                 target_electrons,
-                gxtb_pre_scf_components,
+                initial_charge_seed,
             )?,
             InitialGuess::Eeq => M::initial_eeq(
                 hamiltonian,
@@ -2933,7 +3007,7 @@ fn scf_iterate_with_model<M: ScfModelContract>(
                 geometry,
                 spin,
                 target_electrons,
-                gxtb_pre_scf_components,
+                initial_charge_seed,
             )?,
             InitialGuess::Ceh => initial_guess_ceh(
                 hamiltonian,
@@ -3280,7 +3354,7 @@ fn scf_iterate_with_model<M: ScfModelContract>(
         {
             let dcache_mut = dcache.as_deref_mut();
             let icache_mut = icache.as_deref_mut();
-            update_scc_potential_for_fock(
+            update_scc_potential_for_fock_with_method_hooks(
                 hamiltonian,
                 &wfn,
                 structure,
@@ -3288,12 +3362,7 @@ fn scf_iterate_with_model<M: ScfModelContract>(
                 coulomb,
                 shell_cache.as_deref_mut(),
                 generic_spin_polarization,
-                gxtb_spin_polarization,
-                gxtb_aes,
-                gxtb_pre_scf_components,
-                gxtb_model,
-                gxtb_model_cache.as_deref_mut(),
-                shell_tb_runtime.as_deref_mut(),
+                &mut *method_hooks,
                 cn,
                 third_order,
                 multipole,
@@ -3576,13 +3645,8 @@ fn scf_iterate_with_model<M: ScfModelContract>(
                             hamiltonian,
                             coulomb,
                             shell_cache.as_deref_mut(),
-                            shell_tb_runtime.as_deref_mut(),
                             generic_spin_polarization,
-                            gxtb_spin_polarization,
-                            gxtb_aes,
-                            gxtb_pre_scf_components,
-                            gxtb_model,
-                            gxtb_model_cache.as_deref_mut(),
+                            &mut *method_hooks,
                             cn,
                             third_order,
                             interactions,
@@ -3602,7 +3666,7 @@ fn scf_iterate_with_model<M: ScfModelContract>(
                         energy_prev
                     };
                     let trah_multipole = multipole.or(scratch.multipole.as_ref());
-                    let mut ao_response = ScfAoSigmaResponse::new(
+                    let mut ao_response = ScfAoSigmaResponse::new_with_method_hooks(
                         &wfn,
                         hamiltonian,
                         M::GFN2_MULTIPOLE_FALLBACK,
@@ -3615,10 +3679,7 @@ fn scf_iterate_with_model<M: ScfModelContract>(
                         mulliken_projection_cache,
                         coulomb,
                         generic_spin_polarization,
-                        gxtb_spin_polarization,
-                        gxtb_aes,
-                        gxtb_pre_scf_components,
-                        gxtb_model,
+                        &*method_hooks,
                         cn,
                         third_order,
                         trah_multipole,
@@ -4220,13 +4281,8 @@ fn scf_iterate_with_model<M: ScfModelContract>(
             hamiltonian,
             coulomb,
             shell_cache.as_deref_mut(),
-            shell_tb_runtime.as_deref_mut(),
             generic_spin_polarization,
-            gxtb_spin_polarization,
-            gxtb_aes,
-            gxtb_pre_scf_components,
-            gxtb_model,
-            gxtb_model_cache.as_deref_mut(),
+            &mut *method_hooks,
             cn,
             third_order,
             interactions,
@@ -4264,12 +4320,7 @@ fn scf_iterate_with_model<M: ScfModelContract>(
                     coulomb,
                     shell_cache.as_deref_mut(),
                     generic_spin_polarization,
-                    gxtb_spin_polarization,
-                    gxtb_aes,
-                    gxtb_pre_scf_components,
-                    gxtb_model,
-                    gxtb_model_cache.as_deref_mut(),
-                    shell_tb_runtime.as_deref_mut(),
+                    &mut *method_hooks,
                     cn,
                     third_order,
                     effective_multipole,
@@ -4327,7 +4378,7 @@ fn scf_iterate_with_model<M: ScfModelContract>(
                                     break;
                                 }
                                 let trah_multipole = multipole.or(scratch.multipole.as_ref());
-                                let mut ao_response = ScfAoSigmaResponse::new(
+                                let mut ao_response = ScfAoSigmaResponse::new_with_method_hooks(
                                     rollback_wfn,
                                     hamiltonian,
                                     M::GFN2_MULTIPOLE_FALLBACK,
@@ -4340,10 +4391,7 @@ fn scf_iterate_with_model<M: ScfModelContract>(
                                     mulliken_projection_cache,
                                     coulomb,
                                     generic_spin_polarization,
-                                    gxtb_spin_polarization,
-                                    gxtb_aes,
-                                    gxtb_pre_scf_components,
-                                    gxtb_model,
+                                    &*method_hooks,
                                     cn,
                                     third_order,
                                     trah_multipole,
@@ -4428,12 +4476,7 @@ fn scf_iterate_with_model<M: ScfModelContract>(
                                     coulomb,
                                     shell_cache.as_deref_mut(),
                                     generic_spin_polarization,
-                                    gxtb_spin_polarization,
-                                    gxtb_aes,
-                                    gxtb_pre_scf_components,
-                                    gxtb_model,
-                                    gxtb_model_cache.as_deref_mut(),
-                                    shell_tb_runtime.as_deref_mut(),
+                                    &mut *method_hooks,
                                     cn,
                                     third_order,
                                     effective_multipole,
@@ -4872,47 +4915,61 @@ pub(crate) fn run_prepared_coulomb_scf(
 ) -> Result<ScfResult> {
     let view = prepared.runtime_view_mut()?;
     match view.method {
-        PreparedMethodScfRuntimeMut::Gfn2(runtime) => scf_iterate_with_coulomb_model(
-            structure,
-            basis,
-            hamiltonian,
-            coulomb,
-            spin_polarization,
-            settings,
-            Some(&mut runtime.shell_cache),
-            view.cn,
-            view.shell_selfenergy,
-            Some(&runtime.multipole),
-            Some(&runtime.third_order),
-            view.geometry,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            interactions,
-            dispersion,
-            dcache,
-            icache,
-        ),
+        PreparedMethodScfRuntimeMut::Gfn2(runtime) => {
+            let mut method_hooks = NoScfMethodHooks;
+            scf_iterate_with_method_hooks(
+                structure,
+                basis,
+                hamiltonian,
+                coulomb,
+                spin_polarization,
+                settings,
+                Some(&mut runtime.shell_cache),
+                view.cn,
+                view.shell_selfenergy,
+                Some(&runtime.multipole),
+                Some(&runtime.third_order),
+                view.geometry,
+                &mut method_hooks,
+                None,
+                interactions,
+                dispersion,
+                dcache,
+                icache,
+            )
+        }
         PreparedMethodScfRuntimeMut::Gxtb(runtime) => {
-            // The prepared state owns the binary-wired g-xTB D4 object, while the
-            // singlepoint runtime normally owns the reusable D4 cache. Tests may
-            // explicitly install a runtime-owned cache together with a D4 override.
-            let prepared_dispersion = runtime
-                .dispersion
+            let GxtbSinglepointScfRuntime {
+                aes,
+                shell_tb_runtime,
+                spin_polarization: gxtb_spin,
+                dispersion: prepared_dispersion,
+                dispersion_cache,
+                pre_scf_components,
+                model,
+                model_cache,
+                dense_fock,
+                ..
+            } = runtime;
+            let prepared_dispersion = prepared_dispersion
                 .as_ref()
                 .map(|dispersion| dispersion as &dyn DispersionType);
             let (dispersion, dcache) = match dispersion {
                 Some(dispersion) => (Some(dispersion), dcache),
-                None => (
-                    prepared_dispersion,
-                    dcache.or(runtime.dispersion_cache.as_mut()),
-                ),
+                None => (prepared_dispersion, dcache.or(dispersion_cache.as_mut())),
             };
-            scf_iterate_with_coulomb_model(
+            let mut method_hooks = GxtbScfHooks::new(
+                aes,
+                shell_tb_runtime,
+                gxtb_spin,
+                pre_scf_components.as_deref(),
+                model,
+                model_cache,
+            );
+            let dense_fock = dense_fock
+                .as_deref_mut()
+                .map(|contribution| contribution as &mut dyn DenseFockContribution);
+            scf_iterate_with_method_hooks(
                 structure,
                 basis,
                 hamiltonian,
@@ -4925,16 +4982,8 @@ pub(crate) fn run_prepared_coulomb_scf(
                 None,
                 None,
                 view.geometry,
-                Some(&runtime.aes),
-                runtime.pre_scf_components.as_deref(),
-                Some(&runtime.model),
-                Some(&mut runtime.model_cache),
-                Some(&mut runtime.shell_tb_runtime),
-                Some(&runtime.spin_polarization),
-                runtime
-                    .dense_fock
-                    .as_deref_mut()
-                    .map(|contribution| contribution as &mut dyn DenseFockContribution),
+                &mut method_hooks,
+                dense_fock,
                 interactions,
                 dispersion,
                 dcache,

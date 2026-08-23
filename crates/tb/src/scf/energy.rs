@@ -14,14 +14,21 @@ use crate::scf::coulomb_boundary::{
     uses_prepared_shell_coulomb_cache,
 };
 use crate::scf::geometry::gfn2_shell_hubbard_derivs;
+use crate::scf::model::{ScfMethodHooks, ScfMethodInput};
 use crate::scf::shell_coulomb::shell_coulomb_energy as legacy_shell_coulomb_energy;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
+#[cfg(test)]
 use crate::xtb::gxtb::charge::{Energy as ChargeEnergy, Expansion};
+#[cfg(test)]
 use crate::xtb::gxtb::multipole::Electrostatics;
+#[cfg(test)]
 use crate::xtb::gxtb::repulsion::Input as RepulsionInput;
+#[cfg(test)]
 use crate::xtb::gxtb::scf::RuntimeCache;
+#[cfg(test)]
 use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+#[cfg(test)]
 use crate::xtb::gxtb::{Model, PreparedSystem};
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
@@ -866,6 +873,211 @@ pub(crate) fn compute_post_trace_container_scalar(
     interactions.get_energy_for_scf(&ctx, structure, icache, wfn, include_stabilizers)
 }
 
+pub(crate) fn compute_scf_energy_with_method_hooks(
+    iter: usize,
+    h0: &Array2<f64>,
+    wfn: &Wavefunction,
+    hamiltonian: &CoreHamiltonian,
+    structure: &Structure,
+    basis: &BasisSet,
+    coulomb: Option<&EffectiveCoulomb>,
+    shell_cache: Option<&mut ShellCoulombCache>,
+    spin_polarization: Option<&SpinPolarization>,
+    method_hooks: &mut dyn ScfMethodHooks,
+    cn: Option<&[f64]>,
+    third_order: Option<&ThirdOrderInteraction>,
+    interactions: Option<&InteractionList>,
+    include_stabilizers: bool,
+    kt: f64,
+    dispersion: Option<&dyn DispersionType>,
+    dcache: Option<&mut ContainerCache>,
+    icache: Option<&mut ContainerCache>,
+    multipole_input: &mut MultipoleInputScratch,
+    multipole: Option<&Multipole>,
+    external_electric_field: Option<[f64; 3]>,
+    e_dense_fock: f64,
+) -> Result<f64> {
+    #[cfg(not(feature = "runtime-diagnostics"))]
+    let _ = iter;
+
+    #[cfg(feature = "runtime-diagnostics")]
+    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_SCF_ENERGY_TIMING").is_some();
+    #[cfg(feature = "runtime-diagnostics")]
+    let total_started = collect_timing.then(crate::time::Instant::now);
+    #[cfg(feature = "runtime-diagnostics")]
+    let stage_started = collect_timing.then(crate::time::Instant::now);
+    let e_entropy = electronic_entropy_correction(wfn, kt);
+    let electronic_assembly =
+        ScfElectronicSubtotalAssembly::from_wavefunction(h0, wfn, structure, basis, e_entropy)?;
+    #[cfg(feature = "runtime-diagnostics")]
+    let e_electronic = electronic_assembly.trace_total;
+    #[cfg(feature = "runtime-diagnostics")]
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SCF_ENERGY_BUCKET name=electronic_trace total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+
+    #[cfg(feature = "runtime-diagnostics")]
+    let stage_started = collect_timing.then(crate::time::Instant::now);
+    let post_trace_direct_scalars = compute_post_trace_direct_scalar_breakdown(
+        hamiltonian,
+        structure,
+        basis,
+        wfn,
+        coulomb,
+        shell_cache,
+        dispersion,
+        dcache,
+        interactions,
+        icache,
+        include_stabilizers,
+    )?;
+    #[cfg(feature = "runtime-diagnostics")]
+    let e_coulomb = post_trace_direct_scalars.coulomb;
+    #[cfg(feature = "runtime-diagnostics")]
+    let e_disp = post_trace_direct_scalars.dispersion;
+    #[cfg(feature = "runtime-diagnostics")]
+    let e_interactions = post_trace_direct_scalars.interactions;
+    #[cfg(feature = "runtime-diagnostics")]
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SCF_ENERGY_BUCKET name=post_trace_direct total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+
+    #[cfg(feature = "runtime-diagnostics")]
+    let stage_started = collect_timing.then(crate::time::Instant::now);
+    let method_energy = method_hooks.energy(
+        ScfMethodInput {
+            structure,
+            basis,
+            wavefunction: wfn,
+        },
+        multipole_input,
+    )?;
+    let e_shell_tb = method_energy.shell_charge;
+    let e_gxtb_spin = method_energy.spin;
+    let e_gxtb_repulsion = method_energy.repulsion;
+    #[cfg(feature = "runtime-diagnostics")]
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SCF_ENERGY_BUCKET name=method_hooks total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+
+    #[cfg(feature = "runtime-diagnostics")]
+    let stage_started = collect_timing.then(crate::time::Instant::now);
+    let e_3rd = if hamiltonian.is_gfn2() {
+        let third_order = third_order.ok_or_else(|| {
+            Error::InvalidInput("missing prepared GFN2 third-order interaction".to_string())
+        })?;
+        third_order.total_energy(wfn, structure)
+    } else if uses_legacy_third_order_fallback(hamiltonian) {
+        compute_third_order_energy(hamiltonian, wfn, structure, basis)
+    } else {
+        0.0
+    };
+    let e_spin = spin_polarization
+        .map(|interaction| interaction.get_energy(structure, wfn))
+        .unwrap_or(0.0);
+    let e_field = if let Some(field) = external_electric_field {
+        ElectricField::from_vector(field).energy(structure, wfn)?
+    } else {
+        0.0
+    };
+    let (mut e_aes, e_axc) = if hamiltonian.is_gfn2() {
+        let multipole = multipole.ok_or_else(|| {
+            Error::InvalidInput("missing prepared GFN2 multipole model".to_string())
+        })?;
+        compute_gfn2_multipole_energies(wfn, structure, cn, multipole, multipole_input)?
+    } else {
+        (0.0, 0.0)
+    };
+    #[cfg(feature = "runtime-diagnostics")]
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SCF_ENERGY_BUCKET name=local_terms total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+    #[cfg(feature = "runtime-diagnostics")]
+    let stage_started = collect_timing.then(crate::time::Instant::now);
+    e_aes += method_energy.anisotropic_electrostatics;
+    #[cfg(feature = "runtime-diagnostics")]
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SCF_ENERGY_BUCKET name=gxtb_aes total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+    #[cfg(feature = "runtime-diagnostics")]
+    let debug_energy = diagnostic_env_var_os!("TB_DEBUG_ENERGY").is_some();
+    #[cfg(feature = "runtime-diagnostics")]
+    let stage_started = collect_timing.then(crate::time::Instant::now);
+    #[cfg(feature = "runtime-diagnostics")]
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SCF_ENERGY_BUCKET name=gxtb_repulsion total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+    let e_post_trace_direct = post_trace_direct_scalars.total();
+    let e_post_trace_additions = e_post_trace_direct
+        + e_shell_tb
+        + e_3rd
+        + e_dense_fock
+        + e_spin
+        + e_gxtb_spin
+        + e_gxtb_repulsion
+        + e_field
+        + e_aes
+        + e_axc;
+    let total = electronic_assembly.seeded_trace_total + e_post_trace_additions;
+
+    #[cfg(feature = "runtime-diagnostics")]
+    if debug_energy {
+        eprintln!(
+            "DBG_SCF_ENERGY iter={} total={:.16e} e_el={:.16e} e_trace_seeded={:.16e} e_post_trace={:.16e} e_coul={:.16e} e_shell_tb={:.16e} e_3rd={:.16e} e_dense_fock={:.16e} e_disp={:.16e} e_int={:.16e} e_spin={:.16e} e_gxtb_spin={:.16e} e_gxtb_rep={:.16e} e_field={:.16e} e_aes={:.16e} e_axc={:.16e} e_ts={:.16e} container_hook={:?} container_source={:?}",
+            iter,
+            total,
+            e_electronic,
+            electronic_assembly.seeded_trace_total,
+            e_post_trace_additions,
+            e_coulomb,
+            e_shell_tb,
+            e_3rd,
+            e_dense_fock,
+            e_disp,
+            e_interactions,
+            e_spin,
+            e_gxtb_spin,
+            e_gxtb_repulsion,
+            e_field,
+            e_aes,
+            e_axc,
+            e_entropy,
+            scf_post_trace_container_scalar_ownership().hook,
+            scf_post_trace_container_scalar_ownership().source_state,
+        );
+        method_hooks.emit_energy_diagnostics(iter, method_energy);
+    }
+
+    #[cfg(feature = "runtime-diagnostics")]
+    if let Some(started) = total_started {
+        eprintln!(
+            "DBG_SCF_ENERGY_TIMING total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+
+    Ok(total)
+}
+
+#[cfg(test)]
 pub(crate) fn compute_scf_energy_fortran(
     iter: usize,
     h0: &Array2<f64>,
@@ -1091,6 +1303,7 @@ pub(crate) fn compute_scf_energy_fortran(
     Ok(total)
 }
 
+#[cfg(test)]
 pub(crate) fn compute_gxtb_repulsion_energy(
     wfn: &Wavefunction,
     components: Option<&PreparedSystem>,
@@ -1179,6 +1392,7 @@ pub(crate) fn compute_gfn2_multipole_energies(
     ))
 }
 
+#[cfg(test)]
 pub(crate) fn compute_gxtb_aes_energy(
     wfn: &Wavefunction,
     structure: &Structure,

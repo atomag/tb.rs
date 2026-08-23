@@ -15,15 +15,21 @@ use crate::scf::coulomb_boundary::{
 };
 use crate::scf::fock::prepare_shell_potential_for_fock;
 use crate::scf::geometry::prepare_gfn2_scf_runtime;
+use crate::scf::model::{ScfMethodHooks, ScfMethodInput};
 use crate::scf::potential::{materialize_ao_overlap_potential, Potential, ScfPotentialScratch};
 use crate::scf::runtime::{prepare_disp_vat_buffer, ScfScratch};
 use crate::scf::shell_coulomb::shell_coulomb_potential as legacy_shell_coulomb_potential;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
+#[cfg(test)]
 use crate::xtb::gxtb::charge::Expansion;
+#[cfg(test)]
 use crate::xtb::gxtb::multipole::Electrostatics;
+#[cfg(test)]
 use crate::xtb::gxtb::scf::RuntimeCache;
+#[cfg(test)]
 use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+#[cfg(test)]
 use crate::xtb::gxtb::{Model, PreparedSystem};
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
@@ -60,26 +66,7 @@ pub fn build_scc_potential_with_scratch(
         Some(prepared) => (Some(&prepared.third_order), Some(&prepared.multipole)),
         None => (None, None),
     };
-    let gxtb_spin_polarization = if hamiltonian.is_gxtb() && wfn.nspin >= 2 {
-        Some(
-            GxtbPolarization::from_gxtb_tables(structure, basis)
-                .expect("g-xTB spin-polarization preparation should not fail"),
-        )
-    } else {
-        None
-    };
-    let gxtb_aes = if hamiltonian.is_gxtb() {
-        Some(
-            Electrostatics::from_gxtb_tables_with_coordination_numbers(
-                structure,
-                cn.expect("g-xTB SCC potential requires internal coordination numbers"),
-            )
-            .expect("g-xTB AES preparation should not fail"),
-        )
-    } else {
-        None
-    };
-    build_scc_potential_with_coulomb(
+    build_common_scc_potential_with_coulomb(
         hamiltonian,
         wfn,
         structure,
@@ -87,8 +74,6 @@ pub fn build_scc_potential_with_scratch(
         None,
         None,
         None,
-        gxtb_spin_polarization.as_ref(),
-        gxtb_aes.as_ref(),
         cn,
         third_order,
         multipole,
@@ -98,17 +83,27 @@ pub fn build_scc_potential_with_scratch(
     .expect("legacy shell Coulomb path should not fail");
     if hamiltonian.is_gxtb() {
         let cn = cn.expect("g-xTB SCC potential needs internal coordination numbers");
-        let mut runtime = Expansion::from_gxtb_tables(structure, basis, cn)
-            .expect("g-xTB shell-TB runtime preparation should not fail");
-        runtime
-            .add_potential_into(structure, basis, wfn, &mut potential)
-            .expect("g-xTB shell-TB potential assembly should not fail");
+        let mut hooks = crate::xtb::gxtb::scf::hooks::standalone_gxtb_hooks(structure, basis, cn)
+            .expect("g-xTB SCC method preparation should not fail");
+        let mut atom_buffer = ndarray::Array1::zeros(structure.natoms);
+        hooks
+            .add_potential(
+                ScfMethodInput {
+                    structure,
+                    basis,
+                    wavefunction: wfn,
+                },
+                &mut potential,
+                multipole_input,
+                &mut atom_buffer,
+            )
+            .expect("g-xTB SCC method potential assembly should not fail");
     }
     prepare_shell_potential_for_fock(&mut potential, basis, structure);
     materialize_ao_overlap_potential(&potential, structure, basis)
 }
 
-pub fn build_scc_potential_with_coulomb(
+pub(crate) fn build_common_scc_potential_with_coulomb(
     hamiltonian: &CoreHamiltonian,
     wfn: &Wavefunction,
     structure: &Structure,
@@ -116,8 +111,6 @@ pub fn build_scc_potential_with_coulomb(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbPolarization>,
-    gxtb_aes: Option<&Electrostatics>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
@@ -214,15 +207,47 @@ pub fn build_scc_potential_with_coulomb(
     if let Some(interaction) = spin_polarization {
         interaction.add_potential(structure, wfn, potential);
     }
+
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn build_scc_potential_with_coulomb(
+    hamiltonian: &CoreHamiltonian,
+    wfn: &Wavefunction,
+    structure: &Structure,
+    basis: &BasisSet,
+    coulomb: Option<&EffectiveCoulomb>,
+    shell_cache: Option<&mut ShellCoulombCache>,
+    spin_polarization: Option<&SpinPolarization>,
+    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    gxtb_aes: Option<&Electrostatics>,
+    cn: Option<&[f64]>,
+    third_order: Option<&ThirdOrderInteraction>,
+    multipole: Option<&Multipole>,
+    potential: &mut ScfPotentialScratch,
+    multipole_input: &mut MultipoleInputScratch,
+) -> Result<()> {
+    build_common_scc_potential_with_coulomb(
+        hamiltonian,
+        wfn,
+        structure,
+        basis,
+        coulomb,
+        shell_cache,
+        spin_polarization,
+        cn,
+        third_order,
+        multipole,
+        potential,
+        multipole_input,
+    )?;
     if let Some(interaction) = gxtb_spin_polarization {
         interaction.add_potential_into(wfn, potential)?;
     }
-    if hamiltonian.is_gxtb() {
-        if let Some(interaction) = gxtb_aes {
-            add_gxtb_aes_potential_terms(wfn, structure, interaction, potential, multipole_input)?;
-        }
+    if let Some(interaction) = gxtb_aes {
+        add_gxtb_aes_potential_terms(wfn, structure, interaction, potential, multipole_input)?;
     }
-
     Ok(())
 }
 
@@ -257,6 +282,7 @@ pub(crate) fn add_gfn2_multipole_potential_terms(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn add_gxtb_aes_potential_terms(
     wfn: &Wavefunction,
     structure: &Structure,
@@ -286,6 +312,144 @@ pub(crate) fn add_gxtb_aes_potential_terms(
     )
 }
 
+pub(crate) fn update_scc_potential_for_fock_with_method_hooks(
+    hamiltonian: &CoreHamiltonian,
+    wfn: &Wavefunction,
+    structure: &Structure,
+    basis: &BasisSet,
+    coulomb: Option<&EffectiveCoulomb>,
+    shell_cache: Option<&mut ShellCoulombCache>,
+    spin_polarization: Option<&SpinPolarization>,
+    method_hooks: &mut dyn ScfMethodHooks,
+    cn: Option<&[f64]>,
+    third_order: Option<&ThirdOrderInteraction>,
+    multipole: Option<&Multipole>,
+    interactions: Option<&crate::container::InteractionList>,
+    include_stabilizers: bool,
+    dispersion: Option<&dyn DispersionType>,
+    external_electric_field: Option<[f64; 3]>,
+    dcache: Option<&mut ContainerCache>,
+    icache: Option<&mut ContainerCache>,
+    scratch: &mut ScfScratch,
+) -> Result<()> {
+    let collect_timing = diagnostic_env_var_os!("TB_DEBUG_SCC_POTENTIAL_TIMING").is_some();
+    let total_started = collect_timing.then(crate::time::Instant::now);
+    let stage_started = collect_timing.then(crate::time::Instant::now);
+    scratch.ensure_scc_potential(structure, basis, wfn.nspin.max(1));
+    let multipole = scratch.multipole.as_ref().or(multipole);
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SCC_POTENTIAL_BUCKET name=ensure_scratch total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+
+    let stage_started = collect_timing.then(crate::time::Instant::now);
+    {
+        let scc_potential = &mut scratch.scc_potential;
+        let multipole_input = &mut scratch.multipole_input;
+        build_common_scc_potential_with_coulomb(
+            hamiltonian,
+            wfn,
+            structure,
+            basis,
+            coulomb,
+            shell_cache,
+            spin_polarization,
+            cn,
+            third_order,
+            multipole,
+            scc_potential,
+            multipole_input,
+        )?;
+    }
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SCC_POTENTIAL_BUCKET name=base_and_aes total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+
+    let scc_potential = &mut scratch.scc_potential;
+    let disp_vat = &mut scratch.disp_vat;
+    let stage_started = collect_timing.then(crate::time::Instant::now);
+    method_hooks.add_potential(
+        ScfMethodInput {
+            structure,
+            basis,
+            wavefunction: wfn,
+        },
+        scc_potential,
+        &mut scratch.multipole_input,
+        disp_vat,
+    )?;
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SCC_POTENTIAL_BUCKET name=method_hooks total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+    let stage_started = collect_timing.then(crate::time::Instant::now);
+    if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
+        let ctx = Context::default();
+        prepare_disp_vat_buffer(disp_vat, structure.natoms);
+        dispersion.get_potential_into(&ctx, structure, dcache, wfn, disp_vat)?;
+        for (iat, v) in disp_vat.iter().copied().enumerate().take(structure.natoms) {
+            scc_potential.vat[[iat, 0]] += v;
+        }
+    }
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SCC_POTENTIAL_BUCKET name=dispersion total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+    let stage_started = collect_timing.then(crate::time::Instant::now);
+    if let (Some(interactions), Some(icache)) = (interactions, icache) {
+        let ctx = Context::default();
+        interactions.get_potential_for_scf(
+            &ctx,
+            structure,
+            icache,
+            wfn,
+            scc_potential,
+            include_stabilizers,
+        )?;
+    }
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SCC_POTENTIAL_BUCKET name=interactions total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+    let stage_started = collect_timing.then(crate::time::Instant::now);
+    if let Some(field) = external_electric_field {
+        ElectricField::from_vector(field).apply_potential(structure, scc_potential)?;
+    }
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SCC_POTENTIAL_BUCKET name=field total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+    let stage_started = collect_timing.then(crate::time::Instant::now);
+    prepare_shell_potential_for_fock(scc_potential, basis, structure);
+    if let Some(started) = stage_started {
+        eprintln!(
+            "DBG_SCC_POTENTIAL_BUCKET name=prepare_shell total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+    if let Some(started) = total_started {
+        eprintln!(
+            "DBG_SCC_POTENTIAL_TIMING total_ms={:.6}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub(crate) fn update_scc_potential_for_fock(
     hamiltonian: &CoreHamiltonian,
     wfn: &Wavefunction,
@@ -440,6 +604,7 @@ pub(crate) fn update_scc_potential_for_fock(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn add_gxtb_repulsion_potential_terms(
     hamiltonian: &CoreHamiltonian,
     wfn: &Wavefunction,

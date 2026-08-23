@@ -20,6 +20,7 @@ pub mod iterator;
 pub(crate) mod kdiis;
 pub(crate) mod mixed_state;
 pub mod mixer;
+pub(crate) mod model;
 pub(crate) mod orbital_gradient;
 pub(crate) mod orbital_rotation;
 pub(crate) mod periodic_translation_blocks;
