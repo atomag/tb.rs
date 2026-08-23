@@ -39,13 +39,13 @@ Acceptance: archive creation succeeds; workspace check, public API, and reposito
 
 ## Phase 1 — establish one public calculation contract
 
-- [ ] Introduce a single canonical `CalculationRequest` and `CalculationResult` in `tb::calculation`.
-- [ ] Make electronic-state retention explicit in the canonical result contract.
-- [ ] Migrate xTB and CEH calculator implementations to the canonical result.
-- [ ] Remove manual field-by-field result conversion from the CLI.
-- [ ] Migrate `app` and `stda` to facade imports where the facade already owns the concept.
-- [ ] Add boundary tests that prevent new first-party imports of deprecated calculation-result paths.
-- [ ] Commit Phase 1 independently.
+- [x] Introduce a single canonical `CalculationRequest` and `CalculationResult` in `tb::calculation`.
+- [x] Make electronic-state retention explicit in the canonical result contract.
+- [x] Migrate xTB and CEH calculator implementations to the canonical result.
+- [x] Remove manual field-by-field result conversion from the CLI.
+- [x] Migrate `app` and `stda` to facade imports where the facade already owns the concept.
+- [x] Add boundary tests that prevent new first-party imports of deprecated calculation-result paths.
+- [x] Commit Phase 1 independently.
 
 Acceptance: public API/repository-policy tests plus one CEH, one GFN2, and one g-xTB single-point smoke test pass; result conversion code is gone.
 

@@ -1,6 +1,6 @@
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, SymmetricEigen};
-use tb::calculator::{Calculator, SinglePointResult};
+use tb::calculation::{CalculationResult, Calculator};
 use tb::properties::{
     ExcitationMethod, ExcitationRequest, PropertyResult, TransitionResponse,
     TransitionResponseMethod, TransitionResponseRequest,
@@ -258,7 +258,7 @@ fn spectrum(structure: &Structure, nstates: usize) -> tb::properties::Excitation
     spectrum
 }
 
-fn gxtb_ground(structure: &Structure) -> (XtbCalculator, SinglePointResult) {
+fn gxtb_ground(structure: &Structure) -> (XtbCalculator, CalculationResult) {
     let calculator = XtbCalculator::gxtb(structure).unwrap();
     let result = calculator.single_point(structure, None).unwrap();
     assert!(result.converged, "g-xTB ground state did not converge");
@@ -311,10 +311,13 @@ fn gxtb_response(
 fn borrowed_gxtb_wavefunction_adapter_matches_singlepoint_and_preserves_state() {
     let structure = water();
     let (calculator, ground) = gxtb_ground(&structure);
-    let coefficients = ground.wfn.coeff.clone();
-    let energies = ground.wfn.emo.clone();
-    let occupations = ground.wfn.focc.clone();
-    let density = ground.wfn.density.clone();
+    let electronic_state = ground
+        .electronic_state()
+        .expect("single_point compatibility retains electronic state");
+    let coefficients = electronic_state.coeff.clone();
+    let energies = electronic_state.emo.clone();
+    let occupations = electronic_state.focc.clone();
+    let density = electronic_state.density.clone();
     let request = ExcitationRequest {
         method: ExcitationMethod::StdaGxtb,
         nstates: 4,
@@ -325,16 +328,16 @@ fn borrowed_gxtb_wavefunction_adapter_matches_singlepoint_and_preserves_state() 
     let borrowed = stda::compute_gxtb_spectrum_from_converged_wavefunction(
         &structure,
         &calculator,
-        &ground.wfn,
+        electronic_state,
         request,
     )
     .unwrap();
 
     assert_eq!(borrowed, owned);
-    assert_eq!(ground.wfn.coeff, coefficients);
-    assert_eq!(ground.wfn.emo, energies);
-    assert_eq!(ground.wfn.focc, occupations);
-    assert_eq!(ground.wfn.density, density);
+    assert_eq!(electronic_state.coeff, coefficients);
+    assert_eq!(electronic_state.emo, energies);
+    assert_eq!(electronic_state.focc, occupations);
+    assert_eq!(electronic_state.density, density);
 }
 
 fn response(

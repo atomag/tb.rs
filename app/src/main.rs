@@ -7,7 +7,9 @@ use clap::{
     builder::PossibleValuesParser, value_parser, Arg, ArgAction, ArgMatches, Command as ClapCommand,
 };
 use nalgebra::Vector3;
-use ndarray::{Array1, Array2};
+#[cfg(test)]
+use ndarray::Array1;
+use ndarray::Array2;
 #[cfg(feature = "json-output")]
 use serde_json::json;
 use std::ffi::OsString;
@@ -19,7 +21,7 @@ use mctc::env::Real;
 use mctc::io::{
     read_structure_from_str, write_structure, CoordinateUnit, FileType, PeriodicBoundary, Structure,
 };
-use tb::calculator::Calculator;
+use tb::calculation::{CalculationRequest, CalculationResult, Calculator};
 use tb::container::InteractionRole;
 use tb::io::cube::CubeGridSettings;
 use tb::localization::{
@@ -43,8 +45,7 @@ use tb::xtb::execution::{ensure_shared_xtb_method, execute_xtb_singlepoint};
 use tb::xtb::gxtb::ResponseLevel as GxtbDerivativeCapability;
 use tb::xtb::optimization::{xtb_optimize, OptimizationSettings};
 use tb::xtb::singlepoint::{
-    AccuracySettings, ElectronicTemperature, ScfTemperatureAnneal, SinglepointResult,
-    SCF_TEMPERATURE_ANNEAL_SPEC,
+    AccuracySettings, ElectronicTemperature, ScfTemperatureAnneal, SCF_TEMPERATURE_ANNEAL_SPEC,
 };
 
 mod cli;
@@ -85,8 +86,8 @@ mod tests {
         }
     }
 
-    fn sample_result() -> SinglepointResult {
-        SinglepointResult {
+    fn sample_result() -> CalculationResult {
+        CalculationResult {
             energy: -1.25,
             energies: Array1::from(vec![-0.5, -0.75]),
             classical_energy: 0.25,
@@ -108,6 +109,7 @@ mod tests {
             solvation_energy_cds: None,
             solvation_energy_cm5: None,
             solvation_energy_shift: None,
+            electronic_state: None,
         }
     }
 

@@ -438,7 +438,7 @@ pub(super) fn run() -> Result<()> {
 }
 
 pub(super) struct SinglepointRun {
-    pub(super) result: SinglepointResult,
+    pub(super) result: CalculationResult,
     pub(super) wavefunction: Option<Wavefunction>,
 }
 
@@ -447,7 +447,7 @@ pub(super) fn run_singlepoint(
     structure: &Structure,
     compute_gradient: bool,
     settings: &AccuracySettings,
-) -> Result<SinglepointResult> {
+) -> Result<CalculationResult> {
     Ok(run_singlepoint_detailed(calc, structure, compute_gradient, settings, false)?.result)
 }
 
@@ -472,12 +472,17 @@ pub(super) fn run_singlepoint_detailed(
         if requires_shared_method {
             ensure_shared_xtb_method(xtb_calc).map_err(|err| anyhow!("{err}"))?;
         }
-        let output = execute_xtb_singlepoint(xtb_calc, structure, None, accuracy)
+        let mut result = execute_xtb_singlepoint(xtb_calc, structure, None, accuracy)
             .map_err(|err| anyhow!("single-point calculation failed: {err}"))?;
-        let (result, wfn) = (output.result, output.wavefunction);
+        let wavefunction = if keep_wavefunction {
+            result.take_electronic_state()
+        } else {
+            result.electronic_state = None;
+            None
+        };
         return Ok(SinglepointRun {
             result,
-            wavefunction: keep_wavefunction.then_some(wfn),
+            wavefunction,
         });
     }
 
@@ -487,32 +492,14 @@ pub(super) fn run_singlepoint_detailed(
         ));
     }
 
-    // Use the Calculator trait's single_point method
-    // This keeps non-xTB calculators on their existing generic path.
-    let sp_result = calc
-        .single_point(structure, None)
+    // Non-xTB calculators use the same canonical request/result contract.
+    let request = CalculationRequest::with_options(accuracy);
+    let result = calc
+        .calculate(structure, request)
         .map_err(|err| anyhow!("single-point calculation failed: {err}"))?;
 
-    // Convert SinglePointResult to SinglepointResult
     Ok(SinglepointRun {
-        result: SinglepointResult {
-            energy: sp_result.energy,
-            energies: Array1::from(sp_result.results.energies.clone()),
-            classical_energy: sp_result.classical_energy,
-            scf_energy: sp_result.scf_energy,
-            gradient: sp_result.results.gradient.clone(),
-            stress: sp_result.results.stress.clone(),
-            converged: sp_result.converged,
-            iterations: sp_result.iterations,
-            scf_trah_steps: 0,
-            scf_trah_accepted_steps: 0,
-            solvation_energy: sp_result.results.solvation_energy,
-            solvation_model: sp_result.results.solvation_model.clone(),
-            solvation_energy_elec: sp_result.results.solvation_energy_elec,
-            solvation_energy_cds: sp_result.results.solvation_energy_cds,
-            solvation_energy_cm5: sp_result.results.solvation_energy_cm5,
-            solvation_energy_shift: sp_result.results.solvation_energy_shift,
-        },
+        result,
         wavefunction: None,
     })
 }

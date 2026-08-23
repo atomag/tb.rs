@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn print_result_summary(result: &SinglepointResult, show_gradient: bool) {
+pub(super) fn print_result_summary(result: &CalculationResult, show_gradient: bool) {
     let ev = result.energy * 27.211_386_245_988;
     let kcal = result.energy * 627.509_608_030_592_7;
     println!("Total Energy: {:+.12} Ha", result.energy);
@@ -21,7 +21,7 @@ pub(super) fn print_result_summary(result: &SinglepointResult, show_gradient: bo
     }
 }
 
-pub(super) fn write_energy_output(path: &PathBuf, result: &SinglepointResult) -> Result<()> {
+pub(super) fn write_energy_output(path: &PathBuf, result: &CalculationResult) -> Result<()> {
     let output = format!(
         "total_energy_ha={:.16}\nscf_energy_ha={:.16}\nclassical_energy_ha={:.16}\nconverged={}\niterations={}\n",
         result.energy, result.scf_energy, result.classical_energy, result.converged, result.iterations
@@ -31,7 +31,7 @@ pub(super) fn write_energy_output(path: &PathBuf, result: &SinglepointResult) ->
 }
 
 #[cfg(feature = "json-output")]
-pub(super) fn write_json(path: &PathBuf, result: &SinglepointResult) -> Result<()> {
+pub(super) fn write_json(path: &PathBuf, result: &CalculationResult) -> Result<()> {
     let mut payload = serde_json::Map::new();
     payload.insert("version".to_string(), json!(env!("CARGO_PKG_VERSION")));
     payload.insert("energy".to_string(), json!(result.energy));
@@ -47,7 +47,7 @@ pub(super) fn write_json(path: &PathBuf, result: &SinglepointResult) -> Result<(
         .with_context(|| format!("failed to write JSON run output to {}", path.display()))
 }
 
-pub(super) fn write_tagged(path: &PathBuf, result: &SinglepointResult) -> Result<()> {
+pub(super) fn write_tagged(path: &PathBuf, result: &CalculationResult) -> Result<()> {
     let file = std::fs::File::create(path)
         .with_context(|| format!("failed to create tagged run output {}", path.display()))?;
     let mut writer = BufWriter::new(file);

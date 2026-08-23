@@ -1,15 +1,9 @@
+use crate::calculation::CalculationResult;
 use crate::error::{Error, Result};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
-use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, SinglepointResult};
+use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
 use mctc::io::Structure;
-
-/// Completed shared GFN2/g-xTB calculation state.
-#[derive(Debug)]
-pub struct XtbRunOutput {
-    pub result: SinglepointResult,
-    pub wavefunction: Wavefunction,
-}
 
 /// Execute a GFN2 or g-xTB single point and retain the accepted final
 /// wavefunction for all downstream artifact writers.
@@ -18,18 +12,16 @@ pub fn execute_xtb_singlepoint(
     structure: &Structure,
     initial_wavefunction: Option<Wavefunction>,
     settings: AccuracySettings,
-) -> Result<XtbRunOutput> {
+) -> Result<CalculationResult> {
     ensure_shared_xtb_method(calculator)?;
 
     let mut wavefunction = match initial_wavefunction {
         Some(wavefunction) => wavefunction,
         None => Wavefunction::new(&calculator.basis, structure)?,
     };
-    let result = xtb_singlepoint(structure, calculator, &mut wavefunction, settings)?;
-    Ok(XtbRunOutput {
-        result,
-        wavefunction,
-    })
+    let mut result = xtb_singlepoint(structure, calculator, &mut wavefunction, settings)?;
+    result.electronic_state = Some(wavefunction);
+    Ok(result)
 }
 
 pub fn ensure_shared_xtb_method(calculator: &XtbCalculator) -> Result<()> {
@@ -73,13 +65,23 @@ mod tests {
                 execute_xtb_singlepoint(&calculator, &structure, None, AccuracySettings::default())
                     .unwrap();
 
-            assert!(output.result.converged);
+            assert!(output.converged);
             assert_eq!(
-                output.wavefunction.density[0].dim(),
+                output
+                    .electronic_state
+                    .as_ref()
+                    .expect("retained electronic state")
+                    .density[0]
+                    .dim(),
                 (calculator.basis.nao(), calculator.basis.nao())
             );
             assert_eq!(
-                output.wavefunction.coeff[0].dim(),
+                output
+                    .electronic_state
+                    .as_ref()
+                    .expect("retained electronic state")
+                    .coeff[0]
+                    .dim(),
                 (calculator.basis.nao(), calculator.basis.nao())
             );
         }

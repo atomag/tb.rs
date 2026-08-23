@@ -422,6 +422,70 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
 }
 
 #[test]
+fn canonical_calculation_result_has_one_struct_owner() {
+    let root = workspace_root();
+    let calculation = fs::read_to_string(root.join("crates/tb/src/calculation.rs"))
+        .expect("read canonical calculation module");
+    let calculator = fs::read_to_string(root.join("crates/tb/src/calculator.rs"))
+        .expect("read calculator compatibility module");
+    let singlepoint = fs::read_to_string(root.join("crates/tb/src/xtb/singlepoint.rs"))
+        .expect("read xTB singlepoint implementation");
+
+    assert!(calculation.contains("pub struct CalculationResult"));
+    assert!(calculation.contains("pub struct CalculationRequest"));
+    assert!(!calculator.contains(concat!("pub struct Single", "PointResult")));
+    assert!(!singlepoint.contains("pub struct CalculationResult"));
+}
+
+#[test]
+fn first_party_calculation_consumers_use_the_canonical_facade() {
+    let root = workspace_root();
+    let banned = [
+        concat!("tb::calculator::", "SinglePointResult"),
+        concat!("tb::xtb::singlepoint::", "SinglepointResult"),
+        concat!("use tb::calculator::", "Calculator"),
+    ];
+    let mut hits = Vec::new();
+    for relative in ["app/src", "crates/stda/src", "crates/stda/tests"] {
+        let path = root.join(relative);
+        if !path.exists() {
+            continue;
+        }
+        let mut stack = vec![path];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).unwrap_or_else(|err| {
+                panic!("read first-party source path {}: {err}", dir.display())
+            }) {
+                let path = entry.expect("read first-party source entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                    continue;
+                }
+                let text = fs::read_to_string(&path).unwrap_or_else(|err| {
+                    panic!("read first-party source file {}: {err}", path.display())
+                });
+                for term in banned {
+                    if text.contains(term) {
+                        hits.push(format!(
+                            "{} contains legacy calculation path {term:?}",
+                            path.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "first-party calculation consumers must use tb::calculation for the shared request/result/Calculator contract:\n{}",
+        hits.join("\n")
+    );
+}
+
+#[test]
 fn rust_crate_and_offline_archive_use_the_product_tb_layout() {
     let root = workspace_root();
     let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("read workspace manifest");

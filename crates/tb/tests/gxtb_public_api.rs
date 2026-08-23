@@ -86,11 +86,18 @@ fn gxtb_public_facade_exposes_supported_types() {
 
 #[test]
 fn canonical_facade_exposes_maintained_calculation_types() {
-    use tb::calculation::{CalculationOptions, CalculatorBuilder};
+    use tb::calculation::{
+        CalculationOptions, CalculationRequest, CalculationResult, CalculatorBuilder,
+    };
     use tb::method::{XtbCalculator, XtbMethod};
 
     let options = CalculationOptions::default();
     assert!(options.max_iterations > 0);
+    let request = CalculationRequest::default();
+    assert!(!request.retain_electronic_state);
+    assert!(request.initial_electronic_state.is_none());
+    let result = CalculationResult::default();
+    assert!(result.electronic_state().is_none());
     assert_eq!(XtbMethod::Gfn2.name(), "GFN2-xTB");
     assert_eq!(XtbMethod::Gxtb.name(), "g-xTB");
 

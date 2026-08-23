@@ -2,9 +2,9 @@
 //!
 //! Reference: tblite/src/tblite/xtb/calculator.f90
 
+use crate::calculation::{CalculationRequest, CalculationResult};
 use crate::error::Result;
 use crate::properties::{PropertyCapabilities, PropertyRequest, PropertyResult};
-use crate::results::Results;
 use crate::wavefunction::Wavefunction;
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -14,12 +14,23 @@ use mctc::io::Structure;
 /// This trait defines the interface for all calculation methods
 /// including the maintained GFN2-xTB and g-xTB methods.
 pub trait Calculator {
-    /// Perform a single-point energy calculation
+    /// Perform one calculation through the canonical request/result contract.
+    fn calculate(
+        &self,
+        structure: &Structure,
+        request: CalculationRequest,
+    ) -> Result<CalculationResult>;
+
+    /// Compatibility entry point for callers using the former borrowed-state API.
     fn single_point(
         &self,
         structure: &Structure,
         wfn: Option<&Wavefunction>,
-    ) -> Result<SinglePointResult>;
+    ) -> Result<CalculationResult> {
+        let mut request = CalculationRequest::default().retain_electronic_state(true);
+        request.initial_electronic_state = wfn.cloned();
+        self.calculate(structure, request)
+    }
 
     /// Compute classical energy (pre-SCF)
     fn compute_classical_energy(&self, structure: &Structure) -> Result<Real>;
@@ -53,24 +64,8 @@ pub trait Calculator {
     }
 }
 
-/// Result from a single-point calculation
-#[derive(Debug, Clone)]
-pub struct SinglePointResult {
-    /// Total energy
-    pub energy: Real,
-    /// Classical energy component
-    pub classical_energy: Real,
-    /// SCF electronic energy
-    pub scf_energy: Real,
-    /// Wavefunction
-    pub wfn: Wavefunction,
-    /// Detailed results
-    pub results: Results,
-    /// Convergence status
-    pub converged: bool,
-    /// Number of SCF iterations
-    pub iterations: usize,
-}
+/// Compatibility alias for the former calculator result name.
+pub type SinglePointResult = CalculationResult;
 
 /// Calculator builder for creating calculators
 pub struct CalculatorBuilder;
