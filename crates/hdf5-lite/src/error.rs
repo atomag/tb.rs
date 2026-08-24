@@ -273,7 +273,7 @@ pub enum FormatError {
         /// Second operand (typically the length/size).
         length: u64,
     },
-    /// A random-access byte source (see [`crate::source::FileSource`]) failed to
+    /// A random-access byte source (see `FileSource`) failed to
     /// supply the requested bytes. The string carries a backend-specific reason
     /// (e.g. an underlying `std::io::Error` rendered to text), so this stays
     /// `no_std`/`alloc`-friendly and free of an `std::io` dependency.
@@ -657,24 +657,24 @@ pub enum Error {
     /// Extensible-Array indexed). The payload is a human-readable reason.
     SwmrAppendUnsupported(&'static str),
     /// The file or the requested object is not a supported target for the
-    /// in-place editor ([`crate::EditSession`]) — for example a userblock or
+    /// in-place editor (`EditSession`) — for example a userblock or
     /// non-latest-format file, a group whose links are densely stored, or a
     /// dataset shape/datatype/filter combination the in-place writer cannot
     /// emit yet. The payload is a human-readable reason.
     EditUnsupported(&'static str),
     /// An object in the source file cannot be reproduced faithfully by
-    /// [`repack`](crate::repack), so the repack was refused rather than write a
+    /// `repack`, so the repack was refused rather than write a
     /// silently degraded file — for example a variable-length, time, bitfield,
     /// or opaque datatype, a virtual/external data layout, an unsupported
     /// filter, or an object reference. The payload names the object and reason.
     RepackUnsupported(String),
     /// The file could not be opened because another process holds a conflicting
-    /// OS advisory lock — for a writer ([`crate::SwmrWriter`],
-    /// [`crate::EditSession`]) this means another writer or reader is active;
+    /// OS advisory lock — for a writer (`SwmrWriter`,
+    /// `EditSession`) this means another writer or reader is active;
     /// for a plain reader it means a writer is active. The lock is released
     /// automatically when the holder's process exits, so a crashed writer does
     /// not leave a stale lock. Locking can be disabled per open with
-    /// [`crate::FileLocking::Disabled`] or globally with
+    /// `FileLocking::Disabled` or globally with
     /// `HDF5_USE_FILE_LOCKING=FALSE`. The payload is a human-readable reason.
     FileLocked(String),
 }

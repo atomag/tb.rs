@@ -54,7 +54,7 @@
 //!
 //! # Editing files in place
 //!
-//! [`EditSession`] opens an existing file and adds, deletes, copies, or
+//! `EditSession` opens an existing file and adds, deletes, copies, or
 //! overwrites objects without reading it all in and rewriting it. New data and
 //! rebuilt object headers are appended at end-of-file and the superblock is
 //! repointed last, so the cost is proportional to what changes rather than to the
@@ -74,7 +74,7 @@
 //! # }
 //! ```
 //!
-//! [`write_dataset`](EditSession::write_dataset) overwrites an existing
+//! `write_dataset` overwrites an existing
 //! contiguous or compact dataset's values; the replacement must match the
 //! on-disk datatype and shape (it is a value write, not a reshape/retype), and a
 //! same-length contiguous overwrite is applied straight into the existing data
@@ -103,7 +103,7 @@
 //! # N-dimensional arrays (`ndarray` feature)
 //!
 //! With the `ndarray` feature, datasets can be written from and read back into
-//! [`ndarray`] arrays of any rank, in row-major (C) order:
+//! `ndarray` arrays of any rank, in row-major (C) order:
 //!
 //! ```
 //! # #[cfg(feature = "ndarray")] {
@@ -126,6 +126,7 @@
 // targets that exercise internal format helpers outside ctb.rs's read/write
 // feature surface.
 #![allow(dead_code)]
+#![deny(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 #![cfg_attr(all(feature = "writer", not(feature = "read")), allow(dead_code))]
 // The localized production build deliberately enables the high-level writer
 // without the reader/editor. Shared low-level format modules consequently have

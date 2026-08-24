@@ -1,17 +1,18 @@
 [package]
 name = "algebra"
-version = "0.1.0"
-edition = "2021"
-authors = ["tb.rs contributors"]
-license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Shared algebra abstractions for BLAS/LAPACK-style operations"
 
 [lints]
 workspace = true
 
 [dependencies]
-ndarray = { version = "0.17.2", default-features = false, features = ["std"] }
-nalgebra = { version = "0.33", default-features = false, features = ["std"] }
+ndarray.workspace = true
+nalgebra.workspace = true
 num-complex = "0.4"
 
 [features]

@@ -534,9 +534,9 @@ fn shift_back_abc(r#in: Real) -> Real {
 /// Cross product for 3D vectors
 ///
 /// # Arguments
-/// * `a` - First vector [3]
-/// * `b` - Second vector [3]
-/// * `c` - Output vector [3] (cross product a × b)
+/// * `a` - First vector `[3]`
+/// * `b` - Second vector `[3]`
+/// * `c` - Output vector `[3]` (cross product a × b)
 fn crossproduct(a: &[Real; 3], b: &[Real; 3], c: &mut [Real; 3]) {
     c[0] = a[1] * b[2] - b[1] * a[2];
     c[1] = a[2] * b[0] - b[2] * a[0];

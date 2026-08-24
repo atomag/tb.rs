@@ -74,9 +74,9 @@ impl D3Parameters {
 #[derive(Debug)]
 pub struct D3Dispersion {
     params: D3Parameters,
-    /// C6 coefficients for element pairs [i][j] = C6_ij
+    /// C6 coefficients for element pairs `[i][j] = C6_ij`
     c6_matrix: Vec<Vec<f64>>,
-    /// C8 coefficients for element pairs [i][j] = C8_ij
+    /// C8 coefficients for element pairs `[i][j] = C8_ij`
     c8_matrix: Vec<Vec<f64>>,
     /// R0 values for damping (geometric mean of vdW radii)
     r0_matrix: Vec<Vec<f64>>,

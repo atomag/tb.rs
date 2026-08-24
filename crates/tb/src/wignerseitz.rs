@@ -196,7 +196,7 @@ impl WignerSeitzCell {
 ///
 /// # Arguments
 /// * `trans` - Translation vectors [3, ntr]
-/// * `rij` - Displacement vector [3]
+/// * `rij` - Displacement vector `[3]`
 ///
 /// # Returns
 /// * Tuple of (number of images, list of translation indices)

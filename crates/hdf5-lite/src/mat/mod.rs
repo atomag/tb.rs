@@ -18,8 +18,8 @@
 //!    [`crate::FileBuilder`] and applies MATLAB conventions automatically.
 //!    Use this for one-pass writers that walk a custom value tree (e.g. a
 //!    BEVE wire-format walker).
-//! 3. **High-level serde** (gated on `feature = "serde"`): [`to_file`],
-//!    [`to_bytes`], [`from_file`], [`from_bytes`] for `#[derive(Serialize,
+//! 3. **High-level serde** (gated on `feature = "serde"`): `to_file`,
+//!    `to_bytes`, `from_file`, `from_bytes` for `#[derive(Serialize,
 //!    Deserialize)]` types.
 //!
 //! ```no_run
@@ -115,7 +115,7 @@ pub fn to_bytes<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, MatError> {
 }
 
 /// Serialize `value` to the given filesystem path as a MAT v7.3 file. See
-/// [`to_bytes`] for details on how heterogeneous sequences are encoded.
+/// `to_bytes` for details on how heterogeneous sequences are encoded.
 #[cfg(feature = "serde")]
 pub fn to_file<T: Serialize + ?Sized, P: AsRef<std::path::Path>>(
     value: &T,
@@ -125,7 +125,7 @@ pub fn to_file<T: Serialize + ?Sized, P: AsRef<std::path::Path>>(
     std::fs::write(path, bytes).map_err(MatError::Io)
 }
 
-/// Like [`to_bytes`] but with explicit options. Use for opting into the
+/// Like `to_bytes` but with explicit options. Use for opting into the
 /// modern `string` class, name sanitization, compression, etc.
 #[cfg(feature = "serde")]
 pub fn to_bytes_with_options<T: Serialize + ?Sized>(
@@ -135,7 +135,7 @@ pub fn to_bytes_with_options<T: Serialize + ?Sized>(
     ser::to_bytes_with_options(value, options)
 }
 
-/// Like [`to_file`] but with explicit options.
+/// Like `to_file` but with explicit options.
 #[cfg(feature = "serde")]
 pub fn to_file_with_options<T: Serialize + ?Sized, P: AsRef<std::path::Path>>(
     value: &T,
@@ -150,7 +150,7 @@ pub fn to_file_with_options<T: Serialize + ?Sized, P: AsRef<std::path::Path>>(
 ///
 /// Numeric arrays, `char` strings, complex values, structs, **cell arrays**, and
 /// the modern **`string`** class are reconstructed. A cell array's element
-/// references into the hidden `#refs#` group are resolved so the [`to_bytes`]
+/// references into the hidden `#refs#` group are resolved so the `to_bytes`
 /// sequence fallbacks (`Vec<Struct>`, ragged `Vec<Vec<T>>`, `Vec<Option<T>>`,
 /// nested cells) round-trip; a `string` object's payload is resolved against the
 /// `#subsystem#/MCOS` store. MATLAB's reserved `#refs#` / `#subsystem#` groups

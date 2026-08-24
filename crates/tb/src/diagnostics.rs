@@ -1,3 +1,10 @@
+//! Per-calculation runtime diagnostic routing.
+//!
+//! [`TraceSink`] is the public selection contract. Formatting and environment
+//! lookup helpers remain crate-private implementation details.
+
+#![deny(missing_docs)]
+
 use std::fmt;
 
 /// Destination for runtime diagnostic traces produced by one calculation.

@@ -24,6 +24,14 @@ jobs:
         run: CARGO_NET_OFFLINE=true cargo +nightly check --workspace --all-targets --locked --offline
       - name: Check supported all-feature production targets
         run: CARGO_NET_OFFLINE=true cargo +nightly check --workspace --all-features --lib --bins --examples --locked --offline
+      - name: Strict generated Rust documentation
+        env:
+          CARGO_NET_OFFLINE: true
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo +nightly doc --workspace --no-deps --locked --offline
+          cargo +nightly doc --workspace --all-features --no-deps --locked --offline
+          cargo +nightly doc -p tb --all-features --document-private-items --no-deps --locked --offline
       - name: Actionable Clippy
         run: CARGO_NET_OFFLINE=true cargo +nightly clippy --workspace --all-targets --locked --offline -- -A clippy::all -D clippy::dbg_macro -D clippy::todo -D clippy::unimplemented
       - name: Documentation examples

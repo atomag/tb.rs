@@ -3,7 +3,7 @@
 //! Rust uses row-major ordering; MATLAB uses column-major. When you serialize
 //! a [`Matrix<T>`] of shape `rows × cols`, the serializer:
 //! - transposes the data to column-major byte layout
-//! - stores the HDF5 dataset with shape `[cols, rows]`
+//! - stores the HDF5 dataset with shape `cols × rows`
 //!
 //! The result reads back in MATLAB as an `rows × cols` matrix of the expected
 //! numeric class. Round-trip through `from_bytes` produces a `Matrix` with
@@ -14,8 +14,8 @@
 //!
 //! # Why three sentinel constants
 //!
-//! [`MATRIX_SENTINEL`], [`MATRIX_COMPLEX64_SENTINEL`], and
-//! [`MATRIX_COMPLEX32_SENTINEL`] are not redundant. The element class for a
+//! `MATRIX_SENTINEL`, `MATRIX_COMPLEX64_SENTINEL`, and
+//! `MATRIX_COMPLEX32_SENTINEL` are not redundant. The element class for a
 //! non-empty `Matrix<T>` can always be recovered from the serialized data
 //! (the inner `Vec<T>` carries enough type information through the seq
 //! unification path), so a single sentinel would suffice for the common
@@ -51,7 +51,7 @@ pub(crate) const MATRIX_SENTINEL: &str = "__hdf5_pure_mat_Matrix__";
 /// otherwise collapse to a default `f64`-empty NumVec and lose the class.
 pub(crate) const MATRIX_COMPLEX64_SENTINEL: &str = "__hdf5_pure_mat_MatrixComplex64__";
 
-/// Sentinel for `Matrix<Complex32>`. See [`MATRIX_COMPLEX64_SENTINEL`].
+/// Sentinel for `Matrix<Complex32>`. See `MATRIX_COMPLEX64_SENTINEL`.
 pub(crate) const MATRIX_COMPLEX32_SENTINEL: &str = "__hdf5_pure_mat_MatrixComplex32__";
 
 mod sealed {

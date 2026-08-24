@@ -1,9 +1,10 @@
 [package]
 name = "tb"
-version = "0.1.0"
-edition = "2021"
-authors = ["tb.rs contributors"]
-license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Light-weight tight-binding framework for extended tight-binding Hamiltonians"
 autobenches = false
 
@@ -11,16 +12,16 @@ autobenches = false
 workspace = true
 
 [dependencies]
-mctc = { path = "../mctc", default-features = false }
-algebra = { path = "../algebra", default-features = false }
-dftd4 = { path = "../dftd4", default-features = false }
+mctc.workspace = true
+algebra.workspace = true
+dftd4.workspace = true
 hdf5-lite = { workspace = true, features = ["writer", "read", "checksum"] }
-ndarray = { version = "0.17.2", default-features = false, features = ["std"] }
-serde = { version = "1.0", features = ["derive"], optional = true }
-serde_json = { version = "1.0", optional = true }
-toml = { version = "0.8", optional = true }
-nalgebra = { version = "0.33", default-features = false, features = ["std"] }
-libm = "0.2"
+ndarray.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
+nalgebra.workspace = true
+libm.workspace = true
 sha2 = "0.10"
 
 [features]
@@ -43,8 +44,8 @@ serde = ["dep:serde"]
 slow-tests = []
 
 [dev-dependencies]
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde.workspace = true
+serde_json.workspace = true
 
 
 [[test]]

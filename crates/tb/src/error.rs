@@ -2,6 +2,8 @@
 //!
 //! Reference: tblite/src/tblite/context.f90 (error handling)
 
+#![deny(missing_docs)]
+
 use std::fmt;
 
 /// Result type for tblite operations
@@ -113,10 +115,12 @@ impl From<mctc::Error> for Error {
 /// Warning type for non-fatal issues
 #[derive(Debug, Clone)]
 pub struct Warning {
+    /// Human-readable warning message.
     pub message: String,
 }
 
 impl Warning {
+    /// Create a non-fatal warning from a displayable message.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),

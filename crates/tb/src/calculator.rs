@@ -2,6 +2,8 @@
 //!
 //! Reference: tblite/src/tblite/xtb/calculator.f90
 
+#![deny(missing_docs)]
+
 use crate::calculation::{CalculationRequest, CalculationResult};
 use crate::error::Result;
 use crate::properties::{PropertyCapabilities, PropertyRequest, PropertyResult};

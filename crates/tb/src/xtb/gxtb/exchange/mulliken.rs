@@ -474,7 +474,7 @@ pub fn gxtb_bocorr_damping_matrix_from_tables(structure: &Structure) -> Result<A
 /// periodic branch. The reviewed x64 `get_bocorr_kmatrix_.a` dispatches to
 /// `get_gbocorr_3d_` for periodic flags, but the optimized callee currently
 /// zeroes the output descriptor. See
-/// [`gxtb_get_bocorr_kmatrix_periodic_dispatch_contract`] for that binary
+/// `gxtb_get_bocorr_kmatrix_periodic_dispatch_contract` for that binary
 /// parity boundary.
 pub fn gxtb_bocorr_damping_matrix_periodic_images_from_tables(
     structure: &Structure,
@@ -604,7 +604,7 @@ pub fn gxtb_bocorr_damping_matrix(
 /// self image (`iat == jat`, translation zero). It deliberately remains a
 /// candidate building block: the current x64 `get_gbocorr_3d_` callee is a
 /// zero-output stub, pinned by
-/// [`gxtb_get_bocorr_kmatrix_periodic_dispatch_contract`].
+/// `gxtb_get_bocorr_kmatrix_periodic_dispatch_contract`.
 pub fn gxtb_bocorr_damping_matrix_periodic_images(
     positions: ArrayView2<'_, Real>,
     translations: ArrayView2<'_, Real>,

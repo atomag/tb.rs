@@ -51,7 +51,7 @@ mod sealed {
 /// and cannot be implemented for other types. It is the element bound for the
 /// generic [`DatasetBuilder::with_data`] / [`Dataset::read`](crate::Dataset::read)
 /// helpers (and, with the `ndarray` feature, the
-/// [`with_ndarray`](crate::FileBuilder)/[`read_array`](crate::Dataset::read_array)
+/// [`with_ndarray`](crate::FileBuilder)/`read_array`
 /// family), and dispatches to the existing per-type reader/writer methods, so a
 /// generic read or write has exactly the same datatype, endianness, and
 /// conversion behavior as the corresponding

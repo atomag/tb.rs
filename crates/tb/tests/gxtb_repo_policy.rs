@@ -487,6 +487,7 @@ fn rust_crate_and_offline_archive_use_the_product_tb_layout() {
     let app = fs::read_to_string(root.join("app/Cargo.toml")).expect("read CLI manifest");
     assert!(app.contains("name = \"tb-cli\""));
     assert!(app.contains("name = \"tb\""));
+    assert!(app.contains("name = \"tb\"\npath = \"src/main.rs\"\ndoc = false"));
     assert!(!app.contains("[[bin]]\nname = \"gxtb_"));
 
     let archive = fs::read_to_string(root.join("scripts/make_debug_tb_archive.py"))
@@ -1114,6 +1115,71 @@ fn verify_explicit_target_directory(
 }
 
 #[test]
+fn shared_dependencies_are_inherited_from_the_workspace() {
+    let root = workspace_root();
+    let expectations = [
+        (
+            "crates/algebra/Cargo.toml",
+            &["ndarray.workspace = true", "nalgebra.workspace = true"][..],
+        ),
+        (
+            "crates/mctc/Cargo.toml",
+            &[
+                "ndarray.workspace = true",
+                "nalgebra.workspace = true",
+                "libm.workspace = true",
+                "serde_json = { workspace = true, optional = true }",
+            ][..],
+        ),
+        (
+            "crates/dftd4/Cargo.toml",
+            &[
+                "algebra.workspace = true",
+                "mctc.workspace = true",
+                "ndarray.workspace = true",
+                "nalgebra.workspace = true",
+                "libm.workspace = true",
+            ][..],
+        ),
+        (
+            "crates/tb/Cargo.toml",
+            &[
+                "algebra.workspace = true",
+                "mctc.workspace = true",
+                "dftd4.workspace = true",
+                "ndarray.workspace = true",
+                "nalgebra.workspace = true",
+                "libm.workspace = true",
+                "serde = { workspace = true, optional = true }",
+                "serde_json = { workspace = true, optional = true }",
+                "toml = { workspace = true, optional = true }",
+            ][..],
+        ),
+    ];
+
+    for (manifest_path, inherited) in expectations {
+        let manifest = fs::read_to_string(root.join(manifest_path))
+            .unwrap_or_else(|error| panic!("read {manifest_path}: {error}"));
+        for declaration in inherited {
+            assert!(
+                manifest.contains(declaration),
+                "{manifest_path} does not inherit canonical declaration {declaration:?}"
+            );
+        }
+        for duplicated in [
+            "ndarray = { version =",
+            "nalgebra = { version =",
+            "libm = \\\"",
+        ] {
+            assert!(
+                !manifest.contains(duplicated),
+                "{manifest_path} duplicates workspace dependency ownership with {duplicated:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn workspace_dependency_graph_is_exact_and_layered() {
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -1194,10 +1260,13 @@ fn workspace_packages_declare_enforced_lint_policy() {
     let root = workspace_root();
     let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("read workspace manifest");
     assert!(workspace.contains("[workspace.lints.clippy]"));
+    assert!(workspace.contains("[workspace.lints.rustdoc]"));
     for rule in [
         "dbg_macro = \"deny\"",
         "todo = \"deny\"",
         "unimplemented = \"deny\"",
+        "broken_intra_doc_links = \"deny\"",
+        "private_intra_doc_links = \"deny\"",
     ] {
         assert!(
             workspace.contains(rule),
@@ -1252,6 +1321,20 @@ fn workspace_packages_declare_enforced_lint_policy() {
 fn supported_public_facade_and_governance_are_documented() {
     let root = workspace_root();
     let lib = fs::read_to_string(root.join("crates/tb/src/lib.rs")).expect("read tb crate root");
+    let overview = fs::read_to_string(root.join("crates/tb/src/overview.md"))
+        .expect("read generated tb crate overview");
+    let calculation = fs::read_to_string(root.join("crates/tb/src/calculation.rs"))
+        .expect("read documented calculation facade");
+    let method = fs::read_to_string(root.join("crates/tb/src/method.rs"))
+        .expect("read documented method facade");
+    let properties = fs::read_to_string(root.join("crates/tb/src/properties.rs"))
+        .expect("read documented property facade");
+    let error = fs::read_to_string(root.join("crates/tb/src/error.rs"))
+        .expect("read documented error facade");
+    let context = fs::read_to_string(root.join("crates/tb/src/context/context.rs"))
+        .expect("read documented Context owner");
+    let diagnostics = fs::read_to_string(root.join("crates/tb/src/diagnostics.rs"))
+        .expect("read documented TraceSink owner");
     let xtb = fs::read_to_string(root.join("crates/tb/src/xtb/mod.rs")).expect("read xTB root");
     let calculator =
         fs::read_to_string(root.join("crates/tb/src/calculator.rs")).expect("read calculator");
@@ -1261,7 +1344,23 @@ fn supported_public_facade_and_governance_are_documented() {
         fs::read_to_string(root.join("docs/architecture.md")).expect("read architecture guide");
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read CI workflow");
 
-    assert!(lib.contains("## Supported public facade"));
+    assert!(lib.contains("#![doc = include_str!(\"overview.md\")]"));
+    assert!(overview.contains("## Supported public facade"));
+    assert!(overview.contains("## Dependency direction"));
+    assert!(overview.contains("## Generated documentation contract"));
+    for (owner, source) in [
+        ("calculation", &calculation),
+        ("method", &method),
+        ("properties", &properties),
+        ("error", &error),
+        ("Context", &context),
+        ("TraceSink", &diagnostics),
+    ] {
+        assert!(
+            source.contains("#![deny(missing_docs)]"),
+            "supported facade owner {owner} does not deny missing documentation"
+        );
+    }
     assert!(lib.contains("mod calculator;"));
     assert!(!lib.contains("pub mod calculator;"));
     assert!(xtb.contains("pub(crate) mod calculator;"));
@@ -1288,6 +1387,10 @@ fn supported_public_facade_and_governance_are_documented() {
     for required in [
         "cargo +nightly clippy --workspace --all-targets",
         "cargo +nightly check --workspace --all-features --lib --bins --examples",
+        "cargo +nightly doc --workspace --no-deps --locked --offline",
+        "cargo +nightly doc --workspace --all-features --no-deps --locked --offline",
+        "cargo +nightly doc -p tb --all-features --document-private-items --no-deps --locked --offline",
+        "RUSTDOCFLAGS: -D warnings",
         "cargo +nightly test --workspace --doc --locked --offline",
         "cargo +nightly test --workspace --locked --offline",
         "gxtb_molecule_charge_parity",

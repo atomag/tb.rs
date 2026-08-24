@@ -4,6 +4,8 @@
 //! ground-state single-point path. Calculators opt in through explicit
 //! capability flags and fail loudly for unsupported requests.
 
+#![deny(missing_docs)]
+
 use crate::disp::d4::{get_coordination_number_d4, solve_eeq_charges, D4Model, D4QMod};
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -61,8 +63,11 @@ pub struct PolarizabilityRequest {
 /// Molecular polarizability method.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PolarizabilityMethod {
-    /// Central finite difference of the molecular dipole under +/- field.
-    FiniteFieldDipole { field_au: Real },
+    /// Central finite difference of the molecular dipole under positive and negative fields.
+    FiniteFieldDipole {
+        /// Electric-field magnitude in atomic units.
+        field_au: Real,
+    },
 }
 
 /// Atomic polarizability method.

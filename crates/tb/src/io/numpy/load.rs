@@ -244,7 +244,7 @@ fn find_quote(s: &str) -> Option<usize> {
     s.find(|c| c == '\'' || c == '"')
 }
 
-/// Parse a Python tuple of integers like "(3, 4, 5)" into a Vec<usize>.
+/// Parse a Python tuple of integers like "(3, 4, 5)" into a `Vec<usize>`.
 fn parse_tuple(s: &str) -> Result<Vec<usize>, NpyError> {
     let mut result = Vec::new();
     let s = s.trim();

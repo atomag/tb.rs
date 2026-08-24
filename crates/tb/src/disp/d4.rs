@@ -2505,7 +2505,7 @@ fn species_atoms_for_indices(element_indices: &[usize], nspecies: usize) -> Vec<
 ///
 /// The dense tensor constructed by `get_dispersion_matrix` has the form
 ///
-/// D[a,i,b,j] = K[i,j] * C6ref[Z_i,Z_j,a,b].
+/// `D[a,i,b,j] = K[i,j] * C6ref[Z_i,Z_j,a,b]`.
 ///
 /// We first contract the small reference block for each possible target
 /// species, then apply the scalar pair kernel.  This is mathematically the

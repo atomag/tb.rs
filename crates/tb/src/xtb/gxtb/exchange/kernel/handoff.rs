@@ -392,7 +392,7 @@ pub fn gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment(
 /// Build the dense-exchange AO-cache loop entry from an explicit product source.
 ///
 /// This is the wired finite counterpart to
-/// [`gxtb_get_kfock_recover_dense_exchange_product_source_from_loop_entry`].
+/// `gxtb_get_kfock_recover_dense_exchange_product_source_from_loop_entry`.
 /// The source stage still supplies the line-3211 source-add operands, while
 /// `dense_exchange_product_source` is the recovered post-cluster3 product source
 /// consumed by line 3220.

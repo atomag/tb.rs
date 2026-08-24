@@ -188,7 +188,7 @@ fn diat_trafo_with_harmonics(
 /// * `vec` - Displacement vector (j - i)
 ///
 /// # Returns
-/// Transformation matrix of size SDIM[maxl] x SDIM[maxl]
+/// Transformation matrix of size `SDIM[maxl] × SDIM[maxl]`
 fn harmtr(maxl: usize, vec: &[Real; 3]) -> Array2<Real> {
     let dim = SDIM[maxl];
     let mut trafomat = Array2::<Real>::zeros((dim, dim));

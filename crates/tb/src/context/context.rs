@@ -2,6 +2,8 @@
 //!
 //! Reference: tblite/src/tblite/context/type.F90
 
+#![deny(missing_docs)]
+
 use std::fmt::{Debug, Formatter};
 
 use ndarray::Array2;

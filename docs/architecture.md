@@ -65,3 +65,41 @@ The localized `hdf5-lite` package deliberately sets its library test target to `
 ## Performance review
 
 Release performance is compared against the Phase 0 commit using identical binaries, fixtures, thread limits, and repeated high-resolution batches. On the 70-atom C10 fixture, Phase 5 changed GFN2 median time by +0.39% and RSS by +0.32%, while g-xTB median time changed by -0.17% and RSS by +0.23%. The complete protocol and absolute values are recorded in `architecture-migration.md`.
+
+## Generated Rust documentation
+
+The generated crate overview is owned by `crates/tb/src/overview.md` and included
+from `crates/tb/src/lib.rs`. API details belong on their Rust items as `//!` and
+`///` documentation. Hand-written architecture records describe governance and
+migration history; they do not duplicate field-by-field API documentation.
+
+The fast CI tier builds default public, all-feature public, and private-item
+maintainer documentation without dependency documentation, treating every
+warning as an error:
+
+```text
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked --offline
+RUSTDOCFLAGS="-D warnings" cargo doc -p tb --all-features --document-private-items --no-deps --locked --offline
+```
+
+The first command validates the default consumer surface, the second validates
+all feature-gated public APIs, and the third renders private `tb` implementation
+items for maintainers. Doctests remain a separate executable documentation gate.
+
+## Source dependency inversion plan
+
+The Cargo package graph is acyclic and mechanically pinned. A source-level audit
+still finds a large strongly connected component spanning method-neutral
+infrastructure and method implementations. The cleanup sequence is therefore:
+
+1. maintain a complete documented facade in `tb::calculation`, `tb::method`,
+   `tb::properties`, `tb::error`, and `tb::context`;
+2. move shared contracts into method-neutral owners before moving algorithms;
+3. remove dependencies from generic SCF, basis, integral, and wavefunction code
+   into `xtb` and `ceh` implementation modules;
+4. reduce compatibility exports only after first-party consumers use the facade;
+5. reconsider crate extraction after the module graph becomes acyclic.
+
+This sequence prevents a package split from merely reproducing the current
+source cycle across crate boundaries.

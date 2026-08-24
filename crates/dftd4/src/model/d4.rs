@@ -58,9 +58,9 @@ pub struct D4Model {
     pub cn: Vec<Vec<Real>>,
     /// Reference partial charges [mref, nid] (Fortran order)
     pub q: Vec<Vec<Real>>,
-    /// Reference dynamic polarizabilities (aiw[23][nref][nid]) (Fortran order)
+    /// Reference dynamic polarizabilities (`aiw[23][nref][nid]`) (Fortran order)
     pub aiw: Vec<Vec<Vec<Real>>>,
-    /// Reference C6 coefficients [isp][jsp][iref][jref] (Fortran: c6(iref,jref,isp,jsp))
+    /// Reference C6 coefficients `[isp][jsp][iref][jref]` (Fortran: c6(iref,jref,isp,jsp))
     pub c6: Vec<Vec<Vec<Vec<Real>>>>,
 }
 
@@ -292,7 +292,7 @@ impl D4Model {
     /// Note: The Fortran code in d4.f90 uses:
     ///   dispmat(iref, iat, jref, jat) = dE * disp%c6(iref, jref, izp, jzp)
     ///
-    /// So we need to store in the order: [isp][jsp][iref][jref]
+    /// So we need to store in the order: `[isp][jsp][iref][jref]`
     pub fn get_c6_ref(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
         self.c6[isp][jsp][iref][jref]
     }
@@ -303,11 +303,11 @@ impl D4Model {
     ///
     /// # Arguments
     /// * `structure` - Molecular structure
-    /// * `cn` - Coordination numbers [nat]
-    /// * `q` - Atomic charges [nat]
-    /// * `gwvec` - Output: weighted references [mref, nat]
-    /// * `gwdcn` - Output (optional): derivative w.r.t. CN [mref, nat]
-    /// * `gwdq` - Output (optional): derivative w.r.t. charge [mref, nat]
+    /// * `cn` - Coordination numbers `[nat]`
+    /// * `q` - Atomic charges `[nat]`
+    /// * `gwvec` - Output: weighted references `[mref, nat]`
+    /// * `gwdcn` - Output (optional): derivative w.r.t. CN `[mref, nat]`
+    /// * `gwdq` - Output (optional): derivative w.r.t. charge `[mref, nat]`
     pub fn weight_references(
         &self,
         structure: &Structure,

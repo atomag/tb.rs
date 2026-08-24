@@ -213,7 +213,7 @@ fn obc_descreening_derivative(r_ij: Real, r_i: Real) -> (Real, Real) {
 /// Distance vector and its derivative
 ///
 /// For distance r_ij = |r_i - r_j|:
-/// d(r_ij)/d(r_j[k]) = (r_j[k] - r_i[k]) / r_ij
+/// `d(r_ij)/d(r_j[k]) = (r_j[k] - r_i[k]) / r_ij`
 ///
 /// # Arguments
 /// * `position_i` - Position of atom i

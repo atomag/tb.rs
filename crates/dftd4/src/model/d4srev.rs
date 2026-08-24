@@ -60,9 +60,9 @@ pub struct GxtbD4SRevModel {
     pub cn: Vec<Vec<Real>>,
     /// g-xTB reference partial charges [mref, nid] (Fortran order).
     pub q: Vec<Vec<Real>>,
-    /// Reference dynamic polarizabilities (aiw[23][nref][nid]) (Fortran order).
+    /// Reference dynamic polarizabilities (`aiw[23][nref][nid]`) (Fortran order).
     pub aiw: Vec<Vec<Vec<Real>>>,
-    /// Reference C6 coefficients [isp][jsp][iref][jref].
+    /// Reference C6 coefficients `[isp][jsp][iref][jref]`.
     pub c6: Vec<Vec<Vec<Vec<Real>>>>,
 }
 
