@@ -88,7 +88,7 @@ pub const DEFAULT_METADATA_CACHE_MAX_ENTRY_BYTES: usize = 64 * 1024;
 
 /// Initial metadata-cache settings for streaming file access.
 ///
-/// This is the `hdf5-pure` counterpart to the memory-budget portion of HDF5's
+/// This is the `hdf5-lite` counterpart to the memory-budget portion of HDF5's
 /// `H5Pset_mdc_config`: it bounds the bytes retained for parsed metadata reads
 /// while a file is opened through [`crate::File::open_streaming_with_options`].
 /// Raw dataset payload reads use [`FileSource::read_exact_at`] and are not

@@ -5,9 +5,9 @@ use ndarray::{Array1, Array2};
 use tb::calculation::CalculationResult;
 use tb::error::{Error, Result};
 use tb::integral::{compute_overlap, dipole::compute_dipole};
+use tb::method::{XtbCalculator, XtbMethod};
 use tb::properties::ExcitationMethod;
 use tb::wavefunction::Wavefunction;
-use tb::xtb::calculator::{XtbCalculator, XtbMethod};
 
 use crate::basis::StdaBasis;
 use crate::ground::{
@@ -222,8 +222,8 @@ mod tests {
     use mctc::io::{Element, Structure};
     use ndarray::{Array1, Array2};
     use tb::calculation::CalculationResult;
+    use tb::method::XtbCalculator;
     use tb::wavefunction::Wavefunction;
-    use tb::xtb::calculator::XtbCalculator;
 
     use super::ground_state_from_gxtb;
     use crate::ground::StdaSpinState;

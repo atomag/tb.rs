@@ -24,7 +24,7 @@
 //!
 //! ```no_run
 //! # #[cfg(feature = "serde")] {
-//! use hdf5_pure::mat;
+//! use hdf5_lite::mat;
 //! use serde::{Serialize, Deserialize};
 //!
 //! #[derive(Serialize, Deserialize, Debug, PartialEq)]

@@ -17,10 +17,10 @@ use anyhow::{bail, Context, Result};
 use mctc::io::{read_structure, CoordinateUnit};
 use ndarray::{Array1, Array2};
 use serde_json::{json, Value};
+use tb::audit::exchange_recovery::gxtb_apply_exchange_sources_to_spin_fock;
+use tb::method::XtbCalculator;
 use tb::scf::solve_generalized_eigenvalue;
 use tb::wavefunction::density::compute_density;
-use tb::xtb::calculator::XtbCalculator;
-use tb::xtb::gxtb_exchange::gxtb_apply_exchange_sources_to_spin_fock;
 use tb::xtb::singlepoint::{
     xtb_gxtb_fixed_density_electronic_ledger, xtb_gxtb_fixed_density_full_ledger, AccuracySettings,
 };
@@ -98,8 +98,8 @@ fn run() -> Result<()> {
         bail!("capture has no cycles at or below {replay_last_cycle}");
     }
 
-    let nao = calc.basis.nao();
-    let nsh = calc.basis.nsh();
+    let nao = calc.basis().nao();
+    let nsh = calc.basis().nsh();
     let nat = structure.natoms;
     let first_cycle = *captured_cycles
         .iter()
@@ -249,9 +249,9 @@ fn run() -> Result<()> {
         let mut released_joint_exchange = released_dense_exchange.clone();
         for spin in 0..nspin {
             for mu in 0..nao {
-                let shell_mu = calc.basis.ao2sh[mu];
+                let shell_mu = calc.basis().ao2sh[mu];
                 for nu in 0..nao {
-                    let shell_nu = calc.basis.ao2sh[nu];
+                    let shell_nu = calc.basis().ao2sh[nu];
                     released_joint_exchange[spin][[mu, nu]] -= 0.5
                         * prepared.scf_integrals.overlap[[mu, nu]]
                         * (released_scalar_exchange[spin][shell_mu]
@@ -396,8 +396,8 @@ fn run() -> Result<()> {
         let atom_type = prepared.h0_basis.atom_types[atom];
         for local_shell in 0..prepared.h0_basis.nsh_at[atom] {
             let shell = prepared.h0_basis.ish_at[atom] + local_shell;
-            h0_shell_selfenergy[shell] = calc.h0.selfenergy[[local_shell, atom_type]]
-                - calc.h0.kcn[[local_shell, atom_type]]
+            h0_shell_selfenergy[shell] = calc.h0().selfenergy[[local_shell, atom_type]]
+                - calc.h0().kcn[[local_shell, atom_type]]
                     * prepared.state.coordination_numbers().internal()[atom];
         }
     }
@@ -430,16 +430,15 @@ fn run() -> Result<()> {
             }));
         }
     }
-    let scf_ntyp_basis = calc.basis.nsh_id.len().max(1);
-    let mut scf_basis_shells = Vec::with_capacity(calc.basis.nsh);
+    let scf_ntyp_basis = calc.basis().nsh_id.len().max(1);
+    let mut scf_basis_shells = Vec::with_capacity(calc.basis().nsh);
     for atom in 0..structure.natoms {
-        let atom_type = calc.basis.atom_types[atom];
-        for local_shell in 0..calc.basis.nsh_at[atom] {
-            let shell = calc.basis.ish_at[atom] + local_shell;
-            let shell_type = calc.basis.sh2type[shell];
+        let atom_type = calc.basis().atom_types[atom];
+        for local_shell in 0..calc.basis().nsh_at[atom] {
+            let shell = calc.basis().ish_at[atom] + local_shell;
+            let shell_type = calc.basis().sh2type[shell];
             let cgto_index = local_shell * scf_ntyp_basis + shell_type;
-            let cgto = calc
-                .basis
+            let cgto = calc.basis()
                 .cgtos
                 .get(cgto_index)
                 .and_then(|shells| shells.first())
@@ -463,9 +462,9 @@ fn run() -> Result<()> {
         "schema_version": 1,
         "case": case,
         "dimensions": {"nao": nao, "nat": nat, "nsh": nsh, "nspin": nspin},
-        "ao_to_shell": calc.basis.ao2sh,
+        "ao_to_shell": calc.basis().ao2sh,
         "fixed_h0_diagnostics": {
-            "atom_types": calc.basis.atom_types,
+            "atom_types": calc.basis().atom_types,
             "internal_cn": prepared.state.coordination_numbers().internal(),
             "qvszp_cn": prepared.state.coordination_numbers().qvszp(),
             "eeqbc_cn": prepared.state.coordination_numbers().eeqbc(),
@@ -476,8 +475,8 @@ fn run() -> Result<()> {
             "h_h1_anisotropy": matrix_json(&prepared.one_electron.h_h1_anisotropy),
             "h_acp": matrix_json(&prepared.one_electron.h_acp),
             "one_electron": matrix_json(&prepared.one_electron.hamiltonian),
-            "base_selfenergy": matrix_json(&calc.h0.selfenergy),
-            "kcn": matrix_json(&calc.h0.kcn),
+            "base_selfenergy": matrix_json(&calc.h0().selfenergy),
+            "kcn": matrix_json(&calc.h0().kcn),
         },
         "cycles": replayed,
     });

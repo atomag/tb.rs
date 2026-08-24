@@ -1,4 +1,13 @@
 //! tb - Light-weight tight-binding framework
+//!
+//! ## Supported public facade
+//!
+//! Stable calculation-facing callers should use [`calculation`] for requests,
+//! results, calculators, and prepared calculations, and [`method`] for maintained
+//! method types. Reverse-engineering and released-binary replay surfaces are
+//! available only through the feature-gated [`audit`] module. Other public
+//! implementation namespaces expose numerical building blocks and do not carry
+//! the same facade-level stability guarantee.
 #![cfg_attr(not(feature = "runtime-diagnostics"), allow(unused))]
 // Reference parameter tables are transcribed verbatim from the Fortran
 // sources and published parametrisations; their digits must not be shortened.
@@ -68,7 +77,7 @@ pub mod calculation;
 pub mod method;
 
 // Core modules
-pub mod calculator;
+mod calculator;
 pub mod context;
 pub mod error;
 pub mod properties;

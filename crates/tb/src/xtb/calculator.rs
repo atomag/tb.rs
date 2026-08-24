@@ -940,9 +940,6 @@ pub struct PreparedCalculation {
     runtime: SinglepointExecutionRuntime,
 }
 
-/// Compatibility alias retained for the former calculation-context name.
-pub type Calculation = PreparedCalculation;
-
 impl PreparedCalculation {
     /// Prepare a calculation with method defaults.
     pub fn new(calculator: XtbCalculator, structure: Structure) -> Result<Self> {

@@ -115,7 +115,7 @@ impl<S: FileSource + ?Sized> FileSource for BaseOffsetSource<'_, S> {
 
 /// File-access options applied when opening an HDF5 file.
 ///
-/// This is the `hdf5-pure` analogue of the HDF5 file access property list
+/// This is the `hdf5-lite` analogue of the HDF5 file access property list
 /// settings relevant to read-time memory usage. The metadata cache only affects
 /// streaming opens; in-memory opens already have the whole file in one buffer.
 /// The chunk cache is the file-wide default corresponding to HDF5
@@ -162,7 +162,7 @@ impl FileAccessOptions {
 
 /// Dataset-access options applied when opening a single dataset.
 ///
-/// This is the `hdf5-pure` analogue of an HDF5 Dataset Access Property List
+/// This is the `hdf5-lite` analogue of an HDF5 Dataset Access Property List
 /// (DAPL). Its chunk cache corresponds to `H5Pset_chunk_cache`: it overrides,
 /// for this one dataset, the file-wide chunk-cache default configured with
 /// [`FileAccessOptions::with_chunk_cache`] (the `H5Pset_cache` analogue). When

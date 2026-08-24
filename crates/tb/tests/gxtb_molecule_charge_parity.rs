@@ -5,9 +5,9 @@ use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use std::ffi::OsString;
 use std::sync::Mutex;
-use tb::calculator::Calculator;
+use tb::calculation::Calculator;
+use tb::method::XtbCalculator;
 use tb::wavefunction::Wavefunction;
-use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
 
 const OCCUPIED_PREFIX_ENV: &str = "TB_GXTB_RANGE_I";
@@ -166,7 +166,8 @@ fn o10_six_case_full_finite_scf_matches_released() {
             .single_point(&structure, None)
             .expect("g-xTB single-point should run");
         let actual_charges = result
-            .wfn
+            .electronic_state()
+            .expect("g-xTB single-point should retain the final electronic state")
             .qat
             .first()
             .expect("g-xTB charge channel should exist");

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use mctc::env::Real;
 use mctc::io::{read_structure, CoordinateUnit, Structure};
 use ndarray::Array2;
+use tb::calculation::CalculationResult;
 use tb::solvation::alpb::BornKernel;
 use tb::solvation::born::RadiusSource;
 use tb::solvation::{
@@ -228,7 +229,7 @@ fn run_calc_with_gradient(
     structure: &Structure,
     calc: &XtbCalculator,
     accuracy_factor: Real,
-) -> tb::error::Result<tb::xtb::singlepoint::SinglepointResult> {
+) -> tb::error::Result<CalculationResult> {
     let mut wfn = Wavefunction::new(calc.basis(), structure)?;
     let accuracy = AccuracySettings {
         compute_gradient: true,
@@ -288,8 +289,8 @@ fn assert_per_atom_energy_parity(
 
 fn assert_cpcm_runtime_metadata(
     fixture: &SolvationParityFixture,
-    vacuum: &tb::xtb::singlepoint::SinglepointResult,
-    full: &tb::xtb::singlepoint::SinglepointResult,
+    vacuum: &CalculationResult,
+    full: &CalculationResult,
 ) {
     assert_eq!(
         full.solvation_model.as_deref(),

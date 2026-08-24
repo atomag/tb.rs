@@ -25,6 +25,7 @@ use tb::audit::OneElectronResponseSource as GxtbOneElectronResponseReplaySource;
 use tb::basis::BasisSet;
 use tb::container::ContainerCache;
 use tb::disp::{D4Dispersion, DispersionType};
+use tb::method::XtbCalculator;
 use tb::scf::{
     gxtb_printed_component_layers, scf_dynamic_slot_source_fingerprints,
     scf_next_scf_dynamic_scalar_content_ownership, scf_next_scf_dynamic_scalar_slots, InitialGuess,
@@ -33,7 +34,6 @@ use tb::scf::{
 use tb::wavefunction::mulliken::get_mulliken_shell_charges;
 use tb::wavefunction::{get_mayer_bond_order_channels_released_gxtb, Wavefunction};
 use tb::xtb::acp::GxtbPbcAcpContraction;
-use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use tb::xtb::gxtb_exchange::GXTB_EXCHANGE_TRACE_ENV;
 use tb::xtb::gxtb_shell_tb::{GxtbShellTbRuntime, GXTB_SHELL_TB_POTENTIAL_TRACE_ENV};

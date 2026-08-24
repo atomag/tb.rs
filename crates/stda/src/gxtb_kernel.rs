@@ -10,8 +10,8 @@ use ndarray::{Array2, Array3, Axis};
 
 use tb::calculation::CalculationResult;
 use tb::error::{Error, Result};
+use tb::method::XtbCalculator;
 use tb::wavefunction::Wavefunction;
-use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::gxtb::exchange::mulliken::{
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_reference_distances_from_tables,
     mfx_fock_matrix_compact, Kernel,
@@ -515,7 +515,7 @@ mod tests {
     use mctc::io::{Element, Structure};
     use ndarray::{array, s, Array1, Array2, Array3, Axis};
     use tb::calculation::Calculator;
-    use tb::xtb::calculator::XtbCalculator;
+    use tb::method::XtbCalculator;
 
     use super::{
         collect_gxtb_tda_transitions, mfx_exchange_b_block, mfx_exchange_block,

@@ -95,12 +95,20 @@ Validation record: `gxtb-audit` is now an explicit feature-gated binary backed b
 
 ## Phase 5 — finalize package boundaries and governance
 
-- [ ] Recompute the internal dependency graph and split Cargo crates only where module dependencies are already one-directional.
-- [ ] Reduce the supported public root surface and mark transitional aliases deprecated or remove them when first-party use reaches zero.
-- [ ] Document the final crate/module ownership graph and testing tiers.
-- [ ] Establish per-crate lint policy with narrow allowances for source-translated numerical code.
-- [ ] Run the full default suite and selected parity/periodic/finite-difference suites.
-- [ ] Compare representative small-fixture timing/RSS against the Phase 0 baseline.
-- [ ] Commit Phase 5 independently.
+- [x] Recompute the internal dependency graph and split Cargo crates only where module dependencies are already one-directional.
+- [x] Reduce the supported public root surface and mark transitional aliases deprecated or remove them when first-party use reaches zero.
+- [x] Document the final crate/module ownership graph and testing tiers.
+- [x] Establish per-crate lint policy with narrow allowances for source-translated numerical code.
+- [x] Run the full default suite and selected parity/periodic/finite-difference suites.
+- [x] Compare representative small-fixture timing/RSS against the Phase 0 baseline.
+- [x] Commit Phase 5 independently.
 
 Acceptance: dependency rules are mechanically enforced; full default tests pass; selected scientific parity suites pass; no unexplained performance regression is recorded.
+
+Validation record: Cargo metadata and executable repository policy pin the exact acyclic production graph: `algebra`, `mctc`, and `hdf5-lite` are leaves; `dftd4 -> {algebra, mctc}`; `tb -> {algebra, dftd4, hdf5-lite, mctc}`; `stda -> {algebra, mctc, tb}`; and `tb-cli -> {mctc, stda, tb}`. No additional crate split was introduced because the remaining module dependencies do not define an independent one-directional package boundary. Calculator implementation modules are private, first-party consumers use `tb::calculation` and `tb::method`, and zero-use `SinglePointResult`, `Calculation`, and broad audit replay aliases were removed. The crate/module ownership graph, supported facade, lint policy, vendor integrity rule, and four testing tiers are documented in `docs/architecture.md`.
+
+The double review found and repaired a repository-vendor defect: the global `**/target/` ignore rule had omitted four checksum-recorded files under `vendor/cc-1.3.0/src/target`. Exact registry copies were restored after SHA-256 verification, `.gitignore` now re-includes nested vendored source `target` directories, and repository policy verifies all 3,361 files named by 73 vendored checksum manifests. It also found stale `hdf5_pure` documentation imports and a default-writer API defect: the canonical `AttrValue` type was always built and required by `FileBuilder`, yet the crate root exported it only with `read`. Documentation now uses `hdf5_lite`, feature-specific examples are guarded, and `AttrValue` is exported from its canonical owner. Default hdf5-lite doctests pass 8 tests with one ignored; all-feature doctests pass 16 with two ignored; and the forced workspace documentation suite passes. Eighteen repository-policy tests, both public API tests, the default all-target graph, the supported all-feature production graph, and default/all-feature actionable Clippy gates pass without warnings. The all-feature production gate intentionally covers libraries, binaries, and examples; localized upstream-only `hdf5-lite` unit cross-checks remain excluded by that package's `test = false` contract and omitted system-HDF5 development dependencies.
+
+Selected scientific validation passed 4 molecular-parity, 2 one-center-parity, 7 periodic-D4, 1 periodic g-xTB workflow, 6 finite-difference AES, and 37 persistence tests. GFN2 convergence and shared GFN2/g-xTB final-state tests each completed in 0.02 s; periodic MgO completed in 6.08 s. The complete default workspace suite passed in 88.33 s, including all 1,158 `tb` unit tests. The offline archive rebuilt to 10,597,970 bytes, and the release `tb` binary built successfully.
+
+Release performance used identical Phase 0 and Phase 5 binaries, the identical 70-atom C10 fixture (SHA-256 `52007262d46e3e3fa3f43f23efd96103837ab00b9efdcf5681ae563300dfd023`), fixed single-thread environment variables, warmups, seven interleaved timing batches of ten invocations, and seven peak-RSS samples. GFN2 median wall time changed from 0.0534205 s to 0.0536307 s (+0.39%) and median RSS from 19.6719 MiB to 19.7344 MiB (+0.32%). g-xTB median wall time changed from 0.1424162 s to 0.1421737 s (-0.17%) and median RSS from 33.8750 MiB to 33.9531 MiB (+0.23%). These sub-percent changes show no unexplained structural performance regression.

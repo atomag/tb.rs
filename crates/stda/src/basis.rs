@@ -465,7 +465,7 @@ impl_integral_basis!(dipole::Basis);
 mod tests {
     use mctc::io::{Element, Structure};
     use tb::integral::overlap;
-    use tb::xtb::calculator::XtbCalculator;
+    use tb::method::XtbCalculator;
 
     use super::StdaBasis;
 

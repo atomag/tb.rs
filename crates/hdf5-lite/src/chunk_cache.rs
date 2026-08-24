@@ -58,10 +58,10 @@ pub const DEFAULT_MAX_SLOTS: usize = 16;
 
 /// Configuration for a per-dataset chunk cache.
 ///
-/// The byte and slot limits are the `hdf5-pure` counterpart of the
+/// The byte and slot limits are the `hdf5-lite` counterpart of the
 /// `rdcc_nbytes` and `rdcc_nslots` raw-data chunk-cache settings from HDF5's
 /// `H5Pset_cache`. They apply to decompressed raw chunk data. The optional
-/// chunk-index cache controls whether `hdf5-pure` retains the parsed chunk
+/// chunk-index cache controls whether `hdf5-lite` retains the parsed chunk
 /// address index between reads of the same [`crate::Dataset`]. Disabling the
 /// index cache lowers retained metadata memory at the cost of re-scanning the
 /// on-disk chunk index for repeated reads.

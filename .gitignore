@@ -91,3 +91,6 @@ reports/*
 
 # Reference implementations (kept locally but not tracked)
 ref/
+# Vendored Rust sources may legitimately contain a directory named `target`.
+!vendor/**/src/target/
+!vendor/**/src/target/**

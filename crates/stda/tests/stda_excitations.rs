@@ -1,11 +1,11 @@
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, SymmetricEigen};
 use tb::calculation::{CalculationResult, Calculator};
+use tb::method::XtbCalculator;
 use tb::properties::{
     ExcitationMethod, ExcitationRequest, PropertyResult, TransitionResponse,
     TransitionResponseMethod, TransitionResponseRequest,
 };
-use tb::xtb::calculator::XtbCalculator;
 
 #[derive(Debug)]
 struct QuestRow {

@@ -1,13 +1,13 @@
 //! Pure-Rust HDF5 file reading, writing, and in-place editing library.
 //!
-//! `hdf5-pure` is a zero-C-dependency crate for creating, reading, and editing
+//! `hdf5-lite` is a zero-C-dependency crate for creating, reading, and editing
 //! HDF5 files. It is WASM-compatible and supports `no_std` environments with
 //! `alloc`.
 //!
 //! # Writing files
 //!
 //! ```rust
-//! use hdf5_pure::{FileBuilder, AttrValue};
+//! use hdf5_lite::{FileBuilder, AttrValue};
 //!
 //! let mut builder = FileBuilder::new();
 //! builder.create_dataset("data")
@@ -20,11 +20,13 @@
 //! # Reading files
 //!
 //! ```rust,no_run
-//! use hdf5_pure::File;
+//! # #[cfg(feature = "read")] {
+//! use hdf5_lite::File;
 //!
 //! let file = File::from_bytes(std::fs::read("output.h5").unwrap()).unwrap();
 //! let ds = file.dataset("data").unwrap();
 //! let values = ds.read_f64().unwrap();
+//! # }
 //! ```
 //!
 //! # Generic over the element type
@@ -35,7 +37,8 @@
 //! generic over the stored type.
 //!
 //! ```rust
-//! use hdf5_pure::{File, FileBuilder, H5Element};
+//! # #[cfg(feature = "read")] {
+//! use hdf5_lite::{File, FileBuilder, H5Element};
 //!
 //! fn store<T: H5Element>(fb: &mut FileBuilder, name: &str, values: &[T]) {
 //!     fb.create_dataset(name).with_data(values);
@@ -46,6 +49,7 @@
 //! let file = File::from_bytes(fb.finish().unwrap()).unwrap();
 //! let counts: Vec<u32> = file.dataset("counts").unwrap().read().unwrap();
 //! assert_eq!(counts, vec![1, 2, 3]);
+//! # }
 //! ```
 //!
 //! # Editing files in place
@@ -59,13 +63,15 @@
 //! silently degrade the file — anything it cannot reproduce faithfully.
 //!
 //! ```rust,no_run
-//! use hdf5_pure::EditSession;
+//! # #[cfg(feature = "edit")] {
+//! use hdf5_lite::EditSession;
 //!
 //! let mut session = EditSession::open("output.h5").unwrap();
 //! session.create_dataset("extra").with_f64_data(&[4.0, 5.0]);
 //! session.write_dataset("data").with_f64_data(&[7.0, 8.0]); // H5Dwrite (overwrite)
 //! session.delete("old");             // H5Ldelete
 //! session.commit().unwrap();
+//! # }
 //! ```
 //!
 //! [`write_dataset`](EditSession::write_dataset) overwrites an existing
@@ -86,10 +92,12 @@
 //! read attributes.
 //!
 //! ```rust,no_run
-//! use hdf5_pure::File;
+//! # #[cfg(feature = "read")] {
+//! use hdf5_lite::File;
 //!
 //! let file = File::open_streaming("huge.h5").unwrap();
 //! let values = file.dataset("signal").unwrap().read_f64().unwrap();
+//! # }
 //! ```
 //!
 //! # N-dimensional arrays (`ndarray` feature)
@@ -99,7 +107,7 @@
 //!
 //! ```
 //! # #[cfg(feature = "ndarray")] {
-//! use hdf5_pure::{File, FileBuilder};
+//! use hdf5_lite::{File, FileBuilder};
 //! use ndarray::{array, Array2};
 //!
 //! let a: Array2<f64> = array![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]];
@@ -248,8 +256,10 @@ pub use libver::LibVer;
 #[cfg(all(feature = "std", feature = "provenance"))]
 pub use provenance::VerifyResult;
 
+pub use type_builders::AttrValue;
+
 #[cfg(feature = "read")]
-pub use types::{AttrValue, DType};
+pub use types::DType;
 
 #[cfg(feature = "writer")]
 pub use writer::FileBuilder;

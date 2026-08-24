@@ -9,19 +9,25 @@ on:
 
 jobs:
   fast:
-    name: Fast build and scientific smoke
+    name: Fast governance and scientific smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust nightly
         run: |
-          rustup toolchain install nightly --profile minimal --component rustfmt
+          rustup toolchain install nightly --profile minimal --component rustfmt,clippy
           rustc +nightly --version
           cargo +nightly --version
       - name: Format
         run: cargo +nightly fmt --all -- --check
-      - name: Check workspace
+      - name: Check default workspace targets
         run: CARGO_NET_OFFLINE=true cargo +nightly check --workspace --all-targets --locked --offline
+      - name: Check supported all-feature production targets
+        run: CARGO_NET_OFFLINE=true cargo +nightly check --workspace --all-features --lib --bins --examples --locked --offline
+      - name: Actionable Clippy
+        run: CARGO_NET_OFFLINE=true cargo +nightly clippy --workspace --all-targets --locked --offline -- -A clippy::all -D clippy::dbg_macro -D clippy::todo -D clippy::unimplemented
+      - name: Documentation examples
+        run: CARGO_NET_OFFLINE=true cargo +nightly test --workspace --doc --locked --offline
       - name: Public API contract
         run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --test gxtb_public_api --locked --offline
       - name: Repository policy
@@ -32,13 +38,29 @@ jobs:
         run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb xtb::singlepoint::runtime_guard_tests::test_build_singlepoint_runtime_auto_prepares_gxtb_internal_cn --locked --offline -- --exact
 
   scientific-smoke:
-    name: Feature-gated scientific smoke
+    name: Feature-gated scientific coverage
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust nightly
         run: rustup toolchain install nightly --profile minimal
-      - name: Periodic smoke
+      - name: Molecular parity
+        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --features parity-tests --test gxtb_molecule_charge_parity --locked --offline
+      - name: One-center parity
+        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --features parity-tests --test gxtb_one_center_parity --locked --offline
+      - name: Periodic D4
         run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --features periodic-tests --test d4_periodic_test --locked --offline
-      - name: Finite-difference smoke
+      - name: Periodic g-xTB workflow
+        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --features periodic-tests --test gxtb_periodic_workflows --locked --offline
+      - name: Finite-difference AES
         run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --features finite-difference-tests --test gxtb_aes_per_term_gradient_parity --locked --offline
+
+  full-default:
+    name: Full default workspace suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust nightly
+        run: rustup toolchain install nightly --profile minimal
+      - name: Full default tests
+        run: CARGO_NET_OFFLINE=true cargo +nightly test --workspace --locked --offline

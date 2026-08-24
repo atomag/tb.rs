@@ -9,13 +9,13 @@ use tb::api::{
     new_gb_solvation_epsilon_api, new_gfn2_calculator_api, push_back_api, BORN_KERNEL_P16,
     BORN_KERNEL_STILL, SOLUTION_STATE_REFERENCE, SOLVATION_ALPB_GFN2, SOLVATION_GB, SOLVATION_GBE,
 };
+use tb::method::XtbCalculator;
 use tb::solvation::alpb::{AlpbInput, BornKernel};
 use tb::solvation::{
     get_solvent_data, CdsInput, MethodFamily, ShiftInput, SolutionState, SolvationInput,
 };
 use tb::wavefunction::Wavefunction;
 use tb::xtb::singlepoint::{xtb_singlepoint, AccuracySettings, AtomEnergyMode, SinglepointResult};
-use tb::xtb::XtbCalculator;
 
 fn water() -> Structure {
     Structure {

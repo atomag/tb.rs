@@ -22,7 +22,7 @@
 //! # Example
 //!
 //! ```
-//! use hdf5_pure::{File, FileBuilder};
+//! use hdf5_lite::{File, FileBuilder};
 //! use ndarray::{array, Array2};
 //!
 //! let a: Array2<f64> = array![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]];

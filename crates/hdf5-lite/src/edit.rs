@@ -228,7 +228,7 @@ type PendingVlAttrs = Vec<(crate::attribute::AttributeMessage, Vec<u8>)>;
 /// # Example
 ///
 /// ```no_run
-/// use hdf5_pure::{AttrValue, EditSession};
+/// use hdf5_lite::{AttrValue, EditSession};
 ///
 /// let mut session = EditSession::open("existing.h5")?;
 /// session.create_group("run2");
@@ -237,7 +237,7 @@ type PendingVlAttrs = Vec<(crate::attribute::AttributeMessage, Vec<u8>)>;
 ///     .create_dataset("run2/signal")
 ///     .with_f64_data(&[1.0, 2.0, 3.0]);
 /// session.commit()?;
-/// # Ok::<(), hdf5_pure::Error>(())
+/// # Ok::<(), hdf5_lite::Error>(())
 /// ```
 pub struct EditSession {
     handle: fs::File,
@@ -4382,7 +4382,7 @@ fn fresh_group_region() -> Vec<u8> {
 /// has a Link Info message but no Group Info message: on the new-format path
 /// `H5G_obj_insert` reads the Group Info message unconditionally and fails with
 /// "message type not found". Such a group round-trips for *reading* but cannot
-/// be *modified* by the C library. Earlier hdf5-pure releases wrote groups that
+/// be *modified* by the C library. Earlier hdf5-lite releases wrote groups that
 /// way, so heal any such header whenever we rewrite one in place.
 fn ensure_group_info(region: &mut Vec<u8>) -> Result<(), Error> {
     let mut p = 0;

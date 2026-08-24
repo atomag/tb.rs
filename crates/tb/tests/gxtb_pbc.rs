@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use tb::coulomb::shell::shell_coulomb_gradient_sigma;
 use tb::disp::d4::D4Dispersion;
 use tb::integral::multipole_grad::multipole_grad_cgto_released_gxtb;
+use tb::method::XtbCalculator;
 use tb::scf::potential::Potential;
 use tb::scf::potential::ScfPotentialScratch;
 use tb::scf::solve_generalized_eigenvalue;
 use tb::wavefunction::density::compute_density;
 use tb::wavefunction::Wavefunction;
-use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::gxtb::environment::{
     gxtb_internal_coordination_numbers, gxtb_internal_coordination_numbers_with_derivatives,
 };

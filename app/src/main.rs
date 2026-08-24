@@ -28,6 +28,7 @@ use tb::localization::{
     parse_shell_localization_u_comment, ShellLocalizationU, ShellLocalizationUInput,
     SHELL_LOCALIZATION_U_HAMILTONIAN_KEY, SHELL_LOCALIZATION_U_STABILIZER_KEY,
 };
+use tb::method::XtbCalculator;
 use tb::properties::{
     AtomicPolarizabilityMethod, ExcitationMethod, ExcitationRequest, PolarizabilityMethod,
     PolarizabilityRequest, PropertyRequest, PropertyResult,
@@ -40,7 +41,6 @@ use tb::wavefunction::Wavefunction;
 use tb::xtb::artifacts::{
     validate_output_path_collisions, CubeArtifactKind, CubeArtifactRequest, XtbArtifactRequest,
 };
-use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::execution::{ensure_shared_xtb_method, execute_xtb_singlepoint};
 use tb::xtb::gxtb::ResponseLevel as GxtbDerivativeCapability;
 use tb::xtb::optimization::{xtb_optimize, OptimizationSettings};

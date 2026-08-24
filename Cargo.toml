@@ -33,6 +33,11 @@ authors = ["tb.rs contributors"]
 license = "Apache-2.0"
 repository = "https://github.com/itsuwari/tb.rs"
 
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
 [workspace.dependencies]
 algebra = { path = "crates/algebra", default-features = false }
 # Linear algebra

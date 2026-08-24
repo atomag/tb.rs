@@ -11,8 +11,8 @@
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use tb::calculator::Calculator;
-use tb::xtb::calculator::XtbCalculator;
+use tb::calculation::Calculator;
+use tb::method::XtbCalculator;
 
 #[derive(Debug, Clone, Copy)]
 struct OneCenterCase {

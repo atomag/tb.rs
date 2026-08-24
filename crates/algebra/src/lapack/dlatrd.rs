@@ -722,6 +722,9 @@ struct SharedSymvOutput(*mut Real);
 unsafe impl Sync for SharedSymvOutput {}
 
 impl SharedSymvOutput {
+    // The immutable wrapper is shared only so cohort workers can derive mutually
+    // disjoint mutable ranges. The caller-enforced partition is documented above.
+    #[allow(clippy::mut_from_ref)]
     unsafe fn range(&self, start: usize, len: usize) -> &mut [Real] {
         unsafe { std::slice::from_raw_parts_mut(self.0.add(start), len) }
     }

@@ -8,7 +8,7 @@
 //!
 //! ```no_run
 //! # #[cfg(feature = "serde")] {
-//! use hdf5_pure::mat::{self, MatDatetime, MatCategorical};
+//! use hdf5_lite::mat::{self, MatDatetime, MatCategorical};
 //! use serde::Deserialize;
 //!
 //! #[derive(Deserialize)]

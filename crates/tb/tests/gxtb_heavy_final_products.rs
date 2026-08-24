@@ -12,8 +12,8 @@ use nalgebra::Point3;
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
+use tb::method::XtbCalculator;
 use tb::wavefunction::{get_mayer_bond_order_channels_released_gxtb, Wavefunction};
-use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::h0::gxtb_h0_reference_occ;
 use tb::xtb::singlepoint::{xtb_singlepoint_with_overlap, AccuracySettings};
 

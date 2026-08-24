@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 const DENYLIST: &[&str] = &[
     concat!("gxtb_apply_get_kfock_ao_fock_cache_", "fixture_gate"),
     concat!("GxtbKfockAoFockCache", "FixtureGate"),
@@ -441,46 +443,32 @@ fn canonical_calculation_result_has_one_struct_owner() {
 fn first_party_calculation_consumers_use_the_canonical_facade() {
     let root = workspace_root();
     let banned = [
-        concat!("tb::calculator::", "SinglePointResult"),
+        concat!("tb::calculator", "::"),
+        concat!("tb::xtb::calculator", "::"),
+        concat!("use tb::xtb::", "XtbCalculator"),
         concat!("tb::xtb::singlepoint::", "SinglepointResult"),
-        concat!("use tb::calculator::", "Calculator"),
+        concat!("tb::xtb::", "CalculationResult"),
     ];
     let mut hits = Vec::new();
-    for relative in ["app/src", "crates/stda/src", "crates/stda/tests"] {
+    for relative in ["app", "crates/stda", "crates/tb/tests"] {
         let path = root.join(relative);
-        if !path.exists() {
-            continue;
-        }
-        let mut stack = vec![path];
-        while let Some(dir) = stack.pop() {
-            for entry in fs::read_dir(&dir).unwrap_or_else(|err| {
-                panic!("read first-party source path {}: {err}", dir.display())
-            }) {
-                let path = entry.expect("read first-party source entry").path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-                    continue;
-                }
-                let text = fs::read_to_string(&path).unwrap_or_else(|err| {
-                    panic!("read first-party source file {}: {err}", path.display())
-                });
-                for term in banned {
-                    if text.contains(term) {
-                        hits.push(format!(
-                            "{} contains legacy calculation path {term:?}",
-                            path.display()
-                        ));
-                    }
+        visit_rust_files(&path, &mut |path, source| {
+            if path.file_name().and_then(|name| name.to_str()) == Some("gxtb_repo_policy.rs") {
+                return;
+            }
+            for term in banned {
+                if source.contains(term) {
+                    hits.push(format!(
+                        "{} contains implementation calculation path {term:?}",
+                        path.display()
+                    ));
                 }
             }
-        }
+        });
     }
     assert!(
         hits.is_empty(),
-        "first-party calculation consumers must use tb::calculation for the shared request/result/Calculator contract:\n{}",
+        "first-party calculation consumers must use tb::calculation and tb::method:\n{}",
         hits.join("\n")
     );
 }
@@ -825,6 +813,9 @@ fn audit_recovery_is_feature_gated_and_tool_owned() {
     let app_manifest = fs::read_to_string(root.join("app/Cargo.toml")).expect("read app manifest");
     let audit_tool = fs::read_to_string(root.join("app/examples/recovery/gxtb_parity_probe.rs"))
         .expect("read explicit audit tool");
+    let cycle_replay =
+        fs::read_to_string(root.join("app/examples/recovery/gxtb_o9_cycle_replay.rs"))
+            .expect("read O9 cycle replay tool");
 
     assert!(lib.contains("#[cfg(feature = \"gxtb-audit\")]\npub mod audit;"));
     assert!(audit_mod.contains("pub mod exchange_recovery;"));
@@ -840,6 +831,8 @@ fn audit_recovery_is_feature_gated_and_tool_owned() {
     assert!(app_manifest.contains("required-features = [\"recovery-tools\"]"));
     assert!(app_manifest.contains("\"tb/gxtb-audit\""));
     assert!(audit_tool.contains("use tb::audit::"));
+    assert!(cycle_replay.contains("use tb::audit::exchange_recovery::"));
+    assert!(!cycle_replay.contains("tb::xtb::gxtb_exchange::"));
     for legacy in [
         "gxtb_exchange::recovery",
         "gxtb::exchange::recovery",
@@ -1118,4 +1111,264 @@ fn verify_explicit_target_directory(
             ));
         }
     });
+}
+
+#[test]
+fn workspace_dependency_graph_is_exact_and_layered() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let root = workspace_root();
+    let internal = [
+        "algebra",
+        "dftd4",
+        "hdf5-lite",
+        "mctc",
+        "stda",
+        "tb",
+        "tb-cli",
+    ];
+    let packages = [
+        ("algebra", "crates/algebra/Cargo.toml"),
+        ("dftd4", "crates/dftd4/Cargo.toml"),
+        ("hdf5-lite", "crates/hdf5-lite/Cargo.toml"),
+        ("mctc", "crates/mctc/Cargo.toml"),
+        ("stda", "crates/stda/Cargo.toml"),
+        ("tb", "crates/tb/Cargo.toml"),
+        ("tb-cli", "app/Cargo.toml"),
+    ];
+    let expected: BTreeMap<&str, BTreeSet<&str>> = [
+        ("algebra", BTreeSet::new()),
+        ("dftd4", BTreeSet::from(["algebra", "mctc"])),
+        ("hdf5-lite", BTreeSet::new()),
+        ("mctc", BTreeSet::new()),
+        ("stda", BTreeSet::from(["algebra", "mctc", "tb"])),
+        (
+            "tb",
+            BTreeSet::from(["algebra", "dftd4", "hdf5-lite", "mctc"]),
+        ),
+        ("tb-cli", BTreeSet::from(["mctc", "stda", "tb"])),
+    ]
+    .into_iter()
+    .collect();
+
+    let mut actual = BTreeMap::new();
+    for (name, manifest_path) in packages {
+        let manifest = fs::read_to_string(root.join(manifest_path))
+            .unwrap_or_else(|error| panic!("read {manifest_path}: {error}"));
+        actual.insert(name, production_internal_dependencies(&manifest, &internal));
+    }
+    assert_eq!(
+        actual, expected,
+        "workspace production dependency graph changed"
+    );
+}
+
+fn production_internal_dependencies<'a>(
+    manifest: &str,
+    internal: &'a [&str],
+) -> std::collections::BTreeSet<&'a str> {
+    let mut dependencies = std::collections::BTreeSet::new();
+    let mut in_dependencies = false;
+    for raw_line in manifest.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            in_dependencies = line == "[dependencies]";
+            continue;
+        }
+        if !in_dependencies || line.is_empty() {
+            continue;
+        }
+        for &name in internal {
+            let direct = format!("{name} =");
+            let inherited = format!("{name}.workspace =");
+            if line.starts_with(&direct) || line.starts_with(&inherited) {
+                dependencies.insert(name);
+            }
+        }
+    }
+    dependencies
+}
+
+#[test]
+fn workspace_packages_declare_enforced_lint_policy() {
+    let root = workspace_root();
+    let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("read workspace manifest");
+    assert!(workspace.contains("[workspace.lints.clippy]"));
+    for rule in [
+        "dbg_macro = \"deny\"",
+        "todo = \"deny\"",
+        "unimplemented = \"deny\"",
+    ] {
+        assert!(
+            workspace.contains(rule),
+            "workspace is missing lint rule {rule}"
+        );
+    }
+
+    for manifest_path in [
+        "app/Cargo.toml",
+        "crates/algebra/Cargo.toml",
+        "crates/dftd4/Cargo.toml",
+        "crates/mctc/Cargo.toml",
+        "crates/stda/Cargo.toml",
+        "crates/tb/Cargo.toml",
+    ] {
+        let manifest = fs::read_to_string(root.join(manifest_path))
+            .unwrap_or_else(|error| panic!("read {manifest_path}: {error}"));
+        assert!(
+            manifest.contains("[lints]\nworkspace = true"),
+            "{manifest_path} does not inherit workspace lints"
+        );
+    }
+
+    let hdf5 = fs::read_to_string(root.join("crates/hdf5-lite/Cargo.toml"))
+        .expect("read hdf5-lite manifest");
+    for rule in [
+        "dbg_macro = \"deny\"",
+        "todo = \"deny\"",
+        "unimplemented = \"deny\"",
+        "too_many_arguments = \"allow\"",
+        "needless_range_loop = \"allow\"",
+    ] {
+        assert!(hdf5.contains(rule), "hdf5-lite is missing lint rule {rule}");
+    }
+
+    let algebra_root = root.join("crates/algebra/src");
+    let mut exceptions = Vec::new();
+    visit_rust_files(&algebra_root, &mut |path, source| {
+        for (index, _) in source.match_indices("#[allow(clippy::mut_from_ref)]") {
+            exceptions.push(format!("{}:{index}", path.display()));
+        }
+    });
+    assert_eq!(
+        exceptions.len(),
+        1,
+        "unexpected mut_from_ref lint exceptions"
+    );
+    assert!(exceptions[0].contains("lapack/dlatrd.rs"));
+}
+
+#[test]
+fn supported_public_facade_and_governance_are_documented() {
+    let root = workspace_root();
+    let lib = fs::read_to_string(root.join("crates/tb/src/lib.rs")).expect("read tb crate root");
+    let xtb = fs::read_to_string(root.join("crates/tb/src/xtb/mod.rs")).expect("read xTB root");
+    let calculator =
+        fs::read_to_string(root.join("crates/tb/src/calculator.rs")).expect("read calculator");
+    let xtb_calculator = fs::read_to_string(root.join("crates/tb/src/xtb/calculator.rs"))
+        .expect("read xTB calculator");
+    let architecture =
+        fs::read_to_string(root.join("docs/architecture.md")).expect("read architecture guide");
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read CI workflow");
+
+    assert!(lib.contains("## Supported public facade"));
+    assert!(lib.contains("mod calculator;"));
+    assert!(!lib.contains("pub mod calculator;"));
+    assert!(xtb.contains("pub(crate) mod calculator;"));
+    assert!(!xtb.contains("pub mod calculator;"));
+    assert!(!calculator.contains("pub type SinglePointResult"));
+    assert!(!xtb_calculator.contains("pub type Calculation = PreparedCalculation"));
+    assert!(!xtb.contains("GxtbOneElectronResponseReplay"));
+
+    for required in [
+        "## Package dependency graph",
+        "## Module ownership",
+        "## Testing tiers",
+        "## Lint policy",
+        "## Vendor integrity",
+        "tb::calculation",
+        "tb::method",
+        "tb::audit",
+    ] {
+        assert!(
+            architecture.contains(required),
+            "architecture guide is missing {required:?}"
+        );
+    }
+    for required in [
+        "cargo +nightly clippy --workspace --all-targets",
+        "cargo +nightly check --workspace --all-features --lib --bins --examples",
+        "cargo +nightly test --workspace --doc --locked --offline",
+        "cargo +nightly test --workspace --locked --offline",
+        "gxtb_molecule_charge_parity",
+        "gxtb_periodic_workflows",
+        "gxtb_aes_per_term_gradient_parity",
+    ] {
+        assert!(
+            ci.contains(required),
+            "CI is missing governed command {required:?}"
+        );
+    }
+}
+
+#[test]
+fn vendored_packages_match_recorded_checksums() {
+    let root = workspace_root();
+    let vendor = root.join("vendor");
+    let mut checksum_files = Vec::new();
+    collect_files_named(&vendor, ".cargo-checksum.json", &mut checksum_files);
+    assert!(
+        checksum_files.len() >= 70,
+        "unexpectedly small vendored package set: {}",
+        checksum_files.len()
+    );
+
+    let mut verified = 0usize;
+    let mut failures = Vec::new();
+    for checksum_path in checksum_files {
+        let package_root = checksum_path.parent().expect("checksum has package parent");
+        let payload: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(&checksum_path).expect("read vendor checksum manifest"),
+        )
+        .expect("parse vendor checksum manifest");
+        let files = payload["files"]
+            .as_object()
+            .expect("vendor checksum manifest has files object");
+        for (relative, expected_value) in files {
+            let expected = expected_value
+                .as_str()
+                .expect("vendor checksum is a string");
+            let path = package_root.join(relative);
+            if !path.is_file() {
+                failures.push(format!("{} is missing", path.display()));
+                continue;
+            }
+            let bytes = fs::read(&path).expect("read vendored source");
+            let actual = Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            if actual != expected {
+                failures.push(format!(
+                    "{} hash {actual} != recorded {expected}",
+                    path.display()
+                ));
+            }
+            verified += 1;
+        }
+    }
+    assert!(verified >= 3_000, "verified only {verified} vendored files");
+    assert!(
+        failures.is_empty(),
+        "vendored source integrity failures:\n{}",
+        failures.join("\n")
+    );
+
+    let gitignore = fs::read_to_string(root.join(".gitignore")).expect("read gitignore");
+    assert!(gitignore.contains("!vendor/**/src/target/"));
+    assert!(gitignore.contains("!vendor/**/src/target/**"));
+}
+
+fn collect_files_named(directory: &Path, name: &str, destination: &mut Vec<PathBuf>) {
+    if !directory.exists() {
+        return;
+    }
+    for entry in fs::read_dir(directory).expect("read directory") {
+        let path = entry.expect("read directory entry").path();
+        if path.is_dir() {
+            collect_files_named(&path, name, destination);
+        } else if path.file_name().and_then(|value| value.to_str()) == Some(name) {
+            destination.push(path);
+        }
+    }
 }

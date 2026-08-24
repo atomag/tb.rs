@@ -6,6 +6,9 @@ authors = ["tb.rs contributors"]
 license = "Apache-2.0"
 description = "Molecular computation toolkit core library"
 
+[lints]
+workspace = true
+
 [dependencies]
 ndarray = { version = "0.17.2", default-features = false, features = ["std"] }
 nalgebra = { version = "0.33", default-features = false, features = ["std"] }

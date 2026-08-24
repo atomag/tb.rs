@@ -4,7 +4,7 @@
 //! string class (`char` vs `string`), 1-D vector orientation, name validation
 //! behavior, compression, and more.
 //!
-//! The defaults match the historical hdf5-pure serde writer (`String -> char`,
+//! The defaults match the historical hdf5-lite serde writer (`String -> char`,
 //! no name sanitization, no compression, column vectors). Callers wanting the
 //! richer "modern MATLAB" output should construct an `Options` with explicit
 //! `string_class: StringClass::String`, `invalid_name_policy: Sanitize`, etc.
@@ -110,7 +110,7 @@ pub enum RowMajorPolicy {
 #[non_exhaustive]
 pub enum EmptyMarkerEncoding {
     /// Zero-element dataset of shape `[0, 0]` with `MATLAB_empty=1`.
-    /// (hdf5-pure 0.3 historical default.)
+    /// (hdf5-lite 0.3 historical default.)
     ZeroElement,
     /// One-element-per-dim `uint64` dataset whose payload is the dimension
     /// vector, with `MATLAB_empty=1`. (beve historical default.)

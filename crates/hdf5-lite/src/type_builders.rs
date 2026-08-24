@@ -1548,7 +1548,7 @@ impl DatasetBuilder {
 /// MATLAB struct where `MATLAB_fields` lists every child dataset name:
 ///
 /// ```rust
-/// # use hdf5_pure::{FileBuilder, AttrValue};
+/// # use hdf5_lite::{FileBuilder, AttrValue};
 /// let mut builder = FileBuilder::new();
 /// let mut grp = builder.create_group("my_struct");
 ///

@@ -19,7 +19,7 @@ use nalgebra::Point3;
 use ndarray::Array1;
 use std::path::PathBuf;
 use tb::coulomb::{EffectiveCoulomb, ShellCoulombCache};
-use tb::xtb::calculator::XtbCalculator;
+use tb::method::XtbCalculator;
 
 /// g-xTB TB2 Hubbard screening constant (`GXTB_TB2_SCREENING_KX`).
 const SCREENING_KX: f64 = 0.294621155;

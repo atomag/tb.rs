@@ -1,0 +1,67 @@
+# Final architecture and governance
+
+This document records the package and module boundaries after the phased architecture migration. It is normative for first-party imports, dependency direction, lint ownership, and test selection.
+
+## Supported public facade
+
+Calculation-facing code uses `tb::calculation` for `CalculationRequest`, `CalculationResult`, `Calculator`, `CalculatorBuilder`, `CalculationOptions`, and `PreparedCalculation`. Maintained method identities and constructors use `tb::method::{XtbCalculator, XtbMethod}`. Binary archaeology, recovery observations, and replay primitives use `tb::audit`, which exists only with the `gxtb-audit` feature.
+
+Implementation modules remain available where numerical decomposition requires them. They are organized around equation and storage ownership, and they do not define a second calculation contract.
+
+## Package dependency graph
+
+The production workspace graph is exact and acyclic:
+
+```text
+algebra      -> []
+mctc         -> []
+hdf5-lite    -> []
+dftd4        -> [algebra, mctc]
+tb           -> [algebra, dftd4, hdf5-lite, mctc]
+stda         -> [algebra, mctc, tb]
+tb-cli       -> [mctc, stda, tb]
+```
+
+No additional Cargo split is justified at this boundary. The existing lower-level packages already have one-directional dependencies, while the remaining `tb` modules exchange theory-specific state through shared calculation and SCF contracts. Splitting those mutually coordinated modules would create facade crates or cyclic dependencies without isolating an independent numerical owner.
+
+## Module ownership
+
+`tb::calculation` owns the request/result contract and the public calculator trait. `tb::method` owns maintained method identities and constructors. The private calculator implementation modules assemble concrete runtime state.
+
+`tb::scf` owns method-neutral iteration, convergence, occupation, mixing, eigensolver, and Fock-provider control. GFN2 and g-xTB implement the hook boundary while retaining theory-specific energy, potential, and response owners.
+
+`tb::xtb::gxtb` is organized by physical role: charge expansion, exchange, multipole electrostatics, spin polarization, environment, preparation, response, and model assembly. `tb::audit` is the only external boundary for recovery and released-binary observation code.
+
+Generic facilities have one owner inside `tb`: `tb::blas`, `tb::lapack`, `tb::parallel`, `tb::disp::d4`, and `tb::wavefunction::hdf5`. Lebedev quadrature is owned by `tb::solvation::lebedev`.
+
+## Lint policy
+
+Maintained workspace packages inherit the root Clippy policy. `dbg!`, `todo!`, and `unimplemented!` are denied. Source-translated numerical code retains local allowances where a mechanical rewrite would obscure LAPACK/Fortran correspondence. The shared `dlatrd` output wrapper has one documented `mut_from_ref` exception whose caller partitions disjoint mutable ranges.
+
+`hdf5-lite` keeps a local lint table because it is a curated upstream-derived implementation. Its table includes the same hard placeholder/debug bans plus narrow translated-code allowances.
+
+## Vendor integrity
+
+Every file named by a vendored `.cargo-checksum.json` must exist and match its recorded SHA-256 digest. Repository policy checks the complete vendor tree. `.gitignore` explicitly re-includes `vendor/**/src/target/**`, because a Rust source module may legitimately use the directory name `target`.
+
+## Testing tiers
+
+Tier 1, fast governance, runs formatting, the default all-target compile graph, the supported all-feature production graph, actionable Clippy, forced workspace documentation examples, public API policy, repository policy, and one GFN2 plus one g-xTB molecular smoke test.
+
+Tier 2, scientific feature coverage, runs molecular parity, one-center parity, periodic D4, periodic g-xTB workflow, and finite-difference AES tests.
+
+Tier 3, full default regression, runs `cargo test --workspace --locked --offline`, including unit, integration, and documentation tests enabled by default.
+
+Tier 4, recovery audit, explicitly enables `recovery-tests` or `recovery-tools`. These tests can inspect released-binary contracts without becoming production runtime selectors.
+
+The supported all-feature production check is:
+
+```text
+cargo check --workspace --all-features --lib --bins --examples --locked --offline
+```
+
+The localized `hdf5-lite` package deliberately sets its library test target to `test = false` and omits upstream-only `tempfile` and system-HDF5 cross-check dependencies. Consequently, the governance matrix checks all production libraries, binaries, and examples under all features, while maintained explicit integration targets are compiled or run separately.
+
+## Performance review
+
+Release performance is compared against the Phase 0 commit using identical binaries, fixtures, thread limits, and repeated high-resolution batches. On the 70-atom C10 fixture, Phase 5 changed GFN2 median time by +0.39% and RSS by +0.32%, while g-xTB median time changed by -0.17% and RSS by +0.23%. The complete protocol and absolute values are recorded in `architecture-migration.md`.

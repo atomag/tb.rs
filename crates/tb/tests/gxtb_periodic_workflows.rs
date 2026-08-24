@@ -2,8 +2,8 @@ use std::fs::File;
 use std::path::PathBuf;
 
 use mctc::io::{read_poscar, CoordinateUnit};
+use tb::method::XtbCalculator;
 use tb::wavefunction::Wavefunction;
-use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
 
 fn nacl_structure() -> mctc::io::Structure {

@@ -9,11 +9,11 @@ use ndarray::{Array1, Array2};
 
 pub use crate::calculator::{Calculator, CalculatorBuilder};
 pub use crate::properties::{PropertyCapabilities, PropertyRequest, PropertyResult};
+pub use crate::xtb::calculator::PreparedCalculation;
 pub use crate::xtb::singlepoint::{
     AtomEnergyMode, CalculationOptions, ElectronicTemperature, ScfTemperatureAnneal,
     ScfTemperatureAnnealMode,
 };
-pub use crate::xtb::PreparedCalculation;
 pub use crate::TraceSink;
 
 /// Request for one method calculation.

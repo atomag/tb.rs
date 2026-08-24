@@ -10,7 +10,7 @@ use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use ndarray::{array, Array1, Array2};
 use tb::basis::r#type::{BasisSet, Cgto};
-use tb::calculator::{Calculator, CalculatorBuilder};
+use tb::calculation::{Calculator, CalculatorBuilder};
 use tb::container::ContainerCache;
 use tb::context::Context;
 use tb::coulomb::shell::shell_coulomb_cache;
@@ -19,10 +19,10 @@ use tb::disp::d4::{
     GXTB_BINARY_D4_S9,
 };
 use tb::disp::r#type::DispersionType;
+use tb::method::XtbCalculator;
 use tb::multicharge::eeqbc2025::{Eeqbc2025Parameters, Eeqbc2025SolveInput};
 use tb::scf::{build_integral_bundle_for_structure, potential::ScfPotentialScratch};
 use tb::wavefunction::Wavefunction;
-use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::gxtb::environment::ChargeEquilibrationInput;
 use tb::xtb::gxtb::repulsion::Input as RepulsionInput;
 use tb::xtb::gxtb::Model;
@@ -909,7 +909,8 @@ fn gxtb_public_water_scf_convergence_follows_binary_full_fock_policy_without_dup
         .single_point(&structure, None)
         .expect("run public g-xTB water singlepoint");
     let charges = result
-        .wfn
+        .electronic_state()
+        .expect("public g-xTB result should retain the final electronic state")
         .qat
         .first()
         .expect("public g-xTB water Mulliken charges");
@@ -961,7 +962,8 @@ fn gxtb_public_water_total_parity_regresses_scf_d4_reactivation() {
         .single_point(&structure, None)
         .expect("run public g-xTB water singlepoint");
     let charges = result
-        .wfn
+        .electronic_state()
+        .expect("public g-xTB result should retain the final electronic state")
         .qat
         .first()
         .expect("public g-xTB water Mulliken charges");

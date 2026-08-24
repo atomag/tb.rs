@@ -8,7 +8,7 @@
 pub mod acp;
 pub mod artifacts;
 pub mod atomic_ref;
-pub mod calculator;
+pub(crate) mod calculator;
 pub mod execution;
 #[cfg(feature = "fixtures")]
 pub mod fixture;
@@ -48,7 +48,7 @@ pub mod singlepoint;
 pub mod spec;
 pub mod stress;
 
-pub use calculator::{Calculation, PreparedCalculation, XtbCalculator};
+pub use calculator::{PreparedCalculation, XtbCalculator};
 #[cfg(feature = "fixtures")]
 pub use fixture::{
     generate_singlepoint_fixture, generate_singlepoint_fixture_from_file, D4StateFixture,
@@ -61,8 +61,6 @@ pub use gfn2::Gfn2Parameters;
 
 // Compatibility type names at the broader xTB namespace. The canonical names
 // live under `xtb::gxtb` and its physical submodules.
-#[cfg(feature = "gxtb-audit")]
-pub use gxtb::audit::{GxtbOneElectronResponseReplay, GxtbOneElectronResponseReplaySource};
 pub use gxtb::Model as GxtbModel;
 #[doc(hidden)]
 pub use gxtb_aes::GxtbAnisotropicElectrostatics;

@@ -27,7 +27,7 @@ use tb::audit::exchange_recovery::{
     GxtbKfockCluster1ScaleFields, GxtbKfockDenseFock, GxtbMfxDenseFock, GxtbMfxOfxDenseFock,
     GxtbOfxDenseFock,
 };
-use tb::xtb::calculator::XtbCalculator;
+use tb::method::XtbCalculator;
 use tb::xtb::gxtb_spin::{gxtb_spin_channel, GxtbSpinPolarization};
 use tb::xtb::singlepoint::{
     xtb_gxtb_fixed_density_electronic_ledger, xtb_gxtb_fixed_density_full_ledger, AccuracySettings,

@@ -2677,8 +2677,8 @@ fn g1_water_production_h0_and_normal_qvszp_overlap_split_is_measured() {
 
 #[test]
 fn g1_water_mulliken_replay_s_vs_binary_export_is_measured() {
+    use tb::audit::OneElectronResponseSource;
     use tb::xtb::GxtbModel;
-    use tb::xtb::GxtbOneElectronResponseReplaySource;
 
     let structure = water_structure_bohr();
     let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
@@ -2695,7 +2695,7 @@ fn g1_water_mulliken_replay_s_vs_binary_export_is_measured() {
             &structure,
             &prepared.state,
             &mulliken,
-            GxtbOneElectronResponseReplaySource::AcceptedDensityMullikenAtomCharges,
+            OneElectronResponseSource::AcceptedDensityMullikenAtomCharges,
         )
         .expect("mulliken one-electron replay");
     let s_mull = &replay.integrals.overlap;

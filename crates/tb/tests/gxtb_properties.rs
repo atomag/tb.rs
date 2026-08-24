@@ -16,8 +16,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::fs::File;
 use std::path::PathBuf;
+use tb::method::XtbCalculator;
 use tb::wavefunction::{get_mayer_bond_order_channels_released_gxtb, Wavefunction};
-use tb::xtb::calculator::XtbCalculator;
 use tb::xtb::singlepoint::{xtb_singlepoint_with_overlap, AccuracySettings, SinglepointResult};
 use tb::xtb::stress::sigma_to_lattice_gradient;
 

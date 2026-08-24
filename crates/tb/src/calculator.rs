@@ -64,9 +64,6 @@ pub trait Calculator {
     }
 }
 
-/// Compatibility alias for the former calculator result name.
-pub type SinglePointResult = CalculationResult;
-
 /// Calculator builder for creating calculators
 pub struct CalculatorBuilder;
 

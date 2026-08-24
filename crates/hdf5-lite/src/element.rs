@@ -17,7 +17,7 @@
 //! # Example
 //!
 //! ```
-//! use hdf5_pure::{Dataset, Error, FileBuilder, H5Element};
+//! use hdf5_lite::{Dataset, Error, FileBuilder, H5Element};
 //!
 //! // A function generic over the element type — not possible with the
 //! // type-specific `with_*_data` / `read_*` methods.
@@ -26,7 +26,7 @@
 //!     fb.create_dataset(name).with_data(values);
 //!     let bytes = fb.finish().unwrap();
 //!
-//!     let file = hdf5_pure::File::from_bytes(bytes).unwrap();
+//!     let file = hdf5_lite::File::from_bytes(bytes).unwrap();
 //!     let back: Vec<T> = file.dataset(name).unwrap().read().unwrap();
 //!     assert_eq!(values, back.as_slice());
 //! }
@@ -107,7 +107,7 @@ impl DatasetBuilder {
     /// is generic over the stored type:
     ///
     /// ```
-    /// use hdf5_pure::{FileBuilder, H5Element};
+    /// use hdf5_lite::{FileBuilder, H5Element};
     ///
     /// fn store<T: H5Element>(fb: &mut FileBuilder, name: &str, values: &[T]) {
     ///     fb.create_dataset(name).with_data(values);

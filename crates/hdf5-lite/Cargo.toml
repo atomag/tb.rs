@@ -49,6 +49,9 @@ name = "read_util"
 path = "tests/read_util.rs"
 
 [lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
 too_many_arguments = "allow"
 vec_init_then_push = "allow"
 same_item_push = "allow"

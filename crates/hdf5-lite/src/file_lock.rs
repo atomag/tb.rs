@@ -1,6 +1,6 @@
 //! OS advisory file locking for the in-place editor (issue #73).
 //!
-//! This is the crash-safe half of HDF5's concurrency model and the `hdf5-pure`
+//! This is the crash-safe half of HDF5's concurrency model and the `hdf5-lite`
 //! analogue of `H5Pset_file_locking` / the `HDF5_USE_FILE_LOCKING` environment
 //! variable. It is deliberately distinct from the *superblock consistency flag*
 //! (the durable `status_flags` byte a SWMR writer sets; see [`crate::SwmrWriter`]):

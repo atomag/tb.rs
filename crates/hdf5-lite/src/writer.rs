@@ -18,8 +18,8 @@ use crate::libver::LibVer;
 /// # Example
 ///
 /// ```no_run
-/// use hdf5_pure::FileBuilder;
-/// use hdf5_pure::AttrValue;
+/// use hdf5_lite::FileBuilder;
+/// use hdf5_lite::AttrValue;
 ///
 /// let mut builder = FileBuilder::new();
 /// builder.create_dataset("data").with_f64_data(&[1.0, 2.0, 3.0]);
