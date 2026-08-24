@@ -1,6 +1,5 @@
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
-use crate::coulomb::{Multipole, ThirdOrderInteraction};
 use crate::electronic::integrals::{
     HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
 };
@@ -8,11 +7,8 @@ use crate::error::{Error, Result};
 use crate::integral::multipole::{
     compute_multipole_fused, compute_multipole_fused_with_local_centered_vector_field_and_workers,
 };
-use crate::scf::runtime::{
-    PreparedGfn2ScfRuntime, ScfGeometryCache, ScfH0Storage, ScfIntegralStorage,
-};
+use crate::scf::runtime::{ScfGeometryCache, ScfH0Storage, ScfIntegralStorage};
 use crate::wavefunction::Wavefunction;
-use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_DERIVS, GFN2_SHELL_HUBBARD_DERIVS};
 use crate::xtb::h0::{CoreHamiltonian, H0PreparedMetadata};
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -429,125 +425,6 @@ pub(crate) fn compute_shell_selfenergy_from_cn(
     }
 
     Ok(per_shell)
-}
-
-pub(crate) fn gfn2_shell_hubbard_derivs(
-    structure: &Structure,
-    basis: &BasisSet,
-    mshell: usize,
-) -> Result<(Vec<Vec<f64>>, Vec<usize>)> {
-    let max_z = structure
-        .elements
-        .iter()
-        .map(|e| e.atomic_number() as usize)
-        .max()
-        .ok_or_else(|| Error::InvalidInput("GFN2 needs a non-empty structure".to_string()))?;
-    if mshell == 0 {
-        return Err(Error::InvalidInput(
-            "GFN2 needs at least one shell slot".to_string(),
-        ));
-    }
-    if basis.ish_at.len() != structure.natoms
-        || basis.nsh_at.len() != structure.natoms
-        || basis.sh2type.len() != basis.nsh
-    {
-        return Err(Error::InvalidInput(
-            "GFN2 basis atom and shell maps are inconsistent".to_string(),
-        ));
-    }
-
-    let mut hubbard_derivs = vec![vec![0.0_f64; mshell]; max_z];
-    let mut nshell_by_z = vec![0usize; max_z];
-    let ntypes = basis.nsh_id.len();
-
-    for iat in 0..structure.natoms {
-        let z = structure.elements[iat].atomic_number() as usize;
-        let base = *GFN2_HUBBARD_DERIVS.get(z).ok_or_else(|| {
-            Error::InvalidInput(format!(
-                "GFN2 has no Hubbard derivative for atomic number {z}"
-            ))
-        })?;
-        let is = basis.ish_at[iat];
-        let nsh_local = basis.nsh_at[iat];
-        if nsh_local == 0 || nsh_local > mshell || is + nsh_local > basis.nsh {
-            return Err(Error::InvalidInput(format!(
-                "GFN2 basis has invalid shell range for atom {iat}: offset {is}, count {nsh_local}, \
-                 basis shells {}, parameter slots {mshell}",
-                basis.nsh
-            )));
-        }
-        if nsh_local > 0 {
-            let species_shells = &mut nshell_by_z[z - 1];
-            if *species_shells != 0 && *species_shells != nsh_local {
-                return Err(Error::InvalidInput(format!(
-                    "GFN2 species {z} has inconsistent shell counts {} and {nsh_local}",
-                    *species_shells
-                )));
-            }
-            *species_shells = nsh_local;
-        }
-
-        for local_ish in 0..nsh_local {
-            let ish = is + local_ish;
-            let shell_type = basis.sh2type[ish];
-            let idx = local_ish
-                .checked_mul(ntypes)
-                .and_then(|v| v.checked_add(shell_type))
-                .ok_or_else(|| {
-                    Error::InvalidInput("GFN2 shell basis index overflow".to_string())
-                })?;
-            let l = basis
-                .cgtos
-                .get(idx)
-                .and_then(|shells| shells.first())
-                .map(|cgto| cgto.angular)
-                .ok_or_else(|| {
-                    Error::InvalidInput(format!(
-                        "GFN2 basis has no contracted shell for atom {iat}, local shell {local_ish}"
-                    ))
-                })?;
-            let shell_factor = *GFN2_SHELL_HUBBARD_DERIVS.get(l).ok_or_else(|| {
-                Error::InvalidInput(format!(
-                    "GFN2 has no shell Hubbard derivative for angular momentum {l}"
-                ))
-            })?;
-            hubbard_derivs[z - 1][local_ish] = base * shell_factor;
-        }
-    }
-
-    Ok((hubbard_derivs, nshell_by_z))
-}
-
-pub(crate) fn build_gfn2_third_order_interaction(
-    structure: &Structure,
-    basis: &BasisSet,
-    mshell: usize,
-) -> Result<ThirdOrderInteraction> {
-    let (hubbard_derivs, nshell_by_z) = gfn2_shell_hubbard_derivs(structure, basis, mshell)?;
-    let nshell_opt = if nshell_by_z.iter().any(|&n| n > 0) {
-        Some(nshell_by_z.as_slice())
-    } else {
-        None
-    };
-    Ok(ThirdOrderInteraction::new(
-        structure,
-        hubbard_derivs,
-        nshell_opt,
-    ))
-}
-
-pub(crate) fn prepare_gfn2_scf_runtime(
-    structure: &Structure,
-    basis: &BasisSet,
-    hamiltonian: &CoreHamiltonian,
-    cn: Option<&[f64]>,
-) -> Result<PreparedGfn2ScfRuntime> {
-    debug_assert!(hamiltonian.is_gfn2());
-    Ok(PreparedGfn2ScfRuntime {
-        geometry: build_scf_geometry_cache(hamiltonian, basis, structure, cn, None, None)?,
-        multipole: Multipole::from_gfn2(structure, cn)?,
-        third_order: build_gfn2_third_order_interaction(structure, basis, hamiltonian.mshell)?,
-    })
 }
 
 #[cfg(test)]

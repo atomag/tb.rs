@@ -1,7 +1,5 @@
 use crate::error::Result;
-use crate::xtb::{gfn2_basis_data, gfn2_coulomb_data};
 use mctc::env::Real;
-use mctc::io::Structure;
 use nalgebra::Point3;
 use ndarray::Array4;
 
@@ -33,19 +31,6 @@ pub struct ChargeCoulomb {
 }
 
 impl ChargeCoulomb {
-    /// Create from GFN2 parameters
-    pub fn from_gfn2() -> Self {
-        Self {
-            cutoff: 40.0, // Bohr
-            damp: 2.0,
-            qref: 0.0,
-            rcut: 10.0, // Long-range cutoff (from Fortran: rcut=10.0_wp)
-            gexp: 2.0,  // Coulomb kernel exponent
-            hubbard_screening: None,
-            hubbard: None, // 4D Hubbard array, populated later
-            atom_types: None,
-        }
-    }
     /// Construct the inactive generic Coulomb slot carried by g-xTB.
     ///
     /// g-xTB owns charge-fluctuation terms in its prepared model; this value
@@ -107,57 +92,6 @@ impl ChargeCoulomb {
             }
         }
         self.hubbard = Some(array);
-    }
-
-    /// Build a compact GFN2 shell Hubbard tensor for only the elements in `structure`.
-    pub fn set_gfn2_hubbard_for_structure(&mut self, structure: &Structure) {
-        let mut unique_z = Vec::new();
-        let mut atom_types = Vec::with_capacity(structure.natoms);
-        for element in &structure.elements {
-            let z = element.atomic_number() as usize;
-            if z == 0 || z > gfn2_basis_data::MAX_ELEM {
-                self.hubbard = None;
-                self.atom_types = None;
-                return;
-            }
-            let type_idx = match unique_z.iter().position(|&candidate| candidate == z) {
-                Some(type_idx) => type_idx,
-                None => {
-                    unique_z.push(z);
-                    unique_z.len() - 1
-                }
-            };
-            atom_types.push(type_idx);
-        }
-
-        let mshell = gfn2_basis_data::MAX_SHELL;
-        let ntyp = unique_z.len().max(1);
-        let mut shell_hardness = vec![vec![0.0; mshell]; ntyp];
-        for (type_idx, &z) in unique_z.iter().enumerate() {
-            let nsh = gfn2_basis_data::NSHELL[z].min(mshell);
-            for ish in 0..nsh {
-                let l = gfn2_basis_data::ANG_SHELL[z][ish].min(mshell - 1);
-                shell_hardness[type_idx][ish] = gfn2_coulomb_data::GFN2_HUBBARD_PARAMETER[z]
-                    * (1.0 + gfn2_coulomb_data::GFN2_SHELL_HUBBARD_DELTA[z][l]);
-            }
-        }
-
-        let mut array = Array4::zeros((mshell, mshell, ntyp, ntyp));
-        for (type_i, &zi) in unique_z.iter().enumerate() {
-            let nsh_i = gfn2_basis_data::NSHELL[zi].min(mshell);
-            for (type_j, &zj) in unique_z.iter().enumerate() {
-                let nsh_j = gfn2_basis_data::NSHELL[zj].min(mshell);
-                for ish in 0..nsh_i {
-                    for jsh in 0..nsh_j {
-                        array[[jsh, ish, type_j, type_i]] =
-                            0.5 * (shell_hardness[type_i][ish] + shell_hardness[type_j][jsh]);
-                    }
-                }
-            }
-        }
-
-        self.hubbard = Some(array);
-        self.atom_types = Some(atom_types);
     }
 
     /// Set atom type mapping for Hubbard parameter lookup

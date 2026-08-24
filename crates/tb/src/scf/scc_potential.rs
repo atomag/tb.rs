@@ -14,13 +14,13 @@ use crate::scf::coulomb_boundary::{
     uses_prepared_shell_coulomb_cache,
 };
 use crate::scf::fock::prepare_shell_potential_for_fock;
-use crate::scf::geometry::prepare_gfn2_scf_runtime;
 use crate::scf::model::{ScfMethodHooks, ScfMethodInput};
 use crate::scf::potential::{materialize_ao_overlap_potential, Potential, ScfPotentialScratch};
 use crate::scf::runtime::{prepare_disp_vat_buffer, ScfScratch};
 use crate::scf::shell_coulomb::shell_coulomb_potential as legacy_shell_coulomb_potential;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
+use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
 #[cfg(test)]
 use crate::xtb::gxtb::charge::Expansion;
 #[cfg(test)]
@@ -655,12 +655,11 @@ mod tests {
     use crate::basis::BasisSet;
     use crate::container::{ContainerCache, InteractionList, InteractionType};
     use crate::scf::fock::apply_prepared_density_dependent_potential_from_scratch_integrals;
-    use crate::scf::geometry::{
-        build_core_hamiltonian, build_integral_bundle_for_structure, prepare_gfn2_scf_runtime,
-    };
+    use crate::scf::geometry::{build_core_hamiltonian, build_integral_bundle_for_structure};
     use crate::scf::info::PotentialInfo;
     use crate::scf::runtime::ScfScratch;
     use crate::wavefunction::Wavefunction;
+    use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
     use crate::xtb::gxtb::environment::ChargeEquilibrationInput;
     use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
     use crate::xtb::gxtb::Model;

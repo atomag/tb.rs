@@ -23,9 +23,7 @@ use crate::scf::fock_diis::{
     gxtb_convergence_status_for_cycle, FockDiisMixer, GxtbReleasedConvergenceLatch, GxtbScfPolicy,
     GXTB_DEFAULT_DENSITY_CONVERGENCE, GXTB_DEFAULT_ENERGY_CONVERGENCE,
 };
-use crate::scf::geometry::{
-    build_scf_geometry_cache, compute_wavefunction_dipole, prepare_gfn2_scf_runtime,
-};
+use crate::scf::geometry::{build_scf_geometry_cache, compute_wavefunction_dipole};
 use crate::scf::guess::{
     apply_atom_resolved_initial_magnetic_moments, initial_guess_ceh, initial_guess_eeq,
     initial_guess_gxtb_eeqbc_seed, initial_guess_restart, initial_guess_sad, initial_guess_zero,
@@ -67,6 +65,7 @@ use crate::wavefunction::fermi::{
     fermi_occupation_at_slice, fermi_tail_selected_count, get_fermi_occupation_at,
 };
 use crate::wavefunction::{apply_fermi_occupation, Wavefunction, OCC_TAIL_CUTOFF};
+use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
 #[cfg(test)]
 use crate::xtb::gxtb::charge::Expansion;
 #[cfg(test)]

@@ -9,7 +9,6 @@ use crate::scf::info::{PotentialInfo, Resolution};
 use crate::scf::potential::Potential;
 use crate::wavefunction::Wavefunction;
 use crate::wignerseitz::WignerSeitzCell;
-use crate::xtb::gfn2::Gfn2Parameters;
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 
@@ -82,20 +81,6 @@ impl EffectiveCoulomb {
         }
         info
     }
-
-    /// Create from GFN2 defaults using system-specific static tables.
-    pub fn from_gfn2(structure: &Structure) -> Self {
-        let mut charge = ChargeCoulomb::from_gfn2();
-        charge.set_gfn2_hubbard_for_structure(structure);
-        Self {
-            charge,
-            multipole: None,
-            uses_multipole_channels: true,
-            multipole_cutoff: 15.0, // Bohr
-            ewald: None,            // Initialize as None, set later if periodic
-            wignerseitz: None,
-        }
-    }
     /// Construct the inactive generic Coulomb slot carried by g-xTB.
     pub(crate) fn inactive_gxtb_slot() -> Self {
         Self {
@@ -103,28 +88,6 @@ impl EffectiveCoulomb {
             multipole: None,
             uses_multipole_channels: false,
             multipole_cutoff: 15.0,
-            ewald: None,
-            wignerseitz: None,
-        }
-    }
-
-    /// Create from GFN2 parameters struct with full Hubbard initialization
-    pub fn from_gfn2_params(params: &Gfn2Parameters, structure: &Structure) -> Self {
-        let mut charge = ChargeCoulomb::from_gfn2();
-        charge.gexp = params.gexp;
-        charge.set_hubbard_parameters_from_nested(&params.hubbard);
-        charge.set_atom_types(
-            structure
-                .elements
-                .iter()
-                .map(|element| element.atomic_number() as usize)
-                .collect(),
-        );
-        Self {
-            charge,
-            multipole: None,
-            uses_multipole_channels: true,
-            multipole_cutoff: 15.0, // Bohr
             ewald: None,
             wignerseitz: None,
         }

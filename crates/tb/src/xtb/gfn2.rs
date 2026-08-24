@@ -5,6 +5,9 @@
 //! This module implements the GFN2-xTB method as described in:
 //! Grimme, S.; Bannwarth, C.; Shushkov, P. J. Chem. Theory Comput. 2017, 13, 1989-2009
 
+pub(crate) mod adapters;
+pub(crate) mod shell_coulomb;
+
 use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
 use crate::xtb::param::XtbParameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
