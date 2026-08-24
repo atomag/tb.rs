@@ -1,6 +1,9 @@
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
 use crate::coulomb::{Multipole, ThirdOrderInteraction};
+use crate::electronic::integrals::{
+    HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
+};
 use crate::error::{Error, Result};
 use crate::integral::multipole::{
     compute_multipole_fused, compute_multipole_fused_with_local_centered_vector_field_and_workers,
@@ -10,10 +13,7 @@ use crate::scf::runtime::{
 };
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_DERIVS, GFN2_SHELL_HUBBARD_DERIVS};
-use crate::xtb::h0::{
-    CoreHamiltonian, H0PreparedMetadata, HamiltonianIntegrals, MullikenProjectionCache,
-    SparseIntegralKernelCache,
-};
+use crate::xtb::h0::{CoreHamiltonian, H0PreparedMetadata};
 use mctc::env::Real;
 use mctc::io::Structure;
 use nalgebra::Vector3;

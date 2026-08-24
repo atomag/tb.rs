@@ -1,9 +1,9 @@
 //! One-electron and prepared-H0 replay records.
 
 use crate::basis::BasisSet;
+use crate::electronic::integrals::HamiltonianIntegrals;
 use crate::xtb::gxtb::environment::AtomicEnvironment;
 use crate::xtb::gxtb::one_electron::Hamiltonian;
-use crate::xtb::h0::HamiltonianIntegrals;
 use mctc::env::Real;
 
 /// Source used for one-electron response replay at a fixed geometry/CN boundary.

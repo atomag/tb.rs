@@ -1,8 +1,8 @@
 use crate::basis::BasisSet;
+use crate::electronic::integrals::HamiltonianIntegrals;
 use crate::error::{Error, Result};
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::wavefunction::Wavefunction;
-use crate::xtb::h0::HamiltonianIntegrals;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 use std::cmp::Ordering;

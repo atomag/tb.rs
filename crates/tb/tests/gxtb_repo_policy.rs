@@ -1178,6 +1178,59 @@ fn shared_dependencies_are_inherited_from_the_workspace() {
 }
 
 #[test]
+fn electronic_integral_contracts_have_one_method_neutral_owner() {
+    let root = workspace_root();
+    let owner_path = root.join("crates/tb/src/electronic/integrals.rs");
+    let owner = fs::read_to_string(&owner_path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", owner_path.display()));
+    for contract in [
+        "pub struct HamiltonianIntegrals",
+        "pub(crate) struct SparseIntegralKernelCache",
+        "pub(crate) struct MullikenProjectionCache",
+    ] {
+        assert!(
+            owner.contains(contract),
+            "neutral owner is missing {contract}"
+        );
+    }
+    assert!(!owner.contains("crate::xtb"));
+    assert!(!owner.contains("crate::ceh"));
+
+    let h0_root = fs::read_to_string(root.join("crates/tb/src/xtb/h0.rs"))
+        .expect("read xTB H0 compatibility owner");
+    let h0_algorithms = fs::read_to_string(root.join("crates/tb/src/xtb/h0/integrals.rs"))
+        .expect("read xTB H0 integral algorithms");
+    assert!(h0_root.contains("pub use crate::electronic::integrals"));
+    assert!(!h0_algorithms.contains("pub struct HamiltonianIntegrals"));
+    assert!(!h0_algorithms.contains("pub(crate) struct SparseIntegralKernelCache"));
+    assert!(!h0_algorithms.contains("pub(crate) struct MullikenProjectionCache"));
+
+    let forbidden = [
+        "xtb::h0::HamiltonianIntegrals",
+        "xtb::h0::SparseIntegralKernelCache",
+        "xtb::h0::MullikenProjectionCache",
+    ];
+    let mut violations = Vec::new();
+    for directory in [
+        root.join("crates/tb/src/scf"),
+        root.join("crates/tb/src/wavefunction"),
+    ] {
+        visit_rust_files(&directory, &mut |path, source| {
+            for term in forbidden {
+                if source.contains(term) {
+                    violations.push(format!("{} uses compatibility path {term}", path.display()));
+                }
+            }
+        });
+    }
+    assert!(
+        violations.is_empty(),
+        "generic electronic consumers bypass the neutral contract owner:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
 fn workspace_dependency_graph_is_exact_and_layered() {
     use std::collections::{BTreeMap, BTreeSet};
 

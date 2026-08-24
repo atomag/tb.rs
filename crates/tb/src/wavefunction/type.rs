@@ -1,6 +1,8 @@
 use crate::basis::BasisSet;
+use crate::electronic::integrals::{
+    HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
+};
 use crate::wavefunction::fermi::{get_aufbau_filling, get_fermi_filling};
-use crate::xtb::h0::{HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache};
 use mctc::io::Structure;
 use ndarray::{s, Array1, Array2, Array3};
 #[cfg(test)]
@@ -1687,7 +1689,7 @@ impl Wavefunction {
 mod tests {
     use super::Wavefunction;
     use crate::basis::BasisSet;
-    use crate::xtb::h0::{
+    use crate::electronic::integrals::{
         HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
     };
     use mctc::io::{Element, Structure};

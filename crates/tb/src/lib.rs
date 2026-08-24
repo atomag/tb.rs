@@ -91,6 +91,9 @@ pub mod integral;
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod coulomb;
 
+// Method-neutral electronic contracts
+pub mod electronic;
+
 // SCF procedures
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod scf;

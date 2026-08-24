@@ -8,9 +8,9 @@
 
 use std::any::Any;
 
+use crate::electronic::Wavefunction;
 use crate::error::Result;
 use crate::properties::{PropertyCapabilities, PropertyRequest, PropertyResult};
-use crate::wavefunction::Wavefunction;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};

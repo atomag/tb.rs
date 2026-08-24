@@ -41,6 +41,14 @@ use std::time::Duration;
 
 use crate::time::Instant;
 
+pub(crate) use crate::electronic::integrals::SparseMultipoleFockDescriptor;
+pub use crate::electronic::integrals::{
+    AoShellBlockSpan, HamiltonianIntegrals, MultipoleFockRef, ShellColumnIndex,
+    SparseMultipoleBlock,
+};
+#[cfg(test)]
+use crate::electronic::integrals::{MullikenProjectionCache, SparseIntegralKernelCache};
+
 include!("h0/integrals.rs");
 
 /// Core Hamiltonian containing TB parameters

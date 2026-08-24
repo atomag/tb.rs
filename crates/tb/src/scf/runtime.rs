@@ -6,6 +6,9 @@ use crate::coulomb::{
 };
 use crate::disp::d4::D4Dispersion;
 use crate::disp::r#type::DispersionType;
+use crate::electronic::integrals::{
+    HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
+};
 use crate::error::{Error, Result};
 use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::geometry::{build_gfn2_third_order_interaction, build_scf_geometry_cache};
@@ -17,10 +20,7 @@ use crate::xtb::gxtb::multipole::Electrostatics;
 use crate::xtb::gxtb::scf::RuntimeCache;
 use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
 use crate::xtb::gxtb::{Model, PreparedSystem};
-use crate::xtb::h0::{
-    CoreHamiltonian, CoreMethod, H0PreparedMetadata, HamiltonianIntegrals, MullikenProjectionCache,
-    SparseIntegralKernelCache,
-};
+use crate::xtb::h0::{CoreHamiltonian, CoreMethod, H0PreparedMetadata};
 use mctc::env::Real;
 use mctc::io::{Element, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};

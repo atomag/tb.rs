@@ -30,6 +30,9 @@ use crate::cutoff::bounded_lattice_translations_for_cutoff;
 use crate::disp::d4::D4Dispersion;
 #[cfg(feature = "gxtb-audit")]
 use crate::disp::r#type::DispersionType;
+use crate::electronic::integrals::{
+    HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
+};
 use crate::error::{Error, Result};
 use crate::multicharge::eeqbc2025::{
     Eeqbc2025Cache, Eeqbc2025Input, Eeqbc2025Model, Eeqbc2025Parameters,
@@ -61,8 +64,7 @@ use crate::scf::spin::validate_spin_occupation_model;
 use crate::time::Instant;
 use crate::xtb::acp::{AcpModel, AcpParameters, AcpProjectorSource, GxtbPbcAcpContraction};
 use crate::xtb::h0::{
-    apply_gxtb_h0_local_centered_anisotropy_field, gxtb_h0_binary_anisotropy_field,
-    CoreHamiltonian, HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
+    apply_gxtb_h0_local_centered_anisotropy_field, gxtb_h0_binary_anisotropy_field, CoreHamiltonian,
 };
 use crate::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charges, gxtb_qvszp_basis_table,

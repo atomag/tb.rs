@@ -35,6 +35,12 @@ let request = CalculationRequest::with_options(CalculationOptions::default())
 assert!(request.retain_electronic_state);
 ```
 
+## Method-neutral electronic contracts
+
+The [`electronic`] namespace owns prepared Hamiltonian integrals and reexports
+the shared wavefunction, density, and potential contracts consumed by SCF and
+concrete methods.
+
 ## Dependency direction
 
 Arrows point from a consumer package to a package it depends on. The governed

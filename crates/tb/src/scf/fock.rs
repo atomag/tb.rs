@@ -1,9 +1,10 @@
 use crate::basis::BasisSet;
+use crate::electronic::integrals::{HamiltonianIntegrals, SparseIntegralKernelCache};
 use crate::error::{Error, Result};
 use crate::scf::potential::{Potential, ScfPotentialScratch};
 use crate::scf::scc_potential::build_scc_potential;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals, SparseIntegralKernelCache};
+use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 use ndarray::Array2;
 
@@ -1143,6 +1144,7 @@ pub(crate) fn apply_coulomb_potential(
 mod tests {
     use super::*;
     use crate::basis::BasisSet;
+    use crate::electronic::integrals::{HamiltonianIntegrals, SparseIntegralKernelCache};
     use crate::scf::geometry::{
         build_core_hamiltonian, build_integral_bundle_for_structure, build_scf_geometry_cache,
         prepare_gfn2_scf_runtime,
@@ -1154,7 +1156,7 @@ mod tests {
     use crate::scf::spin::validate_spin_occupation_model;
     use crate::wavefunction::magnet_to_updown_3;
     use crate::wavefunction::Wavefunction;
-    use crate::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals, SparseIntegralKernelCache};
+    use crate::xtb::h0::CoreHamiltonian;
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;
     use ndarray::{arr2, s, Array2, Array3};

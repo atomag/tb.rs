@@ -115,3 +115,12 @@ calculation contract no longer imports a concrete method implementation or a
 parallel calculator module. Repository policy rejects restoration of
 `src/calculator.rs` and rejects `crate::xtb`/`crate::ceh` references in the
 contract owner.
+
+## D2: method-neutral electronic contracts
+
+`tb::electronic` is the canonical shared state boundary. Sparse overlap and
+multipole storage, traversal descriptors, and SCF projection caches are owned by
+`electronic::integrals`. xTB H0 retains generation and transformation algorithms
+and reexports the public data types for compatibility. SCF, wavefunction, and
+method adapters import the neutral owner directly; repository policy rejects
+compatibility-path use for these shared contracts in generic consumers.
