@@ -8,6 +8,9 @@ description = "Command-line interface for tb.rs tight-binding calculations"
 autobins = false
 autoexamples = false
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "tb"
 path = "src/main.rs"

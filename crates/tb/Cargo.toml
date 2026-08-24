@@ -7,6 +7,9 @@ license = "Apache-2.0"
 description = "Light-weight tight-binding framework for extended tight-binding Hamiltonians"
 autobenches = false
 
+[lints]
+workspace = true
+
 [dependencies]
 mctc = { path = "../mctc", default-features = false }
 algebra = { path = "../algebra", default-features = false }

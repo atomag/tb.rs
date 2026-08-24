@@ -27,13 +27,13 @@ use mctc::io::{PeriodicBoundary, Structure};
 
 use tb::calculation::CalculationResult;
 use tb::error::{Error, Result};
+use tb::method::{XtbCalculator, XtbMethod};
 use tb::properties::{
     ExcitationMethod, ExcitationRequest, PropertyResult, TransitionResponseMethod,
     TransitionResponseRequest,
 };
 use tb::scf::spin::validate_spin_occupation_model;
 use tb::wavefunction::Wavefunction;
-use tb::xtb::calculator::{XtbCalculator, XtbMethod};
 
 /// Compute a molecular sTDA-xTB excitation spectrum.
 pub fn compute_spectrum(
@@ -458,9 +458,9 @@ mod tests {
     use nalgebra::Matrix3;
     use tb::calculation::{CalculationResult, Calculator};
     use tb::container::InteractionType;
+    use tb::method::XtbCalculator;
     use tb::solvation::Solvent;
     use tb::wavefunction::Wavefunction;
-    use tb::xtb::calculator::XtbCalculator;
     use tb::xtb::singlepoint::{
         xtb_gxtb_fixed_density_full_ledger, xtb_gxtb_fixed_density_full_ledger_from_density,
         AccuracySettings,
