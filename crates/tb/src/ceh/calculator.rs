@@ -10,7 +10,7 @@
 
 use crate::basis::BasisSet;
 use crate::calculation::{CalculationRequest, CalculationResult};
-use crate::calculator::Calculator;
+use crate::calculation::{Calculator, CalculatorBuilder};
 use crate::ceh::basis::build_ceh_basis;
 use crate::ceh::ceh_data;
 use crate::ceh::hamiltonian::CehHamiltonian;
@@ -385,6 +385,13 @@ fn get_hubbard_derivs(structure: &Structure, basis: &BasisSet) -> Vec<Vec<Real>>
     derivs
 }
 
+impl CalculatorBuilder {
+    /// Create a CEH calculator.
+    pub fn ceh(structure: &Structure) -> Result<Box<dyn Calculator>> {
+        Ok(Box::new(CehCalculator::new(structure)?))
+    }
+}
+
 impl Calculator for CehCalculator {
     fn calculate(
         &self,
@@ -420,6 +427,10 @@ impl Calculator for CehCalculator {
 
     fn nsh(&self) -> usize {
         self.basis.nsh
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 }
 

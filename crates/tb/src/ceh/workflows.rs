@@ -9,7 +9,7 @@ use nalgebra::Point3;
 use nalgebra::Vector3;
 use ndarray::Array2;
 
-use crate::calculator::Calculator;
+use crate::calculation::Calculator;
 use crate::error::{Error, Result};
 use crate::wavefunction::Wavefunction;
 use crate::xtb::calculator::XtbCalculator;
