@@ -5167,10 +5167,83 @@ fn recovered_kfock_component_energy_for_overlap(
         .total
 }
 
+fn independent_kfock_shell_charge_overlap_derivative(
+    basis: &BasisSet,
+    densities: &[Array2<Real>],
+    nspin: usize,
+    overlap_derivative: &Array2<Real>,
+) -> Array1<Real> {
+    let mut derivative = Array1::<Real>::zeros(basis.nsh);
+    for ao in 0..basis.nao() {
+        let shell = basis.ao2sh[ao];
+        for nu in 0..basis.nao() {
+            let charge_density = densities
+                .iter()
+                .take(nspin)
+                .map(|density| density[[ao, nu]])
+                .sum::<Real>();
+            derivative[shell] -= charge_density * overlap_derivative[[nu, ao]];
+        }
+    }
+    derivative
+}
+
+fn recovered_kfock_frozen_and_live_central_difference(
+    plus_structure: &Structure,
+    minus_structure: &Structure,
+    basis: &BasisSet,
+    densities: &[Array2<Real>],
+    shell_charges: ArrayView1<'_, Real>,
+    step: Real,
+) -> (Real, Real) {
+    let plus_overlap = compute_overlap(basis, plus_structure, None).expect("plus overlap");
+    let minus_overlap = compute_overlap(basis, minus_structure, None).expect("minus overlap");
+    let overlap_derivative = (&plus_overlap - &minus_overlap) / (2.0 * step);
+    let shell_charge_derivative =
+        independent_kfock_shell_charge_overlap_derivative(basis, densities, 1, &overlap_derivative);
+    let shell_charges = shell_charges.to_owned();
+    let plus_live_shell_charges = &shell_charges + &(step * &shell_charge_derivative);
+    let minus_live_shell_charges = &shell_charges - &(step * &shell_charge_derivative);
+
+    let plus_frozen_energy = recovered_kfock_component_energy_for_overlap(
+        plus_structure,
+        basis,
+        &plus_overlap,
+        densities,
+        shell_charges.view(),
+    );
+    let minus_frozen_energy = recovered_kfock_component_energy_for_overlap(
+        minus_structure,
+        basis,
+        &minus_overlap,
+        densities,
+        shell_charges.view(),
+    );
+    let frozen = (plus_frozen_energy - minus_frozen_energy) / (2.0 * step);
+
+    let plus_live_energy = recovered_kfock_component_energy_for_overlap(
+        plus_structure,
+        basis,
+        &plus_overlap,
+        densities,
+        plus_live_shell_charges.view(),
+    );
+    let minus_live_energy = recovered_kfock_component_energy_for_overlap(
+        minus_structure,
+        basis,
+        &minus_overlap,
+        densities,
+        minus_live_shell_charges.view(),
+    );
+    let live = (plus_live_energy - minus_live_energy) / (2.0 * step);
+    (frozen, live)
+}
+
 #[test]
 #[cfg(feature = "recovery-tests")]
-// Opt-in: O11 obligation: update KFOCK overlap derivative for cluster-1 orientation, live cache1a0, and cache290
-fn recovered_get_kfock_hadamard_gradient_matches_energy_central_difference() {
+// Opt-in: O11 obligation: distinguish the released frozen-qsh overlap destination
+// from the complete scalar derivative that also carries vsh_exchange*dqsh/dS.
+fn recovered_get_kfock_hadamard_gradient_matches_frozen_and_live_qsh_differences() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let nao = basis.nao();
@@ -5181,8 +5254,8 @@ fn recovered_get_kfock_hadamard_gradient_matches_energy_central_difference() {
         (0..basis.nsh).map(|ish| 0.03 * (ish as Real + 1.0) - 0.02 * (ish as Real % 2.0)),
     );
 
-    let mut exchange = recovered_kfock_only_exchange(&structure, &basis);
-    let (gradient, sigma) = exchange
+    let mut complete_exchange = recovered_kfock_only_exchange(&structure, &basis);
+    let (complete_gradient, complete_sigma) = complete_exchange
         .exchange_gradient_sigma_for_density_with_shell_charges(
             &structure,
             &basis,
@@ -5193,35 +5266,50 @@ fn recovered_get_kfock_hadamard_gradient_matches_energy_central_difference() {
         )
         .expect("complete recovered KFOCK gradient");
 
+    let mut split_exchange = recovered_kfock_only_exchange(&structure, &basis);
+    let split = split_exchange
+        .released_kfock_derivative_split_for_density_with_shell_charges(
+            &structure,
+            &basis,
+            &overlap,
+            &densities,
+            1,
+            Some(shell_charges.view()),
+        )
+        .expect("released recovered KFOCK derivative split");
+    let frozen_gradient =
+        &split.explicit_mulliken_bocorr_gradient + &split.overlap_handoff_gradient;
+    let frozen_sigma = &split.explicit_mulliken_bocorr_sigma + &split.overlap_handoff_sigma;
+
     let step = 1.0e-5;
+    let mut max_live_response = 0.0_f64;
     for &(atom, direction) in &[(1usize, 0usize), (1, 1), (1, 2), (0, 2)] {
         let mut plus_structure = structure.clone();
         let mut minus_structure = structure.clone();
         plus_structure.positions[atom][direction] += step;
         minus_structure.positions[atom][direction] -= step;
 
-        let plus_overlap = compute_overlap(&basis, &plus_structure, None).expect("plus overlap");
-        let minus_overlap = compute_overlap(&basis, &minus_structure, None).expect("minus overlap");
-        let plus_energy = recovered_kfock_component_energy_for_overlap(
+        let (frozen_numerical, live_numerical) = recovered_kfock_frozen_and_live_central_difference(
             &plus_structure,
-            &basis,
-            &plus_overlap,
-            &densities,
-            shell_charges.view(),
-        );
-        let minus_energy = recovered_kfock_component_energy_for_overlap(
             &minus_structure,
             &basis,
-            &minus_overlap,
             &densities,
             shell_charges.view(),
+            step,
         );
-        let numerical = (plus_energy - minus_energy) / (2.0 * step);
+        max_live_response = max_live_response.max((live_numerical - frozen_numerical).abs());
+
         assert_close(
-            gradient[[atom, direction]],
-            numerical,
+            frozen_gradient[[atom, direction]],
+            frozen_numerical,
             2.0e-7,
-            &format!("recovered get_kfock Hadamard gradient atom {atom} direction {direction}"),
+            &format!("released frozen-qsh get_kfock gradient atom {atom} direction {direction}"),
+        );
+        assert_close(
+            complete_gradient[[atom, direction]],
+            live_numerical,
+            2.0e-7,
+            &format!("complete live-qsh get_kfock gradient atom {atom} direction {direction}"),
         );
     }
 
@@ -5234,43 +5322,54 @@ fn recovered_get_kfock_hadamard_gradient_matches_energy_central_difference() {
                 plus_structure.positions[atom][row] += displacement;
                 minus_structure.positions[atom][row] -= displacement;
             }
-            let plus_overlap =
-                compute_overlap(&basis, &plus_structure, None).expect("plus strain overlap");
-            let minus_overlap =
-                compute_overlap(&basis, &minus_structure, None).expect("minus strain overlap");
-            let plus_energy = recovered_kfock_component_energy_for_overlap(
-                &plus_structure,
-                &basis,
-                &plus_overlap,
-                &densities,
-                shell_charges.view(),
-            );
-            let minus_energy = recovered_kfock_component_energy_for_overlap(
-                &minus_structure,
-                &basis,
-                &minus_overlap,
-                &densities,
-                shell_charges.view(),
-            );
-            let numerical = (plus_energy - minus_energy) / (2.0 * step);
+            let (frozen_numerical, live_numerical) =
+                recovered_kfock_frozen_and_live_central_difference(
+                    &plus_structure,
+                    &minus_structure,
+                    &basis,
+                    &densities,
+                    shell_charges.view(),
+                    step,
+                );
+            max_live_response = max_live_response.max((live_numerical - frozen_numerical).abs());
+
             assert_close(
-                sigma[[row, col]],
-                numerical,
+                frozen_sigma[[row, col]],
+                frozen_numerical,
                 2.0e-7,
-                &format!("recovered get_kfock Hadamard sigma {row},{col}"),
+                &format!("released frozen-qsh get_kfock sigma {row},{col}"),
+            );
+            assert_close(
+                complete_sigma[[row, col]],
+                live_numerical,
+                2.0e-7,
+                &format!("complete live-qsh get_kfock sigma {row},{col}"),
             );
         }
     }
 
+    assert!(
+        max_live_response > 1.0e-7,
+        "test geometry did not distinguish frozen-qsh and live-qsh derivatives"
+    );
     for direction in 0..3 {
-        let total = (0..structure.natoms)
-            .map(|atom| gradient[[atom, direction]])
+        let frozen_total = (0..structure.natoms)
+            .map(|atom| frozen_gradient[[atom, direction]])
+            .sum::<Real>();
+        let complete_total = (0..structure.natoms)
+            .map(|atom| complete_gradient[[atom, direction]])
             .sum::<Real>();
         assert_close(
-            total,
+            frozen_total,
             0.0,
             5.0e-9,
-            &format!("recovered KFOCK translational invariance direction {direction}"),
+            &format!("frozen-qsh recovered KFOCK translation direction {direction}"),
+        );
+        assert_close(
+            complete_total,
+            0.0,
+            5.0e-9,
+            &format!("live-qsh recovered KFOCK translation direction {direction}"),
         );
     }
 }
