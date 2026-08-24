@@ -1147,7 +1147,6 @@ mod tests {
     use crate::electronic::integrals::{HamiltonianIntegrals, SparseIntegralKernelCache};
     use crate::scf::geometry::{
         build_core_hamiltonian, build_integral_bundle_for_structure, build_scf_geometry_cache,
-        prepare_gfn2_scf_runtime,
     };
     use crate::scf::guess::{initial_guess_sad, reference_electron_count};
     use crate::scf::potential::materialize_ao_overlap_potential;
@@ -1156,6 +1155,7 @@ mod tests {
     use crate::scf::spin::validate_spin_occupation_model;
     use crate::wavefunction::magnet_to_updown_3;
     use crate::wavefunction::Wavefunction;
+    use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;

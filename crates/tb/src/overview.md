@@ -41,6 +41,13 @@ The [`electronic`] namespace owns prepared Hamiltonian integrals and reexports
 the shared wavefunction, density, and potential contracts consumed by SCF and
 concrete methods.
 
+## Method-owned parameter adapters
+
+Method parameter tables and their construction adapters live under their method
+owners. GFN2 basis, Coulomb, repulsion, and SCF preparation bind generic kernels
+through `xtb::gfn2`, while method-neutral data contracts remain under
+[`electronic`].
+
 ## Dependency direction
 
 Arrows point from a consumer package to a package it depends on. The governed

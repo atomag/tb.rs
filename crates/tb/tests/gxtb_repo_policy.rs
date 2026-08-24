@@ -1178,6 +1178,91 @@ fn shared_dependencies_are_inherited_from_the_workspace() {
 }
 
 #[test]
+fn gfn2_parameter_binding_is_owned_by_the_method_adapter() {
+    let root = workspace_root();
+    let adapter_path = root.join("crates/tb/src/xtb/gfn2/adapters.rs");
+    let adapter = fs::read_to_string(&adapter_path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", adapter_path.display()));
+    for required in [
+        "impl BasisSet",
+        "impl ChargeCoulomb",
+        "impl EffectiveCoulomb",
+        "impl EffectiveRepulsion",
+        "pub(crate) fn gfn2_shell_hubbard_derivs",
+        "pub(crate) fn build_gfn2_third_order_interaction",
+        "pub(crate) fn prepare_gfn2_scf_runtime",
+        "pub(crate) const GFN2_REP_ALPHA",
+        "pub(crate) const GFN2_REP_ZEFF",
+    ] {
+        assert!(
+            adapter.contains(required),
+            "GFN2 adapter is missing {required}"
+        );
+    }
+
+    for (path, forbidden) in [
+        (
+            "crates/tb/src/basis/type.rs",
+            &["pub fn new_gfn2", "use crate::xtb::gfn2_basis_data"][..],
+        ),
+        (
+            "crates/tb/src/coulomb/charge.rs",
+            &[
+                "pub fn from_gfn2()",
+                "pub fn set_gfn2_hubbard_for_structure",
+                "gfn2_coulomb_data",
+            ][..],
+        ),
+        (
+            "crates/tb/src/coulomb/effective.rs",
+            &["pub fn from_gfn2(structure", "Gfn2Parameters"][..],
+        ),
+        (
+            "crates/tb/src/repulsion/effective.rs",
+            &[
+                "const GFN2_REP_ALPHA",
+                "const GFN2_REP_ZEFF",
+                "pub fn from_gfn2_structure",
+                "Gfn2Parameters",
+            ][..],
+        ),
+        (
+            "crates/tb/src/scf/geometry.rs",
+            &[
+                "fn gfn2_shell_hubbard_derivs",
+                "fn build_gfn2_third_order_interaction",
+                "fn prepare_gfn2_scf_runtime",
+                "GFN2_HUBBARD_DERIVS",
+            ][..],
+        ),
+    ] {
+        let source = fs::read_to_string(root.join(path))
+            .unwrap_or_else(|error| panic!("read {path}: {error}"));
+        for term in forbidden {
+            assert!(
+                !source.contains(term),
+                "{path} retains method binding {term:?}"
+            );
+        }
+    }
+
+    let source_root = root.join("crates/tb/src");
+    let mut source = String::new();
+    collect_rs_sources(&source_root, &mut source);
+    assert_eq!(source.matches("const GFN2_REP_ALPHA").count(), 1);
+    assert_eq!(source.matches("const GFN2_REP_ZEFF").count(), 1);
+
+    let shell_facade = fs::read_to_string(root.join("crates/tb/src/scf/shell_coulomb.rs"))
+        .expect("read shell-Coulomb compatibility facade");
+    let shell_owner = fs::read_to_string(root.join("crates/tb/src/xtb/gfn2/shell_coulomb.rs"))
+        .expect("read method-owned shell-Coulomb implementation");
+    assert!(shell_facade.lines().count() < 8);
+    assert!(shell_facade.contains("pub use crate::xtb::gfn2::shell_coulomb"));
+    assert!(shell_owner.contains("pub fn shell_coulomb_potential"));
+    assert!(shell_owner.contains("pub fn shell_coulomb_energy"));
+}
+
+#[test]
 fn electronic_integral_contracts_have_one_method_neutral_owner() {
     let root = workspace_root();
     let owner_path = root.join("crates/tb/src/electronic/integrals.rs");

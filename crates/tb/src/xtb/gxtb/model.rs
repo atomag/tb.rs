@@ -57,12 +57,12 @@ use crate::scf::geometry::{
 #[cfg(feature = "gxtb-audit")]
 use crate::scf::guess::initial_guess_gxtb_eeqbc_seed;
 use crate::scf::guess::{reference_electron_count, reference_electron_occupation};
-#[cfg(feature = "gxtb-audit")]
-use crate::scf::shell_coulomb::shell_coulomb_potential;
 use crate::scf::spin::validate_spin_occupation_model;
 #[cfg(feature = "runtime-diagnostics")]
 use crate::time::Instant;
 use crate::xtb::acp::{AcpModel, AcpParameters, AcpProjectorSource, GxtbPbcAcpContraction};
+#[cfg(feature = "gxtb-audit")]
+use crate::xtb::gfn2::shell_coulomb::shell_coulomb_potential;
 use crate::xtb::h0::{
     apply_gxtb_h0_local_centered_anisotropy_field, gxtb_h0_binary_anisotropy_field, CoreHamiltonian,
 };

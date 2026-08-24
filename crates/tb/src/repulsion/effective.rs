@@ -32,46 +32,9 @@ use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, ArrayView2};
 
 use crate::repulsion::r#type::RepulsionType;
-use crate::xtb::gfn2::Gfn2Parameters;
 
-/// GFN2-xTB repulsion alpha parameters for elements 1-86 (H-Rn)
-/// These are the element-specific repulsion exponents.
-const GFN2_REP_ALPHA: [Real; 86] = [
-    // H - Ne (1-10)
-    2.213717, 3.604670, 0.475307, 0.939696, 1.373856, 1.247655, 1.682689, 2.165712, 2.421394,
-    3.318479, // Na - Ar (11-18)
-    0.572728, 0.917975, 0.876623, 1.187323, 1.143343, 1.214553, 1.577144, 0.896198,
-    // K - Kr (19-36)
-    0.482206, 0.683051, 0.574299, 0.723104, 0.928532, 0.966993, 1.071100, 1.113422, 1.241717,
-    1.077516, 0.998768, 1.160262, 1.122923, 1.222349, 1.249372, 1.230284, 1.296174, 0.908074,
-    // Rb - Xe (37-54)
-    0.574054, 0.697345, 0.706172, 0.681106, 0.865552, 1.034519, 1.019565, 1.031669, 1.094599,
-    1.092745, 0.678344, 0.936236, 1.024007, 1.139959, 1.122937, 1.000712, 1.017946, 1.012036,
-    // Cs - Rn (55-86)
-    0.585257, 0.716259, 0.737643, 0.729950, 0.734624, 0.739299, 0.743973, 0.748648, 0.753322,
-    0.757996, 0.762671, 0.767345, 0.772020, 0.776694, 0.781368, 0.786043, 0.790717, 0.852852,
-    0.990234, 1.018805, 1.170412, 1.221937, 1.197148, 1.204081, 0.919210, 1.137360, 1.399312,
-    1.179922, 1.130860, 0.957939, 0.963878, 0.965577,
-];
-
-/// GFN2-xTB effective nuclear charge parameters for elements 1-86 (H-Rn)
-const GFN2_REP_ZEFF: [Real; 86] = [
-    // H - Ne (1-10)
-    1.105388, 1.094283, 1.289367, 4.221216, 7.192431, 4.231078, 5.242592, 5.784415, 7.021486,
-    11.041068, // Na - Ar (11-18)
-    5.244917, 18.083164, 17.867328, 40.001111, 19.683502, 14.995090, 17.353134, 7.266606,
-    // K - Kr (19-36)
-    10.439482, 14.786701, 8.004267, 12.036336, 15.677873, 19.517914, 18.760605, 20.360089,
-    27.127744, 10.533269, 9.913846, 22.099503, 31.146750, 42.100144, 39.147587, 27.426779,
-    32.845361, 17.363803, // Rb - Xe (37-54)
-    44.338211, 34.365525, 17.326237, 24.263093, 30.562732, 48.312796, 44.779882, 28.070247,
-    38.035941, 28.674700, 6.493286, 26.226628, 63.854240, 80.053438, 77.057560, 48.614745,
-    63.319176, 51.188398, // Cs - Rn (55-86)
-    67.249039, 46.984607, 50.927529, 48.676714, 47.669448, 46.662183, 45.654917, 44.647651,
-    43.640385, 42.633120, 41.625854, 40.618588, 39.611322, 38.604057, 37.596791, 36.589525,
-    35.582259, 40.186772, 54.666156, 55.899801, 80.410086, 62.809871, 56.045639, 53.881425,
-    14.711475, 51.577544, 58.801614, 102.368258, 132.896832, 52.301232, 81.771063, 128.133580,
-];
+#[doc(hidden)]
+pub use crate::xtb::gfn2::adapters::{gfn2_rep_alpha, gfn2_rep_zeff, gfn2_repulsion_parameters};
 
 /// Default exponent for repulsion distance scaling
 pub const DEFAULT_KEXP: Real = 1.5;
@@ -82,14 +45,14 @@ pub const DEFAULT_REXP: Real = 1.0;
 /// Default real-space cutoff for repulsion interactions (Bohr)
 pub const DEFAULT_CUTOFF: Real = 25.0;
 
-fn get_atomic_numbers(elements: &[Element]) -> Vec<usize> {
+pub(crate) fn get_atomic_numbers(elements: &[Element]) -> Vec<usize> {
     elements
         .iter()
         .map(|element| element.atomic_number() as usize)
         .collect()
 }
 
-fn unique_elements(elements: &[usize]) -> Vec<usize> {
+pub(crate) fn unique_elements(elements: &[usize]) -> Vec<usize> {
     let mut unique = Vec::new();
     for &element in elements {
         if !unique.contains(&element) {
@@ -220,16 +183,6 @@ pub struct RepulsionParameters {
     pub cutoff: Real,
 }
 
-/// Get GFN2-xTB repulsion alpha parameters for elements 1-86
-pub fn gfn2_rep_alpha() -> &'static [Real; 86] {
-    &GFN2_REP_ALPHA
-}
-
-/// Get GFN2-xTB repulsion zeff parameters for elements 1-86
-pub fn gfn2_rep_zeff() -> &'static [Real; 86] {
-    &GFN2_REP_ZEFF
-}
-
 /// Create element-pair repulsion parameters from element-specific data
 ///
 /// # Arguments
@@ -293,38 +246,6 @@ pub fn create_repulsion_parameters(
         cutoff,
     }
 }
-
-/// Create GFN2-xTB repulsion parameters
-///
-/// # Arguments
-///
-/// * `elements` - Element atomic numbers for each unique element
-/// * `cutoff` - Optional real-space cutoff
-///
-/// # Returns
-///
-/// GFN2-xTB repulsion parameters
-pub fn gfn2_repulsion_parameters(elements: &[usize], cutoff: Option<Real>) -> RepulsionParameters {
-    let n_unique = elements.len();
-    let mut alpha = vec![0.0; n_unique];
-    let mut zeff = vec![0.0; n_unique];
-
-    for (i, &elem) in elements.iter().enumerate() {
-        let idx = elem.saturating_sub(1).min(85);
-        alpha[i] = GFN2_REP_ALPHA[idx];
-        zeff[i] = GFN2_REP_ZEFF[idx];
-    }
-
-    create_repulsion_parameters(
-        &alpha,
-        &zeff,
-        elements,
-        DEFAULT_KEXP,
-        DEFAULT_KEXP_LIGHT,
-        DEFAULT_REXP,
-        cutoff.unwrap_or(DEFAULT_CUTOFF),
-    )
-}
 /// Effective repulsion calculator for xTB Hamiltonian
 ///
 /// This struct provides methods to calculate repulsion energy, potential,
@@ -349,43 +270,6 @@ impl EffectiveRepulsion {
             cutoff: 0.0,
         })
     }
-
-    /// Create from GFN2-xTB parameters and full structure
-    pub fn from_gfn2_structure(params: &Gfn2Parameters, structure: &Structure) -> Self {
-        Self::from_gfn2_params(params, &structure.elements)
-    }
-
-    /// Create from default GFN2-xTB parameters and full structure
-    pub fn from_gfn2(structure: &Structure) -> Self {
-        let params = Gfn2Parameters::default();
-        Self::from_gfn2_structure(&params, structure)
-    }
-
-    /// Create from GFN2-xTB parameter set and structure elements
-    pub fn from_gfn2_params(params: &Gfn2Parameters, elements: &[Element]) -> Self {
-        let unique_elements = unique_elements(&get_atomic_numbers(elements));
-        let max_param_index = params.rep_alpha.len().saturating_sub(1).max(0);
-
-        let alpha: Vec<Real> = unique_elements
-            .iter()
-            .map(|&z| params.rep_alpha[z.saturating_sub(1).min(max_param_index)])
-            .collect();
-        let zeff: Vec<Real> = unique_elements
-            .iter()
-            .map(|&z| params.rep_zeff[z.saturating_sub(1).min(max_param_index)])
-            .collect();
-
-        let repulsion_parameters = create_repulsion_parameters(
-            &alpha,
-            &zeff,
-            &unique_elements,
-            params.rep_kexp,
-            params.rep_kexp_light,
-            params.rep_rexp,
-            DEFAULT_CUTOFF,
-        );
-        Self::new(repulsion_parameters)
-    }
     /// Create a new effective repulsion calculator
     ///
     /// # Arguments
@@ -397,21 +281,6 @@ impl EffectiveRepulsion {
     /// A new `EffectiveRepulsion` instance
     pub fn new(params: RepulsionParameters) -> Self {
         Self { params }
-    }
-
-    /// Create GFN2-xTB repulsion calculator
-    ///
-    /// # Arguments
-    ///
-    /// * `elements` - Element atomic numbers for each unique element
-    /// * `cutoff` - Optional real-space cutoff
-    ///
-    /// # Returns
-    ///
-    /// GFN2-xTB effective repulsion calculator
-    pub fn gfn2(elements: &[usize], cutoff: Option<Real>) -> Self {
-        let params = gfn2_repulsion_parameters(elements, cutoff);
-        Self::new(params)
     }
 
     /// Calculate total repulsion energy
@@ -738,6 +607,7 @@ pub fn element_repulsion(r: Real, alpha: Real, zeff: Real, kexp: Real, rexp: Rea
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xtb::gfn2::adapters::{GFN2_REP_ALPHA, GFN2_REP_ZEFF};
     use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
     use nalgebra::{Matrix3, Point3};
     use ndarray::array;

@@ -124,3 +124,12 @@ multipole storage, traversal descriptors, and SCF projection caches are owned by
 and reexports the public data types for compatibility. SCF, wavefunction, and
 method adapters import the neutral owner directly; repository policy rejects
 compatibility-path use for these shared contracts in generic consumers.
+
+## D3: method-owned GFN2 adapters
+
+GFN2 parameter-table selection and projection are owned by
+`xtb::gfn2::adapters`. Generic basis, Coulomb, repulsion, and SCF modules retain
+reusable numerical kernels and data structures. The GFN2 shell-Coulomb
+implementation is physically owned by `xtb::gfn2::shell_coulomb`; the former SCF
+path is a temporary compatibility export scheduled for D4. Public inherent
+constructor syntax remains unchanged.

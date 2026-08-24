@@ -11,9 +11,10 @@ use crate::electronic::integrals::{
 };
 use crate::error::{Error, Result};
 use crate::scf::dense_fock::DenseFockContribution;
-use crate::scf::geometry::{build_gfn2_third_order_interaction, build_scf_geometry_cache};
+use crate::scf::geometry::build_scf_geometry_cache;
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
+use crate::xtb::gfn2::adapters::build_gfn2_third_order_interaction;
 use crate::xtb::gxtb::charge::Expansion;
 use crate::xtb::gxtb::exchange::Fock as ExchangeFock;
 use crate::xtb::gxtb::multipole::Electrostatics;
