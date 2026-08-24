@@ -2,7 +2,7 @@
 //!
 //! Production concepts are organized by their role in the published energy
 //! expression. Reverse-engineering contracts and replay surfaces live under
-//! [`audit`] and require the explicit `gxtb-audit` feature outside unit tests.
+//! the `audit` namespace and require the explicit `gxtb-audit` feature outside unit tests.
 
 pub mod charge;
 pub mod exchange;

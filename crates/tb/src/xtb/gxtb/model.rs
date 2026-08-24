@@ -1278,7 +1278,7 @@ impl PreparationScope {
 /// derivative tensors.
 ///
 /// Derivative-capable preparation installs the same CN allocation in
-/// [`GxtbPreScfState`], so SCF and final response consumers do not retain a
+/// [`AtomicEnvironment`], so SCF and final response consumers do not retain a
 /// second value vector or repeat the geometry traversal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoordinationDerivatives {

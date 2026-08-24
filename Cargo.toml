@@ -38,6 +38,10 @@ dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
 
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+
 [workspace.dependencies]
 algebra = { path = "crates/algebra", default-features = false }
 # Linear algebra
