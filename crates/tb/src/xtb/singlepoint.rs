@@ -13,6 +13,7 @@ use crate::coulomb::shell::shell_coulomb_gradient_sigma_into_with_cache_and_scra
 use crate::cutoff::lattice_points_for_structure_cutoff;
 use crate::disp::d4::D4Dispersion;
 use crate::disp::r#type::DispersionType;
+use crate::electronic::integrals::{HamiltonianIntegrals, SparseIntegralKernelCache};
 use crate::error::{Error, Result};
 use crate::integral::multipole::{
     compute_multipole_fused_local_centered_vector_field_adjoint, multipole_cgto_into,
@@ -70,7 +71,7 @@ use crate::xtb::h0::{
     gxtb_h0_qvszp_basis_derivative_adjoint, gxtb_h0_qvszp_basis_derivative_hamiltonian,
     gxtb_h0_qvszp_normal_effective_charge_adjoint, CoreHamiltonian,
     GxtbCartesianDerivativeComponent, HamiltonianDerivativeContext, HamiltonianGradientWorkspace,
-    HamiltonianIntegrals, HamiltonianMatrixInput, HamiltonianSpinInputs, SparseIntegralKernelCache,
+    HamiltonianMatrixInput, HamiltonianSpinInputs,
 };
 use crate::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_basis_table,
