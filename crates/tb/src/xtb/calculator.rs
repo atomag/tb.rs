@@ -3,8 +3,7 @@
 //! Reference: tblite/src/tblite/xtb/calculator.f90
 
 use crate::basis::BasisSet;
-use crate::calculation::{CalculationRequest, CalculationResult};
-use crate::calculator::Calculator;
+use crate::calculation::{CalculationRequest, CalculationResult, Calculator, CalculatorBuilder};
 use crate::classical::halogen::HalogenCorrection;
 use crate::container::{ContainerCache, InteractionList, InteractionType};
 use crate::context::Context;
@@ -922,8 +921,30 @@ impl Calculator for XtbCalculator {
         self.basis.nsh()
     }
 
-    fn as_xtb(&self) -> Option<&XtbCalculator> {
-        Some(self)
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl dyn Calculator {
+    /// Return the maintained xTB calculator when this object owns one.
+    pub fn as_xtb(&self) -> Option<&XtbCalculator> {
+        self.downcast_ref::<XtbCalculator>()
+    }
+}
+
+impl CalculatorBuilder {
+    /// Create a GFN2-xTB calculator.
+    pub fn gfn2(structure: &Structure) -> Result<Box<dyn Calculator>> {
+        Ok(Box::new(XtbCalculator::new_gfn2(structure)?))
+    }
+
+    /// Create a geometry-prepared g-xTB calculator.
+    ///
+    /// Finite and periodic structures are prepared with the explicit image
+    /// translations required by EEQBC, CN, repulsion, and basis construction.
+    pub fn gxtb(structure: &Structure) -> Result<Box<dyn Calculator>> {
+        Ok(Box::new(XtbCalculator::gxtb(structure)?))
     }
 }
 
@@ -997,7 +1018,6 @@ impl PreparedCalculation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::calculator::{Calculator, CalculatorBuilder};
     use crate::container::ContainerCache;
     use crate::context::Context;
     use crate::properties::{

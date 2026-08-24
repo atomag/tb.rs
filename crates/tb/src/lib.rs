@@ -68,7 +68,6 @@ pub mod calculation;
 pub mod method;
 
 // Core modules
-mod calculator;
 pub mod context;
 pub mod error;
 pub mod properties;

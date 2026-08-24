@@ -426,16 +426,14 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
 #[test]
 fn canonical_calculation_result_has_one_struct_owner() {
     let root = workspace_root();
-    let calculation = fs::read_to_string(root.join("crates/tb/src/calculation.rs"))
-        .expect("read canonical calculation module");
-    let calculator = fs::read_to_string(root.join("crates/tb/src/calculator.rs"))
-        .expect("read calculator compatibility module");
+    let calculation_api = fs::read_to_string(root.join("crates/tb/src/calculation/api.rs"))
+        .expect("read canonical calculation contract owner");
     let singlepoint = fs::read_to_string(root.join("crates/tb/src/xtb/singlepoint.rs"))
         .expect("read xTB singlepoint implementation");
 
-    assert!(calculation.contains("pub struct CalculationResult"));
-    assert!(calculation.contains("pub struct CalculationRequest"));
-    assert!(!calculator.contains(concat!("pub struct Single", "PointResult")));
+    assert!(calculation_api.contains("pub struct CalculationResult"));
+    assert!(calculation_api.contains("pub struct CalculationRequest"));
+    assert!(!calculation_api.contains(concat!("pub struct Single", "PointResult")));
     assert!(!singlepoint.contains("pub struct CalculationResult"));
 }
 
@@ -1336,8 +1334,8 @@ fn supported_public_facade_and_governance_are_documented() {
     let diagnostics = fs::read_to_string(root.join("crates/tb/src/diagnostics.rs"))
         .expect("read documented TraceSink owner");
     let xtb = fs::read_to_string(root.join("crates/tb/src/xtb/mod.rs")).expect("read xTB root");
-    let calculator =
-        fs::read_to_string(root.join("crates/tb/src/calculator.rs")).expect("read calculator");
+    let calculation_api = fs::read_to_string(root.join("crates/tb/src/calculation/api.rs"))
+        .expect("read canonical calculation API owner");
     let xtb_calculator = fs::read_to_string(root.join("crates/tb/src/xtb/calculator.rs"))
         .expect("read xTB calculator");
     let architecture =
@@ -1361,11 +1359,22 @@ fn supported_public_facade_and_governance_are_documented() {
             "supported facade owner {owner} does not deny missing documentation"
         );
     }
-    assert!(lib.contains("mod calculator;"));
-    assert!(!lib.contains("pub mod calculator;"));
+    assert!(!root.join("crates/tb/src/calculator.rs").exists());
+    assert!(!lib.contains("mod calculator;"));
+    assert!(calculation.contains("mod api;"));
+    assert!(calculation.contains("pub use api::{"));
+    assert!(calculation_api.contains("pub trait Calculator: Any"));
+    assert!(calculation_api.contains("pub struct CalculatorBuilder;"));
+    assert!(!calculation_api.contains("crate::xtb"));
+    assert!(!calculation_api.contains("crate::ceh"));
     assert!(xtb.contains("pub(crate) mod calculator;"));
     assert!(!xtb.contains("pub mod calculator;"));
-    assert!(!calculator.contains("pub type SinglePointResult"));
+    assert!(xtb_calculator.contains("impl CalculatorBuilder"));
+    assert!(xtb_calculator.contains("impl dyn Calculator"));
+    let ceh_calculator = fs::read_to_string(root.join("crates/tb/src/ceh/calculator.rs"))
+        .expect("read CEH calculator owner");
+    assert!(ceh_calculator.contains("impl CalculatorBuilder"));
+    assert!(!calculation_api.contains("pub type SinglePointResult"));
     assert!(!xtb_calculator.contains("pub type Calculation = PreparedCalculation"));
     assert!(!xtb.contains("GxtbOneElectronResponseReplay"));
 

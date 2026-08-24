@@ -103,3 +103,15 @@ infrastructure and method implementations. The cleanup sequence is therefore:
 
 This sequence prevents a package split from merely reproducing the current
 source cycle across crate boundaries.
+
+## D1: canonical calculation contract owner
+
+`crates/tb/src/calculation/api.rs` is the sole owner of `Calculator`,
+`CalculatorBuilder`, `CalculationRequest`, and `CalculationResult`. Concrete
+constructor methods are inherent implementations in the xTB and CEH owners. The
+neutral contract exposes `Any`-based checked downcasting, while the xTB module
+provides the compatibility `dyn Calculator::as_xtb` extension. Consequently the
+calculation contract no longer imports a concrete method implementation or a
+parallel calculator module. Repository policy rejects restoration of
+`src/calculator.rs` and rejects `crate::xtb`/`crate::ceh` references in the
+contract owner.
