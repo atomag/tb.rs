@@ -2,6 +2,7 @@ pub(crate) mod cohort;
 
 pub(crate) use crate::threading::balanced_ranges;
 use crate::threading::{configured_thread_count, requested_threads, ThreadRequest};
+pub(crate) use cohort::ParallelTeam;
 use std::cell::Cell;
 use std::sync::OnceLock;
 
@@ -85,6 +86,18 @@ where
         cohort::subcohort(lane, worker_limit).run(worker_count, &work);
     } else {
         cohort::cohort().run(worker_count, &work);
+    }
+}
+
+/// Retain one deterministic worker assignment across repeated panel steps.
+pub(crate) fn with_parallel_team<R>(
+    worker_count: usize,
+    body: impl FnOnce(&ParallelTeam<'_>) -> R,
+) -> R {
+    if let (Some(lane), Some(worker_limit)) = (subteam_lane(), subteam_limit()) {
+        cohort::subcohort(lane, worker_limit).with_team(worker_count, body)
+    } else {
+        cohort::cohort().with_team(worker_count, body)
     }
 }
 

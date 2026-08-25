@@ -3,7 +3,7 @@
 //! Translated from LAPACK's `dlatrd.f`.
 //! This mirrors the auxiliary blocked reduction used by `DSYTRD`.
 
-use crate::parallel::{parallel_for, thread_count};
+use crate::parallel::{parallel_for, thread_count, with_parallel_team, ParallelTeam};
 use crate::{Error, Real, Result};
 use ndarray::{linalg::general_mat_vec_mul, s, Array2, ArrayView1, ArrayViewMut1};
 
@@ -13,16 +13,27 @@ use super::vector_view::{ddot_view, dlarfg_view};
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 const HALF: Real = 0.5;
-// A symmetric output entry visits O(n) matrix elements. This floor keeps the
-// 396-AO case serial, uses two workers near 528, and five near 792 when the
-// caller requests enough workers. Those crossover choices passed the paired
-// Apple arm64 campaign recorded with this implementation.
+// Post-P1/P2 Apple-Silicon caffeine10 screening places the tiled-kernel
+// crossover at 15,000 units of symmetric matvec work per worker. A final
+// seven-pair screen found 7,500 slower for GFN2 and a negative median paired
+// gain for both methods. Keep the established threshold elsewhere until
+// equivalent architecture-specific measurements exist.
+#[cfg(target_arch = "aarch64")]
+const DLATRD_SYMV_MIN_WORK_PER_THREAD: usize = 15_000;
+#[cfg(not(target_arch = "aarch64"))]
 const DLATRD_SYMV_MIN_WORK_PER_THREAD: usize = 120_000;
+const DLATRD_SYMV_TILE: usize = 32;
+#[cfg(target_arch = "aarch64")]
+const CACHE_LINE_BYTES: usize = 128;
+#[cfg(not(target_arch = "aarch64"))]
+const CACHE_LINE_BYTES: usize = 64;
+const CACHE_LINE_DOUBLES: usize = CACHE_LINE_BYTES / std::mem::size_of::<Real>();
 
 pub(crate) struct DlatrdScratch {
     w_col: Vec<Real>,
     aux: Vec<Real>,
     v_col: Vec<Real>,
+    partial_y: Vec<Real>,
 }
 
 impl DlatrdScratch {
@@ -31,6 +42,7 @@ impl DlatrdScratch {
             w_col: Vec::new(),
             aux: Vec::new(),
             v_col: Vec::new(),
+            partial_y: Vec::new(),
         }
     }
 }
@@ -109,6 +121,27 @@ pub(crate) fn dlatrd_with_scratch(
     }
 
     let symv_workers = thread_count(n, n.saturating_mul(n), DLATRD_SYMV_MIN_WORK_PER_THREAD);
+    if symv_workers > 1 {
+        return with_parallel_team(symv_workers, |team| {
+            dlatrd_panel_with_team(uplo, n, nb, a, e, tau, w, scratch, Some(team))
+        });
+    }
+    dlatrd_panel_with_team(uplo, n, nb, a, e, tau, w, scratch, None)
+}
+
+#[allow(clippy::too_many_arguments, clippy::many_single_char_names)]
+fn dlatrd_panel_with_team(
+    uplo: char,
+    n: usize,
+    nb: usize,
+    a: &mut Array2<Real>,
+    e: &mut [Real],
+    tau: &mut [Real],
+    w: &mut Array2<Real>,
+    scratch: &mut DlatrdScratch,
+    team: Option<&ParallelTeam<'_>>,
+) -> Result<()> {
+    let symv_workers = team.map_or(1, ParallelTeam::worker_count);
 
     if lsame(uplo, 'U') {
         // Upper triangle: reduce the last NB columns.
@@ -158,6 +191,8 @@ pub(crate) fn dlatrd_with_scratch(
                     ZERO,
                     &mut scratch.w_col,
                     symv_workers,
+                    team,
+                    &mut scratch.partial_y,
                 )?;
 
                 if i1 < n {
@@ -272,6 +307,8 @@ pub(crate) fn dlatrd_with_scratch(
                     ZERO,
                     &mut scratch.w_col,
                     symv_workers,
+                    team,
+                    &mut scratch.partial_y,
                 )?;
 
                 resize_and_zero(&mut scratch.aux, i);
@@ -633,7 +670,10 @@ fn dsymv_submatrix_output_parallel_with_threads(
     beta: Real,
     y: &mut [Real],
     workers: usize,
+    team: Option<&ParallelTeam<'_>>,
+    partial_y: &mut Vec<Real>,
 ) -> Result<()> {
+    let workers = team.map_or(workers, ParallelTeam::worker_count);
     assert!(workers > 0, "DLATRD SYMV worker count must be positive");
     if workers == 1 || n < 2 {
         return if upper {
@@ -648,85 +688,201 @@ fn dsymv_submatrix_output_parallel_with_threads(
         ));
     }
 
-    let workers = workers.min(n);
+    scale_y(&mut y[..n], beta);
+    if alpha == ZERO {
+        return Ok(());
+    }
+
+    // Keep a complete cache line between the used parts of adjacent private
+    // outputs regardless of the Vec's base alignment.
+    let stride = n.checked_add(CACHE_LINE_DOUBLES).ok_or_else(|| {
+        Error::InvalidInput("DLATRD: symmetric matvec scratch size overflow".to_string())
+    })?;
+    let required = workers.checked_mul(stride).ok_or_else(|| {
+        Error::InvalidInput("DLATRD: symmetric matvec scratch size overflow".to_string())
+    })?;
+    if partial_y.len() < required {
+        partial_y.resize(required, ZERO);
+    }
+
     let cols = a.ncols();
     let data = a
         .as_slice_memory_order()
         .expect("DLATRD: matrix storage must be contiguous");
     let x = &x[..n];
-    let output = SharedSymvOutput(y.as_mut_ptr());
+    let tile_count = n.div_ceil(DLATRD_SYMV_TILE);
+    let partials = SharedSymvPartials {
+        ptr: partial_y.as_mut_ptr(),
+        stride,
+    };
 
-    parallel_for(workers, |worker| {
-        let start = n * worker / workers;
-        let end = n * (worker + 1) / workers;
-        // SAFETY: worker intervals are deterministic, contiguous, disjoint,
-        // and cover 0..n exactly. A and X remain immutable until the cohort
-        // completes.
-        let owned = unsafe { output.range(start, end - start) };
-        scale_y(owned, beta);
-        if alpha == ZERO {
-            return;
-        }
-
+    let work = |worker| {
+        // SAFETY: worker indices are unique within a team step and every used
+        // range is stride-separated from every other worker range.
+        let partial = unsafe { partials.worker(worker, n) };
+        partial.fill(ZERO);
+        let mut task = 0usize;
         if upper {
-            for source in 0..n {
-                let source_base = (offset + source) * cols + offset;
-                let first_target = (source + 1).max(start);
-                if first_target < end {
-                    axpy_slice(
-                        alpha * x[source],
-                        &data[(source_base + first_target)..(source_base + end)],
-                        &mut owned[(first_target - start)..],
-                    );
-                }
-                if (start..end).contains(&source) {
-                    let mut sum = data[source_base + source] * x[source];
-                    if source + 1 < n {
-                        sum += dot_slice(
-                            &data[(source_base + source + 1)..(source_base + n)],
-                            &x[(source + 1)..n],
-                        );
+            for tile_row in 0..tile_count {
+                let row_start = tile_row * DLATRD_SYMV_TILE;
+                let row_end = (row_start + DLATRD_SYMV_TILE).min(n);
+                for tile_col in tile_row..tile_count {
+                    if task % workers == worker {
+                        let col_start = tile_col * DLATRD_SYMV_TILE;
+                        let col_end = (col_start + DLATRD_SYMV_TILE).min(n);
+                        if tile_row == tile_col {
+                            accumulate_upper_diagonal_tile(
+                                data, cols, offset, row_start, row_end, x, partial,
+                            );
+                        } else {
+                            accumulate_offdiagonal_tile(
+                                data, cols, offset, row_start, row_end, col_start, col_end, x,
+                                partial,
+                            );
+                        }
                     }
-                    owned[source - start] += alpha * sum;
+                    task += 1;
                 }
             }
         } else {
-            for source in 0..n {
-                let source_base = (offset + source) * cols + offset;
-                let last_target = source.min(end);
-                if start < last_target {
-                    axpy_slice(
-                        alpha * x[source],
-                        &data[(source_base + start)..(source_base + last_target)],
-                        &mut owned[..(last_target - start)],
-                    );
-                }
-                if (start..end).contains(&source) {
-                    let mut sum = data[source_base + source] * x[source];
-                    if source > 0 {
-                        sum += dot_slice(&data[source_base..(source_base + source)], &x[..source]);
+            for tile_row in 0..tile_count {
+                let row_start = tile_row * DLATRD_SYMV_TILE;
+                let row_end = (row_start + DLATRD_SYMV_TILE).min(n);
+                for tile_col in 0..=tile_row {
+                    if task % workers == worker {
+                        let col_start = tile_col * DLATRD_SYMV_TILE;
+                        let col_end = (col_start + DLATRD_SYMV_TILE).min(n);
+                        if tile_row == tile_col {
+                            accumulate_lower_diagonal_tile(
+                                data, cols, offset, row_start, row_end, x, partial,
+                            );
+                        } else {
+                            accumulate_offdiagonal_tile(
+                                data, cols, offset, row_start, row_end, col_start, col_end, x,
+                                partial,
+                            );
+                        }
                     }
-                    owned[source - start] += alpha * sum;
+                    task += 1;
                 }
             }
         }
-    });
+    };
+
+    if let Some(team) = team {
+        team.run(work);
+    } else {
+        parallel_for(workers, work);
+    }
+    drop(partials);
+
+    // Reduction order is fixed by worker index and independent of completion
+    // order, making a selected worker count reproducible.
+    for worker in 0..workers {
+        let start = worker * stride;
+        axpy_slice(alpha, &partial_y[start..(start + n)], &mut y[..n]);
+    }
     Ok(())
 }
 
-struct SharedSymvOutput(*mut Real);
+struct SharedSymvPartials {
+    ptr: *mut Real,
+    stride: usize,
+}
 
-// SAFETY: callers create disjoint output intervals before exposing mutable
-// slices to cohort workers, and do not access the output until the cohort
-// completes.
-unsafe impl Sync for SharedSymvOutput {}
+// SAFETY: each worker receives one non-overlapping private output and a full
+// cache-line gap separates adjacent used ranges.
+unsafe impl Sync for SharedSymvPartials {}
 
-impl SharedSymvOutput {
-    // The immutable wrapper is shared only so cohort workers can derive mutually
-    // disjoint mutable ranges. The caller-enforced partition is documented above.
+impl SharedSymvPartials {
     #[allow(clippy::mut_from_ref)]
-    unsafe fn range(&self, start: usize, len: usize) -> &mut [Real] {
-        unsafe { std::slice::from_raw_parts_mut(self.0.add(start), len) }
+    unsafe fn worker(&self, worker: usize, n: usize) -> &mut [Real] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.add(worker * self.stride), n) }
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn accumulate_offdiagonal_tile(
+    data: &[Real],
+    cols: usize,
+    offset: usize,
+    row_start: usize,
+    row_end: usize,
+    col_start: usize,
+    col_end: usize,
+    x: &[Real],
+    partial: &mut [Real],
+) {
+    debug_assert!(row_end <= col_start || col_end <= row_start);
+    let x_cols = &x[col_start..col_end];
+    for row in row_start..row_end {
+        let base = (offset + row) * cols + offset;
+        let values = &data[(base + col_start)..(base + col_end)];
+        let xi = x[row];
+        let mut row_sum = ZERO;
+        {
+            let partial_cols = &mut partial[col_start..col_end];
+            for ((&value, &xj), target) in values.iter().zip(x_cols).zip(partial_cols) {
+                row_sum += value * xj;
+                *target += value * xi;
+            }
+        }
+        partial[row] += row_sum;
+    }
+}
+
+#[inline(always)]
+fn accumulate_upper_diagonal_tile(
+    data: &[Real],
+    cols: usize,
+    offset: usize,
+    start: usize,
+    end: usize,
+    x: &[Real],
+    partial: &mut [Real],
+) {
+    for row in start..end {
+        let base = (offset + row) * cols + offset;
+        let xi = x[row];
+        let mut row_sum = data[base + row] * xi;
+        if row + 1 < end {
+            let values = &data[(base + row + 1)..(base + end)];
+            let x_tail = &x[(row + 1)..end];
+            let partial_tail = &mut partial[(row + 1)..end];
+            for ((&value, &xj), target) in values.iter().zip(x_tail).zip(partial_tail) {
+                row_sum += value * xj;
+                *target += value * xi;
+            }
+        }
+        partial[row] += row_sum;
+    }
+}
+
+#[inline(always)]
+fn accumulate_lower_diagonal_tile(
+    data: &[Real],
+    cols: usize,
+    offset: usize,
+    start: usize,
+    end: usize,
+    x: &[Real],
+    partial: &mut [Real],
+) {
+    for row in start..end {
+        let base = (offset + row) * cols + offset;
+        let xi = x[row];
+        let mut row_sum = data[base + row] * xi;
+        if start < row {
+            let values = &data[(base + start)..(base + row)];
+            let x_prefix = &x[start..row];
+            let partial_prefix = &mut partial[start..row];
+            for ((&value, &xj), target) in values.iter().zip(x_prefix).zip(partial_prefix) {
+                row_sum += value * xj;
+                *target += value * xi;
+            }
+        }
+        partial[row] += row_sum;
     }
 }
 
@@ -778,7 +934,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn output_owned_symv_matches_serial_bitwise() {
+    fn tiled_symv_matches_serial() {
         for n in [31usize, 32, 33, 67, 127] {
             let offset = 3usize;
             let order = n + offset + 4;
@@ -793,6 +949,7 @@ mod tests {
             let initial = (0..n)
                 .map(|index| (((index * 23 + 5) % 47) as Real - 23.0) / 59.0)
                 .collect::<Vec<_>>();
+            let mut partial_y = Vec::new();
 
             for upper in [true, false] {
                 let mut expected = initial.clone();
@@ -816,19 +973,123 @@ mod tests {
                         -0.375,
                         &mut actual,
                         workers,
+                        None,
+                        &mut partial_y,
                     )
                     .unwrap();
 
+                    for (index, (&actual, &expected)) in actual.iter().zip(&expected).enumerate() {
+                        assert!(
+                            (actual - expected).abs() < 2.0e-14,
+                            "tiled SYMV differs for n={n}, upper={upper}, workers={workers}, index={index}: actual={actual:e} expected={expected:e}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn panel_team_dlatrd_matches_serial_and_repeats() {
+        let n = 67usize;
+        let nb = 8usize;
+        let base = Array2::from_shape_fn((n, n), |(row, col)| {
+            let low = row.min(col);
+            let high = row.max(col);
+            let value = (((low * 31 + high * 17 + 13) % 101) as Real - 50.0) / 211.0;
+            if row == col {
+                value + 3.0 + row as Real / n as Real
+            } else {
+                value
+            }
+        });
+
+        for uplo in ['U', 'L'] {
+            let mut serial_a = base.clone();
+            let mut serial_e = vec![ZERO; n - 1];
+            let mut serial_tau = vec![ZERO; n - 1];
+            let mut serial_w = Array2::zeros((n, nb));
+            let mut serial_scratch = DlatrdScratch::new();
+            dlatrd_panel_with_team(
+                uplo,
+                n,
+                nb,
+                &mut serial_a,
+                &mut serial_e,
+                &mut serial_tau,
+                &mut serial_w,
+                &mut serial_scratch,
+                None,
+            )
+            .unwrap();
+
+            let (parallel, repeat) = with_parallel_team(4, |team| {
+                let run = || {
+                    let mut a = base.clone();
+                    let mut e = vec![ZERO; n - 1];
+                    let mut tau = vec![ZERO; n - 1];
+                    let mut w = Array2::zeros((n, nb));
+                    let mut scratch = DlatrdScratch::new();
+                    dlatrd_panel_with_team(
+                        uplo,
+                        n,
+                        nb,
+                        &mut a,
+                        &mut e,
+                        &mut tau,
+                        &mut w,
+                        &mut scratch,
+                        Some(team),
+                    )
+                    .unwrap();
+                    (a, e, tau, w)
+                };
+                (run(), run())
+            });
+            let (parallel_a, parallel_e, parallel_tau, parallel_w) = parallel;
+            let (repeat_a, repeat_e, repeat_tau, repeat_w) = repeat;
+
+            for (name, serial, parallel) in [
+                (
+                    "matrix",
+                    serial_a.as_slice().unwrap(),
+                    parallel_a.as_slice().unwrap(),
+                ),
+                ("offdiagonal", serial_e.as_slice(), parallel_e.as_slice()),
+                ("reflector", serial_tau.as_slice(), parallel_tau.as_slice()),
+                (
+                    "workspace",
+                    serial_w.as_slice().unwrap(),
+                    parallel_w.as_slice().unwrap(),
+                ),
+            ] {
+                for (index, (&lhs, &rhs)) in serial.iter().zip(parallel).enumerate() {
+                    assert!(
+                        (lhs - rhs).abs() < 2.0e-11,
+                        "panel-team {name} differs for uplo={uplo}, index={index}: serial={lhs:e} parallel={rhs:e}"
+                    );
+                }
+            }
+
+            for (name, first, second) in [
+                (
+                    "matrix",
+                    parallel_a.as_slice().unwrap(),
+                    repeat_a.as_slice().unwrap(),
+                ),
+                ("offdiagonal", parallel_e.as_slice(), repeat_e.as_slice()),
+                ("reflector", parallel_tau.as_slice(), repeat_tau.as_slice()),
+                (
+                    "workspace",
+                    parallel_w.as_slice().unwrap(),
+                    repeat_w.as_slice().unwrap(),
+                ),
+            ] {
+                for (index, (&lhs, &rhs)) in first.iter().zip(second).enumerate() {
                     assert_eq!(
-                        actual
-                            .iter()
-                            .map(|value| value.to_bits())
-                            .collect::<Vec<_>>(),
-                        expected
-                            .iter()
-                            .map(|value| value.to_bits())
-                            .collect::<Vec<_>>(),
-                        "output-owned SYMV differs for n={n}, upper={upper}, workers={workers}"
+                        lhs.to_bits(),
+                        rhs.to_bits(),
+                        "panel-team {name} is nondeterministic for uplo={uplo}, index={index}"
                     );
                 }
             }
