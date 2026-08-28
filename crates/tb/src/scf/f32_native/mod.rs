@@ -7,16 +7,22 @@
 
 mod electronic;
 mod geometry_basis;
+mod gxtb_charge;
+mod gxtb_pair;
 mod gxtb_theory;
 mod linalg;
 mod optimizer;
+mod special;
 mod webgpu;
 
 pub(crate) use electronic::*;
 pub(crate) use geometry_basis::*;
+pub(crate) use gxtb_charge::*;
+pub(crate) use gxtb_pair::*;
 pub(crate) use gxtb_theory::*;
 pub(crate) use linalg::*;
 pub(crate) use optimizer::*;
+pub(crate) use special::*;
 pub(crate) use webgpu::*;
 
 /// One checked-in WGSL compute module generated from a canonical Slang entry.

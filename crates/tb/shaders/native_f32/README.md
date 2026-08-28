@@ -32,3 +32,8 @@ The first dedicated g-xTB theory module currently covers the onsite shell spin
 energy/potential and atom-resolved fourth-order charge confinement. Every listed
 entry has a native-f32 CPU oracle and is executed through WebGPU in the Metal
 correctness gate.
+The second dedicated g-xTB theory slice covers released-finite TB1–TB4 shell
+energies and variational potentials, the error-function coordination number,
+the charge-dependent two-exponential repulsion, and all five finite-system AES
+pair ranks. The portable error-function approximation is shared exactly by the
+Rust and Slang paths.

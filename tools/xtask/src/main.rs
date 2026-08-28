@@ -134,9 +134,9 @@ fn read_manifest(root: &Path) -> Result<Vec<KernelSpec>, String> {
         }
         entries.push(spec);
     }
-    if entries.len() != 23 {
+    if entries.len() != 31 {
         return Err(format!(
-            "expected 23 native-f32 kernels, found {}",
+            "expected 31 native-f32 kernels, found {}",
             entries.len()
         ));
     }

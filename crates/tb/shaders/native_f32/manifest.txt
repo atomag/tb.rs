@@ -22,3 +22,11 @@ optimizer.slang right_retract_main right_retract_main.wgsl 64 1 1
 optimizer.slang invariant_elementwise_main invariant_elementwise_main.wgsl 64 1 1
 gxtb_theory.slang gxtb_spin_energy_potential_main gxtb_spin_energy_potential_main.wgsl 64 1 1
 gxtb_theory.slang gxtb_fourth_order_energy_potential_main gxtb_fourth_order_energy_potential_main.wgsl 64 1 1
+gxtb_charge.slang gxtb_first_order_energy_potential_main gxtb_first_order_energy_potential_main.wgsl 64 1 1
+gxtb_charge.slang gxtb_second_order_energy_potential_main gxtb_second_order_energy_potential_main.wgsl 64 1 1
+gxtb_charge.slang gxtb_third_order_energy_potential_main gxtb_third_order_energy_potential_main.wgsl 64 1 1
+gxtb_charge.slang gxtb_fourth_order_shell_energy_potential_main gxtb_fourth_order_shell_energy_potential_main.wgsl 64 1 1
+gxtb_pair.slang gxtb_coordination_number_main gxtb_coordination_number_main.wgsl 64 1 1
+gxtb_pair.slang gxtb_repulsion_pair_main gxtb_repulsion_pair_main.wgsl 64 1 1
+gxtb_pair.slang gxtb_repulsion_atom_reduce_main gxtb_repulsion_atom_reduce_main.wgsl 64 1 1
+gxtb_pair.slang gxtb_aes_pair_energy_main gxtb_aes_pair_energy_main.wgsl 64 1 1
