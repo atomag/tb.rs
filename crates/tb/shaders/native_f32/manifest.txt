@@ -1,0 +1,24 @@
+# canonical-source entry-point generated-wgsl workgroup-x workgroup-y workgroup-z
+geometry_basis.slang pair_geometry_main pair_geometry_main.wgsl 64 1 1
+geometry_basis.slang qvszp_effective_charge_main qvszp_effective_charge_main.wgsl 64 1 1
+geometry_basis.slang qvszp_contraction_main qvszp_contraction_main.wgsl 64 1 1
+linear_algebra.slang metric_scale_main metric_scale_main.wgsl 64 1 1
+linear_algebra.slang condition_metric_main condition_metric_main.wgsl 8 8 1
+linear_algebra.slang square_matmul_main square_matmul_main.wgsl 8 8 1
+linear_algebra.slang thin_apply_main thin_apply_main.wgsl 8 8 1
+linear_algebra.slang thin_gram_main thin_gram_main.wgsl 8 8 1
+linear_algebra.slang density_main density_main.wgsl 8 8 1
+linear_algebra.slang metric_residual_main metric_residual_main.wgsl 8 8 1
+electronic.slang mulliken_ao_main mulliken_ao_main.wgsl 64 1 1
+electronic.slang reduce_atomic_multipoles_main reduce_atomic_multipoles_main.wgsl 64 1 1
+electronic.slang scc_potential_main scc_potential_main.wgsl 64 1 1
+electronic.slang multipole_fock_main multipole_fock_main.wgsl 8 8 1
+electronic.slang hadamard_main hadamard_main.wgsl 64 1 1
+electronic.slang mfx_combine_main mfx_combine_main.wgsl 64 1 1
+optimizer.slang block_precondition_main block_precondition_main.wgsl 1 1 1
+optimizer.slang trust_region_trial_main trust_region_trial_main.wgsl 64 1 1
+optimizer.slang small_cholesky_main small_cholesky_main.wgsl 1 1 1
+optimizer.slang right_retract_main right_retract_main.wgsl 64 1 1
+optimizer.slang invariant_elementwise_main invariant_elementwise_main.wgsl 64 1 1
+gxtb_theory.slang gxtb_spin_energy_potential_main gxtb_spin_energy_potential_main.wgsl 64 1 1
+gxtb_theory.slang gxtb_fourth_order_energy_potential_main gxtb_fourth_order_energy_potential_main.wgsl 64 1 1

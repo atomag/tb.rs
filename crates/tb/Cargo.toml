@@ -23,10 +23,20 @@ toml = { workspace = true, optional = true }
 nalgebra.workspace = true
 libm.workspace = true
 sha2 = "0.10"
+bytemuck = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "metal", "vulkan", "dx12", "gles"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "webgpu"] }
 
 [features]
 default = ["runtime-diagnostics"]
 runtime-diagnostics = ["algebra/runtime-diagnostics"]
+# Native-f32 WGSL kernels, WebGPU dispatch, and CPU validation oracle.
+webgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu"]
 openblas-eigensolver = ["algebra/openblas-eigensolver"]
 api = ["param-io"]
 fixture-json = ["fixtures", "serde", "serde_json"]
@@ -44,6 +54,7 @@ serde = ["dep:serde"]
 slow-tests = []
 
 [dev-dependencies]
+naga.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

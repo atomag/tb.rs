@@ -20,6 +20,8 @@ jobs:
           cargo +nightly --version
       - name: Format
         run: cargo +nightly fmt --all -- --check
+      - name: Validate checked-in Slang-generated shaders
+        run: CARGO_NET_OFFLINE=true cargo +nightly run -p xtask --locked --offline -- shaders validate
       - name: Check default workspace targets
         run: CARGO_NET_OFFLINE=true cargo +nightly check --workspace --all-targets --locked --offline
       - name: Check supported all-feature production targets

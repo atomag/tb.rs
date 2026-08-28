@@ -11,6 +11,8 @@ pub(crate) mod dense_fock;
 pub(crate) mod diis;
 pub(crate) mod driver;
 pub(crate) mod energy;
+#[cfg(feature = "webgpu")]
+pub(crate) mod f32_native;
 pub(crate) mod fock;
 pub(crate) mod fock_diis;
 pub mod geometry;
