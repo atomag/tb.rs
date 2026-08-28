@@ -646,6 +646,8 @@ impl WebGpuContext {
 }
 
 mod electronic;
+mod gxtb_charge;
+mod gxtb_pair;
 mod gxtb_theory;
 mod linalg;
 mod optimizer;

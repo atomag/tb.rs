@@ -1,6 +1,8 @@
 use super::*;
 use std::collections::BTreeSet;
 
+mod gxtb_charge_pair;
+
 fn assert_close(label: &str, actual: f32, expected: f32, tolerance: f32) {
     let error = (actual - expected).abs();
     assert!(
@@ -327,7 +329,7 @@ fn slang_generated_wgsl_manifest_is_unique_valid_and_f32_only() {
 
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(WGSL_KERNELS.len(), 23);
+    assert_eq!(WGSL_KERNELS.len(), 31);
     for kernel in WGSL_KERNELS {
         assert!(
             identities.insert((kernel.source_name, kernel.entry_point)),
@@ -394,7 +396,7 @@ fn slang_generated_wgsl_manifest_is_unique_valid_and_f32_only() {
             }
         }
     }
-    assert_eq!(parsed_sources.len(), 21);
+    assert_eq!(parsed_sources.len(), 31);
 }
 
 #[test]
