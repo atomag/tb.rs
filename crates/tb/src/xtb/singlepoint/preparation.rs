@@ -14,8 +14,93 @@ pub(super) fn build_singlepoint_runtime(
         calc,
         compute_derivatives,
         integral_cutoff,
+        &ScfExecutionPolicy::default(),
     )?;
     Ok(runtime)
+}
+
+fn gxtb_components_with_one_electron_policy(
+    runtime: &mut SinglepointExecutionRuntime,
+    mol: &Structure,
+    _compute_derivatives: bool,
+    components: Arc<PreparedSystem>,
+    policy: ScfGxtbOneElectronPolicy,
+) -> Result<Arc<PreparedSystem>> {
+    if policy == ScfGxtbOneElectronPolicy::CpuF64 {
+        return Ok(components);
+    }
+    let fallback = policy == ScfGxtbOneElectronPolicy::WebGpuF32WithCpuFallback;
+    if mol.periodic != PeriodicBoundary::None {
+        if fallback {
+            return Ok(components);
+        }
+        return Err(Error::InvalidInput(
+            "required g-xTB WebGPU one-electron preparation currently supports finite structures only"
+                .to_string(),
+        ));
+    }
+    // The WebGPU producer replaces only the converged one-electron matrix.
+    // All CPU-prepared coordinate, CN, integral, H0, H1, ACP, and response
+    // derivative owners remain attached to `PreparedSystem`, so analytical
+    // gradients can consume the same source-backed derivative graph after a
+    // native-f32 SCF.
+
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    {
+        if runtime.webgpu.is_none() {
+            match crate::scf::f32_native::WebGpuContext::request_blocking() {
+                Ok(context) => runtime.webgpu = Some(context),
+                Err(_error) if fallback => return Ok(components),
+                Err(error) => return Err(error),
+            }
+        }
+        let context = runtime
+            .webgpu
+            .as_ref()
+            .expect("successful WebGPU initialization must retain a context");
+        let output = match context.gxtb_prepared_one_electron_resident_f32(mol, &components) {
+            Ok(output) => output,
+            Err(_error) if fallback => return Ok(components),
+            Err(error) => return Err(error),
+        };
+        let nao = components.acp_basis.nao();
+        if output.nao as usize != nao || output.hamiltonian.len() != nao * nao {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB WebGPU one-electron output has {} AOs and {} values for a {nao}-AO prepared graph",
+                output.nao,
+                output.hamiltonian.len()
+            )));
+        }
+        let matrix = Array2::from_shape_vec(
+            (nao, nao),
+            output
+                .hamiltonian
+                .into_iter()
+                .map(Real::from)
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|error| {
+            Error::InvalidInput(format!(
+                "reshape g-xTB WebGPU one-electron Hamiltonian: {error}"
+            ))
+        })?;
+        let mut prepared = (*components).clone();
+        prepared.one_electron.hamiltonian = matrix;
+        Ok(Arc::new(prepared))
+    }
+
+    #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+    {
+        let _ = runtime;
+        if fallback {
+            Ok(components)
+        } else {
+            Err(Error::InvalidInput(
+                "required g-xTB WebGPU one-electron preparation is unavailable in this build or target"
+                    .to_string(),
+            ))
+        }
+    }
 }
 
 pub(super) fn prepare_singlepoint_runtime(
@@ -24,6 +109,7 @@ pub(super) fn prepare_singlepoint_runtime(
     calc: &XtbCalculator,
     compute_derivatives: bool,
     _integral_cutoff: Real,
+    execution: &ScfExecutionPolicy,
 ) -> Result<()> {
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_RUNTIME_TIMING").is_some();
     let total_started = collect_timing.then(Instant::now);
@@ -38,6 +124,13 @@ pub(super) fn prepare_singlepoint_runtime(
         } else {
             Arc::new(gxtb_runtime_pre_scf_components(mol, requested)?)
         };
+        let components = gxtb_components_with_one_electron_policy(
+            runtime,
+            mol,
+            compute_derivatives,
+            components,
+            execution.gxtb_one_electron,
+        )?;
         if let Some(started) = stage_started.replace(Instant::now()) {
             eprintln!(
                 "DBG_RUNTIME_TIMING name=gxtb_components total_ms={:.3}",
@@ -86,6 +179,7 @@ pub(super) fn prepare_singlepoint_runtime(
         .scf
         .prepare(mol, &calc.basis, &calc.h0, &calc.coulomb)?;
     if calc.h0.is_gxtb() {
+        runtime.scf.configure_gxtb_webgpu_scf(execution.gxtb_scf)?;
         runtime
             .scf
             .update_gxtb_dispersion_cache(mol, &mut runtime.dispersion_cache)?;

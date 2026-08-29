@@ -38,8 +38,8 @@ use crate::scf::potential::{
 use crate::scf::runtime::{PreparedMethodScfRuntimeMut, PreparedSinglepointScfState, ScfScratch};
 use crate::scf::scc_potential::update_scc_potential_for_fock_with_method_hooks;
 use crate::scf::types::{
-    InitialGuess, MixerSettings, ScfAutoTrahSettings, ScfExecutionPolicy, ScfKdiisSettings,
-    ScfProgressCallback, ScfTrahSettings,
+    InitialGuess, MixerSettings, ScfAutoTrahSettings, ScfExecutionPolicy, ScfGxtbOneElectronPolicy,
+    ScfKdiisSettings, ScfProgressCallback, ScfTrahSettings,
 };
 use crate::scf::ScfEigensolver;
 use crate::spin::SpinPolarization;
@@ -588,7 +588,14 @@ pub fn xtb_gxtb_replay_periodic_derivative_ledger(
 ) -> Result<GxtbPeriodicDerivativeTrace> {
     validate_gxtb_periodic_derivative_replay_input(mol, calc, input)?;
     let mut runtime = SinglepointExecutionRuntime::default();
-    prepare_singlepoint_runtime(&mut runtime, mol, calc, true, accuracy.integral_cutoff)?;
+    prepare_singlepoint_runtime(
+        &mut runtime,
+        mol,
+        calc,
+        true,
+        accuracy.integral_cutoff,
+        &accuracy.execution,
+    )?;
     let result = compute_final_derivatives(
         mol,
         calc,

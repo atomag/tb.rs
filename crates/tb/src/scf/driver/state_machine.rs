@@ -645,17 +645,30 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
 
         let h0_assembly_started = timing.as_ref().map(|_| Instant::now());
         let nspin = wfn.nspin;
-        build_ao_fock_channels_from_scratch(
-            &mut wfn.coeff,
-            nspin,
-            M::GXTB_FOCK_STORAGE,
-            h0_matrix,
-            overlap,
-            &scratch.scc_potential,
-            basis,
-            integral_bundle,
-            sparse_kernel_cache,
+        let method_built_fock = method_hooks.build_fock_channels(
+            crate::scf::model::ScfMethodFockInput {
+                structure,
+                basis,
+                h0: h0_matrix,
+                integrals: integral_bundle,
+                potential: &scratch.scc_potential,
+                nspin,
+            },
+            &mut wfn.coeff[..nspin],
         )?;
+        if !method_built_fock {
+            build_ao_fock_channels_from_scratch(
+                &mut wfn.coeff,
+                nspin,
+                M::GXTB_FOCK_STORAGE,
+                h0_matrix,
+                overlap,
+                &scratch.scc_potential,
+                basis,
+                integral_bundle,
+                sparse_kernel_cache,
+            )?;
+        }
         if let (Some(stats), Some(started)) = (timing.as_mut(), h0_assembly_started) {
             stats.fock_h0_assembly_time += started.elapsed();
         }
@@ -1496,7 +1509,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             wfn.update_density();
         } else if let Some(block_solver) = block_eigensolver.as_mut() {
             block_solver.update_wavefunction_density(&mut wfn)?;
-        } else {
+        } else if !method_hooks.update_density(&mut wfn)? {
             wfn.update_density();
         }
         if let (Some(stats), Some(started)) = (timing.as_mut(), density_started) {
@@ -2051,7 +2064,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             if build_xmat {
                 if let Some(block_solver) = block_eigensolver.as_mut() {
                     block_solver.update_wavefunction_energy_weighted_density(&mut wfn_final)?;
-                } else {
+                } else if !method_hooks.update_energy_weighted_density(&mut wfn_final)? {
                     wfn_final.update_energy_weighted_density();
                 }
             } else {
@@ -2122,7 +2135,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     if build_xmat {
         if let Some(block_solver) = block_eigensolver.as_mut() {
             block_solver.update_wavefunction_energy_weighted_density(&mut wfn_final)?;
-        } else {
+        } else if !method_hooks.update_energy_weighted_density(&mut wfn_final)? {
             wfn_final.update_energy_weighted_density();
         }
     } else {
@@ -2214,6 +2227,9 @@ pub(crate) fn run_prepared_coulomb_scf(
                 model,
                 model_cache,
                 dense_fock,
+                webgpu_policy,
+                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                webgpu,
                 ..
             } = runtime;
             let prepared_dispersion = prepared_dispersion
@@ -2230,6 +2246,9 @@ pub(crate) fn run_prepared_coulomb_scf(
                 pre_scf_components.as_deref(),
                 model,
                 model_cache,
+                *webgpu_policy,
+                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                webgpu.as_mut(),
             );
             let dense_fock = dense_fock
                 .as_deref_mut()

@@ -6,12 +6,13 @@
 
 use crate::basis::BasisSet;
 use crate::coulomb::multipole::MultipoleInputScratch;
+use crate::electronic::integrals::HamiltonianIntegrals;
 use crate::error::Result;
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::Array1;
+use ndarray::{Array1, Array2};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct ScfMethodEnergy {
@@ -26,6 +27,17 @@ pub(crate) struct ScfMethodInput<'a> {
     pub(crate) structure: &'a Structure,
     pub(crate) basis: &'a BasisSet,
     pub(crate) wavefunction: &'a Wavefunction,
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(any(not(feature = "webgpu"), target_arch = "wasm32"), allow(dead_code))]
+pub(crate) struct ScfMethodFockInput<'a> {
+    pub(crate) structure: &'a Structure,
+    pub(crate) basis: &'a BasisSet,
+    pub(crate) h0: &'a Array2<Real>,
+    pub(crate) integrals: &'a HamiltonianIntegrals,
+    pub(crate) potential: &'a ScfPotentialScratch,
+    pub(crate) nspin: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -66,6 +78,28 @@ pub(crate) trait ScfMethodHooks {
         _atom_buffer: &mut Array1<Real>,
     ) -> Result<()> {
         Ok(())
+    }
+
+    /// Optionally build the complete exposed AO Fock channels.
+    /// Returns `true` when `channels` were replaced by the method owner.
+    fn build_fock_channels(
+        &mut self,
+        _input: ScfMethodFockInput<'_>,
+        _channels: &mut [Array2<Real>],
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Optionally rebuild density matrices from the solved coefficients.
+    /// Returns `true` when the density channels were replaced.
+    fn update_density(&mut self, _wavefunction: &mut Wavefunction) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Optionally build the analytical-gradient energy-weighted density matrix.
+    /// Returns `true` when the method owner populated `wavefunction.xmat`.
+    fn update_energy_weighted_density(&mut self, _wavefunction: &mut Wavefunction) -> Result<bool> {
+        Ok(false)
     }
 
     /// Evaluate method-specific post-trace energy terms.

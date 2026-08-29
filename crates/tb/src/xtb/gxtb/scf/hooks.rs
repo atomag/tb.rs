@@ -8,8 +8,11 @@ use super::super::multipole::Electrostatics;
 use super::super::spin::Polarization;
 use super::super::{Model, PreparedSystem, RuntimeCache};
 use crate::error::{Error, Result};
-use crate::scf::model::{ScfMethodEnergy, ScfMethodHooks, ScfMethodInput, ScfMethodResponseInput};
+use crate::scf::model::{
+    ScfMethodEnergy, ScfMethodFockInput, ScfMethodHooks, ScfMethodInput, ScfMethodResponseInput,
+};
 use crate::scf::runtime::prepare_disp_vat_buffer;
+use crate::scf::types::ScfGxtbScfPolicy;
 
 /// Borrowed g-xTB method state used by the production SCF loop.
 pub(crate) struct GxtbScfHooks<'a> {
@@ -20,6 +23,10 @@ pub(crate) struct GxtbScfHooks<'a> {
     model: &'a Model,
     model_cache: &'a mut RuntimeCache,
     include_repulsion: bool,
+    #[cfg_attr(any(not(feature = "webgpu"), target_arch = "wasm32"), allow(dead_code))]
+    webgpu_policy: ScfGxtbScfPolicy,
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    webgpu: Option<&'a mut crate::scf::f32_native::WebGpuContext>,
 }
 
 impl<'a> GxtbScfHooks<'a> {
@@ -30,6 +37,10 @@ impl<'a> GxtbScfHooks<'a> {
         pre_scf: Option<&'a PreparedSystem>,
         model: &'a Model,
         model_cache: &'a mut RuntimeCache,
+        webgpu_policy: ScfGxtbScfPolicy,
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))] webgpu: Option<
+            &'a mut crate::scf::f32_native::WebGpuContext,
+        >,
     ) -> Self {
         Self {
             aes,
@@ -39,6 +50,9 @@ impl<'a> GxtbScfHooks<'a> {
             model,
             model_cache,
             include_repulsion: true,
+            webgpu_policy,
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            webgpu,
         }
     }
 
@@ -84,6 +98,52 @@ fn initial_charge_seed(pre_scf: Option<&PreparedSystem>) -> Option<&[Real]> {
     pre_scf.map(|prepared| prepared.state.eeqbc_charges())
 }
 
+fn add_gxtb_repulsion_potential(
+    pre_scf: Option<&PreparedSystem>,
+    model: &Model,
+    model_cache: &mut RuntimeCache,
+    include_repulsion: bool,
+    input: ScfMethodInput<'_>,
+    potential: &mut crate::scf::potential::ScfPotentialScratch,
+    atom_buffer: &mut ndarray::Array1<Real>,
+) -> Result<()> {
+    if include_repulsion {
+        if let Some(prepared) = pre_scf {
+            let charges = input
+                .wavefunction
+                .qat
+                .first()
+                .and_then(|values| values.as_slice())
+                .ok_or_else(|| {
+                    Error::InvalidInput(
+                        "g-xTB repulsion potential requires contiguous atom charges".to_string(),
+                    )
+                })?;
+            prepare_disp_vat_buffer(atom_buffer, input.structure.natoms);
+            let buffer = atom_buffer.as_slice_mut().ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB repulsion potential scratch buffer is not contiguous".to_string(),
+                )
+            })?;
+            model.repulsion_charge_potential_from_pre_scf_state_with_charges(
+                &prepared.state,
+                charges,
+                model_cache,
+                buffer,
+            )?;
+            for (iat, value) in buffer
+                .iter()
+                .copied()
+                .enumerate()
+                .take(input.structure.natoms)
+            {
+                potential.vat[[iat, 0]] += value;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn add_gxtb_potential(
     aes: &Electrostatics,
     shell_charge: &mut Expansion,
@@ -122,41 +182,15 @@ fn add_gxtb_potential(
 
     shell_charge.add_potential_into(input.structure, input.basis, input.wavefunction, potential)?;
 
-    if include_repulsion {
-        if let Some(prepared) = pre_scf {
-            let charges = input
-                .wavefunction
-                .qat
-                .first()
-                .and_then(|values| values.as_slice())
-                .ok_or_else(|| {
-                    Error::InvalidInput(
-                        "g-xTB repulsion potential requires contiguous atom charges".to_string(),
-                    )
-                })?;
-            prepare_disp_vat_buffer(atom_buffer, input.structure.natoms);
-            let buffer = atom_buffer.as_slice_mut().ok_or_else(|| {
-                Error::InvalidInput(
-                    "g-xTB repulsion potential scratch buffer is not contiguous".to_string(),
-                )
-            })?;
-            model.repulsion_charge_potential_from_pre_scf_state_with_charges(
-                &prepared.state,
-                charges,
-                model_cache,
-                buffer,
-            )?;
-            for (iat, value) in buffer
-                .iter()
-                .copied()
-                .enumerate()
-                .take(input.structure.natoms)
-            {
-                potential.vat[[iat, 0]] += value;
-            }
-        }
-    }
-    Ok(())
+    add_gxtb_repulsion_potential(
+        pre_scf,
+        model,
+        model_cache,
+        include_repulsion,
+        input,
+        potential,
+        atom_buffer,
+    )
 }
 
 fn gxtb_energy(
@@ -331,6 +365,44 @@ impl ScfMethodHooks for GxtbScfHooks<'_> {
         multipole_input: &mut crate::coulomb::multipole::MultipoleInputScratch,
         atom_buffer: &mut ndarray::Array1<Real>,
     ) -> Result<()> {
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        if self.webgpu_policy != ScfGxtbScfPolicy::CpuF64 {
+            if let Some(context) = self.webgpu.as_deref() {
+                let mut method_potential = crate::scf::potential::ScfPotentialScratch::new(
+                    input.structure,
+                    input.basis,
+                    input.wavefunction.nspin.max(1),
+                );
+                match super::webgpu::add_potential(
+                    context,
+                    self.aes,
+                    self.shell_charge,
+                    self.spin,
+                    input,
+                    &mut method_potential,
+                    multipole_input,
+                ) {
+                    Ok(()) => {
+                        potential.vat += &method_potential.vat;
+                        potential.vsh += &method_potential.vsh;
+                        potential.vdp += &method_potential.vdp;
+                        potential.vqp += &method_potential.vqp;
+                        return add_gxtb_repulsion_potential(
+                            self.pre_scf,
+                            self.model,
+                            self.model_cache,
+                            self.include_repulsion,
+                            input,
+                            potential,
+                            atom_buffer,
+                        );
+                    }
+                    Err(_error)
+                        if self.webgpu_policy == ScfGxtbScfPolicy::WebGpuF32WithCpuFallback => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
         add_gxtb_potential(
             self.aes,
             self.shell_charge,
@@ -344,6 +416,70 @@ impl ScfMethodHooks for GxtbScfHooks<'_> {
             multipole_input,
             atom_buffer,
         )
+    }
+
+    fn build_fock_channels(
+        &mut self,
+        _input: ScfMethodFockInput<'_>,
+        _channels: &mut [ndarray::Array2<Real>],
+    ) -> Result<bool> {
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        if self.webgpu_policy != ScfGxtbScfPolicy::CpuF64 {
+            if let Some(context) = self.webgpu.as_deref() {
+                return match super::webgpu::build_fock_channels(context, _input, _channels) {
+                    Ok(()) => Ok(true),
+                    Err(_error)
+                        if self.webgpu_policy == ScfGxtbScfPolicy::WebGpuF32WithCpuFallback =>
+                    {
+                        Ok(false)
+                    }
+                    Err(error) => Err(error),
+                };
+            }
+        }
+        Ok(false)
+    }
+
+    fn update_density(
+        &mut self,
+        _wavefunction: &mut crate::wavefunction::Wavefunction,
+    ) -> Result<bool> {
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        if self.webgpu_policy != ScfGxtbScfPolicy::CpuF64 {
+            if let Some(context) = self.webgpu.as_deref() {
+                return match super::webgpu::update_density(context, _wavefunction) {
+                    Ok(()) => Ok(true),
+                    Err(_error)
+                        if self.webgpu_policy == ScfGxtbScfPolicy::WebGpuF32WithCpuFallback =>
+                    {
+                        Ok(false)
+                    }
+                    Err(error) => Err(error),
+                };
+            }
+        }
+        Ok(false)
+    }
+
+    fn update_energy_weighted_density(
+        &mut self,
+        _wavefunction: &mut crate::wavefunction::Wavefunction,
+    ) -> Result<bool> {
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        if self.webgpu_policy != ScfGxtbScfPolicy::CpuF64 {
+            if let Some(context) = self.webgpu.as_deref() {
+                return match super::webgpu::update_energy_weighted_density(context, _wavefunction) {
+                    Ok(()) => Ok(true),
+                    Err(_error)
+                        if self.webgpu_policy == ScfGxtbScfPolicy::WebGpuF32WithCpuFallback =>
+                    {
+                        Ok(false)
+                    }
+                    Err(error) => Err(error),
+                };
+            }
+        }
+        Ok(false)
     }
 
     fn energy(

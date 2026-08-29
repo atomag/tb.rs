@@ -450,6 +450,9 @@ impl<'a> ScfAoSigmaResponse<'a> {
                 gxtb_pre_scf_components,
                 model,
                 &mut model_cache,
+                crate::scf::ScfGxtbScfPolicy::CpuF64,
+                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                None,
             );
             Self::new_with_method_hooks(
                 base_wfn,
