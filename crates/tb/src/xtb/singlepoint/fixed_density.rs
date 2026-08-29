@@ -689,7 +689,14 @@ fn xtb_gxtb_fixed_density_ledger_impl(
     }
 
     let mut runtime = SinglepointExecutionRuntime::default();
-    prepare_singlepoint_runtime(&mut runtime, mol, xtb_calc, false, accuracy.integral_cutoff)?;
+    prepare_singlepoint_runtime(
+        &mut runtime,
+        mol,
+        xtb_calc,
+        false,
+        accuracy.integral_cutoff,
+        &accuracy.execution,
+    )?;
 
     let mut coulomb_model = xtb_calc.coulomb.clone();
     if mol.periodic != mctc::io::PeriodicBoundary::None {
@@ -734,6 +741,9 @@ fn xtb_gxtb_fixed_density_ledger_impl(
             gxtb.pre_scf_components.as_deref(),
             &gxtb.model,
             &mut gxtb.model_cache,
+            crate::scf::ScfGxtbScfPolicy::CpuF64,
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            None,
         );
         if !include_classical_dynamic_hooks {
             method_hooks = method_hooks.without_repulsion();

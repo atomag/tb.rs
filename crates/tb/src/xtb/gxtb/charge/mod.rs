@@ -538,6 +538,16 @@ impl GxtbShellTbRuntime {
             .expect("offsite potential must be ensured before use")
     }
 
+    /// Return the retained SI Eq. 86 fixed-reference potential for GPU lowering.
+    #[cfg_attr(any(not(feature = "webgpu"), target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn retained_first_order_offsite_potential(
+        &mut self,
+        basis: &BasisSet,
+    ) -> Result<&Array1<Real>> {
+        self.ensure_first_order_offsite_potential(basis)?;
+        Ok(self.cached_first_order_offsite_potential())
+    }
+
     fn first_order_offsite_potential(&self, basis: &BasisSet) -> Result<Array1<Real>> {
         // The released `charge` scalar and potential writers both contract the
         // fixed reference through the central-cell Eq. 86 owner: A != B means

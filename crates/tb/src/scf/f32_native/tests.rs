@@ -1,7 +1,20 @@
 use super::*;
 use std::collections::BTreeSet;
 
+mod gxtb_acp;
+mod gxtb_acp_pipeline;
 mod gxtb_charge_pair;
+mod gxtb_diatomic;
+mod gxtb_eht;
+mod gxtb_h0;
+mod gxtb_h0_pipeline;
+mod gxtb_h1;
+mod gxtb_h1_field;
+mod gxtb_multipole;
+mod gxtb_one_electron;
+mod gxtb_prepared;
+mod gxtb_qvszp;
+mod gxtb_scf;
 
 fn assert_close(label: &str, actual: f32, expected: f32, tolerance: f32) {
     let error = (actual - expected).abs();
@@ -73,6 +86,9 @@ fn projector_density_and_metric_residual_have_exact_small_invariants() {
     ];
     let density = density_from_subspace_f32(&q, &[1.0, 1.0], n, m).unwrap();
     assert_eq!(density, vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    let weighted =
+        energy_weighted_density_from_subspace_f32(&q, &[1.0, 0.5], &[-0.8, 0.4], n, m).unwrap();
+    assert_eq!(weighted, vec![-0.8, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0]);
     assert_close(
         "electron count",
         electron_count_f32(&density, &metric, n).unwrap(),
@@ -324,16 +340,17 @@ fn gradient_acceptance_uses_the_requested_one_per_mille_limit() {
 }
 
 #[test]
-fn slang_generated_wgsl_manifest_is_unique_valid_and_f32_only() {
+fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
     use naga::valid::{Capabilities, ValidationFlags, Validator};
 
+    let kernels = wgsl_kernels().collect::<Vec<_>>();
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(WGSL_KERNELS.len(), 31);
-    for kernel in WGSL_KERNELS {
+    assert_eq!(kernels.len(), 51);
+    for kernel in &kernels {
         assert!(
             identities.insert((kernel.source_name, kernel.entry_point)),
-            "duplicate generated WGSL kernel identity: {}/{}",
+            "duplicate WGSL kernel identity: {}/{}",
             kernel.source_name,
             kernel.entry_point
         );
@@ -346,11 +363,14 @@ fn slang_generated_wgsl_manifest_is_unique_valid_and_f32_only() {
             kernel.source_name
         );
         assert!(kernel.workgroup_size.iter().all(|&size| size > 0));
-        assert!(kernel.canonical_source_name.ends_with(".slang"));
+        assert!(
+            kernel.canonical_source_name.ends_with(".slang")
+                || kernel.canonical_source_name.ends_with(".wgsl")
+        );
         assert!(kernel.source_name.ends_with(".wgsl"));
         assert!(
             kernel.source.contains(kernel.canonical_source_name),
-            "{} lacks its canonical Slang provenance {}",
+            "{} lacks canonical-source provenance {}",
             kernel.source_name,
             kernel.canonical_source_name
         );
@@ -365,25 +385,19 @@ fn slang_generated_wgsl_manifest_is_unique_valid_and_f32_only() {
 
         if parsed_sources.insert(kernel.source_name) {
             let module = naga::front::wgsl::parse_str(kernel.source).unwrap_or_else(|error| {
-                panic!(
-                    "Slang-generated WGSL parse failed for {}: {error}",
-                    kernel.source_name
-                )
+                panic!("WGSL parse failed for {}: {error}", kernel.source_name)
             });
             Validator::new(ValidationFlags::all(), Capabilities::empty())
                 .validate(&module)
                 .unwrap_or_else(|error| {
-                    panic!(
-                        "Slang-generated WGSL validation failed for {}: {error}",
-                        kernel.source_name
-                    )
+                    panic!("WGSL validation failed for {}: {error}", kernel.source_name)
                 });
             let declared = module
                 .entry_points
                 .iter()
                 .map(|entry| entry.name.as_str())
                 .collect::<BTreeSet<_>>();
-            for expected in WGSL_KERNELS
+            for expected in kernels
                 .iter()
                 .filter(|candidate| candidate.source_name == kernel.source_name)
             {
@@ -396,7 +410,7 @@ fn slang_generated_wgsl_manifest_is_unique_valid_and_f32_only() {
             }
         }
     }
-    assert_eq!(parsed_sources.len(), 31);
+    assert_eq!(parsed_sources.len(), 51);
 }
 
 #[test]
@@ -540,6 +554,21 @@ fn webgpu_pipelines_and_reference_kernels_match_cpu_f32() {
             &format!("WebGPU density {index}"),
             density_gpu[index],
             density_cpu[index],
+            3.0e-6,
+        );
+    }
+    let orbital_energies = [-0.75, 0.32];
+    let weighted_cpu =
+        energy_weighted_density_from_subspace_f32(&q, &occupations, &orbital_energies, 3, 2)
+            .unwrap();
+    let weighted_gpu = context
+        .energy_weighted_density_from_subspace_f32(&q, &occupations, &orbital_energies, 3, 2)
+        .unwrap();
+    for index in 0..weighted_cpu.len() {
+        assert_close(
+            &format!("WebGPU energy-weighted density {index}"),
+            weighted_gpu[index],
+            weighted_cpu[index],
             3.0e-6,
         );
     }

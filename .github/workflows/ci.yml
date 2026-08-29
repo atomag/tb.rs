@@ -42,6 +42,8 @@ jobs:
         run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --test gxtb_public_api --locked --offline
       - name: Repository policy
         run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --test gxtb_repo_policy --locked --offline
+      - name: Native-f32 WGSL validation
+        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --features webgpu --locked --offline scf::f32_native::tests::native_f32_wgsl_registry_is_unique_valid_and_f32_only -- --exact
       - name: GFN2 molecular smoke
         run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb xtb::gfn2::test_gfn2_xtb::test_convergence --locked --offline -- --exact
       - name: g-xTB molecular smoke

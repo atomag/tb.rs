@@ -1,0 +1,91 @@
+{
+  "experiment_id": "P4-M0",
+  "prediction_id": "P4.1",
+  "verdict": "blocked",
+  "reason": "no maintained high-level wavefunction Mulliken owner",
+  "contract_structs": [
+    {
+      "name": "MullikenParamsGpu",
+      "fields": [
+        {
+          "name": "n",
+          "type": "u32"
+        },
+        {
+          "name": "shell_count",
+          "type": "u32"
+        },
+        {
+          "name": "atom_count",
+          "type": "u32"
+        },
+        {
+          "name": "nspin",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "AtomMullikenStateGpu",
+      "fields": [
+        {
+          "name": "charge_magnet",
+          "type": "[f32; 4]"
+        },
+        {
+          "name": "dipole_charge",
+          "type": "[f32; 4]"
+        },
+        {
+          "name": "dipole_magnet",
+          "type": "[f32; 4]"
+        },
+        {
+          "name": "quadrupole_charge0",
+          "type": "[f32; 4]"
+        },
+        {
+          "name": "quadrupole_charge1",
+          "type": "[f32; 4]"
+        },
+        {
+          "name": "quadrupole_magnet0",
+          "type": "[f32; 4]"
+        },
+        {
+          "name": "quadrupole_magnet1",
+          "type": "[f32; 4]"
+        }
+      ]
+    },
+    {
+      "name": "GxtbMullikenGraph",
+      "fields": [
+        {
+          "name": "params",
+          "type": "wgpu::Buffer"
+        },
+        {
+          "name": "integrals",
+          "type": "wgpu::Buffer"
+        },
+        {
+          "name": "owners",
+          "type": "wgpu::Buffer"
+        },
+        {
+          "name": "reference_shell",
+          "type": "wgpu::Buffer"
+        },
+        {
+          "name": "reference_atom",
+          "type": "wgpu::Buffer"
+        },
+        {
+          "name": "dispatch",
+          "type": "[u32; 3]"
+        }
+      ]
+    }
+  ]
+}

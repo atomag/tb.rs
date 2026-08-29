@@ -8,6 +8,7 @@ linear_algebra.slang square_matmul_main square_matmul_main.wgsl 8 8 1
 linear_algebra.slang thin_apply_main thin_apply_main.wgsl 8 8 1
 linear_algebra.slang thin_gram_main thin_gram_main.wgsl 8 8 1
 linear_algebra.slang density_main density_main.wgsl 8 8 1
+linear_algebra.slang energy_weighted_density_main energy_weighted_density_main.wgsl 8 8 1
 linear_algebra.slang metric_residual_main metric_residual_main.wgsl 8 8 1
 electronic.slang mulliken_ao_main mulliken_ao_main.wgsl 64 1 1
 electronic.slang reduce_atomic_multipoles_main reduce_atomic_multipoles_main.wgsl 64 1 1

@@ -108,6 +108,26 @@ void density_main(uint3 dispatchThreadID : SV_DispatchThreadID)
     output4[row * params.n + col] = value;
 }
 
+// Analytical-gradient Lagrangian state:
+// W = C diag(f_i epsilon_i) C^T.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void energy_weighted_density_main(uint3 dispatchThreadID : SV_DispatchThreadID)
+{
+    uint row = dispatchThreadID.y;
+    uint col = dispatchThreadID.x;
+    if (row >= params.n || col >= params.n)
+        return;
+    float value = 0.0f;
+    for (uint orbital = 0; orbital < params.m; ++orbital)
+    {
+        float weight = vector0[orbital] * input1[orbital];
+        float weighted = input0[row * params.m + orbital] * weight;
+        value = mad(weighted, input0[col * params.m + orbital], value);
+    }
+    output4[row * params.n + col] = value;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void metric_residual_main(uint3 dispatchThreadID : SV_DispatchThreadID)

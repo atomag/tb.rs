@@ -194,6 +194,45 @@ pub(crate) fn density_from_subspace_f32(
     Ok(density)
 }
 
+/// Construct the analytical-gradient energy-weighted density
+/// `W = Q diag(f_i * epsilon_i) Qᵀ`.
+pub(crate) fn energy_weighted_density_from_subspace_f32(
+    q: &[f32],
+    occupations: &[f32],
+    orbital_energies: &[f32],
+    n: usize,
+    m: usize,
+) -> Result<Vec<f32>> {
+    validate_len(q, n, m, "energy-weighted subspace Q")?;
+    if occupations.len() != m
+        || orbital_energies.len() != m
+        || !occupations
+            .iter()
+            .chain(orbital_energies)
+            .all(|value| value.is_finite())
+    {
+        return Err(Error::InvalidInput(format!(
+            "native-f32 energy-weighted density needs {m} finite occupations and orbital energies, got {} and {}",
+            occupations.len(),
+            orbital_energies.len()
+        )));
+    }
+    let mut weighted_density = vec![0.0; n * n];
+    for row in 0..n {
+        for col in row..n {
+            let mut sum = 0.0_f32;
+            for orbital in 0..m {
+                let weight = occupations[orbital] * orbital_energies[orbital];
+                let weighted = q[row * m + orbital] * weight;
+                sum = weighted.mul_add(q[col * m + orbital], sum);
+            }
+            weighted_density[row * n + col] = sum;
+            weighted_density[col * n + row] = sum;
+        }
+    }
+    Ok(weighted_density)
+}
+
 /// Compute `Qᵀ A Q` and explicitly restore symmetry.
 pub(crate) fn projected_symmetric_f32(
     matrix: &[f32],

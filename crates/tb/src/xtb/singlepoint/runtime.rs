@@ -193,6 +193,8 @@ pub(crate) struct SinglepointExecutionRuntime {
     dispersion_cache: ContainerCache,
     interaction_cache: ContainerCache,
     final_derivative_scratch: FinalDerivativeScratch,
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    webgpu: Option<crate::scf::f32_native::WebGpuContext>,
 }
 
 impl Default for SinglepointExecutionRuntime {
@@ -206,6 +208,8 @@ impl Default for SinglepointExecutionRuntime {
             dispersion_cache: ContainerCache::new(),
             interaction_cache: ContainerCache::new(),
             final_derivative_scratch: FinalDerivativeScratch::default(),
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            webgpu: None,
         }
     }
 }

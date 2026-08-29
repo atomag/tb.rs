@@ -1,4 +1,4 @@
-use super::{ConditionedMetricF32, PairGeometryF32, WgslKernelSource, WGSL_KERNELS};
+use super::{wgsl_kernels, ConditionedMetricF32, PairGeometryF32, WgslKernelSource};
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
 use std::borrow::Cow;
@@ -49,7 +49,7 @@ struct OptimizerParamsGpu {
     diagonal_floor: f32,
 }
 
-/// Native `wgpu` device used to execute Slang-generated WebGPU kernels.
+/// Native `wgpu` device used to execute the registered generated/direct WGSL kernels.
 pub(crate) struct WebGpuContext {
     _instance: wgpu::Instance,
     adapter: wgpu::Adapter,
@@ -100,11 +100,11 @@ impl WebGpuContext {
         self.adapter.limits()
     }
 
-    /// Compile every Slang-generated WGSL entry through the selected WebGPU backend.
+    /// Compile every registered WGSL entry through the selected WebGPU backend.
     pub(crate) async fn validate_all_pipelines(&self) -> Result<()> {
-        for kernel in WGSL_KERNELS {
+        for kernel in wgsl_kernels() {
             let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let _pipeline = self.create_pipeline(*kernel);
+            let _pipeline = self.create_pipeline(kernel);
             if let Some(error) = scope.pop().await {
                 return Err(Error::External(format!(
                     "WebGPU pipeline validation failed for {}/{}: {error}",
@@ -592,6 +592,71 @@ impl WebGpuContext {
         self.readback(&output, density_len, "density output")
     }
 
+    /// Construct the analytical-gradient energy-weighted density
+    /// `W = Q diag(f_i * epsilon_i) Qᵀ` on WebGPU.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn energy_weighted_density_from_subspace_f32(
+        &self,
+        q: &[f32],
+        occupations: &[f32],
+        orbital_energies: &[f32],
+        n: usize,
+        m: usize,
+    ) -> Result<Vec<f32>> {
+        let q_len = n.checked_mul(m).ok_or_else(|| {
+            Error::InvalidInput("WebGPU energy-weighted Q shape overflows usize".to_string())
+        })?;
+        let output_len = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("WebGPU energy-weighted density shape overflows usize".to_string())
+        })?;
+        if n == 0
+            || m == 0
+            || q.len() != q_len
+            || occupations.len() != m
+            || orbital_energies.len() != m
+            || !q
+                .iter()
+                .chain(occupations)
+                .chain(orbital_energies)
+                .all(|value| value.is_finite())
+        {
+            return Err(Error::InvalidInput(
+                "WebGPU energy-weighted density requires finite nonempty Q, occupation, and orbital-energy arrays with matching shape"
+                    .to_string(),
+            ));
+        }
+        let params = MatrixParamsGpu {
+            n: to_u32(n, "energy-weighted density AO dimension")?,
+            m: to_u32(m, "energy-weighted density subspace dimension")?,
+            inner: 0,
+            cols: 0,
+            diagonal_floor: 0.0,
+            reserved0: 0.0,
+            reserved1: 0.0,
+            reserved2: 0.0,
+        };
+        let params_buffer = self.create_uniform("energy-weighted density params", &params);
+        let q_buffer = self.create_storage("energy-weighted density Q", q)?;
+        let energy_buffer =
+            self.create_storage("energy-weighted density orbital energies", orbital_energies)?;
+        let occupation_buffer =
+            self.create_storage("energy-weighted density occupations", occupations)?;
+        let output = self.create_output::<f32>("energy-weighted density output", output_len)?;
+        let kernel = find_kernel("energy_weighted_density_main")?;
+        self.dispatch(
+            kernel,
+            &[
+                (0, &params_buffer),
+                (1, &q_buffer),
+                (2, &energy_buffer),
+                (4, &occupation_buffer),
+                (10, &output),
+            ],
+            [div_ceil(params.n, 8), div_ceil(params.n, 8), 1],
+        );
+        self.readback(&output, output_len, "energy-weighted density output")
+    }
+
     /// Form `Q + αD` on WebGPU after the host trust-region controller selects `α`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn apply_trust_step_f32(
@@ -646,16 +711,27 @@ impl WebGpuContext {
 }
 
 mod electronic;
+mod gxtb_acp;
+mod gxtb_acp_pipeline;
 mod gxtb_charge;
+mod gxtb_diatomic;
+mod gxtb_eht;
+mod gxtb_h0;
+mod gxtb_h0_pipeline;
+mod gxtb_h1;
+mod gxtb_h1_field;
+mod gxtb_multipole;
+mod gxtb_one_electron;
 mod gxtb_pair;
+mod gxtb_prepared;
+mod gxtb_qvszp;
+mod gxtb_scf;
 mod gxtb_theory;
 mod linalg;
 mod optimizer;
 
 fn find_kernel(entry_point: &str) -> Result<WgslKernelSource> {
-    WGSL_KERNELS
-        .iter()
-        .copied()
+    wgsl_kernels()
         .find(|kernel| kernel.entry_point == entry_point)
         .ok_or_else(|| {
             Error::InvalidInput(format!(

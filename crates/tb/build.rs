@@ -81,7 +81,7 @@ fn read_manifest(path: &Path) -> Vec<KernelSpec> {
     }
     assert_eq!(
         specs.len(),
-        31,
+        32,
         "native-f32 shader inventory changed unexpectedly"
     );
     specs

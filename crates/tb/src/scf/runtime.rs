@@ -13,6 +13,7 @@ use crate::error::{Error, Result};
 use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::geometry::build_scf_geometry_cache;
 use crate::scf::potential::ScfPotentialScratch;
+use crate::scf::types::ScfGxtbScfPolicy;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gfn2::adapters::build_gfn2_third_order_interaction;
 use crate::xtb::gxtb::charge::Expansion;
@@ -94,6 +95,9 @@ pub(crate) struct GxtbSinglepointScfRuntime {
     pub(crate) model_cache: RuntimeCache,
     pub(crate) dense_fock: Option<Box<dyn DenseFockContribution>>,
     pub(crate) dense_fock_auto: bool,
+    pub(crate) webgpu_policy: ScfGxtbScfPolicy,
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(crate) webgpu: Option<crate::scf::f32_native::WebGpuContext>,
 }
 
 pub(crate) enum PreparedMethodScfRuntime {
@@ -224,6 +228,45 @@ impl PreparedSinglepointScfState {
         match self.method_runtime.as_mut() {
             Some(PreparedMethodScfRuntime::Gxtb(runtime)) => Some(runtime),
             _ => None,
+        }
+    }
+
+    pub(crate) fn configure_gxtb_webgpu_scf(&mut self, policy: ScfGxtbScfPolicy) -> Result<()> {
+        let runtime = self.gxtb_runtime_mut().ok_or_else(|| {
+            Error::InvalidInput("WebGPU SCF policy requires a prepared g-xTB runtime".to_string())
+        })?;
+        runtime.webgpu_policy = policy;
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        {
+            if policy == ScfGxtbScfPolicy::CpuF64 {
+                runtime.webgpu = None;
+                return Ok(());
+            }
+            match crate::scf::f32_native::WebGpuContext::request_blocking() {
+                Ok(context) => {
+                    runtime.webgpu = Some(context);
+                    Ok(())
+                }
+                Err(_error) if policy == ScfGxtbScfPolicy::WebGpuF32WithCpuFallback => {
+                    runtime.webgpu_policy = ScfGxtbScfPolicy::CpuF64;
+                    runtime.webgpu = None;
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        }
+        #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+        {
+            if policy == ScfGxtbScfPolicy::WebGpuF32WithCpuFallback {
+                runtime.webgpu_policy = ScfGxtbScfPolicy::CpuF64;
+                Ok(())
+            } else if policy == ScfGxtbScfPolicy::CpuF64 {
+                Ok(())
+            } else {
+                Err(Error::InvalidInput(
+                    "required g-xTB WebGPU SCF is unavailable in this build or target".to_string(),
+                ))
+            }
         }
     }
 
@@ -403,6 +446,9 @@ impl PreparedSinglepointScfState {
                             model_cache,
                             dense_fock,
                             dense_fock_auto,
+                            webgpu_policy: ScfGxtbScfPolicy::CpuF64,
+                            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                            webgpu: None,
                         }));
                 }
             }
