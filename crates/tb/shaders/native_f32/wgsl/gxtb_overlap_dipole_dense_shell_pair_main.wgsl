@@ -174,7 +174,7 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
     @builtin(workgroup_id) workgroup_id: vec3<u32>,
     @builtin(local_invocation_index) local_index: u32,
 ) {
-    let pair_index = workgroup_id.x;
+    let pair_index = workgroup_id.x + workgroup_id.y * 65535u;
     if pair_index >= params.pair_count {
         return;
     }

@@ -5,11 +5,11 @@ use bytemuck::{Pod, Zeroable};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct GxtbTheoryParamsGpu {
-    shell_count: u32,
-    atom_count: u32,
-    reserved0: u32,
-    reserved1: u32,
+pub(super) struct GxtbTheoryParamsGpu {
+    pub(super) shell_count: u32,
+    pub(super) atom_count: u32,
+    pub(super) reserved0: u32,
+    pub(super) reserved1: u32,
 }
 
 fn reduce_energy_potential(packed: Vec<[f32; 2]>) -> GxtbEnergyPotentialF32 {

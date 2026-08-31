@@ -192,7 +192,7 @@ fn gxtb_diatomic_scaled_overlap_main(
     @builtin(workgroup_id) workgroup_id: vec3<u32>,
     @builtin(local_invocation_index) local_index: u32,
 ) {
-    let block_index = workgroup_id.x;
+    let block_index = workgroup_id.x + workgroup_id.y * 65535u;
     if block_index >= params.block_count {
         return;
     }

@@ -20,6 +20,12 @@ struct ClassicalPreScfOutput {
     sigma: Option<Array2<Real>>,
 }
 
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+struct GxtbWebGpuPreparedCache {
+    source: Arc<PreparedSystem>,
+    prepared: Arc<PreparedSystem>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct FinalDerivativeScratch {
     multipole_input: MultipoleInputScratch,
@@ -195,6 +201,8 @@ pub(crate) struct SinglepointExecutionRuntime {
     final_derivative_scratch: FinalDerivativeScratch,
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
     webgpu: Option<crate::scf::f32_native::WebGpuContext>,
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    gxtb_webgpu_prepared: Option<GxtbWebGpuPreparedCache>,
 }
 
 impl Default for SinglepointExecutionRuntime {
@@ -210,6 +218,8 @@ impl Default for SinglepointExecutionRuntime {
             final_derivative_scratch: FinalDerivativeScratch::default(),
             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
             webgpu: None,
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            gxtb_webgpu_prepared: None,
         }
     }
 }

@@ -345,6 +345,36 @@ impl XtbCalculator {
         Ok(rebuilt)
     }
 
+    /// Rebuild this calculator for a same-topology geometry while preserving
+    /// supported method configuration. Geometry-dependent model objects are
+    /// reconstructed rather than copied across incompatible geometries.
+    pub fn rebuilt_for_structure(&self, structure: &Structure) -> Result<Self> {
+        match self.method {
+            XtbMethod::Gfn2 => self.rebuilt_gfn2_for_structure(structure),
+            XtbMethod::Gxtb => self.rebuilt_gxtb_for_structure(structure),
+        }
+    }
+
+    fn rebuilt_gfn2_for_structure(&self, structure: &Structure) -> Result<Self> {
+        if !self.interactions.is_empty()
+            || self.solvation_model_type.is_some()
+            || self.solvation_model_label.is_some()
+        {
+            return Err(Error::InvalidInput(
+                "GFN2 geometry rebuild cannot clone calculator-owned interactions".to_string(),
+            ));
+        }
+
+        let mut rebuilt = Self::new_gfn2(structure)?;
+        rebuilt.max_iter = self.max_iter;
+        rebuilt.mixer_damping = self.mixer_damping;
+        rebuilt.save_integrals = self.save_integrals;
+        if self.is_spin_polarized() {
+            rebuilt = rebuilt.with_spin_polarization(structure);
+        }
+        Ok(rebuilt)
+    }
+
     /// Compute the named g-xTB classical components.
     ///
     /// This follows the same preparation as `CalculatorBuilder::gxtb`: solve
@@ -948,6 +978,29 @@ impl CalculatorBuilder {
     }
 }
 
+/// Electronic-state policy for a same-topology prepared-geometry update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElectronicStateReuse {
+    /// Transfer a layout-compatible accepted wavefunction to the new geometry.
+    PreserveCompatible,
+    /// Initialize a fresh wavefunction while retaining the calculation runtime.
+    Reset,
+}
+
+fn electronic_state_layout_matches(lhs: &Wavefunction, rhs: &Wavefunction) -> bool {
+    lhs.ao_to_atom == rhs.ao_to_atom
+        && lhs.ao_to_shell == rhs.ao_to_shell
+        && lhs.shell_to_atom == rhs.shell_to_atom
+        && lhs.atomic_numbers == rhs.atomic_numbers
+        && lhs.density.first().map(|matrix| matrix.dim())
+            == rhs.density.first().map(|matrix| matrix.dim())
+        && lhs.coeff.first().map(|matrix| matrix.dim())
+            == rhs.coeff.first().map(|matrix| matrix.dim())
+        && lhs.emo.first().map(|values| values.len()) == rhs.emo.first().map(|values| values.len())
+        && lhs.qat.first().map(|values| values.len()) == rhs.qat.first().map(|values| values.len())
+        && lhs.qsh.first().map(|values| values.len()) == rhs.qsh.first().map(|values| values.len())
+}
+
 /// Geometry-prepared calculation with explicit configuration and reusable scratch.
 ///
 /// The calculator and structure define the prepared system. `options` are immutable
@@ -994,6 +1047,99 @@ impl PreparedCalculation {
         )
     }
 
+    /// Rebuild a same-topology geometry while preserving a compatible electronic state.
+    pub fn update_structure(&mut self, structure: Structure) -> Result<()> {
+        self.update_structure_with_state(structure, ElectronicStateReuse::PreserveCompatible)
+    }
+
+    /// Reset the electronic state while retaining the prepared runtime and device session.
+    pub fn reset_wavefunction(&mut self) -> Result<()> {
+        self.wavefunction = Wavefunction::new(&self.calculator.basis, &self.structure)?;
+        Ok(())
+    }
+
+    /// Evaluate from a fresh wavefunction while retaining runtime and WebGPU resources.
+    ///
+    /// This method isolates persistent-runtime reuse from SCF restart reuse in
+    /// benchmarks and latency-sensitive applications.
+    pub fn run_fresh_wavefunction(&mut self) -> Result<CalculationResult> {
+        self.reset_wavefunction()?;
+        self.run()
+    }
+
+    /// Reset only the electronic state, retaining all runtime and device resources.
+    pub fn reset_electronic_state(&mut self) -> Result<()> {
+        self.wavefunction = Wavefunction::new(&self.calculator.basis, &self.structure)?;
+        Ok(())
+    }
+
+    /// Restore a layout-compatible electronic state while retaining runtime storage.
+    pub fn restore_electronic_state(&mut self, state: &Wavefunction) -> Result<()> {
+        if !electronic_state_layout_matches(&self.wavefunction, state) {
+            return Err(Error::InvalidInput(
+                "restored electronic state does not match the prepared calculation layout"
+                    .to_string(),
+            ));
+        }
+        self.wavefunction.copy_from_compatible(state);
+        Ok(())
+    }
+
+    /// Evaluate with a fresh wavefunction and the already prepared runtime.
+    pub fn run_with_fresh_electronic_state(&mut self) -> Result<CalculationResult> {
+        self.reset_electronic_state()?;
+        self.run()
+    }
+
+    /// Update a calculation to a new geometry with unchanged atom topology.
+    ///
+    /// Geometry-dependent method state is rebuilt. The execution runtime, including
+    /// a process-shared WebGPU device and pipeline cache, remains owned by this session.
+    /// `PreserveCompatible` requires unchanged charge and spin specification in addition
+    /// to identical elements and periodicity.
+    pub fn update_structure_with_state(
+        &mut self,
+        structure: Structure,
+        electronic_state: ElectronicStateReuse,
+    ) -> Result<()> {
+        if self.structure.natoms != structure.natoms
+            || self.structure.elements != structure.elements
+            || self.structure.periodic != structure.periodic
+            || self.structure.lattice.is_some() != structure.lattice.is_some()
+        {
+            return Err(Error::InvalidInput(
+                "prepared geometry update requires identical elements and periodic topology"
+                    .to_string(),
+            ));
+        }
+        if electronic_state == ElectronicStateReuse::PreserveCompatible
+            && (self.structure.total_charge != structure.total_charge
+                || self.structure.num_unpaired != structure.num_unpaired)
+        {
+            return Err(Error::InvalidInput(
+                "electronic-state reuse requires unchanged total charge and unpaired-electron count"
+                    .to_string(),
+            ));
+        }
+
+        let rebuilt_calculator = self.calculator.rebuilt_for_structure(&structure)?;
+        let mut rebuilt_wavefunction = Wavefunction::new(&rebuilt_calculator.basis, &structure)?;
+        if electronic_state == ElectronicStateReuse::PreserveCompatible {
+            if !electronic_state_layout_matches(&rebuilt_wavefunction, &self.wavefunction) {
+                return Err(Error::InvalidInput(
+                    "rebuilt geometry changed the wavefunction layout; reset the electronic state"
+                        .to_string(),
+                ));
+            }
+            rebuilt_wavefunction.copy_from_compatible(&self.wavefunction);
+        }
+
+        self.calculator = rebuilt_calculator;
+        self.structure = structure;
+        self.wavefunction = rebuilt_wavefunction;
+        Ok(())
+    }
+
     pub fn calculator(&self) -> &XtbCalculator {
         &self.calculator
     }
@@ -1030,6 +1176,68 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn prepared_calculation_updates_geometry_without_replacing_the_session() {
+        let structure_a = Structure::new(
+            vec![Element::H, Element::H],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let structure_b = Structure::new(
+            vec![Element::H, Element::H],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.5, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calculator = XtbCalculator::new_gfn2(&structure_a).unwrap();
+        let mut calculation = PreparedCalculation::new(calculator, structure_a).unwrap();
+        let first = calculation.run().unwrap();
+        calculation.update_structure(structure_b).unwrap();
+        let second = calculation.run_fresh_wavefunction().unwrap();
+        assert!(first.converged && second.converged);
+        assert!((first.energy - second.energy).abs() > 1.0e-10);
+    }
+
+    #[test]
+    fn prepared_calculation_rejects_topology_change() {
+        let h2 = Structure::new(
+            vec![Element::H, Element::H],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let h3 = Structure::new(
+            vec![Element::H, Element::H, Element::H],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4, 0.0, 0.0),
+                Point3::new(2.8, 0.0, 0.0),
+            ],
+        )
+        .unwrap();
+        let calculator = XtbCalculator::new_gfn2(&h2).unwrap();
+        let mut calculation = PreparedCalculation::new(calculator, h2).unwrap();
+        assert!(calculation.update_structure(h3).is_err());
+    }
+
+    #[test]
+    fn prepared_calculation_structure_update_retains_session_interface() {
+        let structure_a = Structure::new(
+            vec![Element::H, Element::H],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let structure_b = Structure::new(
+            vec![Element::H, Element::H],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.45, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calculator = XtbCalculator::new_gfn2(&structure_a).unwrap();
+        let mut calculation = PreparedCalculation::new(calculator, structure_a).unwrap();
+        calculation.update_structure(structure_b).unwrap();
+        calculation.reset_electronic_state().unwrap();
+        assert_eq!(calculation.structure().natoms, 2);
+        assert_eq!(calculation.wavefunction().density.len(), 1);
+    }
+
+    #[test]
     fn prepared_calculation_reuses_runtime_and_keeps_options_separate() {
         let structure = Structure::new(
             vec![Element::H, Element::H],
@@ -1059,6 +1267,113 @@ mod tests {
         assert!(first.converged && second.converged);
         assert!((first.energy - second.energy).abs() <= 1.0e-12);
         assert!(calculation.wavefunction().is_initialized());
+    }
+
+    #[test]
+    fn prepared_gxtb_geometry_update_preserves_runtime_and_selected_state() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calculator = XtbCalculator::gxtb_with_derivative_capability(
+            &structure,
+            GxtbDerivativeCapability::EnergyOnly,
+        )
+        .unwrap();
+        let mut calculation = PreparedCalculation::new(calculator, structure.clone()).unwrap();
+        calculation.wavefunction.density[0][[0, 0]] = 0.375;
+        let runtime_address = &calculation.runtime as *const _ as usize;
+
+        let mut displaced = structure.clone();
+        displaced.positions[1].x += 0.05;
+        calculation
+            .update_structure_with_state(
+                displaced.clone(),
+                ElectronicStateReuse::PreserveCompatible,
+            )
+            .unwrap();
+
+        assert_eq!(&calculation.runtime as *const _ as usize, runtime_address);
+        assert_eq!(calculation.structure(), &displaced);
+        assert_eq!(calculation.wavefunction.density[0][[0, 0]], 0.375);
+
+        let accepted = calculation.wavefunction.clone();
+        calculation.reset_electronic_state().unwrap();
+        assert_eq!(calculation.wavefunction.density[0][[0, 0]], 0.0);
+        calculation.restore_electronic_state(&accepted).unwrap();
+        assert_eq!(calculation.wavefunction.density[0][[0, 0]], 0.375);
+        assert_eq!(&calculation.runtime as *const _ as usize, runtime_address);
+    }
+
+    #[test]
+    fn prepared_gxtb_geometry_update_reset_matches_fresh_calculation() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calculator = XtbCalculator::gxtb_with_derivative_capability(
+            &structure,
+            GxtbDerivativeCapability::EnergyOnly,
+        )
+        .unwrap();
+        let mut session = PreparedCalculation::new(calculator, structure.clone()).unwrap();
+        session.run().unwrap();
+
+        let mut displaced = structure;
+        displaced.positions[1].x += 0.035;
+        session
+            .update_structure_with_state(displaced.clone(), ElectronicStateReuse::Reset)
+            .unwrap();
+        let updated = session.run().unwrap();
+
+        let fresh_calculator = XtbCalculator::gxtb_with_derivative_capability(
+            &displaced,
+            GxtbDerivativeCapability::EnergyOnly,
+        )
+        .unwrap();
+        let mut fresh = PreparedCalculation::new(fresh_calculator, displaced).unwrap();
+        let reference = fresh.run().unwrap();
+
+        assert_eq!(updated.converged, reference.converged);
+        assert_eq!(updated.iterations, reference.iterations);
+        assert!(
+            (updated.energy - reference.energy).abs() <= 1.0e-12,
+            "geometry-updated energy differs from fresh calculation: updated={:.16e} reference={:.16e}",
+            updated.energy,
+            reference.energy
+        );
+    }
+
+    #[test]
+    fn prepared_gxtb_geometry_update_rejects_topology_or_state_mismatch() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let calculator = XtbCalculator::gxtb_with_derivative_capability(
+            &structure,
+            GxtbDerivativeCapability::EnergyOnly,
+        )
+        .unwrap();
+        let mut calculation = PreparedCalculation::new(calculator, structure.clone()).unwrap();
+
+        let mut charged = structure.clone();
+        charged.total_charge = 1.0;
+        assert!(calculation
+            .update_structure_with_state(charged, ElectronicStateReuse::PreserveCompatible)
+            .is_err());
+
+        let changed_elements = Structure::new(
+            vec![Element::Hydrogen, Element::Helium],
+            structure.positions.clone(),
+        )
+        .unwrap();
+        assert!(calculation
+            .update_structure_with_state(changed_elements, ElectronicStateReuse::Reset)
+            .is_err());
     }
 
     #[test]

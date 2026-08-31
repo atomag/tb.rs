@@ -87,7 +87,7 @@ impl WebGpuContext {
                 (2, &values_buffer),
                 (3, &output_buffer),
             ],
-            [params.block_count, 1, 1],
+            linear_workgroups_2d(params.block_count),
         );
         let packed_output = self.readback::<f32>(
             &output_buffer,

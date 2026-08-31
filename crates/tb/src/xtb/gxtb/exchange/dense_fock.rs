@@ -417,6 +417,9 @@ pub struct Fock {
     /// Fock build consumes that same density, overlap, and shell-charge source;
     /// retain the cache instead of replaying the full staged product graph.
     released_next_fock_cache: Option<GxtbReleasedNextFockCache>,
+    /// GPU-owned full-Fock execution returns the matching exchange energy and
+    /// final shell-response source before the next-cycle Fock is consumed.
+    released_external_generation: Option<GxtbReleasedExternalGeneration>,
 }
 
 #[derive(Debug, Clone)]
@@ -430,6 +433,13 @@ enum GxtbExchangeStorage {
     },
     /// Normal released production owns KFOCK exclusively.
     ReleasedProduction { kfock: GxtbKfockDenseFock },
+}
+
+#[derive(Debug, Clone)]
+struct GxtbReleasedExternalGeneration {
+    generation: DenseFockStateGeneration,
+    energy: Real,
+    shell_potential_handoff: Array1<Real>,
 }
 
 #[derive(Debug, Clone)]
@@ -492,6 +502,7 @@ impl GxtbMfxOfxDenseFock {
             term_weights,
             last_shell_potential_handoff: None,
             released_next_fock_cache: None,
+            released_external_generation: None,
         })
     }
 
@@ -566,6 +577,7 @@ impl GxtbMfxOfxDenseFock {
             term_weights,
             last_shell_potential_handoff: None,
             released_next_fock_cache: None,
+            released_external_generation: None,
         })
     }
 
@@ -608,6 +620,31 @@ impl GxtbMfxOfxDenseFock {
             GxtbExchangeStorage::Diagnostic { kfock, .. } => kfock.as_mut(),
             GxtbExchangeStorage::ReleasedProduction { kfock } => Some(kfock),
         }
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn prepare_direct_webgpu_coefficients_f32_into(
+        &mut self,
+        input: DenseFockInput<'_>,
+        output: &mut GxtbKfockDirectPreparedF32,
+    ) -> Result<()> {
+        self.kfock_mut()
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "direct WebGPU KFOCK coefficients require an active KFOCK owner".to_string(),
+                )
+            })?
+            .prepare_direct_webgpu_coefficients_f32_into(input, output)
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn prepare_direct_webgpu_coefficients_f32(
+        &mut self,
+        input: DenseFockInput<'_>,
+    ) -> Result<GxtbKfockDirectPreparedF32> {
+        let mut output = GxtbKfockDirectPreparedF32::default();
+        self.prepare_direct_webgpu_coefficients_f32_into(input, &mut output)?;
+        Ok(output)
     }
 
     #[cfg(all(test, feature = "gxtb-audit"))]
@@ -3989,6 +4026,7 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
             kfock.set_periodic_translation_blocks_active(active);
         }
         self.released_next_fock_cache = None;
+        self.released_external_generation = None;
     }
 
     fn preserves_exact_scf_blocks(&self) -> bool {
@@ -4162,6 +4200,21 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
         generation: Option<DenseFockStateGeneration>,
     ) -> Result<Real> {
         self.released_next_fock_cache = None;
+        if let Some(external) = self
+            .released_external_generation
+            .take()
+            .filter(|external| generation == Some(external.generation))
+        {
+            if external.shell_potential_handoff.len() != input.basis.nsh {
+                return Err(Error::InvalidInput(format!(
+                    "external g-xTB KFOCK shell response has length {}, expected {}",
+                    external.shell_potential_handoff.len(),
+                    input.basis.nsh
+                )));
+            }
+            self.last_shell_potential_handoff = Some(external.shell_potential_handoff);
+            return Ok(external.energy);
+        }
         if self.uses_released_default_topology() {
             input.charge_shell_charges.ok_or_else(|| {
                 Error::InvalidInput(
@@ -4237,8 +4290,32 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
         Ok(total)
     }
 
+    fn accept_external_generation(
+        &mut self,
+        generation: DenseFockStateGeneration,
+        energy: Real,
+        shell_potential_handoff: Array1<Real>,
+    ) -> Result<bool> {
+        if !self.uses_released_default_topology()
+            || !energy.is_finite()
+            || !shell_potential_handoff
+                .iter()
+                .all(|value| value.is_finite())
+        {
+            return Ok(false);
+        }
+        self.released_next_fock_cache = None;
+        self.released_external_generation = Some(GxtbReleasedExternalGeneration {
+            generation,
+            energy,
+            shell_potential_handoff,
+        });
+        Ok(true)
+    }
+
     fn clear_transient_cache(&mut self) {
         self.released_next_fock_cache = None;
+        self.released_external_generation = None;
     }
 }
 

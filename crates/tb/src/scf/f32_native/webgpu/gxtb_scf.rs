@@ -7,24 +7,24 @@ use bytemuck::{Pod, Zeroable};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct AesParamsGpu {
-    atom_count: u32,
-    reserved0: u32,
-    reserved1: u32,
-    reserved2: u32,
-    amplitudes: [f32; 4],
-    slopes: [f32; 4],
-    weights0: [f32; 4],
-    weights1: [f32; 4],
+pub(super) struct AesParamsGpu {
+    pub(super) atom_count: u32,
+    pub(super) reserved0: u32,
+    pub(super) reserved1: u32,
+    pub(super) reserved2: u32,
+    pub(super) amplitudes: [f32; 4],
+    pub(super) slopes: [f32; 4],
+    pub(super) weights0: [f32; 4],
+    pub(super) weights1: [f32; 4],
 }
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct AesAtomGpu {
-    charge_response: [f32; 4],
-    dipole: [f32; 4],
-    quadrupole0: [f32; 4],
-    quadrupole1: [f32; 4],
+pub(super) struct AesAtomGpu {
+    pub(super) charge_response: [f32; 4],
+    pub(super) dipole: [f32; 4],
+    pub(super) quadrupole0: [f32; 4],
+    pub(super) quadrupole1: [f32; 4],
 }
 
 #[repr(C)]
@@ -56,13 +56,142 @@ struct AoOwnerGpu {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct AtomPotentialGpu {
-    dipole_charge: [f32; 4],
-    dipole_magnet: [f32; 4],
-    quadrupole_charge0: [f32; 4],
-    quadrupole_charge1: [f32; 4],
-    quadrupole_magnet0: [f32; 4],
-    quadrupole_magnet1: [f32; 4],
+pub(super) struct AtomPotentialGpu {
+    pub(super) dipole_charge: [f32; 4],
+    pub(super) dipole_magnet: [f32; 4],
+    pub(super) quadrupole_charge0: [f32; 4],
+    pub(super) quadrupole_charge1: [f32; 4],
+    pub(super) quadrupole_magnet0: [f32; 4],
+    pub(super) quadrupole_magnet1: [f32; 4],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct GxtbScfFockResident {
+    pub(super) signature: u64,
+    pub(super) n: usize,
+    pub(super) nspin: usize,
+    pub(super) shell_count: usize,
+    pub(super) atom_count: usize,
+    pub(super) _params_buffer: wgpu::Buffer,
+    pub(super) _h0_buffer: wgpu::Buffer,
+    pub(super) _integral_buffer: wgpu::Buffer,
+    pub(super) _owner_buffer: wgpu::Buffer,
+    pub(super) shell_buffer: wgpu::Buffer,
+    pub(super) atom_buffer: wgpu::Buffer,
+    pub(super) alpha_output: wgpu::Buffer,
+    pub(super) beta_output: wgpu::Buffer,
+    pub(super) pipeline: wgpu::ComputePipeline,
+    pub(super) bind_group: wgpu::BindGroup,
+}
+
+/// Submitted resident Fock work joined after independent CPU contributions finish.
+#[cfg(not(target_arch = "wasm32"))]
+enum GxtbScfFockTicketLayout {
+    Base { square: usize, nspin: usize },
+    RestrictedGeneration { square: usize, shell_count: usize },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct GxtbScfFockTicket {
+    readback: ReadbackTicket,
+    layout: GxtbScfFockTicketLayout,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl GxtbScfFockTicket {
+    pub(super) fn new(readback: ReadbackTicket, square: usize, nspin: usize) -> Self {
+        Self {
+            readback,
+            layout: GxtbScfFockTicketLayout::Base { square, nspin },
+        }
+    }
+
+    pub(super) fn new_restricted_generation(
+        readback: ReadbackTicket,
+        square: usize,
+        shell_count: usize,
+    ) -> Self {
+        Self {
+            readback,
+            layout: GxtbScfFockTicketLayout::RestrictedGeneration {
+                square,
+                shell_count,
+            },
+        }
+    }
+
+    pub(crate) fn owns_dense_exchange(&self) -> bool {
+        matches!(
+            self.layout,
+            GxtbScfFockTicketLayout::RestrictedGeneration { .. }
+        )
+    }
+
+    pub(crate) fn settle_restricted_generation(&mut self) -> Result<(f32, Vec<f32>)> {
+        let GxtbScfFockTicketLayout::RestrictedGeneration { shell_count, .. } = self.layout else {
+            return Err(Error::InvalidInput(
+                "base WebGPU Fock ticket has no dense-exchange generation to settle".to_string(),
+            ));
+        };
+        self.readback.settle_decode(|slices| {
+            let response = pod_slice_from_bytes::<f32>(
+                slices[1],
+                shell_count,
+                "resident KFOCK scalar response",
+            )?
+            .to_vec();
+            let energy = pod_slice_from_bytes::<f32>(slices[2], 1, "resident KFOCK energy")?[0];
+            Ok((energy, response))
+        })
+    }
+
+    pub(crate) fn finish_with<R>(
+        self,
+        consume: impl FnOnce(&[f32], Option<&[f32]>) -> Result<R>,
+    ) -> Result<R> {
+        match self.layout {
+            GxtbScfFockTicketLayout::Base { square, nspin } => self.readback.finish(|slices| {
+                let alpha = pod_slice_from_bytes::<f32>(
+                    slices[0],
+                    square,
+                    "g-xTB resident SCF alpha Fock",
+                )?;
+                let beta = if nspin == 2 {
+                    Some(pod_slice_from_bytes::<f32>(
+                        slices[1],
+                        square,
+                        "g-xTB resident SCF beta Fock",
+                    )?)
+                } else {
+                    None
+                };
+                consume(alpha, beta)
+            }),
+            GxtbScfFockTicketLayout::RestrictedGeneration { square, .. } => {
+                self.readback.finish(|slices| {
+                    let complete = pod_slice_from_bytes::<f32>(
+                        slices[0],
+                        square,
+                        "g-xTB resident complete generation Fock",
+                    )?;
+                    consume(complete, None)
+                })
+            }
+        }
+    }
+
+    pub(crate) fn finish(self) -> Result<GxtbScfFockOutputF32> {
+        self.finish_with(|alpha, beta| {
+            Ok(GxtbScfFockOutputF32 {
+                alpha: alpha.to_vec(),
+                beta: beta.map(<[f32]>::to_vec),
+            })
+        })
+    }
+
+    pub(crate) fn finish_discard(self) -> Result<()> {
+        self.readback.finish_discard()
+    }
 }
 
 fn all_finite(values: impl IntoIterator<Item = f32>) -> bool {
@@ -174,13 +303,31 @@ impl WebGpuContext {
             ],
             [div_ceil(params.atom_count, 64), 1, 1],
         );
-        let scalar = self.readback::<f32>(&scalar_output, nat, "g-xTB AES scalar potential")?;
-        let dipole =
-            self.readback::<[f32; 4]>(&dipole_output, nat, "g-xTB AES dipole potential")?;
-        let quadrupole0 =
-            self.readback::<[f32; 4]>(&quadrupole0_output, nat, "g-xTB AES quadrupole0 potential")?;
-        let quadrupole1 =
-            self.readback::<[f32; 4]>(&quadrupole1_output, nat, "g-xTB AES quadrupole1 potential")?;
+        let (scalar, dipole, quadrupole0, quadrupole1) = self.readback_many(
+            &[
+                (&scalar_output, nat * std::mem::size_of::<f32>()),
+                (&dipole_output, nat * std::mem::size_of::<[f32; 4]>()),
+                (&quadrupole0_output, nat * std::mem::size_of::<[f32; 4]>()),
+                (&quadrupole1_output, nat * std::mem::size_of::<[f32; 4]>()),
+            ],
+            "g-xTB AES potential outputs",
+            |slices| {
+                Ok((
+                    pod_vec_from_bytes::<f32>(slices[0], nat, "g-xTB AES scalar potential")?,
+                    pod_vec_from_bytes::<[f32; 4]>(slices[1], nat, "g-xTB AES dipole potential")?,
+                    pod_vec_from_bytes::<[f32; 4]>(
+                        slices[2],
+                        nat,
+                        "g-xTB AES quadrupole0 potential",
+                    )?,
+                    pod_vec_from_bytes::<[f32; 4]>(
+                        slices[3],
+                        nat,
+                        "g-xTB AES quadrupole1 potential",
+                    )?,
+                ))
+            },
+        )?;
         Ok(GxtbAesPotentialF32 {
             atom_scalar: scalar,
             atom_dipole: dipole
@@ -197,10 +344,43 @@ impl WebGpuContext {
         })
     }
 
-    /// Lower the exact production shell and directed multipole potential to AO Fock channels.
+    /// Drop geometry-scoped Fock resources before preparing a different structure.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn clear_gxtb_scf_fock_resident(&self) {
+        self.clear_gxtb_fused_potential_fock_resident();
+        *self
+            .gxtb_scf_fock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gxtb_scf_fock_resident_matches(
+        &self,
+        signature: u64,
+        n: usize,
+        nspin: usize,
+        shell_count: usize,
+        atom_count: usize,
+    ) -> bool {
+        self.gxtb_scf_fock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|resident| {
+                resident.signature == signature
+                    && resident.n == n
+                    && resident.nspin == nspin
+                    && resident.shell_count == shell_count
+                    && resident.atom_count == atom_count
+            })
+            .unwrap_or(false)
+    }
+
+    /// Upload geometry-static Fock data once and retain its bind group and output buffers.
     #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn gxtb_scf_fock_f32(
+    pub(crate) fn prepare_gxtb_scf_fock_resident_f32(
         &self,
         h0: &[f32],
         overlap: &[f32],
@@ -208,26 +388,27 @@ impl WebGpuContext {
         quadrupole_integrals: &[f32],
         ao_to_atom: &[u32],
         ao_to_shell: &[u32],
-        shell_potential: &[[f32; 2]],
-        atom_dipole_potential: &[[[f32; 3]; 2]],
-        atom_quadrupole_potential: &[[[f32; 6]; 2]],
+        signature: u64,
         nspin: usize,
         n: usize,
-    ) -> Result<GxtbScfFockOutputF32> {
-        let square = n
-            .checked_mul(n)
-            .ok_or_else(|| Error::InvalidInput("WebGPU SCF Fock extent overflows".to_string()))?;
+        shell_count: usize,
+        atom_count: usize,
+    ) -> Result<()> {
+        self.clear_gxtb_resident_density_fock();
+        self.clear_gxtb_fused_potential_fock_resident();
+        let square = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("WebGPU resident SCF Fock extent overflows".to_string())
+        })?;
         if n == 0
             || !(1..=2).contains(&nspin)
+            || shell_count == 0
+            || atom_count == 0
             || h0.len() != square
             || overlap.len() != square
             || dipole_integrals.len() != 3 * square
             || quadrupole_integrals.len() != 6 * square
             || ao_to_atom.len() != n
             || ao_to_shell.len() != n
-            || shell_potential.is_empty()
-            || atom_dipole_potential.len() != atom_quadrupole_potential.len()
-            || atom_dipole_potential.is_empty()
             || !h0
                 .iter()
                 .chain(overlap)
@@ -236,19 +417,16 @@ impl WebGpuContext {
                 .all(|value| value.is_finite())
         {
             return Err(Error::InvalidInput(
-                "WebGPU SCF Fock input shapes or values are invalid".to_string(),
+                "WebGPU resident SCF Fock static inputs are inconsistent".to_string(),
             ));
         }
         for ao in 0..n {
-            if ao_to_atom[ao] as usize >= atom_dipole_potential.len()
-                || ao_to_shell[ao] as usize >= shell_potential.len()
-            {
+            if ao_to_atom[ao] as usize >= atom_count || ao_to_shell[ao] as usize >= shell_count {
                 return Err(Error::InvalidInput(format!(
-                    "WebGPU SCF Fock AO {ao} owner is out of bounds"
+                    "WebGPU resident SCF Fock AO {ao} owner is out of bounds"
                 )));
             }
         }
-
         let packed_integrals = (0..square)
             .map(|index| DirectedIntegralGpu {
                 overlap_and_pad: [overlap[index], 0.0, 0.0, 0.0],
@@ -282,11 +460,121 @@ impl WebGpuContext {
                 reserved1: 0,
             })
             .collect::<Vec<_>>();
-        let shell_potential = shell_potential
+        let params = FockParamsGpu {
+            n: to_u32(n, "resident SCF Fock AO dimension")?,
+            nspin: to_u32(nspin, "resident SCF Fock spin count")?,
+            reserved0: 0,
+            reserved1: 0,
+        };
+        let params_buffer = self.create_uniform("g-xTB resident SCF Fock params", &params);
+        let h0_buffer = self.create_storage("g-xTB resident SCF Fock H0", h0)?;
+        let integral_buffer =
+            self.create_storage("g-xTB resident SCF Fock integrals", &packed_integrals)?;
+        let owner_buffer = self.create_storage("g-xTB resident SCF Fock AO owners", &owners)?;
+        let shell_buffer = self.create_storage_mutable(
+            "g-xTB resident SCF Fock shell potential",
+            &vec![[0.0_f32; 4]; shell_count],
+        )?;
+        let atom_buffer = self.create_storage_mutable(
+            "g-xTB resident SCF Fock atom potential",
+            &vec![AtomPotentialGpu::zeroed(); atom_count],
+        )?;
+        let alpha_output = self.create_output::<f32>("g-xTB resident SCF alpha Fock", square)?;
+        let beta_output = self.create_output::<f32>("g-xTB resident SCF beta Fock", square)?;
+        let pipeline = self.pipeline(find_kernel("gxtb_scf_fock_main")?);
+        let layout = pipeline.get_bind_group_layout(0);
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("g-xTB resident SCF Fock"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: h0_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: integral_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: owner_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: shell_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: atom_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: alpha_output.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: beta_output.as_entire_binding(),
+                },
+            ],
+        });
+        *self
+            .gxtb_scf_fock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(GxtbScfFockResident {
+            signature,
+            n,
+            nspin,
+            shell_count,
+            atom_count,
+            _params_buffer: params_buffer,
+            _h0_buffer: h0_buffer,
+            _integral_buffer: integral_buffer,
+            _owner_buffer: owner_buffer,
+            shell_buffer,
+            atom_buffer,
+            alpha_output,
+            beta_output,
+            pipeline,
+            bind_group,
+        });
+        Ok(())
+    }
+
+    /// Update only iteration-dependent potentials and execute the retained Fock graph.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn begin_gxtb_scf_fock_resident_f32(
+        &self,
+        shell_potential: &[[f32; 2]],
+        atom_dipole_potential: &[[[f32; 3]; 2]],
+        atom_quadrupole_potential: &[[[f32; 6]; 2]],
+    ) -> Result<GxtbScfFockTicket> {
+        if shell_potential.is_empty()
+            || atom_dipole_potential.len() != atom_quadrupole_potential.len()
+            || atom_dipole_potential.is_empty()
+            || !shell_potential
+                .iter()
+                .flatten()
+                .all(|value| value.is_finite())
+            || !atom_dipole_potential
+                .iter()
+                .flatten()
+                .flatten()
+                .chain(atom_quadrupole_potential.iter().flatten().flatten())
+                .all(|value| value.is_finite())
+        {
+            return Err(Error::InvalidInput(
+                "WebGPU resident SCF Fock dynamic potentials are inconsistent".to_string(),
+            ));
+        }
+        let packed_shell = shell_potential
             .iter()
             .map(|value| [value[0], value[1], 0.0, 0.0])
             .collect::<Vec<_>>();
-        let atom_potential = atom_dipole_potential
+        let packed_atom = atom_dipole_potential
             .iter()
             .zip(atom_quadrupole_potential)
             .map(|(dipole, quadrupole)| AtomPotentialGpu {
@@ -308,41 +596,106 @@ impl WebGpuContext {
                 quadrupole_magnet1: [quadrupole[1][4], quadrupole[1][5], 0.0, 0.0],
             })
             .collect::<Vec<_>>();
-        let params = FockParamsGpu {
-            n: to_u32(n, "SCF Fock AO dimension")?,
-            nspin: to_u32(nspin, "SCF Fock spin count")?,
-            reserved0: 0,
-            reserved1: 0,
-        };
-        let params_buffer = self.create_uniform("g-xTB SCF Fock params", &params);
-        let h0_buffer = self.create_storage("g-xTB SCF Fock H0", h0)?;
-        let integral_buffer = self.create_storage("g-xTB SCF Fock integrals", &packed_integrals)?;
-        let owner_buffer = self.create_storage("g-xTB SCF Fock AO owners", &owners)?;
-        let shell_buffer =
-            self.create_storage("g-xTB SCF Fock shell potential", &shell_potential)?;
-        let atom_buffer = self.create_storage("g-xTB SCF Fock atom potential", &atom_potential)?;
-        let alpha_output = self.create_output::<f32>("g-xTB SCF alpha Fock", square)?;
-        let beta_output = self.create_output::<f32>("g-xTB SCF beta Fock", square)?;
-        self.dispatch(
-            find_kernel("gxtb_scf_fock_main")?,
-            &[
-                (0, &params_buffer),
-                (1, &h0_buffer),
-                (2, &integral_buffer),
-                (3, &owner_buffer),
-                (4, &shell_buffer),
-                (5, &atom_buffer),
-                (6, &alpha_output),
-                (7, &beta_output),
-            ],
-            [div_ceil(params.n, 8), div_ceil(params.n, 8), 1],
+        let resident_guard = self
+            .gxtb_scf_fock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let resident = resident_guard.as_ref().ok_or_else(|| {
+            Error::InvalidInput("WebGPU resident SCF Fock graph is not prepared".to_string())
+        })?;
+        if packed_shell.len() != resident.shell_count || packed_atom.len() != resident.atom_count {
+            return Err(Error::InvalidInput(
+                "WebGPU resident SCF Fock dynamic extent changed after preparation".to_string(),
+            ));
+        }
+        self.write_buffer(
+            &resident.shell_buffer,
+            0,
+            bytemuck::cast_slice(&packed_shell),
         );
-        let alpha = self.readback::<f32>(&alpha_output, square, "g-xTB SCF alpha Fock")?;
-        let beta = if nspin == 2 {
-            Some(self.readback::<f32>(&beta_output, square, "g-xTB SCF beta Fock")?)
-        } else {
-            None
-        };
-        Ok(GxtbScfFockOutputF32 { alpha, beta })
+        self.write_buffer(&resident.atom_buffer, 0, bytemuck::cast_slice(&packed_atom));
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("g-xTB resident SCF Fock"),
+            });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("g-xTB resident SCF Fock"),
+                ..Default::default()
+            });
+            pass.set_pipeline(&resident.pipeline);
+            pass.set_bind_group(0, &resident.bind_group, &[]);
+            pass.dispatch_workgroups(
+                div_ceil(to_u32(resident.n, "resident SCF Fock AO dimension")?, 8),
+                div_ceil(to_u32(resident.n, "resident SCF Fock AO dimension")?, 8),
+                1,
+            );
+            self.telemetry.record_dispatch();
+        }
+        self.submit(encoder.finish());
+        let square = resident.n * resident.n;
+        let nspin = resident.nspin;
+        let mut sources = vec![(&resident.alpha_output, square * size_of::<f32>())];
+        if nspin == 2 {
+            sources.push((&resident.beta_output, square * size_of::<f32>()));
+        }
+        let readback = self
+            .begin_readback_many_after_submit_static(&sources, "g-xTB resident SCF Fock outputs")?;
+        Ok(GxtbScfFockTicket::new(readback, square, nspin))
+    }
+
+    /// Synchronous resident Fock compatibility path.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gxtb_scf_fock_resident_f32(
+        &self,
+        shell_potential: &[[f32; 2]],
+        atom_dipole_potential: &[[[f32; 3]; 2]],
+        atom_quadrupole_potential: &[[[f32; 6]; 2]],
+    ) -> Result<GxtbScfFockOutputF32> {
+        self.begin_gxtb_scf_fock_resident_f32(
+            shell_potential,
+            atom_dipole_potential,
+            atom_quadrupole_potential,
+        )?
+        .finish()
+    }
+
+    /// Compatibility entry point for isolated tests and non-resident callers.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn gxtb_scf_fock_f32(
+        &self,
+        h0: &[f32],
+        overlap: &[f32],
+        dipole_integrals: &[f32],
+        quadrupole_integrals: &[f32],
+        ao_to_atom: &[u32],
+        ao_to_shell: &[u32],
+        shell_potential: &[[f32; 2]],
+        atom_dipole_potential: &[[[f32; 3]; 2]],
+        atom_quadrupole_potential: &[[[f32; 6]; 2]],
+        nspin: usize,
+        n: usize,
+    ) -> Result<GxtbScfFockOutputF32> {
+        self.clear_gxtb_scf_fock_resident();
+        self.prepare_gxtb_scf_fock_resident_f32(
+            h0,
+            overlap,
+            dipole_integrals,
+            quadrupole_integrals,
+            ao_to_atom,
+            ao_to_shell,
+            0,
+            nspin,
+            n,
+            shell_potential.len(),
+            atom_dipole_potential.len(),
+        )?;
+        self.gxtb_scf_fock_resident_f32(
+            shell_potential,
+            atom_dipole_potential,
+            atom_quadrupole_potential,
+        )
     }
 }

@@ -261,6 +261,8 @@ include!("driver/orbital_control.rs");
 
 include!("driver/convergence.rs");
 
+mod resident_gpu;
+
 include!("driver/state_machine.rs");
 
 #[cfg(test)]

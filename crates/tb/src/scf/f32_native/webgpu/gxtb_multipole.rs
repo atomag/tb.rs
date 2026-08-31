@@ -140,7 +140,7 @@ impl WebGpuContext {
                 (4, &output_buffer),
                 (5, &overlap_output),
             ],
-            [params.pair_count, 1, 1],
+            linear_workgroups_2d(params.pair_count),
         );
         let output = self.readback::<MultipoleValueGpu>(
             &output_buffer,

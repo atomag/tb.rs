@@ -99,8 +99,46 @@ void density_main(uint3 dispatchThreadID : SV_DispatchThreadID)
     uint col = dispatchThreadID.x;
     if (row >= params.n || col >= params.n)
         return;
-    float value = 0.0f;
-    for (uint orbital = 0; orbital < params.m; ++orbital)
+    // Use eight independent native-f32 lanes and a balanced final reduction.
+    // This shortens the rounding-sensitive dependency chain without paying for
+    // software f64 on every density-matrix element.
+    float4 partial0 = float4(0.0f);
+    float4 partial1 = float4(0.0f);
+    uint orbital = 0;
+    for (; orbital + 7 < params.m; orbital += 8)
+    {
+        float4 row0 = float4(
+            input0[row * params.m + orbital],
+            input0[row * params.m + orbital + 1],
+            input0[row * params.m + orbital + 2],
+            input0[row * params.m + orbital + 3]);
+        float4 row1 = float4(
+            input0[row * params.m + orbital + 4],
+            input0[row * params.m + orbital + 5],
+            input0[row * params.m + orbital + 6],
+            input0[row * params.m + orbital + 7]);
+        float4 col0 = float4(
+            input0[col * params.m + orbital],
+            input0[col * params.m + orbital + 1],
+            input0[col * params.m + orbital + 2],
+            input0[col * params.m + orbital + 3]);
+        float4 col1 = float4(
+            input0[col * params.m + orbital + 4],
+            input0[col * params.m + orbital + 5],
+            input0[col * params.m + orbital + 6],
+            input0[col * params.m + orbital + 7]);
+        float4 weight0 = float4(
+            vector0[orbital], vector0[orbital + 1],
+            vector0[orbital + 2], vector0[orbital + 3]);
+        float4 weight1 = float4(
+            vector0[orbital + 4], vector0[orbital + 5],
+            vector0[orbital + 6], vector0[orbital + 7]);
+        partial0 = mad(row0 * weight0, col0, partial0);
+        partial1 = mad(row1 * weight1, col1, partial1);
+    }
+    float value = ((partial0.x + partial0.y) + (partial0.z + partial0.w))
+                + ((partial1.x + partial1.y) + (partial1.z + partial1.w));
+    for (; orbital < params.m; ++orbital)
     {
         float weighted = input0[row * params.m + orbital] * vector0[orbital];
         value = mad(weighted, input0[col * params.m + orbital], value);
@@ -118,8 +156,47 @@ void energy_weighted_density_main(uint3 dispatchThreadID : SV_DispatchThreadID)
     uint col = dispatchThreadID.x;
     if (row >= params.n || col >= params.n)
         return;
-    float value = 0.0f;
-    for (uint orbital = 0; orbital < params.m; ++orbital)
+    float4 partial0 = float4(0.0f);
+    float4 partial1 = float4(0.0f);
+    uint orbital = 0;
+    for (; orbital + 7 < params.m; orbital += 8)
+    {
+        float4 row0 = float4(
+            input0[row * params.m + orbital],
+            input0[row * params.m + orbital + 1],
+            input0[row * params.m + orbital + 2],
+            input0[row * params.m + orbital + 3]);
+        float4 row1 = float4(
+            input0[row * params.m + orbital + 4],
+            input0[row * params.m + orbital + 5],
+            input0[row * params.m + orbital + 6],
+            input0[row * params.m + orbital + 7]);
+        float4 col0 = float4(
+            input0[col * params.m + orbital],
+            input0[col * params.m + orbital + 1],
+            input0[col * params.m + orbital + 2],
+            input0[col * params.m + orbital + 3]);
+        float4 col1 = float4(
+            input0[col * params.m + orbital + 4],
+            input0[col * params.m + orbital + 5],
+            input0[col * params.m + orbital + 6],
+            input0[col * params.m + orbital + 7]);
+        float4 weight0 = float4(
+            vector0[orbital] * input1[orbital],
+            vector0[orbital + 1] * input1[orbital + 1],
+            vector0[orbital + 2] * input1[orbital + 2],
+            vector0[orbital + 3] * input1[orbital + 3]);
+        float4 weight1 = float4(
+            vector0[orbital + 4] * input1[orbital + 4],
+            vector0[orbital + 5] * input1[orbital + 5],
+            vector0[orbital + 6] * input1[orbital + 6],
+            vector0[orbital + 7] * input1[orbital + 7]);
+        partial0 = mad(row0 * weight0, col0, partial0);
+        partial1 = mad(row1 * weight1, col1, partial1);
+    }
+    float value = ((partial0.x + partial0.y) + (partial0.z + partial0.w))
+                + ((partial1.x + partial1.y) + (partial1.z + partial1.w));
+    for (; orbital < params.m; ++orbital)
     {
         float weight = vector0[orbital] * input1[orbital];
         float weighted = input0[row * params.m + orbital] * weight;

@@ -320,7 +320,7 @@ impl WebGpuContext {
                 (3, &overlap_pairs_buffer),
                 (4, &overlap_output),
             ],
-            [overlap_params.pair_count, 1, 1],
+            linear_workgroups_2d(overlap_params.pair_count),
         );
         self.dispatch(
             find_kernel("gxtb_acp_weights_main")?,

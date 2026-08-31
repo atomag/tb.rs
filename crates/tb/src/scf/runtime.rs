@@ -238,8 +238,11 @@ impl PreparedSinglepointScfState {
         runtime.webgpu_policy = policy;
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         {
-            if policy == ScfGxtbScfPolicy::CpuF64 {
+            if !policy.uses_webgpu() {
                 runtime.webgpu = None;
+                return Ok(());
+            }
+            if runtime.webgpu.is_some() {
                 return Ok(());
             }
             match crate::scf::f32_native::WebGpuContext::request_blocking() {
@@ -247,7 +250,7 @@ impl PreparedSinglepointScfState {
                     runtime.webgpu = Some(context);
                     Ok(())
                 }
-                Err(_error) if policy == ScfGxtbScfPolicy::WebGpuF32WithCpuFallback => {
+                Err(_error) if policy.allows_cpu_fallback() => {
                     runtime.webgpu_policy = ScfGxtbScfPolicy::CpuF64;
                     runtime.webgpu = None;
                     Ok(())
@@ -257,10 +260,10 @@ impl PreparedSinglepointScfState {
         }
         #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
         {
-            if policy == ScfGxtbScfPolicy::WebGpuF32WithCpuFallback {
+            if policy.allows_cpu_fallback() {
                 runtime.webgpu_policy = ScfGxtbScfPolicy::CpuF64;
                 Ok(())
-            } else if policy == ScfGxtbScfPolicy::CpuF64 {
+            } else if !policy.uses_webgpu() {
                 Ok(())
             } else {
                 Err(Error::InvalidInput(
@@ -268,6 +271,41 @@ impl PreparedSinglepointScfState {
                 ))
             }
         }
+    }
+
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(crate) fn configure_gxtb_webgpu_scf_with_context(
+        &mut self,
+        policy: ScfGxtbScfPolicy,
+        context: Option<crate::scf::f32_native::WebGpuContext>,
+    ) -> Result<()> {
+        if let Some(context) = context {
+            let runtime = self.gxtb_runtime_mut().ok_or_else(|| {
+                Error::InvalidInput(
+                    "WebGPU SCF context handoff requires a prepared g-xTB runtime".to_string(),
+                )
+            })?;
+            runtime.webgpu = Some(context);
+        }
+        self.configure_gxtb_webgpu_scf(policy)
+    }
+
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(crate) fn ensure_gxtb_webgpu_geometry_signature(&mut self, signature: u64) {
+        if let Some(context) = self
+            .gxtb_runtime()
+            .and_then(|runtime| runtime.webgpu.as_ref())
+        {
+            context.ensure_gxtb_geometry_signature(signature);
+        }
+    }
+
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(crate) fn take_gxtb_webgpu_context(
+        &mut self,
+    ) -> Option<crate::scf::f32_native::WebGpuContext> {
+        self.gxtb_runtime_mut()
+            .and_then(|runtime| runtime.webgpu.take())
     }
 
     pub(crate) fn shell_cache_mut(&mut self) -> Option<&mut ShellCoulombCache> {
@@ -356,7 +394,12 @@ impl PreparedSinglepointScfState {
             self.prepare_shell_metadata(structure, basis);
             self.build_shell_cn_hamiltonian_terms_into(hamiltonian, structure, basis, cn)?;
 
-            let previous_runtime = self.method_runtime.take();
+            let mut previous_runtime = self.method_runtime.take();
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            let retained_gxtb_webgpu = match previous_runtime.as_mut() {
+                Some(PreparedMethodScfRuntime::Gxtb(runtime)) => runtime.webgpu.take(),
+                _ => None,
+            };
             match hamiltonian.method_kind() {
                 CoreMethod::Gfn2 => {
                     let runtime = match previous_runtime {
@@ -448,7 +491,7 @@ impl PreparedSinglepointScfState {
                             dense_fock_auto,
                             webgpu_policy: ScfGxtbScfPolicy::CpuF64,
                             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-                            webgpu: None,
+                            webgpu: retained_gxtb_webgpu,
                         }));
                 }
             }
