@@ -1,0 +1,1482 @@
+use super::*;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct KfockParamsGpu {
+    n: u32,
+    shell_count: u32,
+    atom_count: u32,
+    nspin: u32,
+    spin_scale: f32,
+    reserved0: f32,
+    reserved1: f32,
+    reserved2: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct KfockScalarParamsGpu {
+    n: u32,
+    shell_count: u32,
+    max_local_shells: u32,
+    nspin: u32,
+    spin_scale: f32,
+    reserved0: f32,
+    reserved1: f32,
+    reserved2: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable, PartialEq)]
+pub(crate) struct GxtbKfockShellMetaF32 {
+    pub(crate) owner_local: [u32; 2],
+    pub(crate) ao_range: [u32; 2],
+    pub(crate) angular_pad: [u32; 2],
+    pub(crate) reserved: [u32; 2],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GxtbKfockDirectInputF32<'a> {
+    pub(crate) density: &'a [f32],
+    pub(crate) overlap: &'a [f32],
+    pub(crate) invariant_scale: &'a [f32],
+    pub(crate) cluster1_scales: &'a [[f32; 2]],
+    pub(crate) onsite_lambda: &'a [f32],
+    pub(crate) shell_meta: &'a [GxtbKfockShellMetaF32],
+    pub(crate) charge_derivative: &'a [f32],
+    pub(crate) rotational_derivative: &'a [f32],
+    pub(crate) atom_count: usize,
+    pub(crate) max_local_shells: usize,
+    pub(crate) nspin: usize,
+    pub(crate) n: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GxtbKfockDirectOutputF32 {
+    pub(crate) fock: Vec<f32>,
+    pub(crate) scalar_response: Vec<f32>,
+    pub(crate) energy: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GxtbKfockProductsF32 {
+    pub(crate) density_overlap: Vec<f32>,
+    pub(crate) overlap_density: Vec<f32>,
+    pub(crate) half_overlap_density_overlap: Vec<f32>,
+}
+
+fn validate_square_inputs(left: &[f32], right: &[f32], n: usize) -> Result<usize> {
+    let square = n.checked_mul(n).ok_or_else(|| {
+        Error::InvalidInput("WebGPU square-matmul shape overflows usize".to_string())
+    })?;
+    if n == 0
+        || left.len() != square
+        || right.len() != square
+        || !left.iter().chain(right).all(|value| value.is_finite())
+    {
+        return Err(Error::InvalidInput(
+            "WebGPU square matmul requires finite equally-sized square matrices".to_string(),
+        ));
+    }
+    Ok(square)
+}
+
+fn square_params(n: usize) -> Result<MatrixParamsGpu> {
+    Ok(MatrixParamsGpu {
+        n: to_u32(n, "square-matmul dimension")?,
+        m: to_u32(n, "square-matmul dimension")?,
+        inner: 0,
+        cols: 0,
+        diagonal_floor: 0.0,
+        reserved0: 0.0,
+        reserved1: 0.0,
+        reserved2: 0.0,
+    })
+}
+
+fn validate_direct_kfock_input(input: GxtbKfockDirectInputF32<'_>) -> Result<(usize, usize)> {
+    let square = input.n.checked_mul(input.n).ok_or_else(|| {
+        Error::InvalidInput("direct KFOCK AO-square extent overflows usize".to_string())
+    })?;
+    let shell_count = input.shell_meta.len();
+    let derivative_len = input
+        .max_local_shells
+        .checked_mul(input.max_local_shells)
+        .and_then(|value| value.checked_mul(shell_count))
+        .ok_or_else(|| {
+            Error::InvalidInput("direct KFOCK charge-derivative extent overflows usize".to_string())
+        })?;
+    let rotational_len = input
+        .max_local_shells
+        .checked_mul(shell_count)
+        .ok_or_else(|| {
+            Error::InvalidInput(
+                "direct KFOCK rotational-derivative extent overflows usize".to_string(),
+            )
+        })?;
+    if input.n == 0
+        || shell_count == 0
+        || input.atom_count == 0
+        || input.max_local_shells == 0
+        || !(1..=2).contains(&input.nspin)
+        || input.density.len() != square
+        || input.overlap.len() != square
+        || input.invariant_scale.len() != square
+        || input.cluster1_scales.len() != square
+        || input.onsite_lambda.len() != square
+        || input.charge_derivative.len() != derivative_len
+        || input.rotational_derivative.len() != rotational_len
+    {
+        return Err(Error::InvalidInput(
+            "direct WebGPU KFOCK inputs have inconsistent extents".to_string(),
+        ));
+    }
+    if !input
+        .density
+        .iter()
+        .chain(input.overlap)
+        .chain(input.invariant_scale)
+        .chain(input.cluster1_scales.iter().flatten())
+        .chain(input.onsite_lambda)
+        .chain(input.charge_derivative)
+        .chain(input.rotational_derivative)
+        .all(|value| value.is_finite())
+    {
+        return Err(Error::InvalidInput(
+            "direct WebGPU KFOCK inputs must be finite".to_string(),
+        ));
+    }
+    for (shell, meta) in input.shell_meta.iter().enumerate() {
+        let atom = meta.owner_local[0] as usize;
+        let local = meta.owner_local[1] as usize;
+        let start = meta.ao_range[0] as usize;
+        let count = meta.ao_range[1] as usize;
+        if atom >= input.atom_count
+            || local >= input.max_local_shells
+            || count == 0
+            || start.checked_add(count).is_none_or(|end| end > input.n)
+        {
+            return Err(Error::InvalidInput(format!(
+                "direct KFOCK shell metadata {shell} is out of range"
+            )));
+        }
+    }
+    Ok((square, shell_count))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GxtbKfockDynamicInputF32<'a> {
+    pub(crate) density: &'a [f32],
+    pub(crate) invariant_scale: &'a [f32],
+    pub(crate) cluster1_scales: &'a [[f32; 2]],
+    pub(crate) onsite_lambda: &'a [f32],
+    pub(crate) charge_derivative: &'a [f32],
+    pub(crate) rotational_derivative: &'a [f32],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GxtbKfockResidentCoefficientInputF32<'a> {
+    pub(crate) pair_static: &'a [[f32; 4]],
+    pub(crate) ao_shell: &'a [u32],
+    pub(crate) ao_coefficients: &'a [[f32; 2]],
+    pub(crate) charge_derivative: &'a [f32],
+    pub(crate) rotational_derivative: &'a [f32],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GxtbKfockResidentCoefficientOutputF32 {
+    pub(crate) invariant_scale: Vec<f32>,
+    pub(crate) cluster1_scales: Vec<[f32; 2]>,
+    pub(crate) onsite_lambda: Vec<f32>,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct KfockCoefficientParamsGpu {
+    n: u32,
+    reserved0: u32,
+    reserved1: u32,
+    reserved2: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct KfockCoefficientAoStaticGpu {
+    shell_pad: [u32; 4],
+    coefficients: [f32; 4],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct KfockResidentPass {
+    pipeline: wgpu::ComputePipeline,
+    bind_group: wgpu::BindGroup,
+    workgroups: [u32; 3],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct GxtbKfockCoefficientResident {
+    _params: wgpu::Buffer,
+    _pair_static: wgpu::Buffer,
+    _ao_static: wgpu::Buffer,
+    pipeline: wgpu::ComputePipeline,
+    bind_group: wgpu::BindGroup,
+    workgroups: [u32; 3],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct GxtbKfockResident {
+    pub(super) n: usize,
+    pub(super) shell_count: usize,
+    atom_count: usize,
+    max_local_shells: usize,
+    _params: wgpu::Buffer,
+    _scalar_params: wgpu::Buffer,
+    _matrix_params: wgpu::Buffer,
+    density: wgpu::Buffer,
+    _overlap: wgpu::Buffer,
+    invariant_scale: wgpu::Buffer,
+    cluster1_scales: wgpu::Buffer,
+    onsite_lambda: wgpu::Buffer,
+    _shell_meta: wgpu::Buffer,
+    charge_derivative: wgpu::Buffer,
+    rotational_derivative: wgpu::Buffer,
+    _ao_to_shell: wgpu::Buffer,
+    _density_overlap: wgpu::Buffer,
+    _overlap_density_overlap: wgpu::Buffer,
+    _product_source: wgpu::Buffer,
+    _cluster1: wgpu::Buffer,
+    _cluster2: wgpu::Buffer,
+    _source_vectors: wgpu::Buffer,
+    _onsite_vectors: wgpu::Buffer,
+    _overlap_product_source: wgpu::Buffer,
+    _source_accumulator: wgpu::Buffer,
+    _source_overlap: wgpu::Buffer,
+    _raw_fock: wgpu::Buffer,
+    pub(super) scalar_response: wgpu::Buffer,
+    pub(super) energy: wgpu::Buffer,
+    pub(super) combined_fock: wgpu::Buffer,
+    passes: Vec<KfockResidentPass>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resident_bind_group(
+    context: &WebGpuContext,
+    label: &'static str,
+    pipeline: &wgpu::ComputePipeline,
+    bindings: &[(u32, &wgpu::Buffer)],
+) -> wgpu::BindGroup {
+    let layout = pipeline.get_bind_group_layout(0);
+    let entries = bindings
+        .iter()
+        .map(|&(binding, buffer)| wgpu::BindGroupEntry {
+            binding,
+            resource: buffer.as_entire_binding(),
+        })
+        .collect::<Vec<_>>();
+    context
+        .device
+        .create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &layout,
+            entries: &entries,
+        })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resident_kfock_pass(
+    context: &WebGpuContext,
+    entry_point: &'static str,
+    bindings: &[(u32, &wgpu::Buffer)],
+    workgroups: [u32; 3],
+) -> Result<KfockResidentPass> {
+    let pipeline = context.pipeline(find_kernel(entry_point)?);
+    let bind_group = resident_bind_group(context, entry_point, &pipeline, bindings);
+    Ok(KfockResidentPass {
+        pipeline,
+        bind_group,
+        workgroups,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl GxtbKfockCoefficientResident {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        context: &WebGpuContext,
+        shell_state: &wgpu::Buffer,
+        invariant_scale: &wgpu::Buffer,
+        cluster1_scales: &wgpu::Buffer,
+        onsite_lambda: &wgpu::Buffer,
+        input: GxtbKfockResidentCoefficientInputF32<'_>,
+        n: usize,
+        shell_count: usize,
+    ) -> Result<Self> {
+        let square = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("resident KFOCK coefficient AO-square overflows usize".to_string())
+        })?;
+        if n == 0
+            || shell_count == 0
+            || input.pair_static.len() != square
+            || input.ao_shell.len() != n
+            || input.ao_coefficients.len() != n
+            || input
+                .ao_shell
+                .iter()
+                .any(|&shell| shell as usize >= shell_count)
+            || !input
+                .pair_static
+                .iter()
+                .flatten()
+                .chain(input.ao_coefficients.iter().flatten())
+                .all(|value| value.is_finite())
+        {
+            return Err(Error::InvalidInput(
+                "resident KFOCK coefficient inputs are inconsistent or non-finite".to_string(),
+            ));
+        }
+        let params = KfockCoefficientParamsGpu {
+            n: to_u32(n, "resident KFOCK coefficient AO dimension")?,
+            reserved0: 0,
+            reserved1: 0,
+            reserved2: 0,
+        };
+        let ao_static = input
+            .ao_shell
+            .iter()
+            .zip(input.ao_coefficients)
+            .map(|(&shell, &coefficients)| KfockCoefficientAoStaticGpu {
+                shell_pad: [shell, 0, 0, 0],
+                coefficients: [coefficients[0], coefficients[1], 0.0, 0.0],
+            })
+            .collect::<Vec<_>>();
+        let params_buffer = context.create_uniform("resident KFOCK coefficient params", &params);
+        let pair_static =
+            context.create_storage("resident KFOCK coefficient pair static", input.pair_static)?;
+        let ao_static =
+            context.create_storage("resident KFOCK coefficient AO static", &ao_static)?;
+        let pipeline = context.pipeline(find_kernel("gxtb_kfock_coefficients_resident_main")?);
+        let bind_group = resident_bind_group(
+            context,
+            "resident KFOCK coefficient regeneration",
+            &pipeline,
+            &[
+                (0, &params_buffer),
+                (1, shell_state),
+                (2, &pair_static),
+                (3, &ao_static),
+                (4, invariant_scale),
+                (5, cluster1_scales),
+                (6, onsite_lambda),
+            ],
+        );
+        Ok(Self {
+            _params: params_buffer,
+            _pair_static: pair_static,
+            _ao_static: ao_static,
+            pipeline,
+            bind_group,
+            workgroups: [
+                div_ceil(to_u32(square, "resident KFOCK coefficient AO-square")?, 64),
+                1,
+                1,
+            ],
+        })
+    }
+
+    pub(super) fn encode_in_pass(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.dispatch_workgroups(self.workgroups[0], self.workgroups[1], self.workgroups[2]);
+        context.telemetry.record_dispatch();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl GxtbKfockResident {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        context: &WebGpuContext,
+        base_fock: &wgpu::Buffer,
+        overlap_values: &[f32],
+        shell_meta_values: &[GxtbKfockShellMetaF32],
+        ao_to_shell_values: &[u32],
+        atom_count: usize,
+        max_local_shells: usize,
+        n: usize,
+    ) -> Result<Self> {
+        let square = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("resident KFOCK AO-square extent overflows usize".to_string())
+        })?;
+        let density =
+            context.create_storage_mutable("resident KFOCK density", &vec![0.0_f32; square])?;
+        Self::new_with_density(
+            context,
+            base_fock,
+            &density,
+            overlap_values,
+            shell_meta_values,
+            ao_to_shell_values,
+            atom_count,
+            max_local_shells,
+            n,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_with_density(
+        context: &WebGpuContext,
+        base_fock: &wgpu::Buffer,
+        density: &wgpu::Buffer,
+        overlap_values: &[f32],
+        shell_meta_values: &[GxtbKfockShellMetaF32],
+        ao_to_shell_values: &[u32],
+        atom_count: usize,
+        max_local_shells: usize,
+        n: usize,
+    ) -> Result<Self> {
+        let square = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("resident KFOCK AO-square extent overflows usize".to_string())
+        })?;
+        let shell_count = shell_meta_values.len();
+        let derivative_len = max_local_shells
+            .checked_mul(max_local_shells)
+            .and_then(|value| value.checked_mul(shell_count))
+            .ok_or_else(|| {
+                Error::InvalidInput("resident KFOCK derivative extent overflows usize".to_string())
+            })?;
+        let rotational_len = max_local_shells.checked_mul(shell_count).ok_or_else(|| {
+            Error::InvalidInput(
+                "resident KFOCK rotational derivative extent overflows usize".to_string(),
+            )
+        })?;
+        if n == 0
+            || atom_count == 0
+            || shell_count == 0
+            || max_local_shells == 0
+            || overlap_values.len() != square
+            || ao_to_shell_values.len() != n
+            || !overlap_values.iter().all(|value| value.is_finite())
+            || ao_to_shell_values
+                .iter()
+                .any(|&shell| shell as usize >= shell_count)
+        {
+            return Err(Error::InvalidInput(
+                "resident KFOCK static inputs are inconsistent".to_string(),
+            ));
+        }
+        for (shell, meta) in shell_meta_values.iter().enumerate() {
+            let atom = meta.owner_local[0] as usize;
+            let local = meta.owner_local[1] as usize;
+            let start = meta.ao_range[0] as usize;
+            let count = meta.ao_range[1] as usize;
+            if atom >= atom_count
+                || local >= max_local_shells
+                || count == 0
+                || start.checked_add(count).is_none_or(|end| end > n)
+            {
+                return Err(Error::InvalidInput(format!(
+                    "resident KFOCK shell metadata {shell} is out of range"
+                )));
+            }
+        }
+        let spin_scale = 0.5_f32;
+        let params = KfockParamsGpu {
+            n: to_u32(n, "resident KFOCK AO dimension")?,
+            shell_count: to_u32(shell_count, "resident KFOCK shell count")?,
+            atom_count: to_u32(atom_count, "resident KFOCK atom count")?,
+            nspin: 1,
+            spin_scale,
+            reserved0: 0.0,
+            reserved1: 0.0,
+            reserved2: 0.0,
+        };
+        let scalar_params = KfockScalarParamsGpu {
+            n: params.n,
+            shell_count: params.shell_count,
+            max_local_shells: to_u32(max_local_shells, "resident KFOCK local-shell extent")?,
+            nspin: 1,
+            spin_scale,
+            reserved0: 0.0,
+            reserved1: 0.0,
+            reserved2: 0.0,
+        };
+        let matrix_params = square_params(n)?;
+        let params_buffer = context.create_uniform("resident KFOCK params", &params);
+        let scalar_params_buffer =
+            context.create_uniform("resident KFOCK scalar params", &scalar_params);
+        let matrix_params_buffer =
+            context.create_uniform("resident KFOCK matrix params", &matrix_params);
+        let density = density.clone();
+        let overlap = context.create_storage("resident KFOCK overlap", overlap_values)?;
+        let invariant_scale = context
+            .create_storage_mutable("resident KFOCK invariant scale", &vec![0.0_f32; square])?;
+        let cluster1_scales = context.create_storage_mutable(
+            "resident KFOCK cluster-1 scales",
+            &vec![[0.0_f32; 2]; square],
+        )?;
+        let onsite_lambda = context
+            .create_storage_mutable("resident KFOCK onsite Lambda", &vec![0.0_f32; square])?;
+        let shell_meta =
+            context.create_storage("resident KFOCK shell metadata", shell_meta_values)?;
+        let charge_derivative = context.create_storage_mutable(
+            "resident KFOCK charge derivative",
+            &vec![0.0_f32; derivative_len],
+        )?;
+        let rotational_derivative = context.create_storage_mutable(
+            "resident KFOCK rotational derivative",
+            &vec![0.0_f32; rotational_len],
+        )?;
+        let ao_to_shell =
+            context.create_storage("resident KFOCK AO-to-shell", ao_to_shell_values)?;
+
+        let density_overlap = context.create_output::<f32>("resident KFOCK P*S", square)?;
+        let overlap_density_overlap =
+            context.create_output::<f32>("resident KFOCK S*P*S", square)?;
+        let product_source =
+            context.create_output::<f32>("resident KFOCK invariant source", square)?;
+        let cluster1 = context.create_output::<f32>("resident KFOCK cluster 1", square)?;
+        let cluster2 = context.create_output::<f32>("resident KFOCK cluster 2", square)?;
+        let source_vectors =
+            context.create_output::<[f32; 4]>("resident KFOCK source vectors", n)?;
+        let onsite_vectors =
+            context.create_output::<[f32; 4]>("resident KFOCK onsite vectors", n)?;
+        let overlap_product_source =
+            context.create_output::<f32>("resident KFOCK S*source", square)?;
+        let source_accumulator =
+            context.create_output::<f32>("resident KFOCK source accumulator", square)?;
+        let source_overlap =
+            context.create_output::<f32>("resident KFOCK source*overlap", square)?;
+        let raw_fock = context.create_output::<f32>("resident KFOCK raw cache", square)?;
+        let scalar_response =
+            context.create_output::<f32>("resident KFOCK scalar response", shell_count)?;
+        let energy = context.create_output::<f32>("resident KFOCK energy", 1)?;
+        let combined_fock = context.create_output::<f32>("resident KFOCK complete Fock", square)?;
+
+        let matrix_groups = [div_ceil(params.n, 16), div_ceil(params.n, 16), 1];
+        let transpose_groups = [div_ceil(params.n, 8), div_ceil(params.n, 8), 1];
+        let square_groups = [
+            div_ceil(to_u32(square, "resident KFOCK AO-square")?, 64),
+            1,
+            1,
+        ];
+        let ao_groups = [div_ceil(params.n, 64), 1, 1];
+        let shell_groups = [div_ceil(params.shell_count, 64), 1, 1];
+        let mut passes = Vec::with_capacity(12);
+        passes.push(resident_kfock_pass(
+            context,
+            "square_matmul_tiled_main",
+            &[
+                (0, &matrix_params_buffer),
+                (1, &density),
+                (2, &overlap),
+                (7, &density_overlap),
+            ],
+            matrix_groups,
+        )?);
+        passes.push(resident_kfock_pass(
+            context,
+            "transpose_left_matmul_main",
+            &[
+                (0, &matrix_params_buffer),
+                (1, &density_overlap),
+                (2, &overlap),
+                (7, &overlap_density_overlap),
+            ],
+            transpose_groups,
+        )?);
+        passes.push(resident_kfock_pass(
+            context,
+            "gxtb_kfock_hadamard_direct_main",
+            &[
+                (0, &params_buffer),
+                (1, &density),
+                (2, &density_overlap),
+                (3, &overlap_density_overlap),
+                (4, &invariant_scale),
+                (5, &cluster1_scales),
+                (6, &product_source),
+                (7, &cluster1),
+                (8, &cluster2),
+            ],
+            square_groups,
+        )?);
+        passes.push(resident_kfock_pass(
+            context,
+            "gxtb_kfock_source_vectors_direct_main",
+            &[
+                (0, &params_buffer),
+                (1, &density),
+                (2, &overlap),
+                (3, &density_overlap),
+                (4, &source_vectors),
+            ],
+            ao_groups,
+        )?);
+        passes.push(resident_kfock_pass(
+            context,
+            "gxtb_kfock_onsite_vectors_direct_main",
+            &[
+                (0, &params_buffer),
+                (1, &onsite_lambda),
+                (2, &source_vectors),
+                (3, &onsite_vectors),
+            ],
+            ao_groups,
+        )?);
+        passes.push(resident_kfock_pass(
+            context,
+            "square_matmul_tiled_main",
+            &[
+                (0, &matrix_params_buffer),
+                (1, &overlap),
+                (2, &product_source),
+                (7, &overlap_product_source),
+            ],
+            matrix_groups,
+        )?);
+        passes.push(resident_kfock_pass(
+            context,
+            "gxtb_kfock_source_combine_main",
+            &[
+                (0, &params_buffer),
+                (1, &cluster1),
+                (2, &overlap_product_source),
+                (3, &overlap),
+                (4, &onsite_vectors),
+                (5, &source_accumulator),
+            ],
+            square_groups,
+        )?);
+        passes.push(resident_kfock_pass(
+            context,
+            "square_matmul_tiled_main",
+            &[
+                (0, &matrix_params_buffer),
+                (1, &source_accumulator),
+                (2, &overlap),
+                (7, &source_overlap),
+            ],
+            matrix_groups,
+        )?);
+        passes.push(resident_kfock_pass(
+            context,
+            "gxtb_kfock_finalize_main",
+            &[
+                (0, &params_buffer),
+                (1, &cluster2),
+                (2, &source_overlap),
+                (3, &overlap),
+                (4, &onsite_vectors),
+                (5, &raw_fock),
+            ],
+            square_groups,
+        )?);
+        passes.push(resident_kfock_pass(
+            context,
+            "gxtb_kfock_scalar_response_direct_main",
+            &[
+                (0, &scalar_params_buffer),
+                (1, &density),
+                (2, &density_overlap),
+                (3, &overlap_density_overlap),
+                (4, &charge_derivative),
+                (5, &rotational_derivative),
+                (6, &shell_meta),
+                (7, &scalar_response),
+            ],
+            shell_groups,
+        )?);
+        passes.push(resident_kfock_pass(
+            context,
+            "gxtb_kfock_energy_reduce_main",
+            &[
+                (0, &params_buffer),
+                (1, &raw_fock),
+                (2, &density),
+                (3, &energy),
+            ],
+            [1, 1, 1],
+        )?);
+        passes.push(resident_kfock_pass(
+            context,
+            "gxtb_scf_kfock_combine_main",
+            &[
+                (0, &params_buffer),
+                (1, base_fock),
+                (2, &raw_fock),
+                (3, &overlap),
+                (4, &ao_to_shell),
+                (5, &scalar_response),
+                (6, &combined_fock),
+            ],
+            square_groups,
+        )?);
+
+        Ok(Self {
+            n,
+            shell_count,
+            atom_count,
+            max_local_shells,
+            _params: params_buffer,
+            _scalar_params: scalar_params_buffer,
+            _matrix_params: matrix_params_buffer,
+            density,
+            _overlap: overlap,
+            invariant_scale,
+            cluster1_scales,
+            onsite_lambda,
+            _shell_meta: shell_meta,
+            charge_derivative,
+            rotational_derivative,
+            _ao_to_shell: ao_to_shell,
+            _density_overlap: density_overlap,
+            _overlap_density_overlap: overlap_density_overlap,
+            _product_source: product_source,
+            _cluster1: cluster1,
+            _cluster2: cluster2,
+            _source_vectors: source_vectors,
+            _onsite_vectors: onsite_vectors,
+            _overlap_product_source: overlap_product_source,
+            _source_accumulator: source_accumulator,
+            _source_overlap: source_overlap,
+            _raw_fock: raw_fock,
+            scalar_response,
+            energy,
+            combined_fock,
+            passes,
+        })
+    }
+
+    pub(super) fn density(&self) -> &wgpu::Buffer {
+        &self.density
+    }
+
+    pub(super) fn complete_fock(&self) -> &wgpu::Buffer {
+        &self.combined_fock
+    }
+
+    pub(super) fn prepare_resident_coefficients(
+        &self,
+        context: &WebGpuContext,
+        shell_state: &wgpu::Buffer,
+        input: GxtbKfockResidentCoefficientInputF32<'_>,
+    ) -> Result<GxtbKfockCoefficientResident> {
+        let derivative_len = self.max_local_shells * self.max_local_shells * self.shell_count;
+        let rotational_len = self.max_local_shells * self.shell_count;
+        if input.charge_derivative.len() != derivative_len
+            || input.rotational_derivative.len() != rotational_len
+            || !input
+                .charge_derivative
+                .iter()
+                .chain(input.rotational_derivative)
+                .all(|value| value.is_finite())
+        {
+            return Err(Error::InvalidInput(
+                "resident KFOCK static derivative inputs are inconsistent or non-finite"
+                    .to_string(),
+            ));
+        }
+        context.write_buffer(
+            &self.charge_derivative,
+            0,
+            bytemuck::cast_slice(input.charge_derivative),
+        );
+        context.write_buffer(
+            &self.rotational_derivative,
+            0,
+            bytemuck::cast_slice(input.rotational_derivative),
+        );
+        GxtbKfockCoefficientResident::new(
+            context,
+            shell_state,
+            &self.invariant_scale,
+            &self.cluster1_scales,
+            &self.onsite_lambda,
+            input,
+            self.n,
+            self.shell_count,
+        )
+    }
+
+    pub(super) fn matches(
+        &self,
+        n: usize,
+        shell_count: usize,
+        atom_count: usize,
+        max_local_shells: usize,
+    ) -> bool {
+        self.n == n
+            && self.shell_count == shell_count
+            && self.atom_count == atom_count
+            && self.max_local_shells == max_local_shells
+    }
+
+    pub(super) fn encode_uploads(
+        &self,
+        context: &WebGpuContext,
+        belt: &mut wgpu::util::StagingBelt,
+        encoder: &mut wgpu::CommandEncoder,
+        input: GxtbKfockDynamicInputF32<'_>,
+    ) -> Result<()> {
+        let square = self.n * self.n;
+        let derivative_len = self.max_local_shells * self.max_local_shells * self.shell_count;
+        let rotational_len = self.max_local_shells * self.shell_count;
+        if input.density.len() != square
+            || input.invariant_scale.len() != square
+            || input.cluster1_scales.len() != square
+            || input.onsite_lambda.len() != square
+            || input.charge_derivative.len() != derivative_len
+            || input.rotational_derivative.len() != rotational_len
+            || !input
+                .density
+                .iter()
+                .chain(input.invariant_scale)
+                .chain(input.cluster1_scales.iter().flatten())
+                .chain(input.onsite_lambda)
+                .chain(input.charge_derivative)
+                .chain(input.rotational_derivative)
+                .all(|value| value.is_finite())
+        {
+            return Err(Error::InvalidInput(
+                "resident KFOCK dynamic inputs are inconsistent or non-finite".to_string(),
+            ));
+        }
+        context.encode_upload(
+            belt,
+            encoder,
+            &self.density,
+            0,
+            bytemuck::cast_slice(input.density),
+        )?;
+        context.encode_upload(
+            belt,
+            encoder,
+            &self.invariant_scale,
+            0,
+            bytemuck::cast_slice(input.invariant_scale),
+        )?;
+        context.encode_upload(
+            belt,
+            encoder,
+            &self.cluster1_scales,
+            0,
+            bytemuck::cast_slice(input.cluster1_scales),
+        )?;
+        context.encode_upload(
+            belt,
+            encoder,
+            &self.onsite_lambda,
+            0,
+            bytemuck::cast_slice(input.onsite_lambda),
+        )?;
+        context.encode_upload(
+            belt,
+            encoder,
+            &self.charge_derivative,
+            0,
+            bytemuck::cast_slice(input.charge_derivative),
+        )?;
+        context.encode_upload(
+            belt,
+            encoder,
+            &self.rotational_derivative,
+            0,
+            bytemuck::cast_slice(input.rotational_derivative),
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn encode_passes(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
+        for resident_pass in &self.passes {
+            pass.set_pipeline(&resident_pass.pipeline);
+            pass.set_bind_group(0, &resident_pass.bind_group, &[]);
+            pass.dispatch_workgroups(
+                resident_pass.workgroups[0],
+                resident_pass.workgroups[1],
+                resident_pass.workgroups[2],
+            );
+            context.telemetry.record_dispatch();
+        }
+    }
+}
+
+impl WebGpuContext {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gxtb_kfock_direct_f32(
+        &self,
+        input: GxtbKfockDirectInputF32<'_>,
+    ) -> Result<GxtbKfockDirectOutputF32> {
+        let (square, shell_count) = validate_direct_kfock_input(input)?;
+        let spin_scale = if input.nspin == 1 { 0.5_f32 } else { 1.0_f32 };
+        let params = KfockParamsGpu {
+            n: to_u32(input.n, "direct KFOCK AO dimension")?,
+            shell_count: to_u32(shell_count, "direct KFOCK shell count")?,
+            atom_count: to_u32(input.atom_count, "direct KFOCK atom count")?,
+            nspin: to_u32(input.nspin, "direct KFOCK spin count")?,
+            spin_scale,
+            reserved0: 0.0,
+            reserved1: 0.0,
+            reserved2: 0.0,
+        };
+        let scalar_params = KfockScalarParamsGpu {
+            n: params.n,
+            shell_count: params.shell_count,
+            max_local_shells: to_u32(input.max_local_shells, "direct KFOCK local-shell extent")?,
+            nspin: params.nspin,
+            spin_scale,
+            reserved0: 0.0,
+            reserved1: 0.0,
+            reserved2: 0.0,
+        };
+        let matrix_params = square_params(input.n)?;
+        let params_buffer = self.create_uniform("direct KFOCK params", &params);
+        let scalar_params_buffer =
+            self.create_uniform("direct KFOCK scalar-response params", &scalar_params);
+        let matrix_params_buffer =
+            self.create_uniform("direct KFOCK matrix params", &matrix_params);
+        let density = self.create_storage("direct KFOCK density", input.density)?;
+        let overlap = self.create_storage("direct KFOCK overlap", input.overlap)?;
+        let invariant_scale =
+            self.create_storage("direct KFOCK invariant scale", input.invariant_scale)?;
+        let cluster1_scales =
+            self.create_storage("direct KFOCK cluster-1 scales", input.cluster1_scales)?;
+        let onsite_lambda =
+            self.create_storage("direct KFOCK onsite Lambda", input.onsite_lambda)?;
+        let shell_meta = self.create_storage("direct KFOCK shell metadata", input.shell_meta)?;
+        let charge_derivative =
+            self.create_storage("direct KFOCK charge derivative", input.charge_derivative)?;
+        let rotational_derivative = self.create_storage(
+            "direct KFOCK rotational derivative",
+            input.rotational_derivative,
+        )?;
+
+        let density_overlap = self.create_output::<f32>("direct KFOCK P*S", square)?;
+        let overlap_density_overlap = self.create_output::<f32>("direct KFOCK S*P*S", square)?;
+        let product_source =
+            self.create_output::<f32>("direct KFOCK invariant product source", square)?;
+        let cluster1 = self.create_output::<f32>("direct KFOCK cluster 1", square)?;
+        let cluster2 = self.create_output::<f32>("direct KFOCK cluster 2", square)?;
+        let source_vectors =
+            self.create_output::<[f32; 4]>("direct KFOCK source vectors", input.n)?;
+        let onsite_vectors =
+            self.create_output::<[f32; 4]>("direct KFOCK onsite vectors", input.n)?;
+        let overlap_product_source =
+            self.create_output::<f32>("direct KFOCK S*product source", square)?;
+        let source_accumulator =
+            self.create_output::<f32>("direct KFOCK source accumulator", square)?;
+        let source_overlap = self.create_output::<f32>("direct KFOCK source*overlap", square)?;
+        let fock = self.create_output::<f32>("direct KFOCK final cache", square)?;
+        let scalar_response =
+            self.create_output::<f32>("direct KFOCK scalar response", shell_count)?;
+        let energy = self.create_output::<f32>("direct KFOCK energy", 1)?;
+
+        let matrix_groups = [div_ceil(params.n, 16), div_ceil(params.n, 16), 1];
+        let transpose_groups = [div_ceil(params.n, 8), div_ceil(params.n, 8), 1];
+        let square_groups = [
+            div_ceil(to_u32(square, "direct KFOCK AO-square")?, 64),
+            1,
+            1,
+        ];
+        let ao_groups = [div_ceil(params.n, 64), 1, 1];
+        let shell_groups = [div_ceil(params.shell_count, 64), 1, 1];
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("complete direct g-xTB KFOCK graph"),
+            });
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel("square_matmul_tiled_main")?,
+            &[
+                (0, &matrix_params_buffer),
+                (1, &density),
+                (2, &overlap),
+                (7, &density_overlap),
+            ],
+            matrix_groups,
+        );
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel("transpose_left_matmul_main")?,
+            &[
+                (0, &matrix_params_buffer),
+                (1, &density_overlap),
+                (2, &overlap),
+                (7, &overlap_density_overlap),
+            ],
+            transpose_groups,
+        );
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel("gxtb_kfock_hadamard_direct_main")?,
+            &[
+                (0, &params_buffer),
+                (1, &density),
+                (2, &density_overlap),
+                (3, &overlap_density_overlap),
+                (4, &invariant_scale),
+                (5, &cluster1_scales),
+                (6, &product_source),
+                (7, &cluster1),
+                (8, &cluster2),
+            ],
+            square_groups,
+        );
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel("gxtb_kfock_source_vectors_direct_main")?,
+            &[
+                (0, &params_buffer),
+                (1, &density),
+                (2, &overlap),
+                (3, &density_overlap),
+                (4, &source_vectors),
+            ],
+            ao_groups,
+        );
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel("gxtb_kfock_onsite_vectors_direct_main")?,
+            &[
+                (0, &params_buffer),
+                (1, &onsite_lambda),
+                (2, &source_vectors),
+                (3, &onsite_vectors),
+            ],
+            ao_groups,
+        );
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel("square_matmul_tiled_main")?,
+            &[
+                (0, &matrix_params_buffer),
+                (1, &overlap),
+                (2, &product_source),
+                (7, &overlap_product_source),
+            ],
+            matrix_groups,
+        );
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel("gxtb_kfock_source_combine_main")?,
+            &[
+                (0, &params_buffer),
+                (1, &cluster1),
+                (2, &overlap_product_source),
+                (3, &overlap),
+                (4, &onsite_vectors),
+                (5, &source_accumulator),
+            ],
+            square_groups,
+        );
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel("square_matmul_tiled_main")?,
+            &[
+                (0, &matrix_params_buffer),
+                (1, &source_accumulator),
+                (2, &overlap),
+                (7, &source_overlap),
+            ],
+            matrix_groups,
+        );
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel("gxtb_kfock_finalize_main")?,
+            &[
+                (0, &params_buffer),
+                (1, &cluster2),
+                (2, &source_overlap),
+                (3, &overlap),
+                (4, &onsite_vectors),
+                (5, &fock),
+            ],
+            square_groups,
+        );
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel("gxtb_kfock_scalar_response_direct_main")?,
+            &[
+                (0, &scalar_params_buffer),
+                (1, &density),
+                (2, &density_overlap),
+                (3, &overlap_density_overlap),
+                (4, &charge_derivative),
+                (5, &rotational_derivative),
+                (6, &shell_meta),
+                (7, &scalar_response),
+            ],
+            shell_groups,
+        );
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel("gxtb_kfock_energy_reduce_main")?,
+            &[(0, &params_buffer), (1, &fock), (2, &density), (3, &energy)],
+            [1, 1, 1],
+        );
+
+        let fock_bytes = square * size_of::<f32>();
+        let response_bytes = shell_count * size_of::<f32>();
+        self.begin_readback_many(
+            encoder,
+            &[
+                (&fock, fock_bytes),
+                (&scalar_response, response_bytes),
+                (&energy, size_of::<f32>()),
+            ],
+            "complete direct g-xTB KFOCK outputs",
+        )?
+        .wait_decode(|slices| {
+            let fock =
+                pod_vec_from_bytes::<f32>(slices[0], square, "complete direct KFOCK final cache")?;
+            let scalar_response = pod_vec_from_bytes::<f32>(
+                slices[1],
+                shell_count,
+                "complete direct KFOCK scalar response",
+            )?;
+            let energy =
+                pod_vec_from_bytes::<f32>(slices[2], 1, "complete direct KFOCK energy")?[0];
+            Ok(GxtbKfockDirectOutputF32 {
+                fock,
+                scalar_response,
+                energy,
+            })
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn square_matmul_kernel_f32(
+        &self,
+        left: &[f32],
+        right: &[f32],
+        n: usize,
+        entry_point: &'static str,
+        tile: u32,
+    ) -> Result<Vec<f32>> {
+        let square = validate_square_inputs(left, right, n)?;
+        let params = square_params(n)?;
+        let params_buffer = self.create_uniform("square matmul params", &params);
+        let left_buffer = self.create_storage("square matmul left", left)?;
+        let right_buffer = self.create_storage("square matmul right", right)?;
+        let output = self.create_output::<f32>("square matmul output", square)?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(entry_point),
+            });
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel(entry_point)?,
+            &[
+                (0, &params_buffer),
+                (1, &left_buffer),
+                (2, &right_buffer),
+                (7, &output),
+            ],
+            [div_ceil(params.n, tile), div_ceil(params.n, tile), 1],
+        );
+        self.begin_readback_many(
+            encoder,
+            &[(&output, square * size_of::<f32>())],
+            "square matmul output",
+        )?
+        .wait_decode(|slices| pod_vec_from_bytes::<f32>(slices[0], square, "square matmul output"))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn square_matmul_naive_f32(
+        &self,
+        left: &[f32],
+        right: &[f32],
+        n: usize,
+    ) -> Result<Vec<f32>> {
+        self.square_matmul_kernel_f32(left, right, n, "square_matmul_main", 8)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn square_matmul_tiled_f32(
+        &self,
+        left: &[f32],
+        right: &[f32],
+        n: usize,
+    ) -> Result<Vec<f32>> {
+        self.square_matmul_kernel_f32(left, right, n, "square_matmul_tiled_main", 16)
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn benchmark_square_matmul_resident_f32(
+        &self,
+        left: &[f32],
+        right: &[f32],
+        n: usize,
+        tiled: bool,
+        repeats: usize,
+    ) -> Result<std::time::Duration> {
+        if repeats == 0 {
+            return Err(Error::InvalidInput(
+                "resident square-matmul benchmark needs a positive repeat count".to_string(),
+            ));
+        }
+        let square = validate_square_inputs(left, right, n)?;
+        let params = square_params(n)?;
+        let params_buffer = self.create_uniform("resident square matmul params", &params);
+        let left_buffer = self.create_storage("resident square matmul left", left)?;
+        let right_buffer = self.create_storage("resident square matmul right", right)?;
+        let output = self.create_output::<f32>("resident square matmul output", square)?;
+        let (entry_point, tile) = if tiled {
+            ("square_matmul_tiled_main", 16)
+        } else {
+            ("square_matmul_main", 8)
+        };
+        let pipeline = self.pipeline(find_kernel(entry_point)?);
+        let layout = pipeline.get_bind_group_layout(0);
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(entry_point),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: left_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: right_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: output.as_entire_binding(),
+                },
+            ],
+        });
+        let groups = [div_ceil(params.n, tile), div_ceil(params.n, tile), 1];
+        let dispatch = |context: &Self| {
+            let mut encoder =
+                context
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some(entry_point),
+                    });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(entry_point),
+                    ..Default::default()
+                });
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
+                context.telemetry.record_dispatch();
+            }
+            context.submit(encoder.finish())
+        };
+        let warmup = dispatch(self);
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(warmup),
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })
+            .map_err(|error| Error::External(format!("wait for square-matmul warmup: {error}")))?;
+        let started = std::time::Instant::now();
+        let mut last = None;
+        for _ in 0..repeats {
+            last = Some(dispatch(self));
+        }
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: last,
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })
+            .map_err(|error| {
+                Error::External(format!("wait for square-matmul benchmark: {error}"))
+            })?;
+        Ok(started.elapsed())
+    }
+
+    /// Form the three canonical dense products consumed by the released KFOCK path.
+    ///
+    /// The graph executes
+    ///
+    /// `PS = P*S`, `SP = S*P`, and `SPS = (S*P)*S`
+    ///
+    /// in one command buffer. The host scales the final mapped `SPS` values by
+    /// one half while decoding, avoiding an additional dispatch.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gxtb_kfock_products_f32(
+        &self,
+        density: &[f32],
+        overlap: &[f32],
+        n: usize,
+    ) -> Result<GxtbKfockProductsF32> {
+        let square = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("WebGPU KFOCK product shape overflows usize".to_string())
+        })?;
+        if n == 0
+            || density.len() != square
+            || overlap.len() != square
+            || !density.iter().chain(overlap).all(|value| value.is_finite())
+        {
+            return Err(Error::InvalidInput(
+                "WebGPU KFOCK products require finite square density and overlap matrices"
+                    .to_string(),
+            ));
+        }
+        let params = MatrixParamsGpu {
+            n: to_u32(n, "KFOCK AO dimension")?,
+            m: to_u32(n, "KFOCK AO dimension")?,
+            inner: 0,
+            cols: 0,
+            diagonal_floor: 0.0,
+            reserved0: 0.0,
+            reserved1: 0.0,
+            reserved2: 0.0,
+        };
+        let params_buffer = self.create_uniform("KFOCK product params", &params);
+        let density_buffer = self.create_storage("KFOCK density", density)?;
+        let overlap_buffer = self.create_storage("KFOCK overlap", overlap)?;
+        let ps = self.create_output::<f32>("KFOCK P*S", square)?;
+        let sp = self.create_output::<f32>("KFOCK S*P", square)?;
+        let sps = self.create_output::<f32>("KFOCK S*P*S", square)?;
+        let kernel = find_kernel("square_matmul_tiled_main")?;
+        let groups = [div_ceil(params.n, 16), div_ceil(params.n, 16), 1];
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("g-xTB KFOCK canonical products"),
+            });
+        self.encode_dispatch(
+            &mut encoder,
+            kernel,
+            &[
+                (0, &params_buffer),
+                (1, &density_buffer),
+                (2, &overlap_buffer),
+                (7, &ps),
+            ],
+            groups,
+        );
+        self.encode_dispatch(
+            &mut encoder,
+            kernel,
+            &[
+                (0, &params_buffer),
+                (1, &overlap_buffer),
+                (2, &density_buffer),
+                (7, &sp),
+            ],
+            groups,
+        );
+        self.encode_dispatch(
+            &mut encoder,
+            kernel,
+            &[
+                (0, &params_buffer),
+                (1, &sp),
+                (2, &overlap_buffer),
+                (7, &sps),
+            ],
+            groups,
+        );
+        let bytes = square * size_of::<f32>();
+        self.begin_readback_many(
+            encoder,
+            &[(&ps, bytes), (&sp, bytes), (&sps, bytes)],
+            "g-xTB KFOCK canonical products",
+        )?
+        .wait_decode(|slices| {
+            let density_overlap = pod_vec_from_bytes::<f32>(slices[0], square, "KFOCK P*S")?;
+            let overlap_density = pod_vec_from_bytes::<f32>(slices[1], square, "KFOCK S*P")?;
+            let mut half_overlap_density_overlap =
+                pod_vec_from_bytes::<f32>(slices[2], square, "KFOCK S*P*S")?;
+            for value in &mut half_overlap_density_overlap {
+                *value *= 0.5;
+            }
+            Ok(GxtbKfockProductsF32 {
+                density_overlap,
+                overlap_density,
+                half_overlap_density_overlap,
+            })
+        })
+    }
+}
+
+impl WebGpuContext {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gxtb_kfock_resident_coefficients_f32(
+        &self,
+        shell_state: &[[f32; 4]],
+        input: GxtbKfockResidentCoefficientInputF32<'_>,
+        n: usize,
+    ) -> Result<GxtbKfockResidentCoefficientOutputF32> {
+        let shell_count = shell_state.len();
+        if shell_count == 0 || !shell_state.iter().flatten().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(
+                "resident KFOCK coefficient test requires finite shell state".to_string(),
+            ));
+        }
+        let square = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput(
+                "resident KFOCK coefficient test AO-square overflows usize".to_string(),
+            )
+        })?;
+        let shell_buffer =
+            self.create_storage("resident KFOCK coefficient test shell state", shell_state)?;
+        let invariant =
+            self.create_output::<f32>("resident KFOCK coefficient test invariant", square)?;
+        let cluster1 =
+            self.create_output::<[f32; 2]>("resident KFOCK coefficient test cluster-1", square)?;
+        let onsite = self.create_output::<f32>("resident KFOCK coefficient test onsite", square)?;
+        let graph = GxtbKfockCoefficientResident::new(
+            self,
+            &shell_buffer,
+            &invariant,
+            &cluster1,
+            &onsite,
+            input,
+            n,
+            shell_count,
+        )?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("resident KFOCK coefficient test"),
+            });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("resident KFOCK coefficient test"),
+                ..Default::default()
+            });
+            graph.encode_in_pass(self, &mut pass);
+        }
+        self.begin_readback_many(
+            encoder,
+            &[
+                (&invariant, square * size_of::<f32>()),
+                (&cluster1, square * size_of::<[f32; 2]>()),
+                (&onsite, square * size_of::<f32>()),
+            ],
+            "resident KFOCK coefficient test",
+        )?
+        .wait_decode(|slices| {
+            Ok(GxtbKfockResidentCoefficientOutputF32 {
+                invariant_scale: pod_vec_from_bytes::<f32>(
+                    slices[0],
+                    square,
+                    "resident KFOCK invariant scale",
+                )?,
+                cluster1_scales: pod_vec_from_bytes::<[f32; 2]>(
+                    slices[1],
+                    square,
+                    "resident KFOCK cluster-1 scales",
+                )?,
+                onsite_lambda: pod_vec_from_bytes::<f32>(
+                    slices[2],
+                    square,
+                    "resident KFOCK onsite Lambda",
+                )?,
+            })
+        })
+    }
+}

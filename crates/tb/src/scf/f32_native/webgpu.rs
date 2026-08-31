@@ -2,11 +2,28 @@ use super::{wgsl_kernels, ConditionedMetricF32, PairGeometryF32, WgslKernelSourc
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::mem::size_of;
-use wgpu::util::DeviceExt;
+use std::ops::{Deref, Range};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
+use wgpu::util::{DeviceExt, StagingBelt};
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::mpsc;
+const UPLOAD_BELT_CHUNK_SIZE: u64 = 1 << 20;
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_READBACK_RANGES: usize = 16;
+
+mod resident_cycle;
+mod telemetry;
+pub(crate) use resident_cycle::{
+    build_resident_batches, frontier_subspace_cols, resident_execution_route, ResidentBatch,
+    ResidentBatchKey, ResidentBatchMember, ResidentExecutionRoute,
+    ResidentMacrocycleCpuResidualF32, ResidentMacrocyclePrepareInputF32, ResidentMacrocycleStepF32,
+    ResidentScfStatusGpu, RESIDENT_CYCLES_PER_CHUNK, RESIDENT_SMALL_MAX_NAO,
+};
+use telemetry::WebGpuTelemetry;
+pub(crate) use telemetry::WebGpuTelemetrySnapshot;
+
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
@@ -36,6 +53,16 @@ struct MatrixParamsGpu {
     reserved2: f32,
 }
 
+struct ProjectorResident {
+    n: usize,
+    m: usize,
+    channels: usize,
+    params: wgpu::Buffer,
+    q: Vec<wgpu::Buffer>,
+    occupations: Vec<wgpu::Buffer>,
+    output: Vec<wgpu::Buffer>,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct OptimizerParamsGpu {
@@ -49,18 +76,326 @@ struct OptimizerParamsGpu {
     diagonal_floor: f32,
 }
 
-/// Native `wgpu` device used to execute the registered generated/direct WGSL kernels.
-pub(crate) struct WebGpuContext {
+pub(crate) struct WebGpuShared {
     _instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
+    pipelines: Mutex<HashMap<(&'static str, &'static str), wgpu::ComputePipeline>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum ReadbackSignalState {
+    Idle,
+    Pending,
+    Ready,
+    Failed(String),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ReadbackSignal {
+    state: Mutex<ReadbackSignalState>,
+    ready: Condvar,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ReadbackSignal {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ReadbackSignalState::Idle),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn arm(&self, label: &str) -> Result<()> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !matches!(*state, ReadbackSignalState::Idle) {
+            return Err(Error::External(format!(
+                "WebGPU readback signal {label} was reused while active"
+            )));
+        }
+        *state = ReadbackSignalState::Pending;
+        Ok(())
+    }
+
+    fn complete(&self, result: std::result::Result<(), wgpu::BufferAsyncError>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *state = match result {
+            Ok(()) => ReadbackSignalState::Ready,
+            Err(error) => ReadbackSignalState::Failed(error.to_string()),
+        };
+        self.ready.notify_one();
+    }
+
+    fn try_reclaim(&self) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match *state {
+            ReadbackSignalState::Ready | ReadbackSignalState::Failed(_) => {
+                *state = ReadbackSignalState::Idle;
+                true
+            }
+            ReadbackSignalState::Idle => true,
+            ReadbackSignalState::Pending => false,
+        }
+    }
+
+    fn wait(&self, label: &str) -> Result<()> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            match &*state {
+                ReadbackSignalState::Ready => {
+                    *state = ReadbackSignalState::Idle;
+                    return Ok(());
+                }
+                ReadbackSignalState::Failed(_) => {
+                    let failed = std::mem::replace(&mut *state, ReadbackSignalState::Idle);
+                    let ReadbackSignalState::Failed(message) = failed else {
+                        unreachable!("readback signal failure changed under lock")
+                    };
+                    return Err(Error::External(format!(
+                        "map WebGPU readback {label}: {message}"
+                    )));
+                }
+                ReadbackSignalState::Pending => {
+                    let (next, timeout) = self
+                        .ready
+                        .wait_timeout(state, Duration::from_secs(30))
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state = next;
+                    if timeout.timed_out() && matches!(*state, ReadbackSignalState::Pending) {
+                        *state = ReadbackSignalState::Idle;
+                        return Err(Error::External(format!(
+                            "wait for WebGPU readback {label}: timed out"
+                        )));
+                    }
+                }
+                ReadbackSignalState::Idle => {
+                    return Err(Error::External(format!(
+                        "WebGPU readback signal {label} was not armed"
+                    )));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ReadbackStaging {
+    buffer: wgpu::Buffer,
+    capacity: usize,
+    signal: Arc<ReadbackSignal>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct ReadbackPool {
+    free: Vec<ReadbackStaging>,
+    pending: Vec<ReadbackStaging>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ReadbackPool {
+    fn reclaim_completed(&mut self) {
+        let mut index = 0;
+        while index < self.pending.len() {
+            if self.pending[index].signal.try_reclaim() {
+                let staging = self.pending.swap_remove(index);
+                staging.buffer.unmap();
+                if self.free.len() < 8 {
+                    self.free.push(staging);
+                }
+            } else {
+                index += 1;
+            }
+        }
+    }
+}
+
+/// An owned readback whose GPU copy and map have already been submitted.
+///
+/// The ticket is deliberately raw: callers choose the typed decoder at the join
+/// point, allowing CPU work to proceed while the GPU completes the copy.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct ReadbackTicket {
+    shared: Arc<WebGpuShared>,
+    telemetry: Arc<WebGpuTelemetry>,
+    pool: Arc<Mutex<ReadbackPool>>,
+    staging: Option<ReadbackStaging>,
+    ranges: [Range<usize>; MAX_READBACK_RANGES],
+    range_count: usize,
+    total_bytes: usize,
+    submission: wgpu::SubmissionIndex,
+    label: Cow<'static, str>,
+    mapped: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ReadbackTicket {
+    fn ensure_mapped(&mut self) -> Result<()> {
+        if self.mapped {
+            return Ok(());
+        }
+        self.telemetry.record_hard_wait();
+        let wait_started = std::time::Instant::now();
+        self.shared
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(self.submission.clone()),
+                timeout: Some(Duration::from_secs(30)),
+            })
+            .map_err(|error| {
+                Error::External(format!("poll WebGPU readback {}: {error}", self.label))
+            })?;
+        let staging = self
+            .staging
+            .as_ref()
+            .expect("readback ticket must own its staging buffer");
+        staging.signal.wait(&self.label)?;
+        self.telemetry.record_wait_time(wait_started.elapsed());
+        self.mapped = true;
+        Ok(())
+    }
+
+    fn decode_mapped<R>(&self, decode: impl FnOnce(&[&[u8]]) -> Result<R>) -> Result<R> {
+        debug_assert!(self.mapped);
+        let decode_started = std::time::Instant::now();
+        let staging = self
+            .staging
+            .as_ref()
+            .expect("mapped readback ticket must own its staging buffer");
+        let view = staging
+            .buffer
+            .get_mapped_range(0..self.total_bytes as u64)
+            .map_err(|error| {
+                Error::External(format!("view WebGPU readback {}: {error}", self.label))
+            })?;
+        let slices: [&[u8]; MAX_READBACK_RANGES] = std::array::from_fn(|index| {
+            if index < self.range_count {
+                &view[self.ranges[index].clone()]
+            } else {
+                &view[0..0]
+            }
+        });
+        let output = decode(&slices[..self.range_count]);
+        drop(view);
+        self.telemetry.record_decode_time(decode_started.elapsed());
+        output
+    }
+
+    pub(super) fn settle_decode<R>(
+        &mut self,
+        decode: impl FnOnce(&[&[u8]]) -> Result<R>,
+    ) -> Result<R> {
+        self.ensure_mapped()?;
+        self.decode_mapped(decode)
+    }
+
+    pub(super) fn wait_decode<R>(self, decode: impl FnOnce(&[&[u8]]) -> Result<R>) -> Result<R> {
+        self.finish(decode)
+    }
+
+    pub(super) fn finish<R>(mut self, decode: impl FnOnce(&[&[u8]]) -> Result<R>) -> Result<R> {
+        self.ensure_mapped()?;
+        let output = self.decode_mapped(decode);
+        let staging = self
+            .staging
+            .take()
+            .expect("readback staging buffer disappeared before recycle");
+        staging.buffer.unmap();
+        self.mapped = false;
+        let mut pool = self
+            .pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pool.free.len() < 8 {
+            pool.free.push(staging);
+        }
+        output
+    }
+
+    fn finish_discard(self) -> Result<()> {
+        self.finish(|_| Ok(()))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for ReadbackTicket {
+    fn drop(&mut self) {
+        let Some(staging) = self.staging.take() else {
+            return;
+        };
+        let mut pool = self
+            .pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pool.reclaim_completed();
+        if self.mapped {
+            staging.buffer.unmap();
+            self.mapped = false;
+            if pool.free.len() < 8 {
+                pool.free.push(staging);
+            }
+        } else if pool.pending.len() < 8 {
+            pool.pending.push(staging);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static NATIVE_WEBGPU_SHARED: LazyLock<Mutex<Option<Arc<WebGpuShared>>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// Calculation-resident WebGPU resources backed by one process-shared device and pipeline cache.
+pub(crate) struct WebGpuContext {
+    shared: Arc<WebGpuShared>,
+    projector_resident: Mutex<Option<ProjectorResident>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    spectral_resident: Mutex<Option<eigensolver::ScfSpectralResident>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    occupied_subspace_resident: Mutex<Option<resident_subspace::OccupiedSubspaceResident>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    gxtb_scf_fock: Mutex<Option<gxtb_scf::GxtbScfFockResident>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    gxtb_potential: Mutex<Option<gxtb_potential::GxtbPotentialResident>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    gxtb_fused_potential_fock: Mutex<Option<gxtb_fused::GxtbFusedPotentialFockResident>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    gxtb_resident_density_fock: Mutex<Option<gxtb_resident_fock::GxtbResidentDensityFockGraph>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    gxtb_resident_macrocycle: Mutex<Option<resident_cycle::ResidentMacrocycleGraph>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    gxtb_geometry_signature: Mutex<Option<u64>>,
+    telemetry: Arc<WebGpuTelemetry>,
+    #[cfg(not(target_arch = "wasm32"))]
+    readback_pool: Arc<Mutex<ReadbackPool>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    upload_belt: Mutex<StagingBelt>,
+}
+
+impl Deref for WebGpuContext {
+    type Target = WebGpuShared;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.shared
+    }
 }
 
 impl WebGpuContext {
-    /// Request a high-performance WebGPU adapter and a device using portable limits.
-    pub(crate) async fn request() -> Result<Self> {
+    async fn request_shared() -> Result<WebGpuShared> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -77,19 +412,84 @@ impl WebGpuContext {
             })
             .await
             .map_err(|error| Error::External(format!("request WebGPU device: {error}")))?;
-        Ok(Self {
+        Ok(WebGpuShared {
             _instance: instance,
             adapter,
             device,
             queue,
             adapter_info,
+            pipelines: Mutex::new(HashMap::new()),
         })
     }
 
-    /// Request a native WebGPU context synchronously.
+    fn from_shared(shared: Arc<WebGpuShared>, device_requests: u64) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let upload_belt = StagingBelt::new(shared.device.clone(), UPLOAD_BELT_CHUNK_SIZE);
+        Self {
+            shared,
+            projector_resident: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            spectral_resident: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            occupied_subspace_resident: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            gxtb_scf_fock: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            gxtb_potential: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            gxtb_fused_potential_fock: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            gxtb_resident_density_fock: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            gxtb_resident_macrocycle: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            gxtb_geometry_signature: Mutex::new(None),
+            telemetry: Arc::new(WebGpuTelemetry::new(
+                cfg!(test) || crate::diagnostics::flag("TB_DEBUG_WEBGPU_TELEMETRY"),
+                device_requests,
+            )),
+            #[cfg(not(target_arch = "wasm32"))]
+            readback_pool: Arc::new(Mutex::new(ReadbackPool::default())),
+            #[cfg(not(target_arch = "wasm32"))]
+            upload_belt: Mutex::new(upload_belt),
+        }
+    }
+
+    /// Request a high-performance WebGPU adapter and an independent device.
+    ///
+    /// Native production callers use [`Self::request_blocking`], which shares the
+    /// device and compiled pipeline cache across calculation sessions.
+    pub(crate) async fn request() -> Result<Self> {
+        Ok(Self::from_shared(
+            Arc::new(Self::request_shared().await?),
+            1,
+        ))
+    }
+
+    /// Request a native calculation context backed by the process-shared device.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn request_blocking() -> Result<Self> {
-        pollster::block_on(Self::request())
+        let mut shared = NATIVE_WEBGPU_SHARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = shared.as_ref() {
+            return Ok(Self::from_shared(Arc::clone(existing), 0));
+        }
+        let created = Arc::new(pollster::block_on(Self::request_shared())?);
+        *shared = Some(Arc::clone(&created));
+        Ok(Self::from_shared(created, 1))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn shared_device_identity(&self) -> usize {
+        Arc::as_ptr(&self.shared) as usize
+    }
+
+    /// Create a calculation session sharing the device and pipeline cache while
+    /// owning independent resident graphs, staging storage, and telemetry.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn fork_session(&self) -> Self {
+        Self::from_shared(Arc::clone(&self.shared), 0)
     }
 
     pub(crate) fn adapter_info(&self) -> &wgpu::AdapterInfo {
@@ -104,7 +504,7 @@ impl WebGpuContext {
     pub(crate) async fn validate_all_pipelines(&self) -> Result<()> {
         for kernel in wgsl_kernels() {
             let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let _pipeline = self.create_pipeline(kernel);
+            let _pipeline = self.pipeline(kernel);
             if let Some(error) = scope.pop().await {
                 return Err(Error::External(format!(
                     "WebGPU pipeline validation failed for {}/{}: {error}",
@@ -120,7 +520,8 @@ impl WebGpuContext {
         pollster::block_on(self.validate_all_pipelines())
     }
 
-    fn create_pipeline(&self, kernel: WgslKernelSource) -> wgpu::ComputePipeline {
+    fn compile_pipeline(&self, kernel: WgslKernelSource) -> wgpu::ComputePipeline {
+        self.telemetry.record_pipeline_compilation();
         let module = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -136,6 +537,20 @@ impl WebGpuContext {
                 compilation_options: Default::default(),
                 cache: None,
             })
+    }
+
+    fn pipeline(&self, kernel: WgslKernelSource) -> wgpu::ComputePipeline {
+        let key = (kernel.source_name, kernel.entry_point);
+        let mut pipelines = self
+            .pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pipeline) = pipelines.get(&key) {
+            return pipeline.clone();
+        }
+        let pipeline = self.compile_pipeline(kernel);
+        pipelines.insert(key, pipeline.clone());
+        pipeline
     }
 
     fn create_uniform<T: Pod>(&self, label: &str, value: &T) -> wgpu::Buffer {
@@ -162,6 +577,57 @@ impl WebGpuContext {
             }))
     }
 
+    fn create_storage_mutable<T: Pod>(&self, label: &str, values: &[T]) -> Result<wgpu::Buffer> {
+        if values.is_empty() {
+            return Err(Error::InvalidInput(format!(
+                "WebGPU mutable storage buffer {label} cannot be empty"
+            )));
+        }
+        Ok(self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::cast_slice(values),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            }))
+    }
+
+    fn create_mutable_storage<T: Pod>(&self, label: &str, values: &[T]) -> Result<wgpu::Buffer> {
+        if values.is_empty() {
+            return Err(Error::InvalidInput(format!(
+                "WebGPU mutable storage buffer {label} cannot be empty"
+            )));
+        }
+        Ok(self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::cast_slice(values),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            }))
+    }
+
+    fn create_mutable_readback_storage<T: Pod>(
+        &self,
+        label: &str,
+        values: &[T],
+    ) -> Result<wgpu::Buffer> {
+        if values.is_empty() {
+            return Err(Error::InvalidInput(format!(
+                "WebGPU mutable readback storage buffer {label} cannot be empty"
+            )));
+        }
+        Ok(self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::cast_slice(values),
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+            }))
+    }
+
     fn create_output<T: Pod>(&self, label: &str, len: usize) -> Result<wgpu::Buffer> {
         let bytes = len.checked_mul(size_of::<T>()).ok_or_else(|| {
             Error::InvalidInput(format!("WebGPU output buffer {label} size overflows usize"))
@@ -181,13 +647,14 @@ impl WebGpuContext {
         }))
     }
 
-    fn dispatch(
+    fn encode_dispatch(
         &self,
+        encoder: &mut wgpu::CommandEncoder,
         kernel: WgslKernelSource,
         bindings: &[(u32, &wgpu::Buffer)],
         workgroups: [u32; 3],
-    ) -> wgpu::SubmissionIndex {
-        let pipeline = self.create_pipeline(kernel);
+    ) {
+        let pipeline = self.pipeline(kernel);
         let layout = pipeline.get_bind_group_layout(0);
         let entries = bindings
             .iter()
@@ -201,21 +668,323 @@ impl WebGpuContext {
             layout: &layout,
             entries: &entries,
         });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(kernel.entry_point),
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.dispatch_workgroups(workgroups[0], workgroups[1], workgroups[2]);
+        self.telemetry.record_dispatch();
+    }
+
+    #[inline]
+    fn submit(&self, command_buffer: wgpu::CommandBuffer) -> wgpu::SubmissionIndex {
+        self.telemetry.record_submission();
+        self.queue.submit(Some(command_buffer))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn encode_upload(
+        &self,
+        belt: &mut StagingBelt,
+        encoder: &mut wgpu::CommandEncoder,
+        buffer: &wgpu::Buffer,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let alignment = wgpu::COPY_BUFFER_ALIGNMENT;
+        if !offset.is_multiple_of(alignment) || !(bytes.len() as u64).is_multiple_of(alignment) {
+            return Err(Error::InvalidInput(format!(
+                "WebGPU staged upload offset {offset} and size {} must be aligned to {alignment}",
+                bytes.len()
+            )));
+        }
+        let size = wgpu::BufferSize::new(bytes.len() as u64).ok_or_else(|| {
+            Error::InvalidInput("WebGPU staged upload cannot be empty".to_string())
+        })?;
+        let mut destination = belt.write_buffer(encoder, buffer, offset, size);
+        destination.copy_from_slice(bytes);
+        drop(destination);
+        self.telemetry.record_upload(bytes.len());
+        Ok(())
+    }
+
+    #[inline]
+    fn write_buffer(&self, buffer: &wgpu::Buffer, offset: u64, bytes: &[u8]) {
+        self.telemetry.record_upload(bytes.len());
+        self.queue.write_buffer(buffer, offset, bytes);
+    }
+
+    pub(crate) fn reset_telemetry(&self) {
+        self.telemetry.reset();
+    }
+
+    pub(crate) fn telemetry_snapshot(&self) -> WebGpuTelemetrySnapshot {
+        self.telemetry.snapshot()
+    }
+
+    pub(crate) fn emit_telemetry(&self, label: &str) {
+        if !self.telemetry.enabled() {
+            return;
+        }
+        let snapshot = self.telemetry.snapshot();
+        eprintln!(
+            "DBG_WEBGPU_TELEMETRY label={} device_requests={} pipeline_compilations={} submissions={} dispatches={} hard_waits={} upload_calls={} upload_bytes={} readback_calls={} readback_bytes={} staging_allocations={} staging_reuses={} encode_ms={:.3} wait_ms={:.3} decode_ms={:.3}",
+            label,
+            snapshot.device_requests,
+            snapshot.pipeline_compilations,
+            snapshot.submissions,
+            snapshot.dispatches,
+            snapshot.hard_waits,
+            snapshot.upload_calls,
+            snapshot.upload_bytes,
+            snapshot.readback_calls,
+            snapshot.readback_bytes,
+            snapshot.staging_allocations,
+            snapshot.staging_reuses,
+            snapshot.encode_ns as f64 * 1.0e-6,
+            snapshot.wait_ns as f64 * 1.0e-6,
+            snapshot.decode_ns as f64 * 1.0e-6,
+        );
+        self.telemetry.clear_device_requests();
+    }
+
+    fn dispatch(
+        &self,
+        kernel: WgslKernelSource,
+        bindings: &[(u32, &wgpu::Buffer)],
+        workgroups: [u32; 3],
+    ) -> wgpu::SubmissionIndex {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(kernel.entry_point),
             });
+        self.encode_dispatch(&mut encoder, kernel, bindings, workgroups);
+        self.submit(encoder.finish())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn acquire_readback_staging(&self, total_bytes: usize, label: &str) -> ReadbackStaging {
+        let mut pool = self
+            .readback_pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pool.reclaim_completed();
+        if let Some(index) = pool
+            .free
+            .iter()
+            .enumerate()
+            .filter(|(_, staging)| staging.capacity >= total_bytes)
+            .min_by_key(|(_, staging)| staging.capacity)
+            .map(|(index, _)| index)
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(kernel.entry_point),
-                ..Default::default()
-            });
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(workgroups[0], workgroups[1], workgroups[2]);
+            self.telemetry.record_staging_reuse();
+            return pool.free.swap_remove(index);
         }
-        self.queue.submit(Some(encoder.finish()))
+        drop(pool);
+        self.telemetry.record_staging_allocation();
+        ReadbackStaging {
+            buffer: self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: total_bytes as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            capacity: total_bytes,
+            signal: Arc::new(ReadbackSignal::new()),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn readback_layout(
+        &self,
+        sources: &[(&wgpu::Buffer, usize)],
+        label: &str,
+    ) -> Result<([Range<usize>; MAX_READBACK_RANGES], usize, usize)> {
+        if sources.is_empty() || sources.len() > MAX_READBACK_RANGES {
+            return Err(Error::InvalidInput(format!(
+                "WebGPU asynchronous readback {label} requires 1..={MAX_READBACK_RANGES} sources"
+            )));
+        }
+        let alignment = wgpu::MAP_ALIGNMENT.max(wgpu::COPY_BUFFER_ALIGNMENT) as usize;
+        let mut ranges = std::array::from_fn(|_| 0..0);
+        let mut total_bytes = 0usize;
+        for (index, &(_, bytes)) in sources.iter().enumerate() {
+            if bytes == 0 || bytes % wgpu::COPY_BUFFER_ALIGNMENT as usize != 0 {
+                return Err(Error::InvalidInput(format!(
+                    "WebGPU batched readback {label} has invalid byte count {bytes}"
+                )));
+            }
+            let start = align_up(total_bytes, alignment).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "WebGPU batched readback {label} offset overflows usize"
+                ))
+            })?;
+            let end = start.checked_add(bytes).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "WebGPU batched readback {label} size overflows usize"
+                ))
+            })?;
+            ranges[index] = start..end;
+            total_bytes = end;
+        }
+        total_bytes = align_up(total_bytes, alignment).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "WebGPU batched readback {label} mapped size overflows usize"
+            ))
+        })?;
+        Ok((ranges, sources.len(), total_bytes))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn begin_readback_many_after_submit_impl(
+        &self,
+        sources: &[(&wgpu::Buffer, usize)],
+        label: Cow<'static, str>,
+    ) -> Result<ReadbackTicket> {
+        let (ranges, range_count, total_bytes) = self.readback_layout(sources, &label)?;
+        self.telemetry.record_readback(total_bytes);
+        let staging = self.acquire_readback_staging(total_bytes, &label);
+        staging.signal.arm(&label)?;
+        let encode_started = std::time::Instant::now();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(&label),
+            });
+        for (index, (source, bytes)) in sources.iter().enumerate() {
+            encoder.copy_buffer_to_buffer(
+                source,
+                0,
+                &staging.buffer,
+                ranges[index].start as u64,
+                *bytes as u64,
+            );
+        }
+        let command_buffer = encoder.finish();
+        let signal = Arc::clone(&staging.signal);
+        command_buffer.map_buffer_on_submit(
+            &staging.buffer,
+            wgpu::MapMode::Read,
+            0..total_bytes as u64,
+            move |result| signal.complete(result),
+        );
+        let submission = self.submit(command_buffer);
+        self.telemetry.record_encode_time(encode_started.elapsed());
+        Ok(ReadbackTicket {
+            shared: Arc::clone(&self.shared),
+            telemetry: Arc::clone(&self.telemetry),
+            pool: Arc::clone(&self.readback_pool),
+            staging: Some(staging),
+            ranges,
+            range_count,
+            total_bytes,
+            submission,
+            label,
+            mapped: false,
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn begin_readback_many_after_submit(
+        &self,
+        sources: &[(&wgpu::Buffer, usize)],
+        label: &str,
+    ) -> Result<ReadbackTicket> {
+        self.begin_readback_many_after_submit_impl(sources, Cow::Owned(label.to_string()))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn begin_readback_many_after_submit_static(
+        &self,
+        sources: &[(&wgpu::Buffer, usize)],
+        label: &'static str,
+    ) -> Result<ReadbackTicket> {
+        self.begin_readback_many_after_submit_impl(sources, Cow::Borrowed(label))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn begin_readback_many_impl(
+        &self,
+        mut encoder: wgpu::CommandEncoder,
+        sources: &[(&wgpu::Buffer, usize)],
+        label: Cow<'static, str>,
+    ) -> Result<ReadbackTicket> {
+        let (ranges, range_count, total_bytes) = self.readback_layout(sources, &label)?;
+        self.telemetry.record_readback(total_bytes);
+        let staging = self.acquire_readback_staging(total_bytes, &label);
+        staging.signal.arm(&label)?;
+        let encode_started = std::time::Instant::now();
+        for (index, (source, bytes)) in sources.iter().enumerate() {
+            encoder.copy_buffer_to_buffer(
+                source,
+                0,
+                &staging.buffer,
+                ranges[index].start as u64,
+                *bytes as u64,
+            );
+        }
+        let command_buffer = encoder.finish();
+        let signal = Arc::clone(&staging.signal);
+        command_buffer.map_buffer_on_submit(
+            &staging.buffer,
+            wgpu::MapMode::Read,
+            0..total_bytes as u64,
+            move |result| signal.complete(result),
+        );
+        let submission = self.submit(command_buffer);
+        self.telemetry.record_encode_time(encode_started.elapsed());
+        Ok(ReadbackTicket {
+            shared: Arc::clone(&self.shared),
+            telemetry: Arc::clone(&self.telemetry),
+            pool: Arc::clone(&self.readback_pool),
+            staging: Some(staging),
+            ranges,
+            range_count,
+            total_bytes,
+            submission,
+            label,
+            mapped: false,
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn begin_readback_many(
+        &self,
+        encoder: wgpu::CommandEncoder,
+        sources: &[(&wgpu::Buffer, usize)],
+        label: &str,
+    ) -> Result<ReadbackTicket> {
+        self.begin_readback_many_impl(encoder, sources, Cow::Owned(label.to_string()))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn begin_readback_many_static(
+        &self,
+        encoder: wgpu::CommandEncoder,
+        sources: &[(&wgpu::Buffer, usize)],
+        label: &'static str,
+    ) -> Result<ReadbackTicket> {
+        self.begin_readback_many_impl(encoder, sources, Cow::Borrowed(label))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn readback_many<R>(
+        &self,
+        sources: &[(&wgpu::Buffer, usize)],
+        label: &str,
+        decode: impl FnOnce(&[&[u8]]) -> Result<R>,
+    ) -> Result<R> {
+        if sources.is_empty() {
+            return decode(&[]);
+        }
+        self.begin_readback_many_after_submit(sources, label)?
+            .finish(decode)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -226,42 +995,67 @@ impl WebGpuContext {
         if bytes == 0 {
             return Ok(Vec::new());
         }
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: bytes as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
-        encoder.copy_buffer_to_buffer(source, 0, &staging, 0, bytes as u64);
-        let submission = self.queue.submit(Some(encoder.finish()));
+        self.readback_many(&[(source, bytes)], label, |slices| {
+            pod_vec_from_bytes(slices[0], len, label)
+        })
+    }
 
-        let (sender, receiver) = mpsc::sync_channel(1);
-        staging.map_async(wgpu::MapMode::Read, 0..bytes as u64, move |result| {
-            let _ = sender.send(result);
-        });
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: Some(Duration::from_secs(30)),
-            })
-            .map_err(|error| Error::External(format!("poll WebGPU readback {label}: {error}")))?;
-        receiver
-            .recv_timeout(Duration::from_secs(30))
-            .map_err(|error| Error::External(format!("wait for WebGPU readback {label}: {error}")))?
-            .map_err(|error| Error::External(format!("map WebGPU readback {label}: {error}")))?;
+    /// Retain resident SCF resources for one authoritative prepared graph.
+    /// A changed graph identity invalidates every geometry-dependent device buffer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn ensure_gxtb_geometry_signature(&self, signature: u64) {
+        let changed = {
+            let mut current = self
+                .gxtb_geometry_signature
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *current == Some(signature) {
+                false
+            } else {
+                *current = Some(signature);
+                true
+            }
+        };
+        if changed {
+            self.reset_gxtb_scf_resident();
+        }
+    }
 
-        let view = staging
-            .get_mapped_range(0..bytes as u64)
-            .map_err(|error| Error::External(format!("view WebGPU readback {label}: {error}")))?;
-        let output = bytemuck::try_cast_slice::<u8, T>(&view)
-            .map_err(|error| Error::External(format!("cast WebGPU readback {label}: {error}")))?
-            .to_vec();
-        drop(view);
-        staging.unmap();
-        Ok(output)
+    /// Drop geometry-resident SCF buffers while retaining the device and compiled pipelines.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn reset_gxtb_scf_resident(&self) {
+        *self
+            .gxtb_scf_fock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .gxtb_potential
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .gxtb_fused_potential_fock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .gxtb_resident_density_fock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .gxtb_resident_macrocycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .projector_resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .spectral_resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .occupied_subspace_resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// Execute directed pair geometry on WebGPU and return packed f32 results.
@@ -327,9 +1121,23 @@ impl WebGpuContext {
             ],
             [div_ceil(params.pair_count, 64), 1, 1],
         );
-        let delta = self.readback::<[f32; 4]>(&delta_buffer, pairs.len(), "pair delta-distance")?;
-        let direction =
-            self.readback::<[f32; 4]>(&direction_buffer, pairs.len(), "pair direction-inverse")?;
+        let (delta, direction) = self.readback_many(
+            &[
+                (&delta_buffer, pairs.len() * size_of::<[f32; 4]>()),
+                (&direction_buffer, pairs.len() * size_of::<[f32; 4]>()),
+            ],
+            "pair geometry outputs",
+            |slices| {
+                Ok((
+                    pod_vec_from_bytes::<[f32; 4]>(slices[0], pairs.len(), "pair delta-distance")?,
+                    pod_vec_from_bytes::<[f32; 4]>(
+                        slices[1],
+                        pairs.len(),
+                        "pair direction-inverse",
+                    )?,
+                ))
+            },
+        )?;
         Ok(delta
             .into_iter()
             .zip(direction)
@@ -531,9 +1339,22 @@ impl WebGpuContext {
             ],
             [div_ceil(params.n, 8), div_ceil(params.n, 8), 1],
         );
+        let (matrix, scale) = self.readback_many(
+            &[
+                (&matrix_buffer, square * size_of::<f32>()),
+                (&scale_buffer, n * size_of::<f32>()),
+            ],
+            "conditioned metric outputs",
+            |slices| {
+                Ok((
+                    pod_vec_from_bytes::<f32>(slices[0], square, "conditioned metric")?,
+                    pod_vec_from_bytes::<f32>(slices[1], n, "metric scale")?,
+                ))
+            },
+        )?;
         Ok(ConditionedMetricF32 {
-            matrix: self.readback(&matrix_buffer, square, "conditioned metric")?,
-            scale: self.readback(&scale_buffer, n, "metric scale")?,
+            matrix,
+            scale,
             diagonal_floor,
         })
     }
@@ -590,6 +1411,220 @@ impl WebGpuContext {
             [div_ceil(params.n, 8), div_ceil(params.n, 8), 1],
         );
         self.readback(&output, density_len, "density output")
+    }
+
+    /// Construct all logical-spin density channels in one command buffer and one readback.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn density_channels_from_subspace_f32(
+        &self,
+        channels: &[(&[f32], &[f32], usize)],
+        n: usize,
+    ) -> Result<Vec<Vec<f32>>> {
+        if n == 0 || channels.is_empty() || channels.len() > 2 {
+            return Err(Error::InvalidInput(
+                "WebGPU density batch requires one or two nonempty logical-spin channels"
+                    .to_string(),
+            ));
+        }
+        let density_len = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("WebGPU density batch shape overflows usize".to_string())
+        })?;
+        let kernel = find_kernel("density_main")?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("density channels"),
+            });
+        let mut keepalive = Vec::with_capacity(channels.len());
+        let mut outputs = Vec::with_capacity(channels.len());
+        for (channel, &(q, occupations, m)) in channels.iter().enumerate() {
+            let q_len = n.checked_mul(m).ok_or_else(|| {
+                Error::InvalidInput("WebGPU density batch Q shape overflows usize".to_string())
+            })?;
+            if m == 0
+                || q.len() != q_len
+                || occupations.len() != m
+                || !q.iter().chain(occupations).all(|value| value.is_finite())
+            {
+                return Err(Error::InvalidInput(format!(
+                    "WebGPU density batch channel {channel} has inconsistent or non-finite inputs"
+                )));
+            }
+            let params = MatrixParamsGpu {
+                n: to_u32(n, "density batch AO dimension")?,
+                m: to_u32(m, "density batch subspace dimension")?,
+                inner: 0,
+                cols: 0,
+                diagonal_floor: 0.0,
+                reserved0: 0.0,
+                reserved1: 0.0,
+                reserved2: 0.0,
+            };
+            let params_label = format!("density channel {channel} params");
+            let q_label = format!("density channel {channel} Q");
+            let occupation_label = format!("density channel {channel} occupations");
+            let output_label = format!("density channel {channel} output");
+            let params_buffer = self.create_uniform(&params_label, &params);
+            let q_buffer = self.create_storage(&q_label, q)?;
+            let occupation_buffer = self.create_storage(&occupation_label, occupations)?;
+            let output = self.create_output::<f32>(&output_label, density_len)?;
+            self.encode_dispatch(
+                &mut encoder,
+                kernel,
+                &[
+                    (0, &params_buffer),
+                    (1, &q_buffer),
+                    (4, &occupation_buffer),
+                    (10, &output),
+                ],
+                [div_ceil(params.n, 8), div_ceil(params.n, 8), 1],
+            );
+            keepalive.push((params_buffer, q_buffer, occupation_buffer));
+            outputs.push(output);
+        }
+        self.submit(encoder.finish());
+        let sources = outputs
+            .iter()
+            .map(|output| (output, density_len * size_of::<f32>()))
+            .collect::<Vec<_>>();
+        let result = self.readback_many(&sources, "density channel outputs", |slices| {
+            slices
+                .iter()
+                .enumerate()
+                .map(|(channel, bytes)| {
+                    pod_vec_from_bytes::<f32>(
+                        bytes,
+                        density_len,
+                        &format!("density channel {channel}"),
+                    )
+                })
+                .collect()
+        });
+        drop(keepalive);
+        result
+    }
+
+    /// Construct one or two logical-spin density channels in one submission and one map.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn density_channels_from_subspaces_f32(
+        &self,
+        channels: &[(&[f32], &[f32])],
+        n: usize,
+        m: usize,
+    ) -> Result<Vec<Vec<f32>>> {
+        if channels.is_empty() || channels.len() > 2 || n == 0 || m == 0 {
+            return Err(Error::InvalidInput(
+                "WebGPU density channels require one or two nonempty logical-spin channels"
+                    .to_string(),
+            ));
+        }
+        let q_len = n.checked_mul(m).ok_or_else(|| {
+            Error::InvalidInput("WebGPU density Q shape overflows usize".to_string())
+        })?;
+        let output_len = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("WebGPU density output shape overflows usize".to_string())
+        })?;
+        for (spin, &(q, occupations)) in channels.iter().enumerate() {
+            if q.len() != q_len
+                || occupations.len() != m
+                || !q.iter().chain(occupations).all(|value| value.is_finite())
+            {
+                return Err(Error::InvalidInput(format!(
+                    "WebGPU density channel {spin} has inconsistent shape or non-finite data"
+                )));
+            }
+        }
+        let params = MatrixParamsGpu {
+            n: to_u32(n, "density AO dimension")?,
+            m: to_u32(m, "density subspace dimension")?,
+            inner: 0,
+            cols: 0,
+            diagonal_floor: 0.0,
+            reserved0: 0.0,
+            reserved1: 0.0,
+            reserved2: 0.0,
+        };
+        let mut resident = self
+            .projector_resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rebuild = resident
+            .as_ref()
+            .map(|value| value.n != n || value.m != m || value.channels != channels.len())
+            .unwrap_or(true);
+        if rebuild {
+            let mut q_buffers = Vec::with_capacity(channels.len());
+            let mut occupation_buffers = Vec::with_capacity(channels.len());
+            let mut outputs = Vec::with_capacity(channels.len());
+            for (spin, &(q, occupations)) in channels.iter().enumerate() {
+                q_buffers
+                    .push(self.create_mutable_storage(&format!("density channel {spin} Q"), q)?);
+                occupation_buffers.push(self.create_mutable_storage(
+                    &format!("density channel {spin} occupations"),
+                    occupations,
+                )?);
+                outputs.push(
+                    self.create_output::<f32>(
+                        &format!("density channel {spin} output"),
+                        output_len,
+                    )?,
+                );
+            }
+            *resident = Some(ProjectorResident {
+                n,
+                m,
+                channels: channels.len(),
+                params: self.create_uniform("density channel params", &params),
+                q: q_buffers,
+                occupations: occupation_buffers,
+                output: outputs,
+            });
+        }
+        let resident = resident
+            .as_ref()
+            .expect("density resident was initialized above");
+        for (spin, &(q, occupations)) in channels.iter().enumerate() {
+            self.write_buffer(&resident.q[spin], 0, bytemuck::cast_slice(q));
+            self.write_buffer(
+                &resident.occupations[spin],
+                0,
+                bytemuck::cast_slice(occupations),
+            );
+        }
+        let kernel = find_kernel("density_main")?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("density logical-spin channels"),
+            });
+        for spin in 0..channels.len() {
+            self.encode_dispatch(
+                &mut encoder,
+                kernel,
+                &[
+                    (0, &resident.params),
+                    (1, &resident.q[spin]),
+                    (4, &resident.occupations[spin]),
+                    (10, &resident.output[spin]),
+                ],
+                [div_ceil(params.n, 8), div_ceil(params.n, 8), 1],
+            );
+        }
+        self.submit(encoder.finish());
+        let sources = resident
+            .output
+            .iter()
+            .map(|buffer| (buffer, output_len * size_of::<f32>()))
+            .collect::<Vec<_>>();
+        self.readback_many(&sources, "density logical-spin outputs", |slices| {
+            slices
+                .iter()
+                .enumerate()
+                .map(|(spin, bytes)| {
+                    pod_vec_from_bytes::<f32>(bytes, output_len, &format!("density channel {spin}"))
+                })
+                .collect()
+        })
     }
 
     /// Construct the analytical-gradient energy-weighted density
@@ -710,25 +1745,64 @@ impl WebGpuContext {
     }
 }
 
+mod diis;
+mod eigensolver;
 mod electronic;
 mod gxtb_acp;
 mod gxtb_acp_pipeline;
 mod gxtb_charge;
 mod gxtb_diatomic;
 mod gxtb_eht;
+mod gxtb_fused;
 mod gxtb_h0;
 mod gxtb_h0_pipeline;
 mod gxtb_h1;
 mod gxtb_h1_field;
+mod gxtb_kfock;
+pub(crate) use gxtb_kfock::{
+    GxtbKfockDirectInputF32, GxtbKfockDirectOutputF32, GxtbKfockDynamicInputF32,
+    GxtbKfockResidentCoefficientInputF32, GxtbKfockResidentCoefficientOutputF32,
+    GxtbKfockShellMetaF32,
+};
+mod gxtb_mulliken;
 mod gxtb_multipole;
 mod gxtb_one_electron;
 mod gxtb_pair;
+mod gxtb_potential;
 mod gxtb_prepared;
 mod gxtb_qvszp;
-mod gxtb_scf;
+mod gxtb_resident_fock;
+pub(crate) mod gxtb_scf;
+pub(crate) use gxtb_scf::GxtbScfFockTicket;
 mod gxtb_theory;
 mod linalg;
 mod optimizer;
+mod resident_subspace;
+
+fn align_up(value: usize, alignment: usize) -> Option<usize> {
+    debug_assert!(alignment > 0);
+    value
+        .checked_add(alignment - 1)
+        .map(|rounded| rounded / alignment * alignment)
+}
+
+fn pod_slice_from_bytes<'a, T: Pod>(bytes: &'a [u8], len: usize, label: &str) -> Result<&'a [T]> {
+    let expected = len.checked_mul(size_of::<T>()).ok_or_else(|| {
+        Error::InvalidInput(format!("WebGPU readback {label} size overflows usize"))
+    })?;
+    if bytes.len() != expected {
+        return Err(Error::InvalidInput(format!(
+            "WebGPU readback {label} returned {} bytes, expected {expected}",
+            bytes.len()
+        )));
+    }
+    bytemuck::try_cast_slice::<u8, T>(bytes)
+        .map_err(|error| Error::External(format!("cast WebGPU readback {label}: {error}")))
+}
+
+fn pod_vec_from_bytes<T: Pod>(bytes: &[u8], len: usize, label: &str) -> Result<Vec<T>> {
+    pod_slice_from_bytes::<T>(bytes, len, label).map(<[T]>::to_vec)
+}
 
 fn find_kernel(entry_point: &str) -> Result<WgslKernelSource> {
     wgsl_kernels()
@@ -744,7 +1818,69 @@ fn to_u32(value: usize, label: &str) -> Result<u32> {
     u32::try_from(value).map_err(|_| Error::InvalidInput(format!("WebGPU {label} exceeds u32")))
 }
 
+const PORTABLE_MAX_COMPUTE_WORKGROUPS_PER_DIMENSION: u32 = 65_535;
+
 #[inline]
 fn div_ceil(value: u32, divisor: u32) -> u32 {
     value.div_ceil(divisor)
+}
+
+/// Tile a logical one-workgroup-per-record domain across two portable WebGPU
+/// dispatch dimensions. Matching shaders flatten `workgroup_id.xy` with the
+/// same fixed X stride. WebGPU guarantees at least 65,535 workgroups per
+/// dimension, so this avoids adapter-specific large-X dispatch failures.
+#[inline]
+fn linear_workgroups_2d(count: u32) -> [u32; 3] {
+    if count == 0 {
+        return [0, 1, 1];
+    }
+    let x = count.min(PORTABLE_MAX_COMPUTE_WORKGROUPS_PER_DIMENSION);
+    [x, div_ceil(count, x), 1]
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod shared_lifetime_tests {
+    use super::*;
+
+    #[test]
+    fn blocking_contexts_share_device_and_pipeline_cache_only() {
+        let first = match WebGpuContext::request_blocking() {
+            Ok(context) => context,
+            Err(error) => {
+                eprintln!("skipping shared WebGPU lifetime test: {error}");
+                return;
+            }
+        };
+        let second = WebGpuContext::request_blocking().unwrap();
+
+        assert_eq!(
+            first.shared_device_identity(),
+            second.shared_device_identity(),
+            "native calculation contexts must reuse the process-shared device"
+        );
+        assert!(
+            !std::ptr::eq(&first.projector_resident, &second.projector_resident),
+            "projector resident state must remain calculation-local"
+        );
+        assert!(
+            !std::ptr::eq(&first.gxtb_scf_fock, &second.gxtb_scf_fock),
+            "Fock resident state must remain calculation-local"
+        );
+        assert!(
+            !std::ptr::eq(&first.gxtb_potential, &second.gxtb_potential),
+            "potential resident state must remain calculation-local"
+        );
+    }
+}
+
+#[cfg(test)]
+mod linear_workgroup_tests {
+    use super::*;
+
+    #[test]
+    fn linear_workgroups_split_above_portable_x_limit() {
+        assert_eq!(linear_workgroups_2d(65_535), [65_535, 1, 1]);
+        assert_eq!(linear_workgroups_2d(65_536), [65_535, 2, 1]);
+        assert_eq!(linear_workgroups_2d(131_328), [65_535, 3, 1]);
+    }
 }

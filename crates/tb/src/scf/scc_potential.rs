@@ -17,10 +17,10 @@ use crate::scf::fock::prepare_shell_potential_for_fock;
 use crate::scf::model::{ScfMethodHooks, ScfMethodInput};
 use crate::scf::potential::{materialize_ao_overlap_potential, Potential, ScfPotentialScratch};
 use crate::scf::runtime::{prepare_disp_vat_buffer, ScfScratch};
-use crate::scf::shell_coulomb::shell_coulomb_potential as legacy_shell_coulomb_potential;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
+use crate::xtb::gfn2::shell_coulomb::shell_coulomb_potential as legacy_shell_coulomb_potential;
 #[cfg(test)]
 use crate::xtb::gxtb::charge::Expansion;
 #[cfg(test)]

@@ -118,10 +118,23 @@ pub(crate) fn gxtb_acp_hamiltonian_f32(input: &GxtbAcpContractionF32) -> Result<
     let mut output = vec![0.0_f32; output_len];
     for row in 0..nao {
         for col in 0..nao {
-            let mut sum = 0.0_f32;
-            for aux in 0..naux {
+            let mut partial = [0.0_f32; 8];
+            let mut aux = 0usize;
+            while aux + 7 < naux {
+                for lane in 0..8 {
+                    let index = aux + lane;
+                    partial[lane] = (input.overlap[row * naux + index] * input.weights[index])
+                        .mul_add(input.overlap[col * naux + index], partial[lane]);
+                }
+                aux += 8;
+            }
+            let sum0 = (partial[0] + partial[1]) + (partial[2] + partial[3]);
+            let sum1 = (partial[4] + partial[5]) + (partial[6] + partial[7]);
+            let mut sum = sum0 + sum1;
+            while aux < naux {
                 let weighted = input.overlap[row * naux + aux] * input.weights[aux];
                 sum = weighted.mul_add(input.overlap[col * naux + aux], sum);
+                aux += 1;
             }
             output[row * nao + col] = sum;
         }

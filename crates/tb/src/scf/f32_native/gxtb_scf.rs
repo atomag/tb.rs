@@ -4,17 +4,46 @@ use crate::error::{Error, Result};
 /// Finite g-xTB AES potential in SCF storage order.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbAesPotentialF32 {
-    pub atom_scalar: Vec<f32>,
-    pub atom_dipole: Vec<[f32; 3]>,
+    pub(crate) atom_scalar: Vec<f32>,
+    pub(crate) atom_dipole: Vec<[f32; 3]>,
     /// Internal integral order `[xx, xy, xz, yy, yz, zz]`.
-    pub atom_quadrupole: Vec<[f32; 6]>,
+    pub(crate) atom_quadrupole: Vec<[f32; 6]>,
+}
+
+/// Borrowed geometry-static inputs for resident AO-density Mulliken projection.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GxtbMullikenInputF32<'a> {
+    pub(crate) overlap: &'a [f32],
+    pub(crate) dipole_integrals: &'a [f32],
+    pub(crate) quadrupole_integrals: &'a [f32],
+    pub(crate) ao_to_shell: &'a [u32],
+    pub(crate) ao_to_atom: &'a [u32],
+    pub(crate) reference_shell: &'a [f32],
+    pub(crate) reference_atom: &'a [f32],
+}
+
+/// Compact charge/magnetization and atomic multipole state projected from AO densities.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GxtbMullikenStateF32 {
+    pub(crate) shell: Vec<[f32; 2]>,
+    pub(crate) atom: Vec<[f32; 2]>,
+    pub(crate) dipole: Vec<[[f32; 3]; 2]>,
+    /// Packed internal integral order `[xx, yy, zz, xy, xz, yz]`.
+    pub(crate) quadrupole: Vec<[[f32; 6]; 2]>,
+}
+
+/// Released finite KFOCK AO cache and shell-charge response for one spin channel.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GxtbKfockOutputF32 {
+    pub(crate) cache: Vec<f32>,
+    pub(crate) scalar_response: Vec<f32>,
 }
 
 /// Exact dense shell/multipole Fock output in the exposed solver convention.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbScfFockOutputF32 {
-    pub alpha: Vec<f32>,
-    pub beta: Option<Vec<f32>>,
+    pub(crate) alpha: Vec<f32>,
+    pub(crate) beta: Option<Vec<f32>>,
 }
 
 #[inline]

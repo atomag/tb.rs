@@ -25,10 +25,13 @@ pub mod mixer;
 pub(crate) mod model;
 pub(crate) mod orbital_gradient;
 pub(crate) mod orbital_rotation;
+pub mod performance_expectation;
 pub(crate) mod periodic_translation_blocks;
 pub mod potential;
 pub mod runtime;
 pub(crate) mod scc_potential;
+#[doc(hidden)]
+#[deprecated(since = "0.1.0", note = "use tb::xtb::gfn2::shell_coulomb")]
 pub mod shell_coulomb;
 pub mod solver;
 pub mod spin;

@@ -135,10 +135,63 @@ pub enum ScfGxtbScfPolicy {
     /// Retain all iterative SCF kernels on the maintained CPU f64 path.
     #[default]
     CpuF64,
-    /// Require finite native-f32 WebGPU potential, Fock, and density kernels.
+    /// Require the legacy finite native-f32 WebGPU potential, Fock, and density bridge.
     WebGpuF32Required,
-    /// Prefer WebGPU and explicitly permit per-calculation CPU f64 fallback.
+    /// Prefer the legacy WebGPU bridge and explicitly permit per-calculation CPU f64 fallback.
     WebGpuF32WithCpuFallback,
+    /// Require one fused WebGPU potential-to-base-Fock graph while retaining CPU density and xmat.
+    WebGpuF32FusedHybridRequired,
+    /// Require the fused graph and overlap it with cached CPU KFOCK replay for sufficiently large AO spaces.
+    WebGpuF32FusedHybridOverlapRequired,
+    /// Prefetch the next generation's fused base Fock while constructing the matching CPU KFOCK cache.
+    WebGpuF32GenerationPipelineRequired,
+    /// Require the finite, restricted, calculation-resident WebGPU SCF executor.
+    ///
+    /// The resident executor owns the complete supported SCF recurrence and may
+    /// use the maintained hybrid pipeline only as an explicitly instrumented
+    /// implementation bridge while individual device-resident stages are landed.
+    WebGpuF32ResidentScfRequired,
+}
+
+impl ScfGxtbScfPolicy {
+    pub(crate) const fn uses_webgpu(self) -> bool {
+        !matches!(self, Self::CpuF64)
+    }
+
+    pub(crate) const fn allows_cpu_fallback(self) -> bool {
+        matches!(self, Self::WebGpuF32WithCpuFallback)
+    }
+
+    pub(crate) const fn uses_fused_hybrid(self) -> bool {
+        matches!(
+            self,
+            Self::WebGpuF32FusedHybridRequired
+                | Self::WebGpuF32FusedHybridOverlapRequired
+                | Self::WebGpuF32GenerationPipelineRequired
+        )
+    }
+
+    pub(crate) const fn uses_async_fock_overlap(self) -> bool {
+        matches!(
+            self,
+            Self::WebGpuF32FusedHybridOverlapRequired | Self::WebGpuF32GenerationPipelineRequired
+        )
+    }
+
+    pub(crate) const fn uses_generation_pipeline(self) -> bool {
+        matches!(self, Self::WebGpuF32GenerationPipelineRequired)
+    }
+
+    pub(crate) const fn uses_resident_scf(self) -> bool {
+        matches!(self, Self::WebGpuF32ResidentScfRequired)
+    }
+
+    pub(crate) const fn uses_gpu_density_and_xmat(self) -> bool {
+        matches!(
+            self,
+            Self::WebGpuF32Required | Self::WebGpuF32WithCpuFallback
+        )
+    }
 }
 
 /// Per-calculation selection of optional SCF execution algorithms.

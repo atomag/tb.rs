@@ -181,6 +181,8 @@ pub(crate) fn xtb_singlepoint_with_runtime(
     Ok(result)
 }
 
+#[cfg(test)]
+mod lifetime_bench;
 mod pipeline;
 use pipeline::xtb_singlepoint_with_runtime_impl;
 

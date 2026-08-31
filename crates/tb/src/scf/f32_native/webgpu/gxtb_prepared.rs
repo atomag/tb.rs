@@ -168,7 +168,7 @@ impl WebGpuContext {
                 (4, &overlap),
                 (5, &dipole),
             ],
-            [multipole_params.pair_count, 1, 1],
+            linear_workgroups_2d(multipole_params.pair_count),
         );
 
         let field = self.gxtb_h1_binary_field_buffer_f32(&plan.h1_field)?;
@@ -343,7 +343,7 @@ impl WebGpuContext {
                     (2, &packed_h0),
                     (3, &dense_h_eht),
                 ],
-                [scatter_params.block_count, 1, 1],
+                linear_workgroups_2d(scatter_params.block_count),
             );
         }
 

@@ -380,7 +380,7 @@ impl WebGpuContext {
                 (3, &overlap_pairs_buffer),
                 (4, &raw_overlap_output),
             ],
-            [overlap_params.pair_count, 1, 1],
+            linear_workgroups_2d(overlap_params.pair_count),
         );
         self.dispatch(
             find_kernel("gxtb_eht_shell_pair_main")?,
@@ -400,7 +400,7 @@ impl WebGpuContext {
                 (2, &raw_overlap_output),
                 (3, &scaled_overlap_output),
             ],
-            [diatomic_params.block_count, 1, 1],
+            linear_workgroups_2d(diatomic_params.block_count),
         );
         self.dispatch(
             find_kernel("gxtb_eht_ao_from_pair_output_main")?,
@@ -411,7 +411,7 @@ impl WebGpuContext {
                 (3, &eht_pair_output),
                 (4, &hamiltonian_output),
             ],
-            [eht_ao_params.block_count, 1, 1],
+            linear_workgroups_2d(eht_ao_params.block_count),
         );
 
         Ok((plan, Some(hamiltonian_output)))

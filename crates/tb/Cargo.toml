@@ -12,6 +12,7 @@ autobenches = false
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
 mctc.workspace = true
 algebra.workspace = true
 dftd4.workspace = true

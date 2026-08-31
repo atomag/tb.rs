@@ -7,15 +7,15 @@ use bytemuck::{Pod, Zeroable};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct GxtbChargeParamsGpu {
-    shell_count: u32,
-    atom_count: u32,
-    reserved0: u32,
-    reserved1: u32,
-    erf_scale: f32,
-    charge_offset: f32,
-    damping_strength: f32,
-    discontinuity_weight: f32,
+pub(super) struct GxtbChargeParamsGpu {
+    pub(super) shell_count: u32,
+    pub(super) atom_count: u32,
+    pub(super) reserved0: u32,
+    pub(super) reserved1: u32,
+    pub(super) erf_scale: f32,
+    pub(super) charge_offset: f32,
+    pub(super) damping_strength: f32,
+    pub(super) discontinuity_weight: f32,
 }
 
 fn reduce_energy_potential(packed: Vec<[f32; 2]>) -> GxtbEnergyPotentialF32 {
@@ -154,13 +154,23 @@ impl WebGpuContext {
                 1,
             ],
         );
-        let packed = self.readback::<[f32; 2]>(
-            &shell_output,
-            shell_count,
-            "g-xTB TB1 shell energy-potential",
+        let (packed, atom_potential) = self.readback_many(
+            &[
+                (&shell_output, shell_count * std::mem::size_of::<[f32; 2]>()),
+                (&atom_output, atom_count * std::mem::size_of::<f32>()),
+            ],
+            "g-xTB TB1 outputs",
+            |slices| {
+                Ok((
+                    pod_vec_from_bytes::<[f32; 2]>(
+                        slices[0],
+                        shell_count,
+                        "g-xTB TB1 shell energy-potential",
+                    )?,
+                    pod_vec_from_bytes::<f32>(slices[1], atom_count, "g-xTB TB1 atom potential")?,
+                ))
+            },
         )?;
-        let atom_potential =
-            self.readback::<f32>(&atom_output, atom_count, "g-xTB TB1 atom potential")?;
         let mut energy = CompensatedSumF32::default();
         let mut energy_partials = Vec::with_capacity(shell_count);
         let mut local_shell_potential = Vec::with_capacity(shell_count);

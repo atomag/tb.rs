@@ -87,7 +87,7 @@ impl WebGpuContext {
                 (3, &factors_buffer),
                 (4, &output_buffer),
             ],
-            [params.block_count, 1, 1],
+            linear_workgroups_2d(params.block_count),
         );
         let packed_output =
             self.readback::<f32>(&output_buffer, total_values, "g-xTB EHT AO output")?;

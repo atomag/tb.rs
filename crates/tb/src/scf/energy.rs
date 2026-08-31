@@ -14,10 +14,10 @@ use crate::scf::coulomb_boundary::{
     uses_prepared_shell_coulomb_cache,
 };
 use crate::scf::model::{ScfMethodHooks, ScfMethodInput};
-use crate::scf::shell_coulomb::shell_coulomb_energy as legacy_shell_coulomb_energy;
 use crate::spin::SpinPolarization;
 use crate::wavefunction::Wavefunction;
 use crate::xtb::gfn2::adapters::gfn2_shell_hubbard_derivs;
+use crate::xtb::gfn2::shell_coulomb::shell_coulomb_energy as legacy_shell_coulomb_energy;
 #[cfg(test)]
 use crate::xtb::gxtb::charge::{Energy as ChargeEnergy, Expansion};
 #[cfg(test)]
