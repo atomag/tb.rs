@@ -1,0 +1,48 @@
+{
+  "stage": 1,
+  "label": "resident_ownership_shared_state",
+  "protocol": {
+    "geometry": "bench_data/caffeine.xyz",
+    "mode": "runtime-fresh",
+    "release": true,
+    "samples": 25,
+    "steady_window": "last 10 samples",
+    "rss_source": "/usr/bin/time -l maximum resident set size"
+  },
+  "cpu": {
+    "steady_median_ms": 8.006688,
+    "steady_mean_ms": 8.0358086,
+    "steady_min_ms": 7.946292000000001,
+    "steady_max_ms": 8.169875,
+    "peak_rss_mib": 16.140625,
+    "iterations": 14,
+    "energy_hartree": -678.4818725989041
+  },
+  "gpu": {
+    "steady_median_ms": 15.807437499999999,
+    "steady_mean_ms": 15.8319583,
+    "steady_min_ms": 15.436208,
+    "steady_max_ms": 16.077708,
+    "peak_rss_mib": 78.59375,
+    "iterations": 14,
+    "energy_hartree": -678.4818700480514
+  },
+  "ratios": {
+    "gpu_over_cpu_time": 1.9742791900970786,
+    "gpu_over_cpu_rss": 4.869312681510165,
+    "rss_delta_mib": 62.453125,
+    "energy_delta_hartree": 2.550852741478593e-6
+  },
+  "gpu_telemetry": {
+    "submissions": 15,
+    "dispatches": 225,
+    "hard_waits": 15,
+    "upload_calls": 165,
+    "upload_bytes": 1393200,
+    "readback_calls": 15,
+    "readback_bytes": 263760,
+    "encode_ms": 0.54,
+    "wait_ms": 14.952,
+    "decode_ms": 0.02
+  }
+}
