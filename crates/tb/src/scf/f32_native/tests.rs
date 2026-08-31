@@ -2139,10 +2139,10 @@ fn webgpu_diis_gram_matches_f64_reference() {
     assert_eq!(telemetry.dispatches, 1);
     assert_eq!(telemetry.hard_waits, 1);
     assert_eq!(telemetry.readback_calls, 1);
-    assert_eq!(
-        telemetry.readback_bytes,
-        (history * history * size_of::<f32>()) as u64
-    );
+    let raw_bytes = history * history * size_of::<f32>();
+    let alignment = wgpu::MAP_ALIGNMENT.max(wgpu::COPY_BUFFER_ALIGNMENT) as usize;
+    let mapped_bytes = raw_bytes.div_ceil(alignment) * alignment;
+    assert_eq!(telemetry.readback_bytes, mapped_bytes as u64);
 }
 
 #[test]
