@@ -81,6 +81,40 @@ fn validate_square_inputs(left: &[f32], right: &[f32], n: usize) -> Result<usize
     Ok(square)
 }
 
+#[inline]
+fn square_matmul_entry_for_dimension(n: usize) -> &'static str {
+    match n {
+        0..=96 => "square_matmul_tiled_16x16_main",
+        97..=256 => "square_matmul_tiled_16x8_main",
+        _ => "square_matmul_tiled_main",
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn square_matmul_dimension_route_has_explicit_boundaries() {
+    assert_eq!(
+        square_matmul_entry_for_dimension(0),
+        "square_matmul_tiled_16x16_main"
+    );
+    assert_eq!(
+        square_matmul_entry_for_dimension(96),
+        "square_matmul_tiled_16x16_main"
+    );
+    assert_eq!(
+        square_matmul_entry_for_dimension(97),
+        "square_matmul_tiled_16x8_main"
+    );
+    assert_eq!(
+        square_matmul_entry_for_dimension(256),
+        "square_matmul_tiled_16x8_main"
+    );
+    assert_eq!(
+        square_matmul_entry_for_dimension(257),
+        "square_matmul_tiled_main"
+    );
+}
+
 fn square_params(n: usize) -> Result<MatrixParamsGpu> {
     Ok(MatrixParamsGpu {
         n: to_u32(n, "square-matmul dimension")?,
@@ -583,6 +617,7 @@ impl GxtbKfockResident {
         let combined_fock = context.create_output::<f32>("resident KFOCK complete Fock", square)?;
 
         let matrix_groups = [div_ceil(params.n, 16), div_ceil(params.n, 16), 1];
+        let square_matmul_entry = square_matmul_entry_for_dimension(params.n as usize);
         let transpose_groups = [div_ceil(params.n, 8), div_ceil(params.n, 8), 1];
         let square_groups = [
             div_ceil(to_u32(square, "resident KFOCK AO-square")?, 64),
@@ -594,7 +629,7 @@ impl GxtbKfockResident {
         let mut passes = Vec::with_capacity(12);
         passes.push(resident_kfock_pass(
             context,
-            "square_matmul_tiled_main",
+            square_matmul_entry,
             &[
                 (0, &matrix_params_buffer),
                 (1, &density),
@@ -655,7 +690,7 @@ impl GxtbKfockResident {
         )?);
         passes.push(resident_kfock_pass(
             context,
-            "square_matmul_tiled_main",
+            square_matmul_entry,
             &[
                 (0, &matrix_params_buffer),
                 (1, &overlap),
@@ -679,7 +714,7 @@ impl GxtbKfockResident {
         )?);
         passes.push(resident_kfock_pass(
             context,
-            "square_matmul_tiled_main",
+            square_matmul_entry,
             &[
                 (0, &matrix_params_buffer),
                 (1, &source_accumulator),
@@ -989,6 +1024,7 @@ impl WebGpuContext {
         let energy = self.create_output::<f32>("direct KFOCK energy", 1)?;
 
         let matrix_groups = [div_ceil(params.n, 16), div_ceil(params.n, 16), 1];
+        let square_matmul_entry = square_matmul_entry_for_dimension(params.n as usize);
         let transpose_groups = [div_ceil(params.n, 8), div_ceil(params.n, 8), 1];
         let square_groups = [
             div_ceil(to_u32(square, "direct KFOCK AO-square")?, 64),
@@ -1004,7 +1040,7 @@ impl WebGpuContext {
             });
         self.encode_dispatch(
             &mut encoder,
-            find_kernel("square_matmul_tiled_main")?,
+            find_kernel(square_matmul_entry)?,
             &[
                 (0, &matrix_params_buffer),
                 (1, &density),
@@ -1065,7 +1101,7 @@ impl WebGpuContext {
         );
         self.encode_dispatch(
             &mut encoder,
-            find_kernel("square_matmul_tiled_main")?,
+            find_kernel(square_matmul_entry)?,
             &[
                 (0, &matrix_params_buffer),
                 (1, &overlap),
@@ -1089,7 +1125,7 @@ impl WebGpuContext {
         );
         self.encode_dispatch(
             &mut encoder,
-            find_kernel("square_matmul_tiled_main")?,
+            find_kernel(square_matmul_entry)?,
             &[
                 (0, &matrix_params_buffer),
                 (1, &source_accumulator),
@@ -1218,7 +1254,18 @@ impl WebGpuContext {
         right: &[f32],
         n: usize,
     ) -> Result<Vec<f32>> {
-        self.square_matmul_kernel_f32(left, right, n, "square_matmul_tiled_main", 16)
+        self.square_matmul_kernel_f32(left, right, n, square_matmul_entry_for_dimension(n), 16)
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn square_matmul_variant_f32(
+        &self,
+        left: &[f32],
+        right: &[f32],
+        n: usize,
+        entry_point: &'static str,
+    ) -> Result<Vec<f32>> {
+        self.square_matmul_kernel_f32(left, right, n, entry_point, 16)
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1227,7 +1274,8 @@ impl WebGpuContext {
         left: &[f32],
         right: &[f32],
         n: usize,
-        tiled: bool,
+        entry_point: &'static str,
+        tile: u32,
         repeats: usize,
     ) -> Result<std::time::Duration> {
         if repeats == 0 {
@@ -1241,11 +1289,11 @@ impl WebGpuContext {
         let left_buffer = self.create_storage("resident square matmul left", left)?;
         let right_buffer = self.create_storage("resident square matmul right", right)?;
         let output = self.create_output::<f32>("resident square matmul output", square)?;
-        let (entry_point, tile) = if tiled {
-            ("square_matmul_tiled_main", 16)
-        } else {
-            ("square_matmul_main", 8)
-        };
+        if tile == 0 {
+            return Err(Error::InvalidInput(
+                "resident square-matmul benchmark needs a positive tile".to_string(),
+            ));
+        }
         let pipeline = self.pipeline(find_kernel(entry_point)?);
         let layout = pipeline.get_bind_group_layout(0);
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1357,7 +1405,7 @@ impl WebGpuContext {
         let ps = self.create_output::<f32>("KFOCK P*S", square)?;
         let sp = self.create_output::<f32>("KFOCK S*P", square)?;
         let sps = self.create_output::<f32>("KFOCK S*P*S", square)?;
-        let kernel = find_kernel("square_matmul_tiled_main")?;
+        let kernel = find_kernel(square_matmul_entry_for_dimension(n))?;
         let groups = [div_ceil(params.n, 16), div_ceil(params.n, 16), 1];
         let mut encoder = self
             .device
