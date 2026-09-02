@@ -9,6 +9,7 @@ use super::gxtb_potential::GxtbPotentialResident;
 use super::gxtb_resident_fock::GxtbResidentDensityFockGraph;
 use super::gxtb_scf::GxtbScfFockResident;
 use super::resident_subspace::{resident_dispatch, OccupiedSubspaceResident, ResidentDispatch};
+use super::stage_timing::GpuStageTimestampQueries;
 use super::*;
 use crate::scf::fock_diis::{FockDiisSettings, GxtbScfPolicy};
 use bytemuck::{Pod, Zeroable};
@@ -16,6 +17,16 @@ use std::mem::size_of;
 use wgpu::util::DeviceExt;
 
 pub(crate) const RESIDENT_CYCLES_PER_CHUNK: usize = 4;
+
+const RESIDENT_MACROCYCLE_TIMESTAMP_STAGES: &[&str] = &[
+    "initial_mulliken",
+    "potential_and_base_fock",
+    "kfock_coefficients",
+    "kfock",
+    "diis",
+    "occupied_subspace",
+    "post_mulliken",
+];
 pub(crate) const RESIDENT_DIIS_CAPACITY: usize = 7;
 pub(crate) const RESIDENT_SMALL_MAX_NAO: usize = 96;
 pub(crate) const RESIDENT_MAX_STAGES: usize = 32;
@@ -302,8 +313,56 @@ impl ResidentMacrocycleGraph {
         context: &WebGpuContext,
         fock: &GxtbScfFockResident,
         encoder: &mut wgpu::CommandEncoder,
+        stage_timestamps: Option<&GpuStageTimestampQueries>,
     ) -> Result<()> {
-        {
+        if let Some(timestamps) = stage_timestamps {
+            {
+                let descriptor = timestamps.pass_descriptor(0);
+                let mut pass = encoder.begin_compute_pass(&descriptor);
+                if !self.mulliken_current {
+                    self.density_fock
+                        .encode_mulliken_in_pass(context, &mut pass);
+                }
+            }
+            {
+                let descriptor = timestamps.pass_descriptor(1);
+                let mut pass = encoder.begin_compute_pass(&descriptor);
+                self.density_fock
+                    .encode_potential_fock_in_pass(context, fock, &mut pass)?;
+            }
+            {
+                let descriptor = timestamps.pass_descriptor(2);
+                let mut pass = encoder.begin_compute_pass(&descriptor);
+                self.kfock_coefficients.encode_in_pass(context, &mut pass);
+            }
+            {
+                let descriptor = timestamps.pass_descriptor(3);
+                let mut pass = encoder.begin_compute_pass(&descriptor);
+                self.kfock.encode_passes(context, &mut pass);
+            }
+            {
+                let descriptor = timestamps.pass_descriptor(4);
+                let mut pass = encoder.begin_compute_pass(&descriptor);
+                self.diis.encode_in_pass(context, &mut pass);
+            }
+            {
+                let descriptor = timestamps.pass_descriptor(5);
+                let mut pass = encoder.begin_compute_pass(&descriptor);
+                self.subspace.encode_in_pass(context, &mut pass);
+            }
+            {
+                let descriptor = timestamps.pass_descriptor(6);
+                let mut pass = encoder.begin_compute_pass(&descriptor);
+                pass.set_pipeline(&self.post_mulliken.pipeline);
+                pass.set_bind_group(0, &self.post_mulliken.bind_group, &[]);
+                pass.dispatch_workgroups(
+                    self.post_mulliken.workgroups[0],
+                    self.post_mulliken.workgroups[1],
+                    self.post_mulliken.workgroups[2],
+                );
+                context.telemetry.record_dispatch();
+            }
+        } else {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("resident complete g-xTB macrocycle"),
                 ..Default::default()
@@ -357,14 +416,22 @@ impl ResidentMacrocycleGraph {
                 .encode_cpu_residual_uploads(context, &mut belt, &mut encoder)?;
             belt.finish_and_recall_on_submit(&encoder);
         }
-        self.encode_cycle(context, fock, &mut encoder)?;
+        let stage_timestamps = GpuStageTimestampQueries::new(
+            context,
+            "resident_complete_macrocycle",
+            RESIDENT_MACROCYCLE_TIMESTAMP_STAGES,
+        )?;
+        self.encode_cycle(context, fock, &mut encoder, stage_timestamps.as_ref())?;
+        if let Some(timestamps) = stage_timestamps.as_ref() {
+            timestamps.resolve(&mut encoder);
+        }
 
         let square = self.n * self.n;
         let thin = self.n * self.subspace_cols;
         let small = self.subspace_cols * self.subspace_cols;
         let block_status_len = self.block_count * self.subspace_cols;
         let mulliken = self.density_fock.mulliken();
-        let sources = [
+        let mut sources = vec![
             (self.subspace.density(), square * size_of::<f32>()),
             (self.diis.current_fock(), square * size_of::<f32>()),
             (self.subspace.q_final(), thin * size_of::<f32>()),
@@ -399,6 +466,9 @@ impl ResidentMacrocycleGraph {
                 self.diis.max_vectors * size_of::<f32>(),
             ),
         ];
+        if let Some(timestamps) = stage_timestamps.as_ref() {
+            sources.push((timestamps.resolve_buffer(), timestamps.result_bytes()));
+        }
         context
             .begin_readback_many_static(
                 encoder,
@@ -455,6 +525,9 @@ impl ResidentMacrocycleGraph {
                     1,
                     "resident macrocycle DIIS state",
                 )?[0];
+                if let Some(timestamps) = stage_timestamps.as_ref() {
+                    timestamps.emit_bytes(slices[15])?;
+                }
                 Ok(ResidentMacrocycleStepF32 {
                     density: pod_vec_from_bytes::<f32>(
                         slices[0],
