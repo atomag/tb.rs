@@ -10,6 +10,8 @@ use super::gxtb_resident_d4::GxtbResidentD4InputF32;
 use super::gxtb_resident_fock::GxtbResidentDensityFockGraph;
 use super::gxtb_resident_repulsion::GxtbResidentRepulsionInputF32;
 use super::gxtb_scf::GxtbScfFockResident;
+#[cfg(not(target_arch = "wasm32"))]
+use super::stage_timing::GpuStageTimestampQueries;
 use super::*;
 use crate::error::{Error, Result};
 use crate::scf::f32_native::GxtbMullikenInputF32;
@@ -23,6 +25,15 @@ use wgpu::util::DeviceExt;
 const RESIDENT_EXTRA_ENERGY_SLOTS: usize = 4;
 const RESIDENT_REPULSION_ENERGY_SLOT: usize = 0;
 const RESIDENT_D4_ENERGY_SLOT: usize = 1;
+#[cfg(not(target_arch = "wasm32"))]
+const RESIDENT_SCF_TIMESTAMP_STAGES: &[&str] = &[
+    "diis",
+    "canonical_eigensolve_and_density",
+    "mulliken_potential_and_base_fock",
+    "kfock_coefficients",
+    "kfock",
+    "energy_and_convergence_reductions",
+];
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -828,6 +839,7 @@ impl GxtbResidentCanonicalMacrocycle {
         context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder,
         cursor: &mut ResidentDispatchCursor<'_>,
+        stage_timestamps: Option<&GpuStageTimestampQueries>,
     ) -> Result<()> {
         {
             let potential_guard = context
@@ -847,8 +859,18 @@ impl GxtbResidentCanonicalMacrocycle {
             }
         }
 
+        if let Some(timestamps) = stage_timestamps {
+            timestamps.write_start(encoder, 0)?;
+        }
         self.diis.encode_with_cursor(context, encoder, cursor);
+        if let Some(timestamps) = stage_timestamps {
+            timestamps.write_end(encoder, 0)?;
+            timestamps.write_start(encoder, 1)?;
+        }
         self.spectral.encode_with_cursor(context, encoder, cursor)?;
+        if let Some(timestamps) = stage_timestamps {
+            timestamps.write_end(encoder, 1)?;
+        }
         {
             let fock_guard = context
                 .gxtb_scf_fock
@@ -865,11 +887,24 @@ impl GxtbResidentCanonicalMacrocycle {
                         .to_string(),
                 ));
             }
+            if let Some(timestamps) = stage_timestamps {
+                timestamps.write_start(encoder, 2)?;
+            }
             self.density_fock
                 .encode_with_cursor(context, fock, encoder, cursor)?;
+            if let Some(timestamps) = stage_timestamps {
+                timestamps.write_end(encoder, 2)?;
+            }
+        }
+        if let Some(timestamps) = stage_timestamps {
+            timestamps.write_start(encoder, 3)?;
         }
         self.kfock_coefficients
             .encode_with_cursor(context, encoder, cursor);
+        if let Some(timestamps) = stage_timestamps {
+            timestamps.write_end(encoder, 3)?;
+            timestamps.write_start(encoder, 4)?;
+        }
         self.kfock.encode_with_cursor(context, encoder, cursor);
         encoder.copy_buffer_to_buffer(
             self.kfock.complete_fock(),
@@ -878,6 +913,9 @@ impl GxtbResidentCanonicalMacrocycle {
             0,
             (self.square * size_of::<f32>()) as u64,
         );
+        if let Some(timestamps) = stage_timestamps {
+            timestamps.write_end(encoder, 4)?;
+        }
         Ok(())
     }
 
@@ -887,7 +925,7 @@ impl GxtbResidentCanonicalMacrocycle {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<()> {
         let mut cursor = ResidentDispatchCursor::direct();
-        self.encode_cycle_with_cursor(context, encoder, &mut cursor)
+        self.encode_cycle_with_cursor(context, encoder, &mut cursor, None)
     }
 
     pub(super) fn encode_controlled_cycle(
@@ -911,13 +949,21 @@ impl GxtbResidentCanonicalMacrocycle {
         &self,
         context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder,
+        stage_timestamps: Option<&GpuStageTimestampQueries>,
     ) -> Result<()> {
         let mut cursor = ResidentDispatchCursor::indirect(&self.indirect_dispatches);
-        for _ in 0..self.max_cycles {
-            self.encode_cycle_with_cursor(context, encoder, &mut cursor)?;
+        for cycle in 0..self.max_cycles {
+            let cycle_timestamps = if cycle == 0 { stage_timestamps } else { None };
+            self.encode_cycle_with_cursor(context, encoder, &mut cursor, cycle_timestamps)?;
+            if let Some(timestamps) = cycle_timestamps {
+                timestamps.write_start(encoder, 5)?;
+            }
             self.control
                 .encode_reductions_with_cursor(context, encoder, &mut cursor);
             self.control.encode_convergence(context, encoder);
+            if let Some(timestamps) = cycle_timestamps {
+                timestamps.write_end(encoder, 5)?;
+            }
         }
         let expected = self
             .dispatches_per_cycle
@@ -1180,37 +1226,49 @@ impl WebGpuContext {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("production resident g-xTB SCF iteration budget"),
             });
-        graph.encode_iteration_budget(self, &mut encoder)?;
+        let stage_timestamps = GpuStageTimestampQueries::new(
+            self,
+            "resident_complete_macrocycle_cycle_1",
+            RESIDENT_SCF_TIMESTAMP_STAGES,
+        )?;
+        graph.encode_iteration_budget(self, &mut encoder, stage_timestamps.as_ref())?;
+        if let Some(timestamps) = stage_timestamps.as_ref() {
+            timestamps.resolve(&mut encoder);
+        }
+        let mut sources = vec![
+            (graph.final_density(), square * size_of::<f32>()),
+            (graph.final_weighted_density(), square * size_of::<f32>()),
+            (graph.final_coefficients(), square * size_of::<f32>()),
+            (graph.final_orbital_energies(), n * size_of::<f32>()),
+            (graph.final_alpha_occupations(), n * size_of::<f32>()),
+            (graph.final_beta_occupations(), n * size_of::<f32>()),
+            (graph.final_mixed_fock(), square * size_of::<f32>()),
+            (graph.final_next_raw_fock(), square * size_of::<f32>()),
+            (
+                graph.final_shell_state(),
+                shell_count * size_of::<[f32; 4]>(),
+            ),
+            (
+                graph.final_atom_state(),
+                atom_count * size_of::<AtomMullikenStateGpu>(),
+            ),
+            (
+                graph.final_exchange_scalar_response(),
+                shell_count * size_of::<f32>(),
+            ),
+            (graph.final_total_energy(), size_of::<[f32; 2]>()),
+            (
+                graph.final_control(),
+                size_of::<GxtbResidentScfControlGpu>(),
+            ),
+        ];
+        if let Some(timestamps) = stage_timestamps.as_ref() {
+            sources.push((timestamps.resolve_buffer(), timestamps.result_bytes()));
+        }
         let output = self
             .begin_readback_many(
                 encoder,
-                &[
-                    (graph.final_density(), square * size_of::<f32>()),
-                    (graph.final_weighted_density(), square * size_of::<f32>()),
-                    (graph.final_coefficients(), square * size_of::<f32>()),
-                    (graph.final_orbital_energies(), n * size_of::<f32>()),
-                    (graph.final_alpha_occupations(), n * size_of::<f32>()),
-                    (graph.final_beta_occupations(), n * size_of::<f32>()),
-                    (graph.final_mixed_fock(), square * size_of::<f32>()),
-                    (graph.final_next_raw_fock(), square * size_of::<f32>()),
-                    (
-                        graph.final_shell_state(),
-                        shell_count * size_of::<[f32; 4]>(),
-                    ),
-                    (
-                        graph.final_atom_state(),
-                        atom_count * size_of::<AtomMullikenStateGpu>(),
-                    ),
-                    (
-                        graph.final_exchange_scalar_response(),
-                        shell_count * size_of::<f32>(),
-                    ),
-                    (graph.final_total_energy(), size_of::<[f32; 2]>()),
-                    (
-                        graph.final_control(),
-                        size_of::<GxtbResidentScfControlGpu>(),
-                    ),
-                ],
+                &sources,
                 "production resident g-xTB SCF terminal state",
             )?
             .wait_decode(|slices| {
@@ -1228,6 +1286,9 @@ impl WebGpuContext {
                     shell_count,
                     atom_count,
                 )?;
+                if let Some(timestamps) = stage_timestamps.as_ref() {
+                    timestamps.emit_bytes(slices[13])?;
+                }
                 Ok(GxtbResidentScfExecutionOutputF32 {
                     density: pod_vec_from_bytes::<f32>(
                         slices[0],
@@ -2112,7 +2173,7 @@ mod tests {
                 label: Some("resident single-submission iteration budget"),
             });
         graph
-            .encode_iteration_budget(&context, &mut encoder)
+            .encode_iteration_budget(&context, &mut encoder, None)
             .expect("encode resident iteration budget");
         let (control, diis_state, indirect) = context
             .begin_readback_many(
