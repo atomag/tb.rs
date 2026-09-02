@@ -135,9 +135,11 @@ fn last_sygvd_standard_stage_for_tests() -> Option<SygvdStandardStage> {
 ///
 /// The width only has to be wide enough that a panel is a substantial GEMM and
 /// narrow enough that the retained zero triangle (`n^2 * NB` flops) stays
-/// small; `192` satisfies both across the sizes this solver sees. Correctness
-/// does not depend on it, only floating-point reassociation at the boundary.
-const CONGRUENCE_PANEL: usize = 192;
+/// small. A release-LTO tournament on 66--396 AO g-xTB systems selected `128`:
+/// it preserves the 66/132 AO crossover while reducing 198--396 AO wall time.
+/// Correctness does not depend on it, only floating-point reassociation at the
+/// boundary.
+const CONGRUENCE_PANEL: usize = 128;
 
 /// Cached explicit inverse of the overlap Cholesky factor.
 ///
