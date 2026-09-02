@@ -381,11 +381,43 @@ impl GxtbKfockCoefficientResident {
         })
     }
 
-    pub(super) fn encode_in_pass(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
+    pub(super) fn append_dispatches(&self, target: &mut Vec<ResidentDispatchIndirectArgs>) {
+        target.push(self.workgroups.into());
+    }
+
+    pub(super) fn encode_in_pass_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.dispatch_workgroups(self.workgroups[0], self.workgroups[1], self.workgroups[2]);
+        cursor.dispatch(pass, self.workgroups);
         context.telemetry.record_dispatch();
+    }
+
+    pub(super) fn encode_in_pass(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
+        let mut cursor = ResidentDispatchCursor::direct();
+        self.encode_in_pass_with_cursor(context, pass, &mut cursor);
+    }
+
+    pub(super) fn encode_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("resident KFOCK coefficient regeneration"),
+            ..Default::default()
+        });
+        self.encode_in_pass_with_cursor(context, &mut pass, cursor);
+    }
+
+    pub(super) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+        let mut cursor = ResidentDispatchCursor::direct();
+        self.encode_with_cursor(context, encoder, &mut cursor);
     }
 }
 
@@ -753,6 +785,40 @@ impl GxtbKfockResident {
         &self.combined_fock
     }
 
+    pub(super) fn scalar_response(&self) -> &wgpu::Buffer {
+        &self.scalar_response
+    }
+
+    pub(super) fn energy(&self) -> &wgpu::Buffer {
+        &self.energy
+    }
+
+    pub(super) fn append_dispatches(&self, target: &mut Vec<ResidentDispatchIndirectArgs>) {
+        target.extend(
+            self.passes
+                .iter()
+                .map(|pass| ResidentDispatchIndirectArgs::from(pass.workgroups)),
+        );
+    }
+
+    pub(super) fn encode_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("resident g-xTB KFOCK graph"),
+            ..Default::default()
+        });
+        self.encode_passes_with_cursor(context, &mut pass, cursor);
+    }
+
+    pub(super) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+        let mut cursor = ResidentDispatchCursor::direct();
+        self.encode_with_cursor(context, encoder, &mut cursor);
+    }
+
     pub(super) fn prepare_resident_coefficients(
         &self,
         context: &WebGpuContext,
@@ -832,17 +898,23 @@ impl GxtbKfockResident {
         Ok(())
     }
 
-    pub(super) fn encode_passes(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
+    pub(super) fn encode_passes_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) {
         for resident_pass in &self.passes {
             pass.set_pipeline(&resident_pass.pipeline);
             pass.set_bind_group(0, &resident_pass.bind_group, &[]);
-            pass.dispatch_workgroups(
-                resident_pass.workgroups[0],
-                resident_pass.workgroups[1],
-                resident_pass.workgroups[2],
-            );
+            cursor.dispatch(pass, resident_pass.workgroups);
             context.telemetry.record_dispatch();
         }
+    }
+
+    pub(super) fn encode_passes(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
+        let mut cursor = ResidentDispatchCursor::direct();
+        self.encode_passes_with_cursor(context, pass, &mut cursor);
     }
 }
 

@@ -12,6 +12,77 @@ use wgpu::util::{DeviceExt, StagingBelt};
 const UPLOAD_BELT_CHUNK_SIZE: u64 = 1 << 20;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_READBACK_RANGES: usize = 16;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) const DISPATCH_INDIRECT_ARGUMENT_BYTES: u64 = 3 * size_of::<u32>() as u64;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Pod, Zeroable)]
+pub(super) struct ResidentDispatchIndirectArgs {
+    pub(super) x: u32,
+    pub(super) y: u32,
+    pub(super) z: u32,
+}
+
+impl From<[u32; 3]> for ResidentDispatchIndirectArgs {
+    fn from([x, y, z]: [u32; 3]) -> Self {
+        Self { x, y, z }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum ResidentDispatchMode<'a> {
+    Direct,
+    Indirect {
+        buffer: &'a wgpu::Buffer,
+        next_offset: u64,
+    },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct ResidentDispatchCursor<'a> {
+    mode: ResidentDispatchMode<'a>,
+    count: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> ResidentDispatchCursor<'a> {
+    pub(super) fn direct() -> Self {
+        Self {
+            mode: ResidentDispatchMode::Direct,
+            count: 0,
+        }
+    }
+
+    pub(super) fn indirect(buffer: &'a wgpu::Buffer) -> Self {
+        Self {
+            mode: ResidentDispatchMode::Indirect {
+                buffer,
+                next_offset: 0,
+            },
+            count: 0,
+        }
+    }
+
+    pub(super) fn dispatch(&mut self, pass: &mut wgpu::ComputePass<'_>, workgroups: [u32; 3]) {
+        match &mut self.mode {
+            ResidentDispatchMode::Direct => {
+                pass.dispatch_workgroups(workgroups[0], workgroups[1], workgroups[2]);
+            }
+            ResidentDispatchMode::Indirect {
+                buffer,
+                next_offset,
+            } => {
+                pass.dispatch_workgroups_indirect(buffer, *next_offset);
+                *next_offset += DISPATCH_INDIRECT_ARGUMENT_BYTES;
+            }
+        }
+        self.count += 1;
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.count
+    }
+}
 
 mod resident_cycle;
 mod telemetry;
@@ -367,6 +438,8 @@ pub(crate) struct WebGpuContext {
     #[cfg(not(target_arch = "wasm32"))]
     occupied_subspace_resident: Mutex<Option<resident_subspace::OccupiedSubspaceResident>>,
     #[cfg(not(target_arch = "wasm32"))]
+    resident_fock_diis: Mutex<Option<diis::ResidentFockDiisGraph>>,
+    #[cfg(not(target_arch = "wasm32"))]
     gxtb_scf_fock: Mutex<Option<gxtb_scf::GxtbScfFockResident>>,
     #[cfg(not(target_arch = "wasm32"))]
     gxtb_potential: Mutex<Option<gxtb_potential::GxtbPotentialResident>>,
@@ -432,6 +505,8 @@ impl WebGpuContext {
             spectral_resident: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
             occupied_subspace_resident: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            resident_fock_diis: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
             gxtb_scf_fock: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
@@ -654,6 +729,19 @@ impl WebGpuContext {
         bindings: &[(u32, &wgpu::Buffer)],
         workgroups: [u32; 3],
     ) {
+        let mut cursor = ResidentDispatchCursor::direct();
+        self.encode_dispatch_with_cursor(encoder, kernel, bindings, workgroups, &mut cursor);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn encode_dispatch_with_cursor(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        kernel: WgslKernelSource,
+        bindings: &[(u32, &wgpu::Buffer)],
+        workgroups: [u32; 3],
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) {
         let pipeline = self.pipeline(kernel);
         let layout = pipeline.get_bind_group_layout(0);
         let entries = bindings
@@ -674,7 +762,7 @@ impl WebGpuContext {
         });
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(workgroups[0], workgroups[1], workgroups[2]);
+        cursor.dispatch(&mut pass, workgroups);
         self.telemetry.record_dispatch();
     }
 
@@ -733,7 +821,7 @@ impl WebGpuContext {
         }
         let snapshot = self.telemetry.snapshot();
         eprintln!(
-            "DBG_WEBGPU_TELEMETRY label={} device_requests={} pipeline_compilations={} submissions={} dispatches={} hard_waits={} upload_calls={} upload_bytes={} readback_calls={} readback_bytes={} staging_allocations={} staging_reuses={} encode_ms={:.3} wait_ms={:.3} decode_ms={:.3}",
+            "DBG_WEBGPU_TELEMETRY label={} device_requests={} pipeline_compilations={} submissions={} dispatches={} hard_waits={} upload_calls={} upload_bytes={} readback_calls={} readback_bytes={} staging_bytes={} staging_allocations={} staging_reuses={} encode_ms={:.3} wait_ms={:.3} decode_ms={:.3}",
             label,
             snapshot.device_requests,
             snapshot.pipeline_compilations,
@@ -744,6 +832,7 @@ impl WebGpuContext {
             snapshot.upload_bytes,
             snapshot.readback_calls,
             snapshot.readback_bytes,
+            snapshot.staging_bytes,
             snapshot.staging_allocations,
             snapshot.staging_reuses,
             snapshot.encode_ns as f64 * 1.0e-6,
@@ -805,7 +894,7 @@ impl WebGpuContext {
         &self,
         sources: &[(&wgpu::Buffer, usize)],
         label: &str,
-    ) -> Result<([Range<usize>; MAX_READBACK_RANGES], usize, usize)> {
+    ) -> Result<([Range<usize>; MAX_READBACK_RANGES], usize, usize, usize)> {
         if sources.is_empty() || sources.len() > MAX_READBACK_RANGES {
             return Err(Error::InvalidInput(format!(
                 "WebGPU asynchronous readback {label} requires 1..={MAX_READBACK_RANGES} sources"
@@ -813,6 +902,7 @@ impl WebGpuContext {
         }
         let alignment = wgpu::MAP_ALIGNMENT.max(wgpu::COPY_BUFFER_ALIGNMENT) as usize;
         let mut ranges = std::array::from_fn(|_| 0..0);
+        let mut payload_bytes = 0usize;
         let mut total_bytes = 0usize;
         for (index, &(_, bytes)) in sources.iter().enumerate() {
             if bytes == 0 || bytes % wgpu::COPY_BUFFER_ALIGNMENT as usize != 0 {
@@ -820,6 +910,11 @@ impl WebGpuContext {
                     "WebGPU batched readback {label} has invalid byte count {bytes}"
                 )));
             }
+            payload_bytes = payload_bytes.checked_add(bytes).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "WebGPU batched readback {label} payload size overflows usize"
+                ))
+            })?;
             let start = align_up(total_bytes, alignment).ok_or_else(|| {
                 Error::InvalidInput(format!(
                     "WebGPU batched readback {label} offset overflows usize"
@@ -838,7 +933,7 @@ impl WebGpuContext {
                 "WebGPU batched readback {label} mapped size overflows usize"
             ))
         })?;
-        Ok((ranges, sources.len(), total_bytes))
+        Ok((ranges, sources.len(), payload_bytes, total_bytes))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -847,8 +942,9 @@ impl WebGpuContext {
         sources: &[(&wgpu::Buffer, usize)],
         label: Cow<'static, str>,
     ) -> Result<ReadbackTicket> {
-        let (ranges, range_count, total_bytes) = self.readback_layout(sources, &label)?;
-        self.telemetry.record_readback(total_bytes);
+        let (ranges, range_count, payload_bytes, total_bytes) =
+            self.readback_layout(sources, &label)?;
+        self.telemetry.record_readback(payload_bytes, total_bytes);
         let staging = self.acquire_readback_staging(total_bytes, &label);
         staging.signal.arm(&label)?;
         let encode_started = std::time::Instant::now();
@@ -915,8 +1011,9 @@ impl WebGpuContext {
         sources: &[(&wgpu::Buffer, usize)],
         label: Cow<'static, str>,
     ) -> Result<ReadbackTicket> {
-        let (ranges, range_count, total_bytes) = self.readback_layout(sources, &label)?;
-        self.telemetry.record_readback(total_bytes);
+        let (ranges, range_count, payload_bytes, total_bytes) =
+            self.readback_layout(sources, &label)?;
+        self.telemetry.record_readback(payload_bytes, total_bytes);
         let staging = self.acquire_readback_staging(total_bytes, &label);
         staging.signal.arm(&label)?;
         let encode_started = std::time::Instant::now();
@@ -1771,7 +1868,13 @@ mod gxtb_pair;
 mod gxtb_potential;
 mod gxtb_prepared;
 mod gxtb_qvszp;
+mod gxtb_resident_d4;
 mod gxtb_resident_fock;
+mod gxtb_resident_repulsion;
+mod gxtb_resident_scf;
+pub(crate) use gxtb_resident_scf::{
+    GxtbResidentScfExecutionInputF32, GxtbResidentScfExecutionOutputF32,
+};
 pub(crate) mod gxtb_scf;
 pub(crate) use gxtb_scf::GxtbScfFockTicket;
 mod gxtb_theory;
@@ -1863,6 +1966,10 @@ mod shared_lifetime_tests {
             "projector resident state must remain calculation-local"
         );
         assert!(
+            !std::ptr::eq(&first.resident_fock_diis, &second.resident_fock_diis),
+            "full-Fock DIIS resident state must remain calculation-local"
+        );
+        assert!(
             !std::ptr::eq(&first.gxtb_scf_fock, &second.gxtb_scf_fock),
             "Fock resident state must remain calculation-local"
         );
@@ -1870,6 +1977,197 @@ mod shared_lifetime_tests {
             !std::ptr::eq(&first.gxtb_potential, &second.gxtb_potential),
             "potential resident state must remain calculation-local"
         );
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod resident_stage_composition_tests {
+    use super::*;
+    use crate::scf::f32_native::GxtbMullikenInputF32;
+    use crate::scf::fock_diis::{FockDiisSettings, GxtbScfPolicy};
+
+    fn assert_slice_close(label: &str, actual: &[f32], expected: &[f32], tolerance: f32) {
+        assert_eq!(actual.len(), expected.len(), "{label} length mismatch");
+        for (index, (&value, &reference)) in actual.iter().zip(expected).enumerate() {
+            let error = (value - reference).abs();
+            assert!(
+                error <= tolerance,
+                "{label}[{index}]={value:.8e}, expected={reference:.8e}, error={error:.3e}"
+            );
+        }
+    }
+
+    #[test]
+    fn encode_only_diis_spectral_and_mulliken_share_one_submission() {
+        let context = match WebGpuContext::request_blocking() {
+            Ok(context) => context,
+            Err(error) => {
+                eprintln!("skipping resident stage composition test: {error}");
+                return;
+            }
+        };
+        let baseline = context.fork_session();
+        let n = 4usize;
+        let square = n * n;
+        let fock = vec![
+            -0.8_f32, 0.05, -0.01, 0.02, 0.05, -0.3, 0.04, -0.02, -0.01, 0.04, 0.2, 0.03, 0.02,
+            -0.02, 0.03, 0.7,
+        ];
+        let orthogonalizer = vec![
+            1.0_f32, 0.01, 0.0, 0.0, 0.01, 0.99, 0.01, 0.0, 0.0, 0.01, 1.01, 0.01, 0.0, 0.0, 0.01,
+            1.0,
+        ];
+        let electron_counts = [2.0_f32, 2.0];
+        let overlap = vec![
+            1.0_f32, 0.02, 0.0, 0.0, 0.02, 1.0, 0.01, 0.0, 0.0, 0.01, 1.0, 0.03, 0.0, 0.0, 0.03,
+            1.0,
+        ];
+        let dipole_integrals = vec![0.0_f32; 3 * square];
+        let quadrupole_integrals = vec![0.0_f32; 6 * square];
+        let ao_to_shell = [0_u32, 0, 1, 1];
+        let ao_to_atom = [0_u32, 0, 1, 1];
+        let reference_shell = [2.0_f32, 2.0];
+        let reference_atom = [2.0_f32, 2.0];
+        let mulliken_input = GxtbMullikenInputF32 {
+            overlap: &overlap,
+            dipole_integrals: &dipole_integrals,
+            quadrupole_integrals: &quadrupole_integrals,
+            ao_to_shell: &ao_to_shell,
+            ao_to_atom: &ao_to_atom,
+            reference_shell: &reference_shell,
+            reference_atom: &reference_atom,
+        };
+
+        let expected_spectral = baseline
+            .generalized_scf_spectral_step_f32(
+                &[fock.as_slice()],
+                &orthogonalizer,
+                electron_counts,
+                1,
+                n,
+                32,
+                1.0e-6,
+                None,
+            )
+            .expect("one-shot spectral baseline");
+        let expected_mulliken = baseline
+            .gxtb_mulliken_state_f32(
+                &expected_spectral.densities[0],
+                None,
+                &overlap,
+                &dipole_integrals,
+                &quadrupole_integrals,
+                &ao_to_shell,
+                &ao_to_atom,
+                &reference_shell,
+                &reference_atom,
+                n,
+            )
+            .expect("one-shot Mulliken baseline");
+
+        let raw_fock = context
+            .create_mutable_readback_storage("resident composition raw Fock", &fock)
+            .expect("create resident composition Fock");
+        let diis = diis::ResidentFockDiisGraph::new_with_current(
+            &context,
+            &raw_fock,
+            square,
+            FockDiisSettings::from_policy(&GxtbScfPolicy::recovered_default()),
+        )
+        .expect("prepare resident DIIS graph");
+        let spectral = eigensolver::ScfSpectralResident::new_with_fock_buffers(
+            &context,
+            &[diis.current_fock()],
+            &orthogonalizer,
+            electron_counts,
+            1,
+            n,
+            32,
+            1.0e-6,
+        )
+        .expect("prepare resident spectral graph");
+        let mulliken = context
+            .prepare_gxtb_mulliken_graph(mulliken_input, 1, n)
+            .expect("prepare resident Mulliken graph");
+
+        context.reset_telemetry();
+        let mut encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("resident encode-only stage composition"),
+            });
+        diis.encode(&context, &mut encoder);
+        spectral
+            .encode(&context, &mut encoder)
+            .expect("encode resident spectral graph");
+        let density = spectral.density(0).expect("restricted density buffer");
+        mulliken
+            .encode(&context, &mut encoder, density, density)
+            .expect("encode resident Mulliken graph");
+
+        let (actual_eigenvalues, actual_density, actual_shell_state) = context
+            .begin_readback_many(
+                encoder,
+                &[
+                    (
+                        spectral
+                            .eigenvalues(0)
+                            .expect("restricted eigenvalue buffer"),
+                        n * size_of::<f32>(),
+                    ),
+                    (density, square * size_of::<f32>()),
+                    (
+                        mulliken.shell_state(),
+                        reference_shell.len() * size_of::<[f32; 4]>(),
+                    ),
+                ],
+                "resident encode-only composition outputs",
+            )
+            .expect("begin composition readback")
+            .wait_decode(|slices| {
+                Ok((
+                    pod_vec_from_bytes::<f32>(slices[0], n, "composition eigenvalues")?,
+                    pod_vec_from_bytes::<f32>(slices[1], square, "composition density")?,
+                    pod_vec_from_bytes::<[f32; 4]>(
+                        slices[2],
+                        reference_shell.len(),
+                        "composition shell state",
+                    )?,
+                ))
+            })
+            .expect("finish composition readback");
+
+        assert_slice_close(
+            "composition eigenvalues",
+            &actual_eigenvalues,
+            &expected_spectral.eigenvalues[0],
+            2.0e-6,
+        );
+        assert_slice_close(
+            "composition density",
+            &actual_density,
+            &expected_spectral.densities[0],
+            2.0e-6,
+        );
+        for (index, (actual, expected)) in actual_shell_state
+            .iter()
+            .zip(&expected_mulliken.shell)
+            .enumerate()
+        {
+            assert_slice_close(
+                &format!("composition shell state {index}"),
+                &actual[..2],
+                expected,
+                2.0e-6,
+            );
+        }
+
+        let telemetry = context.telemetry_snapshot();
+        assert_eq!(telemetry.submissions, 1);
+        assert_eq!(telemetry.dispatches, 9);
+        assert_eq!(telemetry.hard_waits, 1);
+        assert_eq!(telemetry.readback_calls, 1);
+        assert_eq!(telemetry.upload_calls, 0);
     }
 }
 

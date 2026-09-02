@@ -12,6 +12,7 @@ pub(crate) struct WebGpuTelemetrySnapshot {
     pub upload_bytes: u64,
     pub readback_calls: u64,
     pub readback_bytes: u64,
+    pub staging_bytes: u64,
     pub staging_allocations: u64,
     pub staging_reuses: u64,
     pub encode_ns: u64,
@@ -30,6 +31,7 @@ pub(super) struct WebGpuTelemetry {
     upload_bytes: AtomicU64,
     readback_calls: AtomicU64,
     readback_bytes: AtomicU64,
+    staging_bytes: AtomicU64,
     staging_allocations: AtomicU64,
     staging_reuses: AtomicU64,
     encode_ns: AtomicU64,
@@ -50,6 +52,7 @@ impl WebGpuTelemetry {
             upload_bytes: AtomicU64::new(0),
             readback_calls: AtomicU64::new(0),
             readback_bytes: AtomicU64::new(0),
+            staging_bytes: AtomicU64::new(0),
             staging_allocations: AtomicU64::new(0),
             staging_reuses: AtomicU64::new(0),
             encode_ns: AtomicU64::new(0),
@@ -90,9 +93,10 @@ impl WebGpuTelemetry {
     }
 
     #[inline]
-    pub(super) fn record_readback(&self, bytes: usize) {
+    pub(super) fn record_readback(&self, payload_bytes: usize, staging_bytes: usize) {
         self.increment(&self.readback_calls, 1);
-        self.increment(&self.readback_bytes, bytes as u64);
+        self.increment(&self.readback_bytes, payload_bytes as u64);
+        self.increment(&self.staging_bytes, staging_bytes as u64);
     }
 
     #[inline]
@@ -139,6 +143,7 @@ impl WebGpuTelemetry {
             &self.upload_bytes,
             &self.readback_calls,
             &self.readback_bytes,
+            &self.staging_bytes,
             &self.staging_allocations,
             &self.staging_reuses,
             &self.encode_ns,
@@ -163,6 +168,7 @@ impl WebGpuTelemetry {
             upload_bytes: self.upload_bytes.load(Ordering::Relaxed),
             readback_calls: self.readback_calls.load(Ordering::Relaxed),
             readback_bytes: self.readback_bytes.load(Ordering::Relaxed),
+            staging_bytes: self.staging_bytes.load(Ordering::Relaxed),
             staging_allocations: self.staging_allocations.load(Ordering::Relaxed),
             staging_reuses: self.staging_reuses.load(Ordering::Relaxed),
             encode_ns: self.encode_ns.load(Ordering::Relaxed),
@@ -194,7 +200,7 @@ mod tests {
         telemetry.record_submission();
         telemetry.record_dispatch();
         telemetry.record_upload(64);
-        telemetry.record_readback(128);
+        telemetry.record_readback(128, 136);
         telemetry.record_hard_wait();
         assert_eq!(telemetry.snapshot(), WebGpuTelemetrySnapshot::default());
     }
@@ -206,7 +212,7 @@ mod tests {
         telemetry.record_submission();
         telemetry.record_dispatch();
         telemetry.record_upload(64);
-        telemetry.record_readback(128);
+        telemetry.record_readback(128, 136);
         telemetry.record_staging_allocation();
         telemetry.record_staging_reuse();
         telemetry.record_hard_wait();
@@ -219,6 +225,7 @@ mod tests {
         assert_eq!(snapshot.upload_bytes, 64);
         assert_eq!(snapshot.readback_calls, 1);
         assert_eq!(snapshot.readback_bytes, 128);
+        assert_eq!(snapshot.staging_bytes, 136);
         assert_eq!(snapshot.staging_allocations, 1);
         assert_eq!(snapshot.staging_reuses, 1);
         assert_eq!(snapshot.hard_waits, 1);
