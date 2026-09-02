@@ -478,9 +478,17 @@ impl WebGpuContext {
             .await
             .map_err(|error| Error::External(format!("request WebGPU adapter: {error}")))?;
         let adapter_info = adapter.get_info();
+        let required_features = if std::env::var_os("TB_DEBUG_WEBGPU_STAGE_TIMESTAMPS").is_some()
+            && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY)
+        {
+            wgpu::Features::TIMESTAMP_QUERY
+        } else {
+            wgpu::Features::empty()
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("tb native-f32 WebGPU device"),
+                required_features,
                 ..Default::default()
             })
             .await
@@ -1881,6 +1889,8 @@ mod gxtb_theory;
 mod linalg;
 mod optimizer;
 mod resident_subspace;
+#[cfg(not(target_arch = "wasm32"))]
+mod stage_timing;
 
 fn align_up(value: usize, alignment: usize) -> Option<usize> {
     debug_assert!(alignment > 0);
