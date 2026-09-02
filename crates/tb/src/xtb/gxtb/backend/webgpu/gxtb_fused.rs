@@ -1,5 +1,8 @@
 use super::super::{GxtbAesAtomF32, GxtbScfFockOutputF32};
-use super::gxtb_kfock::{GxtbKfockDynamicInputF32, GxtbKfockResident, GxtbKfockShellMetaF32};
+use super::gxtb_kfock::{
+    GxtbKfockCoefficientResident, GxtbKfockDynamicInputF32, GxtbKfockResident,
+    GxtbKfockResidentCoefficientInputF32, GxtbKfockShellMetaF32,
+};
 use super::gxtb_potential::{GxtbPotentialResident, PotentialAesAtomGpu};
 use super::gxtb_scf::{AtomPotentialGpu, GxtbScfFockResident, GxtbScfFockTicket};
 use super::*;
@@ -46,7 +49,7 @@ fn compact_dynamic_layout(
         ));
     }
     let shell_state_bytes = shell_count
-        .checked_mul(std::mem::size_of::<[f32; 2]>())
+        .checked_mul(std::mem::size_of::<[f32; 4]>())
         .ok_or_else(|| {
             Error::InvalidInput("compact shell-state extent overflows usize".to_string())
         })?;
@@ -143,7 +146,8 @@ pub(super) struct GxtbFusedPotentialFockResident {
     atom_combine_bind_group: wgpu::BindGroup,
     compact: Option<CompactFusedPotentialFockResident>,
     generation_kfock: Option<GxtbKfockResident>,
-    host_shell_state: Box<[[f32; 2]]>,
+    generation_kfock_coefficients: Option<GxtbKfockCoefficientResident>,
+    host_shell_state: Box<[[f32; 4]]>,
     host_aes_atoms: Box<[PotentialAesAtomGpu]>,
     host_cpu_shell: Box<[[f32; 4]]>,
     host_cpu_atom: Box<[AtomPotentialGpu]>,
@@ -312,7 +316,7 @@ impl WebGpuContext {
             "g-xTB fused method shell potential",
             &vec![[0.0_f32; 4]; potential.shell_count],
         )?;
-        let host_shell_state = vec![[0.0_f32; 2]; potential.shell_count].into_boxed_slice();
+        let host_shell_state = vec![[0.0_f32; 4]; potential.shell_count].into_boxed_slice();
         let host_aes_atoms =
             vec![PotentialAesAtomGpu::zeroed(); potential.atom_count].into_boxed_slice();
         let host_cpu_shell = vec![[0.0_f32; 4]; potential.shell_count].into_boxed_slice();
@@ -334,7 +338,7 @@ impl WebGpuContext {
                 self.create_uniform("g-xTB compact fused shell params", &shell_params);
             let shell_state = self.create_storage_mutable(
                 "g-xTB compact fused shell state",
-                &vec![[0.0_f32; 2]; potential.shell_count],
+                &vec![[0.0_f32; 4]; potential.shell_count],
             )?;
             let atom_pipeline = self.pipeline(find_kernel("gxtb_scf_atom_potential_fused_main")?);
             let atom_bind_group = create_bind_group(
@@ -459,6 +463,7 @@ impl WebGpuContext {
                 atom_combine_bind_group,
                 compact,
                 generation_kfock: None,
+                generation_kfock_coefficients: None,
                 host_shell_state,
                 host_aes_atoms,
                 host_cpu_shell,
@@ -474,6 +479,7 @@ impl WebGpuContext {
         overlap: &[f32],
         shell_meta: &[GxtbKfockShellMetaF32],
         ao_to_shell: &[u32],
+        coefficients: GxtbKfockResidentCoefficientInputF32<'_>,
         atom_count: usize,
         max_local_shells: usize,
         n: usize,
@@ -509,21 +515,36 @@ impl WebGpuContext {
                     .to_string(),
             ));
         }
-        if fused.generation_kfock.as_ref().is_some_and(|resident| {
+        let kfock_matches = fused.generation_kfock.as_ref().is_some_and(|resident| {
             resident.matches(n, shell_meta.len(), atom_count, max_local_shells)
-        }) {
-            return Ok(());
+        });
+        if !kfock_matches {
+            fused.generation_kfock = Some(GxtbKfockResident::new(
+                self,
+                &fock.alpha_output,
+                overlap,
+                shell_meta,
+                ao_to_shell,
+                atom_count,
+                max_local_shells,
+                n,
+            )?);
+            fused.generation_kfock_coefficients = None;
         }
-        fused.generation_kfock = Some(GxtbKfockResident::new(
-            self,
-            &fock.alpha_output,
-            overlap,
-            shell_meta,
-            ao_to_shell,
-            atom_count,
-            max_local_shells,
-            n,
-        )?);
+        if fused.generation_kfock_coefficients.is_none() {
+            let shell_state = fused
+                .compact
+                .as_ref()
+                .expect("compact generation KFOCK was validated above")
+                .shell_state
+                .clone();
+            let graph = fused
+                .generation_kfock
+                .as_ref()
+                .expect("generation KFOCK was initialized above")
+                .prepare_resident_coefficients(self, &shell_state, coefficients)?;
+            fused.generation_kfock_coefficients = Some(graph);
+        }
         Ok(())
     }
 
@@ -653,7 +674,10 @@ impl WebGpuContext {
                 .map(|values| values.len() != potential.shell_count)
                 .unwrap_or(false)
             || (kfock_input.is_some()
-                && (fock.nspin != 1 || fused.compact.is_none() || fused.generation_kfock.is_none()))
+                && (fock.nspin != 1
+                    || fused.compact.is_none()
+                    || fused.generation_kfock.is_none()
+                    || fused.generation_kfock_coefficients.is_none()))
         {
             return Err(Error::InvalidInput(
                 "fused g-xTB dynamic extents changed after preparation".to_string(),
@@ -678,6 +702,8 @@ impl WebGpuContext {
                 *packed = [
                     charge,
                     magnetization.map(|values| values[shell]).unwrap_or(0.0),
+                    0.0,
+                    0.0,
                 ];
             }
             let compact = fused
@@ -768,6 +794,11 @@ impl WebGpuContext {
                 );
                 self.telemetry.record_dispatch();
                 if kfock_input.is_some() {
+                    fused
+                        .generation_kfock_coefficients
+                        .as_ref()
+                        .expect("generation KFOCK coefficient graph was validated above")
+                        .encode_in_pass(self, &mut pass);
                     fused
                         .generation_kfock
                         .as_ref()
@@ -1014,7 +1045,7 @@ mod tests {
         }
         assert_eq!(
             layout.shell_state.len(),
-            shell_count * size_of::<[f32; 2]>()
+            shell_count * size_of::<[f32; 4]>()
         );
         assert_eq!(layout.atomic_charge.len(), atom_count * size_of::<f32>());
         assert_eq!(

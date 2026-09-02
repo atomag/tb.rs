@@ -10,7 +10,7 @@ struct ShellParams {
 };
 
 @group(0) @binding(0) var<uniform> params: ShellParams;
-@group(0) @binding(1) var<storage, read> shell_state: array<vec2<f32>>;
+@group(0) @binding(1) var<storage, read> shell_state: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> atomic_charge: array<f32>;
 @group(0) @binding(3) var<storage, read> shell_to_atom: array<u32>;
 @group(0) @binding(4) var<storage, read> static_data: array<f32>;
