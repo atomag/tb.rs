@@ -232,6 +232,11 @@ impl PreparedSinglepointScfState {
     }
 
     pub(crate) fn configure_gxtb_webgpu_scf(&mut self, policy: ScfGxtbScfPolicy) -> Result<()> {
+        if policy.requires_dimension_resolution() {
+            return Err(Error::InvalidInput(
+                "g-xTB SCF crossover policy must be resolved from the AO dimension".to_string(),
+            ));
+        }
         let runtime = self.gxtb_runtime_mut().ok_or_else(|| {
             Error::InvalidInput("WebGPU SCF policy requires a prepared g-xTB runtime".to_string())
         })?;
