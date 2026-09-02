@@ -1353,14 +1353,19 @@ fn webgpu_tiled_square_matmul_resident_benchmark() {
     #[cfg(target_os = "macos")]
     assert_eq!(context.adapter_info().backend, wgpu::Backend::Metal);
     let sizes = std::env::var("TB_GXTB_GEMM_SIZES")
-        .unwrap_or_else(|_| "66,79,256,396".to_string())
+        .unwrap_or_else(|_| "66,96,132,198,256".to_string())
         .split(',')
         .map(|value| value.parse::<usize>().expect("parse GEMM size"))
         .collect::<Vec<_>>();
     let samples = std::env::var("TB_GXTB_GEMM_SAMPLES")
         .ok()
         .map(|value| value.parse::<usize>().expect("parse GEMM samples"))
-        .unwrap_or(7);
+        .unwrap_or(9);
+    let variants = [
+        ("tiled_8x8", "square_matmul_tiled_main", 16_u32),
+        ("tiled_16x8", "square_matmul_tiled_16x8_main", 16_u32),
+        ("tiled_16x16", "square_matmul_tiled_16x16_main", 16_u32),
+    ];
     for n in sizes {
         let square = n * n;
         let left = (0..square)
@@ -1374,34 +1379,82 @@ fn webgpu_tiled_square_matmul_resident_benchmark() {
             97..=300 => 64,
             _ => 32,
         };
-        let mut naive_ms = Vec::with_capacity(samples);
-        let mut tiled_ms = Vec::with_capacity(samples);
+        let mut timings = variants
+            .iter()
+            .map(|(label, _, _)| (*label, Vec::with_capacity(samples)))
+            .collect::<Vec<_>>();
         for sample in 0..samples {
-            let order = if sample % 2 == 0 {
-                [false, true]
-            } else {
-                [true, false]
-            };
-            for tiled in order {
+            for offset in 0..variants.len() {
+                let variant_index = (sample + offset) % variants.len();
+                let (label, entry_point, tile) = variants[variant_index];
                 let elapsed = context
-                    .benchmark_square_matmul_resident_f32(&left, &right, n, tiled, repeats)
+                    .benchmark_square_matmul_resident_f32(
+                        &left,
+                        &right,
+                        n,
+                        entry_point,
+                        tile,
+                        repeats,
+                    )
                     .expect("resident square-matmul benchmark");
                 let per_dispatch_ms = elapsed.as_secs_f64() * 1.0e3 / repeats as f64;
-                if tiled {
-                    tiled_ms.push(per_dispatch_ms);
-                } else {
-                    naive_ms.push(per_dispatch_ms);
-                }
+                timings
+                    .iter_mut()
+                    .find(|(candidate, _)| *candidate == label)
+                    .expect("known matrix-kernel benchmark variant")
+                    .1
+                    .push(per_dispatch_ms);
             }
         }
-        naive_ms.sort_by(f64::total_cmp);
-        tiled_ms.sort_by(f64::total_cmp);
-        let naive = naive_ms[naive_ms.len() / 2];
-        let tiled = tiled_ms[tiled_ms.len() / 2];
+        for (_, values) in &mut timings {
+            values.sort_by(f64::total_cmp);
+        }
         eprintln!(
-            "OBSERVATION {{\"experiment_id\":\"P4a-tiled-gemm\",\"n\":{n},\"repeats\":{repeats},\"samples\":{samples},\"naive_ms\":{naive:.9},\"tiled_ms\":{tiled:.9},\"speedup\":{:.9}}}",
-            naive / tiled
+            "OBSERVATION {{\"experiment_id\":\"R8-square-gemm\",\"n\":{n},\"repeats\":{repeats},\"samples\":{samples},\"tiled_8x8_ms\":{:.9},\"tiled_16x8_ms\":{:.9},\"tiled_16x16_ms\":{:.9}}}",
+            timings[0].1[timings[0].1.len() / 2],
+            timings[1].1[timings[1].1.len() / 2],
+            timings[2].1[timings[2].1.len() / 2],
         );
+    }
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn webgpu_square_matmul_workgroup_variants_match_baseline() {
+    let context = match WebGpuContext::request_blocking() {
+        Ok(context) => context,
+        Err(error) => {
+            eprintln!("skipping square-matmul workgroup parity test: {error}");
+            return;
+        }
+    };
+    for n in [31_usize, 66, 96, 132, 198, 256] {
+        let square = n * n;
+        let left = (0..square)
+            .map(|index| ((index.wrapping_mul(17).wrapping_add(3) % 251) as f32 - 125.0) * 1.0e-3)
+            .collect::<Vec<_>>();
+        let right = (0..square)
+            .map(|index| ((index.wrapping_mul(29).wrapping_add(11) % 257) as f32 - 128.0) * 8.0e-4)
+            .collect::<Vec<_>>();
+        let baseline = context
+            .square_matmul_variant_f32(&left, &right, n, "square_matmul_tiled_main")
+            .expect("baseline tiled square matrix product");
+        for entry_point in [
+            "square_matmul_tiled_16x8_main",
+            "square_matmul_tiled_16x16_main",
+        ] {
+            let candidate = context
+                .square_matmul_variant_f32(&left, &right, n, entry_point)
+                .expect("specialized tiled square matrix product");
+            assert_eq!(candidate.len(), baseline.len());
+            for (index, (&actual, &expected)) in candidate.iter().zip(&baseline).enumerate() {
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "n={n} entry={entry_point} output={index}: {actual:.9e} versus {expected:.9e}"
+                );
+            }
+        }
     }
 }
 
