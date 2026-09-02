@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 // Compatibility exports. Canonical ownership is `xtb::gxtb::scf`.
 #[doc(hidden)]
-pub use crate::xtb::gxtb::scf::{ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
+pub use crate::xtb::gxtb::scf::{
+    ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy, GXTB_WEBGPU_CROSSOVER_NAO,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ScfProgress {

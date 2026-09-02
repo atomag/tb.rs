@@ -5,6 +5,14 @@
 //! execution backends. The CPU variants remain available as reference and
 //! compatibility paths while production GPU-only migration is validated.
 
+/// Smallest AO dimension at which the measured g-xTB crossover policy selects
+/// the native-f32 WebGPU one-electron producer and generation pipeline.
+///
+/// The value is pinned by the September 2, 2026 release-LTO crossover tournament
+/// on 66, 132, 198, 264, 330, and 396 AO systems. Callers retain explicit CPU
+/// and WebGPU policies when a platform-specific choice is required.
+pub const GXTB_WEBGPU_CROSSOVER_NAO: usize = 264;
+
 /// Per-calculation selection of the g-xTB pre-SCF one-electron producer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScfGxtbOneElectronPolicy {
@@ -15,6 +23,24 @@ pub enum ScfGxtbOneElectronPolicy {
     WebGpuF32Required,
     /// Prefer finite native-f32 WebGPU and explicitly permit CPU f64 fallback.
     WebGpuF32WithCpuFallback,
+    /// Resolve to CPU f64 below [`GXTB_WEBGPU_CROSSOVER_NAO`] and require the
+    /// native-f32 WebGPU producer at or above the measured crossover.
+    MeasuredCrossover,
+}
+
+impl ScfGxtbOneElectronPolicy {
+    /// Resolve a dimension-dependent policy before any backend resource is acquired.
+    pub const fn resolve_for_nao(self, nao: usize) -> Self {
+        match self {
+            Self::MeasuredCrossover if nao < GXTB_WEBGPU_CROSSOVER_NAO => Self::CpuF64,
+            Self::MeasuredCrossover => Self::WebGpuF32Required,
+            resolved => resolved,
+        }
+    }
+
+    pub(crate) const fn requires_dimension_resolution(self) -> bool {
+        matches!(self, Self::MeasuredCrossover)
+    }
 }
 
 /// Per-calculation selection of iterative g-xTB SCF kernels.
@@ -39,11 +65,27 @@ pub enum ScfGxtbScfPolicy {
     /// Fock state and shared device buffers are prepared once and reused across
     /// SCF cycles and repeated runs.
     WebGpuF32ResidentScfRequired,
+    /// Resolve to CPU f64 below [`GXTB_WEBGPU_CROSSOVER_NAO`] and require the
+    /// native-f32 generation pipeline at or above the measured crossover.
+    MeasuredCrossover,
 }
 
 impl ScfGxtbScfPolicy {
+    /// Resolve a dimension-dependent policy before any backend resource is acquired.
+    pub const fn resolve_for_nao(self, nao: usize) -> Self {
+        match self {
+            Self::MeasuredCrossover if nao < GXTB_WEBGPU_CROSSOVER_NAO => Self::CpuF64,
+            Self::MeasuredCrossover => Self::WebGpuF32GenerationPipelineRequired,
+            resolved => resolved,
+        }
+    }
+
+    pub(crate) const fn requires_dimension_resolution(self) -> bool {
+        matches!(self, Self::MeasuredCrossover)
+    }
+
     pub(crate) const fn uses_webgpu(self) -> bool {
-        !matches!(self, Self::CpuF64)
+        !matches!(self, Self::CpuF64 | Self::MeasuredCrossover)
     }
 
     pub(crate) const fn allows_cpu_fallback(self) -> bool {
@@ -104,5 +146,50 @@ impl GxtbExecutionPolicy {
             one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
             scf: ScfGxtbScfPolicy::WebGpuF32Required,
         }
+    }
+
+    /// Select the fastest measured CPU or WebGPU path from the AO dimension.
+    pub const fn measured_crossover() -> Self {
+        Self {
+            one_electron: ScfGxtbOneElectronPolicy::MeasuredCrossover,
+            scf: ScfGxtbScfPolicy::MeasuredCrossover,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measured_crossover_resolves_at_documented_boundary() {
+        let one_electron = ScfGxtbOneElectronPolicy::MeasuredCrossover;
+        let scf = ScfGxtbScfPolicy::MeasuredCrossover;
+        assert_eq!(
+            one_electron.resolve_for_nao(GXTB_WEBGPU_CROSSOVER_NAO - 1),
+            ScfGxtbOneElectronPolicy::CpuF64
+        );
+        assert_eq!(
+            scf.resolve_for_nao(GXTB_WEBGPU_CROSSOVER_NAO - 1),
+            ScfGxtbScfPolicy::CpuF64
+        );
+        assert_eq!(
+            one_electron.resolve_for_nao(GXTB_WEBGPU_CROSSOVER_NAO),
+            ScfGxtbOneElectronPolicy::WebGpuF32Required
+        );
+        assert_eq!(
+            scf.resolve_for_nao(GXTB_WEBGPU_CROSSOVER_NAO),
+            ScfGxtbScfPolicy::WebGpuF32GenerationPipelineRequired
+        );
+    }
+
+    #[test]
+    fn measured_crossover_constructor_changes_both_gxtb_routes() {
+        let measured = GxtbExecutionPolicy::measured_crossover();
+        assert_eq!(
+            measured.one_electron,
+            ScfGxtbOneElectronPolicy::MeasuredCrossover
+        );
+        assert_eq!(measured.scf, ScfGxtbScfPolicy::MeasuredCrossover);
     }
 }
