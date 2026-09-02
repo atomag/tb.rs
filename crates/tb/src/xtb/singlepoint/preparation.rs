@@ -32,6 +32,12 @@ fn gxtb_components_with_one_electron_policy(
     components: Arc<PreparedSystem>,
     policy: ScfGxtbOneElectronPolicy,
 ) -> Result<Arc<PreparedSystem>> {
+    if policy.requires_dimension_resolution() {
+        return Err(Error::InvalidInput(
+            "g-xTB one-electron crossover policy must be resolved from the AO dimension"
+                .to_string(),
+        ));
+    }
     if policy == ScfGxtbOneElectronPolicy::CpuF64 {
         return Ok(components);
     }
@@ -135,13 +141,15 @@ pub(super) fn prepare_singlepoint_runtime(
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_RUNTIME_TIMING").is_some();
     let total_started = collect_timing.then(Instant::now);
     let mut stage_started = collect_timing.then(Instant::now);
+    let gxtb_one_electron_policy = gxtb_execution
+        .one_electron
+        .resolve_for_nao(calc.basis.nao());
+    let gxtb_scf_policy = gxtb_execution.scf.resolve_for_nao(calc.basis.nao());
     runtime.scf.set_gxtb_pre_scf_components(None);
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
     let mut gxtb_webgpu_signature = None;
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-    if calc.method() == XtbMethod::Gxtb
-        && gxtb_execution.scf.uses_webgpu()
-        && runtime.webgpu.is_none()
+    if calc.method() == XtbMethod::Gxtb && gxtb_scf_policy.uses_webgpu() && runtime.webgpu.is_none()
     {
         runtime.webgpu = runtime.scf.take_gxtb_webgpu_context();
     }
@@ -163,7 +171,7 @@ pub(super) fn prepare_singlepoint_runtime(
             mol,
             compute_derivatives,
             components,
-            gxtb_execution.one_electron,
+            gxtb_one_electron_policy,
         )?;
         if let Some(started) = stage_started.replace(Instant::now()) {
             eprintln!(
@@ -217,19 +225,19 @@ pub(super) fn prepare_singlepoint_runtime(
             runtime.scf.set_gxtb_self_consistent_dispersion(None, mol)?;
         }
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-        if gxtb_execution.scf.uses_webgpu() {
+        if gxtb_scf_policy.uses_webgpu() {
             let context = runtime.webgpu.take();
             runtime
                 .scf
-                .configure_gxtb_webgpu_scf_with_context(gxtb_execution.scf, context)?;
+                .configure_gxtb_webgpu_scf_with_context(gxtb_scf_policy, context)?;
             if let Some(signature) = gxtb_webgpu_signature {
                 runtime.scf.ensure_gxtb_webgpu_geometry_signature(signature);
             }
         } else {
-            runtime.scf.configure_gxtb_webgpu_scf(gxtb_execution.scf)?;
+            runtime.scf.configure_gxtb_webgpu_scf(gxtb_scf_policy)?;
         }
         #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
-        runtime.scf.configure_gxtb_webgpu_scf(gxtb_execution.scf)?;
+        runtime.scf.configure_gxtb_webgpu_scf(gxtb_scf_policy)?;
         if calc.dispersion.scf_d4().is_some() {
             runtime
                 .scf

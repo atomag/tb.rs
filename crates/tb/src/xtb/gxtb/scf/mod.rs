@@ -8,4 +8,6 @@ pub(crate) mod resident;
 pub(crate) mod webgpu;
 
 pub use super::model::RuntimeCache;
-pub use policy::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
+pub use policy::{
+    GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy, GXTB_WEBGPU_CROSSOVER_NAO,
+};

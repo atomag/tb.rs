@@ -27,6 +27,7 @@ enum PipelinePolicy {
     Overlap,
     Pipeline,
     Resident,
+    Crossover,
 }
 
 impl PipelinePolicy {
@@ -38,8 +39,9 @@ impl PipelinePolicy {
             "overlap" => Ok(Self::Overlap),
             "pipeline" => Ok(Self::Pipeline),
             "resident" => Ok(Self::Resident),
+            "crossover" => Ok(Self::Crossover),
             _ => bail!(
-                "unknown SCF policy {value:?}; expected cpu, legacy, fused, overlap, pipeline, or resident"
+                "unknown SCF policy {value:?}; expected cpu, legacy, fused, overlap, pipeline, resident, or crossover"
             ),
         }
     }
@@ -52,6 +54,7 @@ impl PipelinePolicy {
             Self::Overlap => "fused_hybrid_overlap",
             Self::Pipeline => "generation_pipeline",
             Self::Resident => "resident_scf",
+            Self::Crossover => "measured_crossover",
         }
     }
 
@@ -61,6 +64,7 @@ impl PipelinePolicy {
             Self::Legacy | Self::Fused | Self::Overlap | Self::Pipeline | Self::Resident => {
                 ScfGxtbOneElectronPolicy::WebGpuF32Required
             }
+            Self::Crossover => ScfGxtbOneElectronPolicy::MeasuredCrossover,
         }
     }
 
@@ -72,6 +76,7 @@ impl PipelinePolicy {
             Self::Overlap => ScfGxtbScfPolicy::WebGpuF32FusedHybridOverlapRequired,
             Self::Pipeline => ScfGxtbScfPolicy::WebGpuF32GenerationPipelineRequired,
             Self::Resident => ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired,
+            Self::Crossover => ScfGxtbScfPolicy::MeasuredCrossover,
         }
     }
 }
@@ -110,7 +115,7 @@ fn run() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
     if args.len() < 3 {
         bail!(
-            "usage: {} <calculator|runtime-fresh|runtime-restart|geometry-update> <geometry> [charge=0] [unpaired=0] [repeats=5] [geometry-delta-bohr=0.002] [cpu|legacy|fused|overlap|pipeline]",
+            "usage: {} <calculator|runtime-fresh|runtime-restart|geometry-update> <geometry> [charge=0] [unpaired=0] [repeats=5] [geometry-delta-bohr=0.002] [cpu|legacy|fused|overlap|pipeline|resident|crossover]",
             args.first()
                 .map(String::as_str)
                 .unwrap_or("gxtb-gpu-lifecycle-bench")

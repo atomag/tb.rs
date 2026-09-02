@@ -60,6 +60,7 @@ pub use types::{
     InitialGuess, MixerSettings, ScfAutoTrahSettings, ScfExecutionPolicy, ScfGxtbOneElectronPolicy,
     ScfGxtbScfPolicy, ScfKdiisSettings, ScfProgress, ScfProgressCallback, ScfResult, ScfSettings,
     ScfSubspaceAlgorithm, ScfSubspaceSettings, ScfTrahSettings, ScfTranslationBlockPolicy,
+    GXTB_WEBGPU_CROSSOVER_NAO,
 };
 
 #[cfg(test)]
