@@ -431,6 +431,26 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
         workgroup_size: [8, 8, 1],
     },
     WgslKernelSource {
+        source_name: "square_matmul_tiled_16x8_main.wgsl",
+        canonical_source_name: "square_matmul_tiled_16x8_main.wgsl",
+        entry_point: "square_matmul_tiled_16x8_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/square_matmul_tiled_16x8_main.wgsl"
+        )),
+        workgroup_size: [16, 8, 1],
+    },
+    WgslKernelSource {
+        source_name: "square_matmul_tiled_16x16_main.wgsl",
+        canonical_source_name: "square_matmul_tiled_16x16_main.wgsl",
+        entry_point: "square_matmul_tiled_16x16_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/square_matmul_tiled_16x16_main.wgsl"
+        )),
+        workgroup_size: [16, 16, 1],
+    },
+    WgslKernelSource {
         source_name: "gxtb_scf_kfock_combine_main.wgsl",
         canonical_source_name: "gxtb_scf_kfock_combine_main.wgsl",
         entry_point: "gxtb_scf_kfock_combine_main",

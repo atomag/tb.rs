@@ -360,7 +360,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
     let kernels = wgsl_kernels().collect::<Vec<_>>();
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(kernels.len(), 85);
+    assert_eq!(kernels.len(), 87);
     for kernel in &kernels {
         assert!(
             identities.insert((kernel.source_name, kernel.entry_point)),
@@ -436,7 +436,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
             }
         }
     }
-    assert_eq!(parsed_sources.len(), 85);
+    assert_eq!(parsed_sources.len(), 87);
 }
 
 #[test]
