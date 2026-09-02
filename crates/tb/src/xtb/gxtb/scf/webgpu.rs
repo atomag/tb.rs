@@ -7,7 +7,8 @@ use crate::error::{Error, Result};
 use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
 use crate::scf::f32_native::{
     GxtbAesAtomF32, GxtbAesDampingF32, GxtbAesWeightsF32, GxtbFirstOrderSwitchF32,
-    GxtbKfockDynamicInputF32, GxtbKfockShellMetaF32, WebGpuContext,
+    GxtbKfockDynamicInputF32, GxtbKfockResidentCoefficientInputF32, GxtbKfockShellMetaF32,
+    WebGpuContext,
 };
 use crate::scf::model::{ScfMethodFockInput, ScfMethodInput};
 use crate::scf::potential::ScfPotentialScratch;
@@ -58,6 +59,7 @@ pub(crate) struct GxtbKfockDynamicScratch {
     overlap: Vec<f32>,
     shell_meta: Vec<GxtbKfockShellMetaF32>,
     ao_to_shell: Vec<u32>,
+    static_prepared: bool,
 }
 
 fn ensure_finite_structure(input: ScfMethodInput<'_>) -> Result<()> {
@@ -534,15 +536,6 @@ fn prepare_generation_kfock_scratch(
                 .to_string(),
         ));
     }
-    let owner = dense_fock
-        .as_any_mut()
-        .downcast_mut::<GxtbMfxOfxDenseFock>()
-        .ok_or_else(|| {
-            Error::InvalidInput(
-                "resident generation KFOCK requires the released g-xTB dense-exchange owner"
-                    .to_string(),
-            )
-        })?;
     let dense_input = DenseFockInput {
         structure: input.structure,
         basis: input.basis,
@@ -551,66 +544,86 @@ fn prepare_generation_kfock_scratch(
         nspin: input.nspin,
         charge_shell_charges: input.charge_shell_charges,
     };
-    owner.prepare_direct_webgpu_coefficients_f32_into(dense_input, &mut scratch.prepared)?;
-
     let n = input.basis.nao();
     let square = n.checked_mul(n).ok_or_else(|| {
         Error::InvalidInput("resident generation KFOCK AO-square overflows usize".to_string())
     })?;
-    if scratch.prepared.n != n
-        || scratch.prepared.atom_count != input.structure.natoms
-        || scratch.prepared.shell_owner_local.len() != input.basis.nsh
-        || scratch.prepared.shell_ao_range.len() != input.basis.nsh
-    {
-        return Err(Error::InvalidInput(
-            "resident generation KFOCK prepared metadata disagrees with the SCF basis".to_string(),
-        ));
+    if !scratch.static_prepared {
+        let owner = dense_fock
+            .as_any_mut()
+            .downcast_mut::<GxtbMfxOfxDenseFock>()
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "resident generation KFOCK requires the released g-xTB dense-exchange owner"
+                        .to_string(),
+                )
+            })?;
+        owner.prepare_direct_webgpu_coefficients_f32_into(dense_input, &mut scratch.prepared)?;
+        if scratch.prepared.n != n
+            || scratch.prepared.atom_count != input.structure.natoms
+            || scratch.prepared.shell_owner_local.len() != input.basis.nsh
+            || scratch.prepared.shell_ao_range.len() != input.basis.nsh
+        {
+            return Err(Error::InvalidInput(
+                "resident generation KFOCK prepared metadata disagrees with the SCF basis"
+                    .to_string(),
+            ));
+        }
+        scratch.overlap.resize(square, 0.0);
+        for (target, &value) in scratch
+            .overlap
+            .iter_mut()
+            .zip(input.integrals.overlap.iter())
+        {
+            *target = value as f32;
+        }
+        scratch.shell_meta.resize(
+            input.basis.nsh,
+            GxtbKfockShellMetaF32 {
+                owner_local: [0; 2],
+                ao_range: [0; 2],
+                angular_pad: [0; 2],
+                reserved: [0; 2],
+            },
+        );
+        for shell in 0..input.basis.nsh {
+            scratch.shell_meta[shell] = GxtbKfockShellMetaF32 {
+                owner_local: scratch.prepared.shell_owner_local[shell],
+                ao_range: scratch.prepared.shell_ao_range[shell],
+                angular_pad: [0; 2],
+                reserved: [0; 2],
+            };
+        }
+        scratch.ao_to_shell.resize(n, 0);
+        for (target, &shell) in scratch.ao_to_shell.iter_mut().zip(&input.basis.ao2sh) {
+            *target = u32::try_from(shell).map_err(|_| {
+                Error::InvalidInput(
+                    "resident generation KFOCK AO-to-shell index exceeds u32".to_string(),
+                )
+            })?;
+        }
+        context.prepare_gxtb_fused_generation_kfock_resident_f32(
+            &scratch.overlap,
+            &scratch.shell_meta,
+            &scratch.ao_to_shell,
+            GxtbKfockResidentCoefficientInputF32 {
+                pair_static: &scratch.prepared.resident_pair_static,
+                ao_shell: &scratch.prepared.resident_ao_shell,
+                ao_coefficients: &scratch.prepared.resident_ao_coefficients,
+                charge_derivative: &scratch.prepared.charge_derivative,
+                rotational_derivative: &scratch.prepared.rotational_derivative,
+            },
+            scratch.prepared.atom_count,
+            scratch.prepared.max_local_shells,
+            n,
+        )?;
+        scratch.static_prepared = true;
     }
     scratch.density.resize(square, 0.0);
     for (target, &value) in scratch.density.iter_mut().zip(input.density[0].iter()) {
         *target = value as f32;
     }
-    scratch.overlap.resize(square, 0.0);
-    for (target, &value) in scratch
-        .overlap
-        .iter_mut()
-        .zip(input.integrals.overlap.iter())
-    {
-        *target = value as f32;
-    }
-    scratch.shell_meta.resize(
-        input.basis.nsh,
-        GxtbKfockShellMetaF32 {
-            owner_local: [0; 2],
-            ao_range: [0; 2],
-            angular_pad: [0; 2],
-            reserved: [0; 2],
-        },
-    );
-    for shell in 0..input.basis.nsh {
-        scratch.shell_meta[shell] = GxtbKfockShellMetaF32 {
-            owner_local: scratch.prepared.shell_owner_local[shell],
-            ao_range: scratch.prepared.shell_ao_range[shell],
-            angular_pad: [0; 2],
-            reserved: [0; 2],
-        };
-    }
-    scratch.ao_to_shell.resize(n, 0);
-    for (target, &shell) in scratch.ao_to_shell.iter_mut().zip(&input.basis.ao2sh) {
-        *target = u32::try_from(shell).map_err(|_| {
-            Error::InvalidInput(
-                "resident generation KFOCK AO-to-shell index exceeds u32".to_string(),
-            )
-        })?;
-    }
-    context.prepare_gxtb_fused_generation_kfock_resident_f32(
-        &scratch.overlap,
-        &scratch.shell_meta,
-        &scratch.ao_to_shell,
-        scratch.prepared.atom_count,
-        scratch.prepared.max_local_shells,
-        n,
-    )
+    Ok(())
 }
 
 pub(crate) fn begin_fused_generation_fock_channels(
@@ -626,7 +639,6 @@ pub(crate) fn begin_fused_generation_fock_channels(
     context.prepare_gxtb_fused_potential_fock_resident()?;
     prepare_generation_kfock_scratch(context, input, dense_fock, kfock_scratch)?;
     pack_cpu_fock_potential_into(input, fock_scratch);
-    let prepared = &kfock_scratch.prepared;
     let ticket = context.begin_gxtb_fused_generation_fock_resident_f32(
         &dynamic.shell_charge,
         &dynamic.atomic_charge,
@@ -636,11 +648,6 @@ pub(crate) fn begin_fused_generation_fock_channels(
         &fock_scratch.quadrupole,
         GxtbKfockDynamicInputF32 {
             density: &kfock_scratch.density,
-            invariant_scale: &prepared.invariant_scale,
-            cluster1_scales: &prepared.cluster1_scales,
-            onsite_lambda: &prepared.onsite_lambda,
-            charge_derivative: &prepared.charge_derivative,
-            rotational_derivative: &prepared.rotational_derivative,
         },
     )?;
     Ok(GxtbPendingFockBuild {
