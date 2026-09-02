@@ -166,12 +166,10 @@ fn validate_direct_kfock_input(input: GxtbKfockDirectInputF32<'_>) -> Result<(us
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GxtbKfockDynamicInputF32<'a> {
+    /// The only AO-square host input that changes after the orbital update.
+    /// Charge-dependent coefficient fields are regenerated on-device from the
+    /// resident shell state, while overlap and derivative tables remain resident.
     pub(crate) density: &'a [f32],
-    pub(crate) invariant_scale: &'a [f32],
-    pub(crate) cluster1_scales: &'a [[f32; 2]],
-    pub(crate) onsite_lambda: &'a [f32],
-    pub(crate) charge_derivative: &'a [f32],
-    pub(crate) rotational_derivative: &'a [f32],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -819,26 +817,9 @@ impl GxtbKfockResident {
         input: GxtbKfockDynamicInputF32<'_>,
     ) -> Result<()> {
         let square = self.n * self.n;
-        let derivative_len = self.max_local_shells * self.max_local_shells * self.shell_count;
-        let rotational_len = self.max_local_shells * self.shell_count;
-        if input.density.len() != square
-            || input.invariant_scale.len() != square
-            || input.cluster1_scales.len() != square
-            || input.onsite_lambda.len() != square
-            || input.charge_derivative.len() != derivative_len
-            || input.rotational_derivative.len() != rotational_len
-            || !input
-                .density
-                .iter()
-                .chain(input.invariant_scale)
-                .chain(input.cluster1_scales.iter().flatten())
-                .chain(input.onsite_lambda)
-                .chain(input.charge_derivative)
-                .chain(input.rotational_derivative)
-                .all(|value| value.is_finite())
-        {
+        if input.density.len() != square || !input.density.iter().all(|value| value.is_finite()) {
             return Err(Error::InvalidInput(
-                "resident KFOCK dynamic inputs are inconsistent or non-finite".to_string(),
+                "resident KFOCK density input is inconsistent or non-finite".to_string(),
             ));
         }
         context.encode_upload(
@@ -847,41 +828,6 @@ impl GxtbKfockResident {
             &self.density,
             0,
             bytemuck::cast_slice(input.density),
-        )?;
-        context.encode_upload(
-            belt,
-            encoder,
-            &self.invariant_scale,
-            0,
-            bytemuck::cast_slice(input.invariant_scale),
-        )?;
-        context.encode_upload(
-            belt,
-            encoder,
-            &self.cluster1_scales,
-            0,
-            bytemuck::cast_slice(input.cluster1_scales),
-        )?;
-        context.encode_upload(
-            belt,
-            encoder,
-            &self.onsite_lambda,
-            0,
-            bytemuck::cast_slice(input.onsite_lambda),
-        )?;
-        context.encode_upload(
-            belt,
-            encoder,
-            &self.charge_derivative,
-            0,
-            bytemuck::cast_slice(input.charge_derivative),
-        )?;
-        context.encode_upload(
-            belt,
-            encoder,
-            &self.rotational_derivative,
-            0,
-            bytemuck::cast_slice(input.rotational_derivative),
         )?;
         Ok(())
     }
