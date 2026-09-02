@@ -65,6 +65,56 @@ include!(concat!(env!("OUT_DIR"), "/native_f32_shader_manifest.rs"));
 
 const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
     WgslKernelSource {
+        source_name: "gxtb_resident_d4_main.wgsl",
+        canonical_source_name: "gxtb_resident_d4_main.wgsl",
+        entry_point: "gxtb_resident_d4_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_resident_d4_main.wgsl"
+        )),
+        workgroup_size: [256, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_resident_repulsion_main.wgsl",
+        canonical_source_name: "gxtb_resident_repulsion_main.wgsl",
+        entry_point: "gxtb_resident_repulsion_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_resident_repulsion_main.wgsl"
+        )),
+        workgroup_size: [256, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_resident_potential_energy_reduce_main.wgsl",
+        canonical_source_name: "gxtb_resident_potential_energy_reduce_main.wgsl",
+        entry_point: "gxtb_resident_potential_energy_reduce_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_resident_potential_energy_reduce_main.wgsl"
+        )),
+        workgroup_size: [256, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_resident_total_energy_reduce_main.wgsl",
+        canonical_source_name: "gxtb_resident_total_energy_reduce_main.wgsl",
+        entry_point: "gxtb_resident_total_energy_reduce_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_resident_total_energy_reduce_main.wgsl"
+        )),
+        workgroup_size: [256, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_resident_scf_control_main.wgsl",
+        canonical_source_name: "gxtb_resident_scf_control_main.wgsl",
+        entry_point: "gxtb_resident_scf_control_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_resident_scf_control_main.wgsl"
+        )),
+        workgroup_size: [1, 1, 1],
+    },
+    WgslKernelSource {
         source_name: "gxtb_kfock_coefficients_resident_main.wgsl",
         canonical_source_name: "gxtb_kfock_coefficients_resident_main.wgsl",
         entry_point: "gxtb_kfock_coefficients_resident_main",

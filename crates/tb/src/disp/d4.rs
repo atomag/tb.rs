@@ -313,6 +313,21 @@ pub struct D4DebugState {
 /// and atomic dispersion potential) and the non-self-consistent ATM addend.
 /// The dense D4S-rev g-xTB path has `ncoup = nat`, so the reference weights
 /// are indexed as `(reference, atom, coupled_atom)`.
+/// Geometry/CN-static factorization of the self-consistent D4S-rev pair term.
+///
+/// For atom `i`, the D4S-rev reference weights separate exactly as
+/// `g_{ri,j}(q_i) = f_{ri,j} N_i(q_i)`, where `N_i(q)` is the element-specific
+/// tanh numerator and `f` contains the normalized CN weight and reference-charge
+/// denominator. Contracting all reference indices once therefore leaves a
+/// compact atom-pair matrix suitable for one resident GPU matvec per SCF cycle.
+#[cfg(feature = "webgpu")]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GxtbD4SRevResidentF32 {
+    pub(crate) kernel_matrix: Vec<f32>,
+    /// Per atom `[a, b, c, d]` for `N(q) = a + b*tanh(c*q + d)`.
+    pub(crate) charge_parameters: Vec<[f32; 4]>,
+}
+
 #[derive(Debug, Clone)]
 pub struct D4SRevSourceState {
     pub q: Array1<Real>,
@@ -1941,6 +1956,113 @@ impl D4Dispersion {
             atm_energy,
             atm_atomwise_energy,
             total_energy,
+        })
+    }
+
+    /// Collapse the complete D4S-rev reference-pair contraction into an
+    /// atom-pair matrix while retaining the exact per-cycle charge dependence.
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn prepare_d4srev_resident_f32(
+        &self,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<GxtbD4SRevResidentF32> {
+        self.update_with_cache(structure, cache)?;
+        let d4_cache = self.require_cache(cache)?;
+        let model = match &self.model {
+            D4DispersionModel::D4SRev(model) => model,
+            _ => {
+                return Err(Error::InvalidInput(
+                    "resident g-xTB dispersion requires the D4S-rev model".to_string(),
+                ));
+            }
+        };
+        let nat = structure.natoms;
+        if nat == 0 || nat > 256 || model.ncoup != nat {
+            return Err(Error::InvalidInput(format!(
+                "resident D4S-rev factorization requires 1..=256 coupled atoms, got nat={nat} ncoup={}",
+                model.ncoup
+            )));
+        }
+        let mref = model.get_max_ref();
+        let dispmat = d4_cache.dispmat.as_ref().ok_or_else(|| {
+            Error::InvalidInput(
+                "resident D4S-rev factorization requires the prepared dense reference-pair matrix"
+                    .to_string(),
+            )
+        })?;
+        if dispmat.dim() != (mref, nat, mref, nat) {
+            return Err(Error::InvalidInput(format!(
+                "resident D4S-rev reference-pair matrix has shape {:?}, expected ({mref}, {nat}, {mref}, {nat})",
+                dispmat.dim()
+            )));
+        }
+
+        let element_indices = model.element_indices(structure);
+        let zero_charge = vec![0.0; nat];
+        let mut zero_weights = Array3::zeros((mref, nat, nat));
+        model.weight_references(
+            structure,
+            &d4_cache.cn,
+            &zero_charge,
+            &mut zero_weights,
+            None,
+            None,
+        );
+
+        let mut charge_parameters = Vec::with_capacity(nat);
+        let mut zero_numerator = Vec::with_capacity(nat);
+        for &species in &element_indices {
+            let parameters = model.tanh_params[species];
+            let numerator = parameters[0] + parameters[1] * parameters[3].tanh();
+            if !numerator.is_finite() || numerator.abs() <= 64.0 * Real::EPSILON {
+                return Err(Error::InvalidInput(format!(
+                    "resident D4S-rev zero-charge numerator is singular for species index {species}"
+                )));
+            }
+            let packed = parameters.map(|value| value as f32);
+            if !packed.iter().all(|value| value.is_finite()) {
+                return Err(Error::InvalidInput(
+                    "resident D4S-rev charge parameters exceed finite f32 range".to_string(),
+                ));
+            }
+            charge_parameters.push(packed);
+            zero_numerator.push(numerator);
+        }
+
+        let mut kernel_matrix = vec![0.0_f32; nat * nat];
+        for iat in 0..nat {
+            let izp = element_indices[iat];
+            let nref_i = model.get_ref_count(izp).min(mref);
+            for jat in 0..nat {
+                let jzp = element_indices[jat];
+                let nref_j = model.get_ref_count(jzp).min(mref);
+                let mut value = 0.0;
+                let mut correction = 0.0;
+                for iref in 0..nref_i {
+                    let left = zero_weights[[iref, iat, jat]] / zero_numerator[iat];
+                    for jref in 0..nref_j {
+                        let right = zero_weights[[jref, jat, iat]] / zero_numerator[jat];
+                        let term = dispmat[[iref, iat, jref, jat]] * left * right;
+                        let adjusted = term - correction;
+                        let updated = value + adjusted;
+                        correction = (updated - value) - adjusted;
+                        value = updated;
+                    }
+                }
+                let packed = (value - correction) as f32;
+                if !packed.is_finite() {
+                    return Err(Error::InvalidInput(format!(
+                        "resident D4S-rev atom-pair factor ({iat}, {jat}) exceeds finite f32 range"
+                    )));
+                }
+                kernel_matrix[iat * nat + jat] = packed;
+            }
+        }
+
+        Ok(GxtbD4SRevResidentF32 {
+            kernel_matrix,
+            charge_parameters,
         })
     }
 
@@ -4945,6 +5067,72 @@ mod tests {
             source.atm_energy,
             atm
         );
+    }
+
+    #[cfg(feature = "webgpu")]
+    #[test]
+    fn test_gxtb_d4srev_resident_factorization_matches_full_reference_contraction() {
+        let structure = charged_oxide_fragment_structure();
+        let d4 = D4Dispersion::from_gxtb(&structure);
+        let mut prepared_cache = ContainerCache::new();
+        let resident = d4
+            .prepare_d4srev_resident_f32(&structure, &mut prepared_cache)
+            .expect("prepare resident D4S-rev factorization");
+        let charge_states = [
+            vec![0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![0.72, -0.43, -0.36, 0.05, 0.02],
+            vec![-0.35, 0.18, 0.11, 0.04, 0.02],
+        ];
+        for charges in charge_states {
+            let q = Array1::from_vec(charges.clone());
+            let source = d4
+                .d4srev_source_state_from_charge(&structure, &mut ContainerCache::new(), &q)
+                .expect("evaluate full D4S-rev source contraction");
+            let scale = resident
+                .charge_parameters
+                .iter()
+                .zip(&charges)
+                .map(|(p, &charge)| {
+                    f64::from(p[0])
+                        + f64::from(p[1]) * (f64::from(p[2]) * charge + f64::from(p[3])).tanh()
+                })
+                .collect::<Vec<_>>();
+            let derivative = resident
+                .charge_parameters
+                .iter()
+                .zip(&charges)
+                .map(|(p, &charge)| {
+                    let tangent = (f64::from(p[2]) * charge + f64::from(p[3])).tanh();
+                    f64::from(p[1]) * f64::from(p[2]) * (1.0 - tangent * tangent)
+                })
+                .collect::<Vec<_>>();
+            let mut energy = 0.0;
+            let mut potential = vec![0.0; structure.natoms];
+            for iat in 0..structure.natoms {
+                let mut matvec = 0.0;
+                for jat in 0..structure.natoms {
+                    matvec += f64::from(resident.kernel_matrix[iat * structure.natoms + jat])
+                        * scale[jat];
+                }
+                energy += 0.5 * scale[iat] * matvec;
+                potential[iat] = derivative[iat] * matvec;
+            }
+            let energy_tolerance = 5.0e-6_f64.max(2.0e-5 * source.two_body_energy.abs());
+            assert!(
+                (energy - source.two_body_energy).abs() <= energy_tolerance,
+                "resident D4S-rev energy mismatch: resident={energy:.16e} source={:.16e}",
+                source.two_body_energy
+            );
+            for iat in 0..structure.natoms {
+                let tolerance = 5.0e-6_f64.max(3.0e-5 * source.atom_potential[iat].abs());
+                assert!(
+                    (potential[iat] - source.atom_potential[iat]).abs() <= tolerance,
+                    "resident D4S-rev potential mismatch at atom {iat}: resident={:.16e} source={:.16e}",
+                    potential[iat],
+                    source.atom_potential[iat]
+                );
+            }
+        }
     }
 
     #[test]

@@ -1,6 +1,8 @@
 use super::super::{GxtbMullikenInputF32, GxtbResidentDensityFockOutputF32, GxtbScfFockOutputF32};
 use super::gxtb_mulliken::{decode_mulliken_state, GxtbMullikenGraph};
 use super::gxtb_potential::GxtbPotentialResident;
+use super::gxtb_resident_d4::{GxtbResidentD4Graph, GxtbResidentD4InputF32};
+use super::gxtb_resident_repulsion::{GxtbResidentRepulsionGraph, GxtbResidentRepulsionInputF32};
 use super::gxtb_scf::{AtomPotentialGpu, GxtbScfFockResident};
 use super::resident_subspace::{resident_dispatch, ResidentDispatch};
 use super::*;
@@ -54,12 +56,16 @@ pub(super) struct GxtbResidentDensityFockGraph {
     cpu_atom: wgpu::Buffer,
     host_cpu_shell: Box<[[f32; 4]]>,
     host_cpu_atom: Box<[AtomPotentialGpu]>,
-    dispatches: Box<[ResidentDispatch]>,
+    _repulsion_atom: wgpu::Buffer,
+    mulliken_dispatch: ResidentDispatch,
+    repulsion: Option<GxtbResidentRepulsionGraph>,
+    d4: Option<GxtbResidentD4Graph>,
+    potential_dispatches: Box<[ResidentDispatch]>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl GxtbResidentDensityFockGraph {
-    fn matches(
+    pub(super) fn matches(
         &self,
         potential: &GxtbPotentialResident,
         fock: &GxtbScfFockResident,
@@ -102,6 +108,71 @@ impl GxtbResidentDensityFockGraph {
         density: &wgpu::Buffer,
         mulliken_input: GxtbMullikenInputF32<'_>,
     ) -> Result<Self> {
+        Self::new_with_density_impl(
+            context,
+            potential,
+            fock,
+            density,
+            mulliken_input,
+            None,
+            None,
+        )
+    }
+
+    pub(super) fn new_with_density_and_repulsion(
+        context: &WebGpuContext,
+        potential: &GxtbPotentialResident,
+        fock: &GxtbScfFockResident,
+        density: &wgpu::Buffer,
+        mulliken_input: GxtbMullikenInputF32<'_>,
+        repulsion_input: GxtbResidentRepulsionInputF32<'_>,
+        extra_energy: &wgpu::Buffer,
+        energy_slot: usize,
+    ) -> Result<Self> {
+        Self::new_with_density_impl(
+            context,
+            potential,
+            fock,
+            density,
+            mulliken_input,
+            Some((repulsion_input, extra_energy, energy_slot)),
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_with_density_and_physics(
+        context: &WebGpuContext,
+        potential: &GxtbPotentialResident,
+        fock: &GxtbScfFockResident,
+        density: &wgpu::Buffer,
+        mulliken_input: GxtbMullikenInputF32<'_>,
+        repulsion_input: Option<GxtbResidentRepulsionInputF32<'_>>,
+        d4_input: Option<GxtbResidentD4InputF32<'_>>,
+        extra_energy: &wgpu::Buffer,
+        repulsion_energy_slot: usize,
+        d4_energy_slot: usize,
+    ) -> Result<Self> {
+        Self::new_with_density_impl(
+            context,
+            potential,
+            fock,
+            density,
+            mulliken_input,
+            repulsion_input.map(|input| (input, extra_energy, repulsion_energy_slot)),
+            d4_input.map(|input| (input, extra_energy, d4_energy_slot)),
+        )
+    }
+
+    fn new_with_density_impl(
+        context: &WebGpuContext,
+        potential: &GxtbPotentialResident,
+        fock: &GxtbScfFockResident,
+        density: &wgpu::Buffer,
+        mulliken_input: GxtbMullikenInputF32<'_>,
+        repulsion_input: Option<(GxtbResidentRepulsionInputF32<'_>, &wgpu::Buffer, usize)>,
+        d4_input: Option<(GxtbResidentD4InputF32<'_>, &wgpu::Buffer, usize)>,
+    ) -> Result<Self> {
         if fock.nspin != 1
             || fock.n == 0
             || potential.shell_count != fock.shell_count
@@ -137,6 +208,10 @@ impl GxtbResidentDensityFockGraph {
             "resident direct g-xTB CPU residual atom potential",
             &vec![AtomPotentialGpu::zeroed(); potential.atom_count],
         )?;
+        let repulsion_atom = context.create_mutable_readback_storage(
+            "resident direct g-xTB repulsion atom energy and potential",
+            &vec![[0.0_f32; 2]; potential.atom_count],
+        )?;
         let mulliken_dispatch = resident_dispatch(
             context,
             "resident direct g-xTB Mulliken",
@@ -154,6 +229,45 @@ impl GxtbResidentDensityFockGraph {
             ],
             mulliken.dispatch,
         )?;
+        let repulsion = match repulsion_input {
+            Some((input, extra_energy, energy_slot)) => {
+                if input.atom_count != potential.atom_count {
+                    return Err(Error::InvalidInput(
+                        "resident density-to-Fock repulsion atom count differs from prepared potential"
+                            .to_string(),
+                    ));
+                }
+                Some(GxtbResidentRepulsionGraph::new(
+                    context,
+                    &mulliken.atom_output,
+                    &repulsion_atom,
+                    extra_energy,
+                    energy_slot,
+                    input,
+                )?)
+            }
+            None => None,
+        };
+        let d4 = match d4_input {
+            Some((input, extra_energy, energy_slot)) => {
+                if input.atom_count != potential.atom_count {
+                    return Err(Error::InvalidInput(
+                        "resident density-to-Fock D4 atom count differs from prepared potential"
+                            .to_string(),
+                    ));
+                }
+                Some(GxtbResidentD4Graph::new(
+                    context,
+                    &mulliken.atom_output,
+                    &repulsion_atom,
+                    extra_energy,
+                    energy_slot,
+                    repulsion.is_some(),
+                    input,
+                )?)
+            }
+            None => None,
+        };
         let atom_dispatch = resident_dispatch(
             context,
             "resident direct g-xTB atom potential",
@@ -190,6 +304,7 @@ impl GxtbResidentDensityFockGraph {
                 (5, &cpu_shell),
                 (6, &potential.aes_scalar_output),
                 (7, &fock.shell_buffer),
+                (8, &repulsion_atom),
             ],
             [
                 div_ceil(
@@ -215,7 +330,11 @@ impl GxtbResidentDensityFockGraph {
             host_cpu_shell: vec![[0.0_f32; 4]; potential.shell_count].into_boxed_slice(),
             host_cpu_atom: vec![AtomPotentialGpu::zeroed(); potential.atom_count]
                 .into_boxed_slice(),
-            dispatches: vec![mulliken_dispatch, atom_dispatch, shell_dispatch].into_boxed_slice(),
+            _repulsion_atom: repulsion_atom,
+            mulliken_dispatch,
+            repulsion,
+            d4,
+            potential_dispatches: vec![atom_dispatch, shell_dispatch].into_boxed_slice(),
         })
     }
 
@@ -227,47 +346,126 @@ impl GxtbResidentDensityFockGraph {
         &self.mulliken
     }
 
+    pub(super) fn append_dispatches(
+        &self,
+        fock: &GxtbScfFockResident,
+        target: &mut Vec<ResidentDispatchIndirectArgs>,
+    ) -> Result<()> {
+        target.push(self.mulliken_dispatch.workgroups.into());
+        if let Some(repulsion) = self.repulsion.as_ref() {
+            repulsion.append_dispatches(target);
+        }
+        if let Some(d4) = self.d4.as_ref() {
+            d4.append_dispatches(target);
+        }
+        target.extend(
+            self.potential_dispatches
+                .iter()
+                .map(|dispatch| ResidentDispatchIndirectArgs::from(dispatch.workgroups)),
+        );
+        fock.append_dispatches(target)
+    }
+
+    pub(super) fn encode_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        fock: &GxtbScfFockResident,
+        encoder: &mut wgpu::CommandEncoder,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("resident g-xTB density-to-Fock graph"),
+            ..Default::default()
+        });
+        self.encode_in_pass_with_cursor(context, fock, &mut pass, cursor)
+    }
+
+    pub(super) fn encode(
+        &self,
+        context: &WebGpuContext,
+        fock: &GxtbScfFockResident,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<()> {
+        let mut cursor = ResidentDispatchCursor::direct();
+        self.encode_with_cursor(context, fock, encoder, &mut cursor)
+    }
+
+    pub(super) fn cpu_shell(&self) -> &wgpu::Buffer {
+        &self.cpu_shell
+    }
+
+    pub(super) fn cpu_atom(&self) -> &wgpu::Buffer {
+        &self.cpu_atom
+    }
+
+    pub(super) fn repulsion_atom(&self) -> &wgpu::Buffer {
+        &self._repulsion_atom
+    }
+
+    pub(super) fn encode_in_pass_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        fock: &GxtbScfFockResident,
+        pass: &mut wgpu::ComputePass<'_>,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        pass.set_pipeline(&self.mulliken_dispatch.pipeline);
+        pass.set_bind_group(0, &self.mulliken_dispatch.bind_group, &[]);
+        cursor.dispatch(pass, self.mulliken_dispatch.workgroups);
+        context.telemetry.record_dispatch();
+        if let Some(repulsion) = self.repulsion.as_ref() {
+            repulsion.encode_in_pass_with_cursor(context, pass, cursor);
+        }
+        if let Some(d4) = self.d4.as_ref() {
+            d4.encode_in_pass_with_cursor(context, pass, cursor);
+        }
+        for dispatch in self.potential_dispatches.iter() {
+            pass.set_pipeline(&dispatch.pipeline);
+            pass.set_bind_group(0, &dispatch.bind_group, &[]);
+            cursor.dispatch(pass, dispatch.workgroups);
+            context.telemetry.record_dispatch();
+        }
+        fock.encode_in_pass_with_cursor(context, pass, cursor)
+    }
+
+    /// Compatibility split used by the one-macrocycle resident test graph.
+    /// The full-budget path uses `encode_in_pass_with_cursor` directly.
     pub(super) fn encode_mulliken_in_pass(
         &self,
         context: &WebGpuContext,
         pass: &mut wgpu::ComputePass<'_>,
     ) {
-        let dispatch = &self.dispatches[0];
-        pass.set_pipeline(&dispatch.pipeline);
-        pass.set_bind_group(0, &dispatch.bind_group, &[]);
+        pass.set_pipeline(&self.mulliken_dispatch.pipeline);
+        pass.set_bind_group(0, &self.mulliken_dispatch.bind_group, &[]);
         pass.dispatch_workgroups(
-            dispatch.workgroups[0],
-            dispatch.workgroups[1],
-            dispatch.workgroups[2],
+            self.mulliken_dispatch.workgroups[0],
+            self.mulliken_dispatch.workgroups[1],
+            self.mulliken_dispatch.workgroups[2],
         );
         context.telemetry.record_dispatch();
     }
 
+    /// Compatibility continuation after an already-current Mulliken state.
     pub(super) fn encode_potential_fock_in_pass(
         &self,
         context: &WebGpuContext,
         fock: &GxtbScfFockResident,
         pass: &mut wgpu::ComputePass<'_>,
     ) -> Result<()> {
-        for dispatch in self.dispatches.iter().skip(1) {
+        let mut cursor = ResidentDispatchCursor::direct();
+        if let Some(repulsion) = self.repulsion.as_ref() {
+            repulsion.encode_in_pass_with_cursor(context, pass, &mut cursor);
+        }
+        if let Some(d4) = self.d4.as_ref() {
+            d4.encode_in_pass_with_cursor(context, pass, &mut cursor);
+        }
+        for dispatch in self.potential_dispatches.iter() {
             pass.set_pipeline(&dispatch.pipeline);
             pass.set_bind_group(0, &dispatch.bind_group, &[]);
-            pass.dispatch_workgroups(
-                dispatch.workgroups[0],
-                dispatch.workgroups[1],
-                dispatch.workgroups[2],
-            );
+            cursor.dispatch(pass, dispatch.workgroups);
             context.telemetry.record_dispatch();
         }
-        pass.set_pipeline(&fock.pipeline);
-        pass.set_bind_group(0, &fock.bind_group, &[]);
-        pass.dispatch_workgroups(
-            div_ceil(to_u32(fock.n, "resident direct Fock dimension")?, 8),
-            div_ceil(to_u32(fock.n, "resident direct Fock dimension")?, 8),
-            1,
-        );
-        context.telemetry.record_dispatch();
-        Ok(())
+        fock.encode_in_pass_with_cursor(context, pass, &mut cursor)
     }
 
     pub(super) fn encode_in_pass(
@@ -276,8 +474,8 @@ impl GxtbResidentDensityFockGraph {
         fock: &GxtbScfFockResident,
         pass: &mut wgpu::ComputePass<'_>,
     ) -> Result<()> {
-        self.encode_mulliken_in_pass(context, pass);
-        self.encode_potential_fock_in_pass(context, fock, pass)
+        let mut cursor = ResidentDispatchCursor::direct();
+        self.encode_in_pass_with_cursor(context, fock, pass, &mut cursor)
     }
 
     pub(super) fn pack_cpu_residual(
@@ -464,13 +662,7 @@ impl WebGpuContext {
             )?;
             belt.finish_and_recall_on_submit(&encoder);
         }
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("resident g-xTB density-to-Fock graph"),
-                ..Default::default()
-            });
-            graph.encode_in_pass(self, fock, &mut pass)?;
-        }
+        graph.encode(self, fock, &mut encoder)?;
         let sources = [
             (&fock.alpha_output, square * size_of::<f32>()),
             (

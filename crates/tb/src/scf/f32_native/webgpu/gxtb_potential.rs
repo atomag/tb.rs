@@ -92,6 +92,51 @@ pub(super) struct GxtbPotentialResident {
     _static_buffers: Vec<wgpu::Buffer>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl GxtbPotentialResident {
+    pub(super) fn encode_in_pass(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
+        for resident_pass in &self.passes {
+            pass.set_pipeline(&resident_pass.pipeline);
+            pass.set_bind_group(0, &resident_pass.bind_group, &[]);
+            pass.dispatch_workgroups(
+                resident_pass.workgroups[0],
+                resident_pass.workgroups[1],
+                resident_pass.workgroups[2],
+            );
+            context.telemetry.record_dispatch();
+        }
+    }
+
+    pub(super) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("g-xTB resident potential graph"),
+            ..Default::default()
+        });
+        self.encode_in_pass(context, &mut pass);
+    }
+
+    pub(super) fn shell_charge(&self) -> &wgpu::Buffer {
+        &self.shell_charge
+    }
+
+    pub(super) fn atomic_charge(&self) -> &wgpu::Buffer {
+        &self.atomic_charge
+    }
+
+    pub(super) fn aes_atoms(&self) -> &wgpu::Buffer {
+        &self.aes_atoms
+    }
+
+    pub(super) fn shell_energy_potential_buffers(&self) -> [&wgpu::Buffer; 4] {
+        [
+            &self.tb1_shell_output,
+            &self.tb2_output,
+            self.tb3_output.as_ref().unwrap_or(&self.tb4_output),
+            &self.tb4_output,
+        ]
+    }
+}
+
 pub(crate) struct GxtbPotentialBundleF32 {
     pub(crate) tb1_shell: Vec<[f32; 2]>,
     pub(crate) tb1_atom: Vec<f32>,
@@ -696,20 +741,7 @@ impl WebGpuContext {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("g-xTB resident potential graph"),
             });
-        for resident_pass in &resident.passes {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(resident_pass.label),
-                ..Default::default()
-            });
-            pass.set_pipeline(&resident_pass.pipeline);
-            pass.set_bind_group(0, &resident_pass.bind_group, &[]);
-            pass.dispatch_workgroups(
-                resident_pass.workgroups[0],
-                resident_pass.workgroups[1],
-                resident_pass.workgroups[2],
-            );
-            self.telemetry.record_dispatch();
-        }
+        resident.encode(self, &mut encoder);
         self.submit(encoder.finish());
 
         let shell_bytes = resident.shell_count * size_of::<[f32; 2]>();

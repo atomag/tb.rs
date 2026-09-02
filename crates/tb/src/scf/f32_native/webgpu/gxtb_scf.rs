@@ -84,6 +84,74 @@ pub(super) struct GxtbScfFockResident {
     pub(super) bind_group: wgpu::BindGroup,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl GxtbScfFockResident {
+    fn dispatch_workgroups(&self) -> Result<[u32; 3]> {
+        let groups = div_ceil(to_u32(self.n, "resident SCF Fock AO dimension")?, 8);
+        Ok([groups, groups, 1])
+    }
+
+    pub(super) fn append_dispatches(
+        &self,
+        target: &mut Vec<ResidentDispatchIndirectArgs>,
+    ) -> Result<()> {
+        target.push(self.dispatch_workgroups()?.into());
+        Ok(())
+    }
+
+    pub(super) fn encode_in_pass_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        cursor.dispatch(pass, self.dispatch_workgroups()?);
+        context.telemetry.record_dispatch();
+        Ok(())
+    }
+
+    pub(super) fn encode_in_pass(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+    ) -> Result<()> {
+        let mut cursor = ResidentDispatchCursor::direct();
+        self.encode_in_pass_with_cursor(context, pass, &mut cursor)
+    }
+
+    pub(super) fn encode_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("g-xTB resident SCF Fock"),
+            ..Default::default()
+        });
+        self.encode_in_pass_with_cursor(context, &mut pass, cursor)
+    }
+
+    pub(super) fn encode(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<()> {
+        let mut cursor = ResidentDispatchCursor::direct();
+        self.encode_with_cursor(context, encoder, &mut cursor)
+    }
+
+    pub(super) fn alpha_fock(&self) -> &wgpu::Buffer {
+        &self.alpha_output
+    }
+
+    pub(super) fn beta_fock(&self) -> &wgpu::Buffer {
+        &self.beta_output
+    }
+}
+
 /// Submitted resident Fock work joined after independent CPU contributions finish.
 #[cfg(not(target_arch = "wasm32"))]
 enum GxtbScfFockTicketLayout {
@@ -471,7 +539,7 @@ impl WebGpuContext {
         let integral_buffer =
             self.create_storage("g-xTB resident SCF Fock integrals", &packed_integrals)?;
         let owner_buffer = self.create_storage("g-xTB resident SCF Fock AO owners", &owners)?;
-        let shell_buffer = self.create_storage_mutable(
+        let shell_buffer = self.create_mutable_readback_storage(
             "g-xTB resident SCF Fock shell potential",
             &vec![[0.0_f32; 4]; shell_count],
         )?;
@@ -619,20 +687,7 @@ impl WebGpuContext {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("g-xTB resident SCF Fock"),
             });
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("g-xTB resident SCF Fock"),
-                ..Default::default()
-            });
-            pass.set_pipeline(&resident.pipeline);
-            pass.set_bind_group(0, &resident.bind_group, &[]);
-            pass.dispatch_workgroups(
-                div_ceil(to_u32(resident.n, "resident SCF Fock AO dimension")?, 8),
-                div_ceil(to_u32(resident.n, "resident SCF Fock AO dimension")?, 8),
-                1,
-            );
-            self.telemetry.record_dispatch();
-        }
+        resident.encode(self, &mut encoder)?;
         self.submit(encoder.finish());
         let square = resident.n * resident.n;
         let nspin = resident.nspin;

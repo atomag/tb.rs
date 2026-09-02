@@ -46,6 +46,42 @@ pub(super) struct GxtbMullikenGraph {
     pub(super) dispatch: [u32; 3],
 }
 
+impl GxtbMullikenGraph {
+    pub(super) fn shell_state(&self) -> &wgpu::Buffer {
+        &self.shell_output
+    }
+
+    pub(super) fn atom_state(&self) -> &wgpu::Buffer {
+        &self.atom_output
+    }
+
+    pub(super) fn encode(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        density0: &wgpu::Buffer,
+        density1: &wgpu::Buffer,
+    ) -> Result<()> {
+        context.encode_dispatch(
+            encoder,
+            find_kernel("gxtb_resident_mulliken_main")?,
+            &[
+                (0, &self.params),
+                (1, density0),
+                (2, density1),
+                (3, &self.integrals),
+                (4, &self.owners),
+                (5, &self.reference_shell),
+                (6, &self.reference_atom),
+                (7, &self.shell_output),
+                (8, &self.atom_output),
+            ],
+            self.dispatch,
+        );
+        Ok(())
+    }
+}
+
 fn packed_integrals(
     overlap: &[f32],
     dipole: &[f32],
@@ -235,23 +271,7 @@ impl WebGpuContext {
         density0: &wgpu::Buffer,
         density1: &wgpu::Buffer,
     ) -> Result<()> {
-        self.encode_dispatch(
-            encoder,
-            find_kernel("gxtb_resident_mulliken_main")?,
-            &[
-                (0, &graph.params),
-                (1, density0),
-                (2, density1),
-                (3, &graph.integrals),
-                (4, &graph.owners),
-                (5, &graph.reference_shell),
-                (6, &graph.reference_atom),
-                (7, &graph.shell_output),
-                (8, &graph.atom_output),
-            ],
-            graph.dispatch,
-        );
-        Ok(())
+        graph.encode(self, encoder, density0, density1)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

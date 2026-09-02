@@ -121,8 +121,8 @@ pub(super) struct ResidentFockDiisGraph {
     state: wgpu::Buffer,
     current_fock: wgpu::Buffer,
     coefficients: wgpu::Buffer,
-    _previous_mixed_fock: wgpu::Buffer,
-    _latest_error: wgpu::Buffer,
+    previous_mixed_fock: wgpu::Buffer,
+    latest_error: wgpu::Buffer,
     _raw_history: wgpu::Buffer,
     _error_history: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
@@ -180,7 +180,7 @@ impl ResidentFockDiisGraph {
         let zeros = vec![0.0_f32; vector_len];
         let current_fock = current_fock.clone();
         let previous_mixed_fock =
-            context.create_mutable_storage("resident full-Fock DIIS previous", &zeros)?;
+            context.create_mutable_readback_storage("resident full-Fock DIIS previous", &zeros)?;
         let latest_error =
             context.create_mutable_storage("resident full-Fock DIIS error", &zeros)?;
         let history_zeros = vec![0.0_f32; history_extent];
@@ -240,8 +240,8 @@ impl ResidentFockDiisGraph {
             state,
             current_fock,
             coefficients,
-            _previous_mixed_fock: previous_mixed_fock,
-            _latest_error: latest_error,
+            previous_mixed_fock,
+            latest_error,
             _raw_history: raw_history,
             _error_history: error_history,
             pipeline,
@@ -257,27 +257,150 @@ impl ResidentFockDiisGraph {
         &self.state
     }
 
+    pub(super) fn previous_mixed_fock(&self) -> &wgpu::Buffer {
+        &self.previous_mixed_fock
+    }
+
+    pub(super) fn latest_error(&self) -> &wgpu::Buffer {
+        &self.latest_error
+    }
+
     pub(super) fn coefficients(&self) -> &wgpu::Buffer {
         &self.coefficients
     }
 
-    pub(super) fn encode_in_pass(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
+    pub(super) fn vector_len(&self) -> usize {
+        self.vector_len
+    }
+
+    pub(super) fn append_dispatches(&self, target: &mut Vec<ResidentDispatchIndirectArgs>) {
+        target.push([1, 1, 1].into());
+    }
+
+    pub(super) fn encode_in_pass_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.dispatch_workgroups(1, 1, 1);
+        cursor.dispatch(pass, [1, 1, 1]);
         context.telemetry.record_dispatch();
     }
 
-    pub(super) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+    pub(super) fn encode_in_pass(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
+        let mut cursor = ResidentDispatchCursor::direct();
+        self.encode_in_pass_with_cursor(context, pass, &mut cursor);
+    }
+
+    pub(super) fn encode_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("resident full-Fock DIIS"),
             ..Default::default()
         });
-        self.encode_in_pass(context, &mut pass);
+        self.encode_in_pass_with_cursor(context, &mut pass, cursor);
+    }
+
+    pub(super) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+        let mut cursor = ResidentDispatchCursor::direct();
+        self.encode_with_cursor(context, encoder, &mut cursor);
     }
 }
 
 impl WebGpuContext {
+    /// Drop calculation-local orbital-update history before a new SCF run or geometry.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn clear_resident_orbital_state(&self) {
+        *self
+            .resident_fock_diis
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .occupied_subspace_resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Apply one released-schedule full-Fock DIIS step while retaining the
+    /// history and previous mixed Fock in calculation-local device buffers.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn resident_fock_diis_step_f32(
+        &self,
+        raw_fock: &[f32],
+    ) -> Result<ResidentFockDiisStepF32> {
+        if raw_fock.is_empty() || !raw_fock.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(
+                "resident full-Fock DIIS step requires a finite nonempty Fock vector".to_string(),
+            ));
+        }
+        let settings = FockDiisSettings::from_policy(&GxtbScfPolicy::recovered_default());
+        let mut graph_guard = self
+            .resident_fock_diis
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rebuild = graph_guard
+            .as_ref()
+            .map(|graph| {
+                graph.vector_len != raw_fock.len()
+                    || graph.max_vectors != settings.max_vectors.max(1)
+            })
+            .unwrap_or(true);
+        if rebuild {
+            *graph_guard = Some(ResidentFockDiisGraph::new(self, raw_fock.len(), settings)?);
+        }
+        let graph = graph_guard
+            .as_ref()
+            .expect("resident full-Fock DIIS graph initialized above");
+        self.write_buffer(graph.current_fock(), 0, bytemuck::cast_slice(raw_fock));
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("resident full-Fock DIIS cycle"),
+            });
+        graph.encode(self, &mut encoder);
+        let current_bytes = graph.vector_len * size_of::<f32>();
+        let state_bytes = size_of::<ResidentFockDiisStateGpu>();
+        let coefficient_bytes = graph.max_vectors * size_of::<f32>();
+        self.begin_readback_many_static(
+            encoder,
+            &[
+                (&graph.current_fock, current_bytes),
+                (&graph.state, state_bytes),
+                (&graph.coefficients, coefficient_bytes),
+            ],
+            "resident full-Fock DIIS cycle",
+        )?
+        .wait_decode(|slices| {
+            let state = pod_slice_from_bytes::<ResidentFockDiisStateGpu>(
+                slices[1],
+                1,
+                "resident DIIS state",
+            )?[0];
+            Ok(ResidentFockDiisStepF32 {
+                mixed_fock: pod_vec_from_bytes::<f32>(
+                    slices[0],
+                    graph.vector_len,
+                    "resident DIIS mixed Fock",
+                )?,
+                cycle: state.cycle as usize,
+                history_len: state.history_len as usize,
+                error_rmsd: state.error_rmsd,
+                coefficients: pod_vec_from_bytes::<f32>(
+                    slices[2],
+                    graph.max_vectors,
+                    "resident DIIS coefficients",
+                )?,
+                solve_succeeded: state.flags == 0,
+            })
+        })
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn resident_fock_diis_sequence_f32(
         &self,

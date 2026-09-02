@@ -27,6 +27,8 @@ struct AtomMullikenState {
 @group(0) @binding(5) var<storage, read> cpu_shell: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read> aes_scalar: array<f32>;
 @group(0) @binding(7) var<storage, read_write> packed_shell: array<vec4<f32>>;
+// Combined charge-dependent repulsion and D4 atom energy/potential.
+@group(0) @binding(8) var<storage, read> repulsion_atom: array<vec2<f32>>;
 
 const ERF_P: f32 = 0.32759109139442444;
 const ERF_A1: f32 = 0.25482958555221558;
@@ -161,7 +163,7 @@ fn gxtb_scf_shell_potential_resident_main(@builtin(global_invocation_id) gid: ve
 
     let residual = cpu_shell[shell];
     packed_shell[shell] = vec4<f32>(
-        residual.x + charge_potential + aes_scalar[atom],
+        residual.x + charge_potential + aes_scalar[atom] + repulsion_atom[atom].y,
         residual.y + magnet_potential,
         0.0,
         0.0);

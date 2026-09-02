@@ -100,6 +100,316 @@ pub(super) struct ScfSpectralResident {
     channels: Vec<ScfSpectralChannelResident>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl ScfSpectralResident {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_with_fock_buffers(
+        context: &WebGpuContext,
+        fock_channels: &[&wgpu::Buffer],
+        orthogonalizer: &[f32],
+        electron_counts: [f32; 2],
+        nspin: usize,
+        n: usize,
+        max_sweeps: usize,
+        tolerance: f32,
+    ) -> Result<Self> {
+        let square = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("resident WebGPU spectral SCF shape overflows usize".to_string())
+        })?;
+        let matrix_bytes = square.checked_mul(size_of::<f32>()).ok_or_else(|| {
+            Error::InvalidInput(
+                "resident WebGPU spectral SCF byte extent overflows usize".to_string(),
+            )
+        })? as u64;
+        if !(1..=2).contains(&nspin)
+            || fock_channels.len() != nspin
+            || n == 0
+            || n > MAX_JACOBI_N
+            || orthogonalizer.len() != square
+            || max_sweeps == 0
+            || !tolerance.is_finite()
+            || tolerance <= 0.0
+            || !orthogonalizer.iter().all(|value| value.is_finite())
+            || !electron_counts
+                .iter()
+                .all(|value| value.is_finite() && *value >= 0.0 && *value <= n as f32)
+            || fock_channels
+                .iter()
+                .any(|buffer| buffer.size() < matrix_bytes)
+        {
+            return Err(Error::InvalidInput(
+                "resident WebGPU spectral SCF graph received inconsistent device inputs"
+                    .to_string(),
+            ));
+        }
+
+        let (rounds, pairs_per_round, pairs, mapping) = round_robin_schedule(n)?;
+        let matrix_params = MatrixParamsGpu {
+            n: to_u32(n, "resident spectral SCF dimension")?,
+            m: to_u32(n, "resident spectral SCF orbital count")?,
+            inner: 0,
+            cols: 0,
+            diagonal_floor: 0.0,
+            reserved0: 0.0,
+            reserved1: 0.0,
+            reserved2: 0.0,
+        };
+        let jacobi_params = JacobiParamsGpu {
+            n: matrix_params.n,
+            rounds: to_u32(rounds, "resident spectral Jacobi round count")?,
+            pairs_per_round: to_u32(pairs_per_round, "resident spectral Jacobi pair count")?,
+            max_sweeps: to_u32(max_sweeps, "resident spectral Jacobi sweep count")?,
+            tolerance,
+            reserved0: 0.0,
+            reserved1: 0.0,
+            reserved2: 0.0,
+        };
+        let occupation_params = OccupationParamsGpu {
+            n: matrix_params.n,
+            nspin: to_u32(nspin, "resident spectral SCF spin count")?,
+            reserved0: 0,
+            reserved1: 0,
+            alpha_electrons: electron_counts[0],
+            beta_electrons: electron_counts[1],
+            reserved2: 0.0,
+            reserved3: 0.0,
+        };
+        let channels = fock_channels
+            .iter()
+            .enumerate()
+            .map(|(spin, fock)| {
+                Ok(ScfSpectralChannelResident {
+                    fock: (*fock).clone(),
+                    temp: context
+                        .create_output::<f32>(&format!("resident spectral F X {spin}"), square)?,
+                    projected: context.create_output::<f32>(
+                        &format!("resident spectral projected Fock {spin}"),
+                        square,
+                    )?,
+                    scratch: context.create_output::<f32>(
+                        &format!("resident spectral Jacobi scratch {spin}"),
+                        square,
+                    )?,
+                    vectors: context.create_output::<f32>(
+                        &format!("resident spectral Jacobi vectors {spin}"),
+                        square,
+                    )?,
+                    sorted_vectors: context.create_output::<f32>(
+                        &format!("resident spectral sorted vectors {spin}"),
+                        square,
+                    )?,
+                    eigenvalues: context.create_output::<f32>(
+                        &format!("resident spectral eigenvalues {spin}"),
+                        n,
+                    )?,
+                    coefficients: context.create_output::<f32>(
+                        &format!("resident spectral coefficients {spin}"),
+                        square,
+                    )?,
+                    density: context.create_output::<f32>(
+                        &format!("resident spectral density {spin}"),
+                        square,
+                    )?,
+                    weighted_density: context.create_output::<f32>(
+                        &format!("resident spectral weighted density {spin}"),
+                        square,
+                    )?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        Ok(Self {
+            n,
+            nspin,
+            electron_counts,
+            max_sweeps,
+            tolerance,
+            matrix_params: context
+                .create_uniform("resident spectral matrix params", &matrix_params),
+            jacobi_params: context
+                .create_uniform("resident spectral Jacobi params", &jacobi_params),
+            occupation_params: context
+                .create_uniform("resident spectral occupation params", &occupation_params),
+            orthogonalizer: context
+                .create_storage("resident spectral orthogonalizer", orthogonalizer)?,
+            pairs: context.create_storage("resident spectral Jacobi pairs", &pairs)?,
+            mapping: context.create_storage("resident spectral Jacobi map", &mapping)?,
+            alpha_occupation: context
+                .create_output::<f32>("resident spectral alpha occupation", n)?,
+            beta_occupation: context
+                .create_output::<f32>("resident spectral beta occupation", n)?,
+            logical0_occupation: context
+                .create_output::<f32>("resident spectral logical occupation 0", n)?,
+            logical1_occupation: context
+                .create_output::<f32>("resident spectral logical occupation 1", n)?,
+            channels,
+        })
+    }
+
+    pub(super) fn append_dispatches(
+        &self,
+        target: &mut Vec<ResidentDispatchIndirectArgs>,
+    ) -> Result<()> {
+        let n = to_u32(self.n, "resident spectral dispatch dimension")?;
+        target.push([div_ceil(n, 64), 1, 1].into());
+        for _ in &self.channels {
+            target.push([div_ceil(n, 8), div_ceil(n, 8), 1].into());
+            target.push([div_ceil(n, 8), div_ceil(n, 8), 1].into());
+            target.push([1, 1, 1].into());
+            target.push([div_ceil(n, 8), div_ceil(n, 8), 1].into());
+            target.push([div_ceil(n, 8), div_ceil(n, 8), 1].into());
+            target.push([div_ceil(n, 8), div_ceil(n, 8), 1].into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        let n = to_u32(self.n, "resident spectral dispatch dimension")?;
+        context.encode_dispatch_with_cursor(
+            encoder,
+            find_kernel("aufbau_occupation_main")?,
+            &[
+                (0, &self.occupation_params),
+                (1, &self.alpha_occupation),
+                (2, &self.beta_occupation),
+                (3, &self.logical0_occupation),
+                (4, &self.logical1_occupation),
+            ],
+            [div_ceil(n, 64), 1, 1],
+            cursor,
+        );
+        for (spin, channel) in self.channels.iter().enumerate() {
+            context.encode_dispatch_with_cursor(
+                encoder,
+                find_kernel("square_matmul_main")?,
+                &[
+                    (0, &self.matrix_params),
+                    (1, &channel.fock),
+                    (2, &self.orthogonalizer),
+                    (7, &channel.temp),
+                ],
+                [div_ceil(n, 8), div_ceil(n, 8), 1],
+                cursor,
+            );
+            context.encode_dispatch_with_cursor(
+                encoder,
+                find_kernel("transpose_left_matmul_main")?,
+                &[
+                    (0, &self.matrix_params),
+                    (1, &self.orthogonalizer),
+                    (2, &channel.temp),
+                    (7, &channel.projected),
+                ],
+                [div_ceil(n, 8), div_ceil(n, 8), 1],
+                cursor,
+            );
+            context.encode_dispatch_with_cursor(
+                encoder,
+                find_kernel("jacobi_eigensolve_main")?,
+                &[
+                    (0, &self.jacobi_params),
+                    (1, &channel.projected),
+                    (2, &channel.scratch),
+                    (3, &channel.vectors),
+                    (4, &channel.sorted_vectors),
+                    (5, &channel.eigenvalues),
+                    (6, &self.pairs),
+                    (7, &self.mapping),
+                ],
+                [1, 1, 1],
+                cursor,
+            );
+            context.encode_dispatch_with_cursor(
+                encoder,
+                find_kernel("square_matmul_main")?,
+                &[
+                    (0, &self.matrix_params),
+                    (1, &self.orthogonalizer),
+                    (2, &channel.sorted_vectors),
+                    (7, &channel.coefficients),
+                ],
+                [div_ceil(n, 8), div_ceil(n, 8), 1],
+                cursor,
+            );
+            let occupation = if spin == 0 {
+                &self.logical0_occupation
+            } else {
+                &self.logical1_occupation
+            };
+            context.encode_dispatch_with_cursor(
+                encoder,
+                find_kernel("density_main")?,
+                &[
+                    (0, &self.matrix_params),
+                    (1, &channel.coefficients),
+                    (4, occupation),
+                    (10, &channel.density),
+                ],
+                [div_ceil(n, 8), div_ceil(n, 8), 1],
+                cursor,
+            );
+            context.encode_dispatch_with_cursor(
+                encoder,
+                find_kernel("energy_weighted_density_main")?,
+                &[
+                    (0, &self.matrix_params),
+                    (1, &channel.coefficients),
+                    (2, &channel.eigenvalues),
+                    (4, occupation),
+                    (10, &channel.weighted_density),
+                ],
+                [div_ceil(n, 8), div_ceil(n, 8), 1],
+                cursor,
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<()> {
+        let mut cursor = ResidentDispatchCursor::direct();
+        self.encode_with_cursor(context, encoder, &mut cursor)
+    }
+
+    pub(super) fn fock(&self, spin: usize) -> Option<&wgpu::Buffer> {
+        self.channels.get(spin).map(|channel| &channel.fock)
+    }
+
+    pub(super) fn eigenvalues(&self, spin: usize) -> Option<&wgpu::Buffer> {
+        self.channels.get(spin).map(|channel| &channel.eigenvalues)
+    }
+
+    pub(super) fn coefficients(&self, spin: usize) -> Option<&wgpu::Buffer> {
+        self.channels.get(spin).map(|channel| &channel.coefficients)
+    }
+
+    pub(super) fn density(&self, spin: usize) -> Option<&wgpu::Buffer> {
+        self.channels.get(spin).map(|channel| &channel.density)
+    }
+
+    pub(super) fn weighted_density(&self, spin: usize) -> Option<&wgpu::Buffer> {
+        self.channels
+            .get(spin)
+            .map(|channel| &channel.weighted_density)
+    }
+
+    pub(super) fn alpha_occupation(&self) -> &wgpu::Buffer {
+        &self.alpha_occupation
+    }
+
+    pub(super) fn beta_occupation(&self) -> &wgpu::Buffer {
+        &self.beta_occupation
+    }
+}
+
 impl WebGpuContext {
     /// Solve `F C = S C ε` with a static host-prepared `X = S⁻¹ᐟ²` and a
     /// storage-resident cyclic Jacobi diagonalization of `Xᵀ F X`.
@@ -317,240 +627,46 @@ impl WebGpuContext {
             })
             .unwrap_or(true);
         if rebuild {
-            let (rounds, pairs_per_round, pairs, mapping) = round_robin_schedule(n)?;
-            let matrix_params = MatrixParamsGpu {
-                n: to_u32(n, "resident spectral SCF dimension")?,
-                m: to_u32(n, "resident spectral SCF orbital count")?,
-                inner: 0,
-                cols: 0,
-                diagonal_floor: 0.0,
-                reserved0: 0.0,
-                reserved1: 0.0,
-                reserved2: 0.0,
-            };
-            let jacobi_params = JacobiParamsGpu {
-                n: matrix_params.n,
-                rounds: to_u32(rounds, "resident spectral Jacobi round count")?,
-                pairs_per_round: to_u32(pairs_per_round, "resident spectral Jacobi pair count")?,
-                max_sweeps: to_u32(max_sweeps, "resident spectral Jacobi sweep count")?,
-                tolerance,
-                reserved0: 0.0,
-                reserved1: 0.0,
-                reserved2: 0.0,
-            };
-            let occupation_params = OccupationParamsGpu {
-                n: matrix_params.n,
-                nspin: to_u32(nspin, "resident spectral SCF spin count")?,
-                reserved0: 0,
-                reserved1: 0,
-                alpha_electrons: electron_counts[0],
-                beta_electrons: electron_counts[1],
-                reserved2: 0.0,
-                reserved3: 0.0,
-            };
-            let mut channels = Vec::with_capacity(nspin);
-            for (spin, fock) in fock_channels.iter().enumerate() {
-                channels.push(ScfSpectralChannelResident {
-                    fock: self
-                        .create_mutable_storage(&format!("resident spectral Fock {spin}"), fock)?,
-                    temp: self
-                        .create_output::<f32>(&format!("resident spectral F X {spin}"), square)?,
-                    projected: self.create_output::<f32>(
-                        &format!("resident spectral projected Fock {spin}"),
-                        square,
-                    )?,
-                    scratch: self.create_output::<f32>(
-                        &format!("resident spectral Jacobi scratch {spin}"),
-                        square,
-                    )?,
-                    vectors: self.create_output::<f32>(
-                        &format!("resident spectral Jacobi vectors {spin}"),
-                        square,
-                    )?,
-                    sorted_vectors: self.create_output::<f32>(
-                        &format!("resident spectral sorted vectors {spin}"),
-                        square,
-                    )?,
-                    eigenvalues: self.create_output::<f32>(
-                        &format!("resident spectral eigenvalues {spin}"),
-                        n,
-                    )?,
-                    coefficients: self.create_output::<f32>(
-                        &format!("resident spectral coefficients {spin}"),
-                        square,
-                    )?,
-                    density: self.create_output::<f32>(
-                        &format!("resident spectral density {spin}"),
-                        square,
-                    )?,
-                    weighted_density: self.create_output::<f32>(
-                        &format!("resident spectral weighted density {spin}"),
-                        square,
-                    )?,
-                });
-            }
-            *resident_guard = Some(ScfSpectralResident {
-                n,
-                nspin,
+            let fock_buffers = fock_channels
+                .iter()
+                .enumerate()
+                .map(|(spin, fock)| {
+                    self.create_mutable_storage(&format!("resident spectral Fock {spin}"), fock)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let fock_buffer_refs = fock_buffers.iter().collect::<Vec<_>>();
+            *resident_guard = Some(ScfSpectralResident::new_with_fock_buffers(
+                self,
+                &fock_buffer_refs,
+                orthogonalizer,
                 electron_counts,
+                nspin,
+                n,
                 max_sweeps,
                 tolerance,
-                matrix_params: self
-                    .create_uniform("resident spectral matrix params", &matrix_params),
-                jacobi_params: self
-                    .create_uniform("resident spectral Jacobi params", &jacobi_params),
-                occupation_params: self
-                    .create_uniform("resident spectral occupation params", &occupation_params),
-                orthogonalizer: self
-                    .create_storage("resident spectral orthogonalizer", orthogonalizer)?,
-                pairs: self.create_storage("resident spectral Jacobi pairs", &pairs)?,
-                mapping: self.create_storage("resident spectral Jacobi map", &mapping)?,
-                alpha_occupation: self
-                    .create_output::<f32>("resident spectral alpha occupation", n)?,
-                beta_occupation: self
-                    .create_output::<f32>("resident spectral beta occupation", n)?,
-                logical0_occupation: self
-                    .create_output::<f32>("resident spectral logical occupation 0", n)?,
-                logical1_occupation: self
-                    .create_output::<f32>("resident spectral logical occupation 1", n)?,
-                channels,
-            });
+            )?);
         } else {
             let resident = resident_guard
                 .as_ref()
                 .expect("resident spectral state exists above");
             for (spin, fock) in fock_channels.iter().enumerate() {
-                self.write_buffer(&resident.channels[spin].fock, 0, bytemuck::cast_slice(fock));
+                let buffer = resident.fock(spin).ok_or_else(|| {
+                    Error::InvalidInput(
+                        "resident spectral Fock channel disappeared after preparation".to_string(),
+                    )
+                })?;
+                self.write_buffer(buffer, 0, bytemuck::cast_slice(fock));
             }
         }
         let resident = resident_guard
             .as_ref()
             .expect("resident spectral state initialized above");
-        let matrix_params = MatrixParamsGpu {
-            n: to_u32(n, "resident spectral dispatch dimension")?,
-            m: to_u32(n, "resident spectral dispatch orbital count")?,
-            inner: 0,
-            cols: 0,
-            diagonal_floor: 0.0,
-            reserved0: 0.0,
-            reserved1: 0.0,
-            reserved2: 0.0,
-        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("resident spectral SCF graph"),
             });
-        self.encode_dispatch(
-            &mut encoder,
-            find_kernel("aufbau_occupation_main")?,
-            &[
-                (0, &resident.occupation_params),
-                (1, &resident.alpha_occupation),
-                (2, &resident.beta_occupation),
-                (3, &resident.logical0_occupation),
-                (4, &resident.logical1_occupation),
-            ],
-            [div_ceil(matrix_params.n, 64), 1, 1],
-        );
-        for (spin, channel) in resident.channels.iter().enumerate() {
-            self.encode_dispatch(
-                &mut encoder,
-                find_kernel("square_matmul_main")?,
-                &[
-                    (0, &resident.matrix_params),
-                    (1, &channel.fock),
-                    (2, &resident.orthogonalizer),
-                    (7, &channel.temp),
-                ],
-                [
-                    div_ceil(matrix_params.n, 8),
-                    div_ceil(matrix_params.n, 8),
-                    1,
-                ],
-            );
-            self.encode_dispatch(
-                &mut encoder,
-                find_kernel("transpose_left_matmul_main")?,
-                &[
-                    (0, &resident.matrix_params),
-                    (1, &resident.orthogonalizer),
-                    (2, &channel.temp),
-                    (7, &channel.projected),
-                ],
-                [
-                    div_ceil(matrix_params.n, 8),
-                    div_ceil(matrix_params.n, 8),
-                    1,
-                ],
-            );
-            self.encode_dispatch(
-                &mut encoder,
-                find_kernel("jacobi_eigensolve_main")?,
-                &[
-                    (0, &resident.jacobi_params),
-                    (1, &channel.projected),
-                    (2, &channel.scratch),
-                    (3, &channel.vectors),
-                    (4, &channel.sorted_vectors),
-                    (5, &channel.eigenvalues),
-                    (6, &resident.pairs),
-                    (7, &resident.mapping),
-                ],
-                [1, 1, 1],
-            );
-            self.encode_dispatch(
-                &mut encoder,
-                find_kernel("square_matmul_main")?,
-                &[
-                    (0, &resident.matrix_params),
-                    (1, &resident.orthogonalizer),
-                    (2, &channel.sorted_vectors),
-                    (7, &channel.coefficients),
-                ],
-                [
-                    div_ceil(matrix_params.n, 8),
-                    div_ceil(matrix_params.n, 8),
-                    1,
-                ],
-            );
-            let occupation = if spin == 0 {
-                &resident.logical0_occupation
-            } else {
-                &resident.logical1_occupation
-            };
-            self.encode_dispatch(
-                &mut encoder,
-                find_kernel("density_main")?,
-                &[
-                    (0, &resident.matrix_params),
-                    (1, &channel.coefficients),
-                    (4, occupation),
-                    (10, &channel.density),
-                ],
-                [
-                    div_ceil(matrix_params.n, 8),
-                    div_ceil(matrix_params.n, 8),
-                    1,
-                ],
-            );
-            self.encode_dispatch(
-                &mut encoder,
-                find_kernel("energy_weighted_density_main")?,
-                &[
-                    (0, &resident.matrix_params),
-                    (1, &channel.coefficients),
-                    (2, &channel.eigenvalues),
-                    (4, occupation),
-                    (10, &channel.weighted_density),
-                ],
-                [
-                    div_ceil(matrix_params.n, 8),
-                    div_ceil(matrix_params.n, 8),
-                    1,
-                ],
-            );
-        }
+        resident.encode(self, &mut encoder)?;
         let mut sources = Vec::with_capacity(2 + 4 * nspin);
         sources.push((&resident.alpha_occupation, n * size_of::<f32>()));
         sources.push((&resident.beta_occupation, n * size_of::<f32>()));
