@@ -25,6 +25,7 @@ use tb::audit::OneElectronResponseSource as GxtbOneElectronResponseReplaySource;
 use tb::basis::BasisSet;
 use tb::container::ContainerCache;
 use tb::disp::{D4Dispersion, DispersionType};
+use tb::electronic::HamiltonianIntegrals;
 use tb::method::XtbCalculator;
 use tb::scf::{
     gxtb_printed_component_layers, scf_dynamic_slot_source_fingerprints,
@@ -38,7 +39,6 @@ use tb::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
 use tb::xtb::gxtb_exchange::GXTB_EXCHANGE_TRACE_ENV;
 use tb::xtb::gxtb_shell_tb::{GxtbShellTbRuntime, GXTB_SHELL_TB_POTENTIAL_TRACE_ENV};
 use tb::xtb::gxtb_spin::{GxtbSpinPolarization, GXTB_SPIN_TRACE_ENV};
-use tb::xtb::h0::HamiltonianIntegrals;
 use tb::xtb::singlepoint::{
     xtb_gxtb_fixed_density_electronic_matrices, xtb_singlepoint,
     xtb_singlepoint_with_electronic_matrices, AccuracySettings,

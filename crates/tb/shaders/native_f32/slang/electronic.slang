@@ -69,11 +69,57 @@ void mulliken_ao_main(uint3 dispatchThreadID : SV_DispatchThreadID)
     if (kappa >= params.n)
         return;
 
-    float population = 0.0f;
-    float3 dipole = float3(0.0f);
-    float4 theta0 = float4(0.0f);
-    float2 theta1 = float2(0.0f);
-    for (uint lambda = 0; lambda < params.n; ++lambda)
+    // Four independent lanes shorten all AO-to-multipole reductions while
+    // keeping products in native f32. The final horizontal sums are balanced.
+    float4 populationLanes = float4(0.0f);
+    float4 dipoleX = float4(0.0f);
+    float4 dipoleY = float4(0.0f);
+    float4 dipoleZ = float4(0.0f);
+    float4 thetaXX = float4(0.0f);
+    float4 thetaYY = float4(0.0f);
+    float4 thetaZZ = float4(0.0f);
+    float4 thetaXY = float4(0.0f);
+    float4 thetaXZ = float4(0.0f);
+    float4 thetaYZ = float4(0.0f);
+    uint lambda = 0;
+    for (; lambda + 3 < params.n; lambda += 4)
+    {
+        float4 p = float4(
+            density[kappa * params.n + lambda],
+            density[kappa * params.n + lambda + 1],
+            density[kappa * params.n + lambda + 2],
+            density[kappa * params.n + lambda + 3]);
+        AoIntegral integral0 = aoIntegrals[(lambda + 0) * params.n + kappa];
+        AoIntegral integral1 = aoIntegrals[(lambda + 1) * params.n + kappa];
+        AoIntegral integral2 = aoIntegrals[(lambda + 2) * params.n + kappa];
+        AoIntegral integral3 = aoIntegrals[(lambda + 3) * params.n + kappa];
+        populationLanes = mad(p, float4(
+            integral0.overlapAndPad.x, integral1.overlapAndPad.x,
+            integral2.overlapAndPad.x, integral3.overlapAndPad.x), populationLanes);
+        dipoleX = mad(-p, float4(integral0.dipole.x, integral1.dipole.x, integral2.dipole.x, integral3.dipole.x), dipoleX);
+        dipoleY = mad(-p, float4(integral0.dipole.y, integral1.dipole.y, integral2.dipole.y, integral3.dipole.y), dipoleY);
+        dipoleZ = mad(-p, float4(integral0.dipole.z, integral1.dipole.z, integral2.dipole.z, integral3.dipole.z), dipoleZ);
+        thetaXX = mad(-p, float4(integral0.quadrupole0.x, integral1.quadrupole0.x, integral2.quadrupole0.x, integral3.quadrupole0.x), thetaXX);
+        thetaYY = mad(-p, float4(integral0.quadrupole0.y, integral1.quadrupole0.y, integral2.quadrupole0.y, integral3.quadrupole0.y), thetaYY);
+        thetaZZ = mad(-p, float4(integral0.quadrupole0.z, integral1.quadrupole0.z, integral2.quadrupole0.z, integral3.quadrupole0.z), thetaZZ);
+        thetaXY = mad(-p, float4(integral0.quadrupole0.w, integral1.quadrupole0.w, integral2.quadrupole0.w, integral3.quadrupole0.w), thetaXY);
+        thetaXZ = mad(-p, float4(integral0.quadrupole1.x, integral1.quadrupole1.x, integral2.quadrupole1.x, integral3.quadrupole1.x), thetaXZ);
+        thetaYZ = mad(-p, float4(integral0.quadrupole1.y, integral1.quadrupole1.y, integral2.quadrupole1.y, integral3.quadrupole1.y), thetaYZ);
+    }
+    float population = (populationLanes.x + populationLanes.y) + (populationLanes.z + populationLanes.w);
+    float3 dipole = float3(
+        (dipoleX.x + dipoleX.y) + (dipoleX.z + dipoleX.w),
+        (dipoleY.x + dipoleY.y) + (dipoleY.z + dipoleY.w),
+        (dipoleZ.x + dipoleZ.y) + (dipoleZ.z + dipoleZ.w));
+    float4 theta0 = float4(
+        (thetaXX.x + thetaXX.y) + (thetaXX.z + thetaXX.w),
+        (thetaYY.x + thetaYY.y) + (thetaYY.z + thetaYY.w),
+        (thetaZZ.x + thetaZZ.y) + (thetaZZ.z + thetaZZ.w),
+        (thetaXY.x + thetaXY.y) + (thetaXY.z + thetaXY.w));
+    float2 theta1 = float2(
+        (thetaXZ.x + thetaXZ.y) + (thetaXZ.z + thetaXZ.w),
+        (thetaYZ.x + thetaYZ.y) + (thetaYZ.z + thetaYZ.w));
+    for (; lambda < params.n; ++lambda)
     {
         float p = density[kappa * params.n + lambda];
         AoIntegral integral = aoIntegrals[lambda * params.n + kappa];

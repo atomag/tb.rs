@@ -343,7 +343,16 @@ impl MullikenProjectionCache {
     }
 
     pub(crate) fn from_basis(basis: &BasisSet, nsh: usize, nat: usize) -> Self {
-        Self::from_layout(&basis.ao2sh, &basis.ao2at, nsh, nat, nat, basis.nao())
+        let layout = basis.layout();
+        debug_assert!(layout.is_consistent());
+        Self::from_layout(
+            layout.ao_to_shell,
+            layout.ao_to_atom,
+            nsh,
+            nat,
+            nat,
+            layout.nao,
+        )
     }
 
     #[inline]

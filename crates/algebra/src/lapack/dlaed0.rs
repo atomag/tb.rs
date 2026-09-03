@@ -9,7 +9,7 @@ use crate::{Error, Real, Result};
 use ndarray::{s, Array2, ArrayView2, ShapeBuilder};
 
 use super::dgemm::dgemm_view;
-use super::dlaed1::{dlaed1_with_scratch, Dlaed1Scratch};
+use super::dlaed1::{dlaed1_with_scratch_vector_limit, Dlaed1Scratch};
 use super::dlaed7::{dlaed7_with_scratch, Dlaed7Scratch};
 use super::dsteqr::dsteqr;
 use super::ilaenv::ilaenv;
@@ -95,6 +95,22 @@ pub(crate) fn dlaed0_with_scratch(
     qstore: &mut Array2<Real>,
     scratch: &mut Dlaed0Scratch,
 ) -> Result<()> {
+    dlaed0_with_scratch_vector_limit(icompq, qsiz, n, d, e, q, qstore, n, scratch)
+}
+
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dlaed0_with_scratch_vector_limit(
+    icompq: i32,
+    qsiz: usize,
+    n: usize,
+    d: &mut [Real],
+    e: &mut [Real],
+    q: &mut Array2<Real>,
+    qstore: &mut Array2<Real>,
+    vector_limit: usize,
+    scratch: &mut Dlaed0Scratch,
+) -> Result<()> {
     let mut info = 0;
     if !(0..=2).contains(&icompq) {
         info = -1;
@@ -124,6 +140,7 @@ pub(crate) fn dlaed0_with_scratch(
     if n == 0 {
         return Ok(());
     }
+    let vector_limit = vector_limit.min(n);
 
     let smlsiz = ilaenv(9, "DLAED0", " ", 0, 0, 0, 0) as usize;
 
@@ -294,8 +311,37 @@ pub(crate) fn dlaed0_with_scratch(
             };
 
             if icompq == 2 {
+                let merge_vector_limit = if subpbs == 2 {
+                    vector_limit.min(matsiz)
+                } else {
+                    matsiz
+                };
                 let mut indxq = std::mem::take(&mut scratch.indxq);
-                merge_submatrix_dlaed1(submat, matsiz, msd2, d, e, q, &mut indxq, scratch)?;
+                if subpbs == 2 && submat == 0 && matsiz == n {
+                    let rho = e[msd2 - 1];
+                    dlaed1_with_scratch_vector_limit(
+                        n,
+                        d,
+                        q,
+                        &mut indxq[..n],
+                        rho,
+                        msd2,
+                        merge_vector_limit,
+                        &mut scratch.dlaed1,
+                    )?;
+                } else {
+                    merge_submatrix_dlaed1(
+                        submat,
+                        matsiz,
+                        msd2,
+                        d,
+                        e,
+                        q,
+                        &mut indxq,
+                        merge_vector_limit,
+                        scratch,
+                    )?;
+                }
                 scratch.indxq = indxq;
             } else {
                 let curprb = i / 2;
@@ -362,6 +408,9 @@ pub(crate) fn dlaed0_with_scratch(
     } else if icompq == 2 {
         let indxq = std::mem::take(&mut scratch.indxq);
         apply_index_permutation(n, d, q, &indxq, scratch);
+        if vector_limit < n {
+            q.slice_mut(s![..n, vector_limit..n]).fill(ZERO);
+        }
         scratch.indxq = indxq;
     } else {
         // ICOMPQ=0: permute D only.
@@ -438,6 +487,7 @@ fn merge_submatrix_dlaed1(
     e: &mut [Real],
     q: &mut Array2<Real>,
     indxq: &mut [usize],
+    vector_limit: usize,
     scratch: &mut Dlaed0Scratch,
 ) -> Result<()> {
     let end = submat + matsiz;
@@ -453,13 +503,14 @@ fn merge_submatrix_dlaed1(
     scratch.indxq_sub.copy_from_slice(&indxq[submat..end]);
     let rho = e[submat + msd2 - 1];
 
-    dlaed1_with_scratch(
+    dlaed1_with_scratch_vector_limit(
         matsiz,
         &mut scratch.d_sub,
         &mut scratch.q_sub,
         &mut scratch.indxq_sub,
         rho,
         msd2,
+        vector_limit,
         &mut scratch.dlaed1,
     )?;
 
@@ -609,9 +660,9 @@ fn copy_array2_to_qstore_cols(
 
 #[cfg(test)]
 mod tests {
-    use super::dlaed0;
+    use super::{dlaed0, dlaed0_with_scratch_vector_limit, Dlaed0Scratch};
     use crate::Real;
-    use ndarray::Array2;
+    use ndarray::{s, Array2};
 
     fn max_abs(values: &Array2<Real>) -> Real {
         values.iter().map(|value| value.abs()).fold(0.0, Real::max)
@@ -659,6 +710,78 @@ mod tests {
             }
         }
         assert!(max_abs(&(lhs - rhs)) < 1e-9);
+    }
+
+    #[test]
+    fn dlaed0_icompq2_root_limit_matches_full_prefix_bitwise() {
+        let n = 76;
+        let limit = 50;
+        let d_original = (0..n)
+            .map(|i| 1.5 + 0.013 * i as Real + 0.001 * (i % 7) as Real)
+            .collect::<Vec<_>>();
+        let e_original = (0..n - 1)
+            .map(|i| 0.07 + 0.002 * (i % 5) as Real)
+            .collect::<Vec<_>>();
+
+        let mut d_full = d_original.clone();
+        let mut e_full = e_original.clone();
+        let mut q_full = Array2::<Real>::zeros((n, n));
+        let mut qstore_full = Array2::<Real>::zeros((n, n));
+        dlaed0(
+            2,
+            n,
+            n,
+            &mut d_full,
+            &mut e_full,
+            &mut q_full,
+            &mut qstore_full,
+        )
+        .unwrap();
+
+        let mut d_limited = d_original.clone();
+        let mut e_limited = e_original.clone();
+        let mut q_limited = Array2::<Real>::zeros((n, n));
+        let mut qstore_limited = Array2::<Real>::zeros((n, n));
+        let mut scratch = Dlaed0Scratch::new();
+        dlaed0_with_scratch_vector_limit(
+            2,
+            n,
+            n,
+            &mut d_limited,
+            &mut e_limited,
+            &mut q_limited,
+            &mut qstore_limited,
+            limit,
+            &mut scratch,
+        )
+        .unwrap();
+
+        assert!(d_limited
+            .iter()
+            .zip(&d_full)
+            .all(|(actual, expected)| actual.to_bits() == expected.to_bits()));
+        for row in 0..n {
+            for col in 0..limit {
+                assert_eq!(
+                    q_limited[[row, col]].to_bits(),
+                    q_full[[row, col]].to_bits()
+                );
+            }
+            for col in limit..n {
+                assert_eq!(q_limited[[row, col]], 0.0);
+            }
+        }
+
+        let prefix = q_limited.slice(s![.., ..limit]);
+        let ortho = prefix.t().dot(&prefix) - Array2::<Real>::eye(limit);
+        assert!(max_abs(&ortho) < 1.0e-9);
+        let t = tridiagonal_matrix(&d_original, &e_original);
+        let mut rhs = prefix.to_owned();
+        for col in 0..limit {
+            rhs.column_mut(col)
+                .mapv_inplace(|value| value * d_limited[col]);
+        }
+        assert!(max_abs(&(t.dot(&prefix) - rhs)) < 1.0e-8);
     }
 
     #[test]

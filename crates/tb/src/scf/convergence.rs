@@ -24,6 +24,30 @@ impl Default for ConvergenceCriteria {
     }
 }
 
+/// Method-resolved convergence parameters shared by host and resident executors.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ScfConvergenceSpec {
+    pub(crate) max_cycles: usize,
+    pub(crate) energy_threshold: f64,
+    pub(crate) density_threshold: f64,
+}
+
+impl ScfConvergenceSpec {
+    /// Apply the method's threshold transform exactly once while retaining the common cycle budget.
+    #[inline]
+    pub(crate) fn from_criteria_with(
+        criteria: &ConvergenceCriteria,
+        transform: impl FnOnce(f64, f64) -> (f64, f64),
+    ) -> Self {
+        let (energy_threshold, density_threshold) = transform(criteria.energy, criteria.density);
+        Self {
+            max_cycles: criteria.max_iter,
+            energy_threshold,
+            density_threshold,
+        }
+    }
+}
+
 /// Convergence status
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConvergenceStatus {
@@ -75,4 +99,29 @@ pub fn check_convergence(
     };
 
     (status, delta_e, rms_density)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn convergence_spec_applies_method_transform_once() {
+        let criteria = ConvergenceCriteria {
+            energy: 2.0e-6,
+            density: 3.0e-5,
+            max_iter: 73,
+            diis_error: 1.0e-3,
+        };
+        let mut calls = 0usize;
+        let spec = ScfConvergenceSpec::from_criteria_with(&criteria, |energy, density| {
+            calls += 1;
+            (energy * 0.5, density * 2.0)
+        });
+
+        assert_eq!(calls, 1);
+        assert_eq!(spec.max_cycles, 73);
+        assert_eq!(spec.energy_threshold, 1.0e-6);
+        assert_eq!(spec.density_threshold, 6.0e-5);
+    }
 }

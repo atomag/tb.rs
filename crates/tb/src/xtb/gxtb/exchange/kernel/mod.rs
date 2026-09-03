@@ -61,6 +61,8 @@ pub(crate) use dense_fock::reset_gxtb_kfock_directional_fock_replay_count;
 pub(crate) use dense_fock::reset_gxtb_kfock_unprepared_live_source_build_count;
 pub(crate) use dense_fock::GxtbKfockDenseFock;
 pub(crate) use dense_fock::GxtbKfockDenseReplayForDensity;
+#[cfg(feature = "webgpu")]
+pub(crate) use dense_fock::GxtbKfockDirectPreparedF32;
 pub(crate) use dense_fock::GxtbKfockOnecenterShellTensorSource;
 #[cfg(feature = "gxtb-audit")]
 pub(crate) use dense_fock::GxtbKfockOnsiteRiBoReplaySources;

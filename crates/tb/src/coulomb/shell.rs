@@ -2611,11 +2611,11 @@ fn norm3(v: [f64; 3]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scf::shell_coulomb::{
+    use crate::xtb::calculator::XtbCalculator;
+    use crate::xtb::gfn2::shell_coulomb::{
         shell_coulomb_energy as legacy_shell_coulomb_energy,
         shell_coulomb_potential as legacy_shell_coulomb_potential,
     };
-    use crate::xtb::calculator::XtbCalculator;
     use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
     use mctc::io::Element;
     use mctc::io::{read_structure, CoordinateUnit, PeriodicBoundary};

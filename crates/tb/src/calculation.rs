@@ -11,7 +11,7 @@
 mod api;
 
 pub use crate::properties::{PropertyCapabilities, PropertyRequest, PropertyResult};
-pub use crate::xtb::calculator::PreparedCalculation;
+pub use crate::xtb::calculator::{ElectronicStateReuse, PreparedCalculation};
 pub use crate::xtb::singlepoint::{
     AtomEnergyMode, CalculationOptions, ElectronicTemperature, ScfTemperatureAnneal,
     ScfTemperatureAnnealMode,

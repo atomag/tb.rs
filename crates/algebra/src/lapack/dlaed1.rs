@@ -8,7 +8,7 @@ use crate::{Error, Real, Result};
 use ndarray::Array2;
 
 use super::dlaed2::dlaed2;
-use super::dlaed3::{dlaed3_with_scratch, Dlaed3Scratch};
+use super::dlaed3::{dlaed3_with_scratch_vector_limit, Dlaed3Scratch};
 use super::dlamrg::dlamrg;
 use super::support::xerbla;
 
@@ -65,6 +65,21 @@ pub(crate) fn dlaed1_with_scratch(
     indxq: &mut [usize],
     rho: Real,
     cutpnt: usize,
+    scratch: &mut Dlaed1Scratch,
+) -> Result<()> {
+    dlaed1_with_scratch_vector_limit(n, d, q, indxq, rho, cutpnt, n, scratch)
+}
+
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dlaed1_with_scratch_vector_limit(
+    n: usize,
+    d: &mut [Real],
+    q: &mut Array2<Real>,
+    indxq: &mut [usize],
+    rho: Real,
+    cutpnt: usize,
+    vector_limit: usize,
     scratch: &mut Dlaed1Scratch,
 ) -> Result<()> {
     let mut info = 0;
@@ -141,15 +156,13 @@ pub(crate) fn dlaed1_with_scratch(
     )?;
 
     if k != 0 {
-        let n12 = coltyp[0] + coltyp[1];
-        let n23 = coltyp[1] + coltyp[2];
-        let s_rows = (cutpnt + 1).max(n12).max(n23).max(1);
-        s.resize(s_rows * k, 0.0);
+        let requested = vector_limit.min(n);
+        let updated_limit = requested.min(k);
+        let s_len = k.max(k.saturating_mul(updated_limit));
+        s.resize(s_len, 0.0);
 
-        dlaed3_with_scratch(
+        dlaed3_with_scratch_vector_limit(
             k,
-            n,
-            cutpnt,
             d,
             q,
             rho,
@@ -158,7 +171,10 @@ pub(crate) fn dlaed1_with_scratch(
             &indxc[..n],
             &coltyp[..n.max(4)],
             &mut w[..n],
-            &mut s[..s_rows * k],
+            &mut s[..s_len],
+            updated_limit,
+            n,
+            cutpnt,
             dlaed3,
         )?;
 
@@ -168,6 +184,20 @@ pub(crate) fn dlaed1_with_scratch(
             indxq[i] = merged[i].checked_sub(1).ok_or_else(|| {
                 Error::Numerical("DLAED1: DLAMRG returned a zero index".to_string())
             })?;
+        }
+
+        // D(0:K) is sorted increasingly, while the deflated tail is merged as
+        // a second sorted sequence.  Therefore every updated eigenpair present
+        // in the requested merged prefix belongs to the updated prefix already
+        // reconstructed above.  Keep this invariant executable at the boundary
+        // where omitted columns would otherwise become observable.
+        if indxq[..requested]
+            .iter()
+            .any(|&source| source < k && source >= updated_limit)
+        {
+            return Err(Error::Numerical(
+                "DLAED1: requested prefix references an omitted secular vector".to_string(),
+            ));
         }
     } else {
         for (i, value) in indxq.iter_mut().take(n).enumerate() {

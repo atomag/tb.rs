@@ -1,0 +1,10 @@
+# Frozen before the baseline bridge experiment.
+id=baseline-cu-acac2-bridge
+hypothesis=The unrestricted bridge executes one additional spin-potential dispatch and one additional density dispatch while retaining three hard waits.
+minimum_cycles=8
+hard_waits_per_cycle=2.95,3.05
+submissions_per_cycle=5.95,6.05
+dispatches_per_cycle=8.95,9.05
+readbacks_per_cycle=2.95,3.05
+matrix_readbacks_per_cycle=1.95,2.05
+scf_loop_ms=25,65

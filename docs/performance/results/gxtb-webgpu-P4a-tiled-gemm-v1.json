@@ -1,0 +1,13 @@
+{
+  "experiment_id": "P4a-tiled-gemm-v1",
+  "verdict": "rejected_performance_hypothesis",
+  "correctness": "passed",
+  "pipeline_validation": "passed",
+  "records": [
+    {"n": 66, "naive_ms": 0.035289063, "tiled_ms": 0.034743164, "speedup": 1.015712398},
+    {"n": 79, "naive_ms": 0.034769531, "tiled_ms": 0.034700035, "speedup": 1.002002767},
+    {"n": 256, "naive_ms": 0.063780594, "tiled_ms": 0.081442719, "speedup": 0.783134389},
+    {"n": 396, "naive_ms": 0.210783844, "tiled_ms": 0.260675781, "speedup": 0.808605398}
+  ],
+  "diagnosis": "A 16x16 workgroup with one output per lane creates 256 active threads, two barriers per K tile, and too little register work per invocation for the Metal backend. Workgroup reuse did not amortize scheduling and synchronization overhead."
+}

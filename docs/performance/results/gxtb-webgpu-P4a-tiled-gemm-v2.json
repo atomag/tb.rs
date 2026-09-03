@@ -1,0 +1,13 @@
+{
+  "experiment_id": "P4a-tiled-gemm-v2",
+  "verdict": "matched_and_accepted",
+  "kernel": "16x16 data tile, 8x8 workgroup, 2x2 register microtile",
+  "correctness": "passed against previous WebGPU kernel and direct f64 accumulation",
+  "pipeline_validation": "all registered WGSL pipelines passed",
+  "records": [
+    {"n": 66, "naive_ms": 0.035847816, "tiled_ms": 0.036094074, "speedup": 0.993177334},
+    {"n": 79, "naive_ms": 0.035994629, "tiled_ms": 0.035852051, "speedup": 1.003976847},
+    {"n": 256, "naive_ms": 0.100853516, "tiled_ms": 0.078100266, "speedup": 1.291333836},
+    {"n": 396, "naive_ms": 0.242597656, "tiled_ms": 0.191098969, "speedup": 1.269486998}
+  ]
+}

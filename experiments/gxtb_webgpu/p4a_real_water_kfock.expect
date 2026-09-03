@@ -1,0 +1,11 @@
+# Frozen before executing the maintained water-owner P4a KFOCK gate.
+id=P4a-real-water-kfock
+fixture=tests/fixtures/gxtb/water/kfock.json
+max_fock_error_ha=0,8e-5
+max_scalar_response_error=0,8e-5
+exchange_energy_error_ha=0,8e-5
+submissions=1
+dispatches=11
+hard_waits=1
+readbacks=1
+pipeline_validation=required

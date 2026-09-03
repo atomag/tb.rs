@@ -75,8 +75,9 @@ fn gxtb_public_facade_exposes_supported_types() {
     assert!(size_of::<mulliken::Fock>() > 0);
     assert!(size_of::<onsite::Fock>() > 0);
     assert!(size_of::<tb::electronic::HamiltonianIntegrals>() > 0);
+    assert_eq!(tb::xtb::gfn2::gfn2_rep_alpha().len(), 86);
+    assert_eq!(tb::xtb::gfn2::gfn2_rep_zeff().len(), 86);
 
-    let _: Option<tb::xtb::h0::HamiltonianIntegrals> = None::<tb::electronic::HamiltonianIntegrals>;
     let _: Option<tb::electronic::Wavefunction> = None::<tb::wavefunction::Wavefunction>;
     let _: Option<tb::electronic::Potential> = None::<tb::scf::potential::Potential>;
     let _: Option<tb::xtb::GxtbModel> = None::<Model>;

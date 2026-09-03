@@ -1,0 +1,46 @@
+{
+  "experiment_id": "P3b-caffeine6-generation-pipeline",
+  "verdict": "matched_and_accepted",
+  "protocol": {
+    "system": "caffeine6",
+    "ao_dimension": 396,
+    "process_pairs": 6,
+    "ordering": "alternating",
+    "calculations_per_process": 3,
+    "discarded_repetition": 0,
+    "warm_repetitions_averaged": [1, 2]
+  },
+  "numerical": {
+    "energy_hartree": -4070.9108919535392,
+    "maximum_energy_delta_hartree": 0.0,
+    "iterations": 16,
+    "converged": true
+  },
+  "baseline_p3a": {
+    "submissions": 16,
+    "dispatches": 144,
+    "hard_waits": 16,
+    "readbacks": 16
+  },
+  "candidate_p3b": {
+    "submissions": 17,
+    "dispatches": 153,
+    "hard_waits": 16,
+    "readbacks": 17
+  },
+  "paired_summary": {
+    "candidate_wins": 5,
+    "median_relative_scf_loop_improvement_percent": 1.8793144139471902,
+    "median_scf_loop_saving_ms": 11.179000000000087,
+    "median_wall_saving_ms": 11.204489499999909,
+    "median_webgpu_wait_saving_ms": 15.329249999999998
+  },
+  "pairs": [
+    {"pair": 0, "baseline_loop_ms": 590.264, "candidate_loop_ms": 583.0125, "relative_improvement_percent": 1.2285180868221617},
+    {"pair": 1, "baseline_loop_ms": 624.1445, "candidate_loop_ms": 584.063, "relative_improvement_percent": 6.421830201179375},
+    {"pair": 2, "baseline_loop_ms": 594.292, "candidate_loop_ms": 582.568, "relative_improvement_percent": 1.9727675957273605},
+    {"pair": 3, "baseline_loop_ms": 594.156, "candidate_loop_ms": 581.259, "relative_improvement_percent": 2.1706420536020734},
+    {"pair": 4, "baseline_loop_ms": 595.034, "candidate_loop_ms": 601.1155, "relative_improvement_percent": -1.022042437911112},
+    {"pair": 5, "baseline_loop_ms": 595.455, "candidate_loop_ms": 584.821, "relative_improvement_percent": 1.7858612321670198}
+  ]
+}

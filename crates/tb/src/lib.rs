@@ -1,4 +1,5 @@
 #![doc = include_str!("overview.md")]
+#![recursion_limit = "256"]
 #![cfg_attr(not(feature = "runtime-diagnostics"), allow(unused))]
 // Reference parameter tables are transcribed verbatim from the Fortran
 // sources and published parametrisations; their digits must not be shortened.
@@ -70,8 +71,12 @@ pub mod method;
 // Core modules
 pub mod context;
 pub mod error;
+#[allow(dead_code)]
+pub(crate) mod experiment;
 pub mod properties;
+#[doc(hidden)]
 pub mod results;
+#[doc(hidden)]
 pub mod time;
 
 // xTB Hamiltonian
@@ -81,14 +86,17 @@ pub mod time;
 pub mod xtb;
 
 // Basis set handling
+#[doc(hidden)]
 pub mod basis;
 
 // Integral calculation
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[doc(hidden)]
 pub mod integral;
 
 // Coulomb interactions
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[doc(hidden)]
 pub mod coulomb;
 
 // Method-neutral electronic contracts
@@ -96,69 +104,93 @@ pub mod electronic;
 
 // SCF procedures
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[doc(hidden)]
 pub mod scf;
 
 // Wavefunction
 #[allow(clippy::type_complexity)]
+#[doc(hidden)]
 pub mod wavefunction;
 
 // Dispersion corrections
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[doc(hidden)]
 pub mod disp;
 
 // Coordination number
+#[doc(hidden)]
 pub mod ncoord;
 
 // Repulsion energy
+#[doc(hidden)]
 pub mod repulsion;
 
 // Classical corrections
 #[allow(clippy::too_many_arguments)]
+#[doc(hidden)]
 pub mod blas;
+#[doc(hidden)]
 pub mod classical;
 
 // Solvation models
 #[allow(clippy::too_many_arguments)]
 pub mod solvation;
+#[doc(hidden)]
 pub mod spin;
 
 // Data constants
+#[doc(hidden)]
 pub mod data;
 
 // Additional utilities
+#[doc(hidden)]
 pub mod adjlist;
 #[cfg(feature = "api")]
 pub mod api;
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod ceh;
 #[allow(clippy::too_many_arguments)]
+#[doc(hidden)]
 pub mod container;
+#[doc(hidden)]
 pub mod cutoff;
+#[doc(hidden)]
 pub mod external;
+#[doc(hidden)]
 pub mod fit;
 pub mod io;
+#[doc(hidden)]
 pub mod lapack;
+#[doc(hidden)]
 pub mod localization;
+#[doc(hidden)]
 pub mod mesh;
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[doc(hidden)]
 pub mod multicharge;
 #[allow(clippy::too_many_arguments)]
+#[doc(hidden)]
 pub mod optimize;
+#[doc(hidden)]
 pub mod output;
+#[doc(hidden)]
 pub mod pairwise;
 pub(crate) mod parallel;
 #[cfg(feature = "param-io")]
 pub mod param;
+#[doc(hidden)]
 pub mod periodic_pair;
 #[cfg(feature = "post-processing")]
 pub mod post_processing;
+#[doc(hidden)]
 pub mod wignerseitz;
 
 // Canonical public API. Implementation namespaces above remain public for
 // compatibility with existing translated and recovery-facing callers.
 pub use calculation::{
     AtomEnergyMode, CalculationOptions, CalculationResult, Calculator, CalculatorBuilder,
-    ElectronicTemperature, PreparedCalculation, ScfTemperatureAnneal, ScfTemperatureAnnealMode,
+    ElectronicStateReuse, ElectronicTemperature, PreparedCalculation, ScfTemperatureAnneal,
+    ScfTemperatureAnnealMode,
 };
 pub use context::Context;
 pub use error::{Error, Result};

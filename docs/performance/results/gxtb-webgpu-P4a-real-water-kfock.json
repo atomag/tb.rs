@@ -1,0 +1,16 @@
+{
+  "experiment_id": "P4a-real-water-kfock",
+  "verdict": "matched_and_accepted",
+  "fixture": "crates/tb/tests/fixtures/gxtb/water/kfock.json",
+  "ao_dimension": 6,
+  "maximum_fock_error_hartree": 1.082541704056e-7,
+  "maximum_scalar_response_error": 1.587504475098e-9,
+  "exchange_energy_error_hartree": 1.632335251411e-7,
+  "telemetry": {
+    "submissions": 1,
+    "dispatches": 11,
+    "hard_waits": 1,
+    "readbacks": 1
+  },
+  "pipeline_validation": "passed"
+}

@@ -554,6 +554,89 @@ fn gxtb_h0_gradient_uses_the_source_staged_gemm_boundary() {
 }
 
 #[test]
+fn gxtb_execution_sources_are_physically_theory_owned() {
+    let source_root = workspace_root().join("crates/tb/src");
+    let generic_scf = source_root.join("scf");
+    let mut violations = Vec::new();
+    visit_rust_files(&generic_scf, &mut |path, _| {
+        let relative = path
+            .strip_prefix(&generic_scf)
+            .expect("SCF source path under SCF root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("SCF source file has UTF-8 name");
+        if file_name.starts_with("gxtb_") || relative == "driver/resident_gpu.rs" {
+            violations.push(relative);
+        }
+    });
+    assert!(
+        violations.is_empty(),
+        "g-xTB execution sources returned to generic SCF ownership:\n{}",
+        violations.join("\n")
+    );
+
+    for required in [
+        "xtb/gxtb/backend/cpu_f32/gxtb_scf.rs",
+        "xtb/gxtb/backend/webgpu/gxtb_resident_scf.rs",
+        "xtb/gxtb/backend/webgpu/resident_driver.rs",
+    ] {
+        assert!(
+            source_root.join(required).is_file(),
+            "missing theory-owned g-xTB backend source {required}"
+        );
+    }
+
+    let native_root = fs::read_to_string(source_root.join("scf/f32_native/mod.rs"))
+        .expect("read native-f32 compatibility root");
+    let webgpu_root = fs::read_to_string(source_root.join("scf/f32_native/webgpu.rs"))
+        .expect("read WebGPU compatibility root");
+    let driver_root =
+        fs::read_to_string(source_root.join("scf/driver.rs")).expect("read SCF driver root");
+    assert!(native_root.contains("../../xtb/gxtb/backend/cpu_f32/"));
+    assert!(webgpu_root.contains("../../xtb/gxtb/backend/webgpu/"));
+    assert!(driver_root.contains("../xtb/gxtb/backend/webgpu/resident_driver.rs"));
+}
+
+#[test]
+fn shared_basis_layout_and_convergence_contracts_have_one_owner() {
+    let source_root = workspace_root().join("crates/tb/src");
+    let basis = fs::read_to_string(source_root.join("basis/type.rs"))
+        .expect("read canonical basis-layout owner");
+    let electronic = fs::read_to_string(source_root.join("electronic/integrals.rs"))
+        .expect("read method-neutral electronic integral owner");
+    let convergence = fs::read_to_string(source_root.join("scf/convergence.rs"))
+        .expect("read canonical SCF convergence owner");
+    let generic_driver = fs::read_to_string(source_root.join("scf/driver/state_machine.rs"))
+        .expect("read generic SCF state machine");
+    let resident_driver =
+        fs::read_to_string(source_root.join("xtb/gxtb/backend/webgpu/resident_driver.rs"))
+            .expect("read resident g-xTB SCF driver");
+    let mut first_party_source = String::new();
+    collect_rs_sources(&source_root, &mut first_party_source);
+
+    assert!(basis.contains("pub(crate) struct BasisLayoutRef"));
+    assert!(basis.contains("pub(crate) fn layout(&self) -> BasisLayoutRef"));
+    assert_eq!(first_party_source.matches("struct BasisLayoutRef").count(), 1);
+    assert!(electronic.contains("let layout = basis.layout();"));
+    assert!(resident_driver.contains("let basis_layout = basis.layout();"));
+
+    assert!(convergence.contains("pub(crate) struct ScfConvergenceSpec"));
+    assert_eq!(
+        first_party_source
+            .matches("struct ScfConvergenceSpec")
+            .count(),
+        1
+    );
+    for driver in [&generic_driver, &resident_driver] {
+        assert!(driver.contains("ScfConvergenceSpec::from_criteria_with"));
+        assert!(!driver.contains("settings.convergence.max_iter"));
+    }
+}
+
+#[test]
 fn generic_scf_interfaces_use_method_neutral_hooks() {
     let root = workspace_root().join("crates/tb/src");
     let model = fs::read_to_string(root.join("scf/model.rs"))
@@ -573,6 +656,12 @@ fn generic_scf_interfaces_use_method_neutral_hooks() {
         .expect("read generic SCF potential owner");
     let gxtb_hooks = fs::read_to_string(root.join("xtb/gxtb/scf/hooks.rs"))
         .expect("read g-xTB SCF hook adapter");
+    let resident_driver =
+        fs::read_to_string(root.join("xtb/gxtb/backend/webgpu/resident_driver.rs"))
+            .expect("read dedicated resident g-xTB SCF driver");
+    let resident_graph =
+        fs::read_to_string(root.join("xtb/gxtb/backend/webgpu/gxtb_resident_scf.rs"))
+            .expect("read canonical resident g-xTB SCF graph");
 
     for required in [
         "trait ScfMethodHooks",
@@ -639,6 +728,30 @@ fn generic_scf_interfaces_use_method_neutral_hooks() {
         boundary.matches("GxtbScfHooks::new").count(),
         1,
         "prepared-runtime boundary should construct exactly one g-xTB SCF adapter"
+    );
+    let resident_dispatch = boundary
+        .find("return resident_gpu::run_gxtb_resident_scf(")
+        .expect("resident g-xTB policy must return through its dedicated executor");
+    let generic_adapter = boundary
+        .find("GxtbScfHooks::new")
+        .expect("non-resident g-xTB policies require the generic adapter");
+    assert!(
+        resident_dispatch < generic_adapter,
+        "resident dispatch must occur before generic method-hook construction"
+    );
+    assert!(
+        !resident_driver.contains("scf_iterate_with_method_hooks("),
+        "dedicated resident executor must not re-enter the generic SCF loop"
+    );
+    assert!(
+        !gxtb_hooks.contains("fn resident_orbital_step(")
+            && !gxtb_hooks.contains("fn restore_resident_final_fock(")
+            && !gxtb_hooks.contains("begin_resident_fock_channels("),
+        "generic g-xTB hooks must not retain the legacy host-synchronized resident route"
+    );
+    assert!(
+        !resident_graph.contains("occupied_subspace"),
+        "production resident graph must use canonical diagonalization instead of the unstable occupied-subspace path"
     );
 
     let production_energy = region(
@@ -1021,7 +1134,7 @@ fn verify_source_module_graph(source_root: &Path, violations: &mut Vec<String>) 
                     .parent()
                     .expect("literal source owner has parent")
                     .join(&remainder[..end]);
-                if candidate.exists() {
+                if let Ok(candidate) = candidate.canonicalize() {
                     literal_references.insert(candidate);
                 }
                 remainder = &remainder[end + suffix.len()..];
@@ -1030,7 +1143,8 @@ fn verify_source_module_graph(source_root: &Path, violations: &mut Vec<String>) 
     }
 
     for (path, _) in &files {
-        if literal_references.contains(path)
+        let canonical_path = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if literal_references.contains(&canonical_path)
             || path == &source_root.join("lib.rs")
             || path == &source_root.join("main.rs")
             || path.starts_with(source_root.join("bin"))
@@ -1178,6 +1292,212 @@ fn shared_dependencies_are_inherited_from_the_workspace() {
 }
 
 #[test]
+fn public_root_modules_have_explicit_stability_classes() {
+    use std::collections::BTreeSet;
+
+    let root = workspace_root();
+    let lib = fs::read_to_string(root.join("crates/tb/src/lib.rs")).expect("read tb root");
+    let stability = fs::read_to_string(root.join("docs/api-stability.md"))
+        .expect("read API stability classification");
+
+    let stable = [
+        "calculation",
+        "context",
+        "electronic",
+        "error",
+        "method",
+        "properties",
+    ];
+    let expert = [
+        "api",
+        "ceh",
+        "io",
+        "param",
+        "post_processing",
+        "solvation",
+        "xtb",
+    ];
+    let audit = ["audit"];
+    let crate_private = ["experiment", "parallel"];
+    let compatibility = [
+        "adjlist",
+        "basis",
+        "blas",
+        "classical",
+        "container",
+        "coulomb",
+        "cutoff",
+        "data",
+        "disp",
+        "external",
+        "fit",
+        "integral",
+        "lapack",
+        "localization",
+        "mesh",
+        "multicharge",
+        "ncoord",
+        "optimize",
+        "output",
+        "pairwise",
+        "periodic_pair",
+        "repulsion",
+        "results",
+        "scf",
+        "spin",
+        "time",
+        "wavefunction",
+        "wignerseitz",
+    ];
+
+    let expected: BTreeSet<_> = stable
+        .iter()
+        .chain(expert.iter())
+        .chain(audit.iter())
+        .chain(compatibility.iter())
+        .copied()
+        .collect();
+    let actual: BTreeSet<_> = lib
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("pub mod ")
+                .and_then(|tail| tail.strip_suffix(';'))
+        })
+        .collect();
+    assert_eq!(actual, expected, "unclassified public root module");
+
+    let expected_crate_private: BTreeSet<_> = crate_private.into_iter().collect();
+    let actual_crate_private: BTreeSet<_> = lib
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("pub(crate) mod ")
+                .and_then(|tail| tail.strip_suffix(';'))
+        })
+        .collect();
+    assert_eq!(
+        actual_crate_private, expected_crate_private,
+        "unclassified crate-private root module"
+    );
+
+    fn attribute_block<'a>(source: &'a str, module: &str) -> &'a str {
+        let marker = format!("pub mod {module};");
+        let end = source
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing public root module {module}"));
+        let mut start = source[..end]
+            .rfind('\n')
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        while start > 0 {
+            let previous_end = start - 1;
+            let previous_start = source[..previous_end]
+                .rfind('\n')
+                .map(|index| index + 1)
+                .unwrap_or(0);
+            let previous = source[previous_start..previous_end].trim();
+            if previous.starts_with("#[") {
+                start = previous_start;
+            } else {
+                break;
+            }
+        }
+        &source[start..end]
+    }
+
+    for module in compatibility {
+        assert!(
+            attribute_block(&lib, module).contains("#[doc(hidden)]"),
+            "compatibility module {module} is visible in generated root docs"
+        );
+    }
+    for module in stable.into_iter().chain(expert).chain(audit) {
+        assert!(
+            !attribute_block(&lib, module).contains("#[doc(hidden)]"),
+            "maintained module {module} is hidden from generated root docs"
+        );
+    }
+
+    for heading in [
+        "## Stable facade",
+        "## Expert public API",
+        "## Audit API",
+        "## Crate-private infrastructure",
+        "## Compatibility implementation modules",
+        "## Narrow deprecated aliases",
+    ] {
+        assert!(
+            stability.contains(heading),
+            "API stability guide is missing {heading}"
+        );
+    }
+}
+
+#[test]
+fn narrow_compatibility_aliases_are_hidden_deprecated_and_unused_first_party() {
+    let root = workspace_root();
+    let h0 = fs::read_to_string(root.join("crates/tb/src/xtb/h0.rs"))
+        .expect("read H0 compatibility owner");
+    let scf =
+        fs::read_to_string(root.join("crates/tb/src/scf/mod.rs")).expect("read SCF module owner");
+    let repulsion = fs::read_to_string(root.join("crates/tb/src/repulsion/effective.rs"))
+        .expect("read repulsion compatibility owner");
+    let gfn2 = fs::read_to_string(root.join("crates/tb/src/xtb/gfn2.rs"))
+        .expect("read canonical GFN2 owner");
+
+    for source in [&h0, &scf, &repulsion] {
+        assert!(source.contains("#[doc(hidden)]"));
+        assert!(source.contains("#[deprecated(since = \"0.1.0\""));
+    }
+    assert!(gfn2.contains("pub mod shell_coulomb;"));
+    assert!(gfn2.contains("pub use adapters::{"));
+    assert!(gfn2.contains("gfn2_rep_alpha"));
+
+    let forbidden = [
+        "scf::shell_coulomb",
+        "xtb::h0::HamiltonianIntegrals",
+        "xtb::h0::AoShellBlockSpan",
+        "xtb::h0::MultipoleFockRef",
+        "xtb::h0::ShellColumnIndex",
+        "xtb::h0::SparseMultipoleBlock",
+        "repulsion::effective::gfn2_rep_alpha",
+        "repulsion::effective::gfn2_rep_zeff",
+        "repulsion::effective::gfn2_repulsion_parameters",
+    ];
+    let mut violations = Vec::new();
+    for directory in [
+        root.join("app"),
+        root.join("crates/stda"),
+        root.join("crates/tb/src"),
+        root.join("crates/tb/tests"),
+    ] {
+        visit_rust_files(&directory, &mut |path, source| {
+            let relative = path
+                .strip_prefix(&root)
+                .expect("first-party path under root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if relative == "crates/tb/tests/gxtb_repo_policy.rs"
+                || relative == "crates/tb/src/scf/shell_coulomb.rs"
+            {
+                return;
+            }
+            for term in forbidden {
+                if source.contains(term) {
+                    violations.push(format!("{relative} uses deprecated path {term:?}"));
+                }
+            }
+        });
+    }
+    assert!(
+        violations.is_empty(),
+        "first-party deprecated compatibility paths remain:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
 fn gfn2_parameter_binding_is_owned_by_the_method_adapter() {
     let root = workspace_root();
     let adapter_path = root.join("crates/tb/src/xtb/gfn2/adapters.rs");
@@ -1313,6 +1633,101 @@ fn electronic_integral_contracts_have_one_method_neutral_owner() {
         "generic electronic consumers bypass the neutral contract owner:\n{}",
         violations.join("\n")
     );
+}
+
+#[test]
+fn architecture_audit_is_workspace_owned_and_ci_enforced() {
+    let root = workspace_root();
+    let workspace = fs::read_to_string(root.join("Cargo.toml")).expect("read workspace manifest");
+    let manifest = fs::read_to_string(root.join("tools/architecture-audit/Cargo.toml"))
+        .expect("read architecture-audit manifest");
+    let source = fs::read_to_string(root.join("tools/architecture-audit/src/main.rs"))
+        .expect("read architecture-audit source");
+    let baseline = fs::read_to_string(root.join("tools/architecture-audit/baseline.txt"))
+        .expect("read architecture-audit baseline");
+    let report = fs::read_to_string(root.join("docs/architecture-audit.md"))
+        .expect("read generated architecture report");
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read CI workflow");
+
+    assert!(workspace.contains("\"tools/architecture-audit\""));
+    assert!(manifest.contains("name = \"architecture-audit\""));
+    assert!(!manifest.contains("[dependencies]"));
+    assert!(source.contains("strongly_connected_components"));
+    assert!(source.contains("FORBIDDEN_REVERSE_EDGES"));
+    assert!(baseline.contains("largest_scc_max="));
+    assert!(baseline.contains("forbidden_reverse_edges_max=0"));
+    assert!(report.contains("## Strongly connected components"));
+    assert!(report.contains("## Directed edges"));
+    assert!(ci.contains("cargo +nightly run -p architecture-audit --locked --offline -- --check"));
+}
+
+#[test]
+fn rustdoc_workflow_builds_three_governed_views_and_restricts_pages_deployment() {
+    let root = workspace_root();
+    let workflow = fs::read_to_string(root.join(".github/workflows/rustdoc.yml"))
+        .expect("read Rustdoc workflow");
+    let (build, deploy) = workflow
+        .split_once("\n  deploy:\n")
+        .expect("Rustdoc workflow has a dedicated deploy job");
+
+    for required in [
+        "pull_request:",
+        "branches:\n      - main",
+        "tags:\n      - \"v*\"",
+        "workflow_dispatch:",
+        "permissions:\n  contents: read",
+        "actions/checkout@v7",
+        "actions/upload-artifact@v7",
+        "actions/upload-pages-artifact@v5",
+        "target/rustdoc-public",
+        "target/rustdoc-all-features",
+        "target/rustdoc-private",
+        "cargo +nightly doc --workspace --no-deps --locked --offline",
+        "cargo +nightly doc --workspace --all-features --no-deps --locked --offline",
+        "cargo +nightly doc -p tb --all-features --document-private-items --no-deps --locked --offline",
+        "RUSTDOCFLAGS: -D warnings -Z unstable-options --document-hidden-items",
+        "name: rustdoc-public",
+        "name: rustdoc-all-features",
+        "name: rustdoc-private",
+        "tb/index.html",
+        "scf/index.html\" not in public",
+        "scf/index.html\" in private",
+        "name: github-pages",
+    ] {
+        assert!(
+            build.contains(required),
+            "Rustdoc build job is missing {required:?}"
+        );
+    }
+    assert!(!build.contains("pages: write"));
+    assert!(!build.contains("id-token: write"));
+    assert_eq!(
+        build
+            .matches("if: github.event_name != 'pull_request'")
+            .count(),
+        1,
+        "only the Pages artifact upload should be gated inside the build job"
+    );
+
+    for required in [
+        "if: github.event_name != 'pull_request'",
+        "needs: build",
+        "permissions:\n      pages: write\n      id-token: write",
+        "environment:\n      name: github-pages",
+        "url: ${{ steps.deployment.outputs.page_url }}",
+        "group: pages",
+        "cancel-in-progress: false",
+        "actions/configure-pages@v6",
+        "actions/deploy-pages@v5",
+        "artifact_name: github-pages",
+    ] {
+        assert!(
+            deploy.contains(required),
+            "Rustdoc deploy job is missing {required:?}"
+        );
+    }
+    assert_eq!(workflow.matches("pages: write").count(), 1);
+    assert_eq!(workflow.matches("id-token: write").count(), 1);
 }
 
 #[test]
@@ -1522,9 +1937,14 @@ fn supported_public_facade_and_governance_are_documented() {
         "## Testing tiers",
         "## Lint policy",
         "## Vendor integrity",
+        "## Architecture audit",
+        "## Governed Rustdoc publication",
         "tb::calculation",
         "tb::method",
         "tb::audit",
+        "rustdoc-public",
+        "rustdoc-all-features",
+        "rustdoc-private",
     ] {
         assert!(
             architecture.contains(required),
@@ -1539,6 +1959,7 @@ fn supported_public_facade_and_governance_are_documented() {
         "cargo +nightly doc -p tb --all-features --document-private-items --no-deps --locked --offline",
         "RUSTDOCFLAGS: -D warnings",
         "cargo +nightly test --workspace --doc --locked --offline",
+        "cargo +nightly run -p architecture-audit --locked --offline -- --check",
         "cargo +nightly test --workspace --locked --offline",
         "gxtb_molecule_charge_parity",
         "gxtb_periodic_workflows",

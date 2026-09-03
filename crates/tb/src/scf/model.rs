@@ -1,18 +1,20 @@
-//! Method-facing extension points for the generic SCF state machine.
+//! Theory-facing extension points for the generic SCF state machine.
 //!
 //! The generic iterator owns convergence, mixing, diagonalization, occupation
-//! updates, and orbital controllers. Method implementations contribute only
-//! their method-specific potential/energy terms through this narrow boundary.
+//! updates, and orbital controllers. Method implementations contribute their
+//! physical potential, energy, state-resolution, and response behavior through
+//! this contract. Alternate execution backends are owned by
+//! [`crate::scf::execution`].
 
 use crate::basis::BasisSet;
 use crate::coulomb::multipole::MultipoleInputScratch;
-use crate::electronic::integrals::HamiltonianIntegrals;
 use crate::error::Result;
+use crate::scf::execution::ScfExecutionHooks;
 use crate::scf::potential::ScfPotentialScratch;
 use crate::wavefunction::Wavefunction;
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{Array1, Array2};
+use ndarray::Array1;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct ScfMethodEnergy {
@@ -30,30 +32,19 @@ pub(crate) struct ScfMethodInput<'a> {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(any(not(feature = "webgpu"), target_arch = "wasm32"), allow(dead_code))]
-pub(crate) struct ScfMethodFockInput<'a> {
-    pub(crate) structure: &'a Structure,
-    pub(crate) basis: &'a BasisSet,
-    pub(crate) h0: &'a Array2<Real>,
-    pub(crate) integrals: &'a HamiltonianIntegrals,
-    pub(crate) potential: &'a ScfPotentialScratch,
-    pub(crate) nspin: usize,
-}
-
-#[derive(Clone, Copy)]
 pub(crate) struct ScfMethodResponseInput<'a> {
     pub(crate) structure: &'a Structure,
     pub(crate) basis: &'a BasisSet,
     pub(crate) coordination_numbers: Option<&'a [Real]>,
 }
 
-/// Method-specific contributions needed by the generic SCF algorithm.
+/// Method-specific physical contributions needed by the generic SCF algorithm.
 ///
 /// Calls are intentionally coarse grained: one potential hook and one energy
-/// hook per SCF evaluation. This keeps the hot matrix/vector kernels outside
+/// hook per SCF evaluation. This keeps hot matrix and vector kernels outside
 /// dynamic dispatch while preventing the generic driver from depending on
 /// concrete GFN2/g-xTB implementation types.
-pub(crate) trait ScfMethodHooks {
+pub(crate) trait ScfMethodHooks: ScfExecutionHooks {
     /// Optional atom-charge seed used by a method-specific initial guess.
     fn initial_charge_seed(&self) -> Option<&[Real]> {
         None
@@ -80,28 +71,6 @@ pub(crate) trait ScfMethodHooks {
         Ok(())
     }
 
-    /// Optionally build the complete exposed AO Fock channels.
-    /// Returns `true` when `channels` were replaced by the method owner.
-    fn build_fock_channels(
-        &mut self,
-        _input: ScfMethodFockInput<'_>,
-        _channels: &mut [Array2<Real>],
-    ) -> Result<bool> {
-        Ok(false)
-    }
-
-    /// Optionally rebuild density matrices from the solved coefficients.
-    /// Returns `true` when the density channels were replaced.
-    fn update_density(&mut self, _wavefunction: &mut Wavefunction) -> Result<bool> {
-        Ok(false)
-    }
-
-    /// Optionally build the analytical-gradient energy-weighted density matrix.
-    /// Returns `true` when the method owner populated `wavefunction.xmat`.
-    fn update_energy_weighted_density(&mut self, _wavefunction: &mut Wavefunction) -> Result<bool> {
-        Ok(false)
-    }
-
     /// Evaluate method-specific post-trace energy terms.
     fn energy(
         &mut self,
@@ -126,4 +95,5 @@ pub(crate) trait ScfMethodHooks {
 #[derive(Debug, Default)]
 pub(crate) struct NoScfMethodHooks;
 
+impl ScfExecutionHooks for NoScfMethodHooks {}
 impl ScfMethodHooks for NoScfMethodHooks {}

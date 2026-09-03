@@ -36,6 +36,24 @@ pub(crate) enum GxtbKfockOnecenterShellTensorSource {
     Eq156DualDensityChargeSourceWindow,
 }
 
+#[cfg(feature = "webgpu")]
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct GxtbKfockDirectPreparedF32 {
+    pub(crate) invariant_scale: Vec<f32>,
+    pub(crate) cluster1_scales: Vec<[f32; 2]>,
+    pub(crate) onsite_lambda: Vec<f32>,
+    pub(crate) resident_pair_static: Vec<[f32; 4]>,
+    pub(crate) resident_ao_shell: Vec<u32>,
+    pub(crate) resident_ao_coefficients: Vec<[f32; 2]>,
+    pub(crate) shell_owner_local: Vec<[u32; 2]>,
+    pub(crate) shell_ao_range: Vec<[u32; 2]>,
+    pub(crate) charge_derivative: Vec<f32>,
+    pub(crate) rotational_derivative: Vec<f32>,
+    pub(crate) atom_count: usize,
+    pub(crate) max_local_shells: usize,
+    pub(crate) n: usize,
+}
+
 /// Spin-resolved AO-cache output from the dense K-Fock path.
 ///
 /// The binary `get_kfock` dense replay is applied independently to the alpha and
@@ -1069,6 +1087,171 @@ impl GxtbKfockDenseFock {
 
     pub fn parameter_table(&self) -> Option<&GxtbParameterTable> {
         self.parameter_table.as_ref()
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn prepare_direct_webgpu_coefficients_f32_into(
+        &mut self,
+        input: DenseFockInput<'_>,
+        output: &mut GxtbKfockDirectPreparedF32,
+    ) -> Result<()> {
+        self.refresh_live_shell_charge_source_from_input(input, true)?;
+        self.validate_input(input, None)?;
+        if input.structure.periodic != PeriodicBoundary::None {
+            return Err(Error::InvalidInput(
+                "direct WebGPU KFOCK coefficients currently support finite structures only"
+                    .to_string(),
+            ));
+        }
+        let parameter_table = self.parameter_table.as_ref().ok_or_else(|| {
+            Error::InvalidInput("direct WebGPU KFOCK needs the parameter table".to_string())
+        })?;
+        let cluster1_scales = self.cluster1_scale_fields.as_ref().ok_or_else(|| {
+            Error::InvalidInput("direct WebGPU KFOCK needs cluster-1 scale fields".to_string())
+        })?;
+        let fields = self.live_cache_fields.as_ref().ok_or_else(|| {
+            Error::InvalidInput("direct WebGPU KFOCK needs live get_gons fields".to_string())
+        })?;
+        let rotational_shell_scales =
+            self.live_rotational_shell_scales.as_ref().ok_or_else(|| {
+                Error::InvalidInput(
+                    "direct WebGPU KFOCK needs live rotational shell scales".to_string(),
+                )
+            })?;
+        let lambda0 =
+            gxtb_fock_onecenter_exchange_tensor_from_tables(input.structure, input.basis)?;
+        let charge_exchange_scale = gxtb_fock_charge_exchange_scaling_by_atom_shell(input.basis)?;
+        let n = input.basis.nao;
+        let square = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("direct WebGPU KFOCK AO-square overflows usize".to_string())
+        })?;
+        let max_local_shells = fields.cache_218_charge_derivative.dim().0;
+        let shell_count = input.basis.nsh;
+        output.invariant_scale.resize(square, 0.0);
+        output.cluster1_scales.resize(square, [0.0; 2]);
+        output.onsite_lambda.resize(square, 0.0);
+        output.onsite_lambda.fill(0.0);
+        output.resident_pair_static.resize(square, [0.0; 4]);
+        output.resident_ao_shell.resize(n, 0);
+        output.resident_ao_coefficients.resize(n, [0.0; 2]);
+        for mu in 0..n {
+            let row_shell = input.basis.ao2sh[mu];
+            let row_atom = input.basis.sh2at[row_shell];
+            let local_row = row_shell - input.basis.ish_at[row_atom];
+            let angular = gxtb_get_gons_shell_angular_momentum(input.basis, row_shell)?;
+            output.resident_ao_shell[mu] = u32::try_from(row_shell).map_err(|_| {
+                Error::InvalidInput("resident KFOCK AO shell index exceeds u32".to_string())
+            })?;
+            output.resident_ao_coefficients[mu] = [
+                charge_exchange_scale[[local_row, row_atom]] as f32,
+                if angular == 0 {
+                    0.0
+                } else {
+                    1.0 / (4 * angular + 2) as f32
+                },
+            ];
+            for nu in 0..n {
+                let index = mu * n + nu;
+                let col_shell = input.basis.ao2sh[nu];
+                let col_atom = input.basis.sh2at[col_shell];
+                let local_col = col_shell - input.basis.ish_at[col_atom];
+                let base = parameter_table.density[[row_shell, col_shell]];
+                let base_sp = base
+                    - 4.0 * cluster1_scales.atom_bond_order_damping_matrix[[row_atom, col_atom]];
+                let lambda_prefactor = if row_atom == col_atom {
+                    GXTB_MFX_FOCK_EXCHANGE_FRACTION * lambda0[[local_row, local_col, row_atom]]
+                } else {
+                    0.0
+                };
+                output.resident_pair_static[index] =
+                    [base as f32, base_sp as f32, lambda_prefactor as f32, 0.0];
+                let mut invariant = base;
+                let mut sp_scale = base_sp;
+                let mut ps_scale = 0.0;
+                if row_atom == col_atom {
+                    let lambda =
+                        fields.cache_1a0_charge_scaled_lambda[[local_row, local_col, row_atom]];
+                    invariant += 0.5 * lambda;
+                    ps_scale += 0.5 * lambda;
+                    output.onsite_lambda[index] = lambda as f32;
+                }
+                if row_shell == col_shell {
+                    let rotational = rotational_shell_scales[row_shell];
+                    invariant -= 2.0 * rotational;
+                    sp_scale -= 2.0 * rotational;
+                }
+                output.invariant_scale[index] = invariant as f32;
+                output.cluster1_scales[index] = [sp_scale as f32, ps_scale as f32];
+            }
+        }
+        output.shell_owner_local.resize(shell_count, [0; 2]);
+        output.shell_ao_range.resize(shell_count, [0; 2]);
+        for shell in 0..shell_count {
+            let atom = input.basis.sh2at[shell];
+            let local = shell - input.basis.ish_at[atom];
+            output.shell_owner_local[shell] = [
+                u32::try_from(atom).map_err(|_| {
+                    Error::InvalidInput("direct KFOCK atom index exceeds u32".to_string())
+                })?,
+                u32::try_from(local).map_err(|_| {
+                    Error::InvalidInput("direct KFOCK local shell index exceeds u32".to_string())
+                })?,
+            ];
+            output.shell_ao_range[shell] = [
+                u32::try_from(input.basis.iao_sh[shell]).map_err(|_| {
+                    Error::InvalidInput("direct KFOCK AO start exceeds u32".to_string())
+                })?,
+                u32::try_from(input.basis.nao_sh[shell]).map_err(|_| {
+                    Error::InvalidInput("direct KFOCK AO count exceeds u32".to_string())
+                })?,
+            ];
+        }
+        let derivative_len = max_local_shells
+            .checked_mul(max_local_shells)
+            .and_then(|value| value.checked_mul(shell_count))
+            .ok_or_else(|| {
+                Error::InvalidInput("direct KFOCK derivative extent overflows usize".to_string())
+            })?;
+        output.charge_derivative.resize(derivative_len, 0.0);
+        let mut index = 0;
+        for target in 0..max_local_shells {
+            for source in 0..max_local_shells {
+                for differentiated in 0..shell_count {
+                    output.charge_derivative[index] =
+                        fields.cache_218_charge_derivative[[target, source, differentiated]] as f32;
+                    index += 1;
+                }
+            }
+        }
+        let rotational_len = max_local_shells.checked_mul(shell_count).ok_or_else(|| {
+            Error::InvalidInput(
+                "direct KFOCK rotational derivative extent overflows usize".to_string(),
+            )
+        })?;
+        output.rotational_derivative.resize(rotational_len, 0.0);
+        let mut index = 0;
+        for target in 0..max_local_shells {
+            for differentiated in 0..shell_count {
+                output.rotational_derivative[index] = fields
+                    .cache_2f0_rotational_same_shell_charge_derivative[[target, differentiated]]
+                    as f32;
+                index += 1;
+            }
+        }
+        output.atom_count = input.structure.natoms;
+        output.max_local_shells = max_local_shells;
+        output.n = n;
+        Ok(())
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn prepare_direct_webgpu_coefficients_f32(
+        &mut self,
+        input: DenseFockInput<'_>,
+    ) -> Result<GxtbKfockDirectPreparedF32> {
+        let mut output = GxtbKfockDirectPreparedF32::default();
+        self.prepare_direct_webgpu_coefficients_f32_into(input, &mut output)?;
+        Ok(output)
     }
 
     pub(crate) fn validate_input(

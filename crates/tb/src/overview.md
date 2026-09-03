@@ -21,9 +21,11 @@ New calculation-facing code should enter through these modules:
 
 The feature-gated `tb::audit` namespace exposes released-binary observations
 and replay tools. It is an audit boundary rather than a calculation API.
-Implementation namespaces such as `tb::xtb`, `tb::scf`, and `tb::integral`
-remain public for compatibility with translated numerical callers. They carry a
-narrower stability guarantee than the facade above.
+`tb::xtb`, `tb::ceh`, `tb::solvation`, and selected
+I/O/analysis modules form the documented expert API. Other translated
+implementation namespaces remain
+public for source compatibility and are hidden from the generated root index.
+Their exact classification is governed in `docs/api-stability.md`.
 
 A request can be configured without reaching into an implementation module:
 
@@ -34,6 +36,13 @@ let request = CalculationRequest::with_options(CalculationOptions::default())
     .retain_electronic_state(true);
 assert!(request.retain_electronic_state);
 ```
+
+
+## API stability classes
+
+Root modules are classified as stable facade, expert API, audit API, or hidden
+compatibility implementation. Narrow legacy aliases are deprecated only after
+first-party callers use their canonical owner.
 
 ## Method-neutral electronic contracts
 

@@ -8,6 +8,16 @@ use std::ops::Range;
 
 const GLOBAL_THREAD_ENV: &str = "TB_THREADS";
 
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const AUTO_THREAD_CAP: usize = 8;
+#[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+const AUTO_THREAD_CAP: usize = usize::MAX;
+
+#[inline]
+fn automatic_thread_budget(available: usize) -> usize {
+    available.min(AUTO_THREAD_CAP)
+}
+
 /// User request read from `TB_THREADS`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ThreadRequest {
@@ -52,7 +62,7 @@ pub fn requested_thread_budget() -> Option<usize> {
     let available = std::thread::available_parallelism().map(usize::from).ok()?;
     requested_threads().map(|request| match request {
         ThreadRequest::Count(count) => count.min(available),
-        ThreadRequest::Auto => available,
+        ThreadRequest::Auto => automatic_thread_budget(available),
     })
 }
 
@@ -89,7 +99,7 @@ pub fn configured_thread_count(
     assert!(available > 0, "available thread count must be positive");
     let requested = match requested {
         ThreadRequest::Count(count) => count,
-        ThreadRequest::Auto => available,
+        ThreadRequest::Auto => automatic_thread_budget(available),
     };
     let work_limited = (total_work / min_work_per_thread).max(1);
     requested
@@ -190,6 +200,19 @@ mod tests {
         assert_eq!(
             configured_thread_count(8, 40_000, 20_000, Some(ThreadRequest::Auto), 4),
             2
+        );
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    #[test]
+    fn thread_count_auto_caps_apple_silicon_at_eight() {
+        assert_eq!(
+            configured_thread_count(32, 3_200_000, 20_000, Some(ThreadRequest::Auto), 16),
+            8
+        );
+        assert_eq!(
+            configured_thread_count(32, 3_200_000, 20_000, Some(ThreadRequest::Count(11)), 16,),
+            11
         );
     }
 

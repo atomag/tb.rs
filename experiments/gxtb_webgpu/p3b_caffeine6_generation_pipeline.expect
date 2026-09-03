@@ -1,0 +1,13 @@
+# Frozen before the P3b generation-pipeline experiment.
+id=P3b-caffeine6-generation-pipeline
+hypothesis=Cross-cycle prefetch overlaps the next fused base-Fock graph with current-generation CPU KFOCK cache construction; gain is bounded by the remaining GPU critical path.
+minimum_cycles=16
+hard_waits=16
+submissions=17
+dispatches=153
+readbacks=17
+energy_delta_vs_overlap_ha=0,1e-10
+iteration_delta_vs_overlap=0,0
+paired_relative_improvement_percent=0.3,2.0
+paired_process_pairs=6
+warm_repetitions_per_process=2

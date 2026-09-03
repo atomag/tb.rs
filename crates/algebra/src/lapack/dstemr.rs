@@ -83,6 +83,26 @@ pub(crate) fn selected_eigenvectors_from_eigenvalues_into(
     z: &mut Array2<Real>,
     scratch: &mut DstemrScratch,
 ) -> Result<()> {
+    selected_eigenvectors_in_range_from_eigenvalues_into(
+        d,
+        e,
+        eigenvalues,
+        0,
+        vector_count,
+        z,
+        scratch,
+    )
+}
+
+pub(crate) fn selected_eigenvectors_in_range_from_eigenvalues_into(
+    d: &[Real],
+    e: &[Real],
+    eigenvalues: &[Real],
+    first_vector: usize,
+    vector_count: usize,
+    z: &mut Array2<Real>,
+    scratch: &mut DstemrScratch,
+) -> Result<()> {
     let n = d.len();
     if eigenvalues.len() < n {
         return Err(Error::InvalidInput(format!(
@@ -99,7 +119,8 @@ pub(crate) fn selected_eigenvectors_from_eigenvalues_into(
         )));
     }
 
-    let vector_count = vector_count.min(n);
+    let first_vector = first_vector.min(n);
+    let vector_count = vector_count.min(n.saturating_sub(first_vector));
     if n == 0 || vector_count == 0 {
         ensure_matrix(z, n, 0);
         return Ok(());
@@ -156,17 +177,25 @@ pub(crate) fn selected_eigenvectors_from_eigenvalues_into(
     scratch.isuppz.clear();
     scratch.isuppz.reserve(2 * vector_count);
     let mut vector_stats = VectorStats::default();
-    for col in 0..vector_count {
-        let (_, block_start, block_end, local_index) = owners[col];
-        let cluster_start = cluster_start_column(eigenvalues, col, col, tnorm, eps);
+    for output_col in 0..vector_count {
+        let eigen_col = first_vector + output_col;
+        let (_, block_start, block_end, local_index) = owners[eigen_col];
+        let cluster_start = cluster_start_column_in_range(
+            eigenvalues,
+            eigen_col,
+            output_col,
+            first_vector,
+            tnorm,
+            eps,
+        );
         write_block_vector(
             d,
             &split_e,
             block_start,
             block_end,
-            eigenvalues[col],
+            eigenvalues[eigen_col],
             Some(local_index),
-            col,
+            output_col,
             cluster_start,
             safmin,
             eps,
@@ -2268,10 +2297,21 @@ fn cluster_start_column(
     tnorm: Real,
     eps: Real,
 ) -> usize {
+    cluster_start_column_in_range(values, local_j, output_col, 0, tnorm, eps)
+}
+
+fn cluster_start_column_in_range(
+    values: &[Real],
+    local_j: usize,
+    output_col: usize,
+    first_value: usize,
+    tnorm: Real,
+    eps: Real,
+) -> usize {
     let scale_floor = eps * tnorm.max(ONE);
     let lambda = values[local_j];
     let mut cluster_start = output_col;
-    for prev in (0..local_j).rev() {
+    for prev in (first_value..local_j).rev() {
         let prev_lambda = values[prev];
         let gap = (lambda - prev_lambda).abs();
         let scale = lambda.abs().max(prev_lambda.abs()).max(scale_floor);
@@ -2553,6 +2593,46 @@ mod tests {
 
     fn max_abs(values: &Array2<Real>) -> Real {
         values.iter().map(|v| v.abs()).fold(0.0_f64, Real::max)
+    }
+
+    #[test]
+    fn selected_suffix_vectors_match_full_projector_and_use_compact_storage() {
+        let d = vec![1.1, 1.7, 2.4, 3.2, 4.3, 5.5];
+        let e = vec![0.17, -0.13, 0.21, -0.09, 0.14];
+        let mut d_full = d.clone();
+        let mut e_full = e.clone();
+        let full = dstemr(
+            'V',
+            'A',
+            &mut d_full,
+            &mut e_full,
+            0.0,
+            0.0,
+            1,
+            d.len(),
+            true,
+        )
+        .unwrap();
+
+        let first = 4;
+        let count = 2;
+        let mut selected = Array2::zeros((0, 0));
+        let mut scratch = DstemrScratch::new();
+        selected_eigenvectors_in_range_from_eigenvalues_into(
+            &d,
+            &e,
+            &full.w,
+            first,
+            count,
+            &mut selected,
+            &mut scratch,
+        )
+        .unwrap();
+
+        assert_eq!(selected.dim(), (d.len(), count));
+        let expected = full.z.slice(ndarray::s![.., first..first + count]);
+        let projector_error = selected.dot(&selected.t()) - expected.dot(&expected.t());
+        assert!(max_abs(&projector_error) < 1.0e-9);
     }
 
     #[test]

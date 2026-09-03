@@ -133,3 +133,65 @@ reusable numerical kernels and data structures. The GFN2 shell-Coulomb
 implementation is physically owned by `xtb::gfn2::shell_coulomb`; the former SCF
 path is a temporary compatibility export scheduled for D4. Public inherent
 constructor syntax remains unchanged.
+
+## D4: classified compatibility surface
+
+Every public root module is assigned a stability class in
+`docs/api-stability.md`. Stable and expert modules remain visible in generated
+Rustdoc. Public translated implementation modules remain source-compatible while
+being hidden from the generated root index. First-party callers use canonical
+`electronic` and `xtb::gfn2` paths; the displaced H0 integral, shell-Coulomb, and
+GFN2 repulsion accessor paths are hidden deprecated aliases.
+
+## Architecture audit
+
+The dependency-free `architecture-audit` workspace tool scans `crates/tb/src`
+and constructs a deterministic graph from explicit top-level `crate::module`
+references. It records fan-in, fan-out, Tarjan strongly connected components,
+forbidden reverse edges from method-neutral facades, and root API exposure.
+`docs/architecture-audit.md` is generated output. The checked baseline in
+`tools/architecture-audit/baseline.txt` contains monotonic upper bounds: edge
+count, largest SCC, and public exposure may stay equal or decrease, while the
+forbidden reverse-edge budget is permanently zero. CI rejects stale reports and
+budget regressions with:
+
+```text
+cargo +nightly run -p architecture-audit --locked --offline -- --check
+```
+
+Routine graph changes refresh the report with `--write`. Updating an upper-bound
+baseline requires the explicit `--write-baseline` option and architecture review.
+
+## D5: executable architecture metrics
+
+D5 makes the source dependency audit executable and CI-owned. The tool, generated
+report, upper-bound baseline, repository policy, and CI command form one governed
+contract. It adds no third-party dependency and does not participate in runtime
+calculation code.
+
+## Governed Rustdoc publication
+
+The `rustdoc` workflow builds three independent documentation trees in isolated
+Cargo target directories:
+
+- `rustdoc-public`: default-feature workspace documentation and the GitHub Pages
+  source artifact.
+- `rustdoc-all-features`: workspace documentation with every supported feature.
+- `rustdoc-private`: all-feature `tb` documentation including private and hidden
+  compatibility items for maintainers.
+
+Every view treats Rustdoc warnings as errors, uses the checked offline dependency
+set, provides a root landing page for `tb/index.html`, and is uploaded as a review
+artifact. Pull requests build and validate all three views without requesting
+Pages permissions. Pushes to `main`, version tags, and manual dispatches also
+upload the public tree as `github-pages`. A separate deployment job owns the only
+`pages: write` and `id-token: write` permissions, targets the protected
+`github-pages` environment, and serializes deployments through the `pages`
+concurrency group.
+
+## D6: published documentation contract
+
+D6 makes generated documentation a release artifact with independently reviewable
+public, all-feature, and maintainer views. Repository policy governs the build
+commands, artifact names, action major versions, event boundary, deployment
+permissions, environment, and public landing path.

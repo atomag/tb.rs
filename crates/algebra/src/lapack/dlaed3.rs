@@ -91,6 +91,29 @@ pub(crate) fn dlaed3_with_scratch(
     s: &mut [Real],
     scratch: &mut Dlaed3Scratch,
 ) -> Result<()> {
+    dlaed3_with_scratch_vector_limit(
+        k, d, q, rho, d_lambda, q2, indx, ctot, w, s, k, n, n1, scratch,
+    )
+}
+
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dlaed3_with_scratch_vector_limit(
+    k: usize,
+    d: &mut [Real],
+    q: &mut Array2<Real>,
+    rho: Real,
+    d_lambda: &[Real],
+    q2: &[Real],
+    indx: &[usize],
+    ctot: &[usize],
+    w: &mut [Real],
+    s: &mut [Real],
+    vector_limit: usize,
+    n: usize,
+    n1: usize,
+    scratch: &mut Dlaed3Scratch,
+) -> Result<()> {
     let n2 = n
         .checked_sub(n1)
         .ok_or_else(|| Error::InvalidInput("DLAED3: N1 must not exceed N".to_string()))?;
@@ -112,6 +135,7 @@ pub(crate) fn dlaed3_with_scratch(
     if k == 0 {
         return Ok(());
     }
+    let vector_count = vector_limit.min(k);
 
     if d.len() < k {
         return Err(Error::InvalidInput(
@@ -158,11 +182,10 @@ pub(crate) fn dlaed3_with_scratch(
         ));
     }
 
-    let workspace_rows = (n1 + 1).max(n12).max(n23);
-    if s.len() < workspace_rows.saturating_mul(k) {
+    let workspace_len = k.max(k.saturating_mul(vector_count));
+    if s.len() < workspace_len {
         return Err(Error::InvalidInput(format!(
-            "DLAED3: S must have length at least {}",
-            workspace_rows.saturating_mul(k)
+            "DLAED3: S must have length at least {workspace_len}"
         )));
     }
 
@@ -184,87 +207,68 @@ pub(crate) fn dlaed3_with_scratch(
         }
     }
 
-    //  10: Find eigenvalues by inverse iteration and corresponding eigenvectors.
-    // Every DLAED4 root is independent. Keep each root's arithmetic serial and
-    // assign contiguous root/column ranges to persistent cohort workers.
+    // Every secular root is required because the complete eigenvalue spectrum
+    // determines occupations and the final DLAED1 merge order.  Only the first
+    // `vector_count` updated eigenvectors can appear in the requested sorted
+    // prefix, so normalization and the two Q2*S products are width-limited.
     let column_workers = dlaed3_column_thread_count(k);
     solve_secular_roots(k, d, q, rho, d_lambda, &w[..k], scratch, column_workers)?;
 
-    //  K == 1: skip eigenvector reconstruction in this branch
-    //  K == 2: copy rows according to permutation and then skip updates
-    if k > 2 {
-        //  Compute updated W.
-        dcopy(k, w, 1, s, 1);
-
-        update_secular_weights(k, q, d_lambda, w, s, column_workers);
-
-        //  Compute eigenvectors of the modified rank-1 modification. Columns
-        // are independent once W has been finalized.
-        reconstruct_secular_vectors(k, q, w, indx, s, scratch, column_workers)?;
-    } else if k == 2 {
-        //  K == 2: Apply INDX permutation to the first two rows only.
-        for j in 0..k {
-            let w0 = q[[0, j]];
-            let w1 = q[[1, j]];
-            w[0] = w0;
-            w[1] = w1;
-            let i0 = indx[0];
-            let i1 = indx[1];
-            q[[0, j]] = w[i0];
-            q[[1, j]] = w[i1];
-        }
-    }
-
-    //  Compute the updated eigenvectors.
-    let n12 = ctot[0] + ctot[1];
-    let n23 = ctot[1] + ctot[2];
-    let iq2 = n1 * n12;
-
-    if n23 != 0 {
-        copy_rows_to_fortran_workspace(q, ctot[0], n23, k, s, n23);
-        let a = fortran_matrix_view(q2, n2, n23, n2, iq2)?;
-        let b = fortran_matrix_view(s, n23, k, n23, 0)?;
-        dgemm_view(
-            'N',
-            'N',
-            n2,
-            k,
-            n23,
-            ONE,
-            a,
-            b,
-            ZERO,
-            q.slice_mut(s![n1..n1 + n2, 0..k]),
-        )?;
-    } else {
-        for i in 0..n2 {
-            for j in 0..k {
-                q[[n1 + i, j]] = ZERO;
+    if vector_count > 0 {
+        // K == 1 uses the DLAED4 column directly.  K == 2 only needs the INDX
+        // permutation.  Larger problems form the complete W vector because
+        // every requested secular column depends on all K entries.
+        if k > 2 {
+            dcopy(k, w, 1, s, 1);
+            update_secular_weights(k, q, d_lambda, w, s, column_workers);
+            reconstruct_secular_vectors(k, vector_count, q, w, indx, s, scratch, column_workers)?;
+        } else if k == 2 {
+            for j in 0..vector_count {
+                let column = &mut s[j * k..(j + 1) * k];
+                column[0] = q[[indx[0], j]];
+                column[1] = q[[indx[1], j]];
             }
+        } else {
+            s[0] = q[[0, 0]];
         }
-    }
 
-    copy_rows_to_fortran_workspace(q, 0, n12, k, s, n12);
-    if n12 != 0 {
-        let a = fortran_matrix_view(q2, n1, n12, n1, 0)?;
-        let b = fortran_matrix_view(s, n12, k, n12, 0)?;
-        dgemm_view(
-            'N',
-            'N',
-            n1,
-            k,
-            n12,
-            ONE,
-            a,
-            b,
-            ZERO,
-            q.slice_mut(s![0..n1, 0..k]),
-        )?;
-    } else {
-        for i in 0..n1 {
-            for j in 0..k {
-                q[[i, j]] = ZERO;
-            }
+        let iq2 = n1 * n12;
+        if n23 != 0 {
+            let a = fortran_matrix_view(q2, n2, n23, n2, iq2)?;
+            let b = fortran_matrix_view(s, n23, vector_count, k, ctot[0])?;
+            dgemm_view(
+                'N',
+                'N',
+                n2,
+                vector_count,
+                n23,
+                ONE,
+                a,
+                b,
+                ZERO,
+                q.slice_mut(s![n1..n1 + n2, 0..vector_count]),
+            )?;
+        } else {
+            q.slice_mut(s![n1..n1 + n2, 0..vector_count]).fill(ZERO);
+        }
+
+        if n12 != 0 {
+            let a = fortran_matrix_view(q2, n1, n12, n1, 0)?;
+            let b = fortran_matrix_view(s, n12, vector_count, k, 0)?;
+            dgemm_view(
+                'N',
+                'N',
+                n1,
+                vector_count,
+                n12,
+                ONE,
+                a,
+                b,
+                ZERO,
+                q.slice_mut(s![0..n1, 0..vector_count]),
+            )?;
+        } else {
+            q.slice_mut(s![0..n1, 0..vector_count]).fill(ZERO);
         }
     }
 
@@ -434,27 +438,45 @@ fn update_secular_weights(
 #[allow(clippy::too_many_arguments)]
 fn reconstruct_secular_vectors(
     k: usize,
-    q: &mut Array2<Real>,
+    vector_count: usize,
+    q: &Array2<Real>,
     w: &[Real],
     indx: &[usize],
-    serial_work: &mut [Real],
+    output: &mut [Real],
     scratch: &mut Dlaed3Scratch,
     workers: usize,
 ) -> Result<()> {
+    let vector_count = vector_count.min(k);
+    if vector_count == 0 {
+        return Ok(());
+    }
+    let output_len = k
+        .checked_mul(vector_count)
+        .ok_or_else(|| Error::InvalidInput("DLAED3: secular output size overflow".to_string()))?;
+    if output.len() < output_len {
+        return Err(Error::InvalidInput(format!(
+            "DLAED3: secular output needs {output_len} values"
+        )));
+    }
+
+    let workers = workers.min(vector_count);
     if workers == 1 {
-        for j in 0..k {
-            for (i, (work_i, &w_i)) in serial_work.iter_mut().zip(w).take(k).enumerate() {
+        scratch.delta.resize(k, ZERO);
+        let work = &mut scratch.delta[..k];
+        for j in 0..vector_count {
+            for (i, (work_i, &w_i)) in work.iter_mut().zip(w).take(k).enumerate() {
                 *work_i = w_i / q[[i, j]];
             }
-            let temp = dnrm2(k, serial_work, 1);
+            let temp = dnrm2(k, work, 1);
             if temp == ZERO {
                 return Err(Error::Numerical(
                     "DLAED3: zero-norm eigenvector encountered while reconstructing vectors"
                         .to_string(),
                 ));
             }
+            let column = &mut output[j * k..(j + 1) * k];
             for (i, &source_i) in indx.iter().take(k).enumerate() {
-                q[[i, j]] = serial_work[source_i] / temp;
+                column[i] = work[source_i] / temp;
             }
         }
         return Ok(());
@@ -468,29 +490,33 @@ fn reconstruct_secular_vectors(
         .ok_or_else(|| Error::InvalidInput("DLAED3: vector scratch size overflow".to_string()))?;
     scratch.delta.resize(delta_len, ZERO);
 
-    let columns_per_worker = k.div_ceil(workers);
+    let columns_per_worker = vector_count.div_ceil(workers);
     let mut tiles = Vec::with_capacity(workers);
-    let mut rest_q = q.view_mut();
+    let mut rest_q = q.slice(s![..k, 0..vector_count]);
+    let mut rest_output = &mut output[..output_len];
     let mut rest_delta = &mut scratch.delta[..];
-    let mut columns_left = k;
+    let mut columns_left = vector_count;
     while columns_left > 0 {
         let column_count = columns_per_worker.min(columns_left);
         let (tile_q, next_q) = rest_q.split_at(Axis(1), column_count);
+        let (tile_output, next_output) = rest_output.split_at_mut(column_count * k);
         let (tile_delta, next_delta) = rest_delta.split_at_mut(delta_stride);
         tiles.push(UnsafeCell::new(Dlaed3VectorTile {
             q: tile_q,
+            output: tile_output,
             delta: &mut tile_delta[..k],
             error: None,
         }));
         columns_left -= column_count;
         rest_q = next_q;
+        rest_output = next_output;
         rest_delta = next_delta;
     }
 
     let tiles = DisjointTiles(tiles);
     parallel_for(tiles.len(), |worker| {
-        // SAFETY: Q columns and DELTA workspaces are disjoint, and each worker
-        // index is claimed once. W and INDX are immutable.
+        // SAFETY: output column ranges and DELTA workspaces are disjoint, and
+        // each worker index is claimed once. Q, W, and INDX are immutable.
         let tile = unsafe { &mut *tiles.claim(worker) };
         for local_j in 0..tile.q.ncols() {
             for (i, (delta_i, &w_i)) in tile.delta.iter_mut().zip(w).take(k).enumerate() {
@@ -504,8 +530,9 @@ fn reconstruct_secular_vectors(
                 ));
                 break;
             }
+            let column = &mut tile.output[local_j * k..(local_j + 1) * k];
             for (i, &source_i) in indx.iter().take(k).enumerate() {
-                tile.q[[i, local_j]] = tile.delta[source_i] / temp;
+                column[i] = tile.delta[source_i] / temp;
             }
         }
     });
@@ -524,7 +551,8 @@ struct Dlaed3WeightTile<'a> {
 }
 
 struct Dlaed3VectorTile<'a> {
-    q: ArrayViewMut2<'a, Real>,
+    q: ArrayView2<'a, Real>,
+    output: &'a mut [Real],
     delta: &'a mut [Real],
     error: Option<Error>,
 }
@@ -555,21 +583,6 @@ impl<T> DisjointTiles<T> {
 
     fn into_inner(self) -> impl Iterator<Item = T> {
         self.0.into_iter().map(UnsafeCell::into_inner)
-    }
-}
-
-fn copy_rows_to_fortran_workspace(
-    q: &Array2<Real>,
-    q_row_start: usize,
-    nrows: usize,
-    ncols: usize,
-    workspace: &mut [Real],
-    ldw: usize,
-) {
-    for j in 0..ncols {
-        for i in 0..nrows {
-            workspace[i + j * ldw] = q[[q_row_start + i, j]];
-        }
     }
 }
 
@@ -699,7 +712,7 @@ mod tests {
         let mut q = ndarray::Array2::<Real>::zeros((n, k));
         let mut w = vec![-0.3, -0.6, -0.9];
         let mut expected = vec![0.0; k];
-        let mut s = vec![0.0; (n1 + 1) * k];
+        let mut s = vec![0.0; k * k];
 
         for j in 0..k {
             let mut delta = vec![0.0; k];
@@ -765,29 +778,29 @@ mod tests {
         let w: Vec<Real> = (0..k).map(|i| 0.75 + i as Real / 211.0).collect();
         let indx: Vec<usize> = (0..k).rev().collect();
 
-        let mut serial = source.clone();
-        let mut serial_work = vec![ZERO; k];
+        let mut serial = vec![ZERO; k * k];
         let mut serial_scratch = Dlaed3Scratch::new();
         reconstruct_secular_vectors(
             k,
-            &mut serial,
+            k,
+            &source,
             &w,
             &indx,
-            &mut serial_work,
+            &mut serial,
             &mut serial_scratch,
             1,
         )
         .unwrap();
 
-        let mut parallel = source;
-        let mut parallel_work = vec![ZERO; k];
+        let mut parallel = vec![ZERO; k * k];
         let mut parallel_scratch = Dlaed3Scratch::new();
         reconstruct_secular_vectors(
             k,
-            &mut parallel,
+            k,
+            &source,
             &w,
             &indx,
-            &mut parallel_work,
+            &mut parallel,
             &mut parallel_scratch,
             workers,
         )

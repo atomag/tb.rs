@@ -1,0 +1,145 @@
+name: rustdoc
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build governed Rustdoc artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install Rust nightly
+        run: |
+          rustup toolchain install nightly --profile minimal
+          rustc +nightly --version
+          cargo +nightly --version
+
+      - name: Build public Rustdoc
+        env:
+          CARGO_NET_OFFLINE: true
+          CARGO_TARGET_DIR: target/rustdoc-public
+          RUSTDOCFLAGS: -D warnings
+        run: cargo +nightly doc --workspace --no-deps --locked --offline
+
+      - name: Build all-feature Rustdoc
+        env:
+          CARGO_NET_OFFLINE: true
+          CARGO_TARGET_DIR: target/rustdoc-all-features
+          RUSTDOCFLAGS: -D warnings
+        run: cargo +nightly doc --workspace --all-features --no-deps --locked --offline
+
+      - name: Build private Rustdoc
+        env:
+          CARGO_NET_OFFLINE: true
+          CARGO_TARGET_DIR: target/rustdoc-private
+          RUSTDOCFLAGS: -D warnings -Z unstable-options --document-hidden-items
+        run: cargo +nightly doc -p tb --all-features --document-private-items --no-deps --locked --offline
+
+      - name: Add artifact landing pages
+        run: |
+          for view in rustdoc-public rustdoc-all-features rustdoc-private; do
+            cat > "target/${view}/doc/index.html" <<'HTML'
+          <!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta http-equiv="refresh" content="0; url=tb/index.html">
+            <title>tb.rs documentation</title>
+          </head>
+          <body>
+            <p><a href="tb/index.html">Open the tb.rs API documentation.</a></p>
+          </body>
+          </html>
+          HTML
+          done
+
+      - name: Validate documentation trees
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          views = ("rustdoc-public", "rustdoc-all-features", "rustdoc-private")
+          for view in views:
+              root = Path("target") / view / "doc"
+              assert (root / "index.html").is_file(), view
+              assert (root / "tb" / "index.html").is_file(), view
+              landing = (root / "index.html").read_text(encoding="utf-8")
+              assert "tb/index.html" in landing, view
+
+          public = Path("target/rustdoc-public/doc/tb/index.html").read_text(encoding="utf-8")
+          private = Path("target/rustdoc-private/doc/tb/index.html").read_text(encoding="utf-8")
+          assert "calculation/index.html" in public
+          assert "electronic/index.html" in public
+          assert "scf/index.html" not in public
+          assert "scf/index.html" in private
+          PY
+
+      - name: Upload public Rustdoc review artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustdoc-public
+          path: target/rustdoc-public/doc
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload all-feature Rustdoc review artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustdoc-all-features
+          path: target/rustdoc-all-features/doc
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload private Rustdoc review artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustdoc-private
+          path: target/rustdoc-private/doc
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload public Rustdoc Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          name: github-pages
+          path: target/rustdoc-public/doc
+          retention-days: 1
+
+  deploy:
+    name: Deploy public Rustdoc to GitHub Pages
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v6
+
+      - name: Deploy public Rustdoc
+        id: deployment
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages

@@ -695,7 +695,7 @@ fn xtb_gxtb_fixed_density_ledger_impl(
         xtb_calc,
         false,
         accuracy.integral_cutoff,
-        &accuracy.execution,
+        &accuracy.gxtb_execution,
     )?;
 
     let mut coulomb_model = xtb_calc.coulomb.clone();

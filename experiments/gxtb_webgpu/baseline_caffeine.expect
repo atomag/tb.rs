@@ -1,0 +1,10 @@
+# Frozen before the baseline bridge experiment.
+id=baseline-caffeine-bridge
+hypothesis=The current closed-shell bridge executes potential, Fock, and density as three blocking GPU stages in every SCF macrocycle.
+minimum_cycles=10
+hard_waits_per_cycle=2.95,3.05
+submissions_per_cycle=5.95,6.05
+dispatches_per_cycle=6.95,7.05
+readbacks_per_cycle=2.95,3.05
+matrix_readbacks_per_cycle=1.95,2.05
+scf_loop_ms=20,60

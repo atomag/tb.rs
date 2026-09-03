@@ -583,6 +583,48 @@ impl SygvdSolver {
         Self::write_values_into_hamiltonian(hamiltonian, n, &mut context, eigenvalues_out, Some(iu))
     }
 
+    pub(crate) fn solve_values_in_range_prepared_in_place(
+        &mut self,
+        hamiltonian: &mut Array2<Real>,
+        eigenvalues_out: &mut Array1<Real>,
+        first_vector: usize,
+        vector_count: usize,
+    ) -> Result<usize> {
+        if !self.overlap_prepared {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: overlap not prepared; call prepare_overlap first"
+                    .to_string(),
+            ));
+        }
+        if hamiltonian.nrows() != hamiltonian.ncols() {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: Hamiltonian matrix must be square".to_string(),
+            ));
+        }
+        if !self.prepared_dimensions_match(hamiltonian.nrows()) {
+            return Err(Error::InvalidInput(
+                "generalized_eigenvalue: Hamiltonian dimension does not match prepared overlap"
+                    .to_string(),
+            ));
+        }
+        let n = hamiltonian.nrows();
+        if first_vector > n || vector_count > n.saturating_sub(first_vector) {
+            return Err(Error::InvalidInput(format!(
+                "generalized_eigenvalue: vector range [{first_vector}, {}) exceeds order {n}",
+                first_vector.saturating_add(vector_count)
+            )));
+        }
+        let mut context = self.solve_context();
+        Self::write_values_in_range_into_hamiltonian(
+            hamiltonian,
+            n,
+            &mut context,
+            eigenvalues_out,
+            first_vector,
+            vector_count,
+        )
+    }
+
     pub(crate) fn solve_values_up_to_prepared_in_place_with_workspace(
         &self,
         hamiltonian: &mut Array2<Real>,
@@ -914,6 +956,46 @@ impl SygvdSolver {
         Ok(vector_count)
     }
 
+    fn write_values_in_range_into_hamiltonian(
+        hamiltonian: &mut Array2<Real>,
+        n: usize,
+        context: &mut SolveContext<'_>,
+        eigenvalues_out: &mut Array1<Real>,
+        first_vector: usize,
+        vector_count: usize,
+    ) -> Result<usize> {
+        let handoff_started = Timer::start();
+        let solved = Self::solve_hamiltonian_in_place_range(
+            hamiltonian,
+            context,
+            first_vector,
+            vector_count,
+        )?;
+        let count = solved.vector_count.min(n).min(hamiltonian.ncols());
+        if context
+            .workspace
+            .eigenvalues_work
+            .iter()
+            .any(|value| !value.is_finite())
+            || !prefix_columns_all_finite(hamiltonian, count)
+        {
+            return Err(Error::Numerical(
+                "generalized_eigenvalue: non-finite range solution encountered".to_string(),
+            ));
+        }
+        copy_eigenvalues_out(&context.workspace.eigenvalues_work, n, eigenvalues_out);
+        if diagnostic_env_var!("TB_DEBUG_EIGEN_TIMING").is_ok() {
+            eprintln!(
+                "DBG_EIGEN_TIMING solver=sygvd phase=handoff mode=solve_range n={} first={} vectors={} ms={:.3}",
+                n,
+                first_vector,
+                count,
+                handoff_started.elapsed_ms()
+            );
+        }
+        Ok(count)
+    }
+
     fn write_standard_values_into_hamiltonian(
         hamiltonian: &mut Array2<Real>,
         n: usize,
@@ -1027,6 +1109,52 @@ impl SygvdSolver {
         Ok(solved)
     }
 
+    fn solve_hamiltonian_in_place_range(
+        hamiltonian: &mut Array2<Real>,
+        context: &mut SolveContext<'_>,
+        first_vector: usize,
+        vector_count: usize,
+    ) -> Result<SolveResult> {
+        let debug_timing = diagnostic_env_var!("TB_DEBUG_EIGEN_TIMING").is_ok();
+        let reduce_started = Timer::start();
+        context.reduce(hamiltonian)?;
+        let reduce_ms = reduce_started.elapsed_ms();
+
+        let solve_started = Timer::start();
+        #[cfg(test)]
+        record_sygvd_standard_stage(SygvdStandardStage::Dsyevd);
+        context
+            .workspace
+            .eigenvalues_work
+            .resize(hamiltonian.nrows(), 0.0);
+        let vector_count = super::dsyevd::dsyevd_with_scratch_vector_range(
+            'V',
+            'U',
+            hamiltonian,
+            &mut context.workspace.eigenvalues_work,
+            &mut context.workspace.dsyevd_scratch,
+            first_vector,
+            vector_count,
+        )?;
+        let solved = SolveResult { vector_count };
+        let solve_ms = solve_started.elapsed_ms();
+
+        let backtransform_started = Timer::start();
+        context.back_transform(hamiltonian, solved.vector_count)?;
+        let backtransform_ms = backtransform_started.elapsed_ms();
+        if debug_timing {
+            eprintln!(
+                "DBG_EIGEN_TIMING solver=sygvd phase=core_range n={} first={} reduce_ms={:.3} dsyevd_ms={:.3} backtransform_ms={:.3}",
+                hamiltonian.nrows(),
+                first_vector,
+                reduce_ms,
+                solve_ms,
+                backtransform_ms
+            );
+        }
+        Ok(solved)
+    }
+
     fn solve_standard_hamiltonian_in_place_dynamic(
         hamiltonian: &mut Array2<Real>,
         context: &mut SolveContext<'_>,
@@ -1123,6 +1251,184 @@ mod tests {
     use crate::lapack::reduce_generalized_to_standard_in_place_with_scratch;
     use ndarray::array;
 
+    fn read_suffix_benchmark_fixture(
+        path: &std::path::Path,
+    ) -> (Array2<Real>, Array2<Real>, Array1<Real>, [Array1<Real>; 2]) {
+        let bytes = std::fs::read(path).expect("read GFN2 suffix benchmark fixture");
+        let mut offset = 0usize;
+        let take_u64 = |bytes: &[u8], offset: &mut usize| {
+            let end = *offset + 8;
+            let value = u64::from_le_bytes(bytes[*offset..end].try_into().unwrap());
+            *offset = end;
+            value
+        };
+        let take_f64 = |bytes: &[u8], offset: &mut usize| {
+            let end = *offset + 8;
+            let value = f64::from_le_bytes(bytes[*offset..end].try_into().unwrap());
+            *offset = end;
+            value
+        };
+        let n = take_u64(&bytes, &mut offset) as usize;
+        let mut read_matrix = || Array2::from_shape_fn((n, n), |_| take_f64(&bytes, &mut offset));
+        let overlap = read_matrix();
+        let hamiltonian = read_matrix();
+        let eigenvalues = Array1::from_shape_fn(n, |_| take_f64(&bytes, &mut offset));
+        let alpha = Array1::from_shape_fn(n, |_| take_f64(&bytes, &mut offset));
+        let beta = Array1::from_shape_fn(n, |_| take_f64(&bytes, &mut offset));
+        assert_eq!(offset, bytes.len());
+        (overlap, hamiltonian, eigenvalues, [alpha, beta])
+    }
+
+    fn weighted_projector(
+        coefficients: ndarray::ArrayView2<'_, Real>,
+        weights: &[Real],
+    ) -> Array2<Real> {
+        let mut scaled = coefficients.to_owned();
+        for (column, &weight) in weights.iter().enumerate() {
+            for row in 0..scaled.nrows() {
+                scaled[[row, column]] *= weight;
+            }
+        }
+        scaled.dot(&coefficients.t())
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_gfn2_prefix_vs_complementary_hole_suffix() {
+        let path = std::env::var_os("TB_GFN2_SUFFIX_PENCIL")
+            .map(std::path::PathBuf::from)
+            .expect("TB_GFN2_SUFFIX_PENCIL must name the reconstructed pencil");
+        let (overlap, hamiltonian, reference_values, occupations) =
+            read_suffix_benchmark_fixture(&path);
+        let n = overlap.nrows();
+        assert_eq!(n, 660);
+        let prefix_count = 392usize;
+        let suffix_first = 352usize;
+        let suffix_count = n - suffix_first;
+        assert_eq!(suffix_count, 308);
+
+        let mut full_solver = SygvdSolver::new(n).unwrap();
+        let (full_values, full_vectors) = full_solver.solve(&hamiltonian, &overlap).unwrap();
+        let eval_error = full_values
+            .iter()
+            .zip(reference_values.iter())
+            .map(|(actual, expected)| (actual - expected).abs())
+            .fold(0.0_f64, Real::max);
+        assert!(
+            eval_error < 5.0e-10,
+            "fixture eigenvalue error {eval_error:.3e}"
+        );
+
+        let combined_occ = (&occupations[0] + &occupations[1]).to_vec();
+        let full_density = weighted_projector(full_vectors.view(), &combined_occ);
+
+        let mut prefix_solver = SygvdSolver::new(n).unwrap();
+        prefix_solver.prepare_overlap(&overlap).unwrap();
+        let mut prefix_matrix = hamiltonian.clone();
+        let mut prefix_values = Array1::zeros(n);
+        prefix_solver
+            .solve_values_up_to_prepared_in_place(
+                &mut prefix_matrix,
+                &mut prefix_values,
+                prefix_count,
+            )
+            .unwrap();
+        let prefix_density = weighted_projector(
+            prefix_matrix.slice(s![.., ..prefix_count]),
+            &combined_occ[..prefix_count],
+        );
+
+        let mut suffix_solver = SygvdSolver::new(n).unwrap();
+        suffix_solver.prepare_overlap(&overlap).unwrap();
+        let mut suffix_matrix = hamiltonian.clone();
+        let mut suffix_values = Array1::zeros(n);
+        suffix_solver
+            .solve_values_in_range_prepared_in_place(
+                &mut suffix_matrix,
+                &mut suffix_values,
+                suffix_first,
+                suffix_count,
+            )
+            .unwrap();
+        let hole_weights = (suffix_first..n)
+            .map(|index| 2.0 - combined_occ[index])
+            .collect::<Vec<_>>();
+        let inverse_overlap = full_vectors.dot(&full_vectors.t());
+        let suffix_density = inverse_overlap * 2.0
+            - weighted_projector(suffix_matrix.slice(s![.., ..suffix_count]), &hole_weights);
+        let prefix_density_error = (&prefix_density - &full_density)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, Real::max);
+        let suffix_density_error = (&suffix_density - &full_density)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, Real::max);
+        assert!(prefix_density_error < 5.0e-10);
+        assert!(suffix_density_error < 5.0e-10);
+
+        let repetitions = std::env::var("TB_SUFFIX_BENCH_REPS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(7)
+            .max(1);
+        let mut prefix_ms = Vec::with_capacity(repetitions);
+        let mut suffix_ms = Vec::with_capacity(repetitions);
+        for repetition in 0..repetitions {
+            let mut run_prefix = || {
+                let mut matrix = hamiltonian.clone();
+                let mut values = Array1::zeros(n);
+                let started = std::time::Instant::now();
+                prefix_solver
+                    .solve_values_up_to_prepared_in_place(&mut matrix, &mut values, prefix_count)
+                    .unwrap();
+                started.elapsed().as_secs_f64() * 1.0e3
+            };
+            let mut run_suffix = || {
+                let mut matrix = hamiltonian.clone();
+                let mut values = Array1::zeros(n);
+                let started = std::time::Instant::now();
+                suffix_solver
+                    .solve_values_in_range_prepared_in_place(
+                        &mut matrix,
+                        &mut values,
+                        suffix_first,
+                        suffix_count,
+                    )
+                    .unwrap();
+                started.elapsed().as_secs_f64() * 1.0e3
+            };
+            if repetition % 2 == 0 {
+                prefix_ms.push(run_prefix());
+                suffix_ms.push(run_suffix());
+            } else {
+                suffix_ms.push(run_suffix());
+                prefix_ms.push(run_prefix());
+            }
+        }
+        prefix_ms.sort_by(f64::total_cmp);
+        suffix_ms.sort_by(f64::total_cmp);
+        let prefix_median = prefix_ms[prefix_ms.len() / 2];
+        let suffix_median = suffix_ms[suffix_ms.len() / 2];
+        let prefix_scratch = prefix_solver
+            .execution_workspace
+            .dsyevd_scratch
+            .selected_vector_storage_dim();
+        let suffix_scratch = suffix_solver
+            .execution_workspace
+            .dsyevd_scratch
+            .selected_vector_storage_dim();
+        println!(
+            r#"{{"n":{n},"prefix_count":{prefix_count},"suffix_first":{suffix_first},"suffix_count":{suffix_count},"prefix_median_ms":{prefix_median:.9},"suffix_median_ms":{suffix_median:.9},"gain_ms":{:.9},"speedup":{:.9},"prefix_scratch":[{},{}],"suffix_scratch":[{},{}],"prefix_density_max_abs":{prefix_density_error:.16e},"suffix_density_max_abs":{suffix_density_error:.16e},"eigenvalue_max_abs":{eval_error:.16e}}}"#,
+            prefix_median - suffix_median,
+            prefix_median / suffix_median,
+            prefix_scratch.0,
+            prefix_scratch.1,
+            suffix_scratch.0,
+            suffix_scratch.1,
+        );
+    }
+
     #[test]
     fn test_sygvd_keeps_hamiltonian_scratch_lazy_until_copying_path_is_used() {
         let solver = SygvdSolver::new(4).unwrap();
@@ -1149,6 +1455,48 @@ mod tests {
                 assert!((vecs_dirty[[i, j]].abs() - vecs_clean[[i, j]].abs()).abs() < 1e-10);
             }
         }
+    }
+
+    #[test]
+    fn test_sygvd_prepared_suffix_range_matches_full_generalized_projector() {
+        let n = 9;
+        let overlap = Array2::<Real>::from_shape_fn((n, n), |(i, j)| {
+            if i == j {
+                1.8 + 0.03 * i as Real
+            } else {
+                0.04 / (1.0 + i.abs_diff(j) as Real)
+            }
+        });
+        let hamiltonian = Array2::<Real>::from_shape_fn((n, n), |(i, j)| {
+            if i == j {
+                -1.2 + 0.27 * i as Real
+            } else {
+                0.08 / (1.0 + i.abs_diff(j) as Real)
+            }
+        });
+        let mut full_solver = SygvdSolver::new(n).unwrap();
+        let (full_values, full_vectors) = full_solver.solve(&hamiltonian, &overlap).unwrap();
+
+        let first = 6;
+        let count = 3;
+        let mut suffix_solver = SygvdSolver::new(n).unwrap();
+        suffix_solver.prepare_overlap(&overlap).unwrap();
+        let mut packed = hamiltonian.clone();
+        let mut suffix_values = Array1::zeros(n);
+        let returned = suffix_solver
+            .solve_values_in_range_prepared_in_place(&mut packed, &mut suffix_values, first, count)
+            .unwrap();
+        assert_eq!(returned, count);
+        for index in 0..n {
+            assert!((suffix_values[index] - full_values[index]).abs() < 1.0e-10);
+        }
+        let actual = packed.slice(s![.., ..count]);
+        let expected = full_vectors.slice(s![.., first..first + count]);
+        let error = (actual.dot(&actual.t()) - expected.dot(&expected.t()))
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, Real::max);
+        assert!(error < 1.0e-8, "projector error {error:.3e}");
     }
 
     #[test]

@@ -1,0 +1,19 @@
+# Frozen before the P4a resident GEMM throughput experiment.
+id=P4a-tiled-gemm
+hypothesis=Workgroup tiling amortizes each matrix element load across sixteen output products; fixed command overhead dominates the 66/79 AO cases while data reuse dominates at 256/396.
+n=66 speedup=0.80,1.35
+n=79 speedup=0.85,1.45
+n=256 speedup=1.15,3.50
+n=396 speedup=1.25,4.50
+samples=7
+parity_max_abs=2e-6
+submissions_per_correctness_call=1
+hard_waits_per_correctness_call=1
+readbacks_per_correctness_call=1
+
+# V2 correction frozen after V1 rejection.
+v2=8x8_threads_2x2_register_microtile
+v2_n=66 speedup=0.90,1.40
+v2_n=79 speedup=0.90,1.50
+v2_n=256 speedup=1.05,3.00
+v2_n=396 speedup=1.10,4.00
