@@ -338,7 +338,10 @@ pub use options::{
     SCF_ANNEAL_DEFAULT_START_TEMPERATURE_AU, SCF_TEMPERATURE_ANNEAL_SPEC,
 };
 #[cfg(test)]
-use options::{DEFAULT_ELECTRONIC_TEMPERATURE_AU, GXTB_ELECTRONIC_TEMPERATURE_AU};
+use crate::xtb::theory::{
+    GFN2_DEFAULT_ELECTRONIC_TEMPERATURE_AU as DEFAULT_ELECTRONIC_TEMPERATURE_AU,
+    GXTB_DEFAULT_ELECTRONIC_TEMPERATURE_AU as GXTB_ELECTRONIC_TEMPERATURE_AU,
+};
 
 /// Run SCF iterations, optionally with staged electronic-temperature annealing.
 ///
@@ -7326,7 +7329,6 @@ mod runtime_guard_tests {
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
         let h0_digest = h0.provenance_digest();
         let calc = XtbCalculator {
-            method: XtbMethod::Gxtb,
             h0,
             basis,
             coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
@@ -7507,7 +7509,6 @@ mod runtime_guard_tests {
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
         let h0_digest = h0.provenance_digest();
         let calc = XtbCalculator {
-            method: XtbMethod::Gxtb,
             h0,
             basis,
             coulomb: EffectiveCoulomb::inactive_gxtb_slot(),

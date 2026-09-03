@@ -403,19 +403,24 @@ impl CoreHamiltonian {
         Ok(h0)
     }
 
-    /// Return the closed internal Hamiltonian method tag for static SCF dispatch.
-    pub(crate) const fn method_kind(&self) -> CoreMethod {
+    /// Return the canonical theory identity used to construct this Hamiltonian.
+    pub const fn theory(&self) -> CoreMethod {
         self.method
+    }
+
+    /// Compatibility accessor for existing static SCF dispatch sites.
+    pub(crate) const fn method_kind(&self) -> CoreMethod {
+        self.theory()
     }
 
     /// Returns true when this Hamiltonian was constructed from GFN2 parameters.
     pub fn is_gfn2(&self) -> bool {
-        matches!(self.method, CoreMethod::Gfn2)
+        self.theory().is_gfn2()
     }
 
     /// Returns true when this Hamiltonian was constructed with g-xTB H0 tables.
     pub fn is_gxtb(&self) -> bool {
-        matches!(self.method, CoreMethod::Gxtb)
+        self.theory().is_gxtb()
     }
 
     fn shell_polynomial_factors(distance: Real, rad_sum: Real) -> (Real, Real, Real) {

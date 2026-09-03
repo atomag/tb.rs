@@ -38,38 +38,7 @@ use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use std::sync::Arc;
 
-/// Maintained xTB Hamiltonian families.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum XtbMethod {
-    /// GFN2-xTB.
-    Gfn2,
-    /// General-purpose g-xTB.
-    Gxtb,
-}
-
-impl XtbMethod {
-    /// Stable user-facing method label.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Gfn2 => "GFN2-xTB",
-            Self::Gxtb => "g-xTB",
-        }
-    }
-
-    pub const fn is_gfn2(self) -> bool {
-        matches!(self, Self::Gfn2)
-    }
-
-    pub const fn is_gxtb(self) -> bool {
-        matches!(self, Self::Gxtb)
-    }
-}
-
-impl std::fmt::Display for XtbMethod {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.name())
-    }
-}
+pub use crate::xtb::theory::XtbTheory as XtbMethod;
 
 /// xTB Calculator containing all components for calculation.
 ///
@@ -79,9 +48,6 @@ impl std::fmt::Display for XtbMethod {
 /// - Interaction terms (dispersion, repulsion, coulomb, calculator-owned extras)
 /// - SCF settings
 pub struct XtbCalculator {
-    /// Maintained method name (GFN2-xTB or g-xTB)
-    pub(crate) method: XtbMethod,
-
     /// Basis set
     pub(crate) basis: BasisSet,
 
@@ -155,7 +121,7 @@ pub struct GxtbD4SummarySource {
 impl XtbCalculator {
     /// Return the closed maintained-method identity.
     pub const fn method(&self) -> XtbMethod {
-        self.method
+        self.h0.theory()
     }
 
     /// Return the calculator-owned AO basis.
@@ -272,7 +238,6 @@ impl XtbCalculator {
         // of these generic GFN-style objects.
         let gxtb_pre_scf_h0_digest = h0.provenance_digest();
         Ok(Self {
-            method: XtbMethod::Gxtb,
             basis,
             h0,
             coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
@@ -349,7 +314,7 @@ impl XtbCalculator {
     /// supported method configuration. Geometry-dependent model objects are
     /// reconstructed rather than copied across incompatible geometries.
     pub fn rebuilt_for_structure(&self, structure: &Structure) -> Result<Self> {
-        match self.method {
+        match self.method() {
             XtbMethod::Gfn2 => self.rebuilt_gfn2_for_structure(structure),
             XtbMethod::Gxtb => self.rebuilt_gxtb_for_structure(structure),
         }
@@ -387,10 +352,10 @@ impl XtbCalculator {
         &self,
         structure: &Structure,
     ) -> Result<GxtbClassicalEnergyComponents> {
-        if self.method != XtbMethod::Gxtb {
+        if self.method() != XtbMethod::Gxtb {
             return Err(Error::InvalidInput(format!(
                 "g-xTB classical components requested from {} calculator",
-                self.method
+                self.method()
             )));
         }
 
@@ -434,10 +399,10 @@ impl XtbCalculator {
         structure: &Structure,
         wavefunction: &Wavefunction,
     ) -> Result<GxtbD4SummarySource> {
-        if self.method != XtbMethod::Gxtb {
+        if self.method() != XtbMethod::Gxtb {
             return Err(Error::InvalidInput(format!(
                 "g-xTB D4 summary source requested from {} calculator",
-                self.method
+                self.method()
             )));
         }
 
@@ -493,7 +458,6 @@ impl XtbCalculator {
         ));
 
         Ok(Self {
-            method: XtbMethod::Gfn2,
             basis,
             h0,
             coulomb,
@@ -557,9 +521,7 @@ impl XtbCalculator {
             .filter(|components| components.derivative_capability.supports(requested)))
     }
     fn solvation_method_family(&self) -> MethodFamily {
-        match self.method {
-            XtbMethod::Gfn2 | XtbMethod::Gxtb => MethodFamily::Gfn2,
-        }
+        MethodFamily::Gfn2
     }
 
     fn install_solvation_input(mut self, input: SolvationInput) -> Result<Self> {
@@ -892,7 +854,7 @@ impl Calculator for XtbCalculator {
     }
 
     fn compute_classical_energy(&self, structure: &Structure) -> Result<Real> {
-        if self.method == XtbMethod::Gxtb {
+        if self.method() == XtbMethod::Gxtb {
             // The default g-xTB dispersion object is the recovered binary-wired
             // standard D4 path. Evaluate it through the named component route so the
             // active pair/ATM branches remain visible in diagnostics.
@@ -940,7 +902,7 @@ impl Calculator for XtbCalculator {
     }
 
     fn method_name(&self) -> &str {
-        self.method.name()
+        self.method().name()
     }
 
     fn nao(&self) -> usize {
