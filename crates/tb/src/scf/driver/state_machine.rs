@@ -2389,9 +2389,7 @@ pub(crate) fn run_prepared_coulomb_scf(
                 model,
                 model_cache,
                 dense_fock,
-                webgpu_policy,
-                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-                webgpu,
+                execution,
                 ..
             } = runtime;
             let prepared_dispersion = prepared_dispersion
@@ -2401,7 +2399,8 @@ pub(crate) fn run_prepared_coulomb_scf(
                 Some(dispersion) => (Some(dispersion), dcache),
                 None => (prepared_dispersion, dcache.or(dispersion_cache.as_mut())),
             };
-            if webgpu_policy.uses_resident_scf() {
+            let selected_webgpu_policy = execution.policy();
+            if selected_webgpu_policy.uses_resident_scf() {
                 resident_gpu::validate_resident_scf_eligibility(
                     resident_gpu::ResidentScfEligibilityInput::from_runtime(
                         structure,
@@ -2411,13 +2410,12 @@ pub(crate) fn run_prepared_coulomb_scf(
                         settings,
                         dense_fock.is_some(),
                         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-                        webgpu.is_some(),
+                        execution.context().is_some(),
                         #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
                         false,
                     ),
                 )?;
             }
-            let selected_webgpu_policy = *webgpu_policy;
             let mut method_hooks = GxtbScfHooks::new(
                 aes,
                 shell_tb_runtime,
@@ -2427,7 +2425,7 @@ pub(crate) fn run_prepared_coulomb_scf(
                 model_cache,
                 selected_webgpu_policy,
                 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-                webgpu.as_mut(),
+                execution.context_mut(),
             );
             let dense_fock = dense_fock
                 .as_deref_mut()

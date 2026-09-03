@@ -30,6 +30,9 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod gxtb;
+use gxtb::GxtbScfExecutionRuntime;
+
 #[derive(Debug, Clone)]
 pub(crate) enum ScfIntegralStorage {
     Owned(Arc<HamiltonianIntegrals>),
@@ -95,9 +98,7 @@ pub(crate) struct GxtbSinglepointScfRuntime {
     pub(crate) model_cache: RuntimeCache,
     pub(crate) dense_fock: Option<Box<dyn DenseFockContribution>>,
     pub(crate) dense_fock_auto: bool,
-    pub(crate) webgpu_policy: ScfGxtbScfPolicy,
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-    pub(crate) webgpu: Option<crate::scf::f32_native::WebGpuContext>,
+    pub(crate) execution: GxtbScfExecutionRuntime,
 }
 
 pub(crate) enum PreparedMethodScfRuntime {
@@ -232,50 +233,10 @@ impl PreparedSinglepointScfState {
     }
 
     pub(crate) fn configure_gxtb_webgpu_scf(&mut self, policy: ScfGxtbScfPolicy) -> Result<()> {
-        if policy.requires_dimension_resolution() {
-            return Err(Error::InvalidInput(
-                "g-xTB SCF crossover policy must be resolved from the AO dimension".to_string(),
-            ));
-        }
         let runtime = self.gxtb_runtime_mut().ok_or_else(|| {
             Error::InvalidInput("WebGPU SCF policy requires a prepared g-xTB runtime".to_string())
         })?;
-        runtime.webgpu_policy = policy;
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-        {
-            if !policy.uses_webgpu() {
-                runtime.webgpu = None;
-                return Ok(());
-            }
-            if runtime.webgpu.is_some() {
-                return Ok(());
-            }
-            match crate::scf::f32_native::WebGpuContext::request_blocking() {
-                Ok(context) => {
-                    runtime.webgpu = Some(context);
-                    Ok(())
-                }
-                Err(_error) if policy.allows_cpu_fallback() => {
-                    runtime.webgpu_policy = ScfGxtbScfPolicy::CpuF64;
-                    runtime.webgpu = None;
-                    Ok(())
-                }
-                Err(error) => Err(error),
-            }
-        }
-        #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
-        {
-            if policy.allows_cpu_fallback() {
-                runtime.webgpu_policy = ScfGxtbScfPolicy::CpuF64;
-                Ok(())
-            } else if !policy.uses_webgpu() {
-                Ok(())
-            } else {
-                Err(Error::InvalidInput(
-                    "required g-xTB WebGPU SCF is unavailable in this build or target".to_string(),
-                ))
-            }
-        }
+        runtime.execution.configure(policy)
     }
 
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
@@ -290,18 +251,15 @@ impl PreparedSinglepointScfState {
                     "WebGPU SCF context handoff requires a prepared g-xTB runtime".to_string(),
                 )
             })?;
-            runtime.webgpu = Some(context);
+            runtime.execution.install_context(Some(context));
         }
         self.configure_gxtb_webgpu_scf(policy)
     }
 
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
     pub(crate) fn ensure_gxtb_webgpu_geometry_signature(&mut self, signature: u64) {
-        if let Some(context) = self
-            .gxtb_runtime()
-            .and_then(|runtime| runtime.webgpu.as_ref())
-        {
-            context.ensure_gxtb_geometry_signature(signature);
+        if let Some(runtime) = self.gxtb_runtime() {
+            runtime.execution.ensure_geometry_signature(signature);
         }
     }
 
@@ -310,7 +268,7 @@ impl PreparedSinglepointScfState {
         &mut self,
     ) -> Option<crate::scf::f32_native::WebGpuContext> {
         self.gxtb_runtime_mut()
-            .and_then(|runtime| runtime.webgpu.take())
+            .and_then(|runtime| runtime.execution.take_context())
     }
 
     pub(crate) fn shell_cache_mut(&mut self) -> Option<&mut ShellCoulombCache> {
@@ -399,10 +357,12 @@ impl PreparedSinglepointScfState {
             self.prepare_shell_metadata(structure, basis);
             self.build_shell_cn_hamiltonian_terms_into(hamiltonian, structure, basis, cn)?;
 
-            let mut previous_runtime = self.method_runtime.take();
+            let previous_runtime = self.method_runtime.take();
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            let mut previous_runtime = previous_runtime;
             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
             let retained_gxtb_webgpu = match previous_runtime.as_mut() {
-                Some(PreparedMethodScfRuntime::Gxtb(runtime)) => runtime.webgpu.take(),
+                Some(PreparedMethodScfRuntime::Gxtb(runtime)) => runtime.execution.take_context(),
                 _ => None,
             };
             match hamiltonian.method_kind() {
@@ -494,9 +454,18 @@ impl PreparedSinglepointScfState {
                             model_cache,
                             dense_fock,
                             dense_fock_auto,
-                            webgpu_policy: ScfGxtbScfPolicy::CpuF64,
-                            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-                            webgpu: retained_gxtb_webgpu,
+                            execution: {
+                                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                                {
+                                    GxtbScfExecutionRuntime::with_retained_context(
+                                        retained_gxtb_webgpu,
+                                    )
+                                }
+                                #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+                                {
+                                    GxtbScfExecutionRuntime::default()
+                                }
+                            },
                         }));
                 }
             }
