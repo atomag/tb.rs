@@ -6,6 +6,10 @@ use crate::wavefunction::Wavefunction;
 use std::fmt;
 use std::sync::Arc;
 
+// Compatibility exports. Canonical ownership is `xtb::gxtb::scf`.
+#[doc(hidden)]
+pub use crate::xtb::gxtb::scf::{ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
+
 #[derive(Debug, Clone, Copy)]
 pub struct ScfProgress {
     pub iteration: usize,
@@ -117,30 +121,6 @@ pub enum ScfTranslationBlockPolicy {
     Disabled,
 }
 
-/// Per-calculation selection of the g-xTB pre-SCF one-electron producer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ScfGxtbOneElectronPolicy {
-    /// Retain the maintained double-precision CPU preparation.
-    #[default]
-    CpuF64,
-    /// Require the finite native-f32 WebGPU route and fail on unsupported use.
-    WebGpuF32Required,
-    /// Prefer finite native-f32 WebGPU and explicitly permit CPU f64 fallback.
-    WebGpuF32WithCpuFallback,
-}
-
-/// Per-calculation selection of iterative g-xTB SCF kernels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ScfGxtbScfPolicy {
-    /// Retain all iterative SCF kernels on the maintained CPU f64 path.
-    #[default]
-    CpuF64,
-    /// Require finite native-f32 WebGPU potential, Fock, and density kernels.
-    WebGpuF32Required,
-    /// Prefer WebGPU and explicitly permit per-calculation CPU f64 fallback.
-    WebGpuF32WithCpuFallback,
-}
-
 /// Per-calculation selection of optional SCF execution algorithms.
 ///
 /// The library never consults process environment variables for these choices.
@@ -154,10 +134,6 @@ pub struct ScfExecutionPolicy {
     pub range_i_enabled: bool,
     /// Periodic g-xTB translation-block selection.
     pub translation_blocks: ScfTranslationBlockPolicy,
-    /// Finite g-xTB pre-SCF one-electron preparation policy.
-    pub gxtb_one_electron: ScfGxtbOneElectronPolicy,
-    /// Iterative finite g-xTB potential/Fock/density execution policy.
-    pub gxtb_scf: ScfGxtbScfPolicy,
     /// Reduced-subspace eigensolver settings.
     pub subspace: ScfSubspaceSettings,
 }
@@ -169,8 +145,6 @@ impl Default for ScfExecutionPolicy {
             hard_pbc_trah_policy: true,
             range_i_enabled: true,
             translation_blocks: ScfTranslationBlockPolicy::Automatic,
-            gxtb_one_electron: ScfGxtbOneElectronPolicy::CpuF64,
-            gxtb_scf: ScfGxtbScfPolicy::CpuF64,
             subspace: ScfSubspaceSettings::default(),
         }
     }

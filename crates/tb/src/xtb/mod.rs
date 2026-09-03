@@ -48,7 +48,7 @@ pub mod singlepoint;
 pub mod spec;
 pub mod stress;
 
-pub use calculator::{PreparedCalculation, XtbCalculator};
+pub use calculator::{ElectronicStateReuse, PreparedCalculation, XtbCalculator};
 #[cfg(feature = "fixtures")]
 pub use fixture::{
     generate_singlepoint_fixture, generate_singlepoint_fixture_from_file, D4StateFixture,

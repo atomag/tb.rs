@@ -7,10 +7,10 @@
 /// constructor stores `1.5` into the scalar argument consumed by
 /// `tblite_xtb_h0_mp_get_anisotropy_`.  This is a binary-parity descriptor,
 /// separate from the paper-level internal CN steepness used for Eq. 47 CN.
-const GXTB_H0_BINARY_ANISOTROPY_STEEPNESS: Real = 1.5;
+pub(crate) const GXTB_H0_BINARY_ANISOTROPY_STEEPNESS: Real = 1.5;
 /// Pair cutoff used by the H0 anisotropy recovery helper when only an explicit
 /// translation list is supplied instead of the binary adjacency list.
-const GXTB_H0_BINARY_ANISOTROPY_CUTOFF: Real = 30.0;
+pub(crate) const GXTB_H0_BINARY_ANISOTROPY_CUTOFF: Real = 30.0;
 
 #[inline]
 fn gxtb_table_element_index(atomic_number: usize) -> Result<usize> {

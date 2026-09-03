@@ -158,6 +158,33 @@ pub struct BasisSet {
     pub cgtos: Vec<Vec<Cgto>>,
 }
 
+/// Borrowed canonical AO/shell topology consumed by electronic and backend preparation.
+///
+/// This view keeps [`BasisSet`] as the sole owner of indexing storage while
+/// preventing method and backend code from defining parallel layout records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BasisLayoutRef<'a> {
+    pub(crate) nao: usize,
+    pub(crate) nshell: usize,
+    pub(crate) ao_to_atom: &'a [usize],
+    pub(crate) ao_to_shell: &'a [usize],
+    pub(crate) shell_to_atom: &'a [usize],
+    pub(crate) shell_ao_offsets: &'a [usize],
+    pub(crate) shell_ao_counts: &'a [usize],
+}
+
+impl BasisLayoutRef<'_> {
+    /// Return whether every mapping has the extent required by the canonical basis dimensions.
+    #[inline]
+    pub(crate) fn is_consistent(self) -> bool {
+        self.ao_to_atom.len() == self.nao
+            && self.ao_to_shell.len() == self.nao
+            && self.shell_to_atom.len() == self.nshell
+            && self.shell_ao_offsets.len() == self.nshell
+            && self.shell_ao_counts.len() == self.nshell
+    }
+}
+
 const MIN_INTCUT: Real = 5.0;
 const MAX_INTCUT: Real = 25.0;
 const MIN_ACCURACY: Real = 1.0e3;
@@ -208,6 +235,20 @@ impl Default for BasisSet {
 }
 
 impl BasisSet {
+    /// Borrow the canonical AO/shell indexing topology without copying its storage.
+    #[inline]
+    pub(crate) fn layout(&self) -> BasisLayoutRef<'_> {
+        BasisLayoutRef {
+            nao: self.nao,
+            nshell: self.nsh,
+            ao_to_atom: &self.ao2at,
+            ao_to_shell: &self.ao2sh,
+            shell_to_atom: &self.sh2at,
+            shell_ao_offsets: &self.iao_sh,
+            shell_ao_counts: &self.nao_sh,
+        }
+    }
+
     /// Return the contracted Gaussian descriptor owned by a global shell.
     ///
     /// This centralizes the upstream `[local shell, element type]` storage
@@ -595,6 +636,36 @@ mod tests {
             println!("cgtos[{}]: {:?}", i, &basis.cgtos[i]);
         }
     }
+    #[test]
+    fn basis_layout_view_borrows_canonical_indexing() {
+        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.75, 0.0, 0.0),
+            Point3::new(0.5, 0.5, 0.0),
+        ];
+        let structure = Structure::new(elements, positions).unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let layout = basis.layout();
+
+        assert!(layout.is_consistent());
+        assert_eq!(layout.nao, basis.nao);
+        assert_eq!(layout.nshell, basis.nsh);
+        assert_eq!(layout.ao_to_atom, basis.ao2at.as_slice());
+        assert_eq!(layout.ao_to_shell, basis.ao2sh.as_slice());
+        assert_eq!(layout.shell_to_atom, basis.sh2at.as_slice());
+        assert_eq!(layout.shell_ao_offsets, basis.iao_sh.as_slice());
+        assert_eq!(layout.shell_ao_counts, basis.nao_sh.as_slice());
+        assert!(std::ptr::eq(
+            layout.ao_to_atom.as_ptr(),
+            basis.ao2at.as_ptr()
+        ));
+        assert!(std::ptr::eq(
+            layout.ao_to_shell.as_ptr(),
+            basis.ao2sh.as_ptr()
+        ));
+    }
+
     #[test]
     fn test_get_atom_shells_returns_global_indices() {
         let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];

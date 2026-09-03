@@ -90,7 +90,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
         xtb_calc,
         accuracy.compute_gradient,
         accuracy.integral_cutoff,
-        &accuracy.execution,
+        &accuracy.gxtb_execution,
     )?;
     if let Some(started) = stage_started.replace(Instant::now()) {
         eprintln!(

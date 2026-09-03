@@ -94,7 +94,7 @@ impl WebGpuContext {
         )?;
         let block_buffer = self.create_storage("block-preconditioner blocks", &packed_blocks)?;
         let direction_output = self.create_output::<f32>("block-preconditioner direction", len)?;
-        self.queue.write_buffer(
+        self.write_buffer(
             &direction_output,
             0,
             bytemuck::cast_slice(&vec![0.0_f32; len]),

@@ -38,8 +38,8 @@ use crate::scf::potential::{
 use crate::scf::runtime::{PreparedMethodScfRuntimeMut, PreparedSinglepointScfState, ScfScratch};
 use crate::scf::scc_potential::update_scc_potential_for_fock_with_method_hooks;
 use crate::scf::types::{
-    InitialGuess, MixerSettings, ScfAutoTrahSettings, ScfExecutionPolicy, ScfGxtbOneElectronPolicy,
-    ScfKdiisSettings, ScfProgressCallback, ScfTrahSettings,
+    InitialGuess, MixerSettings, ScfAutoTrahSettings, ScfExecutionPolicy, ScfKdiisSettings,
+    ScfProgressCallback, ScfTrahSettings,
 };
 use crate::scf::ScfEigensolver;
 use crate::spin::SpinPolarization;
@@ -56,7 +56,9 @@ use crate::xtb::gxtb::multipole::electrostatics::{
 };
 use crate::xtb::gxtb::multipole::Electrostatics;
 use crate::xtb::gxtb::repulsion::Input as RepulsionInput;
-use crate::xtb::gxtb::scf::RuntimeCache;
+use crate::xtb::gxtb::scf::{
+    GxtbExecutionPolicy, RuntimeCache, ScfGxtbOneElectronPolicy,
+};
 use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
 use crate::xtb::gxtb::{
     gxtb_h0_shell_selfenergy_from_internal_cn, gxtb_internal_coordination_numbers_with_derivatives,
@@ -181,6 +183,8 @@ pub(crate) fn xtb_singlepoint_with_runtime(
     Ok(result)
 }
 
+#[cfg(test)]
+mod lifetime_bench;
 mod pipeline;
 use pipeline::xtb_singlepoint_with_runtime_impl;
 
@@ -594,7 +598,7 @@ pub fn xtb_gxtb_replay_periodic_derivative_ledger(
         calc,
         true,
         accuracy.integral_cutoff,
-        &accuracy.execution,
+        &accuracy.gxtb_execution,
     )?;
     let result = compute_final_derivatives(
         mol,

@@ -10,6 +10,30 @@ pub(crate) struct ConditionedMetricF32 {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ScfSpectralOutputF32 {
+    /// One ascending eigenvalue vector per logical spin channel.
+    pub eigenvalues: Vec<Vec<f32>>,
+    /// One row-major AO coefficient matrix per logical spin channel.
+    pub coefficients: Vec<Vec<f32>>,
+    /// Physical alpha and beta Aufbau occupations.
+    pub occupations: [Vec<f32>; 2],
+    /// One row-major AO density matrix per logical spin channel.
+    pub densities: Vec<Vec<f32>>,
+    /// One row-major AO energy-weighted density per logical spin channel.
+    pub weighted_densities: Vec<Vec<f32>>,
+    /// Optional compact shell/atom state produced in the same GPU submission.
+    pub mulliken: Option<super::GxtbMullikenStateF32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GeneralizedEigenOutputF32 {
+    /// Ascending generalized eigenvalues.
+    pub eigenvalues: Vec<f32>,
+    /// Row-major AO coefficients satisfying `F C = S C ε`.
+    pub coefficients: Vec<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MetricResidualF32 {
     pub fock_times_q: Vec<f32>,
     pub metric_times_q: Vec<f32>,
@@ -17,6 +41,28 @@ pub(crate) struct MetricResidualF32 {
     pub residual: Vec<f32>,
     pub max_abs: f32,
     pub relative_frobenius: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GxtbResidentDensityFockOutputF32 {
+    pub(crate) fock: super::GxtbScfFockOutputF32,
+    pub(crate) mulliken: super::GxtbMullikenStateF32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ResidentSubspaceStepF32 {
+    /// Updated metric-orthonormal occupied subspace, row-major `n x m`.
+    pub q: Vec<f32>,
+    /// Density assembled from the updated subspace and supplied occupations.
+    pub density: Vec<f32>,
+    /// Residual of the input subspace before the correction step.
+    pub residual: Vec<f32>,
+    /// Symmetric projected Fock matrix of the input subspace.
+    pub projected_fock: Vec<f32>,
+    /// Diagonal of the projected Fock matrix used by the block preconditioner.
+    pub projected_eigenvalues: Vec<f32>,
+    /// Optional shell/atom state projected directly from the resident density.
+    pub mulliken: Option<super::GxtbMullikenStateF32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

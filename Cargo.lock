@@ -53,6 +53,9 @@ dependencies = [
  "num-traits",
 ]
 
+[[package]]
+name = "architecture-audit"
+version = "0.1.0"
 
 [[package]]
 name = "arrayvec"
@@ -1236,6 +1239,7 @@ name = "tb"
 version = "0.1.0"
 dependencies = [
  "algebra",
+ "anyhow",
  "bytemuck",
  "dftd4",
  "hdf5-lite",

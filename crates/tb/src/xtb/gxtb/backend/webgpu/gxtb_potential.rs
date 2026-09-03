@@ -1,0 +1,866 @@
+use super::super::{
+    GxtbAesAtomF32, GxtbAesDampingF32, GxtbAesPotentialF32, GxtbAesWeightsF32,
+    GxtbFirstOrderSwitchF32,
+};
+use super::*;
+use crate::error::{Error, Result};
+use bytemuck::{Pod, Zeroable};
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct PotentialChargeParamsGpu {
+    shell_count: u32,
+    atom_count: u32,
+    reserved0: u32,
+    reserved1: u32,
+    erf_scale: f32,
+    charge_offset: f32,
+    damping_strength: f32,
+    discontinuity_weight: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct PotentialTheoryParamsGpu {
+    shell_count: u32,
+    atom_count: u32,
+    reserved0: u32,
+    reserved1: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct PotentialAesParamsGpu {
+    atom_count: u32,
+    reserved0: u32,
+    reserved1: u32,
+    reserved2: u32,
+    amplitudes: [f32; 4],
+    slopes: [f32; 4],
+    weights0: [f32; 4],
+    weights1: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(super) struct PotentialAesAtomGpu {
+    pub(super) charge_response: [f32; 4],
+    pub(super) dipole: [f32; 4],
+    pub(super) quadrupole0: [f32; 4],
+    pub(super) quadrupole1: [f32; 4],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct PotentialPass {
+    pub(super) label: &'static str,
+    pub(super) pipeline: wgpu::ComputePipeline,
+    pub(super) bind_group: wgpu::BindGroup,
+    pub(super) workgroups: [u32; 3],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct GxtbPotentialResident {
+    pub(super) signature: u64,
+    pub(super) shell_count: usize,
+    pub(super) atom_count: usize,
+    pub(super) has_third: bool,
+    pub(super) has_spin: bool,
+    pub(super) shell_charge: wgpu::Buffer,
+    pub(super) atomic_charge: wgpu::Buffer,
+    pub(super) magnetization: Option<wgpu::Buffer>,
+    pub(super) aes_atoms: wgpu::Buffer,
+    pub(super) shell_to_atom: wgpu::Buffer,
+    pub(super) first_order_switch: [f32; 4],
+    pub(super) fused_shell_offsets0: [u32; 4],
+    pub(super) fused_shell_offsets1: [u32; 4],
+    pub(super) fused_shell_static: wgpu::Buffer,
+    pub(super) aes_params: wgpu::Buffer,
+    pub(super) positions: wgpu::Buffer,
+    pub(super) dipole_response: wgpu::Buffer,
+    pub(super) reference_distances: wgpu::Buffer,
+    pub(super) tb1_shell_output: wgpu::Buffer,
+    pub(super) tb1_atom_output: wgpu::Buffer,
+    pub(super) tb2_output: wgpu::Buffer,
+    pub(super) tb3_output: Option<wgpu::Buffer>,
+    pub(super) tb4_output: wgpu::Buffer,
+    pub(super) spin_output: Option<wgpu::Buffer>,
+    pub(super) aes_scalar_output: wgpu::Buffer,
+    pub(super) aes_dipole_output: wgpu::Buffer,
+    pub(super) aes_quadrupole0_output: wgpu::Buffer,
+    pub(super) aes_quadrupole1_output: wgpu::Buffer,
+    pub(super) passes: Vec<PotentialPass>,
+    _static_buffers: Vec<wgpu::Buffer>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl GxtbPotentialResident {
+    pub(super) fn encode_in_pass(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
+        for resident_pass in &self.passes {
+            pass.set_pipeline(&resident_pass.pipeline);
+            pass.set_bind_group(0, &resident_pass.bind_group, &[]);
+            pass.dispatch_workgroups(
+                resident_pass.workgroups[0],
+                resident_pass.workgroups[1],
+                resident_pass.workgroups[2],
+            );
+            context.telemetry.record_dispatch();
+        }
+    }
+
+    pub(super) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("g-xTB resident potential graph"),
+            ..Default::default()
+        });
+        self.encode_in_pass(context, &mut pass);
+    }
+
+    pub(super) fn shell_charge(&self) -> &wgpu::Buffer {
+        &self.shell_charge
+    }
+
+    pub(super) fn atomic_charge(&self) -> &wgpu::Buffer {
+        &self.atomic_charge
+    }
+
+    pub(super) fn aes_atoms(&self) -> &wgpu::Buffer {
+        &self.aes_atoms
+    }
+
+    pub(super) fn shell_energy_potential_buffers(&self) -> [&wgpu::Buffer; 4] {
+        [
+            &self.tb1_shell_output,
+            &self.tb2_output,
+            self.tb3_output.as_ref().unwrap_or(&self.tb4_output),
+            &self.tb4_output,
+        ]
+    }
+}
+
+pub(crate) struct GxtbPotentialBundleF32 {
+    pub(crate) tb1_shell: Vec<[f32; 2]>,
+    pub(crate) tb1_atom: Vec<f32>,
+    pub(crate) tb2: Vec<[f32; 2]>,
+    pub(crate) tb3: Option<Vec<[f32; 2]>>,
+    pub(crate) tb4: Vec<[f32; 2]>,
+    pub(crate) spin: Option<Vec<[f32; 2]>>,
+    pub(crate) aes: GxtbAesPotentialF32,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn append_static_block(target: &mut Vec<f32>, values: &[f32], label: &str) -> Result<u32> {
+    let offset = to_u32(target.len(), label)?;
+    target.extend_from_slice(values);
+    Ok(offset)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resident_pass(
+    context: &WebGpuContext,
+    entry_point: &str,
+    bindings: &[(u32, &wgpu::Buffer)],
+    workgroups: [u32; 3],
+) -> Result<PotentialPass> {
+    let kernel = find_kernel(entry_point)?;
+    let pipeline = context.pipeline(kernel);
+    let layout = pipeline.get_bind_group_layout(0);
+    let entries = bindings
+        .iter()
+        .map(|&(binding, buffer)| wgpu::BindGroupEntry {
+            binding,
+            resource: buffer.as_entire_binding(),
+        })
+        .collect::<Vec<_>>();
+    let bind_group = context
+        .device
+        .create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(kernel.entry_point),
+            layout: &layout,
+            entries: &entries,
+        });
+    Ok(PotentialPass {
+        label: kernel.entry_point,
+        pipeline,
+        bind_group,
+        workgroups,
+    })
+}
+
+impl WebGpuContext {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gxtb_potential_resident_matches(
+        &self,
+        signature: u64,
+        shell_count: usize,
+        atom_count: usize,
+        has_third: bool,
+        has_spin: bool,
+    ) -> bool {
+        self.gxtb_potential
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|resident| {
+                resident.signature == signature
+                    && resident.shell_count == shell_count
+                    && resident.atom_count == atom_count
+                    && resident.has_third == has_third
+                    && resident.has_spin == has_spin
+            })
+            .unwrap_or(false)
+    }
+
+    /// Retain all geometry/model-static potential resources and bind groups.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_gxtb_potential_resident_f32(
+        &self,
+        signature: u64,
+        shell_to_atom: &[u32],
+        onsite_chemical_potential: &[f32],
+        fixed_offsite_potential: &[f32],
+        switch_parameters: GxtbFirstOrderSwitchF32,
+        second_order_kernel: &[f32],
+        third_order_gamma: Option<&[f32]>,
+        third_order_tau: Option<&[f32]>,
+        fourth_order_derivative: &[f32],
+        spin_matrix: Option<&[f32]>,
+        positions: &[[f32; 3]],
+        dipole_response: &[f32],
+        reference_distances: &[f32],
+        damping: GxtbAesDampingF32,
+        weights: GxtbAesWeightsF32,
+    ) -> Result<()> {
+        self.clear_gxtb_fused_potential_fock_resident();
+        self.clear_gxtb_resident_density_fock();
+        let shell_count = shell_to_atom.len();
+        let atom_count = positions.len();
+        let shell_square = shell_count.checked_mul(shell_count).ok_or_else(|| {
+            Error::InvalidInput("WebGPU resident potential shell extent overflows".to_string())
+        })?;
+        let atom_square = atom_count.checked_mul(atom_count).ok_or_else(|| {
+            Error::InvalidInput("WebGPU resident potential atom extent overflows".to_string())
+        })?;
+        let has_third = match (third_order_gamma, third_order_tau) {
+            (None, None) => false,
+            (Some(gamma), Some(tau)) => {
+                if gamma.len() != shell_count || tau.len() != shell_square {
+                    return Err(Error::InvalidInput(
+                        "WebGPU resident potential TB3 extents are inconsistent".to_string(),
+                    ));
+                }
+                true
+            }
+            _ => {
+                return Err(Error::InvalidInput(
+                    "WebGPU resident potential TB3 Gamma and tau must be supplied together"
+                        .to_string(),
+                ));
+            }
+        };
+        let has_spin = spin_matrix.is_some();
+        if shell_count == 0
+            || atom_count == 0
+            || onsite_chemical_potential.len() != shell_count
+            || fixed_offsite_potential.len() != shell_count
+            || second_order_kernel.len() != shell_square
+            || fourth_order_derivative.len() != shell_count
+            || dipole_response.len() != atom_count
+            || reference_distances.len() != atom_square
+            || spin_matrix
+                .map(|matrix| matrix.len() != shell_square)
+                .unwrap_or(false)
+            || !onsite_chemical_potential
+                .iter()
+                .chain(fixed_offsite_potential)
+                .chain(second_order_kernel)
+                .chain(fourth_order_derivative)
+                .chain(dipole_response)
+                .chain(reference_distances)
+                .all(|value| value.is_finite())
+            || !positions.iter().flatten().all(|value| value.is_finite())
+            || !third_order_gamma
+                .into_iter()
+                .flatten()
+                .chain(third_order_tau.into_iter().flatten())
+                .chain(spin_matrix.into_iter().flatten())
+                .all(|value| value.is_finite())
+            || ![
+                switch_parameters.erf_scale,
+                switch_parameters.charge_offset,
+                switch_parameters.damping_strength,
+                switch_parameters.discontinuity_weight,
+            ]
+            .into_iter()
+            .chain(damping.amplitudes)
+            .chain(damping.slopes)
+            .chain([
+                weights.charge_dipole,
+                weights.dipole_dipole,
+                weights.charge_quadrupole,
+                weights.dipole_quadrupole,
+                weights.quadrupole_quadrupole,
+            ])
+            .all(f32::is_finite)
+            || switch_parameters.erf_scale <= 0.0
+            || switch_parameters.charge_offset < 0.0
+            || switch_parameters.damping_strength < 0.0
+            || switch_parameters.discontinuity_weight < 0.0
+        {
+            return Err(Error::InvalidInput(
+                "WebGPU resident potential static inputs are inconsistent".to_string(),
+            ));
+        }
+        for (shell, &atom) in shell_to_atom.iter().enumerate() {
+            if atom as usize >= atom_count {
+                return Err(Error::InvalidInput(format!(
+                    "WebGPU resident potential shell {shell} maps outside {atom_count} atoms"
+                )));
+            }
+        }
+
+        let charge_params = PotentialChargeParamsGpu {
+            shell_count: to_u32(shell_count, "resident potential shell count")?,
+            atom_count: to_u32(atom_count, "resident potential atom count")?,
+            reserved0: 0,
+            reserved1: 0,
+            erf_scale: switch_parameters.erf_scale,
+            charge_offset: switch_parameters.charge_offset,
+            damping_strength: switch_parameters.damping_strength,
+            discontinuity_weight: switch_parameters.discontinuity_weight,
+        };
+        let theory_params = PotentialTheoryParamsGpu {
+            shell_count: charge_params.shell_count,
+            atom_count: charge_params.atom_count,
+            reserved0: 0,
+            reserved1: 0,
+        };
+        let aes_params = PotentialAesParamsGpu {
+            atom_count: charge_params.atom_count,
+            reserved0: 0,
+            reserved1: 0,
+            reserved2: 0,
+            amplitudes: damping.amplitudes,
+            slopes: damping.slopes,
+            weights0: [
+                weights.charge_dipole,
+                weights.dipole_dipole,
+                weights.charge_quadrupole,
+                weights.dipole_quadrupole,
+            ],
+            weights1: [weights.quadrupole_quadrupole, 0.0, 0.0, 0.0],
+        };
+        let packed_positions = positions
+            .iter()
+            .map(|position| [position[0], position[1], position[2], 0.0])
+            .collect::<Vec<_>>();
+        let first_order_switch = [
+            switch_parameters.erf_scale,
+            switch_parameters.charge_offset,
+            switch_parameters.damping_strength,
+            switch_parameters.discontinuity_weight,
+        ];
+        let mut fused_shell_static = Vec::new();
+        let onsite_offset = append_static_block(
+            &mut fused_shell_static,
+            onsite_chemical_potential,
+            "fused onsite offset",
+        )?;
+        let offsite_offset = append_static_block(
+            &mut fused_shell_static,
+            fixed_offsite_potential,
+            "fused offsite offset",
+        )?;
+        let second_offset = append_static_block(
+            &mut fused_shell_static,
+            second_order_kernel,
+            "fused second-order offset",
+        )?;
+        let (third_gamma_offset, third_tau_offset) = if let (Some(gamma), Some(tau)) =
+            (third_order_gamma, third_order_tau)
+        {
+            (
+                append_static_block(
+                    &mut fused_shell_static,
+                    gamma,
+                    "fused third-order Gamma offset",
+                )?,
+                append_static_block(&mut fused_shell_static, tau, "fused third-order tau offset")?,
+            )
+        } else {
+            (0, 0)
+        };
+        let fourth_offset = append_static_block(
+            &mut fused_shell_static,
+            fourth_order_derivative,
+            "fused fourth-order offset",
+        )?;
+        let spin_offset = if let Some(matrix) = spin_matrix {
+            append_static_block(&mut fused_shell_static, matrix, "fused spin-matrix offset")?
+        } else {
+            0
+        };
+        let fused_shell_offsets0 = [
+            onsite_offset,
+            offsite_offset,
+            second_offset,
+            third_gamma_offset,
+        ];
+        let fused_shell_offsets1 = [third_tau_offset, fourth_offset, spin_offset, 0];
+
+        let charge_params_buffer =
+            self.create_uniform("g-xTB resident potential charge params", &charge_params);
+        let shell_charge = self.create_storage_mutable(
+            "g-xTB resident potential shell charge",
+            &vec![0.0_f32; shell_count],
+        )?;
+        let atomic_charge = self.create_storage_mutable(
+            "g-xTB resident potential atomic charge",
+            &vec![0.0_f32; atom_count],
+        )?;
+        let shell_map_buffer =
+            self.create_storage("g-xTB resident potential shell-to-atom", shell_to_atom)?;
+        let onsite_buffer = self.create_storage(
+            "g-xTB resident potential onsite chemical potential",
+            onsite_chemical_potential,
+        )?;
+        let offsite_buffer = self.create_storage(
+            "g-xTB resident potential fixed offsite potential",
+            fixed_offsite_potential,
+        )?;
+        let second_order_buffer =
+            self.create_storage("g-xTB resident potential TB2 kernel", second_order_kernel)?;
+        let third_gamma_buffer = third_order_gamma
+            .map(|values| self.create_storage("g-xTB resident potential TB3 Gamma", values))
+            .transpose()?;
+        let third_tau_buffer = third_order_tau
+            .map(|values| self.create_storage("g-xTB resident potential TB3 tau", values))
+            .transpose()?;
+        let fourth_buffer = self.create_storage(
+            "g-xTB resident potential TB4 derivative",
+            fourth_order_derivative,
+        )?;
+        let theory_params_buffer = has_spin
+            .then(|| self.create_uniform("g-xTB resident potential spin params", &theory_params));
+        let magnetization = has_spin
+            .then(|| {
+                self.create_storage_mutable(
+                    "g-xTB resident potential magnetization",
+                    &vec![0.0_f32; shell_count],
+                )
+            })
+            .transpose()?;
+        let spin_matrix_buffer = spin_matrix
+            .map(|values| self.create_storage("g-xTB resident potential spin matrix", values))
+            .transpose()?;
+        let aes_params_buffer =
+            self.create_uniform("g-xTB resident potential AES params", &aes_params);
+        let positions_buffer =
+            self.create_storage("g-xTB resident potential positions", &packed_positions)?;
+        let dipole_response_buffer =
+            self.create_storage("g-xTB resident potential dipole response", dipole_response)?;
+        let aes_atoms = self.create_storage_mutable(
+            "g-xTB resident potential AES atoms",
+            &vec![PotentialAesAtomGpu::zeroed(); atom_count],
+        )?;
+        let reference_buffer = self.create_storage(
+            "g-xTB resident potential AES reference distances",
+            reference_distances,
+        )?;
+        let fused_shell_static_buffer = self.create_storage(
+            "g-xTB resident potential fused shell static data",
+            &fused_shell_static,
+        )?;
+
+        let tb1_shell_output = self
+            .create_output::<[f32; 2]>("g-xTB resident potential TB1 shell output", shell_count)?;
+        let tb1_atom_output =
+            self.create_output::<f32>("g-xTB resident potential TB1 atom output", atom_count)?;
+        let tb2_output =
+            self.create_output::<[f32; 2]>("g-xTB resident potential TB2 output", shell_count)?;
+        let tb3_output = has_third
+            .then(|| {
+                self.create_output::<[f32; 2]>("g-xTB resident potential TB3 output", shell_count)
+            })
+            .transpose()?;
+        let tb4_output =
+            self.create_output::<[f32; 2]>("g-xTB resident potential TB4 output", shell_count)?;
+        let spin_output = has_spin
+            .then(|| {
+                self.create_output::<[f32; 2]>("g-xTB resident potential spin output", shell_count)
+            })
+            .transpose()?;
+        let aes_scalar_output =
+            self.create_output::<f32>("g-xTB resident potential AES scalar output", atom_count)?;
+        let aes_dipole_output = self
+            .create_output::<[f32; 4]>("g-xTB resident potential AES dipole output", atom_count)?;
+        let aes_quadrupole0_output = self.create_output::<[f32; 4]>(
+            "g-xTB resident potential AES quadrupole0 output",
+            atom_count,
+        )?;
+        let aes_quadrupole1_output = self.create_output::<[f32; 4]>(
+            "g-xTB resident potential AES quadrupole1 output",
+            atom_count,
+        )?;
+
+        let mut passes = Vec::with_capacity(6);
+        passes.push(resident_pass(
+            self,
+            "gxtb_first_order_energy_potential_main",
+            &[
+                (0, &charge_params_buffer),
+                (1, &shell_charge),
+                (2, &atomic_charge),
+                (3, &shell_map_buffer),
+                (4, &onsite_buffer),
+                (5, &offsite_buffer),
+                (6, &tb1_shell_output),
+                (7, &tb1_atom_output),
+            ],
+            [
+                div_ceil(charge_params.shell_count.max(charge_params.atom_count), 64),
+                1,
+                1,
+            ],
+        )?);
+        passes.push(resident_pass(
+            self,
+            "gxtb_second_order_energy_potential_main",
+            &[
+                (0, &charge_params_buffer),
+                (1, &shell_charge),
+                (8, &second_order_buffer),
+                (9, &tb2_output),
+            ],
+            [div_ceil(charge_params.shell_count, 64), 1, 1],
+        )?);
+        if let (Some(gamma), Some(tau), Some(output)) = (
+            third_gamma_buffer.as_ref(),
+            third_tau_buffer.as_ref(),
+            tb3_output.as_ref(),
+        ) {
+            passes.push(resident_pass(
+                self,
+                "gxtb_third_order_energy_potential_main",
+                &[
+                    (0, &charge_params_buffer),
+                    (1, &shell_charge),
+                    (10, gamma),
+                    (11, tau),
+                    (12, output),
+                ],
+                [div_ceil(charge_params.shell_count, 64), 1, 1],
+            )?);
+        }
+        passes.push(resident_pass(
+            self,
+            "gxtb_fourth_order_shell_energy_potential_main",
+            &[
+                (0, &charge_params_buffer),
+                (1, &shell_charge),
+                (13, &fourth_buffer),
+                (14, &tb4_output),
+            ],
+            [div_ceil(charge_params.shell_count, 64), 1, 1],
+        )?);
+        if let (Some(params), Some(magnet), Some(matrix), Some(output)) = (
+            theory_params_buffer.as_ref(),
+            magnetization.as_ref(),
+            spin_matrix_buffer.as_ref(),
+            spin_output.as_ref(),
+        ) {
+            passes.push(resident_pass(
+                self,
+                "gxtb_spin_energy_potential_main",
+                &[
+                    (0, params),
+                    (1, magnet),
+                    (2, &shell_map_buffer),
+                    (3, matrix),
+                    (4, output),
+                ],
+                [div_ceil(theory_params.shell_count, 64), 1, 1],
+            )?);
+        }
+        passes.push(resident_pass(
+            self,
+            "gxtb_aes_atom_potential_main",
+            &[
+                (0, &aes_params_buffer),
+                (1, &positions_buffer),
+                (2, &aes_atoms),
+                (3, &reference_buffer),
+                (4, &aes_scalar_output),
+                (5, &aes_dipole_output),
+                (6, &aes_quadrupole0_output),
+                (7, &aes_quadrupole1_output),
+            ],
+            [div_ceil(aes_params.atom_count, 64), 1, 1],
+        )?);
+
+        let mut static_buffers = vec![
+            charge_params_buffer,
+            onsite_buffer,
+            offsite_buffer,
+            second_order_buffer,
+            fourth_buffer,
+        ];
+        if let Some(buffer) = third_gamma_buffer {
+            static_buffers.push(buffer);
+        }
+        if let Some(buffer) = third_tau_buffer {
+            static_buffers.push(buffer);
+        }
+        if let Some(buffer) = theory_params_buffer {
+            static_buffers.push(buffer);
+        }
+        if let Some(buffer) = spin_matrix_buffer {
+            static_buffers.push(buffer);
+        }
+        *self
+            .gxtb_potential
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(GxtbPotentialResident {
+            signature,
+            shell_count,
+            atom_count,
+            has_third,
+            has_spin,
+            shell_charge,
+            atomic_charge,
+            magnetization,
+            aes_atoms,
+            shell_to_atom: shell_map_buffer,
+            first_order_switch,
+            fused_shell_offsets0,
+            fused_shell_offsets1,
+            fused_shell_static: fused_shell_static_buffer,
+            aes_params: aes_params_buffer,
+            positions: positions_buffer,
+            dipole_response: dipole_response_buffer,
+            reference_distances: reference_buffer,
+            tb1_shell_output,
+            tb1_atom_output,
+            tb2_output,
+            tb3_output,
+            tb4_output,
+            spin_output,
+            aes_scalar_output,
+            aes_dipole_output,
+            aes_quadrupole0_output,
+            aes_quadrupole1_output,
+            passes,
+            _static_buffers: static_buffers,
+        });
+        Ok(())
+    }
+
+    /// Update SCF-dependent state, execute all potential passes once, and map all outputs once.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gxtb_potential_resident_f32(
+        &self,
+        shell_charge: &[f32],
+        atomic_charge: &[f32],
+        magnetization: Option<&[f32]>,
+        aes_atoms: &[GxtbAesAtomF32],
+    ) -> Result<GxtbPotentialBundleF32> {
+        let packed_aes_atoms = aes_atoms
+            .iter()
+            .map(|atom| PotentialAesAtomGpu {
+                charge_response: [atom.charge, atom.dipole_response, 0.0, 0.0],
+                dipole: [atom.dipole[0], atom.dipole[1], atom.dipole[2], 0.0],
+                quadrupole0: [
+                    atom.quadrupole[0],
+                    atom.quadrupole[1],
+                    atom.quadrupole[2],
+                    atom.quadrupole[3],
+                ],
+                quadrupole1: [atom.quadrupole[4], atom.quadrupole[5], 0.0, 0.0],
+            })
+            .collect::<Vec<_>>();
+        if !shell_charge.iter().all(|value| value.is_finite())
+            || !atomic_charge.iter().all(|value| value.is_finite())
+            || !magnetization
+                .into_iter()
+                .flatten()
+                .all(|value| value.is_finite())
+            || !aes_atoms.iter().all(|atom| {
+                atom.charge.is_finite()
+                    && atom.dipole_response.is_finite()
+                    && atom
+                        .dipole
+                        .iter()
+                        .chain(&atom.quadrupole)
+                        .all(|value| value.is_finite())
+            })
+        {
+            return Err(Error::InvalidInput(
+                "WebGPU resident potential dynamic inputs contain non-finite values".to_string(),
+            ));
+        }
+        let resident_guard = self
+            .gxtb_potential
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let resident = resident_guard.as_ref().ok_or_else(|| {
+            Error::InvalidInput("WebGPU resident potential graph is not prepared".to_string())
+        })?;
+        if shell_charge.len() != resident.shell_count
+            || atomic_charge.len() != resident.atom_count
+            || packed_aes_atoms.len() != resident.atom_count
+            || resident.has_spin != magnetization.is_some()
+            || magnetization
+                .map(|values| values.len() != resident.shell_count)
+                .unwrap_or(false)
+        {
+            return Err(Error::InvalidInput(
+                "WebGPU resident potential dynamic extents changed after preparation".to_string(),
+            ));
+        }
+        self.write_buffer(
+            &resident.shell_charge,
+            0,
+            bytemuck::cast_slice(shell_charge),
+        );
+        self.write_buffer(
+            &resident.atomic_charge,
+            0,
+            bytemuck::cast_slice(atomic_charge),
+        );
+        if let (Some(buffer), Some(values)) = (resident.magnetization.as_ref(), magnetization) {
+            self.write_buffer(buffer, 0, bytemuck::cast_slice(values));
+        }
+        self.write_buffer(
+            &resident.aes_atoms,
+            0,
+            bytemuck::cast_slice(&packed_aes_atoms),
+        );
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("g-xTB resident potential graph"),
+            });
+        resident.encode(self, &mut encoder);
+        self.submit(encoder.finish());
+
+        let shell_bytes = resident.shell_count * size_of::<[f32; 2]>();
+        let atom_bytes = resident.atom_count * size_of::<f32>();
+        let vec4_atom_bytes = resident.atom_count * size_of::<[f32; 4]>();
+        let mut sources = vec![
+            (&resident.tb1_shell_output, shell_bytes),
+            (&resident.tb1_atom_output, atom_bytes),
+            (&resident.tb2_output, shell_bytes),
+        ];
+        if let Some(output) = resident.tb3_output.as_ref() {
+            sources.push((output, shell_bytes));
+        }
+        sources.push((&resident.tb4_output, shell_bytes));
+        if let Some(output) = resident.spin_output.as_ref() {
+            sources.push((output, shell_bytes));
+        }
+        sources.extend([
+            (&resident.aes_scalar_output, atom_bytes),
+            (&resident.aes_dipole_output, vec4_atom_bytes),
+            (&resident.aes_quadrupole0_output, vec4_atom_bytes),
+            (&resident.aes_quadrupole1_output, vec4_atom_bytes),
+        ]);
+        self.readback_many(&sources, "g-xTB resident potential outputs", |slices| {
+            let mut cursor = 0usize;
+            let tb1_shell = pod_vec_from_bytes::<[f32; 2]>(
+                slices[cursor],
+                resident.shell_count,
+                "g-xTB resident TB1 shell output",
+            )?;
+            cursor += 1;
+            let tb1_atom = pod_vec_from_bytes::<f32>(
+                slices[cursor],
+                resident.atom_count,
+                "g-xTB resident TB1 atom output",
+            )?;
+            cursor += 1;
+            let tb2 = pod_vec_from_bytes::<[f32; 2]>(
+                slices[cursor],
+                resident.shell_count,
+                "g-xTB resident TB2 output",
+            )?;
+            cursor += 1;
+            let tb3 = if resident.has_third {
+                let output = pod_vec_from_bytes::<[f32; 2]>(
+                    slices[cursor],
+                    resident.shell_count,
+                    "g-xTB resident TB3 output",
+                )?;
+                cursor += 1;
+                Some(output)
+            } else {
+                None
+            };
+            let tb4 = pod_vec_from_bytes::<[f32; 2]>(
+                slices[cursor],
+                resident.shell_count,
+                "g-xTB resident TB4 output",
+            )?;
+            cursor += 1;
+            let spin = if resident.has_spin {
+                let output = pod_vec_from_bytes::<[f32; 2]>(
+                    slices[cursor],
+                    resident.shell_count,
+                    "g-xTB resident spin output",
+                )?;
+                cursor += 1;
+                Some(output)
+            } else {
+                None
+            };
+            let scalar = pod_vec_from_bytes::<f32>(
+                slices[cursor],
+                resident.atom_count,
+                "g-xTB resident AES scalar output",
+            )?;
+            cursor += 1;
+            let dipole = pod_vec_from_bytes::<[f32; 4]>(
+                slices[cursor],
+                resident.atom_count,
+                "g-xTB resident AES dipole output",
+            )?;
+            cursor += 1;
+            let quadrupole0 = pod_vec_from_bytes::<[f32; 4]>(
+                slices[cursor],
+                resident.atom_count,
+                "g-xTB resident AES quadrupole0 output",
+            )?;
+            cursor += 1;
+            let quadrupole1 = pod_vec_from_bytes::<[f32; 4]>(
+                slices[cursor],
+                resident.atom_count,
+                "g-xTB resident AES quadrupole1 output",
+            )?;
+            cursor += 1;
+            debug_assert_eq!(cursor, slices.len());
+            let aes = GxtbAesPotentialF32 {
+                atom_scalar: scalar,
+                atom_dipole: dipole
+                    .into_iter()
+                    .map(|value| [value[0], value[1], value[2]])
+                    .collect(),
+                atom_quadrupole: quadrupole0
+                    .into_iter()
+                    .zip(quadrupole1)
+                    .map(|(first, second)| {
+                        [first[0], first[1], first[2], first[3], second[0], second[1]]
+                    })
+                    .collect(),
+            };
+            Ok(GxtbPotentialBundleF32 {
+                tb1_shell,
+                tb1_atom,
+                tb2,
+                tb3,
+                tb4,
+                spin,
+                aes,
+            })
+        })
+    }
+}
