@@ -331,16 +331,16 @@ fn summarize_solvation_interactions(
 }
 
 mod options;
+#[cfg(test)]
+use crate::xtb::theory::{
+    GFN2_DEFAULT_ELECTRONIC_TEMPERATURE_AU as DEFAULT_ELECTRONIC_TEMPERATURE_AU,
+    GXTB_DEFAULT_ELECTRONIC_TEMPERATURE_AU as GXTB_ELECTRONIC_TEMPERATURE_AU,
+};
 pub use options::{
     AccuracySettings, AtomEnergyMode, CalculationOptions, ElectronicTemperature,
     ScfTemperatureAnneal, ScfTemperatureAnnealMode, SCF_ANNEAL_BOOTSTRAP_DENSITY_THRESHOLD,
     SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD, SCF_ANNEAL_DEFAULT_STAGE_ITERATIONS,
     SCF_ANNEAL_DEFAULT_START_TEMPERATURE_AU, SCF_TEMPERATURE_ANNEAL_SPEC,
-};
-#[cfg(test)]
-use crate::xtb::theory::{
-    GFN2_DEFAULT_ELECTRONIC_TEMPERATURE_AU as DEFAULT_ELECTRONIC_TEMPERATURE_AU,
-    GXTB_DEFAULT_ELECTRONIC_TEMPERATURE_AU as GXTB_ELECTRONIC_TEMPERATURE_AU,
 };
 
 /// Run SCF iterations, optionally with staged electronic-temperature annealing.
@@ -7327,7 +7327,11 @@ mod runtime_guard_tests {
             .expect("prepare finite g-xTB components");
         let basis = components.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
-        let h0_digest = h0.provenance_digest();
+        let gxtb_state = Some(crate::xtb::calculator::GxtbCalculatorState::new(
+            components.clone().into(),
+            structure.clone(),
+            &h0,
+        ));
         let calc = XtbCalculator {
             h0,
             basis,
@@ -7342,9 +7346,7 @@ mod runtime_guard_tests {
             solvation_model_type: None,
             solvation_model_label: None,
             spin_polarization: None,
-            gxtb_pre_scf_components: Some(components.clone().into()),
-            gxtb_pre_scf_structure: Some(structure.clone()),
-            gxtb_pre_scf_h0_digest: Some(h0_digest),
+            gxtb_state,
         };
 
         let runtime = build_singlepoint_runtime(
@@ -7507,7 +7509,11 @@ mod runtime_guard_tests {
         );
         let basis = components.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
-        let h0_digest = h0.provenance_digest();
+        let gxtb_state = Some(crate::xtb::calculator::GxtbCalculatorState::new(
+            components.clone().into(),
+            structure.clone(),
+            &h0,
+        ));
         let calc = XtbCalculator {
             h0,
             basis,
@@ -7522,9 +7528,7 @@ mod runtime_guard_tests {
             solvation_model_type: None,
             solvation_model_label: None,
             spin_polarization: None,
-            gxtb_pre_scf_components: Some(components.clone().into()),
-            gxtb_pre_scf_structure: Some(structure.clone()),
-            gxtb_pre_scf_h0_digest: Some(h0_digest),
+            gxtb_state,
         };
         let ctx = crate::context::Context::default();
         let mut dcache = crate::container::ContainerCache::new();

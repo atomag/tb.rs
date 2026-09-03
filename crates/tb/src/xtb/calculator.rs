@@ -38,6 +38,9 @@ use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use std::sync::Arc;
 
+mod state;
+pub(crate) use state::GxtbCalculatorState;
+
 pub use crate::xtb::theory::XtbTheory as XtbMethod;
 
 /// xTB Calculator containing all components for calculation.
@@ -87,15 +90,10 @@ pub struct XtbCalculator {
     /// Optional spin-polarization interaction.
     pub(crate) spin_polarization: Option<SpinPolarization>,
 
-    /// Geometry-specific g-xTB pre-SCF graph produced while lowering the
-    /// calculator basis. Normal runtime reuses this graph when the requested
-    /// structure is unchanged instead of rebuilding all integrals and ACP/H0.
-    pub(crate) gxtb_pre_scf_components: Option<Arc<GxtbPreparedPreScfComponents>>,
-    pub(crate) gxtb_pre_scf_structure: Option<Structure>,
-    /// Digest of the exact H0 parameter bits used to prepare the cached graph.
-    /// Public field mutation must invalidate reuse without retaining a second
-    /// full Hamiltonian parameter graph.
-    pub(crate) gxtb_pre_scf_h0_digest: Option<[u8; 32]>,
+    /// Geometry-owned g-xTB preparation. `None` is the complete GFN2 state;
+    /// `Some` owns the prepared graph, source geometry, and H0 provenance as
+    /// one invariant.
+    pub(crate) gxtb_state: Option<GxtbCalculatorState>,
 }
 
 /// Recovered source split for the g-xTB printed D4 summary.
@@ -236,7 +234,11 @@ impl XtbCalculator {
         // calculator API expects them. g-xTB singlepoint preparation and
         // classical energy paths consume `GxtbPreparedPreScfComponents` instead
         // of these generic GFN-style objects.
-        let gxtb_pre_scf_h0_digest = h0.provenance_digest();
+        let gxtb_state = Some(GxtbCalculatorState::new(
+            Arc::new(prepared),
+            structure.clone(),
+            &h0,
+        ));
         Ok(Self {
             basis,
             h0,
@@ -251,16 +253,14 @@ impl XtbCalculator {
             solvation_model_type: None,
             solvation_model_label: None,
             spin_polarization,
-            gxtb_pre_scf_components: Some(Arc::new(prepared)),
-            gxtb_pre_scf_structure: Some(structure.clone()),
-            gxtb_pre_scf_h0_digest: Some(gxtb_pre_scf_h0_digest),
+            gxtb_state,
         })
     }
 
     pub fn gxtb_derivative_capability(&self) -> Option<GxtbDerivativeCapability> {
-        self.gxtb_pre_scf_components
+        self.gxtb_state
             .as_ref()
-            .map(|components| components.derivative_capability)
+            .map(GxtbCalculatorState::derivative_capability)
     }
 
     /// Rebuild this g-xTB calculator for a new geometry while preserving the
@@ -291,9 +291,9 @@ impl XtbCalculator {
         let rebuilt_dispersion = self.dispersion.rebuilt_for_geometry(structure)?;
 
         let derivative_capability = self
-            .gxtb_pre_scf_components
+            .gxtb_state
             .as_ref()
-            .map(|components| components.derivative_capability)
+            .map(GxtbCalculatorState::derivative_capability)
             .ok_or_else(|| {
                 Error::InvalidInput(
                     "g-xTB geometry rebuild needs prepared pre-SCF components".to_string(),
@@ -471,44 +471,25 @@ impl XtbCalculator {
             solvation_model_type: None,
             solvation_model_label: None,
             spin_polarization: None,
-            gxtb_pre_scf_components: None,
-            gxtb_pre_scf_structure: None,
-            gxtb_pre_scf_h0_digest: None,
+            gxtb_state: None,
         })
     }
     pub(crate) fn prepared_gxtb_components_for_structure(
         &self,
         structure: &Structure,
     ) -> Result<Option<Arc<GxtbPreparedPreScfComponents>>> {
-        if self.gxtb_pre_scf_structure.as_ref() != Some(structure) {
-            return Ok(None);
-        }
-        let Some(components) = self.gxtb_pre_scf_components.as_ref() else {
-            return Ok(None);
-        };
-
-        if self.basis != components.acp_basis {
-            return Err(Error::InvalidInput(
-                "g-xTB calculator basis changed after pre-SCF preparation; rebuild the calculator instead of reusing stale integrals"
-                    .to_string(),
-            ));
-        }
-        match self.gxtb_pre_scf_h0_digest {
-            Some(prepared_digest) if prepared_digest == self.h0.provenance_digest() => {}
-            Some(_) => {
-                return Err(Error::InvalidInput(
-                    "g-xTB Hamiltonian parameters changed after pre-SCF preparation; rebuild the calculator instead of reusing stale H0 state"
-                        .to_string(),
-                ));
+        match (self.method(), self.gxtb_state.as_ref()) {
+            (XtbMethod::Gfn2, None) => Ok(None),
+            (XtbMethod::Gxtb, Some(state)) => {
+                state.prepared_for_structure(structure, &self.basis, &self.h0)
             }
-            None => {
-                return Err(Error::InvalidInput(
-                    "g-xTB prepared graph is missing its Hamiltonian provenance digest".to_string(),
-                ));
-            }
+            (XtbMethod::Gfn2, Some(_)) => Err(Error::InvalidInput(
+                "GFN2 calculator unexpectedly owns g-xTB prepared state".to_string(),
+            )),
+            (XtbMethod::Gxtb, None) => Err(Error::InvalidInput(
+                "g-xTB calculator is missing its geometry-owned prepared state".to_string(),
+            )),
         }
-
-        Ok(Some(Arc::clone(components)))
     }
 
     pub(crate) fn prepared_gxtb_components_for_structure_and_capability(
