@@ -1,9 +1,8 @@
 use crate::basis::BasisSet;
 use crate::container::ContainerCache;
 use crate::coulomb::multipole::MultipoleInputScratch;
-use crate::coulomb::{
-    shell_coulomb_cache, EffectiveCoulomb, Multipole, ShellCoulombCache, ThirdOrderInteraction,
-};
+use crate::coulomb::{EffectiveCoulomb, Multipole, ShellCoulombCache};
+#[cfg(test)]
 use crate::disp::d4::D4Dispersion;
 use crate::disp::r#type::DispersionType;
 use crate::electronic::integrals::{
@@ -15,23 +14,19 @@ use crate::scf::geometry::build_scf_geometry_cache;
 use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::types::ScfGxtbScfPolicy;
 use crate::wavefunction::Wavefunction;
-use crate::xtb::gfn2::adapters::build_gfn2_third_order_interaction;
-use crate::xtb::gxtb::charge::Expansion;
-use crate::xtb::gxtb::exchange::Fock as ExchangeFock;
-use crate::xtb::gxtb::multipole::Electrostatics;
-use crate::xtb::gxtb::scf::RuntimeCache;
-use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
-use crate::xtb::gxtb::{Model, PreparedSystem};
+use crate::xtb::gxtb::PreparedSystem;
 use crate::xtb::h0::{CoreHamiltonian, CoreMethod, H0PreparedMetadata};
 use mctc::env::Real;
-use mctc::io::{Element, PeriodicBoundary, Structure};
+use mctc::io::{Element, Structure};
 use ndarray::{Array1, Array2};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod gfn2;
 mod gxtb;
-use gxtb::GxtbScfExecutionRuntime;
+pub(crate) use gfn2::{Gfn2SinglepointScfRuntime, PreparedGfn2ScfRuntime};
+pub(crate) use gxtb::GxtbSinglepointScfRuntime;
 
 #[derive(Debug, Clone)]
 pub(crate) enum ScfIntegralStorage {
@@ -75,32 +70,6 @@ pub(crate) struct ScfGeometryCache {
     pub h0_matrix: ScfH0Storage,
 }
 
-pub(crate) struct PreparedGfn2ScfRuntime {
-    pub(crate) geometry: ScfGeometryCache,
-    pub(crate) multipole: Multipole,
-    pub(crate) third_order: ThirdOrderInteraction,
-}
-
-pub(crate) struct Gfn2SinglepointScfRuntime {
-    pub(crate) shell_cache: ShellCoulombCache,
-    pub(crate) multipole: Multipole,
-    pub(crate) third_order: ThirdOrderInteraction,
-}
-
-pub(crate) struct GxtbSinglepointScfRuntime {
-    pub(crate) aes: Electrostatics,
-    pub(crate) shell_tb_runtime: Expansion,
-    pub(crate) spin_polarization: GxtbPolarization,
-    pub(crate) dispersion: Option<D4Dispersion>,
-    pub(crate) dispersion_cache: Option<ContainerCache>,
-    pub(crate) pre_scf_components: Option<Arc<PreparedSystem>>,
-    pub(crate) model: Model,
-    pub(crate) model_cache: RuntimeCache,
-    pub(crate) dense_fock: Option<Box<dyn DenseFockContribution>>,
-    pub(crate) dense_fock_auto: bool,
-    pub(crate) execution: GxtbScfExecutionRuntime,
-}
-
 pub(crate) enum PreparedMethodScfRuntime {
     Gfn2(Gfn2SinglepointScfRuntime),
     Gxtb(GxtbSinglepointScfRuntime),
@@ -131,20 +100,6 @@ pub(crate) struct PreparedSinglepointScfState {
     method_runtime: Option<PreparedMethodScfRuntime>,
     configured_gxtb_pre_scf_components: Option<Arc<PreparedSystem>>,
     pending_dense_fock_override: Option<Box<dyn DenseFockContribution>>,
-}
-
-impl PreparedGfn2ScfRuntime {
-    pub(crate) fn third_order(&self) -> &ThirdOrderInteraction {
-        &self.third_order
-    }
-
-    pub(crate) fn multipole(&self) -> &Multipole {
-        &self.multipole
-    }
-
-    pub(crate) fn geometry(&self) -> &ScfGeometryCache {
-        &self.geometry
-    }
 }
 
 impl PreparedSinglepointScfState {
@@ -358,115 +313,42 @@ impl PreparedSinglepointScfState {
             self.build_shell_cn_hamiltonian_terms_into(hamiltonian, structure, basis, cn)?;
 
             let previous_runtime = self.method_runtime.take();
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-            let mut previous_runtime = previous_runtime;
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-            let retained_gxtb_webgpu = match previous_runtime.as_mut() {
-                Some(PreparedMethodScfRuntime::Gxtb(runtime)) => runtime.execution.take_context(),
-                _ => None,
-            };
-            match hamiltonian.method_kind() {
-                CoreMethod::Gfn2 => {
-                    let runtime = match previous_runtime {
-                        Some(PreparedMethodScfRuntime::Gfn2(mut runtime)) => {
-                            runtime
-                                .shell_cache
-                                .rebuild_in_place(coulomb, structure, basis)?;
-                            runtime.multipole = Multipole::from_gfn2(structure, cn)?;
-                            runtime
-                        }
-                        _ => Gfn2SinglepointScfRuntime {
-                            shell_cache: shell_coulomb_cache(coulomb, structure, basis)?,
-                            multipole: Multipole::from_gfn2(structure, cn)?,
-                            third_order: build_gfn2_third_order_interaction(
-                                structure,
-                                basis,
-                                hamiltonian.mshell,
-                            )?,
-                        },
+            match (hamiltonian.method_kind(), previous_runtime) {
+                (CoreMethod::Gfn2, previous) => {
+                    let previous = match previous {
+                        Some(PreparedMethodScfRuntime::Gfn2(runtime)) => Some(runtime),
+                        _ => None,
                     };
+                    let runtime = Gfn2SinglepointScfRuntime::prepare(
+                        previous,
+                        coulomb,
+                        structure,
+                        basis,
+                        hamiltonian,
+                        cn,
+                    )?;
                     self.method_runtime = Some(PreparedMethodScfRuntime::Gfn2(runtime));
                 }
-                CoreMethod::Gxtb => {
+                (CoreMethod::Gxtb, previous) => {
                     let cn = cn.ok_or_else(|| {
                         Error::InvalidInput(
                             "g-xTB prepared SCF state requires internal coordination numbers"
                                 .to_string(),
                         )
                     })?;
-                    let pre_scf_components = self.configured_gxtb_pre_scf_components.clone();
-                    let shell_tb_runtime = match pre_scf_components.as_ref() {
-                        Some(components) => Expansion::from_gxtb_tables_with_translations(
-                            structure,
-                            basis,
-                            cn,
-                            components.state.translations(),
-                        )?,
-                        None if structure.periodic == PeriodicBoundary::None => {
-                            Expansion::from_gxtb_tables(structure, basis, cn)?
-                        }
-                        None => {
-                            return Err(Error::InvalidInput(
-                                "periodic g-xTB SCF requires shared pre-SCF lattice translations"
-                                    .to_string(),
-                            ));
-                        }
-                    };
-                    let model = Model::from_gxtb_tables(structure)?;
-                    let model_cache = model.new_cache();
-                    let retained_override = match previous_runtime {
-                        Some(PreparedMethodScfRuntime::Gxtb(mut runtime))
-                            if !runtime.dense_fock_auto =>
-                        {
-                            runtime.dense_fock.take()
-                        }
+                    let previous = match previous {
+                        Some(PreparedMethodScfRuntime::Gxtb(runtime)) => Some(runtime),
                         _ => None,
                     };
-                    let dense_override = self
-                        .pending_dense_fock_override
-                        .take()
-                        .or(retained_override);
-                    let (dense_fock, dense_fock_auto) = match dense_override {
-                        Some(contribution) => (Some(contribution), false),
-                        None => (
-                            Some(Box::new(
-                                ExchangeFock::from_gxtb_tables_with_gxtb_production_defaults(
-                                    structure, basis,
-                                )?,
-                            )
-                                as Box<dyn DenseFockContribution>),
-                            true,
-                        ),
-                    };
-                    self.method_runtime =
-                        Some(PreparedMethodScfRuntime::Gxtb(GxtbSinglepointScfRuntime {
-                            aes: Electrostatics::from_gxtb_tables_with_coordination_numbers(
-                                structure, cn,
-                            )?,
-                            shell_tb_runtime,
-                            spin_polarization: GxtbPolarization::from_gxtb_tables(
-                                structure, basis,
-                            )?,
-                            dispersion: Some(D4Dispersion::from_gxtb_binary_wired(structure)),
-                            dispersion_cache: None,
-                            pre_scf_components,
-                            model,
-                            model_cache,
-                            dense_fock,
-                            dense_fock_auto,
-                            execution: {
-                                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-                                {
-                                    GxtbScfExecutionRuntime::with_retained_context(
-                                        retained_gxtb_webgpu,
-                                    )
-                                }
-                                #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
-                                {
-                                    GxtbScfExecutionRuntime::default()
-                                }
-                            },
-                        }));
+                    let runtime = GxtbSinglepointScfRuntime::prepare(
+                        previous,
+                        structure,
+                        basis,
+                        cn,
+                        self.configured_gxtb_pre_scf_components.clone(),
+                        self.pending_dense_fock_override.take(),
+                    )?;
+                    self.method_runtime = Some(PreparedMethodScfRuntime::Gxtb(runtime));
                 }
             }
 
