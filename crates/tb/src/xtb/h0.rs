@@ -29,6 +29,7 @@ use crate::parallel::{balanced_ranges, thread_count};
 use crate::periodic_pair::{PeriodicPair, PeriodicPairList};
 use crate::scf::potential::FinalizedScfPotential;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
+pub(crate) use crate::xtb::theory::XtbTheory as CoreMethod;
 use crate::xtb::{gfn2_basis_data, gfn2_h0_data, gxtb_param_data, gxtb_xtb_param_data};
 use mctc::data::{atomic_radius, covalent_radius_full, pauling_en};
 use mctc::env::{Error, Real, Result};
@@ -116,12 +117,6 @@ pub struct CoreHamiltonian {
     pub kpi: Array2<Real>,
     /// Delta scaling [ntyp, ntyp]
     pub kdel: Array2<Real>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CoreMethod {
-    Gfn2,
-    Gxtb,
 }
 
 impl CoreHamiltonian {

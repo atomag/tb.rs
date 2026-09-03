@@ -47,6 +47,7 @@ pub mod qvszp_param_data;
 pub mod singlepoint;
 pub mod spec;
 pub mod stress;
+pub mod theory;
 
 pub use calculator::{ElectronicStateReuse, PreparedCalculation, XtbCalculator};
 #[cfg(feature = "fixtures")]
@@ -58,6 +59,7 @@ pub use fixture::{
 #[cfg(feature = "fixture-json")]
 pub use fixture::{read_singlepoint_fixture_json, write_singlepoint_fixture_json};
 pub use gfn2::Gfn2Parameters;
+pub use theory::XtbTheory as XtbMethod;
 
 // Compatibility type names at the broader xTB namespace. The canonical names
 // live under `xtb::gxtb` and its physical submodules.

@@ -12,12 +12,12 @@ use mctc::io::Structure;
 
 #[inline]
 pub(crate) fn uses_prepared_shell_coulomb_cache(hamiltonian: &CoreHamiltonian) -> bool {
-    hamiltonian.is_gfn2()
+    hamiltonian.theory().capabilities().generic_shell_coulomb
 }
 
 #[inline]
 pub(crate) fn uses_legacy_shell_coulomb_fallback(hamiltonian: &CoreHamiltonian) -> bool {
-    !hamiltonian.is_gxtb()
+    hamiltonian.theory().capabilities().generic_shell_coulomb
 }
 
 /// Structure-aware legacy shell-Coulomb gate.
@@ -35,7 +35,7 @@ pub(crate) fn uses_legacy_shell_coulomb_for_structure(
 
 #[inline]
 pub(crate) fn uses_legacy_third_order_fallback(hamiltonian: &CoreHamiltonian) -> bool {
-    !hamiltonian.is_gxtb()
+    hamiltonian.theory().capabilities().generic_third_order
 }
 
 #[cfg(test)]

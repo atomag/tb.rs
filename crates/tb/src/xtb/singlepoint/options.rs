@@ -2,9 +2,6 @@
 
 use super::*;
 
-pub(super) const DEFAULT_ELECTRONIC_TEMPERATURE_AU: f64 = 300.0 * 3.166_808_578_545_117e-6;
-pub(super) const GXTB_ELECTRONIC_TEMPERATURE_AU: f64 = 0.0;
-
 /// Controls whether atom-resolved energy decomposition is evaluated after SCF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtomEnergyMode {
@@ -65,8 +62,7 @@ impl ElectronicTemperature {
 
     pub fn resolve(self, calculator: &XtbCalculator) -> Result<Real> {
         let value = match self {
-            Self::MethodDefault if calculator.h0.is_gxtb() => GXTB_ELECTRONIC_TEMPERATURE_AU,
-            Self::MethodDefault => DEFAULT_ELECTRONIC_TEMPERATURE_AU,
+            Self::MethodDefault => calculator.method().default_electronic_temperature_au(),
             Self::Explicit(value) => value,
         };
         validate_electronic_temperature(value)?;
