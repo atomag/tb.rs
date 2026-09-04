@@ -6,7 +6,7 @@ use crate::coulomb::{
     shell_coulomb_energy as model_shell_coulomb_energy, EffectiveCoulomb, Multipole,
     ShellCoulombCache, ThirdOrderInteraction,
 };
-use crate::disp::r#type::DispersionType;
+use crate::disp::D4Dispersion;
 use crate::error::{Error, Result};
 use crate::external::ElectricField;
 use crate::scf::coulomb_boundary::{
@@ -812,7 +812,7 @@ pub(crate) fn compute_post_trace_direct_scalar_breakdown(
     wfn: &Wavefunction,
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
     interactions: Option<&InteractionList>,
     icache: Option<&mut ContainerCache>,
@@ -837,8 +837,7 @@ pub(crate) fn compute_post_trace_direct_scalar_breakdown(
     };
 
     let dispersion = if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
-        let ctx = Context::default();
-        dispersion.get_energy(&ctx, structure, dcache, wfn)?
+        dispersion.scf_energy(structure, dcache, wfn)?
     } else {
         0.0
     };
@@ -889,7 +888,7 @@ pub(crate) fn compute_scf_energy_with_method_hooks(
     interactions: Option<&InteractionList>,
     include_stabilizers: bool,
     kt: f64,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
     multipole_input: &mut MultipoleInputScratch,
@@ -1099,7 +1098,7 @@ pub(crate) fn compute_scf_energy_fortran(
     interactions: Option<&InteractionList>,
     include_stabilizers: bool,
     kt: f64,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
     multipole_input: &mut MultipoleInputScratch,
@@ -1494,54 +1493,13 @@ mod tests {
     use crate::basis::BasisSet;
     use crate::container::{ContainerCache, InteractionList, InteractionRole, InteractionType};
     use crate::coulomb::multipole::MultipoleInputScratch;
-    use crate::disp::r#type::DispersionType;
+    use crate::disp::D4Dispersion;
     use crate::scf::geometry::{build_core_hamiltonian, build_integral_bundle_for_structure};
     use crate::scf::potential::ScfPotentialScratch;
     use mctc::env::Real;
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
     use ndarray::{array, Array1, Array2};
-
-    struct ProbeDispersion {
-        energy: Real,
-        expected_qat0: Real,
-    }
-
-    impl DispersionType for ProbeDispersion {
-        fn get_energy(
-            &self,
-            _ctx: &Context,
-            _structure: &Structure,
-            _cache: &mut ContainerCache,
-            wavefunction: &Wavefunction,
-        ) -> Result<Real> {
-            assert!(
-                (wavefunction.qat[0][0] - self.expected_qat0).abs() < 1.0e-14,
-                "dispersion scalar must see the accepted post-Mulliken atom-charge source state"
-            );
-            Ok(self.energy)
-        }
-
-        fn get_gradient(
-            &self,
-            _ctx: &Context,
-            structure: &Structure,
-            _cache: &mut ContainerCache,
-            _wavefunction: &Wavefunction,
-        ) -> Result<Array2<Real>> {
-            Ok(Array2::zeros((structure.natoms, 3)))
-        }
-
-        fn get_potential(
-            &self,
-            _ctx: &Context,
-            structure: &Structure,
-            _cache: &mut ContainerCache,
-            _wavefunction: &Wavefunction,
-        ) -> Result<Array1<Real>> {
-            Ok(Array1::zeros(structure.natoms))
-        }
-    }
 
     struct ProbeInteraction {
         label: &'static str,
@@ -1992,11 +1950,13 @@ mod tests {
             "legacy Coulomb fixture should make the direct Coulomb scalar observable"
         );
 
-        let dispersion = ProbeDispersion {
-            energy: 0.75,
-            expected_qat0: 0.25,
-        };
+        let dispersion = D4Dispersion::from_gfn2(&structure);
         let mut dcache = ContainerCache::new();
+        dispersion.update(&structure, &mut dcache).unwrap();
+        let expected_dispersion = dispersion
+            .scf_energy(&structure, &mut dcache, &wfn)
+            .unwrap();
+        assert!(expected_dispersion.is_finite());
 
         let mut interactions = InteractionList::new();
         interactions.push(Box::new(ProbeInteraction {
@@ -2029,9 +1989,11 @@ mod tests {
         .unwrap();
 
         assert!((breakdown.coulomb - expected_coulomb).abs() < 1.0e-14);
-        assert!((breakdown.dispersion - 0.75).abs() < 1.0e-14);
+        assert!((breakdown.dispersion - expected_dispersion).abs() < 1.0e-14);
         assert!((breakdown.interactions + 0.125).abs() < 1.0e-14);
-        assert!((breakdown.total() - (expected_coulomb + 0.75 - 0.125)).abs() < 1.0e-14);
+        assert!(
+            (breakdown.total() - (expected_coulomb + expected_dispersion - 0.125)).abs() < 1.0e-14
+        );
 
         let mut icache = ContainerCache::new();
         let with_stabilizer = compute_post_trace_direct_scalar_breakdown(

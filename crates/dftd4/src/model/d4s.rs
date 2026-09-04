@@ -3,7 +3,7 @@
 //! Mirror of `dftd4/src/dftd4/model/d4s.f90`.
 
 use crate::data::wfpair::get_wfpair_val;
-use crate::model::d4::{dzeta, reference, trapzd, weight_cn, zeta, D4Model, D4QMod};
+use crate::model::d4::{dzeta, weight_cn, zeta, D4Model, D4QMod};
 use crate::model::r#type::DispersionModel;
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -52,20 +52,8 @@ impl D4SModel {
     /// Default charge scaling steepness.
     pub const GC_DEFAULT: Real = 2.0;
 
-    /// Create new D4S dispersion model from molecular structure input.
-    pub fn new(structure: &Structure, qmod: Option<D4QMod>) -> Self {
-        Self::new_d4s_model(structure, None, None, qmod)
-    }
-
-    /// Create new D4S dispersion model from molecular structure input.
-    ///
-    /// Reference: `dftd4/model/d4s.f90::new_d4s_model`.
-    pub fn new_d4s_model(
-        structure: &Structure,
-        ga: Option<Real>,
-        gc: Option<Real>,
-        qmod: Option<D4QMod>,
-    ) -> Self {
+    /// Create a D4S model with an explicit charge-scaling family.
+    pub fn new(structure: &Structure, qmod: D4QMod) -> Self {
         for element in &structure.elements {
             let atomic_number = element.atomic_number();
             if atomic_number > 103 && atomic_number < 112 {
@@ -76,9 +64,7 @@ impl D4SModel {
             }
         }
 
-        let mut base = D4Model::new(structure, qmod);
-        base.ga = ga.unwrap_or(Self::GA_DEFAULT);
-        base.gc = gc.unwrap_or(Self::GC_DEFAULT);
+        let base = D4Model::new(structure, qmod);
 
         let nid = base.unique_vec.len();
         let mut wf = vec![vec![0.0; nid]; nid];
@@ -88,44 +74,6 @@ impl D4SModel {
                 let jzp = base.unique_vec[jsp] as usize;
                 wf[isp][jsp] = get_wfpair_val(izp, jzp);
             }
-        }
-
-        // Rebuild reference charges/polarizabilities when custom ga/gc are used.
-        if ga.is_some() || gc.is_some() {
-            let qmod = qmod.unwrap_or(D4QMod::Eeq);
-            let mref = base.get_max_ref();
-            base.q = vec![vec![0.0; nid]; mref];
-            base.aiw = vec![vec![vec![0.0; nid]; mref]; 23];
-            for (isp, &atomic_num) in base.unique_vec.iter().enumerate() {
-                let nref = base.ref_count[isp];
-                let mut q_tmp = vec![0.0; nref];
-                let mut aiw_tmp = vec![vec![0.0; 23]; nref];
-                match qmod {
-                    D4QMod::Gfn2 => {
-                        reference::set_refq_gfn2(&mut q_tmp, atomic_num);
-                        reference::set_refalpha_gfn2(&mut aiw_tmp, base.ga, base.gc, atomic_num);
-                    }
-                    D4QMod::EeqBc => {
-                        reference::set_refq_eeqbc(&mut q_tmp, atomic_num);
-                        reference::set_refalpha_eeqbc(&mut aiw_tmp, base.ga, base.gc, atomic_num);
-                    }
-                    D4QMod::Gxtb => {
-                        reference::set_refq_gxtb(&mut q_tmp, atomic_num);
-                        reference::set_refalpha_gxtb(&mut aiw_tmp, atomic_num);
-                    }
-                    D4QMod::Eeq => {
-                        reference::set_refq_eeq(&mut q_tmp, atomic_num);
-                        reference::set_refalpha_eeq(&mut aiw_tmp, base.ga, base.gc, atomic_num);
-                    }
-                }
-                for iref in 0..nref {
-                    base.q[iref][isp] = q_tmp[iref];
-                    for k in 0..23 {
-                        base.aiw[k][iref][isp] = aiw_tmp[iref][k];
-                    }
-                }
-            }
-            precompute_c6_fortran(&mut base.c6, &base.aiw, &base.ref_count, mref, nid);
         }
 
         Self {
@@ -149,7 +97,7 @@ impl D4SModel {
     }
 
     /// Get maximum reference count across all elements.
-    pub fn get_max_ref(&self) -> usize {
+    pub fn max_reference_count(&self) -> usize {
         if self.ref_count.is_empty() {
             0
         } else {
@@ -162,44 +110,13 @@ impl D4SModel {
     }
 
     /// Get number of references for a specific element index.
-    pub fn get_ref_count(&self, element_idx: usize) -> usize {
+    pub fn reference_count(&self, element_idx: usize) -> usize {
         self.ref_count[element_idx]
     }
 
     /// Get reference C6 coefficient.
-    pub fn get_c6_ref(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
+    pub fn reference_c6(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
         self.c6[isp][jsp][iref][jref]
-    }
-
-    /// Calculate atomic polarizabilities from pairwise D4S reference weights.
-    pub fn get_polarizabilities(
-        &self,
-        structure: &Structure,
-        coordination_numbers: &[Real],
-        charges: &[Real],
-    ) -> Vec<Real> {
-        let nat = structure.natoms;
-        let mref = self.get_max_ref();
-        let mut gwvec = Array3::zeros((mref, nat, nat));
-        self.weight_references(
-            structure,
-            coordination_numbers,
-            charges,
-            &mut gwvec,
-            None,
-            None,
-        );
-
-        let element_indices = self.element_indices(structure);
-        let mut alpha = vec![0.0; nat];
-        for iat in 0..nat {
-            let izp = element_indices[iat];
-            let nref_i = self.ref_count[izp];
-            for iref in 0..nref_i {
-                alpha[iat] += gwvec[[iref, iat, iat]] * self.aiw[0][iref][izp];
-            }
-        }
-        alpha
     }
 }
 
@@ -224,19 +141,32 @@ impl DispersionModel for D4SModel {
         &self.r4r2
     }
 
-    fn get_max_ref(&self) -> usize {
-        self.get_max_ref()
+    fn c8_extrapolation_factor(&self, element_idx: usize) -> Real {
+        0.5 * self.zeff[element_idx].sqrt() * self.r4r2[element_idx]
     }
 
-    fn get_ref_count(&self, element_idx: usize) -> usize {
-        self.get_ref_count(element_idx)
+    fn max_reference_count(&self) -> usize {
+        self.max_reference_count()
     }
 
-    fn get_c6_ref(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
-        self.get_c6_ref(isp, jsp, iref, jref)
+    fn reference_count(&self, element_idx: usize) -> usize {
+        self.reference_count(element_idx)
     }
 
-    fn weight_references(
+    fn reference_c6(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
+        self.reference_c6(isp, jsp, iref, jref)
+    }
+
+    fn reference_polarizability(
+        &self,
+        frequency_idx: usize,
+        reference_idx: usize,
+        element_idx: usize,
+    ) -> Real {
+        self.aiw[frequency_idx][reference_idx][element_idx]
+    }
+
+    fn fill_reference_weights(
         &self,
         structure: &Structure,
         cn: &[Real],
@@ -255,7 +185,7 @@ impl DispersionModel for D4SModel {
             "D4S weight output has the wrong shape"
         );
         assert!(
-            mref >= self.get_max_ref(),
+            mref >= self.max_reference_count(),
             "D4S weight output has too few reference rows"
         );
         assert_eq!(
@@ -400,7 +330,7 @@ impl DispersionModel for D4SModel {
         }
     }
 
-    fn get_atomic_c6(
+    fn fill_atomic_c6(
         &self,
         structure: &Structure,
         gwvec: &Array3<Real>,
@@ -495,35 +425,6 @@ impl DispersionModel for D4SModel {
 
                     c6[[iat, jat]] = dc6_val;
                     c6[[jat, iat]] = dc6_val;
-                }
-            }
-        }
-    }
-}
-
-fn precompute_c6_fortran(
-    c6: &mut Vec<Vec<Vec<Vec<Real>>>>,
-    aiw: &[Vec<Vec<Real>>],
-    ref_count: &[usize],
-    mref: usize,
-    nid: usize,
-) {
-    let thopi = 3.0 / std::f64::consts::PI;
-    *c6 = vec![vec![vec![vec![0.0; mref]; mref]; nid]; nid];
-
-    for isp in 0..nid {
-        let nref_i = ref_count[isp];
-        for jsp in 0..nid {
-            let nref_j = ref_count[jsp];
-            for iref in 0..nref_i {
-                for jref in 0..nref_j {
-                    let mut pol_product = [0.0; 23];
-                    for k in 0..23 {
-                        pol_product[k] = aiw[k][iref][isp] * aiw[k][jref][jsp];
-                    }
-                    let c6_val = thopi * trapzd(&pol_product);
-                    c6[isp][jsp][iref][jref] = c6_val;
-                    c6[jsp][isp][jref][iref] = c6_val;
                 }
             }
         }

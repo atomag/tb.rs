@@ -5,7 +5,6 @@ use crate::coulomb::{
     shell_coulomb_cache, EffectiveCoulomb, Multipole, ShellCoulombCache, ThirdOrderInteraction,
 };
 use crate::disp::d4::D4Dispersion;
-use crate::disp::r#type::DispersionType;
 use crate::electronic::integrals::{
     HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
 };
@@ -486,7 +485,7 @@ impl PreparedSinglepointScfState {
                             spin_polarization: GxtbPolarization::from_gxtb_tables(
                                 structure, basis,
                             )?,
-                            dispersion: Some(D4Dispersion::from_gxtb_binary_wired(structure)),
+                            dispersion: Some(D4Dispersion::from_released_gxtb(structure)),
                             dispersion_cache: None,
                             pre_scf_components,
                             model,
@@ -664,8 +663,7 @@ impl PreparedSinglepointScfState {
             .is_some_and(|runtime| runtime.dispersion_cache.is_some())
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_gxtb_dispersion_for_tests(
+    pub(crate) fn set_gxtb_self_consistent_dispersion(
         &mut self,
         dispersion: Option<D4Dispersion>,
         structure: &Structure,

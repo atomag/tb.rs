@@ -8,8 +8,9 @@ use crate::classical::halogen::HalogenCorrection;
 use crate::container::{ContainerCache, InteractionList, InteractionType};
 use crate::context::Context;
 use crate::coulomb::effective::EffectiveCoulomb;
+use crate::disp::d3::{D3Dispersion, D3Parameters};
 use crate::disp::d4::D4Dispersion;
-use crate::disp::r#type::DispersionType;
+use crate::disp::{DispersionCorrection, DispersionKind};
 use crate::error::{Error, Result};
 use crate::properties::{
     d4_reference_atomic_polarizabilities, AtomicPolarizabilityMethod, MolecularPolarizability,
@@ -94,8 +95,8 @@ pub struct XtbCalculator {
     /// Repulsion interaction
     pub(crate) repulsion: EffectiveRepulsion,
 
-    /// Dispersion interaction
-    pub(crate) dispersion: Box<dyn DispersionType>,
+    /// Closed D3/D4 dispersion owner. Concrete variants avoid virtual dispatch.
+    pub(crate) dispersion: DispersionCorrection,
 
     /// Halogen bonding correction
     pub(crate) halogen: Option<HalogenCorrection>,
@@ -156,6 +157,16 @@ impl XtbCalculator {
     /// Return the closed maintained-method identity.
     pub const fn method(&self) -> XtbMethod {
         self.method
+    }
+
+    /// Return the physical family of the active dispersion model.
+    pub fn dispersion_kind(&self) -> DispersionKind {
+        self.dispersion.kind()
+    }
+
+    /// Return the active dispersion model name.
+    pub fn dispersion_model_name(&self) -> &'static str {
+        self.dispersion.model_name()
     }
 
     /// Return the calculator-owned AO basis.
@@ -238,6 +249,12 @@ impl XtbCalculator {
         )
     }
 
+    /// Create a g-xTB calculator with an independent charge-neutral D3 model.
+    pub fn gxtb_with_d3(structure: &Structure, parameters: D3Parameters) -> Result<Self> {
+        let dispersion = D3Dispersion::new(parameters, structure)?;
+        Ok(Self::gxtb(structure)?.with_d3_dispersion(dispersion))
+    }
+
     /// Create a g-xTB calculator with an explicit prepared derivative capability.
     pub fn gxtb_with_derivative_capability(
         structure: &Structure,
@@ -277,7 +294,7 @@ impl XtbCalculator {
             h0,
             coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
             repulsion: EffectiveRepulsion::inactive_gxtb_slot(structure),
-            dispersion: Box::new(D4Dispersion::from_gxtb(structure)),
+            dispersion: D4Dispersion::from_gxtb(structure).into(),
             halogen: None,
             max_iter: 250,
             mixer_damping: 0.4,
@@ -365,7 +382,17 @@ impl XtbCalculator {
             ));
         }
 
+        let replacement_dispersion = match self.dispersion.kind() {
+            // The native GFN2 constructor reconstructs its standard D4 model.
+            DispersionKind::D4 => None,
+            DispersionKind::None | DispersionKind::D3 => {
+                Some(self.dispersion.rebuilt_for_geometry(structure)?)
+            }
+        };
         let mut rebuilt = Self::new_gfn2(structure)?;
+        if let Some(dispersion) = replacement_dispersion {
+            rebuilt.dispersion = dispersion;
+        }
         rebuilt.max_iter = self.max_iter;
         rebuilt.mixer_damping = self.mixer_damping;
         rebuilt.save_integrals = self.save_integrals;
@@ -411,9 +438,7 @@ impl XtbCalculator {
                 .get_engrad_nonsc(&ctx, structure, &mut icache, None, None)?;
         let mut dcache = ContainerCache::new();
         self.dispersion.update(structure, &mut dcache)?;
-        let dispersion_energy = self
-            .dispersion
-            .get_engrad_nonsc(&ctx, structure, &mut dcache)?;
+        let dispersion_energy = self.dispersion.non_scf_energy(structure, &mut dcache)?;
 
         GxtbClassicalEnergyComponents::new(
             prepared.atomic_increment_energy,
@@ -440,18 +465,19 @@ impl XtbCalculator {
                 self.method
             )));
         }
+        let d4 = self.dispersion.scf_d4().ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB D4 summary source requires a D4 dispersion model; active model is {}",
+                self.dispersion.model_name()
+            ))
+        })?;
 
         let canonical_structure = structure.central_cell_canonicalized()?;
         let structure = &canonical_structure;
-        let ctx = Context::default();
         let mut dcache = ContainerCache::new();
-        self.dispersion.update(structure, &mut dcache)?;
-        let two_body_pair_energy =
-            self.dispersion
-                .get_energy(&ctx, structure, &mut dcache, wavefunction)?;
-        let atm_three_body_energy =
-            self.dispersion
-                .get_engrad_nonsc(&ctx, structure, &mut dcache)?;
+        d4.update(structure, &mut dcache)?;
+        let two_body_pair_energy = d4.scf_energy(structure, &mut dcache, wavefunction)?;
+        let atm_three_body_energy = d4.non_scf_energy(structure, &mut dcache)?;
         Ok(GxtbD4SummarySource {
             two_body_pair_energy,
             atm_three_body_energy,
@@ -482,7 +508,7 @@ impl XtbCalculator {
             coulomb.enable_periodic(structure, 1e-6)?;
         }
         let repulsion = EffectiveRepulsion::from_gfn2(structure);
-        let dispersion: Box<dyn DispersionType> = Box::new(D4Dispersion::from_gfn2(structure));
+        let dispersion = DispersionCorrection::from(D4Dispersion::from_gfn2(structure));
         let halogen = Some(HalogenCorrection::new(
             structure,
             1.0,
@@ -512,6 +538,13 @@ impl XtbCalculator {
             gxtb_pre_scf_h0_digest: None,
         })
     }
+
+    /// Create a GFN2-xTB calculator with an independent charge-neutral D3 model.
+    pub fn new_gfn2_with_d3(structure: &Structure, parameters: D3Parameters) -> Result<Self> {
+        let dispersion = D3Dispersion::new(parameters, structure)?;
+        Ok(Self::new_gfn2(structure)?.with_d3_dispersion(dispersion))
+    }
+
     pub(crate) fn prepared_gxtb_components_for_structure(
         &self,
         structure: &Structure,
@@ -581,6 +614,16 @@ impl XtbCalculator {
     /// Set mixer damping
     pub fn with_mixer_damping(mut self, damping: Real) -> Self {
         self.mixer_damping = damping;
+        self
+    }
+
+    /// Use an explicitly constructed charge-neutral D3 dispersion model.
+    ///
+    /// The model must have the same element topology as structures evaluated
+    /// by this calculator. Its complete energy and derivatives are evaluated
+    /// through the non-SCF hooks. GFN2-xTB and g-xTB constructor defaults stay D4.
+    pub fn with_d3_dispersion(mut self, dispersion: D3Dispersion) -> Self {
+        self.dispersion = dispersion.into();
         self
     }
 
@@ -906,9 +949,7 @@ impl Calculator for XtbCalculator {
         let ctx = Context::default();
         let mut dcache = ContainerCache::new();
         self.dispersion.update(structure, &mut dcache)?;
-        let dispersion_energy = self
-            .dispersion
-            .get_engrad_nonsc(&ctx, structure, &mut dcache)?;
+        let dispersion_energy = self.dispersion.non_scf_energy(structure, &mut dcache)?;
         let mut icache = ContainerCache::new();
         self.interactions.update(structure, &mut icache)?;
         let interaction_energy =
@@ -969,12 +1010,32 @@ impl CalculatorBuilder {
         Ok(Box::new(XtbCalculator::new_gfn2(structure)?))
     }
 
+    /// Create a GFN2-xTB calculator using independent D3 dispersion.
+    pub fn gfn2_with_d3(
+        structure: &Structure,
+        parameters: D3Parameters,
+    ) -> Result<Box<dyn Calculator>> {
+        Ok(Box::new(XtbCalculator::new_gfn2_with_d3(
+            structure, parameters,
+        )?))
+    }
+
     /// Create a geometry-prepared g-xTB calculator.
     ///
     /// Finite and periodic structures are prepared with the explicit image
     /// translations required by EEQBC, CN, repulsion, and basis construction.
     pub fn gxtb(structure: &Structure) -> Result<Box<dyn Calculator>> {
         Ok(Box::new(XtbCalculator::gxtb(structure)?))
+    }
+
+    /// Create a geometry-prepared g-xTB calculator using independent D3 dispersion.
+    pub fn gxtb_with_d3(
+        structure: &Structure,
+        parameters: D3Parameters,
+    ) -> Result<Box<dyn Calculator>> {
+        Ok(Box::new(XtbCalculator::gxtb_with_d3(
+            structure, parameters,
+        )?))
     }
 }
 
@@ -1705,7 +1766,7 @@ mod tests {
             )
             .expect("prepare finite g-xTB components");
         let mut calc = XtbCalculator::gxtb(&structure).expect("build finite g-xTB calculator");
-        calc.dispersion = Box::new(D4Dispersion::from_gxtb_binary_wired(&structure));
+        calc.dispersion = D4Dispersion::from_released_gxtb(&structure).into();
         reset_d4_nonsc_call_counts_for_tests();
 
         let ctx = Context::default();
@@ -1715,7 +1776,7 @@ mod tests {
             .expect("update binary-wired D4 dispersion");
         let expected_dispersion = calc
             .dispersion
-            .get_engrad_nonsc(&ctx, &structure, &mut dcache)
+            .non_scf_energy(&structure, &mut dcache)
             .expect("evaluate binary-wired D4 dispersion");
         assert!(
             expected_dispersion.abs() > 1.0e-12,
@@ -2497,5 +2558,94 @@ mod tests {
             .unwrap();
 
         assert!((interaction_energy - (base_energy + extra_energy)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn d3_runs_through_gfn2_classical_energy_exactly_once() {
+        let structure = Structure::new(
+            vec![
+                Element::Carbon,
+                Element::Oxygen,
+                Element::Nitrogen,
+                Element::Hydrogen,
+            ],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(3.2, 0.1, 0.0),
+                Point3::new(-1.1, 3.0, 0.4),
+                Point3::new(0.7, -2.5, 1.3),
+            ],
+        )
+        .unwrap();
+        let direct_d3 = D3Dispersion::pbe_bj(&structure)
+            .unwrap()
+            .energy(&structure)
+            .unwrap();
+        let calculator = XtbCalculator::new_gfn2_with_d3(&structure, D3Parameters::PBE_BJ).unwrap();
+        let repulsion = calculator.repulsion.get_energy(&structure);
+        let halogen = calculator
+            .halogen
+            .as_ref()
+            .map_or(0.0, |correction| correction.get_energy(&structure));
+        let expected = repulsion + halogen + direct_d3;
+        let actual = calculator.compute_classical_energy(&structure).unwrap();
+
+        assert_eq!(calculator.dispersion_kind(), DispersionKind::D3);
+        assert!(
+            (actual - expected).abs() <= 2.0e-14,
+            "GFN2+D3 classical energy actual={actual:.16e}, expected={expected:.16e}"
+        );
+    }
+
+    #[test]
+    fn gxtb_d3_components_use_independent_model_and_reject_d4_summary() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let direct_d3 = D3Dispersion::pbe_bj(&structure)
+            .unwrap()
+            .energy(&structure)
+            .unwrap();
+        let calculator = XtbCalculator::gxtb_with_d3(&structure, D3Parameters::PBE_BJ)
+            .expect("build g-xTB with independent D3");
+        let components = calculator
+            .compute_gxtb_classical_energy_components(&structure)
+            .expect("evaluate g-xTB D3 classical components");
+
+        assert_eq!(calculator.dispersion_kind(), DispersionKind::D3);
+        assert!((components.dispersion_energy - direct_d3).abs() <= 2.0e-15);
+        let wavefunction = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        let error = calculator
+            .compute_gxtb_d4_summary_source_from_wavefunction(&structure, &wavefunction)
+            .expect_err("D4-only summary must reject independent D3");
+        assert!(error.to_string().contains("requires a D4 dispersion model"));
+    }
+
+    #[test]
+    fn geometry_rebuild_preserves_d3_for_both_maintained_hamiltonians() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap();
+        let displaced = Structure::new(
+            structure.elements.clone(),
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.55, 0.1, 0.0)],
+        )
+        .unwrap();
+
+        let gfn2 = XtbCalculator::new_gfn2_with_d3(&structure, D3Parameters::PBE_BJ).unwrap();
+        let rebuilt_gfn2 = gfn2.rebuilt_for_structure(&displaced).unwrap();
+        assert_eq!(rebuilt_gfn2.dispersion_kind(), DispersionKind::D3);
+
+        let gxtb = XtbCalculator::gxtb_with_d3(&structure, D3Parameters::PBE_BJ).unwrap();
+        let rebuilt_gxtb = gxtb.rebuilt_for_structure(&displaced).unwrap();
+        assert_eq!(rebuilt_gxtb.dispersion_kind(), DispersionKind::D3);
     }
 }

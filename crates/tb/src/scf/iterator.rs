@@ -1,4 +1,4 @@
-pub use crate::scf::driver::{scf_iterate, scf_iterate_with_cn, scf_iterate_with_cn_dispersion};
+pub use crate::scf::driver::{scf_iterate, scf_iterate_with_cn, scf_iterate_with_cn_d4};
 pub use crate::scf::fock::{
     apply_prepared_density_dependent_potential, apply_prepared_density_dependent_potential_kernel,
     apply_prepared_density_dependent_potential_pair,

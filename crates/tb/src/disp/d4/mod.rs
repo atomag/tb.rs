@@ -12,8 +12,6 @@ use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3, Array4, ArrayView2, ArrayViewMut2, Axis};
 
 use crate::container::ContainerCache;
-use crate::context::Context;
-use crate::disp::r#type::DispersionType;
 use crate::error::{Error, Result};
 use crate::pairwise::row_major;
 use crate::scf::info::PotentialInfo;
@@ -49,21 +47,30 @@ pub(crate) fn d4_nonsc_derivative_call_count_for_tests() -> usize {
 pub(crate) use dftd4::charges::{solve_eeq2019_charges, solve_eeq_charges};
 pub use dftd4::damping::RationalDampingParameters;
 pub use dftd4::dispersion::RealspaceCutoff;
-pub use dftd4::model::{
-    dzeta, weight_cn, zeta, D4Model, D4QMod, D4SModel, DispersionModel, GxtbD4SRevModel,
-};
+pub(crate) use dftd4::model::DispersionModel;
+pub use dftd4::model::{dzeta, weight_cn, zeta, D4Model, D4QMod, D4SModel};
 pub(crate) use dftd4::ncoord::{get_coordination_number, get_coordination_number_d4};
+pub use revd4::RevD4Model;
 
-/// Legacy paper-constructor DFT-revD4 C6 scale.
-pub const GXTB_D4SREV_S6: Real = 1.0;
-/// Legacy paper-constructor DFT-revD4 C8 scale.
-pub const GXTB_D4SREV_S8: Real = 8.530_249_686_8;
-/// Legacy paper-constructor DFT-revD4 damping parameter.
-pub const GXTB_D4SREV_A1: Real = 0.539_521_924_2;
-/// Legacy paper-constructor DFT-revD4 damping shift.
-pub const GXTB_D4SREV_A2: Real = 0.0;
-/// Legacy paper-constructor DFT-revD4 ATM scale.
-pub const GXTB_D4SREV_S9: Real = 1.826_410_691;
+/// GFN2-xTB rational D4 damping parameters.
+pub const GFN2_D4_DAMPING: RationalDampingParameters = RationalDampingParameters {
+    s6: 1.0,
+    s8: 2.7,
+    s9: 5.0,
+    a1: 0.52,
+    a2: 5.0,
+    alp: 16.0,
+};
+
+/// Equation-level g-xTB DFT-revD4 rational damping parameters.
+pub const GXTB_PAPER_D4_DAMPING: RationalDampingParameters = RationalDampingParameters {
+    s6: 1.0,
+    s8: 8.530_249_686_8,
+    s9: 1.826_410_691,
+    a1: 0.539_521_924_2,
+    a2: 0.0,
+    alp: 16.0,
+};
 
 /// Released x86-64 g-xTB D4S-rev screened-damping C6 scale.
 pub const GXTB_BINARY_D4_S6: Real = 1.0;
@@ -79,21 +86,21 @@ pub const GXTB_BINARY_D4_S9: Real = 1.826_410_691;
 pub const GXTB_BINARY_D4_SCREENING_BETA: Real = 0.539_521_924_2;
 /// Released x86-64 g-xTB screened-damping reference-radius scale.
 pub const GXTB_BINARY_D4_SCREENING_RS: Real = 0.654;
-/// Released x64 g-xTB binary-wired dispersion object: damping exponent.
+/// Released x64 g-xTB dispersion object damping exponent.
 pub const GXTB_BINARY_D4_ALP: Real = 16.0;
-/// Released x64 g-xTB binary-wired dispersion object: CN cutoff.
+/// Released x64 g-xTB dispersion object coordination-number cutoff.
 pub const GXTB_BINARY_D4_CUTOFF_CN: Real = 30.0;
-/// Released x86-64 g-xTB binary-wired dispersion object: two-body cutoff.
+/// Released x86-64 g-xTB dispersion object two-body cutoff.
 pub const GXTB_BINARY_D4_CUTOFF_DISP2: Real = 50.0;
-/// Released x86-64 g-xTB binary-wired dispersion object: three-body cutoff.
+/// Released x86-64 g-xTB dispersion object three-body cutoff.
 pub const GXTB_BINARY_D4_CUTOFF_DISP3: Real = 25.0;
 
-/// Legacy D4S-rev scale retained for paper-constructor diagnostics.
-pub const GXTB_D4SREV_BINARY_PAIR_SCALE: Real = 1.0;
-/// Legacy D4S-rev scale retained for paper-constructor diagnostics.
-pub const GXTB_D4SREV_BINARY_THREE_BODY_SCALE: Real = 1.0;
+/// Equation-level D4S-rev pair-term activation scale.
+pub const GXTB_PAPER_D4_PAIR_SCALE: Real = 1.0;
+/// Equation-level D4S-rev ATM-term activation scale.
+pub const GXTB_PAPER_D4_ATM_SCALE: Real = 1.0;
 
-/// Runtime-visible g-xTB D4S-rev paper term and scale.
+/// Runtime-visible g-xTB D4S-rev equation term and scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbD4SRevRuntimeTerm {
     pub name: &'static str,
@@ -102,86 +109,24 @@ pub struct GxtbD4SRevRuntimeTerm {
     pub reason: &'static str,
 }
 
-/// Backward-compatible alias for older tests and callers that tracked inactive
-/// D4S-rev branches before the binary call-site recovery.
-pub type GxtbD4SRevInactiveTerm = GxtbD4SRevRuntimeTerm;
-
 const GXTB_D4SREV_RUNTIME_TERMS: [GxtbD4SRevRuntimeTerm; 2] = [
     GxtbD4SRevRuntimeTerm {
         name: "d4srev_eq161_two_body",
         equation: "g-xTB SI Eq. 161",
-        scale: GXTB_D4SREV_BINARY_PAIR_SCALE,
-        reason: "The paper D4S-rev constructor keeps the two-body Eq. 161 contribution active; the released-binary parity path is represented by the separate standard-D4 constructor.",
+        scale: GXTB_PAPER_D4_PAIR_SCALE,
+        reason: "The equation-level D4S-rev constructor keeps the two-body Eq. 161 contribution active; released-executable parity uses the explicit released g-xTB constructor.",
     },
     GxtbD4SRevRuntimeTerm {
         name: "d4srev_eq161_atm",
         equation: "g-xTB SI Eq. 161",
-        scale: GXTB_D4SREV_BINARY_THREE_BODY_SCALE,
-        reason: "The paper D4S-rev constructor keeps the ATM Eq. 161 contribution active; the released-binary parity path is represented by the separate standard-D4 constructor.",
+        scale: GXTB_PAPER_D4_ATM_SCALE,
+        reason: "The equation-level D4S-rev constructor keeps the ATM Eq. 161 contribution active; released-executable parity uses the explicit released g-xTB constructor.",
     },
 ];
 
-/// D4S-rev paper terms that are active in the equation-level constructor.
-pub fn gxtb_d4srev_runtime_terms() -> &'static [GxtbD4SRevRuntimeTerm] {
+/// D4S-rev equation terms active in the equation-level constructor.
+pub const fn gxtb_d4srev_runtime_terms() -> &'static [GxtbD4SRevRuntimeTerm] {
     &GXTB_D4SREV_RUNTIME_TERMS
-}
-
-/// D4S-rev paper terms that remain zero-scaled in the equation-level constructor.
-pub fn gxtb_d4srev_inactive_terms() -> &'static [GxtbD4SRevInactiveTerm] {
-    &[]
-}
-
-//============================================================================
-// Backward Compatibility: D4Parameters
-//============================================================================
-
-/// D4 dispersion correction parameters
-#[derive(Debug, Clone, PartialEq)]
-pub struct D4Parameters {
-    /// C6 scaling factor
-    pub s6: f64,
-    /// C8 scaling factor
-    pub s8: f64,
-    /// Damping parameters
-    pub damping: RationalDampingParameters,
-}
-
-impl Default for D4Parameters {
-    fn default() -> Self {
-        Self {
-            s6: 1.0,
-            s8: 0.0,
-            damping: RationalDampingParameters::default(),
-        }
-    }
-}
-
-impl D4Parameters {
-    /// Create new D4 parameters with given values
-    pub fn new(s6: f64, s8: f64, damping: RationalDampingParameters) -> Self {
-        Self { s6, s8, damping }
-    }
-
-    /// GFN2-xTB D4 parameters (official parameters from dftd4)
-    pub const GFN2_XTB: Self = Self {
-        s6: 1.0000,
-        s8: 2.7000,
-        damping: RationalDampingParameters {
-            s6: 1.0000,
-            s8: 2.7000,
-            s9: 5.0000,
-            a1: 0.5200,
-            a2: 5.0000,
-            alp: 16.0,
-        },
-    };
-    /// Combine top-level scaling factors with damping parameters.
-    fn damping(&self) -> RationalDampingParameters {
-        let mut damping = self.damping;
-        damping.s6 = self.s6;
-        damping.s8 = self.s8;
-        damping
-    }
 }
 
 /// Label for self-consistent DFT-D4 dispersion
@@ -236,7 +181,7 @@ pub struct DispersionCache {
     pub active_dispersion_partners: Vec<Vec<usize>>,
     /// Lattice translations used for the two-body dispersion pair traversal.
     ///
-    /// `update_with_cache` already builds these points to form the SCF
+    /// `update` already builds these points to form the SCF
     /// dispersion kernel. Retaining them avoids rebuilding the same translation
     /// list in the self-consistent gradient path.
     pub disp_lattice_points: Option<Array2<Real>>,
@@ -412,6 +357,26 @@ impl DispersionCache {
         }
     }
 
+    fn element_indices_for(&self, nat: usize) -> Result<&[usize]> {
+        if self.element_indices.len() != nat {
+            return Err(Error::InvalidInput(format!(
+                "D4 element-index cache has {} entries, expected {nat}; refresh the dispersion cache",
+                self.element_indices.len()
+            )));
+        }
+        Ok(self.element_indices.as_slice())
+    }
+
+    fn species_atoms_for(&self, nspecies: usize) -> Result<&[Vec<usize>]> {
+        if self.species_atoms.len() != nspecies {
+            return Err(Error::InvalidInput(format!(
+                "D4 species cache has {} entries, expected {nspecies}; refresh the dispersion cache",
+                self.species_atoms.len()
+            )));
+        }
+        Ok(self.species_atoms.as_slice())
+    }
+
     /// Invalidate the charge-keyed cache when charges change
     fn invalidate_q_cache(&mut self) {
         self.cached_q = None;
@@ -555,13 +520,13 @@ impl DispersionCache {
     /// scalar energy calls while still centralizing charge-key invalidation.
     fn ensure_weight_state(
         &mut self,
-        model: &dyn DispersionModel,
+        model: &D4DispersionModel,
         structure: &Structure,
         q: &[Real],
         derivatives: bool,
     ) -> bool {
         let nat = structure.natoms;
-        let mref = model.get_max_ref();
+        let mref = model.max_reference_count();
         let ncoup = model.ncoup();
 
         if !self.q_matches_cache(q) {
@@ -586,10 +551,10 @@ impl DispersionCache {
                 .as_mut()
                 .expect("cached_gwdcn must be allocated");
             let dgwdq = self.dgwdq.as_mut().expect("dgwdq must be allocated");
-            model.weight_references(structure, &self.cn, q, gwvec, Some(gwdcn), Some(dgwdq));
+            model.fill_reference_weights(structure, &self.cn, q, gwvec, Some(gwdcn), Some(dgwdq));
             self.cached_weight_derivatives_valid = true;
         } else {
-            model.weight_references(structure, &self.cn, q, gwvec, None, None);
+            model.fill_reference_weights(structure, &self.cn, q, gwvec, None, None);
         }
 
         self.cached_weights_valid = true;
@@ -603,7 +568,7 @@ impl DispersionCache {
     /// Returns true if cache was valid (no recomputation needed), false if recomputed.
     fn ensure_q_state(
         &mut self,
-        model: &dyn DispersionModel,
+        model: &D4DispersionModel,
         structure: &Structure,
         q: &[Real],
     ) -> bool {
@@ -638,7 +603,7 @@ impl DispersionCache {
             .as_mut()
             .expect("cached_dc6dq must be allocated");
 
-        model.get_atomic_c6(
+        model.fill_atomic_c6(
             structure,
             gwvec,
             Some(gwdcn),
@@ -653,7 +618,7 @@ impl DispersionCache {
     }
 
     /// Get references to cached D4 state. Must call ensure_q_state first.
-    fn get_cached_state(&self) -> (&Array2<Real>, &Array2<Real>, &Array2<Real>) {
+    fn cached_state(&self) -> (&Array2<Real>, &Array2<Real>, &Array2<Real>) {
         (
             self.cached_c6
                 .as_ref()
@@ -680,7 +645,7 @@ pub enum D4DispersionModel {
     /// Smooth D4S model.
     D4S(D4SModel),
     /// g-xTB D4S-rev model.
-    D4SRev(GxtbD4SRevModel),
+    D4SRev(RevD4Model),
 }
 
 /// Parameters of the released D4 screened two-body damping kernel.
@@ -701,20 +666,158 @@ pub struct ScreenedDampingParameters {
     pub alp: Real,
 }
 
-impl D4DispersionModel {
-    fn as_model(&self) -> &dyn DispersionModel {
+impl DispersionModel for D4DispersionModel {
+    #[inline]
+    fn ncoup(&self) -> usize {
         match self {
-            Self::D4(model) => model,
-            Self::D4S(model) => model,
-            Self::D4SRev(model) => model,
+            Self::D4(model) => model.ncoup(),
+            Self::D4S(model) => model.ncoup(),
+            Self::D4SRev(model) => model.ncoup(),
         }
     }
 
-    fn as_d4(&self) -> Option<&D4Model> {
+    #[inline]
+    fn unique_vec(&self) -> &[u8] {
+        match self {
+            Self::D4(model) => model.unique_vec(),
+            Self::D4S(model) => model.unique_vec(),
+            Self::D4SRev(model) => model.unique_vec(),
+        }
+    }
+
+    #[inline]
+    fn rcov(&self) -> &[Real] {
+        match self {
+            Self::D4(model) => model.rcov(),
+            Self::D4S(model) => model.rcov(),
+            Self::D4SRev(model) => model.rcov(),
+        }
+    }
+
+    #[inline]
+    fn en(&self) -> &[Real] {
+        match self {
+            Self::D4(model) => model.en(),
+            Self::D4S(model) => model.en(),
+            Self::D4SRev(model) => model.en(),
+        }
+    }
+
+    #[inline]
+    fn r4r2(&self) -> &[Real] {
+        match self {
+            Self::D4(model) => model.r4r2(),
+            Self::D4S(model) => model.r4r2(),
+            Self::D4SRev(model) => model.r4r2(),
+        }
+    }
+
+    #[inline]
+    fn c8_extrapolation_factor(&self, element_idx: usize) -> Real {
+        match self {
+            Self::D4(model) => model.c8_extrapolation_factor(element_idx),
+            Self::D4S(model) => model.c8_extrapolation_factor(element_idx),
+            Self::D4SRev(model) => model.c8_extrapolation_factor(element_idx),
+        }
+    }
+
+    #[inline]
+    fn max_reference_count(&self) -> usize {
+        match self {
+            Self::D4(model) => model.max_reference_count(),
+            Self::D4S(model) => model.max_reference_count(),
+            Self::D4SRev(model) => model.max_reference_count(),
+        }
+    }
+
+    #[inline]
+    fn reference_count(&self, element_idx: usize) -> usize {
+        match self {
+            Self::D4(model) => model.reference_count(element_idx),
+            Self::D4S(model) => model.reference_count(element_idx),
+            Self::D4SRev(model) => model.reference_count(element_idx),
+        }
+    }
+
+    #[inline]
+    fn reference_c6(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
+        match self {
+            Self::D4(model) => model.reference_c6(isp, jsp, iref, jref),
+            Self::D4S(model) => model.reference_c6(isp, jsp, iref, jref),
+            Self::D4SRev(model) => model.reference_c6(isp, jsp, iref, jref),
+        }
+    }
+
+    #[inline]
+    fn reference_polarizability(
+        &self,
+        frequency_idx: usize,
+        reference_idx: usize,
+        element_idx: usize,
+    ) -> Real {
+        match self {
+            Self::D4(model) => {
+                model.reference_polarizability(frequency_idx, reference_idx, element_idx)
+            }
+            Self::D4S(model) => {
+                model.reference_polarizability(frequency_idx, reference_idx, element_idx)
+            }
+            Self::D4SRev(model) => {
+                model.reference_polarizability(frequency_idx, reference_idx, element_idx)
+            }
+        }
+    }
+
+    #[inline]
+    fn fill_reference_weights(
+        &self,
+        structure: &Structure,
+        cn: &[Real],
+        q: &[Real],
+        gwvec: &mut Array3<Real>,
+        gwdcn: Option<&mut Array3<Real>>,
+        gwdq: Option<&mut Array3<Real>>,
+    ) {
+        match self {
+            Self::D4(model) => model.fill_reference_weights(structure, cn, q, gwvec, gwdcn, gwdq),
+            Self::D4S(model) => model.fill_reference_weights(structure, cn, q, gwvec, gwdcn, gwdq),
+            Self::D4SRev(model) => {
+                model.fill_reference_weights(structure, cn, q, gwvec, gwdcn, gwdq)
+            }
+        }
+    }
+
+    #[inline]
+    fn fill_atomic_c6(
+        &self,
+        structure: &Structure,
+        gwvec: &Array3<Real>,
+        gwdcn: Option<&Array3<Real>>,
+        gwdq: Option<&Array3<Real>>,
+        c6: &mut Array2<Real>,
+        dc6dcn: Option<&mut Array2<Real>>,
+        dc6dq: Option<&mut Array2<Real>>,
+    ) {
+        match self {
+            Self::D4(model) => {
+                model.fill_atomic_c6(structure, gwvec, gwdcn, gwdq, c6, dc6dcn, dc6dq)
+            }
+            Self::D4S(model) => {
+                model.fill_atomic_c6(structure, gwvec, gwdcn, gwdq, c6, dc6dcn, dc6dq)
+            }
+            Self::D4SRev(model) => {
+                model.fill_atomic_c6(structure, gwvec, gwdcn, gwdq, c6, dc6dcn, dc6dq)
+            }
+        }
+    }
+}
+
+impl D4DispersionModel {
+    #[inline]
+    fn as_standard(&self) -> Option<&D4Model> {
         match self {
             Self::D4(model) => Some(model),
-            Self::D4S(_) => None,
-            Self::D4SRev(_) => None,
+            Self::D4S(_) | Self::D4SRev(_) => None,
         }
     }
 }
@@ -734,74 +837,102 @@ enum AtmGradientMultiplicity {
 
 #[derive(Debug)]
 pub struct D4Dispersion {
-    /// Parameters (backward compatibility)
-    params: D4Parameters,
-    /// Instance of the actual D4 dispersion model
-    pub model: D4DispersionModel,
-    /// Rational damping parameters
-    pub param: RationalDampingParameters,
-    /// Released screened pair damping, when this is the D4S-rev constructor.
+    model: D4DispersionModel,
+    damping: RationalDampingParameters,
     screened_pair: Option<ScreenedDampingParameters>,
     atm_gradient_multiplicity: AtmGradientMultiplicity,
-    /// Selected real space cutoffs for this instance
-    pub cutoff: RealspaceCutoff,
+    cutoff: RealspaceCutoff,
 }
 
 impl D4Dispersion {
-    //========================================================================
-    // Constructors (Backward Compatible)
-    //========================================================================
-
-    /// Create new D4 dispersion correction (backward compatible)
-    pub fn new(params: D4Parameters, structure: &Structure, qmod: Option<D4QMod>) -> Self {
-        let model = D4Model::new(structure, qmod);
-        let param = params.damping();
-        let cutoff = RealspaceCutoff {
-            cn: 30.0,
-            disp2: 60.0,
-            disp3: 25.0,
-        };
-
+    fn from_parts(
+        model: D4DispersionModel,
+        damping: RationalDampingParameters,
+        screened_pair: Option<ScreenedDampingParameters>,
+        atm_gradient_multiplicity: AtmGradientMultiplicity,
+        cutoff: RealspaceCutoff,
+    ) -> Self {
         Self {
-            params,
-            model: D4DispersionModel::D4(model),
-            param,
-            screened_pair: None,
-            atm_gradient_multiplicity: AtmGradientMultiplicity::ReleasedDftd4Source,
+            model,
+            damping,
+            screened_pair,
+            atm_gradient_multiplicity,
             cutoff,
         }
     }
 
-    /// Create D4 dispersion with default parameters
-    pub fn default(structure: &Structure) -> Self {
-        Self::new(D4Parameters::default(), structure, None)
+    /// Construct a standard self-consistent D4 model with explicit damping and charge scaling.
+    pub fn standard(
+        structure: &Structure,
+        damping: RationalDampingParameters,
+        charge_model: D4QMod,
+    ) -> Self {
+        Self::from_parts(
+            D4DispersionModel::D4(D4Model::new(structure, charge_model)),
+            damping,
+            None,
+            AtmGradientMultiplicity::ReleasedDftd4Source,
+            RealspaceCutoff {
+                cn: 30.0,
+                disp2: 50.0,
+                disp3: 25.0,
+            },
+        )
     }
 
-    /// Create D4 dispersion from GFN2 structure-based setup
-    pub fn from_gfn2(structure: &Structure) -> Self {
-        // Fortran parity: tblite GFN2 uses D4 parameters s6=1.0, s8=2.7, a1=0.52, a2=5.0, s9=5.0.
-        Self::new_fortran(structure, 1.0, 2.7, 0.52, 5.0, 5.0)
+    /// Construct a smooth self-consistent D4S model with explicit damping and charge scaling.
+    pub fn smooth(
+        structure: &Structure,
+        damping: RationalDampingParameters,
+        charge_model: D4QMod,
+    ) -> Self {
+        Self::from_parts(
+            D4DispersionModel::D4S(D4SModel::new(structure, charge_model)),
+            damping,
+            None,
+            AtmGradientMultiplicity::ReleasedDftd4Source,
+            RealspaceCutoff {
+                cn: 30.0,
+                disp2: 50.0,
+                disp3: 25.0,
+            },
+        )
     }
-    /// Create the production g-xTB D4S-rev object.
+
+    /// Construct an equation-level self-consistent D4S-rev model.
+    pub fn revised_smooth(structure: &Structure, damping: RationalDampingParameters) -> Self {
+        Self::from_parts(
+            D4DispersionModel::D4SRev(RevD4Model::new(structure)),
+            damping,
+            None,
+            AtmGradientMultiplicity::PaperVariational,
+            RealspaceCutoff {
+                cn: 30.0,
+                disp2: 50.0,
+                disp3: 25.0,
+            },
+        )
+    }
+
+    /// Construct the GFN2-xTB self-consistent D4 model.
+    pub fn from_gfn2(structure: &Structure) -> Self {
+        Self::standard(structure, GFN2_D4_DAMPING, D4QMod::Gfn2)
+    }
+
+    /// Construct the production g-xTB D4S-rev model.
     ///
-    /// The scalar parameters and damping remain those captured from the
-    /// released executable. The periodic ATM Cartesian derivative follows the
-    /// SI Eq. 161 energy multiplicity so the production energy is variational.
+    /// Its scalar parameters and screened damping match the released executable. The periodic
+    /// ATM Cartesian derivative uses the same unordered-triple multiplicity as the equation-level
+    /// energy, coordination-number adjoint, and lattice derivative.
     pub fn from_gxtb(structure: &Structure) -> Self {
-        let mut dispersion = Self::from_gxtb_binary_wired(structure);
+        let mut dispersion = Self::from_released_gxtb(structure);
         dispersion.atm_gradient_multiplicity = AtmGradientMultiplicity::PaperVariational;
         dispersion
     }
 
-    /// Create the dispersion object used by the released x86-64 standalone g-xTB
-    /// executable.
-    ///
-    /// The exact call site invokes `new_d4srev_dispersion`, and its two-body
-    /// damping virtual dispatch resolves to `dftd4_damping_screened`, not the
-    /// generic rational/BJ implementation.
-    pub fn from_gxtb_binary_wired(structure: &Structure) -> Self {
-        let model = GxtbD4SRevModel::new(structure);
-        let param = RationalDampingParameters {
+    /// Construct the D4S-rev model observed in the released x86-64 g-xTB executable.
+    pub fn from_released_gxtb(structure: &Structure) -> Self {
+        let damping = RationalDampingParameters {
             s6: GXTB_BINARY_D4_S6,
             s8: GXTB_BINARY_D4_S8,
             s9: GXTB_BINARY_D4_S9,
@@ -819,150 +950,41 @@ impl D4Dispersion {
             rs: GXTB_BINARY_D4_SCREENING_RS,
             alp: GXTB_BINARY_D4_ALP,
         };
-        let cutoff = RealspaceCutoff {
-            cn: GXTB_BINARY_D4_CUTOFF_CN,
-            disp2: GXTB_BINARY_D4_CUTOFF_DISP2,
-            disp3: GXTB_BINARY_D4_CUTOFF_DISP3,
-        };
-
-        Self {
-            params: D4Parameters::new(GXTB_BINARY_D4_S6, GXTB_BINARY_D4_S8, param),
-            model: D4DispersionModel::D4SRev(model),
-            param,
-            screened_pair: Some(screened_pair),
-            atm_gradient_multiplicity: AtmGradientMultiplicity::ReleasedDftd4Source,
-            cutoff,
-        }
+        Self::from_parts(
+            D4DispersionModel::D4SRev(RevD4Model::new(structure)),
+            damping,
+            Some(screened_pair),
+            AtmGradientMultiplicity::ReleasedDftd4Source,
+            RealspaceCutoff {
+                cn: GXTB_BINARY_D4_CUTOFF_CN,
+                disp2: GXTB_BINARY_D4_CUTOFF_DISP2,
+                disp3: GXTB_BINARY_D4_CUTOFF_DISP3,
+            },
+        )
     }
 
-    //========================================================================
-    // New Fortran-style Constructors
-    //========================================================================
-
-    /// Create a new instance of a self-consistent D4 dispersion correction
-    ///
-    /// Reference: tblite/disp/d4.f90::new_d4_dispersion
-    pub fn new_fortran(
-        structure: &Structure,
-        s6: Real,
-        s8: Real,
-        a1: Real,
-        a2: Real,
-        s9: Real,
-    ) -> Self {
-        let model = D4Model::new(structure, Some(D4QMod::Gfn2));
-        let param = RationalDampingParameters {
-            s6,
-            s8,
-            s9,
-            a1,
-            a2,
-            alp: 16.0,
-        };
-        let cutoff = RealspaceCutoff {
-            cn: 30.0,
-            disp2: 50.0,
-            disp3: 25.0,
-        };
-
-        Self {
-            params: D4Parameters::new(s6, s8, param),
-            model: D4DispersionModel::D4(model),
-            param,
-            screened_pair: None,
-            atm_gradient_multiplicity: AtmGradientMultiplicity::ReleasedDftd4Source,
-            cutoff,
-        }
+    /// Return the selected D4-family model.
+    #[inline]
+    pub const fn model(&self) -> &D4DispersionModel {
+        &self.model
     }
 
-    /// Create a new instance of a smooth self-consistent D4S dispersion correction.
-    ///
-    /// Reference: tblite/disp/d4.f90::new_d4s_dispersion
-    pub fn new_d4s_dispersion(
-        structure: &Structure,
-        s6: Real,
-        s8: Real,
-        a1: Real,
-        a2: Real,
-        s9: Real,
-    ) -> Self {
-        let model = D4SModel::new(structure, Some(D4QMod::Gfn2));
-        let param = RationalDampingParameters {
-            s6,
-            s8,
-            s9,
-            a1,
-            a2,
-            alp: 16.0,
-        };
-        let cutoff = RealspaceCutoff {
-            cn: 30.0,
-            disp2: 50.0,
-            disp3: 25.0,
-        };
-
-        Self {
-            params: D4Parameters::new(s6, s8, param),
-            model: D4DispersionModel::D4S(model),
-            param,
-            screened_pair: None,
-            atm_gradient_multiplicity: AtmGradientMultiplicity::ReleasedDftd4Source,
-            cutoff,
-        }
+    /// Return the standard D4 model when that family is selected.
+    #[inline]
+    pub fn standard_model(&self) -> Option<&D4Model> {
+        self.model.as_standard()
     }
 
-    /// Create a new instance of g-xTB self-consistent D4S-rev dispersion.
-    ///
-    /// g-xTB SI Sec. 1.17 Eq. 170 defines the DFT-revD4 BJ damping without an
-    /// `a2` shift, so the Rust constructor pins `a2 = 0`. The SI Eq. 161 ATM
-    /// term is controlled by `s9`; callers that need a binary-parity mode with
-    /// ATM disabled should pass `s9 = 0` instead of removing the term from code.
-    pub fn new_d4srev_dispersion(
-        structure: &Structure,
-        s6: Real,
-        s8: Real,
-        a1: Real,
-        s9: Real,
-    ) -> Self {
-        let model = GxtbD4SRevModel::new(structure);
-        let param = RationalDampingParameters {
-            s6,
-            s8,
-            s9,
-            a1,
-            a2: 0.0,
-            alp: 16.0,
-        };
-        let cutoff = RealspaceCutoff {
-            cn: 30.0,
-            disp2: 50.0,
-            disp3: 25.0,
-        };
-
-        Self {
-            params: D4Parameters::new(s6, s8, param),
-            model: D4DispersionModel::D4SRev(model),
-            param,
-            screened_pair: None,
-            atm_gradient_multiplicity: AtmGradientMultiplicity::PaperVariational,
-            cutoff,
-        }
+    /// Return the rational damping parameters.
+    #[inline]
+    pub const fn damping(&self) -> RationalDampingParameters {
+        self.damping
     }
 
-    //========================================================================
-    // Public Accessors
-    //========================================================================
-
-    /// Get the D4 model reference
-    pub fn model(&self) -> &D4Model {
-        self.model
-            .as_d4()
-            .expect("D4Dispersion::model is only available for standard D4")
-    }
-
-    /// Get the parameters reference (backward compatibility)
-    pub fn params(&self) -> &D4Parameters {
-        &self.params
+    /// Return the real-space cutoffs.
+    #[inline]
+    pub const fn cutoff(&self) -> RealspaceCutoff {
+        self.cutoff
     }
 
     //========================================================================
@@ -1011,16 +1033,16 @@ impl D4Dispersion {
     ///
     /// Reference: tblite/disp/d4.f90::get_dispersion_nonsc
     /// and dftd4/damping/atm.f90::get_atm_dispersion_energy
-    fn compute_nonsc_energy(
+    fn compute_non_scf_energy(
         &self,
         structure: &Structure,
         d4_cache: &DispersionCache,
     ) -> Result<Real> {
-        Ok(self.compute_nonsc_energies(structure, d4_cache)?.sum())
+        Ok(self.compute_non_scf_energies(structure, d4_cache)?.sum())
     }
 
     /// Compute atom-resolved D4 non-self-consistent contribution.
-    fn compute_nonsc_energies(
+    fn compute_non_scf_energies(
         &self,
         structure: &Structure,
         d4_cache: &DispersionCache,
@@ -1029,20 +1051,20 @@ impl D4Dispersion {
         D4_NONSC_ATOMWISE_ENERGY_CALLS.with(|calls| calls.set(calls.get() + 1));
 
         let nat = structure.natoms;
-        if nat < 2 || self.param.s9.abs() < f64::EPSILON {
+        if nat < 2 || self.damping.s9.abs() < f64::EPSILON {
             return Ok(Array1::zeros(nat));
         }
 
         // Fortran: weight_references(..., qat=0) and get_atomic_c6(...)
-        let model = self.model.as_model();
-        let mref = model.get_max_ref();
+        let model = &self.model;
+        let mref = model.max_reference_count();
         let ncoup = model.ncoup();
         let mut gwvec = Array3::zeros((mref, nat, ncoup));
         let q0 = vec![0.0; nat];
-        model.weight_references(structure, &d4_cache.cn, &q0, &mut gwvec, None, None);
+        model.fill_reference_weights(structure, &d4_cache.cn, &q0, &mut gwvec, None, None);
 
         let mut c6 = Array2::zeros((nat, nat));
-        model.get_atomic_c6(structure, &gwvec, None, None, &mut c6, None, None);
+        model.fill_atomic_c6(structure, &gwvec, None, None, &mut c6, None, None);
 
         // Fortran: get_lattice_points(..., cutoff%disp3, lattr)
         let periodic = match structure.periodic {
@@ -1068,8 +1090,8 @@ impl D4Dispersion {
         // Fortran: get_atm_dispersion_energy loop nest with triple scaling.
         let cutoff2 = self.cutoff.disp3 * self.cutoff.disp3;
         let ntrans = trans.shape()[1];
-        let element_indices = self.model.as_model().element_indices(structure);
-        let model = self.model.as_model();
+        let element_indices = &self.model.element_indices(structure);
+        let model = &self.model;
 
         let mut energies = Array1::zeros(nat);
 
@@ -1102,9 +1124,9 @@ impl D4Dispersion {
 
                         let rdamp_ik = (3.0 * model.r4r2()[kzp] * model.r4r2()[izp]).sqrt();
                         let rdamp_jk = (3.0 * model.r4r2()[kzp] * model.r4r2()[jzp]).sqrt();
-                        let rational_r0 = (self.param.a1 * rdamp_ij + self.param.a2)
-                            * (self.param.a1 * rdamp_ik + self.param.a2)
-                            * (self.param.a1 * rdamp_jk + self.param.a2);
+                        let rational_r0 = (self.damping.a1 * rdamp_ij + self.damping.a2)
+                            * (self.damping.a1 * rdamp_ik + self.damping.a2)
+                            * (self.damping.a1 * rdamp_jk + self.damping.a2);
                         let triple = triple_scale(iat, jat, kat);
 
                         for ktr in 0..ntrans {
@@ -1146,8 +1168,8 @@ impl D4Dispersion {
                                     * screened_edge(r2ik, rdamp_ik)
                                     * screened_edge(r2jk, rdamp_jk)
                             } else {
-                                self.param.s9
-                                    / (1.0 + 6.0 * (rational_r0 / r1).powf(self.param.alp / 3.0))
+                                self.damping.s9
+                                    / (1.0 + 6.0 * (rational_r0 / r1).powf(self.damping.alp / 3.0))
                             };
                             let ang = 0.375
                                 * (r2ij + r2jk - r2ik)
@@ -1187,26 +1209,26 @@ impl D4Dispersion {
     /// Reference:
     /// - tblite/src/tblite/disp/d4.f90::get_dispersion_nonsc
     /// - tblite/subprojects/dftd4/src/dftd4/damping/atm.f90::get_atm_dispersion_derivs
-    fn compute_nonsc_gradient_sigma(
+    fn compute_non_scf_gradient_sigma(
         &self,
         structure: &Structure,
         d4_cache: &DispersionCache,
     ) -> Result<(Real, Array2<Real>, Array2<Real>)> {
         let (energy, _energies, pair_gradient, pair_sigma, cn_gradient, cn_sigma, _) =
-            self.compute_nonsc_gradient_sigma_components(structure, d4_cache, false)?;
+            self.compute_non_scf_gradient_sigma_components(structure, d4_cache, false)?;
         let gradient = pair_gradient + cn_gradient;
         let sigma = pair_sigma + cn_sigma;
         Ok((energy, gradient, sigma))
     }
 
-    fn compute_nonsc_gradient_sigma_atomwise(
+    fn compute_non_scf_gradient_sigma_atomwise(
         &self,
         structure: &Structure,
         d4_cache: &DispersionCache,
     ) -> Result<(Real, Array1<Real>, Array2<Real>, Array2<Real>)> {
         let nat = structure.natoms;
         let (energy, energies, pair_gradient, pair_sigma, cn_gradient, cn_sigma, _) =
-            self.compute_nonsc_gradient_sigma_components(structure, d4_cache, true)?;
+            self.compute_non_scf_gradient_sigma_components(structure, d4_cache, true)?;
         let gradient = pair_gradient + cn_gradient;
         let sigma = pair_sigma + cn_sigma;
         Ok((
@@ -1217,7 +1239,7 @@ impl D4Dispersion {
         ))
     }
 
-    fn compute_nonsc_gradient_sigma_components(
+    fn compute_non_scf_gradient_sigma_components(
         &self,
         structure: &Structure,
         d4_cache: &DispersionCache,
@@ -1238,7 +1260,7 @@ impl D4Dispersion {
         let mut cn_gradient = Array2::zeros((nat, 3));
         let mut cn_sigma = Array2::zeros((3, 3));
 
-        if nat < 2 || self.param.s9.abs() < f64::EPSILON {
+        if nat < 2 || self.damping.s9.abs() < f64::EPSILON {
             return Ok((
                 0.0,
                 energies,
@@ -1250,14 +1272,14 @@ impl D4Dispersion {
             ));
         }
 
-        let model = self.model.as_model();
-        let mref = model.get_max_ref();
+        let model = &self.model;
+        let mref = model.max_reference_count();
         let ncoup = model.ncoup();
         let q0 = vec![0.0; nat];
         let mut gwvec = Array3::zeros((mref, nat, ncoup));
         let mut gwdcn = Array3::zeros((mref, nat, ncoup));
         let mut gwdq = Array3::zeros((mref, nat, ncoup));
-        model.weight_references(
+        model.fill_reference_weights(
             structure,
             &d4_cache.cn,
             &q0,
@@ -1269,7 +1291,7 @@ impl D4Dispersion {
         let mut c6 = Array2::zeros((nat, nat));
         let mut dc6dcn = Array2::zeros((nat, nat));
         let mut dc6dq = Array2::zeros((nat, nat));
-        model.get_atomic_c6(
+        model.fill_atomic_c6(
             structure,
             &gwvec,
             Some(&gwdcn),
@@ -1299,14 +1321,15 @@ impl D4Dispersion {
         let trans =
             crate::cutoff::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp3)?;
 
-        let (energy, energies, pair_gradient, pair_sigma, dedcn) = self.get_atm_dispersion_derivs(
-            structure,
-            &trans,
-            &c6,
-            &dc6dcn,
-            &dc6dq,
-            collect_atomwise,
-        )?;
+        let (energy, energies, pair_gradient, pair_sigma, dedcn) = self
+            .atm_dispersion_derivatives(
+                structure,
+                &trans,
+                &c6,
+                &dc6dcn,
+                &dc6dq,
+                collect_atomwise,
+            )?;
 
         for iat in 0..nat {
             for jat in 0..nat {
@@ -1332,7 +1355,7 @@ impl D4Dispersion {
         ))
     }
 
-    fn get_atm_dispersion_derivs(
+    fn atm_dispersion_derivatives(
         &self,
         structure: &Structure,
         trans: &Array2<Real>,
@@ -1356,14 +1379,14 @@ impl D4Dispersion {
         let mut gradient = Array2::zeros((nat, 3));
         let mut sigma = Array2::zeros((3, 3));
         let mut dedcn = Array1::zeros(nat);
-        if nat < 2 || self.param.s9.abs() < f64::EPSILON {
+        if nat < 2 || self.damping.s9.abs() < f64::EPSILON {
             return Ok((energy, energies, gradient, sigma, dedcn));
         }
 
         let cutoff2 = self.cutoff.disp3 * self.cutoff.disp3;
         let ntrans = trans.shape()[1];
-        let element_indices = self.model.as_model().element_indices(structure);
-        let model = self.model.as_model();
+        let element_indices = &self.model.element_indices(structure);
+        let model = &self.model;
 
         for iat in 0..nat {
             let izp = element_indices[iat];
@@ -1372,8 +1395,8 @@ impl D4Dispersion {
                 let jzp = element_indices[jat];
                 let pos_j = structure.positions[jat];
                 let c6ij = c6[[jat, iat]];
-                let r0ij = self.param.a1 * (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt()
-                    + self.param.a2;
+                let r0ij = self.damping.a1 * (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt()
+                    + self.damping.a2;
 
                 for jtr in 0..ntrans {
                     let vij = [
@@ -1395,8 +1418,8 @@ impl D4Dispersion {
                         let rdamp_ij = (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt();
                         let rdamp_ik = (3.0 * model.r4r2()[kzp] * model.r4r2()[izp]).sqrt();
                         let rdamp_jk = (3.0 * model.r4r2()[kzp] * model.r4r2()[jzp]).sqrt();
-                        let shifted_r0ik = self.param.a1 * rdamp_ik + self.param.a2;
-                        let shifted_r0jk = self.param.a1 * rdamp_jk + self.param.a2;
+                        let shifted_r0ik = self.damping.a1 * rdamp_ik + self.damping.a2;
+                        let shifted_r0jk = self.damping.a1 * rdamp_jk + self.damping.a2;
                         let rational_r0 = r0ij * shifted_r0ik * shifted_r0jk;
                         let triple = triple_scale(iat, jat, kat);
 
@@ -1459,11 +1482,11 @@ impl D4Dispersion {
                                     damping * scale_jk,
                                 )
                             } else {
-                                let power = (rational_r0 / r1).powf(self.param.alp / 3.0);
+                                let power = (rational_r0 / r1).powf(self.damping.alp / 3.0);
                                 let base = 1.0 / (1.0 + 6.0 * power);
-                                let damping = self.param.s9 * base;
+                                let damping = self.damping.s9 * base;
                                 let scaled =
-                                    -2.0 * self.param.s9 * self.param.alp * power * base * base;
+                                    -2.0 * self.damping.s9 * self.damping.alp * power * base * base;
                                 (damping, scaled, scaled, scaled)
                             };
                             let ang = 0.375
@@ -1570,17 +1593,13 @@ impl D4Dispersion {
     /// Update dispersion cache
     ///
     /// Reference: tblite/disp/d4.f90::update
-    pub fn update_with_cache(
-        &self,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-    ) -> Result<()> {
+    pub fn update(&self, structure: &Structure, cache: &mut ContainerCache) -> Result<()> {
         let collect_timing = diagnostic_env_var_os!("TB_DEBUG_D4_UPDATE_TIMING").is_some();
         let total_started = collect_timing.then(crate::time::Instant::now);
         let stage_started = collect_timing.then(crate::time::Instant::now);
         let nat = structure.natoms;
-        let model = self.model.as_model();
-        let mref = model.get_max_ref();
+        let model = &self.model;
+        let mref = model.max_reference_count();
         let ncoup = model.ncoup();
         let d4_cache = self.ensure_cache(structure, cache)?;
 
@@ -1617,8 +1636,7 @@ impl D4Dispersion {
             crate::cutoff::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.cn)?;
 
         // Calculate coordination numbers with derivatives
-        let (cn, dcndr, dcnd_l) =
-            self.get_coordination_number_with_derivatives(structure, &lattr)?;
+        let (cn, dcndr, dcnd_l) = self.coordination_numbers_with_derivatives(structure, &lattr)?;
         d4_cache.cn = cn;
         d4_cache.dcndr = dcndr;
         d4_cache.dcnd_l = dcnd_l;
@@ -1647,10 +1665,10 @@ impl D4Dispersion {
                 d4_cache.disp_kernel = Some(Array2::zeros((structure.natoms, structure.natoms)));
             }
             if let Some(ref mut kernel) = d4_cache.disp_kernel {
-                get_dispersion_kernel_with_indices(
+                fill_dispersion_kernel_with_indices(
                     structure,
                     model,
-                    &self.param,
+                    &self.damping,
                     &lattr_disp,
                     self.cutoff.disp2,
                     &element_indices,
@@ -1663,7 +1681,7 @@ impl D4Dispersion {
             d4_cache.element_indices = element_indices;
             d4_cache.species_atoms = species_atoms;
             if let Some(screened) = self.screened_pair.as_ref() {
-                get_screened_dispersion_matrix(
+                fill_screened_dispersion_matrix(
                     structure,
                     model,
                     screened,
@@ -1672,10 +1690,10 @@ impl D4Dispersion {
                     dispmat,
                 );
             } else {
-                get_dispersion_matrix(
+                fill_dispersion_matrix(
                     structure,
                     model,
-                    &self.param,
+                    &self.damping,
                     &lattr_disp,
                     self.cutoff.disp2,
                     dispmat,
@@ -1687,8 +1705,8 @@ impl D4Dispersion {
                 for jat in 0..nat {
                     let jzp = d4_cache.element_indices[jat];
                     let mut active = false;
-                    'reference_pairs: for iref in 0..model.get_ref_count(izp).min(mref) {
-                        for jref in 0..model.get_ref_count(jzp).min(mref) {
+                    'reference_pairs: for iref in 0..model.reference_count(izp).min(mref) {
+                        for jref in 0..model.reference_count(jzp).min(mref) {
                             if dispmat[[iref, iat, jref, jat]] != 0.0 {
                                 active = true;
                                 break 'reference_pairs;
@@ -1734,7 +1752,7 @@ impl D4Dispersion {
     /// Calculate coordination numbers with derivatives
     ///
     /// Reference: tblite/disp/d4.f90::update (CN calculation part)
-    fn get_coordination_number_with_derivatives(
+    fn coordination_numbers_with_derivatives(
         &self,
         structure: &Structure,
         trans: &ndarray::Array2<Real>,
@@ -1773,7 +1791,7 @@ impl D4Dispersion {
         // new_d4_model, indexed by atomic number.
         let mut rcov = vec![0.0; max_atomic_number + 1];
         let mut en = vec![0.0; max_atomic_number + 1];
-        let model = self.model.as_model();
+        let model = &self.model;
         for (idx, &z) in model.unique_vec().iter().enumerate() {
             let zi = z as usize;
             if zi <= max_atomic_number {
@@ -1819,8 +1837,8 @@ impl D4Dispersion {
     }
 
     #[cfg(test)]
-    fn get_max_ref(&self) -> usize {
-        self.model.as_model().get_max_ref()
+    fn max_reference_count(&self) -> usize {
+        self.model.max_reference_count()
     }
 
     /// Compute a debug snapshot for SCC D4 at an explicit atom-charge state.
@@ -1845,16 +1863,16 @@ impl D4Dispersion {
             )));
         }
 
-        self.update_with_cache(structure, cache)?;
+        self.update(structure, cache)?;
         let d4_cache = self.require_cache(cache)?;
-        let model = self.model.as_model();
-        let mref = model.get_max_ref();
+        let model = &self.model;
+        let mref = model.max_reference_count();
         let ncoup = model.ncoup();
 
         let mut gwvec = Array3::zeros((mref, nat, ncoup));
         let mut gwdcn = Array3::zeros((mref, nat, ncoup));
         let mut dgwdq = Array3::zeros((mref, nat, ncoup));
-        model.weight_references(
+        model.fill_reference_weights(
             structure,
             &d4_cache.cn,
             q.as_slice().unwrap_or(&[]),
@@ -1866,7 +1884,7 @@ impl D4Dispersion {
         let mut c6 = Array2::zeros((nat, nat));
         let mut dc6dcn = Array2::zeros((nat, nat));
         let mut dc6dq = Array2::zeros((nat, nat));
-        model.get_atomic_c6(
+        model.fill_atomic_c6(
             structure,
             &gwvec,
             Some(&gwdcn),
@@ -1913,20 +1931,14 @@ impl D4Dispersion {
                     "D4S-rev dense dispersion matrix cache not available after update".to_string(),
                 )
             })?;
-            let fallback_indices;
-            let element_indices = if d4_cache.element_indices.len() == nat {
-                d4_cache.element_indices.as_slice()
-            } else {
-                fallback_indices = model.element_indices(structure);
-                fallback_indices.as_slice()
-            };
+            let element_indices = d4_cache.element_indices_for(nat)?;
 
             for iat in 0..nat {
                 let izp = element_indices[iat];
                 for jat in 0..nat {
                     let jzp = element_indices[jat];
-                    for iref in 0..model.get_ref_count(izp).min(mref) {
-                        for jref in 0..model.get_ref_count(jzp).min(mref) {
+                    for iref in 0..model.reference_count(izp).min(mref) {
+                        for jref in 0..model.reference_count(jzp).min(mref) {
                             let kernel = dispmat[[iref, iat, jref, jat]];
                             let left = gwvec[[iref, iat, jat]];
                             let right = gwvec[[jref, jat, iat]];
@@ -1938,7 +1950,7 @@ impl D4Dispersion {
             }
         }
 
-        let atm_atomwise_energy = self.compute_nonsc_energies(structure, d4_cache)?;
+        let atm_atomwise_energy = self.compute_non_scf_energies(structure, d4_cache)?;
         let atm_energy = atm_atomwise_energy.sum();
         let total_energy = two_body_energy + atm_energy;
 
@@ -1967,7 +1979,7 @@ impl D4Dispersion {
         structure: &Structure,
         cache: &mut ContainerCache,
     ) -> Result<GxtbD4SRevResidentF32> {
-        self.update_with_cache(structure, cache)?;
+        self.update(structure, cache)?;
         let d4_cache = self.require_cache(cache)?;
         let model = match &self.model {
             D4DispersionModel::D4SRev(model) => model,
@@ -1984,7 +1996,7 @@ impl D4Dispersion {
                 model.ncoup
             )));
         }
-        let mref = model.get_max_ref();
+        let mref = model.max_reference_count();
         let dispmat = d4_cache.dispmat.as_ref().ok_or_else(|| {
             Error::InvalidInput(
                 "resident D4S-rev factorization requires the prepared dense reference-pair matrix"
@@ -2001,7 +2013,7 @@ impl D4Dispersion {
         let element_indices = model.element_indices(structure);
         let zero_charge = vec![0.0; nat];
         let mut zero_weights = Array3::zeros((mref, nat, nat));
-        model.weight_references(
+        model.fill_reference_weights(
             structure,
             &d4_cache.cn,
             &zero_charge,
@@ -2033,10 +2045,10 @@ impl D4Dispersion {
         let mut kernel_matrix = vec![0.0_f32; nat * nat];
         for iat in 0..nat {
             let izp = element_indices[iat];
-            let nref_i = model.get_ref_count(izp).min(mref);
+            let nref_i = model.reference_count(izp).min(mref);
             for jat in 0..nat {
                 let jzp = element_indices[jat];
-                let nref_j = model.get_ref_count(jzp).min(mref);
+                let nref_j = model.reference_count(jzp).min(mref);
                 let mut value = 0.0;
                 let mut correction = 0.0;
                 for iref in 0..nref_i {
@@ -2069,7 +2081,7 @@ impl D4Dispersion {
     /// Return the released erf-count D4S-rev coordination numbers.
     pub fn d4srev_coordination_numbers(&self, structure: &Structure) -> Result<Array1<Real>> {
         let mut cache = ContainerCache::new();
-        self.update_with_cache(structure, &mut cache)?;
+        self.update(structure, &mut cache)?;
         Ok(Array1::from_vec(self.require_cache(&mut cache)?.cn.clone()))
     }
 
@@ -2093,13 +2105,13 @@ impl D4Dispersion {
             )));
         }
         let mut cache = ContainerCache::new();
-        self.update_with_cache(structure, &mut cache)?;
+        self.update(structure, &mut cache)?;
         let d4_cache = self.require_cache(&mut cache)?;
-        let model = self.model.as_model();
-        let mref = model.get_max_ref();
+        let model = &self.model;
+        let mref = model.max_reference_count();
         let ncoup = model.ncoup();
         let mut weights = Array3::zeros((mref, nat, ncoup));
-        model.weight_references(
+        model.fill_reference_weights(
             structure,
             coordination_numbers.as_slice().unwrap_or(&[]),
             q.as_slice().unwrap_or(&[]),
@@ -2151,8 +2163,8 @@ impl D4Dispersion {
             let izp = element_indices[iat];
             for jat in 0..nat {
                 let jzp = element_indices[jat];
-                for iref in 0..model.get_ref_count(izp).min(mref) {
-                    for jref in 0..model.get_ref_count(jzp).min(mref) {
+                for iref in 0..model.reference_count(izp).min(mref) {
+                    for jref in 0..model.reference_count(jzp).min(mref) {
                         energy += 0.5
                             * dispmat[[iref, iat, jref, jat]]
                             * weights[[iref, iat, jat]]
@@ -2175,7 +2187,7 @@ impl D4Dispersion {
         let debug = self.debug_state_from_charge(structure, &mut cache, q)?;
         let d4_cache = self.require_cache(&mut cache)?;
         let (_, _, atm_pair_gradient, atm_pair_sigma, atm_cn_gradient, atm_cn_sigma, atm_dedcn) =
-            self.compute_nonsc_gradient_sigma_components(structure, d4_cache, false)?;
+            self.compute_non_scf_gradient_sigma_components(structure, d4_cache, false)?;
         let atm_gradient = &atm_pair_gradient + &atm_cn_gradient;
         let atm_sigma = &atm_pair_sigma + &atm_cn_sigma;
         Ok(D4SRevFixedChargeDerivativeComponents {
@@ -2213,16 +2225,16 @@ impl D4Dispersion {
                 nat
             )));
         }
-        self.update_with_cache(structure, cache)?;
+        self.update(structure, cache)?;
         let d4_cache = self.require_cache(cache)?;
-        let model = self.model.as_model();
-        let mref = model.get_max_ref();
+        let model = &self.model;
+        let mref = model.max_reference_count();
         let ncoup = model.ncoup();
 
         let mut gwvec3 = Array3::zeros((mref, nat, ncoup));
         let mut gwdcn3 = Array3::zeros((mref, nat, ncoup));
         let mut dgwdq3 = Array3::zeros((mref, nat, ncoup));
-        model.weight_references(
+        model.fill_reference_weights(
             structure,
             &d4_cache.cn,
             q.as_slice().unwrap_or(&[]),
@@ -2234,7 +2246,7 @@ impl D4Dispersion {
         let mut c6 = Array2::zeros((nat, nat));
         let mut dc6dcn = Array2::zeros((nat, nat));
         let mut dc6dq = Array2::zeros((nat, nat));
-        model.get_atomic_c6(
+        model.fill_atomic_c6(
             structure,
             &gwvec3,
             Some(&gwdcn3),
@@ -2268,7 +2280,7 @@ impl D4Dispersion {
         let vvec_eff = &vvec * &dgwdq;
         let vat = vvec_eff.sum_axis(ndarray::Axis(0));
 
-        let (pair_gradient, pair_sigma, dedcn) = self.get_dispersion2_derivs(
+        let (pair_gradient, pair_sigma, dedcn) = self.two_body_derivatives(
             structure,
             &c6,
             &dc6dcn,
@@ -2313,7 +2325,7 @@ impl D4Dispersion {
     /// Reference:
     /// - tblite/subprojects/dftd4/src/dftd4/damping/rational.f90::get_dispersion_derivs
     /// - tblite/src/tblite/disp/d4.f90::get_gradient
-    fn get_dispersion2_derivs(
+    fn two_body_derivatives(
         &self,
         structure: &Structure,
         c6: &Array2<Real>,
@@ -2324,7 +2336,7 @@ impl D4Dispersion {
         let mut gradient = Array2::zeros((nat, 3));
         let mut sigma = Array2::zeros((3, 3));
         let mut dedcn = Array1::zeros(nat);
-        self.get_dispersion2_derivs_into(
+        self.accumulate_two_body_derivatives(
             structure,
             c6,
             dc6dcn,
@@ -2336,7 +2348,7 @@ impl D4Dispersion {
         Ok((gradient, sigma, dedcn))
     }
 
-    fn get_dispersion2_derivs_into(
+    fn accumulate_two_body_derivatives(
         &self,
         structure: &Structure,
         c6: &Array2<Real>,
@@ -2374,8 +2386,8 @@ impl D4Dispersion {
         }
 
         // Get element indices
-        let element_indices = self.model.as_model().element_indices(structure);
-        let model = self.model.as_model();
+        let element_indices = &self.model.element_indices(structure);
+        let model = &self.model;
         let nid = model.unique_vec().len();
 
         // Get lattice points
@@ -2432,7 +2444,7 @@ impl D4Dispersion {
 
                 let rrij = 3.0 * model.r4r2()[izp] * model.r4r2()[jzp];
                 let reference_radius = rrij.sqrt();
-                let r0ij = self.param.a1 * reference_radius + self.param.a2;
+                let r0ij = self.damping.a1 * reference_radius + self.damping.a2;
                 let c6ij = c6[[jat, iat]];
 
                 for jtr in 0..n_trans {
@@ -2478,8 +2490,8 @@ impl D4Dispersion {
                         let d6 = -6.0 * r2.powi(2) * t6 * t6;
                         let d8 = -8.0 * r2.powi(3) * t8 * t8;
                         (
-                            self.param.s6 * t6 + self.param.s8 * rrij * t8,
-                            self.param.s6 * d6 + self.param.s8 * rrij * d8,
+                            self.damping.s6 * t6 + self.damping.s8 * rrij * t8,
+                            self.damping.s6 * d6 + self.damping.s8 * rrij * d8,
                         )
                     };
 
@@ -2635,7 +2647,7 @@ fn species_atoms_for_indices(element_indices: &[usize], nspecies: usize) -> Vec<
 /// the work from O(N^2 m^2) to O(U N m^2 + N^2 m), where U is the number of
 /// unique species in the D4 model.
 fn apply_dispersion_kernel_factorized_into(
-    disp: &dyn DispersionModel,
+    disp: &D4DispersionModel,
     element_indices: &[usize],
     kernel: &Array2<Real>,
     gwvec: ArrayView2<'_, Real>,
@@ -2657,7 +2669,7 @@ fn apply_dispersion_kernel_factorized_into(
 }
 
 fn apply_dispersion_kernel_factorized_with_species_into(
-    disp: &dyn DispersionModel,
+    disp: &D4DispersionModel,
     element_indices: &[usize],
     species_atoms: &[Vec<usize>],
     kernel: &Array2<Real>,
@@ -2707,14 +2719,14 @@ fn apply_dispersion_kernel_factorized_with_species_into(
             continue;
         }
 
-        let nref_target = disp.get_ref_count(target_zp).min(mref);
+        let nref_target = disp.reference_count(target_zp).min(mref);
         for jat in 0..nat {
             let source_zp = element_indices[jat];
-            let nref_source = disp.get_ref_count(source_zp).min(mref);
+            let nref_source = disp.reference_count(source_zp).min(mref);
             for iref in 0..nref_target {
                 let mut acc = 0.0;
                 for jref in 0..nref_source {
-                    acc += disp.get_c6_ref(target_zp, source_zp, iref, jref) * gwvec[[jref, jat]];
+                    acc += disp.reference_c6(target_zp, source_zp, iref, jref) * gwvec[[jref, jat]];
                 }
                 scratch[[iref, jat]] = acc;
             }
@@ -2734,7 +2746,7 @@ fn apply_dispersion_kernel_factorized_with_species_into(
 
 #[inline(always)]
 fn apply_dispersion_kernel_factorized_slices(
-    disp: &dyn DispersionModel,
+    disp: &D4DispersionModel,
     element_indices: &[usize],
     species_atoms: &[Vec<usize>],
     kernel: &[Real],
@@ -2761,14 +2773,14 @@ fn apply_dispersion_kernel_factorized_slices(
             continue;
         }
 
-        let nref_target = disp.get_ref_count(target_zp).min(mref);
+        let nref_target = disp.reference_count(target_zp).min(mref);
         for jat in 0..nat {
             let source_zp = element_indices[jat];
-            let nref_source = disp.get_ref_count(source_zp).min(mref);
+            let nref_source = disp.reference_count(source_zp).min(mref);
             for iref in 0..nref_target {
                 let mut acc = 0.0;
                 for jref in 0..nref_source {
-                    acc += disp.get_c6_ref(target_zp, source_zp, iref, jref)
+                    acc += disp.reference_c6(target_zp, source_zp, iref, jref)
                         * gwvec[row_major(jref, jat, nat)];
                 }
                 scratch[row_major(iref, jat, nat)] = acc;
@@ -2790,18 +2802,13 @@ fn apply_dispersion_kernel_factorized_slices(
 }
 
 fn apply_standard_d4_cached_kernel_into(
-    model: &dyn DispersionModel,
+    model: &D4DispersionModel,
     structure: &Structure,
     cache: &mut DispersionCache,
 ) -> Result<()> {
-    cache.ensure_standard_vvec_allocated(model.get_max_ref(), structure.natoms);
-    if cache.element_indices.len() != structure.natoms
-        || cache.species_atoms.len() != model.unique_vec().len()
-    {
-        cache.element_indices = model.element_indices(structure);
-        cache.species_atoms =
-            species_atoms_for_indices(&cache.element_indices, model.unique_vec().len());
-    }
+    cache.ensure_standard_vvec_allocated(model.max_reference_count(), structure.natoms);
+    cache.element_indices_for(structure.natoms)?;
+    cache.species_atoms_for(model.unique_vec().len())?;
 
     let DispersionCache {
         disp_kernel,
@@ -2849,9 +2856,9 @@ fn apply_standard_d4_cached_kernel_into(
 /// reference block is not stored because standard D4 has exactly
 /// `D[a,i,b,j] = K[i,j] * C6ref[Z_i,Z_j,a,b]`.
 #[inline(always)]
-pub fn get_dispersion_kernel_entry(
+pub fn dispersion_kernel_entry(
     mol: &Structure,
-    disp: &dyn DispersionModel,
+    disp: &D4DispersionModel,
     param: &RationalDampingParameters,
     trans: &ndarray::Array2<Real>,
     cutoff: Real,
@@ -2894,21 +2901,21 @@ pub fn get_dispersion_kernel_entry(
 /// This is the geometry/damping part of `get_dispersion_matrix`.  The dense
 /// reference block is not stored because standard D4 has exactly
 /// `D[a,i,b,j] = K[i,j] * C6ref[Z_i,Z_j,a,b]`.
-pub fn get_dispersion_kernel(
+pub fn fill_dispersion_kernel(
     mol: &Structure,
-    disp: &dyn DispersionModel,
+    disp: &D4DispersionModel,
     param: &RationalDampingParameters,
     trans: &ndarray::Array2<Real>,
     cutoff: Real,
     kernel: &mut ndarray::Array2<Real>,
 ) {
     let element_indices = disp.element_indices(mol);
-    get_dispersion_kernel_with_indices(mol, disp, param, trans, cutoff, &element_indices, kernel);
+    fill_dispersion_kernel_with_indices(mol, disp, param, trans, cutoff, &element_indices, kernel);
 }
 
-pub fn get_dispersion_kernel_with_indices(
+pub fn fill_dispersion_kernel_with_indices(
     mol: &Structure,
-    disp: &dyn DispersionModel,
+    disp: &D4DispersionModel,
     param: &RationalDampingParameters,
     trans: &ndarray::Array2<Real>,
     cutoff: Real,
@@ -2921,16 +2928,8 @@ pub fn get_dispersion_kernel_with_indices(
 
     for iat in 0..nat {
         for jat in 0..=iat {
-            let d_e = get_dispersion_kernel_entry(
-                mol,
-                disp,
-                param,
-                trans,
-                cutoff,
-                element_indices,
-                iat,
-                jat,
-            );
+            let d_e =
+                dispersion_kernel_entry(mol, disp, param, trans, cutoff, element_indices, iat, jat);
             kernel[[iat, jat]] = d_e;
             kernel[[jat, iat]] = d_e;
         }
@@ -2948,9 +2947,9 @@ pub fn get_dispersion_kernel_with_indices(
 /// * `trans` - Lattice points [3, n_trans]
 /// * `cutoff` - Real space cutoff
 /// * `dispmat` - Output dispersion matrix [mref, nat, mref, nat]
-pub fn get_dispersion_matrix(
+pub fn fill_dispersion_matrix(
     mol: &Structure,
-    disp: &dyn DispersionModel,
+    disp: &D4DispersionModel,
     param: &RationalDampingParameters,
     trans: &ndarray::Array2<Real>,
     cutoff: Real,
@@ -3013,18 +3012,18 @@ pub fn get_dispersion_matrix(
             }
 
             // Fortran: do iref = 1, disp%ref(izp)
-            let nref_i = disp.get_ref_count(izp);
-            let nref_j = disp.get_ref_count(jzp);
+            let nref_i = disp.reference_count(izp);
+            let nref_j = disp.reference_count(jzp);
             let mref = dispmat.shape()[0];
 
             for iref in 0..nref_i.min(mref) {
                 for jref in 0..nref_j.min(mref) {
                     // Fortran: dispmat(iref, iat, jref, jat) = dE * disp%c6(iref, jref, izp, jzp)
-                    let c6_ref = disp.get_c6_ref(izp, jzp, iref, jref);
+                    let c6_ref = disp.reference_c6(izp, jzp, iref, jref);
                     dispmat[[iref, iat, jref, jat]] = d_e * c6_ref;
 
                     // Fortran: dispmat(jref, jat, iref, iat) = dE * disp%c6(jref, iref, jzp, izp)
-                    let c6_ref_sym = disp.get_c6_ref(jzp, izp, jref, iref);
+                    let c6_ref_sym = disp.reference_c6(jzp, izp, jref, iref);
                     dispmat[[jref, jat, iref, iat]] = d_e * c6_ref_sym;
                 }
             }
@@ -3033,9 +3032,9 @@ pub fn get_dispersion_matrix(
 }
 
 /// Construct the dense D4S-rev pair matrix with the released screened kernel.
-fn get_screened_dispersion_matrix(
+fn fill_screened_dispersion_matrix(
     mol: &Structure,
-    disp: &dyn DispersionModel,
+    disp: &D4DispersionModel,
     param: &ScreenedDampingParameters,
     trans: &ndarray::Array2<Real>,
     cutoff: Real,
@@ -3078,14 +3077,14 @@ fn get_screened_dispersion_matrix(
                 pair_kernel -= param.s6 * inverse6 + param.s8 * rrij * inverse8;
             }
 
-            let nref_i = disp.get_ref_count(izp).min(mref);
-            let nref_j = disp.get_ref_count(jzp).min(mref);
+            let nref_i = disp.reference_count(izp).min(mref);
+            let nref_j = disp.reference_count(jzp).min(mref);
             for iref in 0..nref_i {
                 for jref in 0..nref_j {
                     dispmat[[iref, iat, jref, jat]] =
-                        pair_kernel * disp.get_c6_ref(izp, jzp, iref, jref);
+                        pair_kernel * disp.reference_c6(izp, jzp, iref, jref);
                     dispmat[[jref, jat, iref, iat]] =
-                        pair_kernel * disp.get_c6_ref(jzp, izp, jref, iref);
+                        pair_kernel * disp.reference_c6(jzp, izp, jref, iref);
                 }
             }
         }
@@ -3320,2137 +3319,7 @@ fn accumulate_d4_cn_chain_rule(
     }
 }
 
-//============================================================================
-// DispersionType Trait Implementation
-//============================================================================
-
-impl DispersionType for D4Dispersion {
-    fn rebuilt_for_geometry(&self, structure: &Structure) -> Result<Box<dyn DispersionType>> {
-        if !matches!(self.model, D4DispersionModel::D4SRev(_)) {
-            return Err(Error::InvalidInput(
-                "only the g-xTB D4S-rev model can be rebuilt for a g-xTB geometry".to_string(),
-            ));
-        }
-        let mut rebuilt = Self::from_gxtb(structure);
-        rebuilt.params = self.params.clone();
-        rebuilt.param = self.param;
-        rebuilt.screened_pair = self.screened_pair;
-        rebuilt.atm_gradient_multiplicity = self.atm_gradient_multiplicity;
-        rebuilt.cutoff = self.cutoff;
-        Ok(Box::new(rebuilt))
-    }
-
-    fn variable_info(&self) -> PotentialInfo {
-        PotentialInfo::atom_resolved()
-    }
-
-    fn update(&self, structure: &Structure, cache: &mut ContainerCache) -> Result<()> {
-        self.update_with_cache(structure, cache)
-    }
-
-    fn get_engrad_nonsc(
-        &self,
-        _ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-    ) -> Result<Real> {
-        // Ensure the D4 cache is initialized for subsequent SCF calls.
-        self.update_with_cache(structure, cache)?;
-        let d4_cache = self.require_cache(cache)?;
-        self.compute_nonsc_energy(structure, d4_cache)
-    }
-
-    fn get_engrad_nonsc_energies(
-        &self,
-        _ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-    ) -> Result<Array1<Real>> {
-        self.update_with_cache(structure, cache)?;
-        let d4_cache = self.require_cache(cache)?;
-        self.compute_nonsc_energies(structure, d4_cache)
-    }
-
-    fn get_engrad_nonsc_atomwise(
-        &self,
-        _ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-    ) -> Result<(Real, Array1<Real>)> {
-        self.update_with_cache(structure, cache)?;
-        let d4_cache = self.require_cache(cache)?;
-        let energies = self.compute_nonsc_energies(structure, d4_cache)?;
-        Ok((energies.sum(), energies))
-    }
-
-    fn get_engrad_nonsc_sigma(
-        &self,
-        _ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-    ) -> Result<(Array2<Real>, Array2<Real>)> {
-        self.update_with_cache(structure, cache)?;
-        let d4_cache = self.require_cache(cache)?;
-        let (_energy, gradient, sigma) = self.compute_nonsc_gradient_sigma(structure, d4_cache)?;
-        Ok((gradient, sigma))
-    }
-
-    fn get_engrad_nonsc_full(
-        &self,
-        _ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-    ) -> Result<(Real, Array2<Real>, Array2<Real>)> {
-        self.update_with_cache(structure, cache)?;
-        let d4_cache = self.require_cache(cache)?;
-        self.compute_nonsc_gradient_sigma(structure, d4_cache)
-    }
-
-    fn get_engrad_nonsc_full_atomwise(
-        &self,
-        _ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-    ) -> Result<(Real, Array1<Real>, Array2<Real>, Array2<Real>)> {
-        self.update_with_cache(structure, cache)?;
-        let d4_cache = self.require_cache(cache)?;
-        self.compute_nonsc_gradient_sigma_atomwise(structure, d4_cache)
-    }
-
-    /// Evaluate selfconsistent energy of the dispersion correction
-    ///
-    /// Reference: tblite/disp/d4.f90::get_energy
-    fn get_energy(
-        &self,
-        ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
-    ) -> Result<Real> {
-        let mut energy = 0.0;
-        self.get_energy_into(ctx, structure, cache, wavefunction, &mut energy)?;
-        Ok(energy)
-    }
-
-    fn get_energy_into(
-        &self,
-        _ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
-        energy: &mut Real,
-    ) -> Result<()> {
-        let nat = structure.natoms;
-        if nat < 2 {
-            return Ok(());
-        }
-
-        let d4_cache = self.require_cache(cache)?;
-        let model = self.model.as_model();
-        let mref = model.get_max_ref();
-        let ncoup = model.ncoup();
-        let q = wavefunction_charge_slice(wavefunction, nat);
-        // SCF asks for the accepted-density energy before it asks for that
-        // density's next potential. Build charge derivatives here so both
-        // scalars can share one D4 tensor traversal.
-        d4_cache.ensure_weight_state(model, structure, q.as_ref(), true);
-        if let Some(cached_energy) = d4_cache.cached_scf_energy {
-            *energy += cached_energy;
-            return Ok(());
-        }
-
-        if ncoup == 1 {
-            if !d4_cache.cached_full_vvec_valid {
-                apply_standard_d4_cached_kernel_into(model, structure, d4_cache)?;
-                d4_cache.cached_full_vvec_valid = true;
-            }
-
-            let gwvec = d4_cache
-                .gwvec
-                .as_ref()
-                .expect("D4 cache allocation must provide gwvec");
-            let vvec = d4_cache
-                .vvec
-                .as_ref()
-                .expect("D4 cache allocation must provide vvec");
-            let dgwdq = d4_cache
-                .dgwdq
-                .as_ref()
-                .expect("D4 cache allocation must provide dgwdq");
-            let mut computed_energy = 0.0;
-            let mut computed_potential = Array1::<Real>::zeros(nat);
-            for iat in 0..nat {
-                for iref in 0..mref {
-                    computed_energy += 0.5 * vvec[[iref, iat, 0]] * gwvec[[iref, iat, 0]];
-                    computed_potential[iat] += vvec[[iref, iat, 0]] * dgwdq[[iref, iat, 0]];
-                }
-            }
-            d4_cache.cached_scf_energy = Some(computed_energy);
-            d4_cache.cached_scf_potential = Some(computed_potential);
-            *energy += computed_energy;
-            return Ok(());
-        }
-
-        let gwvec = d4_cache
-            .gwvec
-            .as_ref()
-            .expect("D4 cache allocation must provide gwvec");
-        let dispmat = d4_cache.dispmat.as_ref().ok_or_else(|| {
-            Error::InvalidInput("D4 dispersion matrix cache not available after update".to_string())
-        })?;
-        let dgwdq = d4_cache
-            .dgwdq
-            .as_ref()
-            .expect("D4 cache allocation must provide dgwdq");
-        let fallback_indices;
-        let element_indices = if d4_cache.element_indices.len() == nat {
-            d4_cache.element_indices.as_slice()
-        } else {
-            fallback_indices = model.element_indices(structure);
-            fallback_indices.as_slice()
-        };
-        if d4_cache.active_dispersion_partners.len() != nat {
-            return Err(Error::InvalidInput(format!(
-                "D4 multi-coupling active-pair cache has {} rows, expected {nat}",
-                d4_cache.active_dispersion_partners.len()
-            )));
-        }
-        let mut computed_energy = 0.0;
-        let mut computed_potential = Array1::<Real>::zeros(nat);
-        for iat in 0..nat {
-            let izp = element_indices[iat];
-            for &jat in &d4_cache.active_dispersion_partners[iat] {
-                let jzp = element_indices[jat];
-                for iref in 0..model.get_ref_count(izp).min(mref) {
-                    for jref in 0..model.get_ref_count(jzp).min(mref) {
-                        let dispersion_element = dispmat[[iref, iat, jref, jat]];
-                        let partner_weight = gwvec[[jref, jat, iat]];
-                        computed_energy +=
-                            0.5 * dispersion_element * gwvec[[iref, iat, jat]] * partner_weight;
-                        computed_potential[iat] +=
-                            dispersion_element * dgwdq[[iref, iat, jat]] * partner_weight;
-                    }
-                }
-            }
-        }
-        d4_cache.cached_scf_energy = Some(computed_energy);
-        d4_cache.cached_scf_potential = Some(computed_potential);
-        *energy += computed_energy;
-        Ok(())
-    }
-
-    fn get_energy_energies(
-        &self,
-        _ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
-    ) -> Result<Array1<Real>> {
-        let nat = structure.natoms;
-        if nat < 2 {
-            return Ok(Array1::zeros(nat));
-        }
-        let d4_cache = self.require_cache(cache)?;
-        let model = self.model.as_model();
-        let mref = model.get_max_ref();
-        let ncoup = model.ncoup();
-        let q = wavefunction_charge_slice(wavefunction, nat);
-        d4_cache.ensure_weight_state(model, structure, q.as_ref(), false);
-
-        let mut energies = Array1::zeros(nat);
-
-        if ncoup == 1 {
-            if !d4_cache.cached_full_vvec_valid {
-                apply_standard_d4_cached_kernel_into(model, structure, d4_cache)?;
-                d4_cache.cached_full_vvec_valid = true;
-            }
-
-            let gwvec = d4_cache
-                .gwvec
-                .as_ref()
-                .expect("D4 cache allocation must provide gwvec");
-            let vvec = d4_cache
-                .vvec
-                .as_ref()
-                .expect("D4 cache allocation must provide vvec");
-            for iat in 0..nat {
-                for iref in 0..mref {
-                    energies[iat] += 0.5 * vvec[[iref, iat, 0]] * gwvec[[iref, iat, 0]];
-                }
-            }
-            return Ok(energies);
-        }
-
-        let gwvec = d4_cache
-            .gwvec
-            .as_ref()
-            .expect("D4 cache allocation must provide gwvec");
-        let dispmat = d4_cache.dispmat.as_ref().ok_or_else(|| {
-            Error::InvalidInput("D4 dispersion matrix cache not available after update".to_string())
-        })?;
-        let fallback_indices;
-        let element_indices = if d4_cache.element_indices.len() == nat {
-            d4_cache.element_indices.as_slice()
-        } else {
-            fallback_indices = model.element_indices(structure);
-            fallback_indices.as_slice()
-        };
-        if d4_cache.active_dispersion_partners.len() != nat {
-            return Err(Error::InvalidInput(format!(
-                "D4 multi-coupling active-pair cache has {} rows, expected {nat}",
-                d4_cache.active_dispersion_partners.len()
-            )));
-        }
-        for iat in 0..nat {
-            let izp = element_indices[iat];
-            for &jat in &d4_cache.active_dispersion_partners[iat] {
-                let jzp = element_indices[jat];
-                for iref in 0..model.get_ref_count(izp).min(mref) {
-                    for jref in 0..model.get_ref_count(jzp).min(mref) {
-                        energies[iat] += 0.5
-                            * dispmat[[iref, iat, jref, jat]]
-                            * gwvec[[iref, iat, jat]]
-                            * gwvec[[jref, jat, iat]];
-                    }
-                }
-            }
-        }
-        Ok(energies)
-    }
-
-    /// Evaluate gradient contributions from the selfconsistent dispersion correction
-    ///
-    /// Reference: tblite/disp/d4.f90::get_gradient
-    fn get_gradient(
-        &self,
-        ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
-    ) -> Result<Array2<Real>> {
-        Ok(self
-            .get_gradient_sigma(ctx, structure, cache, wavefunction)?
-            .0)
-    }
-
-    fn get_gradient_sigma_into(
-        &self,
-        _ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
-        gradient: &mut Array2<Real>,
-        sigma: &mut Array2<Real>,
-    ) -> Result<()> {
-        let nat = structure.natoms;
-        if nat < 2 {
-            return Ok(());
-        }
-
-        let d4_cache = self.require_cache(cache)?;
-        let q = wavefunction_charge_slice(wavefunction, nat);
-        let model = self.model.as_model();
-        d4_cache.ensure_q_state(model, structure, q.as_ref());
-        let (c6, dc6dcn, dc6dq) = d4_cache.get_cached_state();
-        let gradient_debug = d4_gradient_debug_enabled();
-        let deriv_debug = d4_deriv_debug_enabled();
-        let pair_debug = gradient_debug || deriv_debug;
-
-        let mut dedcn = Array1::zeros(nat);
-        if pair_debug {
-            let mut pair_gradient = Array2::zeros((nat, 3));
-            let mut pair_sigma = Array2::zeros((3, 3));
-            self.get_dispersion2_derivs_into(
-                structure,
-                c6,
-                dc6dcn,
-                d4_cache.disp_lattice_points.as_ref(),
-                &mut pair_gradient,
-                &mut pair_sigma,
-                &mut dedcn,
-            )?;
-            debug_print_d4_gradient_if_requested("pair", &pair_gradient, &pair_sigma, Some(&dedcn));
-            *gradient += &pair_gradient;
-            *sigma += &pair_sigma;
-
-            let mut chain_gradient = Array2::zeros((nat, 3));
-            let mut chain_sigma = Array2::zeros((3, 3));
-            accumulate_d4_cn_chain_rule(d4_cache, &dedcn, &mut chain_gradient, &mut chain_sigma);
-            *gradient += &chain_gradient;
-            *sigma += &chain_sigma;
-
-            let gwdcn = d4_cache
-                .cached_gwdcn
-                .as_ref()
-                .expect("cached_gwdcn must be allocated");
-            let gwdcn0 = gwdcn.index_axis(Axis(2), 0).to_owned();
-            debug_print_d4_gradient_if_requested(
-                "chain",
-                &chain_gradient,
-                &chain_sigma,
-                Some(&dedcn),
-            );
-            debug_print_d4_gradient_if_requested("total", gradient, sigma, Some(&dedcn));
-            if deriv_debug {
-                let q_owned = Array1::from_vec(q.into_owned());
-                debug_print_d4_deriv_if_requested(
-                    &q_owned,
-                    &gwdcn0,
-                    dc6dcn,
-                    dc6dq,
-                    &dedcn,
-                    &pair_sigma,
-                    &chain_sigma,
-                );
-            }
-        } else {
-            self.get_dispersion2_derivs_into(
-                structure,
-                c6,
-                dc6dcn,
-                d4_cache.disp_lattice_points.as_ref(),
-                gradient,
-                sigma,
-                &mut dedcn,
-            )?;
-            accumulate_d4_cn_chain_rule(d4_cache, &dedcn, gradient, sigma);
-        }
-
-        Ok(())
-    }
-
-    fn get_gradient_sigma(
-        &self,
-        ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
-    ) -> Result<(Array2<Real>, Array2<Real>)> {
-        let nat = structure.natoms;
-        let mut gradient = Array2::zeros((nat, 3));
-        let mut sigma = Array2::zeros((3, 3));
-        self.get_gradient_sigma_into(
-            ctx,
-            structure,
-            cache,
-            wavefunction,
-            &mut gradient,
-            &mut sigma,
-        )?;
-        Ok((gradient, sigma))
-    }
-
-    /// Evaluate charge dependent potential shift from the dispersion correction
-    ///
-    /// Reference: tblite/disp/d4.f90::get_potential
-    fn get_potential(
-        &self,
-        _ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
-    ) -> Result<Array1<Real>> {
-        let nat = structure.natoms;
-        let mut potential = Array1::zeros(nat);
-        self.accumulate_potential_into(structure, cache, wavefunction, &mut potential)?;
-        Ok(potential)
-    }
-
-    fn get_potential_into(
-        &self,
-        _ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
-        potential: &mut Array1<Real>,
-    ) -> Result<()> {
-        self.accumulate_potential_into(structure, cache, wavefunction, potential)
-    }
-
-    fn get_potential_response_into(
-        &self,
-        _ctx: &Context,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-        base_wavefunction: &Wavefunction,
-        response_wavefunction: &Wavefunction,
-        potential: &mut Array1<Real>,
-    ) -> Result<bool> {
-        self.accumulate_potential_response_into(
-            structure,
-            cache,
-            base_wavefunction,
-            response_wavefunction,
-            potential,
-        )
-    }
-}
-
-impl D4Dispersion {
-    fn accumulate_potential_response_into(
-        &self,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-        base_wavefunction: &Wavefunction,
-        response_wavefunction: &Wavefunction,
-        potential: &mut Array1<Real>,
-    ) -> Result<bool> {
-        let nat = structure.natoms;
-        let active_nat = nat.min(potential.len());
-        if active_nat < 2 {
-            return Ok(true);
-        }
-
-        let Some(model) = self.model.as_d4() else {
-            return Ok(false);
-        };
-        if model.ncoup != 1 {
-            return Ok(false);
-        }
-
-        let d4_cache = self.require_cache(cache)?;
-        if d4_cache.disp_kernel.is_none() {
-            return Err(Error::InvalidInput(
-                "D4 dispersion kernel cache not available after update".to_string(),
-            ));
-        }
-
-        let q = wavefunction_charge_slice(base_wavefunction, nat);
-        let dq = wavefunction_charge_slice(response_wavefunction, nat);
-        let q = q.as_ref();
-        let dq = dq.as_ref();
-        d4_cache.ensure_weight_state(model, structure, q, true);
-        if !d4_cache.cached_full_vvec_valid {
-            apply_standard_d4_cached_kernel_into(model, structure, d4_cache)?;
-            d4_cache.cached_full_vvec_valid = true;
-        }
-
-        let mref = model.get_max_ref();
-        let fallback_indices;
-        let element_indices = if d4_cache.element_indices.len() == nat {
-            d4_cache.element_indices.as_slice()
-        } else {
-            fallback_indices = model.element_indices(structure);
-            fallback_indices.as_slice()
-        };
-        let fallback_species_atoms;
-        let species_atoms = if d4_cache.species_atoms.len() == model.unique_vec.len() {
-            d4_cache.species_atoms.as_slice()
-        } else {
-            fallback_species_atoms =
-                species_atoms_for_indices(element_indices, model.unique_vec.len());
-            fallback_species_atoms.as_slice()
-        };
-
-        let gwvec = d4_cache
-            .gwvec
-            .as_ref()
-            .expect("D4 cache allocation must provide gwvec");
-        let dgwdq = d4_cache
-            .dgwdq
-            .as_ref()
-            .expect("D4 cache allocation must provide dgwdq");
-        let vvec = d4_cache
-            .vvec
-            .as_ref()
-            .expect("D4 cache allocation must provide vvec");
-        let kernel = d4_cache
-            .disp_kernel
-            .as_ref()
-            .expect("standard D4 response requires scalar kernel cache");
-
-        let mut dgwvec = Array2::<Real>::zeros((mref, nat));
-        let mut d2gwdq = Array2::<Real>::zeros((mref, nat));
-        for iat in 0..nat {
-            let izp = element_indices[iat];
-            let zi = model.zeff[izp];
-            let gi = model.eta[izp] * model.gc;
-            let qmod = q[iat] + zi;
-            let qstep = dq[iat];
-            for iref in 0..model.get_ref_count(izp).min(mref) {
-                dgwvec[[iref, iat]] = dgwdq[[iref, iat, 0]] * qstep;
-                let qref = model.q[iref][izp] + zi;
-                let zeta_value = zeta(model.ga, gi, qref, qmod);
-                let gwk = if zeta_value.abs() > Real::EPSILON {
-                    gwvec[[iref, iat, 0]] / zeta_value
-                } else {
-                    0.0
-                };
-                d2gwdq[[iref, iat]] = gwk * d2zeta_dq2(model.ga, gi, qref, qmod) * qstep;
-            }
-        }
-
-        let mut dvvec = Array2::<Real>::zeros((mref, nat));
-        let mut scratch = Array2::<Real>::zeros((mref, nat));
-        apply_dispersion_kernel_factorized_with_species_into(
-            model,
-            element_indices,
-            species_atoms,
-            kernel,
-            dgwvec.view(),
-            1.0,
-            scratch.view_mut(),
-            dvvec.view_mut(),
-        );
-
-        for iat in 0..active_nat {
-            let izp = element_indices[iat];
-            for iref in 0..model.get_ref_count(izp).min(mref) {
-                potential[iat] += dvvec[[iref, iat]] * dgwdq[[iref, iat, 0]]
-                    + vvec[[iref, iat, 0]] * d2gwdq[[iref, iat]];
-            }
-        }
-
-        Ok(true)
-    }
-
-    fn accumulate_potential_into(
-        &self,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
-        potential: &mut Array1<Real>,
-    ) -> Result<()> {
-        let nat = structure.natoms.min(potential.len());
-        if nat < 2 {
-            return Ok(());
-        }
-
-        let d4_cache = self.require_cache(cache)?;
-        let model = self.model.as_model();
-        let mref = model.get_max_ref();
-        let ncoup = model.ncoup();
-        let q = wavefunction_charge_slice(wavefunction, structure.natoms);
-
-        // First check that the geometry-side dispersion storage exists and
-        // compute weight references if needed.
-        let storage_exists = if ncoup == 1 {
-            d4_cache.disp_kernel.is_some()
-        } else {
-            d4_cache.dispmat.is_some()
-        };
-
-        if !storage_exists {
-            return Err(Error::InvalidInput(
-                "D4 dispersion cache not available after update".to_string(),
-            ));
-        }
-
-        d4_cache.debug_potential_calls += 1;
-        let debug_iter = d4_cache.debug_potential_calls;
-
-        d4_cache.ensure_weight_state(model, structure, q.as_ref(), true);
-        if let Some(cached_potential) = d4_cache.cached_scf_potential.as_ref() {
-            if cached_potential.len() >= nat {
-                for iat in 0..nat {
-                    potential[iat] += cached_potential[iat];
-                }
-                return Ok(());
-            }
-        }
-        // Now cache is guaranteed to have valid gwvec, gwdcn, dgwdq.
-        if ncoup > 1 {
-            let gwvec = d4_cache
-                .gwvec
-                .as_ref()
-                .expect("D4 cache allocation must provide gwvec");
-            let dgwdq = d4_cache
-                .dgwdq
-                .as_ref()
-                .expect("D4 cache allocation must provide dgwdq");
-            let dispmat = d4_cache.dispmat.as_ref().expect("dispmat must exist");
-            let fallback_indices;
-            let element_indices = if d4_cache.element_indices.len() == structure.natoms {
-                d4_cache.element_indices.as_slice()
-            } else {
-                fallback_indices = model.element_indices(structure);
-                fallback_indices.as_slice()
-            };
-            if d4_cache.active_dispersion_partners.len() != structure.natoms {
-                return Err(Error::InvalidInput(format!(
-                    "D4 multi-coupling active-pair cache has {} rows, expected {}",
-                    d4_cache.active_dispersion_partners.len(),
-                    structure.natoms
-                )));
-            }
-            let mut computed_energy = 0.0;
-            let mut computed_potential = Array1::<Real>::zeros(nat);
-            for iat in 0..nat {
-                let izp = element_indices[iat];
-                for &jat in &d4_cache.active_dispersion_partners[iat] {
-                    let jzp = element_indices[jat];
-                    for iref in 0..model.get_ref_count(izp).min(mref) {
-                        for jref in 0..model.get_ref_count(jzp).min(mref) {
-                            let dispersion_element = dispmat[[iref, iat, jref, jat]];
-                            let partner_weight = gwvec[[jref, jat, iat]];
-                            let potential_value =
-                                dispersion_element * dgwdq[[iref, iat, jat]] * partner_weight;
-                            potential[iat] += potential_value;
-                            computed_potential[iat] += potential_value;
-                            computed_energy +=
-                                0.5 * dispersion_element * gwvec[[iref, iat, jat]] * partner_weight;
-                        }
-                    }
-                }
-            }
-            if nat == structure.natoms {
-                d4_cache.cached_scf_energy = Some(computed_energy);
-                d4_cache.cached_scf_potential = Some(computed_potential);
-            }
-        } else {
-            if !d4_cache.cached_full_vvec_valid {
-                apply_standard_d4_cached_kernel_into(model, structure, d4_cache)?;
-                d4_cache.cached_full_vvec_valid = true;
-            }
-            let dgwdq = d4_cache
-                .dgwdq
-                .as_ref()
-                .expect("D4 cache allocation must provide dgwdq");
-            let vvec = d4_cache
-                .vvec
-                .as_ref()
-                .expect("D4 cache allocation must provide vvec");
-            let gwvec = d4_cache
-                .gwvec
-                .as_ref()
-                .expect("D4 cache allocation must provide gwvec");
-            let mut computed_energy = 0.0;
-            let mut computed_potential = Array1::<Real>::zeros(nat);
-            for iat in 0..nat {
-                for iref in 0..mref {
-                    let potential_value = vvec[[iref, iat, 0]] * dgwdq[[iref, iat, 0]];
-                    potential[iat] += potential_value;
-                    computed_potential[iat] += potential_value;
-                    computed_energy += 0.5 * vvec[[iref, iat, 0]] * gwvec[[iref, iat, 0]];
-                }
-            }
-            if nat == structure.natoms {
-                d4_cache.cached_scf_energy = Some(computed_energy);
-                d4_cache.cached_scf_potential = Some(computed_potential);
-            }
-        }
-
-        if ncoup == 1 && diagnostic_env_var_os!("TB_DEBUG_D4_POT").is_some() {
-            let gwvec = d4_cache
-                .gwvec
-                .as_ref()
-                .expect("D4 cache allocation must provide gwvec");
-            let dgwdq = d4_cache
-                .dgwdq
-                .as_ref()
-                .expect("D4 cache allocation must provide dgwdq");
-            let vvec = d4_cache
-                .vvec
-                .as_ref()
-                .expect("D4 cache allocation must provide vvec");
-            let vvec0 = vvec.index_axis(Axis(2), 0);
-            let dgwdq0 = dgwdq.index_axis(Axis(2), 0);
-            let gwvec0 = gwvec.index_axis(Axis(2), 0);
-            let vvec_eff = (&vvec0 * &dgwdq0).to_owned();
-            debug_print_d4_potential_if_requested(
-                debug_iter,
-                q.as_ref(),
-                &gwvec0.to_owned(),
-                &dgwdq0.to_owned(),
-                &vvec_eff,
-                potential,
-            );
-        }
-
-        Ok(())
-    }
-}
-
-//============================================================================
-// Tests
-//============================================================================
+mod runtime;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use mctc::io::Element;
-    use nalgebra::Point3;
-
-    #[test]
-    fn test_d4_new() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.74, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::default(&structure);
-
-        assert!((d4.param.s6 - 1.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_d4_gfn2_params() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.74, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-
-        assert!((d4.param.s6 - 1.0).abs() < 1e-10);
-        assert!((d4.param.s8 - 2.7).abs() < 1e-10);
-        assert!((d4.param.s9 - 5.0).abs() < 1e-10);
-        assert!((d4.param.a1 - 0.52).abs() < 1e-10);
-        assert!((d4.param.a2 - 5.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_d4_cache_creation() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.74, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let mut cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache).unwrap();
-        let d4_cache = cache
-            .raw
-            .as_mut()
-            .and_then(|raw| raw.downcast_mut::<DispersionCache>())
-            .expect("typed D4 cache");
-
-        assert_eq!(d4_cache.cn.len(), 2);
-        assert_eq!(d4_cache.dcndr.shape(), &[3, 2, 2]);
-        assert_eq!(d4_cache.dcnd_l.shape(), &[3, 3, 2]);
-    }
-
-    #[test]
-    fn test_get_engrad_nonsc_full_matches_split_calls() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.74, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let ctx = Context::default();
-
-        let mut split_cache = ContainerCache::new();
-        let energy = d4
-            .get_engrad_nonsc(&ctx, &structure, &mut split_cache)
-            .unwrap();
-        let (gradient, sigma) = d4
-            .get_engrad_nonsc_sigma(&ctx, &structure, &mut split_cache)
-            .unwrap();
-
-        let mut combined_cache = ContainerCache::new();
-        let (combined_energy, combined_gradient, combined_sigma) = d4
-            .get_engrad_nonsc_full(&ctx, &structure, &mut combined_cache)
-            .unwrap();
-
-        assert!((combined_energy - energy).abs() < 1.0e-12);
-        assert_eq!(combined_gradient, gradient);
-        assert_eq!(combined_sigma, sigma);
-    }
-
-    #[test]
-    fn test_get_engrad_nonsc_atomwise_uses_one_d4_traversal() {
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let ctx = Context::default();
-
-        let mut split_cache = ContainerCache::new();
-        let split_energy = d4
-            .get_engrad_nonsc(&ctx, &structure, &mut split_cache)
-            .unwrap();
-        let split_energies = d4
-            .get_engrad_nonsc_energies(&ctx, &structure, &mut split_cache)
-            .unwrap();
-
-        reset_d4_nonsc_call_counts_for_tests();
-        let mut combined_cache = ContainerCache::new();
-        let (energy, energies) = d4
-            .get_engrad_nonsc_atomwise(&ctx, &structure, &mut combined_cache)
-            .unwrap();
-
-        assert_eq!(
-            d4_nonsc_atomwise_energy_call_count_for_tests(),
-            1,
-            "combined D4 scalar and atomwise energy must traverse the ATM graph once"
-        );
-        assert!((energy - split_energy).abs() < 1.0e-12);
-        assert_eq!(energies, split_energies);
-        assert!((energy - energies.sum()).abs() < 1.0e-14);
-    }
-
-    #[test]
-    fn test_get_engrad_nonsc_full_atomwise_uses_single_d4_traversal() {
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let ctx = Context::default();
-
-        let mut split_cache = ContainerCache::new();
-        let split_energies = d4
-            .get_engrad_nonsc_energies(&ctx, &structure, &mut split_cache)
-            .unwrap();
-        let (split_energy, split_gradient, split_sigma) = d4
-            .get_engrad_nonsc_full(&ctx, &structure, &mut split_cache)
-            .unwrap();
-
-        reset_d4_nonsc_call_counts_for_tests();
-        let mut combined_cache = ContainerCache::new();
-        let (energy, energies, gradient, sigma) = d4
-            .get_engrad_nonsc_full_atomwise(&ctx, &structure, &mut combined_cache)
-            .unwrap();
-
-        assert_eq!(d4_nonsc_derivative_call_count_for_tests(), 1);
-        assert_eq!(
-            d4_nonsc_atomwise_energy_call_count_for_tests(),
-            0,
-            "D4 full atomwise path should not rerun the atomwise energy traversal"
-        );
-        assert!((energy - split_energy).abs() < 1.0e-12);
-        assert_eq!(gradient, split_gradient);
-        assert_eq!(sigma, split_sigma);
-        assert_eq!(energies.len(), split_energies.len());
-        for iat in 0..energies.len() {
-            assert!((energies[iat] - split_energies[iat]).abs() < 1.0e-12);
-        }
-    }
-
-    #[test]
-    fn test_d4_gradient_sigma_into_matches_wrapper() {
-        use crate::wavefunction::Wavefunction;
-
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let ctx = Context::default();
-        let mut wf = Wavefunction::default();
-        wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
-
-        let mut cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache).unwrap();
-        let (expected_gradient, expected_sigma) = d4
-            .get_gradient_sigma(&ctx, &structure, &mut cache, &wf)
-            .unwrap();
-
-        let mut actual_gradient = Array2::zeros((structure.natoms, 3));
-        let mut actual_sigma = Array2::zeros((3, 3));
-        d4.get_gradient_sigma_into(
-            &ctx,
-            &structure,
-            &mut cache,
-            &wf,
-            &mut actual_gradient,
-            &mut actual_sigma,
-        )
-        .unwrap();
-
-        assert_eq!(actual_gradient, expected_gradient);
-        assert_eq!(actual_sigma, expected_sigma);
-    }
-
-    #[test]
-    fn test_get_max_ref() {
-        let elements = vec![Element::Hydrogen, Element::Carbon];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-
-        let mref = d4.get_max_ref();
-        assert!(mref >= 2, "mref should be at least 2, got {}", mref);
-    }
-
-    #[test]
-    fn test_apply_dispmat_fortran_matches_flattened_fortran_gemv() {
-        let mut dispmat = Array4::zeros((2, 2, 2, 2));
-        let mut next = 1.0;
-        for jat in 0..2 {
-            for jref in 0..2 {
-                for iat in 0..2 {
-                    for iref in 0..2 {
-                        dispmat[[iref, iat, jref, jat]] = next;
-                        next += 1.0;
-                    }
-                }
-            }
-        }
-        let gwvec = Array2::from_shape_vec((2, 2), vec![0.25, -0.5, 1.5, 2.0]).unwrap();
-        let mut vvec = Array2::zeros((2, 2));
-        apply_dispmat_fortran(&dispmat, gwvec.view(), 0.5, vvec.view_mut());
-
-        let mut expected: Array2<Real> = Array2::zeros((2, 2));
-        for jat in 0..2 {
-            for jref in 0..2 {
-                let x = gwvec[[jref, jat]];
-                for iat in 0..2 {
-                    for iref in 0..2 {
-                        expected[[iref, iat]] += 0.5 * dispmat[[iref, iat, jref, jat]] * x;
-                    }
-                }
-            }
-        }
-
-        assert_eq!(vvec, expected);
-    }
-
-    #[test]
-    fn test_d4_standard_update_uses_kernel_not_dense_dispmat() {
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let mut cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache).unwrap();
-        let d4_cache = cache
-            .raw
-            .as_mut()
-            .and_then(|raw| raw.downcast_mut::<DispersionCache>())
-            .expect("typed D4 cache");
-
-        assert!(
-            d4_cache.disp_kernel.is_some(),
-            "standard ncoup=1 D4 should store the scalar pair kernel"
-        );
-        assert!(
-            d4_cache.dispmat.is_none(),
-            "standard ncoup=1 D4 should not materialize the 4-D dispmat"
-        );
-        assert!(
-            d4_cache.disp_contract.is_some(),
-            "standard ncoup=1 D4 should keep reusable species-contraction scratch"
-        );
-    }
-
-    #[test]
-    fn test_d4_kernel_factorized_matvec_matches_dense_dispmat() {
-        let elements = vec![
-            Element::Carbon,
-            Element::Nitrogen,
-            Element::Oxygen,
-            Element::Hydrogen,
-            Element::Hydrogen,
-            Element::Hydrogen,
-        ];
-        let positions = vec![
-            Point3::new(0.000, 0.000, 0.000),
-            Point3::new(1.350, 0.100, 0.000),
-            Point3::new(2.100, 1.100, 0.100),
-            Point3::new(-0.500, 0.900, 0.200),
-            Point3::new(-0.400, -0.900, -0.100),
-            Point3::new(1.600, -0.800, 0.300),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let mut cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache).unwrap();
-        let d4_cache = cache
-            .raw
-            .as_mut()
-            .and_then(|raw| raw.downcast_mut::<DispersionCache>())
-            .expect("typed D4 cache");
-        let model = d4.model.as_model();
-        let mref = model.get_max_ref();
-        let nat = structure.natoms;
-        let q = vec![-0.2, 0.1, -0.15, 0.08, 0.12, 0.05];
-        let mut gwvec3 = Array3::zeros((mref, nat, model.ncoup()));
-        model.weight_references(&structure, &d4_cache.cn, &q, &mut gwvec3, None, None);
-        let gwvec = gwvec3.index_axis(Axis(2), 0);
-
-        let trans = Array2::zeros((3, 1));
-        let mut dense = Array4::zeros((mref, nat, mref, nat));
-        let mut kernel = Array2::zeros((nat, nat));
-        get_dispersion_matrix(
-            &structure,
-            model,
-            &d4.param,
-            &trans,
-            d4.cutoff.disp2,
-            &mut dense,
-        );
-        get_dispersion_kernel(
-            &structure,
-            model,
-            &d4.param,
-            &trans,
-            d4.cutoff.disp2,
-            &mut kernel,
-        );
-
-        let mut dense_v = Array2::zeros((mref, nat));
-        let mut kernel_v = Array2::zeros((mref, nat));
-        let mut scratch = Array2::zeros((mref, nat));
-        let element_indices = model.element_indices(&structure);
-        apply_dispmat_fortran(&dense, gwvec, 1.0, dense_v.view_mut());
-        apply_dispersion_kernel_factorized_into(
-            model,
-            &element_indices,
-            &kernel,
-            gwvec,
-            1.0,
-            scratch.view_mut(),
-            kernel_v.view_mut(),
-        );
-
-        let max_diff = dense_v
-            .iter()
-            .zip(kernel_v.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
-        let scale = dense_v
-            .iter()
-            .map(|v| v.abs())
-            .fold(0.0_f64, f64::max)
-            .max(1.0);
-        assert!(
-            max_diff <= 1.0e-12 * scale,
-            "factorized D4 matvec differs from dense dispmat: max_diff={max_diff:e}, scale={scale:e}"
-        );
-    }
-
-    #[test]
-    fn test_d4_kernel_storage_has_expected_asymptotic_size() {
-        let nat = 1000usize;
-        let mref = 7usize;
-        let dense_entries = mref * nat * mref * nat;
-        let kernel_entries = nat * nat;
-        assert_eq!(dense_entries / kernel_entries, 49);
-        assert_eq!(dense_entries * std::mem::size_of::<Real>(), 392_000_000);
-        assert_eq!(kernel_entries * std::mem::size_of::<Real>(), 8_000_000);
-    }
-
-    #[test]
-    fn test_debug_state_from_charge_accepts_explicit_q() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.74, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let mut cache = ContainerCache::new();
-        let q = Array1::from_vec(vec![0.1, -0.1]);
-        let state = d4
-            .debug_state_from_charge(&structure, &mut cache, &q)
-            .unwrap();
-
-        assert_eq!(state.q, q);
-        assert_eq!(state.gwvec.shape(), &[d4.get_max_ref(), 2]);
-        assert_eq!(state.dc6dcn.shape(), &[2, 2]);
-        assert_eq!(state.vat.len(), 2);
-        assert_eq!(state.dedcn.len(), 2);
-    }
-
-    /// Test that D4 charge-keyed caching works correctly.
-    /// When get_energy, get_potential, and get_gradient are called
-    /// with the same charge vector, weight_references and get_atomic_c6
-    /// should only be called once.
-    #[test]
-    fn test_d4_cache_avoids_recomputation() {
-        use crate::wavefunction::Wavefunction;
-
-        // Create H2O structure
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let ctx = Context::default();
-
-        // Create wavefunction with test charges
-        let mut wf = Wavefunction::default();
-        wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
-
-        let mut cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache).unwrap();
-
-        // Get the D4 cache and check initial state
-        {
-            let d4_cache = cache
-                .raw
-                .as_mut()
-                .and_then(|raw| raw.downcast_mut::<DispersionCache>())
-                .expect("typed D4 cache");
-            assert!(
-                d4_cache.cached_q.is_none(),
-                "Cache should be empty initially"
-            );
-        }
-
-        // Call get_energy - this should populate the cache
-        let energy = d4.get_energy(&ctx, &structure, &mut cache, &wf).unwrap();
-
-        // Check that cache is now populated
-        {
-            let d4_cache = cache
-                .raw
-                .as_mut()
-                .and_then(|raw| raw.downcast_mut::<DispersionCache>())
-                .expect("typed D4 cache");
-            assert!(
-                d4_cache.cached_q.is_some(),
-                "Cache should be populated after get_energy"
-            );
-            assert_eq!(d4_cache.cached_q.as_ref().unwrap(), &vec![-0.5, 0.25, 0.25]);
-            assert!(d4_cache.gwvec.is_some(), "gwvec should be populated");
-        }
-
-        // Call get_potential with same q - should use cache
-        let _potential = d4.get_potential(&ctx, &structure, &mut cache, &wf).unwrap();
-
-        // Check that cache still has the same q (not invalidated)
-        {
-            let d4_cache = cache
-                .raw
-                .as_mut()
-                .and_then(|raw| raw.downcast_mut::<DispersionCache>())
-                .expect("typed D4 cache");
-            assert_eq!(d4_cache.cached_q.as_ref().unwrap(), &vec![-0.5, 0.25, 0.25]);
-            assert!(
-                d4_cache.cached_gwdcn.is_some(),
-                "gwdcn should be populated after get_potential"
-            );
-            assert!(
-                d4_cache.dgwdq.is_some(),
-                "dgwdq should be populated after get_potential"
-            );
-        }
-
-        // Call get_gradient with same q - should use cache
-        let (gradient, _sigma) = d4
-            .get_gradient_sigma(&ctx, &structure, &mut cache, &wf)
-            .unwrap();
-
-        // Check that cache still has the same q (not invalidated)
-        {
-            let d4_cache = cache
-                .raw
-                .as_mut()
-                .and_then(|raw| raw.downcast_mut::<DispersionCache>())
-                .expect("typed D4 cache");
-            assert_eq!(d4_cache.cached_q.as_ref().unwrap(), &vec![-0.5, 0.25, 0.25]);
-            assert!(
-                d4_cache.cached_c6.is_some(),
-                "c6 should be populated after get_gradient"
-            );
-            assert!(
-                d4_cache.cached_dc6dcn.is_some(),
-                "dc6dcn should be populated after get_gradient"
-            );
-            assert!(
-                d4_cache.cached_dc6dq.is_some(),
-                "dc6dq should be populated after get_gradient"
-            );
-        }
-
-        // Verify results are computed (energy should be meaningful)
-        assert!(energy.abs() > 0.0, "Energy should be non-zero");
-        // Gradient may be very small for this test case, but it should be computed
-        assert_eq!(
-            gradient.shape(),
-            &[3, 3],
-            "Gradient should have correct shape"
-        );
-
-        // Now test with different q - cache should be invalidated
-        wf.qat = vec![Array1::from_vec(vec![-0.4, 0.2, 0.2])];
-
-        // Call get_energy with different q - should invalidate and recompute
-        let energy2 = d4.get_energy(&ctx, &structure, &mut cache, &wf).unwrap();
-
-        // Check that cache has the new q
-        {
-            let d4_cache = cache
-                .raw
-                .as_mut()
-                .and_then(|raw| raw.downcast_mut::<DispersionCache>())
-                .expect("typed D4 cache");
-            assert_eq!(d4_cache.cached_q.as_ref().unwrap(), &vec![-0.4, 0.2, 0.2]);
-        }
-
-        // Energy should be different with different charges
-        assert!(
-            (energy - energy2).abs() > 1e-10,
-            "Energy should change with different q"
-        );
-    }
-
-    /// Test that cached and uncached versions produce identical results
-    #[test]
-    fn test_d4_cached_vs_uncached_produces_same_results() {
-        use crate::wavefunction::Wavefunction;
-
-        // Create H2O structure
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let ctx = Context::default();
-
-        // Create wavefunction with test charges
-        let mut wf = Wavefunction::default();
-        wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
-
-        // Use a single cache - results should be computed first time
-        let mut cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache).unwrap();
-
-        let energy = d4.get_energy(&ctx, &structure, &mut cache, &wf).unwrap();
-        let potential = d4.get_potential(&ctx, &structure, &mut cache, &wf).unwrap();
-        let (gradient, sigma) = d4
-            .get_gradient_sigma(&ctx, &structure, &mut cache, &wf)
-            .unwrap();
-
-        // Create fresh cache and compute again - results should be identical
-        let mut fresh_cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut fresh_cache).unwrap();
-
-        let energy_fresh = d4
-            .get_energy(&ctx, &structure, &mut fresh_cache, &wf)
-            .unwrap();
-        let potential_fresh = d4
-            .get_potential(&ctx, &structure, &mut fresh_cache, &wf)
-            .unwrap();
-        let (gradient_fresh, sigma_fresh) = d4
-            .get_gradient_sigma(&ctx, &structure, &mut fresh_cache, &wf)
-            .unwrap();
-
-        // Compare results with tight tolerance
-        assert!(
-            (energy - energy_fresh).abs() < 1e-14,
-            "Cached and uncached energy should match: {} vs {}",
-            energy,
-            energy_fresh
-        );
-        assert!(
-            potential
-                .iter()
-                .zip(potential_fresh.iter())
-                .all(|(a, b)| (a - b).abs() < 1e-14),
-            "Cached and uncached potential should match"
-        );
-        assert!(
-            gradient
-                .iter()
-                .zip(gradient_fresh.iter())
-                .all(|(a, b)| (a - b).abs() < 1e-14),
-            "Cached and uncached gradient should match"
-        );
-        assert!(
-            sigma
-                .iter()
-                .zip(sigma_fresh.iter())
-                .all(|(a, b)| (a - b).abs() < 1e-14),
-            "Cached and uncached sigma should match"
-        );
-    }
-
-    #[test]
-    fn test_d4_gradient_after_energy_cache_hit_matches_fresh_cache() {
-        use crate::wavefunction::Wavefunction;
-
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let ctx = Context::default();
-
-        let mut wf = Wavefunction::default();
-        wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
-
-        let mut cache_after_energy = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache_after_energy)
-            .unwrap();
-        let _energy = d4
-            .get_energy(&ctx, &structure, &mut cache_after_energy, &wf)
-            .unwrap();
-        let (gradient_after_energy, sigma_after_energy) = d4
-            .get_gradient_sigma(&ctx, &structure, &mut cache_after_energy, &wf)
-            .unwrap();
-
-        let mut fresh_cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut fresh_cache).unwrap();
-        let (gradient_fresh, sigma_fresh) = d4
-            .get_gradient_sigma(&ctx, &structure, &mut fresh_cache, &wf)
-            .unwrap();
-
-        assert!(
-            gradient_after_energy
-                .iter()
-                .zip(gradient_fresh.iter())
-                .all(|(a, b)| (a - b).abs() < 1e-14),
-            "Energy-cache-hit gradient should match fresh-cache gradient"
-        );
-        assert!(
-            sigma_after_energy
-                .iter()
-                .zip(sigma_fresh.iter())
-                .all(|(a, b)| (a - b).abs() < 1e-14),
-            "Energy-cache-hit sigma should match fresh-cache sigma"
-        );
-    }
-
-    #[test]
-    fn test_d4_get_potential_into_matches_wrapper() {
-        use crate::wavefunction::Wavefunction;
-
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let ctx = Context::default();
-
-        let mut wf = Wavefunction::default();
-        wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
-
-        let mut cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache).unwrap();
-        let expected = d4.get_potential(&ctx, &structure, &mut cache, &wf).unwrap();
-
-        let mut cache_into = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache_into).unwrap();
-        let mut actual = Array1::from_elem(structure.natoms, 1.5);
-        let baseline = actual.clone();
-        d4.get_potential_into(&ctx, &structure, &mut cache_into, &wf, &mut actual)
-            .unwrap();
-
-        for iat in 0..structure.natoms {
-            assert!((actual[iat] - baseline[iat] - expected[iat]).abs() < 1.0e-14);
-        }
-    }
-
-    fn assert_gfn2_d4_potential_response_matches_finite_difference(
-        label: &str,
-        structure: Structure,
-        q: Array1<Real>,
-        dq: Array1<Real>,
-    ) {
-        use crate::wavefunction::Wavefunction;
-
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let ctx = Context::default();
-
-        let mut base_wf = Wavefunction::default();
-        base_wf.qat = vec![q.clone()];
-        let mut response_wf = Wavefunction::default();
-        response_wf.qat = vec![dq.clone()];
-
-        let mut response_cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut response_cache)
-            .unwrap();
-        let mut actual = Array1::from_elem(structure.natoms, 1.25);
-        let baseline = actual.clone();
-        let handled = d4
-            .get_potential_response_into(
-                &ctx,
-                &structure,
-                &mut response_cache,
-                &base_wf,
-                &response_wf,
-                &mut actual,
-            )
-            .unwrap();
-        assert!(
-            handled,
-            "{label} standard GFN2 D4 must provide an analytic potential response"
-        );
-
-        let eps = 1.0e-6;
-        let mut plus_wf = Wavefunction::default();
-        plus_wf.qat = vec![&q + &(dq.mapv(|value| eps * value))];
-        let mut minus_wf = Wavefunction::default();
-        minus_wf.qat = vec![&q - &(dq.mapv(|value| eps * value))];
-
-        let mut plus_cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut plus_cache).unwrap();
-        let plus = d4
-            .get_potential(&ctx, &structure, &mut plus_cache, &plus_wf)
-            .unwrap();
-        let mut minus_cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut minus_cache).unwrap();
-        let minus = d4
-            .get_potential(&ctx, &structure, &mut minus_cache, &minus_wf)
-            .unwrap();
-
-        for iat in 0..structure.natoms {
-            let expected: Real = (plus[iat] - minus[iat]) / (2.0 * eps);
-            let got: Real = actual[iat] - baseline[iat];
-            let scale = expected.abs().max(got.abs()).max(1.0);
-            assert!(
-                (got - expected).abs() <= 5.0e-8 * scale,
-                "{label} D4 potential response mismatch at atom {iat}: got={got:.16e} expected={expected:.16e}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_gfn2_d4_potential_response_matches_finite_difference() {
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-        assert_gfn2_d4_potential_response_matches_finite_difference(
-            "molecular water",
-            Structure::new(elements, positions).unwrap(),
-            Array1::from_vec(vec![-0.48, 0.21, 0.27]),
-            Array1::from_vec(vec![0.08, -0.05, -0.03]),
-        );
-    }
-
-    #[test]
-    fn test_gfn2_d4_pbc_potential_response_matches_finite_difference() {
-        assert_gfn2_d4_potential_response_matches_finite_difference(
-            "periodic Fe3O4",
-            magnetite_fe3o4_d4_pbc_structure(),
-            Array1::from_vec(vec![0.45, 0.35, 0.25, -0.22, -0.20, -0.32, -0.31]),
-            Array1::from_vec(vec![0.05, -0.04, 0.03, -0.02, 0.01, -0.015, -0.015]),
-        );
-    }
-
-    #[test]
-    fn test_d4_update_caches_geometry_side_work_for_scf_and_gradient() {
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-
-        let mut cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache).unwrap();
-        let d4_cache = cache
-            .raw
-            .as_mut()
-            .and_then(|raw| raw.downcast_mut::<DispersionCache>())
-            .expect("typed D4 cache");
-
-        assert_eq!(d4_cache.element_indices.len(), structure.natoms);
-        assert_eq!(
-            d4_cache.species_atoms.iter().flatten().count(),
-            structure.natoms
-        );
-        assert!(
-            d4_cache.disp_lattice_points.is_some(),
-            "dispersion lattice translations should be retained for gradient reuse"
-        );
-    }
-
-    #[test]
-    fn test_d4_get_energy_into_accumulates_without_replacing_existing_value() {
-        use crate::wavefunction::Wavefunction;
-
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let d4 = D4Dispersion::from_gfn2(&structure);
-        let ctx = Context::default();
-
-        let mut wf = Wavefunction::default();
-        wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
-
-        let mut expected_cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut expected_cache)
-            .unwrap();
-        let expected = d4
-            .get_energy(&ctx, &structure, &mut expected_cache, &wf)
-            .unwrap();
-
-        let mut cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache).unwrap();
-        let mut actual = 1.25;
-        d4.get_energy_into(&ctx, &structure, &mut cache, &wf, &mut actual)
-            .unwrap();
-
-        assert!((actual - 1.25 - expected).abs() < 1.0e-14);
-    }
-
-    fn charged_oxide_fragment_structure() -> Structure {
-        let elements = vec![
-            Element::Iron,
-            Element::Oxygen,
-            Element::Oxygen,
-            Element::Hydrogen,
-            Element::Hydrogen,
-        ];
-        let positions = vec![
-            Point3::new(0.000, 0.000, 0.000),
-            Point3::new(1.720, 0.000, 0.000),
-            Point3::new(-1.420, 1.080, 0.120),
-            Point3::new(2.210, 0.790, -0.100),
-            Point3::new(-1.850, 1.810, 0.350),
-        ];
-        Structure::new(elements, positions).unwrap()
-    }
-
-    #[test]
-    fn o11_4_d4srev_atm_matches_component_central_difference() {
-        let structure = charged_oxide_fragment_structure();
-        let d4 = D4Dispersion::from_gxtb(&structure);
-        let mut cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache).unwrap();
-        let d4_cache = d4.require_cache(&mut cache).unwrap();
-        let (_, analytic, _) = d4
-            .compute_nonsc_gradient_sigma(&structure, d4_cache)
-            .unwrap();
-        let zero_charge = Array1::<Real>::zeros(structure.natoms);
-        const STEP: Real = 1.0e-5;
-        let mut worst_error = 0.0_f64;
-        let mut worst_case = None;
-        for atom in 0..structure.natoms {
-            for cart in 0..3 {
-                let mut plus = structure.clone();
-                let mut minus = structure.clone();
-                plus.positions[atom][cart] += STEP;
-                minus.positions[atom][cart] -= STEP;
-                let plus_energy = d4
-                    .d4srev_source_state_from_charge(
-                        &plus,
-                        &mut ContainerCache::new(),
-                        &zero_charge,
-                    )
-                    .unwrap()
-                    .atm_energy;
-                let minus_energy = d4
-                    .d4srev_source_state_from_charge(
-                        &minus,
-                        &mut ContainerCache::new(),
-                        &zero_charge,
-                    )
-                    .unwrap()
-                    .atm_energy;
-                let numerical = (plus_energy - minus_energy) / (2.0 * STEP);
-                let error = (analytic[[atom, cart]] - numerical).abs();
-                if error > worst_error {
-                    worst_error = error;
-                    worst_case = Some((atom, cart, analytic[[atom, cart]], numerical));
-                }
-            }
-        }
-        eprintln!(
-            "O11.4 D4S-rev ATM screened-rdamp derivative: error={worst_error:.16e} case={worst_case:?}"
-        );
-        assert!(
-            worst_error <= 2.0e-6,
-            "D4S-rev ATM derivative mismatch {worst_error:.16e} {worst_case:?}"
-        );
-    }
-
-    fn magnetite_fe3o4_d4_pbc_structure() -> Structure {
-        use mctc::io::{Lattice, PeriodicBoundary};
-        use nalgebra::Matrix3;
-
-        let a = 15.8;
-        let lattice = Lattice::new(Matrix3::new(a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a));
-        let mut structure = Structure::new(
-            vec![
-                Element::Iron,
-                Element::Iron,
-                Element::Iron,
-                Element::Oxygen,
-                Element::Oxygen,
-                Element::Oxygen,
-                Element::Oxygen,
-            ],
-            vec![
-                Point3::new(0.000 * a, 0.000 * a, 0.000 * a),
-                Point3::new(0.500 * a, 0.500 * a, 0.500 * a),
-                Point3::new(0.250 * a, 0.250 * a, 0.250 * a),
-                Point3::new(0.125 * a, 0.125 * a, 0.375 * a),
-                Point3::new(0.375 * a, 0.875 * a, 0.125 * a),
-                Point3::new(0.875 * a, 0.375 * a, 0.875 * a),
-                Point3::new(0.625 * a, 0.625 * a, 0.625 * a),
-            ],
-        )
-        .unwrap()
-        .with_lattice(lattice, PeriodicBoundary::Bulk);
-        structure.num_unpaired = 4;
-        structure
-    }
-
-    #[test]
-    fn test_gxtb_d4srev_source_reassembles_pair_potential_and_atm() {
-        use crate::wavefunction::Wavefunction;
-
-        let structure = charged_oxide_fragment_structure();
-        let d4 = D4Dispersion::from_gxtb(&structure);
-        let q = Array1::from_vec(vec![0.72, -0.43, -0.36, 0.05, 0.02]);
-
-        let mut source_cache = ContainerCache::new();
-        let source = d4
-            .d4srev_source_state_from_charge(&structure, &mut source_cache, &q)
-            .unwrap();
-
-        assert_eq!(
-            source.gwvec.shape(),
-            &[
-                d4.get_max_ref(),
-                structure.natoms,
-                d4.model.as_model().ncoup()
-            ]
-        );
-        assert_eq!(source.dgwdq.shape(), source.gwvec.shape());
-        assert_eq!(source.c6.shape(), &[structure.natoms, structure.natoms]);
-        assert!(source.two_body_energy.is_finite());
-        assert!(source.atm_energy.is_finite());
-        assert!(source
-            .atom_potential
-            .iter()
-            .any(|value| value.abs() > 1.0e-14));
-        assert!((source.total_energy - source.two_body_energy - source.atm_energy).abs() < 1.0e-14);
-
-        let ctx = Context::default();
-        let mut wf = Wavefunction::default();
-        wf.qat = vec![q.clone()];
-
-        let mut pair_cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut pair_cache).unwrap();
-        let pair_energy = d4
-            .get_energy(&ctx, &structure, &mut pair_cache, &wf)
-            .unwrap();
-        assert!(
-            (pair_energy - source.two_body_energy).abs() < 2.0e-12,
-            "D4S-rev source two-body energy does not reassemble get_energy: source={:.16e} get_energy={:.16e}",
-            source.two_body_energy,
-            pair_energy
-        );
-
-        let mut pot_cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut pot_cache).unwrap();
-        let potential = d4
-            .get_potential(&ctx, &structure, &mut pot_cache, &wf)
-            .unwrap();
-        for iat in 0..structure.natoms {
-            assert!(
-                (potential[iat] - source.atom_potential[iat]).abs() < 2.0e-12,
-                "D4S-rev atom potential mismatch at atom {iat}: source={:.16e} trait={:.16e}",
-                source.atom_potential[iat],
-                potential[iat]
-            );
-        }
-
-        let mut atm_cache = ContainerCache::new();
-        let atm = d4
-            .get_engrad_nonsc(&ctx, &structure, &mut atm_cache)
-            .unwrap();
-        assert!(
-            (atm - source.atm_energy).abs() < 2.0e-12,
-            "D4S-rev ATM source does not match nonsc energy: source={:.16e} nonsc={:.16e}",
-            source.atm_energy,
-            atm
-        );
-    }
-
-    #[cfg(feature = "webgpu")]
-    #[test]
-    fn test_gxtb_d4srev_resident_factorization_matches_full_reference_contraction() {
-        let structure = charged_oxide_fragment_structure();
-        let d4 = D4Dispersion::from_gxtb(&structure);
-        let mut prepared_cache = ContainerCache::new();
-        let resident = d4
-            .prepare_d4srev_resident_f32(&structure, &mut prepared_cache)
-            .expect("prepare resident D4S-rev factorization");
-        let charge_states = [
-            vec![0.0, 0.0, 0.0, 0.0, 0.0],
-            vec![0.72, -0.43, -0.36, 0.05, 0.02],
-            vec![-0.35, 0.18, 0.11, 0.04, 0.02],
-        ];
-        for charges in charge_states {
-            let q = Array1::from_vec(charges.clone());
-            let source = d4
-                .d4srev_source_state_from_charge(&structure, &mut ContainerCache::new(), &q)
-                .expect("evaluate full D4S-rev source contraction");
-            let scale = resident
-                .charge_parameters
-                .iter()
-                .zip(&charges)
-                .map(|(p, &charge)| {
-                    f64::from(p[0])
-                        + f64::from(p[1]) * (f64::from(p[2]) * charge + f64::from(p[3])).tanh()
-                })
-                .collect::<Vec<_>>();
-            let derivative = resident
-                .charge_parameters
-                .iter()
-                .zip(&charges)
-                .map(|(p, &charge)| {
-                    let tangent = (f64::from(p[2]) * charge + f64::from(p[3])).tanh();
-                    f64::from(p[1]) * f64::from(p[2]) * (1.0 - tangent * tangent)
-                })
-                .collect::<Vec<_>>();
-            let mut energy = 0.0;
-            let mut potential = vec![0.0; structure.natoms];
-            for iat in 0..structure.natoms {
-                let mut matvec = 0.0;
-                for jat in 0..structure.natoms {
-                    matvec += f64::from(resident.kernel_matrix[iat * structure.natoms + jat])
-                        * scale[jat];
-                }
-                energy += 0.5 * scale[iat] * matvec;
-                potential[iat] = derivative[iat] * matvec;
-            }
-            let energy_tolerance = 5.0e-6_f64.max(2.0e-5 * source.two_body_energy.abs());
-            assert!(
-                (energy - source.two_body_energy).abs() <= energy_tolerance,
-                "resident D4S-rev energy mismatch: resident={energy:.16e} source={:.16e}",
-                source.two_body_energy
-            );
-            for iat in 0..structure.natoms {
-                let tolerance = 5.0e-6_f64.max(3.0e-5 * source.atom_potential[iat].abs());
-                assert!(
-                    (potential[iat] - source.atom_potential[iat]).abs() <= tolerance,
-                    "resident D4S-rev potential mismatch at atom {iat}: resident={:.16e} source={:.16e}",
-                    potential[iat],
-                    source.atom_potential[iat]
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_gxtb_d4srev_potential_caches_same_charge_two_body_energy() {
-        use crate::wavefunction::Wavefunction;
-
-        let structure = charged_oxide_fragment_structure();
-        let d4 = D4Dispersion::from_gxtb(&structure);
-        let ctx = Context::default();
-        let mut wf = Wavefunction::default();
-        wf.qat = vec![Array1::from_vec(vec![0.72, -0.43, -0.36, 0.05, 0.02])];
-
-        let mut direct_cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut direct_cache).unwrap();
-        let direct = d4
-            .get_energy(&ctx, &structure, &mut direct_cache, &wf)
-            .unwrap();
-        assert!(direct_cache
-            .raw
-            .as_ref()
-            .and_then(|raw| raw.downcast_ref::<DispersionCache>())
-            .and_then(|cache| cache.cached_scf_potential.as_ref())
-            .is_some());
-        let potential_after_energy = d4
-            .get_potential(&ctx, &structure, &mut direct_cache, &wf)
-            .unwrap();
-
-        let mut fused_cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut fused_cache).unwrap();
-        let direct_potential = d4
-            .get_potential(&ctx, &structure, &mut fused_cache, &wf)
-            .unwrap();
-        assert!(potential_after_energy
-            .iter()
-            .zip(direct_potential.iter())
-            .all(|(cached, direct)| (cached - direct).abs() < 2.0e-12));
-        let cached_before_energy = fused_cache
-            .raw
-            .as_ref()
-            .and_then(|raw| raw.downcast_ref::<DispersionCache>())
-            .and_then(|cache| cache.cached_scf_energy);
-        assert!(cached_before_energy.is_some());
-        let fused = d4
-            .get_energy(&ctx, &structure, &mut fused_cache, &wf)
-            .unwrap();
-        assert!(
-            (direct - fused).abs() < 2.0e-12,
-            "potential-cached D4S-rev energy differs from direct evaluation: direct={direct:.16e} fused={fused:.16e}"
-        );
-
-        wf.qat[0][0] += 0.03125;
-        let _ = d4
-            .get_potential(&ctx, &structure, &mut fused_cache, &wf)
-            .unwrap();
-        let changed_fused = d4
-            .get_energy(&ctx, &structure, &mut fused_cache, &wf)
-            .unwrap();
-        let mut changed_direct_cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut changed_direct_cache)
-            .unwrap();
-        let changed_direct = d4
-            .get_energy(&ctx, &structure, &mut changed_direct_cache, &wf)
-            .unwrap();
-        assert!(
-            (changed_direct - changed_fused).abs() < 2.0e-12,
-            "charge update reused a stale D4S-rev energy: direct={changed_direct:.16e} fused={changed_fused:.16e}"
-        );
-    }
-
-    #[test]
-    fn test_gxtb_d4srev_potential_is_charge_derivative_of_two_body_energy() {
-        let structure = charged_oxide_fragment_structure();
-        let d4 = D4Dispersion::from_gxtb(&structure);
-        let q = Array1::from_vec(vec![0.62, -0.39, -0.32, 0.07, 0.02]);
-
-        let mut cache = ContainerCache::new();
-        let source = d4
-            .d4srev_source_state_from_charge(&structure, &mut cache, &q)
-            .unwrap();
-
-        let eps = 1.0e-6;
-        for iat in 0..structure.natoms {
-            let mut qp = q.clone();
-            qp[iat] += eps;
-            let mut qm = q.clone();
-            qm[iat] -= eps;
-
-            let mut cache_p = ContainerCache::new();
-            let eplus = d4
-                .d4srev_source_state_from_charge(&structure, &mut cache_p, &qp)
-                .unwrap()
-                .two_body_energy;
-            let mut cache_m = ContainerCache::new();
-            let eminus = d4
-                .d4srev_source_state_from_charge(&structure, &mut cache_m, &qm)
-                .unwrap()
-                .two_body_energy;
-
-            let numerical = (eplus - eminus) / (2.0 * eps);
-            assert!(
-                (numerical - source.atom_potential[iat]).abs() < 2.0e-7,
-                "D4S-rev potential is not the pair-energy charge derivative at atom {iat}: numerical={numerical:.16e} analytic={:.16e}",
-                source.atom_potential[iat]
-            );
-        }
-    }
-
-    #[test]
-    fn test_gxtb_d4srev_atm_is_charge_independent_but_pair_path_is_not() {
-        let structure = charged_oxide_fragment_structure();
-        let d4 = D4Dispersion::from_gxtb(&structure);
-        let q1 = Array1::from_vec(vec![0.55, -0.31, -0.27, 0.02, 0.01]);
-        let q2 = Array1::from_vec(vec![0.20, -0.08, -0.05, -0.02, -0.05]);
-
-        let mut cache1 = ContainerCache::new();
-        let state1 = d4
-            .d4srev_source_state_from_charge(&structure, &mut cache1, &q1)
-            .unwrap();
-        let mut cache2 = ContainerCache::new();
-        let state2 = d4
-            .d4srev_source_state_from_charge(&structure, &mut cache2, &q2)
-            .unwrap();
-
-        assert!(
-            (state1.atm_energy - state2.atm_energy).abs() < 1.0e-14,
-            "D4S-rev ATM branch is binary non-self-consistent and must not depend on q"
-        );
-        assert!(
-            (state1.two_body_energy - state2.two_body_energy).abs() > 1.0e-10,
-            "D4S-rev two-body branch should expose charge-dependent dynamic polarizabilities"
-        );
-        assert!(
-            state1.atm_energy.abs() > 1.0e-12,
-            "oxide fragment should exercise the nonzero ATM branch"
-        );
-    }
-
-    fn displaced_nacl_d4_pbc_structure() -> Structure {
-        use mctc::io::{Lattice, PeriodicBoundary};
-        use nalgebra::Matrix3;
-
-        const ANGSTROM_TO_BOHR: Real = 1.889_726_124_620_440_4;
-        let a = 5.64 * ANGSTROM_TO_BOHR;
-        let lattice = Lattice::new(Matrix3::new(a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a));
-        let mut positions = vec![
-            Point3::new(0.5 * a, 0.0, 0.0),
-            Point3::new(0.0, 0.5 * a, 0.0),
-            Point3::new(0.0, 0.0, 0.5 * a),
-            Point3::new(0.5 * a, 0.5 * a, 0.5 * a),
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.0, 0.5 * a, 0.5 * a),
-            Point3::new(0.5 * a, 0.0, 0.5 * a),
-            Point3::new(0.5 * a, 0.5 * a, 0.0),
-        ];
-        positions[0][2] += 0.10 * ANGSTROM_TO_BOHR;
-        Structure::new(
-            vec![
-                Element::Sodium,
-                Element::Sodium,
-                Element::Sodium,
-                Element::Sodium,
-                Element::Chlorine,
-                Element::Chlorine,
-                Element::Chlorine,
-                Element::Chlorine,
-            ],
-            positions,
-        )
-        .unwrap()
-        .with_lattice(lattice, PeriodicBoundary::Bulk)
-    }
-
-    #[test]
-    fn gxtb_d4srev_periodic_atm_gradient_matches_energy_central_difference() {
-        let structure = displaced_nacl_d4_pbc_structure();
-        let d4 = D4Dispersion::from_gxtb(&structure);
-        let ctx = Context::default();
-
-        let mut cache = ContainerCache::new();
-        let (_, analytic, _) = d4
-            .get_engrad_nonsc_full(&ctx, &structure, &mut cache)
-            .unwrap();
-        let released = D4Dispersion::from_gxtb_binary_wired(&structure);
-        let mut released_cache = ContainerCache::new();
-        let (_, released_gradient, _) = released
-            .get_engrad_nonsc_full(&ctx, &structure, &mut released_cache)
-            .unwrap();
-        let paper_released_split = analytic
-            .iter()
-            .zip(released_gradient.iter())
-            .map(|(paper, released)| (paper - released).abs())
-            .fold(0.0_f64, f64::max);
-        assert!(
-            paper_released_split > 1.0e-8,
-            "periodic fixture must distinguish the SI Eq. 161 gradient from the named released-dftd4 derivative boundary"
-        );
-
-        let energy = |candidate: &Structure| {
-            let model = D4Dispersion::from_gxtb(candidate);
-            let mut candidate_cache = ContainerCache::new();
-            model
-                .get_engrad_nonsc(&ctx, candidate, &mut candidate_cache)
-                .unwrap()
-        };
-
-        let step = 2.0e-4;
-        let mut worst_error = 0.0_f64;
-        let mut worst_case = None;
-        for atom in 0..structure.natoms {
-            for cart in 0..3 {
-                let mut plus = structure.clone();
-                let mut minus = structure.clone();
-                plus.positions[atom][cart] += step;
-                minus.positions[atom][cart] -= step;
-                let numerical = (energy(&plus) - energy(&minus)) / (2.0 * step);
-                let error = (analytic[[atom, cart]] - numerical).abs();
-                if error > worst_error {
-                    worst_error = error;
-                    worst_case = Some((atom, cart, analytic[[atom, cart]], numerical));
-                }
-            }
-        }
-
-        eprintln!(
-            "periodic g-xTB D4S-rev ATM derivative: error={worst_error:.16e} case={worst_case:?}"
-        );
-        assert!(
-            worst_error <= 1.0e-8,
-            "periodic g-xTB D4S-rev ATM derivative mismatch {worst_error:.16e} {worst_case:?}"
-        );
-    }
-
-    #[test]
-    fn gxtb_d4srev_periodic_fixed_charge_gradient_matches_energy_central_difference() {
-        use crate::wavefunction::Wavefunction;
-
-        let structure = displaced_nacl_d4_pbc_structure();
-        let q = Array1::from_vec(vec![
-            0.033, 0.032, 0.031, 0.030, -0.033, -0.032, -0.031, -0.030,
-        ]);
-        let mut wavefunction = Wavefunction::default();
-        wavefunction.qat = vec![q.clone()];
-        let ctx = Context::default();
-
-        let d4 = D4Dispersion::from_gxtb(&structure);
-        let mut cache = ContainerCache::new();
-        d4.update_with_cache(&structure, &mut cache).unwrap();
-        let analytic = d4
-            .get_gradient(&ctx, &structure, &mut cache, &wavefunction)
-            .unwrap()[[0, 2]];
-
-        let energy = |candidate: &Structure| {
-            let model = D4Dispersion::from_gxtb(candidate);
-            let mut candidate_cache = ContainerCache::new();
-            model
-                .update_with_cache(candidate, &mut candidate_cache)
-                .unwrap();
-            let mut candidate_wavefunction = Wavefunction::default();
-            candidate_wavefunction.qat = vec![q.clone()];
-            model
-                .get_energy(
-                    &ctx,
-                    candidate,
-                    &mut candidate_cache,
-                    &candidate_wavefunction,
-                )
-                .unwrap()
-        };
-
-        let step = 2.0e-4;
-        let mut plus = structure.clone();
-        let mut minus = structure.clone();
-        plus.positions[0][2] += step;
-        minus.positions[0][2] -= step;
-        let numerical = (energy(&plus) - energy(&minus)) / (2.0 * step);
-        let error = (analytic - numerical).abs();
-        eprintln!(
-            "periodic g-xTB D4 fixed-charge derivative step={step:.1e} analytic={analytic:.16e} numerical={numerical:.16e} error={error:.16e}"
-        );
-        assert!(
-            error <= 1.0e-8,
-            "periodic g-xTB D4 fixed-charge derivative is not variationally closed: {error:.16e}"
-        );
-    }
-
-    #[test]
-    fn test_gxtb_d4srev_fe3o4_pbc_exercises_periodic_source_path() {
-        use mctc::io::PeriodicBoundary;
-
-        let pbc = magnetite_fe3o4_d4_pbc_structure();
-        let mut central = pbc.clone();
-        central.periodic = PeriodicBoundary::None;
-        central.lattice = None;
-
-        let q = Array1::from_vec(vec![0.62, 0.44, 0.51, -0.40, -0.31, -0.46, -0.40]);
-
-        let d4_pbc = D4Dispersion::from_gxtb(&pbc);
-        let mut pbc_cache = ContainerCache::new();
-        let pbc_state = d4_pbc
-            .d4srev_source_state_from_charge(&pbc, &mut pbc_cache, &q)
-            .unwrap();
-
-        let d4_central = D4Dispersion::from_gxtb(&central);
-        let mut central_cache = ContainerCache::new();
-        let central_state = d4_central
-            .d4srev_source_state_from_charge(&central, &mut central_cache, &q)
-            .unwrap();
-
-        assert_eq!(pbc_state.gwvec.shape()[2], d4_pbc.model.as_model().ncoup());
-        assert!(pbc_state.two_body_energy.is_finite());
-        assert!(pbc_state.atm_energy.is_finite());
-        assert!(
-            (pbc_state.two_body_energy - central_state.two_body_energy).abs() > 1.0e-10,
-            "Fe3O4 PBC D4S-rev pair source should not collapse to a central-image shortcut"
-        );
-        assert!(
-            (pbc_state.atm_energy - central_state.atm_energy).abs() > 1.0e-12,
-            "Fe3O4 PBC D4S-rev ATM source should include periodic image triples"
-        );
-    }
-}
+mod tests;

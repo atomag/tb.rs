@@ -5,41 +5,34 @@ use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use ndarray::Array1;
 use tb::container::ContainerCache;
-use tb::context::Context;
 use tb::disp::d4::{
-    gxtb_d4srev_inactive_terms, gxtb_d4srev_runtime_terms, D4Dispersion, D4DispersionModel,
+    gxtb_d4srev_runtime_terms, D4Dispersion, D4DispersionModel, D4QMod, RationalDampingParameters,
     GXTB_BINARY_D4_A1, GXTB_BINARY_D4_A2, GXTB_BINARY_D4_ALP, GXTB_BINARY_D4_CUTOFF_CN,
     GXTB_BINARY_D4_CUTOFF_DISP2, GXTB_BINARY_D4_CUTOFF_DISP3, GXTB_BINARY_D4_S6, GXTB_BINARY_D4_S8,
-    GXTB_BINARY_D4_S9, GXTB_D4SREV_A1, GXTB_D4SREV_A2, GXTB_D4SREV_BINARY_PAIR_SCALE,
-    GXTB_D4SREV_BINARY_THREE_BODY_SCALE, GXTB_D4SREV_S6, GXTB_D4SREV_S8, GXTB_D4SREV_S9,
+    GXTB_BINARY_D4_S9, GXTB_PAPER_D4_ATM_SCALE, GXTB_PAPER_D4_DAMPING, GXTB_PAPER_D4_PAIR_SCALE,
 };
-use tb::disp::r#type::DispersionType;
 use tb::wavefunction::Wavefunction;
 
 const THR: Real = 128.0 * Real::EPSILON;
 const THR2: Real = 1.4901161193847656e-8;
 
 fn test_e(mol: &Structure, disp: &D4Dispersion, qat: &[Real], r#ref: Real) {
-    let ctx = Context::default();
     let mut wfn = Wavefunction::default();
     let mut cache = ContainerCache::new();
 
     wfn.qat = vec![Array1::from_vec(qat.to_vec())];
     disp.update(mol, &mut cache).unwrap();
 
-    let energies_nonsc = disp.get_engrad_nonsc(&ctx, mol, &mut cache).unwrap();
-    let energies_sc = disp.get_energy(&ctx, mol, &mut cache, &wfn).unwrap();
-    let energies = energies_nonsc + energies_sc;
-
+    let energy = disp.non_scf_energy(mol, &mut cache).unwrap()
+        + disp.scf_energy(mol, &mut cache, &wfn).unwrap();
     assert!(
-        (energies - r#ref).abs() <= THR,
-        "Energy does not match reference: got {energies:.16e}, ref {ref:.16e}",
-        r#ref = r#ref
+        (energy - r#ref).abs() <= THR,
+        "Energy does not match reference: got {energy:.16e}, ref {reference:.16e}",
+        reference = r#ref
     );
 }
 
 fn test_p(mol: &Structure, disp: &D4Dispersion, qat: &[Real]) {
-    let ctx = Context::default();
     let mut wfn = Wavefunction::default();
     let mut cache = ContainerCache::new();
     let step = 1.0e-4;
@@ -47,26 +40,24 @@ fn test_p(mol: &Structure, disp: &D4Dispersion, qat: &[Real]) {
     wfn.qat = vec![Array1::from_vec(qat.to_vec())];
     disp.update(mol, &mut cache).unwrap();
 
-    let mut vat = Array1::zeros(mol.natoms);
-    for ii in 0..mol.natoms {
-        wfn.qat[0][ii] += step;
-        let er = disp.get_energy(&ctx, mol, &mut cache, &wfn).unwrap();
-
-        wfn.qat[0][ii] -= 2.0 * step;
-        let el = disp.get_energy(&ctx, mol, &mut cache, &wfn).unwrap();
-
-        wfn.qat[0][ii] += step;
-        vat[ii] = 0.5 * (er - el) / step;
+    let mut finite_difference = Array1::zeros(mol.natoms);
+    for atom in 0..mol.natoms {
+        wfn.qat[0][atom] += step;
+        let right = disp.scf_energy(mol, &mut cache, &wfn).unwrap();
+        wfn.qat[0][atom] -= 2.0 * step;
+        let left = disp.scf_energy(mol, &mut cache, &wfn).unwrap();
+        wfn.qat[0][atom] += step;
+        finite_difference[atom] = 0.5 * (right - left) / step;
     }
 
-    let pot = disp.get_potential(&ctx, mol, &mut cache, &wfn).unwrap();
-    for ii in 0..mol.natoms {
+    let potential = disp.scf_potential(mol, &mut cache, &wfn).unwrap();
+    for atom in 0..mol.natoms {
         assert!(
-            (pot[ii] - vat[ii]).abs() <= THR2,
-            "Potential does not match at atom {ii}: got {:.16e}, finite-diff {:.16e}, delta {:.16e}",
-            pot[ii],
-            vat[ii],
-            pot[ii] - vat[ii]
+            (potential[atom] - finite_difference[atom]).abs() <= THR2,
+            "Potential does not match at atom {atom}: got {:.16e}, finite-diff {:.16e}, delta {:.16e}",
+            potential[atom],
+            finite_difference[atom],
+            potential[atom] - finite_difference[atom]
         );
     }
 }
@@ -95,15 +86,21 @@ fn get_structure(collection: &str, name: &str) -> Structure {
 }
 
 #[test]
-fn test_d4srev_constructor_pins_a2_and_allows_zero_scaled_atm() {
+fn revised_smooth_constructor_preserves_explicit_damping_and_cutoffs() {
     let mol = new_structure(&["H", "O"], &[[0.0, 0.0, 0.0], [1.8, 0.0, 0.0]]);
-    let d4srev = D4Dispersion::new_d4srev_dispersion(&mol, 1.0, 2.0, 0.4, 0.0);
+    let requested = RationalDampingParameters {
+        s6: 1.0,
+        s8: 2.0,
+        s9: 0.0,
+        a1: 0.4,
+        a2: 0.0,
+        alp: 16.0,
+    };
+    let d4srev = D4Dispersion::revised_smooth(&mol, requested);
 
-    assert_eq!(d4srev.param.a2, 0.0);
-    assert_eq!(d4srev.param.s9, 0.0);
-    assert_eq!(d4srev.cutoff.cn, 30.0);
-
-    match &d4srev.model {
+    assert_eq!(d4srev.damping(), requested);
+    assert_eq!(d4srev.cutoff().cn, 30.0);
+    match d4srev.model() {
         D4DispersionModel::D4SRev(model) => {
             assert_eq!(model.ncoup, mol.natoms);
             assert_eq!(model.unique_vec, vec![1, 8]);
@@ -114,28 +111,15 @@ fn test_d4srev_constructor_pins_a2_and_allows_zero_scaled_atm() {
 }
 
 #[test]
-fn test_gxtb_d4srev_constructor_uses_decompiled_global_parameters() {
+fn equation_level_gxtb_constructor_uses_published_damping() {
     let mol = new_structure(&["H", "O"], &[[0.0, 0.0, 0.0], [1.8, 0.0, 0.0]]);
-    let d4srev = D4Dispersion::new_d4srev_dispersion(
-        &mol,
-        GXTB_D4SREV_S6,
-        GXTB_D4SREV_S8,
-        GXTB_D4SREV_A1,
-        GXTB_D4SREV_S9,
-    );
+    let d4srev = D4Dispersion::revised_smooth(&mol, GXTB_PAPER_D4_DAMPING);
 
-    assert_eq!(d4srev.params().s6, GXTB_D4SREV_S6);
-    assert_eq!(d4srev.params().s8, GXTB_D4SREV_S8);
-    assert_eq!(d4srev.param.s6, GXTB_D4SREV_S6);
-    assert_eq!(d4srev.param.s8, GXTB_D4SREV_S8);
-    assert_eq!(d4srev.param.s9, GXTB_D4SREV_S9);
-    assert_eq!(d4srev.param.a1, GXTB_D4SREV_A1);
-    assert_eq!(d4srev.param.a2, GXTB_D4SREV_A2);
-    assert_eq!(d4srev.cutoff.cn, 30.0);
-    assert_eq!(d4srev.cutoff.disp2, 50.0);
-    assert_eq!(d4srev.cutoff.disp3, 25.0);
-
-    match &d4srev.model {
+    assert_eq!(d4srev.damping(), GXTB_PAPER_D4_DAMPING);
+    assert_eq!(d4srev.cutoff().cn, 30.0);
+    assert_eq!(d4srev.cutoff().disp2, 50.0);
+    assert_eq!(d4srev.cutoff().disp3, 25.0);
+    match d4srev.model() {
         D4DispersionModel::D4SRev(model) => {
             assert_eq!(model.ncoup, mol.natoms);
             assert_eq!(model.unique_vec, vec![1, 8]);
@@ -146,54 +130,43 @@ fn test_gxtb_d4srev_constructor_uses_decompiled_global_parameters() {
 }
 
 #[test]
-fn test_gxtb_binary_wired_constructor_uses_released_d4srev_model_and_parameters() {
+fn released_gxtb_constructor_uses_observed_model_and_parameters() {
     let mol = new_structure(&["H", "O"], &[[0.0, 0.0, 0.0], [1.8, 0.0, 0.0]]);
-    let d4 = D4Dispersion::from_gxtb_binary_wired(&mol);
+    let d4 = D4Dispersion::from_released_gxtb(&mol);
+    let damping = d4.damping();
+    let cutoff = d4.cutoff();
 
-    assert_eq!(d4.params().s6, GXTB_BINARY_D4_S6);
-    assert_eq!(d4.params().s8, GXTB_BINARY_D4_S8);
-    assert_eq!(d4.param.s6, GXTB_BINARY_D4_S6);
-    assert_eq!(d4.param.s8, GXTB_BINARY_D4_S8);
-    assert_eq!(d4.param.s9, GXTB_BINARY_D4_S9);
-    assert_eq!(d4.param.a1, GXTB_BINARY_D4_A1);
-    assert_eq!(d4.param.a2, GXTB_BINARY_D4_A2);
-    assert_eq!(d4.param.alp, GXTB_BINARY_D4_ALP);
-    assert_eq!(d4.cutoff.cn, GXTB_BINARY_D4_CUTOFF_CN);
-    assert_eq!(d4.cutoff.disp2, GXTB_BINARY_D4_CUTOFF_DISP2);
-    assert_eq!(d4.cutoff.disp3, GXTB_BINARY_D4_CUTOFF_DISP3);
-
-    match &d4.model {
+    assert_eq!(damping.s6, GXTB_BINARY_D4_S6);
+    assert_eq!(damping.s8, GXTB_BINARY_D4_S8);
+    assert_eq!(damping.s9, GXTB_BINARY_D4_S9);
+    assert_eq!(damping.a1, GXTB_BINARY_D4_A1);
+    assert_eq!(damping.a2, GXTB_BINARY_D4_A2);
+    assert_eq!(damping.alp, GXTB_BINARY_D4_ALP);
+    assert_eq!(cutoff.cn, GXTB_BINARY_D4_CUTOFF_CN);
+    assert_eq!(cutoff.disp2, GXTB_BINARY_D4_CUTOFF_DISP2);
+    assert_eq!(cutoff.disp3, GXTB_BINARY_D4_CUTOFF_DISP3);
+    match d4.model() {
         D4DispersionModel::D4SRev(model) => {
             assert_eq!(model.ref_count.len(), mol.natoms);
             assert_eq!(model.ncoup, mol.natoms);
         }
-        other => panic!("expected binary-wired g-xTB D4S-rev model, got {other:?}"),
+        other => panic!("expected released g-xTB D4S-rev model, got {other:?}"),
     }
 }
 
 #[test]
-fn test_gxtb_d4srev_runtime_terms_expose_paper_eq_161_branches() {
+fn equation_level_runtime_terms_are_all_active() {
     let runtime_terms = gxtb_d4srev_runtime_terms();
 
     assert_eq!(runtime_terms.len(), 2);
     assert_eq!(runtime_terms[0].name, "d4srev_eq161_two_body");
     assert_eq!(runtime_terms[0].equation, "g-xTB SI Eq. 161");
-    assert_eq!(runtime_terms[0].scale, GXTB_D4SREV_BINARY_PAIR_SCALE);
-    assert!(
-        runtime_terms[0].reason.contains("paper D4S-rev"),
-        "D4S-rev pair reason should identify the paper constructor path"
-    );
+    assert_eq!(runtime_terms[0].scale, GXTB_PAPER_D4_PAIR_SCALE);
+    assert!(runtime_terms[0].reason.contains("equation-level"));
     assert_eq!(runtime_terms[1].name, "d4srev_eq161_atm");
     assert_eq!(runtime_terms[1].equation, "g-xTB SI Eq. 161");
-    assert_eq!(runtime_terms[1].scale, GXTB_D4SREV_BINARY_THREE_BODY_SCALE);
-    assert!(
-        runtime_terms[1].reason.contains("paper D4S-rev"),
-        "D4S-rev ATM reason should identify the paper constructor path"
-    );
-    assert!(
-        gxtb_d4srev_inactive_terms().is_empty(),
-        "paper D4S-rev pair/ATM branches must not be reported inactive"
-    );
+    assert_eq!(runtime_terms[1].scale, GXTB_PAPER_D4_ATM_SCALE);
+    assert!(runtime_terms[1].reason.contains("equation-level"));
 }
 
 fn mindless01() -> Structure {
@@ -320,7 +293,18 @@ fn test_e_d4_mb01() {
     ];
 
     let mol = get_structure("MB16-43", "01");
-    let disp = D4Dispersion::new_fortran(&mol, 1.0, 0.95948085, 0.38574991, 4.80688534, 1.0);
+    let disp = D4Dispersion::standard(
+        &mol,
+        RationalDampingParameters {
+            s6: 1.0,
+            s8: 0.95948085,
+            s9: 1.0,
+            a1: 0.38574991,
+            a2: 4.80688534,
+            alp: 16.0,
+        },
+        D4QMod::Gfn2,
+    );
 
     test_e(&mol, &disp, &qat, -2.1345348473924487E-03);
 }
@@ -347,7 +331,18 @@ fn test_e_d4s_mb01() {
     ];
 
     let mol = get_structure("MB16-43", "01");
-    let disp = D4Dispersion::new_d4s_dispersion(&mol, 1.0, 0.95948085, 0.38574991, 4.80688534, 1.0);
+    let disp = D4Dispersion::smooth(
+        &mol,
+        RationalDampingParameters {
+            s6: 1.0,
+            s8: 0.95948085,
+            s9: 1.0,
+            a1: 0.38574991,
+            a2: 4.80688534,
+            alp: 16.0,
+        },
+        D4QMod::Gfn2,
+    );
 
     test_e(&mol, &disp, &qat, -2.503_571_012_698_579E-3);
 }
@@ -374,7 +369,18 @@ fn test_e_d4_mb02() {
     ];
 
     let mol = get_structure("MB16-43", "02");
-    let disp = D4Dispersion::new_fortran(&mol, 1.0, 0.95948085, 0.38574991, 4.80688534, 1.0);
+    let disp = D4Dispersion::standard(
+        &mol,
+        RationalDampingParameters {
+            s6: 1.0,
+            s8: 0.95948085,
+            s9: 1.0,
+            a1: 0.38574991,
+            a2: 4.80688534,
+            alp: 16.0,
+        },
+        D4QMod::Gfn2,
+    );
 
     test_e(&mol, &disp, &qat, -3.2658253557002496E-03);
 }
@@ -401,7 +407,18 @@ fn test_e_d4s_mb02() {
     ];
 
     let mol = get_structure("MB16-43", "02");
-    let disp = D4Dispersion::new_d4s_dispersion(&mol, 1.0, 0.95948085, 0.38574991, 4.80688534, 1.0);
+    let disp = D4Dispersion::smooth(
+        &mol,
+        RationalDampingParameters {
+            s6: 1.0,
+            s8: 0.95948085,
+            s9: 1.0,
+            a1: 0.38574991,
+            a2: 4.80688534,
+            alp: 16.0,
+        },
+        D4QMod::Gfn2,
+    );
 
     test_e(&mol, &disp, &qat, -4.0744895782408065E-03);
 }
@@ -428,7 +445,18 @@ fn test_p_d4_mb03() {
     ];
 
     let mol = get_structure("MB16-43", "03");
-    let disp = D4Dispersion::new_fortran(&mol, 1.0, 0.95948085, 0.38574991, 4.80688534, 1.0);
+    let disp = D4Dispersion::standard(
+        &mol,
+        RationalDampingParameters {
+            s6: 1.0,
+            s8: 0.95948085,
+            s9: 1.0,
+            a1: 0.38574991,
+            a2: 4.80688534,
+            alp: 16.0,
+        },
+        D4QMod::Gfn2,
+    );
 
     test_p(&mol, &disp, &qat);
 }
@@ -455,7 +483,18 @@ fn test_p_d4s_mb03() {
     ];
 
     let mol = get_structure("MB16-43", "03");
-    let disp = D4Dispersion::new_d4s_dispersion(&mol, 1.0, 0.95948085, 0.38574991, 4.80688534, 1.0);
+    let disp = D4Dispersion::smooth(
+        &mol,
+        RationalDampingParameters {
+            s6: 1.0,
+            s8: 0.95948085,
+            s9: 1.0,
+            a1: 0.38574991,
+            a2: 4.80688534,
+            alp: 16.0,
+        },
+        D4QMod::Gfn2,
+    );
 
     test_p(&mol, &disp, &qat);
 }
@@ -482,7 +521,18 @@ fn test_p_d4_mb04() {
     ];
 
     let mol = get_structure("MB16-43", "04");
-    let disp = D4Dispersion::new_fortran(&mol, 1.0, 0.95948085, 0.38574991, 4.80688534, 1.0);
+    let disp = D4Dispersion::standard(
+        &mol,
+        RationalDampingParameters {
+            s6: 1.0,
+            s8: 0.95948085,
+            s9: 1.0,
+            a1: 0.38574991,
+            a2: 4.80688534,
+            alp: 16.0,
+        },
+        D4QMod::Gfn2,
+    );
 
     test_p(&mol, &disp, &qat);
 }
@@ -509,7 +559,18 @@ fn test_p_d4s_mb04() {
     ];
 
     let mol = get_structure("MB16-43", "04");
-    let disp = D4Dispersion::new_d4s_dispersion(&mol, 1.0, 0.95948085, 0.38574991, 4.80688534, 1.0);
+    let disp = D4Dispersion::smooth(
+        &mol,
+        RationalDampingParameters {
+            s6: 1.0,
+            s8: 0.95948085,
+            s9: 1.0,
+            a1: 0.38574991,
+            a2: 4.80688534,
+            alp: 16.0,
+        },
+        D4QMod::Gfn2,
+    );
 
     test_p(&mol, &disp, &qat);
 }

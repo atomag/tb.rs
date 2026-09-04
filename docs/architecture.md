@@ -16,13 +16,14 @@ The production workspace graph is exact and acyclic:
 algebra      -> []
 mctc         -> []
 hdf5-lite    -> []
-dftd4        -> [algebra, mctc]
-tb           -> [algebra, dftd4, hdf5-lite, mctc]
+dftd4        -> [mctc]
+revd4        -> [dftd4]
+tb           -> [algebra, dftd4, hdf5-lite, mctc, revd4]
 stda         -> [algebra, mctc, tb]
 tb-cli       -> [mctc, stda, tb]
 ```
 
-No additional Cargo split is justified at this boundary. The existing lower-level packages already have one-directional dependencies, while the remaining `tb` modules exchange theory-specific state through shared calculation and SCF contracts. Splitting those mutually coordinated modules would create facade crates or cyclic dependencies without isolating an independent numerical owner.
+The DFT-D4 coefficient engine and DFT-revD4 reference model are independent numerical owners. `dftd4` contains generic D4/D4S models and depends only on `mctc` among first-party packages; `revd4` contains the g-xTB-specific reference tables and tanh charge scaling and depends only on `dftd4`. Neither package imports `tb`, SCF state, or calculator policy. The remaining `tb` modules exchange theory-specific state through shared calculation and SCF contracts; splitting those mutually coordinated modules would create facade crates or cyclic dependencies without isolating another independent numerical owner.
 
 ## Module ownership
 
@@ -32,7 +33,15 @@ No additional Cargo split is justified at this boundary. The existing lower-leve
 
 `tb::xtb::gxtb` is organized by physical role: charge expansion, exchange, multipole electrostatics, spin polarization, environment, preparation, response, and model assembly. `tb::audit` is the only external boundary for recovery and released-binary observation code.
 
-Generic facilities have one owner inside `tb`: `tb::blas`, `tb::lapack`, `tb::parallel`, `tb::disp::d4`, and `tb::wavefunction::hdf5`. Lebedev quadrature is owned by `tb::solvation::lebedev`.
+Generic facilities have one owner inside `tb`: `tb::blas`, `tb::lapack`, `tb::parallel`, and `tb::wavefunction::hdf5`. Generic D4/D4S equations, EEQ charges, coordination numbers, damping, and molecular dispersion evaluation are owned by the standalone `dftd4` package. g-xTB DFT-revD4 tables and charge scaling are owned by the standalone `revd4` package. `tb::disp::d4` is the tight-binding lifecycle adapter over those packages. Lebedev quadrature is owned by `tb::solvation::lebedev`.
+
+### Dispersion lifecycle and dispatch
+
+`tb::disp::d3` and `tb::disp::d4` are independent directory modules. D3 owns its charge-independent coordination interpolation, rational pair term, ATM term, source tables, and dedicated parity tests. D4 owns the tight-binding lifecycle adapter around the standalone D4 coefficient engines; its numerical core, concrete runtime methods, and tests are separate files.
+
+Maintained calculators store one closed `DispersionCorrection` owner with exactly three variants: none, boxed D3, and boxed D4. Boxing keeps the calculator field at the former two-word size and preserves one allocation per active model. Family selection, geometry rebuilding, and D4 diagnostics use inherent enum methods instead of virtual calls.
+
+Only D4 can enter the electronic SCF path. `DispersionCorrection::scf_d4` performs the exhaustive family match and returns `Option<&D4Dispersion>` directly to the prepared SCF boundary. D3 remains entirely in the non-SCF classical ledger. No trait-object entry point, compatibility dispatcher, fallback, or alias remains in the dispersion migration surface.
 
 ## Lint policy
 

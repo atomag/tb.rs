@@ -12,7 +12,7 @@ use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::coulomb::shell::shell_coulomb_gradient_sigma_into_with_cache_and_scratch;
 use crate::cutoff::lattice_points_for_structure_cutoff;
 use crate::disp::d4::D4Dispersion;
-use crate::disp::r#type::DispersionType;
+
 use crate::electronic::integrals::{HamiltonianIntegrals, SparseIntegralKernelCache};
 use crate::error::{Error, Result};
 use crate::integral::multipole::{
@@ -56,9 +56,7 @@ use crate::xtb::gxtb::multipole::electrostatics::{
 };
 use crate::xtb::gxtb::multipole::Electrostatics;
 use crate::xtb::gxtb::repulsion::Input as RepulsionInput;
-use crate::xtb::gxtb::scf::{
-    GxtbExecutionPolicy, RuntimeCache, ScfGxtbOneElectronPolicy,
-};
+use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, RuntimeCache, ScfGxtbOneElectronPolicy};
 use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
 use crate::xtb::gxtb::{
     gxtb_h0_shell_selfenergy_from_internal_cn, gxtb_internal_coordination_numbers_with_derivatives,
@@ -6029,15 +6027,27 @@ mod runtime_guard_tests {
             "O12.3c-10d-4 split potential_gradient={potential_gradient_error:.16e} potential_sigma={potential_sigma_error:.16e} eht_gradient={eht_gradient_error:.16e} eht_sigma={eht_sigma_error:.16e} actual_potential_gradient_atom0={:?} actual_eht_gradient_atom0={:?} actual_potential_sigma_diag={:?} actual_eht_sigma_diag={:?}",
             potential_gradient.row(0).to_vec(),
             eht_gradient.row(0).to_vec(),
-            [potential_sigma[[0, 0]], potential_sigma[[1, 1]], potential_sigma[[2, 2]]],
+            [
+                potential_sigma[[0, 0]],
+                potential_sigma[[1, 1]],
+                potential_sigma[[2, 2]]
+            ],
             [eht_sigma[[0, 0]], eht_sigma[[1, 1]], eht_sigma[[2, 2]]],
         );
         eprintln!(
             "O12.3c-10d-4 potential split scalar_gradient={scalar_gradient_error:.16e} scalar_sigma={scalar_sigma_error:.16e} multipole_gradient={multipole_gradient_error:.16e} multipole_sigma={multipole_sigma_error:.16e} actual_scalar_gradient_atom0={:?} actual_multipole_gradient_atom0={:?} actual_scalar_sigma_diag={:?} actual_multipole_sigma_diag={:?}",
             scalar_gradient.row(0).to_vec(),
             multipole_gradient.row(0).to_vec(),
-            [scalar_sigma[[0, 0]], scalar_sigma[[1, 1]], scalar_sigma[[2, 2]]],
-            [multipole_sigma[[0, 0]], multipole_sigma[[1, 1]], multipole_sigma[[2, 2]]],
+            [
+                scalar_sigma[[0, 0]],
+                scalar_sigma[[1, 1]],
+                scalar_sigma[[2, 2]]
+            ],
+            [
+                multipole_sigma[[0, 0]],
+                multipole_sigma[[1, 1]],
+                multipole_sigma[[2, 2]]
+            ],
         );
         eprintln!(
             "O12.3c-10d-4 multipole subowners dipole_gradient_atom0={:?} dipole_sigma={:?} quadrupole_gradient_atom0={:?} quadrupole_sigma={:?}",
@@ -7333,7 +7343,7 @@ mod runtime_guard_tests {
             basis,
             coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
             repulsion: EffectiveRepulsion::inactive_gxtb_slot(&structure),
-            dispersion: Box::new(D4Dispersion::from_gxtb_binary_wired(&structure)),
+            dispersion: D4Dispersion::from_released_gxtb(&structure).into(),
             halogen: None,
             max_iter: 250,
             mixer_damping: 0.4,
@@ -7514,7 +7524,7 @@ mod runtime_guard_tests {
             basis,
             coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
             repulsion: EffectiveRepulsion::inactive_gxtb_slot(&structure),
-            dispersion: Box::new(D4Dispersion::from_gxtb_binary_wired(&structure)),
+            dispersion: D4Dispersion::from_released_gxtb(&structure).into(),
             halogen: None,
             max_iter: 250,
             mixer_damping: 0.4,
@@ -7534,7 +7544,7 @@ mod runtime_guard_tests {
             .expect("update binary-wired D4 dispersion");
         let dispersion_energies = calc
             .dispersion
-            .get_engrad_nonsc_energies(&ctx, &structure, &mut dcache)
+            .non_scf_energies(&structure, &mut dcache)
             .expect("evaluate binary-wired D4 atomwise energies");
         assert!(
             dispersion_energies.sum().abs() > 1.0e-12,
@@ -8122,8 +8132,7 @@ mod runtime_guard_tests {
             .fold(0.0_f64, f64::max);
         eprintln!(
             "periodic KCl paper-TB2 regression iterations={} scf_energy={:.16e} max_abs_charge={max_abs_charge:.16e}",
-            result.iterations,
-            result.scf_energy,
+            result.iterations, result.scf_energy,
         );
         assert!(
             max_abs_charge < 1.0,
@@ -8176,9 +8185,7 @@ mod runtime_guard_tests {
             .fold(0.0_f64, f64::max);
         eprintln!(
             "periodic CsCl B2 regression iterations={} energy={:.16e} scf_energy={:.16e} charges={charges:?} max_abs_gradient={max_abs_gradient:.16e}",
-            result.iterations,
-            result.energy,
-            result.scf_energy,
+            result.iterations, result.energy, result.scf_energy,
         );
         assert!(
             charge_sum.abs() <= 1.0e-8,
@@ -8341,8 +8348,7 @@ mod runtime_guard_tests {
         ];
         eprintln!(
             "periodic NaCl all-component max_error={max_error:.16e} max_atom={} max_direction={} analytic_force_sum={analytic_force_sum:?} numerical_force_sum={numerical_force_sum:?}",
-            max_component.0,
-            max_component.1,
+            max_component.0, max_component.1,
         );
         assert!(
             max_error <= 1.0e-6,
@@ -9341,6 +9347,38 @@ mod tests {
         assert_eq!(result.iterations, 3);
         assert!((wfn.focc[0][12] - 6.890_036_871_112_901e-1).abs() < 1.0e-12);
         assert!((wfn.focc[1][12] - 6.890_036_871_112_901e-1).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn gxtb_d3_runtime_removes_internal_charge_dependent_d4() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let calculator =
+            XtbCalculator::gxtb_with_d3(&structure, crate::disp::D3Parameters::PBE_BJ).unwrap();
+        let runtime = build_singlepoint_runtime(
+            &structure,
+            &calculator,
+            false,
+            AccuracySettings::default().integral_cutoff,
+        )
+        .unwrap();
+        let gxtb = runtime.scf.gxtb_runtime().expect("prepared g-xTB runtime");
+
+        assert_eq!(
+            calculator.dispersion_kind(),
+            crate::disp::DispersionKind::D3
+        );
+        assert!(
+            gxtb.dispersion.is_none(),
+            "g-xTB+D3 must remove the internal charge-dependent D4 owner"
+        );
     }
 
     #[test]

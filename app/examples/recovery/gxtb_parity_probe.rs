@@ -24,7 +24,7 @@ use tb::audit::exchange_recovery::{
 use tb::audit::OneElectronResponseSource as GxtbOneElectronResponseReplaySource;
 use tb::basis::BasisSet;
 use tb::container::ContainerCache;
-use tb::disp::{D4Dispersion, DispersionType};
+use tb::disp::D4Dispersion;
 use tb::electronic::HamiltonianIntegrals;
 use tb::method::XtbCalculator;
 use tb::scf::{
@@ -48,7 +48,6 @@ use tb::xtb::{
     GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet, GxtbModel, GxtbModelCache,
     GxtbRepulsionInput,
 };
-use tb::Context as TbliteContext;
 
 const AUTO_EV: Real = 27.211386245988;
 
@@ -2505,17 +2504,13 @@ fn compute_xtbrestart_component_values(
         dynamic_repulsion_prescf_eeqbc: prepared_components.repulsion_energy,
     };
 
-    let d4_dispersion = D4Dispersion::from_gxtb_binary_wired(structure);
+    let d4_dispersion = D4Dispersion::from_released_gxtb(structure);
     let mut d4_cache = ContainerCache::new();
     d4_dispersion.update(structure, &mut d4_cache)?;
-    values.dynamic_dispersion_pair = d4_dispersion.get_energy(
-        &TbliteContext::default(),
-        structure,
-        &mut d4_cache,
-        restart_wfn,
-    )?;
+    values.dynamic_dispersion_pair =
+        d4_dispersion.scf_energy(structure, &mut d4_cache, restart_wfn)?;
     values.dynamic_dispersion_atm_nonscf =
-        d4_dispersion.get_engrad_nonsc(&TbliteContext::default(), structure, &mut d4_cache)?;
+        d4_dispersion.non_scf_energy(structure, &mut d4_cache)?;
     values.dynamic_dispersion_object_total =
         values.dynamic_dispersion_pair + values.dynamic_dispersion_atm_nonscf;
 

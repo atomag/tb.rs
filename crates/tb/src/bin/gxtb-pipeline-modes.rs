@@ -5,8 +5,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use mctc::io::{read_structure, CoordinateUnit};
-use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbScfPolicy};
 use tb::wavefunction::Wavefunction;
+use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbScfPolicy};
 use tb::xtb::singlepoint::xtb_singlepoint;
 use tb::{CalculationOptions, PreparedCalculation, XtbCalculator};
 

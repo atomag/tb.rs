@@ -1,7 +1,7 @@
 use crate::basis::BasisSet;
 use crate::container::InteractionList;
 use crate::coulomb::{EffectiveCoulomb, ThirdOrderInteraction};
-use crate::disp::r#type::DispersionType;
+use crate::disp::D4Dispersion;
 use crate::scf::info::{PotentialInfo, Resolution};
 use crate::scf::mixer::Mixer;
 use crate::spin::SpinPolarization;
@@ -12,7 +12,7 @@ pub(crate) fn active_mixer_info(
     coulomb: Option<&EffectiveCoulomb>,
     third_order: Option<&ThirdOrderInteraction>,
     spin_polarization: Option<&SpinPolarization>,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     interactions: Option<&InteractionList>,
     shell_tb_active: bool,
     atom_multipole_active: bool,

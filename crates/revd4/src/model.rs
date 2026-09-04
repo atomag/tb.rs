@@ -1,15 +1,12 @@
-//! g-xTB D4S-rev dispersion model implementation.
+//! g-xTB DFT-revD4 model implementation.
 //!
 //! g-xTB SI Sec. 1.17 defines DFT-revD4 as the D4S-like dispersion model
 //! used by g-xTB.  The closed x64 objects provide the reference tables and
 //! confirm that the charge-dependent polarizability scaling is the SI Eq. 167
 //! tanh ratio, with the derivative in Eq. 175.
 
-use crate::model::d4::{trapzd, weight_cn};
-use crate::model::d4srev_data;
-use crate::model::r#type::DispersionModel;
-use mctc::env::Real;
-use mctc::io::Structure;
+use crate::data;
+use dftd4::{precompute_reference_c6, weight_cn, DispersionModel, Real, Structure};
 use ndarray::{Array2, Array3};
 #[cfg(test)]
 use std::cell::Cell;
@@ -35,16 +32,16 @@ fn record_partner_species_weight_evaluation() {
     PARTNER_SPECIES_WEIGHT_EVALUATIONS.with(|count| count.set(count.get() + 1));
 }
 
-/// g-xTB D4S-rev dispersion model to evaluate C6 coefficients.
+/// g-xTB DFT-revD4 model to evaluate C6 coefficients.
 #[derive(Debug)]
-pub struct GxtbD4SRevModel {
+pub struct RevD4Model {
     /// Number of atoms coupled by pairwise parameters.
     pub ncoup: usize,
     /// Pairwise weighting factors for CN interpolation.
     pub wf: Vec<Vec<Real>>,
     /// Unique element atomic numbers in first-appearance order.
     pub unique_vec: Vec<u8>,
-    /// D4S-rev covalent radii for coordination number.
+    /// DFT-revD4 covalent radii for coordination number.
     pub rcov: Vec<Real>,
     /// Pauling electronegativity.
     pub en: Vec<Real>,
@@ -66,16 +63,12 @@ pub struct GxtbD4SRevModel {
     pub c6: Vec<Vec<Vec<Vec<Real>>>>,
 }
 
-impl GxtbD4SRevModel {
-    /// Create the g-xTB D4S-rev reference model for a structure.
-    pub fn new(structure: &Structure) -> Self {
-        Self::new_d4srev_model(structure)
-    }
-
-    /// Create the g-xTB D4S-rev reference model for a structure.
+impl RevD4Model {
+    /// Construct the g-xTB DFT-revD4 reference model for a molecular structure.
     ///
-    /// Reference: closed x64 `dftd4_model_d4srev::new_d4srev_model`.
-    pub fn new_d4srev_model(structure: &Structure) -> Self {
+    /// The implementation follows the released `dftd4_model_d4srev` data contract and
+    /// g-xTB SI Eqs. 165, 167, and 175.
+    pub fn new(structure: &Structure) -> Self {
         let mut unique_vec = Vec::new();
         for element in &structure.elements {
             let atomic_number = element.atomic_number();
@@ -95,18 +88,17 @@ impl GxtbD4SRevModel {
 
         for &atomic_number in &unique_vec {
             let element_idx = element_index(atomic_number);
-            rcov.push((4.0 / 3.0) * d4srev_data::COVALENT_RAD_2009[element_idx]);
-            en.push(d4srev_data::PAULING_EN[element_idx]);
+            rcov.push((4.0 / 3.0) * data::COVALENT_RAD_2009[element_idx]);
+            en.push(data::PAULING_EN[element_idx]);
             // The stored table is the raw <r4>/<r2> value.  The model keeps
             // dftd4's transformed radius sqrt(0.5 * raw * sqrt(Z)), which is
             // what get_2b_rdamp/get_3b_rdamp contract pairwise.
             r4r2.push(
-                (0.5 * d4srev_data::R4_OVER_R2[element_idx] * (atomic_number as Real).sqrt())
-                    .sqrt(),
+                (0.5 * data::R4_OVER_R2[element_idx] * (atomic_number as Real).sqrt()).sqrt(),
             );
-            tanh_params.push(d4srev_data::TANH_PARAMS[element_idx]);
+            tanh_params.push(data::TANH_PARAMS[element_idx]);
 
-            let nref = d4srev_data::REFN[element_idx];
+            let nref = data::REFN[element_idx];
             ref_count.push(nref);
             ngw.push(set_refgw_gxtb(element_idx, nref));
         }
@@ -118,19 +110,19 @@ impl GxtbD4SRevModel {
                 .iter()
                 .copied()
                 .max()
-                .expect("nonempty D4S-rev species table must have a maximum")
+                .expect("nonempty DFT-revD4 species table must have a maximum")
         };
         let mut cn = vec![vec![0.0; nid]; mref];
         let mut q = vec![vec![0.0; nid]; mref];
-        let mut aiw = vec![vec![vec![0.0; nid]; mref]; d4srev_data::N_FREQ];
+        let mut aiw = vec![vec![vec![0.0; nid]; mref]; data::N_FREQ];
 
         for (isp, &atomic_number) in unique_vec.iter().enumerate() {
             let element_idx = element_index(atomic_number);
             let nref = ref_count[isp];
 
             for iref in 0..nref {
-                cn[iref][isp] = d4srev_data::REFCOVCN[element_idx][iref];
-                q[iref][isp] = d4srev_data::GXTBQ[element_idx][iref];
+                cn[iref][isp] = data::REFCOVCN[element_idx][iref];
+                q[iref][isp] = data::GXTBQ[element_idx][iref];
             }
             set_refalpha_gxtb(&mut aiw, isp, element_idx, nref);
         }
@@ -140,12 +132,11 @@ impl GxtbD4SRevModel {
             let idx_i = element_index(atomic_i);
             for (jsp, &atomic_j) in unique_vec.iter().enumerate() {
                 let idx_j = element_index(atomic_j);
-                wf[isp][jsp] = d4srev_data::WEIGHT_FACTORS[idx_i][idx_j];
+                wf[isp][jsp] = data::WEIGHT_FACTORS[idx_i][idx_j];
             }
         }
 
-        let mut c6 = Vec::new();
-        precompute_c6_fortran(&mut c6, &aiw, &ref_count, mref, nid);
+        let c6 = precompute_reference_c6(&aiw, &ref_count);
 
         Self {
             ncoup: structure.natoms,
@@ -164,8 +155,8 @@ impl GxtbD4SRevModel {
         }
     }
 
-    /// Get maximum reference count across all elements.
-    pub fn get_max_ref(&self) -> usize {
+    /// Return the maximum reference count across all elements.
+    pub fn max_reference_count(&self) -> usize {
         if self.ref_count.is_empty() {
             0
         } else {
@@ -173,31 +164,31 @@ impl GxtbD4SRevModel {
                 .iter()
                 .copied()
                 .max()
-                .expect("nonempty D4S-rev species table must have a maximum")
+                .expect("nonempty DFT-revD4 species table must have a maximum")
         }
     }
 
-    /// Get number of references for a specific element index.
-    pub fn get_ref_count(&self, element_idx: usize) -> usize {
+    /// Return the reference count for a species index.
+    pub fn reference_count(&self, element_idx: usize) -> usize {
         self.ref_count[element_idx]
     }
 
-    /// Get reference C6 coefficient.
-    pub fn get_c6_ref(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
+    /// Return one reference C6 coefficient.
+    pub fn reference_c6(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
         self.c6[isp][jsp][iref][jref]
     }
 
-    /// Calculate atomic polarizabilities from pairwise D4S-rev reference weights.
-    pub fn get_polarizabilities(
+    /// Calculate atomic polarizabilities from pairwise DFT-revD4 reference weights.
+    pub fn polarizabilities(
         &self,
         structure: &Structure,
         coordination_numbers: &[Real],
         charges: &[Real],
     ) -> Vec<Real> {
         let nat = structure.natoms;
-        let mref = self.get_max_ref();
+        let mref = self.max_reference_count();
         let mut gwvec = Array3::zeros((mref, nat, nat));
-        self.weight_references(
+        self.fill_reference_weights(
             structure,
             coordination_numbers,
             charges,
@@ -219,7 +210,7 @@ impl GxtbD4SRevModel {
     }
 }
 
-impl DispersionModel for GxtbD4SRevModel {
+impl DispersionModel for RevD4Model {
     fn ncoup(&self) -> usize {
         self.ncoup
     }
@@ -240,19 +231,32 @@ impl DispersionModel for GxtbD4SRevModel {
         &self.r4r2
     }
 
-    fn get_max_ref(&self) -> usize {
-        self.get_max_ref()
+    fn c8_extrapolation_factor(&self, element_idx: usize) -> Real {
+        0.5 * (self.unique_vec[element_idx] as Real).sqrt() * self.r4r2[element_idx]
     }
 
-    fn get_ref_count(&self, element_idx: usize) -> usize {
-        self.get_ref_count(element_idx)
+    fn max_reference_count(&self) -> usize {
+        self.max_reference_count()
     }
 
-    fn get_c6_ref(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
-        self.get_c6_ref(isp, jsp, iref, jref)
+    fn reference_count(&self, element_idx: usize) -> usize {
+        self.reference_count(element_idx)
     }
 
-    fn weight_references(
+    fn reference_c6(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
+        self.reference_c6(isp, jsp, iref, jref)
+    }
+
+    fn reference_polarizability(
+        &self,
+        frequency_idx: usize,
+        reference_idx: usize,
+        element_idx: usize,
+    ) -> Real {
+        self.aiw[frequency_idx][reference_idx][element_idx]
+    }
+
+    fn fill_reference_weights(
         &self,
         structure: &Structure,
         cn: &[Real],
@@ -263,21 +267,21 @@ impl DispersionModel for GxtbD4SRevModel {
     ) {
         let nat = structure.natoms;
         let mref = gwvec.shape()[0];
-        assert_eq!(cn.len(), nat, "D4S-rev weights need one CN per atom");
-        assert_eq!(q.len(), nat, "D4S-rev weights need one charge per atom");
+        assert_eq!(cn.len(), nat, "DFT-revD4 weights need one CN per atom");
+        assert_eq!(q.len(), nat, "DFT-revD4 weights need one charge per atom");
         assert_eq!(
             gwvec.dim(),
             (mref, nat, nat),
-            "D4S-rev weight output has the wrong shape"
+            "DFT-revD4 weight output has the wrong shape"
         );
         assert!(
-            mref >= self.get_max_ref(),
-            "D4S-rev weight output has too few reference rows"
+            mref >= self.max_reference_count(),
+            "DFT-revD4 weight output has too few reference rows"
         );
         assert_eq!(
             gwdcn.is_some(),
             gwdq.is_some(),
-            "D4S-rev weight derivatives must be requested together"
+            "DFT-revD4 weight derivatives must be requested together"
         );
         let element_indices = self.element_indices(structure);
         let nid = self.unique_vec.len();
@@ -286,12 +290,12 @@ impl DispersionModel for GxtbD4SRevModel {
             assert_eq!(
                 gwdcn.dim(),
                 gwvec.dim(),
-                "D4S-rev CN-weight derivative output has the wrong shape"
+                "DFT-revD4 CN-weight derivative output has the wrong shape"
             );
             assert_eq!(
                 gwdq.dim(),
                 gwvec.dim(),
-                "D4S-rev charge-weight derivative output has the wrong shape"
+                "DFT-revD4 charge-weight derivative output has the wrong shape"
             );
             gwvec.fill(0.0);
             gwdcn.fill(0.0);
@@ -310,7 +314,7 @@ impl DispersionModel for GxtbD4SRevModel {
                 let [aa, ba, ca, da] = self.tanh_params[izp];
                 let q_mod = q[iat];
 
-                // SI Eq. 167 and Eq. 175: D4S-rev scales directly in
+                // SI Eq. 167 and Eq. 175: DFT-revD4 scales directly in
                 // partial-charge space, without the standard D4 zeff shift.
                 for iref in 0..output_refs {
                     let q_ref = self.q[iref][izp];
@@ -403,7 +407,7 @@ impl DispersionModel for GxtbD4SRevModel {
                 let [aa, ba, ca, da] = self.tanh_params[izp];
                 let q_mod = q[iat];
 
-                // SI Eq. 167: direct D4S-rev partial-charge scaling.
+                // SI Eq. 167: direct DFT-revD4 partial-charge scaling.
                 for iref in 0..output_refs {
                     charge_scale[iref] = zeta_tanh(aa, ba, ca, da, self.q[iref][izp], q_mod);
                 }
@@ -458,7 +462,7 @@ impl DispersionModel for GxtbD4SRevModel {
         }
     }
 
-    fn get_atomic_c6(
+    fn fill_atomic_c6(
         &self,
         structure: &Structure,
         gwvec: &Array3<Real>,
@@ -473,17 +477,17 @@ impl DispersionModel for GxtbD4SRevModel {
         assert_eq!(
             gwvec.dim().1,
             nat,
-            "D4S-rev C6 weights have the wrong center-atom count"
+            "DFT-revD4 C6 weights have the wrong center-atom count"
         );
         assert_eq!(
             gwvec.dim().2,
             nat,
-            "D4S-rev C6 weights have the wrong partner-atom count"
+            "DFT-revD4 C6 weights have the wrong partner-atom count"
         );
         assert_eq!(
             c6.dim(),
             (nat, nat),
-            "D4S-rev C6 output has the wrong shape"
+            "DFT-revD4 C6 output has the wrong shape"
         );
         let derivatives = [
             gwdcn.is_some(),
@@ -493,7 +497,7 @@ impl DispersionModel for GxtbD4SRevModel {
         ];
         assert!(
             derivatives.iter().all(|&present| present == derivatives[0]),
-            "D4S-rev C6 derivatives must be supplied as a complete set"
+            "DFT-revD4 C6 derivatives must be supplied as a complete set"
         );
 
         if let (Some(gwdcn), Some(gwdq), Some(dc6dcn), Some(dc6dq)) = (gwdcn, gwdq, dc6dcn, dc6dq) {
@@ -578,10 +582,10 @@ pub fn dzeta_tanh(aa: Real, ba: Real, ca: Real, da: Real, qref: Real, qmod: Real
 }
 
 fn validate_atomic_number(atomic_number: u8, symbol: &str) {
-    if atomic_number == 0 || atomic_number as usize > d4srev_data::SUPPORTED_MAX_ELEM {
+    if atomic_number == 0 || atomic_number as usize > data::SUPPORTED_MAX_ELEM {
         panic!(
-            "g-xTB D4S-rev supports elements 1..={}, got '{}' (Z={})",
-            d4srev_data::SUPPORTED_MAX_ELEM,
+            "g-xTB DFT-revD4 supports elements 1..={}, got '{}' (Z={})",
+            data::SUPPORTED_MAX_ELEM,
             symbol,
             atomic_number
         );
@@ -598,10 +602,10 @@ fn set_refgw_gxtb(element_idx: usize, nref: usize) -> Vec<usize> {
     cn_count[0] = 1;
 
     for iref in 0..nref {
-        let icn = d4srev_data::REFCN[element_idx][iref].round() as isize;
+        let icn = data::REFCN[element_idx][iref].round() as isize;
         assert!(
             (0..cn_count.len() as isize).contains(&icn),
-            "g-xTB D4S-rev reference CN index is out of range"
+            "g-xTB DFT-revD4 reference CN index is out of range"
         );
         let icn = icn as usize;
         cn_count[icn] += 1;
@@ -609,10 +613,10 @@ fn set_refgw_gxtb(element_idx: usize, nref: usize) -> Vec<usize> {
 
     let mut ngw = vec![0; nref];
     for iref in 0..nref {
-        let icn = d4srev_data::REFCN[element_idx][iref].round() as isize;
+        let icn = data::REFCN[element_idx][iref].round() as isize;
         assert!(
             (0..cn_count.len() as isize).contains(&icn),
-            "g-xTB D4S-rev reference CN index is out of range"
+            "g-xTB DFT-revD4 reference CN index is out of range"
         );
         let icn = icn as usize;
         let count = cn_count[icn];
@@ -628,24 +632,23 @@ fn set_refalpha_gxtb(
     nref: usize,
 ) {
     for iref in 0..nref {
-        let secondary_system = d4srev_data::REFSYS[element_idx][iref];
+        let secondary_system = data::REFSYS[element_idx][iref];
         if secondary_system == 0 {
             continue;
         }
         let secondary_idx = secondary_system - 1;
-        let [aa, ba, ca, da] = d4srev_data::TANH_PARAMS[secondary_idx];
+        let [aa, ba, ca, da] = data::TANH_PARAMS[secondary_idx];
 
         // The closed x64 `set_refalpha_gxtb_num_` calls Eq. 167 with qref=0
         // and qmod=`GXTBH` for the secondary hydrogen-removal correction.
-        let z = zeta_tanh(aa, ba, ca, da, 0.0, d4srev_data::GXTBH[element_idx][iref]);
-        let sec_scale = d4srev_data::SSCALE[secondary_idx];
-        let ascale = d4srev_data::ASCALE[element_idx][iref];
-        let hcount = d4srev_data::HCOUNT[element_idx][iref];
+        let z = zeta_tanh(aa, ba, ca, da, 0.0, data::GXTBH[element_idx][iref]);
+        let sec_scale = data::SSCALE[secondary_idx];
+        let ascale = data::ASCALE[element_idx][iref];
+        let hcount = data::HCOUNT[element_idx][iref];
 
-        for (k, aiw_k) in aiw.iter_mut().enumerate().take(d4srev_data::N_FREQ) {
-            let secondary_aiw = sec_scale * d4srev_data::SECAIW[secondary_idx][k] * z;
-            let val =
-                ascale * (d4srev_data::ALPHAIW[element_idx][iref][k] - hcount * secondary_aiw);
+        for (k, aiw_k) in aiw.iter_mut().enumerate().take(data::N_FREQ) {
+            let secondary_aiw = sec_scale * data::SECAIW[secondary_idx][k] * z;
+            let val = ascale * (data::ALPHAIW[element_idx][iref][k] - hcount * secondary_aiw);
             aiw_k[iref][species_idx] = val.max(0.0);
         }
     }
@@ -663,40 +666,10 @@ fn max_cn_reference_weight(iref: usize, nref: usize, cn: &[Vec<Real>], element_i
     }
 }
 
-fn precompute_c6_fortran(
-    c6: &mut Vec<Vec<Vec<Vec<Real>>>>,
-    aiw: &[Vec<Vec<Real>>],
-    ref_count: &[usize],
-    mref: usize,
-    nid: usize,
-) {
-    let thopi = 3.0 / std::f64::consts::PI;
-    *c6 = vec![vec![vec![vec![0.0; mref]; mref]; nid]; nid];
-
-    for isp in 0..nid {
-        let nref_i = ref_count[isp];
-        for jsp in 0..nid {
-            let nref_j = ref_count[jsp];
-            for iref in 0..nref_i {
-                for jref in 0..nref_j {
-                    let mut pol_product = [0.0; d4srev_data::N_FREQ];
-                    for k in 0..d4srev_data::N_FREQ {
-                        pol_product[k] = aiw[k][iref][isp] * aiw[k][jref][jsp];
-                    }
-                    let c6_val = thopi * trapzd(&pol_product);
-                    c6[isp][jsp][iref][jref] = c6_val;
-                    c6[jsp][isp][jref][iref] = c6_val;
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mctc::io::{Element, Structure};
-    use nalgebra::Point3;
+    use dftd4::{Element, Point3, Structure};
 
     fn water() -> Structure {
         Structure::new(
@@ -725,13 +698,13 @@ mod tests {
     #[test]
     fn reference_weights_evaluate_once_per_center_and_partner_species() {
         let structure = water();
-        let model = GxtbD4SRevModel::new(&structure);
+        let model = RevD4Model::new(&structure);
         let cn = [1.9971068948466963, 0.9985534474233482, 0.9985534474233482];
         let q = [-0.6553084518194194, 0.3276542259097073, 0.32765422590970616];
-        let mut weights = Array3::zeros((model.get_max_ref(), 3, 3));
+        let mut weights = Array3::zeros((model.max_reference_count(), 3, 3));
 
         reset_partner_species_weight_evaluation_count_for_tests();
-        model.weight_references(&structure, &cn, &q, &mut weights, None, None);
+        model.fill_reference_weights(&structure, &cn, &q, &mut weights, None, None);
 
         assert_eq!(
             partner_species_weight_evaluation_count_for_tests(),
@@ -743,15 +716,15 @@ mod tests {
     #[test]
     fn reference_weight_derivatives_reuse_partner_species_results() {
         let structure = water();
-        let model = GxtbD4SRevModel::new(&structure);
+        let model = RevD4Model::new(&structure);
         let cn = [1.9971068948466963, 0.9985534474233482, 0.9985534474233482];
         let q = [-0.6553084518194194, 0.3276542259097073, 0.32765422590970616];
-        let mut weights = Array3::zeros((model.get_max_ref(), 3, 3));
-        let mut dcn = Array3::zeros((model.get_max_ref(), 3, 3));
-        let mut dq = Array3::zeros((model.get_max_ref(), 3, 3));
+        let mut weights = Array3::zeros((model.max_reference_count(), 3, 3));
+        let mut dcn = Array3::zeros((model.max_reference_count(), 3, 3));
+        let mut dq = Array3::zeros((model.max_reference_count(), 3, 3));
 
         reset_partner_species_weight_evaluation_count_for_tests();
-        model.weight_references(
+        model.fill_reference_weights(
             &structure,
             &cn,
             &q,
@@ -776,14 +749,14 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(4.0, 0.0, 0.0)],
         )
         .unwrap();
-        let model = GxtbD4SRevModel::new(&structure);
+        let model = RevD4Model::new(&structure);
         assert_eq!(model.ref_count, vec![1, 4]);
         let cn = [12.755732583861244, 3.905264172164327];
         let q = [0.0, 0.0];
-        let mut weights = Array3::zeros((model.get_max_ref(), 2, 2));
+        let mut weights = Array3::zeros((model.max_reference_count(), 2, 2));
 
         reset_partner_species_weight_evaluation_count_for_tests();
-        model.weight_references(&structure, &cn, &q, &mut weights, None, None);
+        model.fill_reference_weights(&structure, &cn, &q, &mut weights, None, None);
 
         assert_eq!(
             partner_species_weight_evaluation_count_for_tests(),

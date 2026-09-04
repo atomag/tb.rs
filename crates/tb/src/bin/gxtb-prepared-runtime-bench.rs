@@ -4,9 +4,7 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use mctc::io::{read_structure, CoordinateUnit};
 use tb::scf::{InitialGuess, ScfEigensolver};
-use tb::xtb::gxtb::scf::{
-    GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy,
-};
+use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
 use tb::{CalculationOptions, PreparedCalculation, XtbCalculator};
 
 fn main() {

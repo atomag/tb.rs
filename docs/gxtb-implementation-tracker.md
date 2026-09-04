@@ -3909,7 +3909,7 @@ population state it needs, not another isolated parameter table.
   with `REFN`, 7-reference arrays, `GXTBQ/GXTBH`, reference polarizabilities,
   secondary-system correction tables, tanh parameters, pair weights, covalent
   radii, Pauling EN, and R4/R2 rows.
-- [x] Added `dftd4::model::GxtbD4SRevModel`, `zeta_tanh`, and `dzeta_tanh`.
+- [x] Added `revd4::RevD4Model`, `zeta_tanh`, and `dzeta_tanh`.
   The helpers implement SI Eq. 167 and Eq. 175 and match the decompiled
   `dftd4_model_utils` argument order. `set_refalpha_gxtb` follows the x64
   `set_refalpha_gxtb_num_.a` body: secondary-system correction with `qref = 0`
@@ -3920,7 +3920,7 @@ population state it needs, not another isolated parameter table.
   constructor uses the SI Sec. 1.17 Eq. 161/Eq. 170 global parameters recovered
   from the x64 `add_dispersion` call site:
   `s6 = 1.0`, `s8 = 8.5302496868`, `a1 = 0.5395219242`, `a2 = 0`, and
-  `s9 = 1.826410691`. `D4Dispersion::from_gxtb_binary_wired(structure)` is now
+  `s9 = 1.826410691`. `D4Dispersion::from_released_gxtb(structure)` is now
   the current released-binary path and uses named zero multipliers
   `GXTB_D4SREV_BINARY_PAIR_SCALE = 0` and
   `GXTB_D4SREV_BINARY_THREE_BODY_SCALE = 0`. This keeps the full SI Eq. 161
@@ -3933,7 +3933,7 @@ population state it needs, not another isolated parameter table.
   that remain disabled by multiplication in the released-binary path.
 - [x] Routed the public finite g-xTB classical-energy path through the
   calculator-owned D4S-rev dispersion object. The default object is still
-  `D4Dispersion::from_gxtb_binary_wired`, so SI Eq. 161 pair/ATM terms evaluate
+  `D4Dispersion::from_released_gxtb`, so SI Eq. 161 pair/ATM terms evaluate
   with named zero multipliers for binary parity, but the public calculator no
   longer omits the D4S-rev constructor path because its current contribution is
   zero.
@@ -3942,12 +3942,12 @@ population state it needs, not another isolated parameter table.
   final Mulliken charges, the full SI D4S-rev expression gives about
   `-5.6281392594e-3 Eh`, while the released binary prints
   `9.6653576484e-8 Eh` for the `dispersion energy` component. The test therefore
-  requires the binary-wired D4S-rev constructor to evaluate to zero and asserts
+  requires the released-binary D4S-rev constructor to evaluate to zero and asserts
   that the paper-full term remains separate from the currently printed binary
   component until decompile recovers the missing runtime wiring.
 - [x] Wired the current binary-compatible D4S-rev object into the prepared
   internal g-xTB SCF state. `PreparedSinglepointScfState::prepare` now installs
-  `D4Dispersion::from_gxtb_binary_wired(structure)`, initializes its
+  `D4Dispersion::from_released_gxtb(structure)`, initializes its
   `ContainerCache`, and `run_prepared_coulomb_scf` consumes the prepared
   dispersion/cache through the existing potential and energy hooks when the
   caller has not supplied an explicit dispersion component. Tests cover both

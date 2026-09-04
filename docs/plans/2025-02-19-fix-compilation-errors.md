@@ -97,7 +97,7 @@ grep -r "use type::" crates/tb/src || echo "All fixed"
 - `crates/tb/src/coulomb/effective.rs:7` - `crate::structure::Structure`
 - `crates/tb/src/scf/iterator.rs:3` - `crate::structure::Structure`
 - `crates/tb/src/scf/iterator.rs:5` - `crate::hamiltonian::CoreHamiltonian`
-- `crates/tb/src/disp/none.rs:7` - `crate::structure::Structure`
+- Dispersion null-model handling now lives in `crates/tb/src/disp/correction/mod.rs` and imports `mctc::io::Structure` directly.
 - `crates/tb/src/ncoord/type.rs:2` - `tblite::structure::Structure`
 - `crates/tb/src/repulsion/type.rs:1` - `mctc_structure::Structure`
 - `crates/tb/src/repulsion/effective.rs:1` - `mctc_structure::Structure`

@@ -39,7 +39,7 @@ pub(super) fn prepare_classical_prescf(
             let (dispersion_energy, dispersion_energies) = if compute_derivatives {
                 let (energy, energies, gradient, sigma) = calc
                     .dispersion
-                    .get_engrad_nonsc_full_atomwise(&ctx, mol, &mut runtime.dispersion_cache)?;
+                    .non_scf_full_atomwise(mol, &mut runtime.dispersion_cache)?;
                 debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
                 if let Some(total_grad) = total_grad.as_mut() {
                     *total_grad += &gradient;
@@ -49,11 +49,9 @@ pub(super) fn prepare_classical_prescf(
                 }
                 (energy, energies)
             } else {
-                let (energy, energies) = calc.dispersion.get_engrad_nonsc_atomwise(
-                    &ctx,
-                    mol,
-                    &mut runtime.dispersion_cache,
-                )?;
+                let (energy, energies) = calc
+                    .dispersion
+                    .non_scf_energy_atomwise(mol, &mut runtime.dispersion_cache)?;
                 debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
                 (energy, energies)
             };
@@ -105,16 +103,13 @@ pub(super) fn prepare_classical_prescf(
         let (dispersion_energies, dispersion_grad, dispersion_sigma) = if compute_derivatives {
             let (energy, energies, gradient, sigma) = calc
                 .dispersion
-                .get_engrad_nonsc_full_atomwise(&ctx, mol, &mut runtime.dispersion_cache)?;
+                .non_scf_full_atomwise(mol, &mut runtime.dispersion_cache)?;
             debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
             (energies, gradient, sigma)
         } else {
             (
-                calc.dispersion.get_engrad_nonsc_energies(
-                    &ctx,
-                    mol,
-                    &mut runtime.dispersion_cache,
-                )?,
+                calc.dispersion
+                    .non_scf_energies(mol, &mut runtime.dispersion_cache)?,
                 Array2::zeros((mol.natoms, 3)),
                 Array2::zeros((3, 3)),
             )
@@ -299,7 +294,7 @@ pub(super) fn compute_singlepoint_energies_fortran(
     let ctx = Context::default();
     eelec += &calc
         .dispersion
-        .get_energy_energies(&ctx, mol, &mut runtime.dispersion_cache, wfn)?;
+        .scf_energies(mol, &mut runtime.dispersion_cache, wfn)?;
     eelec += &calc.interactions.get_energy_energies_for_scf(
         &ctx,
         mol,

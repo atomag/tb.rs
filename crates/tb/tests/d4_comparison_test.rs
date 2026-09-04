@@ -2,13 +2,13 @@
 //!
 //! Tests comparing our Rust D4 implementation with reference values
 
+use dftd4::DispersionModel;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 
 use tb::container::ContainerCache;
-use tb::context::Context;
 use tb::disp::d4::{D4Dispersion, DispersionCache};
-use tb::disp::r#type::DispersionType;
+
 use tb::wavefunction::Wavefunction;
 
 fn updated_cache(d4: &D4Dispersion, structure: &Structure) -> ContainerCache {
@@ -27,10 +27,9 @@ fn test_d4_h2_energy() {
     let structure = Structure::new(elements, positions).unwrap();
 
     let d4 = D4Dispersion::from_gfn2(&structure);
-    let ctx = Context::default();
     let wfn = Wavefunction::default();
     let mut cache = updated_cache(&d4, &structure);
-    let energy = d4.get_energy(&ctx, &structure, &mut cache, &wfn).unwrap();
+    let energy = d4.scf_energy(&structure, &mut cache, &wfn).unwrap();
 
     println!("H2 dispersion energy: {:.12} Hartree", energy);
 
@@ -52,10 +51,9 @@ fn test_d4_h2o_energy() {
     let structure = Structure::new(elements, positions).unwrap();
 
     let d4 = D4Dispersion::from_gfn2(&structure);
-    let ctx = Context::default();
     let wfn = Wavefunction::default();
     let mut cache = updated_cache(&d4, &structure);
-    let energy = d4.get_energy(&ctx, &structure, &mut cache, &wfn).unwrap();
+    let energy = d4.scf_energy(&structure, &mut cache, &wfn).unwrap();
 
     println!("H2O dispersion energy: {:.12} Hartree", energy);
 
@@ -72,10 +70,9 @@ fn test_d4_gradient_h2() {
     let structure = Structure::new(elements, positions).unwrap();
 
     let d4 = D4Dispersion::from_gfn2(&structure);
-    let ctx = Context::default();
     let wfn = Wavefunction::default();
     let mut cache = updated_cache(&d4, &structure);
-    let gradient = d4.get_gradient(&ctx, &structure, &mut cache, &wfn).unwrap();
+    let gradient = d4.scf_gradient(&structure, &mut cache, &wfn).unwrap();
 
     println!("Gradient:");
     for i in 0..2 {
@@ -108,7 +105,10 @@ fn test_d4_weight_references_changes_with_charge() {
     let structure = Structure::new(elements, positions).unwrap();
 
     let d4 = D4Dispersion::from_gfn2(&structure);
-    let mref = d4.model().get_max_ref();
+    let mref = d4
+        .standard_model()
+        .expect("standard D4 model")
+        .max_reference_count();
 
     println!("mref = {}", mref);
 
@@ -116,14 +116,16 @@ fn test_d4_weight_references_changes_with_charge() {
 
     // Test with different charges
     let charges1 = vec![0.0, 0.0];
-    let mut gwvec1 = ndarray::Array2::zeros((mref, 2));
-    d4.model()
-        .weight_references(&structure, &cn, &charges1, &mut gwvec1, None, None);
+    let mut gwvec1 = ndarray::Array3::zeros((mref, 2, 1));
+    d4.standard_model()
+        .expect("standard D4 model")
+        .fill_reference_weights(&structure, &cn, &charges1, &mut gwvec1, None, None);
 
     let charges2 = vec![0.5, -0.5];
-    let mut gwvec2 = ndarray::Array2::zeros((mref, 2));
-    d4.model()
-        .weight_references(&structure, &cn, &charges2, &mut gwvec2, None, None);
+    let mut gwvec2 = ndarray::Array3::zeros((mref, 2, 1));
+    d4.standard_model()
+        .expect("standard D4 model")
+        .fill_reference_weights(&structure, &cn, &charges2, &mut gwvec2, None, None);
 
     println!("gwvec (neutral):");
     println!("{:.6}", gwvec1);
@@ -138,8 +140,8 @@ fn test_d4_weight_references_changes_with_charge() {
     // For now just verify they're finite
     for i in 0..2 {
         for j in 0..mref {
-            assert!(gwvec1[[j, i]].is_finite());
-            assert!(gwvec2[[j, i]].is_finite());
+            assert!(gwvec1[[j, i, 0]].is_finite());
+            assert!(gwvec2[[j, i, 0]].is_finite());
         }
     }
 }

@@ -15,10 +15,10 @@ use tb::container::ContainerCache;
 use tb::context::Context;
 use tb::coulomb::shell::shell_coulomb_cache;
 use tb::disp::d4::{
-    D4Dispersion, GXTB_BINARY_D4_A1, GXTB_BINARY_D4_A2, GXTB_BINARY_D4_S6, GXTB_BINARY_D4_S8,
-    GXTB_BINARY_D4_S9,
+    D4Dispersion, D4QMod, RationalDampingParameters, GXTB_BINARY_D4_A1, GXTB_BINARY_D4_A2,
+    GXTB_BINARY_D4_S6, GXTB_BINARY_D4_S8, GXTB_BINARY_D4_S9,
 };
-use tb::disp::r#type::DispersionType;
+
 use tb::method::XtbCalculator;
 use tb::multicharge::eeqbc2025::{Eeqbc2025Parameters, Eeqbc2025SolveInput};
 use tb::scf::{build_integral_bundle_for_structure, potential::ScfPotentialScratch};
@@ -1017,23 +1017,23 @@ fn gxtb_water_d4srev_reconstructs_released_accepted_density_scalar() {
         .update(&structure, &mut cache)
         .expect("update recovered g-xTB DFT-revD4 cache");
     let pair = recovered
-        .get_energy(&ctx, &structure, &mut cache, &wfn)
+        .scf_energy(&structure, &mut cache, &wfn)
         .expect("evaluate recovered g-xTB DFT-revD4 pair energy");
     let atm = recovered
-        .get_engrad_nonsc(&ctx, &structure, &mut cache)
+        .non_scf_energy(&structure, &mut cache)
         .expect("evaluate recovered g-xTB DFT-revD4 ATM energy");
     let total = pair + atm;
 
-    let alias = D4Dispersion::from_gxtb_binary_wired(&structure);
+    let alias = D4Dispersion::from_released_gxtb(&structure);
     let mut alias_cache = ContainerCache::new();
     alias
         .update(&structure, &mut alias_cache)
         .expect("update standalone binary-wired g-xTB D4 cache");
     let alias_total = alias
-        .get_energy(&ctx, &structure, &mut alias_cache, &wfn)
+        .scf_energy(&structure, &mut alias_cache, &wfn)
         .expect("evaluate standalone binary-wired pair energy")
         + alias
-            .get_engrad_nonsc(&ctx, &structure, &mut alias_cache)
+            .non_scf_energy(&structure, &mut alias_cache)
             .expect("evaluate standalone binary-wired ATM energy");
 
     assert_close(
@@ -1092,29 +1092,33 @@ fn gxtb_released_d4srev_screened_path_separates_from_legacy_gfn2_references() {
             .update(&structure, &mut recovered_cache)
             .expect("update recovered g-xTB DFT-revD4 cache");
         let recovered_total = recovered
-            .get_energy(&ctx, &structure, &mut recovered_cache, &wfn)
+            .scf_energy(&structure, &mut recovered_cache, &wfn)
             .expect("evaluate recovered g-xTB DFT-revD4 pair scalar")
             + recovered
-                .get_engrad_nonsc(&ctx, &structure, &mut recovered_cache)
+                .non_scf_energy(&structure, &mut recovered_cache)
                 .expect("evaluate recovered g-xTB DFT-revD4 ATM scalar");
 
-        let legacy_gfn2_refs = D4Dispersion::new_fortran(
+        let legacy_gfn2_refs = D4Dispersion::standard(
             &structure,
-            GXTB_BINARY_D4_S6,
-            GXTB_BINARY_D4_S8,
-            GXTB_BINARY_D4_A1,
-            GXTB_BINARY_D4_A2,
-            GXTB_BINARY_D4_S9,
+            RationalDampingParameters {
+                s6: GXTB_BINARY_D4_S6,
+                s8: GXTB_BINARY_D4_S8,
+                s9: GXTB_BINARY_D4_S9,
+                a1: GXTB_BINARY_D4_A1,
+                a2: GXTB_BINARY_D4_A2,
+                alp: 16.0,
+            },
+            D4QMod::Gfn2,
         );
         let mut legacy_cache = ContainerCache::new();
         legacy_gfn2_refs
             .update(&structure, &mut legacy_cache)
             .expect("update legacy GFN2-reference D4 cache");
         let legacy_total = legacy_gfn2_refs
-            .get_energy(&ctx, &structure, &mut legacy_cache, &wfn)
+            .scf_energy(&structure, &mut legacy_cache, &wfn)
             .expect("evaluate legacy GFN2-reference pair scalar")
             + legacy_gfn2_refs
-                .get_engrad_nonsc(&ctx, &structure, &mut legacy_cache)
+                .non_scf_energy(&structure, &mut legacy_cache)
                 .expect("evaluate legacy GFN2-reference ATM scalar");
 
         assert_close(
@@ -1163,10 +1167,10 @@ fn gxtb_d4_summary_source_uses_accepted_atom_charge_pair_plus_atm() {
         .update(&structure, &mut direct_cache)
         .expect("update recovered DFT-revD4 cache");
     let direct_pair = direct_d4
-        .get_energy(&ctx, &structure, &mut direct_cache, &wfn)
+        .scf_energy(&structure, &mut direct_cache, &wfn)
         .expect("evaluate direct accepted-charge DFT-revD4 pair");
     let direct_atm = direct_d4
-        .get_engrad_nonsc(&ctx, &structure, &mut direct_cache)
+        .non_scf_energy(&structure, &mut direct_cache)
         .expect("evaluate direct non-SCF ATM DFT-revD4");
     let direct_total = direct_pair + direct_atm;
 

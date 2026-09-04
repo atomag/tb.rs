@@ -9,8 +9,8 @@
 //! ```
 
 use super::*;
-use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbScfPolicy};
 use crate::xtb::calculator::PreparedCalculation;
+use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbScfPolicy};
 use mctc::io::{read_structure, CoordinateUnit};
 use serde::Serialize;
 use std::path::Path;

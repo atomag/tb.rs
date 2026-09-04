@@ -518,7 +518,7 @@ fn o12_3c_d4_atm_explicit_and_cn_writers_match_released_x86() {
         "D4 post-lattice-CN sigma",
     );
 
-    let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
+    let d4 = D4Dispersion::from_released_gxtb(&structure);
     let components = d4
         .d4srev_fixed_charge_derivative_components(&structure, &Array1::zeros(structure.natoms))
         .expect("evaluate named D4S-rev derivative owners");
@@ -2993,7 +2993,7 @@ fn o12_6d_ce2o3_d4_atm_explicit_and_cn_writers_match_released_x86() {
         "Ce2O3 D4 post-lattice-CN sigma",
     );
 
-    let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
+    let d4 = D4Dispersion::from_released_gxtb(&structure);
     let components = d4
         .d4srev_fixed_charge_derivative_components(&structure, &Array1::zeros(structure.natoms))
         .expect("evaluate Ce2O3 named D4S-rev derivative owners");

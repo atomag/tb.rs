@@ -24,7 +24,7 @@
 - `crates/dftd4/src/model/d4s.rs`
 - `crates/dftd4/src/model/mod.rs`
 - `crates/dftd4/src/lib.rs`
-- `crates/tb/src/disp/d4.rs`
+- `crates/tb/src/disp/d4/mod.rs`
 - `crates/tb/tests/test_dispersion.rs`
 - `docs/tblite-gfn2-d4-test-translation-inventory.md`
 
@@ -33,7 +33,7 @@
 - `crates/dftd4/src/model.rs` only contains `D4Model`. There is no `D4SModel` mirror for Fortran `type, extends(dispersion_model) :: d4s_model`.
 - The Rust D4 model has a scalar `wf: Real`; D4S needs `wf: Array2<Real>` indexed by element pair, mirroring Fortran `real(wp), allocatable :: wf(:, :)`.
 - The Rust model weight path uses `Array2<Real>` for `gwvec`, `gwdcn`, and `gwdq`. Fortran D4S requires `Array3<Real>` with shape `(mref, nat, ncoup)`, where `ncoup = mol%nat`.
-- `DispersionCache` in `crates/tb/src/disp/d4.rs` collapsed Fortran arrays to `Array2`. D4S requires the original Fortran shape for `vvec`, `gwvec`, `dgwdq`, and cached `gwdcn`.
+- `DispersionCache` in `crates/tb/src/disp/d4/mod.rs` collapsed Fortran arrays to `Array2`. D4S requires the original Fortran shape for `vvec`, `gwvec`, `dgwdq`, and cached `gwdcn`.
 - Rust has no translation of `dftd4_data_wfpair` / `get_wfpair_val`, so D4S cannot construct its pair-dependent exponent matrix.
 - `D4Dispersion` has no D4S constructor matching Fortran `new_d4s_dispersion`.
 - `get_energy` and `get_potential` only implement the `ncoup == 1` D4 fast path. Fortran has separate pairwise loops for `ncoup > 1`.
@@ -53,7 +53,7 @@ Keep these names and module boundaries so source-to-source review stays mechanic
 | `dftd4/model/type.f90` | `crates/dftd4/src/model/type.rs` |
 | `dftd4/model/d4.f90` | `crates/dftd4/src/model/d4.rs` |
 | `dftd4/model/d4s.f90` | `crates/dftd4/src/model/d4s.rs` |
-| `tblite/disp/d4.f90` | `crates/tb/src/disp/d4.rs` |
+| `tblite/disp/d4.f90` | `crates/tb/src/disp/d4/mod.rs` |
 | `test/unit/test_dispersion.f90` | `crates/tb/tests/test_dispersion.rs` |
 
 ## Implementation Tasks
@@ -246,7 +246,7 @@ Keep these names and module boundaries so source-to-source review stays mechanic
 
 - [x] 5. Refactor `tblite` D4 cache to mirror Fortran allocation.
 
-  In `crates/tb/src/disp/d4.rs`, change cache fields to the Fortran dimensionality:
+  In `crates/tb/src/disp/d4/mod.rs`, change cache fields to the Fortran dimensionality:
 
   ```rust
   pub struct DispersionCache {
@@ -398,7 +398,7 @@ Keep these names and module boundaries so source-to-source review stays mechanic
 
 - [x] 7. Add D4S support to `D4Dispersion` without changing D4 callers.
 
-  In `crates/tb/src/disp/d4.rs`, use an enum or boxed trait object that preserves the public D4 constructor while allowing D4S:
+  In `crates/tb/src/disp/d4/mod.rs`, use an enum or boxed trait object that preserves the public D4 constructor while allowing D4S:
 
   ```rust
   pub enum D4DispersionModel {

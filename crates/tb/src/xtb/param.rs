@@ -9,9 +9,6 @@ pub trait XtbParameters {
     /// Get method name
     fn method_name(&self) -> &'static str;
 
-    /// Get dispersion type
-    fn dispersion_type(&self) -> DispersionType;
-
     /// Get s6 parameter
     fn s6(&self) -> Real;
 
@@ -23,15 +20,4 @@ pub trait XtbParameters {
 
     /// Get a2 parameter
     fn a2(&self) -> Real;
-}
-
-/// Dispersion correction types
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DispersionType {
-    /// No dispersion correction
-    None,
-    /// D3 dispersion correction
-    D3,
-    /// D4 dispersion correction
-    D4,
 }

@@ -1,7 +1,6 @@
-use dftd4::model::{dzeta_tanh, zeta_tanh, D4Model, D4QMod, DispersionModel, GxtbD4SRevModel};
-use mctc::io::{Element, Structure};
-use nalgebra::Point3;
+use dftd4::{DispersionModel, Element, Point3, Structure};
 use ndarray::{Array2, Array3};
+use revd4::{dzeta_tanh, zeta_tanh, RevD4Model};
 
 fn assert_close(actual: f64, expected: f64, tol: f64) {
     assert!(
@@ -52,14 +51,14 @@ fn dzeta_tanh_matches_si_eq_175b_and_finite_difference() {
 }
 
 #[test]
-fn gxtb_d4srev_model_uses_extracted_h_o_reference_tables() {
+fn revd4_model_uses_extracted_h_o_reference_tables() {
     let structure = Structure::new(
         vec![Element::Hydrogen, Element::Oxygen],
         vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.8, 0.0, 0.0)],
     )
     .unwrap();
 
-    let model = GxtbD4SRevModel::new(&structure);
+    let model = RevD4Model::new(&structure);
 
     assert_eq!(model.ncoup, 2);
     assert_eq!(model.unique_vec, vec![1, 8]);
@@ -89,41 +88,7 @@ fn gxtb_d4srev_model_uses_extracted_h_o_reference_tables() {
 }
 
 #[test]
-fn standard_d4_gxtb_qmod_uses_gxtb_tanh_reference_family() {
-    let structure = Structure::new(
-        vec![Element::Oxygen, Element::Hydrogen],
-        vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.8, 0.0, 0.0)],
-    )
-    .unwrap();
-
-    let standard = D4Model::new(&structure, Some(D4QMod::Gxtb));
-    let reference = GxtbD4SRevModel::new(&structure);
-
-    // Both recovered routes are backed by the same closed-binary
-    // set_refq_gxtb/set_refalpha_gxtb tables.  The standard model is the
-    // standalone executable's ncoup=1 route; the D4SRev model keeps the
-    // pair-coupled reference-weight surface for equation-level audits.
-    assert_eq!(standard.unique_vec, reference.unique_vec);
-    for species in 0..standard.unique_vec.len() {
-        for iref in 0..standard.ref_count[species] {
-            assert_close(
-                standard.q[iref][species],
-                reference.q[iref][species],
-                1.0e-15,
-            );
-            for iw in 0..23 {
-                assert_close(
-                    standard.aiw[iw][iref][species],
-                    reference.aiw[iw][iref][species],
-                    1.0e-12,
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn gxtb_d4srev_water_reference_weights_match_released_x86_handoff() {
+fn revd4_water_reference_weights_match_released_x86_handoff() {
     let structure = Structure::new(
         vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
         vec![
@@ -133,7 +98,7 @@ fn gxtb_d4srev_water_reference_weights_match_released_x86_handoff() {
         ],
     )
     .unwrap();
-    let model = GxtbD4SRevModel::new(&structure);
+    let model = RevD4Model::new(&structure);
     let cn = [1.9971068948466963, 0.9985534474233482, 0.9985534474233482];
     let q = [-0.6553084518194194, 0.3276542259097073, 0.32765422590970616];
     // Intel Fortran descriptor order: reference is the fastest dimension,
@@ -177,7 +142,7 @@ fn gxtb_d4srev_water_reference_weights_match_released_x86_handoff() {
         0.0,
     ];
     let mut actual = Array3::zeros((4, 3, 3));
-    model.weight_references(&structure, &cn, &q, &mut actual, None, None);
+    model.fill_reference_weights(&structure, &cn, &q, &mut actual, None, None);
 
     let mut max_error = 0.0_f64;
     for jat in 0..3 {
@@ -188,7 +153,7 @@ fn gxtb_d4srev_water_reference_weights_match_released_x86_handoff() {
             }
         }
     }
-    eprintln!("released x86 D4S-rev reference-weight max error {max_error:.16e}");
+    eprintln!("released x86 DFT-revD4 reference-weight max error {max_error:.16e}");
     eprintln!("actual={:?}", actual.iter().copied().collect::<Vec<_>>());
     assert!(max_error <= 1.0e-12);
 
@@ -204,7 +169,7 @@ fn gxtb_d4srev_water_reference_weights_match_released_x86_handoff() {
         0.45604846295785034,
     ];
     let mut c6 = Array2::zeros((3, 3));
-    model.get_atomic_c6(&structure, &actual, None, None, &mut c6, None, None);
+    model.fill_atomic_c6(&structure, &actual, None, None, &mut c6, None, None);
     let mut c6_max_error = 0.0_f64;
     for jat in 0..3 {
         for iat in 0..3 {
@@ -212,19 +177,19 @@ fn gxtb_d4srev_water_reference_weights_match_released_x86_handoff() {
                 c6_max_error.max((c6[[iat, jat]] - expected_c6_fortran[iat + 3 * jat]).abs());
         }
     }
-    eprintln!("released x86 D4S-rev atomic-C6 max error {c6_max_error:.16e}");
+    eprintln!("released x86 DFT-revD4 atomic-C6 max error {c6_max_error:.16e}");
     eprintln!("actual C6={:?}", c6);
     assert!(c6_max_error <= 1.0e-12);
 }
 
 #[test]
-fn gxtb_d4srev_single_reference_ce_cn_weight_derivative_is_exactly_zero() {
+fn revd4_single_reference_ce_cn_weight_derivative_is_exactly_zero() {
     let structure = Structure::new(
         vec![Element::Cerium, Element::Oxygen],
         vec![Point3::new(0.0, 0.0, 0.0), Point3::new(4.0, 0.0, 0.0)],
     )
     .unwrap();
-    let model = GxtbD4SRevModel::new(&structure);
+    let model = RevD4Model::new(&structure);
     assert_eq!(model.ref_count, vec![1, 4]);
 
     // Captured at the released x86 Ce2O3 non-self-consistent ATM writer.
@@ -235,7 +200,7 @@ fn gxtb_d4srev_single_reference_ce_cn_weight_derivative_is_exactly_zero() {
     let mut weights = Array3::zeros((4, 2, 2));
     let mut weight_cn_derivatives = Array3::zeros((4, 2, 2));
     let mut weight_charge_derivatives = Array3::zeros((4, 2, 2));
-    model.weight_references(
+    model.fill_reference_weights(
         &structure,
         &cn,
         &q,

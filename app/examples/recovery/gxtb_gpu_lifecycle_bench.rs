@@ -6,10 +6,8 @@ use mctc::env::Real;
 use mctc::io::{read_structure, CoordinateUnit, Structure};
 use serde_json::json;
 use tb::scf::ScfEigensolver;
-use tb::xtb::gxtb::scf::{
-    GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy,
-};
 use tb::wavefunction::Wavefunction;
+use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
 use tb::xtb::singlepoint::{xtb_singlepoint, CalculationOptions};
 use tb::{ElectronicStateReuse, PreparedCalculation, XtbCalculator};
 

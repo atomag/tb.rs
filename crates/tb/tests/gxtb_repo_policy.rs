@@ -619,7 +619,10 @@ fn shared_basis_layout_and_convergence_contracts_have_one_owner() {
 
     assert!(basis.contains("pub(crate) struct BasisLayoutRef"));
     assert!(basis.contains("pub(crate) fn layout(&self) -> BasisLayoutRef"));
-    assert_eq!(first_party_source.matches("struct BasisLayoutRef").count(), 1);
+    assert_eq!(
+        first_party_source.matches("struct BasisLayoutRef").count(),
+        1
+    );
     assert!(electronic.contains("let layout = basis.layout();"));
     assert!(resident_driver.contains("let basis_layout = basis.layout();"));
 
@@ -998,7 +1001,7 @@ fn canonical_generic_facility_owners_are_enforced() {
             ("algebra::blas", relative.starts_with("blas/")),
             ("algebra::lapack", relative.starts_with("lapack/")),
             ("algebra::threading", relative == "parallel.rs"),
-            ("dftd4::", relative == "disp/d4.rs"),
+            ("dftd4::", relative == "disp/d4/mod.rs"),
             (
                 "hdf5_lite",
                 relative == "wavefunction/hdf5.rs"
@@ -1095,6 +1098,32 @@ fn visit_rust_files(directory: &Path, visitor: &mut dyn FnMut(&Path, &str)) {
             let source = fs::read_to_string(&path).expect("read Rust source");
             visitor(&path, &source);
         }
+    }
+}
+
+fn visit_first_party_text_files(directory: &Path, visitor: &mut dyn FnMut(&Path, &str)) {
+    if !directory.exists() || !should_scan(directory) {
+        return;
+    }
+    for entry in fs::read_dir(directory).expect("read first-party text directory") {
+        let path = entry.expect("read first-party text entry").path();
+        if !should_scan(&path) {
+            continue;
+        }
+        if path.is_dir() {
+            visit_first_party_text_files(&path, visitor);
+            continue;
+        }
+        let extension = path.extension().and_then(|ext| ext.to_str());
+        if !matches!(
+            extension,
+            Some("rs" | "md" | "toml" | "py" | "json" | "jsonl" | "yml" | "yaml" | "txt")
+        ) && path.file_name().and_then(|name| name.to_str()) != Some("Cargo.lock")
+        {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read first-party text source");
+        visitor(&path, &source);
     }
 }
 
@@ -1246,7 +1275,6 @@ fn shared_dependencies_are_inherited_from_the_workspace() {
         (
             "crates/dftd4/Cargo.toml",
             &[
-                "algebra.workspace = true",
                 "mctc.workspace = true",
                 "ndarray.workspace = true",
                 "nalgebra.workspace = true",
@@ -1254,11 +1282,16 @@ fn shared_dependencies_are_inherited_from_the_workspace() {
             ][..],
         ),
         (
+            "crates/revd4/Cargo.toml",
+            &["dftd4.workspace = true", "ndarray.workspace = true"][..],
+        ),
+        (
             "crates/tb/Cargo.toml",
             &[
                 "algebra.workspace = true",
                 "mctc.workspace = true",
                 "dftd4.workspace = true",
+                "revd4.workspace = true",
                 "ndarray.workspace = true",
                 "nalgebra.workspace = true",
                 "libm.workspace = true",
@@ -1731,6 +1764,145 @@ fn rustdoc_workflow_builds_three_governed_views_and_restricts_pages_deployment()
 }
 
 #[test]
+fn dispersion_migration_has_no_legacy_api_or_flat_file_paths() {
+    let root = workspace_root();
+    let forbidden = [
+        concat!("Dispersion", "Type"),
+        concat!("Scf", "Dispersion"),
+        concat!("No", "Dispersion"),
+        concat!("scf_iterate_with_cn_", "dispersion"),
+        concat!("scf_iterate_with_scf_", "dispersion"),
+        concat!("dispersion_contributes_to_", "scf"),
+        concat!("contributes_to_", "scf"),
+        concat!("as_", "d4("),
+        concat!("from_gxtb_binary_", "wired"),
+        concat!("crates/tb/src/disp/d3", ".rs"),
+        concat!("crates/tb/src/disp/d4", ".rs"),
+        concat!("crates/tb/src/disp/none", ".rs"),
+        concat!("crates/tb/src/disp/type", ".rs"),
+        concat!("disp/correction/compat", ".rs"),
+        concat!("disp/correction/scf", ".rs"),
+        concat!("disp/d3/runtime", ".rs"),
+        concat!("d3_trait_", "integration"),
+    ];
+    let mut hits = Vec::new();
+    for relative in ["app", "crates", "docs", "scripts", "tools"] {
+        visit_first_party_text_files(&root.join(relative), &mut |path, source| {
+            for term in forbidden {
+                if source.contains(term) {
+                    hits.push(format!(
+                        "{} contains retired dispersion surface {term:?}",
+                        path.display()
+                    ));
+                }
+            }
+        });
+    }
+    assert!(
+        hits.is_empty(),
+        "retired dispersion APIs, aliases, or paths remain:\n{}",
+        hits.join("\n")
+    );
+
+    for retired in [
+        PathBuf::from("crates/tb/src/disp").join(concat!("d3", ".rs")),
+        PathBuf::from("crates/tb/src/disp").join(concat!("d4", ".rs")),
+        PathBuf::from("crates/tb/src/disp").join(concat!("none", ".rs")),
+        PathBuf::from("crates/tb/src/disp").join(concat!("type", ".rs")),
+        PathBuf::from("crates/tb/src/disp/correction").join(concat!("compat", ".rs")),
+        PathBuf::from("crates/tb/src/disp/correction").join(concat!("scf", ".rs")),
+        PathBuf::from("crates/tb/src/disp/d3").join(concat!("runtime", ".rs")),
+        PathBuf::from("crates/tb/tests").join(concat!("d3_trait_", "integration.rs")),
+    ] {
+        assert!(
+            !root.join(&retired).exists(),
+            "retired dispersion file remains: {}",
+            retired.display()
+        );
+    }
+}
+
+#[test]
+fn dftd4_and_revd4_are_independent_package_owners() {
+    let root = workspace_root();
+    let dftd4_manifest =
+        fs::read_to_string(root.join("crates/dftd4/Cargo.toml")).expect("read dftd4 manifest");
+    let revd4_manifest =
+        fs::read_to_string(root.join("crates/revd4/Cargo.toml")).expect("read revd4 manifest");
+    let tb_manifest =
+        fs::read_to_string(root.join("crates/tb/Cargo.toml")).expect("read tb manifest");
+
+    let has_manifest_line =
+        |manifest: &str, expected: &str| manifest.lines().any(|line| line.trim() == expected);
+    assert!(has_manifest_line(
+        &dftd4_manifest,
+        "license = \"LGPL-3.0-or-later\""
+    ));
+    assert!(has_manifest_line(
+        &revd4_manifest,
+        "license = \"LGPL-3.0-or-later\""
+    ));
+    assert!(!has_manifest_line(
+        &dftd4_manifest,
+        "algebra.workspace = true"
+    ));
+    assert!(!has_manifest_line(
+        &dftd4_manifest,
+        "revd4.workspace = true"
+    ));
+    assert!(has_manifest_line(&revd4_manifest, "dftd4.workspace = true"));
+    assert!(!has_manifest_line(&revd4_manifest, "tb.workspace = true"));
+    assert!(has_manifest_line(&tb_manifest, "revd4.workspace = true"));
+
+    for package in ["crates/dftd4", "crates/revd4"] {
+        assert!(root.join(package).join("README.md").exists());
+        assert!(root.join(package).join("COPYING").exists());
+        assert!(root.join(package).join("COPYING.LESSER").exists());
+    }
+    assert!(root.join("crates/revd4/src/model.rs").exists());
+    assert!(root.join("crates/revd4/src/data.rs").exists());
+    assert!(!root.join("crates/dftd4/src/model/d4srev.rs").exists());
+    assert!(!root.join("crates/dftd4/src/model/d4srev_data.rs").exists());
+
+    let mut dftd4_source = String::new();
+    collect_rs_sources(&root.join("crates/dftd4/src"), &mut dftd4_source);
+    let mut revd4_source = String::new();
+    collect_rs_sources(&root.join("crates/revd4/src"), &mut revd4_source);
+    for removed in [
+        "D4QMod::Gxtb",
+        "GxtbD4SRevModel",
+        "d4srev_data",
+        "pub fn get_eeq_hardness",
+        "pub fn get_eeq_gamma",
+        "pub fn eeq_charges",
+        "precompute_c6_fortran",
+    ] {
+        assert!(
+            !dftd4_source.contains(removed),
+            "dftd4 retains removed coupling {removed:?}"
+        );
+    }
+    assert_eq!(
+        dftd4_source
+            .matches("pub fn precompute_reference_c6")
+            .count()
+            + revd4_source
+                .matches("pub fn precompute_reference_c6")
+                .count(),
+        1,
+        "D4-family C6 reference construction must have one owner"
+    );
+    let model_trait = fs::read_to_string(root.join("crates/dftd4/src/model/type.rs"))
+        .expect("read D4 model contract");
+    assert!(model_trait.contains("fn reference_polarizability"));
+    assert!(model_trait.contains("fn c8_extrapolation_factor"));
+    let d4_model =
+        fs::read_to_string(root.join("crates/dftd4/src/model/d4.rs")).expect("read D4 model");
+    assert!(!d4_model.contains("pub fn weight_references("));
+    assert!(!d4_model.contains("pub fn get_atomic_c6("));
+}
+
+#[test]
 fn workspace_dependency_graph_is_exact_and_layered() {
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -1740,6 +1912,7 @@ fn workspace_dependency_graph_is_exact_and_layered() {
         "dftd4",
         "hdf5-lite",
         "mctc",
+        "revd4",
         "stda",
         "tb",
         "tb-cli",
@@ -1749,19 +1922,21 @@ fn workspace_dependency_graph_is_exact_and_layered() {
         ("dftd4", "crates/dftd4/Cargo.toml"),
         ("hdf5-lite", "crates/hdf5-lite/Cargo.toml"),
         ("mctc", "crates/mctc/Cargo.toml"),
+        ("revd4", "crates/revd4/Cargo.toml"),
         ("stda", "crates/stda/Cargo.toml"),
         ("tb", "crates/tb/Cargo.toml"),
         ("tb-cli", "app/Cargo.toml"),
     ];
     let expected: BTreeMap<&str, BTreeSet<&str>> = [
         ("algebra", BTreeSet::new()),
-        ("dftd4", BTreeSet::from(["algebra", "mctc"])),
+        ("dftd4", BTreeSet::from(["mctc"])),
         ("hdf5-lite", BTreeSet::new()),
         ("mctc", BTreeSet::new()),
+        ("revd4", BTreeSet::from(["dftd4"])),
         ("stda", BTreeSet::from(["algebra", "mctc", "tb"])),
         (
             "tb",
-            BTreeSet::from(["algebra", "dftd4", "hdf5-lite", "mctc"]),
+            BTreeSet::from(["algebra", "dftd4", "hdf5-lite", "mctc", "revd4"]),
         ),
         ("tb-cli", BTreeSet::from(["mctc", "stda", "tb"])),
     ]
@@ -1829,6 +2004,7 @@ fn workspace_packages_declare_enforced_lint_policy() {
         "app/Cargo.toml",
         "crates/algebra/Cargo.toml",
         "crates/dftd4/Cargo.toml",
+        "crates/revd4/Cargo.toml",
         "crates/mctc/Cargo.toml",
         "crates/stda/Cargo.toml",
         "crates/tb/Cargo.toml",

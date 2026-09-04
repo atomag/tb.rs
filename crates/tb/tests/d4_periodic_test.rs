@@ -4,13 +4,13 @@
 //!
 //! Reference: tblite/src/tblite/disp/d4.f90
 
+use dftd4::DispersionModel;
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3};
 
 use tb::container::ContainerCache;
-use tb::context::Context;
 use tb::disp::d4::{D4Dispersion, DispersionCache};
-use tb::disp::r#type::DispersionType;
+
 use tb::wavefunction::Wavefunction;
 
 fn updated_cache(d4: &D4Dispersion, structure: &Structure) -> ContainerCache {
@@ -39,10 +39,9 @@ fn test_d4_basic_h2_molecule() {
     let d4 = D4Dispersion::from_gfn2(&structure);
 
     // Test basic energy calculation (non-self-consistent)
-    let ctx = Context::default();
     let wfn = Wavefunction::default();
     let mut cache = updated_cache(&d4, &structure);
-    let energy = d4.get_energy(&ctx, &structure, &mut cache, &wfn).unwrap();
+    let energy = d4.scf_energy(&structure, &mut cache, &wfn).unwrap();
 
     println!("H2 dispersion energy: {:.12} Hartree", energy);
 
@@ -67,10 +66,9 @@ fn test_d4_basic_water_molecule() {
     let d4 = D4Dispersion::from_gfn2(&structure);
 
     // Test basic energy calculation
-    let ctx = Context::default();
     let wfn = Wavefunction::default();
     let mut cache = updated_cache(&d4, &structure);
-    let energy = d4.get_energy(&ctx, &structure, &mut cache, &wfn).unwrap();
+    let energy = d4.scf_energy(&structure, &mut cache, &wfn).unwrap();
 
     println!("H2O dispersion energy: {:.12} Hartree", energy);
 
@@ -100,16 +98,15 @@ fn test_d4_molecule_vs_periodic() {
     let d4_pbc = D4Dispersion::from_gfn2(&structure_pbc);
 
     // Calculate both energies
-    let ctx = Context::default();
     let wfn = Wavefunction::default();
     let mut cache_mol = updated_cache(&d4_mol, &structure_mol);
     let mut cache_pbc = updated_cache(&d4_pbc, &structure_pbc);
 
     let energy_mol = d4_mol
-        .get_energy(&ctx, &structure_mol, &mut cache_mol, &wfn)
+        .scf_energy(&structure_mol, &mut cache_mol, &wfn)
         .unwrap();
     let energy_pbc = d4_pbc
-        .get_energy(&ctx, &structure_pbc, &mut cache_pbc, &wfn)
+        .scf_energy(&structure_pbc, &mut cache_pbc, &wfn)
         .unwrap();
 
     println!("Molecule energy:  {:.12} Hartree", energy_mol);
@@ -173,7 +170,10 @@ fn test_d4_weight_references_direct() {
     let structure = Structure::new(elements, positions).unwrap();
 
     let d4 = D4Dispersion::from_gfn2(&structure);
-    let mref = d4.model().get_max_ref();
+    let mref = d4
+        .standard_model()
+        .expect("standard D4 model")
+        .max_reference_count();
 
     println!("mref = {}", mref);
     assert!(mref >= 1, "mref should be at least 1");
@@ -190,7 +190,10 @@ fn test_d4_weight_references_direct() {
     // Check ref counts
     for &z in &unique_vec {
         let idx = unique_vec.iter().position(|&x| x == z).unwrap();
-        let nref = d4.model().get_ref_count(idx);
+        let nref = d4
+            .standard_model()
+            .expect("standard D4 model")
+            .reference_count(idx);
         println!("  Z={}: nref={}", z, nref);
         assert!(nref >= 1);
     }
@@ -198,11 +201,12 @@ fn test_d4_weight_references_direct() {
     // Create some dummy CN and charges
     let cn = vec![1.0, 1.0];
     let q = vec![0.0, 0.0];
-    let mut gwvec = ndarray::Array2::zeros((mref, 2));
+    let mut gwvec = ndarray::Array3::zeros((mref, 2, 1));
 
     // Call weight_references directly
-    d4.model()
-        .weight_references(&structure, &cn, &q, &mut gwvec, None, None);
+    d4.standard_model()
+        .expect("standard D4 model")
+        .fill_reference_weights(&structure, &cn, &q, &mut gwvec, None, None);
 
     println!("gwvec shape: {:?}", gwvec.shape());
     println!("gwvec:\n{:.6}", gwvec);
@@ -211,7 +215,7 @@ fn test_d4_weight_references_direct() {
     for iat in 0..2 {
         let mut sum = 0.0;
         for iref in 0..mref {
-            let w = gwvec[[iref, iat]];
+            let w = gwvec[[iref, iat, 0]];
             assert!(w.is_finite(), "gwvec should be finite");
             sum += w;
         }
@@ -231,10 +235,9 @@ fn test_d4_gradient_finite_difference() {
 
     let d4 = D4Dispersion::from_gfn2(&structure);
 
-    let ctx = Context::default();
     let wfn = Wavefunction::default();
     let mut cache = updated_cache(&d4, &structure);
-    let gradient = d4.get_gradient(&ctx, &structure, &mut cache, &wfn).unwrap();
+    let gradient = d4.scf_gradient(&structure, &mut cache, &wfn).unwrap();
 
     println!("Gradient:");
     for iat in 0..2 {
@@ -275,12 +278,9 @@ fn test_d4_potential() {
 
     let d4 = D4Dispersion::from_gfn2(&structure);
 
-    let ctx = Context::default();
     let wfn = Wavefunction::default();
     let mut cache = updated_cache(&d4, &structure);
-    let potential = d4
-        .get_potential(&ctx, &structure, &mut cache, &wfn)
-        .unwrap();
+    let potential = d4.scf_potential(&structure, &mut cache, &wfn).unwrap();
 
     println!("Potential:");
     for iat in 0..3 {
