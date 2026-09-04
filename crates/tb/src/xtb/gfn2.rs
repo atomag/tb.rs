@@ -1342,10 +1342,6 @@ impl XtbParameters for Gfn2Parameters {
         "GFN2-xTB"
     }
 
-    fn dispersion_type(&self) -> crate::xtb::param::DispersionType {
-        crate::xtb::param::DispersionType::D4
-    }
-
     fn s6(&self) -> Real {
         self.s6
     }

@@ -28,8 +28,6 @@ use crate::context::Context;
 use crate::cutoff::bounded_lattice_translations_for_cutoff;
 #[cfg(feature = "gxtb-audit")]
 use crate::disp::d4::D4Dispersion;
-#[cfg(feature = "gxtb-audit")]
-use crate::disp::r#type::DispersionType;
 use crate::electronic::integrals::{
     HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
 };
@@ -4196,12 +4194,11 @@ impl Model {
         potential.vqp.assign(&aes_potential.vqp);
 
         if include_dispersion_potential {
-            let ctx = Context::default();
-            let d4 = D4Dispersion::from_gxtb_binary_wired(structure);
+            let d4 = D4Dispersion::from_released_gxtb(structure);
             let mut d4_cache = ContainerCache::new();
             d4.update(structure, &mut d4_cache)?;
             let mut d4_atom_potential = Array1::<Real>::zeros(structure.natoms);
-            d4.get_potential_into(&ctx, structure, &mut d4_cache, wfn, &mut d4_atom_potential)?;
+            d4.accumulate_scf_potential(structure, &mut d4_cache, wfn, &mut d4_atom_potential)?;
             for (iat, value) in d4_atom_potential.iter().copied().enumerate() {
                 potential.vat[[iat, 0]] += value;
             }

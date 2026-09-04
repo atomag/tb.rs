@@ -1,7 +1,7 @@
 use crate::basis::BasisSet;
 use crate::container::{ContainerCache, InteractionList};
 use crate::coulomb::{EffectiveCoulomb, Multipole, ShellCoulombCache, ThirdOrderInteraction};
-use crate::disp::r#type::DispersionType;
+use crate::disp::D4Dispersion;
 use crate::error::{Error, Result};
 use crate::scf::auto_trah::{AutoTrahMonitor, AutoTrahRecommendation};
 use crate::scf::block_solver::ScfBlockEigensolver;
@@ -142,11 +142,7 @@ fn scf_env_flag(name: &str) -> bool {
 fn print_macrocycle_matrix_jsonl(trace: &ScfMacrocycleTrace) {
     eprint!(
         "{{\"event\":\"rust_macrocycle_trace\",\"iteration\":{},\"energy\":{:.17e},\"delta_energy\":{:.17e},\"density_rmsd\":{:.17e},\"diis_applied\":{},\"level_shift\":",
-        trace.iteration,
-        trace.energy,
-        trace.delta_energy,
-        trace.density_rmsd,
-        trace.diis_applied
+        trace.iteration, trace.energy, trace.delta_energy, trace.density_rmsd, trace.diis_applied
     );
     match trace.level_shift {
         Some(value) => eprint!("{:.17e}", value),

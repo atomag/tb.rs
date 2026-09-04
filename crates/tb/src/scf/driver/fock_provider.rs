@@ -110,7 +110,7 @@ fn build_raw_focks_for_wavefunction_with_method_hooks(
     multipole: Option<&Multipole>,
     interactions: Option<&InteractionList>,
     include_stabilizers: bool,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     external_electric_field: Option<[f64; 3]>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
@@ -189,7 +189,7 @@ fn build_raw_focks_for_wavefunction(
     multipole: Option<&Multipole>,
     interactions: Option<&InteractionList>,
     include_stabilizers: bool,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     external_electric_field: Option<[f64; 3]>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
@@ -298,7 +298,7 @@ struct ScfAoSigmaResponse<'a> {
     multipole: Option<&'a Multipole>,
     interactions: Option<&'a InteractionList>,
     include_stabilizers: bool,
-    dispersion: Option<&'a dyn DispersionType>,
+    dispersion: Option<&'a D4Dispersion>,
     external_electric_field: Option<[f64; 3]>,
     local_dispersion_cache: Option<ContainerCache>,
     local_interaction_cache: Option<ContainerCache>,
@@ -330,7 +330,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         multipole: Option<&'a Multipole>,
         interactions: Option<&'a InteractionList>,
         include_stabilizers: bool,
-        dispersion: Option<&'a dyn DispersionType>,
+        dispersion: Option<&'a D4Dispersion>,
         external_electric_field: Option<[f64; 3]>,
         dense_fock: Option<&'a mut dyn DenseFockContribution>,
         temperature: f64,
@@ -414,7 +414,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         multipole: Option<&'a Multipole>,
         interactions: Option<&'a InteractionList>,
         include_stabilizers: bool,
-        dispersion: Option<&'a dyn DispersionType>,
+        dispersion: Option<&'a D4Dispersion>,
         external_electric_field: Option<[f64; 3]>,
         dense_fock: Option<&'a mut dyn DenseFockContribution>,
         temperature: f64,
@@ -766,21 +766,19 @@ impl<'a> ScfAoSigmaResponse<'a> {
             interaction.add_potential(self.structure, &response_wfn, scc_potential);
         }
         if let Some(dispersion) = self.dispersion {
-            let Some(dcache) = self.local_dispersion_cache.as_mut() else {
-                return Ok(None);
-            };
+            let dcache = self.local_dispersion_cache.as_mut().ok_or_else(|| {
+                Error::InvalidInput(
+                    "GFN2 analytic D4 response requires a prepared dispersion cache".to_string(),
+                )
+            })?;
             prepare_disp_vat_buffer(disp_vat, self.structure.natoms);
-            let handled = dispersion.get_potential_response_into(
-                &crate::context::Context::default(),
+            dispersion.accumulate_scf_potential_response(
                 self.structure,
                 dcache,
                 self.base_wfn,
                 &response_wfn,
                 disp_vat,
             )?;
-            if !handled {
-                return Ok(None);
-            }
             for (iat, v) in disp_vat
                 .iter()
                 .copied()

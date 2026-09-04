@@ -3,15 +3,17 @@ name = "dftd4"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-license.workspace = true
+license = "LGPL-3.0-or-later"
 repository.workspace = true
 description = "DFT-D4 dispersion correction library"
+readme = "README.md"
+keywords = ["chemistry", "dispersion", "dft", "d4"]
+categories = ["science"]
 
 [lints]
 workspace = true
 
 [dependencies]
-algebra.workspace = true
 mctc.workspace = true
 ndarray.workspace = true
 nalgebra.workspace = true

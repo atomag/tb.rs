@@ -152,17 +152,15 @@ pub(super) fn run_scf(
         coulomb_model.enable_periodic(mol, 1.0e-6)?;
     }
 
-    // g-xTB runtime preparation installs the binary-wired D4 object. Reuse the
-    // single runtime-owned cache already populated by the classical pre-SCF
-    // evaluation instead of retaining the same O(N²) D4 state twice.
-    let (scf_dispersion, scf_dispersion_cache) = if xtb_calc.h0.is_gxtb() {
-        (None, Some(&mut dispersion_cache))
+    // g-xTB owns its electronically coupled D4 object inside the prepared SCF
+    // runtime. Charge-independent corrections such as D3 remain exclusively in
+    // the classical non-SCF ledger for both maintained Hamiltonians.
+    let scf_dispersion = if xtb_calc.h0.is_gxtb() {
+        None
     } else {
-        (
-            Some(xtb_calc.dispersion.as_ref()),
-            Some(&mut dispersion_cache),
-        )
+        xtb_calc.dispersion.scf_d4()
     };
+    let scf_dispersion_cache = Some(&mut dispersion_cache);
     let moment_spin_polarization = accuracy
         .initial_magnetic_moments
         .as_ref()

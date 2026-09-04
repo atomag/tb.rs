@@ -1,13 +1,13 @@
-// This file is part of tb.rs.
+// This file is part of revd4.
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-//! Closed g-xTB D4S-rev tables extracted from the x86_64 `libxtb.a`.
+//! Closed g-xTB DFT-revD4 tables extracted from the x86_64 `libxtb.a`.
 //!
 //! Generated from `tmp/gxtb_tables/all_element_tables.json`, which is produced by
 //! `scripts/gxtb_table_coverage.py --values-out` and backed by
 //! `scripts/extract_gxtb_d4srev_tables.py`.
 
-use mctc::env::Real;
+use dftd4::Real;
 
 pub const SUPPORTED_MAX_ELEM: usize = 103;
 pub const MAX_REF: usize = 7;

@@ -114,14 +114,7 @@ fn compute_final_derivatives(
 
     if gradient_components.dispersion {
         let dispersion_started = timing.as_ref().map(|_| Instant::now());
-        xtb_calc.dispersion.get_gradient_sigma_into(
-            &ctx,
-            mol,
-            &mut runtime.dispersion_cache,
-            wfn,
-            &mut gradient,
-            &mut sigma,
-        )?;
+        xtb_calc.dispersion.accumulate_scf_gradient_sigma(mol, &mut runtime.dispersion_cache, wfn, &mut gradient, &mut sigma)?;
         if let (Some(stats), Some(started)) = (timing.as_mut(), dispersion_started) {
             stats.dispersion_time += started.elapsed();
         }

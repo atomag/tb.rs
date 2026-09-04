@@ -8,8 +8,8 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use crate::container::ContainerCache;
-use crate::disp::d4::{D4DebugState, D4Dispersion};
-use crate::disp::NoDispersion;
+use crate::disp::d4::{D4DebugState, D4Dispersion, D4QMod, RationalDampingParameters};
+use crate::disp::DispersionCorrection;
 use crate::error::{Error, Result};
 use crate::scf::{InitialGuess, ScfEigensolver};
 use crate::wavefunction::{get_molecular_dipole_moment, Wavefunction};
@@ -437,19 +437,29 @@ fn build_calculator(
         FixtureDispersion::Default => calc,
         FixtureDispersion::None => {
             let mut calc = calc;
-            calc.dispersion = Box::new(NoDispersion::new());
+            calc.dispersion = DispersionCorrection::None;
             calc
         }
         FixtureDispersion::D4 => {
             let mut calc = calc;
-            calc.dispersion = Box::new(D4Dispersion::from_gfn2(structure));
+            calc.dispersion = D4Dispersion::from_gfn2(structure).into();
             calc
         }
         FixtureDispersion::D4S => {
             let mut calc = calc;
-            calc.dispersion = Box::new(D4Dispersion::new_d4s_dispersion(
-                structure, 1.0, 2.7, 0.52, 5.0, 5.0,
-            ));
+            calc.dispersion = D4Dispersion::smooth(
+                structure,
+                RationalDampingParameters {
+                    s6: 1.0,
+                    s8: 2.7,
+                    s9: 5.0,
+                    a1: 0.52,
+                    a2: 5.0,
+                    alp: 16.0,
+                },
+                D4QMod::Gfn2,
+            )
+            .into();
             calc
         }
     };
@@ -617,12 +627,21 @@ fn build_d4_state_fixture(
     let d4 = match request.dispersion {
         FixtureDispersion::Default => match request.method {
             FixtureMethod::Gfn2 => D4Dispersion::from_gfn2(structure),
-            FixtureMethod::Gxtb => D4Dispersion::from_gxtb_binary_wired(structure),
+            FixtureMethod::Gxtb => D4Dispersion::from_released_gxtb(structure),
         },
         FixtureDispersion::D4 => D4Dispersion::from_gfn2(structure),
-        FixtureDispersion::D4S => {
-            D4Dispersion::new_d4s_dispersion(structure, 1.0, 2.7, 0.52, 5.0, 5.0)
-        }
+        FixtureDispersion::D4S => D4Dispersion::smooth(
+            structure,
+            RationalDampingParameters {
+                s6: 1.0,
+                s8: 2.7,
+                s9: 5.0,
+                a1: 0.52,
+                a2: 5.0,
+                alp: 16.0,
+            },
+            D4QMod::Gfn2,
+        ),
         FixtureDispersion::None => {
             return Err(Error::InvalidInput(
                 "cannot dump D4 state when dispersion is disabled".to_string(),

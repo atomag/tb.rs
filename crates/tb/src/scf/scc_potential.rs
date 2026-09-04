@@ -6,7 +6,7 @@ use crate::coulomb::{
     shell_coulomb_potential_into as model_shell_coulomb_potential_into, EffectiveCoulomb,
     Multipole, ShellCoulombCache, ThirdOrderInteraction,
 };
-use crate::disp::r#type::DispersionType;
+use crate::disp::D4Dispersion;
 use crate::error::{Error, Result};
 use crate::external::ElectricField;
 use crate::scf::coulomb_boundary::{
@@ -326,7 +326,7 @@ pub(crate) fn update_scc_potential_for_fock_with_method_hooks(
     multipole: Option<&Multipole>,
     interactions: Option<&crate::container::InteractionList>,
     include_stabilizers: bool,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     external_electric_field: Option<[f64; 3]>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
@@ -391,9 +391,8 @@ pub(crate) fn update_scc_potential_for_fock_with_method_hooks(
     }
     let stage_started = collect_timing.then(crate::time::Instant::now);
     if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
-        let ctx = Context::default();
         prepare_disp_vat_buffer(disp_vat, structure.natoms);
-        dispersion.get_potential_into(&ctx, structure, dcache, wfn, disp_vat)?;
+        dispersion.accumulate_scf_potential(structure, dcache, wfn, disp_vat)?;
         for (iat, v) in disp_vat.iter().copied().enumerate().take(structure.natoms) {
             scc_potential.vat[[iat, 0]] += v;
         }
@@ -469,7 +468,7 @@ pub(crate) fn update_scc_potential_for_fock(
     multipole: Option<&Multipole>,
     interactions: Option<&crate::container::InteractionList>,
     include_stabilizers: bool,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     external_electric_field: Option<[f64; 3]>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
@@ -546,9 +545,8 @@ pub(crate) fn update_scc_potential_for_fock(
     }
     let stage_started = collect_timing.then(crate::time::Instant::now);
     if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
-        let ctx = Context::default();
         prepare_disp_vat_buffer(disp_vat, structure.natoms);
-        dispersion.get_potential_into(&ctx, structure, dcache, wfn, disp_vat)?;
+        dispersion.accumulate_scf_potential(structure, dcache, wfn, disp_vat)?;
         for (iat, v) in disp_vat.iter().copied().enumerate().take(structure.natoms) {
             scc_potential.vat[[iat, 0]] += v;
         }

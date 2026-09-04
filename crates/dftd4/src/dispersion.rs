@@ -10,7 +10,7 @@ use nalgebra::{Point3, Vector3};
 
 use crate::charges::solve_eeq_charges;
 use crate::damping::{bj_damping_factor, RationalDampingParameters};
-use crate::model::D4Model;
+use crate::model::{D4Model, DispersionModel};
 use crate::ncoord::get_coordination_number_d4;
 
 /// Dispersion energy components
@@ -188,8 +188,8 @@ fn compute_dispersion_energy_with_cn_charges(
         return DispersionEnergy::zero();
     }
 
-    let c6_matrix = model.get_c6_coefficients(structure, cn, charges);
-    let c8_matrix = model.get_c8_coefficients(structure, cn, charges);
+    let c6_matrix = model.c6_coefficients(structure, cn, charges);
+    let c8_matrix = model.c8_coefficients(structure, cn, charges);
 
     let two_body = compute_two_body_energy(structure, &c6_matrix, &c8_matrix, params, cutoff.disp2);
 
@@ -348,8 +348,8 @@ pub fn get_properties(
     let charges = solve_eeq_charges(structure, &cn, structure.total_charge)
         .map(|q| q.charges)
         .expect("D4 EEQ solve failed while computing properties");
-    let c6_coefficients = model.get_c6_coefficients(structure, &cn, &charges);
-    let polarizabilities = model.get_polarizabilities(structure, &cn, &charges);
+    let c6_coefficients = model.c6_coefficients(structure, &cn, &charges);
+    let polarizabilities = model.polarizabilities(structure, &cn, &charges);
 
     Properties {
         coordination_numbers: cn,
@@ -394,8 +394,8 @@ pub fn get_pairwise_dispersion(
         .map(|q| q.charges)
         .expect("D4 EEQ solve failed while computing pairwise dispersion");
 
-    let c6_matrix = model.get_c6_coefficients(structure, &cn, &charges);
-    let c8_matrix = model.get_c8_coefficients(structure, &cn, &charges);
+    let c6_matrix = model.c6_coefficients(structure, &cn, &charges);
+    let c8_matrix = model.c8_coefficients(structure, &cn, &charges);
 
     let translations = get_lattice_points(&structure.periodic, &structure.lattice, cutoff.disp2);
 
@@ -499,6 +499,7 @@ pub fn get_pairwise_dispersion(
     (energy2, energy3)
 }
 
+/// Recover the pairwise D4 damping radius ratio from C6 and C8.
 pub fn get_r4r2_approx(c6: f64, c8: f64) -> f64 {
     if c6.abs() < 1e-12 {
         1.0
@@ -515,6 +516,7 @@ pub fn distance(p1: Point3<f64>, p2: Point3<f64>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::D4QMod;
     use mctc::io::Element;
     use nalgebra::Point3;
 
@@ -572,7 +574,7 @@ mod tests {
         ];
 
         let structure = Structure::new(elements, positions).unwrap();
-        let model = D4Model::new(&structure, None);
+        let model = D4Model::new(&structure, D4QMod::Eeq);
         let params = RationalDampingParameters::GFN2_XTB;
         let cutoff = RealspaceCutoff::default();
 
@@ -592,7 +594,7 @@ mod tests {
         ];
 
         let structure = Structure::new(elements, positions).unwrap();
-        let model = D4Model::new(&structure, None);
+        let model = D4Model::new(&structure, D4QMod::Eeq);
         let params = RationalDampingParameters::GFN2_XTB;
         let cutoff = RealspaceCutoff::default();
 
@@ -611,7 +613,7 @@ mod tests {
         ];
 
         let structure = Structure::new(elements, positions).unwrap();
-        let model = D4Model::new(&structure, None);
+        let model = D4Model::new(&structure, D4QMod::Eeq);
 
         let mut params = RationalDampingParameters::GFN2_XTB;
         params.s9 = 0.0;
@@ -632,7 +634,7 @@ mod tests {
         ];
 
         let structure = Structure::new(elements, positions).unwrap();
-        let model = D4Model::new(&structure, None);
+        let model = D4Model::new(&structure, D4QMod::Eeq);
         let params = RationalDampingParameters::GFN2_XTB;
         let cutoff = RealspaceCutoff::default();
 

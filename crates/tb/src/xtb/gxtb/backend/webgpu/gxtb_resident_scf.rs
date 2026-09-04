@@ -1062,7 +1062,6 @@ impl GxtbResidentCanonicalMacrocycle {
     }
 }
 
-
 /// Complete borrowed input for one production resident restricted g-xTB SCF run.
 ///
 /// Geometry-static potential and AO-Fock resources must already be prepared in
@@ -1124,13 +1123,11 @@ impl WebGpuContext {
         input: GxtbResidentScfExecutionInputF32<'_>,
     ) -> Result<GxtbResidentScfExecutionOutputF32> {
         let d4 = match (input.d4_kernel_matrix, input.d4_charge_parameters) {
-            (Some(kernel_matrix), Some(charge_parameters)) => {
-                Some(GxtbResidentD4InputF32 {
-                    kernel_matrix,
-                    charge_parameters,
-                    atom_count: input.atom_count,
-                })
-            }
+            (Some(kernel_matrix), Some(charge_parameters)) => Some(GxtbResidentD4InputF32 {
+                kernel_matrix,
+                charge_parameters,
+                atom_count: input.atom_count,
+            }),
             (None, None) => None,
             _ => {
                 return Err(Error::InvalidInput(
@@ -1189,10 +1186,7 @@ impl WebGpuContext {
                 encoder,
                 &[
                     (graph.final_density(), square * size_of::<f32>()),
-                    (
-                        graph.final_weighted_density(),
-                        square * size_of::<f32>(),
-                    ),
+                    (graph.final_weighted_density(), square * size_of::<f32>()),
                     (graph.final_coefficients(), square * size_of::<f32>()),
                     (graph.final_orbital_energies(), n * size_of::<f32>()),
                     (graph.final_alpha_occupations(), n * size_of::<f32>()),
@@ -1220,11 +1214,9 @@ impl WebGpuContext {
                 "production resident g-xTB SCF terminal state",
             )?
             .wait_decode(|slices| {
-                let total_energy = pod_vec_from_bytes::<[f32; 2]>(
-                    slices[11],
-                    1,
-                    "resident final total energy",
-                )?[0];
+                let total_energy =
+                    pod_vec_from_bytes::<[f32; 2]>(slices[11], 1, "resident final total energy")?
+                        [0];
                 let control = pod_vec_from_bytes::<GxtbResidentScfControlGpu>(
                     slices[12],
                     1,

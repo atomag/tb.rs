@@ -213,6 +213,9 @@ pub(super) fn prepare_singlepoint_runtime(
         .scf
         .prepare(mol, &calc.basis, &calc.h0, &calc.coulomb)?;
     if calc.h0.is_gxtb() {
+        if calc.dispersion.scf_d4().is_none() {
+            runtime.scf.set_gxtb_self_consistent_dispersion(None, mol)?;
+        }
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         if gxtb_execution.scf.uses_webgpu() {
             let context = runtime.webgpu.take();
@@ -223,17 +226,15 @@ pub(super) fn prepare_singlepoint_runtime(
                 runtime.scf.ensure_gxtb_webgpu_geometry_signature(signature);
             }
         } else {
-            runtime
-                .scf
-                .configure_gxtb_webgpu_scf(gxtb_execution.scf)?;
+            runtime.scf.configure_gxtb_webgpu_scf(gxtb_execution.scf)?;
         }
         #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
-        runtime
-            .scf
-            .configure_gxtb_webgpu_scf(gxtb_execution.scf)?;
-        runtime
-            .scf
-            .update_gxtb_dispersion_cache(mol, &mut runtime.dispersion_cache)?;
+        runtime.scf.configure_gxtb_webgpu_scf(gxtb_execution.scf)?;
+        if calc.dispersion.scf_d4().is_some() {
+            runtime
+                .scf
+                .update_gxtb_dispersion_cache(mol, &mut runtime.dispersion_cache)?;
+        }
     }
     if let Some(started) = stage_started {
         eprintln!(

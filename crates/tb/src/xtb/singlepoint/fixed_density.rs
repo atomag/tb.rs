@@ -90,8 +90,7 @@ const GXTB_FIXED_DENSITY_RUNTIME_OWNER_INVENTORY: [GxtbFixedDensityRuntimeOwner;
     GxtbFixedDensityRuntimeOwner {
         component: GxtbFixedDensityOwnerComponent::Tb2,
         energy_producer: "GxtbShellTbRuntime::energy::first_order_offsite_plus_second_order",
-        fock_producer:
-            "GxtbShellTbRuntime::accumulate_potential_into::first_order_offsite_plus_second_order",
+        fock_producer: "GxtbShellTbRuntime::accumulate_potential_into::first_order_offsite_plus_second_order",
         normal_runtime_route: "update_scc_potential_for_fock::gxtb_shell_tb_runtime",
         runtime_weight: 1.0,
         fock_channels: &["shell_scalar_fixed_reference_plus_charge_response"],
@@ -221,8 +220,8 @@ pub fn validate_gxtb_fixed_density_runtime_owner_inventory(
 }
 
 /// Return the complete validated O8 fixed-density runtime owner inventory.
-pub fn gxtb_fixed_density_runtime_owner_inventory(
-) -> Result<&'static [GxtbFixedDensityRuntimeOwner]> {
+pub fn gxtb_fixed_density_runtime_owner_inventory()
+-> Result<&'static [GxtbFixedDensityRuntimeOwner]> {
     validate_gxtb_fixed_density_runtime_owner_inventory(
         &GXTB_FIXED_DENSITY_RUNTIME_OWNER_INVENTORY,
     )?;
@@ -726,10 +725,7 @@ fn xtb_gxtb_fixed_density_ledger_impl(
             ));
         };
         let cn = prepared.cn;
-        let gxtb_dispersion = gxtb
-            .dispersion
-            .as_ref()
-            .map(|dispersion| dispersion as &dyn DispersionType);
+        let gxtb_dispersion = gxtb.dispersion.as_ref();
         let nspin = wfn.nspin.max(1);
         let nao = xtb_calc.basis.nao();
         let mut scratch = ScfScratch::new(mol, &xtb_calc.basis, nao, nspin);
