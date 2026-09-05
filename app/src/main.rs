@@ -21,14 +21,14 @@ use mctc::env::Real;
 use mctc::io::{
     read_structure_from_str, write_structure, CoordinateUnit, FileType, PeriodicBoundary, Structure,
 };
-use tb::calculation::{CalculationRequest, CalculationResult, Calculator};
+use tb::ceh::Ceh;
 use tb::container::InteractionRole;
+use tb::electronic::ElectronicState;
 use tb::io::cube::CubeGridSettings;
 use tb::localization::{
     parse_shell_localization_u_comment, ShellLocalizationU, ShellLocalizationUInput,
     SHELL_LOCALIZATION_U_HAMILTONIAN_KEY, SHELL_LOCALIZATION_U_STABILIZER_KEY,
 };
-use tb::method::XtbCalculator;
 use tb::properties::{
     AtomicPolarizabilityMethod, ExcitationMethod, ExcitationRequest, PolarizabilityMethod,
     PolarizabilityRequest, PropertyRequest, PropertyResult,
@@ -37,17 +37,18 @@ use tb::scf::{
     InitialGuess, MixerSettings, ScfEigensolver, ScfExecutionPolicy, ScfSubspaceAlgorithm,
     ScfTranslationBlockPolicy,
 };
-use tb::wavefunction::Wavefunction;
 use tb::xtb::artifacts::{
     validate_output_path_collisions, CubeArtifactKind, CubeArtifactRequest, XtbArtifactRequest,
 };
-use tb::xtb::execution::{ensure_shared_xtb_method, execute_xtb_singlepoint};
-use tb::xtb::gxtb::ResponseLevel as GxtbDerivativeCapability;
-use tb::xtb::optimization::{xtb_optimize, OptimizationSettings};
+use tb::xtb::gxtb::ResponseLevel;
+use tb::xtb::optimization::OptimizationSettings;
 use tb::xtb::singlepoint::{
-    AccuracySettings, ElectronicTemperature, ScfTemperatureAnneal, SCF_TEMPERATURE_ANNEAL_SPEC,
+    ElectronicTemperature, ScfOptions, ScfTemperatureAnneal, SCF_TEMPERATURE_ANNEAL_SPEC,
 };
+use tb::xtb::{EnergyResult, GradientResult, StateReuse};
+use tb::xtb::{Gfn2, Gfn2Calculation, Gxtb, XtbCalculation};
 
+mod calculation;
 mod cli;
 mod commands;
 mod config;
@@ -86,31 +87,26 @@ mod tests {
         }
     }
 
-    fn sample_result() -> CalculationResult {
-        CalculationResult {
-            energy: -1.25,
-            energies: Array1::from(vec![-0.5, -0.75]),
-            classical_energy: 0.25,
-            scf_energy: -1.50,
-            gradient: Some(
-                Array2::from_shape_vec((2, 3), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap(),
-            ),
+    fn sample_result() -> RunOutput {
+        RunOutput::Gradient(GradientResult {
+            energy: EnergyResult {
+                total: -1.25,
+                pre_scf: 0.25,
+                electronic: -1.50,
+                convergence: tb::ConvergenceReport {
+                    converged: true,
+                    iterations: 7,
+                    trah_steps: 0,
+                    trah_accepted_steps: 0,
+                },
+                solvation: None,
+            },
+            gradient: Array2::from_shape_vec((2, 3), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap(),
             stress: Some(
                 Array2::from_shape_vec((3, 3), vec![1.0, 0.1, 0.2, 0.3, 2.0, 0.4, 0.5, 0.6, 3.0])
                     .unwrap(),
             ),
-            converged: true,
-            iterations: 7,
-            scf_trah_steps: 0,
-            scf_trah_accepted_steps: 0,
-            solvation_energy: None,
-            solvation_model: None,
-            solvation_energy_elec: None,
-            solvation_energy_cds: None,
-            solvation_energy_cm5: None,
-            solvation_energy_shift: None,
-            electronic_state: None,
-        }
+        })
     }
 
     #[cfg(feature = "json-output")]
@@ -180,9 +176,9 @@ mod tests {
             "NaCoO2 tb.u.stabilizer=Co:d:0.05:0.7:0.02",
         )
         .unwrap();
-        let settings = AccuracySettings {
+        let settings = ScfOptions {
             temperature_anneal: ScfTemperatureAnneal::from_spec("auto", 0.0).unwrap(),
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
 
         validate_poscar_shell_localization_u_for_singlepoint(&input, &settings).unwrap();
@@ -194,7 +190,7 @@ mod tests {
             "NaCoO2 tb.u.hamiltonian=Co:d:0.05:0.7:0.02",
         )
         .unwrap();
-        let settings = AccuracySettings::default();
+        let settings = ScfOptions::default();
 
         validate_poscar_shell_localization_u_for_singlepoint(&input, &settings).unwrap();
     }
@@ -309,22 +305,16 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap();
-        let calculator = build_calculator(
+        let calculation = build_calculation(
             Method::Gxtb,
-            &structure,
+            structure,
             false,
             &ShellLocalizationUInput::default(),
-            GxtbDerivativeCapability::EnergyOnly,
+            ResponseLevel::Energy,
         )
-        .expect("build energy-only CLI g-xTB calculator");
-        let gxtb = calculator
-            .as_xtb()
-            .expect("CLI g-xTB builder must retain the concrete calculator");
-
-        assert_eq!(
-            gxtb.gxtb_derivative_capability(),
-            Some(GxtbDerivativeCapability::EnergyOnly)
-        );
+        .expect("build energy-only CLI g-xTB session");
+        let gxtb = calculation.as_gxtb().expect("concrete g-xTB session");
+        assert_eq!(gxtb.response_level(), ResponseLevel::Energy);
     }
 
     #[test]
@@ -564,7 +554,7 @@ mod tests {
 
     #[test]
     fn orbital_selector_resolves_against_the_final_spin_occupations() {
-        let mut wavefunction = Wavefunction::default();
+        let mut wavefunction = ElectronicState::default();
         wavefunction.focc = vec![
             Array1::from(vec![1.0, 1.0, 0.0, 0.0]),
             Array1::from(vec![1.0, 0.0, 0.0, 0.0]),
@@ -722,13 +712,14 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = tb::ceh::CehCalculator::new(&structure).unwrap();
+        let mut calculation =
+            crate::calculation::AppCalculation::Ceh(Ceh::default().prepare(structure).unwrap());
         let mut settings = accuracy_settings(Accuracy::Normal);
         settings.initial_guess = Some(InitialGuess::Restart {
             path: "state.npz".to_string(),
         });
 
-        let err = match run_singlepoint_detailed(&calc, &structure, false, &settings, false) {
+        let err = match calculation.energy(&settings) {
             Ok(_) => panic!("CEH should not ignore restart settings"),
             Err(err) => err,
         };
@@ -760,14 +751,13 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.74, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut calculation = Gfn2::default().prepare(structure).unwrap();
         let mut settings = accuracy_settings(Accuracy::Loose);
         settings.max_iterations = 1;
-
-        let run = run_singlepoint_detailed(&calc, &structure, false, &settings, true)
-            .expect("xTB wavefunction retention should keep the final state");
-
-        assert!(run.wavefunction.is_some());
+        calculation
+            .energy(&settings)
+            .expect("xTB session must retain its accepted state");
+        assert!(calculation.state().is_some());
     }
 
     #[test]
@@ -787,7 +777,7 @@ mod tests {
 
     #[test]
     fn mixer_broyden() {
-        let mut settings = AccuracySettings::default();
+        let mut settings = ScfOptions::default();
         apply_mixer_opts(&mut settings, RunMixer::Broyden, None, None, None);
 
         match settings.mixer {
@@ -801,9 +791,9 @@ mod tests {
 
     #[test]
     fn mixer_adaptive() {
-        let mut settings = AccuracySettings {
+        let mut settings = ScfOptions {
             mixer_damping: Some(0.165),
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
         apply_mixer_opts(
             &mut settings,

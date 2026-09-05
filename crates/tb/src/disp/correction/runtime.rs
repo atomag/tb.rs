@@ -5,7 +5,7 @@ use ndarray::{Array1, Array2};
 use crate::container::ContainerCache;
 use crate::error::Result;
 use crate::scf::info::PotentialInfo;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 use super::DispersionCorrection;
 
@@ -35,7 +35,7 @@ impl DispersionCorrection {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Real> {
         match self {
             Self::None | Self::D3(_) => Ok(0.0),
@@ -49,7 +49,7 @@ impl DispersionCorrection {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Array1<Real>> {
         match self {
             Self::None | Self::D3(_) => Ok(Array1::zeros(structure.natoms)),
@@ -63,7 +63,7 @@ impl DispersionCorrection {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         gradient: &mut Array2<Real>,
         sigma: &mut Array2<Real>,
     ) -> Result<()> {

@@ -1,11 +1,10 @@
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, SymmetricEigen};
-use tb::calculation::{CalculationResult, Calculator};
-use tb::method::XtbCalculator;
 use tb::properties::{
     ExcitationMethod, ExcitationRequest, PropertyResult, TransitionResponse,
     TransitionResponseMethod, TransitionResponseRequest,
 };
+use tb::xtb::{EnergyResult, Gxtb, GxtbCalculation, ScfOptions};
 
 #[derive(Debug)]
 struct QuestRow {
@@ -258,19 +257,22 @@ fn spectrum(structure: &Structure, nstates: usize) -> tb::properties::Excitation
     spectrum
 }
 
-fn gxtb_ground(structure: &Structure) -> (XtbCalculator, CalculationResult) {
-    let calculator = XtbCalculator::gxtb(structure).unwrap();
-    let result = calculator.single_point(structure, None).unwrap();
-    assert!(result.converged, "g-xTB ground state did not converge");
-    (calculator, result)
+fn gxtb_ground(structure: &Structure) -> (GxtbCalculation, EnergyResult) {
+    let mut calculation = Gxtb::default().prepare(structure.clone()).unwrap();
+    let result = calculation.energy(&ScfOptions::default()).unwrap();
+    assert!(
+        result.convergence.converged,
+        "g-xTB ground state did not converge: periodicity={:?}, iterations={}, energy={:.16e}",
+        structure.periodic, result.convergence.iterations, result.total
+    );
+    (calculation, result)
 }
 
 fn gxtb_spectrum(structure: &Structure, nstates: usize) -> tb::properties::ExcitationSpectrum {
     let (calculator, ground) = gxtb_ground(structure);
     let result = stda::compute_gxtb_spectrum(
-        structure,
         &calculator,
-        &ground,
+        ground.convergence,
         ExcitationRequest {
             method: ExcitationMethod::StdaGxtb,
             nstates,
@@ -292,9 +294,8 @@ fn gxtb_response(
 ) -> Result<TransitionResponse, tb::Error> {
     let (calculator, ground) = gxtb_ground(structure);
     let result = stda::compute_gxtb_transition_response(
-        structure,
         &calculator,
-        &ground,
+        ground.convergence,
         TransitionResponseRequest {
             method,
             nstates,
@@ -308,12 +309,12 @@ fn gxtb_response(
 }
 
 #[test]
-fn borrowed_gxtb_wavefunction_adapter_matches_singlepoint_and_preserves_state() {
+fn borrowed_gxtb_state_matches_session_spectrum_and_preserves_state() {
     let structure = water();
     let (calculator, ground) = gxtb_ground(&structure);
-    let electronic_state = ground
-        .electronic_state()
-        .expect("single_point compatibility retains electronic state");
+    let electronic_state = calculator
+        .state()
+        .expect("session retains the accepted state");
     let coefficients = electronic_state.coeff.clone();
     let energies = electronic_state.emo.clone();
     let occupations = electronic_state.focc.clone();
@@ -324,10 +325,10 @@ fn borrowed_gxtb_wavefunction_adapter_matches_singlepoint_and_preserves_state() 
         include_transition_vectors: true,
     };
 
-    let owned = stda::compute_gxtb_spectrum(&structure, &calculator, &ground, request).unwrap();
-    let borrowed = stda::compute_gxtb_spectrum_from_converged_wavefunction(
+    let owned = stda::compute_gxtb_spectrum(&calculator, ground.convergence, request).unwrap();
+    let borrowed = stda::compute_gxtb_spectrum_from_converged_state(
         &structure,
-        &calculator,
+        calculator.basis(),
         electronic_state,
         request,
     )

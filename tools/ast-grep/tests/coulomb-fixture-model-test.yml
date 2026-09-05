@@ -1,0 +1,5 @@
+id: coulomb-fixture-model
+valid:
+  - 'let model = screened_model(&mol_calc.1);'
+invalid:
+  - 'let model = screened_model(&mol_calc.coulomb());'

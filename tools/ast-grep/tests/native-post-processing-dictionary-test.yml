@@ -1,0 +1,7 @@
+id: native-post-processing-dictionary
+valid:
+  - 'use crate::post_processing::dictionary::DoubleDictionary;'
+  - 'let path = "crate::api::double_dictionary";'
+invalid:
+  - 'use crate::api::double_dictionary::DoubleDictionary;'
+  - 'self.values = crate::api::double_dictionary::DoubleDictionary::new();'

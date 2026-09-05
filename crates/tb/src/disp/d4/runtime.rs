@@ -97,7 +97,7 @@ impl D4Dispersion {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Real> {
         let mut energy = 0.0;
         self.accumulate_scf_energy(structure, cache, wavefunction, &mut energy)?;
@@ -108,7 +108,7 @@ impl D4Dispersion {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         energy: &mut Real,
     ) -> Result<()> {
         let nat = structure.natoms;
@@ -208,7 +208,7 @@ impl D4Dispersion {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Array1<Real>> {
         let nat = structure.natoms;
         if nat < 2 {
@@ -283,7 +283,7 @@ impl D4Dispersion {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Array2<Real>> {
         Ok(self.scf_gradient_sigma(structure, cache, wavefunction)?.0)
     }
@@ -292,7 +292,7 @@ impl D4Dispersion {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         gradient: &mut Array2<Real>,
         sigma: &mut Array2<Real>,
     ) -> Result<()> {
@@ -377,7 +377,7 @@ impl D4Dispersion {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<(Array2<Real>, Array2<Real>)> {
         let nat = structure.natoms;
         let mut gradient = Array2::zeros((nat, 3));
@@ -399,7 +399,7 @@ impl D4Dispersion {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Array1<Real>> {
         let nat = structure.natoms;
         let mut potential = Array1::zeros(nat);
@@ -411,7 +411,7 @@ impl D4Dispersion {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         potential: &mut Array1<Real>,
     ) -> Result<()> {
         self.accumulate_scf_potential_impl(structure, cache, wavefunction, potential)
@@ -421,8 +421,8 @@ impl D4Dispersion {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        base_wavefunction: &Wavefunction,
-        response_wavefunction: &Wavefunction,
+        base_wavefunction: &ElectronicState,
+        response_wavefunction: &ElectronicState,
         potential: &mut Array1<Real>,
     ) -> Result<()> {
         self.accumulate_scf_potential_response_impl(
@@ -440,8 +440,8 @@ impl D4Dispersion {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        base_wavefunction: &Wavefunction,
-        response_wavefunction: &Wavefunction,
+        base_wavefunction: &ElectronicState,
+        response_wavefunction: &ElectronicState,
         potential: &mut Array1<Real>,
     ) -> Result<()> {
         let nat = structure.natoms;
@@ -549,7 +549,7 @@ impl D4Dispersion {
         &self,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         potential: &mut Array1<Real>,
     ) -> Result<()> {
         let nat = structure.natoms.min(potential.len());

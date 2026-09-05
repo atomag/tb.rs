@@ -2,7 +2,7 @@ use mctc::io::Structure;
 
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::{Potential, ScfPotentialScratch};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 /// Onsite third-order electrostatic interaction
 ///
@@ -72,7 +72,7 @@ impl ThirdOrderInteraction {
     }
 
     /// Compute total third-order atomwise energy into a mutable slice.
-    pub fn energy_slice(&self, wfn: &Wavefunction, structure: &Structure, energies: &mut [f64]) {
+    pub fn energy_slice(&self, wfn: &ElectronicState, structure: &Structure, energies: &mut [f64]) {
         const ISPIN: usize = 0;
         assert_eq!(
             energies.len(),
@@ -136,12 +136,12 @@ impl ThirdOrderInteraction {
     }
 
     /// Compute total third-order atomwise energy.
-    pub fn energy(&self, wfn: &Wavefunction, structure: &Structure, energies: &mut Vec<f64>) {
+    pub fn energy(&self, wfn: &ElectronicState, structure: &Structure, energies: &mut Vec<f64>) {
         self.energy_slice(wfn, structure, energies.as_mut_slice());
     }
 
     /// Compute the total third-order energy without allocating per-atom storage.
-    pub fn total_energy(&self, wfn: &Wavefunction, structure: &Structure) -> f64 {
+    pub fn total_energy(&self, wfn: &ElectronicState, structure: &Structure) -> f64 {
         const ISPIN: usize = 0;
         if self.shell_resolved {
             let mut energies = vec![0.0; structure.natoms];
@@ -169,7 +169,7 @@ impl ThirdOrderInteraction {
     /// Compute charge dependent potential shift from third-order interaction
     pub fn potential(
         &self,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         structure: &Structure,
         pot: &mut ScfPotentialScratch,
     ) {
@@ -234,7 +234,7 @@ impl ThirdOrderInteraction {
     /// Compute gradient of charge dependent potential shift
     pub fn potential_gradient(
         &self,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         structure: &Structure,
         pot: &mut Potential,
     ) {
@@ -423,7 +423,7 @@ impl ThirdOrderInteraction {
 mod tests {
     use super::*;
     use crate::basis::BasisSet;
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
     use mctc::io::Element;
     use mctc::io::Structure;
     use nalgebra::Point3;
@@ -467,7 +467,7 @@ mod tests {
         let third_order = ThirdOrderInteraction::new(&structure, hubbard_derivs, None);
 
         // Create a simple wavefunction
-        let mut wfn = Wavefunction::new(&BasisSet::default(), &structure).unwrap();
+        let mut wfn = ElectronicState::new(&BasisSet::default(), &structure).unwrap();
         wfn.qat[0][0] = 1.0;
 
         let mut energies = vec![0.0];

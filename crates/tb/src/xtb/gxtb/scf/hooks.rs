@@ -528,7 +528,7 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
 
     fn update_density(
         &mut self,
-        wavefunction: &mut crate::wavefunction::Wavefunction,
+        wavefunction: &mut crate::electronic::ElectronicState,
     ) -> Result<bool> {
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         if self.webgpu_policy.uses_gpu_density_and_xmat() {
@@ -550,7 +550,7 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
 
     fn update_energy_weighted_density(
         &mut self,
-        wavefunction: &mut crate::wavefunction::Wavefunction,
+        wavefunction: &mut crate::electronic::ElectronicState,
     ) -> Result<bool> {
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         if self.webgpu_policy.uses_gpu_density_and_xmat() {

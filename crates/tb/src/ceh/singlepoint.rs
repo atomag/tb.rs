@@ -13,11 +13,11 @@ use crate::scf::fock::prepare_shell_potential_for_fock;
 use crate::scf::mixer::{BroydenMixer, Mixer};
 use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::solver::{solve_generalized_eigenvalue_with_solver, ScfEigensolver};
-use crate::wavefunction::mulliken::{
+use crate::electronic::mulliken::{
     get_molecular_dipole_moment, get_mulliken_atomic_multipoles, get_mulliken_shell_charges,
     get_qat_from_qsh,
 };
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
@@ -32,7 +32,7 @@ pub struct CehSinglepointResult {
     /// Molecular dipole moment [x, y, z] in a.u.
     pub dipole: [Real; 3],
     /// Wavefunction data
-    pub wavefunction: Wavefunction,
+    pub wavefunction: ElectronicState,
 }
 
 /// Spin-polarized (UHF-style) results for CEH with nspin=2
@@ -127,7 +127,7 @@ pub(crate) fn ceh_singlepoint_with_solver(
     let density = compute_density_matrix(&eigenvectors, &focc);
     let energy = compute_energy(&eigenvalues, &focc);
 
-    let mut wavefunction = Wavefunction::new(&calculator.basis, structure)?;
+    let mut wavefunction = ElectronicState::new(&calculator.basis, structure)?;
     wavefunction.nocc = nocc;
     wavefunction.nuhf = nuhf;
     wavefunction.nel = vec![nel_alpha, nel_beta];
@@ -216,7 +216,7 @@ fn initial_ceh_potential(
         potential.vat[[iat, 0]] += charge_pot[iat];
     }
 
-    let mut potential_wfn = Wavefunction::new(&calculator.basis, structure)?;
+    let mut potential_wfn = ElectronicState::new(&calculator.basis, structure)?;
     potential_wfn.qat = vec![qat_guess.clone()];
     potential_wfn.qsh = vec![Array1::zeros(calculator.basis.nsh)];
     calculator
@@ -417,7 +417,7 @@ pub fn ceh_singlepoint_spin_polarized(
     }
 
     // Build final wavefunction with converged charges
-    let mut wavefunction = Wavefunction::new(&calculator.basis, structure)?;
+    let mut wavefunction = ElectronicState::new(&calculator.basis, structure)?;
     wavefunction.nocc = nocc;
     wavefunction.nuhf = nuhf;
     wavefunction.nel = vec![nel_alpha, nel_beta];
@@ -509,14 +509,14 @@ pub fn ceh_singlepoint_spin_polarized(
 
 /// Build a single spin-channel wavefunction from the full UHF wavefunction
 fn build_spin_channel_wavefunction(
-    full_wfn: &Wavefunction,
+    full_wfn: &ElectronicState,
     coeff: &Array2<Real>,
     emo: &Array1<Real>,
     focc: &Array1<Real>,
     density: &Array2<Real>,
     spin_idx: usize,
-) -> Wavefunction {
-    let mut wfn = Wavefunction::default();
+) -> ElectronicState {
+    let mut wfn = ElectronicState::default();
     wfn.nspin = 1;
     wfn.nocc = full_wfn.nocc;
     wfn.nuhf = 0.0; // Single spin channel

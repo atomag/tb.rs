@@ -1,0 +1,7 @@
+id: gxtb-fixture-d4-summary
+language: Rust
+message: Read the accepted-state D4 summary from its concrete session.
+severity: error
+rule:
+  pattern: '$CALC.compute_gxtb_d4_summary_source_from_wavefunction($GEOMETRY, $STATE)'
+fix: '$CALC.d4_summary_source($STATE)'

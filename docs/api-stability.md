@@ -1,29 +1,27 @@
 # API stability classes
 
-This document classifies every public root module in `tb`. The classification is
-mechanically checked by repository policy.
+Repository policy checks the public root module classification below.
 
 ## Stable facade
 
-The maintained calculation-facing contract consists of:
-
 ```text
-calculation context electronic error method properties
+context electronic error properties xtb
 ```
 
-These modules remain visible in generated documentation and carry the strongest
-compatibility expectation.
+Calculation clients use `tb::xtb::{Gfn2, Gxtb, ScfOptions}` and the concrete
+`Gfn2Calculation` or `GxtbCalculation` returned by preparation. Runtime selection
+uses the closed `XtbModel` and `XtbCalculation` enums. Energy, gradient and
+atomwise operations have distinct result types; accepted electronic state stays
+in the session until explicitly moved out.
 
 ## Expert public API
 
-The documented expert surface consists of:
-
 ```text
-api ceh io param post_processing solvation xtb
+ceh io param post_processing solvation
 ```
 
-Feature gates still apply to `api`, `param`, and `post_processing`. These modules
-are maintained for specialist callers, with narrower stability than the facade.
+`param` and `post_processing` remain feature-gated. CEH has its own concrete
+calculation interface. Native post-processing owns its scalar dictionary.
 
 ## Audit API
 
@@ -31,8 +29,8 @@ are maintained for specialist callers, with narrower stability than the facade.
 audit
 ```
 
-The audit module is available only with `gxtb-audit` and is governed as an
-evidence/replay boundary.
+`gxtb-audit` enables released-binary observations and replay. Audit matrix
+snapshots explicitly own their copies; normal session overlap access is borrowed.
 
 ## Crate-private infrastructure
 
@@ -40,29 +38,34 @@ evidence/replay boundary.
 experiment parallel
 ```
 
-The experiment planner records prediction-first performance evidence for
-first-party development tools. The parallel module owns internal execution
-machinery. Neither module is part of the public compatibility contract.
+These modules provide development experiment tracking and internal threading.
 
-## Compatibility implementation modules
+## Numerical implementation modules
 
-The following root modules remain public for source compatibility and are hidden
-from the generated root index:
+The following root modules expose existing numerical contracts to expert callers
+and tests and remain hidden from the generated root index:
 
 ```text
 adjlist basis blas classical container coulomb cutoff data disp external fit
 integral lapack localization mesh multicharge ncoord optimize output pairwise
-periodic_pair repulsion results scf spin time wavefunction wignerseitz
+periodic_pair repulsion scf spin time wignerseitz
 ```
 
-New code should use the stable or expert owners whenever an equivalent contract
-exists. A compatibility module can become deprecated only after first-party use
-has migrated and a canonical path is available.
+Their current visibility does not permit adding forwarding compatibility paths.
+Independent numerical owners retain their canonical paths during the ownership
+migration.
 
-## Narrow deprecated aliases
+## Removed compatibility interfaces
 
-The old `tb::scf::shell_coulomb` path redirects to
-`tb::xtb::gfn2::shell_coulomb`. The old H0 integral type paths redirect to
-`tb::electronic`, and old GFN2 repulsion-table accessors redirect to
-`tb::xtb::gfn2`. These aliases are hidden from generated documentation and carry
-deprecation notices.
+The compiled root no longer exports `calculation`, `method`, `api`, `results`, or
+`wavefunction`. Callers use concrete sessions and `electronic` directly.
+
+The old SCF shell-Coulomb module, H0 integral re-exports, repulsion parameter
+re-exports and g-xTB namespace aliases have been removed from compiled module
+interfaces. Canonical owners are `xtb::gfn2::shell_coulomb`,
+`electronic::integrals`, `xtb::gfn2`, and `xtb::gxtb` physical submodules.
+
+Physical removal of retired source files is a separate required check. The
+orphan-source test remains strict while the guarded removal is pending. Further
+nominal aliases and internal shared runtime owners are still migration work;
+this classification does not declare the full migration complete.

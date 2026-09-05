@@ -9,7 +9,7 @@ use nalgebra::Point3;
 use ndarray::{Array1, Array2};
 use std::path::PathBuf;
 use tb::basis::BasisSet;
-use tb::xtb::gxtb_shell_tb::GxtbThirdOrderShellTb;
+use tb::xtb::gxtb::charge::GxtbThirdOrderShellTb;
 
 fn fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb")

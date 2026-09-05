@@ -1,0 +1,7 @@
+id: convergence-report-assert
+language: Rust
+message: Read the explicit convergence field in assertion macro tokens.
+severity: error
+rule:
+  pattern: 'assert!($RESULT.convergence.converged(), $$$MESSAGE)'
+fix: 'assert!($RESULT.convergence.converged, $$$MESSAGE)'

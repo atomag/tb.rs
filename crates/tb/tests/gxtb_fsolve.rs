@@ -8,9 +8,9 @@ use mctc::io::{read_structure, CoordinateUnit};
 use ndarray::{Array2, Axis};
 use serde::Deserialize;
 use serde_json::Value;
+use tb::electronic::density::compute_density;
+use tb::electronic::get_fermi_filling;
 use tb::scf::solver::{solve_generalized_eigenvalue_with_solver, ScfEigensolver};
-use tb::wavefunction::density::compute_density;
-use tb::wavefunction::get_fermi_filling;
 use tb::xtb::GxtbModel;
 
 #[derive(Debug, Deserialize)]

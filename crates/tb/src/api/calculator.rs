@@ -9,10 +9,10 @@ use crate::api::context::{check_context_api, VpContext};
 use crate::api::double_dictionary::DoubleDictionary;
 use crate::api::result::VpResult;
 use crate::error::{Error, Result};
-use crate::wavefunction::Wavefunction;
-use crate::xtb::calculator::XtbCalculator;
+use crate::electronic::ElectronicState;
+use crate::xtb::system::XtbSystemCore;
 use crate::xtb::singlepoint::{
-    xtb_singlepoint, AtomEnergyMode, CalculationOptions, ElectronicTemperature,
+    xtb_singlepoint, AtomEnergyMode, ScfOptions, ElectronicTemperature,
 };
 
 const KELVIN_TO_HARTREE: Real = 3.166_808_578_545_117e-6;
@@ -22,9 +22,9 @@ pub struct VpCalculator {
     /// Method string.
     pub method: String,
     /// Wrapped core calculator implementation.
-    inner: XtbCalculator,
+    inner: XtbSystemCore,
     /// Canonical settings forwarded to the numerical calculation path.
-    pub options: CalculationOptions,
+    pub options: ScfOptions,
     /// Optional post-processing payload entries.
     pub post_processing: DoubleDictionary,
     /// Optional post-processing free-form entries.
@@ -45,7 +45,7 @@ impl VpCalculator {
         }
     }
 
-    fn singlepoint_options(&self) -> CalculationOptions {
+    fn singlepoint_options(&self) -> ScfOptions {
         let mut options = self.options.clone();
         options.atom_energy_mode = AtomEnergyMode::Atomwise;
         options
@@ -87,13 +87,13 @@ fn make_default_context() -> VpContext {
 
 /// Create a GFN2-xTB calculator.
 pub fn new_gfn2_calculator_api(structure: &Structure) -> Result<VpCalculator> {
-    let calculator = XtbCalculator::new_gfn2(structure)?;
-    let options = CalculationOptions {
+    let calculator = crate::xtb::gfn2::Gfn2System::new(structure)?;
+    let options = ScfOptions {
         electronic_temperature: ElectronicTemperature::Explicit(298.15 * KELVIN_TO_HARTREE),
         mixer_damping: Some(calculator.mixer_damping),
         max_iterations: calculator.max_iter,
         save_integrals: calculator.save_integrals,
-        ..CalculationOptions::default()
+        ..ScfOptions::default()
     };
     Ok(VpCalculator {
         method: String::from("GFN2-xTB"),
@@ -150,7 +150,7 @@ pub fn get_singlepoint_api(
     calculator: &mut VpCalculator,
     structure: &Structure,
 ) -> crate::error::Result<VpResult> {
-    let mut wfn = Wavefunction::default();
+    let mut wfn = ElectronicState::default();
     let options = calculator.singlepoint_options();
     let result_options = options.clone();
 

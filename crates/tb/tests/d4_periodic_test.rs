@@ -11,7 +11,7 @@ use nalgebra::{Matrix3, Point3};
 use tb::container::ContainerCache;
 use tb::disp::d4::{D4Dispersion, DispersionCache};
 
-use tb::wavefunction::Wavefunction;
+use tb::electronic::ElectronicState;
 
 fn updated_cache(d4: &D4Dispersion, structure: &Structure) -> ContainerCache {
     let mut cache = ContainerCache::new();
@@ -39,7 +39,7 @@ fn test_d4_basic_h2_molecule() {
     let d4 = D4Dispersion::from_gfn2(&structure);
 
     // Test basic energy calculation (non-self-consistent)
-    let wfn = Wavefunction::default();
+    let wfn = ElectronicState::default();
     let mut cache = updated_cache(&d4, &structure);
     let energy = d4.scf_energy(&structure, &mut cache, &wfn).unwrap();
 
@@ -66,7 +66,7 @@ fn test_d4_basic_water_molecule() {
     let d4 = D4Dispersion::from_gfn2(&structure);
 
     // Test basic energy calculation
-    let wfn = Wavefunction::default();
+    let wfn = ElectronicState::default();
     let mut cache = updated_cache(&d4, &structure);
     let energy = d4.scf_energy(&structure, &mut cache, &wfn).unwrap();
 
@@ -98,7 +98,7 @@ fn test_d4_molecule_vs_periodic() {
     let d4_pbc = D4Dispersion::from_gfn2(&structure_pbc);
 
     // Calculate both energies
-    let wfn = Wavefunction::default();
+    let wfn = ElectronicState::default();
     let mut cache_mol = updated_cache(&d4_mol, &structure_mol);
     let mut cache_pbc = updated_cache(&d4_pbc, &structure_pbc);
 
@@ -235,7 +235,7 @@ fn test_d4_gradient_finite_difference() {
 
     let d4 = D4Dispersion::from_gfn2(&structure);
 
-    let wfn = Wavefunction::default();
+    let wfn = ElectronicState::default();
     let mut cache = updated_cache(&d4, &structure);
     let gradient = d4.scf_gradient(&structure, &mut cache, &wfn).unwrap();
 
@@ -278,7 +278,7 @@ fn test_d4_potential() {
 
     let d4 = D4Dispersion::from_gfn2(&structure);
 
-    let wfn = Wavefunction::default();
+    let wfn = ElectronicState::default();
     let mut cache = updated_cache(&d4, &structure);
     let potential = d4.scf_potential(&structure, &mut cache, &wfn).unwrap();
 

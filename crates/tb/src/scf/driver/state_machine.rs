@@ -115,8 +115,8 @@ fn scf_iterate_with_method_hooks(
     shell_selfenergy: Option<&[f64]>,
     multipole: Option<&Multipole>,
     third_order: Option<&ThirdOrderInteraction>,
-    geometry_cache: Option<&ScfGeometryCache>,
-    method_hooks: &mut dyn ScfMethodHooks,
+    geometry_cache: Option<ScfProblem<'_>>,
+    method_hooks: &mut (impl ScfMethodHooks + ?Sized),
     dense_fock: Option<&mut dyn DenseFockContribution>,
     interactions: Option<&InteractionList>,
     dispersion: Option<&D4Dispersion>,
@@ -179,8 +179,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     shell_selfenergy: Option<&[f64]>,
     multipole: Option<&Multipole>,
     third_order: Option<&ThirdOrderInteraction>,
-    geometry_cache: Option<&ScfGeometryCache>,
-    method_hooks: &mut dyn ScfMethodHooks,
+    geometry_cache: Option<ScfProblem<'_>>,
+    method_hooks: &mut (impl ScfMethodHooks + ?Sized),
     mut dense_fock: Option<&mut dyn DenseFockContribution>,
     interactions: Option<&InteractionList>,
     dispersion: Option<&D4Dispersion>,
@@ -212,7 +212,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     } else {
         owned_geometry_cache =
             build_scf_geometry_cache(hamiltonian, basis, structure, cn, shell_selfenergy, None)?;
-        &owned_geometry_cache
+        owned_geometry_cache.as_problem()
     };
 
     let convergence_spec = crate::scf::convergence::ScfConvergenceSpec::from_criteria_with(
@@ -666,7 +666,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         let mut pending_method_fock = if use_prefetched_generation {
             prefetched_method_fock.take()
         } else {
-            let Wavefunction {
+            let ElectronicState {
                 density,
                 coeff,
                 qsh,
@@ -694,7 +694,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             }
             true
         } else {
-            let Wavefunction {
+            let ElectronicState {
                 density,
                 coeff,
                 qsh,
@@ -738,7 +738,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         if !method_owns_dense_fock && !pending_owns_dense_fock {
             if let Some(contribution) = dense_fock.as_mut() {
                 let nspin = wfn.nspin;
-                let Wavefunction {
+                let ElectronicState {
                     density,
                     coeff,
                     qsh,
@@ -1187,8 +1187,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 .as_mut()
                 .expect("translation-block cycle requires translation solver state");
             let nspin = wfn.nspin.max(1);
-            let wfn_ref: &mut Wavefunction = &mut wfn;
-            let Wavefunction {
+            let wfn_ref: &mut ElectronicState = &mut wfn;
+            let ElectronicState {
                 coeff: coeff_channels,
                 emo: emo_channels,
                 density: density_channels,
@@ -1244,8 +1244,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             let solver0 = &mut solver0_slice[0];
             let solver1 = &mut solver1_slice[0];
 
-            let wfn_ref: &mut Wavefunction = &mut wfn;
-            let Wavefunction {
+            let wfn_ref: &mut ElectronicState = &mut wfn;
+            let ElectronicState {
                 coeff: coeff_channels,
                 emo: emo_channels,
                 ..
@@ -1378,8 +1378,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 } else {
                     None
                 };
-                let wfn_ref: &mut Wavefunction = &mut wfn;
-                let Wavefunction {
+                let wfn_ref: &mut ElectronicState = &mut wfn;
+                let ElectronicState {
                     coeff: coeff_channels,
                     emo: emo_channels,
                     ..
@@ -1673,7 +1673,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             }
             let nspin = wfn.nspin;
             let prefetched = {
-                let Wavefunction {
+                let ElectronicState {
                     density,
                     coeff,
                     qsh,
@@ -2236,8 +2236,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                             .to_string(),
                     )
                 })?;
-                let wfn_ref: &mut Wavefunction = &mut wfn;
-                let Wavefunction {
+                let wfn_ref: &mut ElectronicState = &mut wfn;
+                let ElectronicState {
                     coeff: coefficient_channels,
                     emo: energy_channels,
                     ..

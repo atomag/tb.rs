@@ -2,9 +2,7 @@ use std::fs::File;
 use std::path::PathBuf;
 
 use mctc::io::{read_poscar, CoordinateUnit};
-use tb::method::XtbCalculator;
-use tb::wavefunction::Wavefunction;
-use tb::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
+use tb::xtb::{Gxtb, ScfOptions};
 
 fn nacl_structure() -> mctc::io::Structure {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -13,20 +11,10 @@ fn nacl_structure() -> mctc::io::Structure {
 }
 
 fn gxtb_engrad(structure: &mctc::io::Structure) -> (f64, ndarray::Array2<f64>) {
-    let calculator = XtbCalculator::gxtb(structure).unwrap();
-    let mut wavefunction = Wavefunction::new(calculator.basis(), structure).unwrap();
-    let result = xtb_singlepoint(
-        structure,
-        &calculator,
-        &mut wavefunction,
-        AccuracySettings {
-            compute_gradient: true,
-            ..AccuracySettings::default()
-        },
-    )
-    .unwrap();
-    assert!(result.converged);
-    (result.energy, result.gradient.unwrap())
+    let mut calculation = Gxtb::default().prepare(structure.clone()).unwrap();
+    let result = calculation.gradient(&ScfOptions::default()).unwrap();
+    assert!(result.energy.convergence.converged);
+    (result.energy.total, result.gradient)
 }
 
 #[test]

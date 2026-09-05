@@ -1,0 +1,10 @@
+id: pbc-audit-iterations
+language: Rust
+message: Compare the audit energy iteration report.
+severity: error
+rule:
+  pattern: 'assert_eq!($RESULT.iterations, $$$ARGS)'
+constraints:
+  RESULT:
+    regex: '^result$'
+fix: 'assert_eq!($RESULT.energy.convergence.iterations, $$$ARGS)'

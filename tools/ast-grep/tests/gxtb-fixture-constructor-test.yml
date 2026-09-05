@@ -1,0 +1,5 @@
+id: gxtb-fixture-constructor
+valid:
+  - 'let mut public = Gxtb::default().prepare(structure.clone()).expect("fixture");'
+invalid:
+  - 'let public = CalculatorBuilder::gxtb(&structure).expect("fixture");'

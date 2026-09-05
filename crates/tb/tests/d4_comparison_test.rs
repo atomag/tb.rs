@@ -9,7 +9,7 @@ use nalgebra::Point3;
 use tb::container::ContainerCache;
 use tb::disp::d4::{D4Dispersion, DispersionCache};
 
-use tb::wavefunction::Wavefunction;
+use tb::electronic::ElectronicState;
 
 fn updated_cache(d4: &D4Dispersion, structure: &Structure) -> ContainerCache {
     let mut cache = ContainerCache::new();
@@ -27,7 +27,7 @@ fn test_d4_h2_energy() {
     let structure = Structure::new(elements, positions).unwrap();
 
     let d4 = D4Dispersion::from_gfn2(&structure);
-    let wfn = Wavefunction::default();
+    let wfn = ElectronicState::default();
     let mut cache = updated_cache(&d4, &structure);
     let energy = d4.scf_energy(&structure, &mut cache, &wfn).unwrap();
 
@@ -51,7 +51,7 @@ fn test_d4_h2o_energy() {
     let structure = Structure::new(elements, positions).unwrap();
 
     let d4 = D4Dispersion::from_gfn2(&structure);
-    let wfn = Wavefunction::default();
+    let wfn = ElectronicState::default();
     let mut cache = updated_cache(&d4, &structure);
     let energy = d4.scf_energy(&structure, &mut cache, &wfn).unwrap();
 
@@ -70,7 +70,7 @@ fn test_d4_gradient_h2() {
     let structure = Structure::new(elements, positions).unwrap();
 
     let d4 = D4Dispersion::from_gfn2(&structure);
-    let wfn = Wavefunction::default();
+    let wfn = ElectronicState::default();
     let mut cache = updated_cache(&d4, &structure);
     let gradient = d4.scf_gradient(&structure, &mut cache, &wfn).unwrap();
 

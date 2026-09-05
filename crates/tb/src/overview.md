@@ -1,119 +1,94 @@
 # `tb`
 
-`tb` is the maintained tight-binding library in this workspace. It provides
-GFN2-xTB, g-xTB, CEH, self-consistent-field infrastructure, response
-properties, and the numerical kernels needed by those methods.
+`tb` implements maintained GFN2-xTB and g-xTB calculations, a separate CEH
+interface, SCF infrastructure, response properties and their numerical kernels.
 
 ## Supported public facade
 
-New calculation-facing code should enter through these modules:
+Construct a method with [`Gfn2`] or [`Gxtb`] and prepare a concrete
+[`Gfn2Calculation`] or [`GxtbCalculation`]. A session retains its method
+configuration, prepared system, accepted electronic state and reusable work.
+Runtime method selection uses [`XtbModel`] and [`XtbCalculation`].
 
-- [`calculation`] owns calculation requests, results, the object-safe
-  [`Calculator`](calculation::Calculator) contract, builders, and prepared
-  calculations.
-- [`method`] owns maintained method identities and method-specific calculator
-  constructors.
-- [`properties`] owns optional response and analysis requests and results.
-- [`error`] owns the crate-wide [`Error`](error::Error) and
-  [`Result`](error::Result) contract.
-- [`Context`] carries per-calculation execution context, and [`TraceSink`]
-  receives optional runtime diagnostics.
-
-The feature-gated `tb::audit` namespace exposes released-binary observations
-and replay tools. It is an audit boundary rather than a calculation API.
-`tb::xtb`, `tb::ceh`, `tb::solvation`, and selected
-I/O/analysis modules form the documented expert API. Other translated
-implementation namespaces remain
-public for source compatibility and are hidden from the generated root index.
-Their exact classification is governed in `docs/api-stability.md`.
-
-A request can be configured without reaching into an implementation module:
+Energy, nuclear gradients and atom-resolved energy decomposition are separate
+operations. Their [`EnergyResult`], [`GradientResult`] and [`AtomicEnergyResult`]
+values contain the requested observables. The accepted state remains in the
+calculation until explicitly exported.
 
 ```rust
-use tb::calculation::{CalculationOptions, CalculationRequest};
+use mctc::io::{Element, Structure};
+use nalgebra::Point3;
+use tb::xtb::{Gxtb, ScfOptions, StateReuse};
 
-let request = CalculationRequest::with_options(CalculationOptions::default())
-    .retain_electronic_state(true);
-assert!(request.retain_electronic_state);
+let structure = Structure::new(
+    vec![Element::Hydrogen, Element::Hydrogen],
+    vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+)?;
+let mut calculation = Gxtb::default().prepare(structure.clone())?;
+let energy = calculation.energy(&ScfOptions::default())?;
+assert!(energy.convergence.converged);
+
+let overlap = calculation.overlap();
+assert_eq!(overlap.dim(), (calculation.basis().nao(), calculation.basis().nao()));
+
+let state = calculation.take_state()?;
+assert!(calculation.state().is_none());
+calculation.replace_state(state)?;
+
+let mut displaced = structure;
+displaced.positions[1].x += 0.01;
+calculation.replace_structure(displaced, StateReuse::Preserve)?;
+let gradient = calculation.gradient(&ScfOptions::default())?;
+assert_eq!(gradient.gradient.dim(), (2, 3));
+# Ok::<(), tb::Error>(())
 ```
 
+[`properties`] contains optional response requests and results. [`Context`] and
+[`TraceSink`] provide execution context and diagnostics. The `gxtb-audit` feature
+enables released-binary observations and explicit replay snapshots.
 
-## API stability classes
+## State ownership
 
-Root modules are classified as stable facade, expert API, audit API, or hidden
-compatibility implementation. Narrow legacy aliases are deprecated only after
-first-party callers use their canonical owner.
+A prepared system owns its structure and immutable geometry products. The
+calculation session owns accepted electronic state and mutable work. State import
+validates every spin-channel shape and moves the supplied storage. Compatible
+geometry replacement preserves density and orbital allocations. Failed geometry
+or interaction preparation leaves the active structure and state intact.
 
-## Method-neutral electronic contracts
-
-The [`electronic`] namespace owns prepared Hamiltonian integrals and reexports
-the shared wavefunction, density, and potential contracts consumed by SCF and
-concrete methods.
-
-## Method-owned parameter adapters
-
-Method parameter tables and their construction adapters live under their method
-owners. GFN2 basis, Coulomb, repulsion, and SCF preparation bind generic kernels
-through `xtb::gfn2`, while method-neutral data contracts remain under
-[`electronic`].
+`GxtbCalculation::overlap` returns a borrowed matrix. Audit snapshots make explicit
+copies and retain the prepared geometry cache. No electronic state is embedded in
+an ordinary energy or gradient result.
 
 ## Dependency direction
 
-Arrows point from a consumer package to a package it depends on. The governed
-workspace graph is:
+The production package graph is:
 
 ```text
 algebra   -> {}
 mctc      -> {}
 hdf5-lite -> {}
-dftd4     -> {algebra, mctc}
-tb        -> {algebra, dftd4, hdf5-lite, mctc}
+dftd4     -> {mctc}
+revd4     -> {dftd4}
+tb        -> {algebra, dftd4, hdf5-lite, mctc, revd4}
 stda      -> {algebra, mctc, tb}
 tb-cli    -> {mctc, stda, tb}
 ```
 
-Shared versions and internal package paths are owned by the workspace manifest;
-member manifests inherit them with `workspace = true`. This keeps upstream
-version selection separate from downstream feature selection.
+SCF receives immutable matrix inputs through a borrowed `ScfProblem`. Internal
+method-runtime ownership, remaining reverse imports, scratch separation and
+resident device authority are still being migrated. The current status and
+remaining work are recorded in `docs/architecture.md`.
 
-The package graph is already acyclic. The source graph still contains legacy
-reverse edges among method-neutral infrastructure and method implementations.
-Refactoring therefore proceeds by ownership inversion inside `tb` before any
-additional crate split:
-
-1. keep the facade and its Rustdoc complete and stable;
-2. move method-neutral contracts inward, with method implementations depending
-   on those contracts;
-3. remove reverse dependencies from generic SCF, basis, integral, and
-   wavefunction owners into `xtb` or `ceh` implementations;
-4. reassess crate boundaries only after the source-module graph is acyclic.
-
-## State ownership
-
-[`CalculationRequest`] owns an optional initial electronic state. The final
-state is returned only when requested. [`CalculationResult`] is the single
-calculation-result owner; method implementations populate it and do not define
-parallel public result types.
-
-This ownership rule keeps restart state explicit and avoids hidden mutable
-state crossing calculator boundaries.
-
-## Feature groups
-
-- `runtime-diagnostics` enables the per-calculation diagnostic sink and is part
-  of the default feature set.
-- `openblas-eigensolver` selects the explicit OpenBLAS eigensolver adapter.
-- `param-io`, `api`, `post-processing`, and `restart-json` expose optional I/O
-  and analysis surfaces.
-- `gxtb-audit` exposes audit observations. `recovery-tests`, `parity-tests`,
-  `periodic-tests`, `finite-difference-tests`, and `slow-tests` gate validation
-  tiers rather than production algorithms.
+The [`electronic`] namespace owns shared electronic state and integral contracts.
+Method parameter adapters live under their physical method owners. Numerical
+kernel paths remain available to expert callers where required by decomposition
+and validation; retired calculation facades have no forwarding aliases.
 
 ## Generated documentation contract
 
-The crate overview is this file, included directly by `lib.rs`. Public facade
-modules deny missing documentation locally. The workspace documentation gate
-also rejects broken or private intra-doc links:
+This overview is included by `lib.rs`. API item documentation and executable
+examples are validated separately from numerical parity tests. The governed
+public, all-feature and private-item documentation checks are:
 
 ```text
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline
@@ -122,13 +97,16 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p tb --all-features --document-private-ite
 cargo test --workspace --doc --locked --offline
 ```
 
-Generated HTML is written under `target/doc/tb/index.html`.
-
-[`calculation`]: crate::calculation
-[`method`]: crate::method
+[`Gfn2`]: crate::xtb::Gfn2
+[`Gxtb`]: crate::xtb::Gxtb
+[`Gfn2Calculation`]: crate::xtb::Gfn2Calculation
+[`GxtbCalculation`]: crate::xtb::GxtbCalculation
+[`XtbModel`]: crate::xtb::XtbModel
+[`XtbCalculation`]: crate::xtb::XtbCalculation
+[`EnergyResult`]: crate::xtb::EnergyResult
+[`GradientResult`]: crate::xtb::GradientResult
+[`AtomicEnergyResult`]: crate::xtb::AtomicEnergyResult
 [`properties`]: crate::properties
-[`error`]: crate::error
+[`electronic`]: crate::electronic
 [`Context`]: crate::Context
 [`TraceSink`]: crate::TraceSink
-[`CalculationRequest`]: crate::calculation::CalculationRequest
-[`CalculationResult`]: crate::calculation::CalculationResult

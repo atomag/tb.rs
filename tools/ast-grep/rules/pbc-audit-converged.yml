@@ -1,0 +1,10 @@
+id: pbc-audit-converged
+language: Rust
+message: Assert the audit energy convergence report.
+severity: error
+rule:
+  pattern: 'assert!($RESULT.converged, $$$ARGS)'
+constraints:
+  RESULT:
+    regex: '^(result|scf)$'
+fix: 'assert!($RESULT.energy.convergence.converged, $$$ARGS)'

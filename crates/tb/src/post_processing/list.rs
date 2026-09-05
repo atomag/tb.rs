@@ -7,12 +7,12 @@ use mctc::io::Structure;
 
 use std::any::Any;
 
-use crate::api::double_dictionary::DoubleDictionary;
+use crate::post_processing::dictionary::DoubleDictionary;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::param::post_processing::PostProcessingRecord as PostProcessingParamRecord;
 use crate::post_processing::r#type::PostProcessingType;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 pub use crate::param::molmom::MolmomRecord;
 pub use crate::param::xtbml::XtbmlRecord;
@@ -85,7 +85,7 @@ impl PostProcessingList {
     pub fn compute(
         &mut self,
         mol: &Structure,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         cache_list: &mut [ContainerCache],
         ctx: &mut Context,
         prlevel: i32,

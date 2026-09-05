@@ -1,0 +1,7 @@
+id: stda-session-spectrum
+valid:
+  - 'stda::compute_gxtb_spectrum(&calculation, ground.convergence, request);'
+  - 'stda::compute_spectrum(structure, request);'
+invalid:
+  - 'stda::compute_gxtb_spectrum(structure, &calculation, &ground, request);'
+  - 'stda::compute_gxtb_transition_response(&structure, &calculation, &ground, request);'

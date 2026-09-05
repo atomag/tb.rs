@@ -35,7 +35,7 @@ fn build_mixer(settings: &MixerSettings, mixer_dim: usize) -> Box<dyn Mixer> {
     }
 }
 
-fn range_i_nocc_target(wfn: &Wavefunction, ispin: usize) -> f64 {
+fn range_i_nocc_target(wfn: &ElectronicState, ispin: usize) -> f64 {
     assert_eq!(
         wfn.nel.len(),
         2,
@@ -126,7 +126,7 @@ fn resolve_auto_mixer(
     }
 }
 
-fn wavefunction_min_homo_lumo_gap(wfn: &Wavefunction) -> Option<f64> {
+fn wavefunction_min_homo_lumo_gap(wfn: &ElectronicState) -> Option<f64> {
     assert_eq!(
         wfn.nel.len(),
         2,
@@ -206,7 +206,7 @@ fn apply_virtual_level_shift(
     }
 }
 
-fn previous_occupation_for_logical_spin(wfn: &Wavefunction, ispin: usize) -> Option<Vec<f64>> {
+fn previous_occupation_for_logical_spin(wfn: &ElectronicState, ispin: usize) -> Option<Vec<f64>> {
     if wfn.nspin == 1 {
         let alpha = wfn.focc.first()?;
         let beta = wfn.focc.get(1)?;

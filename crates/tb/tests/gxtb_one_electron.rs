@@ -12,16 +12,17 @@ use serde::Deserialize;
 use tb::audit::OneElectronResponseSource;
 use tb::basis::BasisSet;
 use tb::coulomb::shell::shell_coulomb_cache;
+use tb::electronic::integrals::HamiltonianIntegrals;
 use tb::multicharge::Eeqbc2025Parameters;
 use tb::scf::build_integral_bundle_for_structure;
 use tb::xtb::acp::{acp_scaled_projector_coefficient, AcpModel, AcpParameters};
-use tb::xtb::gxtb::environment::ChargeEquilibrationInput;
-use tb::xtb::gxtb::Model;
-use tb::xtb::gxtb_shell_tb::{
+use tb::xtb::gxtb::charge::{
     gxtb_atom_shell_overlap_potential_to_fock, GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb,
     GxtbSecondOrderShellTb, GxtbTb1DiscontinuityMode, GxtbThirdOrderShellTb,
 };
-use tb::xtb::h0::{CoreHamiltonian, HamiltonianIntegrals};
+use tb::xtb::gxtb::environment::ChargeEquilibrationInput;
+use tb::xtb::gxtb::Model;
+use tb::xtb::h0::CoreHamiltonian;
 use tb::xtb::qvszp::gxtb_qvszp_basis_table;
 
 static GXTB_ONE_ELECTRON_ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();

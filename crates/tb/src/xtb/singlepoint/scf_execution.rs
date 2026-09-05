@@ -2,9 +2,9 @@ use super::*;
 
 pub(super) fn run_scf_with_temperature_annealing(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &mut Wavefunction,
-    accuracy: &AccuracySettings,
+    calc: &impl PreparedXtbSystem,
+    wfn: &mut ElectronicState,
+    accuracy: &ScfOptions,
     runtime: &mut SinglepointExecutionRuntime,
 ) -> Result<SinglepointScfOutput> {
     let xtb_calc = calc;
@@ -64,13 +64,13 @@ pub(super) fn run_scf_with_temperature_annealing(
 }
 
 pub(super) fn scf_accuracy_for_temperature(
-    accuracy: &AccuracySettings,
+    accuracy: &ScfOptions,
     electronic_temperature: Real,
     max_iterations: usize,
     compute_gradient: bool,
     bootstrap_stage: bool,
     include_stabilizers: bool,
-) -> AccuracySettings {
+) -> ScfOptions {
     let mut stage_accuracy = accuracy.clone();
     stage_accuracy.temperature_anneal = None;
     stage_accuracy.electronic_temperature = ElectronicTemperature::Explicit(electronic_temperature);
@@ -91,9 +91,9 @@ pub(super) fn scf_accuracy_for_temperature(
 /// Run SCF iterations
 pub(super) fn run_scf(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &mut Wavefunction,
-    accuracy: &AccuracySettings,
+    calc: &impl PreparedXtbSystem,
+    wfn: &mut ElectronicState,
+    accuracy: &ScfOptions,
     runtime: &mut SinglepointExecutionRuntime,
 ) -> Result<SinglepointScfOutput> {
     use crate::scf::types::ScfSettings;
@@ -222,15 +222,15 @@ pub(super) fn run_scf(
 }
 
 pub(super) fn effective_electronic_temperature(
-    xtb_calc: &XtbCalculator,
-    accuracy: &AccuracySettings,
+    xtb_calc: &impl PreparedXtbSystem,
+    accuracy: &ScfOptions,
 ) -> Result<Real> {
     accuracy.electronic_temperature.resolve(xtb_calc)
 }
 
 pub(super) fn apply_hard_pbc_trah_policy(
     mol: &Structure,
-    xtb_calc: &XtbCalculator,
+    xtb_calc: &impl PreparedXtbSystem,
     settings: &mut crate::scf::types::ScfSettings,
 ) {
     if !settings.execution.hard_pbc_trah_policy {
@@ -263,7 +263,7 @@ pub(super) fn apply_hard_pbc_trah_policy(
     settings.trah.min_tol_micro = settings.trah.min_tol_micro.min(1.0e-6);
 }
 
-pub(super) fn hard_pbc_gfn2_trah_policy_applies(mol: &Structure, xtb_calc: &XtbCalculator) -> bool {
+pub(super) fn hard_pbc_gfn2_trah_policy_applies(mol: &Structure, xtb_calc: &impl PreparedXtbSystem) -> bool {
     xtb_calc.h0.is_gfn2()
         && mol.periodic != PeriodicBoundary::None
         && xtb_calc.is_spin_polarized()
@@ -293,7 +293,7 @@ pub(super) struct SpinOccupation {
     pub(super) nbeta: usize,
 }
 
-pub(super) fn calculator_spin_polarized(calc: &XtbCalculator) -> bool {
+pub(super) fn calculator_spin_polarized(calc: &impl PreparedXtbSystem) -> bool {
     calc.is_spin_polarized()
 }
 
@@ -330,7 +330,7 @@ pub(super) fn validate_spin_occupation_runtime(
 }
 
 pub(super) fn configure_wavefunction_spin_occupation(
-    wfn: &mut Wavefunction,
+    wfn: &mut ElectronicState,
     total_electrons: Real,
     spin: SpinOccupation,
 ) {
@@ -355,7 +355,7 @@ pub(super) fn configure_wavefunction_spin_occupation(
 }
 
 pub(super) fn wavefunction_matches_system(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     basis: &BasisSet,
     mol: &Structure,
 ) -> bool {

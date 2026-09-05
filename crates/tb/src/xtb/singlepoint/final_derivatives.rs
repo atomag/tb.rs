@@ -3,10 +3,10 @@
 /// Compute the full post-SCF gradient and stress ladder in tblite order.
 fn compute_final_derivatives(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &Wavefunction,
+    calc: &impl PreparedXtbSystem,
+    wfn: &ElectronicState,
     final_potential: H0FinalPotentialRef<'_>,
-    accuracy: &AccuracySettings,
+    accuracy: &ScfOptions,
     runtime: &mut SinglepointExecutionRuntime,
     capture_periodic_trace: bool,
     replay_exchange_shell_potential_handoff: Option<ArrayView1<'_, Real>>,

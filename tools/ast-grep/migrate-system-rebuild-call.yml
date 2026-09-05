@@ -1,0 +1,7 @@
+id: migrate-system-rebuild-call
+language: Rust
+rule:
+  pattern: $SYSTEM.rebuilt_gxtb_for_structure($STRUCTURE)
+fix: $SYSTEM.rebuild($STRUCTURE)
+message: Rebuild through the concrete prepared-system contract.
+severity: error

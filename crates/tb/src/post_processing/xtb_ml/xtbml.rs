@@ -4,7 +4,7 @@
 
 use mctc::io::Structure;
 
-use crate::api::double_dictionary::DoubleDictionary;
+use crate::post_processing::dictionary::DoubleDictionary;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::param::xtbml::XtbmlRecord;
@@ -15,7 +15,7 @@ use crate::post_processing::xtb_ml::energy::XtbmlEnergyFeatures;
 use crate::post_processing::xtb_ml::features::XtbmlFeatureType;
 use crate::post_processing::xtb_ml::geometry::XtbmlGeometryFeatures;
 use crate::post_processing::xtb_ml::orbital_energy::XtbmlOrbitalFeatures;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 /// xTB ML post-processing type combining all features
 pub struct XtbmlType {
@@ -147,7 +147,7 @@ impl PostProcessingType for XtbmlType {
     fn compute(
         &mut self,
         mol: &Structure,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         cache_list: &mut [ContainerCache],
         _ctx: &mut Context,
         _prlevel: i32,

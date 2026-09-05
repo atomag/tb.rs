@@ -8,7 +8,7 @@ use crate::integral::multipole::{
     compute_multipole_fused, compute_multipole_fused_with_local_centered_vector_field_and_workers,
 };
 use crate::scf::runtime::{ScfGeometryCache, ScfH0Storage, ScfIntegralStorage};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use crate::xtb::h0::{CoreHamiltonian, H0PreparedMetadata};
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -169,7 +169,7 @@ impl_integral_basis!(crate::integral::kinetic::Basis);
 impl_integral_basis!(crate::integral::dipole::Basis);
 
 pub(crate) fn compute_wavefunction_dipole(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     integrals: &HamiltonianIntegrals,
 ) -> Vector3<f64> {
     let mut total = [0.0; 3];

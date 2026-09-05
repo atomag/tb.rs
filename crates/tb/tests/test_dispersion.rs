@@ -11,13 +11,13 @@ use tb::disp::d4::{
     GXTB_BINARY_D4_CUTOFF_DISP2, GXTB_BINARY_D4_CUTOFF_DISP3, GXTB_BINARY_D4_S6, GXTB_BINARY_D4_S8,
     GXTB_BINARY_D4_S9, GXTB_PAPER_D4_ATM_SCALE, GXTB_PAPER_D4_DAMPING, GXTB_PAPER_D4_PAIR_SCALE,
 };
-use tb::wavefunction::Wavefunction;
+use tb::electronic::ElectronicState;
 
 const THR: Real = 128.0 * Real::EPSILON;
 const THR2: Real = 1.4901161193847656e-8;
 
 fn test_e(mol: &Structure, disp: &D4Dispersion, qat: &[Real], r#ref: Real) {
-    let mut wfn = Wavefunction::default();
+    let mut wfn = ElectronicState::default();
     let mut cache = ContainerCache::new();
 
     wfn.qat = vec![Array1::from_vec(qat.to_vec())];
@@ -33,7 +33,7 @@ fn test_e(mol: &Structure, disp: &D4Dispersion, qat: &[Real], r#ref: Real) {
 }
 
 fn test_p(mol: &Structure, disp: &D4Dispersion, qat: &[Real]) {
-    let mut wfn = Wavefunction::default();
+    let mut wfn = ElectronicState::default();
     let mut cache = ContainerCache::new();
     let step = 1.0e-4;
 

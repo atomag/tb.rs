@@ -1,20 +1,17 @@
-//! Canonical calculation-facing API.
-//!
-//! This module defines the stable lifecycle shared by maintained methods:
-//! construct a calculator, submit an owned [`CalculationRequest`], and receive a
-//! [`CalculationResult`]. Method implementations may expose additional
-//! diagnostics, while calculation-facing callers remain independent of the
-//! private implementation ownership tree.
+//! Operation-specific calculation results and SCF controls.
 
 #![deny(missing_docs)]
 
-mod api;
+mod result;
 
 pub use crate::properties::{PropertyCapabilities, PropertyRequest, PropertyResult};
-pub use crate::xtb::calculator::{ElectronicStateReuse, PreparedCalculation};
+pub use crate::xtb::session::StateReuse;
 pub use crate::xtb::singlepoint::{
-    AtomEnergyMode, CalculationOptions, ElectronicTemperature, ScfTemperatureAnneal,
+    AtomEnergyMode, ElectronicTemperature, ScfOptions, ScfTemperatureAnneal,
     ScfTemperatureAnnealMode,
 };
 pub use crate::TraceSink;
-pub use api::{CalculationRequest, CalculationResult, Calculator, CalculatorBuilder};
+pub use result::{
+    AtomicEnergyResult, ConvergenceReport, EnergyResult, GradientResult, SolvationEnergy,
+};
+pub(crate) use result::{atomic_energies_from_raw, energy_from_raw, gradient_from_raw};

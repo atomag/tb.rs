@@ -31,17 +31,17 @@ trait ScfIterationPolicy {
         spin: SpinOccupation,
         target_electrons: usize,
         initial_charge_seed: Option<&[f64]>,
-    ) -> Result<Wavefunction>;
+    ) -> Result<ElectronicState>;
 
     fn initial_eeq(
         hamiltonian: &CoreHamiltonian,
         basis: &BasisSet,
         structure: &Structure,
-        geometry: &ScfGeometryCache,
+        geometry: ScfProblem<'_>,
         spin: SpinOccupation,
         target_electrons: usize,
         initial_charge_seed: Option<&[f64]>,
-    ) -> Result<Wavefunction>;
+    ) -> Result<ElectronicState>;
 
     fn base_convergence_status(
         iteration: usize,
@@ -101,7 +101,7 @@ impl ScfIterationPolicy for Gfn2IterationPolicy {
         spin: SpinOccupation,
         target_electrons: usize,
         _initial_charge_seed: Option<&[f64]>,
-    ) -> Result<Wavefunction> {
+    ) -> Result<ElectronicState> {
         initial_guess_sad(hamiltonian, basis, structure, spin, target_electrons)
     }
 
@@ -109,11 +109,11 @@ impl ScfIterationPolicy for Gfn2IterationPolicy {
         hamiltonian: &CoreHamiltonian,
         basis: &BasisSet,
         structure: &Structure,
-        geometry: &ScfGeometryCache,
+        geometry: ScfProblem<'_>,
         spin: SpinOccupation,
         target_electrons: usize,
         _initial_charge_seed: Option<&[f64]>,
-    ) -> Result<Wavefunction> {
+    ) -> Result<ElectronicState> {
         initial_guess_eeq(
             hamiltonian,
             basis,
@@ -189,7 +189,7 @@ impl ScfIterationPolicy for GxtbIterationPolicy {
         spin: SpinOccupation,
         target_electrons: usize,
         initial_charge_seed: Option<&[f64]>,
-    ) -> Result<Wavefunction> {
+    ) -> Result<ElectronicState> {
         if let Some(seed) = initial_charge_seed {
             initial_guess_gxtb_eeqbc_seed(
                 hamiltonian,
@@ -208,11 +208,11 @@ impl ScfIterationPolicy for GxtbIterationPolicy {
         hamiltonian: &CoreHamiltonian,
         basis: &BasisSet,
         structure: &Structure,
-        geometry: &ScfGeometryCache,
+        geometry: ScfProblem<'_>,
         spin: SpinOccupation,
         target_electrons: usize,
         initial_charge_seed: Option<&[f64]>,
-    ) -> Result<Wavefunction> {
+    ) -> Result<ElectronicState> {
         if let Some(seed) = initial_charge_seed {
             initial_guess_gxtb_eeqbc_seed(
                 hamiltonian,

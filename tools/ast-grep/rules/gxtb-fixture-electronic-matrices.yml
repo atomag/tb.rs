@@ -1,0 +1,7 @@
+id: gxtb-fixture-electronic-matrices
+language: Rust
+message: Build captured fixed-density matrices through their prepared session.
+severity: error
+rule:
+  pattern: 'xtb_gxtb_fixed_density_electronic_matrices($STRUCTURE, &$CALC, $STATE, $OPTIONS)'
+fix: '$CALC.fixed_density_electronic_matrices($STATE, &$OPTIONS)'

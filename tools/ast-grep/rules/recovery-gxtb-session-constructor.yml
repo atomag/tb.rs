@@ -1,0 +1,7 @@
+id: recovery-gxtb-session-constructor
+language: Rust
+message: Prepare the concrete g-xTB session from the captured geometry.
+severity: error
+rule:
+  pattern: 'XtbSystemCore::gxtb(&$STRUCTURE)'
+fix: 'Gxtb::default().prepare($STRUCTURE.clone())'

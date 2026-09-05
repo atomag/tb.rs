@@ -342,7 +342,7 @@ impl ElectronicStressCalculator {
     pub fn calculate(
         &self,
         mol: &Structure,
-        wfn: &crate::wavefunction::Wavefunction,
+        wfn: &crate::electronic::ElectronicState,
         pot: &crate::scf::potential::Potential,
     ) -> Result<HamiltonianGradientResult> {
         let shell_selfenergy = vec![0.0; self.basis.nsh];

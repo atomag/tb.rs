@@ -5,9 +5,8 @@ use crate::io::cube::{
 };
 use crate::io::density::{validate_density_archive, write_density_archive, DensityArchiveMode};
 use crate::io::molden::{validate_molden, write_molden};
-use crate::wavefunction::{save_wavefunction, Wavefunction};
-use crate::xtb::calculator::XtbCalculator;
-use crate::xtb::execution::ensure_shared_xtb_method;
+use crate::basis::BasisSet;
+use crate::electronic::{save_wavefunction, ElectronicState};
 use mctc::io::Structure;
 use std::path::{Component, Path, PathBuf};
 use std::{fs::File, io::BufWriter, io::Write};
@@ -37,13 +36,12 @@ pub struct XtbArtifactRequest {
 impl XtbArtifactRequest {
     pub fn validate(
         &self,
-        calculator: &XtbCalculator,
+        basis: &BasisSet,
         structure: &Structure,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<()> {
-        ensure_shared_xtb_method(calculator)?;
         self.cube_grid.validate()?;
-        let nao = calculator.basis.nao();
+        let nao = basis.nao();
         if structure.natoms == 0 {
             return Err(Error::InvalidInput(
                 "cannot write xTB artifacts for an empty structure".to_string(),
@@ -71,16 +69,16 @@ impl XtbArtifactRequest {
         if self.density_archive.is_some() {
             validate_density_archive(
                 structure,
-                &calculator.basis,
+                basis,
                 wavefunction,
                 DensityArchiveMode::Full,
             )?;
         }
         if self.molden.is_some() {
-            validate_molden(structure, &calculator.basis, wavefunction)?;
+            validate_molden(structure, basis, wavefunction)?;
         }
         if !self.cubes.is_empty() {
-            validate_cube_basis(structure, &calculator.basis)?;
+            validate_cube_basis(structure, basis)?;
             automatic_cube_grid(structure, self.cube_grid)?;
         }
 
@@ -123,19 +121,19 @@ impl XtbArtifactRequest {
 
     pub fn write(
         &self,
-        calculator: &XtbCalculator,
+        basis: &BasisSet,
         structure: &Structure,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<()> {
-        self.validate(calculator, structure, wavefunction)?;
+        self.validate(basis, structure, wavefunction)?;
         if let Some(path) = &self.wavefunction {
-            save_wavefunction(path, wavefunction, structure, &calculator.basis)?;
+            save_wavefunction(path, wavefunction, structure, basis)?;
         }
         if let Some(path) = &self.density_archive {
             write_density_archive(
                 path,
                 structure,
-                &calculator.basis,
+                basis,
                 wavefunction,
                 DensityArchiveMode::Full,
             )?;
@@ -145,7 +143,7 @@ impl XtbArtifactRequest {
             write_molden(
                 &mut writer,
                 structure,
-                &calculator.basis,
+                basis,
                 wavefunction,
                 "tb.rs shared xTB output",
             )?;
@@ -162,7 +160,7 @@ impl XtbArtifactRequest {
                 CubeArtifactKind::TotalDensity => write_density_cube(
                     &mut writer,
                     structure,
-                    &calculator.basis,
+                    basis,
                     wavefunction,
                     &grid,
                     "tb.rs total electron density",
@@ -171,7 +169,7 @@ impl XtbArtifactRequest {
                 CubeArtifactKind::SpinDensity => {
                     let values = evaluate_spin_density_cube(
                         structure,
-                        &calculator.basis,
+                        basis,
                         wavefunction,
                         &grid,
                     )?;
@@ -187,7 +185,7 @@ impl XtbArtifactRequest {
                 CubeArtifactKind::Orbital { spin, orbital } => {
                     let values = evaluate_orbital_cube(
                         structure,
-                        &calculator.basis,
+                        basis,
                         wavefunction,
                         spin,
                         orbital,
@@ -215,7 +213,7 @@ fn artifact_writer(path: &Path) -> Result<BufWriter<File>> {
         .map_err(|error| Error::External(format!("failed to create {}: {error}", path.display())))
 }
 
-fn validate_density_channels(wavefunction: &Wavefunction, nao: usize) -> Result<()> {
+fn validate_density_channels(wavefunction: &ElectronicState, nao: usize) -> Result<()> {
     if wavefunction.density.is_empty() {
         return Err(Error::InvalidInput(
             "density cube requires wavefunction density channels".to_string(),
@@ -276,8 +274,8 @@ fn normalize_path(path: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wavefunction::Wavefunction;
-    use crate::xtb::calculator::XtbCalculator;
+    use crate::electronic::ElectronicState;
+    use crate::xtb::gfn2::{Gfn2, Gfn2Calculation};
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
     use std::path::PathBuf;
@@ -294,15 +292,15 @@ mod tests {
         path
     }
 
-    fn hydrogen() -> (Structure, XtbCalculator, Wavefunction) {
+    fn hydrogen() -> (Structure, Gfn2Calculation, ElectronicState) {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap();
-        let calculator = XtbCalculator::new_gfn2(&structure).unwrap();
-        let wavefunction = Wavefunction::new(&calculator.basis, &structure).unwrap();
-        (structure, calculator, wavefunction)
+        let calculation = Gfn2::default().prepare(structure.clone()).unwrap();
+        let state = ElectronicState::new(calculation.basis(), &structure).unwrap();
+        (structure, calculation, state)
     }
 
     #[test]
@@ -315,7 +313,7 @@ mod tests {
         };
 
         let error = request
-            .validate(&calculator, &structure, &wavefunction)
+            .validate(calculator.basis(), &structure, &wavefunction)
             .unwrap_err();
         assert!(error.to_string().contains("output path collision"));
     }
@@ -331,7 +329,7 @@ mod tests {
             ..XtbArtifactRequest::default()
         };
         let error = spin_request
-            .validate(&calculator, &structure, &wavefunction)
+            .validate(calculator.basis(), &structure, &wavefunction)
             .unwrap_err();
         assert!(error.to_string().contains("spin-density cube"));
 
@@ -340,13 +338,13 @@ mod tests {
                 path: PathBuf::from("orbital.cube"),
                 kind: CubeArtifactKind::Orbital {
                     spin: 0,
-                    orbital: calculator.basis.nao(),
+                    orbital: calculator.basis().nao(),
                 },
             }],
             ..XtbArtifactRequest::default()
         };
         let error = orbital_request
-            .validate(&calculator, &structure, &wavefunction)
+            .validate(calculator.basis(), &structure, &wavefunction)
             .unwrap_err();
         assert!(error.to_string().contains("orbital index"));
     }
@@ -387,7 +385,7 @@ mod tests {
         };
 
         request
-            .write(&calculator, &structure, &wavefunction)
+            .write(calculator.basis(), &structure, &wavefunction)
             .unwrap();
 
         for filename in [
@@ -411,7 +409,7 @@ mod tests {
                 .read_u64()
                 .unwrap(),
             calculator
-                .basis
+                .basis()
                 .ao2at
                 .iter()
                 .map(|&atom| atom as u64)
@@ -424,7 +422,7 @@ mod tests {
     fn artifact_preflight_rejects_malformed_molden_before_creating_any_file() {
         let (structure, calculator, mut wavefunction) = hydrogen();
         let directory = temp_dir();
-        wavefunction.coeff[0] = ndarray::Array2::zeros((calculator.basis.nao() - 1, 1));
+        wavefunction.coeff[0] = ndarray::Array2::zeros((calculator.basis().nao() - 1, 1));
         let request = XtbArtifactRequest {
             wavefunction: Some(directory.join("state.npz")),
             molden: Some(directory.join("orbitals.molden")),
@@ -432,7 +430,7 @@ mod tests {
         };
 
         assert!(request
-            .write(&calculator, &structure, &wavefunction)
+            .write(calculator.basis(), &structure, &wavefunction)
             .is_err());
         assert!(!directory.join("state.npz").exists());
         assert!(!directory.join("orbitals.molden").exists());

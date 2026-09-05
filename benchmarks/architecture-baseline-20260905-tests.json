@@ -1,0 +1,53 @@
+[
+  {
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "tb",
+      "--test",
+      "gxtb_repo_policy",
+      "--offline",
+      "--message-format=short"
+    ],
+    "exit_code": 101,
+    "stdout": "\nrunning 29 tests\ntest architecture_audit_is_workspace_owned_and_ci_enforced ... ok\ntest gxtb_h0_gradient_uses_the_source_staged_gemm_boundary ... ok\ntest long_recovery_sweeps_are_feature_gated_but_closure_capsules_are_live ... ok\ntest gxtb_execution_sources_are_physically_theory_owned ... ok\ntest exhaustive_element_and_derivative_audits_are_opt_in ... ok\ntest rust_crate_and_offline_archive_use_the_product_tb_layout ... ok\ntest public_root_modules_have_explicit_stability_classes ... ok\ntest rustdoc_workflow_builds_three_governed_views_and_restricts_pages_deployment ... ok\ntest generic_scf_interfaces_use_method_neutral_hooks ... ok\ntest shared_dependencies_are_inherited_from_the_workspace ... ok\ntest operation_results_have_one_owner_and_no_electronic_state ... ok\ntest supported_public_facade_and_governance_are_documented ... ok\ntest workspace_dependency_graph_is_exact_and_layered ... ok\ntest electronic_integral_contracts_have_one_method_neutral_owner ... ok\ntest workspace_packages_declare_enforced_lint_policy ... ok\ntest dftd4_and_revd4_are_independent_package_owners ... ok\ntest audit_recovery_is_feature_gated_and_tool_owned ... ok\ntest lebedev_has_one_canonical_owner ... ok\ntest first_party_calculation_consumers_use_the_canonical_facade ... ok\ntest shared_basis_layout_and_convergence_contracts_have_one_owner ... ok\ntest gfn2_parameter_binding_is_owned_by_the_method_adapter ... ok\ntest canonical_generic_facility_owners_are_enforced ... ok\ntest workspace_has_no_orphan_rust_sources ... FAILED\ntest oversized_orchestrators_are_split_by_owner ... ok\ntest removed_compatibility_aliases_stay_removed ... ok\ntest gxtb_bans_recovery_algorithm_selectors_from_runtime_sources ... ok\ntest dispersion_migration_has_no_legacy_api_or_flat_file_paths ... ok\ntest gxtb_bans_fixture_derived_get_kfock_repairs ... ok\ntest vendored_packages_match_recorded_checksums ... ok\n\nfailures:\n\n---- workspace_has_no_orphan_rust_sources stdout ----\n\nthread 'workspace_has_no_orphan_rust_sources' (2100909) panicked at crates/tb/tests/gxtb_repo_policy.rs:1104:5:\norphan or implicit Rust sources:\n/Users/boyu/code/ctb.rs/crates/tb/src/calculation.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/scf/shell_coulomb.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/results.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/ceh/workflows.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/calculation/api.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/api/mod.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/xtb/execution.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/xtb/gxtb/scf/resident.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/xtb/system.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/method.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/wavefunction/mod.rs has no parent module declaration or literal include/path\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    workspace_has_no_orphan_rust_sources\n\ntest result: FAILED. 28 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.83s\n\n",
+    "stderr": "crates/algebra/src/lapack/dsyevd.rs:151:15: warning: function `dsyevd_with_scratch_vector_range` is never used\ncrates/algebra/src/lapack/sygvd.rs:588:19: warning: associated items `solve_values_in_range_prepared_in_place`, `write_values_in_range_into_hamiltonian`, and `solve_hamiltonian_in_place_range` are never used\nwarning: `algebra` (lib) generated 2 warnings\n   Compiling tb v0.1.0 (/Users/boyu/code/ctb.rs/crates/tb)\ncrates/tb/src/xtb/gfn2.rs:17:16: warning: unused import: `system::Gfn2System`\ncrates/tb/src/xtb/gxtb/model.rs:107:48: warning: unused import: `Model as GxtbModel`\ncrates/tb/src/xtb/gxtb/scf/hooks.rs:483:9: warning: unused variable: `input`: help: if this is intentional, prefix it with an underscore: `_input`\ncrates/tb/src/xtb/gxtb/scf/hooks.rs:484:9: warning: unused variable: `channels`: help: if this is intentional, prefix it with an underscore: `_channels`\ncrates/tb/src/xtb/gxtb/scf/hooks.rs:531:9: warning: unused variable: `wavefunction`: help: if this is intentional, prefix it with an underscore: `_wavefunction`\ncrates/tb/src/xtb/gxtb/scf/hooks.rs:553:9: warning: unused variable: `wavefunction`: help: if this is intentional, prefix it with an underscore: `_wavefunction`\ncrates/tb/src/scf/runtime.rs:409:17: warning: variable does not need to be mutable\ncrates/tb/src/diagnostics.rs:136:12: warning: struct `WebGpuTelemetrySnapshot` is never constructed\ncrates/tb/src/diagnostics.rs:161:12: warning: method `delta_since` is never used\ncrates/tb/src/diagnostics.rs:181:4: warning: function `last_webgpu_scf_telemetry` is never used\ncrates/tb/src/diagnostics.rs:187:15: warning: function `record_last_webgpu_scf_telemetry` is never used\ncrates/tb/src/diagnostics.rs:198:8: warning: function `take_last_webgpu_scf_telemetry` is never used\ncrates/tb/src/xtb/common.rs:79:19: warning: multiple methods are never used\ncrates/tb/src/xtb/common.rs:331:21: warning: function `solvation_method_family` is never used\ncrates/tb/src/xtb/gxtb/scf/policy.rs:104:25: warning: methods `uses_async_fock_overlap` and `uses_gpu_density_and_xmat` are never used\ncrates/tb/src/xtb/singlepoint/runtime.rs:7:5: warning: field `periodic_trace` is never read\ncrates/tb/src/xtb/singlepoint.rs:423:4: warning: function `validate_gxtb_periodic_derivative_replay_input` is never used\ncrates/tb/src/xtb/singlepoint.rs:563:15: warning: function `xtb_gxtb_replay_periodic_derivative_ledger` is never used\nwarning: `tb` (lib) generated 18 warnings (run `cargo fix --lib -p tb` to apply 7 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.91s\n     Running tests/gxtb_repo_policy.rs (target/debug/build/tb/1d3e48f2a2573e32/out/gxtb_repo_policy-1d3e48f2a2573e32)\nerror: test failed, to rerun pass `-p tb --test gxtb_repo_policy`\n"
+  },
+  {
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "stda",
+      "--features",
+      "slow-tests",
+      "--test",
+      "stda_excitations",
+      "stda_xtb_linear_response_tensor_matches_std2_aresp_co2_reference",
+      "--offline",
+      "--message-format=short"
+    ],
+    "exit_code": 101,
+    "stdout": "\nrunning 1 test\ntest stda_xtb_linear_response_tensor_matches_std2_aresp_co2_reference ... FAILED\n\nfailures:\n\n---- stda_xtb_linear_response_tensor_matches_std2_aresp_co2_reference stdout ----\n\nthread 'stda_xtb_linear_response_tensor_matches_std2_aresp_co2_reference' (2102237) panicked at crates/stda/tests/stda_excitations.rs:632:17:\nCO2 LR alpha(0.000000000 eV)[2,2] 19.975505828857 should match std2 -aresp 19.975517000000, error 1.117e-5\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    stda_xtb_linear_response_tensor_matches_std2_aresp_co2_reference\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.11s\n\n",
+    "stderr": "   Compiling algebra v0.1.0 (/Users/boyu/code/ctb.rs/crates/algebra)\n   Compiling tb v0.1.0 (/Users/boyu/code/ctb.rs/crates/tb)\n   Compiling stda v0.1.0 (/Users/boyu/code/ctb.rs/crates/stda)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.81s\n     Running tests/stda_excitations.rs (target/debug/build/stda/52bd47424dac0204/out/stda_excitations-52bd47424dac0204)\nerror: test failed, to rerun pass `-p stda --test stda_excitations`\n"
+  },
+  {
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "stda",
+      "--features",
+      "slow-tests",
+      "--test",
+      "stda_excitations",
+      "stda_gxtb_gamma_periodic_modes_execute_and_are_reported",
+      "--offline",
+      "--message-format=short"
+    ],
+    "exit_code": 101,
+    "stdout": "\nrunning 1 test\ntest stda_gxtb_gamma_periodic_modes_execute_and_are_reported ... FAILED\n\nfailures:\n\n---- stda_gxtb_gamma_periodic_modes_execute_and_are_reported stdout ----\n\nthread 'stda_gxtb_gamma_periodic_modes_execute_and_are_reported' (2102260) panicked at crates/stda/tests/stda_excitations.rs:263:5:\ng-xTB ground state did not converge: periodicity=Chain, iterations=250, energy=-7.2673283946221346e1\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    stda_gxtb_gamma_periodic_modes_execute_and_are_reported\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.16s\n\n",
+    "stderr": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s\n     Running tests/stda_excitations.rs (target/debug/build/stda/52bd47424dac0204/out/stda_excitations-52bd47424dac0204)\nerror: test failed, to rerun pass `-p stda --test stda_excitations`\n"
+  }
+]

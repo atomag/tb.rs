@@ -5,7 +5,7 @@
 use crate::basis::BasisSet;
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::Array2;
@@ -74,7 +74,7 @@ impl SpinPolarization {
     }
 
     /// Accumulate the spin-polarization energy.
-    pub fn get_energy(&self, structure: &Structure, wfn: &Wavefunction) -> Real {
+    pub fn get_energy(&self, structure: &Structure, wfn: &ElectronicState) -> Real {
         if wfn.nspin < 2 || wfn.qsh.len() < 2 {
             return 0.0;
         }
@@ -111,7 +111,7 @@ impl SpinPolarization {
     }
 
     /// Accumulate atom-resolved spin-polarization energy.
-    pub fn get_energy_atomwise(&self, structure: &Structure, wfn: &Wavefunction) -> Vec<Real> {
+    pub fn get_energy_atomwise(&self, structure: &Structure, wfn: &ElectronicState) -> Vec<Real> {
         let mut energies = vec![0.0; structure.natoms];
         if wfn.nspin < 2 || wfn.qsh.len() < 2 {
             return energies;
@@ -151,7 +151,7 @@ impl SpinPolarization {
     pub fn add_potential(
         &self,
         structure: &Structure,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         potential: &mut ScfPotentialScratch,
     ) {
         if wfn.nspin < 2 || potential.nspin < 2 || wfn.qsh.len() < 2 {
@@ -909,7 +909,7 @@ pub const SPIN_CONSTANTS: [[f64; 6]; 87] = [
 mod tests {
     use super::*;
     use crate::basis::BasisSet;
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
     use mctc::io::Element;
     use nalgebra::Point3;
 
@@ -926,7 +926,7 @@ mod tests {
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let interaction = SpinPolarization::new(&structure, &basis);
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         wfn.initialize_occupation(structure.nelectrons(), 2);
         wfn.qsh[1][0] = 0.2;
 

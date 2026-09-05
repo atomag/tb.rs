@@ -1,0 +1,7 @@
+id: remove-core-optimize
+language: Rust
+rule:
+  pattern: "pub fn optimize(&self, $STRUCTURE: &mut Structure, $SETTINGS: &OptimizationSettings) -> Result<OptimizationResult> { $$$BODY }"
+fix: ""
+message: Remove obsolete common-owner optimization method.
+severity: error

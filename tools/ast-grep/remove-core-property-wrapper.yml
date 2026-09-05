@@ -1,0 +1,7 @@
+id: remove-core-property-wrapper
+language: Rust
+rule:
+  pattern: "pub fn compute_property(&self, $STRUCTURE: &Structure, $REQUEST: PropertyRequest) -> Result<PropertyResult> { $$$BODY }"
+fix: ""
+message: Remove obsolete common-owner property wrapper.
+severity: error

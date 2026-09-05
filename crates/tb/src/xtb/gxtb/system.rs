@@ -1,0 +1,257 @@
+//! Prepared g-xTB system owner.
+
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
+
+use crate::container::{ContainerCache, InteractionList};
+use crate::context::Context;
+use crate::coulomb::effective::EffectiveCoulomb;
+use crate::disp::d3::{D3Dispersion, D3Parameters};
+use crate::disp::d4::D4Dispersion;
+use crate::electronic::ElectronicState;
+use crate::error::{Error, Result};
+use crate::repulsion::effective::EffectiveRepulsion;
+use crate::scf::guess::reference_electron_count;
+use crate::solvation::SolvationInput;
+use crate::spin::SpinPolarization;
+use crate::xtb::common::{PreparedXtbSystem, XtbCommon, XtbFamily};
+use crate::xtb::h0::CoreHamiltonian;
+use mctc::env::Real;
+use mctc::io::Structure;
+
+use super::{GxtbClassicalEnergyComponents, Model, PreparedSystem, ResponseLevel};
+
+/// Source terms used by the released g-xTB D4 summary.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GxtbD4SummarySource {
+    pub two_body_pair_energy: Real,
+    pub atm_three_body_energy: Real,
+    pub total_energy: Real,
+}
+
+/// Geometry-prepared g-xTB method data.
+pub(crate) struct GxtbSystem {
+    common: XtbCommon,
+    prepared: Arc<PreparedSystem>,
+    pub(super) structure: Structure,
+    h0_digest: [u8; 32],
+}
+
+impl GxtbSystem {
+    pub(crate) fn new(structure: &Structure, response_level: ResponseLevel) -> Result<Self> {
+        let canonical_structure = structure.central_cell_canonicalized()?;
+        let model = Model::from_gxtb_tables(&canonical_structure)?;
+        let prepared = model.prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
+            &canonical_structure,
+            canonical_structure.total_charge,
+            response_level,
+        )?;
+        let basis = prepared.acp_basis.clone();
+        let h0 = CoreHamiltonian::new_gxtb(&canonical_structure, &basis)?;
+        let target_electrons = reference_electron_count(&h0, &basis, &canonical_structure);
+        let spin_polarization = if canonical_structure.num_unpaired > 0 || target_electrons % 2 == 1
+        {
+            Some(SpinPolarization::new(&canonical_structure, &basis))
+        } else {
+            None
+        };
+        let h0_digest = h0.provenance_digest();
+        Ok(Self {
+            common: XtbCommon {
+                basis,
+                h0,
+                coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
+                repulsion: EffectiveRepulsion::inactive_gxtb_slot(&canonical_structure),
+                dispersion: D4Dispersion::from_gxtb(&canonical_structure).into(),
+                halogen: None,
+                max_iter: 250,
+                mixer_damping: 0.4,
+                interactions: InteractionList::new(),
+                solvation_model_type: None,
+                solvation_model_label: None,
+                spin_polarization,
+            },
+            prepared: Arc::new(prepared),
+            structure: structure.clone(),
+            h0_digest,
+        })
+    }
+
+    pub(crate) fn with_d3(
+        structure: &Structure,
+        response_level: ResponseLevel,
+        parameters: D3Parameters,
+    ) -> Result<Self> {
+        let mut system = Self::new(structure, response_level)?;
+        system.common.dispersion = D3Dispersion::new(parameters, structure)?.into();
+        Ok(system)
+    }
+
+    pub(crate) fn with_spin_polarization(mut self, structure: &Structure) -> Self {
+        self.common.enable_spin_polarization(structure);
+        self
+    }
+
+    pub(crate) fn with_solvation_input(mut self, input: SolvationInput) -> Result<Self> {
+        self.common.install_solvation(input)?;
+        Ok(self)
+    }
+
+    pub(crate) fn classical_energy(&self, structure: &Structure) -> Result<Real> {
+        <Self as PreparedXtbSystem>::classical_energy(self, structure)
+    }
+
+    pub(crate) fn compute_property_with_options(
+        &self,
+        structure: &Structure,
+        request: crate::properties::PropertyRequest,
+        options: Option<&crate::xtb::singlepoint::ScfOptions>,
+    ) -> Result<crate::properties::PropertyResult> {
+        <Self as PreparedXtbSystem>::compute_property_with_options(
+            self, structure, request, options,
+        )
+    }
+
+    pub(crate) fn overlap(&self) -> &ndarray::Array2<Real> {
+        &self.prepared.scf_integrals.overlap
+    }
+
+    pub(crate) fn derivative_capability(&self) -> ResponseLevel {
+        self.prepared.derivative_capability
+    }
+
+    pub(crate) fn prepared_components(
+        &self,
+        structure: &Structure,
+        requested: ResponseLevel,
+    ) -> Result<Option<Arc<PreparedSystem>>> {
+        if !std::ptr::eq(structure, &self.structure)
+            && structure.central_cell_canonicalized()?
+                != self.structure.central_cell_canonicalized()?
+        {
+            return Ok(None);
+        }
+        if self.basis != self.prepared.acp_basis {
+            return Err(Error::InvalidInput(
+                "g-xTB basis changed after preparation".to_string(),
+            ));
+        }
+        if self.h0_digest != self.h0.provenance_digest() {
+            return Err(Error::InvalidInput(
+                "g-xTB Hamiltonian parameters changed after preparation".to_string(),
+            ));
+        }
+        Ok(self
+            .prepared
+            .derivative_capability
+            .supports(requested)
+            .then(|| Arc::clone(&self.prepared)))
+    }
+
+    pub(crate) fn classical_components(
+        &self,
+        structure: &Structure,
+    ) -> Result<GxtbClassicalEnergyComponents> {
+        let canonical_structure = structure.central_cell_canonicalized()?;
+        let prepared = self
+            .prepared_components(&canonical_structure, ResponseLevel::Energy)?
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB classical energy requires the prepared structure".to_string(),
+                )
+            })?;
+        let context = Context::default();
+        let mut interaction_cache = ContainerCache::new();
+        self.interactions
+            .update(&canonical_structure, &mut interaction_cache)?;
+        let interaction_energy = self.interactions.get_engrad_nonsc(
+            &context,
+            &canonical_structure,
+            &mut interaction_cache,
+            None,
+            None,
+        )?;
+        let mut dispersion_cache = ContainerCache::new();
+        self.dispersion
+            .update(&canonical_structure, &mut dispersion_cache)?;
+        let dispersion_energy = self
+            .dispersion
+            .non_scf_energy(&canonical_structure, &mut dispersion_cache)?;
+        GxtbClassicalEnergyComponents::new(
+            prepared.atomic_increment_energy,
+            prepared.repulsion_energy,
+            dispersion_energy,
+            interaction_energy,
+        )
+    }
+
+    pub(crate) fn d4_summary_source(
+        &self,
+        structure: &Structure,
+        state: &ElectronicState,
+    ) -> Result<GxtbD4SummarySource> {
+        let d4 = self.dispersion.scf_d4().ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB D4 summary requires D4; active model is {}",
+                self.dispersion.model_name()
+            ))
+        })?;
+        let canonical_structure = structure.central_cell_canonicalized()?;
+        let mut cache = ContainerCache::new();
+        d4.update(&canonical_structure, &mut cache)?;
+        let two_body_pair_energy = d4.scf_energy(&canonical_structure, &mut cache, state)?;
+        let atm_three_body_energy = d4.non_scf_energy(&canonical_structure, &mut cache)?;
+        Ok(GxtbD4SummarySource {
+            two_body_pair_energy,
+            atm_three_body_energy,
+            total_energy: two_body_pair_energy + atm_three_body_energy,
+        })
+    }
+}
+
+impl Deref for GxtbSystem {
+    type Target = XtbCommon;
+
+    fn deref(&self) -> &Self::Target {
+        &self.common
+    }
+}
+
+impl DerefMut for GxtbSystem {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.common
+    }
+}
+
+impl PreparedXtbSystem for GxtbSystem {
+    const FAMILY: XtbFamily = XtbFamily::Gxtb;
+
+    fn rebuild(&self, structure: &Structure) -> Result<Self> {
+        if self.has_interactions() || self.has_solvation() || self.halogen.is_some() {
+            return Err(Error::InvalidInput(
+                "g-xTB geometry rebuild cannot copy installed interactions".to_string(),
+            ));
+        }
+        let rebuilt_dispersion = self.dispersion.rebuilt_for_geometry(structure)?;
+        let mut rebuilt = Self::new(structure, self.prepared.derivative_capability)?;
+        rebuilt.common.max_iter = self.max_iter;
+        rebuilt.common.mixer_damping = self.mixer_damping;
+        rebuilt.common.dispersion = rebuilt_dispersion;
+        if self.is_spin_polarized() {
+            rebuilt.common.enable_spin_polarization(structure);
+        }
+        Ok(rebuilt)
+    }
+
+    fn classical_energy(&self, structure: &Structure) -> Result<Real> {
+        Ok(self.classical_components(structure)?.total_energy)
+    }
+
+    fn prepared_gxtb_components(
+        &self,
+        structure: &Structure,
+        requested: ResponseLevel,
+    ) -> Result<Option<Arc<PreparedSystem>>> {
+        self.prepared_components(structure, requested)
+    }
+}

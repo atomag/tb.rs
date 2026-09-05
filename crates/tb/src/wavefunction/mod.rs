@@ -32,7 +32,7 @@ pub use moment::{
     get_molecular_quadrupole_moment,
 };
 pub use occupation::{get_nbasis, get_occupation, get_reference_occupation};
-pub use r#type::Wavefunction;
+pub use r#type::ElectronicState;
 pub(crate) use r#type::OCC_TAIL_CUTOFF;
 pub use restart::{
     build_restart_data, load_restart_data, load_wavefunction, save_wavefunction, RestartData,

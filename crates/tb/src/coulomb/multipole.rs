@@ -4,7 +4,7 @@ use mctc::env::Real;
 use ndarray::Array2;
 
 use crate::error::{Error, Result};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 pub use tblite_impl::Multipole;
 pub(crate) use tblite_impl::{
@@ -31,7 +31,7 @@ pub struct MultipoleInputScratch {}
 impl MultipoleInputScratch {
     pub fn prepare<'a>(
         &'a mut self,
-        wfn: &'a Wavefunction,
+        wfn: &'a ElectronicState,
         nat: usize,
         ispin: usize,
     ) -> Result<PreparedMultipoleInputs<'a>> {

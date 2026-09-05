@@ -7,16 +7,18 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+use crate::basis::BasisSet;
 use crate::container::ContainerCache;
 use crate::disp::d4::{D4DebugState, D4Dispersion, D4QMod, RationalDampingParameters};
 use crate::disp::DispersionCorrection;
+use crate::electronic::{get_molecular_dipole_moment, ElectronicState};
 use crate::error::{Error, Result};
 use crate::scf::{InitialGuess, ScfEigensolver};
-use crate::wavefunction::{get_molecular_dipole_moment, Wavefunction};
-use crate::xtb::calculator::XtbCalculator;
-use crate::xtb::gxtb::GxtbDerivativeCapability;
+use crate::xtb::common::PreparedXtbSystem;
+use crate::xtb::gfn2::Gfn2System;
+use crate::xtb::gxtb::{GxtbSystem, ResponseLevel};
 use crate::xtb::singlepoint::{
-    xtb_singlepoint, AccuracySettings, AtomEnergyMode, SinglepointResult,
+    xtb_singlepoint, ScfOptions, AtomEnergyMode, SinglepointOutput,
 };
 use mctc::env::Real;
 use mctc::io::{read_structure, CoordinateUnit, FileType, PeriodicBoundary, Structure};
@@ -246,25 +248,24 @@ pub fn write_singlepoint_legacy_key_values<W: Write>(
     request: &SinglepointFixtureRequest,
     mut writer: W,
 ) -> Result<()> {
-    let calc = build_calculator(structure, request)?;
-    let mut wfn = Wavefunction::new(&calc.basis, structure)?;
-    let settings = AccuracySettings {
+    let system = build_system(structure, request)?;
+    let settings = ScfOptions {
         compute_gradient: request.compute_gradient,
         initial_guess: Some(map_initial_guess(request.guess)),
         eigensolver: request.solver,
         max_iterations: request
             .max_iterations
-            .unwrap_or(AccuracySettings::default().max_iterations),
+            .unwrap_or(ScfOptions::default().max_iterations),
         energy_threshold: 1.0e-6 * request.accuracy.unwrap_or(1.0),
         density_threshold: 2.0e-5 * request.accuracy.unwrap_or(1.0),
         integral_cutoff: request
             .accuracy
-            .unwrap_or(AccuracySettings::default().integral_cutoff),
+            .unwrap_or(ScfOptions::default().integral_cutoff),
         electronic_temperature: map_electronic_temperature(request),
         atom_energy_mode: AtomEnergyMode::Atomwise,
-        ..AccuracySettings::default()
+        ..ScfOptions::default()
     };
-    let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
+    let (result, wfn) = run_fixture_singlepoint(&system, structure, settings)?;
 
     writeln!(writer, "total_energy_ha={:.16}", result.energy)?;
     writeln!(writer, "scf_energy_ha={:.16}", result.scf_energy)?;
@@ -304,25 +305,24 @@ pub fn generate_singlepoint_fixture(
     structure: &Structure,
     request: &SinglepointFixtureRequest,
 ) -> Result<SinglepointFixture> {
-    let calc = build_calculator(structure, request)?;
-    let mut wfn = Wavefunction::new(&calc.basis, structure)?;
-    let settings = AccuracySettings {
+    let system = build_system(structure, request)?;
+    let settings = ScfOptions {
         compute_gradient: request.compute_gradient,
         initial_guess: Some(map_initial_guess(request.guess)),
         eigensolver: request.solver,
         max_iterations: request
             .max_iterations
-            .unwrap_or(AccuracySettings::default().max_iterations),
+            .unwrap_or(ScfOptions::default().max_iterations),
         energy_threshold: 1.0e-6 * request.accuracy.unwrap_or(1.0),
         density_threshold: 2.0e-5 * request.accuracy.unwrap_or(1.0),
         integral_cutoff: request
             .accuracy
-            .unwrap_or(AccuracySettings::default().integral_cutoff),
+            .unwrap_or(ScfOptions::default().integral_cutoff),
         electronic_temperature: map_electronic_temperature(request),
         atom_energy_mode: AtomEnergyMode::Atomwise,
-        ..AccuracySettings::default()
+        ..ScfOptions::default()
     };
-    let result = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
+    let (result, wfn) = run_fixture_singlepoint(&system, structure, settings)?;
 
     Ok(SinglepointFixture {
         input_path: None,
@@ -422,32 +422,59 @@ fn map_electronic_temperature(
     )
 }
 
-fn build_calculator(
+enum FixtureSystem {
+    Gfn2(Gfn2System),
+    Gxtb(GxtbSystem),
+}
+
+impl FixtureSystem {
+    fn basis(&self) -> &BasisSet {
+        match self {
+            Self::Gfn2(system) => system.basis(),
+            Self::Gxtb(system) => system.basis(),
+        }
+    }
+
+    fn set_dispersion(&mut self, dispersion: DispersionCorrection) {
+        match self {
+            Self::Gfn2(system) => system.dispersion = dispersion,
+            Self::Gxtb(system) => system.dispersion = dispersion,
+        }
+    }
+
+    fn set_max_iterations(&mut self, max_iterations: usize) {
+        match self {
+            Self::Gfn2(system) => system.set_max_iterations(max_iterations),
+            Self::Gxtb(system) => system.set_max_iterations(max_iterations),
+        }
+    }
+
+    fn enable_spin_polarization(&mut self, structure: &Structure) {
+        match self {
+            Self::Gfn2(system) => system.enable_spin_polarization(structure),
+            Self::Gxtb(system) => system.enable_spin_polarization(structure),
+        }
+    }
+}
+
+fn build_system(
     structure: &Structure,
     request: &SinglepointFixtureRequest,
-) -> Result<XtbCalculator> {
-    let calc = match request.method {
-        FixtureMethod::Gfn2 => XtbCalculator::new_gfn2(structure)?,
-        FixtureMethod::Gxtb => XtbCalculator::gxtb_with_derivative_capability(
+) -> Result<FixtureSystem> {
+    let mut system = match request.method {
+        FixtureMethod::Gfn2 => FixtureSystem::Gfn2(Gfn2System::new(structure)?),
+        FixtureMethod::Gxtb => FixtureSystem::Gxtb(GxtbSystem::new(
             structure,
-            GxtbDerivativeCapability::for_nuclear_derivatives(request.compute_gradient),
-        )?,
+            ResponseLevel::for_nuclear_derivatives(request.compute_gradient),
+        )?),
     };
-    let calc = match request.dispersion {
-        FixtureDispersion::Default => calc,
-        FixtureDispersion::None => {
-            let mut calc = calc;
-            calc.dispersion = DispersionCorrection::None;
-            calc
-        }
-        FixtureDispersion::D4 => {
-            let mut calc = calc;
-            calc.dispersion = D4Dispersion::from_gfn2(structure).into();
-            calc
-        }
-        FixtureDispersion::D4S => {
-            let mut calc = calc;
-            calc.dispersion = D4Dispersion::smooth(
+
+    let dispersion = match request.dispersion {
+        FixtureDispersion::Default => None,
+        FixtureDispersion::None => Some(DispersionCorrection::None),
+        FixtureDispersion::D4 => Some(D4Dispersion::from_gfn2(structure).into()),
+        FixtureDispersion::D4S => Some(
+            D4Dispersion::smooth(
                 structure,
                 RationalDampingParameters {
                     s6: 1.0,
@@ -459,20 +486,40 @@ fn build_calculator(
                 },
                 D4QMod::Gfn2,
             )
-            .into();
-            calc
-        }
+            .into(),
+        ),
     };
-    let calc = if let Some(max_iter) = request.max_iterations {
-        calc.with_max_iter(max_iter)
-    } else {
-        calc
-    };
-    Ok(if request.spin_polarized {
-        calc.with_spin_polarization(structure)
-    } else {
-        calc
-    })
+    if let Some(dispersion) = dispersion {
+        system.set_dispersion(dispersion);
+    }
+    if let Some(max_iterations) = request.max_iterations {
+        system.set_max_iterations(max_iterations);
+    }
+    if request.spin_polarized {
+        system.enable_spin_polarization(structure);
+    }
+    Ok(system)
+}
+
+fn run_fixture_singlepoint(
+    system: &FixtureSystem,
+    structure: &Structure,
+    settings: ScfOptions,
+) -> Result<(SinglepointOutput, ElectronicState)> {
+    match system {
+        FixtureSystem::Gfn2(system) => run_concrete_fixture_singlepoint(system, structure, settings),
+        FixtureSystem::Gxtb(system) => run_concrete_fixture_singlepoint(system, structure, settings),
+    }
+}
+
+fn run_concrete_fixture_singlepoint<S: PreparedXtbSystem>(
+    system: &S,
+    structure: &Structure,
+    settings: ScfOptions,
+) -> Result<(SinglepointOutput, ElectronicState)> {
+    let mut state = ElectronicState::new(system.basis(), structure)?;
+    let result = xtb_singlepoint(structure, system, &mut state, settings)?;
+    Ok((result, state))
 }
 
 fn map_initial_guess(guess: FixtureGuess) -> InitialGuess {
@@ -528,7 +575,7 @@ fn build_structure_fixture(structure: &Structure) -> StructureFixture {
     }
 }
 
-fn build_result_fixture(result: &SinglepointResult) -> SinglepointResultFixture {
+fn build_result_fixture(result: &SinglepointOutput) -> SinglepointResultFixture {
     SinglepointResultFixture {
         energy: result.energy,
         scf_energy: result.scf_energy,
@@ -542,7 +589,7 @@ fn build_result_fixture(result: &SinglepointResult) -> SinglepointResultFixture 
 
 fn build_final_state_fixture(
     structure: &Structure,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
 ) -> Result<FinalStateFixture> {
     let nat = structure.natoms;
     let positions = Array2::from_shape_vec(
@@ -622,7 +669,7 @@ fn build_final_state_fixture(
 fn build_d4_state_fixture(
     structure: &Structure,
     request: &SinglepointFixtureRequest,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
 ) -> Result<D4StateFixture> {
     let d4 = match request.dispersion {
         FixtureDispersion::Default => match request.method {
@@ -804,7 +851,7 @@ fn write_legacy_final_state<W: Write>(
 fn write_legacy_final_state_from_wfn<W: Write>(
     writer: &mut W,
     structure: &Structure,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
 ) -> Result<()> {
     let nat = structure.natoms;
     let positions = Array2::from_shape_vec(

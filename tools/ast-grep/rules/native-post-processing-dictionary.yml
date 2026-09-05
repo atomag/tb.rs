@@ -1,0 +1,10 @@
+id: native-post-processing-dictionary
+language: Rust
+message: Keep post-processing scalar metadata in its native owner.
+severity: error
+rule:
+  pattern: '$ROOT::api::double_dictionary'
+constraints:
+  ROOT:
+    regex: '^(crate|tb)$'
+fix: '$ROOT::post_processing::dictionary'

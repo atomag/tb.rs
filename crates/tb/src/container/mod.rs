@@ -17,7 +17,7 @@ use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 // Re-export from submodules
 pub use cache::{ContainerCache, InteractionCacheList, InteractionResults};
@@ -227,7 +227,7 @@ impl InteractionList {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Real> {
         self.get_energy_for_scf(ctx, structure, cache, wavefunction, true)
     }
@@ -243,7 +243,7 @@ impl InteractionList {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         include_stabilizers: bool,
     ) -> Result<Real> {
         let cache_list = self.require_cache_list(cache)?;
@@ -276,7 +276,7 @@ impl InteractionList {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Array1<Real>> {
         self.get_energy_energies_for_scf(ctx, structure, cache, wavefunction, true)
     }
@@ -286,7 +286,7 @@ impl InteractionList {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         include_stabilizers: bool,
     ) -> Result<Array1<Real>> {
         let cache_list = self.require_cache_list(cache)?;
@@ -306,7 +306,7 @@ impl InteractionList {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         potential: &mut ScfPotentialScratch,
     ) -> Result<()> {
         self.get_potential_for_scf(ctx, structure, cache, wavefunction, potential, true)
@@ -317,7 +317,7 @@ impl InteractionList {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         potential: &mut ScfPotentialScratch,
         include_stabilizers: bool,
     ) -> Result<()> {
@@ -336,7 +336,7 @@ impl InteractionList {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         gradient: &mut Array2<Real>,
         sigma: &mut Array2<Real>,
     ) -> Result<()> {
@@ -348,7 +348,7 @@ impl InteractionList {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         gradient: &mut Array2<Real>,
         sigma: &mut Array2<Real>,
         include_stabilizers: bool,
@@ -368,7 +368,7 @@ impl InteractionList {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Vec<InteractionResults>> {
         let cache_list = self.require_cache_list(cache)?;
         let mut results = Vec::with_capacity(self.len());
@@ -423,7 +423,7 @@ mod tests {
             _ctx: &Context,
             structure: &Structure,
             _cache: &mut ContainerCache,
-            _wavefunction: &Wavefunction,
+            _wavefunction: &ElectronicState,
             potential: &mut ScfPotentialScratch,
         ) -> Result<()> {
             for atom in 0..structure.natoms {
@@ -437,7 +437,7 @@ mod tests {
             _ctx: &Context,
             _structure: &Structure,
             _cache: &mut ContainerCache,
-            _wavefunction: &Wavefunction,
+            _wavefunction: &ElectronicState,
         ) -> Result<Real> {
             Ok(self.energy)
         }
@@ -447,7 +447,7 @@ mod tests {
             _ctx: &Context,
             structure: &Structure,
             _cache: &mut ContainerCache,
-            _wavefunction: &Wavefunction,
+            _wavefunction: &ElectronicState,
             gradient: &mut Array2<Real>,
             _sigma: &mut Array2<Real>,
         ) -> Result<()> {
@@ -462,7 +462,7 @@ mod tests {
             _ctx: &Context,
             _structure: &Structure,
             _cache: &mut ContainerCache,
-            _wavefunction: &Wavefunction,
+            _wavefunction: &ElectronicState,
         ) -> Result<InteractionResults> {
             Ok(InteractionResults {
                 label: Some(self.label.to_string()),
@@ -549,7 +549,7 @@ mod tests {
     fn test_interaction_list_reuses_child_caches() {
         let structure = test_structure();
         let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
-        let wavefunction = Wavefunction::new(&basis, &structure).unwrap();
+        let wavefunction = ElectronicState::new(&basis, &structure).unwrap();
         let ctx = Context::default();
 
         let mut interactions = InteractionList::new();
@@ -596,7 +596,7 @@ mod tests {
 
         let structure = test_structure();
         let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
-        let wavefunction = Wavefunction::new(&basis, &structure).unwrap();
+        let wavefunction = ElectronicState::new(&basis, &structure).unwrap();
         let ctx = Context::default();
         let mut cache = ContainerCache::new();
         let mut interactions = InteractionList::new();
@@ -617,7 +617,7 @@ mod tests {
     fn scf_interaction_filter_skips_stabilizers_when_disabled() {
         let structure = test_structure();
         let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
-        let wavefunction = Wavefunction::new(&basis, &structure).unwrap();
+        let wavefunction = ElectronicState::new(&basis, &structure).unwrap();
         let ctx = Context::default();
 
         let mut interactions = InteractionList::new();

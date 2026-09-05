@@ -13,7 +13,7 @@ use crate::solvation::cpcm_dd::{DomainDecomposition, DomainDecompositionInput};
 use crate::solvation::data::get_vdw_rad_cosmo;
 use crate::solvation::lebedev::{LebedevOrder, GRID_SIZE};
 use crate::solvation::{SolvationModel, SolvationModelType, SolvationState, Solvent};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
@@ -478,7 +478,7 @@ impl CpcmModel {
     fn wavefunction_charges<'a>(
         &self,
         structure: &Structure,
-        wavefunction: &'a Wavefunction,
+        wavefunction: &'a ElectronicState,
     ) -> crate::error::Result<&'a Array1<Real>> {
         let charges = wavefunction.qat.first().ok_or_else(|| {
             crate::error::Error::InvalidInput(
@@ -955,7 +955,7 @@ impl InteractionType for CpcmModel {
         _ctx: &Context,
         _structure: &Structure,
         cache: &mut ContainerCache,
-        _wavefunction: &Wavefunction,
+        _wavefunction: &ElectronicState,
     ) -> crate::error::Result<Real> {
         let cache = self.prepared_interaction_cache(cache)?;
         Ok(cache.energy_elec.unwrap_or_else(|| self.dd_energy(cache)))
@@ -966,7 +966,7 @@ impl InteractionType for CpcmModel {
         _ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        _wavefunction: &Wavefunction,
+        _wavefunction: &ElectronicState,
     ) -> crate::error::Result<Array1<Real>> {
         let cache = self.prepared_interaction_cache(cache)?;
         let mut energies = Array1::zeros(structure.natoms);
@@ -990,7 +990,7 @@ impl InteractionType for CpcmModel {
         _ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         potential: &mut ScfPotentialScratch,
     ) -> crate::error::Result<()> {
         let charges = self.wavefunction_charges(structure, wavefunction)?;
@@ -1008,7 +1008,7 @@ impl InteractionType for CpcmModel {
         _ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         gradient: &mut Array2<Real>,
         _sigma: &mut Array2<Real>,
     ) -> crate::error::Result<()> {
@@ -1023,7 +1023,7 @@ impl InteractionType for CpcmModel {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> crate::error::Result<InteractionResults> {
         let energy = self.get_energy(ctx, structure, cache, wavefunction)?;
         Ok(InteractionResults {
@@ -1051,7 +1051,7 @@ mod tests {
     use super::*;
     use crate::container::ContainerCache;
     use crate::context::Context;
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
     use mctc::io::{Element, PeriodicBoundary};
     use nalgebra::Point3;
 
@@ -1085,8 +1085,8 @@ mod tests {
         }
     }
 
-    fn wavefunction_with_charges(charges: Array1<Real>) -> Wavefunction {
-        let mut wavefunction = Wavefunction::default();
+    fn wavefunction_with_charges(charges: Array1<Real>) -> ElectronicState {
+        let mut wavefunction = ElectronicState::default();
         wavefunction.qat = vec![charges];
         wavefunction
     }

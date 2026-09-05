@@ -4,10 +4,10 @@
 
 use mctc::env::Real;
 
-use crate::api::double_dictionary::DoubleDictionary;
+use crate::post_processing::dictionary::DoubleDictionary;
 use crate::container::ContainerCache;
 use crate::context::Context;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::io::Structure;
 
 /// Abstract base trait for post-processing types
@@ -24,7 +24,7 @@ pub trait PostProcessingType {
     fn compute(
         &mut self,
         _mol: &Structure,
-        _wfn: &Wavefunction,
+        _wfn: &ElectronicState,
         _cache_list: &mut [ContainerCache],
         _ctx: &mut Context,
         _prlevel: i32,

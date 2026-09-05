@@ -12,7 +12,7 @@
 use crate::basis::r#type::BasisSet;
 use crate::error::{Error, Result};
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use crate::xtb::{gxtb_spin_data, gxtb_xtb_param_data};
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -126,7 +126,7 @@ impl GxtbSpinPolarization {
     }
 
     /// Evaluate SI Eq. 120 from the wavefunction magnetization channel.
-    pub fn energy(&self, wfn: &Wavefunction) -> Result<Real> {
+    pub fn energy(&self, wfn: &ElectronicState) -> Result<Real> {
         if wfn.nspin < 2 || wfn.qsh.len() < 2 {
             if diagnostic_env_var_os!(GXTB_SPIN_TRACE_ENV).is_some() {
                 eprintln!("DBG_GXTB_SPIN energy=0.0000000000000000e0 magnetization_norm=0.0000000000000000e0 magnetization_max_abs=0.0000000000000000e0");
@@ -169,7 +169,7 @@ impl GxtbSpinPolarization {
     /// Add the SI Eq. 124 shell potential to the magnetization channel.
     pub fn add_potential_into(
         &self,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         potential: &mut ScfPotentialScratch,
     ) -> Result<()> {
         if wfn.nspin < 2 || wfn.qsh.len() < 2 {

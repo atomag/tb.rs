@@ -11,7 +11,7 @@ use crate::context::Context;
 use crate::error::Result;
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 use super::cache::{ContainerCache, InteractionCacheList, InteractionResults};
 use super::interaction::InteractionType;
@@ -205,7 +205,7 @@ impl InteractionType for ContainerList {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Real> {
         let cache_list = self.require_cache_list(cache)?;
         let mut energy = 0.0;
@@ -225,7 +225,7 @@ impl InteractionType for ContainerList {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         potential: &mut ScfPotentialScratch,
     ) -> Result<()> {
         let cache_list = self.require_cache_list(cache)?;
@@ -246,7 +246,7 @@ impl InteractionType for ContainerList {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         gradient: &mut Array2<Real>,
         sigma: &mut Array2<Real>,
     ) -> Result<()> {
@@ -269,7 +269,7 @@ impl InteractionType for ContainerList {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<InteractionResults> {
         let cache_list = self.require_cache_list(cache)?;
         let results = InteractionResults {

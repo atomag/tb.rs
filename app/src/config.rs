@@ -1,4 +1,5 @@
 use super::*;
+use crate::calculation::AppCalculation;
 
 pub(super) fn property_request(
     method: Method,
@@ -165,80 +166,94 @@ pub(super) fn format_property_result_text(
     Ok(output)
 }
 
-pub(super) fn build_calculator(
+pub(super) fn build_calculation(
     method: Method,
-    structure: &Structure,
+    structure: Structure,
     spin_pol: bool,
     u_input: &ShellLocalizationUInput,
-    derivative_capability: GxtbDerivativeCapability,
-) -> Result<Box<dyn Calculator>> {
-    match method {
+    response_level: ResponseLevel,
+) -> Result<AppCalculation> {
+    let mut calculation = match method {
         Method::Gfn2 => {
-            let calc = XtbCalculator::new_gfn2(structure)
-                .map_err(|err| anyhow!("failed to build GFN2-xTB calculator: {err}"))?;
-            let calc = install_xtb_options(calc, "GFN2-xTB", structure, spin_pol, u_input)?;
-            Ok(Box::new(calc))
+            let method = if spin_pol {
+                Gfn2::default().with_spin_polarization()
+            } else {
+                Gfn2::default()
+            };
+            AppCalculation::Xtb(XtbCalculation::Gfn2(
+                method
+                    .prepare(structure)
+                    .map_err(|error| anyhow!("failed to prepare GFN2-xTB: {error}"))?,
+            ))
         }
         Method::Gxtb => {
-            let calc =
-                XtbCalculator::gxtb_with_derivative_capability(structure, derivative_capability)
-                    .map_err(|err| anyhow!("failed to build g-xTB calculator: {err}"))?;
-            let calc = if spin_pol {
-                calc.with_spin_polarization(structure)
+            if !u_input.is_empty() {
+                return Err(anyhow!(
+                    "g-xTB does not accept POSCAR shell-localization U terms"
+                ));
+            }
+            let method = Gxtb::default().with_response_level(response_level);
+            let method = if spin_pol {
+                method.with_spin_polarization()
             } else {
-                calc
+                method
             };
-            Ok(Box::new(calc))
+            AppCalculation::Xtb(XtbCalculation::Gxtb(
+                method
+                    .prepare(structure)
+                    .map_err(|error| anyhow!("failed to prepare g-xTB: {error}"))?,
+            ))
         }
         Method::Ceh => {
             if spin_pol {
-                return Err(anyhow!("CEH method does not support spin polarization"));
+                return Err(anyhow!("CEH does not support spin polarization"));
             }
             if !u_input.is_empty() {
                 return Err(anyhow!(
-                    "CEH method does not support POSCAR shell-localization U terms"
+                    "CEH does not support POSCAR shell-localization U terms"
                 ));
             }
-            let calc = tb::ceh::CehCalculator::new(structure)
-                .map_err(|err| anyhow!("failed to build CEH calculator: {err}"))?;
-            Ok(Box::new(calc))
+            AppCalculation::Ceh(
+                Ceh::default()
+                    .prepare(structure)
+                    .map_err(|error| anyhow!("failed to prepare CEH: {error}"))?,
+            )
         }
+    };
+
+    if let AppCalculation::Xtb(XtbCalculation::Gfn2(gfn2)) = &mut calculation {
+        install_gfn2_interactions(gfn2, u_input)?;
     }
+    Ok(calculation)
 }
 
-pub(super) fn install_xtb_options(
-    mut calc: XtbCalculator,
-    label: &str,
-    structure: &Structure,
-    spin_pol: bool,
-    u_input: &ShellLocalizationUInput,
-) -> Result<XtbCalculator> {
-    if spin_pol {
-        calc = calc.with_spin_polarization(structure);
-    }
-    if !u_input.hamiltonian.is_empty() {
+fn install_gfn2_interactions(
+    calculation: &mut Gfn2Calculation,
+    input: &ShellLocalizationUInput,
+) -> Result<()> {
+    if !input.hamiltonian.is_empty() {
         let interaction = ShellLocalizationU::with_role(
-            structure,
-            calc.basis(),
-            u_input.hamiltonian.clone(),
+            calculation.structure(),
+            calculation.basis(),
+            input.hamiltonian.clone(),
             InteractionRole::Hamiltonian,
         )
-        .map_err(|err| anyhow!("failed to install {label} shell-localization U: {err}"))?;
-        calc = calc.with_interaction(Box::new(interaction));
+        .map_err(|error| anyhow!("failed to install GFN2-xTB shell-localization U: {error}"))?;
+        calculation.add_interaction(Box::new(interaction));
     }
-    if !u_input.stabilizer.is_empty() {
+    if !input.stabilizer.is_empty() {
         let interaction = ShellLocalizationU::with_role(
-            structure,
-            calc.basis(),
-            u_input.stabilizer.clone(),
+            calculation.structure(),
+            calculation.basis(),
+            input.stabilizer.clone(),
             InteractionRole::ScfStabilizer,
         )
-        .map_err(|err| {
-            anyhow!("failed to install {label} shell-localization U stabilizer: {err}")
+        .map_err(|error| {
+            anyhow!("failed to install GFN2-xTB shell-localization U stabilizer: {error}")
         })?;
-        calc = calc.with_interaction(Box::new(interaction));
+        calculation.add_interaction(Box::new(interaction));
     }
-    Ok(calc)
+    Ok(())
 }
 
 pub(super) fn legacy_env_flag(name: &str) -> bool {
@@ -339,9 +354,9 @@ pub(super) fn legacy_scf_execution_policy_from_environment() -> ScfExecutionPoli
     policy
 }
 
-pub(super) fn accuracy_settings(level: Accuracy) -> AccuracySettings {
+pub(super) fn accuracy_settings(level: Accuracy) -> ScfOptions {
     let mut settings = match level {
-        Accuracy::Crude => AccuracySettings {
+        Accuracy::Crude => ScfOptions {
             energy_threshold: 1e-3,
             density_threshold: 1e-2,
             max_iterations: 60,
@@ -349,9 +364,9 @@ pub(super) fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-8,
             initial_guess: None,
             eigensolver: tb::scf::ScfEigensolver::default(),
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         },
-        Accuracy::Sloppy => AccuracySettings {
+        Accuracy::Sloppy => ScfOptions {
             energy_threshold: 5e-4,
             density_threshold: 5e-3,
             max_iterations: 100,
@@ -359,9 +374,9 @@ pub(super) fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-8,
             initial_guess: None,
             eigensolver: tb::scf::ScfEigensolver::default(),
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         },
-        Accuracy::Loose => AccuracySettings {
+        Accuracy::Loose => ScfOptions {
             energy_threshold: 1e-5,
             density_threshold: 5e-4,
             max_iterations: 150,
@@ -369,9 +384,9 @@ pub(super) fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-10,
             initial_guess: None,
             eigensolver: tb::scf::ScfEigensolver::default(),
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         },
-        Accuracy::Normal => AccuracySettings {
+        Accuracy::Normal => ScfOptions {
             energy_threshold: 1e-6,
             density_threshold: 2e-5,
             max_iterations: 250,
@@ -379,9 +394,9 @@ pub(super) fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-10,
             initial_guess: None,
             eigensolver: tb::scf::ScfEigensolver::default(),
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         },
-        Accuracy::Tight => AccuracySettings {
+        Accuracy::Tight => ScfOptions {
             energy_threshold: 1e-8,
             density_threshold: 1e-6,
             max_iterations: 400,
@@ -389,9 +404,9 @@ pub(super) fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-12,
             initial_guess: None,
             eigensolver: tb::scf::ScfEigensolver::default(),
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         },
-        Accuracy::Vtight => AccuracySettings {
+        Accuracy::Vtight => ScfOptions {
             energy_threshold: 1e-10,
             density_threshold: 5e-7,
             max_iterations: 600,
@@ -399,9 +414,9 @@ pub(super) fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-12,
             initial_guess: None,
             eigensolver: tb::scf::ScfEigensolver::default(),
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         },
-        Accuracy::Extreme => AccuracySettings {
+        Accuracy::Extreme => ScfOptions {
             energy_threshold: 1e-12,
             density_threshold: 1e-8,
             max_iterations: 1000,
@@ -409,7 +424,7 @@ pub(super) fn accuracy_settings(level: Accuracy) -> AccuracySettings {
             integral_cutoff: 1e-12,
             initial_guess: None,
             eigensolver: tb::scf::ScfEigensolver::default(),
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         },
     };
     settings.compute_gradient = false;
@@ -446,7 +461,7 @@ pub(super) fn map_solver(solver: Solver) -> ScfEigensolver {
 }
 
 pub(super) fn apply_scf_opts(
-    settings: &mut AccuracySettings,
+    settings: &mut ScfOptions,
     iterations: Option<usize>,
     accuracy: Option<Real>,
 ) {
@@ -461,7 +476,7 @@ pub(super) fn apply_scf_opts(
 }
 
 pub(super) fn apply_mixer_opts(
-    settings: &mut AccuracySettings,
+    settings: &mut ScfOptions,
     mixer: RunMixer,
     memory: Option<usize>,
     min_damping: Option<Real>,

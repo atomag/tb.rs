@@ -1,0 +1,13 @@
+id: migrate-core-gxtb-literal
+language: Rust
+rule:
+  pattern: |
+    let $CALC = XtbSystemCore { $$$FIELDS };
+fix: |
+  let $CALC = crate::xtb::gxtb::GxtbSystem::new(
+      &structure,
+      crate::xtb::gxtb::ResponseLevel::Gradient,
+  )
+  .unwrap();
+message: Replace the retired common-system literal with the concrete g-xTB prepared owner.
+severity: error

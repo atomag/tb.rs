@@ -3,9 +3,12 @@ use super::super::exchange::{GxtbKfockDirectPreparedF32, GxtbMfxOfxDenseFock};
 use super::super::multipole::Electrostatics;
 use super::super::spin::Polarization;
 use crate::coulomb::multipole::MultipoleInputScratch;
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
-use crate::scf::execution::{PendingScfFockChannels, ScfMethodFockInput, SettledScfFockChannels};
+use crate::scf::execution::{
+    PendingScfFockChannels, ScfExecutionFockInput, SettledScfFockChannels,
+};
 use crate::scf::f32_native::{
     GxtbAesAtomF32, GxtbAesDampingF32, GxtbAesWeightsF32, GxtbFirstOrderSwitchF32,
     GxtbKfockDynamicInputF32, GxtbKfockResidentCoefficientInputF32, GxtbKfockShellMetaF32,
@@ -13,7 +16,6 @@ use crate::scf::f32_native::{
 };
 use crate::scf::model::ScfMethodInput;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
 use ndarray::{Array1, Array2};
 
 fn f32_vec(values: impl IntoIterator<Item = f64>) -> Vec<f32> {
@@ -435,7 +437,7 @@ impl PendingScfFockChannels for GxtbPendingFockBuild {
 }
 
 fn pack_cpu_fock_potential_into(
-    input: ScfMethodFockInput<'_>,
+    input: ScfExecutionFockInput<'_>,
     scratch: &mut GxtbFockDynamicScratch,
 ) {
     scratch.shell.resize(input.basis.nsh, [0.0; 2]);
@@ -471,14 +473,14 @@ fn pack_cpu_fock_potential_into(
 }
 
 fn pack_cpu_fock_potential(
-    input: ScfMethodFockInput<'_>,
+    input: ScfExecutionFockInput<'_>,
 ) -> (Vec<[f32; 2]>, Vec<[[f32; 3]; 2]>, Vec<[[f32; 6]; 2]>) {
     let mut scratch = GxtbFockDynamicScratch::default();
     pack_cpu_fock_potential_into(input, &mut scratch);
     (scratch.shell, scratch.dipole, scratch.quadrupole)
 }
 
-fn ensure_fock_resident(context: &WebGpuContext, input: ScfMethodFockInput<'_>) -> Result<()> {
+fn ensure_fock_resident(context: &WebGpuContext, input: ScfExecutionFockInput<'_>) -> Result<()> {
     let layout = input.basis.layout();
     debug_assert!(layout.is_consistent());
     let n = layout.nao;
@@ -512,70 +514,9 @@ fn ensure_fock_resident(context: &WebGpuContext, input: ScfMethodFockInput<'_>) 
     )
 }
 
-/// Begin one resident-session Fock cycle for the calculation-owned resident
-/// SCF policy.
-///
-/// The session prepares the geometry-static device state at most once and
-/// reuses the retained buffers for every later cycle; only the
-/// iteration-dependent CPU potentials are uploaded per cycle.
-pub(crate) fn begin_resident_fock_channels(
-    context: &WebGpuContext,
-    session: &mut super::resident::GxtbResidentScfSession,
-    input: ScfMethodFockInput<'_>,
-) -> Result<GxtbPendingFockBuild> {
-    let layout = input.basis.layout();
-    debug_assert!(layout.is_consistent());
-    let n = layout.nao;
-    let key = super::resident::ResidentFockKey {
-        signature: 0,
-        nao: n,
-        nspin: input.nspin,
-        shell_count: layout.nshell,
-        atom_count: input.structure.natoms,
-    };
-    if session.needs_fock_prepare(context, key) {
-        let dipole = input.integrals.materialize_dipole_dense(n);
-        let quadrupole = input.integrals.materialize_quadrupole_dense(n);
-        let dipole_flat = dipole
-            .iter()
-            .flat_map(|matrix| matrix.iter().map(|&value| value as f32))
-            .collect::<Vec<_>>();
-        let quadrupole_flat = quadrupole
-            .iter()
-            .flat_map(|matrix| matrix.iter().map(|&value| value as f32))
-            .collect::<Vec<_>>();
-        session.prepare_fock(
-            context,
-            key,
-            super::resident::ResidentFockStatics {
-                h0: &f32_vec(input.h0.iter().copied()),
-                overlap: &f32_vec(input.integrals.overlap.iter().copied()),
-                dipole_integrals: &dipole_flat,
-                quadrupole_integrals: &quadrupole_flat,
-                ao_to_atom: &u32_vec(layout.ao_to_atom.iter().copied(), "AO-to-atom")?,
-                ao_to_shell: &u32_vec(layout.ao_to_shell.iter().copied(), "AO-to-shell")?,
-            },
-        )?;
-    }
-    let (shell, vdp, vqp) = pack_cpu_fock_potential(input);
-    let ticket = session.begin_fock_cycle(
-        context,
-        super::resident::ResidentFockPotentials {
-            shell: &shell,
-            atom_dipole: &vdp,
-            atom_quadrupole: &vqp,
-        },
-    )?;
-    Ok(GxtbPendingFockBuild {
-        ticket,
-        n,
-        nspin: input.nspin,
-    })
-}
-
 pub(crate) fn begin_build_fock_channels(
     context: &WebGpuContext,
-    input: ScfMethodFockInput<'_>,
+    input: ScfExecutionFockInput<'_>,
     _channels: &mut [Array2<f64>],
 ) -> Result<GxtbPendingFockBuild> {
     ensure_fock_resident(context, input)?;
@@ -590,7 +531,7 @@ pub(crate) fn begin_build_fock_channels(
 
 fn prepare_generation_kfock_scratch(
     context: &WebGpuContext,
-    input: ScfMethodFockInput<'_>,
+    input: ScfExecutionFockInput<'_>,
     dense_fock: &mut dyn DenseFockContribution,
     scratch: &mut GxtbKfockDynamicScratch,
 ) -> Result<()> {
@@ -699,7 +640,7 @@ fn prepare_generation_kfock_scratch(
 pub(crate) fn begin_fused_generation_fock_channels(
     context: &WebGpuContext,
     dynamic: &GxtbFusedDynamicInputs,
-    input: ScfMethodFockInput<'_>,
+    input: ScfExecutionFockInput<'_>,
     _channels: &mut [Array2<f64>],
     fock_scratch: &mut GxtbFockDynamicScratch,
     kfock_scratch: &mut GxtbKfockDynamicScratch,
@@ -730,7 +671,7 @@ pub(crate) fn begin_fused_generation_fock_channels(
 pub(crate) fn begin_fused_fock_channels(
     context: &WebGpuContext,
     dynamic: &GxtbFusedDynamicInputs,
-    input: ScfMethodFockInput<'_>,
+    input: ScfExecutionFockInput<'_>,
     _channels: &mut [Array2<f64>],
     scratch: &mut GxtbFockDynamicScratch,
 ) -> Result<GxtbPendingFockBuild> {
@@ -755,7 +696,7 @@ pub(crate) fn begin_fused_fock_channels(
 
 pub(crate) fn build_fock_channels(
     context: &WebGpuContext,
-    input: ScfMethodFockInput<'_>,
+    input: ScfExecutionFockInput<'_>,
     channels: &mut [Array2<f64>],
 ) -> Result<()> {
     let pending = begin_build_fock_channels(context, input, channels)?;
@@ -768,7 +709,7 @@ pub(crate) fn build_fock_channels(
 pub(crate) fn build_fused_fock_channels(
     context: &WebGpuContext,
     dynamic: &GxtbFusedDynamicInputs,
-    input: ScfMethodFockInput<'_>,
+    input: ScfExecutionFockInput<'_>,
     channels: &mut [Array2<f64>],
     scratch: &mut GxtbFockDynamicScratch,
 ) -> Result<()> {
@@ -781,7 +722,7 @@ pub(crate) fn build_fused_fock_channels(
 
 pub(crate) fn update_density(
     context: &WebGpuContext,
-    wavefunction: &mut Wavefunction,
+    wavefunction: &mut ElectronicState,
 ) -> Result<()> {
     let nspin = wavefunction.nspin;
     let n = wavefunction.coeff.first().map(Array2::nrows).unwrap_or(0);
@@ -818,7 +759,7 @@ pub(crate) fn update_density(
                 .map(|(&alpha, &beta)| {
                     let occupation = alpha + beta;
                     if occupation.is_finite()
-                        && occupation.abs() > crate::wavefunction::OCC_TAIL_CUTOFF
+                        && occupation.abs() > crate::electronic::OCC_TAIL_CUTOFF
                     {
                         occupation as f32
                     } else {
@@ -837,7 +778,7 @@ pub(crate) fn update_density(
                 .iter()
                 .map(|&occupation| {
                     if occupation.is_finite()
-                        && occupation.abs() > crate::wavefunction::OCC_TAIL_CUTOFF
+                        && occupation.abs() > crate::electronic::OCC_TAIL_CUTOFF
                     {
                         occupation as f32
                     } else {
@@ -866,7 +807,7 @@ pub(crate) fn update_density(
 /// `W = C diag(f_i * epsilon_i) C^T` consumed by the Pulay overlap derivative.
 pub(crate) fn update_energy_weighted_density(
     context: &WebGpuContext,
-    wavefunction: &mut Wavefunction,
+    wavefunction: &mut ElectronicState,
 ) -> Result<()> {
     let nspin = wavefunction.nspin;
     let n = wavefunction.coeff.first().map(Array2::nrows).unwrap_or(0);
@@ -903,7 +844,7 @@ pub(crate) fn update_energy_weighted_density(
                 .map(|(&alpha, &beta)| {
                     let occupation = alpha + beta;
                     if occupation.is_finite()
-                        && occupation.abs() > crate::wavefunction::OCC_TAIL_CUTOFF
+                        && occupation.abs() > crate::electronic::OCC_TAIL_CUTOFF
                     {
                         occupation as f32
                     } else {
@@ -922,7 +863,7 @@ pub(crate) fn update_energy_weighted_density(
                 .iter()
                 .map(|&occupation| {
                     if occupation.is_finite()
-                        && occupation.abs() > crate::wavefunction::OCC_TAIL_CUTOFF
+                        && occupation.abs() > crate::electronic::OCC_TAIL_CUTOFF
                     {
                         occupation as f32
                     } else {

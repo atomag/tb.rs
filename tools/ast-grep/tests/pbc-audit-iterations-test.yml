@@ -1,0 +1,5 @@
+id: pbc-audit-iterations
+valid:
+  - 'assert_eq!(result.energy.convergence.iterations, 15, "cycles");'
+invalid:
+  - 'assert_eq!(result.iterations, 15, "cycles");'

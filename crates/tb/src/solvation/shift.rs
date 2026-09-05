@@ -10,7 +10,7 @@ use ndarray::{Array1, Array2};
 use crate::container::{ContainerCache, InteractionResults, InteractionType};
 use crate::context::Context;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 use super::data::shift::load_shift_parameters;
 use super::input::MethodFamily;
@@ -296,7 +296,7 @@ impl InteractionType for ShiftModel {
         _ctx: &Context,
         _structure: &Structure,
         _cache: &mut ContainerCache,
-        _wavefunction: &Wavefunction,
+        _wavefunction: &ElectronicState,
         _potential: &mut ScfPotentialScratch,
     ) -> crate::error::Result<()> {
         Ok(())
@@ -307,7 +307,7 @@ impl InteractionType for ShiftModel {
         _ctx: &Context,
         _structure: &Structure,
         cache: &mut ContainerCache,
-        _wavefunction: &Wavefunction,
+        _wavefunction: &ElectronicState,
     ) -> crate::error::Result<InteractionResults> {
         let cache = self.require_interaction_cache(cache)?;
         Ok(InteractionResults {
@@ -498,7 +498,7 @@ mod tests {
                 &Context::default(),
                 &structure,
                 &mut cache,
-                &Wavefunction::default(),
+                &ElectronicState::default(),
             )
             .unwrap();
 

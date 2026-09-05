@@ -21,10 +21,12 @@ use crate::scf::f32_native::{GxtbKfockShellMetaF32, GxtbResidentScfExecutionInpu
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::info::ScfInfo;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+use crate::scf::problem::ScfProblem;
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::model::ScfMethodInput;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::runtime::{
-    GxtbSinglepointScfRuntime, RestartWavefunctionGuard, ScfGeometryCache, ScfScratch,
+    GxtbSinglepointScfRuntime, RestartWavefunctionGuard, ScfScratch,
 };
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::types::{InitialGuess, ScfGxtbScfPolicy, ScfResult};
@@ -59,7 +61,7 @@ pub(super) struct ResidentScfRunInput<'a> {
     pub(super) settings: &'a mut ScfSettings,
     pub(super) coordination_numbers: Option<&'a [Real]>,
     pub(super) shell_selfenergy: Option<&'a [Real]>,
-    pub(super) geometry: Option<&'a ScfGeometryCache>,
+    pub(super) geometry: Option<ScfProblem<'a>>,
     pub(super) runtime: &'a mut GxtbSinglepointScfRuntime,
     pub(super) interactions: Option<&'a InteractionList>,
     pub(super) dispersion: Option<&'a D4Dispersion>,
@@ -204,7 +206,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             shell_selfenergy,
             None,
         )?;
-        &owned_geometry
+        owned_geometry.as_problem()
     };
     let integrals = &geometry.integrals;
     let overlap = &integrals.overlap;

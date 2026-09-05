@@ -1,0 +1,10 @@
+id: stda-session-spectrum
+language: Rust
+message: Borrow the prepared session and pass its convergence report to STDA.
+severity: error
+rule:
+  pattern: 'stda::$FUNCTION($STRUCTURE, &$CALC, &$GROUND, $REQUEST)'
+constraints:
+  FUNCTION:
+    regex: '^compute_gxtb_(spectrum|transition_response)$'
+fix: 'stda::$FUNCTION(&$CALC, $GROUND.convergence, $REQUEST)'

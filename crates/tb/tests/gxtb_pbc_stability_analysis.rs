@@ -21,8 +21,8 @@ use std::path::PathBuf;
 use tb::coulomb::shell::shell_coulomb_cache;
 use tb::xtb::gxtb::environment::gxtb_internal_coordination_numbers;
 use tb::xtb::gxtb::Model;
-use tb::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
-use tb::xtb::gxtb_shell_tb::GxtbSecondOrderShellTb;
+use tb::xtb::gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics;
+use tb::xtb::gxtb::charge::GxtbSecondOrderShellTb;
 
 fn rutile_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/parity_systems/TiO2_rutile.poscar")

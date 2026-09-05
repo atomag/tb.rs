@@ -11,7 +11,7 @@ use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::error::Result;
 use crate::scf::execution::ScfExecutionHooks;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::Array1;
@@ -28,7 +28,7 @@ pub(crate) struct ScfMethodEnergy {
 pub(crate) struct ScfMethodInput<'a> {
     pub(crate) structure: &'a Structure,
     pub(crate) basis: &'a BasisSet,
-    pub(crate) wavefunction: &'a Wavefunction,
+    pub(crate) wavefunction: &'a ElectronicState,
 }
 
 #[derive(Clone, Copy)]

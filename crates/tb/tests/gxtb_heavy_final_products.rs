@@ -12,10 +12,9 @@ use nalgebra::Point3;
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
-use tb::method::XtbCalculator;
-use tb::wavefunction::{get_mayer_bond_order_channels_released_gxtb, Wavefunction};
+use tb::electronic::{get_mayer_bond_order_channels_released_gxtb, ElectronicState};
 use tb::xtb::h0::gxtb_h0_reference_occ;
-use tb::xtb::singlepoint::{xtb_singlepoint_with_overlap, AccuracySettings};
+use tb::xtb::{Gxtb, GxtbCalculation, ScfOptions};
 
 const BOHR_PER_ANGSTROM: f64 = 1.889_726_124_620_440_4;
 
@@ -190,8 +189,8 @@ fn check(
 
 fn shell_populations(
     structure: &Structure,
-    calculator: &XtbCalculator,
-    wavefunction: &Wavefunction,
+    calculator: &GxtbCalculation,
+    wavefunction: &ElectronicState,
 ) -> Vec<f64> {
     let shell_charges = wavefunction.qsh.first().expect("charge shell channel");
     let mut local_shell = vec![0usize; structure.natoms];
@@ -223,21 +222,15 @@ fn check_case(case: &Case, oracle: &Oracle, failures: &mut Vec<String>) {
         assert_eq!(source.sha256.len(), 64, "{} source SHA", case.symbol);
     }
     let structure = structure(case, &oracle.geometry);
-    let calculator = XtbCalculator::gxtb(&structure)
-        .unwrap_or_else(|error| panic!("Z={} calculator: {error}", case.atomic_number));
-    let mut wavefunction = Wavefunction::new(calculator.basis(), &structure)
-        .unwrap_or_else(|error| panic!("Z={} wavefunction: {error}", case.atomic_number));
-    let (result, overlap) = xtb_singlepoint_with_overlap(
-        &structure,
-        &calculator,
-        &mut wavefunction,
-        AccuracySettings {
-            compute_gradient: true,
-            ..AccuracySettings::default()
-        },
-    )
-    .unwrap_or_else(|error| panic!("Z={} final product: {error}", case.atomic_number));
-    if !result.converged {
+    let mut calculator = Gxtb::default()
+        .prepare(structure.clone())
+        .unwrap_or_else(|error| panic!("Z={} session: {error}", case.atomic_number));
+    let result = calculator
+        .gradient(&ScfOptions::default())
+        .unwrap_or_else(|error| panic!("Z={} final product: {error}", case.atomic_number));
+    let overlap = calculator.overlap();
+    let wavefunction = calculator.state().expect("accepted heavy-element state");
+    if !result.energy.convergence.converged {
         failures.push(format!(
             "Z={} {} did not converge",
             case.atomic_number, case.symbol
@@ -255,10 +248,10 @@ fn check_case(case: &Case, oracle: &Oracle, failures: &mut Vec<String>) {
         case,
         oracle.tolerance,
         "energy",
-        &[result.energy],
+        &[result.energy.total],
         &[case.total_energy_hartree],
     );
-    let gradient = result.gradient.as_ref().expect("EO2Cl2 gradient");
+    let gradient = &result.gradient;
     validate_descriptor(
         &case.atomic_gradient_hartree_per_bohr,
         &[structure.natoms, 3],
@@ -390,7 +383,7 @@ fn check_case(case: &Case, oracle: &Oracle, failures: &mut Vec<String>) {
         "F_FINAL Z={} {} cycles={}/{} E=({:.1e},{:.1e}) F=({:.1e},{:.1e}) q=({:.1e},{:.1e}) qsh=({:.1e},{:.1e}) emo=({:.1e},{:.1e}) occ=({:.1e},{:.1e}) WBO=({:.1e},{:.1e})",
         case.atomic_number,
         case.symbol,
-        result.iterations,
+        result.energy.convergence.iterations,
         case.released_iterations,
         energy.0,
         energy.1,

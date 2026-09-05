@@ -1,0 +1,5 @@
+id: gxtb-fixture-electronic-matrices
+valid:
+  - 'let matrices = calculation.fixed_density_electronic_matrices(&state, &options)?;'
+invalid:
+  - 'let matrices = xtb_gxtb_fixed_density_electronic_matrices(&structure, &calculation, &state, options)?;'

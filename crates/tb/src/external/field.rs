@@ -6,7 +6,7 @@ use crate::error::Error;
 use crate::error::Result;
 use crate::scf::info::{PotentialInfo, Resolution};
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use nalgebra::Point3;
@@ -90,7 +90,7 @@ impl ElectricField {
     }
 
     /// Electric-field interaction energy, `-E dot molecular_dipole`.
-    pub fn energy(&self, structure: &Structure, wfn: &Wavefunction) -> Result<Real> {
+    pub fn energy(&self, structure: &Structure, wfn: &ElectronicState) -> Result<Real> {
         let qat = wfn.qat.first().ok_or_else(|| {
             Error::InvalidInput("electric field energy requires atomic charges".to_string())
         })?;
@@ -210,7 +210,7 @@ impl InteractionType for ElectricField {
         _ctx: &Context,
         structure: &Structure,
         _cache: &mut crate::container::ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Real> {
         self.energy(structure, wavefunction)
     }
@@ -220,7 +220,7 @@ impl InteractionType for ElectricField {
         _ctx: &Context,
         structure: &Structure,
         _cache: &mut crate::container::ContainerCache,
-        _wavefunction: &Wavefunction,
+        _wavefunction: &ElectronicState,
         potential: &mut ScfPotentialScratch,
     ) -> Result<()> {
         self.apply_potential(structure, potential)
@@ -231,7 +231,7 @@ impl InteractionType for ElectricField {
         _ctx: &Context,
         structure: &Structure,
         _cache: &mut crate::container::ContainerCache,
-        _wavefunction: &Wavefunction,
+        _wavefunction: &ElectronicState,
         gradient: &mut Array2<Real>,
         sigma: &mut Array2<Real>,
     ) -> Result<()> {
@@ -261,7 +261,7 @@ mod tests {
     use super::*;
     use crate::scf::info::Resolution;
     use crate::scf::potential::ScfPotentialScratch;
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
     use mctc::io::Element;
     use ndarray::Array1;
 
@@ -287,7 +287,7 @@ mod tests {
     fn electric_field_potential_and_energy_match_fortran_signs() {
         let structure = h2_structure();
         let field = ElectricField::from_vector([0.5, 0.0, 0.0]);
-        let mut wfn = Wavefunction::default();
+        let mut wfn = ElectronicState::default();
         wfn.qat = vec![Array1::from(vec![0.25, -0.25])];
         wfn.dpat =
             vec![Array2::from_shape_vec((3, 2), vec![0.1, 0.2, 0.0, 0.0, 0.0, 0.0]).unwrap()];

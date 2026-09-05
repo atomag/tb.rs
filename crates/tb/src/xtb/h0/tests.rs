@@ -3407,7 +3407,7 @@ fn fe3o4_pbc_h0_roothaan_hall_sygvd_invariants_hold() {
         &basis,
         &structure,
     );
-    let [nalpha, nbeta] = crate::wavefunction::Wavefunction::alpha_beta_electrons(
+    let [nalpha, nbeta] = crate::electronic::ElectronicState::alpha_beta_electrons(
         target_electrons as Real,
         structure.num_unpaired as Real,
     );
@@ -3682,7 +3682,7 @@ fn fe3o4_fixed_density_fock_fixture() -> Fe3o4FixedDensityFockFixture {
         &prepared.h0_basis,
         &structure,
     );
-    let [nalpha, nbeta] = crate::wavefunction::Wavefunction::alpha_beta_electrons(
+    let [nalpha, nbeta] = crate::electronic::ElectronicState::alpha_beta_electrons(
         target_electrons as Real,
         structure.num_unpaired as Real,
     );
@@ -3714,12 +3714,12 @@ fn fe3o4_fixed_density_fock_fixture() -> Fe3o4FixedDensityFockFixture {
 fn make_wavefunction_for_density(
     fixture: &Fe3o4FixedDensityFockFixture,
     density_channels: &[Array2<Real>],
-) -> crate::wavefunction::Wavefunction {
+) -> crate::electronic::ElectronicState {
     let h0 = CoreHamiltonian::new_gxtb(&fixture.structure, &fixture.basis).unwrap();
     let target_electrons =
         crate::scf::guess::reference_electron_count(&h0, &fixture.basis, &fixture.structure);
     let mut wfn =
-        crate::wavefunction::Wavefunction::new(&fixture.basis, &fixture.structure).unwrap();
+        crate::electronic::ElectronicState::new(&fixture.basis, &fixture.structure).unwrap();
     if density_channels.len() == 2 {
         wfn.nuhf = fixture.structure.num_unpaired as Real;
         wfn.initialize_occupation(target_electrons, 2);
@@ -3905,14 +3905,14 @@ fn charge_component_energy_and_fock(
         ChargeFockComponent::AesBinaryActive | ChargeFockComponent::AesPaperAll => {
             let weights = match component {
                 ChargeFockComponent::AesBinaryActive => {
-                    crate::xtb::gxtb_aes::GxtbAesTermWeights::binary_parity_fock_defaults()
+                    crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::binary_parity_fock_defaults()
                 }
                 ChargeFockComponent::AesPaperAll => {
-                    crate::xtb::gxtb_aes::GxtbAesTermWeights::all_paper_terms()
+                    crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::all_paper_terms()
                 }
                 _ => unreachable!(),
             };
-            let aes = crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics::from_gxtb_tables(
+            let aes = crate::xtb::gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics::from_gxtb_tables(
                 &fixture.structure,
             )
             .unwrap()
@@ -3968,7 +3968,7 @@ fn dense_exchange_energy_and_fock(
     let energy = match component {
         DenseExchangeComponent::Mfx => {
             let mut mfx =
-                crate::xtb::gxtb_exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                crate::xtb::gxtb::exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
                     &fixture.structure,
                     &fixture.basis,
                 )
@@ -3978,7 +3978,7 @@ fn dense_exchange_energy_and_fock(
         }
         DenseExchangeComponent::Ofx => {
             let mut ofx =
-                crate::xtb::gxtb_exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                crate::xtb::gxtb::exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
                     &fixture.structure,
                     &fixture.basis,
                 )
@@ -3988,19 +3988,19 @@ fn dense_exchange_energy_and_fock(
         }
         DenseExchangeComponent::MfxPlusOfx => {
             let mfx =
-                crate::xtb::gxtb_exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                crate::xtb::gxtb::exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
                     &fixture.structure,
                     &fixture.basis,
                 )
                 .unwrap();
             let ofx =
-                crate::xtb::gxtb_exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                crate::xtb::gxtb::exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
                     &fixture.structure,
                     &fixture.basis,
                 )
                 .unwrap();
             let mut exchange =
-                crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock::new(mfx, ofx).unwrap();
+                crate::xtb::gxtb::exchange::GxtbMfxOfxDenseFock::new(mfx, ofx).unwrap();
             exchange.add_fock(input, &mut fock).unwrap();
             exchange.energy(input).unwrap()
         }
@@ -4015,7 +4015,7 @@ fn spin_energy_and_magnet_fock(
 ) -> (Real, Array2<Real>) {
     let wfn =
         make_wavefunction_for_density(fixture, &[density_alpha.clone(), density_beta.clone()]);
-    let spin = crate::xtb::gxtb_spin::GxtbSpinPolarization::from_gxtb_tables(
+    let spin = crate::xtb::gxtb::spin::GxtbSpinPolarization::from_gxtb_tables(
         &fixture.structure,
         &fixture.basis,
     )
@@ -4173,9 +4173,9 @@ fn fe3o4_fixed_density_component_focks_reassemble_selected_runtime_fock() {
             &mut total_potential,
         )
         .unwrap();
-    let aes_weights = crate::xtb::gxtb_aes::GxtbAesTermWeights::binary_parity_fock_defaults();
+    let aes_weights = crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::binary_parity_fock_defaults();
     let aes =
-        crate::xtb::gxtb_aes::GxtbAnisotropicElectrostatics::from_gxtb_tables(&fixture.structure)
+        crate::xtb::gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics::from_gxtb_tables(&fixture.structure)
             .unwrap()
             .with_term_weights(aes_weights)
             .unwrap()
@@ -4635,7 +4635,7 @@ fn dense_exchange_spin_focks_for_direct_parity(
     match component {
         DenseExchangeComponent::Mfx => {
             let mut mfx =
-                crate::xtb::gxtb_exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                crate::xtb::gxtb::exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
                     &fixture.structure,
                     &fixture.basis,
                 )
@@ -4644,7 +4644,7 @@ fn dense_exchange_spin_focks_for_direct_parity(
         }
         DenseExchangeComponent::Ofx => {
             let mut ofx =
-                crate::xtb::gxtb_exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                crate::xtb::gxtb::exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
                     &fixture.structure,
                     &fixture.basis,
                 )
@@ -4653,19 +4653,19 @@ fn dense_exchange_spin_focks_for_direct_parity(
         }
         DenseExchangeComponent::MfxPlusOfx => {
             let mfx =
-                crate::xtb::gxtb_exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                crate::xtb::gxtb::exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
                     &fixture.structure,
                     &fixture.basis,
                 )
                 .unwrap();
             let ofx =
-                crate::xtb::gxtb_exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+                crate::xtb::gxtb::exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
                     &fixture.structure,
                     &fixture.basis,
                 )
                 .unwrap();
             let mut exchange =
-                crate::xtb::gxtb_exchange::GxtbMfxOfxDenseFock::new(mfx, ofx).unwrap();
+                crate::xtb::gxtb::exchange::GxtbMfxOfxDenseFock::new(mfx, ofx).unwrap();
             exchange.add_fock(input, &mut fock).unwrap();
         }
     }
@@ -5121,11 +5121,11 @@ fn fe3o4_direct_binary_charge_component_matches_recovered_binary_semantics() {
         read_direct_binary_vector(&dump_dir.join("charge_vsh_delta.bin"), fixture.basis.nsh);
 
     let first_order =
-        crate::xtb::gxtb_shell_tb::GxtbFirstOrderShellTb::from_gxtb_tables_with_discontinuity_mode(
+        crate::xtb::gxtb::charge::GxtbFirstOrderShellTb::from_gxtb_tables_with_discontinuity_mode(
             &fixture.structure,
             &fixture.basis,
             &fixture.coordination_numbers,
-            crate::xtb::gxtb_shell_tb::GxtbTb1DiscontinuityMode::BinaryHalf,
+            crate::xtb::gxtb::charge::GxtbTb1DiscontinuityMode::BinaryHalf,
         )
         .unwrap();
     let second_order = crate::xtb::GxtbSecondOrderShellTb::from_gxtb_tables(

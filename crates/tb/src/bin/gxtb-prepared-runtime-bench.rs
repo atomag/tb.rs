@@ -3,9 +3,10 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use mctc::io::{read_structure, CoordinateUnit};
+use tb::xtb::Gxtb;
 use tb::scf::{InitialGuess, ScfEigensolver};
 use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
-use tb::{CalculationOptions, PreparedCalculation, XtbCalculator};
+use tb::ScfOptions;
 
 fn main() {
     if let Err(error) = run() {
@@ -24,27 +25,29 @@ fn run() -> Result<()> {
     structure.total_charge = args[2].parse::<f64>().context("parse charge")?;
     structure.num_unpaired = args[3].parse::<usize>().context("parse unpaired")?;
     let reps = args[4].parse::<usize>().context("parse reps")?;
-    let calculator = XtbCalculator::gxtb(&structure)?;
-    let options = CalculationOptions {
+    let execution = GxtbExecutionPolicy {
+        one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
+        scf: ScfGxtbScfPolicy::WebGpuF32Required,
+    };
+    let options = ScfOptions {
         initial_guess: Some(InitialGuess::Sad),
         eigensolver: ScfEigensolver::Sygvd,
         max_iterations: 400,
-        gxtb_execution: GxtbExecutionPolicy {
-            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-            scf: ScfGxtbScfPolicy::WebGpuF32Required,
-        },
-        ..CalculationOptions::default()
+        ..ScfOptions::default()
     };
-    let mut calculation = PreparedCalculation::with_options(calculator, structure, options)?;
+    let mut calculation = Gxtb::default()
+        .with_execution(execution)
+        .with_max_iterations(400)
+        .prepare(structure)?;
     for repetition in 0..reps {
         let started = Instant::now();
-        let result = calculation.run()?;
+        let result = calculation.energy(&options)?;
         println!(
             "rep={repetition} wall_ms={:.6} energy={:.15} iterations={} converged={}",
             1.0e3 * started.elapsed().as_secs_f64(),
-            result.energy,
-            result.iterations,
-            result.converged,
+            result.total,
+            result.convergence.iterations,
+            result.convergence.converged,
         );
     }
     Ok(())

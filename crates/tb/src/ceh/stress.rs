@@ -8,7 +8,7 @@
 use crate::basis::BasisSet;
 use crate::ceh::gradient::ceh_gradient_with_stress;
 use crate::ceh::hamiltonian::{CehHamiltonian, CehHamiltonianResult};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
@@ -35,7 +35,7 @@ pub fn ceh_stress(
     basis: &BasisSet,
     hamiltonian: &CehHamiltonian,
     ham_result: &CehHamiltonianResult,
-    wavefunction: &Wavefunction,
+    wavefunction: &ElectronicState,
     selfenergy: &[Real],
     dsedcn: Option<&[Real]>,
 ) -> Result<CehGradientResult, mctc::env::Error> {

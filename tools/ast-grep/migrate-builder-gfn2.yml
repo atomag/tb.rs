@@ -1,0 +1,7 @@
+id: migrate-builder-gfn2
+language: Rust
+rule:
+  pattern: CalculatorBuilder::gfn2(&$STRUCTURE)
+fix: Gfn2::default().prepare($STRUCTURE.clone())
+message: Construct a concrete GFN2 calculation session.
+severity: error

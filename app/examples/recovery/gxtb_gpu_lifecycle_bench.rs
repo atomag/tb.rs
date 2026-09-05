@@ -6,14 +6,12 @@ use mctc::env::Real;
 use mctc::io::{read_structure, CoordinateUnit, Structure};
 use serde_json::json;
 use tb::scf::ScfEigensolver;
-use tb::wavefunction::Wavefunction;
 use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
-use tb::xtb::singlepoint::{xtb_singlepoint, CalculationOptions};
-use tb::{ElectronicStateReuse, PreparedCalculation, XtbCalculator};
+use tb::xtb::{EnergyResult, Gxtb, ScfOptions, StateReuse};
 
 #[derive(Debug, Clone, Copy)]
 enum Mode {
-    CalculatorReuse,
+    FreshSession,
     PersistentRuntimeFreshState,
     PersistentRuntimeRestart,
     GeometryUpdate,
@@ -84,19 +82,19 @@ impl PipelinePolicy {
 impl Mode {
     fn parse(value: &str) -> Result<Self> {
         match value {
-            "calculator" => Ok(Self::CalculatorReuse),
+            "fresh-session" => Ok(Self::FreshSession),
             "runtime-fresh" => Ok(Self::PersistentRuntimeFreshState),
             "runtime-restart" => Ok(Self::PersistentRuntimeRestart),
             "geometry-update" => Ok(Self::GeometryUpdate),
             _ => bail!(
-                "unknown mode {value:?}; expected calculator, runtime-fresh, runtime-restart, or geometry-update"
+                "unknown mode {value:?}; expected fresh-session, runtime-fresh, runtime-restart, or geometry-update"
             ),
         }
     }
 
     const fn label(self) -> &'static str {
         match self {
-            Self::CalculatorReuse => "calculator_reuse_new_runtime_fresh_state",
+            Self::FreshSession => "fresh_session",
             Self::PersistentRuntimeFreshState => "persistent_runtime_fresh_state",
             Self::PersistentRuntimeRestart => "persistent_runtime_restart",
             Self::GeometryUpdate => "persistent_runtime_geometry_update_restart",
@@ -115,7 +113,7 @@ fn run() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
     if args.len() < 3 {
         bail!(
-            "usage: {} <calculator|runtime-fresh|runtime-restart|geometry-update> <geometry> [charge=0] [unpaired=0] [repeats=5] [geometry-delta-bohr=0.002] [cpu|legacy|fused|overlap|pipeline|resident|crossover]",
+            "usage: {} <fresh-session|runtime-fresh|runtime-restart|geometry-update> <geometry> [charge=0] [unpaired=0] [repeats=5] [geometry-delta-bohr=0.002] [cpu|legacy|fused|overlap|pipeline|resident|crossover]",
             args.first()
                 .map(String::as_str)
                 .unwrap_or("gxtb-gpu-lifecycle-bench")
@@ -141,7 +139,10 @@ fn run() -> Result<()> {
         .with_context(|| format!("read geometry {}", path.display()))?;
     structure.total_charge = charge as Real;
     structure.num_unpaired = unpaired;
-    let options = gpu_options(pipeline);
+    let options = ScfOptions {
+        eigensolver: benchmark_eigensolver(),
+        ..ScfOptions::default()
+    };
 
     println!(
         "{}",
@@ -150,7 +151,8 @@ fn run() -> Result<()> {
             "experiment_id": "P1",
             "mode": mode.label(),
             "pipeline": pipeline.label(),
-            "mechanism": "separate calculator, runtime, restart, same-topology geometry reuse, and explicit SCF pipeline selection",
+            "mechanism": "concrete fresh/persistent sessions, explicit state restart and geometry replacement",
+            "restart_restore_included_in_wall_ms": false,
             "expected": {
                 "device_requests_after_first_persistent_run": 0,
                 "pipeline_compilations_after_warmup": 0,
@@ -161,7 +163,7 @@ fn run() -> Result<()> {
     );
 
     match mode {
-        Mode::CalculatorReuse => run_calculator_reuse(&structure, options, repeats, pipeline),
+        Mode::FreshSession => run_fresh_sessions(&structure, options, repeats, pipeline),
         Mode::PersistentRuntimeFreshState => {
             run_persistent_fresh(&structure, options, repeats, pipeline)
         }
@@ -182,30 +184,25 @@ fn benchmark_eigensolver() -> ScfEigensolver {
     }
 }
 
-fn gpu_options(pipeline: PipelinePolicy) -> CalculationOptions {
-    CalculationOptions {
-        eigensolver: benchmark_eigensolver(),
-        gxtb_execution: GxtbExecutionPolicy {
-            one_electron: pipeline.one_electron_policy(),
-            scf: pipeline.scf_policy(),
-        },
-        ..CalculationOptions::default()
-    }
+fn method(pipeline: PipelinePolicy) -> Gxtb {
+    Gxtb::default().with_execution(GxtbExecutionPolicy {
+        one_electron: pipeline.one_electron_policy(),
+        scf: pipeline.scf_policy(),
+    })
 }
 
-fn run_calculator_reuse(
+fn run_fresh_sessions(
     structure: &Structure,
-    options: CalculationOptions,
+    options: ScfOptions,
     repeats: usize,
     pipeline: PipelinePolicy,
 ) -> Result<()> {
-    let calculator = XtbCalculator::gxtb(structure)?;
     for repetition in 0..repeats {
-        let mut wavefunction = Wavefunction::new(calculator.basis(), structure)?;
         let started = Instant::now();
-        let result = xtb_singlepoint(structure, &calculator, &mut wavefunction, options.clone())?;
+        let mut calculation = method(pipeline).prepare(structure.clone())?;
+        let result = calculation.energy(&options)?;
         emit_observation(
-            Mode::CalculatorReuse,
+            Mode::FreshSession,
             repetition,
             started.elapsed().as_secs_f64() * 1.0e3,
             &result,
@@ -218,16 +215,15 @@ fn run_calculator_reuse(
 
 fn run_persistent_fresh(
     structure: &Structure,
-    options: CalculationOptions,
+    options: ScfOptions,
     repeats: usize,
     pipeline: PipelinePolicy,
 ) -> Result<()> {
-    let calculator = XtbCalculator::gxtb(structure)?;
-    let mut calculation =
-        PreparedCalculation::with_options(calculator, structure.clone(), options)?;
+    let mut calculation = method(pipeline).prepare(structure.clone())?;
     for repetition in 0..repeats {
         let started = Instant::now();
-        let result = calculation.run_with_fresh_electronic_state()?;
+        calculation.reset_state();
+        let result = calculation.energy(&options)?;
         emit_observation(
             Mode::PersistentRuntimeFreshState,
             repetition,
@@ -242,15 +238,13 @@ fn run_persistent_fresh(
 
 fn run_persistent_restart(
     structure: &Structure,
-    options: CalculationOptions,
+    options: ScfOptions,
     repeats: usize,
     pipeline: PipelinePolicy,
 ) -> Result<()> {
-    let calculator = XtbCalculator::gxtb(structure)?;
-    let mut calculation =
-        PreparedCalculation::with_options(calculator, structure.clone(), options)?;
+    let mut calculation = method(pipeline).prepare(structure.clone())?;
     let started = Instant::now();
-    let first = calculation.run()?;
+    let first = calculation.energy(&options)?;
     emit_observation(
         Mode::PersistentRuntimeRestart,
         0,
@@ -259,11 +253,14 @@ fn run_persistent_restart(
         pipeline,
         false,
     );
-    let frozen_restart = calculation.wavefunction().clone();
+    let frozen_restart = calculation
+        .state()
+        .expect("accepted state after warmup")
+        .clone();
     for repetition in 1..repeats {
-        calculation.restore_electronic_state(&frozen_restart)?;
+        calculation.replace_state(frozen_restart.clone())?;
         let started = Instant::now();
-        let result = calculation.run()?;
+        let result = calculation.energy(&options)?;
         emit_observation(
             Mode::PersistentRuntimeRestart,
             repetition,
@@ -278,7 +275,7 @@ fn run_persistent_restart(
 
 fn run_geometry_updates(
     structure: &Structure,
-    options: CalculationOptions,
+    options: ScfOptions,
     repeats: usize,
     geometry_delta: Real,
     pipeline: PipelinePolicy,
@@ -286,11 +283,9 @@ fn run_geometry_updates(
     if structure.natoms == 0 {
         bail!("geometry update benchmark requires at least one atom");
     }
-    let calculator = XtbCalculator::gxtb(structure)?;
-    let mut calculation =
-        PreparedCalculation::with_options(calculator, structure.clone(), options)?;
+    let mut calculation = method(pipeline).prepare(structure.clone())?;
     let warmup_started = Instant::now();
-    let warmup = calculation.run()?;
+    let warmup = calculation.energy(&options)?;
     emit_observation(
         Mode::GeometryUpdate,
         0,
@@ -304,9 +299,8 @@ fn run_geometry_updates(
         let mut geometry = structure.clone();
         geometry.positions[0].x += geometry_delta * (repetition + 1) as Real;
         let started = Instant::now();
-        calculation
-            .update_structure_with_state(geometry, ElectronicStateReuse::PreserveCompatible)?;
-        let result = calculation.run()?;
+        calculation.replace_structure(geometry, StateReuse::Preserve)?;
+        let result = calculation.energy(&options)?;
         emit_observation(
             Mode::GeometryUpdate,
             repetition + 1,
@@ -323,7 +317,7 @@ fn emit_observation(
     mode: Mode,
     repetition: usize,
     wall_ms: f64,
-    result: &tb::CalculationResult,
+    result: &EnergyResult,
     pipeline: PipelinePolicy,
     restart: bool,
 ) {
@@ -337,9 +331,9 @@ fn emit_observation(
             "repetition": repetition,
             "restart": restart,
             "wall_ms": wall_ms,
-            "energy_hartree": result.energy,
-            "iterations": result.iterations,
-            "converged": result.converged
+            "energy_hartree": result.total,
+            "iterations": result.convergence.iterations,
+            "converged": result.convergence.converged
         })
     );
 }

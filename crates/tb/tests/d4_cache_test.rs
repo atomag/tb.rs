@@ -8,7 +8,7 @@ use ndarray::Array1;
 use tb::container::ContainerCache;
 use tb::disp::d4::{D4Dispersion, DispersionCache};
 
-use tb::wavefunction::Wavefunction;
+use tb::electronic::ElectronicState;
 
 fn water() -> Structure {
     Structure::new(
@@ -26,7 +26,7 @@ fn water() -> Structure {
 fn energy_preserves_full_vvec_after_potential() {
     let structure = water();
     let d4 = D4Dispersion::from_gfn2(&structure);
-    let mut wavefunction = Wavefunction::default();
+    let mut wavefunction = ElectronicState::default();
     wavefunction.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
     let mut cache = ContainerCache::new();
     d4.update(&structure, &mut cache)

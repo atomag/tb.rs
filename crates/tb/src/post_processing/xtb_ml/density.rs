@@ -5,12 +5,12 @@
 use mctc::env::Real;
 use mctc::io::Structure;
 
-use crate::api::double_dictionary::DoubleDictionary;
+use crate::post_processing::dictionary::DoubleDictionary;
 use crate::container::ContainerCache;
 use crate::post_processing::xtb_ml::convolution::XtbmlConvolution;
 use crate::post_processing::xtb_ml::features::XtbmlFeature;
 use crate::post_processing::xtb_ml::features::XtbmlFeatureType;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 /// Density-based features type
 #[derive(Default)]
@@ -126,7 +126,7 @@ impl XtbmlDensityFeatures {
     pub fn compute_features(
         &mut self,
         _mol: &Structure,
-        _wfn: &Wavefunction,
+        _wfn: &ElectronicState,
         _integrals: &(),
         _cache_list: &mut [ContainerCache],
     ) -> crate::error::Result<()> {
@@ -138,7 +138,7 @@ impl XtbmlDensityFeatures {
     pub fn compute_extended(
         &mut self,
         _mol: &Structure,
-        _wfn: &Wavefunction,
+        _wfn: &ElectronicState,
         _integrals: &(),
         _cache_list: &mut [ContainerCache],
         _convolution: &XtbmlConvolution,

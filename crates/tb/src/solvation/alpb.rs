@@ -15,7 +15,7 @@ use crate::context::Context;
 use crate::error::Error as TbliteError;
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 const ZETA_P16: Real = 1.028;
 const ZETA_P16_O16: Real = ZETA_P16 / 16.0;
@@ -598,7 +598,7 @@ impl AlpbModel {
     fn wavefunction_charges<'a>(
         &self,
         structure: &Structure,
-        wavefunction: &'a Wavefunction,
+        wavefunction: &'a ElectronicState,
     ) -> crate::error::Result<&'a Array1<Real>> {
         let charges = wavefunction.qat.first().ok_or_else(|| {
             TbliteError::InvalidInput(
@@ -656,7 +656,7 @@ impl AlpbModel {
     fn effective_wavefunction_charges(
         &self,
         structure: &Structure,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         cache: Option<&AlpbRuntimeCache>,
     ) -> crate::error::Result<(Array1<Real>, Option<Array3<Real>>)> {
         let charges = self.wavefunction_charges(structure, wavefunction)?;
@@ -845,7 +845,7 @@ impl InteractionType for AlpbModel {
         _ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> crate::error::Result<Real> {
         let cache = self.interaction_cache(cache)?;
         let (charges, _) =
@@ -860,7 +860,7 @@ impl InteractionType for AlpbModel {
         _ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> crate::error::Result<Array1<Real>> {
         let cache = self.interaction_cache(cache)?;
         let (charges, _) =
@@ -875,7 +875,7 @@ impl InteractionType for AlpbModel {
         _ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         potential: &mut ScfPotentialScratch,
     ) -> crate::error::Result<()> {
         let cache = self.interaction_cache(cache)?;
@@ -894,7 +894,7 @@ impl InteractionType for AlpbModel {
         _ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         gradient: &mut Array2<Real>,
         _sigma: &mut Array2<Real>,
     ) -> crate::error::Result<()> {
@@ -929,7 +929,7 @@ impl InteractionType for AlpbModel {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> crate::error::Result<InteractionResults> {
         let energy = self.get_energy(ctx, structure, cache, wavefunction)?;
         Ok(InteractionResults {
@@ -1061,7 +1061,7 @@ mod tests {
     use crate::container::ContainerCache;
     use crate::context::Context;
     use crate::scf::potential::ScfPotentialScratch;
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
     use mctc::io::Element;
     use nalgebra::Point3;
     use ndarray::array;
@@ -1072,8 +1072,8 @@ mod tests {
         Structure::new(elements, positions).unwrap()
     }
 
-    fn wavefunction_with_charges(charges: Array1<Real>) -> Wavefunction {
-        let mut wavefunction = Wavefunction::default();
+    fn wavefunction_with_charges(charges: Array1<Real>) -> ElectronicState {
+        let mut wavefunction = ElectronicState::default();
         wavefunction.qat = vec![charges];
         wavefunction
     }

@@ -3,13 +3,13 @@ use mctc::env::Real;
 use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};
 
+use tb::electronic::get_fermi_filling;
 use tb::error::{Error, Result};
 use tb::integral::{compute_overlap, dipole::compute_dipole, kinetic::compute_kinetic};
 use tb::lapack::solve_generalized_eigenvalue_sygvd;
 use tb::properties::ExcitationMethod;
 use tb::scf::spin::{validate_spin_occupation_model, SpinOccupation};
 use tb::solvation::{Cm5Correction, Solvent};
-use tb::wavefunction::get_fermi_filling;
 
 use super::basis::{StdaBasis, StdaShell};
 use super::parameters::{

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use tb::basis::BasisSet;
 use tb::scf::potential::ScfPotentialScratch;
 use tb::xtb::gxtb::Model as GxtbModel;
-use tb::xtb::gxtb_aes::{
+use tb::xtb::gxtb::multipole::electrostatics::{
     gxtb_aes_dipole_response_scales_from_tables, gxtb_aes_reference_distances_from_tables,
     GxtbAesDampingParameters, GxtbAesEnergyTerms, GxtbAesTermWeights,
     GxtbAnisotropicElectrostatics,

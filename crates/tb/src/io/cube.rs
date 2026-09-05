@@ -9,7 +9,7 @@ use ndarray::Array2;
 use crate::basis::BasisSet;
 use crate::error::{Error, Result};
 use crate::integral::overlap::{solid_harmonic_values, MSAO};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 /// Orthogonal or general cube grid in Bohr.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -160,7 +160,7 @@ pub fn write_density_cube<W: Write>(
     mut writer: W,
     structure: &Structure,
     basis: &BasisSet,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     grid: &CubeGrid,
     title: &str,
     comment: &str,
@@ -181,7 +181,7 @@ pub fn write_density_cube<W: Write>(
 pub fn evaluate_density_cube(
     structure: &Structure,
     basis: &BasisSet,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     grid: &CubeGrid,
 ) -> Result<Vec<Real>> {
     validate_structure_atoms(structure)?;
@@ -203,7 +203,7 @@ pub fn evaluate_density_cube(
 pub fn evaluate_spin_density_cube(
     structure: &Structure,
     basis: &BasisSet,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     grid: &CubeGrid,
 ) -> Result<Vec<Real>> {
     validate_structure_atoms(structure)?;
@@ -238,7 +238,7 @@ pub fn evaluate_spin_density_cube(
 pub fn evaluate_orbital_cube(
     structure: &Structure,
     basis: &BasisSet,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     spin: usize,
     band: usize,
     grid: &CubeGrid,
@@ -300,7 +300,7 @@ struct DensityCubeEvaluator<'a> {
 }
 
 impl<'a> DensityCubeEvaluator<'a> {
-    fn new(structure: &Structure, basis: &'a BasisSet, wfn: &'a Wavefunction) -> Result<Self> {
+    fn new(structure: &Structure, basis: &'a BasisSet, wfn: &'a ElectronicState) -> Result<Self> {
         let nao = basis.nao();
         if nao == 0 {
             return Err(Error::InvalidInput(
@@ -833,12 +833,12 @@ mod tests {
     #[test]
     fn density_cube_writer_formats_finite_density_values() {
         use crate::basis::BasisSet;
-        use crate::wavefunction::Wavefunction;
+        use crate::electronic::ElectronicState;
 
         let structure =
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         wfn.density[0] = Array2::eye(basis.nao());
         let grid = CubeGrid {
             origin: [0.0, 0.0, 0.0],

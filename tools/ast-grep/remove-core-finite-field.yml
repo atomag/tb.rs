@@ -1,0 +1,7 @@
+id: remove-core-finite-field
+language: Rust
+rule:
+  pattern: "fn compute_finite_field_polarizability(&self, $STRUCTURE: &Structure, $FIELD: Real, $ACCURACY: Option<&crate::xtb::singlepoint::ScfOptions>) -> Result<MolecularPolarizability> { $$$BODY }"
+fix: ""
+message: Remove obsolete common-owner finite-field implementation.
+severity: error

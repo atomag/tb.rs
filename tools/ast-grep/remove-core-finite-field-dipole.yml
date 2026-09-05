@@ -1,0 +1,7 @@
+id: remove-core-finite-field-dipole
+language: Rust
+rule:
+  pattern: "fn finite_field_dipole(&self, $STRUCTURE: &Structure, $RESTART: &ElectronicState, $SETTINGS: &crate::xtb::singlepoint::ScfOptions, $AXIS: usize, $FIELD: Real) -> Result<[Real; 3]> { $$$BODY }"
+fix: ""
+message: Remove obsolete common-owner finite-field dipole implementation.
+severity: error
