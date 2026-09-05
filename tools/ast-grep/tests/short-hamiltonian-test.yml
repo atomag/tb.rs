@@ -1,0 +1,7 @@
+id: short-hamiltonian
+valid:
+  - 'model.hamiltonian(structure, basis, integrals, environment)'
+  - 'const TEXT: &str = "one_electron_hamiltonian_from_pre_scf_state";'
+invalid:
+  - 'model.one_electron_hamiltonian_from_pre_scf_state(structure, basis, integrals, environment)'
+  - 'fn one_electron_hamiltonian_from_pre_scf_state() {}'

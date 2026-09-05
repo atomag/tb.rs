@@ -1,0 +1,7 @@
+id: single-scf-budget
+language: Rust
+message: The operation's ScfOptions already owns this exact iteration budget.
+severity: error
+rule:
+  pattern: '$METHOD.with_max_iterations(options.max_iterations)'
+fix: '$METHOD'

@@ -1,0 +1,7 @@
+id: single-scf-budget
+valid:
+  - 'method.with_max_iterations(100)'
+  - 'method.prepare(structure)'
+  - 'const TEXT: &str = "method.with_max_iterations(options.max_iterations)";'
+invalid:
+  - 'Gxtb::default().with_execution(policy).with_max_iterations(options.max_iterations)'

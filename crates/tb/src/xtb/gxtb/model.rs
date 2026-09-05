@@ -67,7 +67,7 @@ use crate::xtb::qvszp::{
     gxtb_qvszp_effective_charge_parameters, qvszp_coordination_numbers_with_translations,
     qvszp_effective_charges, QvszpBasisTable, QvszpEffectiveChargeParameters,
 };
-use crate::{scf::potential::ScfPotentialScratch, electronic::ElectronicState};
+use crate::{electronic::ElectronicState, scf::potential::ScfPotentialScratch};
 use mctc::data::{covalent_radius_full, electronegativity};
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
@@ -2150,15 +2150,14 @@ impl Model {
         let integrals = build_integral_bundle_for_structure(&h0_basis, structure)?;
         let scf_integrals = build_integral_bundle_for_structure(&acp_basis, structure)?;
         let translations = state.translations().to_owned();
-        let one_electron = self
-            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
-                structure,
-                &h0_basis,
-                integrals.clone(),
-                &acp_basis,
-                &state,
-                translations.view(),
-            )?;
+        let one_electron = self.hamiltonian_with_images(
+            structure,
+            &h0_basis,
+            integrals.clone(),
+            &acp_basis,
+            &state,
+            translations.view(),
+        )?;
 
         Ok(OneElectronResponse {
             source,
@@ -2510,20 +2509,19 @@ impl Model {
             None
         };
         mark_stage!("acp_source");
-        let one_electron = self
-            .one_electron_hamiltonian_from_pre_scf_state_with_prepared_acp_source(
-                structure,
-                &h0_basis,
-                &integrals,
-                &acp_basis,
-                &state,
-                translations.view(),
-                acp_contraction,
-                acp_source.as_ref(),
-                Some(prepared_h_eht),
-                Some(prepared_h1_anisotropy),
-                retention.retains_diagnostic_planes(),
-            )?;
+        let one_electron = self.assemble_hamiltonian(
+            structure,
+            &h0_basis,
+            &integrals,
+            &acp_basis,
+            &state,
+            translations.view(),
+            acp_contraction,
+            acp_source.as_ref(),
+            Some(prepared_h_eht),
+            Some(prepared_h1_anisotropy),
+            retention.retains_diagnostic_planes(),
+        )?;
         mark_stage!("one_electron");
         let integrals = if retention.retains_diagnostic_planes() {
             integrals
@@ -4578,18 +4576,16 @@ impl Model {
     /// energies from SI Sec. 1.7 Eq. 65, then ACP is added from SI Sec. 1.8
     /// Eqs. 75c and 78c using the same internal CN channel from SI Sec. 1.4.
     /// Binary parity for ACP requires
-    /// `one_electron_hamiltonian_from_pre_scf_state_with_acp_basis` with the
+    /// [`Self::hamiltonian_with_basis`] with the
     /// normal q-vSZP descriptor basis.
-    pub fn one_electron_hamiltonian_from_pre_scf_state(
+    pub fn hamiltonian(
         &self,
         structure: &Structure,
         basis: &BasisSet,
         integrals: HamiltonianIntegrals,
         state: &AtomicEnvironment,
     ) -> Result<Hamiltonian> {
-        self.one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
-            structure, basis, integrals, basis, state,
-        )
+        self.hamiltonian_with_basis(structure, basis, integrals, basis, state)
     }
 
     /// Build `H_EHT + H_ACP` with separate binary-observed AO bases.
@@ -4597,7 +4593,7 @@ impl Model {
     /// The recovered `get_acp` call uses the normal q-vSZP descriptor callback
     /// basis for ACP, while H0/EHT uses the H0-adapted q-vSZP basis. The two
     /// matrices are added only after their AO dimensions are checked.
-    pub fn one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
+    pub fn hamiltonian_with_basis(
         &self,
         structure: &Structure,
         h0_basis: &BasisSet,
@@ -4606,7 +4602,7 @@ impl Model {
         state: &AtomicEnvironment,
     ) -> Result<Hamiltonian> {
         let translations = gxtb_lattice_translations(structure, h0_basis.realspace_cutoff(None))?;
-        self.one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
+        self.hamiltonian_with_images(
             structure,
             h0_basis,
             integrals,
@@ -4621,9 +4617,9 @@ impl Model {
 
     /// The default ACP contraction is binary-facing: finite systems use the
     /// finite ACP projector generator, while periodic systems use the recovered
-    /// zero ACP gate. Use the `_and_acp_contraction` variant to request a
+    /// zero ACP gate. Use [`Self::hamiltonian_with_acp`] to request a
     /// paper/Gamma lattice contraction explicitly.
-    pub fn one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
+    pub fn hamiltonian_with_images(
         &self,
         structure: &Structure,
         h0_basis: &BasisSet,
@@ -4632,20 +4628,26 @@ impl Model {
         state: &AtomicEnvironment,
         translations: ArrayView2<'_, Real>,
     ) -> Result<Hamiltonian> {
-        self
-            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction(
-                structure,
-                h0_basis,
-                integrals,
-                acp_basis,
-                state,
-                translations,
-                GxtbPbcAcpContraction::binary_for_structure(structure),
-            )
+        self.hamiltonian_with_acp(
+            structure,
+            h0_basis,
+            integrals,
+            acp_basis,
+            state,
+            translations,
+            GxtbPbcAcpContraction::binary_for_structure(structure),
+        )
     }
 
-    /// Build `H_EHT + H_ACP` with a selectable periodic ACP contraction.
-    pub fn one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction(
+    /// Build `H_EHT + H_ACP` with explicit images and an ACP contraction policy.
+    ///
+    /// Coordinates and image vectors are in Bohr; images have shape `(nimages, 3)`.
+    /// H0 and ACP bases must have matching AO dimensions and ordering. The returned
+    /// Hamiltonian owns its matrix in Hartree. The supplied environment and bases
+    /// remain borrowed; the integral argument transfers ownership into this call.
+    /// The released periodic zero-ACP gate and the paper/Gamma contraction are
+    /// distinct choices, never inferred from numerical data.
+    pub fn hamiltonian_with_acp(
         &self,
         structure: &Structure,
         h0_basis: &BasisSet,
@@ -4655,7 +4657,7 @@ impl Model {
         translations: ArrayView2<'_, Real>,
         acp_contraction: GxtbPbcAcpContraction,
     ) -> Result<Hamiltonian> {
-        self.one_electron_hamiltonian_from_pre_scf_state_with_prepared_acp_source(
+        self.assemble_hamiltonian(
             structure,
             h0_basis,
             &integrals,
@@ -4671,7 +4673,7 @@ impl Model {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn one_electron_hamiltonian_from_pre_scf_state_with_prepared_acp_source(
+    fn assemble_hamiltonian(
         &self,
         structure: &Structure,
         h0_basis: &BasisSet,

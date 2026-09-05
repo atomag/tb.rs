@@ -1,0 +1,8 @@
+id: session-temperature
+valid:
+  - 'fn temperature(&self, source: ElectronicTemperature) -> Result<Real> { source.resolve(self) }'
+  - 'const NAME: &str = "resolve_electronic_temperature";'
+  - 'fn resolve_electronic_temperature_cache() {}'
+invalid:
+  - 'fn resolve_electronic_temperature(&self, source: ElectronicTemperature) -> Result<Real> { source.resolve(self) }'
+  - 'calculation.resolve_electronic_temperature(temperature)'

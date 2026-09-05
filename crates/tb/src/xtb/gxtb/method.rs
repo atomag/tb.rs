@@ -1,6 +1,10 @@
-//! g-xTB method configuration.
+//! Geometry-independent g-xTB configuration.
+//!
+//! Physical model choices and backend policy belong here. Convergence thresholds,
+//! temperatures and iteration budgets belong to [`crate::xtb::ScfOptions`].
 
-use mctc::env::Real;
+#![deny(missing_docs)]
+
 use mctc::io::Structure;
 
 use super::calculation::GxtbCalculation;
@@ -10,21 +14,25 @@ use crate::disp::d3::D3Parameters;
 use crate::error::Result;
 use crate::solvation::SolvationInput;
 
-/// Dispersion model selected for a g-xTB calculation.
+/// Dispersion contribution selected before preparing g-xTB.
+#[derive(Debug, Clone)]
 pub enum GxtbDispersion {
-    /// Native self-consistent revD4 model.
+    /// Native self-consistent revD4 pair energy and charge-independent ATM term.
     NativeRevD4,
-    /// Independent charge-neutral D3 model.
+    /// Charge-independent D3 pair/ATM correction with explicit damping parameters.
     D3(D3Parameters),
 }
 
-/// Geometry-independent g-xTB method configuration.
+/// g-xTB model configuration with no geometry-dependent matrix storage.
+///
+/// Defaults select revD4, gradient-capable preparation and the CPU reference
+/// backend. Clone this small configuration to prepare independent sessions;
+/// prepared integrals and electronic state belong exclusively to those sessions.
+#[derive(Debug, Clone)]
 pub struct Gxtb {
     dispersion: GxtbDispersion,
     response_level: ResponseLevel,
     execution: GxtbExecutionPolicy,
-    max_iterations: Option<usize>,
-    mixer_damping: Option<Real>,
     spin_polarized: bool,
     solvation: Option<SolvationInput>,
 }
@@ -35,8 +43,6 @@ impl Default for Gxtb {
             dispersion: GxtbDispersion::NativeRevD4,
             response_level: ResponseLevel::Gradient,
             execution: GxtbExecutionPolicy::default(),
-            max_iterations: None,
-            mixer_damping: None,
             spin_polarized: false,
             solvation: None,
         }
@@ -44,49 +50,56 @@ impl Default for Gxtb {
 }
 
 impl Gxtb {
-    /// Select an independent D3 model.
+    /// Replace native revD4 with the specified charge-independent D3 correction.
+    ///
+    /// This explicit ablation changes the physical model and removes the native
+    /// charge-dependent dispersion potential from SCF.
     pub fn with_d3(mut self, parameters: D3Parameters) -> Self {
         self.dispersion = GxtbDispersion::D3(parameters);
         self
     }
 
-    /// Select the retained derivative response level.
+    /// Select which derivative products preparation retains for later operations.
+    ///
+    /// Energy-only preparation reduces retained derivative data. Gradient is the
+    /// default for callers that will request forces or geometry optimization.
     pub fn with_response_level(mut self, response_level: ResponseLevel) -> Self {
         self.response_level = response_level;
         self
     }
 
-    /// Select the g-xTB execution backend policy.
+    /// Select one-electron and SCF execution policies for this session.
+    ///
+    /// This policy takes precedence over the low-level backend fields in per-call
+    /// options. Required GPU policies report unavailable or unsupported execution
+    /// as errors; measured crossover explicitly permits size-based CPU selection.
     pub fn with_execution(mut self, execution: GxtbExecutionPolicy) -> Self {
         self.execution = execution;
         self
     }
 
-    /// Override the method's default SCF iteration limit.
-    pub fn with_max_iterations(mut self, max_iterations: usize) -> Self {
-        self.max_iterations = Some(max_iterations);
-        self
-    }
-
-    /// Override the method's default mixer damping.
-    pub fn with_mixer_damping(mut self, mixer_damping: Real) -> Self {
-        self.mixer_damping = Some(mixer_damping);
-        self
-    }
-
-    /// Enable spin polarization for open-shell work.
+    /// Enable the additional parameterized spin-polarization interaction.
+    ///
+    /// The structure's electron count still determines restricted or unrestricted
+    /// orbital occupation; this setting does not replace that occupation choice.
     pub fn with_spin_polarization(mut self) -> Self {
         self.spin_polarized = true;
         self
     }
 
-    /// Install a complete solvation input during preparation.
+    /// Retain a solvation model for preparation and subsequent geometry replacement.
+    ///
+    /// Solvent, kernel and reference-state choices are validated during preparation.
     pub fn with_solvation(mut self, solvation: SolvationInput) -> Self {
         self.solvation = Some(solvation);
         self
     }
 
-    /// Prepare a concrete calculation session for one structure.
+    /// Consume this configuration and a Bohr-coordinate structure to prepare a session.
+    ///
+    /// Geometry descriptors, the adapted basis and one-electron products are
+    /// prepared here. SCF starts only when an operation is requested. Invalid
+    /// geometry, unsupported elements or solvation preparation errors yield no session.
     pub fn prepare(self, structure: Structure) -> Result<GxtbCalculation> {
         let system = self.prepare_system(structure)?;
         Ok(GxtbCalculation::from_system(self, system))
@@ -103,12 +116,6 @@ impl Gxtb {
                 GxtbSystem::with_d3(&structure, self.response_level, parameters.clone())?
             }
         };
-        if let Some(max_iterations) = self.max_iterations {
-            system.set_max_iterations(max_iterations);
-        }
-        if let Some(mixer_damping) = self.mixer_damping {
-            system.set_mixer_damping(mixer_damping);
-        }
         if self.spin_polarized {
             system = system.with_spin_polarization(&structure);
         }

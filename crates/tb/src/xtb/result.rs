@@ -40,6 +40,10 @@ pub struct SolvationEnergy {
 }
 
 /// Energy and convergence result for one completed operation.
+///
+/// Completion does not imply convergence. Check `convergence.converged` before
+/// treating the electronic state as converged. This result contains no density,
+/// orbital, integral or device buffers; those remain with the calculation.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EnergyResult {
     /// Total energy in Hartree.
@@ -59,9 +63,15 @@ pub struct EnergyResult {
 pub struct GradientResult {
     /// Energy evaluated with the accepted electronic state.
     pub energy: EnergyResult,
-    /// Cartesian gradient with shape `(natoms, 3)`.
+    /// Cartesian energy gradient in Hartree/Bohr, row-major shape `(natoms, 3)`.
+    ///
+    /// Rows follow input atom order; columns are x, y, z. Nuclear forces are
+    /// the negative of this derivative. The returned array owns its allocation.
     pub gradient: Array2<Real>,
-    /// Cartesian stress/virial tensor with shape `(3, 3)` when available.
+    /// Raw deformation derivative in Hartree, row-major shape `(3, 3)`.
+    ///
+    /// This tensor has no volume normalization or pressure sign conversion.
+    /// Use the lattice-gradient conversion for derivatives of cell vectors.
     pub stress: Option<Array2<Real>>,
 }
 
@@ -70,7 +80,7 @@ pub struct GradientResult {
 pub struct AtomicEnergyResult {
     /// Scalar energy evaluated in the same operation.
     pub energy: EnergyResult,
-    /// Per-atom energy decomposition in input atom order.
+    /// Contiguous per-atom Hartree energies, length `natoms`, in input atom order.
     pub per_atom: Array1<Real>,
 }
 

@@ -1,0 +1,11 @@
+id: short-hamiltonian-assembly
+language: Rust
+message: The private assembly implementation owns the prepared ACP products.
+severity: error
+rule:
+  all:
+    - any:
+        - kind: identifier
+        - kind: field_identifier
+    - regex: '^one_electron_hamiltonian_from_pre_scf_state_with_prepared_acp_source$'
+fix: assemble_hamiltonian

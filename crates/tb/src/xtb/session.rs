@@ -120,6 +120,13 @@ fn run_raw(
     if state.is_none() {
         *state = Some(ElectronicState::new(calculator.basis(), structure)?);
     }
+    // In-place external edits must be rejected before the numerical pipeline.
+    // This checks only channel metadata and mapping; it copies no AO matrices.
+    validate_state(
+        state.as_ref().expect("state was initialized above"),
+        calculator.basis(),
+        structure,
+    )?;
     xtb_singlepoint_with_runtime(
         structure,
         calculator,

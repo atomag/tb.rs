@@ -1,0 +1,7 @@
+id: short-hamiltonian-images
+valid:
+  - 'model.hamiltonian_with_images(input)'
+  - 'const TEXT: &str = "one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations";'
+invalid:
+  - 'model.one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(input)'
+  - 'fn one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations() {}'

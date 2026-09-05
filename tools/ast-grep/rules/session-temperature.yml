@@ -1,0 +1,11 @@
+id: session-temperature
+language: Rust
+message: Keep the session temperature name short; the Hartree kT contract belongs in Rustdoc.
+severity: error
+rule:
+  all:
+    - any:
+        - kind: identifier
+        - kind: field_identifier
+    - regex: '^resolve_electronic_temperature$'
+fix: temperature

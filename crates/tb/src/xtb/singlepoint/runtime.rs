@@ -206,6 +206,12 @@ pub(crate) struct SinglepointExecutionRuntime {
 }
 
 impl SinglepointExecutionRuntime {
+    /// Drop interaction-dependent values while retaining geometry and device storage.
+    pub(crate) fn invalidate_interactions(&mut self) {
+        self.classical_prescf = None;
+        self.interaction_cache = ContainerCache::new();
+    }
+
     /// Discard geometry products while retaining the device and reusable work buffers.
     pub(crate) fn replace_geometry(&mut self, interaction_cache: ContainerCache) {
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]

@@ -1,0 +1,11 @@
+id: short-hamiltonian
+language: Rust
+message: The model and environment types carry the g-xTB construction context.
+severity: error
+rule:
+  all:
+    - any:
+        - kind: identifier
+        - kind: field_identifier
+    - regex: '^one_electron_hamiltonian_from_pre_scf_state$'
+fix: hamiltonian
