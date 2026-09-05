@@ -7,9 +7,9 @@
 
 use crate::basis::BasisSet;
 use crate::ceh::hamiltonian::{get_cgto, CehHamiltonian, CehHamiltonianResult};
+use crate::electronic::ElectronicState;
 use crate::integral::multipole_grad::{multipole_grad_cgto_h0_into, MultipoleGradH0Workspace};
 use crate::integral::overlap::MSAO;
-use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};

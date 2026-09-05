@@ -1,6 +1,6 @@
 use super::super::*;
 use crate::scf::geometry::build_integral_bundle_and_local_centered_vector_matrix_for_structure;
-use crate::xtb::gxtb::GxtbModel;
+use crate::xtb::gxtb::Model as GxtbModel;
 use crate::xtb::h0::gxtb_h0_binary_anisotropy_field;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;

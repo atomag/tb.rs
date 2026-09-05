@@ -18,12 +18,12 @@ use crate::coulomb::multipole::{
     GxtbPeriodicMultipoleDerivativeConvention, PeriodicMultipoleMatrices,
     PeriodicMultipoleRankDerivatives,
 };
-use mctc::lattice::bounded_lattice_translations_for_cutoff;
 use crate::error::{Error, Result};
 use crate::scf::potential::ScfPotentialScratch;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
+use mctc::lattice::bounded_lattice_translations_for_cutoff;
 use ndarray::{Array1, Array2};
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;

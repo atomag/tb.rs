@@ -13,8 +13,8 @@ mod system;
 
 mod energy;
 pub mod environment;
-pub(crate) mod model;
 mod method;
+pub(crate) mod model;
 pub mod one_electron;
 pub mod parameters;
 pub mod prepare;
@@ -29,11 +29,11 @@ pub mod audit;
 pub use calculation::GxtbCalculation;
 pub use energy::EnergyBreakdown;
 pub use environment::GeometryInput;
-pub use model::{Model, PreparedSystem, ResponseLevel};
 pub use method::{Gxtb, GxtbDispersion};
-pub(crate) use system::GxtbSystem;
+pub use model::{Model, PreparedSystem, ResponseLevel};
 pub use parameters::Parameters;
 pub use prepare::PrepareOptions;
+pub(crate) use system::GxtbSystem;
 
 // Crate-local compatibility for implementation code while production callers
 // migrate to the physical paths above.

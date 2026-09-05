@@ -3,9 +3,9 @@ use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 
 use crate::container::ContainerCache;
+use crate::electronic::ElectronicState;
 use crate::error::Result;
 use crate::scf::info::PotentialInfo;
-use crate::electronic::ElectronicState;
 
 use super::DispersionCorrection;
 

@@ -52,8 +52,11 @@ pub(crate) fn ground_state_from_converged_gxtb_state<'a>(
 }
 
 pub(crate) fn ground_state_from_converged_state<'a>(
-    structure: &Structure, basis: &BasisSet, state: &'a ElectronicState,
-    method: ExcitationMethod, shared_open_shell: bool,
+    structure: &Structure,
+    basis: &BasisSet,
+    state: &'a ElectronicState,
+    method: ExcitationMethod,
+    shared_open_shell: bool,
 ) -> Result<StdaGroundState<'a>> {
     crate::validate_periodic_cell(structure)?;
     validate_structure_basis_boundary(structure, basis)?;
@@ -123,10 +126,22 @@ fn orbitals_from_state<'a>(
     match state.nspin {
         1 => {
             if nuhf != 0 && shared_open_shell {
-                let alpha = import_orbitals(nao, state.coeff.first(), state.emo.first(),
-                    state.focc.first().map(Cow::Borrowed), "restricted alpha", 1.0)?;
-                let beta = import_orbitals(nao, state.coeff.first(), state.emo.first(),
-                    state.focc.get(1).map(Cow::Borrowed), "restricted beta", 1.0)?;
+                let alpha = import_orbitals(
+                    nao,
+                    state.coeff.first(),
+                    state.emo.first(),
+                    state.focc.first().map(Cow::Borrowed),
+                    "restricted alpha",
+                    1.0,
+                )?;
+                let beta = import_orbitals(
+                    nao,
+                    state.coeff.first(),
+                    state.emo.first(),
+                    state.focc.get(1).map(Cow::Borrowed),
+                    "restricted beta",
+                    1.0,
+                )?;
                 return Ok(StdaSpinState::Open { alpha, beta, nuhf });
             }
             if nuhf != 0 {

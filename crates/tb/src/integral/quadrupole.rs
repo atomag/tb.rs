@@ -3,12 +3,12 @@
 //! Reference: tblite/src/tblite/integral/multipole.f90 (quadrupole part)
 
 use crate::basis::r#type::{BasisSet, Cgto};
-use mctc::lattice::lattice_translations_for_cutoff;
 use crate::integral::overlap::{
     form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, MLAO, MSAO,
 };
 use mctc::env::{Real, Result};
 use mctc::io::{Lattice, Structure};
+use mctc::lattice::lattice_translations_for_cutoff;
 use ndarray::Array2;
 
 /// Quadrupole integral type [6, nao, nao] for xx, xy, xz, yy, yz, zz components

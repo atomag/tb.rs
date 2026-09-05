@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use mctc::env::Real;
 use ndarray::Array2;
 
-use crate::error::{Error, Result};
 use crate::electronic::ElectronicState;
+use crate::error::{Error, Result};
 
 pub use tblite_impl::Multipole;
 pub(crate) use tblite_impl::{
@@ -101,7 +101,6 @@ mod tblite_impl {
     use nalgebra::Matrix3;
     use ndarray::{s, Array2, Array3, Array4, ArrayBase, DataMut, Ix2};
 
-    use mctc::lattice::get_lattice_points_cutoff;
     use crate::error::{Error, Result};
     use crate::pairwise::{unordered_pair_count, upper_triangle_row_start};
     use crate::parallel::{balanced_ranges, thread_count};
@@ -111,6 +110,7 @@ mod tblite_impl {
         GFN2_MP_DKERNEL, GFN2_MP_DMP3, GFN2_MP_DMP5, GFN2_MP_KEXP, GFN2_MP_QKERNEL, GFN2_MP_RAD,
         GFN2_MP_RMAX, GFN2_MP_SHIFT, GFN2_MP_VCN,
     };
+    use mctc::lattice::get_lattice_points_cutoff;
 
     const EPS: f64 = 1.490_116_119_384_765_6e-8;
     const MULTIPOLE_COULOMB_GRADIENT_MIN_WORK_PER_THREAD: usize = 2_000;

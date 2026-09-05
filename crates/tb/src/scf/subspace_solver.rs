@@ -1,9 +1,9 @@
+use crate::electronic::fermi::get_fermi_filling_into;
+use crate::electronic::{ElectronicState, OCC_TAIL_CUTOFF};
 use crate::error::{Error, Result};
 use crate::parallel::thread_count;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::scf::types::{ScfSubspaceAlgorithm, ScfSubspaceSettings};
-use crate::electronic::fermi::get_fermi_filling_into;
-use crate::electronic::{ElectronicState, OCC_TAIL_CUTOFF};
 use ndarray::{Array1, Array2};
 use std::time::Duration;
 

@@ -1226,6 +1226,7 @@ dependencies = [
  "nalgebra",
  "ndarray",
  "serde_json",
+ "sha2",
  "tb",
 ]
 

@@ -1,15 +1,15 @@
 use crate::basis::BasisSet;
 use crate::ceh::calculator::CehCalculator;
 use crate::ceh::singlepoint::ceh_singlepoint_with_solver;
+use crate::electronic::{
+    eeq_guess_shell_charges, load_wavefunction, sad_guess_atomic_charges, shell_partition,
+    ElectronicState,
+};
 use crate::error::{Error, Result};
 use crate::scf::fock::build_fock_matrix_into;
 use crate::scf::problem::ScfProblem;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::scf::spin::{apply_spin_occupation_to_wavefunction, SpinOccupation};
-use crate::electronic::{
-    eeq_guess_shell_charges, load_wavefunction, sad_guess_atomic_charges, shell_partition,
-    ElectronicState,
-};
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -946,8 +946,15 @@ mod tests {
 
         let target_electrons = reference_electron_count(&h0, &basis, &structure);
         let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
-        let wfn =
-            initial_guess_eeq(&h0, &basis, &structure, geometry.as_problem(), spin, target_electrons).unwrap();
+        let wfn = initial_guess_eeq(
+            &h0,
+            &basis,
+            &structure,
+            geometry.as_problem(),
+            spin,
+            target_electrons,
+        )
+        .unwrap();
         let total_q: f64 = wfn.qat[0].iter().sum();
         assert!((total_q - structure.total_charge).abs() < 1e-8);
         assert_eq!(wfn.qsh[0].len(), basis.nsh());

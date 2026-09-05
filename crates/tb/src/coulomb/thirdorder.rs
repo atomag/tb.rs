@@ -1,8 +1,8 @@
 use mctc::io::Structure;
 
+use crate::electronic::ElectronicState;
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::{Potential, ScfPotentialScratch};
-use crate::electronic::ElectronicState;
 
 /// Onsite third-order electrostatic interaction
 ///

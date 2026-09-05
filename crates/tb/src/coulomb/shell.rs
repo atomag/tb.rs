@@ -8,9 +8,9 @@ use std::ops::Range;
 
 use crate::basis::BasisSet;
 use crate::coulomb::effective::EffectiveCoulomb;
+use crate::electronic::ElectronicState;
 use crate::error::Error;
 use crate::parallel::{balanced_ranges, thread_count};
-use crate::electronic::ElectronicState;
 use crate::wignerseitz::WignerSeitzCell;
 
 const EWD_TOL: f64 = 1.490_116_119_384_765_6e-8;

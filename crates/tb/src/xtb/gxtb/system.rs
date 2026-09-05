@@ -5,17 +5,15 @@ use std::sync::Arc;
 
 use crate::container::{ContainerCache, InteractionList};
 use crate::context::Context;
-use crate::coulomb::effective::EffectiveCoulomb;
-use dftd3::{D3Dispersion, D3Parameters};
 use crate::disp::d4::D4Dispersion;
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
-use crate::repulsion::effective::EffectiveRepulsion;
 use crate::scf::guess::reference_electron_count;
 use crate::solvation::SolvationInput;
 use crate::spin::SpinPolarization;
 use crate::xtb::common::{PreparedXtbSystem, XtbCommon, XtbFamily};
 use crate::xtb::h0::CoreHamiltonian;
+use dftd3::{D3Dispersion, D3Parameters};
 use mctc::env::Real;
 use mctc::io::Structure;
 
@@ -60,10 +58,7 @@ impl GxtbSystem {
             common: XtbCommon {
                 basis,
                 h0,
-                coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
-                repulsion: EffectiveRepulsion::inactive_gxtb_slot(&canonical_structure),
                 dispersion: D4Dispersion::from_gxtb(&canonical_structure).into(),
-                halogen: None,
                 max_iter: 250,
                 mixer_damping: 0.4,
                 interactions: InteractionList::new(),
@@ -227,7 +222,7 @@ impl PreparedXtbSystem for GxtbSystem {
     const FAMILY: XtbFamily = XtbFamily::Gxtb;
 
     fn rebuild(&self, structure: &Structure) -> Result<Self> {
-        if self.has_interactions() || self.has_solvation() || self.halogen.is_some() {
+        if self.has_interactions() || self.has_solvation() {
             return Err(Error::InvalidInput(
                 "g-xTB geometry rebuild cannot copy installed interactions".to_string(),
             ));

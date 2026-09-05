@@ -240,29 +240,47 @@ impl<'a> ResponseInput<'a> {
     /// The returned owner borrows this immutable input, snapshots the structure
     /// in Bohr, and reuses its Cartesian overlap and Löwdin factor across calls.
     /// Use its explicit replacement methods when the input or geometry changes.
-    pub fn prepare<'input>(&'input self, structure: &Structure)
-        -> Result<crate::PreparedResponse<'input, 'a>> {
+    pub fn prepare<'input>(
+        &'input self,
+        structure: &Structure,
+    ) -> Result<crate::PreparedResponse<'input, 'a>> {
         crate::PreparedResponse::new(self, structure)
     }
 
     pub(crate) fn validate_spectrum_request(&self, request: &ExcitationRequest) -> Result<()> {
         if request.nstates == 0 {
-            return Err(Error::InvalidInput("sTDA requires at least one root".into()));
+            return Err(Error::InvalidInput(
+                "sTDA requires at least one root".into(),
+            ));
         }
         if request.method != self.method {
-            return Err(Error::UnsupportedProperty(format!("sTDA input for {:?} cannot compute {:?}", self.method, request.method)));
+            return Err(Error::UnsupportedProperty(format!(
+                "sTDA input for {:?} cannot compute {:?}",
+                self.method, request.method
+            )));
         }
         Ok(())
     }
 
-    pub(crate) fn validate_response_request(&self, request: &TransitionResponseRequest) -> Result<()> {
+    pub(crate) fn validate_response_request(
+        &self,
+        request: &TransitionResponseRequest,
+    ) -> Result<()> {
         self.validate_spectrum_request(&ExcitationRequest {
             method: crate::tda::spectrum_method_for_response(request.method),
-            nstates: request.nstates, include_transition_vectors: false,
+            nstates: request.nstates,
+            include_transition_vectors: false,
         })?;
-        if request.frequencies_ev.is_empty() || request.frequencies_ev.iter()
-            .any(|v| !v.is_finite() || *v < 0.0 || *v > (f32::MAX as f64).sqrt()) {
-            return Err(Error::InvalidInput("sTDA response requires finite non-negative frequencies in the f32 solver range".into()));
+        if request.frequencies_ev.is_empty()
+            || request
+                .frequencies_ev
+                .iter()
+                .any(|v| !v.is_finite() || *v < 0.0 || *v > (f32::MAX as f64).sqrt())
+        {
+            return Err(Error::InvalidInput(
+                "sTDA response requires finite non-negative frequencies in the f32 solver range"
+                    .into(),
+            ));
         }
         Ok(())
     }

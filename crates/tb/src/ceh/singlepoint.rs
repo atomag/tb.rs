@@ -8,16 +8,16 @@
 use crate::basis::BasisSet;
 use crate::ceh::calculator::CehCalculator;
 use crate::ceh::hamiltonian::{get_hamiltonian, get_occupation};
-use crate::error::Result;
-use crate::scf::fock::prepare_shell_potential_for_fock;
-use crate::scf::mixer::{BroydenMixer, Mixer};
-use crate::scf::potential::ScfPotentialScratch;
-use crate::scf::solver::{solve_generalized_eigenvalue_with_solver, ScfEigensolver};
 use crate::electronic::mulliken::{
     get_molecular_dipole_moment, get_mulliken_atomic_multipoles, get_mulliken_shell_charges,
     get_qat_from_qsh,
 };
 use crate::electronic::ElectronicState;
+use crate::error::Result;
+use crate::scf::fock::prepare_shell_potential_for_fock;
+use crate::scf::mixer::{BroydenMixer, Mixer};
+use crate::scf::potential::ScfPotentialScratch;
+use crate::scf::solver::{solve_generalized_eigenvalue_with_solver, ScfEigensolver};
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};

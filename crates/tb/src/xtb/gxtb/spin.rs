@@ -10,9 +10,9 @@
 //! magnetization channel.
 
 use crate::basis::r#type::BasisSet;
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::scf::potential::ScfPotentialScratch;
-use crate::electronic::ElectronicState;
 use crate::xtb::{gxtb_spin_data, gxtb_xtb_param_data};
 use mctc::env::Real;
 use mctc::io::Structure;

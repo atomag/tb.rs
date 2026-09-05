@@ -90,6 +90,115 @@ fn square_matmul_entry_for_dimension(n: usize) -> &'static str {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn complete_fock_kernel_uses_upper_triangle_and_writes_exact_symmetry() {
+    let context =
+        WebGpuContext::request_blocking().expect("native GPU required for Fock boundary test");
+    let n = 3;
+    let base = [
+        2.0_f32,
+        0.5,
+        -0.25,
+        f32::NAN,
+        3.0,
+        0.125,
+        f32::NAN,
+        f32::NAN,
+        4.0,
+    ];
+    let raw = [
+        0.5_f32,
+        0.25,
+        0.125,
+        f32::NAN,
+        -0.5,
+        0.5,
+        f32::NAN,
+        f32::NAN,
+        0.25,
+    ];
+    let overlap = [
+        1.0_f32,
+        0.25,
+        0.125,
+        f32::NAN,
+        1.0,
+        0.5,
+        f32::NAN,
+        f32::NAN,
+        1.0,
+    ];
+    let shells = [0_u32, 1, 1];
+    let scalar = [0.25_f32, -0.125];
+    let params = KfockParamsGpu {
+        n: n as u32,
+        shell_count: 2,
+        atom_count: 2,
+        nspin: 1,
+        spin_scale: 0.5,
+        reserved0: 0.0,
+        reserved1: 0.0,
+        reserved2: 0.0,
+    };
+    let parameters = context.create_uniform("test complete Fock parameters", &params);
+    let base_buffer = context.create_storage("test base Fock", &base).unwrap();
+    let raw_buffer = context.create_storage("test raw KFOCK", &raw).unwrap();
+    let overlap_buffer = context.create_storage("test overlap", &overlap).unwrap();
+    let shell_buffer = context.create_storage("test AO shells", &shells).unwrap();
+    let scalar_buffer = context
+        .create_storage("test scalar response", &scalar)
+        .unwrap();
+    let output = context
+        .create_output::<f32>("test complete Fock", n * n)
+        .unwrap();
+    let mut encoder = context
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test upper-triangle complete Fock"),
+        });
+    context.encode_dispatch(
+        &mut encoder,
+        find_kernel("gxtb_scf_kfock_combine_main").unwrap(),
+        &[
+            (0, &parameters),
+            (1, &base_buffer),
+            (2, &raw_buffer),
+            (3, &overlap_buffer),
+            (4, &shell_buffer),
+            (5, &scalar_buffer),
+            (6, &output),
+        ],
+        [1, 1, 1],
+    );
+    let actual = context
+        .begin_readback_many(
+            encoder,
+            &[(&output, n * n * size_of::<f32>())],
+            "test complete Fock",
+        )
+        .unwrap()
+        .wait_decode(|slices| pod_vec_from_bytes::<f32>(slices[0], n * n, "test complete Fock"))
+        .unwrap();
+    for row in 0..n {
+        for col in 0..n {
+            let i = row.min(col);
+            let j = row.max(col);
+            let index = i * n + j;
+            let lowering =
+                0.5 * overlap[index] * (scalar[shells[i] as usize] + scalar[shells[j] as usize]);
+            assert_eq!(
+                actual[row * n + col].to_bits(),
+                (base[index] + raw[index] - lowering).to_bits()
+            );
+            assert_eq!(
+                actual[row * n + col].to_bits(),
+                actual[col * n + row].to_bits()
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn square_matmul_dimension_route_has_explicit_boundaries() {

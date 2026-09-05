@@ -1,5 +1,5 @@
-use crate::scf::potential::ScfPotentialScratch;
 use crate::electronic::ElectronicState;
+use crate::scf::potential::ScfPotentialScratch;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 

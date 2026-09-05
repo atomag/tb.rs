@@ -684,11 +684,6 @@ fn xtb_gxtb_fixed_density_ledger_impl(
         &accuracy.gxtb_execution,
     )?;
 
-    let mut coulomb_model = xtb_calc.coulomb.clone();
-    if mol.periodic != mctc::io::PeriodicBoundary::None {
-        coulomb_model.enable_periodic(mol, 1.0e-6)?;
-    }
-
     // The fixed-density parity matrix is an *electronic* dynamic-Fock boundary.
     // It must reconstruct
     //
@@ -736,7 +731,7 @@ fn xtb_gxtb_fixed_density_ledger_impl(
             wfn,
             mol,
             &xtb_calc.basis,
-            Some(&coulomb_model),
+            None,
             None,
             None,
             &mut method_hooks,

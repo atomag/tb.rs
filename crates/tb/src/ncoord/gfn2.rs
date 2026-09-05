@@ -1,8 +1,8 @@
 use super::r#type::NCoordType;
-use mctc::lattice::get_lattice_points_cutoff;
 use mctc::data::covalent_radius_full;
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
+use mctc::lattice::get_lattice_points_cutoff;
 use ndarray::{Array2, Array3};
 
 const KA: Real = 10.0;

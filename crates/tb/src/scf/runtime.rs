@@ -397,13 +397,14 @@ impl PreparedSinglepointScfState {
         dispersion.update(structure, cache)
     }
 
-    pub(crate) fn prepare(
+    pub(crate) fn prepare<'a>(
         &mut self,
         structure: &Structure,
         basis: &BasisSet,
         hamiltonian: &CoreHamiltonian,
-        coulomb: &EffectiveCoulomb,
+        coulomb: impl Into<Option<&'a EffectiveCoulomb>>,
     ) -> Result<()> {
+        let coulomb = coulomb.into();
         let cn_owned = self.cn.take();
         let incoming_prepared = self.shared_gxtb_pre_scf_components();
         let result = (|| {
@@ -422,6 +423,11 @@ impl PreparedSinglepointScfState {
             };
             match hamiltonian.method_kind() {
                 CoreMethod::Gfn2 => {
+                    let coulomb = coulomb.ok_or_else(|| {
+                        Error::InvalidInput(
+                            "GFN2 SCF preparation requires its shell-Coulomb owner".into(),
+                        )
+                    })?;
                     let runtime = match previous_runtime {
                         Some(PreparedMethodScfRuntime::Gfn2(mut runtime)) => {
                             runtime

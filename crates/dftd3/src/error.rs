@@ -37,9 +37,13 @@ impl std::error::Error for Error {
 }
 
 impl From<ndarray::ShapeError> for Error {
-    fn from(error: ndarray::ShapeError) -> Self { Self::Shape(error) }
+    fn from(error: ndarray::ShapeError) -> Self {
+        Self::Shape(error)
+    }
 }
 
 impl From<mctc::Error> for Error {
-    fn from(error: mctc::Error) -> Self { Self::Geometry(error) }
+    fn from(error: mctc::Error) -> Self {
+        Self::Geometry(error)
+    }
 }
