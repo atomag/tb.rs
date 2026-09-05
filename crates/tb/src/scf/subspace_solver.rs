@@ -2,8 +2,8 @@ use crate::error::{Error, Result};
 use crate::parallel::thread_count;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::scf::types::{ScfSubspaceAlgorithm, ScfSubspaceSettings};
-use crate::wavefunction::fermi::get_fermi_filling_into;
-use crate::wavefunction::{Wavefunction, OCC_TAIL_CUTOFF};
+use crate::electronic::fermi::get_fermi_filling_into;
+use crate::electronic::{ElectronicState, OCC_TAIL_CUTOFF};
 use ndarray::{Array1, Array2};
 use std::time::Duration;
 
@@ -195,7 +195,7 @@ impl ScfSubspaceSolver {
 
     pub(crate) fn target_dim(
         &self,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         ispin: usize,
         temperature: f64,
         eigensolver: ScfEigensolver,
@@ -226,7 +226,7 @@ impl ScfSubspaceSolver {
 
     pub(crate) fn capture_from_wavefunction(
         &mut self,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         temperature: f64,
         iter: usize,
     ) {
@@ -2543,7 +2543,7 @@ mod tests {
         let f = array![[1.0, 0.2, -0.1], [0.2, 2.0, 0.3], [-0.1, 0.3, 3.0]];
         let s = Array2::<f64>::eye(n);
         let coeff = Array2::<f64>::eye(n);
-        let mut wfn = Wavefunction::default();
+        let mut wfn = ElectronicState::default();
         wfn.nspin = 1;
         wfn.nel = vec![1.0, 1.0];
         wfn.coeff = vec![coeff.clone()];

@@ -1,0 +1,86 @@
+id: canonical-gxtb-charge-path
+language: Rust
+message: Use the charge owner directly.
+severity: error
+rule:
+  all:
+    - kind: identifier
+    - regex: '^gxtb_shell_tb$'
+    - inside:
+        any:
+          - kind: scoped_identifier
+          - kind: scoped_type_identifier
+          - kind: scoped_use_list
+fix: 'gxtb::charge'
+---
+id: canonical-gxtb-exchange-path
+language: Rust
+message: Use the exchange owner directly.
+severity: error
+rule:
+  all:
+    - kind: identifier
+    - regex: '^gxtb_exchange$'
+    - inside:
+        any:
+          - kind: scoped_identifier
+          - kind: scoped_type_identifier
+          - kind: scoped_use_list
+fix: 'gxtb::exchange'
+---
+id: canonical-gxtb-model-path
+language: Rust
+message: Use the actual method implementation module.
+severity: error
+rule:
+  all:
+    - kind: identifier
+    - regex: '^gxtb_impl$'
+    - inside:
+        any:
+          - kind: scoped_identifier
+          - kind: scoped_type_identifier
+          - kind: scoped_use_list
+fix: 'gxtb::model'
+---
+id: canonical-gxtb-multipole-path
+language: Rust
+message: Use the anisotropic electrostatics owner directly.
+severity: error
+rule:
+  all:
+    - kind: identifier
+    - regex: '^gxtb_aes$'
+    - inside:
+        any:
+          - kind: scoped_identifier
+          - kind: scoped_type_identifier
+          - kind: scoped_use_list
+fix: 'gxtb::multipole::electrostatics'
+---
+id: canonical-gxtb-spin-path
+language: Rust
+message: Use the spin owner directly.
+severity: error
+rule:
+  all:
+    - kind: identifier
+    - regex: '^gxtb_spin$'
+    - inside:
+        any:
+          - kind: scoped_identifier
+          - kind: scoped_type_identifier
+          - kind: scoped_use_list
+fix: 'gxtb::spin'
+---
+id: canonical-scf-fock-input
+language: Rust
+message: Use the actual backend Fock input type.
+severity: error
+rule:
+  all:
+    - any:
+        - kind: identifier
+        - kind: type_identifier
+    - regex: '^ScfMethodFockInput$'
+fix: ScfExecutionFockInput

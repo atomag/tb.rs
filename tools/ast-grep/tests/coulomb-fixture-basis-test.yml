@@ -1,0 +1,5 @@
+id: coulomb-fixture-basis
+valid:
+  - 'let basis = mol_calc.0.clone();'
+invalid:
+  - 'let basis = mol_calc.basis().clone();'

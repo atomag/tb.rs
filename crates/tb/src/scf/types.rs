@@ -2,7 +2,7 @@ use crate::scf::convergence::{ConvergenceCriteria, ConvergenceStatus};
 use crate::scf::info::ScfInfo;
 use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::solver::ScfEigensolver;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use std::fmt;
 use std::sync::Arc;
 
@@ -176,7 +176,7 @@ pub struct ScfSettings {
     /// Whether to collect full dry SCF macrocycle trace snapshots.
     pub collect_macrocycle_traces: bool,
     /// Optional in-memory restart wavefunction for SCF warm-starts.
-    pub restart_wfn: Option<Wavefunction>,
+    pub restart_wfn: Option<ElectronicState>,
     /// Optional Cartesian electric field in atomic units.
     pub external_electric_field: Option<[f64; 3]>,
     /// Project equivalent disconnected AO-block state variables during SCF.
@@ -446,7 +446,7 @@ pub struct ScfResult {
     /// Final energy
     pub energy: f64,
     /// Final wavefunction
-    pub wavefunction: Wavefunction,
+    pub wavefunction: ElectronicState,
     /// Finalized density-dependent SCC channels used to build the final-cycle Fock matrix
     pub final_potential: ScfPotentialScratch,
     /// Energy change in final iteration

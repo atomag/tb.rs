@@ -1,0 +1,7 @@
+id: internal-singlepoint-functions
+valid:
+  - 'pub(crate) fn xtb_singlepoint(x: &System) -> Result<Output> { run(x) }'
+  - 'pub fn energy(&mut self) -> Result<EnergyResult> { run(self) }'
+invalid:
+  - 'pub fn xtb_singlepoint(x: &System) -> Result<Output> { run(x) }'
+  - 'pub fn xtb_gxtb_fixed_density_full_ledger(x: &System) -> Result<Ledger> { run(x) }'

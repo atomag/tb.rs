@@ -1,0 +1,8 @@
+id: migrate-state-reuse-types
+language: Rust
+rule:
+  kind: type_identifier
+  regex: ^ElectronicStateReuse$
+fix: StateReuse
+message: Use the concrete-session state reuse policy.
+severity: error

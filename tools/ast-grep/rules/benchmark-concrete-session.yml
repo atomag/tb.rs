@@ -1,0 +1,7 @@
+id: benchmark-concrete-session
+language: Rust
+message: Select the benchmark backend on the concrete method before preparation.
+severity: error
+rule:
+  pattern: 'Gxtb::new().prepare($GEOMETRY)'
+fix: 'method(pipeline).prepare($GEOMETRY)'

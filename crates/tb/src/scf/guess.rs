@@ -3,12 +3,12 @@ use crate::ceh::calculator::CehCalculator;
 use crate::ceh::singlepoint::ceh_singlepoint_with_solver;
 use crate::error::{Error, Result};
 use crate::scf::fock::build_fock_matrix_into;
-use crate::scf::runtime::ScfGeometryCache;
+use crate::scf::problem::ScfProblem;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::scf::spin::{apply_spin_occupation_to_wavefunction, SpinOccupation};
-use crate::wavefunction::{
+use crate::electronic::{
     eeq_guess_shell_charges, load_wavefunction, sad_guess_atomic_charges, shell_partition,
-    Wavefunction,
+    ElectronicState,
 };
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::env::Real;
@@ -20,8 +20,8 @@ pub(crate) fn initial_guess_sad(
     structure: &Structure,
     spin: SpinOccupation,
     target_electrons: usize,
-) -> Result<Wavefunction> {
-    let mut wfn = Wavefunction::new(basis, structure)?;
+) -> Result<ElectronicState> {
+    let mut wfn = ElectronicState::new(basis, structure)?;
     initialize_reference_occupations(&mut wfn, hamiltonian, basis, structure);
     apply_spin_occupation_to_wavefunction(&mut wfn, spin, target_electrons);
 
@@ -39,8 +39,8 @@ pub(crate) fn initial_guess_zero(
     structure: &Structure,
     spin: SpinOccupation,
     target_electrons: usize,
-) -> Result<Wavefunction> {
-    let mut wfn = Wavefunction::new(basis, structure)?;
+) -> Result<ElectronicState> {
+    let mut wfn = ElectronicState::new(basis, structure)?;
     initialize_reference_occupations(&mut wfn, hamiltonian, basis, structure);
     apply_spin_occupation_to_wavefunction(&mut wfn, spin, target_electrons);
     Ok(wfn)
@@ -53,7 +53,7 @@ pub(crate) fn initial_guess_gxtb_eeqbc_seed(
     spin: SpinOccupation,
     target_electrons: usize,
     eeqbc_charges: &[Real],
-) -> Result<Wavefunction> {
+) -> Result<ElectronicState> {
     if eeqbc_charges.len() != structure.natoms {
         return Err(Error::InvalidInput(format!(
             "g-xTB EEQBC seed expected {} atomic charges, got {}",
@@ -62,7 +62,7 @@ pub(crate) fn initial_guess_gxtb_eeqbc_seed(
         )));
     }
 
-    let mut wfn = Wavefunction::new(basis, structure)?;
+    let mut wfn = ElectronicState::new(basis, structure)?;
     initialize_reference_occupations(&mut wfn, hamiltonian, basis, structure);
     apply_spin_occupation_to_wavefunction(&mut wfn, spin, target_electrons);
 
@@ -132,7 +132,7 @@ pub(crate) fn validate_atom_resolved_initial_magnetic_moments(
 /// charges carry the opposite sign from electron populations, hence
 /// `q_A^mag = -m_A` for conventional atom moments.
 pub(crate) fn apply_atom_resolved_initial_magnetic_moments(
-    wfn: &mut Wavefunction,
+    wfn: &mut ElectronicState,
     basis: &BasisSet,
     structure: &Structure,
     nuhf: usize,
@@ -167,11 +167,11 @@ pub(crate) fn initial_guess_eeq(
     hamiltonian: &CoreHamiltonian,
     basis: &BasisSet,
     structure: &Structure,
-    geometry: &ScfGeometryCache,
+    geometry: ScfProblem<'_>,
     spin: SpinOccupation,
     target_electrons: usize,
-) -> Result<Wavefunction> {
-    let mut wfn = Wavefunction::new(basis, structure)?;
+) -> Result<ElectronicState> {
+    let mut wfn = ElectronicState::new(basis, structure)?;
     initialize_reference_occupations(&mut wfn, hamiltonian, basis, structure);
     apply_spin_occupation_to_wavefunction(&mut wfn, spin, target_electrons);
 
@@ -222,8 +222,8 @@ pub(crate) fn initial_guess_ceh(
     spin: SpinOccupation,
     target_electrons: usize,
     eigensolver: ScfEigensolver,
-) -> Result<Wavefunction> {
-    let mut wfn = Wavefunction::new(basis, structure)?;
+) -> Result<ElectronicState> {
+    let mut wfn = ElectronicState::new(basis, structure)?;
     initialize_reference_occupations(&mut wfn, hamiltonian, basis, structure);
     apply_spin_occupation_to_wavefunction(&mut wfn, spin, target_electrons);
 
@@ -251,7 +251,7 @@ pub(crate) fn initial_guess_ceh(
 }
 
 pub(crate) fn initialize_reference_occupations(
-    wfn: &mut Wavefunction,
+    wfn: &mut ElectronicState,
     hamiltonian: &CoreHamiltonian,
     basis: &BasisSet,
     structure: &Structure,
@@ -373,14 +373,14 @@ pub(crate) fn initial_guess_restart(
     structure: &Structure,
     spin: SpinOccupation,
     target_electrons: usize,
-) -> Result<Wavefunction> {
+) -> Result<ElectronicState> {
     let wfn = load_wavefunction(path, basis, structure)?;
     validate_wavefunction_restart_compatibility(&wfn, basis, structure, spin, target_electrons)?;
     Ok(wfn)
 }
 
 fn validate_wavefunction_restart_compatibility(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     basis: &BasisSet,
     structure: &Structure,
     spin: SpinOccupation,
@@ -947,7 +947,7 @@ mod tests {
         let target_electrons = reference_electron_count(&h0, &basis, &structure);
         let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
         let wfn =
-            initial_guess_eeq(&h0, &basis, &structure, &geometry, spin, target_electrons).unwrap();
+            initial_guess_eeq(&h0, &basis, &structure, geometry.as_problem(), spin, target_electrons).unwrap();
         let total_q: f64 = wfn.qat[0].iter().sum();
         assert!((total_q - structure.total_charge).abs() < 1e-8);
         assert_eq!(wfn.qsh[0].len(), basis.nsh());

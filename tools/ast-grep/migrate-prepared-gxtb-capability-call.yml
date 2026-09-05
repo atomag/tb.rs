@@ -1,0 +1,7 @@
+id: migrate-prepared-gxtb-capability-call
+language: Rust
+rule:
+  pattern: $SYSTEM.prepared_gxtb_components_for_structure_and_capability($STRUCTURE, $REQUESTED)
+fix: $SYSTEM.prepared_gxtb_components($STRUCTURE, $REQUESTED)
+message: Use the concrete g-xTB prepared-component hook.
+severity: error

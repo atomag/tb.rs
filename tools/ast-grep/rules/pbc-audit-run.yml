@@ -1,0 +1,13 @@
+id: pbc-audit-run
+language: Rust
+message: Move captured state through its concrete audit session.
+severity: error
+rule:
+  pattern: 'let $RESULT = xtb_singlepoint(&$STRUCTURE, &$CALC, &mut $STATE, $OPTIONS).$FINISH($$$ARGS);'
+constraints:
+  FINISH:
+    regex: '^(expect|unwrap)$'
+fix: |
+  $CALC.replace_state($STATE).expect("install captured state");
+  let $RESULT = $CALC.audit_run(&$OPTIONS, None).$FINISH($$$ARGS);
+  let mut $STATE = $CALC.take_state().expect("accepted audit state");

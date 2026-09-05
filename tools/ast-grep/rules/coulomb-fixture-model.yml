@@ -1,0 +1,10 @@
+id: coulomb-fixture-model
+language: Rust
+message: Borrow the Coulomb model from the fixture input pair.
+severity: error
+rule:
+  pattern: '$INPUT.coulomb()'
+constraints:
+  INPUT:
+    regex: '^(calc|mol_calc|pbc_calc)$'
+fix: '$INPUT.1'

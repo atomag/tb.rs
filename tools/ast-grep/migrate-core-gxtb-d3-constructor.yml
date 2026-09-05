@@ -1,0 +1,7 @@
+id: migrate-core-gxtb-d3-constructor
+language: Rust
+rule:
+  pattern: XtbSystemCore::gxtb_with_d3($STRUCTURE, $PARAMETERS)
+fix: crate::xtb::gxtb::GxtbSystem::with_d3($STRUCTURE, crate::xtb::gxtb::ResponseLevel::Gradient, $PARAMETERS)
+message: Construct the concrete gradient-capable prepared g-xTB+D3 system.
+severity: error

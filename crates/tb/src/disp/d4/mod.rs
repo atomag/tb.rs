@@ -15,7 +15,7 @@ use crate::container::ContainerCache;
 use crate::error::{Error, Result};
 use crate::pairwise::row_major;
 use crate::scf::info::PotentialInfo;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 #[cfg(test)]
 thread_local! {
@@ -3271,7 +3271,7 @@ fn d4_deriv_debug_enabled() -> bool {
     diagnostic_env_var_os!("TB_DEBUG_D4_DERIV").is_some()
 }
 
-fn wavefunction_charge_slice<'a>(wavefunction: &'a Wavefunction, nat: usize) -> Cow<'a, [Real]> {
+fn wavefunction_charge_slice<'a>(wavefunction: &'a ElectronicState, nat: usize) -> Cow<'a, [Real]> {
     let Some(qat) = wavefunction.qat.first() else {
         return Cow::Owned(vec![0.0; nat]);
     };

@@ -327,7 +327,7 @@ fn trah_acceptance_grows_boundary_step_with_good_model_ratio() {
 
 #[test]
 fn trah_trial_refreshes_fermi_occupations_from_post_step_fock() {
-    let mut trial = Wavefunction::default();
+    let mut trial = ElectronicState::default();
     trial.nspin = 2;
     trial.nocc = 2.0;
     trial.nel = vec![1.0, 1.0];
@@ -677,7 +677,7 @@ fn deterministic_sigma_probe_step(problem: &OrbitalRotationProblem) -> Array1<f6
 
 #[allow(clippy::too_many_arguments)]
 fn gfn2_trial_orbital_gradient_vector(
-    base_wfn: &Wavefunction,
+    base_wfn: &ElectronicState,
     reference: &OrbitalUpdateReference,
     focks: &[Array2<f64>],
     problem: &OrbitalRotationProblem,
@@ -687,7 +687,7 @@ fn gfn2_trial_orbital_gradient_vector(
     hamiltonian: &CoreHamiltonian,
     coulomb_model: &EffectiveCoulomb,
     spin_polarization: Option<&SpinPolarization>,
-    geometry: &ScfGeometryCache,
+    geometry: ScfProblem<'_>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
     trah_settings: ScfTrahSettings,
@@ -755,7 +755,7 @@ fn gfn2_trial_orbital_gradient_vector(
 }
 
 fn fixed_fock_trial_orbital_gradient_vector(
-    base_wfn: &Wavefunction,
+    base_wfn: &ElectronicState,
     reference: &OrbitalUpdateReference,
     focks: &[Array2<f64>],
     problem: &OrbitalRotationProblem,
@@ -1138,7 +1138,7 @@ fn gxtb_shell_tb_runtime_participates_in_driver_potential_mixing_and_energy() {
     let basis = components.acp_basis.clone();
     let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
     let coordination_numbers = components.state.coordination_numbers().internal().to_vec();
-    let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+    let mut restart = ElectronicState::new(&basis, &structure).unwrap();
     let atom_charges = array![0.15, -0.05, -0.10];
     let mut shell_charges = Array1::<f64>::zeros(basis.nsh);
     for (shell, atom) in basis.sh2at.iter().copied().enumerate() {
@@ -1375,7 +1375,7 @@ fn gxtb_released_repulsion_owner_writes_current_charge_potential() {
     let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
     let coordination_numbers = components.state.coordination_numbers().internal().to_vec();
 
-    let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+    let mut restart = ElectronicState::new(&basis, &structure).unwrap();
     restart.initialize_occupation(reference_electron_count(&h0, &basis, &structure), 1);
     restart.qat[0] = array![
         -0.46107681143380896,
@@ -1525,7 +1525,7 @@ fn gxtb_spin_polarization_participates_in_driver_potential_and_energy() {
     .unwrap();
     let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
     let coordination_numbers = [0.4, 0.7];
-    let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+    let mut restart = ElectronicState::new(&basis, &structure).unwrap();
     restart.initialize_occupation(structure.nelectrons(), 2);
     restart.qat[0] = array![0.10, -0.10];
     restart.qsh[0] = array![0.10, -0.10];
@@ -1728,7 +1728,7 @@ fn prepared_gxtb_d4srev_dispersion_participates_in_driver_energy_when_nonzero() 
     .unwrap();
     let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
     let coordination_numbers = [0.4, 0.7];
-    let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+    let mut restart = ElectronicState::new(&basis, &structure).unwrap();
     restart.qat[0] = array![0.15, -0.15];
     restart.qsh[0] = array![0.15, -0.15];
 
@@ -1951,7 +1951,7 @@ fn dense_fock_contribution_participates_in_driver_fock_and_energy() {
     .unwrap();
     let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
     let coordination_numbers = [0.4, 0.7];
-    let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+    let mut restart = ElectronicState::new(&basis, &structure).unwrap();
     restart.qat[0] = array![0.10, -0.10];
     restart.qsh[0] = array![0.10, -0.10];
 
@@ -4042,7 +4042,7 @@ fn trah_ao_sigma_includes_active_dense_fock_response() {
         "dense Fock sigma regression needs at least two AOs"
     );
     let nspin = 1;
-    let mut base_wfn = Wavefunction::new(&basis, &structure).unwrap();
+    let mut base_wfn = ElectronicState::new(&basis, &structure).unwrap();
     base_wfn.initialize_occupation(2, nspin);
     base_wfn.nocc = 2.0;
     base_wfn.nel = vec![1.0, 1.0];

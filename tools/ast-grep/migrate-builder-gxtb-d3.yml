@@ -1,0 +1,7 @@
+id: migrate-builder-gxtb-d3
+language: Rust
+rule:
+  pattern: CalculatorBuilder::gxtb_with_d3(&$STRUCTURE, $PARAMETERS)
+fix: Gxtb::default().with_d3($PARAMETERS).prepare($STRUCTURE.clone())
+message: Construct a concrete g-xTB+D3 calculation session.
+severity: error

@@ -141,7 +141,7 @@ fn non_scf_full_atomwise_uses_single_d4_traversal() {
 
 #[test]
 fn scf_gradient_accumulator_matches_allocating_evaluation() {
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
 
     let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
     let positions = vec![
@@ -151,7 +151,7 @@ fn scf_gradient_accumulator_matches_allocating_evaluation() {
     ];
     let structure = Structure::new(elements, positions).unwrap();
     let d4 = D4Dispersion::from_gfn2(&structure);
-    let mut wf = Wavefunction::default();
+    let mut wf = ElectronicState::default();
     wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
 
     let mut cache = ContainerCache::new();
@@ -372,7 +372,7 @@ fn test_debug_state_from_charge_accepts_explicit_q() {
 /// should only be called once.
 #[test]
 fn test_d4_cache_avoids_recomputation() {
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
 
     // Create H2O structure
     let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
@@ -385,7 +385,7 @@ fn test_d4_cache_avoids_recomputation() {
     let d4 = D4Dispersion::from_gfn2(&structure);
 
     // Create wavefunction with test charges
-    let mut wf = Wavefunction::default();
+    let mut wf = ElectronicState::default();
     wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
 
     let mut cache = ContainerCache::new();
@@ -503,7 +503,7 @@ fn test_d4_cache_avoids_recomputation() {
 /// Test that cached and uncached versions produce identical results
 #[test]
 fn test_d4_cached_vs_uncached_produces_same_results() {
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
 
     // Create H2O structure
     let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
@@ -516,7 +516,7 @@ fn test_d4_cached_vs_uncached_produces_same_results() {
     let d4 = D4Dispersion::from_gfn2(&structure);
 
     // Create wavefunction with test charges
-    let mut wf = Wavefunction::default();
+    let mut wf = ElectronicState::default();
     wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
 
     // Use a single cache - results should be computed first time
@@ -569,7 +569,7 @@ fn test_d4_cached_vs_uncached_produces_same_results() {
 
 #[test]
 fn test_d4_gradient_after_energy_cache_hit_matches_fresh_cache() {
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
 
     let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
     let positions = vec![
@@ -580,7 +580,7 @@ fn test_d4_gradient_after_energy_cache_hit_matches_fresh_cache() {
     let structure = Structure::new(elements, positions).unwrap();
     let d4 = D4Dispersion::from_gfn2(&structure);
 
-    let mut wf = Wavefunction::default();
+    let mut wf = ElectronicState::default();
     wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
 
     let mut cache_after_energy = ContainerCache::new();
@@ -616,7 +616,7 @@ fn test_d4_gradient_after_energy_cache_hit_matches_fresh_cache() {
 
 #[test]
 fn scf_potential_accumulator_matches_allocating_evaluation() {
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
 
     let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
     let positions = vec![
@@ -627,7 +627,7 @@ fn scf_potential_accumulator_matches_allocating_evaluation() {
     let structure = Structure::new(elements, positions).unwrap();
     let d4 = D4Dispersion::from_gfn2(&structure);
 
-    let mut wf = Wavefunction::default();
+    let mut wf = ElectronicState::default();
     wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
 
     let mut cache = ContainerCache::new();
@@ -652,13 +652,13 @@ fn assert_gfn2_d4_potential_response_matches_finite_difference(
     q: Array1<Real>,
     dq: Array1<Real>,
 ) {
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
 
     let d4 = D4Dispersion::from_gfn2(&structure);
 
-    let mut base_wf = Wavefunction::default();
+    let mut base_wf = ElectronicState::default();
     base_wf.qat = vec![q.clone()];
-    let mut response_wf = Wavefunction::default();
+    let mut response_wf = ElectronicState::default();
     response_wf.qat = vec![dq.clone()];
 
     let mut response_cache = ContainerCache::new();
@@ -675,9 +675,9 @@ fn assert_gfn2_d4_potential_response_matches_finite_difference(
     .unwrap();
 
     let eps = 1.0e-6;
-    let mut plus_wf = Wavefunction::default();
+    let mut plus_wf = ElectronicState::default();
     plus_wf.qat = vec![&q + &(dq.mapv(|value| eps * value))];
-    let mut minus_wf = Wavefunction::default();
+    let mut minus_wf = ElectronicState::default();
     minus_wf.qat = vec![&q - &(dq.mapv(|value| eps * value))];
 
     let mut plus_cache = ContainerCache::new();
@@ -760,7 +760,7 @@ fn test_d4_update_caches_geometry_side_work_for_scf_and_gradient() {
 
 #[test]
 fn scf_energy_accumulator_preserves_existing_value() {
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
 
     let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
     let positions = vec![
@@ -771,7 +771,7 @@ fn scf_energy_accumulator_preserves_existing_value() {
     let structure = Structure::new(elements, positions).unwrap();
     let d4 = D4Dispersion::from_gfn2(&structure);
 
-    let mut wf = Wavefunction::default();
+    let mut wf = ElectronicState::default();
     wf.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
 
     let mut expected_cache = ContainerCache::new();
@@ -884,7 +884,7 @@ fn magnetite_fe3o4_d4_pbc_structure() -> Structure {
 
 #[test]
 fn test_gxtb_d4srev_source_reassembles_pair_potential_and_atm() {
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
 
     let structure = charged_oxide_fragment_structure();
     let d4 = D4Dispersion::from_gxtb(&structure);
@@ -913,7 +913,7 @@ fn test_gxtb_d4srev_source_reassembles_pair_potential_and_atm() {
         .any(|value| value.abs() > 1.0e-14));
     assert!((source.total_energy - source.two_body_energy - source.atm_energy).abs() < 1.0e-14);
 
-    let mut wf = Wavefunction::default();
+    let mut wf = ElectronicState::default();
     wf.qat = vec![q.clone()];
 
     let mut pair_cache = ContainerCache::new();
@@ -1016,11 +1016,11 @@ fn test_gxtb_d4srev_resident_factorization_matches_full_reference_contraction() 
 
 #[test]
 fn test_gxtb_d4srev_potential_caches_same_charge_two_body_energy() {
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
 
     let structure = charged_oxide_fragment_structure();
     let d4 = D4Dispersion::from_gxtb(&structure);
-    let mut wf = Wavefunction::default();
+    let mut wf = ElectronicState::default();
     wf.qat = vec![Array1::from_vec(vec![0.72, -0.43, -0.36, 0.05, 0.02])];
 
     let mut direct_cache = ContainerCache::new();
@@ -1231,13 +1231,13 @@ fn gxtb_d4srev_periodic_atm_gradient_matches_energy_central_difference() {
 
 #[test]
 fn gxtb_d4srev_periodic_fixed_charge_gradient_matches_energy_central_difference() {
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
 
     let structure = displaced_nacl_d4_pbc_structure();
     let q = Array1::from_vec(vec![
         0.033, 0.032, 0.031, 0.030, -0.033, -0.032, -0.031, -0.030,
     ]);
-    let mut wavefunction = Wavefunction::default();
+    let mut wavefunction = ElectronicState::default();
     wavefunction.qat = vec![q.clone()];
 
     let d4 = D4Dispersion::from_gxtb(&structure);
@@ -1251,7 +1251,7 @@ fn gxtb_d4srev_periodic_fixed_charge_gradient_matches_energy_central_difference(
         let model = D4Dispersion::from_gxtb(candidate);
         let mut candidate_cache = ContainerCache::new();
         model.update(candidate, &mut candidate_cache).unwrap();
-        let mut candidate_wavefunction = Wavefunction::default();
+        let mut candidate_wavefunction = ElectronicState::default();
         candidate_wavefunction.qat = vec![q.clone()];
         model
             .scf_energy(candidate, &mut candidate_cache, &candidate_wavefunction)

@@ -6090,7 +6090,7 @@ mod tests {
     #[test]
     fn gxtb_f_shell_coefficients_use_the_tblite_source_transform() {
         let structure = uranyl_dichloride();
-        let calculator = tb::method::XtbCalculator::gxtb(&structure).unwrap();
+        let calculator = tb::xtb::Gxtb::default().prepare(structure.clone()).unwrap();
         let basis = StdaBasis::from_basis_set(&calculator.basis()).unwrap();
         let cart_basis = cartesian_ao_basis(&basis).unwrap();
         let cart =
@@ -6128,11 +6128,9 @@ mod tests {
     #[test]
     fn converged_gxtb_uranium_f_shell_enters_nonzero_atom_pair_charges() {
         let structure = uranyl_dichloride();
-        let calculator = tb::method::XtbCalculator::gxtb(&structure).unwrap();
-        let single_point =
-            tb::calculation::Calculator::single_point(&calculator, &structure, None).unwrap();
-        let ground =
-            crate::gxtb::ground_state_from_gxtb(&structure, &calculator, &single_point).unwrap();
+        let mut calculation = tb::xtb::Gxtb::default().prepare(structure.clone()).unwrap();
+        let energy = calculation.energy(&tb::ScfOptions::default()).unwrap();
+        let ground = crate::gxtb::ground_state_from_gxtb(&calculation, energy.convergence).unwrap();
         let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
             panic!("UO2Cl2 released boundary is restricted");
         };

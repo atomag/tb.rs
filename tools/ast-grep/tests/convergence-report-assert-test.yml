@@ -1,0 +1,5 @@
+id: convergence-report-assert
+valid:
+  - 'assert!(result.convergence.converged, "expected convergence");'
+invalid:
+  - 'assert!(result.convergence.converged(), "expected convergence");'

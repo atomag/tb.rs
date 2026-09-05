@@ -1,0 +1,7 @@
+id: migrate-prepared-gxtb-energy-call
+language: Rust
+rule:
+  pattern: $SYSTEM.prepared_gxtb_components_for_structure($STRUCTURE)
+fix: $SYSTEM.prepared_gxtb_components($STRUCTURE, ResponseLevel::Energy)
+message: Request energy-capable prepared g-xTB components.
+severity: error

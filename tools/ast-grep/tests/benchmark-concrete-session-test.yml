@@ -1,0 +1,5 @@
+id: benchmark-concrete-session
+valid:
+  - 'let calculation = method(pipeline).prepare(structure.clone())?;'
+invalid:
+  - 'let calculation = Gxtb::new().prepare(structure.clone())?;'

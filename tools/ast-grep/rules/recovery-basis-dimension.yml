@@ -1,0 +1,10 @@
+id: recovery-basis-dimension
+language: Rust
+message: Query dimensions from the prepared basis owner.
+severity: error
+rule:
+  pattern: 'calc.$DIM()'
+constraints:
+  DIM:
+    regex: '^(nao|nsh)$'
+fix: 'calc.basis().$DIM()'

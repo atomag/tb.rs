@@ -1,0 +1,8 @@
+id: migrate-xtb-family-types
+language: Rust
+rule:
+  kind: type_identifier
+  regex: ^XtbMethod$
+fix: XtbFamily
+message: Replace the legacy public method identity with the internal family discriminator.
+severity: error

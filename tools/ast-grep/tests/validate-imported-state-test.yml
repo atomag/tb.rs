@@ -1,0 +1,15 @@
+id: validate-imported-state
+valid:
+  - 'pub fn replace_state(&mut self, state: ElectronicState) -> Result<()> { validate_state(&state, self.system.basis(), &self.structure)?; self.state = Some(state); Ok(()) }'
+invalid:
+  - |
+    impl Session {
+      pub fn replace_state(&mut self, state: ElectronicState) -> Result<()> {
+        let template = ElectronicState::new(self.system.basis(), &self.structure)?;
+        if !state_layout_matches(&template, &state) {
+            return Err(Error::InvalidInput("wrong layout".to_string()));
+        }
+        self.state = Some(state);
+        Ok(())
+      }
+    }

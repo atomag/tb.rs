@@ -1,0 +1,7 @@
+id: migrate-stda-core-import
+language: Rust
+rule:
+  pattern: use tb::method::XtbSystemCore;
+fix: use tb::xtb::{Gxtb, GxtbCalculation};
+message: Import concrete g-xTB method and session types.
+severity: error

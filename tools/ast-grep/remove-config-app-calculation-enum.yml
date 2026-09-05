@@ -1,0 +1,10 @@
+id: remove-config-app-calculation-enum
+language: Rust
+rule:
+  pattern: |
+    pub(super) enum AppCalculation {
+      $$$VARIANTS
+    }
+fix: ""
+message: Remove the duplicate application calculation enum.
+severity: error

@@ -8,8 +8,15 @@
 pub mod acp;
 pub mod artifacts;
 pub mod atomic_ref;
-pub(crate) mod calculator;
-pub mod execution;
+pub(crate) mod common;
+mod dispatch;
+pub mod result;
+pub use crate::properties::{PropertyCapabilities, PropertyRequest, PropertyResult};
+pub use crate::TraceSink;
+pub(crate) use result::{atomic_energies_from_raw, energy_from_raw, gradient_from_raw};
+pub use result::{
+    AtomicEnergyResult, ConvergenceReport, EnergyResult, GradientResult, SolvationEnergy,
+};
 #[cfg(feature = "fixtures")]
 pub mod fixture;
 pub mod gfn2;
@@ -17,18 +24,6 @@ pub mod gfn2_basis_data;
 pub mod gfn2_coulomb_data;
 pub mod gfn2_h0_data;
 pub mod gxtb;
-
-// Compatibility module paths for existing downstream callers. New production
-// code should use the physics-oriented `xtb::gxtb::*` tree.
-#[doc(hidden)]
-pub use gxtb::charge as gxtb_shell_tb;
-#[doc(hidden)]
-pub use gxtb::exchange as gxtb_exchange;
-pub(crate) use gxtb::model as gxtb_impl;
-#[doc(hidden)]
-pub use gxtb::multipole::electrostatics as gxtb_aes;
-#[doc(hidden)]
-pub use gxtb::spin as gxtb_spin;
 
 pub(crate) mod gxtb_onecxints_data;
 pub mod gxtb_param_data;
@@ -44,11 +39,12 @@ pub mod qvszp;
 pub(crate) mod qvszp_basis_data;
 pub(crate) mod qvszp_ncoord_data;
 pub mod qvszp_param_data;
+pub mod session;
 pub mod singlepoint;
 pub mod spec;
 pub mod stress;
 
-pub use calculator::{ElectronicStateReuse, PreparedCalculation, XtbCalculator};
+pub use dispatch::{XtbCalculation, XtbModel};
 #[cfg(feature = "fixtures")]
 pub use fixture::{
     generate_singlepoint_fixture, generate_singlepoint_fixture_from_file, D4StateFixture,
@@ -58,31 +54,35 @@ pub use fixture::{
 #[cfg(feature = "fixture-json")]
 pub use fixture::{read_singlepoint_fixture_json, write_singlepoint_fixture_json};
 pub use gfn2::Gfn2Parameters;
+pub use gfn2::{Gfn2, Gfn2Calculation, Gfn2Dispersion};
+pub use gxtb::{Gxtb, GxtbCalculation, GxtbDispersion};
+pub use session::StateReuse;
 
 // Compatibility type names at the broader xTB namespace. The canonical names
 // live under `xtb::gxtb` and its physical submodules.
-pub use gxtb::Model as GxtbModel;
+pub use gxtb::charge::{
+    GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbShellTbEnergy,
+    GxtbShellTbRuntime, GxtbThirdOrderGatingMode, GxtbThirdOrderShellTb,
+};
 #[doc(hidden)]
-pub use gxtb_aes::GxtbAnisotropicElectrostatics;
-#[doc(hidden)]
-pub use gxtb_exchange::{
+pub use gxtb::exchange::{
     GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
 };
-pub use gxtb_impl::{
+pub use gxtb::model::{
     GxtbAtomMap, GxtbDerivativeCapability, GxtbElementRepulsionParameters,
     GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet, GxtbModelCache,
     GxtbOneElectronHamiltonian, GxtbPreparedPreScfComponents, GxtbRepulsionInput,
     GxtbRepulsionModel,
 };
-pub use gxtb_shell_tb::{
-    GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbShellTbEnergy,
-    GxtbShellTbRuntime, GxtbThirdOrderGatingMode, GxtbThirdOrderShellTb,
-};
 #[doc(hidden)]
-pub use gxtb_spin::GxtbSpinPolarization;
+pub use gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics;
+#[doc(hidden)]
+pub use gxtb::spin::GxtbSpinPolarization;
+pub use gxtb::Model as GxtbModel;
 pub use h0::CoreHamiltonian;
-pub use optimization::{
-    xtb_optimize, xtb_optimize_with_calculator_factory, OptimizationResult, OptimizationSettings,
+pub use optimization::{OptimizationResult, OptimizationSettings};
+pub use singlepoint::{
+    AtomEnergyMode, ElectronicTemperature, ScfOptions, ScfTemperatureAnneal,
+    ScfTemperatureAnnealMode,
 };
-pub use singlepoint::{xtb_singlepoint, CalculationOptions, CalculationResult};
 pub use spec::HamiltonianSpec;

@@ -1,30 +1,30 @@
-use crate::calculation::CalculationResult;
+use crate::xtb::singlepoint::SinglepointOutput;
 use crate::error::{Error, Result};
-use crate::wavefunction::Wavefunction;
-use crate::xtb::calculator::XtbCalculator;
-use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
+use crate::electronic::ElectronicState;
+use crate::xtb::common::PreparedXtbSystem;
+use crate::xtb::singlepoint::{xtb_singlepoint, ScfOptions};
 use mctc::io::Structure;
 
 /// Execute a GFN2 or g-xTB single point and retain the accepted final
 /// wavefunction for all downstream artifact writers.
 pub fn execute_xtb_singlepoint(
-    calculator: &XtbCalculator,
+    calculator: &impl PreparedXtbSystem,
     structure: &Structure,
-    initial_wavefunction: Option<Wavefunction>,
-    settings: AccuracySettings,
-) -> Result<CalculationResult> {
+    initial_wavefunction: Option<ElectronicState>,
+    settings: ScfOptions,
+) -> Result<SinglepointOutput> {
     ensure_shared_xtb_method(calculator)?;
 
     let mut wavefunction = match initial_wavefunction {
         Some(wavefunction) => wavefunction,
-        None => Wavefunction::new(&calculator.basis, structure)?,
+        None => ElectronicState::new(&calculator.basis, structure)?,
     };
     let mut result = xtb_singlepoint(structure, calculator, &mut wavefunction, settings)?;
     result.electronic_state = Some(wavefunction);
     Ok(result)
 }
 
-pub fn ensure_shared_xtb_method(calculator: &XtbCalculator) -> Result<()> {
+pub fn ensure_shared_xtb_method(calculator: &impl PreparedXtbSystem) -> Result<()> {
     if calculator.h0.is_gfn2() || calculator.h0.is_gxtb() {
         return Ok(());
     }
@@ -37,8 +37,8 @@ pub fn ensure_shared_xtb_method(calculator: &XtbCalculator) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xtb::calculator::XtbCalculator;
-    use crate::xtb::singlepoint::AccuracySettings;
+    use crate::xtb::common::PreparedXtbSystem;
+    use crate::xtb::singlepoint::ScfOptions;
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
 
@@ -58,11 +58,11 @@ mod tests {
     fn shared_execution_returns_final_state_for_gfn2_and_gxtb() {
         let structure = water();
         for calculator in [
-            XtbCalculator::new_gfn2(&structure).unwrap(),
-            XtbCalculator::gxtb(&structure).unwrap(),
+            crate::xtb::gfn2::Gfn2System::new(&structure).unwrap(),
+            crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient).unwrap(),
         ] {
             let output =
-                execute_xtb_singlepoint(&calculator, &structure, None, AccuracySettings::default())
+                execute_xtb_singlepoint(&calculator, &structure, None, ScfOptions::default())
                     .unwrap();
 
             assert!(output.converged);

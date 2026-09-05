@@ -5,7 +5,7 @@ use crate::disp::D4Dispersion;
 use crate::scf::info::{PotentialInfo, Resolution};
 use crate::scf::mixer::Mixer;
 use crate::spin::SpinPolarization;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use ndarray::{s, Array1};
 
 pub(crate) fn active_mixer_info(
@@ -63,7 +63,7 @@ pub(crate) fn mixer_dimension(basis: &BasisSet, nat: usize, info: PotentialInfo)
 }
 
 pub(crate) fn mixed_state_len(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     basis: &BasisSet,
     nat: usize,
     info: PotentialInfo,
@@ -72,7 +72,7 @@ pub(crate) fn mixed_state_len(
 }
 
 pub(crate) fn mixed_state_vector_from_wfn(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     basis: &BasisSet,
     nat: usize,
     info: PotentialInfo,
@@ -97,7 +97,7 @@ pub(crate) fn mixed_state_vector_from_wfn(
 
 pub(crate) fn mixer_set_from_wfn(
     mixer: &mut dyn Mixer,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     basis: &BasisSet,
     nat: usize,
     info: PotentialInfo,
@@ -109,7 +109,7 @@ pub(crate) fn mixer_set_from_wfn(
 
 pub(crate) fn mixer_diff_from_wfn(
     mixer: &mut dyn Mixer,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     basis: &BasisSet,
     nat: usize,
     info: PotentialInfo,
@@ -122,7 +122,7 @@ pub(crate) fn mixer_diff_from_wfn(
 
 pub(crate) fn mixer_get_into_wfn(
     mixer: &dyn Mixer,
-    wfn: &mut Wavefunction,
+    wfn: &mut ElectronicState,
     basis: &BasisSet,
     nat: usize,
     info: PotentialInfo,
@@ -133,7 +133,7 @@ pub(crate) fn mixer_get_into_wfn(
 }
 
 pub(crate) fn for_each_mixed_state_segment<F>(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     basis: &BasisSet,
     nat: usize,
     info: PotentialInfo,
@@ -182,7 +182,7 @@ pub(crate) fn for_each_mixed_state_segment<F>(
 }
 
 pub(crate) fn write_mixed_state_segments<F>(
-    wfn: &mut Wavefunction,
+    wfn: &mut ElectronicState,
     basis: &BasisSet,
     nat: usize,
     info: PotentialInfo,
@@ -381,7 +381,7 @@ fn unpack_fortran_moment(
 #[cfg(test)]
 pub(crate) fn pack_mixed_state_into(
     mixed: &mut Array1<f64>,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     basis: &BasisSet,
     nat: usize,
     info: PotentialInfo,
@@ -403,7 +403,7 @@ pub(crate) fn pack_mixed_state_into(
 
 #[cfg(test)]
 pub(crate) fn pack_mixed_state(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     basis: &BasisSet,
     nat: usize,
     info: PotentialInfo,
@@ -415,7 +415,7 @@ pub(crate) fn pack_mixed_state(
 
 #[cfg(test)]
 pub(crate) fn unpack_mixed_state(
-    wfn: &mut Wavefunction,
+    wfn: &mut ElectronicState,
     basis: &BasisSet,
     nat: usize,
     info: PotentialInfo,
@@ -437,7 +437,7 @@ pub(crate) fn unpack_mixed_state(
     });
 }
 
-pub(crate) fn recompute_atomic_charges_from_shell(wfn: &mut Wavefunction, basis: &BasisSet) {
+pub(crate) fn recompute_atomic_charges_from_shell(wfn: &mut ElectronicState, basis: &BasisSet) {
     let nspin = wfn.nspin.max(1);
     assert_eq!(
         wfn.qsh.len(),
@@ -474,7 +474,7 @@ mod tests {
     use super::*;
     use crate::basis::BasisSet;
     use crate::scf::info::{PotentialInfo, Resolution};
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
     use mctc::io::Element;
     use nalgebra::Point3;
     use ndarray::Array1;
@@ -489,7 +489,7 @@ mod tests {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let nat = structure.natoms;
 
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         wfn.initialize_occupation(2, 2);
         wfn.qsh[0] = Array1::from_vec(vec![0.2, 0.4]);
         wfn.qsh[1] = Array1::from_vec(vec![-0.6, 0.2]);
@@ -509,7 +509,7 @@ mod tests {
         let mixed = pack_mixed_state(&wfn, &basis, nat, info);
         assert_eq!(mixed.len(), wfn.nspin * (basis.nsh() + 9 * nat));
 
-        let mut restored = Wavefunction::new(&basis, &structure).unwrap();
+        let mut restored = ElectronicState::new(&basis, &structure).unwrap();
         restored.initialize_occupation(2, 2);
         unpack_mixed_state(&mut restored, &basis, nat, info, &mixed);
 
@@ -533,7 +533,7 @@ mod tests {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let nat = structure.natoms;
 
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         wfn.initialize_occupation(2, 2);
         wfn.qsh[0] = Array1::from_vec(vec![10.0, 11.0]);
         wfn.qsh[1] = Array1::from_vec(vec![20.0, 21.0]);
@@ -576,7 +576,7 @@ mod tests {
         .unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
 
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         wfn.initialize_occupation(2, 1);
         wfn.qat[0] = Array1::from_vec(vec![0.25, -0.25]);
         wfn.qsh[0] = Array1::from_vec(vec![9.0, 9.0]);
@@ -587,7 +587,7 @@ mod tests {
         assert_eq!(mixed[0], 0.25);
         assert_eq!(mixed[1], -0.25);
 
-        let mut restored = Wavefunction::new(&basis, &structure).unwrap();
+        let mut restored = ElectronicState::new(&basis, &structure).unwrap();
         restored.initialize_occupation(2, 1);
         unpack_mixed_state(&mut restored, &basis, structure.natoms, info, &mixed);
 

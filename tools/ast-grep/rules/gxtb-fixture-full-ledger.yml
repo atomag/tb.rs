@@ -1,0 +1,7 @@
+id: gxtb-fixture-full-ledger
+language: Rust
+message: Evaluate the full fixed-density ledger through its prepared session.
+severity: error
+rule:
+  pattern: 'xtb_gxtb_fixed_density_full_ledger($GEOMETRY, &$CALC, $STATE, $OPTIONS)'
+fix: '$CALC.fixed_density_full_ledger($STATE, &$OPTIONS)'

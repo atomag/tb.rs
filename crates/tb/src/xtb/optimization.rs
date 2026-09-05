@@ -7,15 +7,16 @@ use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3, Vector3};
 use ndarray::Array2;
 
+use crate::xtb::{gradient_from_raw, GradientResult};
 use crate::error::{Error, Result};
 use crate::optimize::lbfgs::{
     minimize, LbfgsEvaluation, LbfgsSettings, LbfgsTraceEntry, LineSearchMode, StepController,
 };
-use crate::wavefunction::Wavefunction;
-use crate::xtb::calculator::XtbCalculator;
+use crate::electronic::ElectronicState;
+use crate::xtb::common::PreparedXtbSystem;
 use crate::xtb::singlepoint::{
-    xtb_singlepoint, xtb_singlepoint_with_runtime, AccuracySettings, SinglepointExecutionRuntime,
-    SinglepointResult,
+    xtb_singlepoint, xtb_singlepoint_with_runtime, ScfOptions, SinglepointExecutionRuntime,
+    SinglepointOutput,
 };
 
 /// Settings controlling the geometry-optimization loop.
@@ -43,14 +44,14 @@ pub struct OptimizationSettings {
     pub cell_rms_tolerance: Real,
     pub cell_max_tolerance: Real,
     pub fixed_atoms: Vec<bool>,
-    pub accuracy: AccuracySettings,
+    pub accuracy: ScfOptions,
 }
 
 impl Default for OptimizationSettings {
     fn default() -> Self {
-        let accuracy = AccuracySettings {
+        let accuracy = ScfOptions {
             compute_gradient: true,
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
         Self {
             max_cycles: 250,
@@ -90,10 +91,10 @@ pub struct OptimizationMetrics {
 }
 
 /// Result of a geometry optimization run.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct OptimizationResult {
     pub structure: Structure,
-    pub final_singlepoint: SinglepointResult,
+    pub final_result: GradientResult,
     pub converged: bool,
     pub cycles: usize,
     pub evaluations: usize,
@@ -106,15 +107,15 @@ pub struct OptimizationResult {
 #[derive(Debug, Clone)]
 struct ObjectiveState {
     structure: Structure,
-    wavefunction: Wavefunction,
-    singlepoint: SinglepointResult,
+    wavefunction: ElectronicState,
+    singlepoint: SinglepointOutput,
     metrics: OptimizationMetrics,
 }
 
 struct OptimizationWorkspace {
     trial_structure: Structure,
-    accepted_wfn: Wavefunction,
-    trial_wfn: Wavefunction,
+    accepted_wfn: ElectronicState,
+    trial_wfn: ElectronicState,
     runtime: SinglepointExecutionRuntime,
 }
 
@@ -692,11 +693,11 @@ fn ndarray_to_matrix(array: &Array2<Real>) -> Result<Matrix3<Real>> {
 }
 
 fn evaluate_state(
-    calculator: &XtbCalculator,
+    calculator: &impl PreparedXtbSystem,
     template: &Structure,
     mapper: &CoordinateMapper,
     coordinates: &[Real],
-    restart_wfn: &Wavefunction,
+    restart_wfn: &ElectronicState,
     settings: &OptimizationSettings,
 ) -> Result<LbfgsEvaluation<ObjectiveState>> {
     let mut structure = template.clone();
@@ -741,22 +742,23 @@ fn evaluate_state(
     })
 }
 
-fn evaluate_state_with_calculator_factory<F>(
+fn evaluate_state_with_calculator_factory<S, F>(
     calculator_factory: &mut F,
     template: &Structure,
     mapper: &CoordinateMapper,
     coordinates: &[Real],
-    restart_wavefunction: Option<&Wavefunction>,
+    restart_wavefunction: Option<&ElectronicState>,
     settings: &OptimizationSettings,
 ) -> Result<LbfgsEvaluation<ObjectiveState>>
 where
-    F: FnMut(&Structure) -> Result<crate::xtb::calculator::XtbCalculator>,
+    S: PreparedXtbSystem,
+    F: FnMut(&Structure) -> Result<S>,
 {
     let mut structure = template.clone();
     mapper.apply(&mut structure, coordinates)?;
 
     let calculator = calculator_factory(&structure)?;
-    let mut wavefunction = Wavefunction::new(&calculator.basis, &structure)?;
+    let mut wavefunction = ElectronicState::new(&calculator.basis, &structure)?;
     if let Some(restart) = restart_wavefunction {
         // Source contract: checked-in tblite
         // `api/calculator.f90::check_wavefunction` retains the full restart
@@ -804,7 +806,7 @@ where
 }
 
 fn evaluate_state_with_workspace(
-    calculator: &XtbCalculator,
+    calculator: &impl PreparedXtbSystem,
     template: &Structure,
     mapper: &CoordinateMapper,
     coordinates: &[Real],
@@ -953,7 +955,7 @@ fn finish_optimization(
     structure: &mut Structure,
     mapper: &CoordinateMapper,
     result: crate::optimize::lbfgs::LbfgsResult<ObjectiveState>,
-) -> OptimizationResult {
+) -> Result<OptimizationResult> {
     *structure = result.aux.structure.clone();
     let final_gradient_norm = result
         .aux
@@ -975,9 +977,10 @@ fn finish_optimization(
         _ => 0.0,
     };
 
-    OptimizationResult {
+    let final_result = gradient_from_raw(result.aux.singlepoint)?;
+    Ok(OptimizationResult {
         structure: result.aux.structure,
-        final_singlepoint: result.aux.singlepoint,
+        final_result,
         converged: result.converged,
         cycles: result.iterations,
         evaluations: result.evaluations,
@@ -985,7 +988,7 @@ fn finish_optimization(
         final_gradient_norm,
         final_cell_gradient_norm,
         metrics: result.aux.metrics,
-    }
+    })
 }
 
 /// Optimize with a calculator rebuilt for every trial geometry.
@@ -995,13 +998,14 @@ fn finish_optimization(
 /// basis, and runtime. The last accepted compatible wavefunction is transported
 /// as the SCF restart, matching tblite's geometry-update contract; rejected
 /// trial states never become the next restart.
-pub fn xtb_optimize_with_calculator_factory<F>(
+fn xtb_optimize_with_calculator_factory<S, F>(
     structure: &mut Structure,
     settings: &OptimizationSettings,
     mut calculator_factory: F,
 ) -> Result<OptimizationResult>
 where
-    F: FnMut(&Structure) -> Result<crate::xtb::calculator::XtbCalculator>,
+    S: PreparedXtbSystem,
+    F: FnMut(&Structure) -> Result<S>,
 {
     validate_optimization_inputs(structure, settings)?;
     let mapper = CoordinateMapper::new(
@@ -1049,12 +1053,12 @@ where
             optimization_converged(settings, eval, step_norm)
         },
     )?;
-    Ok(finish_optimization(structure, &mapper, result))
+    finish_optimization(structure, &mapper, result)
 }
 
 /// Run a geometry optimization using analytical gradients from xTB.
-pub fn xtb_optimize(
-    calculator: &XtbCalculator,
+pub(crate) fn xtb_optimize<S: PreparedXtbSystem>(
+    calculator: &S,
     structure: &mut Structure,
     settings: &OptimizationSettings,
 ) -> Result<OptimizationResult> {
@@ -1063,7 +1067,7 @@ pub fn xtb_optimize(
     let xtb_calc = calculator;
     if xtb_calc.h0.is_gxtb() {
         return xtb_optimize_with_calculator_factory(structure, settings, |geometry| {
-            xtb_calc.rebuilt_gxtb_for_structure(geometry)
+            xtb_calc.rebuild(geometry)
         });
     }
     let mapper = CoordinateMapper::new(
@@ -1074,7 +1078,7 @@ pub fn xtb_optimize(
         settings.cell_factor,
     )?;
     let x0 = mapper.encode(structure)?;
-    let initial_wfn = Wavefunction::new(&xtb_calc.basis, structure)?;
+    let initial_wfn = ElectronicState::new(&xtb_calc.basis, structure)?;
     let initial = evaluate_state(calculator, structure, &mapper, &x0, &initial_wfn, settings)?;
 
     let workspace = RefCell::new(OptimizationWorkspace {
@@ -1115,13 +1119,13 @@ pub fn xtb_optimize(
         },
     )?;
 
-    Ok(finish_optimization(structure, &mapper, result))
+    finish_optimization(structure, &mapper, result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xtb::calculator::XtbCalculator;
+    use crate::xtb::common::PreparedXtbSystem;
     use mctc::io::Element;
     use std::path::PathBuf;
 
@@ -1252,16 +1256,16 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/parity_systems/CO2.xyz");
         let mut structure =
             mctc::io::read_structure(&path, None, mctc::io::CoordinateUnit::Angstrom).unwrap();
-        let calculator = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calculator = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
         let initial = {
-            let mut wfn = Wavefunction::default();
+            let mut wfn = ElectronicState::default();
             xtb_singlepoint(
                 &structure,
                 &calculator,
                 &mut wfn,
-                AccuracySettings {
+                ScfOptions {
                     compute_gradient: true,
-                    ..AccuracySettings::default()
+                    ..ScfOptions::default()
                 },
             )
             .unwrap()
@@ -1276,6 +1280,6 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(result.final_singlepoint.energy <= initial.energy + 1.0e-8);
+        assert!(result.final_result.energy.total <= initial.energy + 1.0e-8);
     }
 }

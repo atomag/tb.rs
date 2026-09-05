@@ -2,8 +2,8 @@
 // Included into scf::driver to retain private zero-cost boundaries.
 
 fn mixed_state_rmsd_between_wavefunctions(
-    lhs: &Wavefunction,
-    rhs: &Wavefunction,
+    lhs: &ElectronicState,
+    rhs: &ElectronicState,
     basis: &BasisSet,
     nat: usize,
     info: PotentialInfo,
@@ -140,7 +140,7 @@ fn max_density_response_delta(lhs: &[Array2<f64>], rhs: &[Array2<f64>]) -> Resul
     Ok(max_delta)
 }
 
-fn capture_orbital_update_reference(wfn: &Wavefunction) -> Result<OrbitalUpdateReference> {
+fn capture_orbital_update_reference(wfn: &ElectronicState) -> Result<OrbitalUpdateReference> {
     let nspin = wfn.nspin.max(1);
     if !matches!(wfn.nspin, 1 | 2) {
         return Err(Error::InvalidInput(format!(
@@ -188,7 +188,7 @@ fn capture_orbital_update_reference(wfn: &Wavefunction) -> Result<OrbitalUpdateR
 }
 
 fn assign_rotated_orbital_update(
-    wfn: &mut Wavefunction,
+    wfn: &mut ElectronicState,
     rotated_coefficients: Vec<Array2<f64>>,
     orbital_energies: Vec<Array1<f64>>,
 ) -> Result<()> {
@@ -228,7 +228,7 @@ fn assign_rotated_orbital_update(
 }
 
 fn assign_orbital_update_occupations(
-    wfn: &mut Wavefunction,
+    wfn: &mut ElectronicState,
     occupations: &[Array1<f64>],
 ) -> Result<()> {
     let nspin = wfn.nspin.max(1);

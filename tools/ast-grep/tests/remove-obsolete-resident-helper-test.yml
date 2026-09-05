@@ -1,0 +1,6 @@
+id: remove-obsolete-resident-helper
+valid:
+  - 'pub(crate) fn begin_build_fock_channels(input: Input) -> Result<Ticket> { build(input) }'
+  - 'const LABEL: &str = "begin_resident_fock_channels";'
+invalid:
+  - 'pub(crate) fn begin_resident_fock_channels(input: Input) -> Result<Ticket> { build(input) }'

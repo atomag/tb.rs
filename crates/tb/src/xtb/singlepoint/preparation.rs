@@ -9,7 +9,7 @@ fn gxtb_prepared_identity(components: &Arc<PreparedSystem>) -> u64 {
 #[cfg(test)]
 pub(super) fn build_singlepoint_runtime(
     mol: &Structure,
-    calc: &XtbCalculator,
+    calc: &impl PreparedXtbSystem,
     compute_derivatives: bool,
     integral_cutoff: Real,
 ) -> Result<SinglepointExecutionRuntime> {
@@ -133,7 +133,7 @@ fn gxtb_components_with_one_electron_policy(
 pub(super) fn prepare_singlepoint_runtime(
     runtime: &mut SinglepointExecutionRuntime,
     mol: &Structure,
-    calc: &XtbCalculator,
+    calc: &impl PreparedXtbSystem,
     compute_derivatives: bool,
     _integral_cutoff: Real,
     gxtb_execution: &GxtbExecutionPolicy,
@@ -149,14 +149,16 @@ pub(super) fn prepare_singlepoint_runtime(
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
     let mut gxtb_webgpu_signature = None;
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-    if calc.method() == XtbMethod::Gxtb && gxtb_scf_policy.uses_webgpu() && runtime.webgpu.is_none()
+    if calc.family() == XtbFamily::Gxtb
+        && gxtb_scf_policy.uses_webgpu()
+        && runtime.webgpu.is_none()
     {
         runtime.webgpu = runtime.scf.take_gxtb_webgpu_context();
     }
-    if calc.method() == XtbMethod::Gxtb {
+    if calc.family() == XtbFamily::Gxtb {
         let requested = ResponseLevel::for_nuclear_derivatives(compute_derivatives);
         let components = if let Some(prepared) =
-            calc.prepared_gxtb_components_for_structure_and_capability(mol, requested)?
+            calc.prepared_gxtb_components(mol, requested)?
         {
             prepared
         } else {
@@ -211,9 +213,9 @@ pub(super) fn prepare_singlepoint_runtime(
         runtime.scf.set_cn(Some(cn));
         runtime.coord = Some(coord);
     } else {
-        match calc.method() {
-            XtbMethod::Gfn2 => runtime.scf.set_cn(Some(Gfn2NCoord::new(mol).get_cn(mol))),
-            XtbMethod::Gxtb => runtime.scf.set_cn(None),
+        match calc.family() {
+            XtbFamily::Gfn2 => runtime.scf.set_cn(Some(Gfn2NCoord::new(mol).get_cn(mol))),
+            XtbFamily::Gxtb => runtime.scf.set_cn(None),
         }
         runtime.coord = None;
     }

@@ -1,0 +1,6 @@
+id: recovery-basis-dimension-print
+valid:
+  - 'println!("nao={}", calc.basis().nao());'
+invalid:
+  - 'println!("nao={}", calc.nao());'
+  - 'println!("nsh={}", calc.nsh());'

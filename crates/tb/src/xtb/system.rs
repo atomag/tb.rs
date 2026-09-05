@@ -3,7 +3,7 @@
 //! Reference: tblite/src/tblite/xtb/calculator.f90
 
 use crate::basis::BasisSet;
-use crate::calculation::{CalculationRequest, CalculationResult, Calculator, CalculatorBuilder};
+
 use crate::classical::halogen::HalogenCorrection;
 use crate::container::{ContainerCache, InteractionList, InteractionType};
 use crate::context::Context;
@@ -11,6 +11,7 @@ use crate::coulomb::effective::EffectiveCoulomb;
 use crate::disp::d3::{D3Dispersion, D3Parameters};
 use crate::disp::d4::D4Dispersion;
 use crate::disp::{DispersionCorrection, DispersionKind};
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::properties::{
     d4_reference_atomic_polarizabilities, AtomicPolarizabilityMethod, MolecularPolarizability,
@@ -25,30 +26,26 @@ use crate::solvation::{
     Solvent,
 };
 use crate::spin::SpinPolarization;
-use crate::wavefunction::Wavefunction;
 use crate::xtb::gxtb::{
     GxtbClassicalEnergyComponents, GxtbDerivativeCapability, GxtbModel,
     GxtbPreparedPreScfComponents,
 };
 use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::optimization::{xtb_optimize, OptimizationResult, OptimizationSettings};
-use crate::xtb::singlepoint::{
-    xtb_singlepoint_with_runtime, CalculationOptions, SinglepointExecutionRuntime,
-};
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use std::sync::Arc;
 
 /// Maintained xTB Hamiltonian families.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum XtbMethod {
+pub enum XtbFamily {
     /// GFN2-xTB.
     Gfn2,
     /// General-purpose g-xTB.
     Gxtb,
 }
 
-impl XtbMethod {
+impl XtbFamily {
     /// Stable user-facing method label.
     pub const fn name(self) -> &'static str {
         match self {
@@ -66,7 +63,7 @@ impl XtbMethod {
     }
 }
 
-impl std::fmt::Display for XtbMethod {
+impl std::fmt::Display for XtbFamily {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.name())
     }
@@ -79,9 +76,9 @@ impl std::fmt::Display for XtbMethod {
 /// - Core Hamiltonian parameters
 /// - Interaction terms (dispersion, repulsion, coulomb, calculator-owned extras)
 /// - SCF settings
-pub struct XtbCalculator {
+pub struct XtbSystemCore {
     /// Maintained method name (GFN2-xTB or g-xTB)
-    pub(crate) method: XtbMethod,
+    pub(crate) method: XtbFamily,
 
     /// Basis set
     pub(crate) basis: BasisSet,
@@ -153,9 +150,9 @@ pub struct GxtbD4SummarySource {
     pub total_energy: Real,
 }
 
-impl XtbCalculator {
+impl XtbSystemCore {
     /// Return the closed maintained-method identity.
-    pub const fn method(&self) -> XtbMethod {
+    pub const fn method(&self) -> XtbFamily {
         self.method
     }
 
@@ -289,7 +286,7 @@ impl XtbCalculator {
         // of these generic GFN-style objects.
         let gxtb_pre_scf_h0_digest = h0.provenance_digest();
         Ok(Self {
-            method: XtbMethod::Gxtb,
+            method: XtbFamily::Gxtb,
             basis,
             h0,
             coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
@@ -367,8 +364,8 @@ impl XtbCalculator {
     /// reconstructed rather than copied across incompatible geometries.
     pub fn rebuilt_for_structure(&self, structure: &Structure) -> Result<Self> {
         match self.method {
-            XtbMethod::Gfn2 => self.rebuilt_gfn2_for_structure(structure),
-            XtbMethod::Gxtb => self.rebuilt_gxtb_for_structure(structure),
+            XtbFamily::Gfn2 => self.rebuilt_gfn2_for_structure(structure),
+            XtbFamily::Gxtb => self.rebuilt_gxtb_for_structure(structure),
         }
     }
 
@@ -414,7 +411,7 @@ impl XtbCalculator {
         &self,
         structure: &Structure,
     ) -> Result<GxtbClassicalEnergyComponents> {
-        if self.method != XtbMethod::Gxtb {
+        if self.method != XtbFamily::Gxtb {
             return Err(Error::InvalidInput(format!(
                 "g-xTB classical components requested from {} calculator",
                 self.method
@@ -457,9 +454,9 @@ impl XtbCalculator {
     pub fn compute_gxtb_d4_summary_source_from_wavefunction(
         &self,
         structure: &Structure,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<GxtbD4SummarySource> {
-        if self.method != XtbMethod::Gxtb {
+        if self.method != XtbFamily::Gxtb {
             return Err(Error::InvalidInput(format!(
                 "g-xTB D4 summary source requested from {} calculator",
                 self.method
@@ -490,7 +487,7 @@ impl XtbCalculator {
     pub fn compute_gxtb_d4_summary_energy_from_wavefunction(
         &self,
         structure: &Structure,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Real> {
         Ok(self
             .compute_gxtb_d4_summary_source_from_wavefunction(structure, wavefunction)?
@@ -519,7 +516,7 @@ impl XtbCalculator {
         ));
 
         Ok(Self {
-            method: XtbMethod::Gfn2,
+            method: XtbFamily::Gfn2,
             basis,
             h0,
             coulomb,
@@ -591,7 +588,7 @@ impl XtbCalculator {
     }
     fn solvation_method_family(&self) -> MethodFamily {
         match self.method {
-            XtbMethod::Gfn2 | XtbMethod::Gxtb => MethodFamily::Gfn2,
+            XtbFamily::Gfn2 | XtbFamily::Gxtb => MethodFamily::Gfn2,
         }
     }
 
@@ -746,13 +743,6 @@ impl XtbCalculator {
     }
 
     /// Run a geometry optimization with analytical gradients.
-    pub fn optimize(
-        &self,
-        structure: &mut Structure,
-        settings: &OptimizationSettings,
-    ) -> Result<OptimizationResult> {
-        xtb_optimize(self, structure, settings)
-    }
 
     /// Get number of basis functions
     pub fn nao(&self) -> usize {
@@ -763,121 +753,11 @@ impl XtbCalculator {
     pub fn nsh(&self) -> usize {
         self.basis.nsh()
     }
-
-    pub fn compute_property_with_accuracy(
-        &self,
-        structure: &Structure,
-        request: PropertyRequest,
-        accuracy: Option<&crate::xtb::singlepoint::AccuracySettings>,
-    ) -> Result<PropertyResult> {
-        match request {
-            PropertyRequest::AtomicPolarizabilities(AtomicPolarizabilityMethod::D4Reference) => {
-                Ok(PropertyResult::AtomicPolarizabilities(
-                    d4_reference_atomic_polarizabilities(structure, self.method_name())?,
-                ))
-            }
-            PropertyRequest::MolecularPolarizability(request) => Ok(
-                PropertyResult::MolecularPolarizability(match request.method {
-                    PolarizabilityMethod::FiniteFieldDipole { field_au } => {
-                        self.compute_finite_field_polarizability(structure, field_au, accuracy)?
-                    }
-                }),
-            ),
-            PropertyRequest::Excitations(request) => Err(Error::UnsupportedProperty(format!(
-                "electronic excitations via {:?} need a dedicated excited-state backend",
-                request.method
-            ))),
-            PropertyRequest::TransitionResponse(request) => {
-                Err(Error::UnsupportedProperty(format!(
-                    "transition response via {:?} needs a dedicated excited-state backend",
-                    request.method
-                )))
-            }
-        }
-    }
-
-    fn compute_finite_field_polarizability(
-        &self,
-        structure: &Structure,
-        field_au: Real,
-        accuracy: Option<&crate::xtb::singlepoint::AccuracySettings>,
-    ) -> Result<MolecularPolarizability> {
-        if !field_au.is_finite() || field_au <= 0.0 {
-            return Err(Error::InvalidInput(
-                "finite-field molecular polarizability requires a positive finite field"
-                    .to_string(),
-            ));
-        }
-        if structure.periodic != PeriodicBoundary::None {
-            return Err(Error::UnsupportedProperty(
-                "finite-field molecular polarizability is not implemented for periodic systems"
-                    .to_string(),
-            ));
-        }
-
-        let mut settings = accuracy.cloned().unwrap_or_default();
-        if accuracy.is_none() {
-            settings.max_iterations = self.max_iter;
-        }
-        if settings.mixer_damping.is_none() {
-            settings.mixer_damping = Some(self.mixer_damping);
-        }
-        settings.compute_gradient = false;
-
-        let mut base_wfn = Wavefunction::new(&self.basis, structure)?;
-        let base = crate::xtb::singlepoint::xtb_singlepoint(
-            structure,
-            self,
-            &mut base_wfn,
-            settings.clone(),
-        )?;
-        if !base.converged {
-            return Err(Error::Numerical(format!(
-                "unperturbed SCF did not converge for finite-field polarizability after {} iterations",
-                base.iterations
-            )));
-        }
-
-        let mut tensor = [[0.0; 3]; 3];
-        for axis in 0..3 {
-            let plus = self.finite_field_dipole(structure, &base_wfn, &settings, axis, field_au)?;
-            let minus =
-                self.finite_field_dipole(structure, &base_wfn, &settings, axis, -field_au)?;
-            for component in 0..3 {
-                tensor[component][axis] = (plus[component] - minus[component]) / (2.0 * field_au);
-            }
-        }
-
-        Ok(MolecularPolarizability::from_tensor(tensor, field_au))
-    }
-
-    fn finite_field_dipole(
-        &self,
-        structure: &Structure,
-        restart: &Wavefunction,
-        settings: &crate::xtb::singlepoint::AccuracySettings,
-        axis: usize,
-        field_au: Real,
-    ) -> Result<[Real; 3]> {
-        let mut wfn = restart.clone();
-        let mut settings = settings.clone();
-        let mut field = [0.0; 3];
-        field[axis] = field_au;
-        settings.external_electric_field = Some(field);
-        let result = crate::xtb::singlepoint::xtb_singlepoint(structure, self, &mut wfn, settings)?;
-        if !result.converged {
-            return Err(Error::Numerical(format!(
-                "finite-field SCF did not converge for axis {axis} field {field_au:.6e} after {} iterations",
-                result.iterations
-            )));
-        }
-        molecular_dipole_from_wavefunction(structure, &wfn)
-    }
 }
 
 fn molecular_dipole_from_wavefunction(
     structure: &Structure,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
 ) -> Result<[Real; 3]> {
     let qat = wfn.qat.first().ok_or_else(|| {
         Error::InvalidInput("molecular dipole requires atomic charges".to_string())
@@ -891,51 +771,15 @@ fn molecular_dipole_from_wavefunction(
         ));
     }
 
-    Ok(crate::wavefunction::mulliken::get_molecular_dipole_moment(
+    Ok(crate::electronic::mulliken::get_molecular_dipole_moment(
         structure, qat, dpat,
     ))
 }
 
-impl Calculator for XtbCalculator {
-    fn calculate(
-        &self,
-        structure: &Structure,
-        request: CalculationRequest,
-    ) -> Result<CalculationResult> {
-        use crate::xtb::singlepoint::xtb_singlepoint;
-
-        let CalculationRequest {
-            options,
-            initial_electronic_state,
-            retain_electronic_state,
-        } = request;
-        let mut electronic_state = match initial_electronic_state {
-            Some(state) => state,
-            None => Wavefunction::new(&self.basis, structure)?,
-        };
-        let mut result = xtb_singlepoint(structure, self, &mut electronic_state, options)?;
-        if retain_electronic_state {
-            result.electronic_state = Some(electronic_state);
-        }
-        Ok(result)
-    }
-
-    fn single_point(
-        &self,
-        structure: &Structure,
-        wfn: Option<&Wavefunction>,
-    ) -> Result<CalculationResult> {
-        let mut request = CalculationRequest::with_options(CalculationOptions {
-            max_iterations: self.max_iter,
-            ..CalculationOptions::default()
-        })
-        .retain_electronic_state(true);
-        request.initial_electronic_state = wfn.cloned();
-        self.calculate(structure, request)
-    }
-
-    fn compute_classical_energy(&self, structure: &Structure) -> Result<Real> {
-        if self.method == XtbMethod::Gxtb {
+impl XtbSystemCore {
+    /// Evaluate the method's geometry-only and non-SCF interaction energy.
+    pub fn compute_classical_energy(&self, structure: &Structure) -> Result<Real> {
+        if self.method == XtbFamily::Gxtb {
             // The default g-xTB dispersion object is the recovered binary-wired
             // standard D4 path. Evaluate it through the named component route so the
             // active pair/ATM branches remain visible in diagnostics.
@@ -963,262 +807,14 @@ impl Calculator for XtbCalculator {
         Ok(repulsion_energy + dispersion_energy + halogen_energy + interaction_energy)
     }
 
-    fn capabilities(&self) -> PropertyCapabilities {
+    /// Report optional property support provided by the prepared method.
+    pub fn capabilities(&self) -> PropertyCapabilities {
         PropertyCapabilities {
             atomic_d4_reference_polarizability: true,
             finite_field_molecular_polarizability: true,
             excitations: false,
             transition_response: false,
         }
-    }
-
-    fn compute_property(
-        &self,
-        structure: &Structure,
-        request: PropertyRequest,
-    ) -> Result<PropertyResult> {
-        self.compute_property_with_accuracy(structure, request, None)
-    }
-
-    fn method_name(&self) -> &str {
-        self.method.name()
-    }
-
-    fn nao(&self) -> usize {
-        self.basis.nao()
-    }
-
-    fn nsh(&self) -> usize {
-        self.basis.nsh()
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
-impl dyn Calculator {
-    /// Return the maintained xTB calculator when this object owns one.
-    pub fn as_xtb(&self) -> Option<&XtbCalculator> {
-        self.downcast_ref::<XtbCalculator>()
-    }
-}
-
-impl CalculatorBuilder {
-    /// Create a GFN2-xTB calculator.
-    pub fn gfn2(structure: &Structure) -> Result<Box<dyn Calculator>> {
-        Ok(Box::new(XtbCalculator::new_gfn2(structure)?))
-    }
-
-    /// Create a GFN2-xTB calculator using independent D3 dispersion.
-    pub fn gfn2_with_d3(
-        structure: &Structure,
-        parameters: D3Parameters,
-    ) -> Result<Box<dyn Calculator>> {
-        Ok(Box::new(XtbCalculator::new_gfn2_with_d3(
-            structure, parameters,
-        )?))
-    }
-
-    /// Create a geometry-prepared g-xTB calculator.
-    ///
-    /// Finite and periodic structures are prepared with the explicit image
-    /// translations required by EEQBC, CN, repulsion, and basis construction.
-    pub fn gxtb(structure: &Structure) -> Result<Box<dyn Calculator>> {
-        Ok(Box::new(XtbCalculator::gxtb(structure)?))
-    }
-
-    /// Create a geometry-prepared g-xTB calculator using independent D3 dispersion.
-    pub fn gxtb_with_d3(
-        structure: &Structure,
-        parameters: D3Parameters,
-    ) -> Result<Box<dyn Calculator>> {
-        Ok(Box::new(XtbCalculator::gxtb_with_d3(
-            structure, parameters,
-        )?))
-    }
-}
-
-/// Electronic-state policy for a same-topology prepared-geometry update.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ElectronicStateReuse {
-    /// Transfer a layout-compatible accepted wavefunction to the new geometry.
-    PreserveCompatible,
-    /// Initialize a fresh wavefunction while retaining the calculation runtime.
-    Reset,
-}
-
-fn electronic_state_layout_matches(lhs: &Wavefunction, rhs: &Wavefunction) -> bool {
-    lhs.ao_to_atom == rhs.ao_to_atom
-        && lhs.ao_to_shell == rhs.ao_to_shell
-        && lhs.shell_to_atom == rhs.shell_to_atom
-        && lhs.atomic_numbers == rhs.atomic_numbers
-        && lhs.density.first().map(|matrix| matrix.dim())
-            == rhs.density.first().map(|matrix| matrix.dim())
-        && lhs.coeff.first().map(|matrix| matrix.dim())
-            == rhs.coeff.first().map(|matrix| matrix.dim())
-        && lhs.emo.first().map(|values| values.len()) == rhs.emo.first().map(|values| values.len())
-        && lhs.qat.first().map(|values| values.len()) == rhs.qat.first().map(|values| values.len())
-        && lhs.qsh.first().map(|values| values.len()) == rhs.qsh.first().map(|values| values.len())
-}
-
-/// Geometry-prepared calculation with explicit configuration and reusable scratch.
-///
-/// The calculator and structure define the prepared system. `options` are immutable
-/// configuration for a run unless changed through [`Self::options_mut`], while
-/// `runtime` and `wavefunction` own reusable state across repeated evaluations.
-pub struct PreparedCalculation {
-    calculator: XtbCalculator,
-    structure: Structure,
-    wavefunction: Wavefunction,
-    options: CalculationOptions,
-    runtime: SinglepointExecutionRuntime,
-}
-
-impl PreparedCalculation {
-    /// Prepare a calculation with method defaults.
-    pub fn new(calculator: XtbCalculator, structure: Structure) -> Result<Self> {
-        Self::with_options(calculator, structure, CalculationOptions::default())
-    }
-
-    /// Prepare a calculation with explicit canonical options.
-    pub fn with_options(
-        calculator: XtbCalculator,
-        structure: Structure,
-        options: CalculationOptions,
-    ) -> Result<Self> {
-        let wavefunction = Wavefunction::new(&calculator.basis, &structure)?;
-        Ok(Self {
-            calculator,
-            structure,
-            wavefunction,
-            options,
-            runtime: SinglepointExecutionRuntime::default(),
-        })
-    }
-
-    /// Evaluate the prepared system, reusing wavefunction and runtime storage.
-    pub fn run(&mut self) -> Result<CalculationResult> {
-        xtb_singlepoint_with_runtime(
-            &self.structure,
-            &self.calculator,
-            &mut self.wavefunction,
-            self.options.clone(),
-            &mut self.runtime,
-        )
-    }
-
-    /// Rebuild a same-topology geometry while preserving a compatible electronic state.
-    pub fn update_structure(&mut self, structure: Structure) -> Result<()> {
-        self.update_structure_with_state(structure, ElectronicStateReuse::PreserveCompatible)
-    }
-
-    /// Reset the electronic state while retaining the prepared runtime and device session.
-    pub fn reset_wavefunction(&mut self) -> Result<()> {
-        self.wavefunction = Wavefunction::new(&self.calculator.basis, &self.structure)?;
-        Ok(())
-    }
-
-    /// Evaluate from a fresh wavefunction while retaining runtime and WebGPU resources.
-    ///
-    /// This method isolates persistent-runtime reuse from SCF restart reuse in
-    /// benchmarks and latency-sensitive applications.
-    pub fn run_fresh_wavefunction(&mut self) -> Result<CalculationResult> {
-        self.reset_wavefunction()?;
-        self.run()
-    }
-
-    /// Reset only the electronic state, retaining all runtime and device resources.
-    pub fn reset_electronic_state(&mut self) -> Result<()> {
-        self.wavefunction = Wavefunction::new(&self.calculator.basis, &self.structure)?;
-        Ok(())
-    }
-
-    /// Restore a layout-compatible electronic state while retaining runtime storage.
-    pub fn restore_electronic_state(&mut self, state: &Wavefunction) -> Result<()> {
-        if !electronic_state_layout_matches(&self.wavefunction, state) {
-            return Err(Error::InvalidInput(
-                "restored electronic state does not match the prepared calculation layout"
-                    .to_string(),
-            ));
-        }
-        self.wavefunction.copy_from_compatible(state);
-        Ok(())
-    }
-
-    /// Evaluate with a fresh wavefunction and the already prepared runtime.
-    pub fn run_with_fresh_electronic_state(&mut self) -> Result<CalculationResult> {
-        self.reset_electronic_state()?;
-        self.run()
-    }
-
-    /// Update a calculation to a new geometry with unchanged atom topology.
-    ///
-    /// Geometry-dependent method state is rebuilt. The execution runtime, including
-    /// a process-shared WebGPU device and pipeline cache, remains owned by this session.
-    /// `PreserveCompatible` requires unchanged charge and spin specification in addition
-    /// to identical elements and periodicity.
-    pub fn update_structure_with_state(
-        &mut self,
-        structure: Structure,
-        electronic_state: ElectronicStateReuse,
-    ) -> Result<()> {
-        if self.structure.natoms != structure.natoms
-            || self.structure.elements != structure.elements
-            || self.structure.periodic != structure.periodic
-            || self.structure.lattice.is_some() != structure.lattice.is_some()
-        {
-            return Err(Error::InvalidInput(
-                "prepared geometry update requires identical elements and periodic topology"
-                    .to_string(),
-            ));
-        }
-        if electronic_state == ElectronicStateReuse::PreserveCompatible
-            && (self.structure.total_charge != structure.total_charge
-                || self.structure.num_unpaired != structure.num_unpaired)
-        {
-            return Err(Error::InvalidInput(
-                "electronic-state reuse requires unchanged total charge and unpaired-electron count"
-                    .to_string(),
-            ));
-        }
-
-        let rebuilt_calculator = self.calculator.rebuilt_for_structure(&structure)?;
-        let mut rebuilt_wavefunction = Wavefunction::new(&rebuilt_calculator.basis, &structure)?;
-        if electronic_state == ElectronicStateReuse::PreserveCompatible {
-            if !electronic_state_layout_matches(&rebuilt_wavefunction, &self.wavefunction) {
-                return Err(Error::InvalidInput(
-                    "rebuilt geometry changed the wavefunction layout; reset the electronic state"
-                        .to_string(),
-                ));
-            }
-            rebuilt_wavefunction.copy_from_compatible(&self.wavefunction);
-        }
-
-        self.calculator = rebuilt_calculator;
-        self.structure = structure;
-        self.wavefunction = rebuilt_wavefunction;
-        Ok(())
-    }
-
-    pub fn calculator(&self) -> &XtbCalculator {
-        &self.calculator
-    }
-
-    pub fn structure(&self) -> &Structure {
-        &self.structure
-    }
-
-    pub fn wavefunction(&self) -> &Wavefunction {
-        &self.wavefunction
-    }
-
-    pub fn options(&self) -> &CalculationOptions {
-        &self.options
-    }
-
-    pub fn options_mut(&mut self) -> &mut CalculationOptions {
-        &mut self.options
     }
 }
 
@@ -1248,7 +844,7 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.5, 0.0, 0.0)],
         )
         .unwrap();
-        let calculator = XtbCalculator::new_gfn2(&structure_a).unwrap();
+        let calculator = XtbSystemCore::new_gfn2(&structure_a).unwrap();
         let mut calculation = PreparedCalculation::new(calculator, structure_a).unwrap();
         let first = calculation.run().unwrap();
         calculation.update_structure(structure_b).unwrap();
@@ -1273,7 +869,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let calculator = XtbCalculator::new_gfn2(&h2).unwrap();
+        let calculator = XtbSystemCore::new_gfn2(&h2).unwrap();
         let mut calculation = PreparedCalculation::new(calculator, h2).unwrap();
         assert!(calculation.update_structure(h3).is_err());
     }
@@ -1290,7 +886,7 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.45, 0.0, 0.0)],
         )
         .unwrap();
-        let calculator = XtbCalculator::new_gfn2(&structure_a).unwrap();
+        let calculator = XtbSystemCore::new_gfn2(&structure_a).unwrap();
         let mut calculation = PreparedCalculation::new(calculator, structure_a).unwrap();
         calculation.update_structure(structure_b).unwrap();
         calculation.reset_electronic_state().unwrap();
@@ -1305,12 +901,12 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap();
-        let calculator = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calculator = XtbSystemCore::new_gfn2(&structure).unwrap();
         let calculator_iteration_default = calculator.max_iter;
-        let options = CalculationOptions {
+        let options = ScfOptions {
             max_iterations: 100,
             atom_energy_mode: crate::xtb::singlepoint::AtomEnergyMode::Atomwise,
-            ..CalculationOptions::default()
+            ..ScfOptions::default()
         };
         let mut calculation =
             PreparedCalculation::with_options(calculator, structure, options).unwrap();
@@ -1337,7 +933,7 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap();
-        let calculator = XtbCalculator::gxtb_with_derivative_capability(
+        let calculator = XtbSystemCore::gxtb_with_derivative_capability(
             &structure,
             GxtbDerivativeCapability::EnergyOnly,
         )
@@ -1349,10 +945,7 @@ mod tests {
         let mut displaced = structure.clone();
         displaced.positions[1].x += 0.05;
         calculation
-            .update_structure_with_state(
-                displaced.clone(),
-                ElectronicStateReuse::PreserveCompatible,
-            )
+            .update_structure_with_state(displaced.clone(), StateReuse::Preserve)
             .unwrap();
 
         assert_eq!(&calculation.runtime as *const _ as usize, runtime_address);
@@ -1374,7 +967,7 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap();
-        let calculator = XtbCalculator::gxtb_with_derivative_capability(
+        let calculator = XtbSystemCore::gxtb_with_derivative_capability(
             &structure,
             GxtbDerivativeCapability::EnergyOnly,
         )
@@ -1385,11 +978,11 @@ mod tests {
         let mut displaced = structure;
         displaced.positions[1].x += 0.035;
         session
-            .update_structure_with_state(displaced.clone(), ElectronicStateReuse::Reset)
+            .update_structure_with_state(displaced.clone(), StateReuse::Reset)
             .unwrap();
         let updated = session.run().unwrap();
 
-        let fresh_calculator = XtbCalculator::gxtb_with_derivative_capability(
+        let fresh_calculator = XtbSystemCore::gxtb_with_derivative_capability(
             &displaced,
             GxtbDerivativeCapability::EnergyOnly,
         )
@@ -1414,7 +1007,7 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap();
-        let calculator = XtbCalculator::gxtb_with_derivative_capability(
+        let calculator = XtbSystemCore::gxtb_with_derivative_capability(
             &structure,
             GxtbDerivativeCapability::EnergyOnly,
         )
@@ -1424,7 +1017,7 @@ mod tests {
         let mut charged = structure.clone();
         charged.total_charge = 1.0;
         assert!(calculation
-            .update_structure_with_state(charged, ElectronicStateReuse::PreserveCompatible)
+            .update_structure_with_state(charged, StateReuse::PreserveCompatible)
             .is_err());
 
         let changed_elements = Structure::new(
@@ -1433,7 +1026,7 @@ mod tests {
         )
         .unwrap();
         assert!(calculation
-            .update_structure_with_state(changed_elements, ElectronicStateReuse::Reset)
+            .update_structure_with_state(changed_elements, StateReuse::Reset)
             .is_err());
     }
 
@@ -1445,20 +1038,20 @@ mod tests {
         )
         .unwrap();
 
-        let gfn2 = XtbCalculator::new_gfn2(&structure).unwrap();
-        let gxtb = XtbCalculator::gxtb_with_derivative_capability(
+        let gfn2 = XtbSystemCore::new_gfn2(&structure).unwrap();
+        let gxtb = XtbSystemCore::gxtb_with_derivative_capability(
             &structure,
             GxtbDerivativeCapability::EnergyOnly,
         )
         .unwrap();
 
-        assert_eq!(gfn2.method(), XtbMethod::Gfn2);
+        assert_eq!(gfn2.method(), XtbFamily::Gfn2);
         assert_eq!(gfn2.method().name(), "GFN2-xTB");
-        assert_eq!(gxtb.method(), XtbMethod::Gxtb);
+        assert_eq!(gxtb.method(), XtbFamily::Gxtb);
         assert_eq!(gxtb.method().name(), "g-xTB");
 
         let calculator: &dyn Calculator = &gxtb;
-        assert_eq!(calculator.as_xtb().unwrap().method(), XtbMethod::Gxtb);
+        assert_eq!(calculator.as_xtb().unwrap().method(), XtbFamily::Gxtb);
     }
 
     #[derive(Debug)]
@@ -1525,7 +1118,7 @@ mod tests {
         structure
     }
 
-    fn assert_converged_hard_pbc_case(label: &str, result: &CalculationResult) {
+    fn assert_converged_hard_pbc_case(label: &str, result: &SinglepointOutput) {
         eprintln!(
             "{label} PBC total energy: {:.12}, scf: {:.12}, classical: {:.12}, converged: {}, iterations: {}",
             result.energy,
@@ -1621,7 +1214,7 @@ mod tests {
             )
             .expect("prepare finite g-xTB components");
 
-        let direct = XtbCalculator::gxtb(&structure).expect("build finite g-xTB calculator");
+        let direct = XtbSystemCore::gxtb(&structure).expect("build finite g-xTB calculator");
         assert_eq!(direct.method_name(), "g-xTB");
         assert_eq!(direct.nao(), components.acp_basis.nao());
         assert_eq!(direct.nsh(), components.acp_basis.nsh);
@@ -1682,7 +1275,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let mut calculator = XtbCalculator::gxtb_with_derivative_capability(
+        let mut calculator = XtbSystemCore::gxtb_with_derivative_capability(
             &structure,
             GxtbDerivativeCapability::EnergyOnly,
         )
@@ -1707,7 +1300,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let mut calculator = XtbCalculator::gxtb_with_derivative_capability(
+        let mut calculator = XtbSystemCore::gxtb_with_derivative_capability(
             &structure,
             GxtbDerivativeCapability::EnergyOnly,
         )
@@ -1725,7 +1318,7 @@ mod tests {
     fn test_gxtb_builder_accepts_periodic_unrestricted_fe3o4() {
         let structure = magnetite_fe3o4_pbc_structure();
         let calc =
-            XtbCalculator::gxtb(&structure).expect("build periodic open-shell g-xTB calculator");
+            XtbSystemCore::gxtb(&structure).expect("build periodic open-shell g-xTB calculator");
         assert_eq!(calc.method_name(), "g-xTB");
         assert_eq!(structure.periodic, PeriodicBoundary::Bulk);
         assert_eq!(structure.num_unpaired, 4);
@@ -1765,7 +1358,7 @@ mod tests {
                 structure.total_charge,
             )
             .expect("prepare finite g-xTB components");
-        let mut calc = XtbCalculator::gxtb(&structure).expect("build finite g-xTB calculator");
+        let mut calc = XtbSystemCore::gxtb(&structure).expect("build finite g-xTB calculator");
         calc.dispersion = D4Dispersion::from_released_gxtb(&structure).into();
         reset_d4_nonsc_call_counts_for_tests();
 
@@ -1821,7 +1414,7 @@ mod tests {
                 structure.total_charge,
             )
             .expect("prepare finite g-xTB components");
-        let calc = XtbCalculator::gxtb(&structure).expect("build finite g-xTB calculator");
+        let calc = XtbSystemCore::gxtb(&structure).expect("build finite g-xTB calculator");
 
         let components = calc
             .compute_gxtb_classical_energy_components(&structure)
@@ -1870,7 +1463,7 @@ mod tests {
             components.repulsion_energy.abs() > 1.0e-8,
             "test must exercise a non-zero pre-SCF repulsion component"
         );
-        let calc = XtbCalculator::gxtb(&structure)
+        let calc = XtbSystemCore::gxtb(&structure)
             .expect("build finite g-xTB calculator")
             .with_max_iter(1);
         let summary = calc
@@ -1904,7 +1497,7 @@ mod tests {
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
         let structure = Structure::new(elements, positions).unwrap();
 
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = XtbSystemCore::new_gfn2(&structure)
             .unwrap()
             .with_max_iter(1);
         let result = calc.single_point(&structure, None).unwrap();
@@ -1923,7 +1516,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = XtbSystemCore::new_gfn2(&structure).unwrap();
 
         let capabilities = calc.capabilities();
 
@@ -1953,7 +1546,7 @@ mod tests {
                 .collect(),
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = XtbSystemCore::new_gfn2(&structure).unwrap();
 
         let values = match calc
             .compute_property(
@@ -2005,7 +1598,7 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = XtbSystemCore::new_gfn2(&structure).unwrap();
 
         let polarizability = match calc
             .compute_property(
@@ -2052,7 +1645,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = XtbSystemCore::new_gfn2(&structure).unwrap();
 
         let polarizability = match calc
             .compute_property(
@@ -2100,7 +1693,7 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = XtbSystemCore::new_gfn2(&structure).unwrap();
 
         let err = calc
             .compute_property(
@@ -2120,7 +1713,7 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = XtbSystemCore::new_gfn2(&structure).unwrap();
 
         let excitations = calc.compute_property(
             &structure,
@@ -2200,7 +1793,7 @@ mod tests {
         let mut structure = read_periodic_parity_structure("Fe3O4_magnetite_primitive.poscar");
         structure.num_unpaired = 4;
 
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = XtbSystemCore::new_gfn2(&structure)
             .unwrap()
             .with_spin_polarization(&structure);
         let result = calc.single_point(&structure, None).unwrap();
@@ -2222,7 +1815,7 @@ mod tests {
         let mut structure = read_periodic_parity_structure("Ce2O3_a_type.poscar");
         structure.num_unpaired = 2;
 
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = XtbSystemCore::new_gfn2(&structure)
             .unwrap()
             .with_spin_polarization(&structure);
         let result = calc.single_point(&structure, None).unwrap();
@@ -2244,7 +1837,7 @@ mod tests {
         let mut structure = read_periodic_parity_structure("MnO2_pyrolusite.poscar");
         structure.num_unpaired = 6;
 
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = XtbSystemCore::new_gfn2(&structure)
             .unwrap()
             .with_spin_polarization(&structure);
         let result = calc.single_point(&structure, None).unwrap();
@@ -2329,7 +1922,7 @@ mod tests {
         ];
         let structure = Structure::new(elements, positions).unwrap();
 
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = XtbSystemCore::new_gfn2(&structure)
             .unwrap()
             .with_alpb_solvation(Solvent::water())
             .unwrap();
@@ -2361,7 +1954,7 @@ mod tests {
         ];
         let structure = Structure::new(elements, positions).unwrap();
 
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = XtbSystemCore::new_gfn2(&structure)
             .unwrap()
             .with_cpcm_solvation(Solvent::water())
             .unwrap();
@@ -2385,7 +1978,7 @@ mod tests {
         ];
         let structure = Structure::new(elements, positions).unwrap();
 
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = XtbSystemCore::new_gfn2(&structure)
             .unwrap()
             .with_cds_solvation(Solvent::water())
             .unwrap();
@@ -2409,7 +2002,7 @@ mod tests {
         ];
         let structure = Structure::new(elements, positions).unwrap();
 
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = XtbSystemCore::new_gfn2(&structure)
             .unwrap()
             .with_alpb_cds_solvation(Solvent::water())
             .unwrap();
@@ -2433,7 +2026,7 @@ mod tests {
         ];
         let structure = Structure::new(elements, positions).unwrap();
 
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = XtbSystemCore::new_gfn2(&structure)
             .unwrap()
             .with_shift_solvation(Solvent::water())
             .unwrap();
@@ -2464,7 +2057,7 @@ mod tests {
             .with_electrostatic(ElectrostaticInput::alpb(Solvent::water()))
             .with_shift(ShiftInput::new(MethodFamily::Gfn2, Solvent::water()));
 
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = XtbSystemCore::new_gfn2(&structure)
             .unwrap()
             .with_solvation_input(input)
             .unwrap();
@@ -2490,11 +2083,11 @@ mod tests {
         let structure = Structure::new(elements, positions).unwrap();
 
         // Calculate vacuum energy
-        let calc_vac = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc_vac = XtbSystemCore::new_gfn2(&structure).unwrap();
         let result_vac = calc_vac.single_point(&structure, None).unwrap();
 
         // Calculate solvated energy
-        let calc_sol = XtbCalculator::new_gfn2(&structure)
+        let calc_sol = XtbSystemCore::new_gfn2(&structure)
             .unwrap()
             .with_alpb_solvation(Solvent::water())
             .unwrap();
@@ -2528,7 +2121,7 @@ mod tests {
         ];
         let structure = Structure::new(elements, positions).unwrap();
 
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = XtbSystemCore::new_gfn2(&structure)
             .unwrap()
             .with_alpb_solvation(Solvent::water())
             .unwrap();
@@ -2544,11 +2137,11 @@ mod tests {
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)];
         let structure = Structure::new(elements, positions).unwrap();
 
-        let base = XtbCalculator::new_gfn2(&structure).unwrap();
+        let base = XtbSystemCore::new_gfn2(&structure).unwrap();
         let base_energy = base.compute_classical_energy(&structure).unwrap();
 
         let extra_energy = 0.125;
-        let with_interaction = XtbCalculator::new_gfn2(&structure)
+        let with_interaction = XtbSystemCore::new_gfn2(&structure)
             .unwrap()
             .with_interaction(Box::new(DummyNonscInteraction {
                 energy: extra_energy,
@@ -2581,7 +2174,7 @@ mod tests {
             .unwrap()
             .energy(&structure)
             .unwrap();
-        let calculator = XtbCalculator::new_gfn2_with_d3(&structure, D3Parameters::PBE_BJ).unwrap();
+        let calculator = XtbSystemCore::new_gfn2_with_d3(&structure, D3Parameters::PBE_BJ).unwrap();
         let repulsion = calculator.repulsion.get_energy(&structure);
         let halogen = calculator
             .halogen
@@ -2612,7 +2205,7 @@ mod tests {
             .unwrap()
             .energy(&structure)
             .unwrap();
-        let calculator = XtbCalculator::gxtb_with_d3(&structure, D3Parameters::PBE_BJ)
+        let calculator = XtbSystemCore::gxtb_with_d3(&structure, D3Parameters::PBE_BJ)
             .expect("build g-xTB with independent D3");
         let components = calculator
             .compute_gxtb_classical_energy_components(&structure)
@@ -2620,7 +2213,7 @@ mod tests {
 
         assert_eq!(calculator.dispersion_kind(), DispersionKind::D3);
         assert!((components.dispersion_energy - direct_d3).abs() <= 2.0e-15);
-        let wavefunction = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        let wavefunction = ElectronicState::new(&calculator.basis, &structure).unwrap();
         let error = calculator
             .compute_gxtb_d4_summary_source_from_wavefunction(&structure, &wavefunction)
             .expect_err("D4-only summary must reject independent D3");
@@ -2640,11 +2233,11 @@ mod tests {
         )
         .unwrap();
 
-        let gfn2 = XtbCalculator::new_gfn2_with_d3(&structure, D3Parameters::PBE_BJ).unwrap();
+        let gfn2 = XtbSystemCore::new_gfn2_with_d3(&structure, D3Parameters::PBE_BJ).unwrap();
         let rebuilt_gfn2 = gfn2.rebuilt_for_structure(&displaced).unwrap();
         assert_eq!(rebuilt_gfn2.dispersion_kind(), DispersionKind::D3);
 
-        let gxtb = XtbCalculator::gxtb_with_d3(&structure, D3Parameters::PBE_BJ).unwrap();
+        let gxtb = XtbSystemCore::gxtb_with_d3(&structure, D3Parameters::PBE_BJ).unwrap();
         let rebuilt_gxtb = gxtb.rebuilt_for_structure(&displaced).unwrap();
         assert_eq!(rebuilt_gxtb.dispersion_kind(), DispersionKind::D3);
     }

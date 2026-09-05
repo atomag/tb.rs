@@ -1,0 +1,7 @@
+id: remove-obsolete-resident-helper
+language: Rust
+message: Remove the unused bridge to the retired resident-session owner.
+severity: error
+rule:
+  pattern: 'pub(crate) fn begin_resident_fock_channels($$$ARGS) -> $RETURN { $$$BODY }'
+fix: ''

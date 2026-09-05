@@ -2,8 +2,8 @@ use super::super::*;
 
 pub(crate) fn apply_gfn2_shell_and_multipole(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &Wavefunction,
+    calc: &impl PreparedXtbSystem,
+    wfn: &ElectronicState,
     scf: &mut PreparedSinglepointScfState,
     scratch: &mut FinalDerivativeScratch,
     coord: &CoordinationDerivatives,

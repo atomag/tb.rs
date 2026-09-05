@@ -64,7 +64,7 @@ impl ElectronicTemperature {
         Ok(Self::Explicit(value))
     }
 
-    pub fn resolve(self, calculator: &XtbCalculator) -> Result<Real> {
+    pub(crate) fn resolve(self, calculator: &impl PreparedXtbSystem) -> Result<Real> {
         let value = match self {
             Self::MethodDefault if calculator.h0.is_gxtb() => GXTB_ELECTRONIC_TEMPERATURE_AU,
             Self::MethodDefault => DEFAULT_ELECTRONIC_TEMPERATURE_AU,
@@ -371,9 +371,9 @@ impl ScfTemperatureAnneal {
     }
 }
 
-/// Canonical options for one xTB calculation.
+/// SCF algorithm and convergence options for one xTB operation.
 #[derive(Debug, Clone)]
-pub struct CalculationOptions {
+pub struct ScfOptions {
     /// SCF energy convergence threshold
     pub energy_threshold: Real,
     /// SCF density convergence threshold
@@ -431,10 +431,7 @@ pub struct CalculationOptions {
     pub trace_sink: crate::TraceSink,
 }
 
-/// Compatibility alias retained for existing callers and translated interfaces.
-pub type AccuracySettings = CalculationOptions;
-
-impl Default for CalculationOptions {
+impl Default for ScfOptions {
     fn default() -> Self {
         Self {
             energy_threshold: 1e-6,

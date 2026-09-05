@@ -91,7 +91,7 @@ struct RawFockBuild {
 
 #[allow(clippy::too_many_arguments)]
 fn build_raw_focks_for_wavefunction_with_method_hooks(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     hamiltonian: &CoreHamiltonian,
     gfn2_multipole_fallback: bool,
     gxtb_fock_storage: bool,
@@ -104,7 +104,7 @@ fn build_raw_focks_for_wavefunction_with_method_hooks(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    method_hooks: &mut dyn ScfMethodHooks,
+    method_hooks: &mut (impl ScfMethodHooks + ?Sized),
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
@@ -165,7 +165,7 @@ fn build_raw_focks_for_wavefunction_with_method_hooks(
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn build_raw_focks_for_wavefunction(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     hamiltonian: &CoreHamiltonian,
     gfn2_multipole_fallback: bool,
     gxtb_fock_storage: bool,
@@ -279,7 +279,7 @@ fn dense_fock_reborrow<'a>(
 }
 
 struct ScfAoSigmaResponse<'a> {
-    base_wfn: &'a Wavefunction,
+    base_wfn: &'a ElectronicState,
     hamiltonian: &'a CoreHamiltonian,
     gfn2_model: bool,
     gxtb_fock_storage: bool,
@@ -312,7 +312,7 @@ struct ScfAoSigmaResponse<'a> {
 impl<'a> ScfAoSigmaResponse<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new_with_method_hooks(
-        base_wfn: &'a Wavefunction,
+        base_wfn: &'a ElectronicState,
         hamiltonian: &'a CoreHamiltonian,
         gfn2_model: bool,
         gxtb_fock_storage: bool,
@@ -324,7 +324,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         projection_cache: &'a crate::electronic::integrals::MullikenProjectionCache,
         coulomb: Option<&'a EffectiveCoulomb>,
         spin_polarization: Option<&'a SpinPolarization>,
-        method_hooks: &dyn ScfMethodHooks,
+        method_hooks: &(impl ScfMethodHooks + ?Sized),
         cn: Option<&'a [f64]>,
         third_order: Option<&'a ThirdOrderInteraction>,
         multipole: Option<&'a Multipole>,
@@ -393,7 +393,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        base_wfn: &'a Wavefunction,
+        base_wfn: &'a ElectronicState,
         hamiltonian: &'a CoreHamiltonian,
         gfn2_model: bool,
         gxtb_fock_storage: bool,
@@ -513,7 +513,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         &self,
         problem: &OrbitalRotationProblem,
         density_response: &[Array2<f64>],
-    ) -> Result<Wavefunction> {
+    ) -> Result<ElectronicState> {
         let nspin = problem.nspin();
         if self.base_wfn.density.len() < nspin || density_response.len() < nspin {
             return Err(Error::InvalidInput(format!(
@@ -551,7 +551,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         problem: &OrbitalRotationProblem,
         density_response: &[Array2<f64>],
         scale: f64,
-    ) -> Result<Wavefunction> {
+    ) -> Result<ElectronicState> {
         let nspin = problem.nspin();
         if self.base_wfn.density.len() < nspin || density_response.len() < nspin {
             return Err(Error::InvalidInput(format!(
@@ -587,7 +587,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
 
     fn build_density_dependent_focks(
         &mut self,
-        response_wfn: &Wavefunction,
+        response_wfn: &ElectronicState,
         nspin: usize,
     ) -> Result<Vec<Array2<f64>>> {
         #[cfg(test)]
@@ -845,7 +845,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
     }
 }
 
-fn remove_static_reference_charges_from_response(wfn: &mut Wavefunction) {
+fn remove_static_reference_charges_from_response(wfn: &mut ElectronicState) {
     let nref = wfn.n0sh.len();
     assert_eq!(
         wfn.qsh.len(),
@@ -884,8 +884,8 @@ fn remove_static_reference_charges_from_response(wfn: &mut Wavefunction) {
 
 fn add_third_order_response_potential(
     third_order: &ThirdOrderInteraction,
-    base_wfn: &Wavefunction,
-    response_wfn: &Wavefunction,
+    base_wfn: &ElectronicState,
+    response_wfn: &ElectronicState,
     structure: &Structure,
     potential: &mut ScfPotentialScratch,
 ) {

@@ -1,0 +1,11 @@
+id: borrowed-scf-problem
+language: Rust
+message: Pass the cheap borrowed SCF problem view instead of a storage owner.
+severity: error
+rule:
+  all:
+    - kind: reference_type
+    - has:
+        kind: type_identifier
+        regex: '^ScfGeometryCache$'
+fix: "ScfProblem<'_>"

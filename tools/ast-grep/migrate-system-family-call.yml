@@ -1,0 +1,7 @@
+id: migrate-system-family-call
+language: Rust
+rule:
+  pattern: $SYSTEM.method()
+fix: $SYSTEM.family()
+message: Use the static prepared-system family contract.
+severity: error

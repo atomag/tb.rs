@@ -23,8 +23,6 @@ use super::spin::Polarization;
 use crate::basis::BasisSet;
 #[cfg(feature = "gxtb-audit")]
 use crate::container::ContainerCache;
-#[cfg(feature = "gxtb-audit")]
-use crate::context::Context;
 use crate::cutoff::bounded_lattice_translations_for_cutoff;
 #[cfg(feature = "gxtb-audit")]
 use crate::disp::d4::D4Dispersion;
@@ -69,7 +67,7 @@ use crate::xtb::qvszp::{
     gxtb_qvszp_effective_charge_parameters, qvszp_coordination_numbers_with_translations,
     qvszp_effective_charges, QvszpBasisTable, QvszpEffectiveChargeParameters,
 };
-use crate::{scf::potential::ScfPotentialScratch, wavefunction::Wavefunction};
+use crate::{scf::potential::ScfPotentialScratch, electronic::ElectronicState};
 use mctc::data::{covalent_radius_full, electronegativity};
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
@@ -2198,7 +2196,7 @@ impl Model {
         &self,
         structure: &Structure,
         template_state: &AtomicEnvironment,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
     ) -> Result<OneElectronResponse> {
         let atom_charges = wfn.qat.first().ok_or_else(|| {
             Error::InvalidInput(
@@ -2227,7 +2225,7 @@ impl Model {
         &self,
         structure: &Structure,
         template_state: &AtomicEnvironment,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
     ) -> Result<Vec<OneElectronResponse>> {
         let atom_charges = wfn.qat.first().ok_or_else(|| {
             Error::InvalidInput(
@@ -3501,7 +3499,7 @@ impl Model {
         basis: &BasisSet,
         integrals: &HamiltonianIntegrals,
         density: ArrayView2<'_, Real>,
-    ) -> Result<Wavefunction> {
+    ) -> Result<ElectronicState> {
         let nao = basis.nao();
         if density.dim() != (nao, nao) {
             return Err(Error::InvalidInput(format!(
@@ -3509,7 +3507,7 @@ impl Model {
                 density.dim()
             )));
         }
-        let mut wfn = Wavefunction::new(basis, structure)?;
+        let mut wfn = ElectronicState::new(basis, structure)?;
         wfn.density[0].assign(&density);
         let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
         let projection_cache =
@@ -3530,7 +3528,7 @@ impl Model {
         basis: &BasisSet,
         integrals: &HamiltonianIntegrals,
         density: &[Array2<Real>],
-    ) -> Result<Wavefunction> {
+    ) -> Result<ElectronicState> {
         let nao = basis.nao();
         if density.is_empty() || density.len() > 2 {
             return Err(Error::InvalidInput(format!(
@@ -3550,7 +3548,7 @@ impl Model {
         let h0 = CoreHamiltonian::new_gxtb(structure, basis)?;
         let target_electrons = reference_electron_count(&h0, basis, structure);
         let target_occupation = reference_electron_occupation(&h0, basis, structure);
-        let mut wfn = Wavefunction::new(basis, structure)?;
+        let mut wfn = ElectronicState::new(basis, structure)?;
         if density.len() == 2 {
             let spin = validate_spin_occupation_model(structure, target_electrons, true)?;
             wfn.nuhf = spin.nuhf as Real;
@@ -3591,7 +3589,7 @@ impl Model {
         integrals: &HamiltonianIntegrals,
         state: &AtomicEnvironment,
         one_electron: &Hamiltonian,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
     ) -> Result<GxtbFixedDensityElectronicComponentSet> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
@@ -3832,7 +3830,7 @@ impl Model {
         basis: &BasisSet,
         integrals: &HamiltonianIntegrals,
         state: &AtomicEnvironment,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
     ) -> Result<GxtbFixedDensityShellTbComponentSet> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
@@ -3978,7 +3976,7 @@ impl Model {
         basis: &BasisSet,
         integrals: &HamiltonianIntegrals,
         state: &AtomicEnvironment,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
     ) -> Result<GxtbFixedDensityExchangeComponentSet> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
@@ -4135,7 +4133,7 @@ impl Model {
         basis: &BasisSet,
         integrals: &HamiltonianIntegrals,
         state: &AtomicEnvironment,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         include_legacy_shell_coulomb_scalar: bool,
         include_repulsion_scalar: bool,
         include_aes_scalar: bool,
@@ -4449,7 +4447,7 @@ impl Model {
         structure: &Structure,
         basis: &BasisSet,
         state: &AtomicEnvironment,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         runtime: &mut Expansion,
         potential: &mut ScfPotentialScratch,
     ) -> Result<()> {
@@ -4464,7 +4462,7 @@ impl Model {
         structure: &Structure,
         basis: &BasisSet,
         state: &AtomicEnvironment,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         runtime: &mut Expansion,
     ) -> Result<ChargeEnergy> {
         self.atom_map.validate_structure(structure)?;
