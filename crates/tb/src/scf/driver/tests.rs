@@ -1286,6 +1286,7 @@ fn gxtb_shell_tb_runtime_participates_in_driver_potential_mixing_and_energy() {
         None,
     )
     .unwrap();
+    let geometry = geometry.as_problem();
     let mut base_multipole_input = MultipoleInputScratch::default();
     let base_energy = compute_scf_energy_fortran(
         1,
@@ -1638,6 +1639,7 @@ fn gxtb_spin_polarization_participates_in_driver_potential_and_energy() {
         None,
     )
     .unwrap();
+    let geometry = geometry.as_problem();
     let mut base_multipole_input = MultipoleInputScratch::default();
     let base_energy = compute_scf_energy_fortran(
         1,
@@ -1774,6 +1776,7 @@ fn prepared_gxtb_d4srev_dispersion_participates_in_driver_energy_when_nonzero() 
         None,
     )
     .unwrap();
+    let geometry = geometry.as_problem();
     let gxtb_aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(
         &structure,
         &coordination_numbers,
@@ -2035,6 +2038,7 @@ fn dense_fock_contribution_participates_in_driver_fock_and_energy() {
         None,
     )
     .unwrap();
+    let geometry = geometry.as_problem();
     let mut base_multipole_input = MultipoleInputScratch::default();
     let gxtb_aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(
         &structure,
@@ -2214,6 +2218,7 @@ fn scf_info_orbital_gradient_uses_commutator_error() {
     let basis = BasisSet::new_gfn2(&structure).unwrap();
     let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
     let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).unwrap();
+    let geometry = geometry.as_problem();
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 2;
     settings.convergence.energy = -1.0;

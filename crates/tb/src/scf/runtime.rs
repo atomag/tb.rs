@@ -30,53 +30,38 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// One lifetime pin for a geometry's numerical matrices. The borrowed solver
+/// view resolves H0 once, outside numerical loops; prepared matrices are never copied.
 #[derive(Debug, Clone)]
-pub(crate) enum ScfIntegralStorage {
-    Owned(Arc<HamiltonianIntegrals>),
-    Prepared(Arc<PreparedSystem>),
-}
-
-impl Deref for ScfIntegralStorage {
-    type Target = HamiltonianIntegrals;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Owned(integrals) => integrals,
-            Self::Prepared(components) => &components.scf_integrals,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum ScfH0Storage {
-    Owned(Arc<Array2<Real>>),
-    Prepared(Arc<PreparedSystem>),
-}
-
-impl Deref for ScfH0Storage {
-    type Target = Array2<Real>;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Owned(matrix) => matrix,
-            Self::Prepared(components) => &components.one_electron.hamiltonian,
-        }
-    }
+pub(crate) enum ScfGeometryStorage {
+    Owned(Arc<(HamiltonianIntegrals, Array2<Real>)>),
+    Prepared {
+        owner: Arc<PreparedSystem>,
+        h0_override: Option<Arc<Array2<Real>>>,
+    },
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct ScfGeometryCache {
-    pub integrals: ScfIntegralStorage,
+    pub storage: ScfGeometryStorage,
     pub sparse_kernel_cache: SparseIntegralKernelCache,
     pub mulliken_projection_cache: MullikenProjectionCache,
-    pub h0_matrix: ScfH0Storage,
 }
 
 impl ScfGeometryCache {
     pub(crate) fn as_problem(&self) -> ScfProblem<'_> {
+        let (integrals, h0_matrix) = match &self.storage {
+            ScfGeometryStorage::Owned(owner) => (&owner.0, &owner.1),
+            ScfGeometryStorage::Prepared { owner, h0_override } => (
+                &owner.scf_integrals,
+                h0_override
+                    .as_deref()
+                    .unwrap_or(&owner.one_electron.hamiltonian),
+            ),
+        };
         ScfProblem {
-            integrals: &self.integrals,
-            h0_matrix: &self.h0_matrix,
+            integrals,
+            h0_matrix,
             sparse_kernel_cache: &self.sparse_kernel_cache,
             mulliken_projection_cache: &self.mulliken_projection_cache,
         }
@@ -139,7 +124,8 @@ pub(crate) struct PreparedSinglepointScfState {
     h0_metadata: H0PreparedMetadata,
     geometry: Option<ScfGeometryCache>,
     method_runtime: Option<PreparedMethodScfRuntime>,
-    configured_gxtb_pre_scf_components: Option<Arc<PreparedSystem>>,
+    // Populated only before the method runtime takes ownership.
+    pending_gxtb_pre_scf_components: Option<Arc<PreparedSystem>>,
     // A backend may replace H0 without cloning the geometry/integral owner.
     h0_override: Option<Arc<Array2<Real>>>,
     pending_dense_fock_override: Option<Box<dyn DenseFockContribution>>,
@@ -175,13 +161,8 @@ impl PreparedSinglepointScfState {
     }
 
     pub(crate) fn set_cn(&mut self, values: Option<Vec<Real>>) {
-        match values {
-            Some(values) => match self.cn.as_mut() {
-                Some(existing) if existing.len() == values.len() => existing.clone_from(&values),
-                _ => self.cn = Some(values),
-            },
-            None => self.cn = None,
-        }
+        // The caller already transfers an owned buffer; preserve that allocation.
+        self.cn = values;
     }
 
     #[cfg(test)]
@@ -362,9 +343,10 @@ impl PreparedSinglepointScfState {
 
     /// Configure the geometry-owned g-xTB pre-SCF graph used by the next prepare.
     pub(crate) fn set_gxtb_pre_scf_components(&mut self, components: Option<Arc<PreparedSystem>>) {
-        self.configured_gxtb_pre_scf_components = components.clone();
         if let Some(runtime) = self.gxtb_runtime_mut() {
             runtime.pre_scf_components = components;
+        } else {
+            self.pending_gxtb_pre_scf_components = components;
         }
     }
 
@@ -372,14 +354,14 @@ impl PreparedSinglepointScfState {
     pub(crate) fn gxtb_pre_scf_components(&self) -> Option<&PreparedSystem> {
         self.gxtb_runtime()
             .and_then(|runtime| runtime.pre_scf_components.as_deref())
-            .or(self.configured_gxtb_pre_scf_components.as_deref())
+            .or(self.pending_gxtb_pre_scf_components.as_deref())
     }
 
     pub(crate) fn shared_gxtb_pre_scf_components(&self) -> Option<Arc<PreparedSystem>> {
         self.gxtb_runtime()
             .and_then(|runtime| runtime.pre_scf_components.as_ref().map(Arc::clone))
             .or_else(|| {
-                self.configured_gxtb_pre_scf_components
+                self.pending_gxtb_pre_scf_components
                     .as_ref()
                     .map(Arc::clone)
             })
@@ -423,11 +405,15 @@ impl PreparedSinglepointScfState {
         coulomb: &EffectiveCoulomb,
     ) -> Result<()> {
         let cn_owned = self.cn.take();
+        let incoming_prepared = self.shared_gxtb_pre_scf_components();
         let result = (|| {
             let cn = cn_owned.as_deref();
             self.prepare_shell_metadata(structure, basis);
             self.build_shell_cn_hamiltonian_terms_into(hamiltonian, structure, basis, cn)?;
 
+            // Preserve the incoming owner through fallible preparation. The pending
+            // slot is cleared after successful handoff; it never mirrors a live runtime.
+            let pre_scf_components = incoming_prepared.clone();
             let mut previous_runtime = self.method_runtime.take();
             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
             let retained_gxtb_webgpu = match previous_runtime.as_mut() {
@@ -463,7 +449,6 @@ impl PreparedSinglepointScfState {
                                 .to_string(),
                         )
                     })?;
-                    let pre_scf_components = self.configured_gxtb_pre_scf_components.clone();
                     let shell_tb_runtime = match pre_scf_components.as_ref() {
                         Some(components) => Expansion::from_gxtb_tables_with_translations(
                             structure,
@@ -527,17 +512,23 @@ impl PreparedSinglepointScfState {
                             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
                             webgpu: retained_gxtb_webgpu,
                         }));
+                    self.pending_gxtb_pre_scf_components = None;
                 }
             }
 
             let shell_selfenergy = self.shell_selfenergy.as_deref();
             let geometry = match hamiltonian.method_kind() {
-                CoreMethod::Gxtb if self.configured_gxtb_pre_scf_components.is_some() => self
-                    .gxtb_geometry_from_prepared_components(
+                CoreMethod::Gxtb
+                    if self
+                        .gxtb_runtime()
+                        .is_some_and(|r| r.pre_scf_components.is_some()) =>
+                {
+                    self.gxtb_geometry_from_prepared_components(
                         structure,
                         basis,
                         cn.expect("g-xTB CN was validated before geometry preparation"),
-                    )?,
+                    )?
+                }
                 _ => build_scf_geometry_cache(
                     hamiltonian,
                     basis,
@@ -551,6 +542,9 @@ impl PreparedSinglepointScfState {
             Ok(())
         })();
         self.cn = cn_owned;
+        if result.is_err() && self.method_runtime.is_none() {
+            self.pending_gxtb_pre_scf_components = incoming_prepared;
+        }
         result
     }
 
@@ -648,12 +642,10 @@ impl PreparedSinglepointScfState {
         basis: &BasisSet,
         cn: &[Real],
     ) -> Result<ScfGeometryCache> {
-        let components = self
-            .configured_gxtb_pre_scf_components
-            .as_deref()
-            .ok_or_else(|| {
-                Error::InvalidInput("g-xTB prepared geometry needs pre-SCF components".to_string())
-            })?;
+        let prepared_owner = self.shared_gxtb_pre_scf_components().ok_or_else(|| {
+            Error::InvalidInput("g-xTB prepared geometry needs pre-SCF components".to_string())
+        })?;
+        let components = &*prepared_owner;
         validate_gxtb_pre_scf_components_for_geometry(components, structure, basis, cn)?;
         if components.scf_integrals.overlap.dim() != (basis.nao(), basis.nao()) {
             return Err(Error::InvalidInput(format!(
@@ -663,31 +655,24 @@ impl PreparedSinglepointScfState {
                 basis.nao()
             )));
         }
-        let prepared_owner = self
-            .configured_gxtb_pre_scf_components
-            .as_ref()
-            .expect("validated g-xTB prepared components")
-            .clone();
         let sparse_kernel_cache =
             SparseIntegralKernelCache::from_integrals(&prepared_owner.scf_integrals);
         let mulliken_projection_cache =
             MullikenProjectionCache::from_basis(basis, basis.nsh(), structure.natoms);
-        let h0_matrix = match self.h0_override.as_ref() {
-            Some(matrix) => {
-                if matrix.dim() != (basis.nao(), basis.nao()) || !matrix.is_standard_layout() {
-                    return Err(Error::InvalidInput(
-                        "backend H0 must be a contiguous row-major AO square matrix".to_string(),
-                    ));
-                }
-                ScfH0Storage::Owned(Arc::clone(matrix))
+        if let Some(matrix) = self.h0_override.as_ref() {
+            if matrix.dim() != (basis.nao(), basis.nao()) || !matrix.is_standard_layout() {
+                return Err(Error::InvalidInput(
+                    "backend H0 must be a contiguous row-major AO square matrix".to_string(),
+                ));
             }
-            None => ScfH0Storage::Prepared(Arc::clone(&prepared_owner)),
-        };
+        }
         Ok(ScfGeometryCache {
-            integrals: ScfIntegralStorage::Prepared(prepared_owner),
+            storage: ScfGeometryStorage::Prepared {
+                owner: prepared_owner,
+                h0_override: self.h0_override.clone(),
+            },
             sparse_kernel_cache,
             mulliken_projection_cache,
-            h0_matrix,
         })
     }
 
@@ -735,12 +720,16 @@ fn validate_gxtb_pre_scf_components_for_geometry(
     basis: &BasisSet,
     cn: &[Real],
 ) -> Result<()> {
-    let expected_atomic_numbers = structure
-        .elements
+    if !components
+        .state
+        .atomic_numbers()
         .iter()
-        .map(|element| element.atomic_number() as usize)
-        .collect::<Vec<_>>();
-    if components.state.atomic_numbers() != expected_atomic_numbers.as_slice() {
+        .copied()
+        .eq(structure
+            .elements
+            .iter()
+            .map(|element| element.atomic_number() as usize))
+    {
         return Err(Error::InvalidInput(
             "g-xTB prepared pre-SCF components do not match the SCF structure atomic numbers"
                 .to_string(),
@@ -1175,6 +1164,17 @@ mod tests {
     use nalgebra::{Matrix3, Point3};
 
     #[test]
+    fn coordination_buffer_is_adopted_without_copying() {
+        let mut prepared = PreparedSinglepointScfState::default();
+        prepared.set_cn(Some(vec![0.0; 3]));
+        let incoming = vec![1.0, 2.0, 3.0];
+        let pointer = incoming.as_ptr();
+        prepared.set_cn(Some(incoming));
+        assert_eq!(prepared.cn().unwrap().as_ptr(), pointer);
+        assert_eq!(prepared.cn().unwrap(), &[1.0, 2.0, 3.0]);
+    }
+
+    #[test]
     fn test_ensure_scc_potential_reuses_matching_buffer_without_reset() {
         let elements = vec![Element::Hydrogen, Element::Hydrogen];
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
@@ -1356,6 +1356,13 @@ mod tests {
             .prepare(&structure, &components.acp_basis, &h0, &coulomb)
             .expect("prepare g-xTB state with pre-SCF one-electron matrix");
 
+        assert!(prepared.pending_gxtb_pre_scf_components.is_none());
+        // Caller + one live runtime + one geometry lifetime pin.
+        assert_eq!(Arc::strong_count(&components), 3);
+        prepared.set_gxtb_pre_scf_components(Some(Arc::clone(&components)));
+        assert!(prepared.pending_gxtb_pre_scf_components.is_none());
+        assert_eq!(Arc::strong_count(&components), 3);
+
         let acp_max = components
             .one_electron
             .h_acp
@@ -1415,5 +1422,21 @@ mod tests {
             overlap_error <= 1.0e-14 && dipole_error <= 1.0e-14,
             "SCF rebuild differs from prepared normal-basis integrals: overlap={overlap_error:.16e} dipole={dipole_error:.16e}"
         );
+        prepared.set_cn(None);
+        assert!(prepared
+            .prepare(&structure, &components.acp_basis, &h0, &coulomb)
+            .is_err());
+        assert!(std::ptr::eq(
+            prepared.gxtb_pre_scf_components().unwrap(),
+            &*components
+        ));
+        prepared.set_cn(Some(
+            components.state.coordination_numbers().internal().to_vec(),
+        ));
+        prepared
+            .prepare(&structure, &components.acp_basis, &h0, &coulomb)
+            .unwrap();
+        assert!(prepared.pending_gxtb_pre_scf_components.is_none());
+        assert_eq!(Arc::strong_count(&components), 3);
     }
 }

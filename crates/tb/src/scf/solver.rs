@@ -470,6 +470,7 @@ mod tests {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
         let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).unwrap();
+        let geometry = geometry.as_problem();
         let target_electrons = reference_electron_count(&h0, &basis, &structure);
         let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
         let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
@@ -559,6 +560,7 @@ mod tests {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
         let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).unwrap();
+        let geometry = geometry.as_problem();
         let target_electrons = reference_electron_count(&h0, &basis, &structure);
         let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
         let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();

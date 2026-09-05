@@ -3,12 +3,12 @@ use crate::basis::BasisSet;
 use crate::electronic::integrals::{
     HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
 };
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::integral::multipole::{
     compute_multipole_fused, compute_multipole_fused_with_local_centered_vector_field_and_workers,
 };
-use crate::scf::runtime::{ScfGeometryCache, ScfH0Storage, ScfIntegralStorage};
-use crate::electronic::ElectronicState;
+use crate::scf::runtime::{ScfGeometryCache, ScfGeometryStorage};
 use crate::xtb::h0::{CoreHamiltonian, H0PreparedMetadata};
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -276,10 +276,9 @@ pub(crate) fn build_scf_geometry_cache(
     let mulliken_projection_cache =
         MullikenProjectionCache::from_basis(basis, basis.nsh(), structure.natoms);
     Ok(ScfGeometryCache {
-        integrals: ScfIntegralStorage::Owned(Arc::new(integrals)),
+        storage: ScfGeometryStorage::Owned(Arc::new((integrals, h0_matrix))),
         sparse_kernel_cache,
         mulliken_projection_cache,
-        h0_matrix: ScfH0Storage::Owned(Arc::new(h0_matrix)),
     })
 }
 
