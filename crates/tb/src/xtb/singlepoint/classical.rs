@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn prepare_classical_prescf(
     mol: &Structure,
-    calc: &XtbCalculator,
+    calc: &impl PreparedXtbSystem,
     compute_derivatives: bool,
     runtime: &mut SinglepointExecutionRuntime,
 ) -> Result<Real> {
@@ -13,7 +13,7 @@ pub(super) fn prepare_classical_prescf(
         .unwrap_or(true);
     if needs_refresh {
         let ctx = Context::default();
-        if calc.method() == XtbMethod::Gxtb {
+        if calc.family() == XtbFamily::Gxtb {
             let components = runtime
                 .scf
                 .shared_gxtb_pre_scf_components()
@@ -39,7 +39,7 @@ pub(super) fn prepare_classical_prescf(
             let (dispersion_energy, dispersion_energies) = if compute_derivatives {
                 let (energy, energies, gradient, sigma) = calc
                     .dispersion
-                    .get_engrad_nonsc_full_atomwise(&ctx, mol, &mut runtime.dispersion_cache)?;
+                    .non_scf_full_atomwise(mol, &mut runtime.dispersion_cache)?;
                 debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
                 if let Some(total_grad) = total_grad.as_mut() {
                     *total_grad += &gradient;
@@ -49,11 +49,9 @@ pub(super) fn prepare_classical_prescf(
                 }
                 (energy, energies)
             } else {
-                let (energy, energies) = calc.dispersion.get_engrad_nonsc_atomwise(
-                    &ctx,
-                    mol,
-                    &mut runtime.dispersion_cache,
-                )?;
+                let (energy, energies) = calc
+                    .dispersion
+                    .non_scf_energy_atomwise(mol, &mut runtime.dispersion_cache)?;
                 debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
                 (energy, energies)
             };
@@ -105,16 +103,13 @@ pub(super) fn prepare_classical_prescf(
         let (dispersion_energies, dispersion_grad, dispersion_sigma) = if compute_derivatives {
             let (energy, energies, gradient, sigma) = calc
                 .dispersion
-                .get_engrad_nonsc_full_atomwise(&ctx, mol, &mut runtime.dispersion_cache)?;
+                .non_scf_full_atomwise(mol, &mut runtime.dispersion_cache)?;
             debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
             (energies, gradient, sigma)
         } else {
             (
-                calc.dispersion.get_engrad_nonsc_energies(
-                    &ctx,
-                    mol,
-                    &mut runtime.dispersion_cache,
-                )?,
+                calc.dispersion
+                    .non_scf_energies(mol, &mut runtime.dispersion_cache)?,
                 Array2::zeros((mol.natoms, 3)),
                 Array2::zeros((3, 3)),
             )
@@ -202,7 +197,7 @@ pub(super) fn prepare_classical_prescf(
 
 pub(super) fn ensure_classical_prescf<'a>(
     mol: &Structure,
-    calc: &XtbCalculator,
+    calc: &impl PreparedXtbSystem,
     compute_derivatives: bool,
     runtime: &'a mut SinglepointExecutionRuntime,
 ) -> Result<&'a ClassicalPreScfOutput> {
@@ -215,8 +210,8 @@ pub(super) fn ensure_classical_prescf<'a>(
 
 pub(super) fn compute_singlepoint_energies_fortran(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &Wavefunction,
+    calc: &impl PreparedXtbSystem,
+    wfn: &ElectronicState,
     kt: Real,
     include_stabilizers: bool,
     runtime: &mut SinglepointExecutionRuntime,
@@ -299,7 +294,7 @@ pub(super) fn compute_singlepoint_energies_fortran(
     let ctx = Context::default();
     eelec += &calc
         .dispersion
-        .get_energy_energies(&ctx, mol, &mut runtime.dispersion_cache, wfn)?;
+        .scf_energies(mol, &mut runtime.dispersion_cache, wfn)?;
     eelec += &calc.interactions.get_energy_energies_for_scf(
         &ctx,
         mol,
@@ -315,7 +310,7 @@ pub(super) fn compute_singlepoint_energies_fortran(
 pub(super) fn accumulate_electronic_h0_energies(
     h0: &Array2<Real>,
     basis: &BasisSet,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     energies: &mut Array1<Real>,
 ) -> Result<()> {
     let nao = basis.nao;
@@ -357,7 +352,7 @@ pub(super) fn accumulate_electronic_h0_energies(
 pub(super) fn accumulate_shell_coulomb_energies(
     amat: &Array2<Real>,
     basis: &BasisSet,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     energies: &mut Array1<Real>,
 ) -> Result<()> {
     let qsh = wfn.qsh.first().ok_or_else(|| {
@@ -395,7 +390,7 @@ pub(super) fn accumulate_shell_coulomb_energies(
 
 pub(super) fn accumulate_gfn2_multipole_energies(
     multipole: &crate::coulomb::multipole::Multipole,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     mol: &Structure,
     scratch: &mut MultipoleInputScratch,
     energies: &mut Array1<Real>,

@@ -1,0 +1,11 @@
+id: canonical-scf-options
+language: Rust
+message: Use the canonical ScfOptions name in all syntax contexts.
+severity: error
+rule:
+  all:
+    - any:
+        - kind: identifier
+        - kind: type_identifier
+    - regex: ^RunOptions$
+fix: ScfOptions

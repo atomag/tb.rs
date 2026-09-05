@@ -1,0 +1,7 @@
+id: migrate-core-gxtb-constructor
+language: Rust
+rule:
+  pattern: XtbSystemCore::gxtb($STRUCTURE)
+fix: crate::xtb::gxtb::GxtbSystem::new($STRUCTURE, crate::xtb::gxtb::ResponseLevel::Gradient)
+message: Construct the concrete gradient-capable prepared g-xTB system.
+severity: error

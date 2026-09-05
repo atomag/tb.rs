@@ -1,0 +1,6 @@
+id: recovery-basis-dimension
+valid:
+  - 'let n = calc.basis().nao();'
+invalid:
+  - 'let n = calc.nao();'
+  - 'let shells = calc.nsh();'

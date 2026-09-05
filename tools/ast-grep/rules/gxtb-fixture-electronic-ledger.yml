@@ -1,0 +1,7 @@
+id: gxtb-fixture-electronic-ledger
+language: Rust
+message: Evaluate the fixed-density electronic ledger through its prepared session.
+severity: error
+rule:
+  pattern: 'xtb_gxtb_fixed_density_electronic_ledger($GEOMETRY, &$CALC, $STATE, $OPTIONS)'
+fix: '$CALC.fixed_density_electronic_ledger($STATE, &$OPTIONS)'

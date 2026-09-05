@@ -1,0 +1,9 @@
+id: migrate-system-reference
+language: Rust
+rule:
+  pattern:
+    context: "fn f($SYSTEM: &XtbSystemCore) {}"
+    selector: parameter
+fix: "$SYSTEM: &impl PreparedXtbSystem"
+message: Use static dispatch over concrete prepared xTB systems.
+severity: error

@@ -25,15 +25,16 @@ pub use parameters::StdaParameterSet;
 
 use mctc::io::{PeriodicBoundary, Structure};
 
-use tb::calculation::CalculationResult;
+use tb::basis::BasisSet;
+use tb::xtb::ConvergenceReport;
+use tb::electronic::ElectronicState;
 use tb::error::{Error, Result};
-use tb::method::{XtbCalculator, XtbMethod};
 use tb::properties::{
     ExcitationMethod, ExcitationRequest, PropertyResult, TransitionResponseMethod,
     TransitionResponseRequest,
 };
 use tb::scf::spin::validate_spin_occupation_model;
-use tb::wavefunction::Wavefunction;
+use tb::xtb::GxtbCalculation;
 
 /// Compute a molecular sTDA-xTB excitation spectrum.
 pub fn compute_spectrum(
@@ -81,74 +82,54 @@ pub fn compute_transition_response_with_parameters(
     Ok(PropertyResult::TransitionResponse(response))
 }
 
-/// Compute STDA excitations from an already converged g-xTB single point.
-///
-/// This consumes the calculator-owned q-vSZP basis and the returned MO
-/// coefficients, energies, occupations, and spin channels directly. It never
-/// substitutes the standalone sTDA-xTB ground-state model.
+/// Compute sTDA excitations from an accepted, converged g-xTB state.
 pub fn compute_gxtb_spectrum(
+    calculation: &GxtbCalculation,
+    convergence: ConvergenceReport,
+    request: ExcitationRequest,
+) -> Result<PropertyResult> {
+    validate_gxtb_request(calculation.structure(), request)?;
+    let ground = gxtb::ground_state_from_gxtb(calculation, convergence)?;
+    let spectrum = tda::compute_spectrum(calculation.structure(), &ground, request)?;
+    Ok(PropertyResult::Excitations(spectrum))
+}
+
+/// Compute sTDA excitations from a caller-verified converged g-xTB state.
+pub fn compute_gxtb_spectrum_from_converged_state(
     structure: &Structure,
-    calculator: &XtbCalculator,
-    ground_state: &CalculationResult,
+    basis: &BasisSet,
+    state: &ElectronicState,
     request: ExcitationRequest,
 ) -> Result<PropertyResult> {
     validate_gxtb_request(structure, request)?;
-    let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state)?;
+    let ground = gxtb::ground_state_from_converged_gxtb_state(structure, basis, state)?;
     let spectrum = tda::compute_spectrum(structure, &ground, request)?;
     Ok(PropertyResult::Excitations(spectrum))
 }
 
-/// Compute sTDA excitations from a borrowed, caller-verified converged g-xTB
-/// wavefunction.
-///
-/// This adapter exists for stateful callers that already own the accepted
-/// calculator wavefunction. It consumes that exact state by reference and does
-/// not clone it, rerun SCF, rebuild occupations, or substitute a standalone
-/// sTDA-xTB ground state. The caller must only pass a wavefunction retained from
-/// a successful converged single point performed by `calculator` for
-/// `structure`.
-pub fn compute_gxtb_spectrum_from_converged_wavefunction(
-    structure: &Structure,
-    calculator: &XtbCalculator,
-    wavefunction: &Wavefunction,
-    request: ExcitationRequest,
-) -> Result<PropertyResult> {
-    validate_gxtb_request(structure, request)?;
-    let ground =
-        gxtb::ground_state_from_converged_gxtb_wavefunction(structure, calculator, wavefunction)?;
-    let spectrum = tda::compute_spectrum(structure, &ground, request)?;
-    Ok(PropertyResult::Excitations(spectrum))
-}
-
-/// Compute the source-derived molecular g-xTB Tamm-Dancoff spectrum.
-///
-/// This route is deliberately distinct from [`compute_gxtb_spectrum`], which
-/// evaluates the legacy sTDA-xTB interaction kernel on g-xTB orbitals. The
-/// implementation is enabled only after the complete released g-xTB response
-/// owner inventory has been pinned by equation-level tests.
+/// Validate the current source-derived g-xTB TDA scope and report that the
+/// response kernel is still unavailable.
 pub fn compute_gxtb_tda_spectrum(
-    structure: &Structure,
-    calculator: &XtbCalculator,
-    ground_state: &CalculationResult,
+    calculation: &GxtbCalculation,
+    convergence: ConvergenceReport,
     request: ExcitationRequest,
 ) -> Result<PropertyResult> {
-    validate_gxtb_tda_request(structure, calculator, ground_state, request)?;
+    validate_gxtb_tda_request(calculation, convergence, request)?;
     Err(Error::UnsupportedProperty(
-        "g-xTB TDA response kernel is not enabled until its source-derived owner inventory is complete"
+        "g-xTB TDA response kernel is unavailable until its source-derived owner inventory is complete"
             .to_string(),
     ))
 }
 
-/// Compute STDA transition response from an already converged g-xTB single point.
+/// Compute sTDA transition response from an accepted, converged g-xTB state.
 pub fn compute_gxtb_transition_response(
-    structure: &Structure,
-    calculator: &XtbCalculator,
-    ground_state: &CalculationResult,
+    calculation: &GxtbCalculation,
+    convergence: ConvergenceReport,
     request: TransitionResponseRequest,
 ) -> Result<PropertyResult> {
-    validate_gxtb_response_request(structure, &request)?;
-    let ground = gxtb::ground_state_from_gxtb(structure, calculator, ground_state)?;
-    let response = tda::compute_transition_response(structure, &ground, request)?;
+    validate_gxtb_response_request(calculation.structure(), &request)?;
+    let ground = gxtb::ground_state_from_gxtb(calculation, convergence)?;
+    let response = tda::compute_transition_response(calculation.structure(), &ground, request)?;
     Ok(PropertyResult::TransitionResponse(response))
 }
 
@@ -168,11 +149,17 @@ fn validate_gxtb_request(structure: &Structure, request: ExcitationRequest) -> R
 }
 
 fn validate_gxtb_tda_request(
-    structure: &Structure,
-    calculator: &XtbCalculator,
-    ground_state: &CalculationResult,
+    calculation: &GxtbCalculation,
+    convergence: ConvergenceReport,
     request: ExcitationRequest,
 ) -> Result<()> {
+    let structure = calculation.structure();
+    let state = calculation.state().ok_or_else(|| {
+        Error::InvalidInput(
+            "g-xTB TDA requires an accepted electronic state in the calculation session"
+                .to_string(),
+        )
+    })?;
     if request.method != ExcitationMethod::GxtbTda {
         return Err(Error::UnsupportedProperty(format!(
             "g-xTB TDA spectrum cannot compute {:?}",
@@ -184,12 +171,6 @@ fn validate_gxtb_tda_request(
             "g-xTB TDA request must ask for at least one state".to_string(),
         ));
     }
-    if calculator.method() != XtbMethod::Gxtb || !calculator.h0().is_gxtb() {
-        return Err(Error::UnsupportedProperty(format!(
-            "g-xTB TDA requires an exact g-xTB calculator boundary, got {}",
-            calculator.method()
-        )));
-    }
     if structure.periodic != PeriodicBoundary::None {
         return Err(Error::UnsupportedProperty(
             "g-xTB TDA currently supports finite molecules only".to_string(),
@@ -200,38 +181,33 @@ fn validate_gxtb_tda_request(
             "g-xTB TDA currently requires a finite integral total charge".to_string(),
         ));
     }
-    let electronic_state = ground_state.electronic_state().ok_or_else(|| {
-        Error::InvalidInput(
-            "g-xTB TDA requires the accepted electronic state in CalculationResult".to_string(),
-        )
-    })?;
     if structure.num_unpaired != 0
-        || electronic_state.nspin != 1
-        || !electronic_state.nuhf.is_finite()
-        || electronic_state.nuhf.abs() > 1.0e-8
+        || state.nspin != 1
+        || !state.nuhf.is_finite()
+        || state.nuhf.abs() > 1.0e-8
     {
         return Err(Error::UnsupportedProperty(
             "g-xTB TDA currently supports restricted closed-shell states only".to_string(),
         ));
     }
-    if calculator.has_solvation() {
+    if calculation.has_solvation() {
         return Err(Error::UnsupportedProperty(
             "g-xTB TDA does not yet include a solvation response kernel".to_string(),
         ));
     }
-    if calculator.has_interactions() {
+    if calculation.has_interactions() {
         return Err(Error::UnsupportedProperty(
             "g-xTB TDA does not yet include calculator-owned interaction response kernels"
                 .to_string(),
         ));
     }
-    if !ground_state.converged {
+    if !convergence.converged {
         return Err(Error::Convergence(
             "g-xTB TDA requires a converged g-xTB single point".to_string(),
         ));
     }
 
-    let occupation = electronic_state.logical_occupation(0).ok_or_else(|| {
+    let occupation = state.logical_occupation(0).ok_or_else(|| {
         Error::InvalidInput("g-xTB TDA restricted wavefunction is missing occupations".to_string())
     })?;
     if occupation.iter().any(|&value| {
@@ -456,15 +432,12 @@ mod tests {
     use super::*;
     use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
     use nalgebra::Matrix3;
-    use tb::calculation::{CalculationResult, Calculator};
+    use tb::xtb::ConvergenceReport;
     use tb::container::InteractionType;
-    use tb::method::XtbCalculator;
-    use tb::solvation::Solvent;
-    use tb::wavefunction::Wavefunction;
-    use tb::xtb::singlepoint::{
-        xtb_gxtb_fixed_density_full_ledger, xtb_gxtb_fixed_density_full_ledger_from_density,
-        AccuracySettings,
-    };
+    use tb::electronic::ElectronicState;
+    use tb::solvation::{MethodFamily, ShiftInput, SolvationInput, Solvent};
+    use tb::xtb::{Gxtb, GxtbCalculation};
+    use tb::ScfOptions;
 
     #[derive(Debug)]
     struct DummyInteraction;
@@ -483,21 +456,25 @@ mod tests {
         .unwrap()
     }
 
-    fn synthetic_gxtb_result(
-        calculator: &XtbCalculator,
-        structure: &Structure,
-    ) -> CalculationResult {
-        let mut wfn = Wavefunction::new(&calculator.basis(), structure).unwrap();
-        wfn.initialize_occupation(structure.nelectrons(), 1);
-        CalculationResult {
-            energy: -1.0,
-            classical_energy: 0.0,
-            scf_energy: -1.0,
+    fn convergence() -> ConvergenceReport {
+        ConvergenceReport {
             converged: true,
             iterations: 1,
-            electronic_state: Some(wfn),
-            ..CalculationResult::default()
+            trah_steps: 0,
+            trah_accepted_steps: 0,
         }
+    }
+
+    fn install_synthetic_state(calculation: &mut GxtbCalculation) {
+        let mut state = ElectronicState::new(calculation.basis(), calculation.structure()).unwrap();
+        state.initialize_occupation(calculation.structure().nelectrons(), 1);
+        calculation.replace_state(state).unwrap();
+    }
+
+    fn synthetic_gxtb_calculation(structure: &Structure) -> GxtbCalculation {
+        let mut calculation = Gxtb::default().prepare(structure.clone()).unwrap();
+        install_synthetic_state(&mut calculation);
+        calculation
     }
 
     fn gxtb_tda_request() -> ExcitationRequest {
@@ -511,16 +488,15 @@ mod tests {
     #[test]
     fn gxtb_tda_scope_accepts_only_vacuum_closed_shell_integer_occupation_molecules() {
         let structure = hydrogen_pair();
-        let calculator = XtbCalculator::gxtb(&structure).unwrap();
-        let result = synthetic_gxtb_result(&calculator, &structure);
-        validate_gxtb_tda_request(&structure, &calculator, &result, gxtb_tda_request()).unwrap();
+        let calculation = synthetic_gxtb_calculation(&structure);
+        validate_gxtb_tda_request(&calculation, convergence(), gxtb_tda_request()).unwrap();
 
         let legacy = ExcitationRequest {
             method: ExcitationMethod::StdaGxtb,
             ..gxtb_tda_request()
         };
         assert!(matches!(
-            validate_gxtb_tda_request(&structure, &calculator, &result, legacy),
+            validate_gxtb_tda_request(&calculation, convergence(), legacy),
             Err(Error::UnsupportedProperty(_))
         ));
 
@@ -528,61 +504,47 @@ mod tests {
             Lattice::new(Matrix3::new(20.0, 0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 20.0)),
             PeriodicBoundary::Bulk,
         );
-        let periodic_calculator = XtbCalculator::gxtb(&periodic).unwrap();
-        let periodic_result = synthetic_gxtb_result(&periodic_calculator, &periodic);
+        let periodic_calculation = synthetic_gxtb_calculation(&periodic);
         assert!(matches!(
-            validate_gxtb_tda_request(
-                &periodic,
-                &periodic_calculator,
-                &periodic_result,
-                gxtb_tda_request(),
-            ),
+            validate_gxtb_tda_request(&periodic_calculation, convergence(), gxtb_tda_request(),),
             Err(Error::UnsupportedProperty(_))
         ));
 
         periodic.periodic = PeriodicBoundary::None;
         periodic.lattice = None;
         periodic.num_unpaired = 2;
-        let open_shell_calculator = XtbCalculator::gxtb(&periodic).unwrap();
-        let mut open_shell_result = synthetic_gxtb_result(&open_shell_calculator, &periodic);
-        open_shell_result.electronic_state.as_mut().unwrap().nspin = 2;
-        open_shell_result.electronic_state.as_mut().unwrap().nuhf = 2.0;
+        let mut open_shell = synthetic_gxtb_calculation(&periodic);
+        open_shell.state_mut().unwrap().nspin = 2;
+        open_shell.state_mut().unwrap().nuhf = 2.0;
         assert!(matches!(
-            validate_gxtb_tda_request(
-                &periodic,
-                &open_shell_calculator,
-                &open_shell_result,
-                gxtb_tda_request(),
-            ),
+            validate_gxtb_tda_request(&open_shell, convergence(), gxtb_tda_request()),
             Err(Error::UnsupportedProperty(_))
         ));
 
-        let mut fractional = synthetic_gxtb_result(&calculator, &structure);
-        fractional.electronic_state.as_mut().unwrap().focc[0][0] = 0.75;
+        let mut fractional = synthetic_gxtb_calculation(&structure);
+        fractional.state_mut().unwrap().focc[0][0] = 0.75;
         assert!(matches!(
-            validate_gxtb_tda_request(&structure, &calculator, &fractional, gxtb_tda_request(),),
+            validate_gxtb_tda_request(&fractional, convergence(), gxtb_tda_request()),
             Err(Error::UnsupportedProperty(_))
         ));
 
-        let solvated = XtbCalculator::gxtb(&structure)
-            .unwrap()
-            .with_shift_solvation(Solvent::water())
+        let solvation = SolvationInput::new(MethodFamily::Gfn2)
+            .with_shift(ShiftInput::new(MethodFamily::Gfn2, Solvent::water()));
+        let mut solvated = Gxtb::default()
+            .with_solvation(solvation)
+            .prepare(structure.clone())
             .unwrap();
+        install_synthetic_state(&mut solvated);
         assert!(matches!(
-            validate_gxtb_tda_request(&structure, &solvated, &result, gxtb_tda_request()),
+            validate_gxtb_tda_request(&solvated, convergence(), gxtb_tda_request()),
             Err(Error::UnsupportedProperty(_))
         ));
 
-        let interaction_bearing = XtbCalculator::gxtb(&structure)
-            .unwrap()
-            .with_interaction(Box::new(DummyInteraction));
+        let mut interaction_bearing = Gxtb::default().prepare(structure).unwrap();
+        interaction_bearing.add_interaction(Box::new(DummyInteraction));
+        install_synthetic_state(&mut interaction_bearing);
         assert!(matches!(
-            validate_gxtb_tda_request(
-                &structure,
-                &interaction_bearing,
-                &result,
-                gxtb_tda_request(),
-            ),
+            validate_gxtb_tda_request(&interaction_bearing, convergence(), gxtb_tda_request(),),
             Err(Error::UnsupportedProperty(_))
         ));
     }
@@ -789,14 +751,13 @@ mod tests {
             ],
         )
         .unwrap();
-        let calculator = XtbCalculator::gxtb(&structure).unwrap();
-        let single_point = calculator.single_point(&structure, None).unwrap();
-        assert!(single_point.converged);
+        let mut calculation = Gxtb::default().prepare(structure).unwrap();
+        let energy = calculation.energy(&ScfOptions::default()).unwrap();
+        assert!(energy.convergence.converged);
 
         let PropertyResult::Excitations(spectrum) = compute_gxtb_spectrum(
-            &structure,
-            &calculator,
-            &single_point,
+            &calculation,
+            energy.convergence.clone(),
             ExcitationRequest {
                 method: ExcitationMethod::StdaGxtb,
                 nstates: 3,
@@ -811,9 +772,8 @@ mod tests {
         assert!(spectrum.states.iter().all(|state| state.energy_ev > 0.0));
 
         let PropertyResult::TransitionResponse(response) = compute_gxtb_transition_response(
-            &structure,
-            &calculator,
-            &single_point,
+            &calculation,
+            energy.convergence,
             TransitionResponseRequest {
                 method: TransitionResponseMethod::StdaGxtbSos,
                 frequencies_ev: vec![0.0],
@@ -839,25 +799,19 @@ mod tests {
             ],
         )
         .unwrap();
-        let calculator = XtbCalculator::gxtb(&structure).unwrap();
-        let single_point = calculator.single_point(&structure, None).unwrap();
-        let electronic_state = single_point
-            .electronic_state()
-            .expect("single_point compatibility retains electronic state");
-        let accepted = xtb_gxtb_fixed_density_full_ledger(
-            &structure,
-            &calculator,
-            electronic_state,
-            AccuracySettings::default(),
-        )
-        .unwrap();
-        let rebuilt = xtb_gxtb_fixed_density_full_ledger_from_density(
-            &structure,
-            &calculator,
-            electronic_state.density[0].view(),
-            AccuracySettings::default(),
-        )
-        .unwrap();
+        let mut calculation = Gxtb::default().prepare(structure).unwrap();
+        let energy = calculation.energy(&ScfOptions::default()).unwrap();
+        assert!(energy.convergence.converged);
+        let electronic_state = calculation.state().expect("accepted g-xTB state");
+        let accepted = calculation
+            .fixed_density_full_ledger(electronic_state, &ScfOptions::default())
+            .unwrap();
+        let rebuilt = calculation
+            .fixed_density_full_ledger_from_density(
+                electronic_state.density[0].view(),
+                &ScfOptions::default(),
+            )
+            .unwrap();
 
         let accepted_fock = accepted.matrices.hamiltonian.unwrap().remove(0);
         let rebuilt_fock = rebuilt.matrices.hamiltonian.unwrap().remove(0);

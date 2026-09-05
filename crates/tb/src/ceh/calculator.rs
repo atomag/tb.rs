@@ -9,12 +9,9 @@
 //! - Coulomb interactions (add_coulomb)
 
 use crate::basis::BasisSet;
-use crate::calculation::{CalculationRequest, CalculationResult};
-use crate::calculation::{Calculator, CalculatorBuilder};
 use crate::ceh::basis::build_ceh_basis;
 use crate::ceh::ceh_data;
 use crate::ceh::hamiltonian::CehHamiltonian;
-use crate::ceh::singlepoint::ceh_singlepoint;
 use crate::coulomb::charge::ChargeCoulomb;
 use crate::coulomb::effective::EffectiveCoulomb;
 use crate::coulomb::thirdorder::ThirdOrderInteraction;
@@ -385,55 +382,6 @@ fn get_hubbard_derivs(structure: &Structure, basis: &BasisSet) -> Vec<Vec<Real>>
     derivs
 }
 
-impl CalculatorBuilder {
-    /// Create a CEH calculator.
-    pub fn ceh(structure: &Structure) -> Result<Box<dyn Calculator>> {
-        Ok(Box::new(CehCalculator::new(structure)?))
-    }
-}
-
-impl Calculator for CehCalculator {
-    fn calculate(
-        &self,
-        structure: &Structure,
-        request: CalculationRequest,
-    ) -> Result<CalculationResult> {
-        let ceh_result = ceh_singlepoint(self, structure, 1.0)?;
-        Ok(CalculationResult {
-            energy: ceh_result.energy,
-            classical_energy: 0.0,
-            scf_energy: ceh_result.energy,
-            converged: true,
-            iterations: 1,
-            electronic_state: request
-                .retain_electronic_state
-                .then_some(ceh_result.wavefunction),
-            ..CalculationResult::default()
-        })
-    }
-
-    fn compute_classical_energy(&self, _structure: &Structure) -> Result<Real> {
-        // CEH has no classical pre-SCF energy components
-        Ok(0.0)
-    }
-
-    fn method_name(&self) -> &str {
-        &self.method
-    }
-
-    fn nao(&self) -> usize {
-        self.basis.nao
-    }
-
-    fn nsh(&self) -> usize {
-        self.basis.nsh
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,8 +402,6 @@ mod tests {
         assert_eq!(calc.nao(), 6); // H:1, H:1, O:4
         assert_eq!(calc.nsh(), 4); // H:1, H:1, O:2
         assert_eq!(calc.natoms, 3);
-        let calculator: &dyn Calculator = &calc;
-        assert!(calculator.as_xtb().is_none());
     }
 
     #[test]

@@ -1,0 +1,5 @@
+id: gxtb-fixture-energy
+valid:
+  - 'let energy = public.energy(&ScfOptions::default())?;'
+invalid:
+  - 'let energy = public.single_point(&structure, None)?;'

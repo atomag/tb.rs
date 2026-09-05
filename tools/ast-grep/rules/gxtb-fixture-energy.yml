@@ -1,0 +1,7 @@
+id: gxtb-fixture-energy
+language: Rust
+message: Evaluate energy through the session operation.
+severity: error
+rule:
+  pattern: '$CALC.single_point(&$GEOMETRY, None)'
+fix: '$CALC.energy(&ScfOptions::default())'

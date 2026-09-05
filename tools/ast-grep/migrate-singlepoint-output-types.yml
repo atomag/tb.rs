@@ -1,0 +1,8 @@
+id: migrate-singlepoint-output-types
+language: Rust
+rule:
+  kind: type_identifier
+  regex: ^(CalculationResult|SinglepointResult)$
+fix: SinglepointOutput
+message: Use the internal single-point pipeline output name.
+severity: error

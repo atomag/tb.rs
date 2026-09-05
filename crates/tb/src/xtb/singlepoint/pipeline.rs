@@ -1,11 +1,11 @@
-pub(super) fn xtb_singlepoint_with_runtime_impl(
+pub(crate) fn xtb_singlepoint_with_runtime_impl(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &mut Wavefunction,
-    accuracy: AccuracySettings,
+    calc: &impl PreparedXtbSystem,
+    wfn: &mut ElectronicState,
+    accuracy: ScfOptions,
     runtime: &mut SinglepointExecutionRuntime,
     collect_electronic_matrices: Option<bool>,
-) -> Result<(SinglepointResult, Option<ElectronicMatrices>)> {
+) -> Result<(SinglepointOutput, Option<ElectronicMatrices>)> {
     let trace_sink = accuracy.trace_sink;
     crate::diagnostics::with_trace_sink(trace_sink, || {
         xtb_singlepoint_with_runtime_impl_inner(
@@ -23,12 +23,12 @@ use super::*;
 
 fn xtb_singlepoint_with_runtime_impl_inner(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &mut Wavefunction,
-    accuracy: AccuracySettings,
+    calc: &impl PreparedXtbSystem,
+    wfn: &mut ElectronicState,
+    accuracy: ScfOptions,
     runtime: &mut SinglepointExecutionRuntime,
     collect_electronic_matrices: Option<bool>,
-) -> Result<(SinglepointResult, Option<ElectronicMatrices>)> {
+) -> Result<(SinglepointOutput, Option<ElectronicMatrices>)> {
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_SINGLEPOINT_TIMING").is_some();
     let total_started = collect_timing.then(Instant::now);
     let mut stage_started = collect_timing.then(Instant::now);
@@ -71,7 +71,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     // 1. Initialize wavefunction if needed.
     let can_reuse_restart = wavefunction_matches_system(wfn, &xtb_calc.basis, mol);
     if !can_reuse_restart {
-        *wfn = Wavefunction::new(&xtb_calc.basis, mol)?;
+        *wfn = ElectronicState::new(&xtb_calc.basis, mol)?;
     }
     if can_reuse_restart {
         configure_wavefunction_spin_occupation(wfn, target_occupation, spin);
@@ -179,7 +179,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
         );
     }
 
-    let result = SinglepointResult {
+    let result = SinglepointOutput {
         energy: total_energy,
         energies,
         classical_energy,
@@ -196,11 +196,10 @@ fn xtb_singlepoint_with_runtime_impl_inner(
         solvation_energy_cds: solvation_summary.energy_cds,
         solvation_energy_cm5: solvation_summary.energy_cm5,
         solvation_energy_shift: solvation_summary.energy_shift,
-        electronic_state: None,
     };
     let electronic_matrices = collect_electronic_matrices
         .map(|include_hamiltonian| {
-            take_electronic_matrices(
+            snapshot_electronic_matrices(
                 runtime,
                 &xtb_calc.basis,
                 wfn,

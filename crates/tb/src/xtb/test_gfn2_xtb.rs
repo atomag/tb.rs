@@ -1,7 +1,6 @@
 use crate::scf::InitialGuess;
-use crate::wavefunction::Wavefunction;
-use crate::xtb::calculator::XtbCalculator;
-use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
+use crate::electronic::ElectronicState;
+use crate::xtb::singlepoint::{xtb_singlepoint, ScfOptions};
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
@@ -9,12 +8,12 @@ use nalgebra::Point3;
 const ACC: Real = 0.01;
 const THR2: Real = 1.490_116_119_384_765_6e-7;
 
-fn accuracy(compute_gradient: bool) -> AccuracySettings {
-    AccuracySettings {
+fn accuracy(compute_gradient: bool) -> ScfOptions {
+    ScfOptions {
         energy_threshold: 1.0e-6 * ACC,
         density_threshold: 2.0e-5 * ACC,
         compute_gradient,
-        ..AccuracySettings::default()
+        ..ScfOptions::default()
     }
 }
 
@@ -22,9 +21,9 @@ fn singlepoint(
     mol: &Structure,
     compute_gradient: bool,
     initial_guess: Option<InitialGuess>,
-) -> crate::error::Result<crate::xtb::singlepoint::SinglepointResult> {
-    let calc = XtbCalculator::new_gfn2(mol)?;
-    let mut wfn = Wavefunction::new(&calc.basis, mol)?;
+) -> crate::error::Result<crate::xtb::singlepoint::SinglepointOutput> {
+    let calc = crate::xtb::gfn2::Gfn2System::new(mol)?;
+    let mut wfn = ElectronicState::new(&calc.basis, mol)?;
     let mut settings = accuracy(compute_gradient);
     settings.initial_guess = Some(initial_guess.unwrap_or(InitialGuess::Zero));
     xtb_singlepoint(mol, &calc, &mut wfn, settings)

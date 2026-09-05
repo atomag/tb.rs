@@ -7,7 +7,7 @@ use ndarray::{s, Array1, Array2};
 use crate::basis::BasisSet;
 use crate::cutoff::get_lattice_points_cutoff;
 use crate::error::{Error, Result};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use crate::wignerseitz::WignerSeitzCell;
 use crate::xtb::gfn2_basis_data;
 use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
@@ -19,7 +19,7 @@ const EWD_TOL: f64 = 1.490_116_119_384_765_6e-8;
 pub fn shell_coulomb_potential(
     structure: &Structure,
     basis: &BasisSet,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
 ) -> Array1<f64> {
     let mut v = Array1::zeros(basis.nsh);
     let qsh = wfn
@@ -48,7 +48,7 @@ pub fn shell_coulomb_potential(
     v
 }
 
-pub fn shell_coulomb_energy(structure: &Structure, basis: &BasisSet, wfn: &Wavefunction) -> f64 {
+pub fn shell_coulomb_energy(structure: &Structure, basis: &BasisSet, wfn: &ElectronicState) -> f64 {
     let qsh = wfn
         .qsh
         .first()

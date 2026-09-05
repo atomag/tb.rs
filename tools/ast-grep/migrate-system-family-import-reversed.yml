@@ -1,0 +1,7 @@
+id: migrate-system-family-import-reversed
+language: Rust
+rule:
+  pattern: "use crate::xtb::system::{XtbSystemCore, XtbFamily};"
+fix: "use crate::xtb::common::{PreparedXtbSystem, XtbFamily};"
+message: Import static xTB system contracts.
+severity: error

@@ -1,0 +1,7 @@
+id: convergence-report-field
+language: Rust
+message: Read the convergence report's explicit status field.
+severity: error
+rule:
+  pattern: '$RESULT.convergence.converged()'
+fix: '$RESULT.convergence.converged'

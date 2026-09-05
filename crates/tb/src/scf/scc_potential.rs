@@ -6,7 +6,8 @@ use crate::coulomb::{
     shell_coulomb_potential_into as model_shell_coulomb_potential_into, EffectiveCoulomb,
     Multipole, ShellCoulombCache, ThirdOrderInteraction,
 };
-use crate::disp::r#type::DispersionType;
+use crate::disp::D4Dispersion;
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::external::ElectricField;
 use crate::scf::coulomb_boundary::{
@@ -18,7 +19,6 @@ use crate::scf::model::{ScfMethodHooks, ScfMethodInput};
 use crate::scf::potential::{materialize_ao_overlap_potential, Potential, ScfPotentialScratch};
 use crate::scf::runtime::{prepare_disp_vat_buffer, ScfScratch};
 use crate::spin::SpinPolarization;
-use crate::wavefunction::Wavefunction;
 use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
 use crate::xtb::gfn2::shell_coulomb::shell_coulomb_potential as legacy_shell_coulomb_potential;
 #[cfg(test)]
@@ -36,7 +36,7 @@ use mctc::io::Structure;
 
 pub fn build_scc_potential(
     hamiltonian: &CoreHamiltonian,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     basis: &BasisSet,
     cn: Option<&[f64]>,
@@ -47,7 +47,7 @@ pub fn build_scc_potential(
 
 pub fn build_scc_potential_with_scratch(
     hamiltonian: &CoreHamiltonian,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     basis: &BasisSet,
     cn: Option<&[f64]>,
@@ -105,7 +105,7 @@ pub fn build_scc_potential_with_scratch(
 
 pub(crate) fn build_common_scc_potential_with_coulomb(
     hamiltonian: &CoreHamiltonian,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     basis: &BasisSet,
     coulomb: Option<&EffectiveCoulomb>,
@@ -214,7 +214,7 @@ pub(crate) fn build_common_scc_potential_with_coulomb(
 #[cfg(test)]
 pub fn build_scc_potential_with_coulomb(
     hamiltonian: &CoreHamiltonian,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     basis: &BasisSet,
     coulomb: Option<&EffectiveCoulomb>,
@@ -252,7 +252,7 @@ pub fn build_scc_potential_with_coulomb(
 }
 
 pub(crate) fn add_gfn2_multipole_potential_terms(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     _cn: Option<&[f64]>,
     model: &Multipole,
@@ -284,7 +284,7 @@ pub(crate) fn add_gfn2_multipole_potential_terms(
 
 #[cfg(test)]
 pub(crate) fn add_gxtb_aes_potential_terms(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     model: &Electrostatics,
     potential: &mut ScfPotentialScratch,
@@ -314,19 +314,19 @@ pub(crate) fn add_gxtb_aes_potential_terms(
 
 pub(crate) fn update_scc_potential_for_fock_with_method_hooks(
     hamiltonian: &CoreHamiltonian,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     basis: &BasisSet,
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     spin_polarization: Option<&SpinPolarization>,
-    method_hooks: &mut dyn ScfMethodHooks,
+    method_hooks: &mut (impl ScfMethodHooks + ?Sized),
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
     interactions: Option<&crate::container::InteractionList>,
     include_stabilizers: bool,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     external_electric_field: Option<[f64; 3]>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
@@ -391,9 +391,8 @@ pub(crate) fn update_scc_potential_for_fock_with_method_hooks(
     }
     let stage_started = collect_timing.then(crate::time::Instant::now);
     if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
-        let ctx = Context::default();
         prepare_disp_vat_buffer(disp_vat, structure.natoms);
-        dispersion.get_potential_into(&ctx, structure, dcache, wfn, disp_vat)?;
+        dispersion.accumulate_scf_potential(structure, dcache, wfn, disp_vat)?;
         for (iat, v) in disp_vat.iter().copied().enumerate().take(structure.natoms) {
             scc_potential.vat[[iat, 0]] += v;
         }
@@ -452,7 +451,7 @@ pub(crate) fn update_scc_potential_for_fock_with_method_hooks(
 #[cfg(test)]
 pub(crate) fn update_scc_potential_for_fock(
     hamiltonian: &CoreHamiltonian,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     basis: &BasisSet,
     coulomb: Option<&EffectiveCoulomb>,
@@ -469,7 +468,7 @@ pub(crate) fn update_scc_potential_for_fock(
     multipole: Option<&Multipole>,
     interactions: Option<&crate::container::InteractionList>,
     include_stabilizers: bool,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     external_electric_field: Option<[f64; 3]>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
@@ -546,9 +545,8 @@ pub(crate) fn update_scc_potential_for_fock(
     }
     let stage_started = collect_timing.then(crate::time::Instant::now);
     if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
-        let ctx = Context::default();
         prepare_disp_vat_buffer(disp_vat, structure.natoms);
-        dispersion.get_potential_into(&ctx, structure, dcache, wfn, disp_vat)?;
+        dispersion.accumulate_scf_potential(structure, dcache, wfn, disp_vat)?;
         for (iat, v) in disp_vat.iter().copied().enumerate().take(structure.natoms) {
             scc_potential.vat[[iat, 0]] += v;
         }
@@ -607,7 +605,7 @@ pub(crate) fn update_scc_potential_for_fock(
 #[cfg(test)]
 pub(crate) fn add_gxtb_repulsion_potential_terms(
     hamiltonian: &CoreHamiltonian,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     components: Option<&PreparedSystem>,
     model: Option<&Model>,
@@ -654,11 +652,11 @@ mod tests {
     use super::*;
     use crate::basis::BasisSet;
     use crate::container::{ContainerCache, InteractionList, InteractionType};
+    use crate::electronic::ElectronicState;
     use crate::scf::fock::apply_prepared_density_dependent_potential_from_scratch_integrals;
     use crate::scf::geometry::{build_core_hamiltonian, build_integral_bundle_for_structure};
     use crate::scf::info::PotentialInfo;
     use crate::scf::runtime::ScfScratch;
-    use crate::wavefunction::Wavefunction;
     use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
     use crate::xtb::gxtb::environment::ChargeEquilibrationInput;
     use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
@@ -714,7 +712,7 @@ mod tests {
             _ctx: &Context,
             structure: &Structure,
             _cache: &mut ContainerCache,
-            _wavefunction: &Wavefunction,
+            _wavefunction: &ElectronicState,
             potential: &mut ScfPotentialScratch,
         ) -> Result<()> {
             if self.vat.len() != structure.natoms {
@@ -832,7 +830,7 @@ mod tests {
         let structure = Structure::new(elements, positions).unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
 
         wfn.qat[0][0] = 0.3;
         wfn.qat[0][1] = -0.3;
@@ -863,7 +861,7 @@ mod tests {
         assert_eq!(basis.nsh, charge_type.shell_potential_delta.len());
 
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0");
-        let mut wfn = Wavefunction::new(&basis, &structure).expect("build wavefunction");
+        let mut wfn = ElectronicState::new(&basis, &structure).expect("build wavefunction");
         wfn.qat[0] = Array1::from(first_order.atomic_charges.clone());
         wfn.qsh[0] = Array1::from(first_order.shell_charges.clone());
 
@@ -928,7 +926,7 @@ mod tests {
     fn test_build_scc_potential_adds_gxtb_spin_polarization_magnetization_channel() {
         let (structure, _model, state, basis) = gxtb_water_prescf_h0_basis_with_charge(1.0);
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0");
-        let mut wfn = Wavefunction::new(&basis, &structure).expect("build wavefunction");
+        let mut wfn = ElectronicState::new(&basis, &structure).expect("build wavefunction");
         wfn.initialize_occupation(structure.nelectrons(), 2);
         wfn.qsh[1] = Array1::from(vec![0.025435, 1.159212, -0.092323, -0.092323]);
 
@@ -980,7 +978,7 @@ mod tests {
         let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
         let h0_matrix =
             build_core_hamiltonian(&h0, &basis, &structure, &integrals, None, None).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         wfn.qat[0].fill(0.0);
         wfn.qsh[0].fill(0.0);
         wfn.dpat[0].fill(0.0);
@@ -1056,7 +1054,7 @@ mod tests {
         let structure = Structure::new(elements, positions).unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let wfn = ElectronicState::new(&basis, &structure).unwrap();
         let mut potential = ScfPotentialScratch::new(&structure, &basis, wfn.nspin.max(1));
         let mut multipole_input = MultipoleInputScratch::default();
 
@@ -1090,7 +1088,7 @@ mod tests {
         let structure =
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         wfn.qat[0][0] = 1.25;
         wfn.dpat[0][[0, 0]] = 2.0;
         wfn.dpat[0][[1, 0]] = 3.0;

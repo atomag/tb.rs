@@ -1,0 +1,7 @@
+id: migrate-core-gfn2-constructor
+language: Rust
+rule:
+  pattern: XtbSystemCore::new_gfn2($STRUCTURE)
+fix: crate::xtb::gfn2::Gfn2System::new($STRUCTURE)
+message: Construct the concrete prepared GFN2 system.
+severity: error

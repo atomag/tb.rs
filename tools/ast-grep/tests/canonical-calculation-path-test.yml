@@ -1,0 +1,9 @@
+id: canonical-calculation-path
+valid:
+  - 'use tb::xtb::EnergyResult;'
+  - 'use crate::ceh::calculation::CehCalculation;'
+  - 'use crate::calculation::AppCalculation;'
+  - 'const DOC: &str = "tb::calculation";'
+invalid:
+  - 'use tb::calculation::{EnergyResult, GradientResult};'
+  - 'use tb::method::Gxtb;'

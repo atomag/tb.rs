@@ -7,7 +7,7 @@ use crate::coulomb::ewald::{CoulombTerm, EwaldSummation};
 use crate::coulomb::multipole::Multipole;
 use crate::scf::info::{PotentialInfo, Resolution};
 use crate::scf::potential::Potential;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use crate::wignerseitz::WignerSeitzCell;
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
@@ -27,7 +27,7 @@ pub fn geometric_average(gi: Real, gj: Real) -> Real {
     (gi * gj).sqrt()
 }
 
-fn atomic_dipoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> &Array2<f64> {
+fn atomic_dipoles_fortran(wfn: &ElectronicState, nat: usize, ispin: usize) -> &Array2<f64> {
     let dipoles = wfn
         .dpat
         .get(ispin)
@@ -40,7 +40,7 @@ fn atomic_dipoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> &Arra
     dipoles
 }
 
-fn atomic_quadrupoles_fortran(wfn: &Wavefunction, nat: usize, ispin: usize) -> &Array2<f64> {
+fn atomic_quadrupoles_fortran(wfn: &ElectronicState, nat: usize, ispin: usize) -> &Array2<f64> {
     let quadrupoles = wfn
         .qpat
         .get(ispin)
@@ -183,7 +183,7 @@ impl EffectiveCoulomb {
     }
 
     /// Compute total Coulomb energy
-    pub fn energy(&self, wfn: &Wavefunction, structure: &Structure) -> f64 {
+    pub fn energy(&self, wfn: &ElectronicState, structure: &Structure) -> f64 {
         let charges = wfn
             .qat
             .first()
@@ -221,7 +221,7 @@ impl EffectiveCoulomb {
     }
 
     /// Get Coulomb potential at each atom for SCF
-    pub fn potential(&self, wfn: &Wavefunction, structure: &Structure) -> Array1<f64> {
+    pub fn potential(&self, wfn: &ElectronicState, structure: &Structure) -> Array1<f64> {
         let nat = structure.natoms;
         let mut pot_vec = vec![0.0; nat];
         let charges = wfn
@@ -264,7 +264,7 @@ impl EffectiveCoulomb {
     /// Add effective Coulomb contributions directly into the SCF potential container.
     pub fn accumulate_potential(
         &self,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         structure: &Structure,
         pot: &mut Potential,
     ) {
@@ -508,7 +508,7 @@ mod tests {
         )
         .unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         wfn.qat[0][0] = 0.2;
         wfn.qat[0][1] = -0.2;
         wfn.dpat[0][(0, 1)] = 0.1;
@@ -531,7 +531,7 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
         )
         .unwrap();
-        let mut wfn = Wavefunction::default();
+        let mut wfn = ElectronicState::default();
         wfn.qat = vec![ndarray::Array1::from(vec![0.3, -0.3])];
         wfn.dpat = vec![ndarray::Array2::zeros((3, 2))];
         wfn.qpat = vec![ndarray::Array2::zeros((6, 2))];
@@ -578,7 +578,7 @@ mod tests {
         .with_lattice(lattice, PeriodicBoundary::Bulk);
 
         let coulomb = EffectiveCoulomb::new_for_periodic(&structure, 1e-4).unwrap();
-        let mut wfn = Wavefunction::default();
+        let mut wfn = ElectronicState::default();
         wfn.qat = vec![ndarray::Array1::from(vec![0.5, -0.5])];
         wfn.dpat = vec![ndarray::Array2::zeros((3, 2))];
 

@@ -1,0 +1,20 @@
+id: validate-imported-state
+language: Rust
+message: Validate imported state shapes without allocating an electronic-state template.
+severity: error
+rule:
+  pattern: |
+    pub fn replace_state(&mut self, state: ElectronicState) -> Result<()> {
+        let template = ElectronicState::new(self.system.basis(), &self.structure)?;
+        if !state_layout_matches(&template, &state) {
+            return Err(Error::InvalidInput($MESSAGE.to_string()));
+        }
+        self.state = Some(state);
+        Ok(())
+    }
+fix: |
+  pub fn replace_state(&mut self, state: ElectronicState) -> Result<()> {
+      validate_state(&state, self.system.basis(), &self.structure)?;
+      self.state = Some(state);
+      Ok(())
+  }

@@ -1,0 +1,7 @@
+id: migrate-fixture-run
+language: Rust
+rule:
+  pattern: let $RESULT = xtb_singlepoint(structure, &calc, &mut wfn, settings)?;
+fix: let ($RESULT, wfn) = run_fixture_singlepoint(&system, structure, settings)?;
+message: Run fixture generation through static concrete-system dispatch.
+severity: error

@@ -1,0 +1,5 @@
+id: recovery-gxtb-session-constructor
+valid:
+  - 'let calculation = Gxtb::default().prepare(structure.clone())?;'
+invalid:
+  - 'let calculation = XtbSystemCore::gxtb(&structure)?;'

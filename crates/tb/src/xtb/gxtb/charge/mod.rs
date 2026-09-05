@@ -22,7 +22,7 @@ use crate::coulomb::effective::EffectiveCoulomb;
 use crate::coulomb::shell::{shell_coulomb_cache, ShellCoulombCache};
 use crate::error::{Error, Result};
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -570,7 +570,7 @@ impl GxtbShellTbRuntime {
         &mut self,
         structure: &Structure,
         basis: &BasisSet,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         potential: &mut ScfPotentialScratch,
     ) -> Result<()> {
         let qsh = wfn.qsh.first().ok_or_else(|| {
@@ -737,7 +737,7 @@ impl GxtbShellTbRuntime {
     /// The fourth-order scalar follows the closed-binary shell-resolved runtime
     /// ownership used by the potential path, rather than the atom-resolved SI
     /// helper retained for paper-equation diagnostics.
-    pub fn energy(&mut self, basis: &BasisSet, wfn: &Wavefunction) -> Result<GxtbShellTbEnergy> {
+    pub fn energy(&mut self, basis: &BasisSet, wfn: &ElectronicState) -> Result<GxtbShellTbEnergy> {
         let qsh = wfn.qsh.first().ok_or_else(|| {
             Error::InvalidInput("g-xTB shell TB needs charge-channel shell charges".to_string())
         })?;

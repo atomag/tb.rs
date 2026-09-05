@@ -4,11 +4,9 @@
 //! `multicharge/src/multicharge/param/eeq2019.f90` and
 //! `multicharge/src/multicharge/model/eeq.f90`.
 
-use algebra::lapack;
 use mctc::data::covalent_radius_full;
 use mctc::io::{PeriodicBoundary, Structure};
-use nalgebra::{distance, Vector3};
-use ndarray::{s, Array1, Array2};
+use nalgebra::{distance, DMatrix, DVector, Vector3};
 
 const EEQ_CUTOFF: f64 = 25.0;
 const EEQ_KCN: f64 = 7.5;
@@ -272,19 +270,9 @@ pub fn get_eeq_eta(atomic_number: u8) -> f64 {
     eeq_table_value(EEQ_ETA, atomic_number)
 }
 
-/// Backward-compatible alias for the EEQ chemical hardness parameter.
-pub fn get_eeq_hardness(atomic_number: u8) -> f64 {
-    get_eeq_eta(atomic_number)
-}
-
 /// Get EEQ coordination-number electronegativity scaling for an element.
 pub fn get_eeq_kcnchi(atomic_number: u8) -> f64 {
     eeq_table_value(EEQ_KCNCHI, atomic_number)
-}
-
-/// Backward-compatible alias for the old placeholder "gamma" accessor.
-pub fn get_eeq_gamma(atomic_number: u8) -> f64 {
-    get_eeq_kcnchi(atomic_number)
 }
 
 /// Get EEQ Gaussian charge width for an element.
@@ -303,11 +291,6 @@ fn eeq_table_value(table: &[f64], atomic_number: u8) -> f64 {
             table.len() - 1
         )
     })
-}
-
-/// Backward compatible D4 API: solve and return only charges.
-pub fn eeq_charges(structure: &Structure, cn: &[f64]) -> Option<Vec<f64>> {
-    solve_eeq_charges(structure, cn, structure.total_charge).map(|result| result.charges)
 }
 
 /// EEQ charges for a structure.
@@ -343,8 +326,8 @@ pub fn solve_eeq2019_charges(structure: &Structure, total_charge: f64) -> Option
 
     let cn = eeq_coordination_numbers(structure);
     let n = nat + 1;
-    let mut a = Array2::<f64>::zeros((n, n));
-    let mut b = Array1::<f64>::zeros(n);
+    let mut a = DMatrix::<f64>::zeros(n, n);
+    let mut b = DVector::<f64>::zeros(n);
 
     for i in 0..nat {
         let zi = structure.elements[i].atomic_number();
@@ -373,8 +356,8 @@ pub fn solve_eeq2019_charges(structure: &Structure, total_charge: f64) -> Option
     }
     b[nat] = total_charge;
 
-    let x = lapack::solve_linear(&a, &b).ok()?;
-    let charges: Vec<f64> = x.slice(s![0..nat]).to_vec();
+    let x = a.lu().solve(&b)?;
+    let charges: Vec<f64> = x.iter().take(nat).copied().collect();
     let asum: f64 = charges.iter().map(|q| q.abs()).sum();
 
     Some(EEQCharges {

@@ -1,0 +1,8 @@
+id: migrate-xtb-system-identifiers
+language: Rust
+rule:
+  kind: identifier
+  regex: ^XtbCalculator$
+fix: XtbSystemCore
+message: Replace the legacy generic calculator owner with the internal system core.
+severity: error

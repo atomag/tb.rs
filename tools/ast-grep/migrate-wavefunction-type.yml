@@ -1,0 +1,8 @@
+id: migrate-wavefunction-type
+language: Rust
+rule:
+  kind: type_identifier
+  regex: ^Wavefunction$
+fix: ElectronicState
+message: Rename the legacy Wavefunction type to ElectronicState.
+severity: error

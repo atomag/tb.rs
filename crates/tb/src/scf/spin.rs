@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::io::Structure;
 
 #[derive(Debug, Clone, Copy)]
@@ -43,7 +43,7 @@ pub fn validate_spin_occupation_model(
 }
 
 pub(crate) fn apply_spin_occupation_to_wavefunction(
-    wfn: &mut Wavefunction,
+    wfn: &mut ElectronicState,
     spin: SpinOccupation,
     nocc: usize,
 ) {
@@ -75,7 +75,7 @@ pub(crate) fn apply_spin_occupation_to_wavefunction(
 mod tests {
     use super::*;
     use crate::basis::BasisSet;
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::io::Element;
     use nalgebra::Point3;
@@ -136,7 +136,7 @@ mod tests {
         .unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let _h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         let spin = SpinOccupation {
             nspin: 1,
             nuhf: 0,

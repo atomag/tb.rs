@@ -5,13 +5,10 @@
 //! by the unsymmetrized paper MFX response (g-xTB SI Eqs. 148b, 149, and 152).
 
 use mctc::env::Real;
-use mctc::io::Structure;
 use ndarray::{Array2, Array3, Axis};
 
-use tb::calculation::CalculationResult;
+use tb::electronic::ElectronicState;
 use tb::error::{Error, Result};
-use tb::method::XtbCalculator;
-use tb::wavefunction::Wavefunction;
 use tb::xtb::gxtb::exchange::mulliken::{
     gxtb_mfx_ao_gamma_from_tables, gxtb_mfx_reference_distances_from_tables,
     mfx_fock_matrix_compact, Kernel,
@@ -20,7 +17,8 @@ use tb::xtb::gxtb::exchange::onsite::{
     gxtb_ofx_lambda_from_onecenter_table, ofx_dual_density, ofx_fock_from_dual_density,
     ofx_fock_from_oriented_dual_density_eq155,
 };
-use tb::xtb::singlepoint::{xtb_gxtb_fixed_density_full_ledger, AccuracySettings};
+use tb::xtb::GxtbCalculation;
+use tb::ScfOptions;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GxtbTdaTransition {
@@ -42,20 +40,11 @@ struct PaperExchangeTdaBuild {
     apb: Option<Array2<Real>>,
 }
 
-fn accepted_electronic_state(result: &CalculationResult) -> Result<&Wavefunction> {
-    result.electronic_state().ok_or_else(|| {
-        Error::InvalidInput(
-            "g-xTB TDA response requires the accepted electronic state in CalculationResult"
-                .to_string(),
-        )
-    })
-}
-
 fn collect_gxtb_tda_transitions(
-    ground_state: &CalculationResult,
+    state: &ElectronicState,
     nao: usize,
 ) -> Result<Vec<GxtbTdaTransition>> {
-    let wavefunction = accepted_electronic_state(ground_state)?;
+    let wavefunction = state;
     let energies = wavefunction.emo.first().ok_or_else(|| {
         Error::InvalidInput("g-xTB TDA response is missing MO energies".to_string())
     })?;
@@ -117,13 +106,10 @@ fn mo_matrix_element(
 /// exchange permutations. `apb` is the restricted physical symmetric-density
 /// response and must equal `a + b`.
 pub(crate) fn paper_exchange_tda_blocks(
-    structure: &Structure,
-    calculator: &XtbCalculator,
-    ground_state: &CalculationResult,
+    calculation: &GxtbCalculation,
     transitions: &[GxtbTdaTransition],
 ) -> Result<PaperExchangeTdaBlocks> {
-    let build =
-        build_paper_exchange_tda_blocks(structure, calculator, ground_state, transitions, true)?;
+    let build = build_paper_exchange_tda_blocks(calculation, transitions, true)?;
     Ok(PaperExchangeTdaBlocks {
         a: build.a,
         b: build
@@ -136,9 +122,7 @@ pub(crate) fn paper_exchange_tda_blocks(
 }
 
 fn build_paper_exchange_tda_blocks(
-    structure: &Structure,
-    calculator: &XtbCalculator,
-    ground_state: &CalculationResult,
+    calculation: &GxtbCalculation,
     transitions: &[GxtbTdaTransition],
     include_validation_blocks: bool,
 ) -> Result<PaperExchangeTdaBuild> {
@@ -147,18 +131,18 @@ fn build_paper_exchange_tda_blocks(
             "paper g-xTB exchange control needs at least one transition".to_string(),
         ));
     }
-    let wavefunction = accepted_electronic_state(ground_state)?;
+    let structure = calculation.structure();
+    let wavefunction = calculation.state().ok_or_else(|| {
+        Error::InvalidInput(
+            "paper g-xTB exchange control requires an accepted session state".to_string(),
+        )
+    })?;
     let coefficients = wavefunction.coeff.first().ok_or_else(|| {
         Error::InvalidInput("paper g-xTB exchange control is missing coefficients".to_string())
     })?;
-    let accepted = xtb_gxtb_fixed_density_full_ledger(
-        structure,
-        calculator,
-        wavefunction,
-        AccuracySettings::default(),
-    )?;
+    let accepted = calculation.fixed_density_full_ledger(wavefunction, &ScfOptions::default())?;
     let overlap = accepted.matrices.overlap;
-    let basis = &calculator.basis();
+    let basis = calculation.basis();
     let reference_distances = gxtb_mfx_reference_distances_from_tables(structure)?;
     let gamma_ao = gxtb_mfx_ao_gamma_from_tables(
         structure,
@@ -514,8 +498,8 @@ pub(crate) fn mfx_exchange_b_block(
 mod tests {
     use mctc::io::{Element, Structure};
     use ndarray::{array, s, Array1, Array2, Array3, Axis};
-    use tb::calculation::Calculator;
-    use tb::method::XtbCalculator;
+    use tb::xtb::Gxtb;
+    use tb::ScfOptions;
 
     use super::{
         collect_gxtb_tda_transitions, mfx_exchange_b_block, mfx_exchange_block,
@@ -799,12 +783,15 @@ mod tests {
             ],
         )
         .unwrap();
-        let calculator = XtbCalculator::gxtb(&structure).unwrap();
-        let single_point = calculator.single_point(&structure, None).unwrap();
-        let transitions =
-            collect_gxtb_tda_transitions(&single_point, calculator.basis().nao()).unwrap();
-        let paper = paper_exchange_tda_blocks(&structure, &calculator, &single_point, &transitions)
-            .unwrap();
+        let mut calculation = Gxtb::default().prepare(structure).unwrap();
+        let energy = calculation.energy(&ScfOptions::default()).unwrap();
+        assert!(energy.convergence.converged);
+        let transitions = collect_gxtb_tda_transitions(
+            calculation.state().expect("accepted g-xTB state"),
+            calculation.basis().nao(),
+        )
+        .unwrap();
+        let paper = paper_exchange_tda_blocks(&calculation, &transitions).unwrap();
 
         assert!(!transitions.is_empty());
         let max_asymmetry = |matrix: &Array2<f64>| {

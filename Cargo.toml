@@ -4,6 +4,7 @@ members = [
     "tools/xtask",
     "crates/mctc",
     "crates/dftd4",
+    "crates/revd4",
     "crates/hdf5-lite",
     "crates/tb",
     "crates/stda",
@@ -45,7 +46,7 @@ broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
 [workspace.dependencies]
-algebra = { path = "crates/algebra", default-features = false }
+algebra = { version = "0.1.0", path = "crates/algebra", default-features = false }
 # Linear algebra
 ndarray = { version = "0.17.2", default-features = false, features = ["std"] }
 
@@ -68,8 +69,9 @@ toml = "0.8"
 anyhow = "1.0"
 
 # Internal dependencies
-mctc = { path = "crates/mctc", default-features = false }
-dftd4 = { path = "crates/dftd4", default-features = false }
-hdf5-lite = { path = "crates/hdf5-lite", default-features = false }
-tb = { path = "crates/tb", default-features = false }
-stda = { path = "crates/stda", default-features = false }
+mctc = { version = "0.1.0", path = "crates/mctc", default-features = false }
+dftd4 = { version = "0.1.0", path = "crates/dftd4", default-features = false }
+revd4 = { version = "0.1.0", path = "crates/revd4", default-features = false }
+hdf5-lite = { version = "0.21.2-ctb.1", path = "crates/hdf5-lite", default-features = false }
+tb = { version = "0.1.0", path = "crates/tb", default-features = false }
+stda = { version = "0.1.0", path = "crates/stda", default-features = false }

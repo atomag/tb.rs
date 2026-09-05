@@ -1,0 +1,5 @@
+id: coulomb-fixture-inputs
+valid:
+  - 'let inputs = gfn2_inputs(&structure)?;'
+invalid:
+  - 'let inputs = XtbSystemCore::new_gfn2(&structure)?;'

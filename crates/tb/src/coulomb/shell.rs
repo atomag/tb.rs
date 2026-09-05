@@ -10,7 +10,7 @@ use crate::basis::BasisSet;
 use crate::coulomb::effective::EffectiveCoulomb;
 use crate::error::Error;
 use crate::parallel::{balanced_ranges, thread_count};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use crate::wignerseitz::WignerSeitzCell;
 
 const EWD_TOL: f64 = 1.490_116_119_384_765_6e-8;
@@ -472,7 +472,7 @@ pub fn shell_coulomb_cache(
 
 pub fn shell_coulomb_potential(
     cache: &mut ShellCoulombCache,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
 ) -> crate::error::Result<Array1<f64>> {
     let mut vsh = Array1::zeros(cache.dimension());
     let qsh = wfn
@@ -485,7 +485,7 @@ pub fn shell_coulomb_potential(
 
 pub fn shell_coulomb_potential_into(
     cache: &mut ShellCoulombCache,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     vsh: ArrayViewMut1<'_, f64>,
 ) -> crate::error::Result<()> {
     let qsh = wfn
@@ -497,7 +497,7 @@ pub fn shell_coulomb_potential_into(
 
 pub fn shell_coulomb_energy(
     cache: &mut ShellCoulombCache,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
 ) -> crate::error::Result<f64> {
     let qsh = wfn
         .qsh
@@ -510,7 +510,7 @@ pub fn shell_coulomb_gradient_sigma(
     model: &EffectiveCoulomb,
     structure: &Structure,
     basis: &BasisSet,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
 ) -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
     shell_coulomb_gradient_sigma_with_cache(model, structure, basis, wfn, None)
 }
@@ -519,7 +519,7 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache(
     model: &EffectiveCoulomb,
     structure: &Structure,
     basis: &BasisSet,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     cache: Option<&mut ShellCoulombCache>,
     gradient: &mut Array2<f64>,
     sigma: &mut Array2<f64>,
@@ -640,7 +640,7 @@ pub(crate) fn shell_coulomb_gradient_sigma_with_cache(
     model: &EffectiveCoulomb,
     structure: &Structure,
     basis: &BasisSet,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     cache: Option<&mut ShellCoulombCache>,
 ) -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
     let mut gradient = Array2::zeros((structure.natoms, 3));
@@ -2611,7 +2611,7 @@ fn norm3(v: [f64; 3]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xtb::calculator::XtbCalculator;
+    use crate::xtb::common::PreparedXtbSystem;
     use crate::xtb::gfn2::shell_coulomb::{
         shell_coulomb_energy as legacy_shell_coulomb_energy,
         shell_coulomb_potential as legacy_shell_coulomb_potential,
@@ -2746,7 +2746,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
         let basis = calc.basis.clone();
         let hubbard = calc.coulomb.charge.hubbard.as_ref().unwrap();
         let atom_types = calc.coulomb.charge.atom_types.as_deref();
@@ -2782,7 +2782,7 @@ mod tests {
     fn test_new_gfn2_coulomb_populates_hubbard_tensor() {
         let structure =
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
         let hubbard = calc.coulomb.charge.hubbard.as_ref().unwrap();
         assert_eq!(hubbard.shape(), &[3, 3, 1, 1]);
         assert_eq!(calc.coulomb.charge.atom_types.as_deref(), Some(&[0][..]));
@@ -2795,7 +2795,7 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.4, 0.0, 0.0)],
         )
         .unwrap();
-        let co_calc = XtbCalculator::new_gfn2(&co_structure).unwrap();
+        let co_calc = crate::xtb::gfn2::Gfn2System::new(&co_structure).unwrap();
         let co_hubbard = co_calc.coulomb.charge.hubbard.as_ref().unwrap();
         let atom_types = co_calc.coulomb.charge.atom_types.as_ref().unwrap();
 
@@ -2812,10 +2812,10 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
         let basis = calc.basis.clone();
         let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         wfn.qsh[0][0] = 0.3;
         wfn.qsh[0][1] = -0.3;
 
@@ -2840,10 +2840,10 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.4, 0.3, -0.2)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
         let basis = calc.basis.clone();
         let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
 
         for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
             *q = match ish % 3 {
@@ -2886,7 +2886,7 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
         let basis = calc.basis.clone();
         let hubbard = calc.coulomb.charge.hubbard.as_ref().unwrap();
         let mut qsh = Array1::<f64>::zeros(basis.nsh);
@@ -2936,10 +2936,10 @@ mod tests {
                 vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.4, 0.0, 0.0)],
             )
             .unwrap();
-            let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+            let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
             let basis = calc.basis.clone();
             let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
-            let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+            let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
 
             for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
                 *q = match ish % 3 {
@@ -2966,10 +2966,10 @@ mod tests {
         let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         path.push("../../tests/parity_systems/TiO2_rutile.poscar");
         let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
         let basis = calc.basis.clone();
         let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
 
         for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
             let atom = basis.sh2at[ish];
@@ -3017,10 +3017,10 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.4, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
         let basis = calc.basis.clone();
         let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
 
         for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
             *q = if ish % 2 == 0 { 0.21 } else { -0.14 };
@@ -3080,9 +3080,9 @@ mod tests {
         let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         path.push("../../tests/parity_systems/TiO2_rutile.poscar");
         let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
         let basis = calc.basis.clone();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
 
         for ish in 0..basis.nsh {
             let atom = basis.sh2at[ish];
@@ -3103,8 +3103,8 @@ mod tests {
         let h = 1.0e-6;
         let strained_p = strain_structure_xx(&structure, h);
         let strained_m = strain_structure_xx(&structure, -h);
-        let calc_p = XtbCalculator::new_gfn2(&strained_p).unwrap();
-        let calc_m = XtbCalculator::new_gfn2(&strained_m).unwrap();
+        let calc_p = crate::xtb::gfn2::Gfn2System::new(&strained_p).unwrap();
+        let calc_m = crate::xtb::gfn2::Gfn2System::new(&strained_m).unwrap();
         let basis_p = calc_p.basis.clone();
         let basis_m = calc_m.basis.clone();
         assert_eq!(basis.nsh, basis_p.nsh);
@@ -3133,7 +3133,7 @@ mod tests {
             mctc::io::Lattice::new(Matrix3::new(8.0, 0.0, 0.0, 0.0, 8.5, 0.0, 0.0, 0.0, 9.0)),
             PeriodicBoundary::Bulk,
         );
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
         let basis = calc.basis.clone();
         let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
 

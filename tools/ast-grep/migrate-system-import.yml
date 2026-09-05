@@ -1,0 +1,7 @@
+id: migrate-system-import
+language: Rust
+rule:
+  pattern: "use crate::xtb::system::XtbSystemCore;"
+fix: "use crate::xtb::common::PreparedXtbSystem;"
+message: Import the static prepared-system contract.
+severity: error

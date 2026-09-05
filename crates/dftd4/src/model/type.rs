@@ -41,17 +41,28 @@ pub trait DispersionModel {
     /// Effective C8 extrapolation moments.
     fn r4r2(&self) -> &[Real];
 
+    /// Model-specific pre-square-root factor used to extrapolate C8 from C6.
+    fn c8_extrapolation_factor(&self, element_idx: usize) -> Real;
+
     /// Maximum number of reference systems.
-    fn get_max_ref(&self) -> usize;
+    fn max_reference_count(&self) -> usize;
 
     /// Number of reference systems for a species index.
-    fn get_ref_count(&self, element_idx: usize) -> usize;
+    fn reference_count(&self, element_idx: usize) -> usize;
 
     /// Reference C6 coefficient for species/reference indices.
-    fn get_c6_ref(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real;
+    fn reference_c6(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real;
+
+    /// Reference dynamic polarizability for one frequency, reference, and species.
+    fn reference_polarizability(
+        &self,
+        frequency_idx: usize,
+        reference_idx: usize,
+        element_idx: usize,
+    ) -> Real;
 
     /// Generate weights for all reference systems.
-    fn weight_references(
+    fn fill_reference_weights(
         &self,
         structure: &Structure,
         cn: &[Real],
@@ -62,7 +73,7 @@ pub trait DispersionModel {
     );
 
     /// Calculate atomic C6 coefficients from reference weights.
-    fn get_atomic_c6(
+    fn fill_atomic_c6(
         &self,
         structure: &Structure,
         gwvec: &Array3<Real>,
@@ -72,4 +83,101 @@ pub trait DispersionModel {
         dc6dcn: Option<&mut Array2<Real>>,
         dc6dq: Option<&mut Array2<Real>>,
     );
+
+    /// Calculate atomic static polarizabilities from reference weights.
+    fn polarizabilities(
+        &self,
+        structure: &Structure,
+        coordination_numbers: &[Real],
+        charges: &[Real],
+    ) -> Vec<Real> {
+        let nat = structure.natoms;
+        let ncoup = self.ncoup();
+        assert!(
+            ncoup == 1 || ncoup == nat,
+            "D4 reference weights require one global coupling slot or one slot per atom"
+        );
+        let mut weights = Array3::zeros((self.max_reference_count(), nat, ncoup));
+        self.fill_reference_weights(
+            structure,
+            coordination_numbers,
+            charges,
+            &mut weights,
+            None,
+            None,
+        );
+
+        let element_indices = self.element_indices(structure);
+        let mut polarizabilities = vec![0.0; nat];
+        for atom in 0..nat {
+            let element = element_indices[atom];
+            let coupling = if ncoup == 1 { 0 } else { atom };
+            for reference in 0..self.reference_count(element) {
+                polarizabilities[atom] += weights[[reference, atom, coupling]]
+                    * self.reference_polarizability(0, reference, element);
+            }
+        }
+        polarizabilities
+    }
+
+    /// Calculate the molecular atom-pair C6 coefficient matrix.
+    fn c6_coefficients(
+        &self,
+        structure: &Structure,
+        coordination_numbers: &[Real],
+        charges: &[Real],
+    ) -> Vec<Vec<Real>> {
+        let nat = structure.natoms;
+        let ncoup = self.ncoup();
+        assert!(
+            ncoup == 1 || ncoup == nat,
+            "D4 reference weights require one global coupling slot or one slot per atom"
+        );
+        let mut weights = Array3::zeros((self.max_reference_count(), nat, ncoup));
+        self.fill_reference_weights(
+            structure,
+            coordination_numbers,
+            charges,
+            &mut weights,
+            None,
+            None,
+        );
+        let mut coefficients = Array2::zeros((nat, nat));
+        self.fill_atomic_c6(
+            structure,
+            &weights,
+            None,
+            None,
+            &mut coefficients,
+            None,
+            None,
+        );
+        coefficients
+            .rows()
+            .into_iter()
+            .map(|row| row.to_vec())
+            .collect()
+    }
+
+    /// Calculate C8 coefficients using the model-specific extrapolation factor.
+    fn c8_coefficients(
+        &self,
+        structure: &Structure,
+        coordination_numbers: &[Real],
+        charges: &[Real],
+    ) -> Vec<Vec<Real>> {
+        let c6 = self.c6_coefficients(structure, coordination_numbers, charges);
+        let element_indices = self.element_indices(structure);
+        let nat = structure.natoms;
+        let mut c8 = vec![vec![0.0; nat]; nat];
+        for atom_i in 0..nat {
+            let factor_i = self.c8_extrapolation_factor(element_indices[atom_i]);
+            for atom_j in 0..nat {
+                let factor_j = self.c8_extrapolation_factor(element_indices[atom_j]);
+                let pair_factor = (factor_i * factor_j).sqrt();
+                c8[atom_i][atom_j] = 3.0 * c6[atom_i][atom_j] * pair_factor;
+            }
+        }
+        c8
+    }
 }

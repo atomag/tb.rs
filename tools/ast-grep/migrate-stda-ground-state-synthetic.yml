@@ -1,0 +1,12 @@
+id: migrate-stda-ground-state-synthetic
+language: Rust
+rule:
+  pattern: ground_state_from_gxtb(&$STRUCTURE, $CALC.basis(), &$STATE, convergence(true))
+fix: |
+  ground_state_from_converged_gxtb_state(
+      &$STRUCTURE,
+      $CALC.basis(),
+      &$STATE,
+  )
+message: Import an explicit synthetic electronic state directly.
+severity: error

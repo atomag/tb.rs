@@ -465,7 +465,7 @@ impl_integral_basis!(dipole::Basis);
 mod tests {
     use mctc::io::{Element, Structure};
     use tb::integral::overlap;
-    use tb::method::XtbCalculator;
+    use tb::xtb::Gxtb;
 
     use super::StdaBasis;
 
@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn imports_gxtb_water_basis_without_changing_index_maps() {
-        let calculator = XtbCalculator::gxtb(&water()).unwrap();
+        let calculator = Gxtb::default().prepare(water().clone()).unwrap();
         let imported = StdaBasis::from_basis_set(&calculator.basis()).unwrap();
 
         assert_eq!(imported.nao, calculator.basis().nao);
@@ -521,7 +521,9 @@ mod tests {
 
     #[test]
     fn imports_released_gxtb_f_shell_class_without_truncation() {
-        let calculator = XtbCalculator::gxtb(&uranyl_dichloride()).unwrap();
+        let calculator = Gxtb::default()
+            .prepare(uranyl_dichloride().clone())
+            .unwrap();
         let imported = StdaBasis::from_basis_set(&calculator.basis()).unwrap();
 
         let uranium_shells = imported

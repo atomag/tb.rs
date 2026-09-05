@@ -1,0 +1,7 @@
+id: gxtb-fixture-constructor
+language: Rust
+message: Construct a concrete g-xTB session for fixture evaluation.
+severity: error
+rule:
+  pattern: 'let $NAME = CalculatorBuilder::gxtb(&$GEOMETRY).expect($MESSAGE);'
+fix: 'let mut $NAME = Gxtb::default().prepare($GEOMETRY.clone()).expect($MESSAGE);'

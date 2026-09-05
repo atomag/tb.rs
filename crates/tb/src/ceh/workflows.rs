@@ -9,12 +9,12 @@ use nalgebra::Point3;
 use nalgebra::Vector3;
 use ndarray::Array2;
 
-use crate::calculation::Calculator;
+use crate::xtb::Calculator;
 use crate::error::{Error, Result};
-use crate::wavefunction::Wavefunction;
-use crate::xtb::calculator::XtbCalculator;
+use crate::electronic::ElectronicState;
+use crate::xtb::system::XtbSystemCore;
 use crate::xtb::optimization::{xtb_optimize, OptimizationSettings as XtbOptimizationSettings};
-use crate::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
+use crate::xtb::singlepoint::{xtb_singlepoint, ScfOptions};
 
 /// Settings for geometry optimization.
 #[derive(Debug, Clone)]
@@ -97,10 +97,10 @@ pub struct DynamicsResult {
     pub kinetic_energy: Real,
 }
 
-fn with_default_accuracy(compute_gradient: bool) -> AccuracySettings {
-    AccuracySettings {
+fn with_default_accuracy(compute_gradient: bool) -> ScfOptions {
+    ScfOptions {
         compute_gradient,
-        ..AccuracySettings::default()
+        ..ScfOptions::default()
     }
 }
 
@@ -133,7 +133,7 @@ pub fn optimize(
         structure: result.structure,
         converged: result.converged,
         steps: result.cycles,
-        final_energy: result.final_singlepoint.energy,
+        final_energy: result.final_result.energy.total,
         final_gradient_norm: result.final_gradient_norm,
     })
 }
@@ -150,7 +150,7 @@ pub fn frequencies(
     let nat = structure.natoms;
     let n = 3 * nat;
     let base_settings = with_default_accuracy(false);
-    let mut wavefunction = Wavefunction::default();
+    let mut wavefunction = ElectronicState::default();
     let base = xtb_singlepoint(structure, xtb, &mut wavefunction, base_settings)?.energy;
     let mut hessian = Array2::<Real>::zeros((n, n));
 
@@ -248,7 +248,7 @@ pub fn dynamics(
     let mut steps_done = 0;
 
     for step in 1..=n_steps {
-        let mut wf = Wavefunction::default();
+        let mut wf = ElectronicState::default();
         let forward = xtb_singlepoint(structure, xtb, &mut wf, settings_energy.clone())?;
         let gradient = forward
             .gradient
@@ -264,7 +264,7 @@ pub fn dynamics(
             structure.positions[iat].z += velocity.z * dt;
         }
 
-        let mut wf_next = Wavefunction::default();
+        let mut wf_next = ElectronicState::default();
         let backward = xtb_singlepoint(structure, xtb, &mut wf_next, settings_energy.clone())?;
         let gradient_next = backward
             .gradient
@@ -293,7 +293,7 @@ pub fn dynamics(
 }
 
 fn displace_energy(
-    calculator: &XtbCalculator,
+    calculator: &XtbSystemCore,
     structure: &Structure,
     atom: usize,
     axis: usize,
@@ -313,14 +313,14 @@ fn displace_energy(
             return Err(Error::InvalidInput("axis must be 0, 1, or 2".to_string()));
         }
     };
-    let mut wfn = Wavefunction::default();
+    let mut wfn = ElectronicState::default();
     let mut accuracy = with_default_accuracy(compute_gradient);
     accuracy.max_iterations = 80;
     Ok(xtb_singlepoint(&displaced, calculator, &mut wfn, accuracy)?.energy)
 }
 
 fn displace_two_energy(
-    calculator: &XtbCalculator,
+    calculator: &XtbSystemCore,
     structure: &Structure,
     first: (usize, usize, Real),
     second: (usize, usize, Real),
@@ -354,7 +354,7 @@ fn displace_two_energy(
         apply_axis_delta(right, axis_2, delta_2)?;
     }
 
-    let mut wfn = Wavefunction::default();
+    let mut wfn = ElectronicState::default();
     let mut accuracy = with_default_accuracy(false);
     accuracy.max_iterations = 80;
     Ok(xtb_singlepoint(&displaced, calculator, &mut wfn, accuracy)?.energy)

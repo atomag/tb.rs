@@ -5,28 +5,28 @@ use mctc::io::{PeriodicBoundary, Structure};
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::basis::{lowdin_orthogonalization, BasisSet};
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-use crate::coulomb::multipole::MultipoleInputScratch;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::container::{ContainerCache, InteractionList};
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+use crate::coulomb::multipole::MultipoleInputScratch;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::coulomb::EffectiveCoulomb;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-use crate::disp::r#type::DispersionType;
+use crate::disp::D4Dispersion;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::convergence::ConvergenceStatus;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::dense_fock::{DenseFockInput, DenseFockStateGeneration};
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-use crate::scf::f32_native::{
-    GxtbKfockShellMetaF32, GxtbResidentScfExecutionInputF32,
-};
+use crate::scf::f32_native::{GxtbKfockShellMetaF32, GxtbResidentScfExecutionInputF32};
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::info::ScfInfo;
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+use crate::scf::problem::ScfProblem;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::model::ScfMethodInput;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::runtime::{
-    GxtbSinglepointScfRuntime, RestartWavefunctionGuard, ScfGeometryCache, ScfScratch,
+    GxtbSinglepointScfRuntime, RestartWavefunctionGuard, ScfScratch,
 };
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::types::{InitialGuess, ScfGxtbScfPolicy, ScfResult};
@@ -61,19 +61,16 @@ pub(super) struct ResidentScfRunInput<'a> {
     pub(super) settings: &'a mut ScfSettings,
     pub(super) coordination_numbers: Option<&'a [Real]>,
     pub(super) shell_selfenergy: Option<&'a [Real]>,
-    pub(super) geometry: Option<&'a ScfGeometryCache>,
+    pub(super) geometry: Option<ScfProblem<'a>>,
     pub(super) runtime: &'a mut GxtbSinglepointScfRuntime,
     pub(super) interactions: Option<&'a InteractionList>,
-    pub(super) dispersion: Option<&'a dyn DispersionType>,
+    pub(super) dispersion: Option<&'a D4Dispersion>,
     pub(super) dcache: Option<&'a mut ContainerCache>,
     pub(super) icache: Option<&'a mut ContainerCache>,
 }
 
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-fn checked_f32_vec(
-    values: impl IntoIterator<Item = Real>,
-    label: &str,
-) -> Result<Vec<f32>> {
+fn checked_f32_vec(values: impl IntoIterator<Item = Real>, label: &str) -> Result<Vec<f32>> {
     values
         .into_iter()
         .enumerate()
@@ -91,18 +88,13 @@ fn checked_f32_vec(
 }
 
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-fn checked_u32_vec(
-    values: impl IntoIterator<Item = usize>,
-    label: &str,
-) -> Result<Vec<u32>> {
+fn checked_u32_vec(values: impl IntoIterator<Item = usize>, label: &str) -> Result<Vec<u32>> {
     values
         .into_iter()
         .enumerate()
         .map(|(index, value)| {
             u32::try_from(value).map_err(|_| {
-                Error::InvalidInput(format!(
-                    "resident g-xTB {label}[{index}] exceeds u32"
-                ))
+                Error::InvalidInput(format!("resident g-xTB {label}[{index}] exceeds u32"))
             })
         })
         .collect()
@@ -110,17 +102,12 @@ fn checked_u32_vec(
 
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 fn array2_from_f32(values: &[f32], n: usize, label: &str) -> Result<Array2<Real>> {
-    Array2::from_shape_vec(
-        (n, n),
-        values.iter().copied().map(Real::from).collect(),
-    )
-    .map_err(|error| Error::InvalidInput(format!("reshape resident {label}: {error}")))
+    Array2::from_shape_vec((n, n), values.iter().copied().map(Real::from).collect())
+        .map_err(|error| Error::InvalidInput(format!("reshape resident {label}: {error}")))
 }
 
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-fn resident_repulsion_charge_parameters(
-    model: &crate::xtb::gxtb::Model,
-) -> Result<Vec<[f32; 4]>> {
+fn resident_repulsion_charge_parameters(model: &crate::xtb::gxtb::Model) -> Result<Vec<[f32; 4]>> {
     let element = &model.repulsion().element;
     model
         .atomic_numbers()
@@ -219,7 +206,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             shell_selfenergy,
             None,
         )?;
-        &owned_geometry
+        owned_geometry.as_problem()
     };
     let integrals = &geometry.integrals;
     let overlap = &integrals.overlap;
@@ -230,8 +217,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     let nat = structure.natoms;
 
     let target_electrons = super::reference_electron_count(hamiltonian, basis, structure);
-    let target_occupation =
-        super::reference_electron_occupation(hamiltonian, basis, structure);
+    let target_occupation = super::reference_electron_occupation(hamiltonian, basis, structure);
     let spin = super::validate_spin_occupation_model(structure, target_electrons, false)?;
 
     let GxtbSinglepointScfRuntime {
@@ -260,13 +246,9 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         restart_wfn
     } else {
         match &initial_guess {
-            InitialGuess::Zero => super::initial_guess_zero(
-                hamiltonian,
-                basis,
-                structure,
-                spin,
-                target_electrons,
-            )?,
+            InitialGuess::Zero => {
+                super::initial_guess_zero(hamiltonian, basis, structure, spin, target_electrons)?
+            }
             InitialGuess::Sad => {
                 <super::GxtbIterationPolicy as super::ScfIterationPolicy>::initial_sad(
                     hamiltonian,
@@ -309,16 +291,13 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     let mut wfn = RestartWavefunctionGuard::new(&mut settings.restart_wfn, initial_wfn);
     wfn.set_fractional_electron_occupation(target_occupation);
 
-    let mut owned_dcache = (dcache.is_none()
-        && dispersion_cache.is_none()
-        && prepared_dispersion.is_some())
-    .then(ContainerCache::new);
+    let mut owned_dcache =
+        (dcache.is_none() && dispersion_cache.is_none() && prepared_dispersion.is_some())
+            .then(ContainerCache::new);
     let mut dcache = dcache
         .or_else(|| dispersion_cache.as_mut())
         .or_else(|| owned_dcache.as_mut());
-    let dispersion_ref = prepared_dispersion
-        .as_ref()
-        .map(|value| value as &dyn DispersionType);
+    let dispersion_ref = prepared_dispersion.as_ref();
 
     let mut raw_build = {
         let mut hooks = GxtbScfHooks::new(
@@ -375,10 +354,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             &mut raw_build.focks,
         )?;
     }
-    let initial_raw_fock = checked_f32_vec(
-        raw_build.focks[0].iter().copied(),
-        "initial raw Fock",
-    )?;
+    let initial_raw_fock = checked_f32_vec(raw_build.focks[0].iter().copied(), "initial raw Fock")?;
 
     let kfock_prepared: GxtbKfockDirectPreparedF32 = {
         let contribution = dense_fock.as_deref_mut().ok_or_else(|| {
@@ -494,9 +470,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     let repulsion_charge_parameters = resident_repulsion_charge_parameters(model)?;
     let d4_prepared = if let Some(dispersion) = prepared_dispersion.as_ref() {
         let cache = dcache.as_deref_mut().ok_or_else(|| {
-            Error::InvalidInput(
-                "resident D4S-rev requires a mutable geometry cache".to_string(),
-            )
+            Error::InvalidInput("resident D4S-rev requires a mutable geometry cache".to_string())
         })?;
         Some(dispersion.prepare_d4srev_resident_f32(structure, cache)?)
     } else {

@@ -292,7 +292,6 @@ dependencies = [
 name = "dftd4"
 version = "0.1.0"
 dependencies = [
- "algebra",
  "libm",
  "mctc",
  "nalgebra",
@@ -1049,6 +1048,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "revd4"
+version = "0.1.0"
+dependencies = [
+ "dftd4",
+ "ndarray",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1249,6 +1256,7 @@ dependencies = [
  "nalgebra",
  "ndarray",
  "pollster",
+ "revd4",
  "serde",
  "serde_json",
  "sha2",

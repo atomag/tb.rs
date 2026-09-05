@@ -1,0 +1,16 @@
+id: migrate-fixture-system-setup
+language: Rust
+rule:
+  pattern:
+    context: |
+      fn f() {
+        let calc = build_calculator(structure, request)?;
+        let mut wfn = ElectronicState::new(&calc.basis, structure)?;
+      }
+    selector: block
+fix: |
+  {
+    let system = build_system(structure, request)?;
+  }
+message: Replace retired common-system setup with the concrete fixture system.
+severity: error

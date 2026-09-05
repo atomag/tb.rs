@@ -14,7 +14,7 @@
 
 use crate::error::{Error, Result};
 use crate::scf::f32_native::{BlockRangeF32, GxtbScfFockTicket, WebGpuContext};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use ndarray::Array2;
 
@@ -168,7 +168,7 @@ impl GxtbResidentScfSession {
         &mut self,
         context: &WebGpuContext,
         zero_based_iteration: usize,
-        wavefunction: &mut Wavefunction,
+        wavefunction: &mut ElectronicState,
         overlap: &Array2<Real>,
     ) -> Result<Option<ResidentOrbitalStep>> {
         if wavefunction.nspin != 1 || wavefunction.coeff.len() != 1 {
@@ -273,7 +273,7 @@ impl GxtbResidentScfSession {
     /// Capture the canonical CPU seed after the first macrocycle. Subsequent
     /// macrocycles update the occupied space plus four low virtual directions
     /// on the GPU and retain the remaining virtual tail only for API shape.
-    pub(crate) fn capture_orbital_seed(&mut self, wavefunction: &Wavefunction) -> Result<bool> {
+    pub(crate) fn capture_orbital_seed(&mut self, wavefunction: &ElectronicState) -> Result<bool> {
         if self.orbital.is_some() || self.pending_overlap.is_empty() {
             return Ok(false);
         }
@@ -345,7 +345,7 @@ impl GxtbResidentScfSession {
     /// Restore the final mixed full Fock so the generic driver can perform one
     /// CPU canonicalization after convergence without rerunning intermediate
     /// generalized eigensolves.
-    pub(crate) fn restore_final_fock(&mut self, wavefunction: &mut Wavefunction) -> Result<bool> {
+    pub(crate) fn restore_final_fock(&mut self, wavefunction: &mut ElectronicState) -> Result<bool> {
         let Some(orbital) = self.orbital.as_ref() else {
             return Ok(false);
         };

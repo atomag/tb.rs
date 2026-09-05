@@ -1,0 +1,7 @@
+id: borrowed-scf-problem
+valid:
+  - "fn solve(problem: ScfProblem<'_>) {}"
+  - "fn solve(problem: &OtherGeometry) {}"
+invalid:
+  - 'fn solve(problem: &ScfGeometryCache) {}'
+  - 'fn solve(problem: Option<&ScfGeometryCache>) {}'
