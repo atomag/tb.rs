@@ -3,13 +3,13 @@
 //! Reference: tblite/src/tblite/integral/dipole.f90
 
 use crate::basis::r#type::Cgto;
-use mctc::lattice::lattice_translations_for_cutoff as get_lattice_translations;
 use crate::integral::overlap::{
     form_product, horizontal_shift, overlap_1d, transform0, transform0_ceh_compatibility, LMAP, LX,
     MAXL, MAXL2, MLAO, MSAO, SQRT_PI3,
 };
 use mctc::env::{Real, Result};
 use mctc::io::{Lattice, Structure};
+use mctc::lattice::lattice_translations_for_cutoff as get_lattice_translations;
 use ndarray::Array2;
 
 /// Dipole integral type [3, nao, nao] for x, y, z components

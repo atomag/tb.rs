@@ -88,15 +88,29 @@ pub fn prepare_gfn2_response(
     response_model: ExcitationMethod,
 ) -> Result<ResponseInput<'_>> {
     if !convergence.converged {
-        return Err(Error::Convergence("STDA requires a converged GFN2 single point".into()));
+        return Err(Error::Convergence(
+            "STDA requires a converged GFN2 single point".into(),
+        ));
     }
-    if !matches!(response_model, ExcitationMethod::StdaXtb | ExcitationMethod::StdaGxtb) {
-        return Err(Error::UnsupportedProperty("GFN2 orbital adapter requires an explicit supported STDA response model".into()));
+    if !matches!(
+        response_model,
+        ExcitationMethod::StdaXtb | ExcitationMethod::StdaGxtb
+    ) {
+        return Err(Error::UnsupportedProperty(
+            "GFN2 orbital adapter requires an explicit supported STDA response model".into(),
+        ));
     }
-    let state = calculation.state().ok_or_else(|| Error::InvalidInput("GFN2 session has no electronic state".into()))?;
+    let state = calculation
+        .state()
+        .ok_or_else(|| Error::InvalidInput("GFN2 session has no electronic state".into()))?;
     validate_periodic_cell(calculation.structure())?;
-    gxtb::ground_state_from_converged_state(calculation.structure(), calculation.basis(), state,
-        response_model, true)
+    gxtb::ground_state_from_converged_state(
+        calculation.structure(),
+        calculation.basis(),
+        state,
+        response_model,
+        true,
+    )
 }
 
 /// Compute a molecular sTDA-xTB excitation spectrum.

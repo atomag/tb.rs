@@ -27,9 +27,9 @@ use tb::audit::exchange_recovery::{
     GxtbKfockCluster1ScaleFields, GxtbKfockDenseFock, GxtbMfxDenseFock, GxtbMfxOfxDenseFock,
     GxtbOfxDenseFock,
 };
-use tb::xtb::{Gxtb, ScfOptions};
 use tb::xtb::gxtb::spin::{gxtb_spin_channel, GxtbSpinPolarization};
 use tb::xtb::GxtbModel;
+use tb::xtb::{Gxtb, ScfOptions};
 
 fn fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb")
@@ -1350,9 +1350,9 @@ fn o6_7_owner_panel_exchange_assembly_matches_released() {
             )
             .unwrap();
         let calc = Gxtb::default().prepare(structure.clone()).unwrap();
-        let ledger =
-            calc.fixed_density_full_ledger(&wfn, &ScfOptions::default())
-                .unwrap();
+        let ledger = calc
+            .fixed_density_full_ledger(&wfn, &ScfOptions::default())
+            .unwrap();
         let production_final = ledger.matrices.hamiltonian.as_ref().unwrap();
         let mut exchange = GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
             &structure,
@@ -1491,9 +1491,9 @@ fn o6_7_full_preexchange_dependency_diagnostic() {
             )
             .unwrap();
         let calc = Gxtb::default().prepare(structure.clone()).unwrap();
-        let ledger =
-            calc.fixed_density_full_ledger(&wfn, &ScfOptions::default())
-                .unwrap();
+        let ledger = calc
+            .fixed_density_full_ledger(&wfn, &ScfOptions::default())
+            .unwrap();
         let final_fock = ledger.matrices.hamiltonian.as_ref().unwrap();
         if root.join("scalar_writer_chain.json").exists() {
             let chain: serde_json::Value = serde_json::from_str(
@@ -2629,10 +2629,12 @@ fn o7_4_unrestricted_runtime_channel_conversion_matches_released_alpha_beta_delt
         without_spin.qsh[1].fill(0.0);
         without_spin.qat[1].fill(0.0);
         let calc = Gxtb::default().prepare(structure.clone()).unwrap();
-        let full = calc.fixed_density_electronic_ledger(&wfn, &ScfOptions::default())
-        .unwrap();
-        let zero = calc.fixed_density_electronic_ledger(&without_spin, &ScfOptions::default())
-        .unwrap();
+        let full = calc
+            .fixed_density_electronic_ledger(&wfn, &ScfOptions::default())
+            .unwrap();
+        let zero = calc
+            .fixed_density_electronic_ledger(&without_spin, &ScfOptions::default())
+            .unwrap();
         for spin in 0..2 {
             let field = if spin == 0 {
                 "alpha_ao_delta"

@@ -7,9 +7,9 @@ use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::Array2;
 
 use crate::basis::BasisSet;
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::integral::overlap::{solid_harmonic_values, MSAO};
-use crate::electronic::ElectronicState;
 
 /// Orthogonal or general cube grid in Bohr.
 #[derive(Debug, Clone, Copy, PartialEq)]

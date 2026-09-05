@@ -5,11 +5,11 @@
 use mctc::env::Real;
 use mctc::io::Structure;
 
-use crate::post_processing::dictionary::DoubleDictionary;
 use crate::context::Context;
-use crate::param::molmom::MolmomRecord;
-use crate::post_processing::r#type::{PostProcessingTimer, PostProcessingType};
 use crate::electronic::ElectronicState;
+use crate::param::molmom::MolmomRecord;
+use crate::post_processing::dictionary::DoubleDictionary;
+use crate::post_processing::r#type::{PostProcessingTimer, PostProcessingType};
 
 /// Label for molecular multipole moments post-processing
 const LABEL: &str = "Molecular Multipole Moments";

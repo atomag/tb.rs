@@ -9,8 +9,8 @@ use ndarray::{Array1, Array2};
 
 use crate::container::{ContainerCache, InteractionResults, InteractionType};
 use crate::context::Context;
-use crate::scf::potential::ScfPotentialScratch;
 use crate::electronic::ElectronicState;
+use crate::scf::potential::ScfPotentialScratch;
 
 use super::data::shift::load_shift_parameters;
 use super::input::MethodFamily;

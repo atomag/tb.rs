@@ -7,13 +7,13 @@
 
 use crate::container::{ContainerCache, InteractionResults, InteractionType};
 use crate::context::Context;
+use crate::electronic::ElectronicState;
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
 use crate::solvation::cpcm_dd::{DomainDecomposition, DomainDecompositionInput};
 use crate::solvation::data::get_vdw_rad_cosmo;
 use crate::solvation::lebedev::{LebedevOrder, GRID_SIZE};
 use crate::solvation::{SolvationModel, SolvationModelType, SolvationState, Solvent};
-use crate::electronic::ElectronicState;
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};

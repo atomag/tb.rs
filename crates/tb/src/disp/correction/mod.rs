@@ -2,8 +2,8 @@ use mctc::io::Structure;
 
 use crate::error::Result;
 
-use dftd3::D3Dispersion;
 use super::d4::D4Dispersion;
+use dftd3::D3Dispersion;
 
 /// Physical family of an installed dispersion correction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

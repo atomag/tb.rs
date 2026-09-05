@@ -8,9 +8,9 @@ use ndarray::{Array1, Array2, Array3};
 
 use crate::container::{ContainerCache, InteractionResults, InteractionType};
 use crate::context::Context;
+use crate::electronic::ElectronicState;
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::electronic::ElectronicState;
 
 use super::cm5::Cm5Correction;
 use super::data::cds::load_cds_parameters;
@@ -615,8 +615,8 @@ mod tests {
     use crate::basis::BasisSet;
     use crate::container::ContainerCache;
     use crate::context::Context;
-    use crate::scf::potential::ScfPotentialScratch;
     use crate::electronic::ElectronicState;
+    use crate::scf::potential::ScfPotentialScratch;
     use mctc::io::{Element, PeriodicBoundary};
     use nalgebra::Point3;
     use ndarray::array;

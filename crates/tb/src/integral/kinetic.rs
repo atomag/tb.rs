@@ -13,11 +13,11 @@
 //! using the Osamura-Yoshida recurrence relations with modified angular momentum terms.
 
 use crate::basis::r#type::Cgto;
-use mctc::lattice::lattice_translations_for_periodic_lattice;
 use crate::integral::overlap;
 use crate::integral::recurrence::{form_product, horizontal_shift, overlap_1d};
 use mctc::env::{Real, Result};
 use mctc::io::{Lattice, Structure};
+use mctc::lattice::lattice_translations_for_periodic_lattice;
 use ndarray::Array2;
 
 /// Kinetic energy integral type

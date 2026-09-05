@@ -5,8 +5,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use mctc::io::{read_structure, CoordinateUnit};
-use tb::xtb::Gxtb;
 use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbScfPolicy};
+use tb::xtb::Gxtb;
 use tb::ScfOptions;
 
 fn parse_repetitions(value: Option<String>) -> Result<usize, Box<dyn Error>> {

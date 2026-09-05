@@ -585,6 +585,7 @@ impl SygvdSolver {
         Self::write_values_into_hamiltonian(hamiltonian, n, &mut context, eigenvalues_out, Some(iu))
     }
 
+    #[cfg(test)]
     pub(crate) fn solve_values_in_range_prepared_in_place(
         &mut self,
         hamiltonian: &mut Array2<Real>,
@@ -958,6 +959,7 @@ impl SygvdSolver {
         Ok(vector_count)
     }
 
+    #[cfg(test)]
     fn write_values_in_range_into_hamiltonian(
         hamiltonian: &mut Array2<Real>,
         n: usize,
@@ -1111,6 +1113,7 @@ impl SygvdSolver {
         Ok(solved)
     }
 
+    #[cfg(test)]
     fn solve_hamiltonian_in_place_range(
         hamiltonian: &mut Array2<Real>,
         context: &mut SolveContext<'_>,

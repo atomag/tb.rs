@@ -148,6 +148,7 @@ pub(crate) fn dsyevd_with_scratch_vector_limit_dynamic(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn dsyevd_with_scratch_vector_range(
     jobz: char,
     uplo: char,

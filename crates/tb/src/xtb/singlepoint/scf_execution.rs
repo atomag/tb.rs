@@ -147,9 +147,11 @@ pub(super) fn run_scf(
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
     let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
 
-    let mut coulomb_model = xtb_calc.coulomb.clone();
-    if mol.periodic != mctc::io::PeriodicBoundary::None {
-        coulomb_model.enable_periodic(mol, 1.0e-6)?;
+    let mut coulomb_model = xtb_calc.gfn2_coulomb().cloned();
+    if let Some(coulomb) = coulomb_model.as_mut() {
+        if mol.periodic != mctc::io::PeriodicBoundary::None {
+            coulomb.enable_periodic(mol, 1.0e-6)?;
+        }
     }
 
     // g-xTB owns its electronically coupled D4 object inside the prepared SCF
@@ -174,7 +176,7 @@ pub(super) fn run_scf(
         mol,
         &xtb_calc.basis,
         &xtb_calc.h0,
-        Some(&coulomb_model),
+        coulomb_model.as_ref(),
         scf_spin_polarization,
         &mut scf_settings,
         &mut runtime.scf,
@@ -263,7 +265,10 @@ pub(super) fn apply_hard_pbc_trah_policy(
     settings.trah.min_tol_micro = settings.trah.min_tol_micro.min(1.0e-6);
 }
 
-pub(super) fn hard_pbc_gfn2_trah_policy_applies(mol: &Structure, xtb_calc: &impl PreparedXtbSystem) -> bool {
+pub(super) fn hard_pbc_gfn2_trah_policy_applies(
+    mol: &Structure,
+    xtb_calc: &impl PreparedXtbSystem,
+) -> bool {
     xtb_calc.h0.is_gfn2()
         && mol.periodic != PeriodicBoundary::None
         && xtb_calc.is_spin_polarized()

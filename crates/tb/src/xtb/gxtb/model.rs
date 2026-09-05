@@ -104,10 +104,9 @@ pub use self::{
     AtomMap as GxtbAtomMap, CoordinationChannels as GxtbCoordinationNumbers,
     CoordinationDerivatives as GxtbInternalCoordinationDerivatives,
     ElementRepulsionParameters as GxtbElementRepulsionParameters,
-    Hamiltonian as GxtbOneElectronHamiltonian, Model as GxtbModel,
-    PreparedSystem as GxtbPreparedPreScfComponents, RepulsionInput as GxtbRepulsionInput,
-    RepulsionModel as GxtbRepulsionModel, ResponseLevel as GxtbDerivativeCapability,
-    RuntimeCache as GxtbModelCache,
+    Hamiltonian as GxtbOneElectronHamiltonian, PreparedSystem as GxtbPreparedPreScfComponents,
+    RepulsionInput as GxtbRepulsionInput, RepulsionModel as GxtbRepulsionModel,
+    ResponseLevel as GxtbDerivativeCapability, RuntimeCache as GxtbModelCache,
 };
 
 /// Atom indexing used by the g-xTB model for a fixed element sequence.

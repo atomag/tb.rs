@@ -106,7 +106,11 @@ fn released_gxtb_transform_f32(
     // normalized cosine is rounded and is unsuitable for classifying x=y=0.
     // This is the existing tblite harmonic matrix's cos(phi)=1 polar gauge.
     let axial = displacement[0] == 0.0 && displacement[1] == 0.0;
-    let cost = if axial { displacement[2].signum() } else { normalized[2] };
+    let cost = if axial {
+        displacement[2].signum()
+    } else {
+        normalized[2]
+    };
     let (sint, cosp, sinp) = if axial || cost.abs() == 1.0 {
         (0.0, 1.0, 0.0)
     } else if cost.abs() == 0.0 {

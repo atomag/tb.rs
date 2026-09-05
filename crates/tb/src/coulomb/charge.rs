@@ -31,10 +31,8 @@ pub struct ChargeCoulomb {
 }
 
 impl ChargeCoulomb {
-    /// Construct the inactive generic Coulomb slot carried by g-xTB.
-    ///
-    /// g-xTB owns charge-fluctuation terms in its prepared model; this value
-    /// exists only until shared calculator storage is split by method.
+    /// Empty negative-control model used by isolated method-routing tests.
+    #[cfg(test)]
     pub(crate) fn inactive_gxtb_slot() -> Self {
         Self {
             cutoff: 40.0,

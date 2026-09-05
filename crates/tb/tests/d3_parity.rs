@@ -3,10 +3,10 @@
 //! The fixture was generated with `dftd3.interface.DispersionModel` and
 //! `RationalDampingParam`; its package version and parameters are embedded.
 
+use dftd3::{D3Dispersion, D3Parameters};
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use serde_json::Value;
-use dftd3::{D3Dispersion, D3Parameters};
 
 fn element(atomic_number: u64) -> Element {
     match atomic_number {

@@ -8,10 +8,10 @@
 
 use crate::basis::BasisSet;
 use crate::coulomb::multipole::MultipoleInputScratch;
+use crate::electronic::ElectronicState;
 use crate::error::Result;
 use crate::scf::execution::ScfExecutionHooks;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::Array1;

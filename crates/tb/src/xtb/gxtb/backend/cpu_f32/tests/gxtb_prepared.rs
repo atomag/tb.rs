@@ -1,8 +1,8 @@
 use super::super::*;
 use crate::coulomb::multipole::MultipoleInputScratch;
+use crate::electronic::ElectronicState;
 use crate::scf::model::ScfMethodInput;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::electronic::ElectronicState;
 use crate::xtb::gxtb::charge::Expansion;
 use crate::xtb::gxtb::multipole::Electrostatics;
 use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
@@ -452,9 +452,11 @@ fn production_webgpu_method_potential_matches_cpu_on_real_fixtures() {
 
     for case in REAL_FIXTURES {
         let (structure, prepared) = prepare_fixture(case);
-        let calculator = crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient).unwrap_or_else(|error| {
-            panic!("construct potential {} calculator: {error}", case.name)
-        });
+        let calculator = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap_or_else(|error| panic!("construct potential {} calculator: {error}", case.name));
         let mut wavefunction =
             ElectronicState::new(calculator.basis(), &structure).unwrap_or_else(|error| {
                 panic!("construct potential {} wavefunction: {error}", case.name)
@@ -585,9 +587,11 @@ fn production_required_webgpu_policy_matches_cpu_on_real_fixtures() {
 
     for case in REAL_FIXTURES {
         let (structure, prepared) = prepare_fixture(case);
-        let calculator = crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient).unwrap_or_else(|error| {
-            panic!("construct production {} calculator: {error}", case.name)
-        });
+        let calculator = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap_or_else(|error| panic!("construct production {} calculator: {error}", case.name));
         let mut cpu_wavefunction = ElectronicState::new(calculator.basis(), &structure)
             .unwrap_or_else(|error| panic!("construct CPU {} wavefunction: {error}", case.name));
         let mut gpu_wavefunction = ElectronicState::new(calculator.basis(), &structure)
@@ -651,8 +655,11 @@ fn production_fused_hybrid_matches_legacy_webgpu_on_closed_and_open_shell_fixtur
 
     for case in [REAL_FIXTURES[0], REAL_FIXTURES[2]] {
         let (structure, prepared) = prepare_fixture(case);
-        let calculator = crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient)
-            .unwrap_or_else(|error| panic!("construct fused {} calculator: {error}", case.name));
+        let calculator = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap_or_else(|error| panic!("construct fused {} calculator: {error}", case.name));
         let mut legacy_wavefunction = ElectronicState::new(calculator.basis(), &structure)
             .unwrap_or_else(|error| panic!("construct legacy {} wavefunction: {error}", case.name));
         let mut fused_wavefunction = ElectronicState::new(calculator.basis(), &structure)
@@ -743,8 +750,11 @@ fn production_required_webgpu_analytical_gradients_match_cpu() {
         REAL_FIXTURES[5],
     ] {
         let (structure, _) = prepare_fixture(case);
-        let calculator = crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient)
-            .unwrap_or_else(|error| panic!("construct gradient {} calculator: {error}", case.name));
+        let calculator = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap_or_else(|error| panic!("construct gradient {} calculator: {error}", case.name));
         let mut cpu_wavefunction = ElectronicState::new(calculator.basis(), &structure)
             .unwrap_or_else(|error| {
                 panic!("construct CPU gradient {} wavefunction: {error}", case.name)
@@ -816,7 +826,9 @@ fn production_webgpu_iterative_analytical_gradient_matches_central_difference() 
         scf: ScfGxtbScfPolicy::WebGpuF32Required,
         ..GxtbExecutionPolicy::default()
     };
-    let calculator = crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient).unwrap();
+    let calculator =
+        crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient)
+            .unwrap();
     let mut wavefunction = ElectronicState::new(calculator.basis(), &structure).unwrap();
     let analytical_result = xtb_singlepoint(
         &structure,
@@ -852,7 +864,11 @@ fn production_webgpu_iterative_analytical_gradient_matches_central_difference() 
     let displaced_energy = |delta: f64| {
         let mut displaced = structure.clone();
         displaced.positions[1].x += delta;
-        let displaced_calculator = crate::xtb::gxtb::GxtbSystem::new(&displaced, crate::xtb::gxtb::ResponseLevel::Gradient).unwrap();
+        let displaced_calculator = crate::xtb::gxtb::GxtbSystem::new(
+            &displaced,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap();
         let mut displaced_wavefunction =
             ElectronicState::new(displaced_calculator.basis(), &displaced).unwrap();
         xtb_singlepoint(
@@ -884,7 +900,9 @@ fn production_webgpu_iterative_analytical_gradient_matches_central_difference() 
 fn production_webgpu_policy_has_explicit_gradient_fallback_and_periodic_boundary() {
     let case = REAL_FIXTURES[0];
     let (structure, _) = prepare_fixture(case);
-    let calculator = crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient).unwrap();
+    let calculator =
+        crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient)
+            .unwrap();
     let required_execution = GxtbExecutionPolicy {
         one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
         scf: ScfGxtbScfPolicy::WebGpuF32Required,
@@ -913,7 +931,11 @@ fn production_webgpu_policy_has_explicit_gradient_fallback_and_periodic_boundary
         Lattice::new(Matrix3::identity() * 18.0),
         PeriodicBoundary::Bulk,
     );
-    let periodic_calculator = crate::xtb::gxtb::GxtbSystem::new(&periodic_structure, crate::xtb::gxtb::ResponseLevel::Gradient).unwrap();
+    let periodic_calculator = crate::xtb::gxtb::GxtbSystem::new(
+        &periodic_structure,
+        crate::xtb::gxtb::ResponseLevel::Gradient,
+    )
+    .unwrap();
     let mut periodic_wavefunction =
         ElectronicState::new(periodic_calculator.basis(), &periodic_structure).unwrap();
     let periodic_error = xtb_singlepoint(
@@ -936,7 +958,9 @@ fn production_webgpu_policy_has_explicit_gradient_fallback_and_periodic_boundary
 fn finite_gxtb_required_webgpu_scf_analytical_gradient_matches_cpu() {
     let case = REAL_FIXTURES[0];
     let (structure, _) = prepare_fixture(case);
-    let calculator = crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient).unwrap();
+    let calculator =
+        crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient)
+            .unwrap();
     let required_execution = GxtbExecutionPolicy {
         scf: ScfGxtbScfPolicy::WebGpuF32Required,
         ..GxtbExecutionPolicy::default()
@@ -963,7 +987,11 @@ fn finite_gxtb_required_webgpu_scf_analytical_gradient_matches_cpu() {
         Lattice::new(Matrix3::identity() * 18.0),
         PeriodicBoundary::Bulk,
     );
-    let periodic_calculator = crate::xtb::gxtb::GxtbSystem::new(&periodic_structure, crate::xtb::gxtb::ResponseLevel::Gradient).unwrap();
+    let periodic_calculator = crate::xtb::gxtb::GxtbSystem::new(
+        &periodic_structure,
+        crate::xtb::gxtb::ResponseLevel::Gradient,
+    )
+    .unwrap();
     let mut periodic_wavefunction =
         ElectronicState::new(periodic_calculator.basis(), &periodic_structure).unwrap();
     let periodic_error = xtb_singlepoint(
@@ -1031,8 +1059,9 @@ fn accuracy_audit_external_geometry_component_errors() {
         .gxtb_prepared_one_electron_f32(&structure, &prepared)
         .unwrap_or_else(|error| panic!("execute accuracy-audit one-electron graph: {error}"));
 
-    let calculator = crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient)
-        .unwrap_or_else(|error| panic!("construct accuracy-audit calculator: {error}"));
+    let calculator =
+        crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient)
+            .unwrap_or_else(|error| panic!("construct accuracy-audit calculator: {error}"));
     let mut wavefunction = ElectronicState::new(calculator.basis(), &structure)
         .unwrap_or_else(|error| panic!("construct accuracy-audit wavefunction: {error}"));
     let result = xtb_singlepoint(

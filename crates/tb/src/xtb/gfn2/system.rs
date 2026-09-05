@@ -7,7 +7,6 @@ use crate::classical::halogen::HalogenCorrection;
 use crate::container::{ContainerCache, InteractionList};
 use crate::context::Context;
 use crate::coulomb::effective::EffectiveCoulomb;
-use dftd3::{D3Dispersion, D3Parameters};
 use crate::disp::d4::D4Dispersion;
 use crate::disp::{DispersionCorrection, DispersionKind};
 use crate::error::{Error, Result};
@@ -16,6 +15,7 @@ use crate::repulsion::r#type::RepulsionType;
 use crate::solvation::SolvationInput;
 use crate::xtb::common::{PreparedXtbSystem, XtbCommon, XtbFamily};
 use crate::xtb::h0::CoreHamiltonian;
+use dftd3::{D3Dispersion, D3Parameters};
 use mctc::env::Real;
 use mctc::io::Structure;
 
@@ -23,6 +23,9 @@ use mctc::io::Structure;
 pub(crate) struct Gfn2System {
     pub(super) structure: Structure,
     common: XtbCommon,
+    pub(crate) coulomb: EffectiveCoulomb,
+    pub(crate) repulsion: EffectiveRepulsion,
+    pub(crate) halogen: Option<HalogenCorrection>,
 }
 
 impl Gfn2System {
@@ -45,13 +48,13 @@ impl Gfn2System {
         ));
         Ok(Self {
             structure: structure.clone(),
+            coulomb,
+            repulsion,
+            halogen,
             common: XtbCommon {
                 basis,
                 h0,
-                coulomb,
-                repulsion,
                 dispersion,
-                halogen,
                 max_iter: 250,
                 mixer_damping: 0.4,
                 interactions: InteractionList::new(),
@@ -110,6 +113,18 @@ impl DerefMut for Gfn2System {
 
 impl PreparedXtbSystem for Gfn2System {
     const FAMILY: XtbFamily = XtbFamily::Gfn2;
+
+    fn gfn2_coulomb(&self) -> Option<&EffectiveCoulomb> {
+        Some(&self.coulomb)
+    }
+
+    fn gfn2_repulsion(&self) -> Result<&EffectiveRepulsion> {
+        Ok(&self.repulsion)
+    }
+
+    fn gfn2_halogen(&self) -> Option<&HalogenCorrection> {
+        self.halogen.as_ref()
+    }
 
     fn rebuild(&self, structure: &Structure) -> Result<Self> {
         if self.has_interactions() || self.has_solvation() {

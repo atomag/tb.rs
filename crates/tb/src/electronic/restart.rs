@@ -3,13 +3,13 @@
 //! Reference: tblite/src/tblite/wavefunction/restart.f90
 
 use crate::basis::BasisSet;
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::io::numpy::load::{
     load_npy_rdp_2d_from_reader, load_npy_rdp_3d_from_reader, load_npy_rdp_from_reader,
 };
 use crate::io::numpy::utils::Reader;
 use crate::io::numpy::{load_npz_buffers, save_npz_archive, NpzArray};
-use crate::electronic::ElectronicState;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 #[cfg(feature = "restart-json")]
@@ -118,7 +118,11 @@ impl RestartData {
         }
     }
 
-    pub fn to_wavefunction(&self, basis: &BasisSet, structure: &Structure) -> Result<ElectronicState> {
+    pub fn to_wavefunction(
+        &self,
+        basis: &BasisSet,
+        structure: &Structure,
+    ) -> Result<ElectronicState> {
         let mut wfn = ElectronicState::new(basis, structure)?;
         wfn.kt = self.kt;
         wfn.nel = self.nel.clone();

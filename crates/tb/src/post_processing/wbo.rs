@@ -5,11 +5,11 @@
 use mctc::env::Real;
 use mctc::io::Structure;
 
-use crate::post_processing::dictionary::DoubleDictionary;
 use crate::container::ContainerCache;
 use crate::context::Context;
-use crate::post_processing::r#type::{PostProcessingTimer, PostProcessingType};
 use crate::electronic::ElectronicState;
+use crate::post_processing::dictionary::DoubleDictionary;
+use crate::post_processing::r#type::{PostProcessingTimer, PostProcessingType};
 
 /// Wiberg-Mayer bond orders post-processing type
 #[derive(Debug, Clone)]

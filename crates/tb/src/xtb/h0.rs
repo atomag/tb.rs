@@ -8,7 +8,6 @@
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
 use crate::ceh::diat_trafo::{diat_trafo_grad_tblite_source, diat_trafo_released_gxtb};
-use mctc::lattice::lattice_translations_for_cutoff;
 use crate::integral::multipole::{
     multipole_cgto_into, shift_operator_values as shift_multipole_operator_values,
     MultipoleCgtoWorkspace,
@@ -33,6 +32,7 @@ use crate::xtb::{gfn2_basis_data, gfn2_h0_data, gxtb_param_data, gxtb_xtb_param_
 use mctc::data::{atomic_radius, covalent_radius_full, pauling_en};
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, Structure};
+use mctc::lattice::lattice_translations_for_cutoff;
 use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2};
 use sha2::{Digest, Sha256};
 use std::mem::size_of;

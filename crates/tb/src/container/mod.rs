@@ -14,10 +14,10 @@ use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 
 use crate::context::Context;
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::electronic::ElectronicState;
 
 // Re-export from submodules
 pub use cache::{ContainerCache, InteractionCacheList, InteractionResults};

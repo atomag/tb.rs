@@ -1,8 +1,8 @@
 use crate::basis::BasisSet;
+use crate::electronic::fermi::{get_aufbau_filling, get_fermi_filling};
 use crate::electronic::integrals::{
     HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
 };
-use crate::electronic::fermi::{get_aufbau_filling, get_fermi_filling};
 use mctc::io::Structure;
 use ndarray::{s, Array1, Array2, Array3};
 #[cfg(test)]
@@ -28,1455 +28,1229 @@ pub(crate) fn dense_projector_algebra_gemm_call_count_for_tests() -> usize {
 
 #[derive(Debug, Clone)]
 #[allow(non_snake_case)]
-pub struct ElectronicState { // Temperature and electron count
-pub kt: f64,      // Electronic temperature (Fermi-Dirac)
-pub nocc: f64,    // Number of occupied electrons
-pub nuhf: f64,    // Number of unpaired electrons
-pub nspin: usize, // Number of spin channels (1=RHF, 2=UHF)
+pub struct ElectronicState {
+    // Temperature and electron count
+    pub kt: f64,      // Electronic temperature (Fermi-Dirac)
+    pub nocc: f64,    // Number of occupied electrons
+    pub nuhf: f64,    // Number of unpaired electrons
+    pub nspin: usize, // Number of spin channels (1=RHF, 2=UHF)
 
-// Occupation
-pub nel: Vec<f64>,  // Raw alpha/beta electron counts
-pub n0at: Vec<f64>, // Reference atomic occupations
-pub n0sh: Vec<f64>, // Reference shell occupations
+    // Occupation
+    pub nel: Vec<f64>,  // Raw alpha/beta electron counts
+    pub n0at: Vec<f64>, // Reference atomic occupations
+    pub n0sh: Vec<f64>, // Reference shell occupations
 
-// Density and orbitals
-pub density: Vec<Array2<f64>>, // Logical density channels [nao, nao]
-pub coeff: Vec<Array2<f64>>,   // Logical MO coefficients [nao, nao]
-pub emo: Vec<Array1<f64>>,     // Logical MO energies [nao]
-pub focc: Vec<Array1<f64>>,    // Raw occupation channels [nao]
+    // Density and orbitals
+    pub density: Vec<Array2<f64>>, // Logical density channels [nao, nao]
+    pub coeff: Vec<Array2<f64>>,   // Logical MO coefficients [nao, nao]
+    pub emo: Vec<Array1<f64>>,     // Logical MO energies [nao]
+    pub focc: Vec<Array1<f64>>,    // Raw occupation channels [nao]
 
-// Charges
-pub qat: Vec<Array1<f64>>, // Atomic charges [nat] per spin
-pub qsh: Vec<Array1<f64>>, // Shell charges [nsh] per spin
-// Cached structure/basis mappings to avoid repeated construction.
-pub ao_to_atom: Vec<usize>,
-pub ao_to_shell: Vec<usize>,
-pub shell_to_atom: Vec<usize>,
-// Nuclear charges as element atomic numbers (Z) for each atom.
-pub atomic_numbers: Vec<f64>,
+    // Charges
+    pub qat: Vec<Array1<f64>>, // Atomic charges [nat] per spin
+    pub qsh: Vec<Array1<f64>>, // Shell charges [nsh] per spin
+    // Cached structure/basis mappings to avoid repeated construction.
+    pub ao_to_atom: Vec<usize>,
+    pub ao_to_shell: Vec<usize>,
+    pub shell_to_atom: Vec<usize>,
+    // Nuclear charges as element atomic numbers (Z) for each atom.
+    pub atomic_numbers: Vec<f64>,
 
-// Charge derivatives
-pub dqatdr: Vec<Array3<f64>>, // Derivative of atomic charge w.r. to positions [nspin, 3, nat, nat]
-pub dqatdL: Vec<Array3<f64>>, // Derivative of atomic charge w.r. to cell vectors [nspin, 3, nat, nat]
-pub dqshdr: Vec<Array3<f64>>, // Derivative of shell charge w.r. to positions [nspin, 3, nat, nsh]
-pub dqshdL: Vec<Array3<f64>>, // Derivative of shell charge w.r. to cell vectors [nspin, 3, nat, nsh]
-derivative_natoms: usize,
-derivative_nshells: usize,
+    // Charge derivatives
+    pub dqatdr: Vec<Array3<f64>>, // Derivative of atomic charge w.r. to positions [nspin, 3, nat, nat]
+    pub dqatdL: Vec<Array3<f64>>, // Derivative of atomic charge w.r. to cell vectors [nspin, 3, nat, nat]
+    pub dqshdr: Vec<Array3<f64>>, // Derivative of shell charge w.r. to positions [nspin, 3, nat, nsh]
+    pub dqshdL: Vec<Array3<f64>>, // Derivative of shell charge w.r. to cell vectors [nspin, 3, nat, nsh]
+    derivative_natoms: usize,
+    derivative_nshells: usize,
 
-// Multipole moments
-pub dpat: Vec<Array2<f64>>, // Atomic dipoles [3, nat] per spin
-pub qpat: Vec<Array2<f64>>, // Atomic quadrupoles [6, nat] per spin in Fortran order (xx,xy,yy,xz,yz,zz)
+    // Multipole moments
+    pub dpat: Vec<Array2<f64>>, // Atomic dipoles [3, nat] per spin
+    pub qpat: Vec<Array2<f64>>, // Atomic quadrupoles [6, nat] per spin in Fortran order (xx,xy,yy,xz,yz,zz)
 
-// Energy-weighted density (X-matrix) for gradients and stress
-// X_mu_nu = sum_i f_i * epsilon_i * C_mu_i * C_nu_i
-pub xmat: Vec<Array2<f64>>, // Energy-weighted density per spin [nao, nao]
-// Reusable projector workspace for density/X assembly.
-orbital_scratch: Vec<Array2<f64>>, }
+    // Energy-weighted density (X-matrix) for gradients and stress
+    // X_mu_nu = sum_i f_i * epsilon_i * C_mu_i * C_nu_i
+    pub xmat: Vec<Array2<f64>>, // Energy-weighted density per spin [nao, nao]
+    // Reusable projector workspace for density/X assembly.
+    orbital_scratch: Vec<Array2<f64>>,
+}
 
-impl Default for ElectronicState { fn default() -> Self {
-    // Create a minimal wavefunction for testing
-    Self {
-        kt: 0.0,
-        nocc: 0.0,
-        nuhf: 0.0,
-        nspin: 1,
-        nel: vec![0.0, 0.0],
-        n0at: vec![0.0; 1],
-        n0sh: vec![0.0; 1],
-        density: vec![Array2::zeros((1, 1))],
-        coeff: vec![Array2::eye(1)],
-        emo: vec![Array1::zeros(1)],
-        focc: vec![Array1::zeros(1), Array1::zeros(1)],
-        qat: vec![Array1::zeros(1)],
-        qsh: vec![Array1::zeros(1)],
-        dqatdr: Vec::new(),
-        dqatdL: Vec::new(),
-        dqshdr: Vec::new(),
-        dqshdL: Vec::new(),
-        derivative_natoms: 1,
-        derivative_nshells: 1,
-        dpat: vec![Array2::zeros((3, 1))],
-        qpat: vec![Array2::zeros((6, 1))],
-        xmat: vec![Array2::zeros((0, 0))],
-        orbital_scratch: vec![Array2::zeros((1, 0))],
-        ao_to_atom: Vec::new(),
-        ao_to_shell: Vec::new(),
-        shell_to_atom: Vec::new(),
-        atomic_numbers: vec![0.0],
+impl Default for ElectronicState {
+    fn default() -> Self {
+        // Create a minimal wavefunction for testing
+        Self {
+            kt: 0.0,
+            nocc: 0.0,
+            nuhf: 0.0,
+            nspin: 1,
+            nel: vec![0.0, 0.0],
+            n0at: vec![0.0; 1],
+            n0sh: vec![0.0; 1],
+            density: vec![Array2::zeros((1, 1))],
+            coeff: vec![Array2::eye(1)],
+            emo: vec![Array1::zeros(1)],
+            focc: vec![Array1::zeros(1), Array1::zeros(1)],
+            qat: vec![Array1::zeros(1)],
+            qsh: vec![Array1::zeros(1)],
+            dqatdr: Vec::new(),
+            dqatdL: Vec::new(),
+            dqshdr: Vec::new(),
+            dqshdL: Vec::new(),
+            derivative_natoms: 1,
+            derivative_nshells: 1,
+            dpat: vec![Array2::zeros((3, 1))],
+            qpat: vec![Array2::zeros((6, 1))],
+            xmat: vec![Array2::zeros((0, 0))],
+            orbital_scratch: vec![Array2::zeros((1, 0))],
+            ao_to_atom: Vec::new(),
+            ao_to_shell: Vec::new(),
+            shell_to_atom: Vec::new(),
+            atomic_numbers: vec![0.0],
+        }
     }
-} }
+}
 
-impl ElectronicState { fn copy_array1_vec(dst: &mut Vec<Array1<f64>>, src: &[Array1<f64>]) {
-    if dst.len() != src.len() {
-        *dst = src.to_vec();
-        return;
-    }
-    for (dst_item, src_item) in dst.iter_mut().zip(src.iter()) {
-        if dst_item.len() != src_item.len() {
+impl ElectronicState {
+    fn copy_array1_vec(dst: &mut Vec<Array1<f64>>, src: &[Array1<f64>]) {
+        if dst.len() != src.len() {
             *dst = src.to_vec();
             return;
         }
-        dst_item.assign(src_item);
+        for (dst_item, src_item) in dst.iter_mut().zip(src.iter()) {
+            if dst_item.len() != src_item.len() {
+                *dst = src.to_vec();
+                return;
+            }
+            dst_item.assign(src_item);
+        }
     }
-}
 
-fn copy_array2_vec(dst: &mut Vec<Array2<f64>>, src: &[Array2<f64>]) {
-    if dst.len() != src.len() {
-        *dst = src.to_vec();
-        return;
-    }
-    for (dst_item, src_item) in dst.iter_mut().zip(src.iter()) {
-        if dst_item.dim() != src_item.dim() {
+    fn copy_array2_vec(dst: &mut Vec<Array2<f64>>, src: &[Array2<f64>]) {
+        if dst.len() != src.len() {
             *dst = src.to_vec();
             return;
         }
-        dst_item.assign(src_item);
+        for (dst_item, src_item) in dst.iter_mut().zip(src.iter()) {
+            if dst_item.dim() != src_item.dim() {
+                *dst = src.to_vec();
+                return;
+            }
+            dst_item.assign(src_item);
+        }
     }
-}
 
-fn copy_array3_vec(dst: &mut Vec<Array3<f64>>, src: &[Array3<f64>]) {
-    if dst.len() != src.len() {
-        *dst = src.to_vec();
-        return;
-    }
-    for (dst_item, src_item) in dst.iter_mut().zip(src.iter()) {
-        if dst_item.dim() != src_item.dim() {
+    fn copy_array3_vec(dst: &mut Vec<Array3<f64>>, src: &[Array3<f64>]) {
+        if dst.len() != src.len() {
             *dst = src.to_vec();
             return;
         }
-        dst_item.assign(src_item);
-    }
-}
-
-fn reset_array1_channels(channels: &mut Vec<Array1<f64>>, count: usize, len: usize) {
-    if channels.len() > count {
-        channels.truncate(count);
-    }
-    for channel in channels.iter_mut() {
-        if channel.len() != len {
-            *channel = Array1::zeros(len);
-        } else {
-            channel.fill(0.0);
+        for (dst_item, src_item) in dst.iter_mut().zip(src.iter()) {
+            if dst_item.dim() != src_item.dim() {
+                *dst = src.to_vec();
+                return;
+            }
+            dst_item.assign(src_item);
         }
     }
-    while channels.len() < count {
-        channels.push(Array1::zeros(len));
-    }
-}
 
-fn reset_array2_channels<F, G>(
-    channels: &mut Vec<Array2<f64>>,
-    count: usize,
-    dim: (usize, usize),
-    mut reset: F,
-    mut make: G,
-) where
-    F: FnMut(&mut Array2<f64>),
-    G: FnMut() -> Array2<f64>,
-{
-    if channels.len() > count {
-        channels.truncate(count);
-    }
-    for channel in channels.iter_mut() {
-        if channel.dim() != dim {
-            *channel = make();
-        } else {
-            reset(channel);
+    fn reset_array1_channels(channels: &mut Vec<Array1<f64>>, count: usize, len: usize) {
+        if channels.len() > count {
+            channels.truncate(count);
+        }
+        for channel in channels.iter_mut() {
+            if channel.len() != len {
+                *channel = Array1::zeros(len);
+            } else {
+                channel.fill(0.0);
+            }
+        }
+        while channels.len() < count {
+            channels.push(Array1::zeros(len));
         }
     }
-    while channels.len() < count {
-        channels.push(make());
-    }
-}
 
-fn fill_identity(matrix: &mut Array2<f64>) {
-    matrix.fill(0.0);
-    let n = matrix.nrows().min(matrix.ncols());
-    for idx in 0..n {
-        matrix[[idx, idx]] = 1.0;
-    }
-}
-
-pub fn copy_from_compatible(&mut self, src: &Self) {
-    if self.ao_to_atom != src.ao_to_atom
-        || self.ao_to_shell != src.ao_to_shell
-        || self.shell_to_atom != src.shell_to_atom
-        || self.atomic_numbers != src.atomic_numbers
+    fn reset_array2_channels<F, G>(
+        channels: &mut Vec<Array2<f64>>,
+        count: usize,
+        dim: (usize, usize),
+        mut reset: F,
+        mut make: G,
+    ) where
+        F: FnMut(&mut Array2<f64>),
+        G: FnMut() -> Array2<f64>,
     {
-        self.clone_from(src);
-        return;
-    }
-
-    self.kt = src.kt;
-    self.nocc = src.nocc;
-    self.nuhf = src.nuhf;
-    self.nspin = src.nspin;
-    self.nel.clone_from(&src.nel);
-    self.n0at.clone_from(&src.n0at);
-    self.n0sh.clone_from(&src.n0sh);
-    self.derivative_natoms = src.derivative_natoms;
-    self.derivative_nshells = src.derivative_nshells;
-    Self::copy_array2_vec(&mut self.density, &src.density);
-    Self::copy_array2_vec(&mut self.coeff, &src.coeff);
-    Self::copy_array1_vec(&mut self.emo, &src.emo);
-    Self::copy_array1_vec(&mut self.focc, &src.focc);
-    Self::copy_array1_vec(&mut self.qat, &src.qat);
-    Self::copy_array1_vec(&mut self.qsh, &src.qsh);
-    Self::copy_array3_vec(&mut self.dqatdr, &src.dqatdr);
-    Self::copy_array3_vec(&mut self.dqatdL, &src.dqatdL);
-    Self::copy_array3_vec(&mut self.dqshdr, &src.dqshdr);
-    Self::copy_array3_vec(&mut self.dqshdL, &src.dqshdL);
-    Self::copy_array2_vec(&mut self.dpat, &src.dpat);
-    Self::copy_array2_vec(&mut self.qpat, &src.qpat);
-    Self::copy_array2_vec(&mut self.xmat, &src.xmat);
-    Self::copy_array2_vec(&mut self.orbital_scratch, &src.orbital_scratch);
-}
-
-/// Create new wavefunction from basis and structure
-pub fn new(basis: &BasisSet, structure: &Structure) -> crate::error::Result<Self> {
-    let nao = basis.size();
-    let nat = structure.natoms;
-    let nsh = basis.nsh();
-    let atomic_numbers = structure
-        .elements
-        .iter()
-        .map(|element| element.atomic_number() as f64)
-        .collect::<Vec<_>>();
-
-    Ok(Self {
-        kt: 0.0,
-        nocc: 0.0,
-        nuhf: 0.0,
-        nspin: 1,
-
-        nel: vec![0.0, 0.0],
-        n0at: vec![0.0; nat],
-        n0sh: vec![0.0; nsh],
-
-        density: vec![Array2::zeros((nao, nao))],
-        coeff: vec![Array2::eye(nao)],
-        emo: vec![Array1::zeros(nao)],
-        focc: vec![Array1::zeros(nao), Array1::zeros(nao)],
-
-        qat: vec![Array1::zeros(nat)],
-        qsh: vec![Array1::zeros(nsh)],
-
-        dqatdr: Vec::new(),
-        dqatdL: Vec::new(),
-        dqshdr: Vec::new(),
-        dqshdL: Vec::new(),
-        derivative_natoms: nat,
-        derivative_nshells: nsh,
-
-        dpat: vec![Array2::zeros((3, nat))],
-        qpat: vec![Array2::zeros((6, nat))],
-        xmat: vec![Array2::zeros((0, 0))],
-        orbital_scratch: vec![Array2::zeros((nao, 0))],
-        ao_to_atom: basis.ao2at.clone(),
-        ao_to_shell: basis.ao2sh.clone(),
-        shell_to_atom: basis.sh2at.clone(),
-        atomic_numbers,
-    })
-}
-
-/// Initialize wavefunction with structure
-pub fn initialize(&mut self, structure: &Structure) -> crate::error::Result<()> {
-    self.initialize_occupation(structure.nelectrons(), 1);
-    Ok(())
-}
-
-/// Number of raw occupation channels.
-pub fn raw_spin_channels(&self) -> usize {
-    self.nspin.max(2)
-}
-
-/// Split total electrons into alpha/beta counts.
-pub fn alpha_beta_electrons(n_electrons: f64, nuhf: f64) -> [f64; 2] {
-    [(n_electrons + nuhf) / 2.0, (n_electrons - nuhf) / 2.0]
-}
-
-/// Total electrons implied by the raw occupation counts.
-pub fn total_electrons(&self) -> f64 {
-    self.nel.iter().sum()
-}
-
-/// Logical occupation vector for a density/eigenvalue channel.
-pub fn logical_occupation(&self, ispin: usize) -> Option<Array1<f64>> {
-    if self.nspin == 1 {
-        if ispin != 0 {
-            return None;
+        if channels.len() > count {
+            channels.truncate(count);
         }
-        return match (self.focc.first(), self.focc.get(1)) {
-            (Some(alpha), Some(beta)) if alpha.len() == beta.len() => Some(alpha + beta),
-            _ => None,
-        };
+        for channel in channels.iter_mut() {
+            if channel.dim() != dim {
+                *channel = make();
+            } else {
+                reset(channel);
+            }
+        }
+        while channels.len() < count {
+            channels.push(make());
+        }
     }
 
-    self.focc.get(ispin).cloned()
-}
+    fn fill_identity(matrix: &mut Array2<f64>) {
+        matrix.fill(0.0);
+        let n = matrix.nrows().min(matrix.ncols());
+        for idx in 0..n {
+            matrix[[idx, idx]] = 1.0;
+        }
+    }
 
-pub(crate) fn trim_occ_tail_from(&mut self, ispin: usize, first_omitted: usize) {
-    if self.nspin == 1 {
-        for occ in self.focc.iter_mut().take(2) {
+    pub fn copy_from_compatible(&mut self, src: &Self) {
+        if self.ao_to_atom != src.ao_to_atom
+            || self.ao_to_shell != src.ao_to_shell
+            || self.shell_to_atom != src.shell_to_atom
+            || self.atomic_numbers != src.atomic_numbers
+        {
+            self.clone_from(src);
+            return;
+        }
+
+        self.kt = src.kt;
+        self.nocc = src.nocc;
+        self.nuhf = src.nuhf;
+        self.nspin = src.nspin;
+        self.nel.clone_from(&src.nel);
+        self.n0at.clone_from(&src.n0at);
+        self.n0sh.clone_from(&src.n0sh);
+        self.derivative_natoms = src.derivative_natoms;
+        self.derivative_nshells = src.derivative_nshells;
+        Self::copy_array2_vec(&mut self.density, &src.density);
+        Self::copy_array2_vec(&mut self.coeff, &src.coeff);
+        Self::copy_array1_vec(&mut self.emo, &src.emo);
+        Self::copy_array1_vec(&mut self.focc, &src.focc);
+        Self::copy_array1_vec(&mut self.qat, &src.qat);
+        Self::copy_array1_vec(&mut self.qsh, &src.qsh);
+        Self::copy_array3_vec(&mut self.dqatdr, &src.dqatdr);
+        Self::copy_array3_vec(&mut self.dqatdL, &src.dqatdL);
+        Self::copy_array3_vec(&mut self.dqshdr, &src.dqshdr);
+        Self::copy_array3_vec(&mut self.dqshdL, &src.dqshdL);
+        Self::copy_array2_vec(&mut self.dpat, &src.dpat);
+        Self::copy_array2_vec(&mut self.qpat, &src.qpat);
+        Self::copy_array2_vec(&mut self.xmat, &src.xmat);
+        Self::copy_array2_vec(&mut self.orbital_scratch, &src.orbital_scratch);
+    }
+
+    /// Create new wavefunction from basis and structure
+    pub fn new(basis: &BasisSet, structure: &Structure) -> crate::error::Result<Self> {
+        let nao = basis.size();
+        let nat = structure.natoms;
+        let nsh = basis.nsh();
+        let atomic_numbers = structure
+            .elements
+            .iter()
+            .map(|element| element.atomic_number() as f64)
+            .collect::<Vec<_>>();
+
+        Ok(Self {
+            kt: 0.0,
+            nocc: 0.0,
+            nuhf: 0.0,
+            nspin: 1,
+
+            nel: vec![0.0, 0.0],
+            n0at: vec![0.0; nat],
+            n0sh: vec![0.0; nsh],
+
+            density: vec![Array2::zeros((nao, nao))],
+            coeff: vec![Array2::eye(nao)],
+            emo: vec![Array1::zeros(nao)],
+            focc: vec![Array1::zeros(nao), Array1::zeros(nao)],
+
+            qat: vec![Array1::zeros(nat)],
+            qsh: vec![Array1::zeros(nsh)],
+
+            dqatdr: Vec::new(),
+            dqatdL: Vec::new(),
+            dqshdr: Vec::new(),
+            dqshdL: Vec::new(),
+            derivative_natoms: nat,
+            derivative_nshells: nsh,
+
+            dpat: vec![Array2::zeros((3, nat))],
+            qpat: vec![Array2::zeros((6, nat))],
+            xmat: vec![Array2::zeros((0, 0))],
+            orbital_scratch: vec![Array2::zeros((nao, 0))],
+            ao_to_atom: basis.ao2at.clone(),
+            ao_to_shell: basis.ao2sh.clone(),
+            shell_to_atom: basis.sh2at.clone(),
+            atomic_numbers,
+        })
+    }
+
+    /// Initialize wavefunction with structure
+    pub fn initialize(&mut self, structure: &Structure) -> crate::error::Result<()> {
+        self.initialize_occupation(structure.nelectrons(), 1);
+        Ok(())
+    }
+
+    /// Number of raw occupation channels.
+    pub fn raw_spin_channels(&self) -> usize {
+        self.nspin.max(2)
+    }
+
+    /// Split total electrons into alpha/beta counts.
+    pub fn alpha_beta_electrons(n_electrons: f64, nuhf: f64) -> [f64; 2] {
+        [(n_electrons + nuhf) / 2.0, (n_electrons - nuhf) / 2.0]
+    }
+
+    /// Total electrons implied by the raw occupation counts.
+    pub fn total_electrons(&self) -> f64 {
+        self.nel.iter().sum()
+    }
+
+    /// Logical occupation vector for a density/eigenvalue channel.
+    pub fn logical_occupation(&self, ispin: usize) -> Option<Array1<f64>> {
+        if self.nspin == 1 {
+            if ispin != 0 {
+                return None;
+            }
+            return match (self.focc.first(), self.focc.get(1)) {
+                (Some(alpha), Some(beta)) if alpha.len() == beta.len() => Some(alpha + beta),
+                _ => None,
+            };
+        }
+
+        self.focc.get(ispin).cloned()
+    }
+
+    pub(crate) fn trim_occ_tail_from(&mut self, ispin: usize, first_omitted: usize) {
+        if self.nspin == 1 {
+            for occ in self.focc.iter_mut().take(2) {
+                let start = first_omitted.min(occ.len());
+                for value in occ.iter_mut().skip(start) {
+                    *value = 0.0;
+                }
+            }
+        } else if let Some(occ) = self.focc.get_mut(ispin) {
             let start = first_omitted.min(occ.len());
             for value in occ.iter_mut().skip(start) {
                 *value = 0.0;
             }
         }
-    } else if let Some(occ) = self.focc.get_mut(ispin) {
-        let start = first_omitted.min(occ.len());
-        for value in occ.iter_mut().skip(start) {
-            *value = 0.0;
-        }
-    }
-}
-
-/// Initialize occupation numbers based on electron count
-pub fn initialize_occupation(&mut self, n_electrons: usize, nspin: usize) {
-    self.nspin = nspin;
-    self.nocc = n_electrons as f64;
-    let raw_spin_channels = self.raw_spin_channels();
-
-    let [alpha, beta] = Self::alpha_beta_electrons(n_electrons as f64, self.nuhf);
-    self.nel = vec![alpha, beta];
-
-    // Logical channels track the solved spin problem. Raw occupations keep alpha/beta.
-    let density_dim = self.density[0].dim();
-    Self::reset_array2_channels(
-        &mut self.density,
-        self.nspin,
-        density_dim,
-        |density| density.fill(0.0),
-        || Array2::zeros(density_dim),
-    );
-    let coeff_dim = self.coeff[0].dim();
-    Self::reset_array2_channels(
-        &mut self.coeff,
-        self.nspin,
-        coeff_dim,
-        Self::fill_identity,
-        || Array2::eye(coeff_dim.0),
-    );
-    let emo_len = self.emo[0].len();
-    let focc_len = self.focc[0].len();
-    let qat_len = self.qat[0].len();
-    let qsh_len = self.qsh[0].len();
-    Self::reset_array1_channels(&mut self.emo, self.nspin, emo_len);
-    Self::reset_array1_channels(&mut self.focc, raw_spin_channels, focc_len);
-    Self::reset_array1_channels(&mut self.qat, self.nspin, qat_len);
-    Self::reset_array1_channels(&mut self.qsh, self.nspin, qsh_len);
-    self.clear_derivative_buffers();
-    let dpat_dim = self.dpat[0].dim();
-    Self::reset_array2_channels(
-        &mut self.dpat,
-        self.nspin,
-        dpat_dim,
-        |dpat| dpat.fill(0.0),
-        || Array2::zeros(dpat_dim),
-    );
-    let qpat_dim = self.qpat[0].dim();
-    Self::reset_array2_channels(
-        &mut self.qpat,
-        self.nspin,
-        qpat_dim,
-        |qpat| qpat.fill(0.0),
-        || Array2::zeros(qpat_dim),
-    );
-    Self::reset_array2_channels(
-        &mut self.xmat,
-        self.nspin,
-        (0, 0),
-        |xmat| xmat.fill(0.0),
-        || Array2::zeros((0, 0)),
-    );
-    let scratch_dim = (self.coeff[0].nrows(), 0);
-    Self::reset_array2_channels(
-        &mut self.orbital_scratch,
-        self.nspin,
-        scratch_dim,
-        |scratch| scratch.fill(0.0),
-        || Array2::zeros(scratch_dim),
-    );
-}
-
-/// Install tblite's exact real-valued electron target without resetting
-/// the current density or orbital state.
-pub fn set_fractional_electron_occupation(&mut self, n_electrons: f64) {
-    self.nocc = n_electrons;
-    let targets = Self::alpha_beta_electrons(n_electrons, self.nuhf);
-    self.nel = targets.to_vec();
-    for (occupation, target) in self.focc.iter_mut().take(2).zip(targets) {
-        let (_, filling) = get_aufbau_filling(target, occupation.len());
-        occupation.assign(&filling);
-    }
-}
-
-fn ensure_orbital_scratch(
-    orbital_scratch: &mut Vec<Array2<f64>>,
-    ispin: usize,
-    nrows: usize,
-    ncols: usize,
-) -> &mut Array2<f64> {
-    if orbital_scratch.len() <= ispin {
-        orbital_scratch.resize_with(ispin + 1, || Array2::zeros((nrows, 0)));
-    }
-    let scratch = &mut orbital_scratch[ispin];
-    if scratch.dim() != (nrows, ncols) {
-        *scratch = Array2::zeros((nrows, ncols));
-    }
-    scratch
-}
-
-fn ensure_xmat_shape(xmat: &mut Vec<Array2<f64>>, ispin: usize, nrows: usize, ncols: usize) {
-    if xmat.len() <= ispin {
-        xmat.resize_with(ispin + 1, || Array2::zeros((0, 0)));
-    }
-    if xmat[ispin].dim() != (nrows, ncols) {
-        xmat[ispin] = Array2::zeros((nrows, ncols));
-    }
-}
-
-fn ensure_square_projector_output(target: &mut Array2<f64>, nrows: usize) {
-    if target.dim() != (nrows, nrows) {
-        *target = Array2::zeros((nrows, nrows));
-    }
-}
-
-fn occ_is_active(occupation: f64) -> bool {
-    occupation.is_finite() && occupation.abs() > OCC_TAIL_CUTOFF
-}
-
-fn material_occ(occupation: f64) -> f64 {
-    if Self::occ_is_active(occupation) {
-        occupation
-    } else {
-        0.0
-    }
-}
-
-fn fill_scaled_columns<F>(
-    scratch: &mut Array2<f64>,
-    coeff: &Array2<f64>,
-    mut scale_for_column: F,
-) where
-    F: FnMut(usize) -> f64,
-{
-    for col in 0..scratch.ncols() {
-        let scale = scale_for_column(col);
-        for row in 0..coeff.nrows() {
-            scratch[[row, col]] = coeff[[row, col]] * scale;
-        }
-    }
-}
-
-fn fill_projector_from_scaled_columns(
-    target: &mut Array2<f64>,
-    scratch: &Array2<f64>,
-    coeff: &Array2<f64>,
-    norb: usize,
-) {
-    Self::ensure_square_projector_output(target, coeff.nrows());
-    if norb == 0 {
-        target.fill(0.0);
-        return;
     }
 
-    let coeff_prefix = coeff.slice(s![.., ..norb]);
-    let rhs = coeff_prefix.t();
-    #[cfg(test)]
-    DENSE_PROJECTOR_ALGEBRA_GEMM_CALLS.with(|calls| calls.set(calls.get() + 1));
-    crate::blas::gemm_into(scratch.view(), rhs, target.view_mut())
-        .expect("dense projector dimensions must be internally consistent");
-}
+    /// Initialize occupation numbers based on electron count
+    pub fn initialize_occupation(&mut self, n_electrons: usize, nspin: usize) {
+        self.nspin = nspin;
+        self.nocc = n_electrons as f64;
+        let raw_spin_channels = self.raw_spin_channels();
 
-fn active_prefix_column_count<F>(ncols: usize, mut scale_for_column: F) -> usize
-where
-    F: FnMut(usize) -> f64,
-{
-    for col in (0..ncols).rev() {
-        if Self::occ_is_active(scale_for_column(col)) {
-            return col + 1;
-        }
-    }
-    0
-}
+        let [alpha, beta] = Self::alpha_beta_electrons(n_electrons as f64, self.nuhf);
+        self.nel = vec![alpha, beta];
 
-#[cfg(test)]
-pub(crate) fn orbital_scratch_dim(&self, ispin: usize) -> Option<(usize, usize)> {
-    self.orbital_scratch.get(ispin).map(|scratch| scratch.dim())
-}
-
-#[cfg(test)]
-pub(crate) fn orbital_scratch_ptr(&self, ispin: usize) -> Option<*const f64> {
-    self.orbital_scratch
-        .get(ispin)
-        .map(|scratch| scratch.as_ptr())
-}
-
-fn atom_derivative_shape(&self) -> (usize, usize, usize) {
-    (3, self.derivative_natoms, self.derivative_natoms)
-}
-
-fn shell_derivative_shape(&self) -> (usize, usize, usize) {
-    (3, self.derivative_natoms, self.derivative_nshells)
-}
-
-fn clear_derivative_buffers(&mut self) {
-    self.dqatdr.clear();
-    self.dqatdL.clear();
-    self.dqshdr.clear();
-    self.dqshdL.clear();
-}
-
-/// Whether derivative-only channels are allocated for the current spin state.
-pub fn derivative_buffers_initialized(&self) -> bool {
-    let atom_shape = self.atom_derivative_shape();
-    let shell_shape = self.shell_derivative_shape();
-    self.dqatdr.len() == self.nspin
-        && self.dqatdL.len() == self.nspin
-        && self.dqshdr.len() == self.nspin
-        && self.dqshdL.len() == self.nspin
-        && self.dqatdr.iter().all(|buf| buf.dim() == atom_shape)
-        && self.dqatdL.iter().all(|buf| buf.dim() == atom_shape)
-        && self.dqshdr.iter().all(|buf| buf.dim() == shell_shape)
-        && self.dqshdL.iter().all(|buf| buf.dim() == shell_shape)
-}
-
-/// Allocate and zero derivative-only channels for post-SCF derivative work.
-pub fn ensure_derivative_buffers(&mut self) {
-    let atom_shape = self.atom_derivative_shape();
-    let shell_shape = self.shell_derivative_shape();
-
-    if self.dqatdr.len() != self.nspin || self.dqatdr.iter().any(|buf| buf.dim() != atom_shape)
-    {
-        self.dqatdr = vec![Array3::zeros(atom_shape); self.nspin];
-    } else {
-        for buf in &mut self.dqatdr {
-            buf.fill(0.0);
-        }
-    }
-
-    if self.dqatdL.len() != self.nspin || self.dqatdL.iter().any(|buf| buf.dim() != atom_shape)
-    {
-        self.dqatdL = vec![Array3::zeros(atom_shape); self.nspin];
-    } else {
-        for buf in &mut self.dqatdL {
-            buf.fill(0.0);
-        }
-    }
-
-    if self.dqshdr.len() != self.nspin || self.dqshdr.iter().any(|buf| buf.dim() != shell_shape)
-    {
-        self.dqshdr = vec![Array3::zeros(shell_shape); self.nspin];
-    } else {
-        for buf in &mut self.dqshdr {
-            buf.fill(0.0);
-        }
-    }
-
-    if self.dqshdL.len() != self.nspin || self.dqshdL.iter().any(|buf| buf.dim() != shell_shape)
-    {
-        self.dqshdL = vec![Array3::zeros(shell_shape); self.nspin];
-    } else {
-        for buf in &mut self.dqshdL {
-            buf.fill(0.0);
-        }
-    }
-}
-
-/// Check if wavefunction is initialized
-pub fn is_initialized(&self) -> bool {
-    self.nocc > 0.0 && !self.nel.is_empty() && self.nel.iter().sum::<f64>() > 0.0
-}
-
-/// Get number of electrons from density matrix
-pub fn electron_count(&self) -> f64 {
-    self.density.iter().map(|p| p.diag().sum()).sum()
-}
-
-/// Compute density matrix from coefficients and occupation
-pub fn update_density(&mut self) {
-    let ElectronicState {
-        nspin,
-        coeff,
-        density,
-        focc,
-        orbital_scratch,
-        ..
-    } = self;
-    assert!(
-        matches!(*nspin, 1 | 2),
-        "density construction requires one or two spin channels, got {nspin}"
-    );
-    assert_eq!(
-        coeff.len(),
-        *nspin,
-        "density construction coefficient-channel count mismatch"
-    );
-    assert_eq!(
-        density.len(),
-        *nspin,
-        "density construction output-channel count mismatch"
-    );
-    assert_eq!(
-        focc.len(),
-        (*nspin).max(2),
-        "density construction occupation-channel count mismatch"
-    );
-    for ispin in 0..*nspin {
-        let coeff_channel = &coeff[ispin];
-        if *nspin == 1 {
-            let alpha = &focc[0];
-            let beta = &focc[1];
-            assert_eq!(
-                alpha.len(),
-                coeff_channel.ncols(),
-                "restricted alpha occupation length does not match coefficient columns"
-            );
-            assert_eq!(
-                beta.len(),
-                coeff_channel.ncols(),
-                "restricted beta occupation length does not match coefficient columns"
-            );
-            let ncols = coeff_channel.ncols();
-            let norb = Self::active_prefix_column_count(ncols, |col| alpha[col] + beta[col]);
-            if norb == 0 {
-                Self::ensure_square_projector_output(
-                    &mut density[ispin],
-                    coeff_channel.nrows(),
-                );
-                density[ispin].fill(0.0);
-                continue;
-            }
-            let scratch = Self::ensure_orbital_scratch(
-                orbital_scratch,
-                ispin,
-                coeff_channel.nrows(),
-                norb,
-            );
-            Self::fill_scaled_columns(scratch, coeff_channel, |col| {
-                Self::material_occ(alpha[col] + beta[col])
-            });
-            Self::fill_projector_from_scaled_columns(
-                &mut density[ispin],
-                scratch,
-                coeff_channel,
-                norb,
-            );
-        } else {
-            let focc_channel = &focc[ispin];
-            assert_eq!(
-                focc_channel.len(),
-                coeff_channel.ncols(),
-                "unrestricted occupation length does not match coefficient columns"
-            );
-            let ncols = coeff_channel.ncols();
-            let norb = Self::active_prefix_column_count(ncols, |col| focc_channel[col]);
-            if norb == 0 {
-                Self::ensure_square_projector_output(
-                    &mut density[ispin],
-                    coeff_channel.nrows(),
-                );
-                density[ispin].fill(0.0);
-                continue;
-            }
-            let scratch = Self::ensure_orbital_scratch(
-                orbital_scratch,
-                ispin,
-                coeff_channel.nrows(),
-                norb,
-            );
-            Self::fill_scaled_columns(scratch, coeff_channel, |col| {
-                Self::material_occ(focc_channel[col])
-            });
-            Self::fill_projector_from_scaled_columns(
-                &mut density[ispin],
-                scratch,
-                coeff_channel,
-                norb,
-            );
-        }
-    }
-}
-
-/// Compute energy-weighted density matrix (X-matrix)
-///
-/// X_mu_nu = sum_i f_i * epsilon_i * C_mu_i * C_nu_i
-///
-/// This is used for gradient and stress tensor calculations.
-pub fn update_energy_weighted_density(&mut self) {
-    let ElectronicState {
-        nspin,
-        coeff,
-        emo,
-        focc,
-        xmat,
-        orbital_scratch,
-        ..
-    } = self;
-    assert!(
-        matches!(*nspin, 1 | 2),
-        "energy-weighted density construction requires one or two spin channels, got {nspin}"
-    );
-    assert_eq!(
-        coeff.len(),
-        *nspin,
-        "energy-weighted density coefficient-channel count mismatch"
-    );
-    assert_eq!(
-        emo.len(),
-        *nspin,
-        "energy-weighted density energy-channel count mismatch"
-    );
-    assert_eq!(
-        xmat.len(),
-        *nspin,
-        "energy-weighted density output-channel count mismatch"
-    );
-    assert_eq!(
-        focc.len(),
-        (*nspin).max(2),
-        "energy-weighted density occupation-channel count mismatch"
-    );
-    for ispin in 0..*nspin {
-        let coeff_channel = &coeff[ispin];
-        let emo_channel = &emo[ispin];
-        assert_eq!(
-            emo_channel.len(),
-            coeff_channel.ncols(),
-            "orbital-energy length does not match coefficient columns"
+        // Logical channels track the solved spin problem. Raw occupations keep alpha/beta.
+        let density_dim = self.density[0].dim();
+        Self::reset_array2_channels(
+            &mut self.density,
+            self.nspin,
+            density_dim,
+            |density| density.fill(0.0),
+            || Array2::zeros(density_dim),
         );
-        Self::ensure_xmat_shape(xmat, ispin, coeff_channel.nrows(), coeff_channel.nrows());
-        if *nspin == 1 {
-            let alpha = &focc[0];
-            let beta = &focc[1];
-            assert_eq!(
-                alpha.len(),
-                coeff_channel.ncols(),
-                "restricted alpha occupation length does not match coefficient columns"
-            );
-            assert_eq!(
-                beta.len(),
-                coeff_channel.ncols(),
-                "restricted beta occupation length does not match coefficient columns"
-            );
-            let ncols = coeff_channel.ncols();
-            let norb = Self::active_prefix_column_count(ncols, |col| {
-                let occ = Self::material_occ(alpha[col] + beta[col]);
-                if occ == 0.0 {
-                    0.0
-                } else {
-                    occ * emo_channel[col]
-                }
-            });
-            if norb == 0 {
-                xmat[ispin].fill(0.0);
-                continue;
-            }
-            let scratch = Self::ensure_orbital_scratch(
-                orbital_scratch,
-                ispin,
-                coeff_channel.nrows(),
-                norb,
-            );
-            Self::fill_scaled_columns(scratch, coeff_channel, |col| {
-                let occ = Self::material_occ(alpha[col] + beta[col]);
-                if occ == 0.0 {
-                    0.0
-                } else {
-                    occ * emo_channel[col]
-                }
-            });
-            Self::fill_projector_from_scaled_columns(
-                &mut xmat[ispin],
-                scratch,
-                coeff_channel,
-                norb,
-            );
+        let coeff_dim = self.coeff[0].dim();
+        Self::reset_array2_channels(
+            &mut self.coeff,
+            self.nspin,
+            coeff_dim,
+            Self::fill_identity,
+            || Array2::eye(coeff_dim.0),
+        );
+        let emo_len = self.emo[0].len();
+        let focc_len = self.focc[0].len();
+        let qat_len = self.qat[0].len();
+        let qsh_len = self.qsh[0].len();
+        Self::reset_array1_channels(&mut self.emo, self.nspin, emo_len);
+        Self::reset_array1_channels(&mut self.focc, raw_spin_channels, focc_len);
+        Self::reset_array1_channels(&mut self.qat, self.nspin, qat_len);
+        Self::reset_array1_channels(&mut self.qsh, self.nspin, qsh_len);
+        self.clear_derivative_buffers();
+        let dpat_dim = self.dpat[0].dim();
+        Self::reset_array2_channels(
+            &mut self.dpat,
+            self.nspin,
+            dpat_dim,
+            |dpat| dpat.fill(0.0),
+            || Array2::zeros(dpat_dim),
+        );
+        let qpat_dim = self.qpat[0].dim();
+        Self::reset_array2_channels(
+            &mut self.qpat,
+            self.nspin,
+            qpat_dim,
+            |qpat| qpat.fill(0.0),
+            || Array2::zeros(qpat_dim),
+        );
+        Self::reset_array2_channels(
+            &mut self.xmat,
+            self.nspin,
+            (0, 0),
+            |xmat| xmat.fill(0.0),
+            || Array2::zeros((0, 0)),
+        );
+        let scratch_dim = (self.coeff[0].nrows(), 0);
+        Self::reset_array2_channels(
+            &mut self.orbital_scratch,
+            self.nspin,
+            scratch_dim,
+            |scratch| scratch.fill(0.0),
+            || Array2::zeros(scratch_dim),
+        );
+    }
+
+    /// Install tblite's exact real-valued electron target without resetting
+    /// the current density or orbital state.
+    pub fn set_fractional_electron_occupation(&mut self, n_electrons: f64) {
+        self.nocc = n_electrons;
+        let targets = Self::alpha_beta_electrons(n_electrons, self.nuhf);
+        self.nel = targets.to_vec();
+        for (occupation, target) in self.focc.iter_mut().take(2).zip(targets) {
+            let (_, filling) = get_aufbau_filling(target, occupation.len());
+            occupation.assign(&filling);
+        }
+    }
+
+    fn ensure_orbital_scratch(
+        orbital_scratch: &mut Vec<Array2<f64>>,
+        ispin: usize,
+        nrows: usize,
+        ncols: usize,
+    ) -> &mut Array2<f64> {
+        if orbital_scratch.len() <= ispin {
+            orbital_scratch.resize_with(ispin + 1, || Array2::zeros((nrows, 0)));
+        }
+        let scratch = &mut orbital_scratch[ispin];
+        if scratch.dim() != (nrows, ncols) {
+            *scratch = Array2::zeros((nrows, ncols));
+        }
+        scratch
+    }
+
+    fn ensure_xmat_shape(xmat: &mut Vec<Array2<f64>>, ispin: usize, nrows: usize, ncols: usize) {
+        if xmat.len() <= ispin {
+            xmat.resize_with(ispin + 1, || Array2::zeros((0, 0)));
+        }
+        if xmat[ispin].dim() != (nrows, ncols) {
+            xmat[ispin] = Array2::zeros((nrows, ncols));
+        }
+    }
+
+    fn ensure_square_projector_output(target: &mut Array2<f64>, nrows: usize) {
+        if target.dim() != (nrows, nrows) {
+            *target = Array2::zeros((nrows, nrows));
+        }
+    }
+
+    fn occ_is_active(occupation: f64) -> bool {
+        occupation.is_finite() && occupation.abs() > OCC_TAIL_CUTOFF
+    }
+
+    fn material_occ(occupation: f64) -> f64 {
+        if Self::occ_is_active(occupation) {
+            occupation
         } else {
-            let focc_channel = &focc[ispin];
-            assert_eq!(
-                focc_channel.len(),
-                coeff_channel.ncols(),
-                "unrestricted occupation length does not match coefficient columns"
-            );
-            let ncols = coeff_channel.ncols();
-            let norb = Self::active_prefix_column_count(ncols, |col| {
-                let occ = Self::material_occ(focc_channel[col]);
-                if occ == 0.0 {
-                    0.0
-                } else {
-                    occ * emo_channel[col]
-                }
-            });
-            if norb == 0 {
-                xmat[ispin].fill(0.0);
-                continue;
+            0.0
+        }
+    }
+
+    fn fill_scaled_columns<F>(
+        scratch: &mut Array2<f64>,
+        coeff: &Array2<f64>,
+        mut scale_for_column: F,
+    ) where
+        F: FnMut(usize) -> f64,
+    {
+        for col in 0..scratch.ncols() {
+            let scale = scale_for_column(col);
+            for row in 0..coeff.nrows() {
+                scratch[[row, col]] = coeff[[row, col]] * scale;
             }
-            let scratch = Self::ensure_orbital_scratch(
-                orbital_scratch,
-                ispin,
-                coeff_channel.nrows(),
-                norb,
-            );
-            Self::fill_scaled_columns(scratch, coeff_channel, |col| {
-                let occ = Self::material_occ(focc_channel[col]);
-                if occ == 0.0 {
-                    0.0
-                } else {
-                    occ * emo_channel[col]
-                }
-            });
-            Self::fill_projector_from_scaled_columns(
-                &mut xmat[ispin],
-                scratch,
-                coeff_channel,
-                norb,
-            );
         }
     }
-}
 
-/// Reset the energy-weighted density matrix to zero for all logical spin channels.
-pub fn clear_energy_weighted_density(&mut self) {
-    for xmat in &mut self.xmat {
-        xmat.fill(0.0);
-    }
-}
-
-/// Compute Mulliken charges.
-///
-/// This method is non-panicking and uses cached basis/structure mappings created
-/// in `Wavefunction::new`. If the cached metadata is unavailable or dimensions do
-/// not align, partial results are zeroed and no panic is triggered.
-pub fn compute_charges(&mut self, overlap: &Array2<f64>) {
-    for q in &mut self.qsh {
-        q.fill(0.0);
-    }
-    for q in &mut self.qat {
-        q.fill(0.0);
-    }
-
-    let nspin = self.density.len().min(self.qsh.len());
-
-    for ispin in 0..nspin {
-        let p = &self.density[ispin];
-        if p.nrows() == 0 || p.ncols() == 0 || overlap.nrows() == 0 || overlap.ncols() == 0 {
-            continue;
+    fn fill_projector_from_scaled_columns(
+        target: &mut Array2<f64>,
+        scratch: &Array2<f64>,
+        coeff: &Array2<f64>,
+        norb: usize,
+    ) {
+        Self::ensure_square_projector_output(target, coeff.nrows());
+        if norb == 0 {
+            target.fill(0.0);
+            return;
         }
-        if p.nrows() != p.ncols()
-            || overlap.nrows() != overlap.ncols()
-            || p.ncols() != overlap.nrows()
+
+        let coeff_prefix = coeff.slice(s![.., ..norb]);
+        let rhs = coeff_prefix.t();
+        #[cfg(test)]
+        DENSE_PROJECTOR_ALGEBRA_GEMM_CALLS.with(|calls| calls.set(calls.get() + 1));
+        crate::blas::gemm_into(scratch.view(), rhs, target.view_mut())
+            .expect("dense projector dimensions must be internally consistent");
+    }
+
+    fn active_prefix_column_count<F>(ncols: usize, mut scale_for_column: F) -> usize
+    where
+        F: FnMut(usize) -> f64,
+    {
+        for col in (0..ncols).rev() {
+            if Self::occ_is_active(scale_for_column(col)) {
+                return col + 1;
+            }
+        }
+        0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn orbital_scratch_dim(&self, ispin: usize) -> Option<(usize, usize)> {
+        self.orbital_scratch.get(ispin).map(|scratch| scratch.dim())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn orbital_scratch_ptr(&self, ispin: usize) -> Option<*const f64> {
+        self.orbital_scratch
+            .get(ispin)
+            .map(|scratch| scratch.as_ptr())
+    }
+
+    fn atom_derivative_shape(&self) -> (usize, usize, usize) {
+        (3, self.derivative_natoms, self.derivative_natoms)
+    }
+
+    fn shell_derivative_shape(&self) -> (usize, usize, usize) {
+        (3, self.derivative_natoms, self.derivative_nshells)
+    }
+
+    fn clear_derivative_buffers(&mut self) {
+        self.dqatdr.clear();
+        self.dqatdL.clear();
+        self.dqshdr.clear();
+        self.dqshdL.clear();
+    }
+
+    /// Whether derivative-only channels are allocated for the current spin state.
+    pub fn derivative_buffers_initialized(&self) -> bool {
+        let atom_shape = self.atom_derivative_shape();
+        let shell_shape = self.shell_derivative_shape();
+        self.dqatdr.len() == self.nspin
+            && self.dqatdL.len() == self.nspin
+            && self.dqshdr.len() == self.nspin
+            && self.dqshdL.len() == self.nspin
+            && self.dqatdr.iter().all(|buf| buf.dim() == atom_shape)
+            && self.dqatdL.iter().all(|buf| buf.dim() == atom_shape)
+            && self.dqshdr.iter().all(|buf| buf.dim() == shell_shape)
+            && self.dqshdL.iter().all(|buf| buf.dim() == shell_shape)
+    }
+
+    /// Allocate and zero derivative-only channels for post-SCF derivative work.
+    pub fn ensure_derivative_buffers(&mut self) {
+        let atom_shape = self.atom_derivative_shape();
+        let shell_shape = self.shell_derivative_shape();
+
+        if self.dqatdr.len() != self.nspin || self.dqatdr.iter().any(|buf| buf.dim() != atom_shape)
         {
-            continue;
-        }
-
-        let max_ao = p.nrows().min(self.ao_to_shell.len());
-        for ao in 0..max_ao {
-            let mut ao_pop = 0.0;
-            for nu in 0..p.ncols() {
-                ao_pop += p[[ao, nu]] * overlap[[nu, ao]];
-            }
-            let ish = self.ao_to_shell[ao];
-            if ish < self.qsh[ispin].len() {
-                self.qsh[ispin][ish] -= ao_pop;
+            self.dqatdr = vec![Array3::zeros(atom_shape); self.nspin];
+        } else {
+            for buf in &mut self.dqatdr {
+                buf.fill(0.0);
             }
         }
-    }
 
-    if nspin == 2 && self.qsh.len() >= 2 {
-        let len = self.qsh[0].len().min(self.qsh[1].len());
-        for ish in 0..len {
-            let a = self.qsh[0][ish];
-            let b = self.qsh[1][ish];
-            self.qsh[0][ish] = a + b;
-            self.qsh[1][ish] = a - b; // a+b - 2b = a - b
+        if self.dqatdL.len() != self.nspin || self.dqatdL.iter().any(|buf| buf.dim() != atom_shape)
+        {
+            self.dqatdL = vec![Array3::zeros(atom_shape); self.nspin];
+        } else {
+            for buf in &mut self.dqatdL {
+                buf.fill(0.0);
+            }
         }
-    }
 
-    if let Some(qsh_total) = self.qsh.first_mut() {
-        let n_ref_shell = self.n0sh.len().min(qsh_total.len());
-        for ish in 0..n_ref_shell {
-            qsh_total[ish] += self.n0sh[ish];
+        if self.dqshdr.len() != self.nspin || self.dqshdr.iter().any(|buf| buf.dim() != shell_shape)
+        {
+            self.dqshdr = vec![Array3::zeros(shell_shape); self.nspin];
+        } else {
+            for buf in &mut self.dqshdr {
+                buf.fill(0.0);
+            }
         }
-    }
 
-    let nqat = self.qat.len().min(nspin);
-    for ispin in 0..nqat {
-        let qsh = &self.qsh[ispin];
-        let qat = &mut self.qat[ispin];
-        let len = qsh.len().min(self.shell_to_atom.len());
-        for ish in 0..len {
-            let iat = self.shell_to_atom[ish];
-            if iat < qat.len() {
-                qat[iat] += qsh[ish];
+        if self.dqshdL.len() != self.nspin || self.dqshdL.iter().any(|buf| buf.dim() != shell_shape)
+        {
+            self.dqshdL = vec![Array3::zeros(shell_shape); self.nspin];
+        } else {
+            for buf in &mut self.dqshdL {
+                buf.fill(0.0);
             }
         }
     }
-}
 
-#[cfg(test)]
-pub(crate) fn refresh_mulliken_channels(
-    &mut self,
-    overlap: &Array2<f64>,
-    dipole_integrals: &[Array2<f64>; 3],
-    quadrupole_integrals: &[Array2<f64>; 6],
-) {
-    for q in &mut self.qsh {
-        q.fill(0.0);
-    }
-    for q in &mut self.qat {
-        q.fill(0.0);
+    /// Check if wavefunction is initialized
+    pub fn is_initialized(&self) -> bool {
+        self.nocc > 0.0 && !self.nel.is_empty() && self.nel.iter().sum::<f64>() > 0.0
     }
 
-    let nat = self.n0at.len().max(self.atomic_numbers.len());
-    let max_nao = self
-        .density
-        .iter()
-        .map(|density| density.nrows())
-        .max()
-        .unwrap_or(0);
-    if nat == 0 || max_nao == 0 {
-        return;
+    /// Get number of electrons from density matrix
+    pub fn electron_count(&self) -> f64 {
+        self.density.iter().map(|p| p.diag().sum()).sum()
     }
 
-    for tensor in &mut self.dpat {
-        tensor.fill(0.0);
-    }
-    for tensor in &mut self.qpat {
-        tensor.fill(0.0);
+    /// Compute density matrix from coefficients and occupation
+    pub fn update_density(&mut self) {
+        let ElectronicState {
+            nspin,
+            coeff,
+            density,
+            focc,
+            orbital_scratch,
+            ..
+        } = self;
+        assert!(
+            matches!(*nspin, 1 | 2),
+            "density construction requires one or two spin channels, got {nspin}"
+        );
+        assert_eq!(
+            coeff.len(),
+            *nspin,
+            "density construction coefficient-channel count mismatch"
+        );
+        assert_eq!(
+            density.len(),
+            *nspin,
+            "density construction output-channel count mismatch"
+        );
+        assert_eq!(
+            focc.len(),
+            (*nspin).max(2),
+            "density construction occupation-channel count mismatch"
+        );
+        for ispin in 0..*nspin {
+            let coeff_channel = &coeff[ispin];
+            if *nspin == 1 {
+                let alpha = &focc[0];
+                let beta = &focc[1];
+                assert_eq!(
+                    alpha.len(),
+                    coeff_channel.ncols(),
+                    "restricted alpha occupation length does not match coefficient columns"
+                );
+                assert_eq!(
+                    beta.len(),
+                    coeff_channel.ncols(),
+                    "restricted beta occupation length does not match coefficient columns"
+                );
+                let ncols = coeff_channel.ncols();
+                let norb = Self::active_prefix_column_count(ncols, |col| alpha[col] + beta[col]);
+                if norb == 0 {
+                    Self::ensure_square_projector_output(
+                        &mut density[ispin],
+                        coeff_channel.nrows(),
+                    );
+                    density[ispin].fill(0.0);
+                    continue;
+                }
+                let scratch = Self::ensure_orbital_scratch(
+                    orbital_scratch,
+                    ispin,
+                    coeff_channel.nrows(),
+                    norb,
+                );
+                Self::fill_scaled_columns(scratch, coeff_channel, |col| {
+                    Self::material_occ(alpha[col] + beta[col])
+                });
+                Self::fill_projector_from_scaled_columns(
+                    &mut density[ispin],
+                    scratch,
+                    coeff_channel,
+                    norb,
+                );
+            } else {
+                let focc_channel = &focc[ispin];
+                assert_eq!(
+                    focc_channel.len(),
+                    coeff_channel.ncols(),
+                    "unrestricted occupation length does not match coefficient columns"
+                );
+                let ncols = coeff_channel.ncols();
+                let norb = Self::active_prefix_column_count(ncols, |col| focc_channel[col]);
+                if norb == 0 {
+                    Self::ensure_square_projector_output(
+                        &mut density[ispin],
+                        coeff_channel.nrows(),
+                    );
+                    density[ispin].fill(0.0);
+                    continue;
+                }
+                let scratch = Self::ensure_orbital_scratch(
+                    orbital_scratch,
+                    ispin,
+                    coeff_channel.nrows(),
+                    norb,
+                );
+                Self::fill_scaled_columns(scratch, coeff_channel, |col| {
+                    Self::material_occ(focc_channel[col])
+                });
+                Self::fill_projector_from_scaled_columns(
+                    &mut density[ispin],
+                    scratch,
+                    coeff_channel,
+                    norb,
+                );
+            }
+        }
     }
 
-    let charge_nspin = self.nspin.min(self.density.len()).min(self.qsh.len());
-    let multipole_nspin = self
-        .nspin
-        .min(self.density.len())
-        .min(self.dpat.len())
-        .min(self.qpat.len());
-    const INTERNAL_TO_FORTRAN: [usize; 6] = [0, 1, 3, 2, 4, 5];
+    /// Compute energy-weighted density matrix (X-matrix)
+    ///
+    /// X_mu_nu = sum_i f_i * epsilon_i * C_mu_i * C_nu_i
+    ///
+    /// This is used for gradient and stress tensor calculations.
+    pub fn update_energy_weighted_density(&mut self) {
+        let ElectronicState {
+            nspin,
+            coeff,
+            emo,
+            focc,
+            xmat,
+            orbital_scratch,
+            ..
+        } = self;
+        assert!(
+            matches!(*nspin, 1 | 2),
+            "energy-weighted density construction requires one or two spin channels, got {nspin}"
+        );
+        assert_eq!(
+            coeff.len(),
+            *nspin,
+            "energy-weighted density coefficient-channel count mismatch"
+        );
+        assert_eq!(
+            emo.len(),
+            *nspin,
+            "energy-weighted density energy-channel count mismatch"
+        );
+        assert_eq!(
+            xmat.len(),
+            *nspin,
+            "energy-weighted density output-channel count mismatch"
+        );
+        assert_eq!(
+            focc.len(),
+            (*nspin).max(2),
+            "energy-weighted density occupation-channel count mismatch"
+        );
+        for ispin in 0..*nspin {
+            let coeff_channel = &coeff[ispin];
+            let emo_channel = &emo[ispin];
+            assert_eq!(
+                emo_channel.len(),
+                coeff_channel.ncols(),
+                "orbital-energy length does not match coefficient columns"
+            );
+            Self::ensure_xmat_shape(xmat, ispin, coeff_channel.nrows(), coeff_channel.nrows());
+            if *nspin == 1 {
+                let alpha = &focc[0];
+                let beta = &focc[1];
+                assert_eq!(
+                    alpha.len(),
+                    coeff_channel.ncols(),
+                    "restricted alpha occupation length does not match coefficient columns"
+                );
+                assert_eq!(
+                    beta.len(),
+                    coeff_channel.ncols(),
+                    "restricted beta occupation length does not match coefficient columns"
+                );
+                let ncols = coeff_channel.ncols();
+                let norb = Self::active_prefix_column_count(ncols, |col| {
+                    let occ = Self::material_occ(alpha[col] + beta[col]);
+                    if occ == 0.0 {
+                        0.0
+                    } else {
+                        occ * emo_channel[col]
+                    }
+                });
+                if norb == 0 {
+                    xmat[ispin].fill(0.0);
+                    continue;
+                }
+                let scratch = Self::ensure_orbital_scratch(
+                    orbital_scratch,
+                    ispin,
+                    coeff_channel.nrows(),
+                    norb,
+                );
+                Self::fill_scaled_columns(scratch, coeff_channel, |col| {
+                    let occ = Self::material_occ(alpha[col] + beta[col]);
+                    if occ == 0.0 {
+                        0.0
+                    } else {
+                        occ * emo_channel[col]
+                    }
+                });
+                Self::fill_projector_from_scaled_columns(
+                    &mut xmat[ispin],
+                    scratch,
+                    coeff_channel,
+                    norb,
+                );
+            } else {
+                let focc_channel = &focc[ispin];
+                assert_eq!(
+                    focc_channel.len(),
+                    coeff_channel.ncols(),
+                    "unrestricted occupation length does not match coefficient columns"
+                );
+                let ncols = coeff_channel.ncols();
+                let norb = Self::active_prefix_column_count(ncols, |col| {
+                    let occ = Self::material_occ(focc_channel[col]);
+                    if occ == 0.0 {
+                        0.0
+                    } else {
+                        occ * emo_channel[col]
+                    }
+                });
+                if norb == 0 {
+                    xmat[ispin].fill(0.0);
+                    continue;
+                }
+                let scratch = Self::ensure_orbital_scratch(
+                    orbital_scratch,
+                    ispin,
+                    coeff_channel.nrows(),
+                    norb,
+                );
+                Self::fill_scaled_columns(scratch, coeff_channel, |col| {
+                    let occ = Self::material_occ(focc_channel[col]);
+                    if occ == 0.0 {
+                        0.0
+                    } else {
+                        occ * emo_channel[col]
+                    }
+                });
+                Self::fill_projector_from_scaled_columns(
+                    &mut xmat[ispin],
+                    scratch,
+                    coeff_channel,
+                    norb,
+                );
+            }
+        }
+    }
 
-    for ispin in 0..charge_nspin.max(multipole_nspin) {
-        let density = &self.density[ispin];
-        let nao = density.nrows();
-        if nao == 0 || density.ncols() != nao {
-            continue;
+    /// Reset the energy-weighted density matrix to zero for all logical spin channels.
+    pub fn clear_energy_weighted_density(&mut self) {
+        for xmat in &mut self.xmat {
+            xmat.fill(0.0);
+        }
+    }
+
+    /// Compute Mulliken charges.
+    ///
+    /// This method is non-panicking and uses cached basis/structure mappings created
+    /// in `Wavefunction::new`. If the cached metadata is unavailable or dimensions do
+    /// not align, partial results are zeroed and no panic is triggered.
+    pub fn compute_charges(&mut self, overlap: &Array2<f64>) {
+        for q in &mut self.qsh {
+            q.fill(0.0);
+        }
+        for q in &mut self.qat {
+            q.fill(0.0);
         }
 
-        let charge_valid =
-            ispin < charge_nspin && overlap.nrows() == nao && overlap.ncols() == nao;
-        let dipole_valid = ispin < multipole_nspin
-            && dipole_integrals
-                .iter()
-                .all(|m| m.nrows() == nao && m.ncols() == nao);
-        let quadrupole_valid = ispin < multipole_nspin
-            && quadrupole_integrals
-                .iter()
-                .all(|m| m.nrows() == nao && m.ncols() == nao);
+        let nspin = self.density.len().min(self.qsh.len());
 
-        if !charge_valid && !dipole_valid && !quadrupole_valid {
-            continue;
-        }
-
-        let charge_limit = if charge_valid {
-            nao.min(self.ao_to_shell.len())
-        } else {
-            0
-        };
-        let dipole_limit = if dipole_valid {
-            nao.min(self.ao_to_atom.len())
-        } else {
-            0
-        };
-        let quadrupole_limit = if quadrupole_valid {
-            nao.min(self.ao_to_atom.len())
-        } else {
-            0
-        };
-        let atom_limit = dipole_limit.max(quadrupole_limit);
-
-        let charge_qsh_len = self.qsh[ispin].len();
-        let dipole_nat = self.dpat[ispin].ncols();
-        let quadrupole_nat = self.qpat[ispin].ncols();
-        let atom_only_limit = atom_limit.min(self.ao_to_atom.len());
-        let common_limit = charge_limit.min(atom_only_limit);
-
-        for mu in 0..common_limit {
-            let ish = self.ao_to_shell[mu];
-            let iat = self.ao_to_atom[mu];
-            let charge_shell = (ish < charge_qsh_len).then_some(ish);
-            let dipole_atom = (mu < dipole_limit && iat < dipole_nat).then_some(iat);
-            let quadrupole_atom =
-                (mu < quadrupole_limit && iat < quadrupole_nat).then_some(iat);
-            if charge_shell.is_none() && dipole_atom.is_none() && quadrupole_atom.is_none() {
+        for ispin in 0..nspin {
+            let p = &self.density[ispin];
+            if p.nrows() == 0 || p.ncols() == 0 || overlap.nrows() == 0 || overlap.ncols() == 0 {
+                continue;
+            }
+            if p.nrows() != p.ncols()
+                || overlap.nrows() != overlap.ncols()
+                || p.ncols() != overlap.nrows()
+            {
                 continue;
             }
 
-            let mut charge_acc = 0.0;
-            let mut dipole_acc = [0.0; 3];
-            let mut quadrupole_acc = [0.0; 6];
-            for nu in 0..nao {
-                if charge_shell.is_some() {
+            let max_ao = p.nrows().min(self.ao_to_shell.len());
+            for ao in 0..max_ao {
+                let mut ao_pop = 0.0;
+                for nu in 0..p.ncols() {
+                    ao_pop += p[[ao, nu]] * overlap[[nu, ao]];
+                }
+                let ish = self.ao_to_shell[ao];
+                if ish < self.qsh[ispin].len() {
+                    self.qsh[ispin][ish] -= ao_pop;
+                }
+            }
+        }
+
+        if nspin == 2 && self.qsh.len() >= 2 {
+            let len = self.qsh[0].len().min(self.qsh[1].len());
+            for ish in 0..len {
+                let a = self.qsh[0][ish];
+                let b = self.qsh[1][ish];
+                self.qsh[0][ish] = a + b;
+                self.qsh[1][ish] = a - b; // a+b - 2b = a - b
+            }
+        }
+
+        if let Some(qsh_total) = self.qsh.first_mut() {
+            let n_ref_shell = self.n0sh.len().min(qsh_total.len());
+            for ish in 0..n_ref_shell {
+                qsh_total[ish] += self.n0sh[ish];
+            }
+        }
+
+        let nqat = self.qat.len().min(nspin);
+        for ispin in 0..nqat {
+            let qsh = &self.qsh[ispin];
+            let qat = &mut self.qat[ispin];
+            let len = qsh.len().min(self.shell_to_atom.len());
+            for ish in 0..len {
+                let iat = self.shell_to_atom[ish];
+                if iat < qat.len() {
+                    qat[iat] += qsh[ish];
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refresh_mulliken_channels(
+        &mut self,
+        overlap: &Array2<f64>,
+        dipole_integrals: &[Array2<f64>; 3],
+        quadrupole_integrals: &[Array2<f64>; 6],
+    ) {
+        for q in &mut self.qsh {
+            q.fill(0.0);
+        }
+        for q in &mut self.qat {
+            q.fill(0.0);
+        }
+
+        let nat = self.n0at.len().max(self.atomic_numbers.len());
+        let max_nao = self
+            .density
+            .iter()
+            .map(|density| density.nrows())
+            .max()
+            .unwrap_or(0);
+        if nat == 0 || max_nao == 0 {
+            return;
+        }
+
+        for tensor in &mut self.dpat {
+            tensor.fill(0.0);
+        }
+        for tensor in &mut self.qpat {
+            tensor.fill(0.0);
+        }
+
+        let charge_nspin = self.nspin.min(self.density.len()).min(self.qsh.len());
+        let multipole_nspin = self
+            .nspin
+            .min(self.density.len())
+            .min(self.dpat.len())
+            .min(self.qpat.len());
+        const INTERNAL_TO_FORTRAN: [usize; 6] = [0, 1, 3, 2, 4, 5];
+
+        for ispin in 0..charge_nspin.max(multipole_nspin) {
+            let density = &self.density[ispin];
+            let nao = density.nrows();
+            if nao == 0 || density.ncols() != nao {
+                continue;
+            }
+
+            let charge_valid =
+                ispin < charge_nspin && overlap.nrows() == nao && overlap.ncols() == nao;
+            let dipole_valid = ispin < multipole_nspin
+                && dipole_integrals
+                    .iter()
+                    .all(|m| m.nrows() == nao && m.ncols() == nao);
+            let quadrupole_valid = ispin < multipole_nspin
+                && quadrupole_integrals
+                    .iter()
+                    .all(|m| m.nrows() == nao && m.ncols() == nao);
+
+            if !charge_valid && !dipole_valid && !quadrupole_valid {
+                continue;
+            }
+
+            let charge_limit = if charge_valid {
+                nao.min(self.ao_to_shell.len())
+            } else {
+                0
+            };
+            let dipole_limit = if dipole_valid {
+                nao.min(self.ao_to_atom.len())
+            } else {
+                0
+            };
+            let quadrupole_limit = if quadrupole_valid {
+                nao.min(self.ao_to_atom.len())
+            } else {
+                0
+            };
+            let atom_limit = dipole_limit.max(quadrupole_limit);
+
+            let charge_qsh_len = self.qsh[ispin].len();
+            let dipole_nat = self.dpat[ispin].ncols();
+            let quadrupole_nat = self.qpat[ispin].ncols();
+            let atom_only_limit = atom_limit.min(self.ao_to_atom.len());
+            let common_limit = charge_limit.min(atom_only_limit);
+
+            for mu in 0..common_limit {
+                let ish = self.ao_to_shell[mu];
+                let iat = self.ao_to_atom[mu];
+                let charge_shell = (ish < charge_qsh_len).then_some(ish);
+                let dipole_atom = (mu < dipole_limit && iat < dipole_nat).then_some(iat);
+                let quadrupole_atom =
+                    (mu < quadrupole_limit && iat < quadrupole_nat).then_some(iat);
+                if charge_shell.is_none() && dipole_atom.is_none() && quadrupole_atom.is_none() {
+                    continue;
+                }
+
+                let mut charge_acc = 0.0;
+                let mut dipole_acc = [0.0; 3];
+                let mut quadrupole_acc = [0.0; 6];
+                for nu in 0..nao {
+                    if charge_shell.is_some() {
+                        charge_acc += density[[mu, nu]] * overlap[[nu, mu]];
+                    }
+                    let density_mp = density[[nu, mu]];
+                    if dipole_atom.is_some() {
+                        for ic in 0..3 {
+                            dipole_acc[ic] += density_mp * dipole_integrals[ic][[nu, mu]];
+                        }
+                    }
+                    if quadrupole_atom.is_some() {
+                        for ic_internal in 0..6 {
+                            quadrupole_acc[ic_internal] +=
+                                density_mp * quadrupole_integrals[ic_internal][[nu, mu]];
+                        }
+                    }
+                }
+                if let Some(ish) = charge_shell {
+                    self.qsh[ispin][ish] -= charge_acc;
+                }
+                if let Some(iat) = dipole_atom {
+                    for ic in 0..3 {
+                        self.dpat[ispin][[ic, iat]] -= dipole_acc[ic];
+                    }
+                }
+                if let Some(iat) = quadrupole_atom {
+                    for ic_internal in 0..6 {
+                        let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
+                        self.qpat[ispin][[ic_fortran, iat]] -= quadrupole_acc[ic_internal];
+                    }
+                }
+            }
+
+            for mu in common_limit..charge_limit {
+                let ish = self.ao_to_shell[mu];
+                if ish >= charge_qsh_len {
+                    continue;
+                }
+                let mut charge_acc = 0.0;
+                for nu in 0..nao {
                     charge_acc += density[[mu, nu]] * overlap[[nu, mu]];
                 }
-                let density_mp = density[[nu, mu]];
-                if dipole_atom.is_some() {
-                    for ic in 0..3 {
-                        dipole_acc[ic] += density_mp * dipole_integrals[ic][[nu, mu]];
-                    }
-                }
-                if quadrupole_atom.is_some() {
-                    for ic_internal in 0..6 {
-                        quadrupole_acc[ic_internal] +=
-                            density_mp * quadrupole_integrals[ic_internal][[nu, mu]];
-                    }
-                }
-            }
-            if let Some(ish) = charge_shell {
                 self.qsh[ispin][ish] -= charge_acc;
             }
-            if let Some(iat) = dipole_atom {
-                for ic in 0..3 {
-                    self.dpat[ispin][[ic, iat]] -= dipole_acc[ic];
-                }
-            }
-            if let Some(iat) = quadrupole_atom {
-                for ic_internal in 0..6 {
-                    let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
-                    self.qpat[ispin][[ic_fortran, iat]] -= quadrupole_acc[ic_internal];
-                }
-            }
-        }
 
-        for mu in common_limit..charge_limit {
-            let ish = self.ao_to_shell[mu];
-            if ish >= charge_qsh_len {
-                continue;
-            }
-            let mut charge_acc = 0.0;
-            for nu in 0..nao {
-                charge_acc += density[[mu, nu]] * overlap[[nu, mu]];
-            }
-            self.qsh[ispin][ish] -= charge_acc;
-        }
-
-        for mu in common_limit..atom_only_limit {
-            let iat = self.ao_to_atom[mu];
-            let dipole_atom = (mu < dipole_limit && iat < dipole_nat).then_some(iat);
-            let quadrupole_atom =
-                (mu < quadrupole_limit && iat < quadrupole_nat).then_some(iat);
-            if dipole_atom.is_none() && quadrupole_atom.is_none() {
-                continue;
-            }
-            let mut dipole_acc = [0.0; 3];
-            let mut quadrupole_acc = [0.0; 6];
-            for nu in 0..nao {
-                let density_mp = density[[nu, mu]];
-                if dipole_atom.is_some() {
+            for mu in common_limit..atom_only_limit {
+                let iat = self.ao_to_atom[mu];
+                let dipole_atom = (mu < dipole_limit && iat < dipole_nat).then_some(iat);
+                let quadrupole_atom =
+                    (mu < quadrupole_limit && iat < quadrupole_nat).then_some(iat);
+                if dipole_atom.is_none() && quadrupole_atom.is_none() {
+                    continue;
+                }
+                let mut dipole_acc = [0.0; 3];
+                let mut quadrupole_acc = [0.0; 6];
+                for nu in 0..nao {
+                    let density_mp = density[[nu, mu]];
+                    if dipole_atom.is_some() {
+                        for ic in 0..3 {
+                            dipole_acc[ic] += density_mp * dipole_integrals[ic][[nu, mu]];
+                        }
+                    }
+                    if quadrupole_atom.is_some() {
+                        for ic_internal in 0..6 {
+                            quadrupole_acc[ic_internal] +=
+                                density_mp * quadrupole_integrals[ic_internal][[nu, mu]];
+                        }
+                    }
+                }
+                if let Some(iat) = dipole_atom {
                     for ic in 0..3 {
-                        dipole_acc[ic] += density_mp * dipole_integrals[ic][[nu, mu]];
+                        self.dpat[ispin][[ic, iat]] -= dipole_acc[ic];
                     }
                 }
-                if quadrupole_atom.is_some() {
+                if let Some(iat) = quadrupole_atom {
                     for ic_internal in 0..6 {
-                        quadrupole_acc[ic_internal] +=
-                            density_mp * quadrupole_integrals[ic_internal][[nu, mu]];
+                        let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
+                        self.qpat[ispin][[ic_fortran, iat]] -= quadrupole_acc[ic_internal];
                     }
                 }
             }
-            if let Some(iat) = dipole_atom {
-                for ic in 0..3 {
-                    self.dpat[ispin][[ic, iat]] -= dipole_acc[ic];
+        }
+
+        if charge_nspin == 2 && self.qsh.len() >= 2 {
+            let len = self.qsh[0].len().min(self.qsh[1].len());
+            for ish in 0..len {
+                let a = self.qsh[0][ish];
+                let b = self.qsh[1][ish];
+                self.qsh[0][ish] = a + b;
+                self.qsh[1][ish] = a - b;
+            }
+        }
+
+        if let Some(qsh_total) = self.qsh.first_mut() {
+            let n_ref_shell = self.n0sh.len().min(qsh_total.len());
+            for ish in 0..n_ref_shell {
+                qsh_total[ish] += self.n0sh[ish];
+            }
+        }
+
+        let nqat = self.qat.len().min(charge_nspin);
+        for ispin in 0..nqat {
+            let qsh = &self.qsh[ispin];
+            let qat = &mut self.qat[ispin];
+            let len = qsh.len().min(self.shell_to_atom.len());
+            for ish in 0..len {
+                let iat = self.shell_to_atom[ish];
+                if iat < qat.len() {
+                    qat[iat] += qsh[ish];
                 }
             }
-            if let Some(iat) = quadrupole_atom {
-                for ic_internal in 0..6 {
-                    let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
-                    self.qpat[ispin][[ic_fortran, iat]] -= quadrupole_acc[ic_internal];
-                }
+        }
+
+        if multipole_nspin == 2 {
+            if self.dpat.len() >= 2 {
+                let (first, rest) = self.dpat.split_at_mut(1);
+                Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
+            }
+            if self.qpat.len() >= 2 {
+                let (first, rest) = self.qpat.split_at_mut(1);
+                Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
             }
         }
     }
 
-    if charge_nspin == 2 && self.qsh.len() >= 2 {
-        let len = self.qsh[0].len().min(self.qsh[1].len());
-        for ish in 0..len {
-            let a = self.qsh[0][ish];
-            let b = self.qsh[1][ish];
-            self.qsh[0][ish] = a + b;
-            self.qsh[1][ish] = a - b;
-        }
+    #[cfg(test)]
+    pub(crate) fn refresh_mulliken_channels_from_integrals(
+        &mut self,
+        integrals: &HamiltonianIntegrals,
+    ) {
+        let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
+        let projection_cache = self.build_mulliken_projection_cache();
+        self.refresh_mulliken_channels_from_integrals_precomputed(
+            integrals,
+            &sparse_cache,
+            &projection_cache,
+        );
     }
 
-    if let Some(qsh_total) = self.qsh.first_mut() {
-        let n_ref_shell = self.n0sh.len().min(qsh_total.len());
-        for ish in 0..n_ref_shell {
-            qsh_total[ish] += self.n0sh[ish];
-        }
+    #[cfg(test)]
+    pub(crate) fn refresh_mulliken_channels_from_integrals_cached(
+        &mut self,
+        integrals: &HamiltonianIntegrals,
+        sparse_cache: &SparseIntegralKernelCache,
+    ) {
+        let projection_cache = self.build_mulliken_projection_cache();
+        self.refresh_mulliken_channels_from_integrals_precomputed(
+            integrals,
+            sparse_cache,
+            &projection_cache,
+        );
     }
 
-    let nqat = self.qat.len().min(charge_nspin);
-    for ispin in 0..nqat {
-        let qsh = &self.qsh[ispin];
-        let qat = &mut self.qat[ispin];
-        let len = qsh.len().min(self.shell_to_atom.len());
-        for ish in 0..len {
-            let iat = self.shell_to_atom[ish];
-            if iat < qat.len() {
-                qat[iat] += qsh[ish];
-            }
-        }
+    /// Refresh only the atomic dipole/quadrupole Mulliken channels from the
+    /// density and multipole integral bundle.
+    ///
+    /// This is the `get_mulliken_atomic_multipoles` producer used by the
+    /// multipole-expanded electrostatic energy terms, without touching the
+    /// shell/atom charge channels. Fixed-density g-xTB replay uses this after
+    /// restoring live shell charges from the xTB restart record.
+    pub fn refresh_mulliken_atomic_multipoles_from_integrals(
+        &mut self,
+        integrals: &HamiltonianIntegrals,
+    ) {
+        let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
+        let projection_cache = self.build_mulliken_projection_cache();
+        self.refresh_mulliken_atomic_multipoles_from_integrals_precomputed(
+            integrals,
+            &sparse_cache,
+            &projection_cache,
+        );
     }
 
-    if multipole_nspin == 2 {
-        if self.dpat.len() >= 2 {
-            let (first, rest) = self.dpat.split_at_mut(1);
-            Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
-        }
-        if self.qpat.len() >= 2 {
-            let (first, rest) = self.qpat.split_at_mut(1);
-            Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
-        }
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn refresh_mulliken_channels_from_integrals(
-    &mut self,
-    integrals: &HamiltonianIntegrals,
-) {
-    let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
-    let projection_cache = self.build_mulliken_projection_cache();
-    self.refresh_mulliken_channels_from_integrals_precomputed(
-        integrals,
-        &sparse_cache,
-        &projection_cache,
-    );
-}
-
-#[cfg(test)]
-pub(crate) fn refresh_mulliken_channels_from_integrals_cached(
-    &mut self,
-    integrals: &HamiltonianIntegrals,
-    sparse_cache: &SparseIntegralKernelCache,
-) {
-    let projection_cache = self.build_mulliken_projection_cache();
-    self.refresh_mulliken_channels_from_integrals_precomputed(
-        integrals,
-        sparse_cache,
-        &projection_cache,
-    );
-}
-
-/// Refresh only the atomic dipole/quadrupole Mulliken channels from the
-/// density and multipole integral bundle.
-///
-/// This is the `get_mulliken_atomic_multipoles` producer used by the
-/// multipole-expanded electrostatic energy terms, without touching the
-/// shell/atom charge channels. Fixed-density g-xTB replay uses this after
-/// restoring live shell charges from the xTB restart record.
-pub fn refresh_mulliken_atomic_multipoles_from_integrals(
-    &mut self,
-    integrals: &HamiltonianIntegrals,
-) {
-    let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
-    let projection_cache = self.build_mulliken_projection_cache();
-    self.refresh_mulliken_atomic_multipoles_from_integrals_precomputed(
-        integrals,
-        &sparse_cache,
-        &projection_cache,
-    );
-}
-
-pub(crate) fn refresh_mulliken_atomic_multipoles_from_integrals_precomputed(
-    &mut self,
-    integrals: &HamiltonianIntegrals,
-    sparse_cache: &SparseIntegralKernelCache,
-    projection_cache: &MullikenProjectionCache,
-) {
-    let nat = self.n0at.len().max(self.atomic_numbers.len());
-    let max_nao = self
-        .density
-        .iter()
-        .map(|density| density.nrows())
-        .max()
-        .unwrap_or(0);
-    if nat == 0 || max_nao == 0 {
-        return;
-    }
-
-    for tensor in &mut self.dpat {
-        tensor.fill(0.0);
-    }
-    for tensor in &mut self.qpat {
-        tensor.fill(0.0);
-    }
-
-    let multipole_nspin = self
-        .nspin
-        .min(self.density.len())
-        .min(self.dpat.len())
-        .min(self.qpat.len());
-    const INTERNAL_TO_FORTRAN: [usize; 6] = [0, 1, 3, 2, 4, 5];
-
-    for ispin in 0..multipole_nspin {
-        let density = &self.density[ispin];
-        let nao = density.nrows();
-        if nao == 0 || density.ncols() != nao {
-            continue;
+    pub(crate) fn refresh_mulliken_atomic_multipoles_from_integrals_precomputed(
+        &mut self,
+        integrals: &HamiltonianIntegrals,
+        sparse_cache: &SparseIntegralKernelCache,
+        projection_cache: &MullikenProjectionCache,
+    ) {
+        let nat = self.n0at.len().max(self.atomic_numbers.len());
+        let max_nao = self
+            .density
+            .iter()
+            .map(|density| density.nrows())
+            .max()
+            .unwrap_or(0);
+        if nat == 0 || max_nao == 0 {
+            return;
         }
 
-        let multipole_valid =
-            integrals.overlap.nrows() == nao && integrals.overlap.ncols() == nao;
-        if !multipole_valid {
-            continue;
+        for tensor in &mut self.dpat {
+            tensor.fill(0.0);
+        }
+        for tensor in &mut self.qpat {
+            tensor.fill(0.0);
         }
 
-        for mu in 0..nao {
-            let dipole_atom = projection_cache.dipole_atom_of_ao(mu);
-            let quadrupole_atom = projection_cache.quadrupole_atom_of_ao(mu);
-            if dipole_atom.is_none() && quadrupole_atom.is_none() {
+        let multipole_nspin = self
+            .nspin
+            .min(self.density.len())
+            .min(self.dpat.len())
+            .min(self.qpat.len());
+        const INTERNAL_TO_FORTRAN: [usize; 6] = [0, 1, 3, 2, 4, 5];
+
+        for ispin in 0..multipole_nspin {
+            let density = &self.density[ispin];
+            let nao = density.nrows();
+            if nao == 0 || density.ncols() != nao {
                 continue;
             }
 
-            let mut dipole_acc = [0.0; 3];
-            let mut quadrupole_acc = [0.0; 6];
-            if let Some(shell) = projection_cache
-                .shell_of_ao(mu)
-                .filter(|shell| *shell < integrals.multipole_shells.len())
-            {
-                if let Some(col_desc) = sparse_cache.multipole_column(shell) {
-                    if mu >= col_desc.col_start && mu < col_desc.col_start + col_desc.ncols {
-                        let local_col = mu - col_desc.col_start;
-                        for block_idx in integrals.multipole_block_ids(shell) {
-                            let block = &integrals.multipole_blocks[*block_idx];
-                            for row_offset in 0..block.span.nrows {
-                                let nu = block.span.row_start + row_offset;
-                                let density_mp = density[[nu, mu]];
-                                if dipole_atom.is_some() {
-                                    for (ic, acc) in dipole_acc.iter_mut().enumerate() {
-                                        *acc += density_mp
-                                            * integrals
-                                                .dipole_value(block, ic, row_offset, local_col);
-                                    }
-                                }
-                                if quadrupole_atom.is_some() {
-                                    for (ic, acc) in quadrupole_acc.iter_mut().enumerate() {
-                                        *acc += density_mp
-                                            * integrals.quadrupole_value(
-                                                block, ic, row_offset, local_col,
-                                            );
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        for block_idx in integrals.multipole_block_ids(shell) {
-                            let block = &integrals.multipole_blocks[*block_idx];
-                            let local_col = mu.saturating_sub(block.span.col_start);
-                            if local_col >= block.span.ncols {
-                                continue;
-                            }
-                            for row_offset in 0..block.span.nrows {
-                                let nu = block.span.row_start + row_offset;
-                                let density_mp = density[[nu, mu]];
-                                if dipole_atom.is_some() {
-                                    for (ic, acc) in dipole_acc.iter_mut().enumerate() {
-                                        *acc += density_mp
-                                            * integrals
-                                                .dipole_value(block, ic, row_offset, local_col);
-                                    }
-                                }
-                                if quadrupole_atom.is_some() {
-                                    for (ic, acc) in quadrupole_acc.iter_mut().enumerate() {
-                                        *acc += density_mp
-                                            * integrals.quadrupole_value(
-                                                block, ic, row_offset, local_col,
-                                            );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                for block in &integrals.multipole_blocks {
-                    let local_col = mu.saturating_sub(block.span.col_start);
-                    if local_col >= block.span.ncols {
-                        continue;
-                    }
-                    for row_offset in 0..block.span.nrows {
-                        let nu = block.span.row_start + row_offset;
-                        let density_mp = density[[nu, mu]];
-                        if dipole_atom.is_some() {
-                            for (ic, acc) in dipole_acc.iter_mut().enumerate() {
-                                *acc += density_mp
-                                    * integrals.dipole_value(block, ic, row_offset, local_col);
-                            }
-                        }
-                        if quadrupole_atom.is_some() {
-                            for (ic, acc) in quadrupole_acc.iter_mut().enumerate() {
-                                *acc += density_mp
-                                    * integrals
-                                        .quadrupole_value(block, ic, row_offset, local_col);
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let Some(iat) = dipole_atom {
-                for (ic, acc) in dipole_acc.iter().enumerate() {
-                    self.dpat[ispin][[ic, iat]] -= *acc;
-                }
-            }
-            if let Some(iat) = quadrupole_atom {
-                for (ic_internal, acc) in quadrupole_acc.iter().enumerate() {
-                    let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
-                    self.qpat[ispin][[ic_fortran, iat]] -= *acc;
-                }
-            }
-        }
-    }
-
-    if multipole_nspin == 2 {
-        if self.dpat.len() >= 2 {
-            let (first, rest) = self.dpat.split_at_mut(1);
-            Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
-        }
-        if self.qpat.len() >= 2 {
-            let (first, rest) = self.qpat.split_at_mut(1);
-            Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
-        }
-    }
-}
-
-pub(crate) fn refresh_mulliken_channels_from_integrals_precomputed(
-    &mut self,
-    integrals: &HamiltonianIntegrals,
-    sparse_cache: &SparseIntegralKernelCache,
-    projection_cache: &MullikenProjectionCache,
-) {
-    for q in &mut self.qsh {
-        q.fill(0.0);
-    }
-    for q in &mut self.qat {
-        q.fill(0.0);
-    }
-
-    let nat = self.n0at.len().max(self.atomic_numbers.len());
-    let max_nao = self
-        .density
-        .iter()
-        .map(|density| density.nrows())
-        .max()
-        .unwrap_or(0);
-    if nat == 0 || max_nao == 0 {
-        return;
-    }
-
-    for tensor in &mut self.dpat {
-        tensor.fill(0.0);
-    }
-    for tensor in &mut self.qpat {
-        tensor.fill(0.0);
-    }
-
-    let charge_nspin = self.nspin.min(self.density.len()).min(self.qsh.len());
-    let multipole_nspin = self
-        .nspin
-        .min(self.density.len())
-        .min(self.dpat.len())
-        .min(self.qpat.len());
-    const INTERNAL_TO_FORTRAN: [usize; 6] = [0, 1, 3, 2, 4, 5];
-
-    for ispin in 0..charge_nspin.max(multipole_nspin) {
-        let density = &self.density[ispin];
-        let nao = density.nrows();
-        if nao == 0 || density.ncols() != nao {
-            continue;
-        }
-
-        let charge_valid = ispin < charge_nspin
-            && integrals.overlap.nrows() == nao
-            && integrals.overlap.ncols() == nao;
-        let multipole_valid = ispin < multipole_nspin
-            && integrals.overlap.nrows() == nao
-            && integrals.overlap.ncols() == nao;
-        if !charge_valid && !multipole_valid {
-            continue;
-        }
-
-        for mu in 0..nao {
-            let charge_shell = if charge_valid {
-                projection_cache.charge_shell_of_ao(mu)
-            } else {
-                None
-            };
-            let dipole_atom = if multipole_valid {
-                projection_cache.dipole_atom_of_ao(mu)
-            } else {
-                None
-            };
-            let quadrupole_atom = if multipole_valid {
-                projection_cache.quadrupole_atom_of_ao(mu)
-            } else {
-                None
-            };
-            if charge_shell.is_none() && dipole_atom.is_none() && quadrupole_atom.is_none() {
+            let multipole_valid =
+                integrals.overlap.nrows() == nao && integrals.overlap.ncols() == nao;
+            if !multipole_valid {
                 continue;
             }
 
-            let shell = projection_cache.shell_of_ao(mu);
-            let mut charge_acc = 0.0;
-            if let Some(shell) = shell.filter(|shell| *shell < integrals.overlap_shells.len()) {
-                if charge_shell.is_some() {
-                    if let Some(col_desc) = sparse_cache.overlap_column(shell) {
-                        if mu >= col_desc.col_start && mu < col_desc.col_start + col_desc.ncols
-                        {
-                            for span in integrals.overlap_blocks(shell) {
-                                for row_offset in 0..span.nrows {
-                                    let nu = span.row_start + row_offset;
-                                    charge_acc +=
-                                        density[[mu, nu]] * integrals.overlap[[nu, mu]];
-                                }
-                            }
-                        } else {
-                            for span in integrals.overlap_blocks(shell) {
-                                let local_col = mu.saturating_sub(span.col_start);
-                                if local_col >= span.ncols {
-                                    continue;
-                                }
-                                for row_offset in 0..span.nrows {
-                                    let nu = span.row_start + row_offset;
-                                    charge_acc +=
-                                        density[[mu, nu]] * integrals.overlap[[nu, mu]];
-                                }
-                            }
-                        }
-                    } else {
-                        for span in integrals.overlap_blocks(shell) {
-                            let local_col = mu.saturating_sub(span.col_start);
-                            if local_col >= span.ncols {
-                                continue;
-                            }
-                            for row_offset in 0..span.nrows {
-                                let nu = span.row_start + row_offset;
-                                charge_acc += density[[mu, nu]] * integrals.overlap[[nu, mu]];
-                            }
-                        }
-                    }
+            for mu in 0..nao {
+                let dipole_atom = projection_cache.dipole_atom_of_ao(mu);
+                let quadrupole_atom = projection_cache.quadrupole_atom_of_ao(mu);
+                if dipole_atom.is_none() && quadrupole_atom.is_none() {
+                    continue;
                 }
-            }
 
-            let mut dipole_acc = [0.0; 3];
-            let mut quadrupole_acc = [0.0; 6];
-            if dipole_atom.is_some() || quadrupole_atom.is_some() {
-                if let Some(shell) =
-                    shell.filter(|shell| *shell < integrals.multipole_shells.len())
+                let mut dipole_acc = [0.0; 3];
+                let mut quadrupole_acc = [0.0; 6];
+                if let Some(shell) = projection_cache
+                    .shell_of_ao(mu)
+                    .filter(|shell| *shell < integrals.multipole_shells.len())
                 {
                     if let Some(col_desc) = sparse_cache.multipole_column(shell) {
-                        if mu >= col_desc.col_start && mu < col_desc.col_start + col_desc.ncols
-                        {
+                        if mu >= col_desc.col_start && mu < col_desc.col_start + col_desc.ncols {
                             let local_col = mu - col_desc.col_start;
                             for block_idx in integrals.multipole_block_ids(shell) {
                                 let block = &integrals.multipole_blocks[*block_idx];
@@ -1486,9 +1260,8 @@ pub(crate) fn refresh_mulliken_channels_from_integrals_precomputed(
                                     if dipole_atom.is_some() {
                                         for (ic, acc) in dipole_acc.iter_mut().enumerate() {
                                             *acc += density_mp
-                                                * integrals.dipole_value(
-                                                    block, ic, row_offset, local_col,
-                                                );
+                                                * integrals
+                                                    .dipole_value(block, ic, row_offset, local_col);
                                         }
                                     }
                                     if quadrupole_atom.is_some() {
@@ -1514,9 +1287,8 @@ pub(crate) fn refresh_mulliken_channels_from_integrals_precomputed(
                                     if dipole_atom.is_some() {
                                         for (ic, acc) in dipole_acc.iter_mut().enumerate() {
                                             *acc += density_mp
-                                                * integrals.dipole_value(
-                                                    block, ic, row_offset, local_col,
-                                                );
+                                                * integrals
+                                                    .dipole_value(block, ic, row_offset, local_col);
                                         }
                                     }
                                     if quadrupole_atom.is_some() {
@@ -1543,8 +1315,7 @@ pub(crate) fn refresh_mulliken_channels_from_integrals_precomputed(
                             if dipole_atom.is_some() {
                                 for (ic, acc) in dipole_acc.iter_mut().enumerate() {
                                     *acc += density_mp
-                                        * integrals
-                                            .dipole_value(block, ic, row_offset, local_col);
+                                        * integrals.dipole_value(block, ic, row_offset, local_col);
                                 }
                             }
                             if quadrupole_atom.is_some() {
@@ -1557,127 +1328,362 @@ pub(crate) fn refresh_mulliken_channels_from_integrals_precomputed(
                         }
                     }
                 }
-            }
 
-            if let Some(ish) = charge_shell {
-                self.qsh[ispin][ish] -= charge_acc;
-            }
-            if let Some(iat) = dipole_atom {
-                for (ic, acc) in dipole_acc.iter().enumerate() {
-                    self.dpat[ispin][[ic, iat]] -= *acc;
+                if let Some(iat) = dipole_atom {
+                    for (ic, acc) in dipole_acc.iter().enumerate() {
+                        self.dpat[ispin][[ic, iat]] -= *acc;
+                    }
                 }
-            }
-            if let Some(iat) = quadrupole_atom {
-                for (ic_internal, acc) in quadrupole_acc.iter().enumerate() {
-                    let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
-                    self.qpat[ispin][[ic_fortran, iat]] -= *acc;
+                if let Some(iat) = quadrupole_atom {
+                    for (ic_internal, acc) in quadrupole_acc.iter().enumerate() {
+                        let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
+                        self.qpat[ispin][[ic_fortran, iat]] -= *acc;
+                    }
                 }
             }
         }
-    }
 
-    self.finish_refresh_mulliken_channels(charge_nspin, multipole_nspin);
-}
-
-fn build_mulliken_projection_cache(&self) -> MullikenProjectionCache {
-    let nao = self
-        .density
-        .iter()
-        .map(|density| density.nrows())
-        .max()
-        .unwrap_or(0);
-    let qsh_len = self.qsh.iter().map(|q| q.len()).max().unwrap_or(0);
-    let dipole_nat = self.dpat.iter().map(|d| d.ncols()).max().unwrap_or(0);
-    let quadrupole_nat = self.qpat.iter().map(|q| q.ncols()).max().unwrap_or(0);
-    MullikenProjectionCache::from_layout(
-        &self.ao_to_shell,
-        &self.ao_to_atom,
-        qsh_len,
-        dipole_nat,
-        quadrupole_nat,
-        nao,
-    )
-}
-
-fn finish_refresh_mulliken_channels(&mut self, charge_nspin: usize, multipole_nspin: usize) {
-    if charge_nspin == 2 && self.qsh.len() >= 2 {
-        let len = self.qsh[0].len().min(self.qsh[1].len());
-        for ish in 0..len {
-            let a = self.qsh[0][ish];
-            let b = self.qsh[1][ish];
-            self.qsh[0][ish] = a + b;
-            self.qsh[1][ish] = a - b;
-        }
-    }
-
-    if let Some(qsh_total) = self.qsh.first_mut() {
-        let n_ref_shell = self.n0sh.len().min(qsh_total.len());
-        for ish in 0..n_ref_shell {
-            qsh_total[ish] += self.n0sh[ish];
-        }
-    }
-
-    let nqat = self.qat.len().min(charge_nspin);
-    for ispin in 0..nqat {
-        let qsh = &self.qsh[ispin];
-        let qat = &mut self.qat[ispin];
-        let len = qsh.len().min(self.shell_to_atom.len());
-        for ish in 0..len {
-            let iat = self.shell_to_atom[ish];
-            if iat < qat.len() {
-                qat[iat] += qsh[ish];
+        if multipole_nspin == 2 {
+            if self.dpat.len() >= 2 {
+                let (first, rest) = self.dpat.split_at_mut(1);
+                Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
+            }
+            if self.qpat.len() >= 2 {
+                let (first, rest) = self.qpat.split_at_mut(1);
+                Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
             }
         }
     }
 
-    if multipole_nspin == 2 {
-        if self.dpat.len() >= 2 {
-            let (first, rest) = self.dpat.split_at_mut(1);
-            Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
+    pub(crate) fn refresh_mulliken_channels_from_integrals_precomputed(
+        &mut self,
+        integrals: &HamiltonianIntegrals,
+        sparse_cache: &SparseIntegralKernelCache,
+        projection_cache: &MullikenProjectionCache,
+    ) {
+        for q in &mut self.qsh {
+            q.fill(0.0);
         }
-        if self.qpat.len() >= 2 {
-            let (first, rest) = self.qpat.split_at_mut(1);
-            Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
+        for q in &mut self.qat {
+            q.fill(0.0);
+        }
+
+        let nat = self.n0at.len().max(self.atomic_numbers.len());
+        let max_nao = self
+            .density
+            .iter()
+            .map(|density| density.nrows())
+            .max()
+            .unwrap_or(0);
+        if nat == 0 || max_nao == 0 {
+            return;
+        }
+
+        for tensor in &mut self.dpat {
+            tensor.fill(0.0);
+        }
+        for tensor in &mut self.qpat {
+            tensor.fill(0.0);
+        }
+
+        let charge_nspin = self.nspin.min(self.density.len()).min(self.qsh.len());
+        let multipole_nspin = self
+            .nspin
+            .min(self.density.len())
+            .min(self.dpat.len())
+            .min(self.qpat.len());
+        const INTERNAL_TO_FORTRAN: [usize; 6] = [0, 1, 3, 2, 4, 5];
+
+        for ispin in 0..charge_nspin.max(multipole_nspin) {
+            let density = &self.density[ispin];
+            let nao = density.nrows();
+            if nao == 0 || density.ncols() != nao {
+                continue;
+            }
+
+            let charge_valid = ispin < charge_nspin
+                && integrals.overlap.nrows() == nao
+                && integrals.overlap.ncols() == nao;
+            let multipole_valid = ispin < multipole_nspin
+                && integrals.overlap.nrows() == nao
+                && integrals.overlap.ncols() == nao;
+            if !charge_valid && !multipole_valid {
+                continue;
+            }
+
+            for mu in 0..nao {
+                let charge_shell = if charge_valid {
+                    projection_cache.charge_shell_of_ao(mu)
+                } else {
+                    None
+                };
+                let dipole_atom = if multipole_valid {
+                    projection_cache.dipole_atom_of_ao(mu)
+                } else {
+                    None
+                };
+                let quadrupole_atom = if multipole_valid {
+                    projection_cache.quadrupole_atom_of_ao(mu)
+                } else {
+                    None
+                };
+                if charge_shell.is_none() && dipole_atom.is_none() && quadrupole_atom.is_none() {
+                    continue;
+                }
+
+                let shell = projection_cache.shell_of_ao(mu);
+                let mut charge_acc = 0.0;
+                if let Some(shell) = shell.filter(|shell| *shell < integrals.overlap_shells.len()) {
+                    if charge_shell.is_some() {
+                        if let Some(col_desc) = sparse_cache.overlap_column(shell) {
+                            if mu >= col_desc.col_start && mu < col_desc.col_start + col_desc.ncols
+                            {
+                                for span in integrals.overlap_blocks(shell) {
+                                    for row_offset in 0..span.nrows {
+                                        let nu = span.row_start + row_offset;
+                                        charge_acc +=
+                                            density[[mu, nu]] * integrals.overlap[[nu, mu]];
+                                    }
+                                }
+                            } else {
+                                for span in integrals.overlap_blocks(shell) {
+                                    let local_col = mu.saturating_sub(span.col_start);
+                                    if local_col >= span.ncols {
+                                        continue;
+                                    }
+                                    for row_offset in 0..span.nrows {
+                                        let nu = span.row_start + row_offset;
+                                        charge_acc +=
+                                            density[[mu, nu]] * integrals.overlap[[nu, mu]];
+                                    }
+                                }
+                            }
+                        } else {
+                            for span in integrals.overlap_blocks(shell) {
+                                let local_col = mu.saturating_sub(span.col_start);
+                                if local_col >= span.ncols {
+                                    continue;
+                                }
+                                for row_offset in 0..span.nrows {
+                                    let nu = span.row_start + row_offset;
+                                    charge_acc += density[[mu, nu]] * integrals.overlap[[nu, mu]];
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let mut dipole_acc = [0.0; 3];
+                let mut quadrupole_acc = [0.0; 6];
+                if dipole_atom.is_some() || quadrupole_atom.is_some() {
+                    if let Some(shell) =
+                        shell.filter(|shell| *shell < integrals.multipole_shells.len())
+                    {
+                        if let Some(col_desc) = sparse_cache.multipole_column(shell) {
+                            if mu >= col_desc.col_start && mu < col_desc.col_start + col_desc.ncols
+                            {
+                                let local_col = mu - col_desc.col_start;
+                                for block_idx in integrals.multipole_block_ids(shell) {
+                                    let block = &integrals.multipole_blocks[*block_idx];
+                                    for row_offset in 0..block.span.nrows {
+                                        let nu = block.span.row_start + row_offset;
+                                        let density_mp = density[[nu, mu]];
+                                        if dipole_atom.is_some() {
+                                            for (ic, acc) in dipole_acc.iter_mut().enumerate() {
+                                                *acc += density_mp
+                                                    * integrals.dipole_value(
+                                                        block, ic, row_offset, local_col,
+                                                    );
+                                            }
+                                        }
+                                        if quadrupole_atom.is_some() {
+                                            for (ic, acc) in quadrupole_acc.iter_mut().enumerate() {
+                                                *acc += density_mp
+                                                    * integrals.quadrupole_value(
+                                                        block, ic, row_offset, local_col,
+                                                    );
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                for block_idx in integrals.multipole_block_ids(shell) {
+                                    let block = &integrals.multipole_blocks[*block_idx];
+                                    let local_col = mu.saturating_sub(block.span.col_start);
+                                    if local_col >= block.span.ncols {
+                                        continue;
+                                    }
+                                    for row_offset in 0..block.span.nrows {
+                                        let nu = block.span.row_start + row_offset;
+                                        let density_mp = density[[nu, mu]];
+                                        if dipole_atom.is_some() {
+                                            for (ic, acc) in dipole_acc.iter_mut().enumerate() {
+                                                *acc += density_mp
+                                                    * integrals.dipole_value(
+                                                        block, ic, row_offset, local_col,
+                                                    );
+                                            }
+                                        }
+                                        if quadrupole_atom.is_some() {
+                                            for (ic, acc) in quadrupole_acc.iter_mut().enumerate() {
+                                                *acc += density_mp
+                                                    * integrals.quadrupole_value(
+                                                        block, ic, row_offset, local_col,
+                                                    );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        for block in &integrals.multipole_blocks {
+                            let local_col = mu.saturating_sub(block.span.col_start);
+                            if local_col >= block.span.ncols {
+                                continue;
+                            }
+                            for row_offset in 0..block.span.nrows {
+                                let nu = block.span.row_start + row_offset;
+                                let density_mp = density[[nu, mu]];
+                                if dipole_atom.is_some() {
+                                    for (ic, acc) in dipole_acc.iter_mut().enumerate() {
+                                        *acc += density_mp
+                                            * integrals
+                                                .dipole_value(block, ic, row_offset, local_col);
+                                    }
+                                }
+                                if quadrupole_atom.is_some() {
+                                    for (ic, acc) in quadrupole_acc.iter_mut().enumerate() {
+                                        *acc += density_mp
+                                            * integrals
+                                                .quadrupole_value(block, ic, row_offset, local_col);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let Some(ish) = charge_shell {
+                    self.qsh[ispin][ish] -= charge_acc;
+                }
+                if let Some(iat) = dipole_atom {
+                    for (ic, acc) in dipole_acc.iter().enumerate() {
+                        self.dpat[ispin][[ic, iat]] -= *acc;
+                    }
+                }
+                if let Some(iat) = quadrupole_atom {
+                    for (ic_internal, acc) in quadrupole_acc.iter().enumerate() {
+                        let ic_fortran = INTERNAL_TO_FORTRAN[ic_internal];
+                        self.qpat[ispin][[ic_fortran, iat]] -= *acc;
+                    }
+                }
+            }
+        }
+
+        self.finish_refresh_mulliken_channels(charge_nspin, multipole_nspin);
+    }
+
+    fn build_mulliken_projection_cache(&self) -> MullikenProjectionCache {
+        let nao = self
+            .density
+            .iter()
+            .map(|density| density.nrows())
+            .max()
+            .unwrap_or(0);
+        let qsh_len = self.qsh.iter().map(|q| q.len()).max().unwrap_or(0);
+        let dipole_nat = self.dpat.iter().map(|d| d.ncols()).max().unwrap_or(0);
+        let quadrupole_nat = self.qpat.iter().map(|q| q.ncols()).max().unwrap_or(0);
+        MullikenProjectionCache::from_layout(
+            &self.ao_to_shell,
+            &self.ao_to_atom,
+            qsh_len,
+            dipole_nat,
+            quadrupole_nat,
+            nao,
+        )
+    }
+
+    fn finish_refresh_mulliken_channels(&mut self, charge_nspin: usize, multipole_nspin: usize) {
+        if charge_nspin == 2 && self.qsh.len() >= 2 {
+            let len = self.qsh[0].len().min(self.qsh[1].len());
+            for ish in 0..len {
+                let a = self.qsh[0][ish];
+                let b = self.qsh[1][ish];
+                self.qsh[0][ish] = a + b;
+                self.qsh[1][ish] = a - b;
+            }
+        }
+
+        if let Some(qsh_total) = self.qsh.first_mut() {
+            let n_ref_shell = self.n0sh.len().min(qsh_total.len());
+            for ish in 0..n_ref_shell {
+                qsh_total[ish] += self.n0sh[ish];
+            }
+        }
+
+        let nqat = self.qat.len().min(charge_nspin);
+        for ispin in 0..nqat {
+            let qsh = &self.qsh[ispin];
+            let qat = &mut self.qat[ispin];
+            let len = qsh.len().min(self.shell_to_atom.len());
+            for ish in 0..len {
+                let iat = self.shell_to_atom[ish];
+                if iat < qat.len() {
+                    qat[iat] += qsh[ish];
+                }
+            }
+        }
+
+        if multipole_nspin == 2 {
+            if self.dpat.len() >= 2 {
+                let (first, rest) = self.dpat.split_at_mut(1);
+                Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
+            }
+            if self.qpat.len() >= 2 {
+                let (first, rest) = self.qpat.split_at_mut(1);
+                Self::collapse_updown_atomic_tensor_pair(&mut first[0], &mut rest[0]);
+            }
+        }
+    }
+
+    fn collapse_updown_atomic_tensor_pair(charge: &mut Array2<f64>, magnet: &mut Array2<f64>) {
+        let ncomp = charge.nrows().min(magnet.nrows());
+        let nat = charge.ncols().min(magnet.ncols());
+        for ic in 0..ncomp {
+            for iat in 0..nat {
+                let up = charge[[ic, iat]];
+                let down = magnet[[ic, iat]];
+                charge[[ic, iat]] = up + down;
+                magnet[[ic, iat]] = up - down;
+            }
+        }
+    }
+
+    /// Update Fermi-Dirac occupation
+    pub fn update_fermi_occupation(
+        &mut self,
+        energies: &Array1<f64>,
+        n_electrons: f64,
+        temperature: f64,
+    ) {
+        let targets = if self.nspin == 1 {
+            let [alpha, beta] = Self::alpha_beta_electrons(n_electrons, self.nuhf);
+            vec![alpha, beta]
+        } else {
+            self.nel.clone()
+        };
+
+        for (target, focc) in targets.into_iter().zip(self.focc.iter_mut()) {
+            let (_, occ, _) = get_fermi_filling(target, temperature, energies);
+            focc.fill(0.0);
+            let ncopy = focc.len().min(occ.len());
+            for i in 0..ncopy {
+                focc[i] = occ[i];
+            }
         }
     }
 }
-
-fn collapse_updown_atomic_tensor_pair(charge: &mut Array2<f64>, magnet: &mut Array2<f64>) {
-    let ncomp = charge.nrows().min(magnet.nrows());
-    let nat = charge.ncols().min(magnet.ncols());
-    for ic in 0..ncomp {
-        for iat in 0..nat {
-            let up = charge[[ic, iat]];
-            let down = magnet[[ic, iat]];
-            charge[[ic, iat]] = up + down;
-            magnet[[ic, iat]] = up - down;
-        }
-    }
-}
-
-/// Update Fermi-Dirac occupation
-pub fn update_fermi_occupation(
-    &mut self,
-    energies: &Array1<f64>,
-    n_electrons: f64,
-    temperature: f64,
-) {
-    let targets = if self.nspin == 1 {
-        let [alpha, beta] = Self::alpha_beta_electrons(n_electrons, self.nuhf);
-        vec![alpha, beta]
-    } else {
-        self.nel.clone()
-    };
-
-    for (target, focc) in targets.into_iter().zip(self.focc.iter_mut()) {
-        let (_, occ, _) = get_fermi_filling(target, temperature, energies);
-        focc.fill(0.0);
-        let ncopy = focc.len().min(occ.len());
-        for i in 0..ncopy {
-            focc[i] = occ[i];
-        }
-    }
-} }
 
 #[cfg(test)]
 mod tests {

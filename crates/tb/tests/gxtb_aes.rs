@@ -7,12 +7,12 @@ use ndarray::{array, Array2, Array3};
 use std::path::{Path, PathBuf};
 use tb::basis::BasisSet;
 use tb::scf::potential::ScfPotentialScratch;
-use tb::xtb::gxtb::Model as GxtbModel;
 use tb::xtb::gxtb::multipole::electrostatics::{
     gxtb_aes_dipole_response_scales_from_tables, gxtb_aes_reference_distances_from_tables,
     GxtbAesDampingParameters, GxtbAesEnergyTerms, GxtbAesTermWeights,
     GxtbAnisotropicElectrostatics,
 };
+use tb::xtb::gxtb::Model as GxtbModel;
 use tb::xtb::gxtb_xtb_param_data::AES_DIPOLE_SCALE;
 use tb::xtb::h0::apply_gxtb_dynamic_multipole_rank_matrix;
 

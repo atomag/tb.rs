@@ -1,8 +1,8 @@
+use crate::electronic::ElectronicState;
 use crate::scf::convergence::{ConvergenceCriteria, ConvergenceStatus};
 use crate::scf::info::ScfInfo;
 use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::solver::ScfEigensolver;
-use crate::electronic::ElectronicState;
 use std::fmt;
 use std::sync::Arc;
 

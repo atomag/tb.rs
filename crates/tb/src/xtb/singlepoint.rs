@@ -9,8 +9,8 @@ use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::coulomb::shell::shell_coulomb_gradient_sigma_into_with_cache_and_scratch;
-use mctc::lattice::lattice_points_for_structure_cutoff;
 use crate::disp::d4::D4Dispersion;
+use mctc::lattice::lattice_points_for_structure_cutoff;
 
 use crate::electronic::integrals::{HamiltonianIntegrals, SparseIntegralKernelCache};
 use crate::electronic::ElectronicState;
@@ -7634,7 +7634,7 @@ mod runtime_guard_tests {
             );
             assert!(
                 wfn.qsh.first().is_some_and(|charges| {
-                    charges.len() == calc.nsh() && charges.iter().all(|v| v.is_finite())
+                    charges.len() == calc.basis.nsh() && charges.iter().all(|v| v.is_finite())
                 }),
                 "audit must expose actual converged shell charges"
             );

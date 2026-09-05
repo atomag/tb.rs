@@ -12,10 +12,10 @@ use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3, Array4, ArrayView2, ArrayViewMut2, Axis};
 
 use crate::container::ContainerCache;
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::pairwise::row_major;
 use crate::scf::info::PotentialInfo;
-use crate::electronic::ElectronicState;
 
 #[cfg(test)]
 thread_local! {

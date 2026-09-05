@@ -5,8 +5,13 @@ use tb::xtb::{Gfn2, ScfOptions, StateReuse, XtbModel};
 fn water() -> Structure {
     Structure::new(
         vec![Element::O, Element::H, Element::H],
-        vec![[0.0, 0.0, 0.0].into(), [0.0, 1.432336, 1.107152].into(), [0.0, -1.432336, 1.107152].into()],
-    ).unwrap()
+        vec![
+            [0.0, 0.0, 0.0].into(),
+            [0.0, 1.432336, 1.107152].into(),
+            [0.0, -1.432336, 1.107152].into(),
+        ],
+    )
+    .unwrap()
 }
 
 #[test]
@@ -26,7 +31,9 @@ fn maintained_sessions_own_and_move_complete_electronic_state() {
         assert_eq!(session.state().unwrap().density[0].as_ptr(), density);
         let mut moved = session.structure().clone();
         moved.positions[0].x += 0.002;
-        session.replace_structure(moved, StateReuse::Preserve).unwrap();
+        session
+            .replace_structure(moved, StateReuse::Preserve)
+            .unwrap();
         assert_eq!(session.state().unwrap().density[0].as_ptr(), density);
         assert!(session.energy(&options).unwrap().convergence.converged);
         let old = session.structure().clone();
@@ -40,15 +47,26 @@ fn maintained_sessions_own_and_move_complete_electronic_state() {
 
 fn periodic_case(name: &str, unpaired: usize) -> f64 {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/parity_systems").join(name);
+        .join("../../tests/parity_systems")
+        .join(name);
     let mut structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
     structure.num_unpaired = unpaired;
-    let method = if unpaired == 0 { Gfn2::default() } else { Gfn2::default().with_spin_polarization() };
+    let method = if unpaired == 0 {
+        Gfn2::default()
+    } else {
+        Gfn2::default().with_spin_polarization()
+    };
     let mut session = method.prepare(structure).unwrap();
     let result = session.energy(&ScfOptions::default()).unwrap();
-    assert!(result.convergence.converged, "{name}: {} cycles, E={}", result.convergence.iterations, result.total);
+    assert!(
+        result.convergence.converged,
+        "{name}: {} cycles, E={}",
+        result.convergence.iterations, result.total
+    );
     assert!(result.total.is_finite());
-    if unpaired != 0 { assert_eq!(session.state().unwrap().nspin, 2); }
+    if unpaired != 0 {
+        assert_eq!(session.state().unwrap().nspin, 2);
+    }
     result.total
 }
 
@@ -59,10 +77,18 @@ fn gfn2_rutile_retains_corrected_wigner_seitz_reference() {
     assert!((periodic_case("TiO2_rutile.poscar", 0) - (-19.616098005936)).abs() < 1.0e-6);
 }
 #[test]
-fn gfn2_layered_cobalt_oxide_converges() { periodic_case("NaCoO2_layered.poscar", 0); }
+fn gfn2_layered_cobalt_oxide_converges() {
+    periodic_case("NaCoO2_layered.poscar", 0);
+}
 #[test]
-fn gfn2_magnetite_spin_converges() { periodic_case("Fe3O4_magnetite_primitive.poscar", 4); }
+fn gfn2_magnetite_spin_converges() {
+    periodic_case("Fe3O4_magnetite_primitive.poscar", 4);
+}
 #[test]
-fn gfn2_cerium_oxide_spin_converges() { periodic_case("Ce2O3_a_type.poscar", 2); }
+fn gfn2_cerium_oxide_spin_converges() {
+    periodic_case("Ce2O3_a_type.poscar", 2);
+}
 #[test]
-fn gfn2_manganese_oxide_spin_converges() { periodic_case("MnO2_pyrolusite.poscar", 6); }
+fn gfn2_manganese_oxide_spin_converges() {
+    periodic_case("MnO2_pyrolusite.poscar", 6);
+}

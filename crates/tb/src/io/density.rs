@@ -1,9 +1,9 @@
 //! AO density and basis archive output shared by xTB methods.
 
 use crate::basis::BasisSet;
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::io::numpy::{save_npz_archive, NpzArray};
-use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::Array2;

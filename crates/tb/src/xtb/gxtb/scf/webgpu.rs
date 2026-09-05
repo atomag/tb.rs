@@ -340,6 +340,36 @@ pub(crate) fn add_potential(
     Ok(())
 }
 
+#[cfg(test)]
+mod completion_tests {
+    use super::complete_fock_channel;
+
+    #[test]
+    fn complete_fock_overwrites_dirty_storage_and_partial_fock_adds() {
+        let source = [1.25_f32, -2.5, 0.0];
+        let mut overwritten = [f64::NAN, 9.0, -7.0];
+        complete_fock_channel(&mut overwritten, &source, true);
+        assert_eq!(overwritten, [1.25, -2.5, 0.0]);
+        let mut partial = [0.75, 2.0, -7.0];
+        complete_fock_channel(&mut partial, &source, false);
+        assert_eq!(partial, [2.0, -0.5, -7.0]);
+    }
+}
+
+#[inline]
+fn complete_fock_channel(destination: &mut [f64], source: &[f32], overwrite: bool) {
+    debug_assert_eq!(destination.len(), source.len());
+    if overwrite {
+        for (slot, &value) in destination.iter_mut().zip(source) {
+            *slot = f64::from(value);
+        }
+    } else {
+        for (slot, &value) in destination.iter_mut().zip(source) {
+            *slot += f64::from(value);
+        }
+    }
+}
+
 pub(crate) struct GxtbPendingFockBuild {
     ticket: crate::scf::f32_native::GxtbScfFockTicket,
     n: usize,
@@ -347,7 +377,7 @@ pub(crate) struct GxtbPendingFockBuild {
 }
 
 impl GxtbPendingFockBuild {
-    fn finish_add_into(self, channels: &mut [Array2<f64>]) -> Result<()> {
+    fn finish_into_channels(self, channels: &mut [Array2<f64>], overwrite: bool) -> Result<()> {
         if channels.len() < self.nspin {
             return Err(Error::InvalidInput(format!(
                 "pending WebGPU Fock needs {} channels, got {}",
@@ -369,9 +399,7 @@ impl GxtbPendingFockBuild {
             }
             return self.ticket.finish_with(|alpha, beta| {
                 debug_assert!(beta.is_none());
-                for (slot, &value) in alpha_output.iter_mut().zip(alpha) {
-                    *slot += f64::from(value);
-                }
+                complete_fock_channel(alpha_output, alpha, overwrite);
                 Ok(())
             });
         }
@@ -392,12 +420,8 @@ impl GxtbPendingFockBuild {
             let beta = beta.ok_or_else(|| {
                 Error::InvalidInput("pending WebGPU beta Fock is absent".to_string())
             })?;
-            for (slot, &value) in alpha_output.iter_mut().zip(alpha) {
-                *slot += f64::from(value);
-            }
-            for (slot, &value) in beta_output.iter_mut().zip(beta) {
-                *slot += f64::from(value);
-            }
+            complete_fock_channel(alpha_output, alpha, overwrite);
+            complete_fock_channel(beta_output, beta, overwrite);
             Ok(())
         })
     }
@@ -408,8 +432,9 @@ impl PendingScfFockChannels for GxtbPendingFockBuild {
         self.ticket.owns_dense_exchange()
     }
 
-    fn finish_add(self: Box<Self>, channels: &mut [Array2<f64>]) -> Result<()> {
-        (*self).finish_add_into(channels)
+    fn finish_into(self: Box<Self>, channels: &mut [Array2<f64>]) -> Result<()> {
+        let overwrite = self.ticket.owns_dense_exchange();
+        (*self).finish_into_channels(channels, overwrite)
     }
 
     fn settle_for_energy(self: Box<Self>) -> Result<SettledScfFockChannels> {
@@ -425,7 +450,7 @@ impl PendingScfFockChannels for GxtbPendingFockBuild {
         Ok(SettledScfFockChannels {
             pending: Box::new(pending),
             dense_exchange_energy: Some(f64::from(energy)),
-            shell_potential_handoff: Some(Array1::from_iter(response.into_iter().map(f64::from))),
+            shell_potential_handoff: Some(Array1::from_vec(response)),
         })
     }
 
@@ -700,10 +725,7 @@ pub(crate) fn build_fock_channels(
     channels: &mut [Array2<f64>],
 ) -> Result<()> {
     let pending = begin_build_fock_channels(context, input, channels)?;
-    for channel in channels.iter_mut().take(input.nspin) {
-        channel.fill(0.0);
-    }
-    pending.finish_add_into(channels)
+    pending.finish_into_channels(channels, true)
 }
 
 pub(crate) fn build_fused_fock_channels(
@@ -714,10 +736,7 @@ pub(crate) fn build_fused_fock_channels(
     scratch: &mut GxtbFockDynamicScratch,
 ) -> Result<()> {
     let pending = begin_fused_fock_channels(context, dynamic, input, channels, scratch)?;
-    for channel in channels.iter_mut().take(input.nspin) {
-        channel.fill(0.0);
-    }
-    pending.finish_add_into(channels)
+    pending.finish_into_channels(channels, true)
 }
 
 pub(crate) fn update_density(

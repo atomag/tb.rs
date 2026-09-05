@@ -10,11 +10,11 @@
 //! - Osamura-Yoshida recurrence relations
 
 use crate::basis::r#type::Cgto;
-use mctc::lattice::lattice_translations_for_cutoff as get_lattice_translations;
 use crate::integral::recurrence::form_product_released_gxtb;
 pub use crate::integral::recurrence::{form_product, horizontal_shift, overlap_1d};
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Lattice, Structure};
+use mctc::lattice::lattice_translations_for_cutoff as get_lattice_translations;
 use ndarray::Array2;
 
 /// Overlap integral type

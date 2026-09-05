@@ -6,10 +6,10 @@ use mctc::env::Real;
 use mctc::io::Structure;
 
 use crate::container::ContainerCache;
+use crate::electronic::ElectronicState;
 use crate::post_processing::xtb_ml::convolution::XtbmlConvolution;
 use crate::post_processing::xtb_ml::features::XtbmlFeature;
 use crate::post_processing::xtb_ml::features::XtbmlFeatureType;
-use crate::electronic::ElectronicState;
 
 /// Geometry-based features type
 #[derive(Default, Clone, Debug)]

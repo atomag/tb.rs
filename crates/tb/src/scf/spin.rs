@@ -1,5 +1,5 @@
-use crate::error::{Error, Result};
 use crate::electronic::ElectronicState;
+use crate::error::{Error, Result};
 use mctc::io::Structure;
 
 #[derive(Debug, Clone, Copy)]

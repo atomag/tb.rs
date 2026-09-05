@@ -1,10 +1,10 @@
+use dftd3::D3Parameters;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use tb::xtb::ScfOptions;
-use dftd3::D3Parameters;
 use tb::disp::DispersionKind;
-use tb::xtb::{Gfn2, Gxtb};
+use tb::xtb::ScfOptions;
 use tb::xtb::XtbCalculation;
+use tb::xtb::{Gfn2, Gxtb};
 
 fn water() -> Structure {
     Structure::new(

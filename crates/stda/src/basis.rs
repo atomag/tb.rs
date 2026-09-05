@@ -106,7 +106,11 @@ impl StdaBasis {
         }
 
         Ok(Self {
-            atomic_numbers: structure.elements.iter().map(|e| e.atomic_number() as usize).collect(),
+            atomic_numbers: structure
+                .elements
+                .iter()
+                .map(|e| e.atomic_number() as usize)
+                .collect(),
             shells,
             nsh_at,
             ish_at,
@@ -164,11 +168,15 @@ impl StdaBasis {
                 )));
             }
             let cgto = basis.shell_cgto(ish)?.clone();
-            if cgto.nprim == 0 || cgto.nprim != cgto.exponents.len()
+            if cgto.nprim == 0
+                || cgto.nprim != cgto.exponents.len()
                 || cgto.nprim != cgto.coefficients.len()
                 || cgto.exponents.iter().any(|v| !v.is_finite() || *v <= 0.0)
-                || cgto.coefficients.iter().any(|v| !v.is_finite()) {
-                return Err(Error::InvalidInput(format!("response shell {ish} has invalid primitives")));
+                || cgto.coefficients.iter().any(|v| !v.is_finite())
+            {
+                return Err(Error::InvalidInput(format!(
+                    "response shell {ish} has invalid primitives"
+                )));
             }
             let angular = cgto.angular;
             let nfunc = overlap::MSAO.get(angular).copied().ok_or_else(|| {
@@ -182,8 +190,12 @@ impl StdaBasis {
                     basis.iao_sh[ish], basis.nao_sh[ish]
                 )));
             }
-            let end_ao = expected_ao.checked_add(nfunc).filter(|end| *end <= basis.nao)
-                .ok_or_else(|| Error::InvalidInput(format!("response shell {ish} exceeds the AO maps")))?;
+            let end_ao = expected_ao
+                .checked_add(nfunc)
+                .filter(|end| *end <= basis.nao)
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!("response shell {ish} exceeds the AO maps"))
+                })?;
             for iao in expected_ao..end_ao {
                 if basis.ao2at[iao] != atom || basis.ao2sh[iao] != ish {
                     return Err(Error::InvalidInput(format!(
@@ -210,7 +222,8 @@ impl StdaBasis {
         for atom in 0..natoms {
             let start = basis.ish_at[atom];
             let count = basis.nsh_at[atom];
-            if start != expected_shell || start.checked_add(count).is_none_or(|end| end > basis.nsh)
+            if start != expected_shell
+                || start.checked_add(count).is_none_or(|end| end > basis.nsh)
                 || (start..start + count).any(|ish| basis.sh2at[ish] != atom)
             {
                 return Err(Error::InvalidInput(format!(
@@ -220,7 +233,9 @@ impl StdaBasis {
             expected_shell += count;
         }
         if expected_shell != basis.nsh || !basis.intcut.is_finite() || basis.intcut <= 0.0 {
-            return Err(Error::InvalidInput("response basis has incomplete shell maps or invalid cutoff".into()));
+            return Err(Error::InvalidInput(
+                "response basis has incomplete shell maps or invalid cutoff".into(),
+            ));
         }
 
         Ok(Self {
@@ -239,19 +254,30 @@ impl StdaBasis {
 
     pub(crate) fn matches_elements(&self, structure: &Structure) -> bool {
         self.atomic_numbers.len() == structure.elements.len()
-            && self.atomic_numbers.iter().zip(&structure.elements)
+            && self
+                .atomic_numbers
+                .iter()
+                .zip(&structure.elements)
                 .all(|(&z, element)| z == element.atomic_number() as usize)
     }
 
     pub(crate) fn same_functions(&self, other: &Self) -> bool {
-        self.atomic_numbers == other.atomic_numbers && self.nao == other.nao
-            && self.intcut == other.intcut && self.cutoff == other.cutoff
-            && self.nsh_at == other.nsh_at && self.ish_at == other.ish_at
-            && self.iao_sh == other.iao_sh && self.ao_atom == other.ao_atom
-            && self.ao_shell == other.ao_shell && self.shells.len() == other.shells.len()
-            && self.shells.iter().zip(&other.shells).all(|(a,b)| {
-                a.atom == b.atom && a.angular == b.angular && a.cgto.nprim == b.cgto.nprim
-                    && a.cgto.exponents == b.cgto.exponents && a.cgto.coefficients == b.cgto.coefficients
+        self.atomic_numbers == other.atomic_numbers
+            && self.nao == other.nao
+            && self.intcut == other.intcut
+            && self.cutoff == other.cutoff
+            && self.nsh_at == other.nsh_at
+            && self.ish_at == other.ish_at
+            && self.iao_sh == other.iao_sh
+            && self.ao_atom == other.ao_atom
+            && self.ao_shell == other.ao_shell
+            && self.shells.len() == other.shells.len()
+            && self.shells.iter().zip(&other.shells).all(|(a, b)| {
+                a.atom == b.atom
+                    && a.angular == b.angular
+                    && a.cgto.nprim == b.cgto.nprim
+                    && a.cgto.exponents == b.cgto.exponents
+                    && a.cgto.coefficients == b.cgto.coefficients
             })
     }
 

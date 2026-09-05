@@ -3,9 +3,9 @@
 //! Reference: `tblite/src/tblite/spin.f90` and `tblite/src/tblite/data/spin.f90`.
 
 use crate::basis::BasisSet;
+use crate::electronic::ElectronicState;
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::Array2;

@@ -1,5 +1,5 @@
 use super::super::*;
-use crate::xtb::gxtb::GxtbModel;
+use crate::xtb::gxtb::Model as GxtbModel;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 

@@ -2,10 +2,10 @@ use crate::basis::BasisSet;
 use crate::container::InteractionList;
 use crate::coulomb::{EffectiveCoulomb, ThirdOrderInteraction};
 use crate::disp::D4Dispersion;
+use crate::electronic::ElectronicState;
 use crate::scf::info::{PotentialInfo, Resolution};
 use crate::scf::mixer::Mixer;
 use crate::spin::SpinPolarization;
-use crate::electronic::ElectronicState;
 use ndarray::{s, Array1};
 
 pub(crate) fn active_mixer_info(
@@ -473,8 +473,8 @@ pub(crate) fn recompute_atomic_charges_from_shell(wfn: &mut ElectronicState, bas
 mod tests {
     use super::*;
     use crate::basis::BasisSet;
-    use crate::scf::info::{PotentialInfo, Resolution};
     use crate::electronic::ElectronicState;
+    use crate::scf::info::{PotentialInfo, Resolution};
     use mctc::io::Element;
     use nalgebra::Point3;
     use ndarray::Array1;

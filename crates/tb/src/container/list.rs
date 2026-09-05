@@ -8,10 +8,10 @@ use mctc::io::Structure;
 use ndarray::Array2;
 
 use crate::context::Context;
+use crate::electronic::ElectronicState;
 use crate::error::Result;
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::electronic::ElectronicState;
 
 use super::cache::{ContainerCache, InteractionCacheList, InteractionResults};
 use super::interaction::InteractionType;

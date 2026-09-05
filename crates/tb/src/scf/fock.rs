@@ -1,9 +1,9 @@
 use crate::basis::BasisSet;
 use crate::electronic::integrals::{HamiltonianIntegrals, SparseIntegralKernelCache};
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::scf::potential::{Potential, ScfPotentialScratch};
 use crate::scf::scc_potential::build_scc_potential;
-use crate::electronic::ElectronicState;
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 use ndarray::Array2;
@@ -1145,6 +1145,8 @@ mod tests {
     use super::*;
     use crate::basis::BasisSet;
     use crate::electronic::integrals::{HamiltonianIntegrals, SparseIntegralKernelCache};
+    use crate::electronic::magnet_to_updown_3;
+    use crate::electronic::ElectronicState;
     use crate::scf::geometry::{
         build_core_hamiltonian, build_integral_bundle_for_structure, build_scf_geometry_cache,
     };
@@ -1153,8 +1155,6 @@ mod tests {
     use crate::scf::runtime::ScfScratch;
     use crate::scf::scc_potential::update_scc_potential_for_fock;
     use crate::scf::spin::validate_spin_occupation_model;
-    use crate::electronic::magnet_to_updown_3;
-    use crate::electronic::ElectronicState;
     use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};

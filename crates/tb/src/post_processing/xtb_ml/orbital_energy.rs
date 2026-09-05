@@ -5,12 +5,12 @@
 use mctc::env::Real;
 use mctc::io::Structure;
 
-use crate::post_processing::dictionary::DoubleDictionary;
 use crate::container::ContainerCache;
+use crate::electronic::ElectronicState;
+use crate::post_processing::dictionary::DoubleDictionary;
 use crate::post_processing::xtb_ml::convolution::XtbmlConvolution;
 use crate::post_processing::xtb_ml::features::XtbmlFeature;
 use crate::post_processing::xtb_ml::features::XtbmlFeatureType;
-use crate::electronic::ElectronicState;
 
 /// Orbital energy-based features type
 #[derive(Default)]

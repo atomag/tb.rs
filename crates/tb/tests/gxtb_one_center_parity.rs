@@ -84,8 +84,12 @@ fn gxtb_one_center_energies_match_released_binary_capture() {
         structure.total_charge = case.charge as Real;
         structure.num_unpaired = case.unpaired;
 
-        let mut calculation = Gxtb::default().prepare(structure).expect("single atom g-xTB session");
-        let result = calculation.energy(&ScfOptions::default()).expect("single atom g-xTB energy");
+        let mut calculation = Gxtb::default()
+            .prepare(structure)
+            .expect("single atom g-xTB session");
+        let result = calculation
+            .energy(&ScfOptions::default())
+            .expect("single atom g-xTB energy");
 
         let delta = result.total - case.released_binary_total_hartree;
         if delta.abs() > case.tolerance_hartree {

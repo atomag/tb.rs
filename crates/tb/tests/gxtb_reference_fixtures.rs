@@ -22,13 +22,11 @@ use tb::xtb::Gxtb;
 use tb::electronic::ElectronicState;
 use tb::multicharge::eeqbc2025::{Eeqbc2025Parameters, Eeqbc2025SolveInput};
 use tb::scf::{build_integral_bundle_for_structure, potential::ScfPotentialScratch};
+use tb::xtb::gxtb::charge::{GxtbSecondOrderShellTb, GxtbShellTbRuntime, GxtbTb1DiscontinuityMode};
 use tb::xtb::gxtb::environment::ChargeEquilibrationInput;
 use tb::xtb::gxtb::repulsion::Input as RepulsionInput;
-use tb::xtb::gxtb::Model;
-use tb::xtb::gxtb::charge::{
-    GxtbSecondOrderShellTb, GxtbShellTbRuntime, GxtbTb1DiscontinuityMode,
-};
 use tb::xtb::gxtb::spin::GxtbSpinPolarization;
+use tb::xtb::gxtb::Model;
 use tb::xtb::h0::CoreHamiltonian;
 use tb::xtb::ScfOptions;
 
@@ -900,9 +898,12 @@ fn gxtb_public_water_scf_convergence_follows_binary_full_fock_policy_without_dup
         .total_energy_hartree
         .expect("missing cached g-xTB water total energy");
     let structure = gxtb_water_structure_bohr();
-    let mut public = Gxtb::default().prepare(structure.clone()).expect("build public g-xTB calculator");
+    let mut public = Gxtb::default()
+        .prepare(structure.clone())
+        .expect("build public g-xTB calculator");
 
-    let result = public.energy(&ScfOptions::default())
+    let result = public
+        .energy(&ScfOptions::default())
         .expect("run public g-xTB water singlepoint");
     let charges = public
         .state()
@@ -911,7 +912,10 @@ fn gxtb_public_water_scf_convergence_follows_binary_full_fock_policy_without_dup
         .first()
         .expect("public g-xTB water Mulliken charges");
 
-    assert!(result.convergence.converged, "public g-xTB water should converge under the recovered full-Fock DIIS policy");
+    assert!(
+        result.convergence.converged,
+        "public g-xTB water should converge under the recovered full-Fock DIIS policy"
+    );
     assert!(
         result.convergence.iterations.abs_diff(expected_cycles) <= 10,
         "water SCF convergence-cycle policy should remain bounded while AES and dynamic-H1 ownership remain open: rust={}, closed={}",
@@ -949,9 +953,12 @@ fn gxtb_public_water_total_parity_regresses_scf_d4_reactivation() {
         .electronic_energy_hartree
         .expect("missing cached g-xTB water electronic energy");
     let structure = gxtb_water_structure_bohr();
-    let mut public = Gxtb::default().prepare(structure.clone()).expect("build public g-xTB calculator");
+    let mut public = Gxtb::default()
+        .prepare(structure.clone())
+        .expect("build public g-xTB calculator");
 
-    let result = public.energy(&ScfOptions::default())
+    let result = public
+        .energy(&ScfOptions::default())
         .expect("run public g-xTB water singlepoint");
     let charges = public
         .state()
@@ -969,7 +976,10 @@ fn gxtb_public_water_total_parity_regresses_scf_d4_reactivation() {
         charges
     );
 
-    assert!(result.convergence.converged, "public g-xTB water should converge before binary parity comparison");
+    assert!(
+        result.convergence.converged,
+        "public g-xTB water should converge before binary parity comparison"
+    );
     assert_close(
         result.total,
         expected_total,
@@ -1141,8 +1151,11 @@ fn gxtb_d4_summary_source_uses_accepted_atom_charge_pair_plus_atm() {
     let mut wfn = ElectronicState::default();
     wfn.qat = vec![Array1::from_vec(accepted_charges)];
 
-    let mut public = Gxtb::default().prepare(structure.clone()).expect("build public g-xTB calculator");
-    let summary = public.d4_summary_source(&wfn)
+    let mut public = Gxtb::default()
+        .prepare(structure.clone())
+        .expect("build public g-xTB calculator");
+    let summary = public
+        .d4_summary_source(&wfn)
         .expect("recover accepted-density D4 summary source");
 
     let ctx = Context::default();
@@ -1196,7 +1209,8 @@ fn gxtb_d4_summary_source_uses_accepted_atom_charge_pair_plus_atm() {
         "water accepted-density released D4S-rev summary source",
     );
 
-    let classical = public.classical_components()
+    let classical = public
+        .classical_components()
         .expect("compute public g-xTB classical components");
     assert_close(
         classical.dispersion_energy,
@@ -1230,11 +1244,15 @@ fn gxtb_public_water_classical_components_pin_prescf_and_binary_repulsion_gap() 
     let prepared = model
         .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .expect("prepare finite g-xTB components");
-    let mut public = Gxtb::default().prepare(structure.clone()).expect("build public g-xTB calculator");
+    let mut public = Gxtb::default()
+        .prepare(structure.clone())
+        .expect("build public g-xTB calculator");
 
-    let components = public.classical_components()
+    let components = public
+        .classical_components()
         .expect("compute public g-xTB classical components");
-    let direct_classical = public.classical_components()
+    let direct_classical = public
+        .classical_components()
         .map(|components| components.total_energy)
         .expect("compute public g-xTB classical energy");
 
@@ -2131,11 +2149,18 @@ fn gxtb_public_water_cation_enables_open_shell_runtime_from_fixture_state() {
     structure.total_charge = fixture.input.charge as Real;
     structure.num_unpaired = fixture.input.unpaired;
 
-    let mut direct = Gxtb::default().prepare(structure.clone())
+    let mut direct = Gxtb::default()
+        .prepare(structure.clone())
         .expect("prepare g-xTB water cation");
-    let result = direct.energy(&ScfOptions { max_iterations: 1, ..ScfOptions::default() })
+    let result = direct
+        .energy(&ScfOptions {
+            max_iterations: 1,
+            ..ScfOptions::default()
+        })
         .expect("open-shell g-xTB water cation should run one prepared SCF iteration");
-    let wfn = direct.state().expect("water-cation fixture requires the accepted electronic state");
+    let wfn = direct
+        .state()
+        .expect("water-cation fixture requires the accepted electronic state");
 
     assert_eq!(result.convergence.iterations, 1);
     assert_eq!(wfn.nspin, 2);
@@ -2183,11 +2208,18 @@ fn gxtb_public_hydroxyl_radical_enables_open_shell_runtime_from_fixture_state() 
     structure.total_charge = fixture.input.charge as Real;
     structure.num_unpaired = fixture.input.unpaired;
 
-    let mut direct = Gxtb::default().prepare(structure.clone())
+    let mut direct = Gxtb::default()
+        .prepare(structure.clone())
         .expect("prepare g-xTB hydroxyl radical");
-    let result = direct.energy(&ScfOptions { max_iterations: 1, ..ScfOptions::default() })
+    let result = direct
+        .energy(&ScfOptions {
+            max_iterations: 1,
+            ..ScfOptions::default()
+        })
         .expect("open-shell g-xTB hydroxyl radical should run one prepared SCF iteration");
-    let wfn = direct.state().expect("hydroxyl fixture requires the accepted electronic state");
+    let wfn = direct
+        .state()
+        .expect("hydroxyl fixture requires the accepted electronic state");
 
     assert_eq!(result.convergence.iterations, 1);
     assert_eq!(wfn.nspin, 2);
@@ -2230,11 +2262,18 @@ fn gxtb_public_gxtb_infers_unrestricted_runtime_for_odd_electron_systems() {
         "neutral hydroxyl has an odd total electron count"
     );
 
-    let mut direct = Gxtb::default().prepare(structure.clone())
+    let mut direct = Gxtb::default()
+        .prepare(structure.clone())
         .expect("prepare g-xTB hydroxyl radical with inferred spin");
-    let result = direct.energy(&ScfOptions { max_iterations: 1, ..ScfOptions::default() })
+    let result = direct
+        .energy(&ScfOptions {
+            max_iterations: 1,
+            ..ScfOptions::default()
+        })
         .expect("inferred open-shell g-xTB hydroxyl radical should run one prepared SCF iteration");
-    let wfn = direct.state().expect("inferred radical fixture requires the accepted electronic state");
+    let wfn = direct
+        .state()
+        .expect("inferred radical fixture requires the accepted electronic state");
 
     assert_eq!(result.convergence.iterations, 1);
     assert_eq!(wfn.nspin, 2);
@@ -3018,10 +3057,17 @@ fn gxtb_fixed_density_assembled_electronic_boundary_matches_named_dynamic_split_
     let _env_lock = gxtb_reference_env_lock();
 
     let structure = gxtb_methane_structure_bohr();
-    let mut calc = Gxtb::default().prepare(structure.clone()).expect("prepare g-xTB methane");
-    calc.energy(&ScfOptions { max_iterations: 1, ..ScfOptions::default() })
-        .expect("run one prepared methane SCF iteration");
-    let wfn = calc.take_state().expect("methane fixture requires the accepted electronic state");
+    let mut calc = Gxtb::default()
+        .prepare(structure.clone())
+        .expect("prepare g-xTB methane");
+    calc.energy(&ScfOptions {
+        max_iterations: 1,
+        ..ScfOptions::default()
+    })
+    .expect("run one prepared methane SCF iteration");
+    let wfn = calc
+        .take_state()
+        .expect("methane fixture requires the accepted electronic state");
 
     let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
     let source = model
@@ -3039,9 +3085,9 @@ fn gxtb_fixed_density_assembled_electronic_boundary_matches_named_dynamic_split_
         )
         .expect("build named fixed-density electronic component set");
 
-    let ledger =
-        calc.fixed_density_electronic_ledger(&wfn, &ScfOptions::default())
-            .expect("build electronic-only fixed-density matrices");
+    let ledger = calc
+        .fixed_density_electronic_ledger(&wfn, &ScfOptions::default())
+        .expect("build electronic-only fixed-density matrices");
     let assembled = ledger
         .matrices
         .hamiltonian
@@ -3087,9 +3133,9 @@ fn gxtb_fixed_density_assembled_electronic_boundary_matches_named_dynamic_split_
         );
     }
 
-    let full_live_ledger =
-        calc.fixed_density_full_ledger(&wfn, &ScfOptions::default())
-            .expect("build explicit full-live fixed-density ledger");
+    let full_live_ledger = calc
+        .fixed_density_full_ledger(&wfn, &ScfOptions::default())
+        .expect("build explicit full-live fixed-density ledger");
     let full_live = full_live_ledger
         .matrices
         .hamiltonian
@@ -3170,11 +3216,12 @@ fn owner_panel_fixed_density_production_ledger_reassembles_every_named_stage() {
             )
             .unwrap();
         let calc = Gxtb::default().prepare(structure.clone()).unwrap();
-        let ledger = calc.fixed_density_electronic_ledger(&wfn, &ScfOptions::default())
-        .unwrap();
-        let full_ledger =
-            calc.fixed_density_full_ledger(&wfn, &ScfOptions::default())
-                .unwrap();
+        let ledger = calc
+            .fixed_density_electronic_ledger(&wfn, &ScfOptions::default())
+            .unwrap();
+        let full_ledger = calc
+            .fixed_density_full_ledger(&wfn, &ScfOptions::default())
+            .unwrap();
         let assembled = ledger.matrices.hamiltonian.as_ref().unwrap();
         assert_eq!(assembled.len(), nspin, "{name} spin extent");
         assert_matrix_relative_close(

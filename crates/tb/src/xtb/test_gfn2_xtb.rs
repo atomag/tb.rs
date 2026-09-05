@@ -1,5 +1,5 @@
-use crate::scf::InitialGuess;
 use crate::electronic::ElectronicState;
+use crate::scf::InitialGuess;
 use crate::xtb::singlepoint::{xtb_singlepoint, ScfOptions};
 use mctc::env::Real;
 use mctc::io::{Element, Structure};

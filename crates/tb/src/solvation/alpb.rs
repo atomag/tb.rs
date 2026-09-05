@@ -12,10 +12,10 @@ use super::data::alpb::load_alpb_parameters;
 use super::{SolvationModel, SolvationModelType, SolvationState, Solvent};
 use crate::container::{ContainerCache, InteractionResults, InteractionType};
 use crate::context::Context;
+use crate::electronic::ElectronicState;
 use crate::error::Error as TbliteError;
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::electronic::ElectronicState;
 
 const ZETA_P16: Real = 1.028;
 const ZETA_P16_O16: Real = ZETA_P16 / 16.0;
@@ -1060,8 +1060,8 @@ mod tests {
     use crate::basis::BasisSet;
     use crate::container::ContainerCache;
     use crate::context::Context;
-    use crate::scf::potential::ScfPotentialScratch;
     use crate::electronic::ElectronicState;
+    use crate::scf::potential::ScfPotentialScratch;
     use mctc::io::Element;
     use nalgebra::Point3;
     use ndarray::array;

@@ -21,13 +21,11 @@ use crate::scf::f32_native::{GxtbKfockShellMetaF32, GxtbResidentScfExecutionInpu
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::info::ScfInfo;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-use crate::scf::problem::ScfProblem;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::model::ScfMethodInput;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-use crate::scf::runtime::{
-    GxtbSinglepointScfRuntime, RestartWavefunctionGuard, ScfScratch,
-};
+use crate::scf::problem::ScfProblem;
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+use crate::scf::runtime::{GxtbSinglepointScfRuntime, RestartWavefunctionGuard, ScfScratch};
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::types::{InitialGuess, ScfGxtbScfPolicy, ScfResult};
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]

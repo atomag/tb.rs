@@ -7,10 +7,10 @@ use ndarray::{Array1, Array2};
 use crate::basis::BasisSet;
 use crate::container::{ContainerCache, InteractionResults, InteractionRole, InteractionType};
 use crate::context::Context;
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::electronic::ElectronicState;
 
 /// Electron-volt conversion factor used by POSCAR shell-localization U specs.
 pub const SHELL_LOCALIZATION_U_EV_PER_HARTREE: Real = 27.211_386_245_988;

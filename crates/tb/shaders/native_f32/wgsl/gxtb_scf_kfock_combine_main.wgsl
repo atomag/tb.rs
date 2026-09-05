@@ -30,9 +30,14 @@ fn gxtb_scf_kfock_combine_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let row = index / params.n;
     let col = index - row * params.n;
-    let row_shell = ao_to_shell[row];
-    let col_shell = ao_to_shell[col];
-    let lowering = 0.5 * overlap[index]
+    // Match the established host upper-triangle canonicalizer before DIIS.
+    // Both output entries use the same physical input and operation order.
+    let canonical_row = min(row, col);
+    let canonical_col = max(row, col);
+    let canonical_index = canonical_row * params.n + canonical_col;
+    let row_shell = ao_to_shell[canonical_row];
+    let col_shell = ao_to_shell[canonical_col];
+    let lowering = 0.5 * overlap[canonical_index]
         * (scalar_response[row_shell] + scalar_response[col_shell]);
-    combined_fock[index] = base_fock[index] + raw_kfock[index] - lowering;
+    combined_fock[index] = base_fock[canonical_index] + raw_kfock[canonical_index] - lowering;
 }

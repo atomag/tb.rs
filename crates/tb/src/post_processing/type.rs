@@ -4,10 +4,10 @@
 
 use mctc::env::Real;
 
-use crate::post_processing::dictionary::DoubleDictionary;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::electronic::ElectronicState;
+use crate::post_processing::dictionary::DoubleDictionary;
 use mctc::io::Structure;
 
 /// Abstract base trait for post-processing types

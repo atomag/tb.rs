@@ -4,10 +4,11 @@
 
 use mctc::io::Structure;
 
-use crate::post_processing::dictionary::DoubleDictionary;
 use crate::container::ContainerCache;
 use crate::context::Context;
+use crate::electronic::ElectronicState;
 use crate::param::xtbml::XtbmlRecord;
+use crate::post_processing::dictionary::DoubleDictionary;
 use crate::post_processing::r#type::{PostProcessingTimer, PostProcessingType};
 use crate::post_processing::xtb_ml::convolution::XtbmlConvolution;
 use crate::post_processing::xtb_ml::density::XtbmlDensityFeatures;
@@ -15,7 +16,6 @@ use crate::post_processing::xtb_ml::energy::XtbmlEnergyFeatures;
 use crate::post_processing::xtb_ml::features::XtbmlFeatureType;
 use crate::post_processing::xtb_ml::geometry::XtbmlGeometryFeatures;
 use crate::post_processing::xtb_ml::orbital_energy::XtbmlOrbitalFeatures;
-use crate::electronic::ElectronicState;
 
 /// xTB ML post-processing type combining all features
 pub struct XtbmlType {

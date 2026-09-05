@@ -73,17 +73,15 @@ fn compute_final_derivatives(
         if let Some(charges) = wfn.qat.first() {
             let shell_started = timing.as_ref().map(|_| Instant::now());
             if charges.len() == mol.natoms {
-                let coulomb_grad = xtb_calc
-                    .coulomb
-                    .gradient(charges.as_slice().unwrap_or(&[]), &mol.positions);
+                let coulomb = xtb_calc.gfn2_coulomb().ok_or_else(|| Error::InvalidInput(
+                    "GFN2 derivatives require the GFN2 shell-Coulomb owner".into()))?;
+                let coulomb_grad = coulomb.gradient(charges.as_slice().unwrap_or(&[]), &mol.positions);
                 for (iat, g) in coulomb_grad.iter().enumerate().take(mol.natoms) {
                     gradient[[iat, 0]] += g[0];
                     gradient[[iat, 1]] += g[1];
                     gradient[[iat, 2]] += g[2];
                 }
-                sigma += &xtb_calc
-                    .coulomb
-                    .calculate_sigma(charges.as_slice().unwrap_or(&[]), &mol.positions);
+                sigma += &coulomb.calculate_sigma(charges.as_slice().unwrap_or(&[]), &mol.positions);
             }
             if let (Some(stats), Some(started)) = (timing.as_mut(), shell_started) {
                 stats.shell_coulomb_time += started.elapsed();

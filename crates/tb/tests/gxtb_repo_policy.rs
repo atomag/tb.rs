@@ -1617,8 +1617,10 @@ fn gfn2_parameter_binding_is_owned_by_the_method_adapter() {
     assert_eq!(source.matches("const GFN2_REP_ALPHA").count(), 1);
     assert_eq!(source.matches("const GFN2_REP_ZEFF").count(), 1);
 
-    assert!(!root.join("crates/tb/src/scf/shell_coulomb.rs").exists(),
-        "retired shell-Coulomb compatibility source must remain absent");
+    assert!(
+        !root.join("crates/tb/src/scf/shell_coulomb.rs").exists(),
+        "retired shell-Coulomb compatibility source must remain absent"
+    );
     let shell_owner = fs::read_to_string(root.join("crates/tb/src/xtb/gfn2/shell_coulomb.rs"))
         .expect("read method-owned shell-Coulomb implementation");
     assert!(shell_owner.contains("pub fn shell_coulomb_potential"));

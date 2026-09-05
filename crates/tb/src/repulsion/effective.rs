@@ -257,19 +257,6 @@ pub struct EffectiveRepulsion {
 }
 
 impl EffectiveRepulsion {
-    /// Construct the zero-energy generic repulsion slot carried by g-xTB.
-    pub(crate) fn inactive_gxtb_slot(structure: &Structure) -> Self {
-        let elements = get_atomic_numbers(&structure.elements);
-        let unique_elements = unique_elements(&elements);
-        let shape = (unique_elements.len(), unique_elements.len());
-        Self::new(RepulsionParameters {
-            alpha: Array2::zeros(shape),
-            zeff: Array2::zeros(shape),
-            kexp: Array2::from_elem(shape, 1.0),
-            rexp: Array2::from_elem(shape, 1.0),
-            cutoff: 0.0,
-        })
-    }
     /// Create a new effective repulsion calculator
     ///
     /// # Arguments

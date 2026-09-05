@@ -1,9 +1,9 @@
 //! Closed-owner integration for charge-independent D3.
 
+use dftd3::D3Dispersion;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use tb::container::ContainerCache;
-use dftd3::D3Dispersion;
 use tb::disp::{DispersionCorrection, DispersionKind};
 
 #[test]

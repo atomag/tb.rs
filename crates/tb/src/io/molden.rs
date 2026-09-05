@@ -9,7 +9,7 @@ use std::io::Write;
 ///
 /// `[Atoms]` contains nuclear atomic numbers, as specified by the Molden format,
 /// independently of the valence-only occupations in the electronic state.
-/// Source: https://www.theochem.ru.nl/molden/molden_format.html; consumers such
+/// Source: <https://www.theochem.ru.nl/molden/molden_format.html>; consumers such
 /// as `ref/stda/readbasmold.f::readmold` use this integer to select element data.
 pub fn write_molden<W: Write>(
     mut writer: W,

@@ -5,12 +5,12 @@ use nalgebra::Matrix3;
 use ndarray::{s, Array1, Array2};
 
 use crate::basis::BasisSet;
-use mctc::lattice::get_lattice_points_cutoff;
-use crate::error::{Error, Result};
 use crate::electronic::ElectronicState;
+use crate::error::{Error, Result};
 use crate::wignerseitz::WignerSeitzCell;
 use crate::xtb::gfn2_basis_data;
 use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
+use mctc::lattice::get_lattice_points_cutoff;
 
 const GFN2_GEXP: f64 = 2.0;
 const GFN2_RCUT: f64 = 10.0;

@@ -6,9 +6,9 @@
 use std::path::Path;
 
 use crate::basis::BasisSet;
-use crate::error::{Error, Result};
 use crate::electronic::restart::RestartData;
 use crate::electronic::ElectronicState;
+use crate::error::{Error, Result};
 use hdf5_lite::{File, FileBuilder, GroupBuilder};
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};
@@ -418,7 +418,10 @@ fn write_matrix_channels(
     Ok(())
 }
 
-fn populate_scf_group(mut scf: GroupBuilder, wavefunction: &ElectronicState) -> Result<GroupBuilder> {
+fn populate_scf_group(
+    mut scf: GroupBuilder,
+    wavefunction: &ElectronicState,
+) -> Result<GroupBuilder> {
     if wavefunction.nspin == 0 {
         return Err(invalid_field("nspin", "must be at least one"));
     }

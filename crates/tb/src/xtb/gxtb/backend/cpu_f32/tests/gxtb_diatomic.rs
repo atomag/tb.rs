@@ -182,7 +182,8 @@ fn webgpu_diatomic_z_axis_is_finite_and_distance_scale_invariant() {
             for distance in [1.0_f32, 1.8897262, 7.0 * 1.8897262, 26.456165, 31.234567] {
                 let dimension = (shells * shells) as usize;
                 blocks.push(GxtbDiatomicOverlapBlockF32 {
-                    row_shell_count: shells, col_shell_count: shells,
+                    row_shell_count: shells,
+                    col_shell_count: shells,
                     displacement: [0.0, 0.0, sign * distance],
                     scales: [1.4, 0.8, 1.2],
                     overlap: patterned_values(dimension, dimension, 0.04),
@@ -190,7 +191,9 @@ fn webgpu_diatomic_z_axis_is_finite_and_distance_scale_invariant() {
             }
         }
     }
-    let results = context.gxtb_diatomic_scaled_overlap_blocks_f32(&blocks).unwrap();
+    let results = context
+        .gxtb_diatomic_scaled_overlap_blocks_f32(&blocks)
+        .unwrap();
     for (block, result) in blocks.iter().zip(&results) {
         // The exact z-axis transform depends on its sign, independently of the
         // distance. The unit-vector reference follows the existing f64
@@ -199,7 +202,11 @@ fn webgpu_diatomic_z_axis_is_finite_and_distance_scale_invariant() {
         unit.displacement[2] = block.displacement[2].signum();
         let reference = released_f64_reference(&unit);
         for (index, (&actual, expected)) in result.overlap.iter().zip(reference).enumerate() {
-            assert!(actual.is_finite(), "nonfinite z-axis transform: displacement={:?}, index={index}", block.displacement);
+            assert!(
+                actual.is_finite(),
+                "nonfinite z-axis transform: displacement={:?}, index={index}",
+                block.displacement
+            );
             assert!((actual - expected).abs() < 3.5e-5,
                 "z-axis scale invariance: displacement={:?}, index={index}, actual={actual}, expected={expected}", block.displacement);
         }

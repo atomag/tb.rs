@@ -10,9 +10,9 @@ use mctc::io::Structure;
 use super::calculation::GxtbCalculation;
 use super::scf::GxtbExecutionPolicy;
 use super::{GxtbSystem, ResponseLevel};
-use dftd3::D3Parameters;
 use crate::error::Result;
 use crate::solvation::SolvationInput;
+use dftd3::D3Parameters;
 
 /// Dispersion contribution selected before preparing g-xTB.
 #[derive(Debug, Clone)]

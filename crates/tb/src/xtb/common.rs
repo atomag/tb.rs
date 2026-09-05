@@ -15,8 +15,7 @@ use crate::properties::{
     PolarizabilityMethod, PropertyCapabilities, PropertyRequest, PropertyResult,
 };
 use crate::repulsion::effective::EffectiveRepulsion;
-use crate::scf::info::PotentialInfo;
-use crate::solvation::{MethodFamily, SolvationInput, SolvationModelType};
+use crate::solvation::{SolvationInput, SolvationModelType};
 use crate::spin::SpinPolarization;
 use crate::xtb::gxtb::{PreparedSystem, ResponseLevel};
 use crate::xtb::h0::CoreHamiltonian;
@@ -55,10 +54,7 @@ impl std::fmt::Display for XtbFamily {
 pub(crate) struct XtbCommon {
     pub(crate) basis: BasisSet,
     pub(crate) h0: CoreHamiltonian,
-    pub(crate) coulomb: EffectiveCoulomb,
-    pub(crate) repulsion: EffectiveRepulsion,
     pub(crate) dispersion: DispersionCorrection,
-    pub(crate) halogen: Option<HalogenCorrection>,
     pub(crate) max_iter: usize,
     pub(crate) mixer_damping: Real,
     pub(crate) interactions: InteractionList,
@@ -76,10 +72,6 @@ impl XtbCommon {
         &self.h0
     }
 
-    pub(crate) fn coulomb(&self) -> &EffectiveCoulomb {
-        &self.coulomb
-    }
-
     pub(crate) fn dispersion_kind(&self) -> DispersionKind {
         self.dispersion.kind()
     }
@@ -88,20 +80,8 @@ impl XtbCommon {
         self.dispersion.model_name()
     }
 
-    pub(crate) fn max_iterations(&self) -> usize {
-        self.max_iter
-    }
-
     pub(crate) fn set_max_iterations(&mut self, max_iterations: usize) {
         self.max_iter = max_iterations;
-    }
-
-    pub(crate) fn mixer_damping(&self) -> Real {
-        self.mixer_damping
-    }
-
-    pub(crate) fn set_mixer_damping(&mut self, mixer_damping: Real) {
-        self.mixer_damping = mixer_damping;
     }
 
     pub(crate) fn has_interactions(&self) -> bool {
@@ -110,14 +90,6 @@ impl XtbCommon {
 
     pub(crate) fn has_solvation(&self) -> bool {
         self.solvation_model_type.is_some() || self.solvation_model_label.is_some()
-    }
-
-    pub(crate) fn solvation_model_type(&self) -> Option<SolvationModelType> {
-        self.solvation_model_type
-    }
-
-    pub(crate) fn solvation_model_label(&self) -> Option<&str> {
-        self.solvation_model_label.as_deref()
     }
 
     pub(crate) fn install_solvation(&mut self, input: SolvationInput) -> Result<()> {
@@ -142,28 +114,6 @@ impl XtbCommon {
         self.spin_polarization.is_some()
     }
 
-    pub(crate) fn variable_info(&self) -> PotentialInfo {
-        let mut info = self
-            .coulomb
-            .variable_info()
-            .max(self.dispersion.variable_info());
-        if let Some(spin) = self.spin_polarization.as_ref() {
-            info = info.max(spin.variable_info());
-        }
-        if !self.interactions.is_empty() {
-            info = info.max(self.interactions.variable_info());
-        }
-        info
-    }
-
-    pub(crate) fn nao(&self) -> usize {
-        self.basis.nao()
-    }
-
-    pub(crate) fn nsh(&self) -> usize {
-        self.basis.nsh()
-    }
-
     pub(crate) fn capabilities(&self) -> PropertyCapabilities {
         PropertyCapabilities {
             atomic_d4_reference_polarizability: true,
@@ -183,6 +133,20 @@ pub(crate) trait PreparedXtbSystem: Deref<Target = XtbCommon> + Sized {
     fn rebuild(&self, structure: &Structure) -> Result<Self>;
 
     fn classical_energy(&self, structure: &Structure) -> Result<Real>;
+
+    fn gfn2_coulomb(&self) -> Option<&EffectiveCoulomb> {
+        None
+    }
+
+    fn gfn2_repulsion(&self) -> Result<&EffectiveRepulsion> {
+        Err(Error::InvalidInput(
+            "GFN2 repulsion requested from another method".into(),
+        ))
+    }
+
+    fn gfn2_halogen(&self) -> Option<&HalogenCorrection> {
+        None
+    }
 
     fn prepared_gxtb_components(
         &self,
@@ -328,6 +292,33 @@ fn molecular_dipole(structure: &Structure, state: &ElectronicState) -> Result<[R
     ))
 }
 
-pub(crate) const fn solvation_method_family() -> MethodFamily {
-    MethodFamily::Gfn2
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::xtb::{gfn2::Gfn2System, gxtb::GxtbSystem};
+    use mctc::io::Element;
+
+    #[test]
+    fn method_specific_models_have_one_concrete_owner() {
+        let structure = Structure::new(
+            vec![Element::H, Element::H],
+            vec![[0.0, 0.0, 0.0].into(), [1.4, 0.0, 0.0].into()],
+        )
+        .unwrap();
+        let gfn2 = Gfn2System::new(&structure).unwrap();
+        assert!(std::ptr::eq(gfn2.gfn2_coulomb().unwrap(), &gfn2.coulomb));
+        assert!(std::ptr::eq(
+            gfn2.gfn2_repulsion().unwrap(),
+            &gfn2.repulsion
+        ));
+        assert!(gfn2.gfn2_halogen().is_some());
+        let gxtb = GxtbSystem::new(&structure, ResponseLevel::Energy).unwrap();
+        assert!(gxtb.gfn2_coulomb().is_none());
+        assert!(gxtb.gfn2_repulsion().is_err());
+        assert!(gxtb.gfn2_halogen().is_none());
+        assert!(gxtb
+            .prepared_gxtb_components(&structure, ResponseLevel::Energy)
+            .unwrap()
+            .is_some());
+    }
 }

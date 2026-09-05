@@ -1,3 +1,5 @@
+use crate::basis::BasisSet;
+use crate::electronic::{save_wavefunction, ElectronicState};
 use crate::error::{Error, Result};
 use crate::io::cube::{
     automatic_cube_grid, evaluate_orbital_cube, evaluate_spin_density_cube, validate_cube_basis,
@@ -5,8 +7,6 @@ use crate::io::cube::{
 };
 use crate::io::density::{validate_density_archive, write_density_archive, DensityArchiveMode};
 use crate::io::molden::{validate_molden, write_molden};
-use crate::basis::BasisSet;
-use crate::electronic::{save_wavefunction, ElectronicState};
 use mctc::io::Structure;
 use std::path::{Component, Path, PathBuf};
 use std::{fs::File, io::BufWriter, io::Write};
@@ -67,12 +67,7 @@ impl XtbArtifactRequest {
         validate_output_path_collisions(paths)?;
 
         if self.density_archive.is_some() {
-            validate_density_archive(
-                structure,
-                basis,
-                wavefunction,
-                DensityArchiveMode::Full,
-            )?;
+            validate_density_archive(structure, basis, wavefunction, DensityArchiveMode::Full)?;
         }
         if self.molden.is_some() {
             validate_molden(structure, basis, wavefunction)?;
@@ -167,12 +162,7 @@ impl XtbArtifactRequest {
                     "values in electron/bohr^3; coordinates in bohr",
                 )?,
                 CubeArtifactKind::SpinDensity => {
-                    let values = evaluate_spin_density_cube(
-                        structure,
-                        basis,
-                        wavefunction,
-                        &grid,
-                    )?;
+                    let values = evaluate_spin_density_cube(structure, basis, wavefunction, &grid)?;
                     write_cube(
                         &mut writer,
                         structure,

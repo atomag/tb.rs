@@ -19,10 +19,10 @@ use mctc::io::{read_poscar, CoordinateUnit};
 use ndarray::Array2;
 use std::path::PathBuf;
 use tb::coulomb::shell::shell_coulomb_cache;
-use tb::xtb::gxtb::environment::gxtb_internal_coordination_numbers;
-use tb::xtb::gxtb::Model;
-use tb::xtb::gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics;
 use tb::xtb::gxtb::charge::GxtbSecondOrderShellTb;
+use tb::xtb::gxtb::environment::gxtb_internal_coordination_numbers;
+use tb::xtb::gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics;
+use tb::xtb::gxtb::Model;
 
 fn rutile_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/parity_systems/TiO2_rutile.poscar")

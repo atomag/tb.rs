@@ -7,10 +7,10 @@
 
 use crate::basis::BasisSet;
 use crate::electronic::integrals::HamiltonianIntegrals;
+use crate::electronic::ElectronicState;
 use crate::error::Result;
 use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, ArrayView1};
@@ -47,8 +47,10 @@ pub(crate) trait PendingScfFockChannels {
         false
     }
 
-    /// Add the completed backend-owned Fock to the caller's channels.
-    fn finish_add(self: Box<Self>, channels: &mut [Array2<Real>]) -> Result<()>;
+    /// Complete the backend Fock in the caller's channels. Tickets owning dense
+    /// exchange overwrite all entries with a symmetric complete Fock; partial
+    /// tickets add their contribution to the caller's composed channels.
+    fn finish_into(self: Box<Self>, channels: &mut [Array2<Real>]) -> Result<()>;
 
     /// Join a prefetched ticket at the energy boundary while retaining a ready
     /// Fock object for the following macrocycle.
@@ -127,7 +129,10 @@ pub(crate) trait ScfExecutionHooks {
     }
 
     /// Build the analytical-gradient energy-weighted density matrix.
-    fn update_energy_weighted_density(&mut self, _wavefunction: &mut ElectronicState) -> Result<bool> {
+    fn update_energy_weighted_density(
+        &mut self,
+        _wavefunction: &mut ElectronicState,
+    ) -> Result<bool> {
         Ok(false)
     }
 }

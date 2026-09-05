@@ -18,12 +18,18 @@ pub mod testing {
     }
 
     /// Reset vector-materialization calls on the current test thread.
-    pub fn reset() { CALLS.with(|calls| calls.set(0)); }
+    pub fn reset() {
+        CALLS.with(|calls| calls.set(0));
+    }
 
     /// Number of vector-materialization calls since the last reset.
-    pub fn calls() -> usize { CALLS.with(Cell::get) }
+    pub fn calls() -> usize {
+        CALLS.with(Cell::get)
+    }
 
-    pub(super) fn record() { CALLS.with(|calls| calls.set(calls.get() + 1)); }
+    pub(super) fn record() {
+        CALLS.with(|calls| calls.set(calls.get() + 1));
+    }
 }
 
 /// Cutoff type enumeration
@@ -487,7 +493,9 @@ pub fn wrap_to_central_cell(
         // directions. Native lower-dimensional cells retain their transverse
         // fractional coordinates, consistently with the translation producer.
         for (axis, &active) in periodic.iter().enumerate() {
-            if active { vec[axis] = shift_back_abc(vec[axis]); }
+            if active {
+                vec[axis] = shift_back_abc(vec[axis]);
+            }
         }
 
         xyz[[0, iat]] =

@@ -7,7 +7,6 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use crate::basis::BasisSet;
 use crate::container::ContainerCache;
 use crate::disp::d4::{D4DebugState, D4Dispersion, D4QMod, RationalDampingParameters};
 use crate::disp::DispersionCorrection;
@@ -17,9 +16,7 @@ use crate::scf::{InitialGuess, ScfEigensolver};
 use crate::xtb::common::PreparedXtbSystem;
 use crate::xtb::gfn2::Gfn2System;
 use crate::xtb::gxtb::{GxtbSystem, ResponseLevel};
-use crate::xtb::singlepoint::{
-    xtb_singlepoint, ScfOptions, AtomEnergyMode, SinglepointOutput,
-};
+use crate::xtb::singlepoint::{xtb_singlepoint, AtomEnergyMode, ScfOptions, SinglepointOutput};
 use mctc::env::Real;
 use mctc::io::{read_structure, CoordinateUnit, FileType, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};
@@ -428,13 +425,6 @@ enum FixtureSystem {
 }
 
 impl FixtureSystem {
-    fn basis(&self) -> &BasisSet {
-        match self {
-            Self::Gfn2(system) => system.basis(),
-            Self::Gxtb(system) => system.basis(),
-        }
-    }
-
     fn set_dispersion(&mut self, dispersion: DispersionCorrection) {
         match self {
             Self::Gfn2(system) => system.dispersion = dispersion,
@@ -507,8 +497,12 @@ fn run_fixture_singlepoint(
     settings: ScfOptions,
 ) -> Result<(SinglepointOutput, ElectronicState)> {
     match system {
-        FixtureSystem::Gfn2(system) => run_concrete_fixture_singlepoint(system, structure, settings),
-        FixtureSystem::Gxtb(system) => run_concrete_fixture_singlepoint(system, structure, settings),
+        FixtureSystem::Gfn2(system) => {
+            run_concrete_fixture_singlepoint(system, structure, settings)
+        }
+        FixtureSystem::Gxtb(system) => {
+            run_concrete_fixture_singlepoint(system, structure, settings)
+        }
     }
 }
 

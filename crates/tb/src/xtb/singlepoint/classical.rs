@@ -91,11 +91,12 @@ pub(super) fn prepare_classical_prescf(
             return Ok(total_energy);
         }
 
+        let repulsion = calc.gfn2_repulsion()?;
         let (repulsion_energies, repulsion_derivatives) = if compute_derivatives {
-            let (energies, gradient, sigma) = calc.repulsion.get_engrad_sigma_atomwise(mol);
+            let (energies, gradient, sigma) = repulsion.get_engrad_sigma_atomwise(mol);
             (energies, Some((gradient, sigma)))
         } else {
-            (calc.repulsion.get_potential(mol), None)
+            (repulsion.get_potential(mol), None)
         };
         let (dispersion_energies, dispersion_derivatives) = if compute_derivatives {
             let (energy, energies, gradient, sigma) = calc
@@ -122,7 +123,7 @@ pub(super) fn prepare_classical_prescf(
                 _ => (None, None),
             };
 
-        if let Some(halogen) = &calc.halogen {
+        if let Some(halogen) = calc.gfn2_halogen() {
             let mut halogen_energies = vec![0.0; mol.natoms];
             if compute_derivatives {
                 let mut halogen_grad = Array2::zeros((mol.natoms, 3));

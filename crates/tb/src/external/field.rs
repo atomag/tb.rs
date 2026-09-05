@@ -2,11 +2,11 @@
 
 use crate::container::InteractionType;
 use crate::context::Context;
+use crate::electronic::ElectronicState;
 use crate::error::Error;
 use crate::error::Result;
 use crate::scf::info::{PotentialInfo, Resolution};
 use crate::scf::potential::ScfPotentialScratch;
-use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use nalgebra::Point3;
@@ -259,9 +259,9 @@ fn normalized_scaled(direction: [Real; 3], strength: Real) -> [Real; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::electronic::ElectronicState;
     use crate::scf::info::Resolution;
     use crate::scf::potential::ScfPotentialScratch;
-    use crate::electronic::ElectronicState;
     use mctc::io::Element;
     use ndarray::Array1;
 

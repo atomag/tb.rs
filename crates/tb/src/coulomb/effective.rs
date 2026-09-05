@@ -5,9 +5,9 @@ use crate::basis::BasisSet;
 use crate::coulomb::charge::ChargeCoulomb;
 use crate::coulomb::ewald::{CoulombTerm, EwaldSummation};
 use crate::coulomb::multipole::Multipole;
+use crate::electronic::ElectronicState;
 use crate::scf::info::{PotentialInfo, Resolution};
 use crate::scf::potential::Potential;
-use crate::electronic::ElectronicState;
 use crate::wignerseitz::WignerSeitzCell;
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
@@ -81,7 +81,8 @@ impl EffectiveCoulomb {
         }
         info
     }
-    /// Construct the inactive generic Coulomb slot carried by g-xTB.
+    /// Empty negative-control model used by isolated method-routing tests.
+    #[cfg(test)]
     pub(crate) fn inactive_gxtb_slot() -> Self {
         Self {
             charge: ChargeCoulomb::inactive_gxtb_slot(),

@@ -9,7 +9,6 @@ use tb::basis::BasisSet;
 use tb::coulomb::shell::shell_coulomb_cache;
 use tb::electronic::ElectronicState;
 use tb::scf::build_integral_bundle_for_structure;
-use tb::xtb::gxtb::environment::gxtb_internal_coordination_numbers_with_derivatives;
 use tb::xtb::gxtb::charge::{
     gxtb_atom_shell_overlap_potential_to_fock, gxtb_tb1_discontinuity_derivative,
     gxtb_tb1_discontinuity_switch, gxtb_tb1_onsite_chemical_potential,
@@ -20,6 +19,7 @@ use tb::xtb::gxtb::charge::{
     GXTB_TB2_CN_SQRT_SHIFT, GXTB_TB2_GEXP, GXTB_TB2_SCREENING_KX, GXTB_TB3_CONSTRUCTOR_RANGE,
     GXTB_TB3_KERNEL_STRENGTH, GXTB_TB3_SCREENING_EXPONENT, GXTB_TB4_GLOBAL_SECOND_DERIVATIVE,
 };
+use tb::xtb::gxtb::environment::gxtb_internal_coordination_numbers_with_derivatives;
 use tb::xtb::gxtb_xtb_param_data;
 
 fn assert_close(actual: Real, expected: Real, tolerance: Real, label: &str) {
