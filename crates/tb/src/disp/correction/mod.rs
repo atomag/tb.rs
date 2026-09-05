@@ -2,7 +2,7 @@ use mctc::io::Structure;
 
 use crate::error::Result;
 
-use super::d3::D3Dispersion;
+use dftd3::D3Dispersion;
 use super::d4::D4Dispersion;
 
 /// Physical family of an installed dispersion correction.

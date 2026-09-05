@@ -51,6 +51,9 @@ pub enum Error {
     /// MCTC library error
     Mctc(mctc::Error),
 
+    /// Independent D3 calculation failure.
+    D3(dftd3::Error),
+
     /// General error message
     Message(String),
 }
@@ -78,6 +81,7 @@ impl fmt::Display for Error {
             Error::External(msg) => write!(f, "External library error: {msg}"),
             Error::UnsupportedProperty(msg) => write!(f, "Unsupported property: {msg}"),
             Error::Mctc(err) => write!(f, "MCTC error: {err}"),
+            Error::D3(err) => write!(f, "{err}"),
             Error::Message(msg) => f.write_str(msg),
         }
     }
@@ -89,6 +93,7 @@ impl std::error::Error for Error {
             Error::Shape(err) => Some(err),
             Error::Io(err) => Some(err),
             Error::Mctc(err) => Some(err),
+            Error::D3(err) => Some(err),
             _ => None,
         }
     }
@@ -109,6 +114,12 @@ impl From<std::io::Error> for Error {
 impl From<mctc::Error> for Error {
     fn from(err: mctc::Error) -> Self {
         Error::Mctc(err)
+    }
+}
+
+impl From<dftd3::Error> for Error {
+    fn from(error: dftd3::Error) -> Self {
+        Self::D3(error)
     }
 }
 

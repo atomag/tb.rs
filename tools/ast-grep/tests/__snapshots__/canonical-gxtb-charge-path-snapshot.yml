@@ -1,0 +1,24 @@
+id: canonical-gxtb-charge-path
+snapshots:
+  'let expansion: crate::xtb::gxtb_shell_tb::Expansion = make();':
+    fixed: 'let expansion: crate::xtb::gxtb::charge::Expansion = make();'
+    labels:
+    - source: gxtb_shell_tb
+      style: primary
+      start: 27
+      end: 40
+    - source: crate::xtb::gxtb_shell_tb
+      style: secondary
+      start: 15
+      end: 40
+  use tb::xtb::gxtb_shell_tb::{Expansion, Energy};:
+    fixed: use tb::xtb::gxtb::charge::{Expansion, Energy};
+    labels:
+    - source: gxtb_shell_tb
+      style: primary
+      start: 13
+      end: 26
+    - source: tb::xtb::gxtb_shell_tb
+      style: secondary
+      start: 4
+      end: 26

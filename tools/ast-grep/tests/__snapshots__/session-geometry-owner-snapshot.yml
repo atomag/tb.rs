@@ -1,0 +1,16 @@
+id: session-geometry-owner
+snapshots:
+  let geometry = &self.structure;:
+    fixed: let geometry = &self.system.structure;
+    labels:
+    - source: self.structure
+      style: primary
+      start: 16
+      end: 30
+  let geometry = self.structure.clone();:
+    fixed: let geometry = self.system.structure.clone();
+    labels:
+    - source: self.structure
+      style: primary
+      start: 15
+      end: 29

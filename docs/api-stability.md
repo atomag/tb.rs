@@ -23,6 +23,18 @@ ceh io param post_processing solvation
 `param` and `post_processing` remain feature-gated. CEH has its own concrete
 calculation interface. Native post-processing owns its scalar dictionary.
 
+`tb::WebGpuTelemetrySnapshot` and `GxtbCalculation::gpu_telemetry` are opt-in
+expert diagnostics. Counters are per calculation context, cumulative across state
+and geometry changes, and count API payloads and explicit application GPU buffers.
+They exclude driver-private allocations and physical bus traffic. The internal
+`diagnostics` module remains private.
+
+The `stda` crate exports `ResponseInput`, `StdaBasis`, `StdaOrbitals` and
+`StdaSpinState` as its explicit response-data boundary. `prepare_xtb_ground_state`
+owns standalone xTB4sTDA data; `prepare_gxtb_response` borrows converged electronic
+arrays. Their Rustdoc documents units, matrix ordering, validation and ownership.
+No separately parametrized GFN2 response method is implied by these data types.
+
 ## Audit API
 
 ```text
@@ -46,7 +58,7 @@ The following root modules expose existing numerical contracts to expert callers
 and tests and remain hidden from the generated root index:
 
 ```text
-adjlist basis blas classical container coulomb cutoff data disp external fit
+adjlist basis blas classical container coulomb data disp external fit
 integral lapack localization mesh multicharge ncoord optimize output pairwise
 periodic_pair repulsion scf spin time wignerseitz
 ```

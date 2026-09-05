@@ -1085,7 +1085,7 @@ impl D4Dispersion {
             ndarray::Array2::eye(3)
         };
         let trans =
-            crate::cutoff::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp3)?;
+            mctc::lattice::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp3)?;
 
         // Fortran: get_atm_dispersion_energy loop nest with triple scaling.
         let cutoff2 = self.cutoff.disp3 * self.cutoff.disp3;
@@ -1319,7 +1319,7 @@ impl D4Dispersion {
             ndarray::Array2::eye(3)
         };
         let trans =
-            crate::cutoff::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp3)?;
+            mctc::lattice::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp3)?;
 
         let (energy, energies, pair_gradient, pair_sigma, dedcn) = self
             .atm_dispersion_derivatives(
@@ -1633,7 +1633,7 @@ impl D4Dispersion {
 
         // Get lattice points for CN calculation
         let lattr =
-            crate::cutoff::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.cn)?;
+            mctc::lattice::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.cn)?;
 
         // Calculate coordination numbers with derivatives
         let (cn, dcndr, dcnd_l) = self.coordination_numbers_with_derivatives(structure, &lattr)?;
@@ -1652,7 +1652,7 @@ impl D4Dispersion {
         let stage_started = collect_timing.then(crate::time::Instant::now);
         // Get lattice points for dispersion matrix
         let lattr_disp =
-            crate::cutoff::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp2)?;
+            mctc::lattice::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp2)?;
         d4_cache.disp_lattice_points = Some(lattr_disp.clone());
 
         let element_indices = model.element_indices(structure);
@@ -2418,7 +2418,7 @@ impl D4Dispersion {
             cached
         } else {
             let lat_arr = get_lat_arr(&structure.lattice);
-            lattr_storage = crate::cutoff::get_lattice_points_cutoff(
+            lattr_storage = mctc::lattice::get_lattice_points_cutoff(
                 &periodic,
                 lat_arr.view(),
                 self.cutoff.disp2,

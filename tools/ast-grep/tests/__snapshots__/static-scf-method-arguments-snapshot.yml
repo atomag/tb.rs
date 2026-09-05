@@ -1,0 +1,24 @@
+id: static-scf-method-arguments
+snapshots:
+  'fn energy(method: &mut dyn ScfMethodHooks) {}':
+    fixed: 'fn energy(method: &mut (impl ScfMethodHooks + ?Sized)) {}'
+    labels:
+    - source: '&mut dyn ScfMethodHooks'
+      style: primary
+      start: 18
+      end: 41
+    - source: 'method: &mut dyn ScfMethodHooks'
+      style: secondary
+      start: 10
+      end: 41
+  'fn solve<M: ScfIterationPolicy>(method: &mut dyn ScfMethodHooks) {}':
+    fixed: 'fn solve<M: ScfIterationPolicy>(method: &mut (impl ScfMethodHooks + ?Sized)) {}'
+    labels:
+    - source: '&mut dyn ScfMethodHooks'
+      style: primary
+      start: 40
+      end: 63
+    - source: 'method: &mut dyn ScfMethodHooks'
+      style: secondary
+      start: 32
+      end: 63

@@ -1,11 +1,16 @@
 use crate::basis::BasisSet;
-use crate::error::{Error, Result};
 use crate::electronic::ElectronicState;
+use crate::error::{Error, Result};
 use mctc::env::Real;
 use mctc::io::Structure;
 use std::io::Write;
 
 /// Write a deterministic Molden file from the accepted xTB wavefunction.
+///
+/// `[Atoms]` contains nuclear atomic numbers, as specified by the Molden format,
+/// independently of the valence-only occupations in the electronic state.
+/// Source: https://www.theochem.ru.nl/molden/molden_format.html; consumers such
+/// as `ref/stda/readbasmold.f::readmold` use this integer to select element data.
 pub fn write_molden<W: Write>(
     mut writer: W,
     structure: &Structure,
@@ -29,7 +34,7 @@ pub fn write_molden<W: Write>(
             "{:<2} {:>6} {:>5} {:>22.14E} {:>22.14E} {:>22.14E}",
             element.symbol(),
             index + 1,
-            wavefunction.n0at[index].round(),
+            element.atomic_number(),
             position.x,
             position.y,
             position.z
@@ -54,7 +59,9 @@ pub fn write_molden<W: Write>(
         }
         writeln!(writer)?;
     }
-    writeln!(writer, "[5D]")?;
+    if basis.maxl >= 2 {
+        writeln!(writer, "[5D]")?;
+    }
     if basis.maxl >= 3 {
         writeln!(writer, "[7F]")?;
     }
@@ -327,8 +334,8 @@ mod tests {
         assert!(text.starts_with("[Molden Format]\n[Title]\n shared xTB output\n"));
         assert!(text.contains("[Atoms] AU\n"));
         assert!(text.contains("[GTO]\n"));
-        assert!(text.contains("[5D]\n"));
-        assert!(text.contains("O       1     6"));
+        assert!(!text.contains("[5D]\n"));
+        assert!(text.contains("O       1     8"));
         assert!(text.contains("Spin= Alpha\nOccup=     2.00000000\n"));
 
         let oxygen_p_shell = (0..basis.nsh())
@@ -373,7 +380,11 @@ mod tests {
     fn heavy_gxtb_molden_writes_spherical_f_shells() {
         let structure =
             Structure::new(vec![Element::Cerium], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
-        let calculator = crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient).unwrap();
+        let calculator = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap();
         let mut wavefunction = ElectronicState::new(&calculator.basis, &structure).unwrap();
         wavefunction.n0at[0] = 4.0;
         let f_shell = (0..calculator.basis.nsh())
@@ -394,7 +405,8 @@ mod tests {
         )
         .unwrap();
         let text = String::from_utf8(output).unwrap();
-        assert!(text.contains("Ce      1     4"));
+        assert!(text.contains("Ce      1    58"));
+        assert!(text.contains("[5D]\n"));
         assert!(text.contains("\nf     "));
         assert!(text.contains("[7F]\n"));
         let coefficients = first_mo_coefficients(&text);

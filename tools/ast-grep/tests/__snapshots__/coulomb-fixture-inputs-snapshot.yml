@@ -1,0 +1,9 @@
+id: coulomb-fixture-inputs
+snapshots:
+  let inputs = XtbSystemCore::new_gfn2(&structure)?;:
+    fixed: let inputs = gfn2_inputs(&structure)?;
+    labels:
+    - source: XtbSystemCore::new_gfn2(&structure)
+      style: primary
+      start: 13
+      end: 48

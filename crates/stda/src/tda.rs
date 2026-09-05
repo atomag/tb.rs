@@ -3,18 +3,21 @@ use mctc::env::Real;
 use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};
 
-use tb::cutoff::lattice_translations_for_cutoff;
+use mctc::lattice::lattice_translations_for_cutoff;
 use tb::error::{Error, Result};
 use tb::integral::overlap::{overlap_cgto_cartesian, Basis as OverlapBasis, MLAO, MSAO};
 use tb::properties::{
     ExcitationMethod, ExcitationRequest, ExcitationSpectrum, ExcitedState, FrequencyPolarizability,
-    OrbitalSpin, OrbitalTransition, TransitionResponse, TransitionResponseMethod,
-    TransitionResponseRequest,
+    OrbitalSpin, OrbitalTransition, TransitionResponseMethod,
 };
 
 use super::basis::StdaBasis;
-use super::ground::{StdaGroundState, StdaOrbitals, StdaSpinState};
+use super::input::{ResponseInput as StdaGroundState, StdaOrbitals, StdaSpinState};
 use super::parameters::{hardness, EV_PER_HARTREE};
+
+#[path = "tda/response_work.rs"]
+mod response_work;
+pub(crate) use response_work::{LinearResponseProblem, LinearResponseWorkspace};
 
 const AX: Real = 0.5;
 const SINGLET_K_SCALE: Real = 2.0;
@@ -84,12 +87,28 @@ struct TdaChargeContext {
     natoms: usize,
 }
 
+/// Geometry-only response products, independent of orbital occupations and requests.
+#[derive(Debug)]
+pub(crate) struct ResponseGeometry {
+    charges: TdaChargeContext,
+    gamma_j: Array2<Real>,
+    gamma_k: Array2<Real>,
+}
+
+impl ResponseGeometry {
+    pub(crate) fn new(basis: &StdaBasis, structure: &Structure) -> Result<Self> {
+        Ok(Self {
+            charges: tda_charge_context(basis, structure)?,
+            gamma_j: response_gamma(structure, AX, BETA_J)?,
+            gamma_k: response_gamma(structure, 1.0, ALPHA_K)?,
+        })
+    }
+}
+
 #[derive(Debug)]
 struct ClosedSpace {
     transitions: Vec<Transition>,
     atom_charges: AtomPairCharges,
-    gamma_j: Array2<Real>,
-    gamma_k: Array2<Real>,
 }
 
 #[derive(Debug)]
@@ -673,10 +692,11 @@ impl From<SpinChannel> for OrbitalSpin {
     }
 }
 
-pub(crate) fn compute_spectrum(
+pub(crate) fn compute_spectrum_prepared(
     structure: &Structure,
     ground: &StdaGroundState,
     request: ExcitationRequest,
+    geometry: &ResponseGeometry,
 ) -> Result<ExcitationSpectrum> {
     if request.method != ground.method {
         return Err(Error::UnsupportedProperty(format!(
@@ -686,38 +706,15 @@ pub(crate) fn compute_spectrum(
     }
     match &ground.orbitals {
         StdaSpinState::Closed(orbitals) => {
-            compute_closed_spectrum(structure, ground, orbitals, request)
+            compute_closed_spectrum(structure, ground, orbitals, request, geometry)
         }
         StdaSpinState::Open { alpha, beta, nuhf } => {
-            compute_open_spectrum(structure, ground, alpha, beta, *nuhf, request)
+            compute_open_spectrum(structure, ground, alpha, beta, *nuhf, request, geometry)
         }
     }
 }
 
-pub(crate) fn compute_transition_response(
-    structure: &Structure,
-    ground: &StdaGroundState,
-    request: TransitionResponseRequest,
-) -> Result<TransitionResponse> {
-    let spectrum_method = spectrum_method_for_response(request.method);
-    if spectrum_method != ground.method {
-        return Err(Error::UnsupportedProperty(format!(
-            "sTDA ground state for {:?} cannot compute {:?}",
-            ground.method, request.method
-        )));
-    }
-    match request.method {
-        TransitionResponseMethod::StdaXtbSos | TransitionResponseMethod::StdaGxtbSos => {
-            compute_sos_response(structure, ground, request)
-        }
-        TransitionResponseMethod::StdaXtbLinearResponse
-        | TransitionResponseMethod::StdaGxtbLinearResponse => {
-            compute_linear_response(structure, ground, request)
-        }
-    }
-}
-
-fn spectrum_method_for_response(method: TransitionResponseMethod) -> ExcitationMethod {
+pub(crate) fn spectrum_method_for_response(method: TransitionResponseMethod) -> ExcitationMethod {
     match method {
         TransitionResponseMethod::StdaXtbSos | TransitionResponseMethod::StdaXtbLinearResponse => {
             ExcitationMethod::StdaXtb
@@ -732,8 +729,9 @@ fn compute_closed_spectrum(
     ground: &StdaGroundState,
     orbitals: &StdaOrbitals,
     request: ExcitationRequest,
+    geometry: &ResponseGeometry,
 ) -> Result<ExcitationSpectrum> {
-    let problem = closed_tda(structure, ground, orbitals, request.nstates)?;
+    let problem = closed_tda(structure, ground, orbitals, request.nstates, geometry)?;
     let (values, vectors) = solve_tda_roots(&problem.tda_matrix, request.nstates, "sTDA TDA")?;
 
     let states = closed_states_from_eigenpairs(
@@ -756,9 +754,17 @@ fn closed_space(
     ground: &StdaGroundState,
     orbitals: &StdaOrbitals,
     nstates: usize,
+    geometry: &ResponseGeometry,
 ) -> Result<ClosedSpace> {
-    let (space, ()) =
-        build_closed_space(structure, ground, orbitals, nstates, |_, _| (), |_, _| ())?;
+    let (space, ()) = build_closed_space(
+        structure,
+        ground,
+        orbitals,
+        nstates,
+        geometry,
+        |_, _| (),
+        |_, _| (),
+    )?;
     Ok(space)
 }
 
@@ -767,12 +773,14 @@ fn closed_tda(
     ground: &StdaGroundState,
     orbitals: &StdaOrbitals,
     nstates: usize,
+    geometry: &ResponseGeometry,
 ) -> Result<ClosedTda> {
     let (space, tda_matrix) = build_closed_space(
         structure,
         ground,
         orbitals,
         nstates,
+        geometry,
         closed_tda_matrix,
         |transitions, contractions| closed_tda_matrix(transitions, contractions),
     )?;
@@ -784,10 +792,11 @@ fn closed_tda(
 }
 
 fn build_closed_space<R>(
-    structure: &Structure,
+    _structure: &Structure,
     ground: &StdaGroundState,
     orbitals: &StdaOrbitals,
     nstates: usize,
+    geometry: &ResponseGeometry,
     table_finish: impl FnOnce(&[Transition], &mut ClosedSelectionTables) -> R,
     cache_finish: impl for<'a> FnOnce(&[Transition], &mut CachedClosedContractions<'a>) -> R,
 ) -> Result<(ClosedSpace, R)> {
@@ -801,11 +810,10 @@ fn build_closed_space<R>(
     }
 
     let active_indices = merged_indices(&[&occupied, &virtuals]);
-    let charge_context = tda_charge_context(&ground.basis, structure)?;
     let atom_charges =
-        tda_atom_pair_charges(&charge_context, &ground.basis, orbitals, &active_indices)?;
-    let gamma_j = response_gamma(structure, AX, BETA_J)?;
-    let gamma_k = response_gamma(structure, 1.0, ALPHA_K)?;
+        tda_atom_pair_charges(&geometry.charges, &ground.basis, orbitals, &active_indices)?;
+    let gamma_j = &geometry.gamma_j;
+    let gamma_k = &geometry.gamma_k;
     let (candidates, extra) = if use_closed_selection_tables(occupied.len(), virtuals.len()) {
         let mut contractions =
             ClosedSelectionTables::new(&occupied, &virtuals, &atom_charges, &gamma_j, &gamma_k);
@@ -835,8 +843,6 @@ fn build_closed_space<R>(
         ClosedSpace {
             transitions: candidates,
             atom_charges,
-            gamma_j,
-            gamma_k,
         },
         extra,
     ))
@@ -852,12 +858,13 @@ fn use_closed_selection_tables(nocc: usize, nvirt: usize) -> bool {
 }
 
 fn compute_open_spectrum(
-    structure: &Structure,
+    _structure: &Structure,
     ground: &StdaGroundState,
     alpha: &StdaOrbitals,
     beta: &StdaOrbitals,
     nuhf: usize,
     request: ExcitationRequest,
+    geometry: &ResponseGeometry,
 ) -> Result<ExcitationSpectrum> {
     let active = open_active_space(alpha, beta)?;
     if (active.alpha_occ.is_empty() || active.alpha_virt.is_empty())
@@ -870,12 +877,12 @@ fn compute_open_spectrum(
 
     let alpha_indices = merged_indices(&[&active.alpha_occ, &active.alpha_virt]);
     let beta_indices = merged_indices(&[&active.beta_occ, &active.beta_virt]);
-    let charge_context = tda_charge_context(&ground.basis, structure)?;
     let alpha_charges =
-        tda_atom_pair_charges(&charge_context, &ground.basis, alpha, &alpha_indices)?;
-    let beta_charges = tda_atom_pair_charges(&charge_context, &ground.basis, beta, &beta_indices)?;
-    let gamma_j = response_gamma(structure, AX, BETA_J)?;
-    let gamma_k = response_gamma(structure, 1.0, ALPHA_K)?;
+        tda_atom_pair_charges(&geometry.charges, &ground.basis, alpha, &alpha_indices)?;
+    let beta_charges =
+        tda_atom_pair_charges(&geometry.charges, &ground.basis, beta, &beta_indices)?;
+    let gamma_j = &geometry.gamma_j;
+    let gamma_k = &geometry.gamma_k;
     let mut alpha_j_cache = PairTransformCache::new(&alpha_charges, &gamma_j);
     let mut alpha_k_cache = PairTransformCache::new(&alpha_charges, &gamma_k);
     let mut beta_j_cache = PairTransformCache::new(&beta_charges, &gamma_j);
@@ -919,72 +926,8 @@ fn compute_open_spectrum(
     })
 }
 
-fn compute_sos_response(
-    structure: &Structure,
-    ground: &StdaGroundState,
-    request: TransitionResponseRequest,
-) -> Result<TransitionResponse> {
-    let frequencies_ev = request.frequencies_ev;
-    let nstates = request.nstates;
-    let spectrum = compute_spectrum(
-        structure,
-        ground,
-        ExcitationRequest {
-            method: ground.method,
-            nstates,
-            include_transition_vectors: true,
-        },
-    )?;
-    let tensors_au = frequencies_ev
-        .iter()
-        .map(|&frequency| sos_response_tensor(&spectrum, frequency))
-        .collect::<Result<Vec<_>>>()?;
-
-    Ok(TransitionResponse {
-        method: request.method,
-        frequencies_ev,
-        tensors_au,
-        nstates,
-    })
-}
-
-fn compute_linear_response(
-    structure: &Structure,
-    ground: &StdaGroundState,
-    request: TransitionResponseRequest,
-) -> Result<TransitionResponse> {
-    let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
-        return Err(Error::UnsupportedProperty(
-            "sTDA-xTB linear response is currently closed-shell only; unrestricted std2 parity is not mapped"
-                .to_string(),
-        ));
-    };
-
-    let frequencies_ev = request.frequencies_ev;
-    let nstates = request.nstates;
-    let orbitals = std2_response_orbitals(orbitals);
-    let problem = closed_space(structure, ground, &orbitals, nstates)?;
-    let response_matrices = closed_response_matrices(
-        &problem.transitions,
-        &problem.atom_charges,
-        &problem.gamma_j,
-        &problem.gamma_k,
-    );
-    let transition_dipoles =
-        closed_transition_dipoles(&problem.transitions, &orbitals, &ground.dipole);
-    let tensors_au =
-        linear_response_tensors(&response_matrices, &transition_dipoles, &frequencies_ev)?;
-
-    Ok(TransitionResponse {
-        method: request.method,
-        frequencies_ev,
-        tensors_au,
-        nstates,
-    })
-}
-
-fn std2_response_orbitals(orbitals: &StdaOrbitals) -> StdaOrbitals {
-    let mut out = orbitals.clone();
+fn std2_response_orbitals<'a>(orbitals: &'a StdaOrbitals<'_>) -> StdaOrbitals<'a> {
+    let mut out = StdaOrbitals::borrowed(&orbitals.coeff, &orbitals.energies_ha, &orbitals.occ);
     let mut start = 0;
     while start < out.energies_ha.len() {
         let mut end = start + 1;
@@ -1006,11 +949,12 @@ fn std2_response_orbitals(orbitals: &StdaOrbitals) -> StdaOrbitals {
             let s = angle.sin();
             let first = start;
             let second = start + 1;
-            for row in 0..out.coeff.nrows() {
-                let a = out.coeff[[row, first]];
-                let b = out.coeff[[row, second]];
-                out.coeff[[row, first]] = c * a + s * b;
-                out.coeff[[row, second]] = -s * a + c * b;
+            let coeff = out.coeff.to_mut();
+            for row in 0..coeff.nrows() {
+                let a = coeff[[row, first]];
+                let b = coeff[[row, second]];
+                coeff[[row, first]] = c * a + s * b;
+                coeff[[row, second]] = -s * a + c * b;
             }
         }
         start = end;
@@ -1018,7 +962,7 @@ fn std2_response_orbitals(orbitals: &StdaOrbitals) -> StdaOrbitals {
     out
 }
 
-fn sos_response_tensor(
+pub(crate) fn sos_response_tensor(
     spectrum: &ExcitationSpectrum,
     frequency_ev: Real,
 ) -> Result<FrequencyPolarizability> {
@@ -1082,6 +1026,8 @@ fn closed_response_matrices(
     ResponseMatrices { apb, amb, n }
 }
 
+// Test-only independently allocating reference for the production reusable path.
+#[cfg(test)]
 fn linear_response_tensors(
     matrices: &ResponseMatrices,
     transition_dipoles: &[[Real; 3]],
@@ -1161,6 +1107,7 @@ fn invert_packed_upper_f32(matrix: &[f32], n: usize, context: &str) -> Result<Ve
     Ok(factors)
 }
 
+#[cfg(test)]
 fn solve_packed_upper_f32(
     matrix: &[f32],
     n: usize,
@@ -1173,6 +1120,7 @@ fn solve_packed_upper_f32(
         .map_err(|err| Error::Linalg(format!("{context} solve failed: {err}")))
 }
 
+#[cfg(test)]
 fn solve_packed_upper_f32_owned(
     matrix: Vec<f32>,
     n: usize,
@@ -3115,15 +3063,20 @@ fn ssptrf_upper_f32(matrix: &[f32], n: usize) -> Result<(Vec<f32>, Vec<i32>)> {
 }
 
 fn ssptrf_upper_f32_owned(mut ap: Vec<f32>, n: usize) -> Result<(Vec<f32>, Vec<i32>)> {
-    if ap.len() != packed_upper_len(n) {
+    let mut ipiv = vec![0_i32; n];
+    ssptrf_upper_f32_in_place(&mut ap, n, &mut ipiv)?;
+    Ok((ap, ipiv))
+}
+
+fn ssptrf_upper_f32_in_place(mut ap: &mut [f32], n: usize, ipiv: &mut [i32]) -> Result<()> {
+    if ap.len() != packed_upper_len(n) || ipiv.len() != n {
         return Err(Error::InvalidInput(
             "ssptrf: packed matrix length does not match dimension".to_string(),
         ));
     }
-    let mut ipiv = vec![0_i32; n];
     let alpha = (1.0_f32 + 17.0_f32.sqrt()) / 8.0_f32;
     if n == 0 {
-        return Ok((ap, ipiv));
+        return Ok(());
     }
 
     let mut info = 0usize;
@@ -3244,7 +3197,7 @@ fn ssptrf_upper_f32_owned(mut ap: Vec<f32>, n: usize) -> Result<(Vec<f32>, Vec<i
             "ssptrf: zero diagonal block at {info}"
         )));
     }
-    Ok((ap, ipiv))
+    Ok(())
 }
 
 fn swap_rhs_rows(rhs: &mut Array2<f32>, left: usize, right: usize) {
@@ -3257,16 +3210,27 @@ fn swap_rhs_rows(rhs: &mut Array2<f32>, left: usize, right: usize) {
     }
 }
 
+#[cfg(test)]
 fn ssptrs_upper_f32(ap: &[f32], n: usize, ipiv: &[i32], rhs: &Array2<f32>) -> Result<Array2<f32>> {
-    if ap.len() != packed_upper_len(n) || ipiv.len() != n || rhs.nrows() != n {
+    let mut solution = rhs.to_owned();
+    ssptrs_upper_f32_in_place(ap, n, ipiv, &mut solution)?;
+    Ok(solution)
+}
+
+fn ssptrs_upper_f32_in_place(
+    ap: &[f32],
+    n: usize,
+    ipiv: &[i32],
+    mut b: &mut Array2<f32>,
+) -> Result<()> {
+    if ap.len() != packed_upper_len(n) || ipiv.len() != n || b.nrows() != n {
         return Err(Error::InvalidInput(
             "ssptrs: inconsistent packed solve dimensions".to_string(),
         ));
     }
-    let nrhs = rhs.ncols();
-    let mut b = rhs.to_owned();
+    let nrhs = b.ncols();
     if n == 0 || nrhs == 0 {
-        return Ok(b);
+        return Ok(());
     }
 
     let mut k = n;
@@ -3351,7 +3315,7 @@ fn ssptrs_upper_f32(ap: &[f32], n: usize, ipiv: &[i32], rhs: &Array2<f32>) -> Re
         }
     }
 
-    Ok(b)
+    Ok(())
 }
 
 fn dot_f32(left: &[f32], right: &[f32]) -> f32 {
@@ -4604,14 +4568,15 @@ mod tests {
     use nalgebra::Matrix3;
     use ndarray::{array, Array2};
 
-    fn orbitals(energies_ev: &[Real], occ: &[Real]) -> StdaOrbitals {
+    fn orbitals(energies_ev: &[Real], occ: &[Real]) -> StdaOrbitals<'static> {
+        use std::borrow::Cow;
         let n = energies_ev.len();
         StdaOrbitals {
-            energies_ha: Array1::from_iter(
+            energies_ha: Cow::Owned(Array1::from_iter(
                 energies_ev.iter().map(|energy| energy / EV_PER_HARTREE),
-            ),
-            occ: Array1::from_vec(occ.to_vec()),
-            coeff: Array2::eye(n),
+            )),
+            occ: Cow::Owned(Array1::from_vec(occ.to_vec())),
+            coeff: Cow::Owned(Array2::eye(n)),
         }
     }
 
@@ -4843,11 +4808,33 @@ mod tests {
     }
 
     #[test]
+    fn response_gauge_borrows_until_a_degenerate_pair_is_changed() {
+        let input = orbitals(&[-12.0, -5.0, 3.0, 8.0], &[2.0, 2.0, 0.0, 0.0]);
+        let result = std2_response_orbitals(&input);
+        assert_eq!(result.coeff.as_ptr(), input.coeff.as_ptr());
+        assert_eq!(result.energies_ha.as_ptr(), input.energies_ha.as_ptr());
+        assert_eq!(result.occ.as_ptr(), input.occ.as_ptr());
+
+        let degenerate = orbitals(&[-12.0, -5.0, 3.0, 3.0], &[2.0, 2.0, 0.0, 0.0]);
+        let original = degenerate.coeff.clone();
+        let result = std2_response_orbitals(&degenerate);
+        assert_ne!(result.coeff.as_ptr(), degenerate.coeff.as_ptr());
+        assert_eq!(result.energies_ha.as_ptr(), degenerate.energies_ha.as_ptr());
+        assert_eq!(result.occ.as_ptr(), degenerate.occ.as_ptr());
+        assert_eq!(degenerate.coeff, original);
+        assert_ne!(result.coeff, original);
+    }
+
+    #[test]
     fn packed_dipoles_match_direct() {
         let orbitals = StdaOrbitals {
-            energies_ha: Array1::from_vec(vec![-0.4, -0.2, 0.1]),
-            occ: Array1::from_vec(vec![1.0, 1.0, 0.0]),
-            coeff: array![[0.8, 0.1, -0.3], [0.2, 0.9, 0.4], [-0.5, 0.3, 0.7]],
+            energies_ha: std::borrow::Cow::Owned(Array1::from_vec(vec![-0.4, -0.2, 0.1])),
+            occ: std::borrow::Cow::Owned(Array1::from_vec(vec![1.0, 1.0, 0.0])),
+            coeff: std::borrow::Cow::Owned(array![
+                [0.8, 0.1, -0.3],
+                [0.2, 0.9, 0.4],
+                [-0.5, 0.3, 0.7]
+            ]),
         };
         let dipoles = [
             array![[0.2, 0.1, -0.4], [0.1, 0.7, 0.3], [-0.4, 0.3, -0.2]],
@@ -5761,7 +5748,8 @@ mod tests {
             panic!("water should be restricted");
         };
 
-        let problem = closed_space(&structure, &ground, orbitals, 16).unwrap();
+        let geometry = ResponseGeometry::new(&ground.basis, &structure).unwrap();
+        let problem = closed_space(&structure, &ground, orbitals, 16, &geometry).unwrap();
 
         assert_eq!(problem.transitions.len(), 30);
     }

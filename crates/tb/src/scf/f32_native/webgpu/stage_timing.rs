@@ -49,7 +49,7 @@ impl GpuStageTimestampQueries {
             ty: wgpu::QueryType::Timestamp,
             count: query_count,
         });
-        let resolve_buffer = context.device.create_buffer(&wgpu::BufferDescriptor {
+        let resolve_buffer = context.create_buffer(&wgpu::BufferDescriptor {
             label: Some("WebGPU stage timestamp resolve buffer"),
             size: u64::from(query_count) * TIMESTAMP_BYTES as u64,
             usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,

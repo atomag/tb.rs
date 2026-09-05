@@ -1,0 +1,13 @@
+id: canonical-gxtb-model-path
+snapshots:
+  use crate::xtb::gxtb_impl::Model;:
+    fixed: use crate::xtb::gxtb::model::Model;
+    labels:
+    - source: gxtb_impl
+      style: primary
+      start: 16
+      end: 25
+    - source: crate::xtb::gxtb_impl
+      style: secondary
+      start: 4
+      end: 25

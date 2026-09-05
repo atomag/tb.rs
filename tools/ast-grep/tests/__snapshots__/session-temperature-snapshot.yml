@@ -1,0 +1,16 @@
+id: session-temperature
+snapshots:
+  calculation.resolve_electronic_temperature(temperature):
+    fixed: calculation.temperature(temperature)
+    labels:
+    - source: resolve_electronic_temperature
+      style: primary
+      start: 12
+      end: 42
+  'fn resolve_electronic_temperature(&self, source: ElectronicTemperature) -> Result<Real> { source.resolve(self) }':
+    fixed: 'fn temperature(&self, source: ElectronicTemperature) -> Result<Real> { source.resolve(self) }'
+    labels:
+    - source: resolve_electronic_temperature
+      style: primary
+      start: 3
+      end: 33

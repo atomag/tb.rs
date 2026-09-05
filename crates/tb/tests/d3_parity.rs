@@ -6,7 +6,7 @@
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use serde_json::Value;
-use tb::disp::{D3Dispersion, D3Parameters};
+use dftd3::{D3Dispersion, D3Parameters};
 
 fn element(atomic_number: u64) -> Element {
     match atomic_number {

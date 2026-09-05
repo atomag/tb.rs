@@ -1,0 +1,9 @@
+id: gxtb-fixture-energy
+snapshots:
+  let energy = public.single_point(&structure, None)?;:
+    fixed: let energy = public.energy(&ScfOptions::default())?;
+    labels:
+    - source: public.single_point(&structure, None)
+      style: primary
+      start: 13
+      end: 50

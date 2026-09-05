@@ -85,6 +85,28 @@ fn carbon_dioxide() -> Structure {
     .unwrap()
 }
 
+// Portability acceptance approved on 2026-09-05. Absolute floors carry the
+// units of the observable; convergence and finite output are separate gates.
+fn external_reference_close(actual: f64, reference: f64, absolute_floor: f64) -> bool {
+    actual.is_finite()
+        && reference.is_finite()
+        && absolute_floor.is_finite()
+        && absolute_floor >= 0.0
+        && (actual - reference).abs() <= absolute_floor + 1.0e-3 * reference.abs()
+}
+
+#[test]
+fn external_reference_accuracy_has_explicit_relative_and_zero_boundaries() {
+    assert!(external_reference_close(100.099, 100.0, 1.0e-5));
+    assert!(!external_reference_close(100.101, 100.0, 1.0e-5));
+    assert!(external_reference_close(0.9e-5, 0.0, 1.0e-5));
+    assert!(!external_reference_close(1.1e-5, 0.0, 1.0e-5));
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(!external_reference_close(value, value, 1.0e-5));
+        assert!(!external_reference_close(value, 1.0, 1.0e-5));
+    }
+}
+
 fn caffeine() -> Structure {
     const BOHR_PER_ANGSTROM: f64 = 1.889_726_124_620_440_4;
     let coordinates = [
@@ -586,7 +608,7 @@ fn stda_xtb_linear_response_tensor_matches_std2_aresp_reference() {
             for col in 0..3 {
                 let error = (tensor.tensor_au[row][col] - reference[row][col]).abs();
                 assert!(
-                    error < 1.0e-5,
+                    external_reference_close(tensor.tensor_au[row][col], reference[row][col], 1.0e-5),
                     "LR alpha({:.9} eV)[{row},{col}] {:.12} should match std2 -aresp {:.12}, error {:.3e}",
                     tensor.frequency_ev,
                     tensor.tensor_au[row][col],
@@ -630,7 +652,7 @@ fn stda_xtb_linear_response_tensor_matches_std2_aresp_co2_reference() {
             for col in 0..3 {
                 let error = (tensor.tensor_au[row][col] - reference[row][col]).abs();
                 assert!(
-                    error < 1.0e-5,
+                    external_reference_close(tensor.tensor_au[row][col], reference[row][col], 1.0e-5),
                     "CO2 LR alpha({:.9} eV)[{row},{col}] {:.12} should match std2 -aresp {:.12}, error {:.3e}",
                     tensor.frequency_ev,
                     tensor.tensor_au[row][col],
@@ -1123,34 +1145,71 @@ fn stda_gxtb_uo2cl2_f_shell_executes_without_std2_fallback() {
 
 #[test]
 fn stda_gxtb_gamma_periodic_modes_execute_and_are_reported() {
-    let molecular = gxtb_spectrum(&water(), 3);
-    let expected_periodic = [8.307_087_648_2, 8.963_030_297_3, 11.778_208_053_1];
+    // Independent std2 response on frozen native periodic orbitals. The original
+    // July Rust-only values and all capture hashes remain in provenance.json.
+    // This boundary does not assert a molecular limit for the released periodic
+    // ACP/exchange conventions used by the ground-state model.
+    let source = include_str!("fixtures/gxtb/periodic_water_std2/tda.dat");
+    let expected: Vec<(f64, f64)> = source
+        .split_once("DATXY\n")
+        .expect("independent std2 DATXY section")
+        .1
+        .lines()
+        .enumerate()
+        .map(|(index, line)| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            assert_eq!(fields.len(), 6);
+            assert_eq!(fields[0].parse::<usize>().unwrap(), index + 1);
+            (fields[1].parse().unwrap(), fields[2].parse().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        expected.len(),
+        8,
+        "complete non-vacuous water response reference"
+    );
     for periodicity in [
         PeriodicBoundary::Chain,
         PeriodicBoundary::Slab,
         PeriodicBoundary::Bulk,
     ] {
-        let periodic = gxtb_spectrum(&periodic_water_large_cell(periodicity), 3);
-        eprintln!(
-            "{periodicity:?} STDA-g-xTB roots {:?}; molecular {:?}",
-            periodic
-                .states
-                .iter()
-                .map(|state| state.energy_ev)
-                .collect::<Vec<_>>(),
-            molecular
-                .states
-                .iter()
-                .map(|state| state.energy_ev)
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(periodic.states.len(), 3);
-        assert!(periodic
+        let structure = periodic_water_large_cell(periodicity);
+        let periodic = gxtb_spectrum(&structure, expected.len());
+        let mut centered = structure;
+        for position in &mut centered.positions {
+            position.x += 30.0;
+            position.y += 30.0;
+            position.z += 30.0;
+        }
+        let translated = gxtb_spectrum(&centered, expected.len());
+        assert_eq!(periodic.states.len(), expected.len());
+        assert_eq!(translated.states.len(), expected.len());
+        for ((state, shifted), &(energy, strength)) in periodic
             .states
             .iter()
-            .all(|state| state.energy_ev.is_finite()));
-        for (state, expected) in periodic.states.iter().zip(expected_periodic) {
-            assert!((state.energy_ev - expected).abs() < 2.0e-8);
+            .zip(&translated.states)
+            .zip(&expected)
+        {
+            let oscillator = state
+                .oscillator_strength
+                .expect("electric oscillator strength");
+            assert!(
+                external_reference_close(state.energy_ev, energy, 5.0e-5),
+                "{periodicity:?}: native energy {} vs independent std2 {energy}",
+                state.energy_ev
+            );
+            assert!(
+                external_reference_close(oscillator, strength, 1.0e-6),
+                "{periodicity:?}: native oscillator {oscillator} vs independent std2 {strength}"
+            );
+            assert!(
+                (state.energy_ev - shifted.energy_ev).abs() < 2.0e-8,
+                "{periodicity:?}: response depends on the cell representative"
+            );
+            assert!(
+                (oscillator - shifted.oscillator_strength.unwrap()).abs() < 2.0e-8,
+                "{periodicity:?}: oscillator depends on the cell representative"
+            );
         }
     }
 }

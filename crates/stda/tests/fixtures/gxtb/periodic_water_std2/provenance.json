@@ -1,0 +1,20 @@
+{
+  "captured_on": "2026-09-05",
+  "boundary": "Independent std2 response on frozen native periodic ground-state orbitals; this is not a released g-xTB ground-state oracle",
+  "ground_state": "periodic_boundary example; water coordinates in Bohr, orthorhombic 120-Bohr lattice, Chain/Slab/Bulk; same results for a 30-Bohr translation in each direction",
+  "std2_binary": "ref/stda/build_parity/std2",
+  "std2_binary_sha256": "7f78628554a6d2780f0579164dc6d67a48fc9309c8ca7c943a804fe25e2f3316",
+  "command": "std2 -f molden.input -sty 0 -ax 0.5 -al 2.0 -be 4.0 -kshift -e 30",
+  "molden_sha256": "3d253a28912c114f1020e3ab57fc63d05e5342947299685c6a1bdf33a193c0b0",
+  "tda_sha256": "aaf7a2d5d4790f32d9e2c697d6cf87306178812c11ac53bbf09169a7a5e6ae36",
+  "tda_raw_sha256": "9d4803c5674e625e673d2bbc2921c929a5c032708076645d59729af56ae42c3d",
+  "tda_normalization": "Removed the trailing whitespace-only line; all numeric records are byte-identical.",
+  "input_format": "Only s/p functions; [Atoms] nuclear atomic numbers O=8 H=1. Ref/stda/readbasmold.f maps this field into the element hardness table. Orbital/basis values are unchanged by metadata repair.",
+  "legacy_rust_reference": {
+    "introduced_by": "5144f35fefc8ecaf4922cb4cc70a54a432ee0a89",
+    "energies_ev": [8.3070876482, 8.9630302973, 11.7782080531],
+    "classification": "Self-regression of the July native pipeline, superseded by independent response capture after geometry and prepared-ownership corrections; retained here for audit"
+  },
+  "acceptance": {"relative": 0.001, "energy_absolute_ev": 0.00005, "oscillator_absolute": 0.000001},
+  "scope": "The released periodic ACP/exchange conventions remain unchanged. A molecular large-cell ground-state limit is a separate unresolved model-scope issue."
+}

@@ -1,0 +1,9 @@
+id: pbc-audit-iterations
+snapshots:
+  assert_eq!(result.iterations, 15, "cycles");:
+    fixed: assert_eq!(result.energy.convergence.iterations, 15, "cycles");
+    labels:
+    - source: assert_eq!(result.iterations, 15, "cycles")
+      style: primary
+      start: 0
+      end: 43

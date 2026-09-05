@@ -10,7 +10,7 @@
 //! - Osamura-Yoshida recurrence relations
 
 use crate::basis::r#type::Cgto;
-use crate::cutoff::lattice_translations_for_cutoff as get_lattice_translations;
+use mctc::lattice::lattice_translations_for_cutoff as get_lattice_translations;
 use crate::integral::recurrence::form_product_released_gxtb;
 pub use crate::integral::recurrence::{form_product, horizontal_shift, overlap_1d};
 use mctc::env::{Error, Real, Result};

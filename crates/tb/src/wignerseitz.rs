@@ -10,7 +10,7 @@ use ndarray::{Array2, Array3};
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 
-use crate::cutoff::get_lattice_points_cutoff;
+use mctc::lattice::get_lattice_points_cutoff;
 
 /// Small cutoff threshold to create only closest cells
 const THR: Real = 1e-8; // sqrt(epsilon(0.0_wp)) in Fortran

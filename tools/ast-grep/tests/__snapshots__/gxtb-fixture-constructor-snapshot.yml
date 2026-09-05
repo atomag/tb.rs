@@ -1,0 +1,9 @@
+id: gxtb-fixture-constructor
+snapshots:
+  let public = CalculatorBuilder::gxtb(&structure).expect("fixture");:
+    fixed: let mut public = Gxtb::default().prepare(structure.clone()).expect("fixture");
+    labels:
+    - source: let public = CalculatorBuilder::gxtb(&structure).expect("fixture");
+      style: primary
+      start: 0
+      end: 67

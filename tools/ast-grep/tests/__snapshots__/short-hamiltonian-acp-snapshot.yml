@@ -1,0 +1,16 @@
+id: short-hamiltonian-acp
+snapshots:
+  fn one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction() {}:
+    fixed: fn hamiltonian_with_acp() {}
+    labels:
+    - source: one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction
+      style: primary
+      start: 3
+      end: 94
+  model.one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction(input):
+    fixed: model.hamiltonian_with_acp(input)
+    labels:
+    - source: one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction
+      style: primary
+      start: 6
+      end: 97

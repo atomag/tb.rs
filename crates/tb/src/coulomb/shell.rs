@@ -2371,7 +2371,7 @@ fn build_shell_periodic_geometry(
     let rec_cutoff = get_rec_cutoff(alpha, volume, EWD_TOL);
     let periodic = [true, true, true];
     let dtrans =
-        crate::cutoff::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff)
+        mctc::lattice::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff)
             .map_err(|err| {
                 Error::External(format!(
                     "failed to build direct lattice translations: {err}"
@@ -2383,7 +2383,7 @@ fn build_shell_periodic_geometry(
     let rec = (2.0 * PI) * inv.transpose();
     let rec_arr = matrix3_to_array2(&rec);
     let rtrans_full =
-        crate::cutoff::get_lattice_points_cutoff(&periodic, rec_arr.view(), rec_cutoff).map_err(
+        mctc::lattice::get_lattice_points_cutoff(&periodic, rec_arr.view(), rec_cutoff).map_err(
             |err| {
                 Error::External(format!(
                     "failed to build reciprocal lattice translations: {err}"
@@ -3164,7 +3164,7 @@ mod tests {
         let dir_cutoff = get_dir_cutoff(alpha, EWD_TOL);
         let periodic = [true, true, true];
         let dtrans =
-            crate::cutoff::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff)
+            mctc::lattice::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff)
                 .unwrap();
 
         let vec = [2.7950183218811087, -0.9601066099040636, 4.3404457952263273];

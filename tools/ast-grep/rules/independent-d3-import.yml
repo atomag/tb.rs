@@ -1,0 +1,6 @@
+id: independent-d3-import
+language: Rust
+rule:
+  pattern: use tb::disp::{$$$TYPES};
+  regex: '^use tb::disp::\{\s*D3\w+(\s*,\s*D3\w+)*\s*,?\s*\};$'
+fix: use dftd3::{$$$TYPES};

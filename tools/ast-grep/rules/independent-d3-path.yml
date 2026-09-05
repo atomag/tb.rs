@@ -1,0 +1,8 @@
+id: independent-d3-path
+language: Rust
+rule:
+  any:
+    - kind: scoped_identifier
+    - kind: scoped_type_identifier
+  regex: '^(crate|tb)::disp::d3$|^super::d3$'
+fix: dftd3

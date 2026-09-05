@@ -1,0 +1,16 @@
+id: internal-singlepoint-functions
+snapshots:
+  'pub fn xtb_gxtb_fixed_density_full_ledger(x: &System) -> Result<Ledger> { run(x) }':
+    fixed: 'pub(crate) fn xtb_gxtb_fixed_density_full_ledger(x: &System) -> Result<Ledger> { run(x) }'
+    labels:
+    - source: 'pub fn xtb_gxtb_fixed_density_full_ledger(x: &System) -> Result<Ledger> { run(x) }'
+      style: primary
+      start: 0
+      end: 82
+  'pub fn xtb_singlepoint(x: &System) -> Result<Output> { run(x) }':
+    fixed: 'pub(crate) fn xtb_singlepoint(x: &System) -> Result<Output> { run(x) }'
+    labels:
+    - source: 'pub fn xtb_singlepoint(x: &System) -> Result<Output> { run(x) }'
+      style: primary
+      start: 0
+      end: 63

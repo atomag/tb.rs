@@ -1,0 +1,22 @@
+id: pbc-audit-run
+snapshots:
+  let result = xtb_singlepoint(&structure, &calc, &mut state, options).expect("audit");:
+    fixed: |
+      calc.replace_state(state).expect("install captured state");
+      let result = calc.audit_run(&options, None).expect("audit");
+      let mut state = calc.take_state().expect("accepted audit state");
+    labels:
+    - source: let result = xtb_singlepoint(&structure, &calc, &mut state, options).expect("audit");
+      style: primary
+      start: 0
+      end: 85
+  let result = xtb_singlepoint(&structure, &calc, &mut state, options).unwrap();:
+    fixed: |
+      calc.replace_state(state).expect("install captured state");
+      let result = calc.audit_run(&options, None).unwrap();
+      let mut state = calc.take_state().expect("accepted audit state");
+    labels:
+    - source: let result = xtb_singlepoint(&structure, &calc, &mut state, options).unwrap();
+      style: primary
+      start: 0
+      end: 78

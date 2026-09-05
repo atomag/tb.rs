@@ -1,3 +1,6 @@
+use crate::input::{ResponseInput as StdaGroundState, StdaOrbitals, StdaSpinState};
+use std::borrow::Cow;
+
 use mctc::data::covalent_radius_full;
 use mctc::env::Real;
 use mctc::io::{Lattice, PeriodicBoundary, Structure};
@@ -35,32 +38,7 @@ fn xtb4stda_temperature_schedule() -> Xtb4StdaTemperatureSchedule {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct StdaGroundState {
-    pub(crate) method: ExcitationMethod,
-    pub(crate) basis: StdaBasis,
-    pub(crate) orbitals: StdaSpinState,
-    pub(crate) dipole: [Array2<Real>; 3],
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum StdaSpinState {
-    Closed(StdaOrbitals),
-    Open {
-        alpha: StdaOrbitals,
-        beta: StdaOrbitals,
-        nuhf: usize,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct StdaOrbitals {
-    pub(crate) coeff: Array2<Real>,
-    pub(crate) energies_ha: Array1<Real>,
-    pub(crate) occ: Array1<Real>,
-}
-
-pub(crate) fn compute_ground_state(structure: &Structure) -> Result<StdaGroundState> {
+pub(crate) fn compute_ground_state(structure: &Structure) -> Result<StdaGroundState<'static>> {
     let vtb_params = load(ParameterKind::Vtb)?;
     let xtb_params = load(ParameterKind::Xtb)?;
     compute_ground_state_for_pair(structure, vtb_params, xtb_params)
@@ -69,7 +47,7 @@ pub(crate) fn compute_ground_state(structure: &Structure) -> Result<StdaGroundSt
 pub(crate) fn compute_ground_state_with_parameters(
     structure: &Structure,
     params: &StdaParameterSet,
-) -> Result<StdaGroundState> {
+) -> Result<StdaGroundState<'static>> {
     compute_ground_state_for_pair(structure, &params.vtb, &params.xtb)
 }
 
@@ -77,7 +55,7 @@ fn compute_ground_state_for_pair(
     structure: &Structure,
     vtb_params: &StdaParams,
     xtb_params: &StdaParams,
-) -> Result<StdaGroundState> {
+) -> Result<StdaGroundState<'static>> {
     let cn = stda_coordination_numbers(structure);
     let temperatures = xtb4stda_temperature_schedule();
     let spin =
@@ -147,9 +125,9 @@ fn compute_ground_state_for_pair(
 
     Ok(StdaGroundState {
         method: ExcitationMethod::StdaXtb,
-        basis: xtb.core.basis,
+        basis: Cow::Owned(xtb.core.basis),
         orbitals: xtb.orbitals,
-        dipole,
+        dipole: Cow::Owned(dipole),
     })
 }
 
@@ -160,7 +138,7 @@ fn compute_open_shell_ground_state(
     xtb_params: &StdaParams,
     spin: SpinOccupation,
     temperatures: Xtb4StdaTemperatureSchedule,
-) -> Result<StdaGroundState> {
+) -> Result<StdaGroundState<'static>> {
     compute_open_shell_ground_state_with_observer(
         structure,
         cn,
@@ -180,7 +158,7 @@ fn compute_open_shell_ground_state_with_observer(
     spin: SpinOccupation,
     temperatures: Xtb4StdaTemperatureSchedule,
     on_core_build: &mut impl FnMut(),
-) -> Result<StdaGroundState> {
+) -> Result<StdaGroundState<'static>> {
     let initial_charges = electronegativity_charges(structure, vtb_params, cn)?;
     let initial_core =
         build_model_core_counted(structure, vtb_params, &initial_charges, cn, on_core_build)?;
@@ -247,9 +225,9 @@ fn compute_open_shell_ground_state_with_observer(
 
     Ok(StdaGroundState {
         method: ExcitationMethod::StdaXtb,
-        basis: xtb.core.basis,
+        basis: Cow::Owned(xtb.core.basis),
         orbitals: xtb.orbitals,
-        dipole,
+        dipole: Cow::Owned(dipole),
     })
 }
 
@@ -283,12 +261,12 @@ struct ModelCore {
 
 struct ModelResult {
     core: ModelCore,
-    orbitals: StdaSpinState,
+    orbitals: StdaSpinState<'static>,
     density: Array2<Real>,
 }
 
 struct ModelOrbitals {
-    orbitals: StdaSpinState,
+    orbitals: StdaSpinState<'static>,
     density: Array2<Real>,
     valence_spin: Vec<Real>,
 }
@@ -445,9 +423,9 @@ fn solve_model_orbitals(
             let density = density_matrix(&coeff, &occ);
             (
                 StdaSpinState::Closed(StdaOrbitals {
-                    coeff,
-                    energies_ha,
-                    occ,
+                    coeff: Cow::Owned(coeff),
+                    energies_ha: Cow::Owned(energies_ha),
+                    occ: Cow::Owned(occ),
                 }),
                 density,
                 Vec::new(),
@@ -493,14 +471,14 @@ fn solve_model_orbitals(
             (
                 StdaSpinState::Open {
                     alpha: StdaOrbitals {
-                        coeff: alpha_coeff,
-                        energies_ha: alpha_ha,
-                        occ: alpha_occ,
+                        coeff: Cow::Owned(alpha_coeff),
+                        energies_ha: Cow::Owned(alpha_ha),
+                        occ: Cow::Owned(alpha_occ),
                     },
                     beta: StdaOrbitals {
-                        coeff: beta_coeff,
-                        energies_ha: beta_ha,
-                        occ: beta_occ,
+                        coeff: Cow::Owned(beta_coeff),
+                        energies_ha: Cow::Owned(beta_ha),
+                        occ: Cow::Owned(beta_occ),
                     },
                     nuhf: spin.nuhf,
                 },

@@ -1,7 +1,8 @@
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use tb::xtb::ScfOptions;
-use tb::disp::{D3Parameters, DispersionKind};
+use dftd3::D3Parameters;
+use tb::disp::DispersionKind;
 use tb::xtb::{Gfn2, Gxtb};
 use tb::xtb::XtbCalculation;
 

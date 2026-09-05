@@ -1,0 +1,16 @@
+id: recovery-basis-dimension-print
+snapshots:
+  println!("nao={}", calc.nao());:
+    fixed: println!("nao={}", calc.basis().nao());
+    labels:
+    - source: println!("nao={}", calc.nao())
+      style: primary
+      start: 0
+      end: 30
+  println!("nsh={}", calc.nsh());:
+    fixed: println!("nsh={}", calc.basis().nsh());
+    labels:
+    - source: println!("nsh={}", calc.nsh())
+      style: primary
+      start: 0
+      end: 30

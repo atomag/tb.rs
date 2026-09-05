@@ -1,0 +1,16 @@
+id: short-hamiltonian
+snapshots:
+  fn one_electron_hamiltonian_from_pre_scf_state() {}:
+    fixed: fn hamiltonian() {}
+    labels:
+    - source: one_electron_hamiltonian_from_pre_scf_state
+      style: primary
+      start: 3
+      end: 46
+  model.one_electron_hamiltonian_from_pre_scf_state(structure, basis, integrals, environment):
+    fixed: model.hamiltonian(structure, basis, integrals, environment)
+    labels:
+    - source: one_electron_hamiltonian_from_pre_scf_state
+      style: primary
+      start: 6
+      end: 49

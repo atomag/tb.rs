@@ -145,16 +145,15 @@ impl Structure {
         self
     }
 
-    /// Return a copy whose periodic coordinates are represented in tblite's
-    /// central-cell convention.
+    /// Return a copy with active periodic coordinates in the central cell.
     ///
-    /// This is an exact translation of `wrap_to_central_cell` and
-    /// `shift_back_abc` in `ref/tblite/src/tblite/cutoff.f90`. The checked-in
-    /// API applies that routine after both structure creation and geometry
-    /// update in `ref/tblite/src/tblite/api/structure.f90`. In particular, if
-    /// any periodic direction is active, tblite wraps all three fractional
-    /// components, preserves small negative values within `1.0e-14` of zero,
-    /// and maps values within `1.0e-14` of one back toward zero.
+    /// The fractional shift and `1.0e-14` boundary convention follow
+    /// `ref/tblite/src/tblite/cutoff.f90::{wrap_to_central_cell,shift_back_abc}`.
+    /// For native Chain/Slab support, the shift is restricted to the directions
+    /// in [`PeriodicBoundary`], matching `mctc::lattice::periodic_flags` and the
+    /// corresponding translation producer. A shift along an inactive lattice
+    /// vector changes the physical geometry and must never be applied.
+    /// Bulk retains the checked-in three-dimensional tblite convention.
     /// Caller-owned Cartesian coordinates are left unchanged.
     pub fn central_cell_canonicalized(&self) -> Result<Self> {
         if self.periodic == PeriodicBoundary::None {
@@ -168,10 +167,17 @@ impl Structure {
         let inverse = lattice.vectors.try_inverse().ok_or_else(|| {
             Error::InvalidInput("periodic structure has a singular lattice".to_string())
         })?;
+        if !lattice.vectors.iter().all(|x| x.is_finite())
+            || !self.positions.iter().all(|p| p.coords.iter().all(|x| x.is_finite())) {
+            return Err(Error::InvalidInput("periodic coordinates and lattice must be finite".into()));
+        }
+        let flags = crate::lattice::periodic_flags(self.periodic);
         let mut canonical = self.clone();
         for position in &mut canonical.positions {
             let mut fractional = inverse * position.coords;
-            fractional.apply(|value| *value = shift_back_abc(*value));
+            for (axis, &active) in flags.iter().enumerate() {
+                if active { fractional[axis] = shift_back_abc(fractional[axis]); }
+            }
             *position = Point3::from(lattice.vectors * fractional);
         }
         Ok(canonical)
@@ -327,7 +333,7 @@ mod tests {
             .collect();
         let structure = Structure::new(vec![Element::Hydrogen; 3], positions)
             .unwrap()
-            .with_lattice(lattice.clone(), PeriodicBoundary::Slab);
+            .with_lattice(lattice.clone(), PeriodicBoundary::Bulk);
 
         let canonical = structure.central_cell_canonicalized().unwrap();
         let inverse = lattice.vectors.try_inverse().unwrap();
@@ -344,6 +350,35 @@ mod tests {
             structure.positions[0],
             Point3::from(lattice.vectors * fractional[0])
         );
+    }
+
+    #[test]
+    fn central_cell_preserves_inactive_fractional_components_in_tilted_cells() {
+        let lattice = Lattice::new(Matrix3::new(4.0, 0.5, 0.3, 0.0, 5.0, 0.25, 0.0, 0.0, 6.0));
+        let fractional = Vector3::new(-0.25, -1.5, -2.75);
+        for periodicity in [PeriodicBoundary::Chain, PeriodicBoundary::Slab, PeriodicBoundary::Bulk] {
+            let structure = Structure::new(vec![Element::Hydrogen],
+                vec![Point3::from(lattice.vectors * fractional)]).unwrap()
+                .with_lattice(lattice.clone(), periodicity);
+            let canonical = structure.central_cell_canonicalized().unwrap();
+            let actual = lattice.vectors.try_inverse().unwrap() * canonical.positions[0].coords;
+            for (axis, active) in crate::lattice::periodic_flags(periodicity).into_iter().enumerate() {
+                let expected = if active { shift_back_abc(fractional[axis]) } else { fractional[axis] };
+                assert!((actual[axis] - expected).abs() < 1.0e-13);
+            }
+            assert!((structure.positions[0].coords - lattice.vectors * fractional).norm() < 1.0e-13);
+        }
+    }
+
+    #[test]
+    fn chain_canonicalization_keeps_a_transverse_molecule_intact() {
+        let structure = Structure::new(vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::origin(), Point3::new(0.0, 1.432336, 1.107152),
+                Point3::new(0.0, -1.432336, 1.107152)]).unwrap()
+            .with_lattice(Lattice::new(Matrix3::identity() * 120.0), PeriodicBoundary::Chain);
+        let canonical = structure.central_cell_canonicalized().unwrap();
+        assert!((canonical.distance_matrix() - structure.distance_matrix()).iter().all(|d| d.abs() < 1e-13));
+        assert!(canonical.positions[2].y < 0.0);
     }
 
     #[test]

@@ -1,0 +1,882 @@
+{
+  "command": [
+    "/usr/bin/time",
+    "-l",
+    "target/six-phase-20260905/caffeine-cached-axis-fix",
+    "pipeline",
+    "8",
+    "2"
+  ],
+  "binary_sha256": "323d093050bf405e23a0fa9ce0dcae826abafb25763a97e79c0bece06ac9a605",
+  "exit_code": 0,
+  "process_seconds": 215.54829841699393,
+  "rss_bytes": 936968192,
+  "observations": [
+    {
+      "charge": 0,
+      "copies": 8,
+      "geometry_status": "constructed benchmark cluster",
+      "minimum_intermonomer_distance_angstrom": 2.91547594742265,
+      "natoms": 192,
+      "record": "fixture",
+      "source": "bench_data/caffeine.xyz",
+      "source_sha256": "9f5af636831bdc58cae3057cf82e98266e135800d56c09e1f0aee370ed2cdc88",
+      "translations_angstrom": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          8.0,
+          1.0
+        ],
+        [
+          10.0,
+          0.0,
+          0.0
+        ],
+        [
+          10.0,
+          8.0,
+          1.0
+        ],
+        [
+          0.0,
+          0.0,
+          7.0
+        ],
+        [
+          0.0,
+          8.0,
+          8.0
+        ],
+        [
+          10.0,
+          0.0,
+          7.0
+        ],
+        [
+          10.0,
+          8.0,
+          8.0
+        ]
+      ],
+      "unpaired": 0
+    },
+    {
+      "gpu_boundary": "API payloads and explicit app buffers; private driver/wgpu storage excluded",
+      "nstates": 64,
+      "policy": "pipeline",
+      "record": "protocol",
+      "repeats": 2,
+      "response_storage": "one geometry, one spectrum, one linear active space; reusable factor/pivot/RHS",
+      "restart_restore_in_timer": false,
+      "rss_boundary": "external process peak RSS; includes all phases"
+    },
+    {
+      "converged": true,
+      "energy_hartree": -5427.855275736452,
+      "gpu": {
+        "buffer_allocations": 88,
+        "buffer_bytes": 63738116,
+        "device_initialization_ms": 11.119833999999999,
+        "device_requests": 1,
+        "hard_waits": 21,
+        "host_write_bytes": 43679028,
+        "initialization_bytes": 42890100,
+        "pipeline_compilations": 22,
+        "readback_bytes": 24532992,
+        "readback_calls": 22,
+        "staging_allocations": 1,
+        "staging_reuses": 21,
+        "submissions": 37,
+        "upload_bytes": 788928,
+        "upload_calls": 105
+      },
+      "iterations": 20,
+      "phase": "first_session",
+      "record": "energy",
+      "repetition": 0,
+      "wall_ms": 2011.7756660000002
+    },
+    {
+      "converged": true,
+      "energy_hartree": -5427.855275736452,
+      "gpu": {
+        "buffer_allocations": 88,
+        "buffer_bytes": 63738116,
+        "device_initialization_ms": 0.0,
+        "device_requests": 0,
+        "hard_waits": 21,
+        "host_write_bytes": 43679028,
+        "initialization_bytes": 42890100,
+        "pipeline_compilations": 0,
+        "readback_bytes": 24532992,
+        "readback_calls": 22,
+        "staging_allocations": 1,
+        "staging_reuses": 21,
+        "submissions": 37,
+        "upload_bytes": 788928,
+        "upload_calls": 105
+      },
+      "iterations": 20,
+      "phase": "fresh_session",
+      "record": "energy",
+      "repetition": 0,
+      "wall_ms": 1931.8744159999999
+    },
+    {
+      "converged": true,
+      "energy_hartree": -5427.855275736452,
+      "gpu": {
+        "buffer_allocations": 88,
+        "buffer_bytes": 63738116,
+        "device_initialization_ms": 0.0,
+        "device_requests": 0,
+        "hard_waits": 21,
+        "host_write_bytes": 43679028,
+        "initialization_bytes": 42890100,
+        "pipeline_compilations": 0,
+        "readback_bytes": 24532992,
+        "readback_calls": 22,
+        "staging_allocations": 1,
+        "staging_reuses": 21,
+        "submissions": 37,
+        "upload_bytes": 788928,
+        "upload_calls": 105
+      },
+      "iterations": 20,
+      "phase": "fresh_session",
+      "record": "energy",
+      "repetition": 1,
+      "wall_ms": 1922.823792
+    },
+    {
+      "converged": true,
+      "energy_hartree": -5427.855275736452,
+      "gpu": {
+        "buffer_allocations": 0,
+        "buffer_bytes": 0,
+        "device_initialization_ms": 0.0,
+        "device_requests": 0,
+        "hard_waits": 20,
+        "host_write_bytes": 788928,
+        "initialization_bytes": 0,
+        "pipeline_compilations": 0,
+        "readback_bytes": 23417856,
+        "readback_calls": 21,
+        "staging_allocations": 0,
+        "staging_reuses": 21,
+        "submissions": 21,
+        "upload_bytes": 788928,
+        "upload_calls": 105
+      },
+      "iterations": 20,
+      "phase": "cold_state",
+      "record": "energy",
+      "repetition": 0,
+      "wall_ms": 1540.4737499999999
+    },
+    {
+      "converged": true,
+      "energy_hartree": -5427.855275736452,
+      "gpu": {
+        "buffer_allocations": 1,
+        "buffer_bytes": 1115136,
+        "device_initialization_ms": 0.0,
+        "device_requests": 0,
+        "hard_waits": 20,
+        "host_write_bytes": 788928,
+        "initialization_bytes": 0,
+        "pipeline_compilations": 0,
+        "readback_bytes": 23417856,
+        "readback_calls": 21,
+        "staging_allocations": 1,
+        "staging_reuses": 20,
+        "submissions": 21,
+        "upload_bytes": 788928,
+        "upload_calls": 105
+      },
+      "iterations": 20,
+      "phase": "cold_state",
+      "record": "energy",
+      "repetition": 1,
+      "wall_ms": 1543.186083
+    },
+    {
+      "converged": true,
+      "energy_hartree": -5427.855275926171,
+      "gpu": {
+        "buffer_allocations": 0,
+        "buffer_bytes": 0,
+        "device_initialization_ms": 0.0,
+        "device_requests": 0,
+        "hard_waits": 2,
+        "host_write_bytes": 112704,
+        "initialization_bytes": 0,
+        "pipeline_compilations": 0,
+        "readback_bytes": 3345408,
+        "readback_calls": 3,
+        "staging_allocations": 0,
+        "staging_reuses": 3,
+        "submissions": 3,
+        "upload_bytes": 112704,
+        "upload_calls": 15
+      },
+      "iterations": 2,
+      "phase": "fixed_restart",
+      "record": "energy",
+      "repetition": 0,
+      "wall_ms": 184.669375
+    },
+    {
+      "converged": true,
+      "energy_hartree": -5427.855275926171,
+      "gpu": {
+        "buffer_allocations": 0,
+        "buffer_bytes": 0,
+        "device_initialization_ms": 0.0,
+        "device_requests": 0,
+        "hard_waits": 2,
+        "host_write_bytes": 112704,
+        "initialization_bytes": 0,
+        "pipeline_compilations": 0,
+        "readback_bytes": 3345408,
+        "readback_calls": 3,
+        "staging_allocations": 0,
+        "staging_reuses": 3,
+        "submissions": 3,
+        "upload_bytes": 112704,
+        "upload_calls": 15
+      },
+      "iterations": 2,
+      "phase": "fixed_restart",
+      "record": "energy",
+      "repetition": 1,
+      "wall_ms": 187.773833
+    },
+    {
+      "nao": 528,
+      "phase": "gxtb_response_input",
+      "record": "preparation",
+      "wall_ms": 105.105875
+    },
+    {
+      "phase": "response_geometry",
+      "record": "preparation",
+      "wall_ms": 213.470709
+    },
+    {
+      "energies_ev": [
+        0.521413021227668,
+        0.5271367491287566,
+        0.5354566494922675,
+        0.588042332319149,
+        0.6377676279129761,
+        0.6540327214074563,
+        0.6718718768483112,
+        0.6779064658877414,
+        0.7163216068053601,
+        0.732240593303302,
+        0.7458578179672297,
+        0.754512598339354,
+        0.7705058410061303,
+        0.812155326458254,
+        0.8498401754006322,
+        0.8722429298194685,
+        1.2006234605751278,
+        1.2068941147864611,
+        1.2159829290806743,
+        1.23160420177706,
+        1.2657317246028006,
+        1.2781195085629264,
+        1.2837463444000192,
+        1.3195171143157498,
+        1.420306151186338,
+        1.4351977588905187,
+        1.4388380875661608,
+        1.4573574857554181,
+        1.4772055142502871,
+        1.485887763272418,
+        1.489342878951064,
+        1.4940805140778206,
+        1.503999270842651,
+        1.5063790822693595,
+        1.5183440902628422,
+        1.5201397250284798,
+        1.5239049882409155,
+        1.5332596127573517,
+        1.5501174421444532,
+        1.5516488821392185,
+        1.5835270707901257,
+        1.5847587369003902,
+        1.590430113938462,
+        1.6057601614490198,
+        1.6578742688520056,
+        1.663396892053081,
+        1.678993493817854,
+        1.6946114942593467,
+        1.69566536411016,
+        1.7047773314895707,
+        1.709062152634714,
+        1.7342094127018701,
+        1.7533832640796254,
+        1.7567528313464693,
+        1.7812323149854725,
+        1.8105723069506579,
+        1.895475486973347,
+        1.9074353117099887,
+        1.9100126601759386,
+        1.9163800618278748,
+        1.9682197202907088,
+        1.9799921386367108,
+        2.0328931350241968,
+        2.043126189179721
+      ],
+      "oscillator_strengths": [
+        0.002371728343490618,
+        0.00589548744909292,
+        0.002008072619503732,
+        0.004149681763285509,
+        3.70714688494397e-05,
+        0.006134852485344747,
+        5.0346767496487807e-05,
+        0.025583595194740492,
+        0.0051537370231470574,
+        0.0098883957326839,
+        0.0019173820330615357,
+        0.006338241882340051,
+        0.0003851430470954284,
+        0.004000190393876744,
+        0.0012320763999303967,
+        0.0026798560684523506,
+        0.003494870602452769,
+        0.002712987203537389,
+        0.00616312647766122,
+        0.005605031775738275,
+        0.0016948530366043524,
+        0.0033660467005596196,
+        0.010635451377696477,
+        0.006524011929986824,
+        0.010613131522018955,
+        0.005963217320509989,
+        0.0030972433667434507,
+        0.017191869363835748,
+        0.002467564466196366,
+        0.009686598471519262,
+        0.013922162794589708,
+        0.00713985066362608,
+        0.016067164722757925,
+        0.0021520425104784983,
+        0.011555436426864895,
+        0.004754434175448917,
+        0.02027418943737201,
+        0.0029874409573339626,
+        0.017061952338925355,
+        0.004829342561008758,
+        0.015750449537914487,
+        0.0020442125816007555,
+        0.0024283185743742067,
+        0.0038110024919076045,
+        0.002472311165277973,
+        0.0068950661609134675,
+        0.017042059155171572,
+        0.006432930722693588,
+        0.002803212427708983,
+        0.009602365793337115,
+        0.0010554930448362938,
+        0.017640878942044674,
+        0.009802634016195612,
+        0.0076543324655493185,
+        0.012992983168700921,
+        0.009971769549749234,
+        0.005289912674274621,
+        0.0022394196646749846,
+        0.007816579679639508,
+        0.00259242800568284,
+        0.004945542485183735,
+        0.004652090275942114,
+        0.004795548524076671,
+        0.004882968879398916
+      ],
+      "phase": "spectrum",
+      "record": "response",
+      "repetition": 0,
+      "wall_ms": 107560.488792
+    },
+    {
+      "frequencies_ev": [
+        0.0,
+        0.65,
+        1.16
+      ],
+      "phase": "sos",
+      "record": "response",
+      "repetition": 0,
+      "tensors_au": [
+        [
+          [
+            246.50152080883151,
+            -12.85500427835676,
+            24.49913676059973
+          ],
+          [
+            -12.855004278356757,
+            376.77519682634016,
+            -61.18443858688289
+          ],
+          [
+            24.499136760599722,
+            -61.18443858688289,
+            89.4688496887263
+          ]
+        ],
+        [
+          [
+            503.5869734312145,
+            -850.2251183084439,
+            162.2279521457701
+          ],
+          [
+            -850.2251183084439,
+            4051.619240736681,
+            -621.7791266380078
+          ],
+          [
+            162.22795214577016,
+            -621.7791266380077,
+            207.76479501635265
+          ]
+        ],
+        [
+          [
+            745.941142003223,
+            56.16498529654296,
+            -101.03999896137708
+          ],
+          [
+            56.16498529654296,
+            34.80248703501787,
+            4.458821766538768
+          ],
+          [
+            -101.03999896137708,
+            4.458821766538763,
+            81.22029605750035
+          ]
+        ]
+      ],
+      "wall_ms": 0.000917
+    },
+    {
+      "frequencies_ev": [
+        0.0,
+        0.65,
+        1.16
+      ],
+      "phase": "linear",
+      "record": "response",
+      "repetition": 0,
+      "tensors_au": [
+        [
+          [
+            1286.82861328125,
+            -35.214073181152344,
+            182.0113525390625
+          ],
+          [
+            -35.214073181152344,
+            1163.520751953125,
+            -111.10206604003906
+          ],
+          [
+            182.0113525390625,
+            -111.10206604003906,
+            642.3051147460938
+          ]
+        ],
+        [
+          [
+            1372.5400390625,
+            -148.11019897460938,
+            122.78543853759766
+          ],
+          [
+            -148.11019897460938,
+            2493.26171875,
+            329.24267578125
+          ],
+          [
+            122.78543853759766,
+            329.24267578125,
+            723.5653686523438
+          ]
+        ],
+        [
+          [
+            1018.888671875,
+            232.75433349609375,
+            396.684814453125
+          ],
+          [
+            232.75433349609375,
+            1035.803466796875,
+            -160.59820556640625
+          ],
+          [
+            396.684814453125,
+            -160.59820556640625,
+            610.829345703125
+          ]
+        ]
+      ],
+      "wall_ms": 94970.146958
+    },
+    {
+      "factorizations": 3,
+      "inverse_builds": 1,
+      "linear_builds": 1,
+      "lowdin_builds": 1,
+      "overlap_builds": 1,
+      "record": "response_work",
+      "repetition": 0,
+      "scratch_allocations": 3,
+      "scratch_bytes": 33628160,
+      "spectrum_builds": 1
+    },
+    {
+      "energies_ev": [
+        0.521413021227668,
+        0.5271367491287566,
+        0.5354566494922675,
+        0.588042332319149,
+        0.6377676279129761,
+        0.6540327214074563,
+        0.6718718768483112,
+        0.6779064658877414,
+        0.7163216068053601,
+        0.732240593303302,
+        0.7458578179672297,
+        0.754512598339354,
+        0.7705058410061303,
+        0.812155326458254,
+        0.8498401754006322,
+        0.8722429298194685,
+        1.2006234605751278,
+        1.2068941147864611,
+        1.2159829290806743,
+        1.23160420177706,
+        1.2657317246028006,
+        1.2781195085629264,
+        1.2837463444000192,
+        1.3195171143157498,
+        1.420306151186338,
+        1.4351977588905187,
+        1.4388380875661608,
+        1.4573574857554181,
+        1.4772055142502871,
+        1.485887763272418,
+        1.489342878951064,
+        1.4940805140778206,
+        1.503999270842651,
+        1.5063790822693595,
+        1.5183440902628422,
+        1.5201397250284798,
+        1.5239049882409155,
+        1.5332596127573517,
+        1.5501174421444532,
+        1.5516488821392185,
+        1.5835270707901257,
+        1.5847587369003902,
+        1.590430113938462,
+        1.6057601614490198,
+        1.6578742688520056,
+        1.663396892053081,
+        1.678993493817854,
+        1.6946114942593467,
+        1.69566536411016,
+        1.7047773314895707,
+        1.709062152634714,
+        1.7342094127018701,
+        1.7533832640796254,
+        1.7567528313464693,
+        1.7812323149854725,
+        1.8105723069506579,
+        1.895475486973347,
+        1.9074353117099887,
+        1.9100126601759386,
+        1.9163800618278748,
+        1.9682197202907088,
+        1.9799921386367108,
+        2.0328931350241968,
+        2.043126189179721
+      ],
+      "oscillator_strengths": [
+        0.002371728343490618,
+        0.00589548744909292,
+        0.002008072619503732,
+        0.004149681763285509,
+        3.70714688494397e-05,
+        0.006134852485344747,
+        5.0346767496487807e-05,
+        0.025583595194740492,
+        0.0051537370231470574,
+        0.0098883957326839,
+        0.0019173820330615357,
+        0.006338241882340051,
+        0.0003851430470954284,
+        0.004000190393876744,
+        0.0012320763999303967,
+        0.0026798560684523506,
+        0.003494870602452769,
+        0.002712987203537389,
+        0.00616312647766122,
+        0.005605031775738275,
+        0.0016948530366043524,
+        0.0033660467005596196,
+        0.010635451377696477,
+        0.006524011929986824,
+        0.010613131522018955,
+        0.005963217320509989,
+        0.0030972433667434507,
+        0.017191869363835748,
+        0.002467564466196366,
+        0.009686598471519262,
+        0.013922162794589708,
+        0.00713985066362608,
+        0.016067164722757925,
+        0.0021520425104784983,
+        0.011555436426864895,
+        0.004754434175448917,
+        0.02027418943737201,
+        0.0029874409573339626,
+        0.017061952338925355,
+        0.004829342561008758,
+        0.015750449537914487,
+        0.0020442125816007555,
+        0.0024283185743742067,
+        0.0038110024919076045,
+        0.002472311165277973,
+        0.0068950661609134675,
+        0.017042059155171572,
+        0.006432930722693588,
+        0.002803212427708983,
+        0.009602365793337115,
+        0.0010554930448362938,
+        0.017640878942044674,
+        0.009802634016195612,
+        0.0076543324655493185,
+        0.012992983168700921,
+        0.009971769549749234,
+        0.005289912674274621,
+        0.0022394196646749846,
+        0.007816579679639508,
+        0.00259242800568284,
+        0.004945542485183735,
+        0.004652090275942114,
+        0.004795548524076671,
+        0.004882968879398916
+      ],
+      "phase": "spectrum",
+      "record": "response",
+      "repetition": 1,
+      "wall_ms": 0.001708
+    },
+    {
+      "frequencies_ev": [
+        0.0,
+        0.66,
+        1.16
+      ],
+      "phase": "sos",
+      "record": "response",
+      "repetition": 1,
+      "tensors_au": [
+        [
+          [
+            246.50152080883151,
+            -12.85500427835676,
+            24.49913676059973
+          ],
+          [
+            -12.855004278356757,
+            376.77519682634016,
+            -61.18443858688289
+          ],
+          [
+            24.499136760599722,
+            -61.18443858688289,
+            89.4688496887263
+          ]
+        ],
+        [
+          [
+            244.06892021041222,
+            49.48228125475299,
+            -19.706552991448596
+          ],
+          [
+            49.48228125475293,
+            1038.692254102726,
+            8.085643165471806
+          ],
+          [
+            -19.706552991448625,
+            8.085643165471863,
+            91.7654832787816
+          ]
+        ],
+        [
+          [
+            745.941142003223,
+            56.16498529654296,
+            -101.03999896137708
+          ],
+          [
+            56.16498529654296,
+            34.80248703501787,
+            4.458821766538768
+          ],
+          [
+            -101.03999896137708,
+            4.458821766538763,
+            81.22029605750035
+          ]
+        ]
+      ],
+      "wall_ms": 0.000958
+    },
+    {
+      "frequencies_ev": [
+        0.0,
+        0.66,
+        1.16
+      ],
+      "phase": "linear",
+      "record": "response",
+      "repetition": 1,
+      "tensors_au": [
+        [
+          [
+            1286.82861328125,
+            -35.214073181152344,
+            182.0113525390625
+          ],
+          [
+            -35.214073181152344,
+            1163.520751953125,
+            -111.10206604003906
+          ],
+          [
+            182.0113525390625,
+            -111.10206604003906,
+            642.3051147460938
+          ]
+        ],
+        [
+          [
+            1340.7744140625,
+            245.01254272460938,
+            248.59996032714844
+          ],
+          [
+            245.01254272460938,
+            -2521.353271484375,
+            -1532.9476318359375
+          ],
+          [
+            248.59996032714844,
+            -1532.9476318359375,
+            -64.95484924316406
+          ]
+        ],
+        [
+          [
+            1018.888671875,
+            232.75433349609375,
+            396.684814453125
+          ],
+          [
+            232.75433349609375,
+            1035.803466796875,
+            -160.59820556640625
+          ],
+          [
+            396.684814453125,
+            -160.59820556640625,
+            610.829345703125
+          ]
+        ]
+      ],
+      "wall_ms": 1842.304916
+    },
+    {
+      "factorizations": 5,
+      "inverse_builds": 1,
+      "linear_builds": 1,
+      "lowdin_builds": 1,
+      "overlap_builds": 1,
+      "record": "response_work",
+      "repetition": 1,
+      "scratch_allocations": 3,
+      "scratch_bytes": 33628160,
+      "spectrum_builds": 1
+    },
+    {
+      "converged": true,
+      "energy_hartree": -5427.855409401769,
+      "gpu": {
+        "buffer_allocations": 70,
+        "buffer_bytes": 62622612,
+        "device_initialization_ms": 0.0,
+        "device_requests": 0,
+        "hard_waits": 3,
+        "host_write_bytes": 43002436,
+        "initialization_bytes": 42889732,
+        "pipeline_compilations": 0,
+        "readback_bytes": 4460544,
+        "readback_calls": 4,
+        "staging_allocations": 0,
+        "staging_reuses": 4,
+        "submissions": 19,
+        "upload_bytes": 112704,
+        "upload_calls": 15
+      },
+      "iterations": 2,
+      "phase": "geometry_update",
+      "record": "energy",
+      "repetition": 0,
+      "wall_ms": 571.582166
+    },
+    {
+      "converged": true,
+      "energy_hartree": -5427.85554515812,
+      "gpu": {
+        "buffer_allocations": 70,
+        "buffer_bytes": 62622612,
+        "device_initialization_ms": 0.0,
+        "device_requests": 0,
+        "hard_waits": 3,
+        "host_write_bytes": 43002436,
+        "initialization_bytes": 42889732,
+        "pipeline_compilations": 0,
+        "readback_bytes": 4460544,
+        "readback_calls": 4,
+        "staging_allocations": 0,
+        "staging_reuses": 4,
+        "submissions": 19,
+        "upload_bytes": 112704,
+        "upload_calls": 15
+      },
+      "iterations": 2,
+      "phase": "geometry_update",
+      "record": "energy",
+      "repetition": 1,
+      "wall_ms": 565.002583
+    }
+  ],
+  "stderr": "DBG_GXTB_PRESCF_TIMING name=descriptor_state total_ms=2.561\nDBG_GXTB_PRESCF_TIMING name=dual_bases total_ms=11.289\nDBG_GXTB_PRESCF_TIMING name=h0_integrals_and_eht total_ms=41.083\nDBG_GXTB_PRESCF_TIMING name=scf_integrals total_ms=79.749\nDBG_GXTB_PRESCF_TIMING name=h1_from_scf_integrals total_ms=1.945\nDBG_GXTB_PRESCF_TIMING name=acp_source total_ms=40.103\nDBG_GXTB_PRESCF_TIMING name=one_electron total_ms=156.091\nDBG_GXTB_PRESCF_TIMING name=atomic_repulsion total_ms=0.438\nDBG_RUNTIME_TIMING name=coordination_derivatives total_ms=0.000\nDBG_RUNTIME_TIMING name=scf_prepare total_ms=10.420\nDBG_SINGLEPOINT_BUCKET name=prepare_runtime total_ms=90.258\nDBG_SINGLEPOINT_BUCKET name=classical_prescf total_ms=19.624\nDBG_WEBGPU_TELEMETRY label=gxtb_scf device_requests=1 pipeline_compilations=9 submissions=21 dispatches=189 hard_waits=20 upload_calls=105 upload_bytes=788928 readback_calls=21 readback_bytes=23417856 staging_bytes=23417856 staging_allocations=0 staging_reuses=21 encode_ms=2.853 wait_ms=0.276 decode_ms=0.763\nDBG_SINGLEPOINT_BUCKET name=scf total_ms=1557.308\nDBG_SINGLEPOINT_BUCKET name=atomwise_energy total_ms=0.009\nDBG_SINGLEPOINT_BUCKET name=solvation_summary total_ms=0.010\nDBG_SINGLEPOINT_BUCKET name=final_derivatives total_ms=0.009\nDBG_SINGLEPOINT_BUCKET name=finalize_result total_ms=0.009\nDBG_GXTB_PRESCF_TIMING name=descriptor_state total_ms=0.643\nDBG_GXTB_PRESCF_TIMING name=dual_bases total_ms=4.196\nDBG_GXTB_PRESCF_TIMING name=h0_integrals_and_eht total_ms=25.449\nDBG_GXTB_PRESCF_TIMING name=scf_integrals total_ms=76.657\nDBG_GXTB_PRESCF_TIMING name=h1_from_scf_integrals total_ms=2.194\nDBG_GXTB_PRESCF_TIMING name=acp_source total_ms=40.478\nDBG_GXTB_PRESCF_TIMING name=one_electron total_ms=157.130\nDBG_GXTB_PRESCF_TIMING name=atomic_repulsion total_ms=0.350\nDBG_RUNTIME_TIMING name=coordination_derivatives total_ms=0.001\nDBG_RUNTIME_TIMING name=scf_prepare total_ms=9.543\nDBG_SINGLEPOINT_BUCKET name=prepare_runtime total_ms=37.893\nDBG_SINGLEPOINT_BUCKET name=classical_prescf total_ms=19.882\nDBG_WEBGPU_TELEMETRY label=gxtb_scf device_requests=0 pipeline_compilations=0 submissions=21 dispatches=189 hard_waits=20 upload_calls=105 upload_bytes=788928 readback_calls=21 readback_bytes=23417856 staging_bytes=23417856 staging_allocations=0 staging_reuses=21 encode_ms=2.887 wait_ms=0.273 decode_ms=0.766\nDBG_SINGLEPOINT_BUCKET name=scf total_ms=1561.657\nDBG_SINGLEPOINT_BUCKET name=atomwise_energy total_ms=0.010\nDBG_SINGLEPOINT_BUCKET name=solvation_summary total_ms=0.009\nDBG_SINGLEPOINT_BUCKET name=final_derivatives total_ms=0.009\nDBG_SINGLEPOINT_BUCKET name=finalize_result total_ms=0.009\nDBG_GXTB_PRESCF_TIMING name=descriptor_state total_ms=0.632\nDBG_GXTB_PRESCF_TIMING name=dual_bases total_ms=4.303\nDBG_GXTB_PRESCF_TIMING name=h0_integrals_and_eht total_ms=25.604\nDBG_GXTB_PRESCF_TIMING name=scf_integrals total_ms=73.883\nDBG_GXTB_PRESCF_TIMING name=h1_from_scf_integrals total_ms=1.906\nDBG_GXTB_PRESCF_TIMING name=acp_source total_ms=40.400\nDBG_GXTB_PRESCF_TIMING name=one_electron total_ms=157.433\nDBG_GXTB_PRESCF_TIMING name=atomic_repulsion total_ms=0.386\nDBG_RUNTIME_TIMING name=coordination_derivatives total_ms=0.000\nDBG_RUNTIME_TIMING name=scf_prepare total_ms=9.571\nDBG_SINGLEPOINT_BUCKET name=prepare_runtime total_ms=35.223\nDBG_SINGLEPOINT_BUCKET name=classical_prescf total_ms=20.183\nDBG_WEBGPU_TELEMETRY label=gxtb_scf device_requests=0 pipeline_compilations=0 submissions=21 dispatches=189 hard_waits=20 upload_calls=105 upload_bytes=788928 readback_calls=21 readback_bytes=23417856 staging_bytes=23417856 staging_allocations=0 staging_reuses=21 encode_ms=2.856 wait_ms=0.260 decode_ms=0.790\nDBG_SINGLEPOINT_BUCKET name=scf total_ms=1557.381\nDBG_SINGLEPOINT_BUCKET name=atomwise_energy total_ms=0.014\nDBG_SINGLEPOINT_BUCKET name=solvation_summary total_ms=0.012\nDBG_SINGLEPOINT_BUCKET name=final_derivatives total_ms=0.009\nDBG_SINGLEPOINT_BUCKET name=finalize_result total_ms=0.009\nDBG_SINGLEPOINT_BUCKET name=prepare_runtime total_ms=0.001\nDBG_SINGLEPOINT_BUCKET name=classical_prescf total_ms=0.023\nDBG_WEBGPU_TELEMETRY label=gxtb_scf device_requests=0 pipeline_compilations=0 submissions=21 dispatches=189 hard_waits=20 upload_calls=105 upload_bytes=788928 readback_calls=21 readback_bytes=23417856 staging_bytes=23417856 staging_allocations=0 staging_reuses=21 encode_ms=3.074 wait_ms=0.231 decode_ms=0.781\nDBG_SINGLEPOINT_BUCKET name=scf total_ms=1540.362\nDBG_SINGLEPOINT_BUCKET name=atomwise_energy total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=solvation_summary total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=final_derivatives total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=finalize_result total_ms=0.008\nDBG_SINGLEPOINT_BUCKET name=prepare_runtime total_ms=0.001\nDBG_SINGLEPOINT_BUCKET name=classical_prescf total_ms=0.008\nDBG_WEBGPU_TELEMETRY label=gxtb_scf device_requests=0 pipeline_compilations=0 submissions=21 dispatches=189 hard_waits=20 upload_calls=105 upload_bytes=788928 readback_calls=21 readback_bytes=23417856 staging_bytes=23417856 staging_allocations=1 staging_reuses=20 encode_ms=2.739 wait_ms=0.196 decode_ms=0.826\nDBG_SINGLEPOINT_BUCKET name=scf total_ms=1543.091\nDBG_SINGLEPOINT_BUCKET name=atomwise_energy total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=solvation_summary total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=final_derivatives total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=finalize_result total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=prepare_runtime total_ms=0.000\nDBG_SINGLEPOINT_BUCKET name=classical_prescf total_ms=0.009\nDBG_WEBGPU_TELEMETRY label=gxtb_scf device_requests=0 pipeline_compilations=0 submissions=3 dispatches=27 hard_waits=2 upload_calls=15 upload_bytes=112704 readback_calls=3 readback_bytes=3345408 staging_bytes=3345408 staging_allocations=0 staging_reuses=3 encode_ms=0.371 wait_ms=0.021 decode_ms=0.076\nDBG_SINGLEPOINT_BUCKET name=scf total_ms=184.621\nDBG_SINGLEPOINT_BUCKET name=atomwise_energy total_ms=0.008\nDBG_SINGLEPOINT_BUCKET name=solvation_summary total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=final_derivatives total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=finalize_result total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=prepare_runtime total_ms=0.000\nDBG_SINGLEPOINT_BUCKET name=classical_prescf total_ms=0.010\nDBG_WEBGPU_TELEMETRY label=gxtb_scf device_requests=0 pipeline_compilations=0 submissions=3 dispatches=27 hard_waits=2 upload_calls=15 upload_bytes=112704 readback_calls=3 readback_bytes=3345408 staging_bytes=3345408 staging_allocations=0 staging_reuses=3 encode_ms=0.383 wait_ms=0.017 decode_ms=0.075\nDBG_SINGLEPOINT_BUCKET name=scf total_ms=187.724\nDBG_SINGLEPOINT_BUCKET name=atomwise_energy total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=solvation_summary total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=final_derivatives total_ms=0.006\nDBG_SINGLEPOINT_BUCKET name=finalize_result total_ms=0.007\nDBG_GXTB_PRESCF_TIMING name=descriptor_state total_ms=0.662\nDBG_GXTB_PRESCF_TIMING name=dual_bases total_ms=4.338\nDBG_GXTB_PRESCF_TIMING name=h0_integrals_and_eht total_ms=26.000\nDBG_GXTB_PRESCF_TIMING name=scf_integrals total_ms=70.041\nDBG_GXTB_PRESCF_TIMING name=h1_from_scf_integrals total_ms=1.774\nDBG_GXTB_PRESCF_TIMING name=acp_source total_ms=40.558\nDBG_GXTB_PRESCF_TIMING name=one_electron total_ms=157.313\nDBG_GXTB_PRESCF_TIMING name=atomic_repulsion total_ms=0.363\nDBG_RUNTIME_TIMING name=coordination_derivatives total_ms=0.001\nDBG_RUNTIME_TIMING name=scf_prepare total_ms=9.823\nDBG_SINGLEPOINT_BUCKET name=prepare_runtime total_ms=39.220\nDBG_SINGLEPOINT_BUCKET name=classical_prescf total_ms=20.122\nDBG_WEBGPU_TELEMETRY label=gxtb_scf device_requests=0 pipeline_compilations=0 submissions=3 dispatches=27 hard_waits=2 upload_calls=15 upload_bytes=112704 readback_calls=3 readback_bytes=3345408 staging_bytes=3345408 staging_allocations=0 staging_reuses=3 encode_ms=0.461 wait_ms=0.062 decode_ms=0.078\nDBG_SINGLEPOINT_BUCKET name=scf total_ms=204.919\nDBG_SINGLEPOINT_BUCKET name=atomwise_energy total_ms=0.009\nDBG_SINGLEPOINT_BUCKET name=solvation_summary total_ms=0.009\nDBG_SINGLEPOINT_BUCKET name=final_derivatives total_ms=0.009\nDBG_SINGLEPOINT_BUCKET name=finalize_result total_ms=0.009\nDBG_GXTB_PRESCF_TIMING name=descriptor_state total_ms=0.655\nDBG_GXTB_PRESCF_TIMING name=dual_bases total_ms=4.293\nDBG_GXTB_PRESCF_TIMING name=h0_integrals_and_eht total_ms=26.023\nDBG_GXTB_PRESCF_TIMING name=scf_integrals total_ms=70.477\nDBG_GXTB_PRESCF_TIMING name=h1_from_scf_integrals total_ms=2.147\nDBG_GXTB_PRESCF_TIMING name=acp_source total_ms=40.791\nDBG_GXTB_PRESCF_TIMING name=one_electron total_ms=158.834\nDBG_GXTB_PRESCF_TIMING name=atomic_repulsion total_ms=0.377\nDBG_RUNTIME_TIMING name=coordination_derivatives total_ms=0.000\nDBG_RUNTIME_TIMING name=scf_prepare total_ms=9.349\nDBG_SINGLEPOINT_BUCKET name=prepare_runtime total_ms=37.607\nDBG_SINGLEPOINT_BUCKET name=classical_prescf total_ms=19.974\nDBG_WEBGPU_TELEMETRY label=gxtb_scf device_requests=0 pipeline_compilations=0 submissions=3 dispatches=27 hard_waits=2 upload_calls=15 upload_bytes=112704 readback_calls=3 readback_bytes=3345408 staging_bytes=3345408 staging_allocations=0 staging_reuses=3 encode_ms=0.435 wait_ms=0.072 decode_ms=0.072\nDBG_SINGLEPOINT_BUCKET name=scf total_ms=197.446\nDBG_SINGLEPOINT_BUCKET name=atomwise_energy total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=solvation_summary total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=final_derivatives total_ms=0.007\nDBG_SINGLEPOINT_BUCKET name=finalize_result total_ms=0.006\n      215.51 real       214.41 user         0.65 sys\n           936968192  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n              110571  page reclaims\n                   2  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                6353  involuntary context switches\n       2449650409262  instructions retired\n        961365709019  cycles elapsed\n          1039549928  peak memory footprint\n",
+  "protocol": "candidate validation: other builds may run, time is diagnostic only; final A/B will be isolated"
+}

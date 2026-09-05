@@ -1,0 +1,9 @@
+id: single-scf-budget
+snapshots:
+  Gxtb::default().with_execution(policy).with_max_iterations(options.max_iterations):
+    fixed: Gxtb::default().with_execution(policy)
+    labels:
+    - source: Gxtb::default().with_execution(policy).with_max_iterations(options.max_iterations)
+      style: primary
+      start: 0
+      end: 82

@@ -27,12 +27,17 @@ The governed production graph is:
 algebra      -> []
 mctc         -> []
 hdf5-lite    -> []
+dftd3        -> [mctc]
 dftd4        -> [mctc]
 revd4        -> [dftd4]
-tb           -> [algebra, dftd4, hdf5-lite, mctc, revd4]
+tb           -> [algebra, dftd3, dftd4, hdf5-lite, mctc, revd4]
 stda         -> [algebra, mctc, tb]
 tb-cli       -> [mctc, stda, tb]
 ```
+
+DFT-D3 numerical kernels are owned by `dftd3`, with no `tb` dependency.
+`tb::disp::d3` retains the tight-binding lifecycle adapter. Shared lattice
+construction and cutoffs are owned by `mctc::lattice`.
 
 DFT-D4 coefficient algorithms and DFT-revD4 reference data have independent
 package ownership. `dftd4` owns generic D4/D4S models and depends only on `mctc`
@@ -90,11 +95,46 @@ complete.
 
 ### Dispersion lifecycle
 
-`disp/d3` and `disp/d4` retain their independent numerical implementations. D3
-remains in the charge-independent energy path. D4 can contribute to SCF. Concrete
+`dftd3`, `dftd4` and `revd4` own the numerical implementations; `tb::disp`
+contains the tight-binding lifecycle adapters. D3 remains in the
+charge-independent energy path. D4 can contribute to SCF. Concrete
 method configurations distinguish native dispersion from explicit D3 ablations.
 The current internal `DispersionCorrection` owner is retained until the remaining
 method-local runtime split is completed.
+
+## STDA response boundary
+
+`stda::ResponseInput` contains the response model, AO basis, logical orbital
+channels and three common-origin electric-dipole matrices. Its solver methods
+consume borrowed data and have no calculation-session dependency. The constructor
+validates dimensions and finite values. Coefficients are `(nao, nao)` with AO rows
+and MO columns; orbital energies are in Hartree, structure coordinates in Bohr,
+and response request frequencies and excitation energies in eV. Occupations count
+electrons per spatial orbital. Electric dipoles and polarizabilities use atomic
+units. Matching geometry/AO ordering and SCF convergence remain caller obligations.
+
+`prepare_xtb_ground_state` retains the separate xTB4sTDA ground-state route and
+returns owned data. `prepare_gxtb_response` and existing g-xTB session adapters
+borrow accepted coefficients and energies. Unrestricted occupations are borrowed;
+restricted raw alpha/beta occupations require one logical `O(nao)` sum. The basis
+metadata and electric-dipole integrals are prepared once per response input. A
+subsequent response request does not re-import the ground state. The response-only
+constructor also accepts caller-owned basis and integrals by reference.
+
+The existing std2-compatible linear-response gauge copies coefficients only when
+rotating a degenerate orbital pair. Input orbitals remain unchanged. Active-space
+solver arrays still allocate; this interface does not claim an allocation-free
+response algorithm. Response workspace still constructs the Cartesian overlap
+and its Löwdin factor using the existing response-specific basis convention;
+these differ from the ground-state spherical overlap. Their reuse across requests
+remains separate work. `ResponseInput::new` uses the established `StdaXtb` or
+`StdaGxtb` response models. A separately parametrized GFN2 response model and the
+distinct `GxtbTda` kernel have not been added by this ownership refactor.
+
+The standalone `cargo run -p stda --release --offline --example response_input`
+example passes explicit borrowed arrays. `crates/stda/tests/response_input.rs`
+checks closed/open-shell parity, SOS/linear response, caller allocation addresses,
+column-major input and invalid-array/request errors.
 
 ## Testing tiers
 
@@ -144,6 +184,38 @@ same-topology geometry replacement. GPU policy is selected on the method before
 preparation. Benchmark output states whether restart restoration is included in
 wall time. Report timing and process RSS separately; cold preparation, warm SCF,
 and state-transfer work have different measurement boundaries.
+
+### Native GPU telemetry
+
+`GxtbCalculation::gpu_telemetry` returns cumulative, session-owned counters when
+`TB_DEBUG_WEBGPU_TELEMETRY=1` was set before context creation. `None` means that
+no instrumented native context exists. Use `WebGpuTelemetrySnapshot::delta_since`
+between completed operations. Counters survive electronic resets and geometry
+replacement; independent calculation contexts do not contribute to each other.
+
+`buffer_bytes` sums explicit application `Buffer::size()` allocations. Initial
+mapped writes and subsequent queue/belt writes are reported separately, so total
+host payload is `initialization_bytes + upload_bytes`. Readback payload excludes
+alignment padding; `staging_bytes` includes it and measures cumulative readback
+traffic rather than live storage. Private driver/`wgpu` staging allocations and
+physical memory-bus traffic are outside this measurement boundary. Peak process
+RSS is measured separately with macOS `time -l`; it is not a per-operation delta.
+
+Geometry changes continue to invalidate geometry-dependent resident matrices.
+Identical immutable uniform payloads can reuse calculation-local handles across
+geometry updates. The cache compares complete bytes and length, never overwrites
+an existing buffer, and retains at most 64 buffers of at most 256 payload bytes.
+Its bounds control resource retention only; they do not select a numerical method.
+
+The instrumented pre-optimization and paired A/B records for this continuation
+are `benchmarks/architecture-continuation-20260905-before.json` and
+`benchmarks/architecture-continuation-20260905-final-paired.json`. The earlier
+`architecture-continuation-20260905-paired.json` remains as an intermediate
+measurement. The final formatted build was measured again because its binary
+checksum changed. Timing, RSS and API payloads are kept together with commands
+and binary checksums. These measurements cover two molecular fixtures and four
+native lifecycle modes. Other GPU workloads require separate verification.
+See `architecture-continuation-2026-09-05.md` for actual outcomes and open gates.
 
 ## Architecture audit
 

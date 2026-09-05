@@ -1928,12 +1928,12 @@ fn test_fused_h0_uses_direct_lattice_point_array_without_vec_translation_copy() 
     let basis = BasisSet::new_gfn2(&structure).unwrap();
     let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
 
-    crate::cutoff::reset_lattice_translations_for_cutoff_call_count();
+    mctc::lattice::testing::reset();
     h0.build_integrals_and_hamiltonian_fused(&structure, &basis, None)
         .unwrap();
 
     assert_eq!(
-            crate::cutoff::lattice_translations_for_cutoff_call_count(),
+            mctc::lattice::testing::calls(),
             0,
             "fused H0 should consume the lattice point matrix directly instead of copying through Vec<[Real; 3]>"
         );

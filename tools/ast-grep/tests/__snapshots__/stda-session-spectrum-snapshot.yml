@@ -1,0 +1,16 @@
+id: stda-session-spectrum
+snapshots:
+  stda::compute_gxtb_spectrum(structure, &calculation, &ground, request);:
+    fixed: stda::compute_gxtb_spectrum(&calculation, ground.convergence, request);
+    labels:
+    - source: stda::compute_gxtb_spectrum(structure, &calculation, &ground, request)
+      style: primary
+      start: 0
+      end: 70
+  stda::compute_gxtb_transition_response(&structure, &calculation, &ground, request);:
+    fixed: stda::compute_gxtb_transition_response(&calculation, ground.convergence, request);
+    labels:
+    - source: stda::compute_gxtb_transition_response(&structure, &calculation, &ground, request)
+      style: primary
+      start: 0
+      end: 82

@@ -6,7 +6,7 @@
 //! derivative paths from silently disagreeing about translated self images.
 
 use crate::adjlist::AdjacencyList;
-use crate::cutoff::{get_translations, lattice_array, periodic_flags};
+use mctc::lattice::{get_translations, lattice_array, periodic_flags};
 use mctc::env::{Error, Real, Result};
 use mctc::io::{PeriodicBoundary, Structure};
 

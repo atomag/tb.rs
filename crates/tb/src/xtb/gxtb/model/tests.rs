@@ -6,8 +6,6 @@ use super::{
 #[cfg(feature = "recovery-tests")]
 use crate::adjlist::AdjacencyList;
 use crate::coulomb::shell::shell_coulomb_cache;
-#[cfg(feature = "recovery-tests")]
-use crate::cutoff::lattice_points_for_structure_cutoff;
 use crate::electronic::ElectronicState;
 use crate::multicharge::eeqbc2025::Eeqbc2025PeriodicSolveInput;
 use crate::repulsion::gxtb::{
@@ -32,6 +30,8 @@ use mctc::env::Real;
 #[cfg(feature = "recovery-tests")]
 use mctc::io::{read_structure, CoordinateUnit};
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+#[cfg(feature = "recovery-tests")]
+use mctc::lattice::lattice_points_for_structure_cutoff;
 use nalgebra::{Matrix3, Point3};
 use ndarray::{array, Array2};
 #[cfg(feature = "recovery-tests")]
@@ -1601,6 +1601,30 @@ fn model_prepares_periodic_unrestricted_prescf_component_bundle_for_fe3o4() {
 }
 
 #[test]
+fn gxtb_translations_retain_cross_cell_pairs_and_drop_unused_images() {
+    let structure = Structure::new(
+        vec![Element::Oxygen, Element::Oxygen],
+        vec![Point3::new(0.0, 1.0, 0.0), Point3::new(0.0, 119.0, 0.0)],
+    )
+    .unwrap()
+    .with_lattice(
+        Lattice::new(Matrix3::from_diagonal_element(120.0)),
+        PeriodicBoundary::Slab,
+    );
+    let images = gxtb_lattice_translations(&structure, 5.0).unwrap();
+    assert_eq!(images.nrows(), 3);
+    for target in [[0.0, 0.0, 0.0], [0.0, -120.0, 0.0], [0.0, 120.0, 0.0]] {
+        assert!(
+            images
+                .rows()
+                .into_iter()
+                .any(|row| row.iter().zip(target).all(|(&a, b)| a == b)),
+            "source adjacency requires {target:?}"
+        );
+    }
+}
+
+#[test]
 fn gxtb_lattice_translations_follow_cutoff_module_for_skew_slab() {
     let lattice = Lattice::new(Matrix3::new(
         100.0, 99.0, 0.0, //
@@ -1612,7 +1636,7 @@ fn gxtb_lattice_translations_follow_cutoff_module_for_skew_slab() {
         .with_lattice(lattice, PeriodicBoundary::Slab);
 
     let translations = gxtb_lattice_translations(&structure, 5.0).expect("g-xTB translation set");
-    let expected_rows = crate::cutoff::bounded_lattice_translations_for_cutoff(&structure, 5.0)
+    let expected_rows = mctc::lattice::bounded_lattice_translations_for_cutoff(&structure, 5.0)
         .expect("cutoff translation set");
     let expected = Array2::from_shape_vec(
         (expected_rows.len(), 3),

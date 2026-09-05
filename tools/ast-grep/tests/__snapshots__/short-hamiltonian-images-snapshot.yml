@@ -1,0 +1,16 @@
+id: short-hamiltonian-images
+snapshots:
+  fn one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations() {}:
+    fixed: fn hamiltonian_with_images() {}
+    labels:
+    - source: one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations
+      style: primary
+      start: 3
+      end: 78
+  model.one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(input):
+    fixed: model.hamiltonian_with_images(input)
+    labels:
+    - source: one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations
+      style: primary
+      start: 6
+      end: 81

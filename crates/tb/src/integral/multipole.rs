@@ -828,7 +828,7 @@ fn compute_multipole_fused_impl(
     Option<Array2<Real>>,
     Option<Array2<Real>>,
 )> {
-    use crate::cutoff::get_lattice_points_cutoff;
+    use mctc::lattice::get_lattice_points_cutoff;
 
     BasisAdapter::validate_for_structure(basis, structure)?;
     let parallel_workers = parallel_workers.max(1);

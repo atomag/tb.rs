@@ -425,6 +425,9 @@ static NATIVE_WEBGPU_SHARED: LazyLock<Mutex<Option<Arc<WebGpuShared>>>> =
 /// Calculation-resident WebGPU resources backed by one process-shared device and pipeline cache.
 pub(crate) struct WebGpuContext {
     shared: Arc<WebGpuShared>,
+    // Immutable parameters survive geometry invalidation. Keys include every
+    // byte and the length; equal payloads are safe across uniform layouts.
+    uniforms: Mutex<HashMap<Box<[u8]>, wgpu::Buffer>>,
     projector_resident: Mutex<Option<ProjectorResident>>,
     #[cfg(not(target_arch = "wasm32"))]
     spectral_resident: Mutex<Option<eigensolver::ScfSpectralResident>>,
@@ -501,6 +504,7 @@ impl WebGpuContext {
         let upload_belt = StagingBelt::new(shared.device.clone(), UPLOAD_BELT_CHUNK_SIZE);
         Self {
             shared,
+            uniforms: Mutex::new(HashMap::new()),
             projector_resident: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
             spectral_resident: Mutex::new(None),
@@ -534,10 +538,14 @@ impl WebGpuContext {
     /// Native production callers use [`Self::request_blocking`], which shares the
     /// device and compiled pipeline cache across calculation sessions.
     pub(crate) async fn request() -> Result<Self> {
-        Ok(Self::from_shared(
-            Arc::new(Self::request_shared().await?),
-            1,
-        ))
+        #[cfg(not(target_arch = "wasm32"))]
+        let started = std::time::Instant::now();
+        let context = Self::from_shared(Arc::new(Self::request_shared().await?), 1);
+        #[cfg(not(target_arch = "wasm32"))]
+        context
+            .telemetry
+            .record_device_initialization(started.elapsed());
+        Ok(context)
     }
 
     /// Request a native calculation context backed by the process-shared device.
@@ -549,9 +557,14 @@ impl WebGpuContext {
         if let Some(existing) = shared.as_ref() {
             return Ok(Self::from_shared(Arc::clone(existing), 0));
         }
+        let started = std::time::Instant::now();
         let created = Arc::new(pollster::block_on(Self::request_shared())?);
         *shared = Some(Arc::clone(&created));
-        Ok(Self::from_shared(created, 1))
+        let context = Self::from_shared(created, 1);
+        context
+            .telemetry
+            .record_device_initialization(started.elapsed());
+        Ok(context)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -627,13 +640,52 @@ impl WebGpuContext {
         pipeline
     }
 
+    fn create_buffer(&self, descriptor: &wgpu::BufferDescriptor<'_>) -> wgpu::Buffer {
+        let buffer = self.device.create_buffer(descriptor);
+        self.telemetry.record_buffer_allocation(buffer.size());
+        buffer
+    }
+
+    fn create_buffer_init(
+        &self,
+        descriptor: &wgpu::util::BufferInitDescriptor<'_>,
+    ) -> wgpu::Buffer {
+        let buffer = self.device.create_buffer_init(descriptor);
+        self.telemetry.record_buffer_allocation(buffer.size());
+        self.telemetry
+            .record_initialization(descriptor.contents.len());
+        buffer
+    }
+
     fn create_uniform<T: Pod>(&self, label: &str, value: &T) -> wgpu::Buffer {
-        self.device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytemuck::bytes_of(value),
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
+        // Resource bounds, not an AO-size or numerical-policy crossover:
+        // at most 64 retained buffers with <= 256 payload bytes each.
+        const MAX_ENTRIES: usize = 64;
+        const MAX_PAYLOAD: usize = 256;
+        let contents = bytemuck::bytes_of(value);
+        let descriptor = wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents,
+            usage: wgpu::BufferUsages::UNIFORM,
+        };
+        if contents.len() > MAX_PAYLOAD {
+            return self.create_buffer_init(&descriptor);
+        }
+        let mut uniforms = self
+            .uniforms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(buffer) = uniforms.get(contents) {
+            return buffer.clone();
+        }
+        let buffer = self.create_buffer_init(&descriptor);
+        if uniforms.len() == MAX_ENTRIES {
+            // Dropping cache handles leaves bind groups and pending commands
+            // holding their own handles. No cached buffer is ever overwritten.
+            uniforms.clear();
+        }
+        uniforms.insert(contents.into(), buffer.clone());
+        buffer
     }
 
     fn create_storage<T: Pod>(&self, label: &str, values: &[T]) -> Result<wgpu::Buffer> {
@@ -642,13 +694,11 @@ impl WebGpuContext {
                 "WebGPU storage buffer {label} cannot be empty"
             )));
         }
-        Ok(self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytemuck::cast_slice(values),
-                usage: wgpu::BufferUsages::STORAGE,
-            }))
+        Ok(self.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::cast_slice(values),
+            usage: wgpu::BufferUsages::STORAGE,
+        }))
     }
 
     fn create_storage_mutable<T: Pod>(&self, label: &str, values: &[T]) -> Result<wgpu::Buffer> {
@@ -657,13 +707,11 @@ impl WebGpuContext {
                 "WebGPU mutable storage buffer {label} cannot be empty"
             )));
         }
-        Ok(self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytemuck::cast_slice(values),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            }))
+        Ok(self.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::cast_slice(values),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        }))
     }
 
     fn create_mutable_storage<T: Pod>(&self, label: &str, values: &[T]) -> Result<wgpu::Buffer> {
@@ -672,13 +720,11 @@ impl WebGpuContext {
                 "WebGPU mutable storage buffer {label} cannot be empty"
             )));
         }
-        Ok(self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytemuck::cast_slice(values),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            }))
+        Ok(self.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::cast_slice(values),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        }))
     }
 
     fn create_mutable_readback_storage<T: Pod>(
@@ -691,15 +737,13 @@ impl WebGpuContext {
                 "WebGPU mutable readback storage buffer {label} cannot be empty"
             )));
         }
-        Ok(self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytemuck::cast_slice(values),
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_DST
-                    | wgpu::BufferUsages::COPY_SRC,
-            }))
+        Ok(self.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::cast_slice(values),
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+        }))
     }
 
     fn create_output<T: Pod>(&self, label: &str, len: usize) -> Result<wgpu::Buffer> {
@@ -711,7 +755,7 @@ impl WebGpuContext {
                 "WebGPU output buffer {label} cannot be empty"
             )));
         }
-        Ok(self.device.create_buffer(&wgpu::BufferDescriptor {
+        Ok(self.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: bytes as u64,
             usage: wgpu::BufferUsages::STORAGE
@@ -814,6 +858,10 @@ impl WebGpuContext {
         self.telemetry.snapshot()
     }
 
+    pub(crate) fn lifetime_telemetry(&self) -> Option<WebGpuTelemetrySnapshot> {
+        self.telemetry.lifetime_snapshot()
+    }
+
     pub(crate) fn emit_telemetry(&self, label: &str) {
         if !self.telemetry.enabled() {
             return;
@@ -877,7 +925,7 @@ impl WebGpuContext {
         drop(pool);
         self.telemetry.record_staging_allocation();
         ReadbackStaging {
-            buffer: self.device.create_buffer(&wgpu::BufferDescriptor {
+            buffer: self.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: total_bytes as u64,
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
@@ -1965,6 +2013,52 @@ fn linear_workgroups_2d(count: u32) -> [u32; 3] {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shared_lifetime_tests {
     use super::*;
+
+    #[test]
+    fn immutable_uniform_reuse_is_exact_bounded_and_session_local() {
+        let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+        let before = context.lifetime_telemetry().unwrap();
+        let first = context.create_uniform("first", &[1_u32, 2, 3, 4]);
+        let second = context.create_uniform("different label", &[1_u32, 2, 3, 4]);
+        assert_eq!(first, second);
+        let changed = context.create_uniform("changed payload", &[1_u32, 2, 3, 5]);
+        assert_ne!(first, changed);
+        let changed_length =
+            context.create_uniform("changed length", &[1_u32, 2, 3, 4, 0, 0, 0, 0]);
+        assert_ne!(first, changed_length);
+        let delta = context.lifetime_telemetry().unwrap().delta_since(before);
+        assert_eq!(delta.buffer_allocations, 3);
+        assert_eq!(delta.buffer_bytes, 64);
+        assert_eq!(delta.initialization_bytes, 64);
+        context.reset_gxtb_scf_resident();
+        context.reset_telemetry();
+        assert_eq!(
+            first,
+            context.create_uniform("after geometry reset", &[1_u32, 2, 3, 4])
+        );
+        assert_eq!(
+            context.lifetime_telemetry().unwrap().delta_since(before),
+            delta
+        );
+        let independent = context.fork_session();
+        let own = independent.create_uniform("other session", &[1_u32, 2, 3, 4]);
+        assert_ne!(first, own);
+        assert_eq!(
+            context.lifetime_telemetry().unwrap().delta_since(before),
+            delta
+        );
+        for index in 0..128_u32 {
+            context.create_uniform("bounded variants", &[index, 7, 11, 13]);
+            assert!(context.uniforms.lock().unwrap().len() <= 64);
+        }
+        assert_ne!(
+            first,
+            context.create_uniform("evicted original", &[1_u32, 2, 3, 4])
+        );
+        let oversized_a = context.create_uniform("oversized", &[17_u32; 128]);
+        let oversized_b = context.create_uniform("oversized again", &[17_u32; 128]);
+        assert_ne!(oversized_a, oversized_b);
+    }
 
     #[test]
     fn blocking_contexts_share_device_and_pipeline_cache_only() {

@@ -1,0 +1,60 @@
+[
+  {
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "tb",
+      "--release",
+      "--offline",
+      "--no-fail-fast",
+      "--test",
+      "d3_owner_integration",
+      "--test",
+      "d3_parity",
+      "--test",
+      "d3_periodic_parity",
+      "--test",
+      "d3_xtb_integration",
+      "--message-format=short",
+      "--",
+      "--test-threads=1"
+    ],
+    "exit_code": 0,
+    "wall_seconds": 1.3767991249987972,
+    "stdout": "\nrunning 1 test\ntest d3_runs_through_the_closed_owner_exclusively_as_a_non_scf_correction ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 1 test\ntest rational_d3_energy_and_gradient_match_released_library ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 1 test\ntest periodic_energy_gradient_and_virial_match_simple_dftd3 ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 2 tests\ntest independent_d3_runs_full_gfn2_and_gxtb_single_points ... ok\ntest public_builders_select_independent_d3_for_gfn2_and_gxtb ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n\n",
+    "stderr": "crates/algebra/src/lapack/dsyevd.rs:151:15: warning: function `dsyevd_with_scratch_vector_range` is never used\ncrates/algebra/src/lapack/sygvd.rs:588:19: warning: associated items `solve_values_in_range_prepared_in_place`, `write_values_in_range_into_hamiltonian`, and `solve_hamiltonian_in_place_range` are never used\nwarning: `algebra` (lib) generated 2 warnings\ncrates/tb/src/diagnostics.rs:160:16: warning: unused import: `webgpu_counter_fields`\ncrates/tb/src/xtb/gfn2.rs:19:16: warning: unused import: `system::Gfn2System`\ncrates/tb/src/xtb/gxtb/model.rs:107:48: warning: unused import: `Model as GxtbModel`\ncrates/tb/src/xtb/gxtb/scf/hooks.rs:483:9: warning: unused variable: `input`: help: if this is intentional, prefix it with an underscore: `_input`\ncrates/tb/src/xtb/gxtb/scf/hooks.rs:484:9: warning: unused variable: `channels`: help: if this is intentional, prefix it with an underscore: `_channels`\ncrates/tb/src/xtb/gxtb/scf/hooks.rs:531:9: warning: unused variable: `wavefunction`: help: if this is intentional, prefix it with an underscore: `_wavefunction`\ncrates/tb/src/xtb/gxtb/scf/hooks.rs:553:9: warning: unused variable: `wavefunction`: help: if this is intentional, prefix it with an underscore: `_wavefunction`\ncrates/tb/src/scf/runtime.rs:431:17: warning: variable does not need to be mutable\ncrates/tb/src/xtb/common.rs:79:19: warning: multiple methods are never used\ncrates/tb/src/xtb/common.rs:331:21: warning: function `solvation_method_family` is never used\ncrates/tb/src/xtb/gxtb/scf/policy.rs:104:25: warning: methods `uses_async_fock_overlap` and `uses_gpu_density_and_xmat` are never used\ncrates/tb/src/xtb/singlepoint/runtime.rs:7:5: warning: field `periodic_trace` is never read\ncrates/tb/src/xtb/singlepoint.rs:423:4: warning: function `validate_gxtb_periodic_derivative_replay_input` is never used\ncrates/tb/src/xtb/singlepoint.rs:563:15: warning: function `xtb_gxtb_replay_periodic_derivative_ledger` is never used\nwarning: `tb` (lib) generated 14 warnings (run `cargo fix --lib -p tb` to apply 8 suggestions)\n   Compiling tb v0.1.0 (/Users/boyu/code/ctb.rs/crates/tb)\n    Finished `release` profile [optimized] target(s) in 0.39s\n     Running tests/d3_owner_integration.rs (target/release/build/tb/f04514590b3a5812/out/d3_owner_integration-f04514590b3a5812)\n     Running tests/d3_parity.rs (target/release/build/tb/bbed6906fb8d43e7/out/d3_parity-bbed6906fb8d43e7)\n     Running tests/d3_periodic_parity.rs (target/release/build/tb/d212b9c6d17e51ca/out/d3_periodic_parity-d212b9c6d17e51ca)\n     Running tests/d3_xtb_integration.rs (target/release/build/tb/fa0dd97d24d3b213/out/d3_xtb_integration-fa0dd97d24d3b213)\n"
+  },
+  {
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "tb",
+      "--release",
+      "--offline",
+      "--features",
+      "webgpu,gxtb-audit",
+      "--test",
+      "gxtb_repo_policy",
+      "--message-format=short",
+      "--",
+      "--test-threads=1"
+    ],
+    "exit_code": 101,
+    "wall_seconds": 1.2512084999980289,
+    "stdout": "\nrunning 29 tests\ntest architecture_audit_is_workspace_owned_and_ci_enforced ... ok\ntest audit_recovery_is_feature_gated_and_tool_owned ... ok\ntest canonical_generic_facility_owners_are_enforced ... ok\ntest dftd4_and_revd4_are_independent_package_owners ... ok\ntest dispersion_migration_has_no_legacy_api_or_flat_file_paths ... ok\ntest electronic_integral_contracts_have_one_method_neutral_owner ... ok\ntest exhaustive_element_and_derivative_audits_are_opt_in ... ok\ntest first_party_calculation_consumers_use_the_canonical_facade ... ok\ntest generic_scf_interfaces_use_method_neutral_hooks ... ok\ntest gfn2_parameter_binding_is_owned_by_the_method_adapter ... ok\ntest gxtb_bans_fixture_derived_get_kfock_repairs ... ok\ntest gxtb_bans_recovery_algorithm_selectors_from_runtime_sources ... ok\ntest gxtb_execution_sources_are_physically_theory_owned ... ok\ntest gxtb_h0_gradient_uses_the_source_staged_gemm_boundary ... ok\ntest lebedev_has_one_canonical_owner ... ok\ntest long_recovery_sweeps_are_feature_gated_but_closure_capsules_are_live ... ok\ntest operation_results_have_one_owner_and_no_electronic_state ... ok\ntest oversized_orchestrators_are_split_by_owner ... ok\ntest public_root_modules_have_explicit_stability_classes ... ok\ntest removed_compatibility_aliases_stay_removed ... ok\ntest rust_crate_and_offline_archive_use_the_product_tb_layout ... ok\ntest rustdoc_workflow_builds_three_governed_views_and_restricts_pages_deployment ... ok\ntest shared_basis_layout_and_convergence_contracts_have_one_owner ... ok\ntest shared_dependencies_are_inherited_from_the_workspace ... ok\ntest supported_public_facade_and_governance_are_documented ... ok\ntest vendored_packages_match_recorded_checksums ... ok\ntest workspace_dependency_graph_is_exact_and_layered ... ok\ntest workspace_has_no_orphan_rust_sources ... FAILED\ntest workspace_packages_declare_enforced_lint_policy ... ok\n\nfailures:\n\n---- workspace_has_no_orphan_rust_sources stdout ----\n\nthread 'workspace_has_no_orphan_rust_sources' (2636005) panicked at crates/tb/tests/gxtb_repo_policy.rs:1104:5:\norphan or implicit Rust sources:\n/Users/boyu/code/ctb.rs/crates/tb/src/calculation.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/scf/shell_coulomb.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/results.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/ceh/workflows.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/calculation/api.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/api/mod.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/xtb/execution.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/xtb/gxtb/scf/resident.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/xtb/system.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/method.rs has no parent module declaration or literal include/path\n/Users/boyu/code/ctb.rs/crates/tb/src/wavefunction/mod.rs has no parent module declaration or literal include/path\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    workspace_has_no_orphan_rust_sources\n\ntest result: FAILED. 28 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.17s\n\n",
+    "stderr": "warning: function `dsyevd_with_scratch_vector_range` is never used\n   --> crates/algebra/src/lapack/dsyevd.rs:151:15\n    |\n151 | pub(crate) fn dsyevd_with_scratch_vector_range(\n    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: associated items `solve_values_in_range_prepared_in_place`, `write_values_in_range_into_hamiltonian`, and `solve_hamiltonian_in_place_range` are never used\n    --> crates/algebra/src/lapack/sygvd.rs:588:19\n     |\n 321 | impl SygvdSolver {\n     | ---------------- associated items in this implementation\n...\n 588 |     pub(crate) fn solve_values_in_range_prepared_in_place(\n     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n...\n 961 |     fn write_values_in_range_into_hamiltonian(\n     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n...\n1114 |     fn solve_hamiltonian_in_place_range(\n     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `algebra` (lib) generated 2 warnings\ncrates/tb/src/xtb/gfn2.rs:19:16: warning: unused import: `system::Gfn2System`\ncrates/tb/src/xtb/gxtb/model.rs:107:48: warning: unused import: `Model as GxtbModel`\ncrates/tb/src/xtb/common.rs:79:19: warning: multiple methods are never used\ncrates/tb/src/xtb/common.rs:331:21: warning: function `solvation_method_family` is never used\nwarning: `tb` (lib) generated 4 warnings (run `cargo fix --lib -p tb` to apply 2 suggestions)\n    Finished `release` profile [optimized] target(s) in 0.05s\n     Running tests/gxtb_repo_policy.rs (target/release/build/tb/cd69d7edd1d542c1/out/gxtb_repo_policy-cd69d7edd1d542c1)\nerror: test failed, to rerun pass `-p tb --test gxtb_repo_policy`\n"
+  },
+  {
+    "command": [
+      "git",
+      "diff",
+      "--check"
+    ],
+    "exit_code": 0,
+    "wall_seconds": 0.03761520800617291,
+    "stdout": "",
+    "stderr": ""
+  }
+]

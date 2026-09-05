@@ -13,7 +13,7 @@
 //! using the Osamura-Yoshida recurrence relations with modified angular momentum terms.
 
 use crate::basis::r#type::Cgto;
-use crate::cutoff::lattice_translations_for_periodic_lattice;
+use mctc::lattice::lattice_translations_for_periodic_lattice;
 use crate::integral::overlap;
 use crate::integral::recurrence::{form_product, horizontal_shift, overlap_1d};
 use mctc::env::{Real, Result};

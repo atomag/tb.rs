@@ -497,6 +497,7 @@ fn clone_error(error: &Error) -> Error {
         Error::External(msg) => Error::External(msg.clone()),
         Error::UnsupportedProperty(msg) => Error::UnsupportedProperty(msg.clone()),
         Error::Mctc(err) => Error::Message(err.to_string()),
+        Error::D3(err) => Error::Message(err.to_string()),
         Error::Message(msg) => Error::Message(msg.clone()),
     }
 }

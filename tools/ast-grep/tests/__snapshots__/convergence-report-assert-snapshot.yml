@@ -1,0 +1,9 @@
+id: convergence-report-assert
+snapshots:
+  assert!(result.convergence.converged(), "expected convergence");:
+    fixed: assert!(result.convergence.converged, "expected convergence");
+    labels:
+    - source: assert!(result.convergence.converged(), "expected convergence")
+      style: primary
+      start: 0
+      end: 63

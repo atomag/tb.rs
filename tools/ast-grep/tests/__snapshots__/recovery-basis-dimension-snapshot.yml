@@ -1,0 +1,16 @@
+id: recovery-basis-dimension
+snapshots:
+  let n = calc.nao();:
+    fixed: let n = calc.basis().nao();
+    labels:
+    - source: calc.nao()
+      style: primary
+      start: 8
+      end: 18
+  let shells = calc.nsh();:
+    fixed: let shells = calc.basis().nsh();
+    labels:
+    - source: calc.nsh()
+      style: primary
+      start: 13
+      end: 23

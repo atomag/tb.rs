@@ -289,6 +289,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dftd3"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "mctc",
+ "nalgebra",
+ "ndarray",
+]
+
+[[package]]
 name = "dftd4"
 version = "0.1.0"
 dependencies = [
@@ -1248,6 +1258,7 @@ dependencies = [
  "algebra",
  "anyhow",
  "bytemuck",
+ "dftd3",
  "dftd4",
  "hdf5-lite",
  "libm",

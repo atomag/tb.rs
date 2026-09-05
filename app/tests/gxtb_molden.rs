@@ -162,7 +162,7 @@ fn assert_close(actual: f64, expected: f64, tolerance: f64, label: &str) {
 }
 
 #[test]
-fn gxtb_cli_writes_molden_with_released_io_parity() {
+fn gxtb_cli_writes_standard_atomic_numbers_and_released_orbital_parity() {
     let directory = temp_dir();
     let output_path = directory.join("water.molden");
     let command = Command::new(env!("CARGO_BIN_EXE_tb"))
@@ -199,7 +199,18 @@ fn gxtb_cli_writes_molden_with_released_io_parity() {
     for (actual, expected) in generated_atoms.iter().zip(&released_atoms) {
         assert_eq!(actual.symbol, expected.symbol);
         assert_eq!(actual.index, expected.index);
-        assert_eq!(actual.charge_field, expected.charge_field);
+        // Molden requires atomic_number, while the preserved released export
+        // writes valence charges (O=6). Keep orbital/basis parity independently.
+        let atomic_number = match actual.symbol.as_str() {
+            "O" => 8,
+            "H" => 1,
+            _ => panic!("unexpected water element"),
+        };
+        assert_eq!(actual.charge_field, atomic_number);
+        assert_eq!(
+            expected.charge_field,
+            if actual.symbol == "O" { 6 } else { 1 }
+        );
         for axis in 0..3 {
             assert_close(
                 actual.position[axis],

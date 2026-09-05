@@ -1,0 +1,8 @@
+id: independent-d3-path
+valid:
+  - 'use dftd3::D3Dispersion;'
+  - 'let text = "crate::disp::d3";'
+invalid:
+  - 'use crate::disp::d3::D3Parameters;'
+  - 'use tb::disp::d3::{D3Dispersion, D3Cutoff};'
+  - 'use super::d3::D3Dispersion;'

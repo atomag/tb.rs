@@ -3,7 +3,8 @@
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use tb::container::ContainerCache;
-use tb::disp::{D3Dispersion, DispersionCorrection, DispersionKind};
+use dftd3::D3Dispersion;
+use tb::disp::{DispersionCorrection, DispersionKind};
 
 #[test]
 fn d3_runs_through_the_closed_owner_exclusively_as_a_non_scf_correction() {

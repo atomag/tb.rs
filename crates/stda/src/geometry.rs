@@ -2,7 +2,7 @@ use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use nalgebra::Vector3;
 
-use tb::cutoff::periodic_flags;
+use mctc::lattice::periodic_flags;
 use tb::error::{Error, Result};
 
 pub(super) fn pair_distance(structure: &Structure, i: usize, j: usize) -> Result<Real> {

@@ -101,7 +101,7 @@ mod tblite_impl {
     use nalgebra::Matrix3;
     use ndarray::{s, Array2, Array3, Array4, ArrayBase, DataMut, Ix2};
 
-    use crate::cutoff::get_lattice_points_cutoff;
+    use mctc::lattice::get_lattice_points_cutoff;
     use crate::error::{Error, Result};
     use crate::pairwise::{unordered_pair_count, upper_triangle_row_start};
     use crate::parallel::{balanced_ranges, thread_count};

@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use tb::disp::{D3Dispersion, D3Parameters};
+use dftd3::{D3Dispersion, D3Parameters};
 
 #[derive(Clone, Copy)]
 enum Mode {

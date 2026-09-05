@@ -237,6 +237,20 @@ impl SinglepointExecutionRuntime {
         }
     }
 
+    pub(crate) fn gpu_telemetry(&self) -> Option<crate::diagnostics::WebGpuTelemetrySnapshot> {
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        {
+            self.scf
+                .gxtb_webgpu_context()
+                .or(self.webgpu.as_ref())
+                .and_then(|context| context.lifetime_telemetry())
+        }
+        #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+        {
+            None
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn preparations(&self) -> u64 {
         self.preparations

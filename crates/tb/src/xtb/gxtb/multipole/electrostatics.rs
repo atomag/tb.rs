@@ -18,7 +18,7 @@ use crate::coulomb::multipole::{
     GxtbPeriodicMultipoleDerivativeConvention, PeriodicMultipoleMatrices,
     PeriodicMultipoleRankDerivatives,
 };
-use crate::cutoff::bounded_lattice_translations_for_cutoff;
+use mctc::lattice::bounded_lattice_translations_for_cutoff;
 use crate::error::{Error, Result};
 use crate::scf::potential::ScfPotentialScratch;
 use crate::xtb::gxtb_xtb_param_data;
@@ -3010,7 +3010,7 @@ mod tests {
             .with_lattice(lattice, PeriodicBoundary::Slab);
 
         let translations = aes_lattice_translations(&structure, 5.0).expect("AES translation set");
-        let expected_rows = crate::cutoff::bounded_lattice_translations_for_cutoff(&structure, 5.0)
+        let expected_rows = mctc::lattice::bounded_lattice_translations_for_cutoff(&structure, 5.0)
             .expect("cutoff translation set");
         let expected = Array2::from_shape_vec(
             (expected_rows.len(), 3),

@@ -1355,6 +1355,12 @@ fn public_root_modules_have_explicit_stability_classes() {
     let stability = fs::read_to_string(root.join("docs/api-stability.md"))
         .expect("read API stability classification");
 
+    // Cutoff/lattice facilities have one shared numerical owner after the D3 split.
+    let mctc_root =
+        fs::read_to_string(root.join("crates/mctc/src/lib.rs")).expect("read mctc root");
+    assert!(mctc_root.contains("pub mod lattice;"));
+    assert!(!lib.contains("pub mod cutoff;"));
+
     let stable = ["context", "electronic", "error", "properties", "xtb"];
     let expert = ["ceh", "io", "param", "post_processing", "solvation"];
     let audit = ["audit"];
@@ -1366,7 +1372,6 @@ fn public_root_modules_have_explicit_stability_classes() {
         "classical",
         "container",
         "coulomb",
-        "cutoff",
         "data",
         "disp",
         "external",
@@ -1612,12 +1617,10 @@ fn gfn2_parameter_binding_is_owned_by_the_method_adapter() {
     assert_eq!(source.matches("const GFN2_REP_ALPHA").count(), 1);
     assert_eq!(source.matches("const GFN2_REP_ZEFF").count(), 1);
 
-    let shell_facade = fs::read_to_string(root.join("crates/tb/src/scf/shell_coulomb.rs"))
-        .expect("read shell-Coulomb compatibility facade");
+    assert!(!root.join("crates/tb/src/scf/shell_coulomb.rs").exists(),
+        "retired shell-Coulomb compatibility source must remain absent");
     let shell_owner = fs::read_to_string(root.join("crates/tb/src/xtb/gfn2/shell_coulomb.rs"))
         .expect("read method-owned shell-Coulomb implementation");
-    assert!(shell_facade.lines().count() < 8);
-    assert!(shell_facade.contains("pub use crate::xtb::gfn2::shell_coulomb"));
     assert!(shell_owner.contains("pub fn shell_coulomb_potential"));
     assert!(shell_owner.contains("pub fn shell_coulomb_energy"));
 }

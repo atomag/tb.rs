@@ -1,0 +1,7 @@
+id: independent-d3-import
+valid:
+  - 'use tb::disp::{D3Parameters, DispersionKind};'
+  - 'use dftd3::{D3Parameters, D3Dispersion};'
+invalid:
+  - 'use tb::disp::{D3Parameters, D3Dispersion};'
+  - 'use tb::disp::{D3Dispersion};'

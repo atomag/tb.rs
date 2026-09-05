@@ -1,9 +1,9 @@
 use mctc::env::Real;
 use mctc::io::Structure;
 
+use mctc::lattice::lattice_translations_for_periodic_lattice;
 use tb::basis::r#type::{BasisSet, Cgto};
 use tb::basis::slater::slater_to_gaussian;
-use tb::cutoff::lattice_translations_for_periodic_lattice;
 use tb::error::{Error, Result};
 use tb::integral::{dipole, kinetic, overlap};
 
@@ -12,8 +12,14 @@ use super::parameters::{element, ElementParams, ShellKind, ShellParam, ShellType
 const INTCUT: Real = 25.0;
 const CUTOFF: Real = 40.0;
 
+/// Prepared spherical AO basis and index maps for sTDA response.
+///
+/// Construct once from a matching ground-state basis and borrow it across
+/// response requests. Import copies shell metadata and contraction parameters;
+/// it does not copy electronic-state matrices or recompute the ground state.
 #[derive(Debug, Clone)]
-pub(crate) struct StdaBasis {
+pub struct StdaBasis {
+    atomic_numbers: Vec<usize>,
     shells: Vec<StdaShell>,
     nsh_at: Vec<usize>,
     ish_at: Vec<usize>,
@@ -100,6 +106,7 @@ impl StdaBasis {
         }
 
         Ok(Self {
+            atomic_numbers: structure.elements.iter().map(|e| e.atomic_number() as usize).collect(),
             shells,
             nsh_at,
             ish_at,
@@ -117,7 +124,7 @@ impl StdaBasis {
     /// The response model needs the calculator's q-vSZP AO ordering, not the
     /// parameterized sTDA-xTB ground-state basis. The imported shells therefore
     /// intentionally have no legacy shell energy or diffuse/valence tag.
-    pub(crate) fn from_basis_set(basis: &BasisSet) -> Result<Self> {
+    pub fn from_basis_set(basis: &BasisSet) -> Result<Self> {
         let natoms = basis.atomic_numbers.len();
         if natoms == 0 || basis.nsh == 0 || basis.nao == 0 {
             return Err(Error::InvalidInput(
@@ -157,6 +164,12 @@ impl StdaBasis {
                 )));
             }
             let cgto = basis.shell_cgto(ish)?.clone();
+            if cgto.nprim == 0 || cgto.nprim != cgto.exponents.len()
+                || cgto.nprim != cgto.coefficients.len()
+                || cgto.exponents.iter().any(|v| !v.is_finite() || *v <= 0.0)
+                || cgto.coefficients.iter().any(|v| !v.is_finite()) {
+                return Err(Error::InvalidInput(format!("response shell {ish} has invalid primitives")));
+            }
             let angular = cgto.angular;
             let nfunc = overlap::MSAO.get(angular).copied().ok_or_else(|| {
                 Error::UnsupportedProperty(format!(
@@ -169,7 +182,9 @@ impl StdaBasis {
                     basis.iao_sh[ish], basis.nao_sh[ish]
                 )));
             }
-            for iao in expected_ao..expected_ao + nfunc {
+            let end_ao = expected_ao.checked_add(nfunc).filter(|end| *end <= basis.nao)
+                .ok_or_else(|| Error::InvalidInput(format!("response shell {ish} exceeds the AO maps")))?;
+            for iao in expected_ao..end_ao {
                 if basis.ao2at[iao] != atom || basis.ao2sh[iao] != ish {
                     return Err(Error::InvalidInput(format!(
                         "g-xTB response AO {iao} has inconsistent atom/shell ownership"
@@ -191,19 +206,25 @@ impl StdaBasis {
                 basis.nao
             )));
         }
+        let mut expected_shell = 0usize;
         for atom in 0..natoms {
             let start = basis.ish_at[atom];
             let count = basis.nsh_at[atom];
-            if start.checked_add(count).is_none_or(|end| end > basis.nsh)
+            if start != expected_shell || start.checked_add(count).is_none_or(|end| end > basis.nsh)
                 || (start..start + count).any(|ish| basis.sh2at[ish] != atom)
             {
                 return Err(Error::InvalidInput(format!(
                     "g-xTB response basis has inconsistent shell range for atom {atom}"
                 )));
             }
+            expected_shell += count;
+        }
+        if expected_shell != basis.nsh || !basis.intcut.is_finite() || basis.intcut <= 0.0 {
+            return Err(Error::InvalidInput("response basis has incomplete shell maps or invalid cutoff".into()));
         }
 
         Ok(Self {
+            atomic_numbers: basis.atomic_numbers.clone(),
             shells,
             nsh_at: basis.nsh_at.clone(),
             ish_at: basis.ish_at.clone(),
@@ -214,6 +235,24 @@ impl StdaBasis {
             intcut: basis.intcut,
             cutoff: basis.realspace_cutoff(None),
         })
+    }
+
+    pub(crate) fn matches_elements(&self, structure: &Structure) -> bool {
+        self.atomic_numbers.len() == structure.elements.len()
+            && self.atomic_numbers.iter().zip(&structure.elements)
+                .all(|(&z, element)| z == element.atomic_number() as usize)
+    }
+
+    pub(crate) fn same_functions(&self, other: &Self) -> bool {
+        self.atomic_numbers == other.atomic_numbers && self.nao == other.nao
+            && self.intcut == other.intcut && self.cutoff == other.cutoff
+            && self.nsh_at == other.nsh_at && self.ish_at == other.ish_at
+            && self.iao_sh == other.iao_sh && self.ao_atom == other.ao_atom
+            && self.ao_shell == other.ao_shell && self.shells.len() == other.shells.len()
+            && self.shells.iter().zip(&other.shells).all(|(a,b)| {
+                a.atom == b.atom && a.angular == b.angular && a.cgto.nprim == b.cgto.nprim
+                    && a.cgto.exponents == b.cgto.exponents && a.cgto.coefficients == b.cgto.coefficients
+            })
     }
 
     pub(crate) fn shells(&self) -> &[StdaShell] {
@@ -228,8 +267,14 @@ impl StdaBasis {
         &self.shells[self.ao_shell[ao]]
     }
 
-    pub(crate) fn nao(&self) -> usize {
+    /// Number of spherical atomic orbitals, preserving the imported ordering.
+    pub fn nao(&self) -> usize {
         self.nao
+    }
+
+    /// Number of atoms represented by the response basis.
+    pub fn natoms(&self) -> usize {
+        self.nsh_at.len()
     }
 }
 

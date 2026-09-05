@@ -153,6 +153,9 @@ fn run() -> Result<()> {
             "pipeline": pipeline.label(),
             "mechanism": "concrete fresh/persistent sessions, explicit state restart and geometry replacement",
             "restart_restore_included_in_wall_ms": false,
+            "first_observation_includes_device_initialization": true,
+            "gpu_byte_boundary": "API payloads; excludes physical bus traffic and private driver/wgpu staging allocations",
+            "rss_boundary": "process peak RSS measured externally; not a per-operation allocation delta",
             "expected": {
                 "device_requests_after_first_persistent_run": 0,
                 "pipeline_compilations_after_warmup": 0,
@@ -208,6 +211,7 @@ fn run_fresh_sessions(
             &result,
             pipeline,
             false,
+            calculation.gpu_telemetry(),
         );
     }
     Ok(())
@@ -221,6 +225,7 @@ fn run_persistent_fresh(
 ) -> Result<()> {
     let mut calculation = method(pipeline).prepare(structure.clone())?;
     for repetition in 0..repeats {
+        let before = calculation.gpu_telemetry().unwrap_or_default();
         let started = Instant::now();
         calculation.reset_state();
         let result = calculation.energy(&options)?;
@@ -231,6 +236,9 @@ fn run_persistent_fresh(
             &result,
             pipeline,
             false,
+            calculation
+                .gpu_telemetry()
+                .map(|after| after.delta_since(before)),
         );
     }
     Ok(())
@@ -252,6 +260,7 @@ fn run_persistent_restart(
         &first,
         pipeline,
         false,
+        calculation.gpu_telemetry(),
     );
     let frozen_restart = calculation
         .state()
@@ -259,6 +268,7 @@ fn run_persistent_restart(
         .clone();
     for repetition in 1..repeats {
         calculation.replace_state(frozen_restart.clone())?;
+        let before = calculation.gpu_telemetry().unwrap_or_default();
         let started = Instant::now();
         let result = calculation.energy(&options)?;
         emit_observation(
@@ -268,6 +278,9 @@ fn run_persistent_restart(
             &result,
             pipeline,
             true,
+            calculation
+                .gpu_telemetry()
+                .map(|after| after.delta_since(before)),
         );
     }
     Ok(())
@@ -293,11 +306,13 @@ fn run_geometry_updates(
         &warmup,
         pipeline,
         false,
+        calculation.gpu_telemetry(),
     );
 
     for repetition in 0..repeats {
         let mut geometry = structure.clone();
         geometry.positions[0].x += geometry_delta * (repetition + 1) as Real;
+        let before = calculation.gpu_telemetry().unwrap_or_default();
         let started = Instant::now();
         calculation.replace_structure(geometry, StateReuse::Preserve)?;
         let result = calculation.energy(&options)?;
@@ -308,6 +323,9 @@ fn run_geometry_updates(
             &result,
             pipeline,
             true,
+            calculation
+                .gpu_telemetry()
+                .map(|after| after.delta_since(before)),
         );
     }
     Ok(())
@@ -320,7 +338,33 @@ fn emit_observation(
     result: &EnergyResult,
     pipeline: PipelinePolicy,
     restart: bool,
+    telemetry: Option<tb::WebGpuTelemetrySnapshot>,
 ) {
+    let gpu = telemetry.map(|t| {
+        json!({
+            "device_requests": t.device_requests,
+            "device_initialization_ms": t.device_initialization_ns as f64 * 1.0e-6,
+            "pipeline_compilations": t.pipeline_compilations,
+            "buffer_allocations": t.buffer_allocations,
+            "buffer_bytes": t.buffer_bytes,
+            "initialization_calls": t.initialization_calls,
+            "initialization_bytes": t.initialization_bytes,
+            "upload_calls": t.upload_calls,
+            "upload_bytes": t.upload_bytes,
+            "host_write_bytes": t.initialization_bytes.saturating_add(t.upload_bytes),
+            "readback_calls": t.readback_calls,
+            "readback_bytes": t.readback_bytes,
+            "submissions": t.submissions,
+            "dispatches": t.dispatches,
+            "hard_waits": t.hard_waits,
+            "staging_allocations": t.staging_allocations,
+            "staging_reuses": t.staging_reuses,
+            "staging_bytes": t.staging_bytes,
+            "encode_ms": t.encode_ns as f64 * 1.0e-6,
+            "wait_ms": t.wait_ns as f64 * 1.0e-6,
+            "decode_ms": t.decode_ns as f64 * 1.0e-6,
+        })
+    });
     println!(
         "{}",
         json!({
@@ -333,7 +377,8 @@ fn emit_observation(
             "wall_ms": wall_ms,
             "energy_hartree": result.total,
             "iterations": result.convergence.iterations,
-            "converged": result.convergence.converged
+            "converged": result.convergence.converged,
+            "gpu": gpu
         })
     );
 }

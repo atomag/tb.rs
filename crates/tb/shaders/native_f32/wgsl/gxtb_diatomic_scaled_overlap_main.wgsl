@@ -53,11 +53,17 @@ fn build_released_gxtb_transform(
 
     let length = sqrt(dot(displacement, displacement));
     let normalized = displacement / length;
-    let cost = normalized.z;
+    var cost = normalized.z;
     var sint = 0.0;
     var cosp = 1.0;
     var sinp = 0.0;
-    if abs(cost) == 1.0 {
+    // Exact axial geometry must be classified before testing the rounded
+    // normalized cosine. WGSL sqrt/division allow an ulp error, so z/sqrt(z*z)
+    // can differ from +/-1 even with x=y=0 (caffeine-8's 7 Angstrom translation).
+    // The existing tblite harmonic-transform polar gauge is cos(phi)=1.
+    if displacement.x == 0.0 && displacement.y == 0.0 {
+        cost = sign(displacement.z);
+    } else if abs(cost) == 1.0 {
         sint = 0.0;
         cosp = 1.0;
         sinp = 0.0;

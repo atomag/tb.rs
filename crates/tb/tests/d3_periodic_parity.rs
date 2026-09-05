@@ -2,7 +2,7 @@
 
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3};
-use tb::disp::{D3Cutoff, D3Dispersion};
+use dftd3::{D3Cutoff, D3Dispersion};
 
 const ANGSTROM_TO_BOHR: f64 = 1.889_726_124_625_770_2;
 

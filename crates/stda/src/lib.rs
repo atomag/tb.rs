@@ -15,6 +15,12 @@ mod geometry;
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 mod ground;
 mod gxtb;
+mod input;
+mod prepared;
+pub use prepared::{PreparedResponse, ResponseWorkStats};
+
+pub use basis::StdaBasis;
+pub use input::{ResponseInput, StdaOrbitals, StdaSpinState};
 #[cfg(test)]
 mod gxtb_kernel;
 mod parameters;
@@ -26,7 +32,6 @@ pub use parameters::StdaParameterSet;
 use mctc::io::{PeriodicBoundary, Structure};
 
 use tb::basis::BasisSet;
-use tb::xtb::ConvergenceReport;
 use tb::electronic::ElectronicState;
 use tb::error::{Error, Result};
 use tb::properties::{
@@ -34,7 +39,65 @@ use tb::properties::{
     TransitionResponseRequest,
 };
 use tb::scf::spin::validate_spin_occupation_model;
-use tb::xtb::GxtbCalculation;
+use tb::xtb::ConvergenceReport;
+use tb::xtb::{Gfn2Calculation, GxtbCalculation};
+
+/// Prepare reusable xTB4sTDA ground-state data, without a g-xTB session.
+///
+/// Coordinates are in Bohr. The returned input owns its basis, orbitals and
+/// electric-dipole integrals and can serve multiple response requests.
+pub fn prepare_xtb_ground_state(structure: &Structure) -> Result<ResponseInput<'static>> {
+    validate_request(
+        structure,
+        ExcitationRequest {
+            method: ExcitationMethod::StdaXtb,
+            nstates: 1,
+            include_transition_vectors: false,
+        },
+    )?;
+    ground::compute_ground_state(structure)
+}
+
+/// Prepare reusable sTDA input from caller-verified converged g-xTB data.
+///
+/// Borrows the coefficient and energy arrays from `state`; the response basis
+/// and electric-dipole integrals are prepared once and owned by the result.
+/// Restricted alpha/beta occupations are combined in one `O(nao)` array.
+/// The structure, basis and state must describe the same geometry and AO order.
+/// Convergence is the caller's responsibility; malformed arrays return errors.
+pub fn prepare_gxtb_response<'a>(
+    structure: &Structure,
+    basis: &BasisSet,
+    state: &'a ElectronicState,
+) -> Result<ResponseInput<'a>> {
+    validate_gxtb_structure(structure)?;
+    gxtb::ground_state_from_converged_gxtb_state(structure, basis, state)
+}
+
+/// Import a converged GFN2 ground state using an explicitly selected response model.
+///
+/// `response_model` must be `StdaXtb` or `StdaGxtb`. This is an orbital/integral
+/// adapter for those established models; it does not define a separately fitted
+/// GFN2 response method. Coefficients and energies remain borrowed. Restricted
+/// open-shell spatial orbitals are shared by the logical alpha/beta channels.
+/// The convergence report must come from this session's current geometry/state.
+/// Unconverged input is rejected before any integral preparation.
+pub fn prepare_gfn2_response(
+    calculation: &Gfn2Calculation,
+    convergence: ConvergenceReport,
+    response_model: ExcitationMethod,
+) -> Result<ResponseInput<'_>> {
+    if !convergence.converged {
+        return Err(Error::Convergence("STDA requires a converged GFN2 single point".into()));
+    }
+    if !matches!(response_model, ExcitationMethod::StdaXtb | ExcitationMethod::StdaGxtb) {
+        return Err(Error::UnsupportedProperty("GFN2 orbital adapter requires an explicit supported STDA response model".into()));
+    }
+    let state = calculation.state().ok_or_else(|| Error::InvalidInput("GFN2 session has no electronic state".into()))?;
+    validate_periodic_cell(calculation.structure())?;
+    gxtb::ground_state_from_converged_state(calculation.structure(), calculation.basis(), state,
+        response_model, true)
+}
 
 /// Compute a molecular sTDA-xTB excitation spectrum.
 pub fn compute_spectrum(
@@ -43,7 +106,7 @@ pub fn compute_spectrum(
 ) -> Result<PropertyResult> {
     validate_request(structure, request)?;
     let ground = ground::compute_ground_state(structure)?;
-    let spectrum = tda::compute_spectrum(structure, &ground, request)?;
+    let spectrum = ground.spectrum(structure, request)?;
     Ok(PropertyResult::Excitations(spectrum))
 }
 
@@ -55,7 +118,7 @@ pub fn compute_spectrum_with_parameters(
 ) -> Result<PropertyResult> {
     validate_request_with_parameters(structure, request, parameters)?;
     let ground = ground::compute_ground_state_with_parameters(structure, parameters)?;
-    let spectrum = tda::compute_spectrum(structure, &ground, request)?;
+    let spectrum = ground.spectrum(structure, request)?;
     Ok(PropertyResult::Excitations(spectrum))
 }
 
@@ -66,7 +129,7 @@ pub fn compute_transition_response(
 ) -> Result<PropertyResult> {
     validate_response_request(structure, &request)?;
     let ground = ground::compute_ground_state(structure)?;
-    let response = tda::compute_transition_response(structure, &ground, request)?;
+    let response = ground.transition_response(structure, request)?;
     Ok(PropertyResult::TransitionResponse(response))
 }
 
@@ -78,7 +141,7 @@ pub fn compute_transition_response_with_parameters(
 ) -> Result<PropertyResult> {
     validate_response_request_with_parameters(structure, &request, parameters)?;
     let ground = ground::compute_ground_state_with_parameters(structure, parameters)?;
-    let response = tda::compute_transition_response(structure, &ground, request)?;
+    let response = ground.transition_response(structure, request)?;
     Ok(PropertyResult::TransitionResponse(response))
 }
 
@@ -90,7 +153,7 @@ pub fn compute_gxtb_spectrum(
 ) -> Result<PropertyResult> {
     validate_gxtb_request(calculation.structure(), request)?;
     let ground = gxtb::ground_state_from_gxtb(calculation, convergence)?;
-    let spectrum = tda::compute_spectrum(calculation.structure(), &ground, request)?;
+    let spectrum = ground.spectrum(calculation.structure(), request)?;
     Ok(PropertyResult::Excitations(spectrum))
 }
 
@@ -103,7 +166,7 @@ pub fn compute_gxtb_spectrum_from_converged_state(
 ) -> Result<PropertyResult> {
     validate_gxtb_request(structure, request)?;
     let ground = gxtb::ground_state_from_converged_gxtb_state(structure, basis, state)?;
-    let spectrum = tda::compute_spectrum(structure, &ground, request)?;
+    let spectrum = ground.spectrum(structure, request)?;
     Ok(PropertyResult::Excitations(spectrum))
 }
 
@@ -129,7 +192,7 @@ pub fn compute_gxtb_transition_response(
 ) -> Result<PropertyResult> {
     validate_gxtb_response_request(calculation.structure(), &request)?;
     let ground = gxtb::ground_state_from_gxtb(calculation, convergence)?;
-    let response = tda::compute_transition_response(calculation.structure(), &ground, request)?;
+    let response = ground.transition_response(calculation.structure(), request)?;
     Ok(PropertyResult::TransitionResponse(response))
 }
 
@@ -432,10 +495,10 @@ mod tests {
     use super::*;
     use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
     use nalgebra::Matrix3;
-    use tb::xtb::ConvergenceReport;
     use tb::container::InteractionType;
     use tb::electronic::ElectronicState;
     use tb::solvation::{MethodFamily, ShiftInput, SolvationInput, Solvent};
+    use tb::xtb::ConvergenceReport;
     use tb::xtb::{Gxtb, GxtbCalculation};
     use tb::ScfOptions;
 

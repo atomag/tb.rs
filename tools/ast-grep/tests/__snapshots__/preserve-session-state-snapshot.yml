@@ -1,0 +1,29 @@
+id: preserve-session-state
+snapshots:
+  ? |
+    impl Session {
+      pub fn replace_structure(&mut self, structure: Structure, reuse: StateReuse) -> Result<()> {
+        validate_replacement_topology(&self.structure, &structure, reuse)?;
+        let next_system = self.system.rebuild(&structure)?;
+        let next_state = prepare_replacement_state(self.state.as_ref(), &next_system, &structure, reuse)?;
+        self.system = next_system;
+        self.structure = structure;
+        self.state = next_state;
+        Ok(())
+      }
+    }
+  : fixed: "impl Session {\n  pub fn replace_structure(&mut self, structure: Structure, reuse: StateReuse) -> Result<()> {\n      validate_replacement_topology(&self.structure, &structure, reuse)?;\n      let next_system = self.system.rebuild(&structure)?;\n      validate_replacement_state(self.state.as_ref(), &next_system, &structure, reuse)?;\n      self.system = next_system;\n      self.structure = structure;\n      if reuse == StateReuse::Reset {\n          self.state = None;\n      }\n      Ok(())\n  }\n  \n}\n"
+    labels:
+    - source: |-
+        pub fn replace_structure(&mut self, structure: Structure, reuse: StateReuse) -> Result<()> {
+            validate_replacement_topology(&self.structure, &structure, reuse)?;
+            let next_system = self.system.rebuild(&structure)?;
+            let next_state = prepare_replacement_state(self.state.as_ref(), &next_system, &structure, reuse)?;
+            self.system = next_system;
+            self.structure = structure;
+            self.state = next_state;
+            Ok(())
+          }
+      style: primary
+      start: 17
+      end: 447

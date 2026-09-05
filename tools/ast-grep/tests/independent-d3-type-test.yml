@@ -1,0 +1,7 @@
+id: independent-d3-type
+valid:
+  - 'use tb::disp::D4Dispersion;'
+  - 'let name = "tb::disp::D3Parameters";'
+invalid:
+  - 'let parameters = crate::disp::D3Parameters::PBE_BJ;'
+  - 'use tb::disp::D3Dispersion;'

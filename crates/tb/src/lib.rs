@@ -59,7 +59,7 @@ macro_rules! diagnostic_env_var_os {
 }
 
 mod diagnostics;
-pub use diagnostics::TraceSink;
+pub use diagnostics::{TraceSink, WebGpuTelemetrySnapshot};
 
 #[cfg(feature = "gxtb-audit")]
 pub mod audit;
@@ -139,8 +139,6 @@ pub mod ceh;
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)]
 pub mod container;
-#[doc(hidden)]
-pub mod cutoff;
 #[doc(hidden)]
 pub mod external;
 #[doc(hidden)]

@@ -78,6 +78,18 @@ impl GxtbCalculation {
         }
     }
 
+    /// Read cumulative WebGPU counters owned by this calculation's work context.
+    ///
+    /// Enable `TB_DEBUG_WEBGPU_TELEMETRY=1` before the first GPU operation.
+    /// `None` means instrumentation is disabled or no native GPU context has
+    /// been created. Counts survive electronic resets and geometry replacement.
+    /// They exclude work performed by independent property/optimization contexts.
+    /// Taking a snapshot does not reset, consume or synchronize GPU state.
+    /// See [`crate::WebGpuTelemetrySnapshot`] for byte boundaries.
+    pub fn gpu_telemetry(&self) -> Option<crate::WebGpuTelemetrySnapshot> {
+        self.work.gpu_telemetry()
+    }
+
     /// Resolve the final electronic temperature as kT in Hartree.
     ///
     /// The native g-xTB default is zero. Explicit kT must be finite and nonnegative.

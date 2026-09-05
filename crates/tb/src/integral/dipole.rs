@@ -3,7 +3,7 @@
 //! Reference: tblite/src/tblite/integral/dipole.f90
 
 use crate::basis::r#type::Cgto;
-use crate::cutoff::lattice_translations_for_cutoff as get_lattice_translations;
+use mctc::lattice::lattice_translations_for_cutoff as get_lattice_translations;
 use crate::integral::overlap::{
     form_product, horizontal_shift, overlap_1d, transform0, transform0_ceh_compatibility, LMAP, LX,
     MAXL, MAXL2, MLAO, MSAO, SQRT_PI3,

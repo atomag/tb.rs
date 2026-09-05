@@ -13,6 +13,7 @@ pub mod cutoff;
 pub mod data;
 pub mod env;
 pub mod io;
+pub mod lattice;
 pub mod ncoord;
 
 pub use env::{Error, Result};

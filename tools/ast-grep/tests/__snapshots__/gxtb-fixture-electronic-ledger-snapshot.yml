@@ -1,0 +1,9 @@
+id: gxtb-fixture-electronic-ledger
+snapshots:
+  let ledger = xtb_gxtb_fixed_density_electronic_ledger(&structure, &calc, &state, options)?;:
+    fixed: let ledger = calc.fixed_density_electronic_ledger(&state, &options)?;
+    labels:
+    - source: xtb_gxtb_fixed_density_electronic_ledger(&structure, &calc, &state, options)
+      style: primary
+      start: 13
+      end: 89

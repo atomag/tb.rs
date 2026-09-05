@@ -131,73 +131,70 @@ mod tests {
     }
 }
 
-/// Cumulative native-WebGPU command, transfer, and synchronization counters.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct WebGpuTelemetrySnapshot {
-    /// Queue submissions issued by the context.
-    pub submissions: u64,
-    /// Compute dispatches encoded by the context.
-    pub dispatches: u64,
-    /// Blocking host waits for mapped GPU results.
-    pub hard_waits: u64,
-    /// Host-to-device queue writes.
-    pub upload_calls: u64,
-    /// Host-to-device payload bytes.
-    pub upload_bytes: u64,
-    /// Device-to-host readback operations.
-    pub readback_calls: u64,
-    /// Device-to-host payload bytes before alignment padding.
-    pub readback_bytes: u64,
-    /// Temporary or ring staging slots acquired for readback.
-    pub staging_allocations: u64,
-    /// Mapped staging bytes including alignment padding.
-    pub staging_bytes: u64,
-    /// Readbacks whose payload equals one or more complete AO matrices.
-    pub matrix_readbacks: u64,
-}
-
-impl WebGpuTelemetrySnapshot {
-    /// Return the saturating counter delta from an earlier snapshot.
-    pub fn delta_since(self, earlier: Self) -> Self {
-        Self {
-            submissions: self.submissions.saturating_sub(earlier.submissions),
-            dispatches: self.dispatches.saturating_sub(earlier.dispatches),
-            hard_waits: self.hard_waits.saturating_sub(earlier.hard_waits),
-            upload_calls: self.upload_calls.saturating_sub(earlier.upload_calls),
-            upload_bytes: self.upload_bytes.saturating_sub(earlier.upload_bytes),
-            readback_calls: self.readback_calls.saturating_sub(earlier.readback_calls),
-            readback_bytes: self.readback_bytes.saturating_sub(earlier.readback_bytes),
-            staging_allocations: self
-                .staging_allocations
-                .saturating_sub(earlier.staging_allocations),
-            staging_bytes: self.staging_bytes.saturating_sub(earlier.staging_bytes),
-            matrix_readbacks: self
-                .matrix_readbacks
-                .saturating_sub(earlier.matrix_readbacks),
+// Keep the public snapshot and native atomic counters on the same field inventory.
+macro_rules! webgpu_counter_fields {
+    ($apply:ident) => {
+        $apply! {
+            device_initialization_ns => "Wall nanoseconds spent requesting the shared adapter/device and creating its first context.",
+            pipeline_compilations => "Compute pipelines compiled by this context; cached pipelines are excluded.",
+            buffer_allocations => "Explicit application GPU buffer creations, including readback buffers.",
+            buffer_bytes => "Sum of Buffer::size() for explicit application GPU buffer creations, in bytes.",
+            initialization_calls => "Mapped-at-creation buffer initialization writes.",
+            initialization_bytes => "Host payload bytes written during buffer initialization, excluding padding.",
+            submissions => "Queue submissions issued by this context.",
+            dispatches => "Compute dispatches encoded by this context.",
+            hard_waits => "Blocking host waits for GPU readback results.",
+            upload_calls => "Subsequent host-to-device queue or staging-belt writes.",
+            upload_bytes => "Subsequent host-to-device payload bytes, excluding initialization.",
+            readback_calls => "Device-to-host readback operations.",
+            readback_bytes => "Device-to-host payload bytes, excluding alignment padding.",
+            staging_allocations => "New application readback staging buffers.",
+            staging_reuses => "Readback requests served by an existing application staging buffer.",
+            staging_bytes => "Cumulative bytes mapped for readbacks, including padding; this is traffic, not live capacity.",
+            encode_ns => "Accumulated host command-encoding nanoseconds.",
+            wait_ns => "Accumulated blocking readback-wait nanoseconds.",
+            decode_ns => "Accumulated host readback-decoding nanoseconds."
         }
-    }
+    };
 }
+pub(crate) use webgpu_counter_fields;
 
-fn last_webgpu_scf_telemetry() -> &'static std::sync::Mutex<Option<WebGpuTelemetrySnapshot>> {
-    static LAST: std::sync::OnceLock<std::sync::Mutex<Option<WebGpuTelemetrySnapshot>>> =
-        std::sync::OnceLock::new();
-    LAST.get_or_init(|| std::sync::Mutex::new(None))
-}
+macro_rules! define_webgpu_snapshot {
+    ($($field:ident => $doc:literal),+ $(,)?) => {
+        /// WebGPU counters attributable to one calculation context.
+        ///
+        /// Values count API payloads and explicit application buffer creations.
+        /// Driver-internal allocations, private `wgpu` upload-belt/queue staging
+        /// allocations, and physical memory-bus traffic are outside this boundary.
+        /// On unified-memory devices payload bytes still measure requested data
+        /// movement. They do not imply an equal number of physical bus bytes.
+        #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+        pub struct WebGpuTelemetrySnapshot {
+            /// Shared native device requests initiated by this context.
+            pub device_requests: u64,
+            $(#[doc = $doc] pub $field: u64,)+
+        }
 
-pub(crate) fn record_last_webgpu_scf_telemetry(snapshot: WebGpuTelemetrySnapshot) {
-    *last_webgpu_scf_telemetry()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snapshot);
-}
+        impl WebGpuTelemetrySnapshot {
+            /// Compute a saturating delta between snapshots of the same context.
+            ///
+            /// Read snapshots at completed operation boundaries. Concurrent work
+            /// can make counters represent slightly different instants.
+            pub fn delta_since(self, earlier: Self) -> Self {
+                Self {
+                    device_requests: self.device_requests.saturating_sub(earlier.device_requests),
+                    $($field: self.$field.saturating_sub(earlier.$field),)+
+                }
+            }
 
-/// Take the most recently completed g-xTB SCF WebGPU telemetry record.
-///
-/// The value is consumed by this call. `None` means no instrumented WebGPU SCF
-/// has completed on this process since the previous call.
-#[doc(hidden)]
-pub fn take_last_webgpu_scf_telemetry() -> Option<WebGpuTelemetrySnapshot> {
-    last_webgpu_scf_telemetry()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
+            #[cfg(feature = "webgpu")]
+            pub(crate) fn added(self, other: Self) -> Self {
+                Self {
+                    device_requests: self.device_requests.saturating_add(other.device_requests),
+                    $($field: self.$field.saturating_add(other.$field),)+
+                }
+            }
+        }
+    };
 }
+webgpu_counter_fields!(define_webgpu_snapshot);
