@@ -109,6 +109,46 @@ fn malformed_channels_are_rejected_without_replacing_the_accepted_state() {
 }
 
 #[test]
+fn strided_restart_channels_require_explicit_conversion() {
+    use ndarray::s;
+    for mut calculation in calculations() {
+        calculation.energy(&ScfOptions::default()).unwrap();
+        let original = calculation.state().unwrap().density[0].as_ptr();
+        let mut invalid = calculation.state().unwrap().clone();
+        let n = invalid.density[0].nrows();
+        invalid.density[0] = Array2::zeros((2 * n, n)).slice_move(s![..;2, ..]);
+        assert_eq!(invalid.density[0].dim(), (n, n));
+        assert!(invalid.density[0].as_slice_memory_order().is_none());
+        assert!(calculation.replace_state(invalid).is_err());
+        assert_eq!(calculation.state().unwrap().density[0].as_ptr(), original);
+    }
+}
+
+#[test]
+fn column_major_restart_storage_moves_without_copying() {
+    use ndarray::ShapeBuilder;
+    for mut calculation in calculations() {
+        calculation.energy(&ScfOptions::default()).unwrap();
+        let mut state = calculation.take_state().unwrap();
+        let expected = state.density[0].clone();
+        let mut column_major = Array2::zeros(expected.dim().f());
+        column_major.assign(&expected);
+        let pointer = column_major.as_ptr();
+        state.density[0] = column_major;
+        calculation.replace_state(state).unwrap();
+        assert_eq!(calculation.state().unwrap().density[0].as_ptr(), pointer);
+        assert_eq!(calculation.state().unwrap().density[0], expected);
+        assert!(
+            calculation
+                .energy(&ScfOptions::default())
+                .unwrap()
+                .convergence
+                .converged
+        );
+    }
+}
+
+#[test]
 fn in_place_shape_edits_are_rejected_before_scf() {
     for mut calculation in calculations() {
         calculation.energy(&ScfOptions::default()).unwrap();

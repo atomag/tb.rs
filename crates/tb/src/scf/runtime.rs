@@ -140,6 +140,8 @@ pub(crate) struct PreparedSinglepointScfState {
     geometry: Option<ScfGeometryCache>,
     method_runtime: Option<PreparedMethodScfRuntime>,
     configured_gxtb_pre_scf_components: Option<Arc<PreparedSystem>>,
+    // A backend may replace H0 without cloning the geometry/integral owner.
+    h0_override: Option<Arc<Array2<Real>>>,
     pending_dense_fock_override: Option<Box<dyn DenseFockContribution>>,
 }
 
@@ -158,6 +160,20 @@ impl PreparedGfn2ScfRuntime {
 }
 
 impl PreparedSinglepointScfState {
+    /// Install a backend-produced H0 while retaining all prepared integral storage.
+    pub(crate) fn set_h0_override(&mut self, matrix: Option<Arc<Array2<Real>>>) {
+        self.h0_override = matrix;
+    }
+
+    /// A new SCF run must not reuse an earlier run's generation-labelled Fock.
+    pub(crate) fn begin_run(&mut self) {
+        if let Some(runtime) = self.gxtb_runtime_mut() {
+            if let Some(fock) = runtime.dense_fock.as_mut() {
+                fock.clear_transient_cache();
+            }
+        }
+    }
+
     pub(crate) fn set_cn(&mut self, values: Option<Vec<Real>>) {
         match values {
             Some(values) => match self.cn.as_mut() {
@@ -650,11 +666,22 @@ impl PreparedSinglepointScfState {
             SparseIntegralKernelCache::from_integrals(&prepared_owner.scf_integrals);
         let mulliken_projection_cache =
             MullikenProjectionCache::from_basis(basis, basis.nsh(), structure.natoms);
+        let h0_matrix = match self.h0_override.as_ref() {
+            Some(matrix) => {
+                if matrix.dim() != (basis.nao(), basis.nao()) || !matrix.is_standard_layout() {
+                    return Err(Error::InvalidInput(
+                        "backend H0 must be a contiguous row-major AO square matrix".to_string(),
+                    ));
+                }
+                ScfH0Storage::Owned(Arc::clone(matrix))
+            }
+            None => ScfH0Storage::Prepared(Arc::clone(&prepared_owner)),
+        };
         Ok(ScfGeometryCache {
-            integrals: ScfIntegralStorage::Prepared(prepared_owner.clone()),
+            integrals: ScfIntegralStorage::Prepared(prepared_owner),
             sparse_kernel_cache,
             mulliken_projection_cache,
-            h0_matrix: ScfH0Storage::Prepared(prepared_owner),
+            h0_matrix,
         })
     }
 
