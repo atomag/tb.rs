@@ -8,7 +8,7 @@
   "molden_sha256": "3d253a28912c114f1020e3ab57fc63d05e5342947299685c6a1bdf33a193c0b0",
   "tda_sha256": "aaf7a2d5d4790f32d9e2c697d6cf87306178812c11ac53bbf09169a7a5e6ae36",
   "tda_raw_sha256": "9d4803c5674e625e673d2bbc2921c929a5c032708076645d59729af56ae42c3d",
-  "tda_normalization": "Removed the trailing whitespace-only line; all numeric records are byte-identical.",
+  "tda_normalization": "Removed trailing spaces from the MMASS numeric line; all numeric tokens and DATXY records are unchanged.",
   "input_format": "Only s/p functions; [Atoms] nuclear atomic numbers O=8 H=1. Ref/stda/readbasmold.f maps this field into the element hardness table. Orbital/basis values are unchanged by metadata repair.",
   "legacy_rust_reference": {
     "introduced_by": "5144f35fefc8ecaf4922cb4cc70a54a432ee0a89",

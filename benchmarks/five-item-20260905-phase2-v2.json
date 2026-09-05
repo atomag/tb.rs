@@ -1,0 +1,58 @@
+[
+  {
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "stda",
+      "--release",
+      "--offline",
+      "--lib",
+      "response_work",
+      "--",
+      "--test-threads=1"
+    ],
+    "exit_code": 0,
+    "seconds": 14.677855375004583,
+    "stdout": "\nrunning 1 test\ntest tda::response_work::tests::cached_in_place_response_is_bit_identical_to_the_original_packed_algorithm ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 82 filtered out; finished in 0.00s\n\n",
+    "stderr": "   Compiling tb v0.1.0 (/Users/boyu/code/ctb.rs/crates/tb)\n   Compiling stda v0.1.0 (/Users/boyu/code/ctb.rs/crates/stda)\n    Finished `release` profile [optimized] target(s) in 14.37s\n     Running unittests src/lib.rs (target/release/build/stda/7655190b3eca5296/out/stda-7655190b3eca5296)\n"
+  },
+  {
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "stda",
+      "--release",
+      "--offline",
+      "--test",
+      "prepared_response",
+      "--",
+      "--test-threads=1"
+    ],
+    "exit_code": 0,
+    "seconds": 2.2116332500008866,
+    "stdout": "\nrunning 4 tests\ntest gfn2_provider_is_explicit_convergence_checked_and_borrows_both_spin_layouts ... ok\ntest malformed_ao_maps_and_mismatched_elements_return_errors ... ok\ntest repeated_spectrum_sos_and_frequencies_reuse_prepared_products ... ok\ntest state_model_basis_and_geometry_replacements_invalidate_exact_owners ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s\n\n",
+    "stderr": "   Compiling stda v0.1.0 (/Users/boyu/code/ctb.rs/crates/stda)\n    Finished `release` profile [optimized] target(s) in 1.83s\n     Running tests/prepared_response.rs (target/release/build/stda/721c8e8282e72c03/out/prepared_response-721c8e8282e72c03)\n"
+  },
+  {
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "tb",
+      "--release",
+      "--offline",
+      "--features",
+      "webgpu,gxtb-audit",
+      "--lib",
+      "prepared_gxtb_state",
+      "--",
+      "--test-threads=1"
+    ],
+    "exit_code": 0,
+    "seconds": 21.324291791999713,
+    "stdout": "\nrunning 2 tests\ntest scf::runtime::tests::prepared_gxtb_state_installs_recovered_binary_dispersion_by_default ... ok\ntest scf::runtime::tests::prepared_gxtb_state_uses_prescf_one_electron_matrix_for_geometry_h0 ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1282 filtered out; finished in 0.01s\n\n",
+    "stderr": "warning: function `dsyevd_with_scratch_vector_range` is never used\n   --> crates/algebra/src/lapack/dsyevd.rs:151:15\n    |\n151 | pub(crate) fn dsyevd_with_scratch_vector_range(\n    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: associated items `solve_values_in_range_prepared_in_place`, `write_values_in_range_into_hamiltonian`, and `solve_hamiltonian_in_place_range` are never used\n    --> crates/algebra/src/lapack/sygvd.rs:588:19\n     |\n 321 | impl SygvdSolver {\n     | ---------------- associated items in this implementation\n...\n 588 |     pub(crate) fn solve_values_in_range_prepared_in_place(\n     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n...\n 961 |     fn write_values_in_range_into_hamiltonian(\n     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n...\n1114 |     fn solve_hamiltonian_in_place_range(\n     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `algebra` (lib) generated 2 warnings\n   Compiling tb v0.1.0 (/Users/boyu/code/ctb.rs/crates/tb)\nwarning: unused import: `crate::xtb::common::PreparedXtbSystem`\n    --> crates/tb/src/xtb/optimization.rs:1174:9\n     |\n1174 |     use crate::xtb::common::PreparedXtbSystem;\n     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n     |\n     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused import: `crate::container::InteractionList`\n    --> crates/tb/src/xtb/singlepoint.rs:7315:13\n     |\n7315 |         use crate::container::InteractionList;\n     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `crate::coulomb::effective::EffectiveCoulomb`\n    --> crates/tb/src/xtb/singlepoint.rs:7316:13\n     |\n7316 |         use crate::coulomb::effective::EffectiveCoulomb;\n     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `crate::disp::d4::D4Dispersion`\n    --> crates/tb/src/xtb/singlepoint.rs:7317:13\n     |\n7317 |         use crate::disp::d4::D4Dispersion;\n     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `crate::repulsion::effective::EffectiveRepulsion`\n    --> crates/tb/src/xtb/singlepoint.rs:7318:13\n     |\n7318 |         use crate::repulsion::effective::EffectiveRepulsion;\n     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `crate::container::InteractionList`\n    --> crates/tb/src/xtb/singlepoint.rs:7482:13\n     |\n7482 |         use crate::container::InteractionList;\n     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `crate::coulomb::effective::EffectiveCoulomb`\n    --> crates/tb/src/xtb/singlepoint.rs:7483:13\n     |\n7483 |         use crate::coulomb::effective::EffectiveCoulomb;\n     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `crate::disp::d4::D4Dispersion`\n    --> crates/tb/src/xtb/singlepoint.rs:7484:13\n     |\n7484 |         use crate::disp::d4::D4Dispersion;\n     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `crate::repulsion::effective::EffectiveRepulsion`\n    --> crates/tb/src/xtb/singlepoint.rs:7485:13\n     |\n7485 |         use crate::repulsion::effective::EffectiveRepulsion;\n     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `crate::xtb::common::PreparedXtbSystem`\n    --> crates/tb/src/xtb/singlepoint.rs:8452:9\n     |\n8452 |     use crate::xtb::common::PreparedXtbSystem;\n     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `crate::xtb::common::PreparedXtbSystem`\n    --> crates/tb/src/coulomb/shell.rs:2614:9\n     |\n2614 |     use crate::xtb::common::PreparedXtbSystem;\n     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `crate::xtb::common::PreparedXtbSystem`\n  --> crates/tb/src/scf/coulomb_boundary.rs:44:9\n   |\n44 |     use crate::xtb::common::PreparedXtbSystem;\n   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `crate::context::Context`\n --> crates/tb/src/scf/driver/tests.rs:6:5\n  |\n6 | use crate::context::Context;\n  |     ^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused imports: `Array1` and `Array2`\n    --> crates/tb/src/scf/energy.rs:1502:26\n     |\n1502 |     use ndarray::{array, Array1, Array2};\n     |                          ^^^^^^  ^^^^^^\n\nwarning: unused variable: `h0_digest`\n    --> crates/tb/src/xtb/singlepoint.rs:7337:13\n     |\n7337 |         let h0_digest = h0.provenance_digest();\n     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_h0_digest`\n     |\n     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused variable: `h0_digest`\n    --> crates/tb/src/xtb/singlepoint.rs:7508:13\n     |\n7508 |         let h0_digest = h0.provenance_digest();\n     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_h0_digest`\n\nwarning: unused variable: `ctx`\n    --> crates/tb/src/xtb/singlepoint.rs:7515:13\n     |\n7515 |         let ctx = crate::context::Context::default();\n     |             ^^^ help: if this is intentional, prefix it with an underscore: `_ctx`\n\nwarning: multiple methods are never used\n   --> crates/tb/src/xtb/common.rs:79:19\n    |\n 70 | impl XtbCommon {\n    | -------------- methods in this implementation\n...\n 79 |     pub(crate) fn coulomb(&self) -> &EffectiveCoulomb {\n    |                   ^^^^^^^\n...\n 91 |     pub(crate) fn max_iterations(&self) -> usize {\n    |                   ^^^^^^^^^^^^^^\n...\n 95 |     pub(crate) fn set_max_iterations(&mut self, max_iterations: usize) {\n    |                   ^^^^^^^^^^^^^^^^^^\n...\n 99 |     pub(crate) fn mixer_damping(&self) -> Real {\n    |                   ^^^^^^^^^^^^^\n...\n103 |     pub(crate) fn set_mixer_damping(&mut self, mixer_damping: Real) {\n    |                   ^^^^^^^^^^^^^^^^^\n...\n115 |     pub(crate) fn solvation_model_type(&self) -> Option<SolvationModelType> {\n    |                   ^^^^^^^^^^^^^^^^^^^^\n...\n119 |     pub(crate) fn solvation_model_label(&self) -> Option<&str> {\n    |                   ^^^^^^^^^^^^^^^^^^^^^\n...\n145 |     pub(crate) fn variable_info(&self) -> PotentialInfo {\n    |                   ^^^^^^^^^^^^^\n...\n159 |     pub(crate) fn nao(&self) -> usize {\n    |                   ^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `solvation_method_family` is never used\n   --> crates/tb/src/xtb/common.rs:331:21\n    |\n331 | pub(crate) const fn solvation_method_family() -> MethodFamily {\n    |                     ^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `tb` (lib test) generated 19 warnings (run `cargo fix --lib -p tb --tests` to apply 17 suggestions)\n    Finished `release` profile [optimized] target(s) in 20.93s\n     Running unittests src/lib.rs (target/release/build/tb/116112bc0c3c2a86/out/tb-116112bc0c3c2a86)\n"
+  }
+]

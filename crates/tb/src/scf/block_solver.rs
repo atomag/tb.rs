@@ -812,6 +812,7 @@ mod tests {
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
         let geometry =
             build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let geometry = geometry.as_problem();
         let blocks =
             exact_scf_ao_blocks(&basis, &geometry.integrals, &geometry.h0_matrix).expect("blocks");
         assert_eq!(blocks.len(), 2);
@@ -825,6 +826,7 @@ mod tests {
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
         let geometry =
             build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let geometry = geometry.as_problem();
         let blocks =
             exact_scf_ao_blocks(&basis, &geometry.integrals, &geometry.h0_matrix).expect("blocks");
         assert_eq!(blocks.len(), 1);
@@ -838,6 +840,7 @@ mod tests {
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
         let geometry =
             build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let geometry = geometry.as_problem();
         let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
             &basis,
             &geometry.integrals,
@@ -891,6 +894,7 @@ mod tests {
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
         let geometry =
             build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let geometry = geometry.as_problem();
         let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
             &basis,
             &geometry.integrals,
@@ -921,6 +925,7 @@ mod tests {
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
         let geometry =
             build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let geometry = geometry.as_problem();
         let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
             &basis,
             &geometry.integrals,
@@ -947,6 +952,7 @@ mod tests {
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
         let geometry =
             build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let geometry = geometry.as_problem();
         let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
             &basis,
             &geometry.integrals,
@@ -1011,6 +1017,7 @@ mod tests {
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
         let geometry =
             build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let geometry = geometry.as_problem();
         let block_solver = ScfBlockEigensolver::from_exact_scf_graph(
             &basis,
             &geometry.integrals,
@@ -1081,6 +1088,7 @@ mod tests {
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
         let geometry =
             build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let geometry = geometry.as_problem();
         let block_solver = ScfBlockEigensolver::from_exact_scf_graph(
             &basis,
             &geometry.integrals,

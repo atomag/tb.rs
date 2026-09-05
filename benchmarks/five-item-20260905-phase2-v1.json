@@ -1,0 +1,38 @@
+[
+  {
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "stda",
+      "--release",
+      "--offline",
+      "--lib",
+      "cached_in_place_response",
+      "--",
+      "--test-threads=1"
+    ],
+    "exit_code": 0,
+    "seconds": 2.620920125002158,
+    "stdout": "\nrunning 1 test\ntest tda::response_work::tests::cached_in_place_response_is_bit_identical_to_the_original_packed_algorithm ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 82 filtered out; finished in 0.00s\n\n",
+    "stderr": "   Compiling stda v0.1.0 (/Users/boyu/code/ctb.rs/crates/stda)\n    Finished `release` profile [optimized] target(s) in 2.28s\n     Running unittests src/lib.rs (target/release/build/stda/7655190b3eca5296/out/stda-7655190b3eca5296)\n"
+  },
+  {
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "stda",
+      "--release",
+      "--offline",
+      "--test",
+      "prepared_response",
+      "--",
+      "--test-threads=1"
+    ],
+    "exit_code": 0,
+    "seconds": 2.53503129199089,
+    "stdout": "\nrunning 4 tests\ntest gfn2_provider_is_explicit_convergence_checked_and_borrows_both_spin_layouts ... ok\ntest malformed_ao_maps_and_mismatched_elements_return_errors ... ok\ntest repeated_spectrum_sos_and_frequencies_reuse_prepared_products ... ok\ntest state_model_basis_and_geometry_replacements_invalidate_exact_owners ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s\n\n",
+    "stderr": "   Compiling stda v0.1.0 (/Users/boyu/code/ctb.rs/crates/stda)\n    Finished `release` profile [optimized] target(s) in 1.83s\n     Running tests/prepared_response.rs (target/release/build/stda/721c8e8282e72c03/out/prepared_response-721c8e8282e72c03)\n"
+  }
+]
