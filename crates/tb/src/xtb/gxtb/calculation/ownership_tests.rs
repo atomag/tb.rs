@@ -59,6 +59,90 @@ fn concrete_session_matches_direct_scf_for_stda_geometries() {
 }
 
 #[test]
+fn session_retains_and_invalidates_preparation() {
+    let molecule = Structure::new(
+        vec![Element::O, Element::H, Element::H],
+        vec![
+            [0.0, 0.0, 0.0].into(),
+            [0.0, 1.432336, 1.107152].into(),
+            [0.0, -1.432336, 1.107152].into(),
+        ],
+    )
+    .unwrap();
+    let mut calculation = Gxtb::default().prepare(molecule.clone()).unwrap();
+    let options = ScfOptions::default();
+    let reference = calculation.energy(&options).unwrap();
+    assert!(reference.convergence.converged);
+    let overlap = calculation.overlap().as_ptr();
+    for _ in 0..3 {
+        calculation.reset_state();
+        let repeated = calculation.energy(&options).unwrap();
+        assert_eq!(repeated.total, reference.total);
+        assert_eq!(
+            repeated.convergence.iterations,
+            reference.convergence.iterations
+        );
+        assert_eq!(calculation.work.preparations(), 1);
+        assert_eq!(
+            calculation.work.prepared_overlap().unwrap().as_ptr(),
+            overlap
+        );
+    }
+    calculation.reset_state();
+    let gradient = calculation.gradient(&options).unwrap();
+    assert_eq!(calculation.work.preparations(), 2);
+    calculation.reset_state();
+    let repeated = calculation.gradient(&options).unwrap();
+    assert_eq!(gradient.gradient, repeated.gradient);
+    assert_eq!(gradient.stress, repeated.stress);
+    assert_eq!(calculation.work.preparations(), 2);
+    calculation.energy(&options).unwrap();
+    assert_eq!(calculation.work.preparations(), 2);
+    calculation
+        .replace_structure(molecule, StateReuse::Preserve)
+        .unwrap();
+    calculation.energy(&options).unwrap();
+    assert_eq!(calculation.work.preparations(), 3);
+}
+
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[test]
+fn gpu_h0_keeps_the_integral_owner() {
+    use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy};
+    let molecule = Structure::new(
+        vec![Element::H, Element::H],
+        vec![[0.0, 0.0, 0.0].into(), [1.4, 0.0, 0.0].into()],
+    )
+    .unwrap();
+    let mut calculation = Gxtb::default()
+        .with_execution(GxtbExecutionPolicy {
+            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
+            ..GxtbExecutionPolicy::default()
+        })
+        .prepare(molecule)
+        .unwrap();
+    let pointer = calculation.overlap().as_ptr();
+    let first = calculation.energy(&ScfOptions::default()).unwrap();
+    assert!(first.convergence.converged);
+    assert_eq!(
+        calculation.work.prepared_overlap().unwrap().as_ptr(),
+        pointer
+    );
+    calculation.reset_state();
+    let repeated = calculation.energy(&ScfOptions::default()).unwrap();
+    assert_eq!(first.total, repeated.total);
+    assert_eq!(
+        first.convergence.iterations,
+        repeated.convergence.iterations
+    );
+    assert_eq!(calculation.work.preparations(), 1);
+    assert_eq!(
+        calculation.work.prepared_overlap().unwrap().as_ptr(),
+        pointer
+    );
+}
+
+#[test]
 fn audit_snapshot_preserves_the_prepared_geometry_cache() {
     let structure = Structure::new(
         vec![Element::Hydrogen, Element::Hydrogen],

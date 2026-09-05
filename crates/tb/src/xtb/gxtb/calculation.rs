@@ -63,7 +63,7 @@ pub struct GxtbAuditResult {
 /// transactional guarantee documented on [`Self::replace_structure`].
 pub struct GxtbCalculation {
     method: Gxtb,
-    pub(crate) system: GxtbSystem,
+    system: GxtbSystem,
     state: Option<ElectronicState>,
     work: SinglepointExecutionRuntime,
 }
@@ -74,7 +74,7 @@ impl GxtbCalculation {
             method,
             system,
             state: None,
-            work: SinglepointExecutionRuntime::default(),
+            work: SinglepointExecutionRuntime::for_session(),
         }
     }
 

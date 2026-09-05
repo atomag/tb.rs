@@ -23,7 +23,7 @@ struct ClassicalPreScfOutput {
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 struct GxtbWebGpuPreparedCache {
     source: Arc<PreparedSystem>,
-    prepared: Arc<PreparedSystem>,
+    hamiltonian: Arc<Array2<Real>>,
 }
 
 #[derive(Debug, Default)]
@@ -190,7 +190,30 @@ impl FinalDerivativeTimingSummary {
     }
 }
 
+/// Options affecting prepared geometry products, independent of electronic state.
+#[derive(Clone, Copy)]
+struct PreparationKey {
+    derivatives: bool,
+    integral_cutoff: Real,
+    one_electron: ScfGxtbOneElectronPolicy,
+    scf: crate::xtb::gxtb::scf::ScfGxtbScfPolicy,
+}
+
+impl PreparationKey {
+    fn supports(self, requested: Self) -> bool {
+        (!requested.derivatives || self.derivatives)
+            && self.integral_cutoff == requested.integral_cutoff
+            && self.one_electron == requested.one_electron
+            && self.scf == requested.scf
+    }
+}
+
 pub(crate) struct SinglepointExecutionRuntime {
+    // Enabled only by concrete sessions whose private system can change solely
+    // through replace_geometry. Low-level mutable fixtures retain eager preparation.
+    retain_geometry: bool,
+    preparation: Option<PreparationKey>,
+    preparations: u64,
     scf: PreparedSinglepointScfState,
     coord: Option<CoordinationDerivatives>,
     derivative_context: Option<HamiltonianDerivativeContext>,
@@ -206,6 +229,19 @@ pub(crate) struct SinglepointExecutionRuntime {
 }
 
 impl SinglepointExecutionRuntime {
+    /// Work owned by a concrete session with explicit geometry invalidation.
+    pub(crate) fn for_session() -> Self {
+        Self {
+            retain_geometry: true,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preparations(&self) -> u64 {
+        self.preparations
+    }
+
     /// Drop interaction-dependent values while retaining geometry and device storage.
     pub(crate) fn invalidate_interactions(&mut self) {
         self.classical_prescf = None;
@@ -214,6 +250,7 @@ impl SinglepointExecutionRuntime {
 
     /// Discard geometry products while retaining the device and reusable work buffers.
     pub(crate) fn replace_geometry(&mut self, interaction_cache: ContainerCache) {
+        self.preparation = None;
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         {
             if let Some(context) = self.scf.take_gxtb_webgpu_context() {
@@ -239,6 +276,9 @@ impl SinglepointExecutionRuntime {
 impl Default for SinglepointExecutionRuntime {
     fn default() -> Self {
         Self {
+            retain_geometry: false,
+            preparation: None,
+            preparations: 0,
             scf: PreparedSinglepointScfState::default(),
             coord: None,
             derivative_context: None,

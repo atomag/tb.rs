@@ -91,33 +91,36 @@ pub(super) fn prepare_classical_prescf(
             return Ok(total_energy);
         }
 
-        let (repulsion_energies, repulsion_grad, repulsion_sigma) = if compute_derivatives {
-            calc.repulsion.get_engrad_sigma_atomwise(mol)
+        let (repulsion_energies, repulsion_derivatives) = if compute_derivatives {
+            let (energies, gradient, sigma) = calc.repulsion.get_engrad_sigma_atomwise(mol);
+            (energies, Some((gradient, sigma)))
         } else {
-            (
-                calc.repulsion.get_potential(mol),
-                Array2::zeros((mol.natoms, 3)),
-                Array2::zeros((3, 3)),
-            )
+            (calc.repulsion.get_potential(mol), None)
         };
-        let (dispersion_energies, dispersion_grad, dispersion_sigma) = if compute_derivatives {
+        let (dispersion_energies, dispersion_derivatives) = if compute_derivatives {
             let (energy, energies, gradient, sigma) = calc
                 .dispersion
                 .non_scf_full_atomwise(mol, &mut runtime.dispersion_cache)?;
             debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
-            (energies, gradient, sigma)
+            (energies, Some((gradient, sigma)))
         } else {
             (
                 calc.dispersion
                     .non_scf_energies(mol, &mut runtime.dispersion_cache)?,
-                Array2::zeros((mol.natoms, 3)),
-                Array2::zeros((3, 3)),
+                None,
             )
         };
 
+        // Scalar operations allocate no placeholder derivative matrices. Keep the
+        // original component addition and atomwise summation order unchanged.
         let mut total_energies = &repulsion_energies + &dispersion_energies;
-        let mut total_grad = compute_derivatives.then(|| repulsion_grad + &dispersion_grad);
-        let mut total_sigma = compute_derivatives.then(|| repulsion_sigma + &dispersion_sigma);
+        let (mut total_grad, mut total_sigma) =
+            match (repulsion_derivatives, dispersion_derivatives) {
+                (Some((rep_grad, rep_sigma)), Some((disp_grad, disp_sigma))) => {
+                    (Some(rep_grad + &disp_grad), Some(rep_sigma + &disp_sigma))
+                }
+                _ => (None, None),
+            };
 
         if let Some(halogen) = &calc.halogen {
             let mut halogen_energies = vec![0.0; mol.natoms];

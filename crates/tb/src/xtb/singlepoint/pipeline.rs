@@ -38,9 +38,9 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     // g-xTB runtime components see the same periodic image. The returned
     // gradient still maps one-to-one to the caller's atom order because an
     // integer lattice translation has an identity Cartesian derivative.
-    let canonical_mol = xtb_calc
-        .h0
-        .is_gxtb()
+    // A finite structure already uses its canonical coordinates. Borrow it;
+    // central_cell_canonicalized would only allocate an identical clone here.
+    let canonical_mol = (xtb_calc.h0.is_gxtb() && mol.periodic != PeriodicBoundary::None)
         .then(|| mol.central_cell_canonicalized())
         .transpose()?;
     let mol = canonical_mol.as_ref().unwrap_or(mol);

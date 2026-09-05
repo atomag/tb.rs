@@ -68,6 +68,28 @@ pub(crate) fn validate_state(
             "electronic state does not match the prepared layout: {nao} AOs, {nsh} shells, {nat} atoms, {nspin} spin channels"
         )));
     }
+    // C- and Fortran-order matrices are both contiguous and can be borrowed
+    // directly. Strided owned slices with holes require an explicit caller-side
+    // conversion; accepting them would hide a packing allocation in the hot path.
+    let contiguous = state
+        .density
+        .iter()
+        .chain(&state.coeff)
+        .chain(&state.dpat)
+        .chain(&state.qpat)
+        .all(|matrix| matrix.as_slice_memory_order().is_some())
+        && state
+            .emo
+            .iter()
+            .chain(&state.focc)
+            .chain(&state.qat)
+            .chain(&state.qsh)
+            .all(|values| values.as_slice().is_some());
+    if !contiguous {
+        return Err(Error::InvalidInput(
+            "electronic state channels must have contiguous storage".to_string(),
+        ));
+    }
     Ok(())
 }
 

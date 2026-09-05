@@ -34,7 +34,7 @@ use super::system::Gfn2System;
 /// [`Self::reset_state`] to request a new initial guess after such an error.
 pub struct Gfn2Calculation {
     method: Gfn2,
-    pub(crate) system: Gfn2System,
+    system: Gfn2System,
     state: Option<ElectronicState>,
     work: SinglepointExecutionRuntime,
 }
@@ -45,7 +45,7 @@ impl Gfn2Calculation {
             method,
             system,
             state: None,
-            work: SinglepointExecutionRuntime::default(),
+            work: SinglepointExecutionRuntime::for_session(),
         }
     }
 
@@ -253,5 +253,49 @@ impl Gfn2Calculation {
     pub fn add_interaction(&mut self, interaction: Box<dyn InteractionType>) {
         self.system.add_interaction(interaction);
         self.work.invalidate_interactions();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mctc::io::Element;
+
+    #[test]
+    fn session_retains_and_invalidates_preparation() {
+        let molecule = Structure::new(
+            vec![Element::H, Element::H],
+            vec![[0.0, 0.0, 0.0].into(), [1.4, 0.0, 0.0].into()],
+        )
+        .unwrap();
+        let mut calculation = Gfn2::default().prepare(molecule.clone()).unwrap();
+        let options = ScfOptions::default();
+        let reference = calculation.energy(&options).unwrap();
+        assert!(reference.convergence.converged);
+        let overlap = calculation.work.prepared_overlap().unwrap().as_ptr();
+        for _ in 0..3 {
+            calculation.reset_state();
+            let repeated = calculation.energy(&options).unwrap();
+            assert_eq!(repeated.total, reference.total);
+            assert_eq!(
+                repeated.convergence.iterations,
+                reference.convergence.iterations
+            );
+            assert_eq!(calculation.work.preparations(), 1);
+            assert_eq!(
+                calculation.work.prepared_overlap().unwrap().as_ptr(),
+                overlap
+            );
+        }
+        calculation.reset_state();
+        calculation.gradient(&options).unwrap();
+        assert_eq!(calculation.work.preparations(), 2);
+        calculation.energy(&options).unwrap();
+        assert_eq!(calculation.work.preparations(), 2);
+        calculation
+            .replace_structure(molecule, StateReuse::Preserve)
+            .unwrap();
+        calculation.energy(&options).unwrap();
+        assert_eq!(calculation.work.preparations(), 3);
     }
 }
