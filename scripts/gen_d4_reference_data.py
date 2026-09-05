@@ -24,7 +24,6 @@ refcovcn = [[0.0] * (MAX_ELEM + 1) for _ in range(MAX_REF + 1)]
 refcn = [[0.0] * (MAX_ELEM + 1) for _ in range(MAX_REF + 1)]
 refsys = [[0] * (MAX_ELEM + 1) for _ in range(MAX_REF + 1)]
 alphaiw = [[[0.0] * (MAX_ELEM + 1) for _ in range(MAX_REF + 1)] for _ in range(N_FREQ)]
-secq = [0.0] * (N_SEC + 1)
 sscale = [0.0] * (N_SEC + 1)
 secaiw = [[0.0] * (N_SEC + 1) for _ in range(N_FREQ)]
 
@@ -107,9 +106,7 @@ for m in scalar_pat.finditer(text_wo_vec):
         continue
 
     if j is None:
-        if name == "secq" and 1 <= i <= N_SEC:
-            secq[i] = parse_num(sval)
-        elif name == "sscale" and 1 <= i <= N_SEC:
+        if name == "sscale" and 1 <= i <= N_SEC:
             sscale[i] = parse_num(sval)
         continue
 
@@ -179,11 +176,6 @@ def emit_3d_f(name: str, arr: list[list[list[float]]]) -> str:
 content = """// Auto-generated from tblite/subprojects/dftd4/src/dftd4/reference.inc
 // Do not edit manually; regenerate with scripts/gen_d4_reference_data.py.
 
-pub const MAX_ELEM: usize = 118;
-pub const MAX_REF: usize = 7;
-pub const N_FREQ: usize = 23;
-pub const N_SEC: usize = 17;
-
 """
 content += emit_1d_int("REFN", refn)
 content += "\n"
@@ -206,8 +198,6 @@ content += "\n"
 content += emit_2d_int("REFSYS", refsys)
 content += "\n"
 content += emit_3d_f("ALPHAIW", alphaiw)
-content += "\n"
-content += emit_1d_f("SECQ", secq)
 content += "\n"
 content += emit_1d_f("SSCALE", sscale)
 content += "\n"

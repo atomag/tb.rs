@@ -1,113 +1,45 @@
-use std::mem::size_of;
+use mctc::io::{Element, Structure};
+use nalgebra::Point3;
+use tb::xtb::{Gfn2, Gfn2Calculation, Gxtb, GxtbCalculation, StateReuse, XtbCalculation, XtbModel};
+use tb::{AtomicEnergyResult, EnergyResult, GradientResult, ScfOptions};
 
-use ndarray::Array2;
-use tb::error::Result;
-use tb::xtb::gxtb::charge::{
-    Energy as ChargeEnergy, Expansion, FirstOrder, FourthOrder, SecondOrder, ThirdOrder,
-};
-use tb::xtb::gxtb::environment::{AtomicEnvironment, CoordinationChannels, CoordinationView};
-use tb::xtb::gxtb::exchange::{self, mulliken, onsite};
-use tb::xtb::gxtb::multipole::Electrostatics;
-use tb::xtb::gxtb::one_electron::Hamiltonian;
-use tb::xtb::gxtb::scf::RuntimeCache;
-use tb::xtb::gxtb::spin::Polarization;
-use tb::xtb::gxtb::{
-    EnergyBreakdown, GeometryInput, Model, Parameters, PrepareOptions, PreparedSystem,
-    ResponseLevel,
-};
-
-#[test]
-fn gxtb_public_facade_exposes_supported_types() {
-    let parameters = Parameters::builtin();
-    assert_eq!(parameters, Parameters::default());
-
-    let breakdown = EnergyBreakdown::default();
-    assert_eq!(breakdown, EnergyBreakdown::default());
-
-    let response = ResponseLevel::for_nuclear_derivatives(false);
-    assert_eq!(response, ResponseLevel::Energy);
-    assert_eq!(response, ResponseLevel::EnergyOnly);
-    assert_eq!(PrepareOptions::default().response, ResponseLevel::Gradient);
-
-    let prepare: for<'a> fn(&Model, GeometryInput<'a>, PrepareOptions) -> Result<PreparedSystem> =
-        Model::prepare;
-    let _ = prepare;
-
-    let eeqbc = [1.0];
-    let qvszp = [2.0];
-    let internal = [3.0];
-    let d4s_rev = [4.0];
-    let channels = CoordinationView {
-        eeqbc: &eeqbc,
-        qvszp: &qvszp,
-        internal: &internal,
-        d4s_rev: &d4s_rev,
-    };
-    assert_eq!(channels.charge_equilibration(), &eeqbc);
-    assert_eq!(channels.basis(), &qvszp);
-    assert_eq!(channels.hamiltonian(), &internal);
-    assert_eq!(channels.dispersion(), &d4s_rev);
-
-    let one_electron = Hamiltonian {
-        h_eht: Array2::zeros((1, 1)),
-        h_h1_anisotropy: Array2::zeros((1, 1)),
-        h_acp: Array2::zeros((1, 1)),
-        hamiltonian: Array2::zeros((1, 1)),
-    };
-    assert_eq!(one_electron.h1_correction().dim(), (1, 1));
-
-    assert!(size_of::<Model>() > 0);
-    assert!(size_of::<PreparedSystem>() > 0);
-    assert!(size_of::<AtomicEnvironment>() > 0);
-    assert!(size_of::<CoordinationChannels>() > 0);
-    assert!(size_of::<GeometryInput<'static>>() > 0);
-    assert!(size_of::<RuntimeCache>() > 0);
-    assert!(size_of::<Expansion>() > 0);
-    assert!(size_of::<ChargeEnergy>() > 0);
-    assert!(size_of::<FirstOrder>() > 0);
-    assert!(size_of::<SecondOrder>() > 0);
-    assert!(size_of::<ThirdOrder>() > 0);
-    assert!(size_of::<FourthOrder>() > 0);
-    assert!(size_of::<Electrostatics>() > 0);
-    assert!(size_of::<Polarization>() > 0);
-    assert!(size_of::<exchange::Fock>() > 0);
-    assert!(size_of::<mulliken::Kernel>() > 0);
-    assert!(size_of::<mulliken::Fock>() > 0);
-    assert!(size_of::<onsite::Fock>() > 0);
-    assert!(size_of::<tb::electronic::HamiltonianIntegrals>() > 0);
-    assert_eq!(tb::xtb::gfn2::gfn2_rep_alpha().len(), 86);
-    assert_eq!(tb::xtb::gfn2::gfn2_rep_zeff().len(), 86);
-
-    let _: Option<tb::electronic::Wavefunction> = None::<tb::wavefunction::Wavefunction>;
-    let _: Option<tb::electronic::Potential> = None::<tb::scf::potential::Potential>;
-    let _: Option<tb::xtb::GxtbModel> = None::<Model>;
-    let _: Option<tb::xtb::GxtbPreparedPreScfComponents> = None::<PreparedSystem>;
-    let _: Option<tb::xtb::GxtbDerivativeCapability> = None::<ResponseLevel>;
-    let _: Option<tb::xtb::GxtbShellTbRuntime> = None::<Expansion>;
-    let _: Option<tb::xtb::GxtbAnisotropicElectrostatics> = None::<Electrostatics>;
-    let _: Option<tb::xtb::GxtbSpinPolarization> = None::<Polarization>;
-    let _: Option<tb::xtb::GxtbMfxOfxDenseFock> = None::<exchange::Fock>;
+fn h2() -> Structure {
+    Structure::new(
+        vec![Element::Hydrogen, Element::Hydrogen],
+        vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+    )
+    .unwrap()
 }
 
 #[test]
-fn canonical_facade_exposes_maintained_calculation_types() {
-    use tb::calculation::{
-        CalculationOptions, CalculationRequest, CalculationResult, CalculatorBuilder,
-    };
-    use tb::method::{XtbCalculator, XtbMethod};
+fn public_facade_exposes_concrete_maintained_method_lifecycles() {
+    let _gfn2_prepare: fn(Gfn2, Structure) -> tb::Result<Gfn2Calculation> = Gfn2::prepare;
+    let _gxtb_prepare: fn(Gxtb, Structure) -> tb::Result<GxtbCalculation> = Gxtb::prepare;
+    let _gfn2_energy: fn(&mut Gfn2Calculation, &ScfOptions) -> tb::Result<EnergyResult> =
+        Gfn2Calculation::energy;
+    let _gxtb_gradient: fn(&mut GxtbCalculation, &ScfOptions) -> tb::Result<GradientResult> =
+        GxtbCalculation::gradient;
+    let _gxtb_atom_energies: fn(
+        &mut GxtbCalculation,
+        &ScfOptions,
+    ) -> tb::Result<AtomicEnergyResult> = GxtbCalculation::atomic_energies;
+    let _replace: fn(&mut GxtbCalculation, Structure, StateReuse) -> tb::Result<()> =
+        GxtbCalculation::replace_structure;
+}
 
-    let options = CalculationOptions::default();
-    assert!(options.max_iterations > 0);
-    let request = CalculationRequest::default();
-    assert!(!request.retain_electronic_state);
-    assert!(request.initial_electronic_state.is_none());
-    let result = CalculationResult::default();
-    assert!(result.electronic_state().is_none());
-    assert_eq!(XtbMethod::Gfn2.name(), "GFN2-xTB");
-    assert_eq!(XtbMethod::Gxtb.name(), "g-xTB");
+#[test]
+fn closed_runtime_dispatch_prepares_only_concrete_xtb_sessions() {
+    let structure = h2();
+    let model = XtbModel::Gxtb(Gxtb::default());
+    let calculation = model.prepare(structure).unwrap();
+    assert!(matches!(calculation, XtbCalculation::Gxtb(_)));
+}
 
-    let _gfn2_builder: fn(&mctc::io::Structure) -> tb::Result<Box<dyn tb::Calculator>> =
-        CalculatorBuilder::gfn2;
-    let _gxtb_constructor: fn(&mctc::io::Structure) -> tb::Result<XtbCalculator> =
-        XtbCalculator::gxtb;
+#[test]
+fn operation_specific_results_leave_state_in_the_session() {
+    let mut calculation = Gfn2::default().prepare(h2()).unwrap();
+    let result = calculation.energy(&ScfOptions::default()).unwrap();
+    assert!(result.convergence.converged);
+    assert!(result.total.is_finite());
+    assert!(calculation.state().is_some());
 }

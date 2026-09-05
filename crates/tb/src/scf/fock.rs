@@ -3,7 +3,7 @@ use crate::electronic::integrals::{HamiltonianIntegrals, SparseIntegralKernelCac
 use crate::error::{Error, Result};
 use crate::scf::potential::{Potential, ScfPotentialScratch};
 use crate::scf::scc_potential::build_scc_potential;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use crate::xtb::h0::CoreHamiltonian;
 use mctc::io::Structure;
 use ndarray::Array2;
@@ -12,7 +12,7 @@ use ndarray::Array2;
 pub(crate) fn build_fock_matrix(
     hamiltonian: &CoreHamiltonian,
     h0: &Array2<f64>,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     overlap: &Array2<f64>,
     structure: &Structure,
     basis: &BasisSet,
@@ -36,7 +36,7 @@ pub(crate) fn build_fock_matrix_into(
     fock: &mut Array2<f64>,
     hamiltonian: &CoreHamiltonian,
     h0: &Array2<f64>,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     overlap: &Array2<f64>,
     structure: &Structure,
     basis: &BasisSet,
@@ -1153,8 +1153,8 @@ mod tests {
     use crate::scf::runtime::ScfScratch;
     use crate::scf::scc_potential::update_scc_potential_for_fock;
     use crate::scf::spin::validate_spin_occupation_model;
-    use crate::wavefunction::magnet_to_updown_3;
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::magnet_to_updown_3;
+    use crate::electronic::ElectronicState;
     use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
@@ -2300,7 +2300,7 @@ mod tests {
         h0.kq2.fill(0.0);
 
         let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         wfn.density[0].fill(0.0);
         wfn.qat[0].fill(0.0);
         wfn.dpat[0].fill(0.0);

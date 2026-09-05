@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::scf::convergence::ConvergenceStatus;
 use crate::scf::diis::DiisCoefficientSolver;
 #[cfg(test)]
-use crate::wavefunction::occupation::get_occupation;
+use crate::electronic::occupation::get_occupation;
 use ndarray::{Array1, Array2};
 
 const HARTREE_PER_EV: f64 = 1.0 / 27.211_386_245_988;

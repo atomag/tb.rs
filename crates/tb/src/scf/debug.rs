@@ -1,5 +1,5 @@
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 
@@ -31,7 +31,7 @@ fn format_array2_csv(values: &Array2<f64>) -> String {
     out
 }
 
-pub(crate) fn debug_print_wavefunction_arrays_if_requested(iter: usize, wfn: &Wavefunction) {
+pub(crate) fn debug_print_wavefunction_arrays_if_requested(iter: usize, wfn: &ElectronicState) {
     if diagnostic_env_var_os!("TB_DEBUG_WFN_ARRAYS").is_none() {
         return;
     }
@@ -88,7 +88,7 @@ pub(crate) fn debug_print_coeff_array_if_requested(iter: usize, spin: usize, coe
 
 pub(crate) fn debug_print_projectors_if_requested(
     iter: usize,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     reduced_debug_solutions: &[Option<ReducedDebugSolution>],
 ) {
     if diagnostic_env_var!("TB_DEBUG_PROJECTOR").is_err() {
@@ -262,7 +262,7 @@ pub(crate) fn debug_print_potential_if_requested(iter: usize, potential: &ScfPot
 }
 
 pub(crate) fn debug_print_atomic_multipoles_if_requested(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     label: &str,
     iter: Option<usize>,
@@ -781,7 +781,7 @@ fn format_symmetric_upper_array2_csv(values: &Array2<f64>) -> String {
     out
 }
 
-fn shell_charge_debug_summary(wfn: &Wavefunction, channel: usize) -> (f64, f64, f64) {
+fn shell_charge_debug_summary(wfn: &ElectronicState, channel: usize) -> (f64, f64, f64) {
     let Some(qsh) = wfn.qsh.get(channel) else {
         return (0.0, 0.0, 0.0);
     };

@@ -1380,7 +1380,7 @@ compatible.
    Add a D4S-rev model path with g-xTB reference charges/polarizabilities and
    the modified charge scaling. The binary symbols show g-xTB-specific reference
    tables, so the existing D4/D4S code must be extended rather than reused as-is.
-   Current Rust status: `dftd4::model::GxtbD4SRevModel` is table-backed for
+   Current Rust status: `revd4::RevD4Model` is table-backed for
    `Z=1..103`, precomputes reference C6 values with the existing D4 quadrature,
    and implements the pairwise D4S-rev reference weighting. `tblite` exposes
    `D4Dispersion::from_gxtb(structure)` with the x64 call-site parameters
@@ -1388,7 +1388,7 @@ compatible.
    `s9 = 1.826410691`, plus the lower-level
    `new_d4srev_dispersion(structure, s6, s8, a1, s9)`. The current
    released-binary path is represented by
-   `D4Dispersion::from_gxtb_binary_wired(structure)`, which multiplies the SI
+   `D4Dispersion::from_released_gxtb(structure)`, which multiplies the SI
    Eq. 161 two-body and ATM scales by named zero constants. This follows the
    SI statement that the DFT-revD4 charge dependency and ATM term were still
    subject to future changes and avoids deleting implemented equations merely

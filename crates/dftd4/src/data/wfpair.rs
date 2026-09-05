@@ -10,20 +10,8 @@ pub fn get_wfpair_val(numi: usize, numj: usize) -> Real {
     get_wfpair_val_num(numi, numj)
 }
 
-pub fn get_wfpair_val_sym(symi: &str, symj: &str) -> Real {
-    let numi = element_number(symi);
-    let numj = element_number(symj);
-    get_wfpair_val_num(numi, numj)
-}
-
 pub fn get_wfpair_val_num(numi: usize, numj: usize) -> Real {
     WEIGHT_FACTORS[numi - 1][numj - 1]
-}
-
-fn element_number(symbol: &str) -> usize {
-    mctc::io::Element::from_symbol(symbol)
-        .unwrap_or_else(|_| panic!("unknown element symbol {symbol}"))
-        .atomic_number() as usize
 }
 
 pub const WEIGHT_FACTORS: [[Real; MAX_ELEM]; MAX_ELEM] = [
@@ -14197,6 +14185,5 @@ mod tests {
     fn get_wfpair_val_num_matches_table() {
         assert_eq!(get_wfpair_val_num(1, 1), WEIGHT_FACTORS[0][0]);
         assert_eq!(get_wfpair_val_num(118, 118), WEIGHT_FACTORS[117][117]);
-        assert_eq!(get_wfpair_val_sym("H", "H"), WEIGHT_FACTORS[0][0]);
     }
 }

@@ -19,17 +19,17 @@ pub fn scf_iterate_with_cn(
     settings: &ScfSettings,
     cn: Option<&[f64]>,
 ) -> Result<ScfResult> {
-    scf_iterate_with_cn_dispersion(structure, basis, hamiltonian, settings, cn, None, None)
+    scf_iterate_with_cn_d4(structure, basis, hamiltonian, settings, cn, None, None)
 }
 
-/// Run SCF iterations with optional coordination numbers and dispersion runtime.
-pub fn scf_iterate_with_cn_dispersion(
+/// Run SCF iterations with optional coordination numbers and a concrete D4 backend.
+pub fn scf_iterate_with_cn_d4(
     structure: &Structure,
     basis: &BasisSet,
     hamiltonian: &CoreHamiltonian,
     settings: &ScfSettings,
     cn: Option<&[f64]>,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
     let mut settings_owned = settings.clone();
@@ -76,7 +76,7 @@ pub(crate) fn scf_iterate_prepared_gfn2(
     settings: &mut ScfSettings,
     cn: Option<&[f64]>,
     prepared: &PreparedGfn2ScfRuntime,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
     debug_assert_eq!(hamiltonian.method_kind(), CoreMethod::Gfn2);
@@ -115,11 +115,11 @@ fn scf_iterate_with_method_hooks(
     shell_selfenergy: Option<&[f64]>,
     multipole: Option<&Multipole>,
     third_order: Option<&ThirdOrderInteraction>,
-    geometry_cache: Option<&ScfGeometryCache>,
-    method_hooks: &mut dyn ScfMethodHooks,
+    geometry_cache: Option<ScfProblem<'_>>,
+    method_hooks: &mut (impl ScfMethodHooks + ?Sized),
     dense_fock: Option<&mut dyn DenseFockContribution>,
     interactions: Option<&InteractionList>,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
@@ -179,11 +179,11 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     shell_selfenergy: Option<&[f64]>,
     multipole: Option<&Multipole>,
     third_order: Option<&ThirdOrderInteraction>,
-    geometry_cache: Option<&ScfGeometryCache>,
-    method_hooks: &mut dyn ScfMethodHooks,
+    geometry_cache: Option<ScfProblem<'_>>,
+    method_hooks: &mut (impl ScfMethodHooks + ?Sized),
     mut dense_fock: Option<&mut dyn DenseFockContribution>,
     interactions: Option<&InteractionList>,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     mut dcache: Option<&mut ContainerCache>,
     mut icache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
@@ -212,7 +212,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     } else {
         owned_geometry_cache =
             build_scf_geometry_cache(hamiltonian, basis, structure, cn, shell_selfenergy, None)?;
-        &owned_geometry_cache
+        owned_geometry_cache.as_problem()
     };
 
     let convergence_spec = crate::scf::convergence::ScfConvergenceSpec::from_criteria_with(
@@ -666,7 +666,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         let mut pending_method_fock = if use_prefetched_generation {
             prefetched_method_fock.take()
         } else {
-            let Wavefunction {
+            let ElectronicState {
                 density,
                 coeff,
                 qsh,
@@ -694,7 +694,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             }
             true
         } else {
-            let Wavefunction {
+            let ElectronicState {
                 density,
                 coeff,
                 qsh,
@@ -737,25 +737,25 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         let dense_add_started = timing.as_ref().map(|_| Instant::now());
         if !method_owns_dense_fock && !pending_owns_dense_fock {
             if let Some(contribution) = dense_fock.as_mut() {
-            let nspin = wfn.nspin;
-            let Wavefunction {
-                density,
-                coeff,
-                qsh,
-                ..
-            } = &mut *wfn;
-            let charge_shell_charges = qsh.first().map(|charges| charges.view());
-            add_dense_fock_contribution_to_channels(
-                *contribution,
-                structure,
-                basis,
-                overlap,
-                density,
-                nspin,
-                charge_shell_charges,
-                next_dense_fock_generation.take(),
-                &mut coeff[..nspin],
-            )?;
+                let nspin = wfn.nspin;
+                let ElectronicState {
+                    density,
+                    coeff,
+                    qsh,
+                    ..
+                } = &mut *wfn;
+                let charge_shell_charges = qsh.first().map(|charges| charges.view());
+                add_dense_fock_contribution_to_channels(
+                    *contribution,
+                    structure,
+                    basis,
+                    overlap,
+                    density,
+                    nspin,
+                    charge_shell_charges,
+                    next_dense_fock_generation.take(),
+                    &mut coeff[..nspin],
+                )?;
                 if let (Some(stats), Some(started)) = (timing.as_mut(), dense_add_started) {
                     stats.dense_fock_add_time += started.elapsed();
                     stats.dense_fock_add_calls += 1;
@@ -1187,8 +1187,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 .as_mut()
                 .expect("translation-block cycle requires translation solver state");
             let nspin = wfn.nspin.max(1);
-            let wfn_ref: &mut Wavefunction = &mut wfn;
-            let Wavefunction {
+            let wfn_ref: &mut ElectronicState = &mut wfn;
+            let ElectronicState {
                 coeff: coeff_channels,
                 emo: emo_channels,
                 density: density_channels,
@@ -1244,8 +1244,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             let solver0 = &mut solver0_slice[0];
             let solver1 = &mut solver1_slice[0];
 
-            let wfn_ref: &mut Wavefunction = &mut wfn;
-            let Wavefunction {
+            let wfn_ref: &mut ElectronicState = &mut wfn;
+            let ElectronicState {
                 coeff: coeff_channels,
                 emo: emo_channels,
                 ..
@@ -1378,8 +1378,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 } else {
                     None
                 };
-                let wfn_ref: &mut Wavefunction = &mut wfn;
-                let Wavefunction {
+                let wfn_ref: &mut ElectronicState = &mut wfn;
+                let ElectronicState {
                     coeff: coeff_channels,
                     emo: emo_channels,
                     ..
@@ -1673,7 +1673,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             }
             let nspin = wfn.nspin;
             let prefetched = {
-                let Wavefunction {
+                let ElectronicState {
                     density,
                     coeff,
                     qsh,
@@ -2236,8 +2236,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                             .to_string(),
                     )
                 })?;
-                let wfn_ref: &mut Wavefunction = &mut wfn;
-                let Wavefunction {
+                let wfn_ref: &mut ElectronicState = &mut wfn;
+                let ElectronicState {
                     coeff: coefficient_channels,
                     emo: energy_channels,
                     ..
@@ -2334,7 +2334,6 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         pending.finish_discard()?;
     }
 
-
     if let Some(solver) = translation_block_solver.as_ref() {
         solver.emit_summary(false);
     }
@@ -2414,7 +2413,7 @@ pub(crate) fn run_prepared_coulomb_scf(
     settings: &mut ScfSettings,
     prepared: &mut PreparedSinglepointScfState,
     interactions: Option<&InteractionList>,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
@@ -2463,24 +2462,22 @@ pub(crate) fn run_prepared_coulomb_scf(
                     ),
                 )?;
                 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-                return resident_gpu::run_gxtb_resident_scf(
-                    resident_gpu::ResidentScfRunInput {
-                        structure,
-                        basis,
-                        hamiltonian,
-                        coulomb,
-                        spin_polarization,
-                        settings,
-                        coordination_numbers: view.cn,
-                        shell_selfenergy: view.shell_selfenergy,
-                        geometry: view.geometry,
-                        runtime,
-                        interactions,
-                        dispersion,
-                        dcache,
-                        icache,
-                    },
-                );
+                return resident_gpu::run_gxtb_resident_scf(resident_gpu::ResidentScfRunInput {
+                    structure,
+                    basis,
+                    hamiltonian,
+                    coulomb,
+                    spin_polarization,
+                    settings,
+                    coordination_numbers: view.cn,
+                    shell_selfenergy: view.shell_selfenergy,
+                    geometry: view.geometry,
+                    runtime,
+                    interactions,
+                    dispersion,
+                    dcache,
+                    icache,
+                });
                 #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
                 return Err(Error::InvalidInput(
                     "required resident g-xTB WebGPU SCF is unavailable on this build or target"
@@ -2503,9 +2500,7 @@ pub(crate) fn run_prepared_coulomb_scf(
                 webgpu,
                 ..
             } = runtime;
-            let prepared_dispersion = prepared_dispersion
-                .as_ref()
-                .map(|dispersion| dispersion as &dyn DispersionType);
+            let prepared_dispersion = prepared_dispersion.as_ref();
             let (dispersion, dcache) = match dispersion {
                 Some(dispersion) => (Some(dispersion), dcache),
                 None => (prepared_dispersion, dcache.or(dispersion_cache.as_mut())),

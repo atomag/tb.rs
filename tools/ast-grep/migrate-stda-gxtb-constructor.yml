@@ -1,0 +1,7 @@
+id: migrate-stda-gxtb-constructor
+language: Rust
+rule:
+  pattern: XtbSystemCore::gxtb(&$STRUCTURE)
+fix: Gxtb::default().prepare($STRUCTURE.clone())
+message: Prepare a concrete g-xTB calculation session.
+severity: error

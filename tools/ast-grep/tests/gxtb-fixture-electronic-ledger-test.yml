@@ -1,0 +1,5 @@
+id: gxtb-fixture-electronic-ledger
+valid:
+  - 'let ledger = calc.fixed_density_electronic_ledger(&state, &options)?;'
+invalid:
+  - 'let ledger = xtb_gxtb_fixed_density_electronic_ledger(&structure, &calc, &state, options)?;'

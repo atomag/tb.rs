@@ -1,0 +1,10 @@
+id: remove-config-app-calculation-impl
+language: Rust
+rule:
+  pattern: |
+    impl AppCalculation {
+      $$$BODY
+    }
+fix: ""
+message: Remove the duplicate application calculation implementation.
+severity: error

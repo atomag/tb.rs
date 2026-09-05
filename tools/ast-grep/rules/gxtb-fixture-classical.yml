@@ -1,0 +1,9 @@
+id: gxtb-fixture-classical
+language: Rust
+message: Use the session-owned geometry for the classical component ledger.
+severity: error
+rule:
+  any:
+    - pattern: '$CALC.compute_gxtb_classical_energy_components($GEOMETRY)'
+    - pattern: '$CALC.classical_energy_components()'
+fix: '$CALC.classical_components()'

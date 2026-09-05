@@ -1,0 +1,9 @@
+id: canonical-scf-options
+valid:
+  - 'fn energy(options: &ScfOptions) { let _ = ScfOptions::default(); }'
+  - 'const MESSAGE: &str = "RunOptions";'
+invalid:
+  - 'use crate::RunOptions;'
+  - 'fn energy(options: &RunOptions) {}'
+  - 'let options = RunOptions::default();'
+  - 'pub struct RunOptions {}'

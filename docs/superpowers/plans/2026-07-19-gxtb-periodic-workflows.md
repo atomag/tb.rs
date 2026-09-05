@@ -39,9 +39,8 @@
 ## Task 3: Native periodic optimizer
 
 **Files:**
-- Modify: `crates/tb/src/disp/type.rs`
-- Modify: `crates/tb/src/disp/d4.rs`
-- Modify: `crates/tb/src/disp/none.rs`
+- Modify: `crates/tb/src/disp/correction/mod.rs`
+- Modify: `crates/tb/src/disp/d4/mod.rs`
 - Modify: `crates/tb/src/xtb/calculator.rs`
 - Modify: `crates/tb/src/xtb/optimization.rs`
 - Modify: `crates/tb/src/xtb/mod.rs`

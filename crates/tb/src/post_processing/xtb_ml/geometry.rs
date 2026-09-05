@@ -9,7 +9,7 @@ use crate::container::ContainerCache;
 use crate::post_processing::xtb_ml::convolution::XtbmlConvolution;
 use crate::post_processing::xtb_ml::features::XtbmlFeature;
 use crate::post_processing::xtb_ml::features::XtbmlFeatureType;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 /// Geometry-based features type
 #[derive(Default, Clone, Debug)]
@@ -32,8 +32,8 @@ impl XtbmlGeometryFeatures {
     /// Setup the feature container
     pub fn setup(&mut self) {
         self.base.label = "geometry-based features".to_string();
-        self.base.dict = crate::api::double_dictionary::DoubleDictionary::new();
-        self.base.dict_ext = crate::api::double_dictionary::DoubleDictionary::new();
+        self.base.dict = crate::post_processing::dictionary::DoubleDictionary::new();
+        self.base.dict_ext = crate::post_processing::dictionary::DoubleDictionary::new();
         self.cn_atom.clear();
     }
 
@@ -41,7 +41,7 @@ impl XtbmlGeometryFeatures {
     pub fn compute_features(
         &mut self,
         _mol: &Structure,
-        _wfn: &Wavefunction,
+        _wfn: &ElectronicState,
         _integrals: &(),
         _cache_list: &mut [ContainerCache],
     ) -> crate::error::Result<()> {
@@ -53,7 +53,7 @@ impl XtbmlGeometryFeatures {
     pub fn compute_extended(
         &mut self,
         _mol: &Structure,
-        _wfn: &Wavefunction,
+        _wfn: &ElectronicState,
         _integrals: &(),
         _cache_list: &mut [ContainerCache],
         _convolution: &XtbmlConvolution,

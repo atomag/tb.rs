@@ -424,17 +424,28 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
 }
 
 #[test]
-fn canonical_calculation_result_has_one_struct_owner() {
+fn operation_results_have_one_owner_and_no_electronic_state() {
     let root = workspace_root();
-    let calculation_api = fs::read_to_string(root.join("crates/tb/src/calculation/api.rs"))
-        .expect("read canonical calculation contract owner");
+    let results = fs::read_to_string(root.join("crates/tb/src/xtb/result.rs"))
+        .expect("read concrete operation result owner");
     let singlepoint = fs::read_to_string(root.join("crates/tb/src/xtb/singlepoint.rs"))
-        .expect("read xTB singlepoint implementation");
-
-    assert!(calculation_api.contains("pub struct CalculationResult"));
-    assert!(calculation_api.contains("pub struct CalculationRequest"));
-    assert!(!calculation_api.contains(concat!("pub struct Single", "PointResult")));
-    assert!(!singlepoint.contains("pub struct CalculationResult"));
+        .expect("read internal single-point implementation");
+    for result in [
+        "EnergyResult",
+        "GradientResult",
+        "AtomicEnergyResult",
+        "ConvergenceReport",
+    ] {
+        assert_eq!(results.matches(&format!("pub struct {result} ")).count(), 1);
+        assert!(!singlepoint.contains(&format!("pub struct {result} ")));
+    }
+    assert!(results.contains("#![deny(missing_docs)]"));
+    assert!(
+        !results.contains("ElectronicState"),
+        "accepted state belongs to the session"
+    );
+    assert!(!singlepoint.contains("pub struct SinglepointOutput"));
+    assert!(!singlepoint.contains("pub electronic_state:"));
 }
 
 #[test]
@@ -446,6 +457,10 @@ fn first_party_calculation_consumers_use_the_canonical_facade() {
         concat!("use tb::xtb::", "XtbCalculator"),
         concat!("tb::xtb::singlepoint::", "SinglepointResult"),
         concat!("tb::xtb::", "CalculationResult"),
+        concat!("tb::", "calculation::"),
+        concat!("tb::", "method::"),
+        concat!("tb::xtb::", "XtbSystemCore"),
+        concat!("tb::", "wavefunction::"),
     ];
     let mut hits = Vec::new();
     for relative in ["app", "crates/stda", "crates/tb/tests"] {
@@ -466,7 +481,7 @@ fn first_party_calculation_consumers_use_the_canonical_facade() {
     }
     assert!(
         hits.is_empty(),
-        "first-party calculation consumers must use tb::calculation and tb::method:\n{}",
+        "first-party calculation consumers must use concrete tb::xtb owners:\n{}",
         hits.join("\n")
     );
 }
@@ -619,7 +634,10 @@ fn shared_basis_layout_and_convergence_contracts_have_one_owner() {
 
     assert!(basis.contains("pub(crate) struct BasisLayoutRef"));
     assert!(basis.contains("pub(crate) fn layout(&self) -> BasisLayoutRef"));
-    assert_eq!(first_party_source.matches("struct BasisLayoutRef").count(), 1);
+    assert_eq!(
+        first_party_source.matches("struct BasisLayoutRef").count(),
+        1
+    );
     assert!(electronic.contains("let layout = basis.layout();"));
     assert!(resident_driver.contains("let basis_layout = basis.layout();"));
 
@@ -693,7 +711,13 @@ fn generic_scf_interfaces_use_method_neutral_hooks() {
         "fn scf_iterate_with_method_hooks(",
         "fn scf_iterate_with_model<",
     );
-    assert!(dispatch.contains("&mut dyn ScfMethodHooks"));
+    assert!(dispatch.contains("&mut (impl ScfMethodHooks + ?Sized)"));
+    for source in [&driver, &energy, &potential] {
+        assert!(
+            !source.contains("&mut dyn ScfMethodHooks"),
+            "coarse SCF evaluation must preserve concrete method dispatch"
+        );
+    }
     assert!(dispatch.contains("CoreMethod::Gfn2"));
     assert!(dispatch.contains("CoreMethod::Gxtb"));
 
@@ -716,7 +740,7 @@ fn generic_scf_interfaces_use_method_neutral_hooks() {
             "generic SCF hot loop contains concrete method type {concrete:?}"
         );
     }
-    assert!(hot_loop.contains("method_hooks: &mut dyn ScfMethodHooks"));
+    assert!(hot_loop.contains("method_hooks: &mut (impl ScfMethodHooks + ?Sized)"));
     assert!(!driver.contains("fn scf_iterate_with_coulomb_model("));
 
     let boundary = region(
@@ -998,10 +1022,11 @@ fn canonical_generic_facility_owners_are_enforced() {
             ("algebra::blas", relative.starts_with("blas/")),
             ("algebra::lapack", relative.starts_with("lapack/")),
             ("algebra::threading", relative == "parallel.rs"),
-            ("dftd4::", relative == "disp/d4.rs"),
+            ("dftd4::", relative == "disp/d4/mod.rs"),
             (
                 "hdf5_lite",
-                relative == "wavefunction/hdf5.rs"
+                relative == "electronic/hdf5.rs"
+                    || relative == "electronic/tests.rs"
                     || relative.contains("/tests/")
                     || relative.starts_with("tests/"),
             ),
@@ -1095,6 +1120,32 @@ fn visit_rust_files(directory: &Path, visitor: &mut dyn FnMut(&Path, &str)) {
             let source = fs::read_to_string(&path).expect("read Rust source");
             visitor(&path, &source);
         }
+    }
+}
+
+fn visit_first_party_text_files(directory: &Path, visitor: &mut dyn FnMut(&Path, &str)) {
+    if !directory.exists() || !should_scan(directory) {
+        return;
+    }
+    for entry in fs::read_dir(directory).expect("read first-party text directory") {
+        let path = entry.expect("read first-party text entry").path();
+        if !should_scan(&path) {
+            continue;
+        }
+        if path.is_dir() {
+            visit_first_party_text_files(&path, visitor);
+            continue;
+        }
+        let extension = path.extension().and_then(|ext| ext.to_str());
+        if !matches!(
+            extension,
+            Some("rs" | "md" | "toml" | "py" | "json" | "jsonl" | "yml" | "yaml" | "txt")
+        ) && path.file_name().and_then(|name| name.to_str()) != Some("Cargo.lock")
+        {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read first-party text source");
+        visitor(&path, &source);
     }
 }
 
@@ -1246,7 +1297,6 @@ fn shared_dependencies_are_inherited_from_the_workspace() {
         (
             "crates/dftd4/Cargo.toml",
             &[
-                "algebra.workspace = true",
                 "mctc.workspace = true",
                 "ndarray.workspace = true",
                 "nalgebra.workspace = true",
@@ -1254,11 +1304,16 @@ fn shared_dependencies_are_inherited_from_the_workspace() {
             ][..],
         ),
         (
+            "crates/revd4/Cargo.toml",
+            &["dftd4.workspace = true", "ndarray.workspace = true"][..],
+        ),
+        (
             "crates/tb/Cargo.toml",
             &[
                 "algebra.workspace = true",
                 "mctc.workspace = true",
                 "dftd4.workspace = true",
+                "revd4.workspace = true",
                 "ndarray.workspace = true",
                 "nalgebra.workspace = true",
                 "libm.workspace = true",
@@ -1300,23 +1355,8 @@ fn public_root_modules_have_explicit_stability_classes() {
     let stability = fs::read_to_string(root.join("docs/api-stability.md"))
         .expect("read API stability classification");
 
-    let stable = [
-        "calculation",
-        "context",
-        "electronic",
-        "error",
-        "method",
-        "properties",
-    ];
-    let expert = [
-        "api",
-        "ceh",
-        "io",
-        "param",
-        "post_processing",
-        "solvation",
-        "xtb",
-    ];
+    let stable = ["context", "electronic", "error", "properties", "xtb"];
+    let expert = ["ceh", "io", "param", "post_processing", "solvation"];
     let audit = ["audit"];
     let crate_private = ["experiment", "parallel"];
     let compatibility = [
@@ -1342,11 +1382,9 @@ fn public_root_modules_have_explicit_stability_classes() {
         "pairwise",
         "periodic_pair",
         "repulsion",
-        "results",
         "scf",
         "spin",
         "time",
-        "wavefunction",
         "wignerseitz",
     ];
 
@@ -1424,8 +1462,8 @@ fn public_root_modules_have_explicit_stability_classes() {
         "## Expert public API",
         "## Audit API",
         "## Crate-private infrastructure",
-        "## Compatibility implementation modules",
-        "## Narrow deprecated aliases",
+        "## Numerical implementation modules",
+        "## Removed compatibility interfaces",
     ] {
         assert!(
             stability.contains(heading),
@@ -1435,7 +1473,7 @@ fn public_root_modules_have_explicit_stability_classes() {
 }
 
 #[test]
-fn narrow_compatibility_aliases_are_hidden_deprecated_and_unused_first_party() {
+fn removed_compatibility_aliases_stay_removed() {
     let root = workspace_root();
     let h0 = fs::read_to_string(root.join("crates/tb/src/xtb/h0.rs"))
         .expect("read H0 compatibility owner");
@@ -1446,9 +1484,11 @@ fn narrow_compatibility_aliases_are_hidden_deprecated_and_unused_first_party() {
     let gfn2 = fs::read_to_string(root.join("crates/tb/src/xtb/gfn2.rs"))
         .expect("read canonical GFN2 owner");
 
+    assert!(!h0.contains("pub use crate::electronic::integrals::{"));
+    assert!(!scf.contains("pub mod shell_coulomb;"));
+    assert!(!repulsion.contains("pub use crate::xtb::gfn2::{"));
     for source in [&h0, &scf, &repulsion] {
-        assert!(source.contains("#[doc(hidden)]"));
-        assert!(source.contains("#[deprecated(since = \"0.1.0\""));
+        assert!(!source.contains("#[deprecated(since = \"0.1.0\""));
     }
     assert!(gfn2.contains("pub mod shell_coulomb;"));
     assert!(gfn2.contains("pub use adapters::{"));
@@ -1602,10 +1642,11 @@ fn electronic_integral_contracts_have_one_method_neutral_owner() {
     assert!(!owner.contains("crate::ceh"));
 
     let h0_root = fs::read_to_string(root.join("crates/tb/src/xtb/h0.rs"))
-        .expect("read xTB H0 compatibility owner");
+        .expect("read xTB H0 numerical owner");
     let h0_algorithms = fs::read_to_string(root.join("crates/tb/src/xtb/h0/integrals.rs"))
         .expect("read xTB H0 integral algorithms");
-    assert!(h0_root.contains("pub use crate::electronic::integrals"));
+    assert!(h0_root.contains("use crate::electronic::integrals"));
+    assert!(!h0_root.contains("pub use crate::electronic::integrals"));
     assert!(!h0_algorithms.contains("pub struct HamiltonianIntegrals"));
     assert!(!h0_algorithms.contains("pub(crate) struct SparseIntegralKernelCache"));
     assert!(!h0_algorithms.contains("pub(crate) struct MullikenProjectionCache"));
@@ -1618,7 +1659,7 @@ fn electronic_integral_contracts_have_one_method_neutral_owner() {
     let mut violations = Vec::new();
     for directory in [
         root.join("crates/tb/src/scf"),
-        root.join("crates/tb/src/wavefunction"),
+        root.join("crates/tb/src/electronic"),
     ] {
         visit_rust_files(&directory, &mut |path, source| {
             for term in forbidden {
@@ -1731,6 +1772,145 @@ fn rustdoc_workflow_builds_three_governed_views_and_restricts_pages_deployment()
 }
 
 #[test]
+fn dispersion_migration_has_no_legacy_api_or_flat_file_paths() {
+    let root = workspace_root();
+    let forbidden = [
+        concat!("Dispersion", "Type"),
+        concat!("Scf", "Dispersion"),
+        concat!("No", "Dispersion"),
+        concat!("scf_iterate_with_cn_", "dispersion"),
+        concat!("scf_iterate_with_scf_", "dispersion"),
+        concat!("dispersion_contributes_to_", "scf"),
+        concat!("contributes_to_", "scf"),
+        concat!("as_", "d4("),
+        concat!("from_gxtb_binary_", "wired"),
+        concat!("crates/tb/src/disp/d3", ".rs"),
+        concat!("crates/tb/src/disp/d4", ".rs"),
+        concat!("crates/tb/src/disp/none", ".rs"),
+        concat!("crates/tb/src/disp/type", ".rs"),
+        concat!("disp/correction/compat", ".rs"),
+        concat!("disp/correction/scf", ".rs"),
+        concat!("disp/d3/runtime", ".rs"),
+        concat!("d3_trait_", "integration"),
+    ];
+    let mut hits = Vec::new();
+    for relative in ["app", "crates", "docs", "scripts", "tools"] {
+        visit_first_party_text_files(&root.join(relative), &mut |path, source| {
+            for term in forbidden {
+                if source.contains(term) {
+                    hits.push(format!(
+                        "{} contains retired dispersion surface {term:?}",
+                        path.display()
+                    ));
+                }
+            }
+        });
+    }
+    assert!(
+        hits.is_empty(),
+        "retired dispersion APIs, aliases, or paths remain:\n{}",
+        hits.join("\n")
+    );
+
+    for retired in [
+        PathBuf::from("crates/tb/src/disp").join(concat!("d3", ".rs")),
+        PathBuf::from("crates/tb/src/disp").join(concat!("d4", ".rs")),
+        PathBuf::from("crates/tb/src/disp").join(concat!("none", ".rs")),
+        PathBuf::from("crates/tb/src/disp").join(concat!("type", ".rs")),
+        PathBuf::from("crates/tb/src/disp/correction").join(concat!("compat", ".rs")),
+        PathBuf::from("crates/tb/src/disp/correction").join(concat!("scf", ".rs")),
+        PathBuf::from("crates/tb/src/disp/d3").join(concat!("runtime", ".rs")),
+        PathBuf::from("crates/tb/tests").join(concat!("d3_trait_", "integration.rs")),
+    ] {
+        assert!(
+            !root.join(&retired).exists(),
+            "retired dispersion file remains: {}",
+            retired.display()
+        );
+    }
+}
+
+#[test]
+fn dftd4_and_revd4_are_independent_package_owners() {
+    let root = workspace_root();
+    let dftd4_manifest =
+        fs::read_to_string(root.join("crates/dftd4/Cargo.toml")).expect("read dftd4 manifest");
+    let revd4_manifest =
+        fs::read_to_string(root.join("crates/revd4/Cargo.toml")).expect("read revd4 manifest");
+    let tb_manifest =
+        fs::read_to_string(root.join("crates/tb/Cargo.toml")).expect("read tb manifest");
+
+    let has_manifest_line =
+        |manifest: &str, expected: &str| manifest.lines().any(|line| line.trim() == expected);
+    assert!(has_manifest_line(
+        &dftd4_manifest,
+        "license = \"LGPL-3.0-or-later\""
+    ));
+    assert!(has_manifest_line(
+        &revd4_manifest,
+        "license = \"LGPL-3.0-or-later\""
+    ));
+    assert!(!has_manifest_line(
+        &dftd4_manifest,
+        "algebra.workspace = true"
+    ));
+    assert!(!has_manifest_line(
+        &dftd4_manifest,
+        "revd4.workspace = true"
+    ));
+    assert!(has_manifest_line(&revd4_manifest, "dftd4.workspace = true"));
+    assert!(!has_manifest_line(&revd4_manifest, "tb.workspace = true"));
+    assert!(has_manifest_line(&tb_manifest, "revd4.workspace = true"));
+
+    for package in ["crates/dftd4", "crates/revd4"] {
+        assert!(root.join(package).join("README.md").exists());
+        assert!(root.join(package).join("COPYING").exists());
+        assert!(root.join(package).join("COPYING.LESSER").exists());
+    }
+    assert!(root.join("crates/revd4/src/model.rs").exists());
+    assert!(root.join("crates/revd4/src/data.rs").exists());
+    assert!(!root.join("crates/dftd4/src/model/d4srev.rs").exists());
+    assert!(!root.join("crates/dftd4/src/model/d4srev_data.rs").exists());
+
+    let mut dftd4_source = String::new();
+    collect_rs_sources(&root.join("crates/dftd4/src"), &mut dftd4_source);
+    let mut revd4_source = String::new();
+    collect_rs_sources(&root.join("crates/revd4/src"), &mut revd4_source);
+    for removed in [
+        "D4QMod::Gxtb",
+        "GxtbD4SRevModel",
+        "d4srev_data",
+        "pub fn get_eeq_hardness",
+        "pub fn get_eeq_gamma",
+        "pub fn eeq_charges",
+        "precompute_c6_fortran",
+    ] {
+        assert!(
+            !dftd4_source.contains(removed),
+            "dftd4 retains removed coupling {removed:?}"
+        );
+    }
+    assert_eq!(
+        dftd4_source
+            .matches("pub fn precompute_reference_c6")
+            .count()
+            + revd4_source
+                .matches("pub fn precompute_reference_c6")
+                .count(),
+        1,
+        "D4-family C6 reference construction must have one owner"
+    );
+    let model_trait = fs::read_to_string(root.join("crates/dftd4/src/model/type.rs"))
+        .expect("read D4 model contract");
+    assert!(model_trait.contains("fn reference_polarizability"));
+    assert!(model_trait.contains("fn c8_extrapolation_factor"));
+    let d4_model =
+        fs::read_to_string(root.join("crates/dftd4/src/model/d4.rs")).expect("read D4 model");
+    assert!(!d4_model.contains("pub fn weight_references("));
+    assert!(!d4_model.contains("pub fn get_atomic_c6("));
+}
+
+#[test]
 fn workspace_dependency_graph_is_exact_and_layered() {
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -1740,6 +1920,7 @@ fn workspace_dependency_graph_is_exact_and_layered() {
         "dftd4",
         "hdf5-lite",
         "mctc",
+        "revd4",
         "stda",
         "tb",
         "tb-cli",
@@ -1749,19 +1930,21 @@ fn workspace_dependency_graph_is_exact_and_layered() {
         ("dftd4", "crates/dftd4/Cargo.toml"),
         ("hdf5-lite", "crates/hdf5-lite/Cargo.toml"),
         ("mctc", "crates/mctc/Cargo.toml"),
+        ("revd4", "crates/revd4/Cargo.toml"),
         ("stda", "crates/stda/Cargo.toml"),
         ("tb", "crates/tb/Cargo.toml"),
         ("tb-cli", "app/Cargo.toml"),
     ];
     let expected: BTreeMap<&str, BTreeSet<&str>> = [
         ("algebra", BTreeSet::new()),
-        ("dftd4", BTreeSet::from(["algebra", "mctc"])),
+        ("dftd4", BTreeSet::from(["mctc"])),
         ("hdf5-lite", BTreeSet::new()),
         ("mctc", BTreeSet::new()),
+        ("revd4", BTreeSet::from(["dftd4"])),
         ("stda", BTreeSet::from(["algebra", "mctc", "tb"])),
         (
             "tb",
-            BTreeSet::from(["algebra", "dftd4", "hdf5-lite", "mctc"]),
+            BTreeSet::from(["algebra", "dftd4", "hdf5-lite", "mctc", "revd4"]),
         ),
         ("tb-cli", BTreeSet::from(["mctc", "stda", "tb"])),
     ]
@@ -1829,6 +2012,7 @@ fn workspace_packages_declare_enforced_lint_policy() {
         "app/Cargo.toml",
         "crates/algebra/Cargo.toml",
         "crates/dftd4/Cargo.toml",
+        "crates/revd4/Cargo.toml",
         "crates/mctc/Cargo.toml",
         "crates/stda/Cargo.toml",
         "crates/tb/Cargo.toml",
@@ -1874,10 +2058,10 @@ fn supported_public_facade_and_governance_are_documented() {
     let lib = fs::read_to_string(root.join("crates/tb/src/lib.rs")).expect("read tb crate root");
     let overview = fs::read_to_string(root.join("crates/tb/src/overview.md"))
         .expect("read generated tb crate overview");
-    let calculation = fs::read_to_string(root.join("crates/tb/src/calculation.rs"))
-        .expect("read documented calculation facade");
-    let method = fs::read_to_string(root.join("crates/tb/src/method.rs"))
-        .expect("read documented method facade");
+    let results = fs::read_to_string(root.join("crates/tb/src/xtb/result.rs"))
+        .expect("read operation result owner");
+    let dispatch = fs::read_to_string(root.join("crates/tb/src/xtb/dispatch.rs"))
+        .expect("read concrete method dispatch");
     let properties = fs::read_to_string(root.join("crates/tb/src/properties.rs"))
         .expect("read documented property facade");
     let error = fs::read_to_string(root.join("crates/tb/src/error.rs"))
@@ -1887,10 +2071,10 @@ fn supported_public_facade_and_governance_are_documented() {
     let diagnostics = fs::read_to_string(root.join("crates/tb/src/diagnostics.rs"))
         .expect("read documented TraceSink owner");
     let xtb = fs::read_to_string(root.join("crates/tb/src/xtb/mod.rs")).expect("read xTB root");
-    let calculation_api = fs::read_to_string(root.join("crates/tb/src/calculation/api.rs"))
-        .expect("read canonical calculation API owner");
-    let xtb_calculator = fs::read_to_string(root.join("crates/tb/src/xtb/calculator.rs"))
-        .expect("read xTB calculator");
+    let gfn2 = fs::read_to_string(root.join("crates/tb/src/xtb/gfn2/calculation.rs"))
+        .expect("read concrete GFN2 session");
+    let gxtb = fs::read_to_string(root.join("crates/tb/src/xtb/gxtb/calculation.rs"))
+        .expect("read concrete g-xTB session");
     let architecture =
         fs::read_to_string(root.join("docs/architecture.md")).expect("read architecture guide");
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read CI workflow");
@@ -1900,8 +2084,7 @@ fn supported_public_facade_and_governance_are_documented() {
     assert!(overview.contains("## Dependency direction"));
     assert!(overview.contains("## Generated documentation contract"));
     for (owner, source) in [
-        ("calculation", &calculation),
-        ("method", &method),
+        ("operation results", &results),
         ("properties", &properties),
         ("error", &error),
         ("Context", &context),
@@ -1914,21 +2097,20 @@ fn supported_public_facade_and_governance_are_documented() {
     }
     assert!(!root.join("crates/tb/src/calculator.rs").exists());
     assert!(!lib.contains("mod calculator;"));
-    assert!(calculation.contains("mod api;"));
-    assert!(calculation.contains("pub use api::{"));
-    assert!(calculation_api.contains("pub trait Calculator: Any"));
-    assert!(calculation_api.contains("pub struct CalculatorBuilder;"));
-    assert!(!calculation_api.contains("crate::xtb"));
-    assert!(!calculation_api.contains("crate::ceh"));
-    assert!(xtb.contains("pub(crate) mod calculator;"));
-    assert!(!xtb.contains("pub mod calculator;"));
-    assert!(xtb_calculator.contains("impl CalculatorBuilder"));
-    assert!(xtb_calculator.contains("impl dyn Calculator"));
-    let ceh_calculator = fs::read_to_string(root.join("crates/tb/src/ceh/calculator.rs"))
-        .expect("read CEH calculator owner");
-    assert!(ceh_calculator.contains("impl CalculatorBuilder"));
-    assert!(!calculation_api.contains("pub type SinglePointResult"));
-    assert!(!xtb_calculator.contains("pub type Calculation = PreparedCalculation"));
+    for retired in ["calculation", "method", "api", "results", "wavefunction"] {
+        assert!(!lib.contains(&format!("pub mod {retired};")));
+    }
+    assert!(dispatch.contains("pub enum XtbModel"));
+    assert!(dispatch.contains("pub enum XtbCalculation"));
+    for (source, name) in [(&gfn2, "Gfn2Calculation"), (&gxtb, "GxtbCalculation")] {
+        assert!(source.contains(&format!("pub struct {name}")));
+        assert!(source.contains("pub fn energy("));
+        assert!(source.contains("pub fn gradient("));
+        assert!(source.contains("pub fn replace_state("));
+        assert!(!source.contains("Box<dyn Calculator>"));
+        assert!(!source.contains("structure: Structure,\n    state:"));
+    }
+    assert!(!dispatch.contains("std::any::Any"));
     assert!(!xtb.contains("GxtbOneElectronResponseReplay"));
 
     for required in [
@@ -1939,8 +2121,8 @@ fn supported_public_facade_and_governance_are_documented() {
         "## Vendor integrity",
         "## Architecture audit",
         "## Governed Rustdoc publication",
-        "tb::calculation",
-        "tb::method",
+        "Gfn2Calculation",
+        "GxtbCalculation",
         "tb::audit",
         "rustdoc-public",
         "rustdoc-all-features",

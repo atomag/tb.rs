@@ -8,20 +8,19 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use tb::coulomb::shell::shell_coulomb_gradient_sigma;
 use tb::disp::d4::D4Dispersion;
+use tb::electronic::density::compute_density;
+use tb::electronic::ElectronicState;
 use tb::integral::multipole_grad::multipole_grad_cgto_released_gxtb;
-use tb::method::XtbCalculator;
 use tb::scf::potential::Potential;
 use tb::scf::potential::ScfPotentialScratch;
 use tb::scf::solve_generalized_eigenvalue;
-use tb::wavefunction::density::compute_density;
-use tb::wavefunction::Wavefunction;
 use tb::xtb::gxtb::environment::{
     gxtb_internal_coordination_numbers, gxtb_internal_coordination_numbers_with_derivatives,
 };
-use tb::xtb::gxtb::Model;
-use tb::xtb::gxtb_aes::{
+use tb::xtb::gxtb::multipole::electrostatics::{
     gxtb_aes_dipole_response_scale_cn_derivatives, GxtbAnisotropicElectrostatics,
 };
+use tb::xtb::gxtb::Model;
 use tb::xtb::h0::{
     gxtb_h0_binary_anisotropy_field, gxtb_h0_pair_block_contributions, CoreHamiltonian,
 };
@@ -33,12 +32,11 @@ use tb::xtb::singlepoint::{
     gxtb_h0_anisotropy_fixed_field_integral_response,
     gxtb_periodic_fused_h0_fixed_state_pair_response, gxtb_periodic_fused_h0_fixed_state_response,
     gxtb_released_exchange_fixed_density_response_split_with_shell_charges,
-    gxtb_tb_aes_response_from_accepted_moments, xtb_gxtb_fixed_density_electronic_ledger,
-    xtb_gxtb_fixed_density_full_ledger, xtb_gxtb_replay_periodic_derivative_ledger,
-    xtb_singlepoint, AccuracySettings, GxtbPeriodicDerivativeReplayInput,
-    GxtbPeriodicDerivativeWriter,
+    gxtb_tb_aes_response_from_accepted_moments, GxtbPeriodicDerivativeReplayInput,
+    GxtbPeriodicDerivativeWriter, ScfOptions,
 };
 use tb::xtb::stress::sigma_to_lattice_gradient;
+use tb::xtb::Gxtb;
 
 use ndarray::{Array1, Array2, Array3};
 
@@ -192,9 +190,11 @@ fn o12_r0_periodic_derivative_replay_rejects_missing_energy_weighted_density() {
         CoordinateUnit::Angstrom,
     )
     .expect("read NaCl capsule structure");
-    let calculator = XtbCalculator::gxtb(&structure).expect("build NaCl g-xTB calculator");
+    let mut calculator = Gxtb::default()
+        .prepare(structure.clone())
+        .expect("build NaCl g-xTB calculator");
     let mut wavefunction =
-        Wavefunction::new(calculator.basis(), &structure).expect("initialize NaCl wavefunction");
+        ElectronicState::new(calculator.basis(), &structure).expect("initialize NaCl wavefunction");
     wavefunction.initialize_occupation(structure.nelectrons(), 1);
     wavefunction.xmat.clear();
     let potential = Potential::new(&structure, calculator.basis(), 1, false);
@@ -204,13 +204,9 @@ fn o12_r0_periodic_derivative_replay_rejects_missing_energy_weighted_density() {
         exchange_shell_potential_handoff: Array1::zeros(calculator.basis().nsh),
     };
 
-    let error = xtb_gxtb_replay_periodic_derivative_ledger(
-        &structure,
-        &calculator,
-        &input,
-        AccuracySettings::default(),
-    )
-    .expect_err("incomplete derivative capsule must be rejected");
+    let error = calculator
+        .replay_periodic_derivatives(&input, &ScfOptions::default())
+        .expect_err("incomplete derivative capsule must be rejected");
     assert!(
         error
             .to_string()
@@ -227,33 +223,38 @@ fn o12_r0_periodic_derivative_replay_records_the_complete_production_writer_orde
         CoordinateUnit::Angstrom,
     )
     .expect("read NaCl replay structure");
-    let calculator = XtbCalculator::gxtb(&structure).expect("build NaCl g-xTB calculator");
+    let mut calculator = Gxtb::default()
+        .prepare(structure.clone())
+        .expect("build NaCl g-xTB calculator");
     let mut wavefunction =
-        Wavefunction::new(calculator.basis(), &structure).expect("initialize NaCl wavefunction");
-    let scf = xtb_singlepoint(
-        &structure,
-        &calculator,
-        &mut wavefunction,
-        AccuracySettings {
-            compute_gradient: false,
-            ..AccuracySettings::default()
-        },
-    )
-    .expect("converge NaCl replay state");
-    assert!(scf.converged, "NaCl replay state must converge");
+        ElectronicState::new(calculator.basis(), &structure).expect("initialize NaCl wavefunction");
+    calculator
+        .replace_state(wavefunction)
+        .expect("install captured state");
+    let scf = calculator
+        .audit_run(
+            &ScfOptions {
+                compute_gradient: false,
+                ..ScfOptions::default()
+            },
+            None,
+        )
+        .expect("converge NaCl replay state");
+    let mut wavefunction = calculator.take_state().expect("accepted audit state");
+
+    assert!(
+        scf.energy.convergence.converged,
+        "NaCl replay state must converge"
+    );
     wavefunction.update_energy_weighted_density();
     let input = GxtbPeriodicDerivativeReplayInput {
         wavefunction,
         final_potential: Potential::new(&structure, calculator.basis(), 1, false),
         exchange_shell_potential_handoff: Array1::zeros(calculator.basis().nsh),
     };
-    let trace = xtb_gxtb_replay_periodic_derivative_ledger(
-        &structure,
-        &calculator,
-        &input,
-        AccuracySettings::default(),
-    )
-    .expect("replay NaCl periodic derivative ledger");
+    let trace = calculator
+        .replay_periodic_derivatives(&input, &ScfOptions::default())
+        .expect("replay NaCl periodic derivative ledger");
 
     let expected = [
         GxtbPeriodicDerivativeWriter::ClassicalPreScf,
@@ -518,7 +519,7 @@ fn o12_3c_d4_atm_explicit_and_cn_writers_match_released_x86() {
         "D4 post-lattice-CN sigma",
     );
 
-    let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
+    let d4 = D4Dispersion::from_released_gxtb(&structure);
     let components = d4
         .d4srev_fixed_charge_derivative_components(&structure, &Array1::zeros(structure.natoms))
         .expect("evaluate named D4S-rev derivative owners");
@@ -668,7 +669,7 @@ fn o12_3c_triclinic_tb_aes_writer_sequence_matches_accepted_x86_moments() {
         .shell_tb_runtime_from_pre_scf_state(&structure, &prepared.acp_basis, &prepared.state)
         .expect("build triclinic shell-TB runtime");
     let shell_derivative = |charges: Array1<f64>| {
-        let mut source = Wavefunction::default();
+        let mut source = ElectronicState::default();
         source.qsh = vec![charges];
         shell_coulomb_gradient_sigma(
             runtime.second_order().effective_coulomb(),
@@ -752,7 +753,7 @@ fn o12_3c_triclinic_h0_exchange_handoffs_distinguish_final_fock_from_postsolve_s
         "exchange wdensity seed",
     );
     let mut wavefunction =
-        Wavefunction::new(&prepared.acp_basis, &structure).expect("initialize wavefunction");
+        ElectronicState::new(&prepared.acp_basis, &structure).expect("initialize wavefunction");
     wavefunction.initialize_occupation(structure.nelectrons(), 1);
     wavefunction.coeff[0] = fortran_matrix_from_fixture(
         &capsule["wdensity_constructor"]["coeff"],
@@ -802,12 +803,13 @@ fn o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger() {
         CoordinateUnit::Angstrom,
     )
     .expect("read triclinic NaCl structure");
-    let calculator =
-        XtbCalculator::gxtb(&structure).expect("build triclinic NaCl g-xTB calculator");
+    let mut calculator = Gxtb::default()
+        .prepare(structure.clone())
+        .expect("build triclinic NaCl g-xTB calculator");
     let accepted = &capsule["h0_entry"]["accepted_state"];
     let constructor = &capsule["wdensity_constructor"];
-    let mut wavefunction =
-        Wavefunction::new(calculator.basis(), &structure).expect("initialize capsule wavefunction");
+    let mut wavefunction = ElectronicState::new(calculator.basis(), &structure)
+        .expect("initialize capsule wavefunction");
     wavefunction.initialize_occupation(structure.nelectrons(), 1);
     wavefunction.density[0] =
         fortran_matrix_from_fixture(&accepted["density"], "capsule accepted density");
@@ -872,13 +874,9 @@ fn o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger() {
             "x86 final-Fock exchange shell-potential handoff",
         )),
     };
-    let trace = xtb_gxtb_replay_periodic_derivative_ledger(
-        &structure,
-        &calculator,
-        &input,
-        AccuracySettings::default(),
-    )
-    .expect("replay complete triclinic derivative capsule");
+    let trace = calculator
+        .replay_periodic_derivatives(&input, &ScfOptions::default())
+        .expect("replay complete triclinic derivative capsule");
 
     let x86_boundary = |name: &str| -> &Value {
         capsule["writer_boundaries"]
@@ -1054,11 +1052,13 @@ fn o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86() {
     let capsule = read_json(&root.join("derivative_capsule.json"));
     let oracle = read_json(&root.join("released.json"));
     let structure = periodic_structure_from_oracle(&oracle, "nacoo2_layered");
-    let calculator = XtbCalculator::gxtb(&structure).expect("build NaCoO2 g-xTB calculator");
+    let mut calculator = Gxtb::default()
+        .prepare(structure.clone())
+        .expect("build NaCoO2 g-xTB calculator");
     let accepted = &capsule["h0_entry"]["accepted_state"];
     let constructor = &capsule["wdensity_constructor"];
-    let mut wavefunction =
-        Wavefunction::new(calculator.basis(), &structure).expect("initialize capsule wavefunction");
+    let mut wavefunction = ElectronicState::new(calculator.basis(), &structure)
+        .expect("initialize capsule wavefunction");
     wavefunction.initialize_occupation(structure.nelectrons(), 1);
     wavefunction.density[0] =
         fortran_matrix_from_fixture(&accepted["density"], "NaCoO2 accepted density");
@@ -1129,13 +1129,9 @@ fn o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86() {
             "NaCoO2 final-Fock exchange shell handoff",
         )),
     };
-    let trace = xtb_gxtb_replay_periodic_derivative_ledger(
-        &structure,
-        &calculator,
-        &input,
-        AccuracySettings::default(),
-    )
-    .expect("replay complete NaCoO2 derivative capsule");
+    let trace = calculator
+        .replay_periodic_derivatives(&input, &ScfOptions::default())
+        .expect("replay complete NaCoO2 derivative capsule");
 
     let x86_boundary = |name: &str| -> &Value {
         capsule["writer_boundaries"]
@@ -1361,7 +1357,7 @@ fn o12_6b_nacoo2_fused_h0_linear_components_localize_first_mismatch() {
         1,
         "NaCoO2 H0 final vqp",
     );
-    let cutoff = AccuracySettings::default().integral_cutoff;
+    let cutoff = ScfOptions::default().integral_cutoff;
     let actual_total = gxtb_periodic_fused_h0_fixed_state_response(
         &structure,
         &prepared,
@@ -1474,7 +1470,7 @@ fn o12_6b_nacoo2_fused_h0_pulay_owner_matches_x86() {
         std::slice::from_ref(&zero_density),
         std::slice::from_ref(&xmat),
         &potential,
-        AccuracySettings::default().integral_cutoff,
+        ScfOptions::default().integral_cutoff,
     )
     .expect("replay NaCoO2 pure-X H0 writer");
     let expected_gradient = fortran_matrix_from_fixture(
@@ -1546,7 +1542,7 @@ fn o12_6b_nacoo2_fused_h0_density_potential_owner_matches_x86() {
         std::slice::from_ref(&density),
         std::slice::from_ref(&zero_xmat),
         &potential,
-        AccuracySettings::default().integral_cutoff,
+        ScfOptions::default().integral_cutoff,
     )
     .expect("replay NaCoO2 density/potential H0 writer");
     let expected_gradient = fortran_matrix_from_fixture(
@@ -1775,20 +1771,21 @@ fn run_periodic_release_case(case: &str) -> Result<PeriodicReleaseMetrics, Strin
         .expect("released variant label")
         .to_string();
     let structure = periodic_structure_from_oracle(&oracle, case);
-    let calculator = XtbCalculator::gxtb(&structure)
-        .map_err(|error| format!("{case} build g-xTB calculator: {error}"))?;
-    let mut wfn = Wavefunction::new(calculator.basis(), &structure)
-        .map_err(|error| format!("{case} initialize wavefunction: {error}"))?;
-    let result = xtb_singlepoint(
-        &structure,
-        &calculator,
-        &mut wfn,
-        AccuracySettings {
-            compute_gradient: true,
-            ..AccuracySettings::default()
-        },
-    )
-    .map_err(|error| format!("{case} released route: {error}"))?;
+    let mut calculator = Gxtb::default()
+        .prepare(structure.clone())
+        .map_err(|error| format!("{case} prepare g-xTB session: {error}"))?;
+    let result = calculator
+        .audit_run(
+            &ScfOptions {
+                compute_gradient: true,
+                ..ScfOptions::default()
+            },
+            None,
+        )
+        .map_err(|error| format!("{case} released route: {error}"))?;
+    let wfn = calculator
+        .take_state()
+        .map_err(|error| format!("{case} accepted state: {error}"))?;
 
     let expected_energy = released["total_energy_hartree"]
         .as_f64()
@@ -1855,7 +1852,7 @@ fn run_periodic_release_case(case: &str) -> Result<PeriodicReleaseMetrics, Strin
         sigma_to_lattice_gradient(&structure, &actual_sigma).expect("public lattice gradient");
     let actual_charges = wfn.qat.first().expect("accepted atomic charges");
 
-    let energy_error = (result.energy - expected_energy).abs();
+    let energy_error = (result.energy.total - expected_energy).abs();
     let energy_relative_error = energy_error / expected_energy.abs();
     let charge_error = actual_charges
         .iter()
@@ -1895,8 +1892,8 @@ fn run_periodic_release_case(case: &str) -> Result<PeriodicReleaseMetrics, Strin
     );
     eprintln!(
         "O12 release {case} oracle={reference_variant} converged={} cycles={}/{} energy_abs={energy_error:.3e} energy_rel={energy_relative_error:.3e} charge_abs={charge_error:.3e} charge_rel={charge_relative_error:.3e} charge_gate={} gradient_abs={gradient_error:.3e} gradient_rel={gradient_relative_error:.3e} lattice_abs={lattice_error:.3e} lattice_rel={lattice_relative_error:.3e}",
-        result.converged,
-        result.iterations,
+        result.energy.convergence.converged,
+        result.energy.convergence.iterations,
         expected_cycles,
         if charge_gate_enforced {
             "enforced"
@@ -1906,8 +1903,8 @@ fn run_periodic_release_case(case: &str) -> Result<PeriodicReleaseMetrics, Strin
     );
     Ok(PeriodicReleaseMetrics {
         reference_variant,
-        converged: result.converged,
-        iterations: result.iterations,
+        converged: result.energy.convergence.converged,
+        iterations: result.energy.convergence.iterations,
         expected_iterations: expected_cycles,
         energy_error,
         energy_relative_error,
@@ -2733,7 +2730,9 @@ fn o12_6b_nacoo2_cycles_1_to_4_raw_fock_owners_match_released_x86() {
     let oracle = read_json(&root.join("released.json"));
     let fixture = read_json(&root.join("macrocycle_boundaries.json"));
     let structure = periodic_structure_from_oracle(&oracle, "nacoo2_layered");
-    let calculator = XtbCalculator::gxtb(&structure).expect("build NaCoO2 g-xTB calculator");
+    let mut calculator = Gxtb::default()
+        .prepare(structure.clone())
+        .expect("build NaCoO2 g-xTB calculator");
 
     let checkpoints = fixture["checkpoints"]
         .as_array()
@@ -2741,7 +2740,7 @@ fn o12_6b_nacoo2_cycles_1_to_4_raw_fock_owners_match_released_x86() {
     for checkpoint in &checkpoints[..4] {
         let cycle = checkpoint["cycle"].as_u64().expect("cycle") as usize;
         let source = &checkpoint["records"]["post_mixer_source_state"]["payload"];
-        let mut wfn = Wavefunction::new(calculator.basis(), &structure)
+        let mut wfn = ElectronicState::new(calculator.basis(), &structure)
             .expect("initialize NaCoO2 fixed-state wavefunction");
         wfn.initialize_occupation(structure.nelectrons(), 1);
         wfn.density[0] =
@@ -2761,13 +2760,9 @@ fn o12_6b_nacoo2_cycles_1_to_4_raw_fock_owners_match_released_x86() {
         wfn.qpat[0] =
             fortran_matrix_from_fixture(&source["qpat"], &format!("NaCoO2 cycle {cycle} qpat"));
 
-        let ledger = xtb_gxtb_fixed_density_full_ledger(
-            &structure,
-            &calculator,
-            &wfn,
-            AccuracySettings::default(),
-        )
-        .unwrap_or_else(|error| panic!("cycle {cycle} fixed-state ledger: {error}"));
+        let ledger = calculator
+            .fixed_density_full_ledger(&wfn, &ScfOptions::default())
+            .unwrap_or_else(|error| panic!("cycle {cycle} fixed-state ledger: {error}"));
         let actual = ledger
             .matrices
             .hamiltonian
@@ -2993,7 +2988,7 @@ fn o12_6d_ce2o3_d4_atm_explicit_and_cn_writers_match_released_x86() {
         "Ce2O3 D4 post-lattice-CN sigma",
     );
 
-    let d4 = D4Dispersion::from_gxtb_binary_wired(&structure);
+    let d4 = D4Dispersion::from_released_gxtb(&structure);
     let components = d4
         .d4srev_fixed_charge_derivative_components(&structure, &Array1::zeros(structure.natoms))
         .expect("evaluate Ce2O3 named D4S-rev derivative owners");
@@ -3121,7 +3116,7 @@ fn o12_6d_ce2o3_fused_h0_linear_components_localize_first_mismatch() {
         nspin,
         "Ce2O3 H0 vqp",
     );
-    let cutoff = AccuracySettings::default().integral_cutoff;
+    let cutoff = ScfOptions::default().integral_cutoff;
     let actual_total = gxtb_periodic_fused_h0_fixed_state_response(
         &structure, &prepared, &density, &xmat, &potential, cutoff,
     )
@@ -3285,7 +3280,7 @@ fn o12_3c_10f_3b_ce2o3_density_h0_components_localize_first_mismatch() {
         nspin,
         "Ce2O3 H0 vqp",
     );
-    let cutoff = AccuracySettings::default().integral_cutoff;
+    let cutoff = ScfOptions::default().integral_cutoff;
     let total = gxtb_periodic_fused_h0_fixed_state_response(
         &structure, &prepared, &density, &zero_xmat, &potential, cutoff,
     )
@@ -3462,7 +3457,7 @@ fn o12_3c_10f_3b_x86_f_shell_multipole_weighted_pairs_match_rust() {
         .expect("f-shell pair jat") as usize;
     let vector = finite_array(&fixture["pair"]["vector"], 3, "f-shell pair vector");
     let vector = [vector[0], vector[1], vector[2]];
-    let cutoff = AccuracySettings::default().integral_cutoff;
+    let cutoff = ScfOptions::default().integral_cutoff;
     let captures = fixture["captures"]
         .as_array()
         .expect("f-shell weighted multipole capture array");
@@ -3733,7 +3728,7 @@ fn o12_3c_10f_5_uo2cl2_actinide_fixed_state_h0_derivative_matches_x86() {
         &density,
         &wdensity,
         &potential,
-        AccuracySettings::default().integral_cutoff,
+        ScfOptions::default().integral_cutoff,
     )
     .expect("replay UO2Cl2 fixed-state H0 derivative");
     let expected_gradient = fortran_matrix_from_fixture(
@@ -4271,7 +4266,7 @@ fn o12_3c_10f_2c_x86_h0_f_s_caller_pair_reduction_parity() {
             density,
             xmat,
             potential,
-            AccuracySettings::default().integral_cutoff,
+            ScfOptions::default().integral_cutoff,
             pair["pair"]["iat_col_atom_zero_based"]
                 .as_u64()
                 .expect("Ce2O3 f-s iat") as usize,
@@ -4480,13 +4475,15 @@ fn o12_6d_ce2o3_fixed_state_derivative_writers_match_released_x86() {
     let capsule = read_json(&root.join("derivative_capsule.json"));
     let oracle = read_json(&root.join("released.json"));
     let structure = periodic_structure_from_oracle(&oracle, "ce2o3_a_type");
-    let calculator = XtbCalculator::gxtb(&structure).expect("build Ce2O3 g-xTB calculator");
+    let mut calculator = Gxtb::default()
+        .prepare(structure.clone())
+        .expect("build Ce2O3 g-xTB calculator");
     let accepted = &capsule["h0_entry"]["accepted_state"];
     let constructor = &capsule["wdensity_constructor"];
     let nspin = 2;
 
-    let mut wavefunction =
-        Wavefunction::new(calculator.basis(), &structure).expect("initialize Ce2O3 wavefunction");
+    let mut wavefunction = ElectronicState::new(calculator.basis(), &structure)
+        .expect("initialize Ce2O3 wavefunction");
     wavefunction.nuhf = structure.num_unpaired as f64;
     wavefunction.initialize_occupation(structure.nelectrons(), nspin);
     for spin in 0..nspin {
@@ -4600,13 +4597,9 @@ fn o12_6d_ce2o3_fixed_state_derivative_writers_match_released_x86() {
             "Ce2O3 final-Fock exchange shell handoff",
         ),
     };
-    let trace = xtb_gxtb_replay_periodic_derivative_ledger(
-        &structure,
-        &calculator,
-        &input,
-        AccuracySettings::default(),
-    )
-    .expect("replay complete Ce2O3 derivative capsule");
+    let trace = calculator
+        .replay_periodic_derivatives(&input, &ScfOptions::default())
+        .expect("replay complete Ce2O3 derivative capsule");
 
     let x86_boundary = |name: &str| -> &Value {
         capsule["writer_boundaries"]
@@ -4695,9 +4688,11 @@ fn o12_6a_nacoo2_cycle1_solve_fock_matches_released_x86() {
     assert_eq!(source["tag"], "O12_NACOO2_CYCLE1_POTENTIAL_SOURCE");
 
     let structure = periodic_structure_from_oracle(&oracle, "nacoo2_layered");
-    let calculator = XtbCalculator::gxtb(&structure).expect("build NaCoO2 g-xTB calculator");
-    let mut wfn =
-        Wavefunction::new(calculator.basis(), &structure).expect("initialize NaCoO2 wavefunction");
+    let mut calculator = Gxtb::default()
+        .prepare(structure.clone())
+        .expect("build NaCoO2 g-xTB calculator");
+    let mut wfn = ElectronicState::new(calculator.basis(), &structure)
+        .expect("initialize NaCoO2 wavefunction");
     wfn.initialize_occupation(structure.nelectrons(), 1);
     wfn.qat[0] = Array1::from_vec(finite_array(
         &source["qat"]["values"],
@@ -4714,13 +4709,9 @@ fn o12_6a_nacoo2_cycle1_solve_fock_matches_released_x86() {
         "cycle-1 potential source density must be the zero initial guess"
     );
 
-    let electronic_ledger = xtb_gxtb_fixed_density_electronic_ledger(
-        &structure,
-        &calculator,
-        &wfn,
-        AccuracySettings::default(),
-    )
-    .expect("assemble NaCoO2 cycle-1 electronic Coulomb potential");
+    let electronic_ledger = calculator
+        .fixed_density_electronic_ledger(&wfn, &ScfOptions::default())
+        .expect("assemble NaCoO2 cycle-1 electronic Coulomb potential");
     let stages = fs::read_to_string(root.join("cycle1_coulomb_potential_stages.jsonl"))
         .expect("read x86 NaCoO2 cycle-1 Coulomb stages")
         .lines()
@@ -4786,13 +4777,9 @@ fn o12_6a_nacoo2_cycle1_solve_fock_matches_released_x86() {
         "O12.6a NaCoO2 cycle-1 Coulomb potential vat={vat_error:.16e} vsh={vsh_error:.16e} vdp={vdp_error:.16e} vqp={vqp_error:.16e}"
     );
 
-    let ledger = xtb_gxtb_fixed_density_full_ledger(
-        &structure,
-        &calculator,
-        &wfn,
-        AccuracySettings::default(),
-    )
-    .expect("assemble NaCoO2 cycle-1 full Fock");
+    let ledger = calculator
+        .fixed_density_full_ledger(&wfn, &ScfOptions::default())
+        .expect("assemble NaCoO2 cycle-1 full Fock");
     let actual_fock = &ledger
         .matrices
         .hamiltonian
@@ -5023,7 +5010,7 @@ fn o12_3_nacl_cycle1_tb2_scalar_uses_released_central_cell_owner() {
     let mut runtime = model
         .shell_tb_runtime_from_pre_scf_state(&structure, &prepared.acp_basis, &prepared.state)
         .unwrap();
-    let mut wfn = Wavefunction::new(&prepared.acp_basis, &structure).unwrap();
+    let mut wfn = ElectronicState::new(&prepared.acp_basis, &structure).unwrap();
     wfn.qat[0].assign(&Array1::from(vec![
         -1.163_873_507_249_169,
         1.163_873_507_249_165,
@@ -5101,7 +5088,7 @@ fn o12_3_nacl_cycle1_shell_tb_writers_match_released_x86() {
     let mut runtime = model
         .shell_tb_runtime_from_pre_scf_state(&structure, &prepared.acp_basis, &prepared.state)
         .unwrap();
-    let mut wfn = Wavefunction::new(&prepared.acp_basis, &structure).unwrap();
+    let mut wfn = ElectronicState::new(&prepared.acp_basis, &structure).unwrap();
     wfn.qat[0].assign(&Array1::from(vec![
         0.266_427_685_515_046_14,
         -0.266_427_685_515_046_14,
@@ -5845,20 +5832,30 @@ fn o12_3c_9_nacl_d4_exchange_repulsion_ledger_matches_released_x86() {
 // Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_10d_1_nacl_exchange_wdensity_seed_matches_released_x86() {
     let (structure, _, _, _, _, _) = nacl_cycle15_aes_boundary();
-    let calculator = XtbCalculator::gxtb(&structure).unwrap();
-    let mut wfn = Wavefunction::new(calculator.basis(), &structure).unwrap();
-    let result = xtb_singlepoint(
-        &structure,
-        &calculator,
-        &mut wfn,
-        AccuracySettings {
-            compute_gradient: false,
-            ..AccuracySettings::default()
-        },
-    )
-    .unwrap();
-    assert!(result.converged, "NaCl g-xTB SCF must converge");
-    assert_eq!(result.iterations, 15, "released NaCl SCF cycle count");
+    let mut calculator = Gxtb::default().prepare(structure.clone()).unwrap();
+    let mut wfn = ElectronicState::new(calculator.basis(), &structure).unwrap();
+    calculator
+        .replace_state(wfn)
+        .expect("install captured state");
+    let result = calculator
+        .audit_run(
+            &ScfOptions {
+                compute_gradient: false,
+                ..ScfOptions::default()
+            },
+            None,
+        )
+        .unwrap();
+    let mut wfn = calculator.take_state().expect("accepted audit state");
+
+    assert!(
+        result.energy.convergence.converged,
+        "NaCl g-xTB SCF must converge"
+    );
+    assert_eq!(
+        result.energy.convergence.iterations, 15,
+        "released NaCl SCF cycle count"
+    );
 
     let model = Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
@@ -5905,20 +5902,30 @@ fn o12_3c_10d_1_nacl_exchange_wdensity_seed_matches_released_x86() {
 // Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen x86 capture
 fn o12_3c_10_nacl_fused_h0_qvszp_state_and_cartesian_writer_match_released_x86() {
     let (structure, _, _, _, _, fixture) = nacl_cycle15_aes_boundary();
-    let calculator = XtbCalculator::gxtb(&structure).unwrap();
-    let mut wfn = Wavefunction::new(calculator.basis(), &structure).unwrap();
-    let result = xtb_singlepoint(
-        &structure,
-        &calculator,
-        &mut wfn,
-        AccuracySettings {
-            compute_gradient: true,
-            ..AccuracySettings::default()
-        },
-    )
-    .unwrap();
-    assert!(result.converged, "NaCl g-xTB SCF must converge");
-    assert_eq!(result.iterations, 15, "released NaCl SCF cycle count");
+    let mut calculator = Gxtb::default().prepare(structure.clone()).unwrap();
+    let mut wfn = ElectronicState::new(calculator.basis(), &structure).unwrap();
+    calculator
+        .replace_state(wfn)
+        .expect("install captured state");
+    let result = calculator
+        .audit_run(
+            &ScfOptions {
+                compute_gradient: true,
+                ..ScfOptions::default()
+            },
+            None,
+        )
+        .unwrap();
+    let mut wfn = calculator.take_state().expect("accepted audit state");
+
+    assert!(
+        result.energy.convergence.converged,
+        "NaCl g-xTB SCF must converge"
+    );
+    assert_eq!(
+        result.energy.convergence.iterations, 15,
+        "released NaCl SCF cycle count"
+    );
 
     let accepted = &fixture["accepted_cycle_15"];
     let expected_qat = finite_array(&accepted["qat"]["values"], structure.natoms, "accepted qat");
@@ -5975,20 +5982,30 @@ fn o12_3c_11_nacl_final_gradient_raw_sigma_ledger_matches_released_x86() {
         &final_lattice_boundary["binary"]["sha256"],
         "final ledger binary.sha256",
     );
-    let calculator = XtbCalculator::gxtb(&structure).unwrap();
-    let mut wfn = Wavefunction::new(calculator.basis(), &structure).unwrap();
-    let result = xtb_singlepoint(
-        &structure,
-        &calculator,
-        &mut wfn,
-        AccuracySettings {
-            compute_gradient: true,
-            ..AccuracySettings::default()
-        },
-    )
-    .unwrap();
-    assert!(result.converged, "NaCl g-xTB SCF must converge");
-    assert_eq!(result.iterations, 15, "released NaCl SCF cycle count");
+    let mut calculator = Gxtb::default().prepare(structure.clone()).unwrap();
+    let mut wfn = ElectronicState::new(calculator.basis(), &structure).unwrap();
+    calculator
+        .replace_state(wfn)
+        .expect("install captured state");
+    let result = calculator
+        .audit_run(
+            &ScfOptions {
+                compute_gradient: true,
+                ..ScfOptions::default()
+            },
+            None,
+        )
+        .unwrap();
+    let mut wfn = calculator.take_state().expect("accepted audit state");
+
+    assert!(
+        result.energy.convergence.converged,
+        "NaCl g-xTB SCF must converge"
+    );
+    assert_eq!(
+        result.energy.convergence.iterations, 15,
+        "released NaCl SCF cycle count"
+    );
 
     let actual_gradient = result.gradient.expect("gradient must be present");
     let actual_sigma = result.stress.expect("raw sigma must be present");
@@ -6094,19 +6111,26 @@ fn o12_5_nacl_raw_sigma_and_public_lattice_gradient_match_released_x86() {
         CoordinateUnit::Angstrom,
     )
     .unwrap();
-    let calculator = XtbCalculator::gxtb(&structure).unwrap();
-    let mut wfn = Wavefunction::new(calculator.basis(), &structure).unwrap();
-    let result = xtb_singlepoint(
-        &structure,
-        &calculator,
-        &mut wfn,
-        AccuracySettings {
-            compute_gradient: true,
-            ..AccuracySettings::default()
-        },
-    )
-    .unwrap();
-    assert!(result.converged, "NaCl g-xTB SCF must converge");
+    let mut calculator = Gxtb::default().prepare(structure.clone()).unwrap();
+    let mut wfn = ElectronicState::new(calculator.basis(), &structure).unwrap();
+    calculator
+        .replace_state(wfn)
+        .expect("install captured state");
+    let result = calculator
+        .audit_run(
+            &ScfOptions {
+                compute_gradient: true,
+                ..ScfOptions::default()
+            },
+            None,
+        )
+        .unwrap();
+    let mut wfn = calculator.take_state().expect("accepted audit state");
+
+    assert!(
+        result.energy.convergence.converged,
+        "NaCl g-xTB SCF must converge"
+    );
 
     let sigma = result.stress.expect("raw sigma must be present");
     let expected_sigma =

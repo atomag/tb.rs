@@ -21,10 +21,10 @@
 //! - `basis`: Minimal basis set construction
 //! - `hamiltonian`: Hückel Hamiltonian builder
 //! - `calculator`: CEH calculator assembly (new_ceh_calculator)
-//! - `workflows`: High-level workflow helpers (optimization, MD, etc.)
 
 // CEH data and parameters
 pub mod basis;
+mod calculation;
 pub mod calculator;
 pub mod ceh_data;
 pub mod diat_trafo;
@@ -33,55 +33,21 @@ pub mod hamiltonian;
 pub mod parameters;
 pub mod singlepoint;
 pub mod stress;
-pub mod workflows;
 
 #[cfg(test)]
 mod tests;
 
 // Re-exports
 pub use basis::{build_ceh_basis, count_electrons, get_reference_occupations, get_shell_info};
+pub use calculation::{Ceh, CehCalculation};
 pub use calculator::CehCalculator;
 pub use gradient::{ceh_gradient, ceh_gradient_with_stress};
 pub use hamiltonian::{
     compute_selfenergy, get_hamiltonian, wolfsberg_helmholtz, CehHamiltonian, CehHamiltonianResult,
     ScaledSelfEnergy,
 };
-use mctc::io::Structure;
 pub use parameters::{CehParameters, ElementParams, ShellParams, ShellType};
 pub use singlepoint::{
     ceh_singlepoint, ceh_singlepoint_spin_polarized, CehSinglepointResult, CehSpinPolarizedResult,
 };
 pub use stress::{ceh_stress, CehGradientResult};
-pub use workflows::{
-    dynamics, frequencies, optimize, DynamicsResult, DynamicsSettings, FrequencyResult,
-    FrequencySettings, OptimizationResult, OptimizationSettings,
-};
-/// This is a convenience wrapper around `CehCalculator::new` that matches
-/// the Fortran API naming convention.
-///
-/// Reference: tblite/src/tblite/ceh/ceh.f90::new_ceh_calculator
-///
-/// # Arguments
-/// * `structure` - Molecular structure data
-///
-/// # Returns
-/// * `Result<CehCalculator>` - The assembled CEH calculator
-///
-/// # Example
-/// ```
-/// use mctc::io::{Structure, Element};
-/// use nalgebra::Point3;
-/// use tb::ceh::new_ceh_calculator;
-///
-/// let elements = vec![Element::H, Element::O, Element::H];
-/// let positions = vec![
-///     Point3::new(0.0, 0.0, 0.0),
-///     Point3::new(0.96, 0.0, 0.0),
-///     Point3::new(-0.24, 0.93, 0.0),
-/// ];
-/// let structure = Structure::new(elements, positions).unwrap();
-/// let calc = new_ceh_calculator(&structure).unwrap();
-/// ```
-pub fn new_ceh_calculator(structure: &Structure) -> crate::error::Result<CehCalculator> {
-    CehCalculator::new(structure)
-}

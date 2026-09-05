@@ -10,7 +10,7 @@ use crate::electronic::integrals::HamiltonianIntegrals;
 use crate::error::Result;
 use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, ArrayView1};
@@ -27,9 +27,6 @@ pub(crate) struct ScfExecutionFockInput<'a> {
     pub(crate) charge_shell_charges: Option<ArrayView1<'a, Real>>,
     pub(crate) nspin: usize,
 }
-
-/// Transitional source alias for backend modules migrated in later phases.
-pub(crate) type ScfMethodFockInput<'a> = ScfExecutionFockInput<'a>;
 
 pub(crate) struct SettledScfFockChannels {
     pub(crate) pending: Box<dyn PendingScfFockChannels>,
@@ -110,7 +107,7 @@ pub(crate) trait ScfExecutionHooks {
     }
 
     /// Rebuild density matrices using the active backend.
-    fn update_density(&mut self, _wavefunction: &mut Wavefunction) -> Result<bool> {
+    fn update_density(&mut self, _wavefunction: &mut ElectronicState) -> Result<bool> {
         Ok(false)
     }
 
@@ -118,19 +115,19 @@ pub(crate) trait ScfExecutionHooks {
     fn resident_orbital_step(
         &mut self,
         _zero_based_iteration: usize,
-        _wavefunction: &mut Wavefunction,
+        _wavefunction: &mut ElectronicState,
         _overlap: &Array2<Real>,
     ) -> Result<Option<ScfResidentOrbitalStep>> {
         Ok(None)
     }
 
     /// Restore the final mixed Fock before canonical orbital reconstruction.
-    fn restore_resident_final_fock(&mut self, _wavefunction: &mut Wavefunction) -> Result<bool> {
+    fn restore_resident_final_fock(&mut self, _wavefunction: &mut ElectronicState) -> Result<bool> {
         Ok(false)
     }
 
     /// Build the analytical-gradient energy-weighted density matrix.
-    fn update_energy_weighted_density(&mut self, _wavefunction: &mut Wavefunction) -> Result<bool> {
+    fn update_energy_weighted_density(&mut self, _wavefunction: &mut ElectronicState) -> Result<bool> {
         Ok(false)
     }
 }

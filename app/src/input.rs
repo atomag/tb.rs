@@ -38,7 +38,7 @@ pub(super) fn parse_poscar_shell_localization_u_input(
 
 pub(super) fn validate_poscar_shell_localization_u_for_singlepoint(
     input: &ShellLocalizationUInput,
-    settings: &AccuracySettings,
+    settings: &ScfOptions,
 ) -> Result<()> {
     if input.has_stabilizer_terms() && settings.temperature_anneal.is_none() {
         return Err(anyhow!(

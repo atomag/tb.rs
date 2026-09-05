@@ -1,0 +1,7 @@
+id: coulomb-fixture-inputs
+language: Rust
+message: Prepare exact kernel inputs without an application calculator.
+severity: error
+rule:
+  pattern: 'XtbSystemCore::new_gfn2($GEOMETRY)'
+fix: 'gfn2_inputs($GEOMETRY)'

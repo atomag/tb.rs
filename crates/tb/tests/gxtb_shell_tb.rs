@@ -7,10 +7,10 @@ use ndarray::{array, Array1, Array2};
 use tb::basis::r#type::Cgto;
 use tb::basis::BasisSet;
 use tb::coulomb::shell::shell_coulomb_cache;
+use tb::electronic::ElectronicState;
 use tb::scf::build_integral_bundle_for_structure;
-use tb::wavefunction::Wavefunction;
 use tb::xtb::gxtb::environment::gxtb_internal_coordination_numbers_with_derivatives;
-use tb::xtb::gxtb_shell_tb::{
+use tb::xtb::gxtb::charge::{
     gxtb_atom_shell_overlap_potential_to_fock, gxtb_tb1_discontinuity_derivative,
     gxtb_tb1_discontinuity_switch, gxtb_tb1_onsite_chemical_potential,
     gxtb_tb1_reference_shell_charge, gxtb_tb2_base_shell_hardness, gxtb_tb2_shell_hardness,
@@ -1300,7 +1300,7 @@ fn gxtb_shell_tb_fixed_charge_explicit_gradient_matches_central_difference_for_w
         .expect("build fixed-charge explicit shell-TB gradient");
 
     let energy_at =
-        |geometry: Structure| -> tb::error::Result<tb::xtb::gxtb_shell_tb::GxtbShellTbEnergy> {
+        |geometry: Structure| -> tb::error::Result<tb::xtb::gxtb::charge::GxtbShellTbEnergy> {
             let basis = water_qvszp_shell_shape_basis(&geometry);
             let (cn, _, _) = gxtb_internal_coordination_numbers_with_derivatives(
                 &geometry,
@@ -1308,7 +1308,7 @@ fn gxtb_shell_tb_fixed_charge_explicit_gradient_matches_central_difference_for_w
             )?;
             let mut runtime =
                 GxtbShellTbRuntime::from_gxtb_tables(&geometry, &basis, cn.as_slice())?;
-            let mut wfn = Wavefunction::default();
+            let mut wfn = ElectronicState::default();
             wfn.qat = vec![atomic_charges.clone()];
             wfn.qsh = vec![shell_charges.clone()];
             runtime.energy(&basis, &wfn)

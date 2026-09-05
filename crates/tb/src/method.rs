@@ -1,8 +1,8 @@
-//! Maintained electronic-structure method identities and constructors.
-//!
-//! Calculation lifecycle types live in [`crate::calculation`]. This module owns
-//! method selection so callers do not depend on the `xtb` implementation tree.
+//! Maintained xTB method configurations and closed runtime dispatch.
 
 #![deny(missing_docs)]
 
-pub use crate::xtb::calculator::{XtbCalculator, XtbMethod};
+pub use crate::xtb::{
+    Gfn2, Gfn2Calculation, Gfn2Dispersion, Gxtb, GxtbCalculation, GxtbDispersion,
+    XtbCalculation, XtbModel,
+};

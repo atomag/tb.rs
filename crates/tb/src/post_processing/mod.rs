@@ -2,6 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/post_processing/
 
+pub mod dictionary;
 pub mod list;
 pub mod molmom;
 pub mod wbo;

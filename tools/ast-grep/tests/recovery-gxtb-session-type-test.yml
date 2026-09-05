@@ -1,0 +1,5 @@
+id: recovery-gxtb-session-type
+valid:
+  - 'fn replay(calculation: &GxtbCalculation) {}'
+invalid:
+  - 'fn replay(calculation: &XtbSystemCore) {}'

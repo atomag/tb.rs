@@ -2,7 +2,7 @@
 //!
 //! Reference: tblite/src/tblite/post_processing/xtb-ml/features.f90
 
-use crate::api::double_dictionary::DoubleDictionary;
+use crate::post_processing::dictionary::DoubleDictionary;
 use std::fmt::Debug;
 
 /// Abstract base trait for xTB ML features

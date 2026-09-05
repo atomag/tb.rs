@@ -1,25 +1,59 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
 // Reference parameter tables are transcribed verbatim from the Fortran
 // sources and published parametrisations; their digits must not be shortened.
 #![allow(clippy::excessive_precision)]
-//! DFT-D4 dispersion correction library
+#![deny(missing_docs)]
+//! DFT-D4 and D4S dispersion correction library.
 //!
-//! Reference: dftd4 library (Fortran)
+//! The crate provides reference models, EEQ charges, coordination numbers,
+//! damping functions, and high-level molecular dispersion energy evaluation.
 //!
-//! This crate provides the DFT-D4 dispersion correction as used in tblite.
+//! # Example
+//!
+//! ```
+//! use dftd4::{
+//!     compute_dispersion_energy, D4Model, D4QMod, Element, Point3,
+//!     RationalDampingParameters, RealspaceCutoff, Structure,
+//! };
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let structure = Structure::new(
+//!     vec![Element::Hydrogen, Element::Hydrogen],
+//!     vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+//! )?;
+//! let model = D4Model::new(&structure, D4QMod::Eeq);
+//! let energy = compute_dispersion_energy(
+//!     &structure,
+//!     &model,
+//!     &RationalDampingParameters::GFN2_XTB,
+//!     &RealspaceCutoff::default(),
+//! );
+//! assert!(energy.total.is_finite());
+//! # Ok(())
+//! # }
+//! ```
 
 pub mod charges;
 pub mod damping;
-pub mod data;
+mod data;
 pub mod dispersion;
-// These kernels retain the released D4 argument lists for source-level parity.
 #[allow(clippy::too_many_arguments)]
 pub mod model;
 #[allow(clippy::too_many_arguments)]
 pub mod ncoord;
-pub mod param;
-pub mod reference_data;
+mod param;
+mod reference_data;
 
 pub use damping::RationalDampingParameters;
-pub use model::D4Model;
-pub use model::D4QMod;
-pub use ncoord::get_coordination_number;
+pub use dispersion::{
+    compute_dispersion_energy, compute_dispersion_energy_with_charges, DispersionEnergy,
+    Properties, RealspaceCutoff,
+};
+pub use mctc::env::Real;
+pub use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+pub use model::{
+    dzeta, precompute_reference_c6, reference, trapzd, weight_cn, zeta, D4Model, D4QMod, D4SModel,
+    DispersionModel,
+};
+pub use nalgebra::{Point3, Vector3};
+pub use ncoord::{get_coordination_number, get_coordination_number_d4};

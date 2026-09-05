@@ -3,7 +3,7 @@
 use crate::basis::BasisSet;
 use crate::error::{Error, Result};
 use crate::io::numpy::{save_npz_archive, NpzArray};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::Array2;
@@ -19,7 +19,7 @@ pub fn write_density_archive(
     path: impl AsRef<Path>,
     structure: &Structure,
     basis: &BasisSet,
-    wavefunction: &Wavefunction,
+    wavefunction: &ElectronicState,
     mode: DensityArchiveMode,
 ) -> Result<()> {
     validate_density_archive(structure, basis, wavefunction, mode)?;
@@ -120,7 +120,7 @@ pub fn write_density_archive(
 pub fn validate_density_archive(
     structure: &Structure,
     basis: &BasisSet,
-    wavefunction: &Wavefunction,
+    wavefunction: &ElectronicState,
     mode: DensityArchiveMode,
 ) -> Result<()> {
     if structure.elements.len() != structure.natoms
@@ -272,12 +272,11 @@ fn shell_basis_arrays(basis: &BasisSet) -> Result<ShellBasisArrays> {
 mod tests {
     use super::*;
     use crate::io::numpy::{load_npz_i4, load_npz_rdp_2d, load_npz_rdp_3d};
-    use crate::xtb::calculator::XtbCalculator;
     use mctc::io::Element;
     use nalgebra::Point3;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn water_state() -> (Structure, XtbCalculator, Wavefunction) {
+    fn water_state() -> (Structure, crate::xtb::gfn2::Gfn2System, ElectronicState) {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
             vec![
@@ -287,8 +286,8 @@ mod tests {
             ],
         )
         .unwrap();
-        let calculator = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wavefunction = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        let calculator = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wavefunction = ElectronicState::new(&calculator.basis, &structure).unwrap();
         wavefunction.initialize_occupation(structure.nelectrons(), 1);
         wavefunction.coeff[0] = Array2::eye(calculator.basis.nao());
         wavefunction.update_density();

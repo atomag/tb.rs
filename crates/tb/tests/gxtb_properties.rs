@@ -16,10 +16,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::fs::File;
 use std::path::PathBuf;
-use tb::method::XtbCalculator;
-use tb::wavefunction::{get_mayer_bond_order_channels_released_gxtb, Wavefunction};
-use tb::xtb::singlepoint::{xtb_singlepoint_with_overlap, AccuracySettings, SinglepointResult};
+use tb::electronic::{get_mayer_bond_order_channels_released_gxtb, ElectronicState};
 use tb::xtb::stress::sigma_to_lattice_gradient;
+use tb::xtb::{EnergyResult, Gxtb, ScfOptions};
 
 #[derive(Debug, Deserialize)]
 struct PropertyOracle {
@@ -119,8 +118,10 @@ struct FrozenDescriptor {
 #[derive(Debug)]
 struct CaseReplay {
     structure: Structure,
-    wavefunction: Wavefunction,
-    singlepoint: SinglepointResult,
+    wavefunction: ElectronicState,
+    energy: EnergyResult,
+    gradient: Option<Array2<f64>>,
+    stress: Option<Array2<f64>>,
     overlap: Array2<f64>,
 }
 
@@ -161,29 +162,35 @@ fn read_case_structure(case: &PropertyCase) -> Structure {
 
 fn replay_case_with_gradient(case: &PropertyCase, compute_gradient: bool) -> CaseReplay {
     let structure = read_case_structure(case);
-    let mut calculator =
-        XtbCalculator::gxtb(&structure).expect("released-property g-xTB calculator should build");
-    if case.force_unrestricted {
-        // Released `--uhf 0` is an explicit unrestricted calculation even
-        // though its alpha/beta electron counts are equal.
-        calculator = calculator.with_spin_polarization(&structure);
-    }
-    let mut wavefunction = Wavefunction::new(calculator.basis(), &structure)
-        .expect("released-property wavefunction should initialize");
-    let (singlepoint, overlap) = xtb_singlepoint_with_overlap(
-        &structure,
-        &calculator,
-        &mut wavefunction,
-        AccuracySettings {
-            compute_gradient,
-            ..AccuracySettings::default()
-        },
-    )
-    .unwrap_or_else(|error| panic!("{} g-xTB replay failed: {error}", case.name));
+    let method = if case.force_unrestricted {
+        Gxtb::default().with_spin_polarization()
+    } else {
+        Gxtb::default()
+    };
+    let mut calculation = method
+        .prepare(structure.clone())
+        .expect("prepare released-property session");
+    let options = ScfOptions::default();
+    let (energy, gradient, stress) = if compute_gradient {
+        let result = calculation
+            .gradient(&options)
+            .unwrap_or_else(|error| panic!("{} gradient replay: {error}", case.name));
+        (result.energy, Some(result.gradient), result.stress)
+    } else {
+        let result = calculation
+            .energy(&options)
+            .unwrap_or_else(|error| panic!("{} energy replay: {error}", case.name));
+        (result, None, None)
+    };
+    // This test capsule outlives its calculation and explicitly owns a snapshot.
+    let overlap = calculation.overlap().clone();
+    let wavefunction = calculation.take_state().expect("accepted property state");
     CaseReplay {
         structure,
         wavefunction,
-        singlepoint,
+        energy,
+        gradient,
+        stress,
         overlap,
     }
 }
@@ -446,7 +453,7 @@ fn check_case_replay(
     let nspin = case.expected_nspin;
     let mut failures = Vec::new();
 
-    if !replay.singlepoint.converged {
+    if !replay.energy.convergence.converged {
         failures.push(format!("{} did not converge", case.name));
     }
     // O12 demonstrated that accepted iteration counts and, for the most
@@ -644,7 +651,7 @@ fn check_case_replay(
         .join(" ");
     eprintln!(
         "O13 {} panel={} cycles={}/{} {summary}",
-        case.name, case.panel, replay.singlepoint.iterations, case.released_iterations
+        case.name, case.panel, replay.energy.convergence.iterations, case.released_iterations
     );
     failures
 }
@@ -677,7 +684,6 @@ fn check_final_outcome_replay(
         &format!("{}.atomic_gradient_hartree_per_bohr", case.name),
     );
     let gradient = replay
-        .singlepoint
         .gradient
         .as_ref()
         .unwrap_or_else(|| panic!("{} final gradient", case.name));
@@ -687,7 +693,7 @@ fn check_final_outcome_replay(
         case,
         oracle,
         "total_energy_hartree",
-        &[replay.singlepoint.energy],
+        &[replay.energy.total],
         &[outcome.total_energy_hartree],
     );
     let gradient_error = check_property_values(
@@ -711,7 +717,6 @@ fn check_final_outcome_replay(
                 &format!("{}.lattice_gradient_hartree_per_bohr", case.name),
             );
             let stress = replay
-                .singlepoint
                 .stress
                 .as_ref()
                 .unwrap_or_else(|| panic!("{} final stress", case.name));
@@ -731,7 +736,7 @@ fn check_final_outcome_replay(
     eprintln!(
         "FINAL_PRODUCT {} cycles={}/{} energy=({:.2e},{:.2e}) force=({:.2e},{:.2e}){}",
         case.name,
-        replay.singlepoint.iterations,
+        replay.energy.convergence.iterations,
         case.released_iterations,
         energy_error.0,
         energy_error.1,

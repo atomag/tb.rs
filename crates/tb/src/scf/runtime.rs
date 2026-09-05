@@ -5,16 +5,16 @@ use crate::coulomb::{
     shell_coulomb_cache, EffectiveCoulomb, Multipole, ShellCoulombCache, ThirdOrderInteraction,
 };
 use crate::disp::d4::D4Dispersion;
-use crate::disp::r#type::DispersionType;
 use crate::electronic::integrals::{
     HamiltonianIntegrals, MullikenProjectionCache, SparseIntegralKernelCache,
 };
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::geometry::build_scf_geometry_cache;
 use crate::scf::potential::ScfPotentialScratch;
+use crate::scf::problem::ScfProblem;
 use crate::scf::types::ScfGxtbScfPolicy;
-use crate::wavefunction::Wavefunction;
 use crate::xtb::gfn2::adapters::build_gfn2_third_order_interaction;
 use crate::xtb::gxtb::charge::Expansion;
 use crate::xtb::gxtb::exchange::Fock as ExchangeFock;
@@ -72,6 +72,17 @@ pub(crate) struct ScfGeometryCache {
     pub h0_matrix: ScfH0Storage,
 }
 
+impl ScfGeometryCache {
+    pub(crate) fn as_problem(&self) -> ScfProblem<'_> {
+        ScfProblem {
+            integrals: &self.integrals,
+            h0_matrix: &self.h0_matrix,
+            sparse_kernel_cache: &self.sparse_kernel_cache,
+            mulliken_projection_cache: &self.mulliken_projection_cache,
+        }
+    }
+}
+
 pub(crate) struct PreparedGfn2ScfRuntime {
     pub(crate) geometry: ScfGeometryCache,
     pub(crate) multipole: Multipole,
@@ -98,8 +109,6 @@ pub(crate) struct GxtbSinglepointScfRuntime {
     pub(crate) webgpu_policy: ScfGxtbScfPolicy,
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
     pub(crate) webgpu: Option<crate::scf::f32_native::WebGpuContext>,
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-    pub(crate) resident_scf: crate::xtb::gxtb::scf::resident::GxtbResidentScfSession,
 }
 
 pub(crate) enum PreparedMethodScfRuntime {
@@ -115,7 +124,7 @@ pub(crate) enum PreparedMethodScfRuntimeMut<'a> {
 pub(crate) struct PreparedScfRuntimeViewMut<'a> {
     pub(crate) cn: Option<&'a [Real]>,
     pub(crate) shell_selfenergy: Option<&'a [Real]>,
-    pub(crate) geometry: Option<&'a ScfGeometryCache>,
+    pub(crate) geometry: Option<ScfProblem<'a>>,
     pub(crate) method: PreparedMethodScfRuntimeMut<'a>,
 }
 
@@ -143,8 +152,8 @@ impl PreparedGfn2ScfRuntime {
         &self.multipole
     }
 
-    pub(crate) fn geometry(&self) -> &ScfGeometryCache {
-        &self.geometry
+    pub(crate) fn geometry(&self) -> ScfProblem<'_> {
+        self.geometry.as_problem()
     }
 }
 
@@ -172,8 +181,8 @@ impl PreparedSinglepointScfState {
         self.dsedcn.as_deref()
     }
 
-    pub(crate) fn geometry(&self) -> Option<&ScfGeometryCache> {
-        self.geometry.as_ref()
+    pub(crate) fn geometry(&self) -> Option<ScfProblem<'_>> {
+        self.geometry.as_ref().map(ScfGeometryCache::as_problem)
     }
 
     pub(crate) fn runtime_view_mut(&mut self) -> Result<PreparedScfRuntimeViewMut<'_>> {
@@ -200,7 +209,7 @@ impl PreparedSinglepointScfState {
         Ok(PreparedScfRuntimeViewMut {
             cn: cn.as_deref(),
             shell_selfenergy: shell_selfenergy.as_deref(),
-            geometry: geometry.as_ref(),
+            geometry: geometry.as_ref().map(ScfGeometryCache::as_problem),
             method,
         })
     }
@@ -242,7 +251,6 @@ impl PreparedSinglepointScfState {
         {
             if !policy.uses_webgpu() {
                 runtime.webgpu = None;
-                runtime.resident_scf.invalidate();
                 return Ok(());
             }
             if runtime.webgpu.is_some() {
@@ -256,7 +264,6 @@ impl PreparedSinglepointScfState {
                 Err(_error) if policy.allows_cpu_fallback() => {
                     runtime.webgpu_policy = ScfGxtbScfPolicy::CpuF64;
                     runtime.webgpu = None;
-                    runtime.resident_scf.invalidate();
                     Ok(())
                 }
                 Err(error) => Err(error),
@@ -363,10 +370,6 @@ impl PreparedSinglepointScfState {
         } else {
             self.pending_dense_fock_override = contribution;
         }
-    }
-
-    pub(crate) fn take_geometry_cache(&mut self) -> Option<ScfGeometryCache> {
-        self.geometry.take()
     }
 
     pub(crate) fn update_gxtb_dispersion_cache(
@@ -486,7 +489,7 @@ impl PreparedSinglepointScfState {
                             spin_polarization: GxtbPolarization::from_gxtb_tables(
                                 structure, basis,
                             )?,
-                            dispersion: Some(D4Dispersion::from_gxtb_binary_wired(structure)),
+                            dispersion: Some(D4Dispersion::from_released_gxtb(structure)),
                             dispersion_cache: None,
                             pre_scf_components,
                             model,
@@ -496,8 +499,6 @@ impl PreparedSinglepointScfState {
                             webgpu_policy: ScfGxtbScfPolicy::CpuF64,
                             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
                             webgpu: retained_gxtb_webgpu,
-                            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-                            resident_scf: Default::default(),
                         }));
                 }
             }
@@ -664,8 +665,7 @@ impl PreparedSinglepointScfState {
             .is_some_and(|runtime| runtime.dispersion_cache.is_some())
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_gxtb_dispersion_for_tests(
+    pub(crate) fn set_gxtb_self_consistent_dispersion(
         &mut self,
         dispersion: Option<D4Dispersion>,
         structure: &Structure,
@@ -1073,15 +1073,15 @@ impl ScfTimingSummary {
 }
 
 pub(crate) struct RestartWavefunctionGuard<'a> {
-    restart_slot: &'a mut Option<Wavefunction>,
-    wavefunction: Option<Wavefunction>,
+    restart_slot: &'a mut Option<ElectronicState>,
+    wavefunction: Option<ElectronicState>,
     committed: bool,
 }
 
 impl<'a> RestartWavefunctionGuard<'a> {
     pub(crate) fn new(
-        restart_slot: &'a mut Option<Wavefunction>,
-        wavefunction: Wavefunction,
+        restart_slot: &'a mut Option<ElectronicState>,
+        wavefunction: ElectronicState,
     ) -> Self {
         Self {
             restart_slot,
@@ -1090,7 +1090,7 @@ impl<'a> RestartWavefunctionGuard<'a> {
         }
     }
 
-    pub(crate) fn into_inner(mut self) -> Wavefunction {
+    pub(crate) fn into_inner(mut self) -> ElectronicState {
         self.committed = true;
         self.wavefunction
             .take()
@@ -1099,7 +1099,7 @@ impl<'a> RestartWavefunctionGuard<'a> {
 }
 
 impl Deref for RestartWavefunctionGuard<'_> {
-    type Target = Wavefunction;
+    type Target = ElectronicState;
 
     fn deref(&self) -> &Self::Target {
         self.wavefunction
@@ -1131,8 +1131,8 @@ impl Drop for RestartWavefunctionGuard<'_> {
 mod tests {
     use super::*;
     use crate::basis::BasisSet;
+    use crate::xtb::gxtb::charge::ThirdOrder;
     use crate::xtb::gxtb::Model;
-    use crate::xtb::gxtb_shell_tb::ThirdOrder;
     use mctc::io::{Element, Lattice, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3};
 

@@ -1,197 +1,163 @@
-# Final architecture and governance
+# Calculation ownership and repository governance
 
-This document records the package and module boundaries after the phased architecture migration. It is normative for first-party imports, dependency direction, lint ownership, and test selection.
+This document distinguishes implemented boundaries from remaining migration work.
+Numerical formulas, captured references and parity tolerances are unchanged by
+the ownership migration.
 
 ## Supported public facade
 
-Calculation-facing code uses `tb::calculation` for `CalculationRequest`, `CalculationResult`, `Calculator`, `CalculatorBuilder`, `CalculationOptions`, and `PreparedCalculation`. Maintained method identities and constructors use `tb::method::{XtbCalculator, XtbMethod}`. Binary archaeology, recovery observations, and replay primitives use `tb::audit`, which exists only with the `gxtb-audit` feature.
+`tb::xtb::{Gfn2, Gxtb}` own method configuration and prepare concrete
+`Gfn2Calculation` and `GxtbCalculation` sessions. `XtbModel` and `XtbCalculation`
+provide closed dispatch for the CLI. CEH has a separate concrete session.
 
-Implementation modules remain available where numerical decomposition requires them. They are organized around equation and storage ownership, and they do not define a second calculation contract.
+`energy`, `gradient` and `atomic_energies` return `EnergyResult`, `GradientResult`
+and `AtomicEnergyResult`. Accepted electronic state belongs to the calculation;
+`take_state` and `replace_state` transfer ownership explicitly. The public result
+owner is `xtb/result.rs` and has no electronic-state field.
+
+`tb::audit` remains the feature-gated released-binary observation boundary.
+Compatibility calculator traits, builders, request objects and forwarding aliases
+are excluded from the new public calculation interface.
 
 ## Package dependency graph
 
-The production workspace graph is exact and acyclic:
+The governed production graph is:
 
 ```text
 algebra      -> []
 mctc         -> []
 hdf5-lite    -> []
-dftd4        -> [algebra, mctc]
-tb           -> [algebra, dftd4, hdf5-lite, mctc]
+dftd4        -> [mctc]
+revd4        -> [dftd4]
+tb           -> [algebra, dftd4, hdf5-lite, mctc, revd4]
 stda         -> [algebra, mctc, tb]
 tb-cli       -> [mctc, stda, tb]
 ```
 
-No additional Cargo split is justified at this boundary. The existing lower-level packages already have one-directional dependencies, while the remaining `tb` modules exchange theory-specific state through shared calculation and SCF contracts. Splitting those mutually coordinated modules would create facade crates or cyclic dependencies without isolating an independent numerical owner.
+DFT-D4 coefficient algorithms and DFT-revD4 reference data retain independent
+package ownership. This migration introduces no additional numerical packages.
 
 ## Module ownership
 
-`tb::calculation` owns the request/result contract and the public calculator trait. `tb::method` owns maintained method identities and constructors. The private calculator implementation modules assemble concrete runtime state.
+Both maintained calculation sessions retain their concrete method configuration.
+Each prepared system owns the input structure. Sessions own the accepted
+`ElectronicState` and reusable work buffers.
 
-`tb::scf` owns method-neutral iteration, convergence, occupation, mixing, eigensolver, and Fock-provider control. GFN2 and g-xTB implement the hook boundary while retaining theory-specific energy, potential, and response owners.
+Geometry replacement prepares the next system and validates state compatibility
+before changing the active session. Installed interaction owners are moved after
+their geometry update succeeds with a fresh cache. Failed preparation leaves the
+old structure and accepted matrix allocations intact. Preserved state retains its
+matrix allocations; reset leaves the state slot empty.
 
-`tb::xtb::gxtb` is organized by physical role: charge expansion, exchange, multipole electrostatics, spin polarization, environment, preparation, response, and model assembly. `tb::audit` is the only external boundary for recovery and released-binary observation code.
+`scf::problem::ScfProblem` is a reference-only view of prepared H0, integral and
+projection data. Passing this view through the driver, initial guess and resident
+execution does not clone matrix storage or reference counts.
 
-Generic facilities have one owner inside `tb`: `tb::blas`, `tb::lapack`, `tb::parallel`, `tb::disp::d4`, and `tb::wavefunction::hdf5`. Lebedev quadrature is owned by `tb::solvation::lebedev`.
+`GxtbCalculation::overlap` borrows the prepared normal-basis overlap. Explicit
+audit snapshots copy the requested matrices while retaining the prepared runtime
+cache. Audit execution reuses the session runtime.
 
-## Lint policy
+Canonical generic facilities remain `tb::blas`, `tb::lapack`, `tb::parallel`,
+`tb::electronic::hdf5`, and `tb::solvation::lebedev`. Native post-processing owns
+`post_processing::dictionary`.
 
-Maintained workspace packages inherit the root Clippy policy. `dbg!`, `todo!`, and `unimplemented!` are denied. Source-translated numerical code retains local allowances where a mechanical rewrite would obscure LAPACK/Fortran correspondence. The shared `dlatrd` output wrapper has one documented `mut_from_ref` exception whose caller partitions disjoint mutable ranges.
+### Internal ownership work still pending
 
-`hdf5-lite` keeps a local lint table because it is a curated upstream-derived implementation. Its table includes the same hard placeholder/debug bans plus narrow translated-code allowances.
+The public session migration is implemented. The following internal work remains:
 
-## Vendor integrity
+* consolidate `PreparedSinglepointScfState` and method runtime data into
+  method-owned system/work structures;
+* replace the remaining `Arc<PreparedSystem>` storage paths and H0/integral
+  storage wrappers with the prepared system's borrowed problem;
+* remove reverse `scf` imports of xTB implementations and finish static method
+  adapter dispatch;
+* separate accepted electronic state from mapping, projector and derivative
+  scratch;
+* consolidate resident GPU authority and transfer reporting;
+* remove remaining nominal compatibility aliases and physically remove retired
+  source files through the guarded removal operation.
 
-Every file named by a vendored `.cargo-checksum.json` must exist and match its recorded SHA-256 digest. Repository policy checks the complete vendor tree. `.gitignore` explicitly re-includes `vendor/**/src/target/**`, because a Rust source module may legitimately use the directory name `target`.
+No orphan-source exemption or compatibility shim is used to declare these steps
+complete.
+
+### Dispersion lifecycle
+
+`disp/d3` and `disp/d4` retain their independent numerical implementations. D3
+remains in the charge-independent energy path. D4 can contribute to SCF. Concrete
+method configurations distinguish native dispersion from explicit D3 ablations.
+The current internal `DispersionCorrection` owner is retained until the remaining
+method-local runtime split is completed.
 
 ## Testing tiers
 
-Tier 1, fast governance, runs formatting, the default all-target compile graph, the supported all-feature production graph, actionable Clippy, forced workspace documentation examples, public API policy, repository policy, and one GFN2 plus one g-xTB molecular smoke test.
+Fast validation includes AST rule tests, default compilation, all supported
+calculation targets, concrete API tests and ownership regression tests. Numerical
+validation includes captured one-center and molecular energy/charge/force tests,
+shell-Coulomb derivatives, solvation and feature-gated periodic/recovery fixtures.
 
-Tier 2, scientific feature coverage, runs molecular parity, one-center parity, periodic D4, periodic g-xTB workflow, and finite-difference AES tests.
+Ownership tests check matrix addresses as well as values, malformed spin-channel
+shapes, moved state import/export, solvation retention and failed geometry
+preparation. Snapshot tests verify that exporting matrices leaves the prepared
+geometry usable.
 
-Tier 3, full default regression, runs `cargo test --workspace --locked --offline`, including unit, integration, and documentation tests enabled by default.
+AST rule tests include negative examples for strings, unrelated identifiers,
+application-local namespaces, restricted visibility and Rust macro token trees.
+Each codemod is applied only to its reviewed file scope.
 
-Tier 4, recovery audit, explicitly enables `recovery-tests` or `recovery-tools`. These tests can inspect released-binary contracts without becoming production runtime selectors.
-
-The supported all-feature production check is:
+Supported production and maintained-target checks are:
 
 ```text
 cargo check --workspace --all-features --lib --bins --examples --locked --offline
+cargo check -p tb -p tb-cli -p stda --all-features --all-targets --offline
+ast-grep test -c tools/ast-grep/sgconfig.yml --skip-snapshot-tests
 ```
 
-The localized `hdf5-lite` package deliberately sets its library test target to `test = false` and omits upstream-only `tempfile` and system-HDF5 cross-check dependencies. Consequently, the governance matrix checks all production libraries, binaries, and examples under all features, while maintained explicit integration targets are compiled or run separately.
+`hdf5-lite` omits upstream-only `tempfile` and system-HDF5 test dependencies. Its
+production targets and the maintained calculation test targets have separate
+validation scopes.
+
+## Lint policy
+
+Workspace packages retain inherited lint policy. `dbg!`, `todo!` and
+`unimplemented!` remain denied. Numerical translation allowances preserve direct
+Fortran/LAPACK correspondence. Migration commits must keep formula changes
+separate from structural changes.
+
+## Vendor integrity
+
+All vendored checksum files remain authoritative. The migration does not modify
+vendor code, numerical reference arrays or fixture tolerances.
 
 ## Performance review
 
-Release performance is compared against the Phase 0 commit using identical binaries, fixtures, thread limits, and repeated high-resolution batches. On the 70-atom C10 fixture, Phase 5 changed GFN2 median time by +0.39% and RSS by +0.32%, while g-xTB median time changed by -0.17% and RSS by +0.23%. The complete protocol and absolute values are recorded in `architecture-migration.md`.
+The lifecycle benchmark uses concrete method preparation and persistent sessions.
+It distinguishes fresh sessions, fresh electronic state, fixed restart state and
+same-topology geometry replacement. GPU policy is selected on the method before
+preparation. Benchmark output states whether restart restoration is included in
+wall time. Report timing and process RSS separately; cold preparation, warm SCF,
+and state-transfer work have different measurement boundaries.
 
-## Generated Rust documentation
+## Architecture audit
 
-The generated crate overview is owned by `crates/tb/src/overview.md` and included
-from `crates/tb/src/lib.rs`. API details belong on their Rust items as `//!` and
-`///` documentation. Hand-written architecture records describe governance and
-migration history; they do not duplicate field-by-field API documentation.
+The `architecture-audit` tool records source dependencies and public exposure.
+The orphan-source test remains active. Removing an old module declaration is
+insufficient while its unreferenced implementation remains in the repository.
+Generated audit reports must be refreshed after the final physical source cleanup;
+existing graph-budget checks must remain enforced.
 
-The fast CI tier builds default public, all-feature public, and private-item
-maintainer documentation without dependency documentation, treating every
-warning as an error:
+## Governed Rustdoc publication
+
+The three governed views remain `rustdoc-public`, `rustdoc-all-features`, and
+`rustdoc-private`. The crate overview is included by `lib.rs`; executable examples
+must use concrete sessions and canonical type owners.
 
 ```text
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked --offline
 RUSTDOCFLAGS="-D warnings" cargo doc -p tb --all-features --document-private-items --no-deps --locked --offline
+cargo test --workspace --doc --locked --offline
 ```
 
-The first command validates the default consumer surface, the second validates
-all feature-gated public APIs, and the third renders private `tb` implementation
-items for maintainers. Doctests remain a separate executable documentation gate.
-
-## Source dependency inversion plan
-
-The Cargo package graph is acyclic and mechanically pinned. A source-level audit
-still finds a large strongly connected component spanning method-neutral
-infrastructure and method implementations. The cleanup sequence is therefore:
-
-1. maintain a complete documented facade in `tb::calculation`, `tb::method`,
-   `tb::properties`, `tb::error`, and `tb::context`;
-2. move shared contracts into method-neutral owners before moving algorithms;
-3. remove dependencies from generic SCF, basis, integral, and wavefunction code
-   into `xtb` and `ceh` implementation modules;
-4. reduce compatibility exports only after first-party consumers use the facade;
-5. reconsider crate extraction after the module graph becomes acyclic.
-
-This sequence prevents a package split from merely reproducing the current
-source cycle across crate boundaries.
-
-## D1: canonical calculation contract owner
-
-`crates/tb/src/calculation/api.rs` is the sole owner of `Calculator`,
-`CalculatorBuilder`, `CalculationRequest`, and `CalculationResult`. Concrete
-constructor methods are inherent implementations in the xTB and CEH owners. The
-neutral contract exposes `Any`-based checked downcasting, while the xTB module
-provides the compatibility `dyn Calculator::as_xtb` extension. Consequently the
-calculation contract no longer imports a concrete method implementation or a
-parallel calculator module. Repository policy rejects restoration of
-`src/calculator.rs` and rejects `crate::xtb`/`crate::ceh` references in the
-contract owner.
-
-## D2: method-neutral electronic contracts
-
-`tb::electronic` is the canonical shared state boundary. Sparse overlap and
-multipole storage, traversal descriptors, and SCF projection caches are owned by
-`electronic::integrals`. xTB H0 retains generation and transformation algorithms
-and reexports the public data types for compatibility. SCF, wavefunction, and
-method adapters import the neutral owner directly; repository policy rejects
-compatibility-path use for these shared contracts in generic consumers.
-
-## D3: method-owned GFN2 adapters
-
-GFN2 parameter-table selection and projection are owned by
-`xtb::gfn2::adapters`. Generic basis, Coulomb, repulsion, and SCF modules retain
-reusable numerical kernels and data structures. The GFN2 shell-Coulomb
-implementation is physically owned by `xtb::gfn2::shell_coulomb`; the former SCF
-path is a temporary compatibility export scheduled for D4. Public inherent
-constructor syntax remains unchanged.
-
-## D4: classified compatibility surface
-
-Every public root module is assigned a stability class in
-`docs/api-stability.md`. Stable and expert modules remain visible in generated
-Rustdoc. Public translated implementation modules remain source-compatible while
-being hidden from the generated root index. First-party callers use canonical
-`electronic` and `xtb::gfn2` paths; the displaced H0 integral, shell-Coulomb, and
-GFN2 repulsion accessor paths are hidden deprecated aliases.
-
-## Architecture audit
-
-The dependency-free `architecture-audit` workspace tool scans `crates/tb/src`
-and constructs a deterministic graph from explicit top-level `crate::module`
-references. It records fan-in, fan-out, Tarjan strongly connected components,
-forbidden reverse edges from method-neutral facades, and root API exposure.
-`docs/architecture-audit.md` is generated output. The checked baseline in
-`tools/architecture-audit/baseline.txt` contains monotonic upper bounds: edge
-count, largest SCC, and public exposure may stay equal or decrease, while the
-forbidden reverse-edge budget is permanently zero. CI rejects stale reports and
-budget regressions with:
-
-```text
-cargo +nightly run -p architecture-audit --locked --offline -- --check
-```
-
-Routine graph changes refresh the report with `--write`. Updating an upper-bound
-baseline requires the explicit `--write-baseline` option and architecture review.
-
-## D5: executable architecture metrics
-
-D5 makes the source dependency audit executable and CI-owned. The tool, generated
-report, upper-bound baseline, repository policy, and CI command form one governed
-contract. It adds no third-party dependency and does not participate in runtime
-calculation code.
-
-## Governed Rustdoc publication
-
-The `rustdoc` workflow builds three independent documentation trees in isolated
-Cargo target directories:
-
-- `rustdoc-public`: default-feature workspace documentation and the GitHub Pages
-  source artifact.
-- `rustdoc-all-features`: workspace documentation with every supported feature.
-- `rustdoc-private`: all-feature `tb` documentation including private and hidden
-  compatibility items for maintainers.
-
-Every view treats Rustdoc warnings as errors, uses the checked offline dependency
-set, provides a root landing page for `tb/index.html`, and is uploaded as a review
-artifact. Pull requests build and validate all three views without requesting
-Pages permissions. Pushes to `main`, version tags, and manual dispatches also
-upload the public tree as `github-pages`. A separate deployment job owns the only
-`pages: write` and `id-token: write` permissions, targets the protected
-`github-pages` environment, and serializes deployments through the `pages`
-concurrency group.
-
-## D6: published documentation contract
-
-D6 makes generated documentation a release artifact with independently reviewable
-public, all-feature, and maintainer views. Repository policy governs the build
-commands, artifact names, action major versions, event boundary, deployment
-permissions, environment, and public landing path.
+The existing publication workflow controls Pages deployment. Source cleanup,
+private-item documentation and remaining nominal alias removal are required
+before this migration can be marked complete.

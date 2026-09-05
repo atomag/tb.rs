@@ -6,7 +6,8 @@ use crate::coulomb::{
     shell_coulomb_energy as model_shell_coulomb_energy, EffectiveCoulomb, Multipole,
     ShellCoulombCache, ThirdOrderInteraction,
 };
-use crate::disp::r#type::DispersionType;
+use crate::disp::D4Dispersion;
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::external::ElectricField;
 use crate::scf::coulomb_boundary::{
@@ -15,7 +16,6 @@ use crate::scf::coulomb_boundary::{
 };
 use crate::scf::model::{ScfMethodHooks, ScfMethodInput};
 use crate::spin::SpinPolarization;
-use crate::wavefunction::Wavefunction;
 use crate::xtb::gfn2::adapters::gfn2_shell_hubbard_derivs;
 use crate::xtb::gfn2::shell_coulomb::shell_coulomb_energy as legacy_shell_coulomb_energy;
 #[cfg(test)]
@@ -54,7 +54,7 @@ pub(crate) struct ScfElectronicSubtotalAssembly {
 impl ScfElectronicSubtotalAssembly {
     pub(crate) fn from_wavefunction(
         h0: &Array2<f64>,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         structure: &Structure,
         basis: &BasisSet,
         entropy: f64,
@@ -739,7 +739,7 @@ fn slot_consumes(slot: &ScfNextScfDynamicScalarSlot, source: ScfPostTraceSourceA
 }
 
 pub fn scf_dynamic_slot_source_fingerprints(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     overlap: Option<&Array2<f64>>,
 ) -> Result<Vec<ScfDynamicSlotSourceFingerprint>> {
     let mut result = Vec::new();
@@ -809,10 +809,10 @@ pub(crate) fn compute_post_trace_direct_scalar_breakdown(
     hamiltonian: &CoreHamiltonian,
     structure: &Structure,
     basis: &BasisSet,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
     interactions: Option<&InteractionList>,
     icache: Option<&mut ContainerCache>,
@@ -837,8 +837,7 @@ pub(crate) fn compute_post_trace_direct_scalar_breakdown(
     };
 
     let dispersion = if let (Some(dispersion), Some(dcache)) = (dispersion, dcache) {
-        let ctx = Context::default();
-        dispersion.get_energy(&ctx, structure, dcache, wfn)?
+        dispersion.scf_energy(structure, dcache, wfn)?
     } else {
         0.0
     };
@@ -862,7 +861,7 @@ pub(crate) fn compute_post_trace_container_scalar(
     interactions: Option<&InteractionList>,
     icache: Option<&mut ContainerCache>,
     structure: &Structure,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     include_stabilizers: bool,
 ) -> Result<f64> {
     let _ownership = scf_post_trace_container_scalar_ownership();
@@ -876,20 +875,20 @@ pub(crate) fn compute_post_trace_container_scalar(
 pub(crate) fn compute_scf_energy_with_method_hooks(
     iter: usize,
     h0: &Array2<f64>,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     hamiltonian: &CoreHamiltonian,
     structure: &Structure,
     basis: &BasisSet,
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     spin_polarization: Option<&SpinPolarization>,
-    method_hooks: &mut dyn ScfMethodHooks,
+    method_hooks: &mut (impl ScfMethodHooks + ?Sized),
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     interactions: Option<&InteractionList>,
     include_stabilizers: bool,
     kt: f64,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
     multipole_input: &mut MultipoleInputScratch,
@@ -1081,7 +1080,7 @@ pub(crate) fn compute_scf_energy_with_method_hooks(
 pub(crate) fn compute_scf_energy_fortran(
     iter: usize,
     h0: &Array2<f64>,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     hamiltonian: &CoreHamiltonian,
     structure: &Structure,
     basis: &BasisSet,
@@ -1099,7 +1098,7 @@ pub(crate) fn compute_scf_energy_fortran(
     interactions: Option<&InteractionList>,
     include_stabilizers: bool,
     kt: f64,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
     multipole_input: &mut MultipoleInputScratch,
@@ -1305,7 +1304,7 @@ pub(crate) fn compute_scf_energy_fortran(
 
 #[cfg(test)]
 pub(crate) fn compute_gxtb_repulsion_energy(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     components: Option<&PreparedSystem>,
     model: Option<&Model>,
     cache: Option<&mut RuntimeCache>,
@@ -1340,7 +1339,7 @@ pub(crate) fn compute_gxtb_repulsion_energy(
     )
 }
 
-pub(crate) fn electronic_entropy_correction(wfn: &Wavefunction, kt: f64) -> f64 {
+pub(crate) fn electronic_entropy_correction(wfn: &ElectronicState, kt: f64) -> f64 {
     if kt <= 0.0 {
         return 0.0;
     }
@@ -1371,7 +1370,7 @@ pub(crate) fn electronic_entropy_correction(wfn: &Wavefunction, kt: f64) -> f64 
 }
 
 pub(crate) fn compute_gfn2_multipole_energies(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     _cn: Option<&[f64]>,
     model: &Multipole,
@@ -1394,7 +1393,7 @@ pub(crate) fn compute_gfn2_multipole_energies(
 
 #[cfg(test)]
 pub(crate) fn compute_gxtb_aes_energy(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     model: Option<&Electrostatics>,
     multipole_input: &mut MultipoleInputScratch,
@@ -1417,7 +1416,7 @@ pub(crate) fn compute_gxtb_aes_energy(
 
 pub(crate) fn compute_third_order_energy(
     hamiltonian: &CoreHamiltonian,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     basis: &BasisSet,
 ) -> f64 {
@@ -1494,54 +1493,13 @@ mod tests {
     use crate::basis::BasisSet;
     use crate::container::{ContainerCache, InteractionList, InteractionRole, InteractionType};
     use crate::coulomb::multipole::MultipoleInputScratch;
-    use crate::disp::r#type::DispersionType;
+    use crate::disp::D4Dispersion;
     use crate::scf::geometry::{build_core_hamiltonian, build_integral_bundle_for_structure};
     use crate::scf::potential::ScfPotentialScratch;
     use mctc::env::Real;
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
     use ndarray::{array, Array1, Array2};
-
-    struct ProbeDispersion {
-        energy: Real,
-        expected_qat0: Real,
-    }
-
-    impl DispersionType for ProbeDispersion {
-        fn get_energy(
-            &self,
-            _ctx: &Context,
-            _structure: &Structure,
-            _cache: &mut ContainerCache,
-            wavefunction: &Wavefunction,
-        ) -> Result<Real> {
-            assert!(
-                (wavefunction.qat[0][0] - self.expected_qat0).abs() < 1.0e-14,
-                "dispersion scalar must see the accepted post-Mulliken atom-charge source state"
-            );
-            Ok(self.energy)
-        }
-
-        fn get_gradient(
-            &self,
-            _ctx: &Context,
-            structure: &Structure,
-            _cache: &mut ContainerCache,
-            _wavefunction: &Wavefunction,
-        ) -> Result<Array2<Real>> {
-            Ok(Array2::zeros((structure.natoms, 3)))
-        }
-
-        fn get_potential(
-            &self,
-            _ctx: &Context,
-            structure: &Structure,
-            _cache: &mut ContainerCache,
-            _wavefunction: &Wavefunction,
-        ) -> Result<Array1<Real>> {
-            Ok(Array1::zeros(structure.natoms))
-        }
-    }
 
     struct ProbeInteraction {
         label: &'static str,
@@ -1564,7 +1522,7 @@ mod tests {
             _ctx: &Context,
             _structure: &Structure,
             _cache: &mut ContainerCache,
-            wavefunction: &Wavefunction,
+            wavefunction: &ElectronicState,
         ) -> Result<Real> {
             assert!(
                 (wavefunction.qat[0][0] - self.expected_qat0).abs() < 1.0e-14,
@@ -1578,7 +1536,7 @@ mod tests {
             _ctx: &Context,
             structure: &Structure,
             _cache: &mut ContainerCache,
-            _wavefunction: &Wavefunction,
+            _wavefunction: &ElectronicState,
             potential: &mut ScfPotentialScratch,
         ) -> Result<()> {
             for atom in 0..structure.natoms {
@@ -1945,7 +1903,7 @@ mod tests {
         )
         .unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         wfn.density[0] = array![[0.6, 0.1], [0.2, 0.8]];
         wfn.qat[0] = array![0.4, -0.1];
         wfn.qsh[0] = array![0.3, 0.2];
@@ -1982,7 +1940,7 @@ mod tests {
         .unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         wfn.qat[0] = array![0.25, -0.25];
         wfn.qsh[0] = array![0.25, -0.25];
 
@@ -1992,11 +1950,13 @@ mod tests {
             "legacy Coulomb fixture should make the direct Coulomb scalar observable"
         );
 
-        let dispersion = ProbeDispersion {
-            energy: 0.75,
-            expected_qat0: 0.25,
-        };
+        let dispersion = D4Dispersion::from_gfn2(&structure);
         let mut dcache = ContainerCache::new();
+        dispersion.update(&structure, &mut dcache).unwrap();
+        let expected_dispersion = dispersion
+            .scf_energy(&structure, &mut dcache, &wfn)
+            .unwrap();
+        assert!(expected_dispersion.is_finite());
 
         let mut interactions = InteractionList::new();
         interactions.push(Box::new(ProbeInteraction {
@@ -2029,9 +1989,11 @@ mod tests {
         .unwrap();
 
         assert!((breakdown.coulomb - expected_coulomb).abs() < 1.0e-14);
-        assert!((breakdown.dispersion - 0.75).abs() < 1.0e-14);
+        assert!((breakdown.dispersion - expected_dispersion).abs() < 1.0e-14);
         assert!((breakdown.interactions + 0.125).abs() < 1.0e-14);
-        assert!((breakdown.total() - (expected_coulomb + 0.75 - 0.125)).abs() < 1.0e-14);
+        assert!(
+            (breakdown.total() - (expected_coulomb + expected_dispersion - 0.125)).abs() < 1.0e-14
+        );
 
         let mut icache = ContainerCache::new();
         let with_stabilizer = compute_post_trace_direct_scalar_breakdown(
@@ -2061,7 +2023,7 @@ mod tests {
         let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
         let h0_matrix =
             build_core_hamiltonian(&h0, &basis, &structure, &integrals, None, None).unwrap();
-        let wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let wfn = ElectronicState::new(&basis, &structure).unwrap();
         let mut multipole_input = MultipoleInputScratch::default();
 
         let err = compute_scf_energy_fortran(
@@ -2108,7 +2070,7 @@ mod tests {
             Structure::new(vec![Element::Manganese], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
 
         wfn.qsh[0].fill(0.0);
         let is = basis.ish_at[0];

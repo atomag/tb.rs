@@ -27,11 +27,8 @@ use tb::audit::exchange_recovery::{
     GxtbKfockCluster1ScaleFields, GxtbKfockDenseFock, GxtbMfxDenseFock, GxtbMfxOfxDenseFock,
     GxtbOfxDenseFock,
 };
-use tb::method::XtbCalculator;
-use tb::xtb::gxtb_spin::{gxtb_spin_channel, GxtbSpinPolarization};
-use tb::xtb::singlepoint::{
-    xtb_gxtb_fixed_density_electronic_ledger, xtb_gxtb_fixed_density_full_ledger, AccuracySettings,
-};
+use tb::xtb::{Gxtb, ScfOptions};
+use tb::xtb::gxtb::spin::{gxtb_spin_channel, GxtbSpinPolarization};
 use tb::xtb::GxtbModel;
 
 fn fixture_root() -> PathBuf {
@@ -1352,14 +1349,10 @@ fn o6_7_owner_panel_exchange_assembly_matches_released() {
                 &densities,
             )
             .unwrap();
-        let calc = XtbCalculator::gxtb(&structure).unwrap();
-        let ledger = xtb_gxtb_fixed_density_full_ledger(
-            &structure,
-            &calc,
-            &wfn,
-            AccuracySettings::default(),
-        )
-        .unwrap();
+        let calc = Gxtb::default().prepare(structure.clone()).unwrap();
+        let ledger =
+            calc.fixed_density_full_ledger(&wfn, &ScfOptions::default())
+                .unwrap();
         let production_final = ledger.matrices.hamiltonian.as_ref().unwrap();
         let mut exchange = GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
             &structure,
@@ -1497,14 +1490,10 @@ fn o6_7_full_preexchange_dependency_diagnostic() {
                 &densities,
             )
             .unwrap();
-        let calc = XtbCalculator::gxtb(&structure).unwrap();
-        let ledger = xtb_gxtb_fixed_density_full_ledger(
-            &structure,
-            &calc,
-            &wfn,
-            AccuracySettings::default(),
-        )
-        .unwrap();
+        let calc = Gxtb::default().prepare(structure.clone()).unwrap();
+        let ledger =
+            calc.fixed_density_full_ledger(&wfn, &ScfOptions::default())
+                .unwrap();
         let final_fock = ledger.matrices.hamiltonian.as_ref().unwrap();
         if root.join("scalar_writer_chain.json").exists() {
             let chain: serde_json::Value = serde_json::from_str(
@@ -2639,20 +2628,10 @@ fn o7_4_unrestricted_runtime_channel_conversion_matches_released_alpha_beta_delt
         let mut without_spin = wfn.clone();
         without_spin.qsh[1].fill(0.0);
         without_spin.qat[1].fill(0.0);
-        let calc = XtbCalculator::gxtb(&structure).unwrap();
-        let full = xtb_gxtb_fixed_density_electronic_ledger(
-            &structure,
-            &calc,
-            &wfn,
-            AccuracySettings::default(),
-        )
+        let calc = Gxtb::default().prepare(structure.clone()).unwrap();
+        let full = calc.fixed_density_electronic_ledger(&wfn, &ScfOptions::default())
         .unwrap();
-        let zero = xtb_gxtb_fixed_density_electronic_ledger(
-            &structure,
-            &calc,
-            &without_spin,
-            AccuracySettings::default(),
-        )
+        let zero = calc.fixed_density_electronic_ledger(&without_spin, &ScfOptions::default())
         .unwrap();
         for spin in 0..2 {
             let field = if spin == 0 {

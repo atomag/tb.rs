@@ -9,7 +9,7 @@ fn gxtb_prepared_identity(components: &Arc<PreparedSystem>) -> u64 {
 #[cfg(test)]
 pub(super) fn build_singlepoint_runtime(
     mol: &Structure,
-    calc: &XtbCalculator,
+    calc: &impl PreparedXtbSystem,
     compute_derivatives: bool,
     integral_cutoff: Real,
 ) -> Result<SinglepointExecutionRuntime> {
@@ -127,7 +127,7 @@ fn gxtb_components_with_one_electron_policy(
 pub(super) fn prepare_singlepoint_runtime(
     runtime: &mut SinglepointExecutionRuntime,
     mol: &Structure,
-    calc: &XtbCalculator,
+    calc: &impl PreparedXtbSystem,
     compute_derivatives: bool,
     _integral_cutoff: Real,
     gxtb_execution: &GxtbExecutionPolicy,
@@ -139,16 +139,16 @@ pub(super) fn prepare_singlepoint_runtime(
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
     let mut gxtb_webgpu_signature = None;
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-    if calc.method() == XtbMethod::Gxtb
+    if calc.family() == XtbFamily::Gxtb
         && gxtb_execution.scf.uses_webgpu()
         && runtime.webgpu.is_none()
     {
         runtime.webgpu = runtime.scf.take_gxtb_webgpu_context();
     }
-    if calc.method() == XtbMethod::Gxtb {
+    if calc.family() == XtbFamily::Gxtb {
         let requested = ResponseLevel::for_nuclear_derivatives(compute_derivatives);
         let components = if let Some(prepared) =
-            calc.prepared_gxtb_components_for_structure_and_capability(mol, requested)?
+            calc.prepared_gxtb_components(mol, requested)?
         {
             prepared
         } else {
@@ -203,9 +203,9 @@ pub(super) fn prepare_singlepoint_runtime(
         runtime.scf.set_cn(Some(cn));
         runtime.coord = Some(coord);
     } else {
-        match calc.method() {
-            XtbMethod::Gfn2 => runtime.scf.set_cn(Some(Gfn2NCoord::new(mol).get_cn(mol))),
-            XtbMethod::Gxtb => runtime.scf.set_cn(None),
+        match calc.family() {
+            XtbFamily::Gfn2 => runtime.scf.set_cn(Some(Gfn2NCoord::new(mol).get_cn(mol))),
+            XtbFamily::Gxtb => runtime.scf.set_cn(None),
         }
         runtime.coord = None;
     }
@@ -213,6 +213,9 @@ pub(super) fn prepare_singlepoint_runtime(
         .scf
         .prepare(mol, &calc.basis, &calc.h0, &calc.coulomb)?;
     if calc.h0.is_gxtb() {
+        if calc.dispersion.scf_d4().is_none() {
+            runtime.scf.set_gxtb_self_consistent_dispersion(None, mol)?;
+        }
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         if gxtb_execution.scf.uses_webgpu() {
             let context = runtime.webgpu.take();
@@ -223,17 +226,15 @@ pub(super) fn prepare_singlepoint_runtime(
                 runtime.scf.ensure_gxtb_webgpu_geometry_signature(signature);
             }
         } else {
-            runtime
-                .scf
-                .configure_gxtb_webgpu_scf(gxtb_execution.scf)?;
+            runtime.scf.configure_gxtb_webgpu_scf(gxtb_execution.scf)?;
         }
         #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
-        runtime
-            .scf
-            .configure_gxtb_webgpu_scf(gxtb_execution.scf)?;
-        runtime
-            .scf
-            .update_gxtb_dispersion_cache(mol, &mut runtime.dispersion_cache)?;
+        runtime.scf.configure_gxtb_webgpu_scf(gxtb_execution.scf)?;
+        if calc.dispersion.scf_d4().is_some() {
+            runtime
+                .scf
+                .update_gxtb_dispersion_cache(mol, &mut runtime.dispersion_cache)?;
+        }
     }
     if let Some(started) = stage_started {
         eprintln!(

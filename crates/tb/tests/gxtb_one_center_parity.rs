@@ -11,8 +11,7 @@
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use tb::calculation::Calculator;
-use tb::method::XtbCalculator;
+use tb::xtb::{Gxtb, ScfOptions};
 
 #[derive(Debug, Clone, Copy)]
 struct OneCenterCase {
@@ -85,17 +84,15 @@ fn gxtb_one_center_energies_match_released_binary_capture() {
         structure.total_charge = case.charge as Real;
         structure.num_unpaired = case.unpaired;
 
-        let calc = XtbCalculator::gxtb(&structure).expect("single atom g-xTB calculator");
-        let result = calc
-            .single_point(&structure, None)
-            .expect("single atom g-xTB single-point");
+        let mut calculation = Gxtb::default().prepare(structure).expect("single atom g-xTB session");
+        let result = calculation.energy(&ScfOptions::default()).expect("single atom g-xTB energy");
 
-        let delta = result.energy - case.released_binary_total_hartree;
+        let delta = result.total - case.released_binary_total_hartree;
         if delta.abs() > case.tolerance_hartree {
             failures.push(format!(
                 "{}: actual={:.12e} released_binary={:.12e} observed_delta={:+.6e} tol={:.1e}",
                 case.name,
-                result.energy,
+                result.total,
                 case.released_binary_total_hartree,
                 delta,
                 case.tolerance_hartree

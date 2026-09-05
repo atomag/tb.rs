@@ -1,7 +1,11 @@
 use crate::basis::BasisSet;
 use crate::container::{ContainerCache, InteractionList};
 use crate::coulomb::{EffectiveCoulomb, Multipole, ShellCoulombCache, ThirdOrderInteraction};
-use crate::disp::r#type::DispersionType;
+use crate::disp::D4Dispersion;
+use crate::electronic::fermi::{
+    fermi_occupation_at_slice, fermi_tail_selected_count, get_fermi_occupation_at,
+};
+use crate::electronic::{apply_fermi_occupation, ElectronicState, OCC_TAIL_CUTOFF};
 use crate::error::{Error, Result};
 use crate::scf::auto_trah::{AutoTrahMonitor, AutoTrahRecommendation};
 use crate::scf::block_solver::ScfBlockEigensolver;
@@ -46,10 +50,11 @@ use crate::scf::periodic_translation_blocks::{
     PeriodicTranslationBlockSolver, TranslationBlockCycle,
 };
 use crate::scf::potential::ScfPotentialScratch;
+use crate::scf::problem::ScfProblem;
 use crate::scf::runtime::{
     prepare_disp_vat_buffer, GxtbSinglepointScfRuntime, PreparedGfn2ScfRuntime,
-    PreparedMethodScfRuntimeMut, PreparedSinglepointScfState, RestartWavefunctionGuard,
-    ScfGeometryCache, ScfScratch, ScfTimingSummary,
+    PreparedMethodScfRuntimeMut, PreparedSinglepointScfState, RestartWavefunctionGuard, ScfScratch,
+    ScfTimingSummary,
 };
 use crate::scf::scc_potential::update_scc_potential_for_fock_with_method_hooks;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
@@ -62,10 +67,6 @@ use crate::scf::types::{
 };
 use crate::spin::SpinPolarization;
 use crate::time::Instant;
-use crate::wavefunction::fermi::{
-    fermi_occupation_at_slice, fermi_tail_selected_count, get_fermi_occupation_at,
-};
-use crate::wavefunction::{apply_fermi_occupation, Wavefunction, OCC_TAIL_CUTOFF};
 use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
 #[cfg(test)]
 use crate::xtb::gxtb::charge::Expansion;
@@ -142,11 +143,7 @@ fn scf_env_flag(name: &str) -> bool {
 fn print_macrocycle_matrix_jsonl(trace: &ScfMacrocycleTrace) {
     eprint!(
         "{{\"event\":\"rust_macrocycle_trace\",\"iteration\":{},\"energy\":{:.17e},\"delta_energy\":{:.17e},\"density_rmsd\":{:.17e},\"diis_applied\":{},\"level_shift\":",
-        trace.iteration,
-        trace.energy,
-        trace.delta_energy,
-        trace.density_rmsd,
-        trace.diis_applied
+        trace.iteration, trace.energy, trace.delta_energy, trace.density_rmsd, trace.diis_applied
     );
     match trace.level_shift {
         Some(value) => eprint!("{:.17e}", value),

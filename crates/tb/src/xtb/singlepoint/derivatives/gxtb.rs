@@ -2,7 +2,7 @@ use super::super::*;
 
 pub(crate) fn apply_gxtb_tb_aes(
     mol: &Structure,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     scf: &mut PreparedSinglepointScfState,
     gradient: &mut Array2<Real>,
     sigma: &mut Array2<Real>,

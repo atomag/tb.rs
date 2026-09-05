@@ -15,7 +15,7 @@ use crate::repulsion::gxtb::{
     GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use crate::xtb::acp::GxtbPbcAcpContraction;
 use crate::xtb::gxtb::charge::{
     FirstOrder, FourthOrder, GxtbTb1DiscontinuityMode, SecondOrder, ThirdOrder,
@@ -725,7 +725,7 @@ fn model_adds_shell_tb_potentials_from_pre_scf_internal_cn_and_wavefunction_char
         .qvszp_basis_set_from_pre_scf_state(&structure, &small_qvszp_table(), &state)
         .expect("lower normal q-vSZP basis");
 
-    let mut wfn = Wavefunction::new(&basis, &structure).expect("wavefunction");
+    let mut wfn = ElectronicState::new(&basis, &structure).expect("wavefunction");
     wfn.qat[0] = array![0.2, -0.2];
     wfn.qsh[0] = array![0.2, -0.08, -0.12];
 
@@ -832,7 +832,7 @@ fn model_evaluates_shell_tb_energy_from_pre_scf_internal_cn_and_wavefunction_cha
     let basis = model
         .qvszp_basis_set_from_pre_scf_state(&structure, &small_qvszp_table(), &state)
         .expect("lower normal q-vSZP basis");
-    let mut wfn = Wavefunction::new(&basis, &structure).expect("wavefunction");
+    let mut wfn = ElectronicState::new(&basis, &structure).expect("wavefunction");
     wfn.qat[0] = array![0.2, -0.2];
     wfn.qsh[0] = array![0.2, -0.08, -0.12];
 
@@ -964,7 +964,7 @@ fn model_builds_aes_from_pre_scf_state_with_gxtb_defaults() {
     assert!((aes.dipole_response_scales()[1] - o_expected).abs() < 1.0e-15);
     assert_eq!(
         aes.term_weights(),
-        crate::xtb::gxtb_aes::GxtbAesTermWeights::all_paper_terms()
+        crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::all_paper_terms()
     );
     assert_eq!(aes.fock_term_weights().dipole_quadrupole, 1.0);
     assert_eq!(aes.fock_term_weights().quadrupole_quadrupole, 1.0);

@@ -128,8 +128,8 @@ Verify pointer identity, matrix values, and existing solver behavior.
 ### Task 5: Add Fused D4 Tests and Implementation
 
 **Files:**
-- Modify: `crates/tb/src/disp/type.rs`
-- Modify: `crates/tb/src/disp/d4.rs`
+- Modify: `crates/tb/src/disp/correction/mod.rs`
+- Modify: `crates/tb/src/disp/d4/mod.rs`
 - Modify: `crates/tb/src/xtb/singlepoint.rs`
 
 - [x] **Step 1: Write a failing one-traversal test**

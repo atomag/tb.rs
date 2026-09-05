@@ -5,11 +5,11 @@
 use mctc::env::Real;
 use mctc::io::Structure;
 
-use crate::api::double_dictionary::DoubleDictionary;
+use crate::post_processing::dictionary::DoubleDictionary;
 use crate::context::Context;
 use crate::param::molmom::MolmomRecord;
 use crate::post_processing::r#type::{PostProcessingTimer, PostProcessingType};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 /// Label for molecular multipole moments post-processing
 const LABEL: &str = "Molecular Multipole Moments";
@@ -58,7 +58,7 @@ impl PostProcessingType for MolecularMoments {
     fn compute(
         &mut self,
         mol: &Structure,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         _cache_list: &mut [crate::container::ContainerCache],
         _ctx: &mut Context,
         _prlevel: i32,
@@ -119,7 +119,7 @@ impl PostProcessingType for MolecularMoments {
 /// Get molecular dipole moment from wavefunction
 ///
 /// dpmom = sum_iat (xyz(:, iat) * qat(iat) + dpat(:, iat))
-fn get_molecular_dipole_moment(mol: &Structure, wfn: &Wavefunction) -> [Real; 3] {
+fn get_molecular_dipole_moment(mol: &Structure, wfn: &ElectronicState) -> [Real; 3] {
     let nat = mol.natoms;
     let mut dpmom = [0.0; 3];
 
@@ -162,7 +162,7 @@ fn get_molecular_dipole_moment(mol: &Structure, wfn: &Wavefunction) -> [Real; 3]
 }
 
 /// Get molecular quadrupole moment from wavefunction
-fn get_molecular_quadrupole_moment(mol: &Structure, wfn: &Wavefunction) -> [Real; 6] {
+fn get_molecular_quadrupole_moment(mol: &Structure, wfn: &ElectronicState) -> [Real; 6] {
     let nat = mol.natoms;
     let mut qpmom = [0.0; 6];
 

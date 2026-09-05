@@ -90,8 +90,7 @@ const GXTB_FIXED_DENSITY_RUNTIME_OWNER_INVENTORY: [GxtbFixedDensityRuntimeOwner;
     GxtbFixedDensityRuntimeOwner {
         component: GxtbFixedDensityOwnerComponent::Tb2,
         energy_producer: "GxtbShellTbRuntime::energy::first_order_offsite_plus_second_order",
-        fock_producer:
-            "GxtbShellTbRuntime::accumulate_potential_into::first_order_offsite_plus_second_order",
+        fock_producer: "GxtbShellTbRuntime::accumulate_potential_into::first_order_offsite_plus_second_order",
         normal_runtime_route: "update_scc_potential_for_fock::gxtb_shell_tb_runtime",
         runtime_weight: 1.0,
         fock_channels: &["shell_scalar_fixed_reference_plus_charge_response"],
@@ -221,8 +220,8 @@ pub fn validate_gxtb_fixed_density_runtime_owner_inventory(
 }
 
 /// Return the complete validated O8 fixed-density runtime owner inventory.
-pub fn gxtb_fixed_density_runtime_owner_inventory(
-) -> Result<&'static [GxtbFixedDensityRuntimeOwner]> {
+pub fn gxtb_fixed_density_runtime_owner_inventory()
+-> Result<&'static [GxtbFixedDensityRuntimeOwner]> {
     validate_gxtb_fixed_density_runtime_owner_inventory(
         &GXTB_FIXED_DENSITY_RUNTIME_OWNER_INVENTORY,
     )?;
@@ -606,28 +605,20 @@ pub fn gxtb_finite_derivative_owner_inventory() -> &'static [GxtbFiniteDerivativ
     &GXTB_FINITE_DERIVATIVE_OWNER_INVENTORY
 }
 
-pub fn xtb_gxtb_fixed_density_electronic_ledger(
-    mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &Wavefunction,
-    accuracy: AccuracySettings,
-) -> Result<GxtbFixedDensityElectronicLedger> {
-    xtb_gxtb_fixed_density_ledger_impl(mol, calc, wfn, accuracy, false)
-}
+pub(crate) fn xtb_gxtb_fixed_density_electronic_ledger(mol: &Structure,
+calc: &impl PreparedXtbSystem,
+wfn: &ElectronicState,
+accuracy: ScfOptions,) -> Result<GxtbFixedDensityElectronicLedger> { xtb_gxtb_fixed_density_ledger_impl(mol, calc, wfn, accuracy, false) }
 
 /// Build the complete normal-runtime fixed-density g-xTB Fock ledger.
 ///
 /// Unlike the electronic-only recovery surface, this explicitly includes the
 /// classical atom-potential tail that participates in the released SCF Fock.
 /// The choice is an API boundary rather than an environment-selected route.
-pub fn xtb_gxtb_fixed_density_full_ledger(
-    mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &Wavefunction,
-    accuracy: AccuracySettings,
-) -> Result<GxtbFixedDensityElectronicLedger> {
-    xtb_gxtb_fixed_density_ledger_impl(mol, calc, wfn, accuracy, true)
-}
+pub(crate) fn xtb_gxtb_fixed_density_full_ledger(mol: &Structure,
+calc: &impl PreparedXtbSystem,
+wfn: &ElectronicState,
+accuracy: ScfOptions,) -> Result<GxtbFixedDensityElectronicLedger> { xtb_gxtb_fixed_density_ledger_impl(mol, calc, wfn, accuracy, true) }
 
 /// Rebuild every density-derived g-xTB source and evaluate the complete
 /// normal-runtime fixed-density Fock for an explicit restricted AO density.
@@ -637,42 +628,37 @@ pub fn xtb_gxtb_fixed_density_full_ledger(
 /// multipoles from the same normal q-vSZP overlap/multipole integrals before
 /// invoking the released Fock owners. No SCF macro-iteration or TRAH machinery
 /// is entered.
-pub fn xtb_gxtb_fixed_density_full_ledger_from_density(
-    mol: &Structure,
-    calc: &XtbCalculator,
-    density: ArrayView2<'_, Real>,
-    accuracy: AccuracySettings,
-) -> Result<GxtbFixedDensityElectronicLedger> {
-    if !calc.h0.is_gxtb() || calc.method() != XtbMethod::Gxtb {
-        return Err(Error::UnsupportedProperty(format!(
-            "fixed-density g-xTB response requires an exact g-xTB calculator, got {}",
-            calc.method()
-        )));
-    }
-    let prepared = calc
-        .prepared_gxtb_components_for_structure(mol)?
-        .ok_or_else(|| {
-            Error::InvalidInput(
-                "fixed-density g-xTB response requires calculator pre-SCF components for the same structure"
-                    .to_string(),
-            )
-        })?;
-    let model = Model::from_gxtb_tables(mol)?;
-    let density_channels = [density.to_owned()];
-    let wfn = model.fixed_density_wavefunction_from_density_channels(
-        mol,
-        &calc.basis,
-        &prepared.scf_integrals,
-        &density_channels,
-    )?;
-    xtb_gxtb_fixed_density_full_ledger(mol, calc, &wfn, accuracy)
+pub(crate) fn xtb_gxtb_fixed_density_full_ledger_from_density(mol: &Structure,
+calc: &impl PreparedXtbSystem,
+density: ArrayView2<'_, Real>,
+accuracy: ScfOptions,) -> Result<GxtbFixedDensityElectronicLedger> { if !calc.h0.is_gxtb() || calc.family() != XtbFamily::Gxtb {
+    return Err(Error::UnsupportedProperty(format!(
+        "fixed-density g-xTB response requires an exact g-xTB calculator, got {}",
+        calc.family()
+    )));
 }
+let prepared = calc.prepared_gxtb_components(mol, ResponseLevel::Energy)?
+    .ok_or_else(|| {
+        Error::InvalidInput(
+            "fixed-density g-xTB response requires calculator pre-SCF components for the same structure"
+                .to_string(),
+        )
+    })?;
+let model = Model::from_gxtb_tables(mol)?;
+let density_channels = [density.to_owned()];
+let wfn = model.fixed_density_wavefunction_from_density_channels(
+    mol,
+    &calc.basis,
+    &prepared.scf_integrals,
+    &density_channels,
+)?;
+xtb_gxtb_fixed_density_full_ledger(mol, calc, &wfn, accuracy) }
 
 fn xtb_gxtb_fixed_density_ledger_impl(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &Wavefunction,
-    accuracy: AccuracySettings,
+    calc: &impl PreparedXtbSystem,
+    wfn: &ElectronicState,
+    accuracy: ScfOptions,
     include_classical_dynamic_hooks: bool,
 ) -> Result<GxtbFixedDensityElectronicLedger> {
     let runtime_owners = gxtb_fixed_density_runtime_owner_inventory()?;
@@ -726,10 +712,7 @@ fn xtb_gxtb_fixed_density_ledger_impl(
             ));
         };
         let cn = prepared.cn;
-        let gxtb_dispersion = gxtb
-            .dispersion
-            .as_ref()
-            .map(|dispersion| dispersion as &dyn DispersionType);
+        let gxtb_dispersion = gxtb.dispersion.as_ref();
         let nspin = wfn.nspin.max(1);
         let nao = xtb_calc.basis.nao();
         let mut scratch = ScfScratch::new(mol, &xtb_calc.basis, nao, nspin);

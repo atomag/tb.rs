@@ -1,0 +1,14 @@
+id: canonical-calculation-path
+language: Rust
+message: Use the concrete xTB namespace directly.
+severity: error
+rule:
+  all:
+    - kind: scoped_identifier
+    - any:
+        - pattern: '$ROOT::calculation'
+        - pattern: '$ROOT::method'
+constraints:
+  ROOT:
+    regex: '^tb$'
+fix: '$ROOT::xtb'

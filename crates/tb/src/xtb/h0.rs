@@ -5,8 +5,6 @@
 //! This module implements the tight-binding Hamiltonian parameters
 //! and construction for GFN methods.
 
-#![allow(deprecated)]
-
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
 use crate::ceh::diat_trafo::{diat_trafo_grad_tblite_source, diat_trafo_released_gxtb};
@@ -44,9 +42,7 @@ use std::time::Duration;
 use crate::time::Instant;
 
 pub(crate) use crate::electronic::integrals::SparseMultipoleFockDescriptor;
-#[doc(hidden)]
-#[deprecated(since = "0.1.0", note = "use tb::electronic integral contracts")]
-pub use crate::electronic::integrals::{
+use crate::electronic::integrals::{
     AoShellBlockSpan, HamiltonianIntegrals, MultipoleFockRef, ShellColumnIndex,
     SparseMultipoleBlock,
 };

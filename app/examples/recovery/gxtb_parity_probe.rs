@@ -2,7 +2,7 @@
 //!
 //! This binary exists outside the public `tb` UX so parity scripts can compare
 //! the reference `xtb --gxtb --sp --verbose` executable against the Rust
-//! `XtbCalculator::gxtb` path with a stable key-value output.
+//! concrete g-xTB session with a stable key-value output.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,31 +24,26 @@ use tb::audit::exchange_recovery::{
 use tb::audit::OneElectronResponseSource as GxtbOneElectronResponseReplaySource;
 use tb::basis::BasisSet;
 use tb::container::ContainerCache;
-use tb::disp::{D4Dispersion, DispersionType};
+use tb::disp::D4Dispersion;
+use tb::electronic::mulliken::get_mulliken_shell_charges;
 use tb::electronic::HamiltonianIntegrals;
-use tb::method::XtbCalculator;
+use tb::electronic::{get_mayer_bond_order_channels_released_gxtb, ElectronicState};
 use tb::scf::{
     gxtb_printed_component_layers, scf_dynamic_slot_source_fingerprints,
     scf_next_scf_dynamic_scalar_content_ownership, scf_next_scf_dynamic_scalar_slots, InitialGuess,
     ScfEigensolver, ScfProgressCallback,
 };
-use tb::wavefunction::mulliken::get_mulliken_shell_charges;
-use tb::wavefunction::{get_mayer_bond_order_channels_released_gxtb, Wavefunction};
 use tb::xtb::acp::GxtbPbcAcpContraction;
-use tb::xtb::gxtb_aes::GxtbAnisotropicElectrostatics;
-use tb::xtb::gxtb_exchange::GXTB_EXCHANGE_TRACE_ENV;
-use tb::xtb::gxtb_shell_tb::{GxtbShellTbRuntime, GXTB_SHELL_TB_POTENTIAL_TRACE_ENV};
-use tb::xtb::gxtb_spin::{GxtbSpinPolarization, GXTB_SPIN_TRACE_ENV};
-use tb::xtb::singlepoint::{
-    xtb_gxtb_fixed_density_electronic_matrices, xtb_singlepoint,
-    xtb_singlepoint_with_electronic_matrices, AccuracySettings,
-};
+use tb::xtb::gxtb::charge::{GxtbShellTbRuntime, GXTB_SHELL_TB_POTENTIAL_TRACE_ENV};
+use tb::xtb::gxtb::exchange::GXTB_EXCHANGE_TRACE_ENV;
+use tb::xtb::gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics;
+use tb::xtb::gxtb::spin::{GxtbSpinPolarization, GXTB_SPIN_TRACE_ENV};
 use tb::xtb::stress::sigma_to_lattice_gradient;
+use tb::xtb::{Gxtb, GxtbCalculation, ScfOptions};
 use tb::xtb::{
     GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet, GxtbModel, GxtbModelCache,
     GxtbRepulsionInput,
 };
-use tb::Context as TbliteContext;
 
 const AUTO_EV: Real = 27.211386245988;
 
@@ -195,12 +190,14 @@ fn run() -> Result<()> {
     structure.total_charge = options.charge as Real;
     structure.num_unpaired = options.unpaired;
 
-    let calc = XtbCalculator::gxtb(&structure).with_context(|| {
-        format!(
-            "failed to construct g-xTB calculator for {}",
-            options.input.display()
-        )
-    })?;
+    let mut calc = Gxtb::default()
+        .prepare(structure.clone())
+        .with_context(|| {
+            format!(
+                "failed to construct g-xTB calculator for {}",
+                options.input.display()
+            )
+        })?;
     let gxtb_model = GxtbModel::from_gxtb_tables(&structure)?;
     let prepared_components = gxtb_model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)?;
@@ -258,12 +255,12 @@ fn run() -> Result<()> {
     // makes `wavefunction_matches_system` classify this buffer as a restart
     // and silently bypasses the g-xTB EEQBC seed path.  Explicit restart and
     // fixed-density replay initialize their supplied state below.
-    let mut wfn = Wavefunction::new(calc.basis(), &structure)?;
-    let mut settings = AccuracySettings {
+    let mut wfn = ElectronicState::new(calc.basis(), &structure)?;
+    let mut settings = ScfOptions {
         initial_guess: Some(InitialGuess::Sad),
         eigensolver: ScfEigensolver::Sygvd,
         compute_gradient: options.compute_gradient,
-        ..AccuracySettings::default()
+        ..ScfOptions::default()
     };
     if let Some(max_iterations) = options.max_iterations {
         settings.max_iterations = max_iterations;
@@ -297,9 +294,9 @@ fn run() -> Result<()> {
             .expect("validated xtbrestart path");
         let restart = read_restart_for_probe(path, &structure, &calc)?;
         let electronic_matrices =
-            xtb_gxtb_fixed_density_electronic_matrices(&structure, &calc, &wfn, settings.clone())?;
-        let components = calc.compute_gxtb_classical_energy_components(&structure)?;
-        let d4_summary = calc.compute_gxtb_d4_summary_source_from_wavefunction(&structure, &wfn)?;
+            calc.fixed_density_electronic_matrices(&wfn, &settings.clone())?;
+        let components = calc.classical_components()?;
+        let d4_summary = calc.d4_summary_source(&wfn)?;
 
         println!("input={}", options.input.display());
         println!("method=gxtb");
@@ -343,8 +340,8 @@ fn run() -> Result<()> {
             !options.binary_kfock_delta.is_empty()
         );
         println!("natoms={}", structure.natoms);
-        println!("nao={}", calc.nao());
-        println!("nsh={}", calc.nsh());
+        println!("nao={}", calc.basis().nao());
+        println!("nsh={}", calc.basis().nsh());
         println!("nspin={}", wfn.nspin);
         println!("converged=fixed_density_only");
         println!("iterations=0");
@@ -453,23 +450,17 @@ fn run() -> Result<()> {
         }));
     }
     let needs_electronic_matrices = options.trace_matrices || options.xtbrestart.is_some();
-    let (result, electronic_matrices) = if needs_electronic_matrices {
-        let (result, matrices) = xtb_singlepoint_with_electronic_matrices(
-            &structure,
-            &calc,
-            &mut wfn,
-            settings,
-            options.trace_matrices,
-        )?;
-        (result, Some(matrices))
-    } else {
-        (
-            xtb_singlepoint(&structure, &calc, &mut wfn, settings)?,
-            None,
-        )
-    };
-    let components = calc.compute_gxtb_classical_energy_components(&structure)?;
-    let d4_summary = calc.compute_gxtb_d4_summary_source_from_wavefunction(&structure, &wfn)?;
+    calc.replace_state(wfn)?;
+    let mut result = calc.audit_run(
+        &settings,
+        needs_electronic_matrices.then_some(options.trace_matrices),
+    )?;
+    let electronic_matrices = result.matrices.take();
+    let wfn = calc
+        .take_state()
+        .context("audited calculation produced no accepted state")?;
+    let components = calc.classical_components()?;
+    let d4_summary = calc.d4_summary_source(&wfn)?;
 
     println!("input={}", options.input.display());
     println!("method=gxtb");
@@ -512,14 +503,14 @@ fn run() -> Result<()> {
         !options.binary_kfock_delta.is_empty()
     );
     println!("natoms={}", structure.natoms);
-    println!("nao={}", calc.nao());
-    println!("nsh={}", calc.nsh());
+    println!("nao={}", calc.basis().nao());
+    println!("nsh={}", calc.basis().nsh());
     println!("nspin={}", wfn.nspin);
-    println!("converged={}", result.converged);
-    println!("iterations={}", result.iterations);
-    println!("total_energy_hartree={:.16e}", result.energy);
-    println!("scf_energy_hartree={:.16e}", result.scf_energy);
-    println!("classical_energy_hartree={:.16e}", result.classical_energy);
+    println!("converged={}", result.energy.convergence.converged);
+    println!("iterations={}", result.energy.convergence.iterations);
+    println!("total_energy_hartree={:.16e}", result.energy.total);
+    println!("scf_energy_hartree={:.16e}", result.energy.electronic);
+    println!("classical_energy_hartree={:.16e}", result.energy.pre_scf);
     if let Some(gradient) = result.gradient.as_ref() {
         println!("atomic_gradient={}", join(gradient.iter().copied()));
     }
@@ -838,7 +829,7 @@ where
 fn read_restart_for_probe(
     path: &Path,
     structure: &Structure,
-    calc: &XtbCalculator,
+    calc: &GxtbCalculation,
 ) -> Result<XtbRestart> {
     let records = read_fortran_records(path)
         .with_context(|| format!("failed to read restart {}", path.display()))?;
@@ -933,7 +924,7 @@ fn decode_gxtbrestart_records(
     path: &Path,
     records: &[Vec<u8>],
     structure: &Structure,
-    calc: &XtbCalculator,
+    calc: &GxtbCalculation,
 ) -> Result<XtbRestart> {
     if records.len() != 2 {
         return Err(anyhow::anyhow!(
@@ -943,8 +934,8 @@ fn decode_gxtbrestart_records(
         ));
     }
 
-    let nao = calc.nao();
-    let nshells = calc.nsh();
+    let nao = calc.basis().nao();
+    let nshells = calc.basis().nsh();
     let binary_to_rust_ao = gxtb_binary_to_rust_ao_order(calc.basis());
     let density_record = read_f64_record(&records[0])?;
     let density = decode_upper_packed_density_record(&density_record, nao)
@@ -1299,7 +1290,7 @@ fn print_gxtb_one_electron_response_audit(
     model: &GxtbModel,
     structure: &Structure,
     prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     density: &[Array2<Real>],
 ) -> Result<()> {
     let replay = model.one_electron_response_replay_from_wavefunction(
@@ -1465,7 +1456,7 @@ fn print_gxtb_one_electron_charge_source_split_audit(
     model: &GxtbModel,
     structure: &Structure,
     prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     density: &[Array2<Real>],
 ) -> Result<()> {
     let split_replays = model.one_electron_response_replay_charge_source_split_from_wavefunction(
@@ -1753,8 +1744,8 @@ fn densities_to_array3(densities: &[Array2<Real>]) -> Result<Array3<Real>> {
 }
 
 fn initialize_reference_occupations_for_probe(
-    wfn: &mut Wavefunction,
-    calc: &XtbCalculator,
+    wfn: &mut ElectronicState,
+    calc: &GxtbCalculation,
     structure: &Structure,
 ) {
     for value in &mut wfn.n0at {
@@ -1801,8 +1792,8 @@ fn print_xtbrestart_report(
     path: &Path,
     restart: &XtbRestart,
     structure: &Structure,
-    calc: &XtbCalculator,
-    wfn: &Wavefunction,
+    calc: &GxtbCalculation,
+    wfn: &ElectronicState,
     prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
     classical_components: Option<&tb::audit::GxtbClassicalEnergyComponents>,
     overlap: Option<&Array2<Real>>,
@@ -1932,7 +1923,7 @@ fn print_xtbrestart_report(
         }
     }
     if let Some(first) = adapted_density.first() {
-        if first.dim() == (calc.nao(), calc.nao()) {
+        if first.dim() == (calc.basis().nao(), calc.basis().nao()) {
             print_one_electron_energy("xtbrestart_density", prepared_components, &adapted_density)?;
             let restart_wfn = build_restart_wavefunction_for_component_eval(
                 restart,
@@ -2128,12 +2119,12 @@ fn print_xtbrestart_report(
             println!(
                 "xtbrestart_one_electron_skipped=restart_density_shape_{:?}_does_not_match_calc_nao_{}",
                 first.dim(),
-                calc.nao()
+                calc.basis().nao()
             );
             println!(
                 "xtbrestart_component_eval_skipped=restart_density_shape_{:?}_does_not_match_calc_nao_{}",
                 first.dim(),
-                calc.nao()
+                calc.basis().nao()
             );
         }
     }
@@ -2143,11 +2134,11 @@ fn print_xtbrestart_report(
 
 fn build_restart_wavefunction_for_component_eval(
     restart: &XtbRestart,
-    template: &Wavefunction,
+    template: &ElectronicState,
     adapted_density: &[Array2<Real>],
     basis: &BasisSet,
     integrals: Option<&HamiltonianIntegrals>,
-) -> Result<Wavefunction> {
+) -> Result<ElectronicState> {
     let mut out = template.clone();
     out.density = adapted_density.to_vec();
 
@@ -2373,7 +2364,7 @@ struct BinaryComponentReference {
 fn compute_xtbrestart_component_values(
     structure: &Structure,
     prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
-    restart_wfn: &Wavefunction,
+    restart_wfn: &ElectronicState,
     overlap: Option<&Array2<Real>>,
 ) -> Result<FixedDensityComponentValues> {
     let basis = &prepared_components.h0_basis;
@@ -2505,17 +2496,13 @@ fn compute_xtbrestart_component_values(
         dynamic_repulsion_prescf_eeqbc: prepared_components.repulsion_energy,
     };
 
-    let d4_dispersion = D4Dispersion::from_gxtb_binary_wired(structure);
+    let d4_dispersion = D4Dispersion::from_released_gxtb(structure);
     let mut d4_cache = ContainerCache::new();
     d4_dispersion.update(structure, &mut d4_cache)?;
-    values.dynamic_dispersion_pair = d4_dispersion.get_energy(
-        &TbliteContext::default(),
-        structure,
-        &mut d4_cache,
-        restart_wfn,
-    )?;
+    values.dynamic_dispersion_pair =
+        d4_dispersion.scf_energy(structure, &mut d4_cache, restart_wfn)?;
     values.dynamic_dispersion_atm_nonscf =
-        d4_dispersion.get_engrad_nonsc(&TbliteContext::default(), structure, &mut d4_cache)?;
+        d4_dispersion.non_scf_energy(structure, &mut d4_cache)?;
     values.dynamic_dispersion_object_total =
         values.dynamic_dispersion_pair + values.dynamic_dispersion_atm_nonscf;
 
@@ -2574,7 +2561,7 @@ fn compute_xtbrestart_component_values(
 }
 
 fn print_xtbrestart_dynamic_slot_source_audit(
-    restart_wfn: &Wavefunction,
+    restart_wfn: &ElectronicState,
     overlap: Option<&Array2<Real>>,
 ) -> Result<()> {
     println!("xtbrestart_dynamic_slot_schema=next_scf.A_dynamic_dispersion_exchange_repulsion");
@@ -3315,7 +3302,7 @@ fn print_optional_real(label: &str, value: Option<Real>) {
 fn print_xtbrestart_component_energy(
     structure: &Structure,
     prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
-    restart_wfn: &Wavefunction,
+    restart_wfn: &ElectronicState,
     overlap: Option<&Array2<Real>>,
 ) -> Result<FixedDensityComponentValues> {
     let values =
@@ -4446,7 +4433,7 @@ fn print_xtbrestart_fixed_point_residual(
 fn print_xtbrestart_recovered_kfock_audit(
     structure: &Structure,
     basis: &tb::basis::BasisSet,
-    restart_wfn: &Wavefunction,
+    restart_wfn: &ElectronicState,
     overlap: &Array2<Real>,
 ) -> Result<()> {
     if overlap.dim() != (basis.nao, basis.nao) {
@@ -4594,7 +4581,7 @@ fn hadamard_trace_local(
 
 fn adapt_restart_density_to_wavefunction_spin(
     restart: &XtbRestart,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
 ) -> Result<Vec<Array2<Real>>> {
     if restart.density.is_empty() {
         return Ok(Vec::new());
@@ -4859,7 +4846,7 @@ fn print_usage(program: &str) {
 mod tests {
     use super::*;
     use mctc::io::Element;
-    use tb::wavefunction::mulliken::get_mulliken_shell_charges;
+    use tb::electronic::mulliken::get_mulliken_shell_charges;
 
     #[test]
     fn molecular_sigma_is_not_converted_to_a_lattice_gradient() -> Result<()> {
@@ -5296,7 +5283,7 @@ mod tests {
         structure.total_charge = 0.0;
         structure.num_unpaired = 4;
 
-        let calc = XtbCalculator::gxtb(&structure)?;
+        let calc = Gxtb::default().prepare(structure.clone())?;
         let restart = read_xtbrestart(&restart_path)?;
         assert_eq!(restart.version, 3);
         assert_eq!(restart.natoms, 7);
@@ -5307,7 +5294,7 @@ mod tests {
         assert_eq!(restart.density[0].dim(), (43, 43));
         assert_eq!(restart.density[1].dim(), (43, 43));
 
-        let mut wfn = Wavefunction::new(calc.basis(), &structure)?;
+        let mut wfn = ElectronicState::new(calc.basis(), &structure)?;
         initialize_reference_occupations_for_probe(&mut wfn, &calc, &structure);
         wfn.nuhf = 4.0;
         wfn.initialize_occupation(structure.nelectrons(), 2);
@@ -5337,12 +5324,8 @@ mod tests {
             "stored xtbrestart CAMM quadrupoles were not installed into the replay wavefunction"
         );
 
-        let matrices = xtb_gxtb_fixed_density_electronic_matrices(
-            &structure,
-            &calc,
-            &restart_wfn,
-            AccuracySettings::default(),
-        )?;
+        let matrices =
+            calc.fixed_density_electronic_matrices(&restart_wfn, &ScfOptions::default())?;
         let gxtb_model = GxtbModel::from_gxtb_tables(&structure)?;
         let prepared_components = gxtb_model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)?;

@@ -7,7 +7,7 @@
 use crate::mctc::io::{Element, Structure};
 use crate::tb::disp::d4::D4::disp::D4;
 use crate::tb::disp::r#iftype::disp::DispersionType;
-use crate::wavefunction::wavefunction::Wavefunction;
+use crate::wavefunction::wavefunction::ElectronicState;
 
 #[test]
 fn test_d4_charge_dependence_h2() {
@@ -73,7 +73,7 @@ fn test_d4_self_consistency_scf() {
     
     // Initial charge guess (EEQ-like approximation)
     let charges = vec![-0.8, 0.4, 0.4];  // Approximate charges
-    let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+    let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
     wfn.qat[0] = ndarray::arr1(charges.clone());
     
     // Iterate SCF to converge self-consistency

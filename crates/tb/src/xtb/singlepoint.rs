@@ -5,15 +5,15 @@
 use crate::adjlist::AdjacencyList;
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
-pub use crate::calculation::CalculationResult;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::coulomb::shell::shell_coulomb_gradient_sigma_into_with_cache_and_scratch;
 use crate::cutoff::lattice_points_for_structure_cutoff;
 use crate::disp::d4::D4Dispersion;
-use crate::disp::r#type::DispersionType;
+
 use crate::electronic::integrals::{HamiltonianIntegrals, SparseIntegralKernelCache};
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::integral::multipole::{
     compute_multipole_fused_local_centered_vector_field_adjoint, multipole_cgto_into,
@@ -43,9 +43,8 @@ use crate::scf::types::{
 };
 use crate::scf::ScfEigensolver;
 use crate::spin::SpinPolarization;
-use crate::wavefunction::Wavefunction;
 use crate::xtb::acp::{AcpModel, AcpParameters};
-use crate::xtb::calculator::{XtbCalculator, XtbMethod};
+use crate::xtb::common::{PreparedXtbSystem, XtbFamily};
 use crate::xtb::gxtb::charge::Expansion;
 use crate::xtb::gxtb::environment::{ChargeEquilibrationInput, CoordinationView};
 use crate::xtb::gxtb::exchange::{
@@ -56,9 +55,7 @@ use crate::xtb::gxtb::multipole::electrostatics::{
 };
 use crate::xtb::gxtb::multipole::Electrostatics;
 use crate::xtb::gxtb::repulsion::Input as RepulsionInput;
-use crate::xtb::gxtb::scf::{
-    GxtbExecutionPolicy, RuntimeCache, ScfGxtbOneElectronPolicy,
-};
+use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, RuntimeCache, ScfGxtbOneElectronPolicy};
 use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
 use crate::xtb::gxtb::{
     gxtb_h0_shell_selfenergy_from_internal_cn, gxtb_internal_coordination_numbers_with_derivatives,
@@ -89,6 +86,28 @@ use std::time::Duration;
 
 use crate::time::Instant;
 
+/// Internal output assembled by the single-point pipeline before conversion to
+/// an operation-specific public result.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SinglepointOutput {
+    pub energy: Real,
+    pub energies: Array1<Real>,
+    pub classical_energy: Real,
+    pub scf_energy: Real,
+    pub gradient: Option<Array2<Real>>,
+    pub stress: Option<Array2<Real>>,
+    pub converged: bool,
+    pub iterations: usize,
+    pub scf_trah_steps: usize,
+    pub scf_trah_accepted_steps: usize,
+    pub solvation_energy: Option<Real>,
+    pub solvation_model: Option<String>,
+    pub solvation_energy_elec: Option<Real>,
+    pub solvation_energy_cds: Option<Real>,
+    pub solvation_energy_cm5: Option<Real>,
+    pub solvation_energy_shift: Option<Real>,
+}
+
 /// Perform a single-point energy calculation
 ///
 /// # Arguments
@@ -104,53 +123,14 @@ use crate::time::Instant;
 /// * Optional results container
 ///
 /// Reference: tblite/src/tblite/xtb/singlepoint.f90
-pub fn xtb_singlepoint(
+pub(crate) fn xtb_singlepoint(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &mut Wavefunction,
-    accuracy: AccuracySettings,
-) -> Result<SinglepointResult> {
+    calc: &impl PreparedXtbSystem,
+    wfn: &mut ElectronicState,
+    accuracy: ScfOptions,
+) -> Result<SinglepointOutput> {
     let mut runtime = SinglepointExecutionRuntime::default();
     xtb_singlepoint_with_runtime(mol, calc, wfn, accuracy, &mut runtime)
-}
-
-/// Perform a single-point calculation and return the exact SCF overlap matrix
-/// already built for that calculation.
-///
-/// The ordinary `xtb_singlepoint` path drops its local runtime as before. This
-/// variant is for callers that need to cache electronic-spectrum inputs: it
-/// moves the overlap out of the completed runtime instead of rebuilding or
-/// cloning the dense matrix.
-pub fn xtb_singlepoint_with_overlap(
-    mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &mut Wavefunction,
-    accuracy: AccuracySettings,
-) -> Result<(SinglepointResult, Array2<Real>)> {
-    let (result, matrices) =
-        xtb_singlepoint_with_electronic_matrices(mol, calc, wfn, accuracy, false)?;
-    Ok((result, matrices.overlap))
-}
-
-pub fn xtb_singlepoint_with_electronic_matrices(
-    mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &mut Wavefunction,
-    accuracy: AccuracySettings,
-    include_hamiltonian: bool,
-) -> Result<(SinglepointResult, ElectronicMatrices)> {
-    let mut runtime = SinglepointExecutionRuntime::default();
-    let (result, matrices) = xtb_singlepoint_with_runtime_impl(
-        mol,
-        calc,
-        wfn,
-        accuracy,
-        &mut runtime,
-        Some(include_hamiltonian),
-    )?;
-    let matrices = matrices
-        .ok_or_else(|| Error::InvalidInput("missing requested electronic matrices".to_string()))?;
-    Ok((result, matrices))
 }
 
 /// Build the g-xTB Fock matrices at an already supplied density without
@@ -161,11 +141,11 @@ pub fn xtb_singlepoint_with_electronic_matrices(
 /// driver: pre-SCF component preparation, SCC potential construction,
 /// spin-resolved charge/magnetization Fock build, and dense MFX/OFX injection.
 /// The input wavefunction is treated as immutable fixed-density state.
-pub fn xtb_gxtb_fixed_density_electronic_matrices(
+pub(crate) fn xtb_gxtb_fixed_density_electronic_matrices(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &Wavefunction,
-    accuracy: AccuracySettings,
+    calc: &impl PreparedXtbSystem,
+    wfn: &ElectronicState,
+    accuracy: ScfOptions,
 ) -> Result<ElectronicMatrices> {
     Ok(xtb_gxtb_fixed_density_electronic_ledger(mol, calc, wfn, accuracy)?.matrices)
 }
@@ -174,11 +154,11 @@ include!("singlepoint/fixed_density.rs");
 
 pub(crate) fn xtb_singlepoint_with_runtime(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &mut Wavefunction,
-    accuracy: AccuracySettings,
+    calc: &impl PreparedXtbSystem,
+    wfn: &mut ElectronicState,
+    accuracy: ScfOptions,
     runtime: &mut SinglepointExecutionRuntime,
-) -> Result<SinglepointResult> {
+) -> Result<SinglepointOutput> {
     let (result, _) = xtb_singlepoint_with_runtime_impl(mol, calc, wfn, accuracy, runtime, None)?;
     Ok(result)
 }
@@ -186,7 +166,7 @@ pub(crate) fn xtb_singlepoint_with_runtime(
 #[cfg(test)]
 mod lifetime_bench;
 mod pipeline;
-use pipeline::xtb_singlepoint_with_runtime_impl;
+pub(crate) use pipeline::xtb_singlepoint_with_runtime_impl;
 
 fn debug_exit_after_stage(stage: &str) -> bool {
     diagnostic_env_var_os!("TB_DEBUG_EXIT_AFTER_STAGE")
@@ -194,8 +174,8 @@ fn debug_exit_after_stage(stage: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn debug_stage_result() -> SinglepointResult {
-    SinglepointResult {
+fn debug_stage_result() -> SinglepointOutput {
+    SinglepointOutput {
         energy: 0.0,
         energies: Array1::zeros(0),
         classical_energy: 0.0,
@@ -212,20 +192,19 @@ fn debug_stage_result() -> SinglepointResult {
         solvation_energy_cds: None,
         solvation_energy_cm5: None,
         solvation_energy_shift: None,
-        electronic_state: None,
     }
 }
 
-fn take_electronic_matrices(
-    runtime: &mut SinglepointExecutionRuntime,
+fn snapshot_electronic_matrices(
+    runtime: &SinglepointExecutionRuntime,
     basis: &BasisSet,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     final_potential: &ScfPotentialScratch,
     include_hamiltonian: bool,
 ) -> Result<ElectronicMatrices> {
     let geometry = runtime
         .scf
-        .take_geometry_cache()
+        .geometry()
         .ok_or_else(|| Error::InvalidInput("missing prepared SCF geometry cache".to_string()))?;
     let hamiltonian = if include_hamiltonian {
         Some(build_final_fock_matrices_from_scratch_integrals_cached(
@@ -263,13 +242,10 @@ pub struct ElectronicMatrices {
     pub hamiltonian: Option<Vec<Array2<Real>>>,
 }
 
-/// Compatibility alias retained for existing single-point callers.
-pub type SinglepointResult = CalculationResult;
-
 fn summarize_solvation_interactions(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &Wavefunction,
+    calc: &impl PreparedXtbSystem,
+    wfn: &ElectronicState,
     runtime: &mut SinglepointExecutionRuntime,
 ) -> Result<SolvationSummary> {
     if calc.interactions.is_empty() {
@@ -334,8 +310,8 @@ fn summarize_solvation_interactions(
 
 mod options;
 pub use options::{
-    AccuracySettings, AtomEnergyMode, CalculationOptions, ElectronicTemperature,
-    ScfTemperatureAnneal, ScfTemperatureAnnealMode, SCF_ANNEAL_BOOTSTRAP_DENSITY_THRESHOLD,
+    AtomEnergyMode, ElectronicTemperature, ScfOptions, ScfTemperatureAnneal,
+    ScfTemperatureAnnealMode, SCF_ANNEAL_BOOTSTRAP_DENSITY_THRESHOLD,
     SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD, SCF_ANNEAL_DEFAULT_STAGE_ITERATIONS,
     SCF_ANNEAL_DEFAULT_START_TEMPERATURE_AU, SCF_TEMPERATURE_ANNEAL_SPEC,
 };
@@ -435,7 +411,7 @@ pub struct GxtbPeriodicDerivativeTrace {
 /// derivative ladder without running SCF.
 #[derive(Debug, Clone)]
 pub struct GxtbPeriodicDerivativeReplayInput {
-    pub wavefunction: Wavefunction,
+    pub wavefunction: ElectronicState,
     pub final_potential: Potential,
     /// Exact final-Fock exchange shell source consumed by H0 and q-vSZP.
     ///
@@ -446,7 +422,7 @@ pub struct GxtbPeriodicDerivativeReplayInput {
 
 fn validate_gxtb_periodic_derivative_replay_input(
     mol: &Structure,
-    calc: &XtbCalculator,
+    calc: &impl PreparedXtbSystem,
     input: &GxtbPeriodicDerivativeReplayInput,
 ) -> Result<()> {
     if mol.periodic == PeriodicBoundary::None {
@@ -584,11 +560,11 @@ fn validate_gxtb_periodic_derivative_replay_input(
 
 /// Replay the one production periodic g-xTB derivative executor from an
 /// explicit accepted wavefunction and finalized potential.
-pub fn xtb_gxtb_replay_periodic_derivative_ledger(
+pub(crate) fn xtb_gxtb_replay_periodic_derivative_ledger(
     mol: &Structure,
-    calc: &XtbCalculator,
+    calc: &impl PreparedXtbSystem,
     input: &GxtbPeriodicDerivativeReplayInput,
-    accuracy: AccuracySettings,
+    accuracy: ScfOptions,
 ) -> Result<GxtbPeriodicDerivativeTrace> {
     validate_gxtb_periodic_derivative_replay_input(mol, calc, input)?;
     let mut runtime = SinglepointExecutionRuntime::default();
@@ -682,23 +658,19 @@ include!("singlepoint/final_derivatives.rs");
 #[cfg(test)]
 fn compute_stress(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &Wavefunction,
+    calc: &impl PreparedXtbSystem,
+    wfn: &ElectronicState,
 ) -> Result<ndarray::Array2<Real>> {
     let potential = zero_final_potential(mol, calc, wfn)?;
     let xtb_calc = calc;
-    let mut runtime = build_singlepoint_runtime(
-        mol,
-        xtb_calc,
-        true,
-        AccuracySettings::default().integral_cutoff,
-    )?;
+    let mut runtime =
+        build_singlepoint_runtime(mol, xtb_calc, true, ScfOptions::default().integral_cutoff)?;
     Ok(compute_final_derivatives(
         mol,
         calc,
         wfn,
         H0FinalPotentialRef::Owned(&potential),
-        &AccuracySettings::default(),
+        &ScfOptions::default(),
         &mut runtime,
         false,
         None,
@@ -708,15 +680,15 @@ fn compute_stress(
 
 fn compute_coordination_derivatives(
     mol: &Structure,
-    calc: &XtbCalculator,
+    calc: &impl PreparedXtbSystem,
 ) -> Option<(Vec<Real>, CoordinationDerivatives)> {
-    match calc.method() {
-        XtbMethod::Gfn2 => {
+    match calc.family() {
+        XtbFamily::Gfn2 => {
             let ncoord = Gfn2NCoord::new(mol);
             let (cn, dcndr, dcnd_l) = ncoord.get_cn_with_derivatives(mol);
             Some((cn, CoordinationDerivatives { dcndr, dcnd_l }))
         }
-        XtbMethod::Gxtb => None,
+        XtbFamily::Gxtb => None,
     }
 }
 
@@ -732,7 +704,7 @@ pub(crate) enum H0FinalPotentialRef<'a> {
 
 pub(crate) fn build_h0_derivative_inputs<'a>(
     basis: &'a BasisSet,
-    wfn: &'a Wavefunction,
+    wfn: &'a ElectronicState,
     final_potential: H0FinalPotentialRef<'a>,
     scratch: &'a mut FinalDerivativeScratch,
 ) -> H0DerivativeInputs<'a> {
@@ -3267,7 +3239,7 @@ pub fn gxtb_tb_aes_fixed_density_lagrangian(
         internal_cn.as_slice(),
         components.state.translations(),
     )?;
-    let mut fixed_wfn = Wavefunction::default();
+    let mut fixed_wfn = ElectronicState::default();
     fixed_wfn.qat = vec![atomic_charges.clone()];
     fixed_wfn.qsh = vec![shell_charges.clone()];
     let tb = shell_tb.energy(&basis, &fixed_wfn)?;
@@ -5242,9 +5214,13 @@ mod runtime_guard_tests {
             .expect("read finite exchange runtime fixture");
         structure.total_charge = charge;
         structure.num_unpaired = unpaired;
-        let calc = XtbCalculator::gxtb(&structure).expect("build finite g-xTB calculator");
-        let accuracy = AccuracySettings::default();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .expect("build finite g-xTB calculator");
+        let accuracy = ScfOptions::default();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, true, accuracy.integral_cutoff).unwrap();
         let scf = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime)
@@ -5328,9 +5304,13 @@ mod runtime_guard_tests {
             .join("tests/fixtures/gxtb/water_normal/water_normal.xyz");
         let structure = read_structure(&path, None, CoordinateUnit::Angstrom)
             .expect("read finite ACP runtime fixture");
-        let calc = XtbCalculator::gxtb(&structure).expect("build finite g-xTB calculator");
-        let accuracy = AccuracySettings::default();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .expect("build finite g-xTB calculator");
+        let accuracy = ScfOptions::default();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, true, accuracy.integral_cutoff).unwrap();
         let scf = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime)
@@ -5375,8 +5355,8 @@ mod runtime_guard_tests {
             ],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         wfn.qat[0] = ndarray::arr1(&[1.0, -1.0]);
         wfn.density[0][[0, 0]] = 1.0;
 
@@ -5385,7 +5365,7 @@ mod runtime_guard_tests {
             &structure,
             &calc,
             true,
-            AccuracySettings::default().integral_cutoff,
+            ScfOptions::default().integral_cutoff,
         )
         .unwrap();
         assert!(
@@ -5397,7 +5377,7 @@ mod runtime_guard_tests {
             &calc,
             &wfn,
             H0FinalPotentialRef::Owned(&potential),
-            &AccuracySettings::default(),
+            &ScfOptions::default(),
             &mut runtime,
             false,
             None,
@@ -5422,8 +5402,8 @@ mod runtime_guard_tests {
             ],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         wfn.qat[0] = ndarray::arr1(&[1.0, -1.0]);
 
         let stress = compute_stress(&structure, &calc, &wfn).unwrap();
@@ -5442,8 +5422,8 @@ mod runtime_guard_tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         wfn.nuhf = 0.0;
         wfn.initialize_occupation(structure.nelectrons(), 2);
         wfn.density[0][[0, 0]] = 1.5;
@@ -5535,9 +5515,13 @@ mod runtime_guard_tests {
             mctc::io::PeriodicBoundary::Bulk,
         );
 
-        let calc = XtbCalculator::gxtb(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        let accuracy = AccuracySettings::default();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
+        let accuracy = ScfOptions::default();
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, true, accuracy.integral_cutoff).unwrap();
         calc.dispersion
@@ -5602,9 +5586,13 @@ mod runtime_guard_tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/gxtb/pbc_o12/nacl_rocksalt/NaCl.poscar");
         let structure = read_poscar(File::open(path).unwrap(), CoordinateUnit::Angstrom).unwrap();
-        let calc = XtbCalculator::gxtb(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        let accuracy = AccuracySettings::default();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
+        let accuracy = ScfOptions::default();
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, true, accuracy.integral_cutoff).unwrap();
         calc.dispersion
@@ -5735,9 +5723,13 @@ mod runtime_guard_tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/gxtb/pbc_o12/nacl_rocksalt/NaCl.poscar");
         let structure = read_poscar(File::open(path).unwrap(), CoordinateUnit::Angstrom).unwrap();
-        let calc = XtbCalculator::gxtb(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        let accuracy = AccuracySettings::default();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
+        let accuracy = ScfOptions::default();
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, true, accuracy.integral_cutoff).unwrap();
         calc.dispersion
@@ -6029,15 +6021,27 @@ mod runtime_guard_tests {
             "O12.3c-10d-4 split potential_gradient={potential_gradient_error:.16e} potential_sigma={potential_sigma_error:.16e} eht_gradient={eht_gradient_error:.16e} eht_sigma={eht_sigma_error:.16e} actual_potential_gradient_atom0={:?} actual_eht_gradient_atom0={:?} actual_potential_sigma_diag={:?} actual_eht_sigma_diag={:?}",
             potential_gradient.row(0).to_vec(),
             eht_gradient.row(0).to_vec(),
-            [potential_sigma[[0, 0]], potential_sigma[[1, 1]], potential_sigma[[2, 2]]],
+            [
+                potential_sigma[[0, 0]],
+                potential_sigma[[1, 1]],
+                potential_sigma[[2, 2]]
+            ],
             [eht_sigma[[0, 0]], eht_sigma[[1, 1]], eht_sigma[[2, 2]]],
         );
         eprintln!(
             "O12.3c-10d-4 potential split scalar_gradient={scalar_gradient_error:.16e} scalar_sigma={scalar_sigma_error:.16e} multipole_gradient={multipole_gradient_error:.16e} multipole_sigma={multipole_sigma_error:.16e} actual_scalar_gradient_atom0={:?} actual_multipole_gradient_atom0={:?} actual_scalar_sigma_diag={:?} actual_multipole_sigma_diag={:?}",
             scalar_gradient.row(0).to_vec(),
             multipole_gradient.row(0).to_vec(),
-            [scalar_sigma[[0, 0]], scalar_sigma[[1, 1]], scalar_sigma[[2, 2]]],
-            [multipole_sigma[[0, 0]], multipole_sigma[[1, 1]], multipole_sigma[[2, 2]]],
+            [
+                scalar_sigma[[0, 0]],
+                scalar_sigma[[1, 1]],
+                scalar_sigma[[2, 2]]
+            ],
+            [
+                multipole_sigma[[0, 0]],
+                multipole_sigma[[1, 1]],
+                multipole_sigma[[2, 2]]
+            ],
         );
         eprintln!(
             "O12.3c-10d-4 multipole subowners dipole_gradient_atom0={:?} dipole_sigma={:?} quadrupole_gradient_atom0={:?} quadrupole_sigma={:?}",
@@ -6146,8 +6150,12 @@ mod runtime_guard_tests {
             &std::fs::read_to_string(root.join("h0_linear_components.json")).unwrap(),
         )
         .unwrap();
-        let calc = XtbCalculator::gxtb(&structure).unwrap();
-        let accuracy = AccuracySettings::default();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap();
+        let accuracy = ScfOptions::default();
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, true, accuracy.integral_cutoff).unwrap();
         let components = runtime
@@ -6368,16 +6376,16 @@ mod runtime_guard_tests {
             ],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
 
         let result = xtb_singlepoint(
             &structure,
             &calc,
             &mut wfn,
-            AccuracySettings {
+            ScfOptions {
                 compute_gradient: false,
-                ..AccuracySettings::default()
+                ..ScfOptions::default()
             },
         )
         .unwrap();
@@ -6389,15 +6397,15 @@ mod runtime_guard_tests {
             .iter()
             .all(|x| x.iter().all(|&v| v.abs() < 1.0e-12)));
 
-        let mut atomwise_wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let mut atomwise_wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let atomwise = xtb_singlepoint(
             &structure,
             &calc,
             &mut atomwise_wfn,
-            AccuracySettings {
+            ScfOptions {
                 compute_gradient: false,
                 atom_energy_mode: AtomEnergyMode::Atomwise,
-                ..AccuracySettings::default()
+                ..ScfOptions::default()
             },
         )
         .unwrap();
@@ -7039,27 +7047,27 @@ mod runtime_guard_tests {
         with_shell_u: bool,
     ) -> (Real, Array2<Real>) {
         let structure = co_structure(distance_bohr);
-        let mut calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let mut calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
         if with_shell_u {
             let term = ShellLocalizationUTerm::new(8, 1, 0.10, 0.0)
                 .unwrap()
                 .with_width(0.10)
                 .unwrap();
             let interaction = ShellLocalizationU::new(&structure, &calc.basis, vec![term]).unwrap();
-            calc = calc.with_interaction(Box::new(interaction));
+            calc.add_interaction(Box::new(interaction));
         }
 
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let result = xtb_singlepoint(
             &structure,
             &calc,
             &mut wfn,
-            AccuracySettings {
+            ScfOptions {
                 compute_gradient: true,
                 max_iterations: 400,
                 energy_threshold: 1.0e-8,
                 density_threshold: 1.0e-6,
-                ..AccuracySettings::default()
+                ..ScfOptions::default()
             },
         )
         .unwrap();
@@ -7104,17 +7112,17 @@ mod runtime_guard_tests {
             ],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let electronic_temperature = 0.0009500425735635351;
 
         xtb_singlepoint(
             &structure,
             &calc,
             &mut wfn,
-            AccuracySettings {
+            ScfOptions {
                 electronic_temperature: ElectronicTemperature::Explicit(electronic_temperature),
-                ..AccuracySettings::default()
+                ..ScfOptions::default()
             },
         )
         .unwrap();
@@ -7132,8 +7140,8 @@ mod runtime_guard_tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         wfn.initialize_occupation(structure.nelectrons(), 1);
         wfn.density[0][[0, 0]] = 2.0;
         assert_eq!(wfn.xmat[0].dim(), (0, 0));
@@ -7166,14 +7174,14 @@ mod runtime_guard_tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.8, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         wfn.initialize_occupation(structure.nelectrons(), 1);
         let mut runtime = build_singlepoint_runtime(
             &structure,
             &calc,
             true,
-            AccuracySettings::default().integral_cutoff,
+            ScfOptions::default().integral_cutoff,
         )
         .unwrap();
         calc.dispersion
@@ -7186,7 +7194,7 @@ mod runtime_guard_tests {
             &structure,
             &calc,
             &mut wfn,
-            &AccuracySettings::default(),
+            &ScfOptions::default(),
             &mut runtime,
         )
         .unwrap();
@@ -7226,13 +7234,13 @@ mod runtime_guard_tests {
             ],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
 
         let runtime = build_singlepoint_runtime(
             &structure,
             &calc,
             false,
-            AccuracySettings::default().integral_cutoff,
+            ScfOptions::default().integral_cutoff,
         )
         .unwrap();
 
@@ -7275,8 +7283,11 @@ mod runtime_guard_tests {
     #[test]
     fn test_build_singlepoint_runtime_prepares_periodic_unrestricted_gxtb() {
         let structure = magnetite_fe3o4_pbc_structure();
-        let calc =
-            XtbCalculator::gxtb(&structure).expect("build periodic open-shell g-xTB calculator");
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .expect("build periodic open-shell g-xTB calculator");
         assert!(calc.is_spin_polarized());
 
         let runtime = build_singlepoint_runtime(&structure, &calc, false, 1.0e-8)
@@ -7327,31 +7338,17 @@ mod runtime_guard_tests {
         let basis = components.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
         let h0_digest = h0.provenance_digest();
-        let calc = XtbCalculator {
-            method: XtbMethod::Gxtb,
-            h0,
-            basis,
-            coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
-            repulsion: EffectiveRepulsion::inactive_gxtb_slot(&structure),
-            dispersion: Box::new(D4Dispersion::from_gxtb_binary_wired(&structure)),
-            halogen: None,
-            max_iter: 250,
-            mixer_damping: 0.4,
-            save_integrals: false,
-            interactions: InteractionList::new(),
-            solvation_model_type: None,
-            solvation_model_label: None,
-            spin_polarization: None,
-            gxtb_pre_scf_components: Some(components.clone().into()),
-            gxtb_pre_scf_structure: Some(structure.clone()),
-            gxtb_pre_scf_h0_digest: Some(h0_digest),
-        };
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap();
 
         let runtime = build_singlepoint_runtime(
             &structure,
             &calc,
             false,
-            AccuracySettings::default().integral_cutoff,
+            ScfOptions::default().integral_cutoff,
         )
         .unwrap();
 
@@ -7425,24 +7422,28 @@ mod runtime_guard_tests {
             ],
         )
         .unwrap();
-        let calc = XtbCalculator::gxtb(&structure).expect("build g-xTB calculator");
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .expect("build g-xTB calculator");
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let mut runtime = build_singlepoint_runtime(
             &structure,
             &calc,
             false,
-            AccuracySettings::default().integral_cutoff,
+            ScfOptions::default().integral_cutoff,
         )
         .unwrap();
         let scf_result = run_scf(
             &structure,
             &calc,
             &mut wfn,
-            &AccuracySettings {
+            &ScfOptions {
                 max_iterations: 80,
                 energy_threshold: 1.0e-7,
                 density_threshold: 1.0e-5,
-                ..AccuracySettings::default()
+                ..ScfOptions::default()
             },
             &mut runtime,
         )
@@ -7508,25 +7509,12 @@ mod runtime_guard_tests {
         let basis = components.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
         let h0_digest = h0.provenance_digest();
-        let calc = XtbCalculator {
-            method: XtbMethod::Gxtb,
-            h0,
-            basis,
-            coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
-            repulsion: EffectiveRepulsion::inactive_gxtb_slot(&structure),
-            dispersion: Box::new(D4Dispersion::from_gxtb_binary_wired(&structure)),
-            halogen: None,
-            max_iter: 250,
-            mixer_damping: 0.4,
-            save_integrals: false,
-            interactions: InteractionList::new(),
-            solvation_model_type: None,
-            solvation_model_label: None,
-            spin_polarization: None,
-            gxtb_pre_scf_components: Some(components.clone().into()),
-            gxtb_pre_scf_structure: Some(structure.clone()),
-            gxtb_pre_scf_h0_digest: Some(h0_digest),
-        };
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap();
+
         let ctx = crate::context::Context::default();
         let mut dcache = crate::container::ContainerCache::new();
         calc.dispersion
@@ -7534,7 +7522,7 @@ mod runtime_guard_tests {
             .expect("update binary-wired D4 dispersion");
         let dispersion_energies = calc
             .dispersion
-            .get_engrad_nonsc_energies(&ctx, &structure, &mut dcache)
+            .non_scf_energies(&structure, &mut dcache)
             .expect("evaluate binary-wired D4 atomwise energies");
         assert!(
             dispersion_energies.sum().abs() > 1.0e-12,
@@ -7546,7 +7534,7 @@ mod runtime_guard_tests {
             &structure,
             &calc,
             false,
-            AccuracySettings::default().integral_cutoff,
+            ScfOptions::default().integral_cutoff,
         )
         .unwrap();
 
@@ -7586,21 +7574,25 @@ mod runtime_guard_tests {
             ],
         )
         .unwrap();
-        let calc = XtbCalculator::gxtb(&structure).expect("build g-xTB calculator");
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .expect("build g-xTB calculator");
 
         let result = (|| -> Result<()> {
-            let mut wfn = Wavefunction::default();
+            let mut wfn = ElectronicState::default();
             let mut runtime = SinglepointExecutionRuntime::default();
             let result = xtb_singlepoint_with_runtime(
                 &structure,
                 &calc,
                 &mut wfn,
-                AccuracySettings {
+                ScfOptions {
                     compute_gradient: true,
                     max_iterations: 120,
                     energy_threshold: 1.0e-7,
                     density_threshold: 1.0e-5,
-                    ..AccuracySettings::default()
+                    ..ScfOptions::default()
                 },
                 &mut runtime,
             )?;
@@ -7714,14 +7706,18 @@ mod runtime_guard_tests {
             ],
         )
         .unwrap();
-        let accuracy = AccuracySettings {
+        let accuracy = ScfOptions {
             max_iterations: 200,
             energy_threshold: 1.0e-10,
             density_threshold: 1.0e-8,
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
-        let calc = XtbCalculator::gxtb(&structure).expect("build reference g-xTB calculator");
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .expect("build reference g-xTB calculator");
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, true, accuracy.integral_cutoff).unwrap();
         let scf_result = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime)
@@ -7884,19 +7880,23 @@ mod runtime_guard_tests {
             ],
         )
         .unwrap();
-        let accuracy = AccuracySettings {
+        let accuracy = ScfOptions {
             max_iterations: 200,
             energy_threshold: 1.0e-10,
             density_threshold: 1.0e-8,
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
-        let calc = XtbCalculator::gxtb(&structure).expect("build reference g-xTB calculator");
-        let mut wfn = Wavefunction::default();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .expect("build reference g-xTB calculator");
+        let mut wfn = ElectronicState::default();
         let analytic = xtb_singlepoint(
             &structure,
             &calc,
             &mut wfn,
-            AccuracySettings {
+            ScfOptions {
                 compute_gradient: true,
                 ..accuracy.clone()
             },
@@ -7929,14 +7929,17 @@ mod runtime_guard_tests {
             plus.positions[atom][direction] += STEP;
             minus.positions[atom][direction] -= STEP;
             let energy = |molecule: &Structure| {
-                let calculator =
-                    XtbCalculator::gxtb(molecule).expect("build displaced g-xTB calculator");
-                let mut displaced_wfn = Wavefunction::default();
+                let calculator = crate::xtb::gxtb::GxtbSystem::new(
+                    molecule,
+                    crate::xtb::gxtb::ResponseLevel::Gradient,
+                )
+                .expect("build displaced g-xTB calculator");
+                let mut displaced_wfn = ElectronicState::default();
                 xtb_singlepoint(
                     molecule,
                     &calculator,
                     &mut displaced_wfn,
-                    AccuracySettings {
+                    ScfOptions {
                         compute_gradient: false,
                         ..accuracy.clone()
                     },
@@ -8093,14 +8096,18 @@ mod runtime_guard_tests {
     #[test]
     fn periodic_kcl_default_paper_tb2_avoids_charge_disproportionation() {
         let structure = rocksalt_structure(Element::Potassium, Element::Chlorine, 6.29, None);
-        let accuracy = AccuracySettings {
+        let accuracy = ScfOptions {
             max_iterations: 400,
             energy_threshold: 1.0e-12,
             density_threshold: 1.0e-10,
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
-        let calc = XtbCalculator::gxtb(&structure).expect("build periodic KCl g-xTB calculator");
-        let mut wfn = Wavefunction::default();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .expect("build periodic KCl g-xTB calculator");
+        let mut wfn = ElectronicState::default();
         let result = xtb_singlepoint(&structure, &calc, &mut wfn, accuracy)
             .expect("run periodic KCl with default paper-screened TB2");
 
@@ -8122,8 +8129,7 @@ mod runtime_guard_tests {
             .fold(0.0_f64, f64::max);
         eprintln!(
             "periodic KCl paper-TB2 regression iterations={} scf_energy={:.16e} max_abs_charge={max_abs_charge:.16e}",
-            result.iterations,
-            result.scf_energy,
+            result.iterations, result.scf_energy,
         );
         assert!(
             max_abs_charge < 1.0,
@@ -8134,19 +8140,22 @@ mod runtime_guard_tests {
     #[test]
     fn periodic_cscl_b2_default_is_finite_neutral_and_symmetry_stationary() {
         let structure = cscl_b2_structure();
-        let calculator =
-            XtbCalculator::gxtb(&structure).expect("build periodic CsCl B2 g-xTB calculator");
-        let mut wavefunction = Wavefunction::default();
+        let calculator = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .expect("build periodic CsCl B2 g-xTB calculator");
+        let mut wavefunction = ElectronicState::default();
         let result = xtb_singlepoint(
             &structure,
             &calculator,
             &mut wavefunction,
-            AccuracySettings {
+            ScfOptions {
                 max_iterations: 400,
                 energy_threshold: 1.0e-12,
                 density_threshold: 1.0e-10,
                 compute_gradient: true,
-                ..AccuracySettings::default()
+                ..ScfOptions::default()
             },
         )
         .expect("run periodic CsCl B2");
@@ -8176,9 +8185,7 @@ mod runtime_guard_tests {
             .fold(0.0_f64, f64::max);
         eprintln!(
             "periodic CsCl B2 regression iterations={} energy={:.16e} scf_energy={:.16e} charges={charges:?} max_abs_gradient={max_abs_gradient:.16e}",
-            result.iterations,
-            result.energy,
-            result.scf_energy,
+            result.iterations, result.energy, result.scf_energy,
         );
         assert!(
             charge_sum.abs() <= 1.0e-8,
@@ -8197,19 +8204,23 @@ mod runtime_guard_tests {
     #[test]
     fn periodic_nacl_relaxed_gradient_matches_energy_central_difference() {
         let structure = displaced_nacl_rocksalt_structure();
-        let accuracy = AccuracySettings {
+        let accuracy = ScfOptions {
             max_iterations: 400,
             energy_threshold: 1.0e-12,
             density_threshold: 1.0e-10,
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
-        let calc = XtbCalculator::gxtb(&structure).expect("build periodic NaCl g-xTB calculator");
-        let mut wfn = Wavefunction::default();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .expect("build periodic NaCl g-xTB calculator");
+        let mut wfn = ElectronicState::default();
         let result = xtb_singlepoint(
             &structure,
             &calc,
             &mut wfn,
-            AccuracySettings {
+            ScfOptions {
                 compute_gradient: true,
                 ..accuracy.clone()
             },
@@ -8219,14 +8230,17 @@ mod runtime_guard_tests {
         let analytic = result.gradient.expect("periodic NaCl analytic gradient")[[0, 2]];
 
         let energy = |molecule: &Structure| {
-            let calculator =
-                XtbCalculator::gxtb(molecule).expect("build displaced periodic NaCl calculator");
-            let mut displaced_wfn = Wavefunction::default();
+            let calculator = crate::xtb::gxtb::GxtbSystem::new(
+                molecule,
+                crate::xtb::gxtb::ResponseLevel::Gradient,
+            )
+            .expect("build displaced periodic NaCl calculator");
+            let mut displaced_wfn = ElectronicState::default();
             let result = xtb_singlepoint(
                 molecule,
                 &calculator,
                 &mut displaced_wfn,
-                AccuracySettings {
+                ScfOptions {
                     compute_gradient: false,
                     ..accuracy.clone()
                 },
@@ -8260,20 +8274,23 @@ mod runtime_guard_tests {
     // Opt-in: expensive 48-SCF periodic all-component finite-difference audit
     fn periodic_nacl_relaxed_gradient_all_components_audit() {
         let structure = displaced_nacl_rocksalt_structure();
-        let accuracy = AccuracySettings {
+        let accuracy = ScfOptions {
             max_iterations: 400,
             energy_threshold: 1.0e-12,
             density_threshold: 1.0e-10,
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
-        let calc = XtbCalculator::gxtb(&structure)
-            .expect("build periodic NaCl all-component audit calculator");
-        let mut wfn = Wavefunction::default();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .expect("build periodic NaCl all-component audit calculator");
+        let mut wfn = ElectronicState::default();
         let result = xtb_singlepoint(
             &structure,
             &calc,
             &mut wfn,
-            AccuracySettings {
+            ScfOptions {
                 compute_gradient: true,
                 ..accuracy.clone()
             },
@@ -8285,14 +8302,17 @@ mod runtime_guard_tests {
             .expect("periodic NaCl all-component analytic gradient");
 
         let energy = |molecule: &Structure| {
-            let calculator =
-                XtbCalculator::gxtb(molecule).expect("build displaced periodic NaCl calculator");
-            let mut displaced_wfn = Wavefunction::default();
+            let calculator = crate::xtb::gxtb::GxtbSystem::new(
+                molecule,
+                crate::xtb::gxtb::ResponseLevel::Gradient,
+            )
+            .expect("build displaced periodic NaCl calculator");
+            let mut displaced_wfn = ElectronicState::default();
             let result = xtb_singlepoint(
                 molecule,
                 &calculator,
                 &mut displaced_wfn,
-                AccuracySettings {
+                ScfOptions {
                     compute_gradient: false,
                     ..accuracy.clone()
                 },
@@ -8341,8 +8361,7 @@ mod runtime_guard_tests {
         ];
         eprintln!(
             "periodic NaCl all-component max_error={max_error:.16e} max_atom={} max_direction={} analytic_force_sum={analytic_force_sum:?} numerical_force_sum={numerical_force_sum:?}",
-            max_component.0,
-            max_component.1,
+            max_component.0, max_component.1,
         );
         assert!(
             max_error <= 1.0e-6,
@@ -8364,20 +8383,20 @@ mod runtime_guard_tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.82, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure_a).unwrap();
-        let accuracy = AccuracySettings {
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure_a).unwrap();
+        let accuracy = ScfOptions {
             compute_gradient: true,
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
 
-        let mut plain_wfn = Wavefunction::default();
+        let mut plain_wfn = ElectronicState::default();
         let plain_a =
             xtb_singlepoint(&structure_a, &calc, &mut plain_wfn, accuracy.clone()).unwrap();
         let plain_b =
             xtb_singlepoint(&structure_b, &calc, &mut plain_wfn, accuracy.clone()).unwrap();
 
         let mut runtime = SinglepointExecutionRuntime::default();
-        let mut runtime_wfn = Wavefunction::default();
+        let mut runtime_wfn = ElectronicState::default();
         let runtime_a = xtb_singlepoint_with_runtime(
             &structure_a,
             &calc,
@@ -8433,7 +8452,7 @@ mod runtime_guard_tests {
 mod tests {
     use super::*;
     use crate::scf::test_env::benchmark_water_structure;
-    use crate::xtb::calculator::XtbCalculator;
+    use crate::xtb::common::PreparedXtbSystem;
     use crate::xtb::gxtb::ResponseLevel;
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;
@@ -8442,9 +8461,8 @@ mod tests {
     #[test]
     fn energy_only_preparation_upgrades_before_derivative_runtime() {
         let structure = benchmark_water_structure();
-        let calc =
-            XtbCalculator::gxtb_with_derivative_capability(&structure, ResponseLevel::EnergyOnly)
-                .expect("build energy-only g-xTB calculator");
+        let calc = crate::xtb::gxtb::GxtbSystem::new(&structure, ResponseLevel::EnergyOnly)
+            .expect("build energy-only g-xTB calculator");
 
         let runtime = build_singlepoint_runtime(&structure, &calc, true, 1.0e-8)
             .expect("build derivative runtime");
@@ -8544,7 +8562,7 @@ mod tests {
     }
 
     fn dense_fortran_style_qsh(
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         overlap: &ndarray::Array2<Real>,
     ) -> Vec<Array1<Real>> {
         let mut qsh = wfn.qsh.clone();
@@ -8688,8 +8706,8 @@ mod tests {
             ],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let seen_max_iterations = Arc::new(Mutex::new(Vec::new()));
         let callback_seen = Arc::clone(&seen_max_iterations);
 
@@ -8697,13 +8715,13 @@ mod tests {
             &structure,
             &calc,
             &mut wfn,
-            AccuracySettings {
+            ScfOptions {
                 max_iterations: 40,
                 temperature_anneal: Some(ScfTemperatureAnneal::new(0.002, 1, 1).unwrap()),
                 scf_progress: Some(ScfProgressCallback::new(move |progress| {
                     callback_seen.lock().unwrap().push(progress.max_iterations);
                 })),
-                ..AccuracySettings::default()
+                ..ScfOptions::default()
             },
         )
         .expect("temperature annealing should run a water single point");
@@ -8727,8 +8745,12 @@ mod tests {
             ],
         )
         .unwrap();
-        let calc = XtbCalculator::gxtb(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let callback_seen = Arc::clone(&seen);
         let target = 5.0e-4;
@@ -8737,7 +8759,7 @@ mod tests {
             &structure,
             &calc,
             &mut wfn,
-            AccuracySettings {
+            ScfOptions {
                 max_iterations: 40,
                 electronic_temperature: ElectronicTemperature::Explicit(target),
                 temperature_anneal: Some(ScfTemperatureAnneal::new(0.002, 1, 1).unwrap()),
@@ -8747,7 +8769,7 @@ mod tests {
                         .unwrap()
                         .push((progress.max_iterations, progress.electronic_temperature));
                 })),
-                ..AccuracySettings::default()
+                ..ScfOptions::default()
             },
         )
         .expect("g-xTB temperature annealing should run");
@@ -8761,12 +8783,12 @@ mod tests {
 
     #[test]
     fn scf_accuracy_for_temperature_loosens_only_bootstrap_stages() {
-        let accuracy = AccuracySettings {
+        let accuracy = ScfOptions {
             temperature_anneal: Some(ScfTemperatureAnneal::auto()),
             energy_threshold: 1.0e-8,
             density_threshold: 1.0e-7,
             compute_gradient: true,
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
 
         let bootstrap = scf_accuracy_for_temperature(&accuracy, 0.004, 17, false, true, true);
@@ -8826,7 +8848,7 @@ mod tests {
     fn hard_pbc_gfn2_policy_keeps_autotrah_disabled_without_wip_gate() {
         let mut structure = read_periodic_parity_structure("MnO2_pyrolusite.poscar");
         structure.num_unpaired = 6;
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure)
             .unwrap()
             .with_spin_polarization(&structure);
         let mut settings = crate::scf::types::ScfSettings::default();
@@ -8841,7 +8863,7 @@ mod tests {
     fn hard_pbc_gfn2_policy_uses_reproducible_trah_starts_when_wip_gate_is_enabled() {
         let mut structure = read_periodic_parity_structure("MnO2_pyrolusite.poscar");
         structure.num_unpaired = 6;
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure)
             .unwrap()
             .with_spin_polarization(&structure);
         let mut settings = crate::scf::types::ScfSettings::default();
@@ -8857,22 +8879,22 @@ mod tests {
     fn hard_pbc_gfn2_singlepoint_auto_enables_early_trah() {
         let mut structure = read_periodic_parity_structure("MnO2_pyrolusite.poscar");
         structure.num_unpaired = 6;
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure)
             .unwrap()
             .with_spin_polarization(&structure);
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
 
         let result = xtb_singlepoint(
             &structure,
             &calc,
             &mut wfn,
-            AccuracySettings {
+            ScfOptions {
                 max_iterations: 8,
                 execution: ScfExecutionPolicy {
                     allow_wip_trah_auto_promotion: true,
                     ..ScfExecutionPolicy::default()
                 },
-                ..AccuracySettings::default()
+                ..ScfOptions::default()
             },
         )
         .unwrap();
@@ -8894,27 +8916,22 @@ mod tests {
         let mut structure = two_water_structure(120.0);
         structure.total_charge = 1.0;
         structure.num_unpaired = 1;
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure)
             .unwrap()
             .with_spin_polarization(&structure);
 
-        let mut baseline_wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        let baseline = xtb_singlepoint(
-            &structure,
-            &calc,
-            &mut baseline_wfn,
-            AccuracySettings::default(),
-        )
-        .unwrap();
+        let mut baseline_wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
+        let baseline =
+            xtb_singlepoint(&structure, &calc, &mut baseline_wfn, ScfOptions::default()).unwrap();
 
-        let mut sym_wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let mut sym_wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let sym = xtb_singlepoint(
             &structure,
             &calc,
             &mut sym_wfn,
-            AccuracySettings {
+            ScfOptions {
                 symmetrize_blocks: true,
-                ..AccuracySettings::default()
+                ..ScfOptions::default()
             },
         )
         .unwrap();
@@ -8959,18 +8976,22 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::gxtb(&structure).unwrap();
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap();
         assert!(!calc.is_spin_polarized());
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
 
         let result = xtb_singlepoint(
             &structure,
             &calc,
             &mut wfn,
-            AccuracySettings {
+            ScfOptions {
                 max_iterations: 1,
                 initial_magnetic_moments: Some(vec![1.0, -1.0]),
-                ..AccuracySettings::default()
+                ..ScfOptions::default()
             },
         )
         .unwrap();
@@ -8987,16 +9008,16 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
 
         let error = xtb_singlepoint(
             &structure,
             &calc,
             &mut wfn,
-            AccuracySettings {
+            ScfOptions {
                 initial_magnetic_moments: Some(vec![1.0, -1.0]),
-                ..AccuracySettings::default()
+                ..ScfOptions::default()
             },
         )
         .expect_err("GFN2 must not silently adopt the g-xTB moment seed");
@@ -9011,17 +9032,24 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
 
-        let (result, matrices) = xtb_singlepoint_with_electronic_matrices(
+        let mut runtime = SinglepointExecutionRuntime::default();
+        let (result, matrices) = xtb_singlepoint_with_runtime_impl(
             &structure,
             &calc,
             &mut wfn,
-            AccuracySettings::default(),
-            true,
+            ScfOptions::default(),
+            &mut runtime,
+            Some(true),
         )
         .unwrap();
+        let matrices = matrices.expect("requested Hamiltonian snapshot");
+        assert!(
+            runtime.scf.geometry().is_some(),
+            "matrix export must retain prepared geometry"
+        );
 
         assert!(result.converged);
         assert_eq!(matrices.overlap.dim(), (calc.basis.nao(), calc.basis.nao()));
@@ -9083,8 +9111,8 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.8, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let spin =
             validate_spin_occupation_runtime(&structure, structure.nelectrons(), false).unwrap();
 
@@ -9108,8 +9136,8 @@ mod tests {
         )
         .unwrap();
         structure.num_unpaired = 1;
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let spin =
             validate_spin_occupation_runtime(&structure, structure.nelectrons(), false).unwrap();
 
@@ -9132,10 +9160,10 @@ mod tests {
         )
         .unwrap();
         structure.num_unpaired = 1;
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
 
-        let err = match xtb_singlepoint(&structure, &calc, &mut wfn, AccuracySettings::default()) {
+        let err = match xtb_singlepoint(&structure, &calc, &mut wfn, ScfOptions::default()) {
             Ok(_) => panic!("invalid parity input must be rejected explicitly"),
             Err(err) => err,
         };
@@ -9217,14 +9245,18 @@ mod tests {
             ],
         )
         .unwrap();
-        let calc = XtbCalculator::gxtb(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        let accuracy = AccuracySettings {
+        let calc = crate::xtb::gxtb::GxtbSystem::new(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+        )
+        .unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
+        let accuracy = ScfOptions {
             compute_gradient: true,
             energy_threshold: 1.0e-8,
             density_threshold: 1.0e-7,
             max_iterations: 300,
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
 
         let result = xtb_singlepoint(&structure, &calc, &mut wfn, accuracy).unwrap();
@@ -9248,18 +9280,20 @@ mod tests {
         let mut oxygen =
             Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         oxygen.num_unpaired = 2;
-        let gxtb_calc = XtbCalculator::gxtb(&oxygen).unwrap();
-        let default_accuracy = AccuracySettings::default();
+        let gxtb_calc =
+            crate::xtb::gxtb::GxtbSystem::new(&oxygen, crate::xtb::gxtb::ResponseLevel::Gradient)
+                .unwrap();
+        let default_accuracy = ScfOptions::default();
         assert_eq!(
             effective_electronic_temperature(&gxtb_calc, &default_accuracy).unwrap(),
             GXTB_ELECTRONIC_TEMPERATURE_AU
         );
 
-        let explicit_accuracy = AccuracySettings {
+        let explicit_accuracy = ScfOptions {
             electronic_temperature: ElectronicTemperature::Explicit(
                 DEFAULT_ELECTRONIC_TEMPERATURE_AU,
             ),
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
         assert_eq!(
             effective_electronic_temperature(&gxtb_calc, &explicit_accuracy).unwrap(),
@@ -9271,7 +9305,7 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.8, 0.0, 0.0)],
         )
         .unwrap();
-        let gfn2_calc = XtbCalculator::new_gfn2(&hydrogen).unwrap();
+        let gfn2_calc = crate::xtb::gfn2::Gfn2System::new(&hydrogen).unwrap();
         assert_eq!(
             effective_electronic_temperature(&gfn2_calc, &default_accuracy).unwrap(),
             DEFAULT_ELECTRONIC_TEMPERATURE_AU
@@ -9285,8 +9319,8 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.8, 0.0, 0.0)],
         )
         .unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         wfn.initialize_occupation(structure.nelectrons(), 1);
         wfn.coeff[0][[0, 0]] = 7.0;
         let baseline = wfn.clone();
@@ -9294,7 +9328,7 @@ mod tests {
             &structure,
             &calc,
             false,
-            AccuracySettings::default().integral_cutoff,
+            ScfOptions::default().integral_cutoff,
         )
         .unwrap();
 
@@ -9305,7 +9339,7 @@ mod tests {
             &structure,
             &calc,
             &mut wfn,
-            &AccuracySettings::default(),
+            &ScfOptions::default(),
             &mut runtime,
         );
         if let Some(value) = prev {
@@ -9326,13 +9360,13 @@ mod tests {
         let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         path.push("../../tests/parity_systems/CeCl3.xyz");
         let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure)
             .unwrap()
             .with_spin_polarization(&structure);
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        let accuracy = AccuracySettings {
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
+        let accuracy = ScfOptions {
             max_iterations: 3,
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
 
         let result = xtb_singlepoint(&structure, &calc, &mut wfn, accuracy).unwrap();
@@ -9344,17 +9378,53 @@ mod tests {
     }
 
     #[test]
+    fn gxtb_d3_runtime_removes_internal_charge_dependent_d4() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
+                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
+            ],
+        )
+        .unwrap();
+        let calculator = crate::xtb::gxtb::GxtbSystem::with_d3(
+            &structure,
+            crate::xtb::gxtb::ResponseLevel::Gradient,
+            crate::disp::D3Parameters::PBE_BJ,
+        )
+        .unwrap();
+        let runtime = build_singlepoint_runtime(
+            &structure,
+            &calculator,
+            false,
+            ScfOptions::default().integral_cutoff,
+        )
+        .unwrap();
+        let gxtb = runtime.scf.gxtb_runtime().expect("prepared g-xTB runtime");
+
+        assert_eq!(
+            calculator.dispersion_kind(),
+            crate::disp::DispersionKind::D3
+        );
+        assert!(
+            gxtb.dispersion.is_none(),
+            "g-xTB+D3 must remove the internal charge-dependent D4 owner"
+        );
+    }
+
+    #[test]
     fn test_cecl3_sparse_qsh_matches_direct_dense_mulliken_from_same_density() {
         let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         path.push("../../tests/parity_systems/CeCl3.xyz");
         let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let calc = XtbCalculator::new_gfn2(&structure)
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure)
             .unwrap()
             .with_spin_polarization(&structure);
-        let mut wfn = Wavefunction::new(&calc.basis, &structure).unwrap();
-        let accuracy = AccuracySettings {
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
+        let accuracy = ScfOptions {
             max_iterations: 500,
-            ..AccuracySettings::default()
+            ..ScfOptions::default()
         };
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, false, accuracy.integral_cutoff).unwrap();

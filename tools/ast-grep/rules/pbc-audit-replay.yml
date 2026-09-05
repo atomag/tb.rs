@@ -1,0 +1,7 @@
+id: pbc-audit-replay
+language: Rust
+message: Use the prepared session for captured periodic derivatives.
+severity: error
+rule:
+  pattern: 'xtb_gxtb_replay_periodic_derivative_ledger($STRUCTURE, &$CALC, $INPUT, $OPTIONS)'
+fix: '$CALC.replay_periodic_derivatives($INPUT, &$OPTIONS)'

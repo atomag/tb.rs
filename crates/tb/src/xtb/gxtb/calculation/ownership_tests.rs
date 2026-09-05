@@ -1,0 +1,83 @@
+use super::*;
+use mctc::io::Element;
+use mctc::io::{Lattice, PeriodicBoundary};
+use nalgebra::{Matrix3, Point3};
+
+#[test]
+fn concrete_session_matches_direct_scf_for_stda_geometries() {
+    for periodicity in [
+        PeriodicBoundary::None,
+        PeriodicBoundary::Chain,
+        PeriodicBoundary::Slab,
+        PeriodicBoundary::Bulk,
+    ] {
+        let mut structure = Structure::new(
+            vec![Element::O, Element::H, Element::H],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.0, 1.432336, 1.107152),
+                Point3::new(0.0, -1.432336, 1.107152),
+            ],
+        )
+        .unwrap();
+        if periodicity != PeriodicBoundary::None {
+            structure = structure.with_lattice(
+                Lattice::new(Matrix3::from_diagonal_element(120.0)),
+                periodicity,
+            );
+        }
+        let mut calculation = crate::xtb::Gxtb::default().prepare(structure).unwrap();
+        let mut direct_state =
+            ElectronicState::new(calculation.basis(), calculation.structure()).unwrap();
+        let direct = crate::xtb::singlepoint::xtb_singlepoint(
+            calculation.structure(),
+            &calculation.system,
+            &mut direct_state,
+            ScfOptions::default(),
+        )
+        .unwrap();
+        let session = calculation.energy(&ScfOptions::default()).unwrap();
+        eprintln!("{periodicity:?}: direct converged={} cycles={} energy={:.16e}; session converged={} cycles={} energy={:.16e}",
+            direct.converged, direct.iterations, direct.energy,
+            session.convergence.converged, session.convergence.iterations, session.total);
+        if periodicity == PeriodicBoundary::None {
+            assert!(direct.converged, "molecular positive control must converge");
+        }
+        assert_eq!(session.convergence.converged, direct.converged);
+        assert_eq!(session.convergence.iterations, direct.iterations);
+        assert!((session.total - direct.energy).abs() <= 1.0e-12);
+        let accepted = calculation.state().unwrap();
+        assert_eq!(accepted.density.len(), direct_state.density.len());
+        for (left, right) in accepted.density.iter().zip(&direct_state.density) {
+            assert_eq!(left.dim(), right.dim());
+            assert!(left
+                .iter()
+                .zip(right)
+                .all(|(a, b)| (a - b).abs() <= 1.0e-12));
+        }
+    }
+}
+
+#[test]
+fn audit_snapshot_preserves_the_prepared_geometry_cache() {
+    let structure = Structure::new(
+        vec![Element::Hydrogen, Element::Hydrogen],
+        vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+    )
+    .unwrap();
+    let mut calculation = crate::xtb::Gxtb::default().prepare(structure).unwrap();
+    let owner = calculation.overlap().as_ptr();
+    let snapshot = calculation
+        .audit_run(&ScfOptions::default(), Some(false))
+        .unwrap();
+    let matrices = snapshot.matrices.unwrap();
+    assert_ne!(
+        matrices.overlap.as_ptr(),
+        owner,
+        "audit snapshot owns its copy"
+    );
+    assert_eq!(matrices.overlap, *calculation.overlap());
+    assert_eq!(calculation.work.prepared_overlap().unwrap().as_ptr(), owner);
+    calculation.audit_run(&ScfOptions::default(), None).unwrap();
+    assert_eq!(calculation.work.prepared_overlap().unwrap().as_ptr(), owner);
+}

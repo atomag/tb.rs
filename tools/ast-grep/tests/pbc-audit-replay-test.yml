@@ -1,0 +1,5 @@
+id: pbc-audit-replay
+valid:
+  - 'let trace = calc.replay_periodic_derivatives(&input, &options)?;'
+invalid:
+  - 'let trace = xtb_gxtb_replay_periodic_derivative_ledger(&structure, &calc, &input, options)?;'

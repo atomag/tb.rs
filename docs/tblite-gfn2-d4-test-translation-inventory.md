@@ -15,8 +15,8 @@ This inventory tracks Fortran test files that matter for GFN2-xTB, D4, spin, ext
 | `src/tblite/xtb/calculator.f90` GFN2 path | `crates/tb/src/xtb/calculator.rs` | Translated enough for production GFN2 calculator construction |
 | `src/tblite/xtb/h0.f90` GFN2 H0 path | `crates/tb/src/xtb/h0.rs` | Translated/optimized with many internal parity tests |
 | `src/tblite/xtb/singlepoint.f90` GFN2 runtime path | `crates/tb/src/xtb/singlepoint.rs` | Translated runtime SCF/spin/derivative integration |
-| `src/tblite/disp/d4.f90::new_d4_dispersion` and D4 energy/potential/gradient paths | `crates/tb/src/disp/d4.rs`, `crates/dftd4/src/model/d4.rs` | D4 translated; cache now mirrors Fortran `(mref, nat, ncoup)` shape |
-| `src/tblite/disp/d4.f90::new_d4s_dispersion` | `crates/tb/src/disp/d4.rs`, `crates/dftd4/src/model/d4s.rs`, `crates/dftd4/src/data/wfpair.rs` | D4S translated with pair-dependent weights and upstream D4S test mirrors |
+| `src/tblite/disp/d4.f90::new_d4_dispersion` and D4 energy/potential/gradient paths | `crates/tb/src/disp/d4/mod.rs`, `crates/tb/src/disp/d4/runtime.rs`, `crates/dftd4/src/model/d4.rs` | D4 translated; cache now mirrors Fortran `(mref, nat, ncoup)` shape |
+| `src/tblite/disp/d4.f90::new_d4s_dispersion` | `crates/tb/src/disp/d4/mod.rs`, `crates/tb/src/disp/d4/runtime.rs`, `crates/dftd4/src/model/d4s.rs`, `crates/dftd4/src/data/wfpair.rs` | D4S translated with pair-dependent weights and upstream D4S test mirrors |
 | `build/_deps/dftd4-src/src/dftd4/data/wfpair.f90` | `crates/dftd4/src/data/wfpair.rs` | Translated generated table/API mirror for `get_wfpair_val` |
 | `build/_deps/dftd4-src/src/dftd4/model/type.f90` | `crates/dftd4/src/model/type.rs` | Translated as shared `DispersionModel` trait for D4/D4S dispatch |
 | `src/tblite/solvation/born.f90` | `crates/tb/src/solvation/born.rs`, `crates/tb/src/solvation/gradient.rs` | Translated for upstream unit coverage, including D3/Bondi/COSMO radius sources, P16/Still/ALPB/GBSA kernels, gradients, and potentials |

@@ -5,7 +5,7 @@
 //!
 //! Reference: tblite/src/tblite/scf/info.f90
 
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use nalgebra::Vector3;
 use ndarray::{Array1, Array2};
 use std::time::Duration;
@@ -318,7 +318,7 @@ impl ScfInfo {
         delta_e: f64,
         density_rmsd: f64,
         orbital_gradient: f64,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         dipole: Option<Vector3<f64>>,
     ) {
         let (iter_time, total_wall_time) = if let Some(start_time) = self.start_time {
@@ -373,7 +373,7 @@ impl ScfInfo {
     /// Compute HOMO, LUMO, and HOMO-LUMO gap from wavefunction
     ///
     /// Returns (HOMO energy, LUMO energy, gap) in Hartree
-    fn compute_homo_lumo(&self, wavefunction: &Wavefunction) -> (f64, f64, f64) {
+    fn compute_homo_lumo(&self, wavefunction: &ElectronicState) -> (f64, f64, f64) {
         let total_electrons = wavefunction.total_electrons() as usize;
         let n_occupied = if wavefunction.nspin <= 1 {
             total_electrons / 2
@@ -403,7 +403,7 @@ impl ScfInfo {
     pub fn finalize(
         &mut self,
         final_energy: f64,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         dipole: Option<Vector3<f64>>,
     ) {
         self.final_energy = Some(final_energy);
@@ -549,12 +549,12 @@ fn scf_start_time() -> Option<Instant> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
     use ndarray::Array1;
 
-    fn create_mock_wavefunction_8_electrons() -> Wavefunction {
+    fn create_mock_wavefunction_8_electrons() -> ElectronicState {
         // Create a mock wavefunction with 8 electrons (like water)
-        let mut wfn = Wavefunction::default();
+        let mut wfn = ElectronicState::default();
         wfn.nel = vec![4.0, 4.0];
         wfn.emo = vec![Array1::from(vec![
             -0.8, -0.6, -0.4, -0.2, // Occupied (4 orbitals for 8 electrons)

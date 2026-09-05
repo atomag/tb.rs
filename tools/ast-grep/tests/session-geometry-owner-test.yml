@@ -1,0 +1,7 @@
+id: session-geometry-owner
+valid:
+  - 'let geometry = &self.system.structure;'
+  - 'let path = "self.structure";'
+invalid:
+  - 'let geometry = &self.structure;'
+  - 'let geometry = self.structure.clone();'

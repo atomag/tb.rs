@@ -1,0 +1,5 @@
+id: pbc-audit-converged
+valid:
+  - 'assert!(result.energy.convergence.converged, "convergence");'
+invalid:
+  - 'assert!(result.converged, "convergence");'

@@ -1,0 +1,10 @@
+id: pbc-audit-session
+language: Rust
+message: Prepare a concrete session for periodic audit state.
+severity: error
+rule:
+  pattern: 'let $CALC = XtbSystemCore::gxtb(&$STRUCTURE).$FINISH($$$ARGS);'
+constraints:
+  FINISH:
+    regex: '^(expect|unwrap)$'
+fix: 'let mut $CALC = Gxtb::default().prepare($STRUCTURE.clone()).$FINISH($$$ARGS);'

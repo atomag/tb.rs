@@ -18,13 +18,10 @@ use mctc::io::{read_structure, CoordinateUnit};
 use ndarray::{Array1, Array2};
 use serde_json::{json, Value};
 use tb::audit::exchange_recovery::gxtb_apply_exchange_sources_to_spin_fock;
-use tb::method::XtbCalculator;
+use tb::electronic::density::compute_density;
 use tb::scf::solve_generalized_eigenvalue;
-use tb::wavefunction::density::compute_density;
-use tb::xtb::singlepoint::{
-    xtb_gxtb_fixed_density_electronic_ledger, xtb_gxtb_fixed_density_full_ledger, AccuracySettings,
-};
 use tb::xtb::GxtbModel;
+use tb::xtb::{Gxtb, ScfOptions};
 
 fn main() {
     if let Err(error) = run() {
@@ -60,7 +57,9 @@ fn run() -> Result<()> {
         .transpose()?
         .unwrap_or(0);
 
-    let calc = XtbCalculator::gxtb(&structure).context("construct g-xTB calculator")?;
+    let calc = Gxtb::default()
+        .prepare(structure.clone())
+        .context("prepare g-xTB session")?;
     let model = GxtbModel::from_gxtb_tables(&structure).context("construct g-xTB model")?;
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
@@ -150,13 +149,9 @@ fn run() -> Result<()> {
         wfn.dpat = decode_moment_channels(&source["dpat"], 3, nat, nspin, "dpat")?;
         wfn.qpat = decode_moment_channels(&source["qpat"], 6, nat, nspin, "qpat")?;
 
-        let ledger = xtb_gxtb_fixed_density_electronic_ledger(
-            &structure,
-            &calc,
-            &wfn,
-            AccuracySettings::default(),
-        )
-        .with_context(|| format!("cycle {cycle}: build O8 electronic ledger"))?;
+        let ledger = calc
+            .fixed_density_electronic_ledger(&wfn, &ScfOptions::default())
+            .with_context(|| format!("cycle {cycle}: build O8 electronic ledger"))?;
         let fock = ledger
             .matrices
             .hamiltonian
@@ -168,13 +163,9 @@ fn run() -> Result<()> {
                 fock.len()
             );
         }
-        let full_ledger = xtb_gxtb_fixed_density_full_ledger(
-            &structure,
-            &calc,
-            &wfn,
-            AccuracySettings::default(),
-        )
-        .with_context(|| format!("cycle {cycle}: build explicit full Fock ledger"))?;
+        let full_ledger = calc
+            .fixed_density_full_ledger(&wfn, &ScfOptions::default())
+            .with_context(|| format!("cycle {cycle}: build explicit full Fock ledger"))?;
         let full_fock = full_ledger
             .matrices
             .hamiltonian

@@ -2,7 +2,7 @@ use crate::basis::BasisSet;
 use crate::electronic::integrals::HamiltonianIntegrals;
 use crate::error::{Error, Result};
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 use std::cmp::Ordering;
@@ -190,13 +190,13 @@ impl ScfBlockEigensolver {
         Ok(())
     }
 
-    pub(crate) fn update_wavefunction_density(&mut self, wfn: &mut Wavefunction) -> Result<()> {
+    pub(crate) fn update_wavefunction_density(&mut self, wfn: &mut ElectronicState) -> Result<()> {
         self.update_wavefunction_projector(wfn, false)
     }
 
     pub(crate) fn update_wavefunction_energy_weighted_density(
         &mut self,
-        wfn: &mut Wavefunction,
+        wfn: &mut ElectronicState,
     ) -> Result<()> {
         self.update_wavefunction_projector(wfn, true)
     }
@@ -205,7 +205,7 @@ impl ScfBlockEigensolver {
     /// subspace for exact disconnected, equivalent AO blocks.
     pub(crate) fn symmetrize_equivalent_block_state(
         &self,
-        wfn: &mut Wavefunction,
+        wfn: &mut ElectronicState,
         basis: &BasisSet,
         structure: &Structure,
     ) -> Result<bool> {
@@ -298,10 +298,10 @@ impl ScfBlockEigensolver {
 
     fn update_wavefunction_projector(
         &mut self,
-        wfn: &mut Wavefunction,
+        wfn: &mut ElectronicState,
         energy_weighted: bool,
     ) -> Result<()> {
-        let Wavefunction {
+        let ElectronicState {
             nspin,
             coeff,
             emo,
@@ -978,8 +978,8 @@ mod tests {
             )
             .expect("dense solve");
 
-        let mut block_wfn = Wavefunction::new(&basis, &structure).expect("block wfn");
-        let mut dense_wfn = Wavefunction::new(&basis, &structure).expect("dense wfn");
+        let mut block_wfn = ElectronicState::new(&basis, &structure).expect("block wfn");
+        let mut dense_wfn = ElectronicState::new(&basis, &structure).expect("dense wfn");
         for wfn in [&mut block_wfn, &mut dense_wfn] {
             for col in 0..basis.nao() {
                 wfn.focc[0][col] = 0.75;
@@ -1023,7 +1023,7 @@ mod tests {
             .equivalent_atom_shell_blocks(&basis, &structure)
             .expect("equivalent blocks");
 
-        let mut wfn = Wavefunction::new(&basis, &structure).expect("wfn");
+        let mut wfn = ElectronicState::new(&basis, &structure).expect("wfn");
         for (block_idx, atoms) in atom_blocks.iter().enumerate() {
             for (local, &atom) in atoms.iter().enumerate() {
                 wfn.qat[0][atom] = 10.0 * block_idx as f64 + local as f64;
@@ -1089,7 +1089,7 @@ mod tests {
         )
         .expect("block solver")
         .expect("separated water blocks");
-        let mut wfn = Wavefunction::new(&basis, &structure).expect("wfn");
+        let mut wfn = ElectronicState::new(&basis, &structure).expect("wfn");
 
         assert!(block_solver
             .equivalent_atom_shell_blocks(&basis, &structure)

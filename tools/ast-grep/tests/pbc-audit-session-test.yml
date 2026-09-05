@@ -1,0 +1,5 @@
+id: pbc-audit-session
+valid:
+  - 'let mut calc = Gxtb::default().prepare(structure.clone()).unwrap();'
+invalid:
+  - 'let calc = XtbSystemCore::gxtb(&structure).unwrap();'

@@ -1,0 +1,7 @@
+id: migrate-core-gfn2-d3-constructor
+language: Rust
+rule:
+  pattern: XtbSystemCore::new_gfn2_with_d3($STRUCTURE, $PARAMETERS)
+fix: crate::xtb::gfn2::Gfn2System::with_d3($STRUCTURE, $PARAMETERS)
+message: Construct the concrete prepared GFN2+D3 system.
+severity: error

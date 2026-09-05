@@ -1,0 +1,5 @@
+id: convergence-report-field
+valid:
+  - 'let converged = result.convergence.converged;'
+invalid:
+  - 'let converged = result.convergence.converged();'

@@ -1,0 +1,9 @@
+id: static-scf-method-arguments
+valid:
+  - 'fn energy(method: &mut (impl ScfMethodHooks + ?Sized)) {}'
+  - 'struct Response { method: Box<dyn ScfMethodHooks> }'
+  - 'struct Response { method: &mut dyn ScfMethodHooks }'
+  - 'const EXAMPLE: &str = "&mut dyn ScfMethodHooks";'
+invalid:
+  - 'fn energy(method: &mut dyn ScfMethodHooks) {}'
+  - 'fn solve<M: ScfIterationPolicy>(method: &mut dyn ScfMethodHooks) {}'

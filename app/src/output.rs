@@ -1,44 +1,86 @@
 use super::*;
 
-pub(super) fn print_result_summary(result: &CalculationResult, show_gradient: bool) {
-    let ev = result.energy * 27.211_386_245_988;
-    let kcal = result.energy * 627.509_608_030_592_7;
-    println!("Total Energy: {:+.12} Ha", result.energy);
+pub(super) enum RunOutput {
+    Energy(EnergyResult),
+    Gradient(GradientResult),
+}
+
+impl RunOutput {
+    pub(super) fn energy(&self) -> &EnergyResult {
+        match self {
+            Self::Energy(result) => result,
+            Self::Gradient(result) => &result.energy,
+        }
+    }
+
+    pub(super) fn gradient(&self) -> Option<&Array2<Real>> {
+        match self {
+            Self::Energy(_) => None,
+            Self::Gradient(result) => Some(&result.gradient),
+        }
+    }
+
+    pub(super) fn stress(&self) -> Option<&Array2<Real>> {
+        match self {
+            Self::Energy(_) => None,
+            Self::Gradient(result) => result.stress.as_ref(),
+        }
+    }
+}
+
+pub(super) fn print_energy_summary(result: &EnergyResult) {
+    let ev = result.total * 27.211_386_245_988;
+    let kcal = result.total * 627.509_608_030_592_7;
+    println!("Total Energy: {:+.12} Ha", result.total);
     println!("             {:>12.12} eV", ev);
     println!("             {:>12.12} kcal/mol", kcal);
-    println!("SCF Energy:   {:+.12} Ha", result.scf_energy);
-    println!("Classical:    {:+.12} Ha", result.classical_energy);
-    println!("Converged: {}", result.converged);
-    println!("Iterations: {}", result.iterations);
+    println!("SCF Energy:   {:+.12} Ha", result.electronic);
+    println!("Classical:    {:+.12} Ha", result.pre_scf);
+    println!("Converged: {}", result.convergence.converged);
+    println!("Iterations: {}", result.convergence.iterations);
+}
 
-    if show_gradient {
-        let norm = if let Some(gradient) = &result.gradient {
-            (gradient.iter().map(|v| v * v).sum::<Real>()).sqrt()
-        } else {
-            0.0
-        };
+pub(super) fn print_result_summary(result: &RunOutput) {
+    print_energy_summary(result.energy());
+    if let Some(gradient) = result.gradient() {
+        let norm = (gradient.iter().map(|value| value * value).sum::<Real>()).sqrt();
         println!("Gradient norm: {:.6e} (Hartree/bohr)", norm);
     }
 }
 
-pub(super) fn write_energy_output(path: &PathBuf, result: &CalculationResult) -> Result<()> {
+pub(super) fn print_gradient_summary(result: &GradientResult) {
+    print_energy_summary(&result.energy);
+    let norm = (result
+        .gradient
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>())
+    .sqrt();
+    println!("Gradient norm: {:.6e} (Hartree/bohr)", norm);
+}
+
+pub(super) fn write_energy_output(path: &PathBuf, result: &EnergyResult) -> Result<()> {
     let output = format!(
         "total_energy_ha={:.16}\nscf_energy_ha={:.16}\nclassical_energy_ha={:.16}\nconverged={}\niterations={}\n",
-        result.energy, result.scf_energy, result.classical_energy, result.converged, result.iterations
+        result.total,
+        result.electronic,
+        result.pre_scf,
+        result.convergence.converged,
+        result.convergence.iterations,
     );
     std::fs::write(path, output)
         .with_context(|| format!("failed to write energy output to {}", path.display()))
 }
 
 #[cfg(feature = "json-output")]
-pub(super) fn write_json(path: &PathBuf, result: &CalculationResult) -> Result<()> {
+pub(super) fn write_json(path: &PathBuf, result: &RunOutput) -> Result<()> {
     let mut payload = serde_json::Map::new();
     payload.insert("version".to_string(), json!(env!("CARGO_PKG_VERSION")));
-    payload.insert("energy".to_string(), json!(result.energy));
-    if let Some(stress) = &result.stress {
+    payload.insert("energy".to_string(), json!(result.energy().total));
+    if let Some(stress) = result.stress() {
         payload.insert("virial".to_string(), json!(flatten_array2(stress)));
     }
-    if let Some(gradient) = &result.gradient {
+    if let Some(gradient) = result.gradient() {
         payload.insert("gradient".to_string(), json!(flatten_array2(gradient)));
     }
     let content =
@@ -47,15 +89,15 @@ pub(super) fn write_json(path: &PathBuf, result: &CalculationResult) -> Result<(
         .with_context(|| format!("failed to write JSON run output to {}", path.display()))
 }
 
-pub(super) fn write_tagged(path: &PathBuf, result: &CalculationResult) -> Result<()> {
+pub(super) fn write_tagged(path: &PathBuf, result: &RunOutput) -> Result<()> {
     let file = std::fs::File::create(path)
         .with_context(|| format!("failed to create tagged run output {}", path.display()))?;
     let mut writer = BufWriter::new(file);
-    write_tagged_scalar(&mut writer, "energy", result.energy)?;
-    if let Some(gradient) = &result.gradient {
+    write_tagged_scalar(&mut writer, "energy", result.energy().total)?;
+    if let Some(gradient) = result.gradient() {
         write_tagged_matrix(&mut writer, "gradient", gradient)?;
     }
-    if let Some(stress) = &result.stress {
+    if let Some(stress) = result.stress() {
         write_tagged_matrix(&mut writer, "virial", stress)?;
     }
     writer
@@ -100,7 +142,7 @@ pub(super) enum OrbitalSelector {
 }
 
 impl OrbitalSelector {
-    pub(super) fn resolve(self, wavefunction: &Wavefunction, spin: usize) -> Result<usize> {
+    pub(super) fn resolve(self, wavefunction: &ElectronicState, spin: usize) -> Result<usize> {
         let occupations = wavefunction
             .focc
             .get(spin)

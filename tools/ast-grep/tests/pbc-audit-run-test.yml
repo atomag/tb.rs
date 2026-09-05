@@ -1,0 +1,6 @@
+id: pbc-audit-run
+valid:
+  - 'let result = calc.audit_run(&options, None).unwrap();'
+invalid:
+  - 'let result = xtb_singlepoint(&structure, &calc, &mut state, options).unwrap();'
+  - 'let result = xtb_singlepoint(&structure, &calc, &mut state, options).expect("audit");'

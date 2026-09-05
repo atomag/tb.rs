@@ -1,0 +1,7 @@
+id: migrate-builder-gfn2-d3
+language: Rust
+rule:
+  pattern: CalculatorBuilder::gfn2_with_d3(&$STRUCTURE, $PARAMETERS)
+fix: Gfn2::default().with_d3($PARAMETERS).prepare($STRUCTURE.clone())
+message: Construct a concrete GFN2+D3 calculation session.
+severity: error

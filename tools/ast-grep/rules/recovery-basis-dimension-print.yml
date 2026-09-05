@@ -1,0 +1,10 @@
+id: recovery-basis-dimension-print
+language: Rust
+message: Query dimensions from the basis inside output macro tokens.
+severity: error
+rule:
+  pattern: 'println!($FORMAT, calc.$DIM())'
+constraints:
+  DIM:
+    regex: '^(nao|nsh)$'
+fix: 'println!($FORMAT, calc.basis().$DIM())'

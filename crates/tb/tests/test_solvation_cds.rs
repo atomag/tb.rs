@@ -7,13 +7,13 @@ use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3};
 use tb::container::{ContainerCache, InteractionType};
 use tb::context::Context;
+use tb::electronic::ElectronicState;
 use tb::scf::potential::ScfPotentialScratch;
 use tb::solvation::surface::SurfaceIntegrator;
 use tb::solvation::{
     get_solvent_data, get_vdw_rad_bondi, get_vdw_rad_cosmo, get_vdw_rad_d3, CdsModel, MethodFamily,
     SolvationModel,
 };
-use tb::wavefunction::Wavefunction;
 
 use common::mstore::get_structure;
 
@@ -42,8 +42,8 @@ fn hbond_water() -> [Real; 20] {
     HBOND_WATER_DATA.map(|value| -KCALTOAU * value * value)
 }
 
-fn wavefunction_with_charges(charges: Array1<Real>) -> Wavefunction {
-    let mut wavefunction = Wavefunction::default();
+fn wavefunction_with_charges(charges: Array1<Real>) -> ElectronicState {
+    let mut wavefunction = ElectronicState::default();
     wavefunction.qat = vec![charges];
     wavefunction
 }

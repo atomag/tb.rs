@@ -3,12 +3,12 @@ use nalgebra::Point3;
 use tb::basis::BasisSet;
 use tb::container::{ContainerCache, InteractionRole, InteractionType};
 use tb::context::Context;
+use tb::electronic::ElectronicState;
 use tb::localization::{
     parse_shell_localization_u_comment, ShellLocalizationU, ShellLocalizationUTerm,
     SHELL_LOCALIZATION_U_EV_PER_HARTREE,
 };
 use tb::scf::potential::ScfPotentialScratch;
-use tb::wavefunction::Wavefunction;
 
 fn water_structure() -> Structure {
     Structure::new(
@@ -49,7 +49,7 @@ fn shell_localization_u_energy_and_potential_are_consistent() {
     assert_eq!(interaction.role(), InteractionRole::Hamiltonian);
 
     let active_shell = interaction.active_shell_indices()[0];
-    let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
     wfn.qsh[0][active_shell] = 0.25;
 
     let ctx = Context::default();

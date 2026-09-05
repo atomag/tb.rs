@@ -1,0 +1,41 @@
+id: canonical-gxtb-charge-path
+valid:
+  - 'let gxtb_shell_tb = coefficients;'
+  - 'use tb::xtb::gxtb::charge::Expansion;'
+invalid:
+  - 'use tb::xtb::gxtb_shell_tb::{Expansion, Energy};'
+  - 'let expansion: crate::xtb::gxtb_shell_tb::Expansion = make();'
+---
+id: canonical-gxtb-exchange-path
+valid:
+  - 'apply(gxtb_exchange);'
+  - 'let path = "tb::xtb::gxtb_exchange";'
+invalid:
+  - 'use tb::xtb::gxtb_exchange::Fock;'
+  - 'let fock = crate::xtb::gxtb_exchange::Fock::new();'
+---
+id: canonical-gxtb-model-path
+valid:
+  - 'use crate::xtb::gxtb::model::Model;'
+invalid:
+  - 'use crate::xtb::gxtb_impl::Model;'
+---
+id: canonical-gxtb-multipole-path
+valid:
+  - 'let (spin, gxtb_aes) = sources; evaluate(gxtb_aes);'
+invalid:
+  - 'use tb::xtb::gxtb_aes::{Electrostatics, RankDerivatives};'
+  - 'fn f(aes: &crate::xtb::gxtb_aes::Electrostatics) {}'
+---
+id: canonical-gxtb-spin-path
+valid:
+  - 'let gxtb_spin = spins; potential(gxtb_spin);'
+invalid:
+  - 'use tb::xtb::gxtb_spin::Polarization;'
+---
+id: canonical-scf-fock-input
+valid:
+  - 'fn f(input: ScfExecutionFockInput) {}'
+invalid:
+  - 'fn f(input: ScfMethodFockInput) {}'
+  - 'use crate::scf::execution::ScfMethodFockInput;'

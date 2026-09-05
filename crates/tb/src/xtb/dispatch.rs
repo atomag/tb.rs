@@ -1,0 +1,237 @@
+//! Closed runtime dispatch for maintained xTB methods.
+
+use crate::basis::BasisSet;
+use crate::container::InteractionType;
+use crate::disp::DispersionKind;
+use crate::electronic::ElectronicState;
+use crate::error::Result;
+use crate::properties::{PropertyCapabilities, PropertyRequest, PropertyResult};
+use crate::xtb::gfn2::{Gfn2, Gfn2Calculation};
+use crate::xtb::gxtb::{Gxtb, GxtbCalculation};
+use crate::xtb::optimization::{OptimizationResult, OptimizationSettings};
+use crate::xtb::session::StateReuse;
+use crate::xtb::singlepoint::{ElectronicTemperature, ScfOptions};
+use crate::xtb::{AtomicEnergyResult, EnergyResult, GradientResult};
+use mctc::env::Real;
+use mctc::io::Structure;
+
+/// Maintained xTB method selected at runtime.
+pub enum XtbModel {
+    /// GFN2-xTB method configuration.
+    Gfn2(Gfn2),
+    /// g-xTB method configuration.
+    Gxtb(Gxtb),
+}
+
+impl XtbModel {
+    /// Create a default GFN2-xTB configuration.
+    pub fn gfn2() -> Self {
+        Self::Gfn2(Gfn2::default())
+    }
+
+    /// Create a default g-xTB configuration.
+    pub fn gxtb() -> Self {
+        Self::Gxtb(Gxtb::default())
+    }
+
+    /// Prepare the selected method for one structure.
+    pub fn prepare(self, structure: Structure) -> Result<XtbCalculation> {
+        match self {
+            Self::Gfn2(method) => method.prepare(structure).map(XtbCalculation::Gfn2),
+            Self::Gxtb(method) => method.prepare(structure).map(XtbCalculation::Gxtb),
+        }
+    }
+}
+
+/// Prepared maintained xTB calculation selected at runtime.
+pub enum XtbCalculation {
+    /// Prepared GFN2-xTB calculation.
+    Gfn2(Gfn2Calculation),
+    /// Prepared g-xTB calculation.
+    Gxtb(GxtbCalculation),
+}
+
+impl XtbCalculation {
+    /// Resolve a method-default or explicit electronic temperature.
+    pub fn resolve_electronic_temperature(
+        &self,
+        temperature: ElectronicTemperature,
+    ) -> Result<mctc::env::Real> {
+        match self {
+            Self::Gfn2(calculation) => calculation.resolve_electronic_temperature(temperature),
+            Self::Gxtb(calculation) => calculation.resolve_electronic_temperature(temperature),
+        }
+    }
+
+    /// Evaluate the scalar energy.
+    pub fn energy(&mut self, options: &ScfOptions) -> Result<EnergyResult> {
+        match self {
+            Self::Gfn2(calculation) => calculation.energy(options),
+            Self::Gxtb(calculation) => calculation.energy(options),
+        }
+    }
+
+    /// Evaluate the analytical nuclear gradient.
+    pub fn gradient(&mut self, options: &ScfOptions) -> Result<GradientResult> {
+        match self {
+            Self::Gfn2(calculation) => calculation.gradient(options),
+            Self::Gxtb(calculation) => calculation.gradient(options),
+        }
+    }
+
+    /// Evaluate atom-resolved energies.
+    pub fn atomic_energies(&mut self, options: &ScfOptions) -> Result<AtomicEnergyResult> {
+        match self {
+            Self::Gfn2(calculation) => calculation.atomic_energies(options),
+            Self::Gxtb(calculation) => calculation.atomic_energies(options),
+        }
+    }
+
+    /// Compute an optional response or analysis property.
+    pub fn property(
+        &mut self,
+        request: PropertyRequest,
+        options: &ScfOptions,
+    ) -> Result<PropertyResult> {
+        match self {
+            Self::Gfn2(calculation) => calculation.property(request, options),
+            Self::Gxtb(calculation) => calculation.property(request, options),
+        }
+    }
+
+    /// Run a geometry optimization and install its final geometry.
+    pub fn optimize(&mut self, settings: &OptimizationSettings) -> Result<OptimizationResult> {
+        match self {
+            Self::Gfn2(calculation) => calculation.optimize(settings),
+            Self::Gxtb(calculation) => calculation.optimize(settings),
+        }
+    }
+
+    /// Replace the prepared geometry.
+    pub fn replace_structure(&mut self, structure: Structure, reuse: StateReuse) -> Result<()> {
+        match self {
+            Self::Gfn2(calculation) => calculation.replace_structure(structure, reuse),
+            Self::Gxtb(calculation) => calculation.replace_structure(structure, reuse),
+        }
+    }
+
+    /// Return the prepared structure.
+    pub fn structure(&self) -> &Structure {
+        match self {
+            Self::Gfn2(calculation) => calculation.structure(),
+            Self::Gxtb(calculation) => calculation.structure(),
+        }
+    }
+
+    /// Return the prepared AO basis.
+    pub fn basis(&self) -> &BasisSet {
+        match self {
+            Self::Gfn2(calculation) => calculation.basis(),
+            Self::Gxtb(calculation) => calculation.basis(),
+        }
+    }
+
+    /// Borrow the accepted state.
+    pub fn state(&self) -> Option<&ElectronicState> {
+        match self {
+            Self::Gfn2(calculation) => calculation.state(),
+            Self::Gxtb(calculation) => calculation.state(),
+        }
+    }
+
+    /// Mutably borrow the accepted state.
+    pub fn state_mut(&mut self) -> Option<&mut ElectronicState> {
+        match self {
+            Self::Gfn2(calculation) => calculation.state_mut(),
+            Self::Gxtb(calculation) => calculation.state_mut(),
+        }
+    }
+
+    /// Replace the accepted state.
+    pub fn replace_state(&mut self, state: ElectronicState) -> Result<()> {
+        match self {
+            Self::Gfn2(calculation) => calculation.replace_state(state),
+            Self::Gxtb(calculation) => calculation.replace_state(state),
+        }
+    }
+
+    /// Move the accepted state out of the calculation.
+    pub fn take_state(&mut self) -> Result<ElectronicState> {
+        match self {
+            Self::Gfn2(calculation) => calculation.take_state(),
+            Self::Gxtb(calculation) => calculation.take_state(),
+        }
+    }
+
+    /// Drop the accepted state while retaining work storage.
+    pub fn reset_state(&mut self) {
+        match self {
+            Self::Gfn2(calculation) => calculation.reset_state(),
+            Self::Gxtb(calculation) => calculation.reset_state(),
+        }
+    }
+
+    /// Install a prepared interaction.
+    pub fn add_interaction(&mut self, interaction: Box<dyn InteractionType>) {
+        match self {
+            Self::Gfn2(calculation) => calculation.add_interaction(interaction),
+            Self::Gxtb(calculation) => calculation.add_interaction(interaction),
+        }
+    }
+
+    /// Stable method label.
+    pub const fn method_name(&self) -> &'static str {
+        match self {
+            Self::Gfn2(_) => "GFN2-xTB",
+            Self::Gxtb(_) => "g-xTB",
+        }
+    }
+
+    /// Active dispersion family.
+    pub fn dispersion_kind(&self) -> DispersionKind {
+        match self {
+            Self::Gfn2(calculation) => calculation.dispersion_kind(),
+            Self::Gxtb(calculation) => calculation.dispersion_kind(),
+        }
+    }
+
+    /// Active dispersion model label.
+    pub fn dispersion_model_name(&self) -> &'static str {
+        match self {
+            Self::Gfn2(calculation) => calculation.dispersion_model_name(),
+            Self::Gxtb(calculation) => calculation.dispersion_model_name(),
+        }
+    }
+
+    /// Whether a solvation model is installed.
+    pub fn has_solvation(&self) -> bool {
+        match self {
+            Self::Gfn2(calculation) => calculation.has_solvation(),
+            Self::Gxtb(calculation) => calculation.has_solvation(),
+        }
+    }
+
+    /// Whether auxiliary interactions are installed.
+    pub fn has_interactions(&self) -> bool {
+        match self {
+            Self::Gfn2(calculation) => calculation.has_interactions(),
+            Self::Gxtb(calculation) => calculation.has_interactions(),
+        }
+    }
+
+    /// Evaluate the geometry-only and non-self-consistent subtotal.
+    pub fn classical_energy(&self) -> Result<Real> {
+        match self {
+            Self::Gfn2(calculation) => calculation.classical_energy(),
+            Self::Gxtb(calculation) => calculation.classical_energy(),
+        }
+    }
+
+    /// Advertise optional property support.
+    pub fn capabilities(&self) -> PropertyCapabilities {
+        match self {
+            Self::Gfn2(calculation) => calculation.capabilities(),
+            Self::Gxtb(calculation) => calculation.capabilities(),
+        }
+    }
+}

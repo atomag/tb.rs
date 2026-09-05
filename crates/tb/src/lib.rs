@@ -64,18 +64,12 @@ pub use diagnostics::TraceSink;
 #[cfg(feature = "gxtb-audit")]
 pub mod audit;
 
-// Canonical public facade.
-pub mod calculation;
-pub mod method;
-
 // Core modules
 pub mod context;
 pub mod error;
 #[allow(dead_code)]
 pub(crate) mod experiment;
 pub mod properties;
-#[doc(hidden)]
-pub mod results;
 #[doc(hidden)]
 pub mod time;
 
@@ -106,11 +100,6 @@ pub mod electronic;
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 #[doc(hidden)]
 pub mod scf;
-
-// Wavefunction
-#[allow(clippy::type_complexity)]
-#[doc(hidden)]
-pub mod wavefunction;
 
 // Dispersion corrections
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -145,8 +134,6 @@ pub mod data;
 // Additional utilities
 #[doc(hidden)]
 pub mod adjlist;
-#[cfg(feature = "api")]
-pub mod api;
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod ceh;
 #[allow(clippy::too_many_arguments)]
@@ -187,13 +174,15 @@ pub mod wignerseitz;
 
 // Canonical public API. Implementation namespaces above remain public for
 // compatibility with existing translated and recovery-facing callers.
-pub use calculation::{
-    AtomEnergyMode, CalculationOptions, CalculationResult, Calculator, CalculatorBuilder,
-    ElectronicStateReuse, ElectronicTemperature, PreparedCalculation, ScfTemperatureAnneal,
-    ScfTemperatureAnnealMode,
-};
 pub use context::Context;
 pub use error::{Error, Result};
-pub use method::{XtbCalculator, XtbMethod};
 pub use properties::{PropertyCapabilities, PropertyRequest, PropertyResult};
-pub use results::Results;
+pub use xtb::{
+    AtomEnergyMode, AtomicEnergyResult, ConvergenceReport, ElectronicTemperature, EnergyResult,
+    GradientResult, ScfOptions, ScfTemperatureAnneal, ScfTemperatureAnnealMode, SolvationEnergy,
+    StateReuse,
+};
+pub use xtb::{
+    Gfn2, Gfn2Calculation, Gfn2Dispersion, Gxtb, GxtbCalculation, GxtbDispersion, XtbCalculation,
+    XtbModel,
+};

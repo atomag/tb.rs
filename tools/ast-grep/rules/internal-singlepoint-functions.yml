@@ -1,0 +1,12 @@
+id: internal-singlepoint-functions
+language: Rust
+message: Raw pipeline functions belong to the internal numerical implementation.
+severity: error
+rule:
+  all:
+    - pattern: 'pub fn $FUNCTION($$$ARGS) -> $RETURN { $$$BODY }'
+    - regex: '^pub\s+fn\s'
+constraints:
+  FUNCTION:
+    regex: '^xtb_(singlepoint|gxtb_(fixed_density_(electronic_matrices|electronic_ledger|full_ledger|full_ledger_from_density)|replay_periodic_derivative_ledger))$'
+fix: 'pub(crate) fn $FUNCTION($$$ARGS) -> $RETURN { $$$BODY }'

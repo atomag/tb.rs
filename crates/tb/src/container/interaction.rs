@@ -11,7 +11,7 @@ use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 /// Role of an interaction in the SCF cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +74,7 @@ pub trait InteractionType {
         _ctx: &Context,
         _structure: &Structure,
         _cache: &mut super::ContainerCache,
-        _wavefunction: &Wavefunction,
+        _wavefunction: &ElectronicState,
     ) -> Result<Real> {
         Ok(0.0)
     }
@@ -84,7 +84,7 @@ pub trait InteractionType {
         ctx: &Context,
         structure: &Structure,
         cache: &mut super::ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Array1<Real>> {
         let energy = self.get_energy(ctx, structure, cache, wavefunction)?;
         if energy.abs() <= Real::EPSILON {
@@ -102,7 +102,7 @@ pub trait InteractionType {
         _ctx: &Context,
         _structure: &Structure,
         _cache: &mut super::ContainerCache,
-        _wavefunction: &Wavefunction,
+        _wavefunction: &ElectronicState,
         _potential: &mut ScfPotentialScratch,
     ) -> Result<()> {
         Ok(())
@@ -113,7 +113,7 @@ pub trait InteractionType {
         _ctx: &Context,
         _structure: &Structure,
         _cache: &mut super::ContainerCache,
-        _wavefunction: &Wavefunction,
+        _wavefunction: &ElectronicState,
         _gradient: &mut Array2<Real>,
         _sigma: &mut Array2<Real>,
     ) -> Result<()> {
@@ -125,7 +125,7 @@ pub trait InteractionType {
         _ctx: &Context,
         _structure: &Structure,
         _cache: &mut super::ContainerCache,
-        _wavefunction: &Wavefunction,
+        _wavefunction: &ElectronicState,
     ) -> Result<super::InteractionResults> {
         let results = super::InteractionResults {
             label: Some(self.label().to_string()),

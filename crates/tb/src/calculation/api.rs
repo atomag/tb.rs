@@ -6,16 +6,14 @@
 
 #![deny(missing_docs)]
 
-use std::any::Any;
-
-use crate::electronic::Wavefunction;
+use crate::electronic::ElectronicState;
 use crate::error::Result;
 use crate::properties::{PropertyCapabilities, PropertyRequest, PropertyResult};
+use crate::xtb::singlepoint::SinglepointOutput;
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{Array1, Array2};
 
-use super::CalculationOptions;
+use super::ScfOptions;
 
 /// Method-neutral calculator contract.
 ///
@@ -29,14 +27,14 @@ pub trait Calculator: Any {
         &self,
         structure: &Structure,
         request: CalculationRequest,
-    ) -> Result<CalculationResult>;
+    ) -> Result<SinglepointOutput>;
 
     /// Compatibility entry point for callers using the former borrowed-state API.
     fn single_point(
         &self,
         structure: &Structure,
-        wavefunction: Option<&Wavefunction>,
-    ) -> Result<CalculationResult> {
+        wavefunction: Option<&ElectronicState>,
+    ) -> Result<SinglepointOutput> {
         let mut request = CalculationRequest::default().retain_electronic_state(true);
         request.initial_electronic_state = wavefunction.cloned();
         self.calculate(structure, request)
@@ -93,12 +91,12 @@ pub struct CalculatorBuilder;
 #[derive(Debug, Clone)]
 pub struct CalculationRequest {
     /// Numerical and convergence options applied to the calculation.
-    pub options: CalculationOptions,
+    pub options: ScfOptions,
     /// Optional accepted electronic state used to initialize the calculation.
     ///
     /// A calculator that consumes this state is responsible for validating
     /// structural and basis compatibility.
-    pub initial_electronic_state: Option<Wavefunction>,
+    pub initial_electronic_state: Option<ElectronicState>,
     /// Whether the accepted final electronic state is returned in the result.
     pub retain_electronic_state: bool,
 }
@@ -106,7 +104,7 @@ pub struct CalculationRequest {
 impl Default for CalculationRequest {
     fn default() -> Self {
         Self {
-            options: CalculationOptions::default(),
+            options: ScfOptions::default(),
             initial_electronic_state: None,
             retain_electronic_state: false,
         }
@@ -115,7 +113,7 @@ impl Default for CalculationRequest {
 
 impl CalculationRequest {
     /// Create a request from explicit numerical options.
-    pub fn with_options(options: CalculationOptions) -> Self {
+    pub fn with_options(options: ScfOptions) -> Self {
         Self {
             options,
             ..Self::default()
@@ -123,7 +121,7 @@ impl CalculationRequest {
     }
 
     /// Transfer an initial electronic state into the request.
-    pub fn with_initial_electronic_state(mut self, state: Wavefunction) -> Self {
+    pub fn with_initial_electronic_state(mut self, state: ElectronicState) -> Self {
         self.initial_electronic_state = Some(state);
         self
     }
@@ -132,64 +130,5 @@ impl CalculationRequest {
     pub fn retain_electronic_state(mut self, retain: bool) -> Self {
         self.retain_electronic_state = retain;
         self
-    }
-}
-
-/// Canonical result of one calculation.
-///
-/// Energy quantities use Hartree unless a field states otherwise. Matrix and
-/// vector shapes follow the input atom and basis ordering.
-#[derive(Debug, Clone, Default)]
-pub struct CalculationResult {
-    /// Total energy in Hartree.
-    pub energy: Real,
-    /// Per-atom energy partition in Hartree, ordered like the input atoms.
-    pub energies: Array1<Real>,
-    /// Classical pre-SCF contribution in Hartree.
-    pub classical_energy: Real,
-    /// Electronic SCF contribution in Hartree.
-    pub scf_energy: Real,
-    /// Optional Cartesian energy gradient with shape `(natoms, 3)`.
-    pub gradient: Option<Array2<Real>>,
-    /// Optional Cartesian stress or virial tensor with shape `(3, 3)`.
-    pub stress: Option<Array2<Real>>,
-    /// Whether the SCF convergence criterion was satisfied.
-    pub converged: bool,
-    /// Number of completed SCF iterations.
-    pub iterations: usize,
-    /// Number of TRAH trust-region trial records observed during SCF.
-    pub scf_trah_steps: usize,
-    /// Number of accepted TRAH trust-region trials observed during SCF.
-    pub scf_trah_accepted_steps: usize,
-    /// Optional total solvation contribution in Hartree.
-    pub solvation_energy: Option<Real>,
-    /// Name of the active solvation model, when present.
-    pub solvation_model: Option<String>,
-    /// Optional electrostatic solvation contribution in Hartree.
-    pub solvation_energy_elec: Option<Real>,
-    /// Optional cavity-dispersion-solvent contribution in Hartree.
-    pub solvation_energy_cds: Option<Real>,
-    /// Optional CM5 solvation contribution in Hartree.
-    pub solvation_energy_cm5: Option<Real>,
-    /// Optional constant solvation shift in Hartree.
-    pub solvation_energy_shift: Option<Real>,
-    /// Accepted final electronic state, when requested by the caller.
-    pub electronic_state: Option<Wavefunction>,
-}
-
-impl CalculationResult {
-    /// Borrow the retained final electronic state.
-    pub fn electronic_state(&self) -> Option<&Wavefunction> {
-        self.electronic_state.as_ref()
-    }
-
-    /// Mutably borrow the retained final electronic state.
-    pub fn electronic_state_mut(&mut self) -> Option<&mut Wavefunction> {
-        self.electronic_state.as_mut()
-    }
-
-    /// Remove and return the retained final electronic state.
-    pub fn take_electronic_state(&mut self) -> Option<Wavefunction> {
-        self.electronic_state.take()
     }
 }

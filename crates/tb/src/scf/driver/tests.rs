@@ -7,7 +7,7 @@ use crate::context::Context;
 use crate::coulomb::effective::EffectiveCoulomb;
 use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::disp::d4::D4Dispersion;
-use crate::disp::r#type::DispersionType;
+
 use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
 use crate::scf::energy::compute_scf_energy_fortran;
 use crate::scf::fock::prepare_shell_potential_for_fock;
@@ -327,7 +327,7 @@ fn trah_acceptance_grows_boundary_step_with_good_model_ratio() {
 
 #[test]
 fn trah_trial_refreshes_fermi_occupations_from_post_step_fock() {
-    let mut trial = Wavefunction::default();
+    let mut trial = ElectronicState::default();
     trial.nspin = 2;
     trial.nocc = 2.0;
     trial.nel = vec![1.0, 1.0];
@@ -611,8 +611,8 @@ fn prepare_gxtb_trace_state(
         .prepare(structure, &basis, &h0, &coulomb_model)
         .expect("prepare g-xTB SCF runtime");
     prepared
-        .set_gxtb_dispersion_for_tests(
-            Some(D4Dispersion::from_gxtb_binary_wired(structure)),
+        .set_gxtb_self_consistent_dispersion(
+            Some(D4Dispersion::from_released_gxtb(structure)),
             structure,
         )
         .expect("prepare trace-only g-xTB D4 cache");
@@ -677,7 +677,7 @@ fn deterministic_sigma_probe_step(problem: &OrbitalRotationProblem) -> Array1<f6
 
 #[allow(clippy::too_many_arguments)]
 fn gfn2_trial_orbital_gradient_vector(
-    base_wfn: &Wavefunction,
+    base_wfn: &ElectronicState,
     reference: &OrbitalUpdateReference,
     focks: &[Array2<f64>],
     problem: &OrbitalRotationProblem,
@@ -687,7 +687,7 @@ fn gfn2_trial_orbital_gradient_vector(
     hamiltonian: &CoreHamiltonian,
     coulomb_model: &EffectiveCoulomb,
     spin_polarization: Option<&SpinPolarization>,
-    geometry: &ScfGeometryCache,
+    geometry: ScfProblem<'_>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
     trah_settings: ScfTrahSettings,
@@ -755,7 +755,7 @@ fn gfn2_trial_orbital_gradient_vector(
 }
 
 fn fixed_fock_trial_orbital_gradient_vector(
-    base_wfn: &Wavefunction,
+    base_wfn: &ElectronicState,
     reference: &OrbitalUpdateReference,
     focks: &[Array2<f64>],
     problem: &OrbitalRotationProblem,
@@ -1014,12 +1014,12 @@ fn assert_gfn2_pbc_sigma_matches_finite_difference_gradient(
     let relative = max_abs / sigma_norm;
     let relative_l2 = diff_norm / sigma_norm.max(fd_norm);
     assert!(
-            max_abs <= 5.0e-4 || (relative <= 5.0e-3 && relative_l2 <= 5.0e-2),
-            "{label} TRAH AO sigma mismatch vs finite-difference gradient: max_abs={max_abs:.3e}, relative={relative:.3e}, relative_l2={relative_l2:.3e}, sigma_norm={sigma_norm_raw:.3e}, fd_norm={fd_norm_raw:.3e}, diag_norm={:.3e}, fixed_fd_norm={:.3e}, diag_diff_norm={diagonal_diff_norm:.3e}, response_norm={:.3e}, response_fock_norm={response_fock_norm:.3e}, diff_norm={diff_norm:.3e}, cosine={cosine:.6e}",
-            vector_norm(diagonal_sigma.view()),
-            vector_norm(fixed_fock_finite_difference.view()),
-            vector_norm(response_sigma.view())
-        );
+        max_abs <= 5.0e-4 || (relative <= 5.0e-3 && relative_l2 <= 5.0e-2),
+        "{label} TRAH AO sigma mismatch vs finite-difference gradient: max_abs={max_abs:.3e}, relative={relative:.3e}, relative_l2={relative_l2:.3e}, sigma_norm={sigma_norm_raw:.3e}, fd_norm={fd_norm_raw:.3e}, diag_norm={:.3e}, fixed_fd_norm={:.3e}, diag_diff_norm={diagonal_diff_norm:.3e}, response_norm={:.3e}, response_fock_norm={response_fock_norm:.3e}, diff_norm={diff_norm:.3e}, cosine={cosine:.6e}",
+        vector_norm(diagonal_sigma.view()),
+        vector_norm(fixed_fock_finite_difference.view()),
+        vector_norm(response_sigma.view())
+    );
 }
 
 #[test]
@@ -1138,7 +1138,7 @@ fn gxtb_shell_tb_runtime_participates_in_driver_potential_mixing_and_energy() {
     let basis = components.acp_basis.clone();
     let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
     let coordination_numbers = components.state.coordination_numbers().internal().to_vec();
-    let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+    let mut restart = ElectronicState::new(&basis, &structure).unwrap();
     let atom_charges = array![0.15, -0.05, -0.10];
     let mut shell_charges = Array1::<f64>::zeros(basis.nsh);
     for (shell, atom) in basis.sh2at.iter().copied().enumerate() {
@@ -1201,7 +1201,7 @@ fn gxtb_shell_tb_runtime_participates_in_driver_potential_mixing_and_energy() {
         );
     }
     prepared
-        .set_gxtb_dispersion_for_tests(None, &structure)
+        .set_gxtb_self_consistent_dispersion(None, &structure)
         .expect("disable binary D4 for shell-TB isolation test");
 
     let result = run_prepared_coulomb_scf(
@@ -1375,7 +1375,7 @@ fn gxtb_released_repulsion_owner_writes_current_charge_potential() {
     let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
     let coordination_numbers = components.state.coordination_numbers().internal().to_vec();
 
-    let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+    let mut restart = ElectronicState::new(&basis, &structure).unwrap();
     restart.initialize_occupation(reference_electron_count(&h0, &basis, &structure), 1);
     restart.qat[0] = array![
         -0.46107681143380896,
@@ -1399,7 +1399,7 @@ fn gxtb_released_repulsion_owner_writes_current_charge_potential() {
         .prepare(&structure, &basis, &h0, &coulomb_model)
         .expect("prepare g-xTB SCF geometry");
     prepared
-        .set_gxtb_dispersion_for_tests(None, &structure)
+        .set_gxtb_self_consistent_dispersion(None, &structure)
         .expect("disable binary D4 for repulsion isolation test");
 
     let result = run_prepared_coulomb_scf(
@@ -1525,7 +1525,7 @@ fn gxtb_spin_polarization_participates_in_driver_potential_and_energy() {
     .unwrap();
     let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
     let coordination_numbers = [0.4, 0.7];
-    let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+    let mut restart = ElectronicState::new(&basis, &structure).unwrap();
     restart.initialize_occupation(structure.nelectrons(), 2);
     restart.qat[0] = array![0.10, -0.10];
     restart.qsh[0] = array![0.10, -0.10];
@@ -1546,7 +1546,7 @@ fn gxtb_spin_polarization_participates_in_driver_potential_and_energy() {
         .prepare(&structure, &basis, &h0, &coulomb_model)
         .expect("prepare g-xTB SCF geometry");
     prepared
-        .set_gxtb_dispersion_for_tests(None, &structure)
+        .set_gxtb_self_consistent_dispersion(None, &structure)
         .expect("disable binary D4 for spin-polarization isolation test");
     let generic_spin_request = SpinPolarization::new(&structure, &basis);
 
@@ -1728,7 +1728,7 @@ fn prepared_gxtb_d4srev_dispersion_participates_in_driver_energy_when_nonzero() 
     .unwrap();
     let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
     let coordination_numbers = [0.4, 0.7];
-    let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+    let mut restart = ElectronicState::new(&basis, &structure).unwrap();
     restart.qat[0] = array![0.15, -0.15];
     restart.qsh[0] = array![0.15, -0.15];
 
@@ -1747,7 +1747,7 @@ fn prepared_gxtb_d4srev_dispersion_participates_in_driver_energy_when_nonzero() 
         .prepare(&structure, &basis, &h0, &coulomb_model)
         .expect("prepare g-xTB SCF geometry");
     prepared
-        .set_gxtb_dispersion_for_tests(Some(D4Dispersion::from_gxtb(&structure)), &structure)
+        .set_gxtb_self_consistent_dispersion(Some(D4Dispersion::from_gxtb(&structure)), &structure)
         .expect("install nonzero D4S-rev probe");
 
     let result = run_prepared_coulomb_scf(
@@ -1836,12 +1836,7 @@ fn prepared_gxtb_d4srev_dispersion_participates_in_driver_energy_when_nonzero() 
     d4.update(&structure, &mut d4_cache)
         .expect("update expected full D4S-rev cache");
     let dispersion_energy = d4
-        .get_energy(
-            &Context::default(),
-            &structure,
-            &mut d4_cache,
-            &result.wavefunction,
-        )
+        .scf_energy(&structure, &mut d4_cache, &result.wavefunction)
         .expect("evaluate expected full D4S-rev energy");
     assert!(
         dispersion_energy.abs() > 1.0e-12,
@@ -1956,7 +1951,7 @@ fn dense_fock_contribution_participates_in_driver_fock_and_energy() {
     .unwrap();
     let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
     let coordination_numbers = [0.4, 0.7];
-    let mut restart = Wavefunction::new(&basis, &structure).unwrap();
+    let mut restart = ElectronicState::new(&basis, &structure).unwrap();
     restart.qat[0] = array![0.10, -0.10];
     restart.qsh[0] = array![0.10, -0.10];
 
@@ -1985,7 +1980,7 @@ fn dense_fock_contribution_participates_in_driver_fock_and_energy() {
         .prepare(&structure, &basis, &h0, &coulomb_model)
         .expect("prepare dense-Fock SCF geometry");
     prepared
-        .set_gxtb_dispersion_for_tests(None, &structure)
+        .set_gxtb_self_consistent_dispersion(None, &structure)
         .expect("disable binary D4 for dense-Fock isolation test");
 
     let result = run_prepared_coulomb_scf(
@@ -2301,7 +2296,7 @@ fn run_water_macrocycle_trace(max_iter: usize) -> ScfResult {
     let structure = water_structure_for_gxtb_trace();
     let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
     prepared
-        .set_gxtb_dispersion_for_tests(None, &structure)
+        .set_gxtb_self_consistent_dispersion(None, &structure)
         .expect("disable binary D4 for recovered source-handoff Fock replay test");
 
     let mut settings = ScfSettings::default();
@@ -2330,7 +2325,7 @@ fn gxtb_first_macrocycle_source_state_is_eeqbc_seed_before_update() {
     let structure = water_structure_for_gxtb_trace();
     let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
     prepared
-        .set_gxtb_dispersion_for_tests(None, &structure)
+        .set_gxtb_self_consistent_dispersion(None, &structure)
         .expect("disable binary D4 for recovered source-handoff Fock replay test");
 
     let mut settings = ScfSettings::default();
@@ -2490,11 +2485,11 @@ fn gxtb_restricted_cycle2_fock_does_not_reuse_stale_mo_triangle() {
         0.0,
     );
     assert!(
-            raw_error <= 1.0e-12,
-            "stretched-HF cycle-2 raw Fock retained stale MO storage; max diff {raw_error:.3e}, entry (4,2) actual={:.16e} expected={:.16e}",
-            actual_raw[[4, 2]],
-            expected_raw[[4, 2]],
-        );
+        raw_error <= 1.0e-12,
+        "stretched-HF cycle-2 raw Fock retained stale MO storage; max diff {raw_error:.3e}, entry (4,2) actual={:.16e} expected={:.16e}",
+        actual_raw[[4, 2]],
+        expected_raw[[4, 2]],
+    );
 }
 
 #[test]
@@ -2574,20 +2569,20 @@ fn o10_6_live_six_case_driver_matches_raw_diis_state_and_handoff_trajectories() 
             worst_solve = worst_solve.max(solve_error);
             worst_density = worst_density.max(density_error);
             assert!(
-                    raw_error <= 1.0e-10,
-                    "{owner} cycle {} live raw Fock differs from released trajectory by {raw_error:.3e}",
-                    actual.iteration
-                );
+                raw_error <= 1.0e-10,
+                "{owner} cycle {} live raw Fock differs from released trajectory by {raw_error:.3e}",
+                actual.iteration
+            );
             assert!(
-                    solve_error <= 1.0e-10,
-                    "{owner} cycle {} live DIIS Fock differs from released trajectory by {solve_error:.3e}",
-                    actual.iteration
-                );
+                solve_error <= 1.0e-10,
+                "{owner} cycle {} live DIIS Fock differs from released trajectory by {solve_error:.3e}",
+                actual.iteration
+            );
             assert!(
-                    density_error <= 1.0e-10,
-                    "{owner} cycle {} live density differs from released trajectory by {density_error:.3e}",
-                    actual.iteration
-                );
+                density_error <= 1.0e-10,
+                "{owner} cycle {} live density differs from released trajectory by {density_error:.3e}",
+                actual.iteration
+            );
         }
 
         for pair in result.info.macrocycle_traces.windows(2) {
@@ -2602,8 +2597,8 @@ fn o10_6_live_six_case_driver_matches_raw_diis_state_and_handoff_trajectories() 
         }
     }
     eprintln!(
-            "O10.6 live six-case trajectory maxima: raw={worst_raw:.3e} DIIS={worst_solve:.3e} density={worst_density:.3e}"
-        );
+        "O10.6 live six-case trajectory maxima: raw={worst_raw:.3e} DIIS={worst_solve:.3e} density={worst_density:.3e}"
+    );
 }
 
 #[test]
@@ -2686,14 +2681,14 @@ fn o12_6b_nacoo2_live_trace_reports_first_x86_boundary_divergence() {
             || first_density.is_some_and(|(first, _)| first == cycle)
         {
             eprintln!(
-                    "O12.6b NaCoO2 live cycle {cycle}: source={source_error:.3e} raw={raw_error:.3e} solve={solve_error:.3e} density={density_error:.3e}"
-                );
+                "O12.6b NaCoO2 live cycle {cycle}: source={source_error:.3e} raw={raw_error:.3e} solve={solve_error:.3e} density={density_error:.3e}"
+            );
         }
     }
     eprintln!(
-            "O12.6b NaCoO2 first >1e-10 boundary: source={first_source:?} raw={first_raw:?} solve={first_solve:?} density={first_density:?}; Rust cycles={} x86 cycles={released_cycles}",
-            result.iterations
-        );
+        "O12.6b NaCoO2 first >1e-10 boundary: source={first_source:?} raw={first_raw:?} solve={first_solve:?} density={first_density:?}; Rust cycles={} x86 cycles={released_cycles}",
+        result.iterations
+    );
 
     assert!(
         first_source.is_none_or(|(cycle, _)| cycle > 1),
@@ -2778,8 +2773,8 @@ fn o12_6c_fe3o4_cycle1_full_unrestricted_fock_matches_x86() {
         ));
     }
     eprintln!(
-            "O12.6c Fe3O4 cycle 1 source={source_error:.3e} raw={raw_error:.3e} solve={solve_error:.3e} density={density_error:.3e}"
-        );
+        "O12.6c Fe3O4 cycle 1 source={source_error:.3e} raw={raw_error:.3e} solve={solve_error:.3e} density={density_error:.3e}"
+    );
     assert!(
         source_error <= 1.0e-14,
         "Fe3O4 cycle-1 source density mismatch"
@@ -2887,8 +2882,8 @@ fn o12_6d_ce2o3_cycle1_unrestricted_fock_matches_released_x86() {
         ));
     }
     eprintln!(
-            "O12.6d Ce2O3 cycle 1 overlap={overlap_error:.3e} source={source_error:.3e} raw={raw_error:.3e} solve={solve_error:.3e} density={density_error:.3e}"
-        );
+        "O12.6d Ce2O3 cycle 1 overlap={overlap_error:.3e} source={source_error:.3e} raw={raw_error:.3e} solve={solve_error:.3e} density={density_error:.3e}"
+    );
     assert!(overlap_error <= 1.0e-12, "Ce2O3 SCF overlap mismatch");
     assert!(
         source_error <= 1.0e-14,
@@ -2913,7 +2908,7 @@ fn gxtb_explicit_level_shift_is_after_diis_and_before_eigensolve() {
     let structure = water_structure_for_gxtb_trace();
     let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
     prepared
-        .set_gxtb_dispersion_for_tests(None, &structure)
+        .set_gxtb_self_consistent_dispersion(None, &structure)
         .expect("disable binary D4 for recovered source-handoff Fock replay test");
 
     let mut settings = ScfSettings::default();
@@ -3040,9 +3035,12 @@ fn gxtb_water_cation_macrocycle_trace_pins_driver_parity_surface() {
         "first macrocycle cannot use previous-gap level shift"
     );
     assert!(
-            first.source_density.iter().all(|density| density.iter().all(|value| value.abs() < 1.0e-14)),
-            "first water-cation macrocycle must begin from the hidden EEQBC charge seed with zero density"
-        );
+        first
+            .source_density
+            .iter()
+            .all(|density| density.iter().all(|value| value.abs() < 1.0e-14)),
+        "first water-cation macrocycle must begin from the hidden EEQBC charge seed with zero density"
+    );
     assert_eq!(
         first.mixer_source_vector.len(),
         first.mixer_output_vector.len()
@@ -3068,10 +3066,10 @@ fn gxtb_water_cation_macrocycle_trace_pins_driver_parity_surface() {
             let reconstructed_h0 = &trace.raw_fock[ispin] - &trace.raw_h1_delta_fock[ispin];
             let diff = max_abs_matrix_diff(&reconstructed_h0, &geometry.h0_matrix);
             assert!(
-                    diff <= 1.0e-10,
-                    "cycle {} spin {ispin} raw_fock - raw_h1_delta_fock must recover hidden H0; max diff {diff:.3e}",
-                    trace.iteration
-                );
+                diff <= 1.0e-10,
+                "cycle {} spin {ispin} raw_fock - raw_h1_delta_fock must recover hidden H0; max diff {diff:.3e}",
+                trace.iteration
+            );
         }
 
         assert_eq!(
@@ -3140,7 +3138,7 @@ fn gxtb_macrocycle_trace_captures_water_fock_density_charge_spectrum_and_energy(
     let structure = water_structure_for_gxtb_trace();
     let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
     prepared
-        .set_gxtb_dispersion_for_tests(None, &structure)
+        .set_gxtb_self_consistent_dispersion(None, &structure)
         .expect("disable binary D4 for recovered source-handoff Fock replay test");
 
     let mut settings = ScfSettings::default();
@@ -3255,7 +3253,7 @@ fn gxtb_later_cycle_source_handoff_replays_mixed_source_state_and_exposes_fock_r
     let structure = water_structure_for_gxtb_trace();
     let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
     prepared
-        .set_gxtb_dispersion_for_tests(None, &structure)
+        .set_gxtb_self_consistent_dispersion(None, &structure)
         .expect("disable binary D4 for recovered source-handoff Fock replay test");
 
     let mut settings = ScfSettings::default();
@@ -3368,10 +3366,10 @@ fn gxtb_later_cycle_source_handoff_replays_mixed_source_state_and_exposes_fock_r
 
         let fock_diff = max_abs_matrix_diff(&replay.assembly.total, &trace.raw_fock[0]);
         assert!(
-                fock_diff.is_finite() && fock_diff <= 2.0,
-                "cycle {} recovered source handoff should expose a bounded residual while source arrays are replayed exactly; raw Fock max diff {fock_diff:.3e}",
-                trace.iteration
-            );
+            fock_diff.is_finite() && fock_diff <= 2.0,
+            "cycle {} recovered source handoff should expose a bounded residual while source arrays are replayed exactly; raw Fock max diff {fock_diff:.3e}",
+            trace.iteration
+        );
     }
 }
 
@@ -3580,10 +3578,10 @@ fn gfn2_water_trah_uses_analytic_sigma_without_finite_difference_fock_builds() {
         "GFN2 TRAH should build AO-basis sigma response vectors"
     );
     assert_eq!(
-            trah_ao_sigma_fd_fock_builds(),
-            0,
-            "GFN2 TRAH AO sigma should use the analytic response path, not finite-difference Fock rebuilds"
-        );
+        trah_ao_sigma_fd_fock_builds(),
+        0,
+        "GFN2 TRAH AO sigma should use the analytic response path, not finite-difference Fock rebuilds"
+    );
     assert!(result.energy.is_finite());
 }
 
@@ -4044,7 +4042,7 @@ fn trah_ao_sigma_includes_active_dense_fock_response() {
         "dense Fock sigma regression needs at least two AOs"
     );
     let nspin = 1;
-    let mut base_wfn = Wavefunction::new(&basis, &structure).unwrap();
+    let mut base_wfn = ElectronicState::new(&basis, &structure).unwrap();
     base_wfn.initialize_occupation(2, nspin);
     base_wfn.nocc = 2.0;
     base_wfn.nel = vec![1.0, 1.0];

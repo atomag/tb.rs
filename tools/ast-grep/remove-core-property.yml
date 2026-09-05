@@ -1,0 +1,7 @@
+id: remove-core-property
+language: Rust
+rule:
+  pattern: "pub fn compute_property_with_accuracy(&self, $STRUCTURE: &Structure, $REQUEST: PropertyRequest, $ACCURACY: Option<&crate::xtb::singlepoint::ScfOptions>) -> Result<PropertyResult> { $$$BODY }"
+fix: ""
+message: Remove obsolete common-owner property method.
+severity: error

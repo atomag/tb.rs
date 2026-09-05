@@ -16,6 +16,7 @@ anyhow.workspace = true
 mctc.workspace = true
 algebra.workspace = true
 dftd4.workspace = true
+revd4.workspace = true
 hdf5-lite = { workspace = true, features = ["writer", "read", "checksum"] }
 ndarray.workspace = true
 serde = { workspace = true, optional = true }
@@ -39,7 +40,6 @@ runtime-diagnostics = ["algebra/runtime-diagnostics"]
 # Native-f32 WGSL kernels, WebGPU dispatch, and CPU validation oracle.
 webgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu"]
 openblas-eigensolver = ["algebra/openblas-eigensolver"]
-api = ["param-io"]
 fixture-json = ["fixtures", "serde", "serde_json"]
 fixtures = []
 gxtb-audit = []
@@ -48,7 +48,7 @@ parity-tests = []
 periodic-tests = []
 finite-difference-tests = []
 param-io = ["serde", "serde_json", "toml"]
-post-processing = ["api"]
+post-processing = ["param-io"]
 recovery-tests = ["gxtb-audit"]
 restart-json = ["serde", "serde_json"]
 serde = ["dep:serde"]
@@ -146,8 +146,8 @@ path = "tests/solvation_wave1.rs"
 required-features = ["slow-tests"]
 
 [[test]]
-name = "test_api_solvation"
-path = "tests/test_api_solvation.rs"
+name = "calculation_solvation"
+path = "tests/calculation_solvation.rs"
 required-features = ["slow-tests"]
 
 [[test]]

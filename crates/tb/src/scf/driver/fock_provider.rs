@@ -91,7 +91,7 @@ struct RawFockBuild {
 
 #[allow(clippy::too_many_arguments)]
 fn build_raw_focks_for_wavefunction_with_method_hooks(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     hamiltonian: &CoreHamiltonian,
     gfn2_multipole_fallback: bool,
     gxtb_fock_storage: bool,
@@ -104,13 +104,13 @@ fn build_raw_focks_for_wavefunction_with_method_hooks(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    method_hooks: &mut dyn ScfMethodHooks,
+    method_hooks: &mut (impl ScfMethodHooks + ?Sized),
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
     interactions: Option<&InteractionList>,
     include_stabilizers: bool,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     external_electric_field: Option<[f64; 3]>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
@@ -165,7 +165,7 @@ fn build_raw_focks_for_wavefunction_with_method_hooks(
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn build_raw_focks_for_wavefunction(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     hamiltonian: &CoreHamiltonian,
     gfn2_multipole_fallback: bool,
     gxtb_fock_storage: bool,
@@ -189,7 +189,7 @@ fn build_raw_focks_for_wavefunction(
     multipole: Option<&Multipole>,
     interactions: Option<&InteractionList>,
     include_stabilizers: bool,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     external_electric_field: Option<[f64; 3]>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
@@ -279,7 +279,7 @@ fn dense_fock_reborrow<'a>(
 }
 
 struct ScfAoSigmaResponse<'a> {
-    base_wfn: &'a Wavefunction,
+    base_wfn: &'a ElectronicState,
     hamiltonian: &'a CoreHamiltonian,
     gfn2_model: bool,
     gxtb_fock_storage: bool,
@@ -298,7 +298,7 @@ struct ScfAoSigmaResponse<'a> {
     multipole: Option<&'a Multipole>,
     interactions: Option<&'a InteractionList>,
     include_stabilizers: bool,
-    dispersion: Option<&'a dyn DispersionType>,
+    dispersion: Option<&'a D4Dispersion>,
     external_electric_field: Option<[f64; 3]>,
     local_dispersion_cache: Option<ContainerCache>,
     local_interaction_cache: Option<ContainerCache>,
@@ -312,7 +312,7 @@ struct ScfAoSigmaResponse<'a> {
 impl<'a> ScfAoSigmaResponse<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new_with_method_hooks(
-        base_wfn: &'a Wavefunction,
+        base_wfn: &'a ElectronicState,
         hamiltonian: &'a CoreHamiltonian,
         gfn2_model: bool,
         gxtb_fock_storage: bool,
@@ -324,13 +324,13 @@ impl<'a> ScfAoSigmaResponse<'a> {
         projection_cache: &'a crate::electronic::integrals::MullikenProjectionCache,
         coulomb: Option<&'a EffectiveCoulomb>,
         spin_polarization: Option<&'a SpinPolarization>,
-        method_hooks: &dyn ScfMethodHooks,
+        method_hooks: &(impl ScfMethodHooks + ?Sized),
         cn: Option<&'a [f64]>,
         third_order: Option<&'a ThirdOrderInteraction>,
         multipole: Option<&'a Multipole>,
         interactions: Option<&'a InteractionList>,
         include_stabilizers: bool,
-        dispersion: Option<&'a dyn DispersionType>,
+        dispersion: Option<&'a D4Dispersion>,
         external_electric_field: Option<[f64; 3]>,
         dense_fock: Option<&'a mut dyn DenseFockContribution>,
         temperature: f64,
@@ -393,7 +393,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        base_wfn: &'a Wavefunction,
+        base_wfn: &'a ElectronicState,
         hamiltonian: &'a CoreHamiltonian,
         gfn2_model: bool,
         gxtb_fock_storage: bool,
@@ -414,7 +414,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         multipole: Option<&'a Multipole>,
         interactions: Option<&'a InteractionList>,
         include_stabilizers: bool,
-        dispersion: Option<&'a dyn DispersionType>,
+        dispersion: Option<&'a D4Dispersion>,
         external_electric_field: Option<[f64; 3]>,
         dense_fock: Option<&'a mut dyn DenseFockContribution>,
         temperature: f64,
@@ -513,7 +513,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         &self,
         problem: &OrbitalRotationProblem,
         density_response: &[Array2<f64>],
-    ) -> Result<Wavefunction> {
+    ) -> Result<ElectronicState> {
         let nspin = problem.nspin();
         if self.base_wfn.density.len() < nspin || density_response.len() < nspin {
             return Err(Error::InvalidInput(format!(
@@ -551,7 +551,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         problem: &OrbitalRotationProblem,
         density_response: &[Array2<f64>],
         scale: f64,
-    ) -> Result<Wavefunction> {
+    ) -> Result<ElectronicState> {
         let nspin = problem.nspin();
         if self.base_wfn.density.len() < nspin || density_response.len() < nspin {
             return Err(Error::InvalidInput(format!(
@@ -587,7 +587,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
 
     fn build_density_dependent_focks(
         &mut self,
-        response_wfn: &Wavefunction,
+        response_wfn: &ElectronicState,
         nspin: usize,
     ) -> Result<Vec<Array2<f64>>> {
         #[cfg(test)]
@@ -766,21 +766,19 @@ impl<'a> ScfAoSigmaResponse<'a> {
             interaction.add_potential(self.structure, &response_wfn, scc_potential);
         }
         if let Some(dispersion) = self.dispersion {
-            let Some(dcache) = self.local_dispersion_cache.as_mut() else {
-                return Ok(None);
-            };
+            let dcache = self.local_dispersion_cache.as_mut().ok_or_else(|| {
+                Error::InvalidInput(
+                    "GFN2 analytic D4 response requires a prepared dispersion cache".to_string(),
+                )
+            })?;
             prepare_disp_vat_buffer(disp_vat, self.structure.natoms);
-            let handled = dispersion.get_potential_response_into(
-                &crate::context::Context::default(),
+            dispersion.accumulate_scf_potential_response(
                 self.structure,
                 dcache,
                 self.base_wfn,
                 &response_wfn,
                 disp_vat,
             )?;
-            if !handled {
-                return Ok(None);
-            }
             for (iat, v) in disp_vat
                 .iter()
                 .copied()
@@ -847,7 +845,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
     }
 }
 
-fn remove_static_reference_charges_from_response(wfn: &mut Wavefunction) {
+fn remove_static_reference_charges_from_response(wfn: &mut ElectronicState) {
     let nref = wfn.n0sh.len();
     assert_eq!(
         wfn.qsh.len(),
@@ -886,8 +884,8 @@ fn remove_static_reference_charges_from_response(wfn: &mut Wavefunction) {
 
 fn add_third_order_response_potential(
     third_order: &ThirdOrderInteraction,
-    base_wfn: &Wavefunction,
-    response_wfn: &Wavefunction,
+    base_wfn: &ElectronicState,
+    response_wfn: &ElectronicState,
     structure: &Structure,
     potential: &mut ScfPotentialScratch,
 ) {

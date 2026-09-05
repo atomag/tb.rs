@@ -233,7 +233,7 @@ fn record_trah_step_monitor(
 
 fn orbital_gradient_norm_from_focks_and_wavefunction(
     focks: &[Array2<f64>],
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     min_gap: f64,
 ) -> Result<f64> {
     let reference = capture_orbital_update_reference(wfn)?;
@@ -256,14 +256,14 @@ fn orbital_gradient_norm_from_focks_and_wavefunction(
 }
 
 fn trah_trial_wavefunction_from_step(
-    base_wfn: &Wavefunction,
+    base_wfn: &ElectronicState,
     reference: &OrbitalUpdateReference,
     focks: &[Array2<f64>],
     problem: &OrbitalRotationProblem,
     step: ArrayView1<'_, f64>,
     nspin: usize,
     settings: ScfTrahSettings,
-) -> Result<Wavefunction> {
+) -> Result<ElectronicState> {
     let rotated = apply_orbital_rotation(
         &reference.coefficients,
         &problem.layout,
@@ -285,7 +285,7 @@ fn trah_trial_wavefunction_from_step(
 }
 
 fn refresh_trah_trial_occupations_from_focks(
-    wfn: &mut Wavefunction,
+    wfn: &mut ElectronicState,
     focks: &[Array2<f64>],
     nspin: usize,
     temperature: f64,
@@ -356,7 +356,7 @@ struct TrahTrialEvaluation {
 #[allow(clippy::too_many_arguments)]
 fn evaluate_wavefunction_scf_energy(
     iteration: usize,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     basis: &BasisSet,
     overlap: &Array2<f64>,
@@ -365,13 +365,13 @@ fn evaluate_wavefunction_scf_energy(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    method_hooks: &mut dyn ScfMethodHooks,
+    method_hooks: &mut (impl ScfMethodHooks + ?Sized),
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     interactions: Option<&InteractionList>,
     include_stabilizers: bool,
     temperature: f64,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
     multipole_input: &mut crate::coulomb::multipole::MultipoleInputScratch,
@@ -430,7 +430,7 @@ fn evaluate_wavefunction_scf_energy(
 
 #[allow(clippy::too_many_arguments)]
 fn evaluate_orbital_trial_post_step(
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     hamiltonian: &CoreHamiltonian,
     gfn2_multipole_fallback: bool,
     gxtb_fock_storage: bool,
@@ -443,13 +443,13 @@ fn evaluate_orbital_trial_post_step(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    method_hooks: &mut dyn ScfMethodHooks,
+    method_hooks: &mut (impl ScfMethodHooks + ?Sized),
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     multipole: Option<&Multipole>,
     interactions: Option<&InteractionList>,
     include_stabilizers: bool,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     external_electric_field: Option<[f64; 3]>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
@@ -512,7 +512,7 @@ fn evaluate_orbital_trial_post_step(
 #[allow(clippy::too_many_arguments)]
 fn timed_evaluate_wavefunction_scf_energy(
     iteration: usize,
-    wfn: &Wavefunction,
+    wfn: &ElectronicState,
     structure: &Structure,
     basis: &BasisSet,
     overlap: &Array2<f64>,
@@ -521,13 +521,13 @@ fn timed_evaluate_wavefunction_scf_energy(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    method_hooks: &mut dyn ScfMethodHooks,
+    method_hooks: &mut (impl ScfMethodHooks + ?Sized),
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     interactions: Option<&InteractionList>,
     include_stabilizers: bool,
     temperature: f64,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
     icache: Option<&mut ContainerCache>,
     multipole_input: &mut crate::coulomb::multipole::MultipoleInputScratch,
@@ -580,7 +580,7 @@ fn timed_evaluate_wavefunction_scf_energy(
 #[allow(clippy::too_many_arguments)]
 fn evaluate_trah_trial_state(
     iteration: usize,
-    wfn: &mut Wavefunction,
+    wfn: &mut ElectronicState,
     initial_energy: Option<f64>,
     hamiltonian: &CoreHamiltonian,
     gfn2_multipole_fallback: bool,
@@ -595,7 +595,7 @@ fn evaluate_trah_trial_state(
     coulomb: Option<&EffectiveCoulomb>,
     mut shell_cache: Option<&mut ShellCoulombCache>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    method_hooks: &mut dyn ScfMethodHooks,
+    method_hooks: &mut (impl ScfMethodHooks + ?Sized),
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
     energy_multipole: Option<&Multipole>,
@@ -603,7 +603,7 @@ fn evaluate_trah_trial_state(
     interactions: Option<&InteractionList>,
     include_stabilizers: bool,
     temperature: f64,
-    dispersion: Option<&dyn DispersionType>,
+    dispersion: Option<&D4Dispersion>,
     external_electric_field: Option<[f64; 3]>,
     mut dcache: Option<&mut ContainerCache>,
     mut icache: Option<&mut ContainerCache>,

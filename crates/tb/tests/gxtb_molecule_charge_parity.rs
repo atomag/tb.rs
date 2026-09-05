@@ -5,10 +5,7 @@ use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use std::ffi::OsString;
 use std::sync::Mutex;
-use tb::calculation::Calculator;
-use tb::method::XtbCalculator;
-use tb::wavefunction::Wavefunction;
-use tb::xtb::singlepoint::{xtb_singlepoint, AccuracySettings};
+use tb::xtb::{Gxtb, ScfOptions};
 
 const OCCUPIED_PREFIX_ENV: &str = "TB_GXTB_RANGE_I";
 static OCCUPIED_PREFIX_ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -160,17 +157,8 @@ fn o10_six_case_full_finite_scf_matches_released() {
     let mut failures = Vec::new();
 
     for case in CASES {
-        let structure = structure_from_case(case);
-        let calc = XtbCalculator::gxtb(&structure).expect("g-xTB calculator should build");
-        let result = calc
-            .single_point(&structure, None)
-            .expect("g-xTB single-point should run");
-        let actual_charges = result
-            .electronic_state()
-            .expect("g-xTB single-point should retain the final electronic state")
-            .qat
-            .first()
-            .expect("g-xTB charge channel should exist");
+        let result = run_case(case, false);
+        let actual_charges = &result.charges;
 
         let energy_delta = result.energy - case.reference_total_hartree;
         let charge_delta = charge_rms(actual_charges.as_slice().unwrap(), case.reference_charges);
@@ -323,29 +311,37 @@ struct FinalObservables {
 
 fn run_case(case: &MoleculeChargeCase, compute_gradient: bool) -> FinalObservables {
     let structure = structure_from_case(case);
-    let calc = XtbCalculator::gxtb(&structure).expect("g-xTB calculator should build");
-    let mut wfn = Wavefunction::new(calc.basis(), &structure).expect("wavefunction should build");
-    let result = xtb_singlepoint(
-        &structure,
-        &calc,
-        &mut wfn,
-        AccuracySettings {
-            compute_gradient,
-            ..AccuracySettings::default()
-        },
-    )
-    .expect("g-xTB single-point should run");
+    let mut calculation = Gxtb::default()
+        .prepare(structure)
+        .expect("g-xTB session should build");
+    let options = ScfOptions::default();
+    let (energy, gradient, stress) = if compute_gradient {
+        let result = calculation
+            .gradient(&options)
+            .expect("g-xTB gradient should run");
+        (result.energy, Some(result.gradient), result.stress)
+    } else {
+        (
+            calculation
+                .energy(&options)
+                .expect("g-xTB energy should run"),
+            None,
+            None,
+        )
+    };
     FinalObservables {
-        energy: result.energy,
-        charges: wfn
+        energy: energy.total,
+        charges: calculation
+            .state()
+            .expect("accepted state")
             .qat
             .first()
-            .expect("charge channel should exist")
+            .expect("charge channel")
             .clone(),
-        gradient: result.gradient,
-        stress: result.stress,
-        converged: result.converged,
-        iterations: result.iterations,
+        gradient,
+        stress,
+        converged: energy.convergence.converged,
+        iterations: energy.convergence.iterations,
     }
 }
 

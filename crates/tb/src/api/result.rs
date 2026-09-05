@@ -1,16 +1,16 @@
 //! Result wrappers for API compatibility.
 
 use crate::api::double_dictionary::DoubleDictionary;
-use crate::xtb::singlepoint::{CalculationOptions, CalculationResult};
+use crate::xtb::singlepoint::{ScfOptions, SinglepointOutput};
 use mctc::env::Real;
 
 /// API adapter around the canonical calculation result and options.
 #[derive(Debug, Clone)]
 pub struct VpResult {
     /// Canonical result returned by the numerical calculation path.
-    pub result: CalculationResult,
+    pub result: SinglepointOutput,
     /// Canonical options used for this calculation.
-    pub options: CalculationOptions,
+    pub options: ScfOptions,
     /// Scalar post-processing metadata retained by the compatibility API.
     pub post_processing: DoubleDictionary,
     /// Free-form post-processing metadata retained by the compatibility API.
@@ -20,16 +20,16 @@ pub struct VpResult {
 impl Default for VpResult {
     fn default() -> Self {
         Self {
-            result: CalculationResult::default(),
-            options: CalculationOptions::default(),
+            result: SinglepointOutput::default(),
+            options: ScfOptions::default(),
             post_processing: DoubleDictionary::new(),
             post_processing_text: Vec::new(),
         }
     }
 }
 
-impl From<CalculationResult> for VpResult {
-    fn from(result: CalculationResult) -> Self {
+impl From<SinglepointOutput> for VpResult {
+    fn from(result: SinglepointOutput) -> Self {
         Self {
             result,
             ..Self::default()

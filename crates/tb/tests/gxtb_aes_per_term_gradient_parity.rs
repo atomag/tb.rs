@@ -11,7 +11,7 @@ use mctc::env::Real;
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3};
 use ndarray::Array2;
-use tb::xtb::gxtb_aes::{
+use tb::xtb::gxtb::multipole::electrostatics::{
     gxtb_aes_dipole_response_scales_from_tables, gxtb_aes_reference_distances_from_tables,
     GxtbAesDampingParameters, GxtbAesTermWeights, GxtbAnisotropicElectrostatics,
 };

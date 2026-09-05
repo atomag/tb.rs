@@ -1,0 +1,7 @@
+id: migrate-core-gxtb-level-constructor
+language: Rust
+rule:
+  pattern: XtbSystemCore::gxtb_with_derivative_capability($STRUCTURE, $LEVEL)
+fix: crate::xtb::gxtb::GxtbSystem::new($STRUCTURE, $LEVEL)
+message: Construct the concrete prepared g-xTB system at the requested response level.
+severity: error

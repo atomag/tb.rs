@@ -1,0 +1,7 @@
+id: session-geometry-owner
+language: Rust
+message: Borrow the single prepared-system structure owner.
+severity: error
+rule:
+  pattern: 'self.structure'
+fix: 'self.system.structure'

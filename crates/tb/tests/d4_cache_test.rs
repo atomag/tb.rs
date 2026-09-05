@@ -6,10 +6,9 @@ use nalgebra::Point3;
 use ndarray::Array1;
 
 use tb::container::ContainerCache;
-use tb::context::Context;
 use tb::disp::d4::{D4Dispersion, DispersionCache};
-use tb::disp::r#type::DispersionType;
-use tb::wavefunction::Wavefunction;
+
+use tb::electronic::ElectronicState;
 
 fn water() -> Structure {
     Structure::new(
@@ -27,14 +26,13 @@ fn water() -> Structure {
 fn energy_preserves_full_vvec_after_potential() {
     let structure = water();
     let d4 = D4Dispersion::from_gfn2(&structure);
-    let context = Context::default();
-    let mut wavefunction = Wavefunction::default();
+    let mut wavefunction = ElectronicState::default();
     wavefunction.qat = vec![Array1::from_vec(vec![-0.5, 0.25, 0.25])];
     let mut cache = ContainerCache::new();
     d4.update(&structure, &mut cache)
         .expect("initialize D4 cache");
 
-    d4.get_potential(&context, &structure, &mut cache, &wavefunction)
+    d4.scf_potential(&structure, &mut cache, &wavefunction)
         .expect("D4 potential");
     let vvec_after_potential = cache
         .raw
@@ -43,7 +41,7 @@ fn energy_preserves_full_vvec_after_potential() {
         .and_then(|cache| cache.vvec.clone())
         .expect("full vvec after potential");
 
-    d4.get_energy(&context, &structure, &mut cache, &wavefunction)
+    d4.scf_energy(&structure, &mut cache, &wavefunction)
         .expect("D4 energy");
     let vvec_after_energy = cache
         .raw

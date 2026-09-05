@@ -10,7 +10,7 @@ use crate::container::{ContainerCache, InteractionResults, InteractionType};
 use crate::context::Context;
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 use super::cm5::Cm5Correction;
 use super::data::cds::load_cds_parameters;
@@ -242,7 +242,7 @@ impl CdsModel {
     fn wavefunction_charges<'a>(
         &self,
         structure: &Structure,
-        wavefunction: &'a Wavefunction,
+        wavefunction: &'a ElectronicState,
     ) -> crate::error::Result<&'a Array1<Real>> {
         let charges = wavefunction.qat.first().ok_or_else(|| {
             crate::error::Error::InvalidInput(
@@ -467,7 +467,7 @@ impl InteractionType for CdsModel {
         _ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> crate::error::Result<Real> {
         if !self.parameters.hbond.iter().any(|value| value.abs() > 0.0) {
             return Ok(0.0);
@@ -483,7 +483,7 @@ impl InteractionType for CdsModel {
         _ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> crate::error::Result<Array1<Real>> {
         let mut energies = Array1::zeros(structure.natoms);
         if !self.parameters.hbond.iter().any(|value| value.abs() > 0.0) {
@@ -510,7 +510,7 @@ impl InteractionType for CdsModel {
         _ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         potential: &mut ScfPotentialScratch,
     ) -> crate::error::Result<()> {
         if !self.parameters.hbond.iter().any(|value| value.abs() > 0.0) {
@@ -531,7 +531,7 @@ impl InteractionType for CdsModel {
         _ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         gradient: &mut Array2<Real>,
         _sigma: &mut Array2<Real>,
     ) -> crate::error::Result<()> {
@@ -576,7 +576,7 @@ impl InteractionType for CdsModel {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> crate::error::Result<InteractionResults> {
         let nonsc = self.get_engrad_nonsc(ctx, structure, cache, None, None)?;
         let scf = self.get_energy(ctx, structure, cache, wavefunction)?;
@@ -616,7 +616,7 @@ mod tests {
     use crate::container::ContainerCache;
     use crate::context::Context;
     use crate::scf::potential::ScfPotentialScratch;
-    use crate::wavefunction::Wavefunction;
+    use crate::electronic::ElectronicState;
     use mctc::io::{Element, PeriodicBoundary};
     use nalgebra::Point3;
     use ndarray::array;
@@ -634,8 +634,8 @@ mod tests {
         }
     }
 
-    fn wavefunction_with_charges(charges: Array1<Real>) -> Wavefunction {
-        let mut wavefunction = Wavefunction::default();
+    fn wavefunction_with_charges(charges: Array1<Real>) -> ElectronicState {
+        let mut wavefunction = ElectronicState::default();
         wavefunction.qat = vec![charges];
         wavefunction
     }

@@ -6,7 +6,9 @@
 
 #![deny(missing_docs)]
 
-use crate::disp::d4::{get_coordination_number_d4, solve_eeq_charges, D4Model, D4QMod};
+use crate::disp::d4::{
+    get_coordination_number_d4, solve_eeq_charges, D4Model, D4QMod, DispersionModel,
+};
 use mctc::env::Real;
 use mctc::io::Structure;
 
@@ -270,7 +272,7 @@ pub fn d4_reference_atomic_polarizabilities(
     calculator_method: &str,
 ) -> Result<AtomicPolarizabilities> {
     let qmod = match calculator_method {
-        "GFN2-xTB" => Some(D4QMod::Gfn2),
+        "GFN2-xTB" => D4QMod::Gfn2,
         method => {
             return Err(Error::UnsupportedProperty(format!(
                 "D4 reference atomic polarizabilities are not defined for {method}"
@@ -283,7 +285,7 @@ pub fn d4_reference_atomic_polarizabilities(
     let charges = solve_eeq_charges(structure, &cn, structure.total_charge)
         .ok_or_else(|| Error::Numerical("D4 EEQ charge solve failed".to_string()))?
         .charges;
-    let values_au = model.get_polarizabilities(structure, &cn, &charges);
+    let values_au = model.polarizabilities(structure, &cn, &charges);
 
     Ok(AtomicPolarizabilities {
         values_au,

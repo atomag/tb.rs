@@ -205,6 +205,31 @@ pub(crate) struct SinglepointExecutionRuntime {
     gxtb_webgpu_prepared: Option<GxtbWebGpuPreparedCache>,
 }
 
+impl SinglepointExecutionRuntime {
+    /// Discard geometry products while retaining the device and reusable work buffers.
+    pub(crate) fn replace_geometry(&mut self, interaction_cache: ContainerCache) {
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        {
+            if let Some(context) = self.scf.take_gxtb_webgpu_context() {
+                self.webgpu = Some(context);
+            }
+            self.gxtb_webgpu_prepared = None;
+        }
+        self.scf = PreparedSinglepointScfState::default();
+        self.coord = None;
+        self.derivative_context = None;
+        self.classical_prescf = None;
+        self.interaction_cache = interaction_cache;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prepared_overlap(&self) -> Option<&Array2<Real>> {
+        self.scf
+            .geometry()
+            .map(|geometry| &geometry.integrals.overlap)
+    }
+}
+
 impl Default for SinglepointExecutionRuntime {
     fn default() -> Self {
         Self {
@@ -237,8 +262,8 @@ struct SolvationSummary {
 #[cfg(test)]
 fn zero_final_potential(
     mol: &Structure,
-    calc: &XtbCalculator,
-    wfn: &Wavefunction,
+    calc: &impl PreparedXtbSystem,
+    wfn: &ElectronicState,
 ) -> Result<Potential> {
     let xtb_calc = calc;
     Ok(Potential::new(

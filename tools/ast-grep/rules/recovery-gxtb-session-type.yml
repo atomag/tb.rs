@@ -1,0 +1,9 @@
+id: recovery-gxtb-session-type
+language: Rust
+message: Use the concrete g-xTB session in recovery helper signatures.
+severity: error
+rule:
+  all:
+    - kind: type_identifier
+    - regex: '^XtbSystemCore$'
+fix: GxtbCalculation

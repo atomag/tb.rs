@@ -1,0 +1,8 @@
+id: migrate-scf-option-types
+language: Rust
+rule:
+  kind: type_identifier
+  regex: ^(CalculationOptions|AccuracySettings)$
+fix: ScfOptions
+message: Use the sole SCF run-settings type.
+severity: error

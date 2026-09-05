@@ -1,0 +1,27 @@
+id: preserve-session-state
+language: Rust
+message: Preserve accepted state allocations when replacing a compatible geometry.
+severity: error
+rule:
+  pattern: |
+    pub fn replace_structure(&mut self, structure: Structure, reuse: StateReuse) -> Result<()> {
+        validate_replacement_topology(&self.structure, &structure, reuse)?;
+        let next_system = self.system.rebuild(&structure)?;
+        let next_state = prepare_replacement_state(self.state.as_ref(), &next_system, &structure, reuse)?;
+        self.system = next_system;
+        self.structure = structure;
+        self.state = next_state;
+        Ok(())
+    }
+fix: |
+  pub fn replace_structure(&mut self, structure: Structure, reuse: StateReuse) -> Result<()> {
+      validate_replacement_topology(&self.structure, &structure, reuse)?;
+      let next_system = self.system.rebuild(&structure)?;
+      validate_replacement_state(self.state.as_ref(), &next_system, &structure, reuse)?;
+      self.system = next_system;
+      self.structure = structure;
+      if reuse == StateReuse::Reset {
+          self.state = None;
+      }
+      Ok(())
+  }

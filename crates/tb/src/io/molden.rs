@@ -1,6 +1,6 @@
 use crate::basis::BasisSet;
 use crate::error::{Error, Result};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::Structure;
 use std::io::Write;
@@ -10,7 +10,7 @@ pub fn write_molden<W: Write>(
     mut writer: W,
     structure: &Structure,
     basis: &BasisSet,
-    wavefunction: &Wavefunction,
+    wavefunction: &ElectronicState,
     title: &str,
 ) -> Result<()> {
     let ao_order = validate_and_build_molden_ao_order(structure, basis, wavefunction)?;
@@ -76,7 +76,7 @@ pub fn write_molden<W: Write>(
 pub fn validate_molden(
     structure: &Structure,
     basis: &BasisSet,
-    wavefunction: &Wavefunction,
+    wavefunction: &ElectronicState,
 ) -> Result<()> {
     validate_and_build_molden_ao_order(structure, basis, wavefunction).map(|_| ())
 }
@@ -84,7 +84,7 @@ pub fn validate_molden(
 fn validate_and_build_molden_ao_order(
     structure: &Structure,
     basis: &BasisSet,
-    wavefunction: &Wavefunction,
+    wavefunction: &ElectronicState,
 ) -> Result<Vec<usize>> {
     if structure.natoms == 0
         || structure.elements.len() != structure.natoms
@@ -203,7 +203,7 @@ fn angular_label(angular: usize) -> Result<&'static str> {
 
 fn write_mo_channel<W: Write>(
     writer: &mut W,
-    wavefunction: &Wavefunction,
+    wavefunction: &ElectronicState,
     ao_order: &[usize],
     spin: usize,
     spin_label: &str,
@@ -245,7 +245,7 @@ fn write_mo_channel<W: Write>(
 }
 
 fn molden_occupation(
-    wavefunction: &Wavefunction,
+    wavefunction: &ElectronicState,
     spin: usize,
     orbital: usize,
     restricted: bool,
@@ -271,8 +271,7 @@ fn molden_occupation(
 mod tests {
     use super::*;
     use crate::basis::BasisSet;
-    use crate::wavefunction::Wavefunction;
-    use crate::xtb::calculator::XtbCalculator;
+    use crate::electronic::ElectronicState;
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
 
@@ -305,7 +304,7 @@ mod tests {
     fn restricted_molden_writes_spherical_basis_and_reorders_internal_p_aos() {
         let structure = water();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut wavefunction = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wavefunction = ElectronicState::new(&basis, &structure).unwrap();
         wavefunction.n0at = vec![6.0, 1.0, 1.0];
         for row in 0..basis.nao() {
             wavefunction.coeff[0][[row, 0]] = (row + 1) as f64;
@@ -353,7 +352,7 @@ mod tests {
             Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         structure.num_unpaired = 2;
         let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut wavefunction = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wavefunction = ElectronicState::new(&basis, &structure).unwrap();
         wavefunction.n0at[0] = 6.0;
         wavefunction.nuhf = 2.0;
         wavefunction.initialize_occupation(6, 2);
@@ -374,8 +373,8 @@ mod tests {
     fn heavy_gxtb_molden_writes_spherical_f_shells() {
         let structure =
             Structure::new(vec![Element::Cerium], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
-        let calculator = XtbCalculator::gxtb(&structure).unwrap();
-        let mut wavefunction = Wavefunction::new(&calculator.basis, &structure).unwrap();
+        let calculator = crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient).unwrap();
+        let mut wavefunction = ElectronicState::new(&calculator.basis, &structure).unwrap();
         wavefunction.n0at[0] = 4.0;
         let f_shell = (0..calculator.basis.nsh())
             .find(|&shell| calculator.basis.shell_cgto(shell).unwrap().angular == 3)

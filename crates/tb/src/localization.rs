@@ -10,7 +10,7 @@ use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 /// Electron-volt conversion factor used by POSCAR shell-localization U specs.
 pub const SHELL_LOCALIZATION_U_EV_PER_HARTREE: Real = 27.211_386_245_988;
@@ -330,7 +330,7 @@ impl InteractionType for ShellLocalizationU {
         _ctx: &Context,
         _structure: &Structure,
         _cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Real> {
         let qsh = wavefunction.qsh.first().ok_or_else(|| {
             Error::InvalidInput("shell-localization U requires shell charges".to_string())
@@ -351,7 +351,7 @@ impl InteractionType for ShellLocalizationU {
         _ctx: &Context,
         structure: &Structure,
         _cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<Array1<Real>> {
         let qsh = wavefunction.qsh.first().ok_or_else(|| {
             Error::InvalidInput("shell-localization U requires shell charges".to_string())
@@ -373,7 +373,7 @@ impl InteractionType for ShellLocalizationU {
         _ctx: &Context,
         _structure: &Structure,
         _cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
         potential: &mut ScfPotentialScratch,
     ) -> Result<()> {
         let qsh = wavefunction.qsh.first().ok_or_else(|| {
@@ -398,7 +398,7 @@ impl InteractionType for ShellLocalizationU {
         _ctx: &Context,
         _structure: &Structure,
         _cache: &mut ContainerCache,
-        _wavefunction: &Wavefunction,
+        _wavefunction: &ElectronicState,
         _gradient: &mut Array2<Real>,
         _sigma: &mut Array2<Real>,
     ) -> Result<()> {
@@ -414,7 +414,7 @@ impl InteractionType for ShellLocalizationU {
         ctx: &Context,
         structure: &Structure,
         cache: &mut ContainerCache,
-        wavefunction: &Wavefunction,
+        wavefunction: &ElectronicState,
     ) -> Result<InteractionResults> {
         let results = InteractionResults {
             label: Some(self.label().to_string()),
@@ -565,7 +565,7 @@ mod tests {
         let interaction = ShellLocalizationU::new(&structure, &basis, vec![term]).unwrap();
         let active = interaction.active[0].clone();
 
-        let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
         wfn.qsh[0][active.shell] = 0.25;
 
         let ctx = Context::default();

@@ -9,7 +9,7 @@ use crate::basis::BasisSet;
 use crate::ceh::hamiltonian::{get_cgto, CehHamiltonian, CehHamiltonianResult};
 use crate::integral::multipole_grad::{multipole_grad_cgto_h0_into, MultipoleGradH0Workspace};
 use crate::integral::overlap::MSAO;
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
@@ -37,7 +37,7 @@ pub fn ceh_gradient(
     basis: &BasisSet,
     hamiltonian: &CehHamiltonian,
     _ham_result: &CehHamiltonianResult,
-    wavefunction: &Wavefunction,
+    wavefunction: &ElectronicState,
     selfenergy: &[Real],
     dsedcn: Option<&[Real]>,
 ) -> Result<Array2<Real>, mctc::env::Error> {
@@ -276,7 +276,7 @@ pub fn ceh_gradient_with_stress(
     basis: &BasisSet,
     hamiltonian: &CehHamiltonian,
     _ham_result: &CehHamiltonianResult,
-    wavefunction: &Wavefunction,
+    wavefunction: &ElectronicState,
     selfenergy: &[Real],
     dsedcn: Option<&[Real]>,
 ) -> Result<(Array2<Real>, Array2<Real>, Array1<Real>), mctc::env::Error> {

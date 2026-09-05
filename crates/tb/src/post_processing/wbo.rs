@@ -5,11 +5,11 @@
 use mctc::env::Real;
 use mctc::io::Structure;
 
-use crate::api::double_dictionary::DoubleDictionary;
+use crate::post_processing::dictionary::DoubleDictionary;
 use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::post_processing::r#type::{PostProcessingTimer, PostProcessingType};
-use crate::wavefunction::Wavefunction;
+use crate::electronic::ElectronicState;
 
 /// Wiberg-Mayer bond orders post-processing type
 #[derive(Debug, Clone)]
@@ -44,7 +44,7 @@ impl PostProcessingType for WibergBondOrders {
     fn compute(
         &mut self,
         mol: &Structure,
-        wfn: &Wavefunction,
+        wfn: &ElectronicState,
         _cache_list: &mut [ContainerCache],
         _ctx: &mut Context,
         _prlevel: i32,
@@ -80,7 +80,7 @@ impl PostProcessingType for WibergBondOrders {
 }
 
 /// Compute Mayer bond orders from wavefunction
-fn compute_mayer_bond_orders(_mol: &Structure, _wfn: &Wavefunction) -> Real {
+fn compute_mayer_bond_orders(_mol: &Structure, _wfn: &ElectronicState) -> Real {
     // Placeholder - actual implementation would compute bond orders
     0.0
 }

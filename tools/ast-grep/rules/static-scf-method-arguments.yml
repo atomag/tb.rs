@@ -1,0 +1,11 @@
+id: static-scf-method-arguments
+language: Rust
+message: Preserve the concrete SCF method type through coarse evaluation calls.
+severity: error
+rule:
+  all:
+    - kind: reference_type
+    - regex: '^&mut\s+dyn\s+ScfMethodHooks$'
+    - inside:
+        kind: parameter
+fix: '&mut (impl ScfMethodHooks + ?Sized)'

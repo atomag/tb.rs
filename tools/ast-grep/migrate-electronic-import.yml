@@ -1,0 +1,7 @@
+id: migrate-electronic-import
+language: Rust
+rule:
+  pattern: use tb::wavefunction::ElectronicState;
+fix: use tb::electronic::ElectronicState;
+message: Import the canonical electronic-state owner.
+severity: error

@@ -1,14 +1,13 @@
-//! Compare calculator, runtime, and SCF-restart reuse modes.
+//! Compare cold preparation, persistent fresh-state, and SCF-restart modes.
 
 use std::error::Error;
 use std::path::Path;
 use std::time::Instant;
 
 use mctc::io::{read_structure, CoordinateUnit};
+use tb::xtb::Gxtb;
 use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbScfPolicy};
-use tb::wavefunction::Wavefunction;
-use tb::xtb::singlepoint::xtb_singlepoint;
-use tb::{CalculationOptions, PreparedCalculation, XtbCalculator};
+use tb::ScfOptions;
 
 fn parse_repetitions(value: Option<String>) -> Result<usize, Box<dyn Error>> {
     Ok(value
@@ -18,6 +17,13 @@ fn parse_repetitions(value: Option<String>) -> Result<usize, Box<dyn Error>> {
         .max(1))
 }
 
+fn execution_policy() -> GxtbExecutionPolicy {
+    GxtbExecutionPolicy {
+        scf: ScfGxtbScfPolicy::WebGpuF32Required,
+        ..GxtbExecutionPolicy::default()
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let geometry = args
@@ -25,73 +31,48 @@ fn main() -> Result<(), Box<dyn Error>> {
         .ok_or("usage: gxtb-pipeline-modes GEOMETRY [REPETITIONS]")?;
     let repetitions = parse_repetitions(args.next())?;
     let structure = read_structure(Path::new(&geometry), None, CoordinateUnit::Angstrom)?;
-    let options = CalculationOptions {
-        gxtb_execution: GxtbExecutionPolicy {
-            scf: ScfGxtbScfPolicy::WebGpuF32Required,
-            ..GxtbExecutionPolicy::default()
-        },
-        ..CalculationOptions::default()
-    };
+    let options = ScfOptions::default();
 
-    let calculator_only = XtbCalculator::gxtb(&structure)?;
     for repetition in 0..repetitions {
-        let mut wavefunction = Wavefunction::new(calculator_only.basis(), &structure)?;
         let started = Instant::now();
-        let result = xtb_singlepoint(
-            &structure,
-            &calculator_only,
-            &mut wavefunction,
-            options.clone(),
-        )?;
+        let mut calculation = Gxtb::default()
+            .with_execution(execution_policy())
+            .prepare(structure.clone())?;
+        let result = calculation.energy(&options)?;
         println!(
-            "mode=calculator_only rep={repetition} elapsed_ms={:.6} iterations={} energy={:.16e}",
+            "mode=cold_session rep={repetition} elapsed_ms={:.6} iterations={} energy={:.16e}",
             1.0e3 * started.elapsed().as_secs_f64(),
-            result.iterations,
-            result.energy,
+            result.convergence.iterations,
+            result.total,
         );
     }
 
-    let restart_calculator = XtbCalculator::gxtb(&structure)?;
-    let mut restart_wavefunction = Wavefunction::new(restart_calculator.basis(), &structure)?;
+    let mut persistent_fresh = Gxtb::default()
+        .with_execution(execution_policy())
+        .prepare(structure.clone())?;
     for repetition in 0..repetitions {
+        persistent_fresh.reset_state();
         let started = Instant::now();
-        let result = xtb_singlepoint(
-            &structure,
-            &restart_calculator,
-            &mut restart_wavefunction,
-            options.clone(),
-        )?;
+        let result = persistent_fresh.energy(&options)?;
         println!(
-            "mode=restart_fresh_runtime rep={repetition} elapsed_ms={:.6} iterations={} energy={:.16e}",
-            1.0e3 * started.elapsed().as_secs_f64(), result.iterations, result.energy,
+            "mode=persistent_fresh_state rep={repetition} elapsed_ms={:.6} iterations={} energy={:.16e}",
+            1.0e3 * started.elapsed().as_secs_f64(),
+            result.convergence.iterations,
+            result.total,
         );
     }
 
-    let fresh_session_calculator = XtbCalculator::gxtb(&structure)?;
-    let mut persistent_fresh = PreparedCalculation::with_options(
-        fresh_session_calculator,
-        structure.clone(),
-        options.clone(),
-    )?;
-    for repetition in 0..repetitions {
-        persistent_fresh.reset_electronic_state()?;
-        let started = Instant::now();
-        let result = persistent_fresh.run()?;
-        println!(
-            "mode=persistent_runtime_fresh_state rep={repetition} elapsed_ms={:.6} iterations={} energy={:.16e}",
-            1.0e3 * started.elapsed().as_secs_f64(), result.iterations, result.energy,
-        );
-    }
-
-    let restart_session_calculator = XtbCalculator::gxtb(&structure)?;
-    let mut persistent_restart =
-        PreparedCalculation::with_options(restart_session_calculator, structure, options)?;
+    let mut persistent_restart = Gxtb::default()
+        .with_execution(execution_policy())
+        .prepare(structure)?;
     for repetition in 0..repetitions {
         let started = Instant::now();
-        let result = persistent_restart.run()?;
+        let result = persistent_restart.energy(&options)?;
         println!(
-            "mode=persistent_runtime_restart rep={repetition} elapsed_ms={:.6} iterations={} energy={:.16e}",
-            1.0e3 * started.elapsed().as_secs_f64(), result.iterations, result.energy,
+            "mode=persistent_restart rep={repetition} elapsed_ms={:.6} iterations={} energy={:.16e}",
+            1.0e3 * started.elapsed().as_secs_f64(),
+            result.convergence.iterations,
+            result.total,
         );
     }
     Ok(())

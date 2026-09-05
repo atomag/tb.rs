@@ -33,9 +33,8 @@ use ndarray::{Array1, Array2, ArrayView2};
 
 use crate::repulsion::r#type::RepulsionType;
 
-#[doc(hidden)]
-#[deprecated(since = "0.1.0", note = "use tb::xtb::gfn2 parameter accessors")]
-pub use crate::xtb::gfn2::{gfn2_rep_alpha, gfn2_rep_zeff, gfn2_repulsion_parameters};
+#[cfg(test)]
+use crate::xtb::gfn2::gfn2_repulsion_parameters;
 
 /// Default exponent for repulsion distance scaling
 pub const DEFAULT_KEXP: Real = 1.5;

@@ -1,0 +1,6 @@
+id: gxtb-fixture-classical
+valid:
+  - 'let energy = public.classical_components()?;'
+invalid:
+  - 'let energy = public.compute_gxtb_classical_energy_components(&structure)?;'
+  - 'let energy = public.classical_energy_components()?;'
