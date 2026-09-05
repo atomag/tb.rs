@@ -130,10 +130,103 @@ The correctness-equivalent caffeine baseline is frozen from commit
 `80a1ddb675a350a794060436f25887702ecccd0b2fda777ab2a6cb2e23500ee5`.
 End-to-end timing and RSS remain subject to the separate paired benchmark item.
 
+## 3. Caffeine workload and final performance implementation
+
+V1 verifies the checked-in caffeine fixture's SHA-256 before construction, checks
+minimum intermonomer separation, and tests the deterministic 1/2/4/8 ladder.
+The harness rejects missing roots and nonfinite oscillator strengths. It records
+actual response matrix capacity separately from factor/pivot/RHS scratch.
+
+V2 incorporates the useful uncommitted Fock-completion work from the old performance
+worktree into the current backend owners. A complete generation ticket overwrites
+the final f64 Fock directly. The GPU combination kernel writes the redundant
+triangle from canonical upper inputs, preserving the existing DIIS handoff while
+removing host zeroing, destination rereading and symmetry passes. Partial tickets
+retain additive semantics. An independent GPU test poisons lower inputs with NaN
+and checks the precise upper expression and exact output symmetry. Shell-potential
+readback converts directly into its final f64 Vec, adopted by Array1 without a
+second allocation. API payload byte counts can remain unchanged even though
+host matrix passes have been removed; physical bus traffic is not measured.
+
+V3 ports the useful theory-worktree ownership changes into the maintained concrete
+sessions. Gfn2System owns Coulomb, repulsion and halogen data. GxtbSystem constructs
+none of these inactive GFN2 objects, and its SCF/fixed-density paths no longer
+clone or enable a dummy Coulomb model. The shared execution boundary borrows the
+actual optional GFN2 owner and reports errors when required GFN2 data is absent.
+A direct model-owner test verifies pointer identity and the method separation.
+The old monolithic calculator enum was intentionally not restored. Test-only empty
+Coulomb controls remain available to isolated routing tests, with no production
+constructor. Existing live resident-D4 preparation was retained after a call-site
+review showed that the old worktree's deletion would remove active functionality.
+
+These changes were committed and pushed as
+`778b48e2e349bd3a2d0ac8774367feae37ba1d88`. The final candidate binary SHA-256 is
+`0a2567987575e76c92a9c6c84f74217df9182659240af798ca4be1b73e2d3115`.
+The final benchmark record also pins 833 actual source/input document hashes.
+The earlier partially measured candidate is explicitly marked superseded and its
+original results remain intact. The completed raw A/B records are
+`benchmarks/five-item-20260905-caffeine-final-paired.json` for sizes 1/2/4 and
+`benchmarks/five-item-20260905-caffeine-final-eight.json` for size 8. The compact
+combined audit is `benchmarks/five-item-20260905-caffeine-final-summary.json`.
+The 1/2/4 record was measured before the final implementation commit and therefore
+labels its candidate source as `8010bd88`; rebuilding the benchmark at final HEAD
+`778b48e2` produces the identical binary SHA-256
+`0a2567987575e76c92a9c6c84f74217df9182659240af798ca4be1b73e2d3115`, so those
+measurements and the final 8-copy completion share the same executable boundary.
+
+Each size/route uses two isolated serial processes per variant, with reversed A/B
+order in the second batch and three lifecycle repetitions inside each process.
+The table reports the arithmetic mean process wall time and external peak RSS;
+negative percentages are reductions from the frozen `2eb5c01d` baseline.
+
+| copies | CPU time / RSS | WebGPU pipeline time / RSS | xtb time / RSS |
+|---:|---|---|---|
+| 1 | 0.739→0.890 s (+20.32%); 51.5→49.6 MiB (-3.63%) | 0.797→0.757 s (-5.02%); 80.7→78.8 MiB (-2.43%) | 3.429→2.993 s (-12.69%); 119.5→111.5 MiB (-6.68%) |
+| 2 | 18.628→16.577 s (-11.01%); 458.1→431.2 MiB (-5.87%) | 19.767→16.821 s (-14.90%); 492.9→461.2 MiB (-6.43%) | 27.693→24.799 s (-10.45%); 590.1→551.9 MiB (-6.47%) |
+| 4 | 42.026→38.127 s (-9.28%); 777.7→749.7 MiB (-3.61%) | 40.768→39.170 s (-3.92%); 842.8→794.2 MiB (-5.77%) | 46.239→43.446 s (-6.04%); 761.2→731.5 MiB (-3.91%) |
+| 8 | 228.529→229.996 s (+0.64%); 856.0→886.7 MiB (+3.59%) | 225.396→230.912 s (+2.45%); 936.9→938.6 MiB (+0.18%) | 450.914→446.199 s (-1.05%); 928.5→919.2 MiB (-1.00%) |
+
+Every A/B pair is bit-identical for the selected physical outputs: SCF convergence,
+energies and iteration counts, excitation roots and oscillator strengths, and SOS
+and linear-response tensors. The response-work counter drops from seven to four
+factorizations after the third request for both CPU and WebGPU g-xTB routes. At
+8 copies the first spectrum and first dynamic response dominate the process wall
+time, so eliminating the later factorizations is visible in the warm linear calls
+but does not reduce end-to-end wall time. The 1-copy CPU process timing is likewise
+dominated by startup variance. No end-to-end speedup is claimed for those cells.
+
+The CPU-f64 versus WebGPU-f32 response comparison retains the existing relative
+`1e-3` gate unchanged. Size 1 passes all checked response quantities. Size 2 fails
+for one oscillator strength (4.74e-3 relative, 2.29e-6 absolute), SOS at 1.16 eV
+(1.10e-3), and the 1.16 eV linear tensor (5.12e-3). Size 4 fails only the per-root
+oscillator gate (3.16e-3 relative, 2.14e-6 absolute). At size 8 the largest root
+error remains within the gate at 9.43e-4, while the worst per-root oscillator error
+is 0.723 relative (5.34e-3 absolute); the sum over all 64 oscillator strengths is
+much more stable at 7.88e-5 relative. The largest oscillator redistribution occurs
+among very close states: CPU roots 40 and 41 are separated by 1.97e-3 eV and their
+combined oscillator strength differs by only 1.42e-4 relative. The strict per-root
+gate is still reported as failed; this aggregation is diagnostic evidence only.
+The size-8 dynamic failures are SOS at 0.65 eV (3.44e-3), SOS at 1.16 eV
+(2.86e-3), and linear response at 1.16 eV (1.78e-3). The 0.65 eV request lies only
+4.01e-3 eV from the nearest CPU excitation pole.
+
+The raw route-decomposition record is
+`benchmarks/five-item-20260905-response-precision.json`. A targeted dimer
+decomposition keeps the same STDA response solver while selecting ground-state
+precision independently. WebGPU-f32 H0 with CPU-f64 SCF gives a
+3.44e-3 worst 1.16 eV linear-response error; CPU-f64 H0 with WebGPU-f32 SCF gives
+1.11e-3; the composed WebGPU path gives 5.12e-3. Thus both f32 ground-state stages
+contribute independently and their perturbations are amplified by the response
+problem. An artificial tighter-SCF probe does not provide a valid workaround: the
+CPU path completes while the WebGPU path fails the explicitly restored restart
+convergence step. Production convergence settings, response equations and the
+`1e-3` gate remain unchanged. Work item 3 is therefore closed as a measured
+performance/precision audit with an explicit cross-backend response limitation,
+not as a claim of `1e-3` WebGPU response parity.
+
 ## Remaining item ledger
 
 | Item | Acceptance still required |
 |---|---|
-| 3. Caffeine ladder | Complete paired CPU/GPU and standalone-response measurements for 1/2/4/8 monomers on correctness-equivalent binaries |
 | 4. Final validation and rereview | Repeat the applicable full matrix after all production edits; inspect remaining dead paths and feature combinations |
 | 5. Documentation and Git consolidation | Update current documentation, preserve and review unique old worktree contents, push commits, remove redundant branches/worktrees and verify clean main |

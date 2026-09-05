@@ -1,0 +1,509 @@
+{
+  "protocol": "Combined final Work 3 caffeine 1/2/4/8 A/B audit. Timings and peak RSS are arithmetic means of two isolated process runs per variant/route; each process contains three lifecycle repetitions. Strict CPU-f64 versus WebGPU-f32 response comparison retains the pre-existing 1e-3 relative gate and reports failures rather than modifying the gate.",
+  "raw_artifacts_sha256": {
+    "benchmarks/five-item-20260905-caffeine-final-paired.json": "5bfa1f4b4dbad20b245a7db77c588dcf562314f1ae80f3a8907115f0a12ec5ea",
+    "benchmarks/five-item-20260905-caffeine-final-eight.json": "c7dd0dec5085d6f60bcd8aec011cb9d087c357f3a7686a5f9ee2d15f07ec1c4a",
+    "benchmarks/five-item-20260905-response-precision.json": "a4971cb02478e408c7f81843361fbd704aee77247fb510bccdd0ae46681ff364"
+  },
+  "baseline": {
+    "head": "2eb5c01dbe502bcb04e9a565361409c1f6d94a24",
+    "binary_sha256": "80a1ddb675a350a794060436f25887702ecccd0b2fda777ab2a6cb2e23500ee5"
+  },
+  "candidate": {
+    "head": "778b48e2e349bd3a2d0ac8774367feae37ba1d88",
+    "binary_sha256": "0a2567987575e76c92a9c6c84f74217df9182659240af798ca4be1b73e2d3115",
+    "note": "The candidate binary rebuilt at HEAD 778b48e2 hashes identically to the binary used by the earlier 1/2/4 paired artifact."
+  },
+  "fixture_sha256": "9f5af636831bdc58cae3057cf82e98266e135800d56c09e1f0aee370ed2cdc88",
+  "sizes": {
+    "1": {
+      "cpu": {
+        "before_mean_seconds": 0.7392658954995568,
+        "after_mean_seconds": 0.8895076869957848,
+        "time_change_percent": 20.323105990802205,
+        "before_mean_rss_bytes": 53993472,
+        "after_mean_rss_bytes": 52035584,
+        "rss_change_percent": -3.6261568805947553,
+        "a_b_physics_bit_identical": true,
+        "factorizations_after_third_response_before": 7,
+        "factorizations_after_third_response_after": 4,
+        "scratch_bytes": 2123820,
+        "retained_packed_matrix_bytes": 4214808
+      },
+      "pipeline": {
+        "before_mean_seconds": 0.7973543124971911,
+        "after_mean_seconds": 0.757346416990913,
+        "time_change_percent": -5.017580626231211,
+        "before_mean_rss_bytes": 84664320,
+        "after_mean_rss_bytes": 82608128,
+        "rss_change_percent": -2.4286405418480927,
+        "a_b_physics_bit_identical": true,
+        "factorizations_after_third_response_before": 7,
+        "factorizations_after_third_response_after": 4,
+        "scratch_bytes": 2123820,
+        "retained_packed_matrix_bytes": 4214808
+      },
+      "xtb": {
+        "before_mean_seconds": 3.4285489585017785,
+        "after_mean_seconds": 2.993496208000579,
+        "time_change_percent": -12.689121717874219,
+        "before_mean_rss_bytes": 125296640,
+        "after_mean_rss_bytes": 116924416,
+        "rss_change_percent": -6.681922196796341,
+        "a_b_physics_bit_identical": true
+      },
+      "cpu_vs_pipeline": {
+        "fixed_restart_energy_absolute_hartree": 1.8888913473347202e-06,
+        "roots": {
+          "relative": 7.126698506165028e-06,
+          "absolute": 3.2632194686965654e-06,
+          "index": 0,
+          "cpu": 0.4578865607789753,
+          "other": 0.45788329755950663
+        },
+        "oscillator_strengths": {
+          "relative": 2.0134566570301024e-05,
+          "absolute": 8.350638357624424e-08,
+          "index": 7,
+          "cpu": 0.0041474140148324914,
+          "other": 0.004147497521216068
+        },
+        "oscillator_sum_cpu": 0.0542477169704355,
+        "oscillator_sum_pipeline": 0.0542477225676913,
+        "oscillator_sum_relative": 1.0317956436267209e-07,
+        "sos": {
+          "0.0": {
+            "relative": 1.2105675075719358e-05,
+            "absolute": 8.428372983448895e-05,
+            "index": 3,
+            "cpu": -6.962332072131924,
+            "other": -6.962416355861759
+          },
+          "0.65": {
+            "relative": 9.527259148323262e-05,
+            "absolute": 0.0010795734663684442,
+            "index": 8,
+            "cpu": 11.33141703779982,
+            "other": 11.332496611266189
+          },
+          "1.16": {
+            "relative": 0.00025772029655314393,
+            "absolute": 0.07122219792665874,
+            "index": 1,
+            "cpu": -276.3546328295186,
+            "other": -276.28341063159195
+          }
+        },
+        "linear": {
+          "0.0": {
+            "relative": 1.7757088358383817e-06,
+            "absolute": 3.4332275390625e-05,
+            "index": 5,
+            "cpu": -19.33440589904785,
+            "other": -19.334440231323242
+          },
+          "0.65": {
+            "relative": 3.0381369490865417e-05,
+            "absolute": 0.000354766845703125,
+            "index": 1,
+            "cpu": 11.677118301391602,
+            "other": 11.676763534545898
+          },
+          "1.16": {
+            "relative": 1.4566608020682121e-05,
+            "absolute": 0.00054168701171875,
+            "index": 1,
+            "cpu": 37.1869010925293,
+            "other": 37.18635940551758
+          }
+        },
+        "strict_relative_gate": 0.001,
+        "violations": [],
+        "passes_strict_gate": true
+      }
+    },
+    "2": {
+      "cpu": {
+        "before_mean_seconds": 18.627820312496624,
+        "after_mean_seconds": 16.576682250000886,
+        "time_change_percent": -11.01115443506676,
+        "before_mean_rss_bytes": 480329728,
+        "after_mean_rss_bytes": 452132864,
+        "rss_change_percent": -5.870314152198386,
+        "a_b_physics_bit_identical": true,
+        "factorizations_after_third_response_before": 7,
+        "factorizations_after_third_response_after": 4,
+        "scratch_bytes": 26886404,
+        "retained_packed_matrix_bytes": 53655624
+      },
+      "pipeline": {
+        "before_mean_seconds": 19.766585708501225,
+        "after_mean_seconds": 16.820654291492247,
+        "time_change_percent": -14.903592661134136,
+        "before_mean_rss_bytes": 516849664,
+        "after_mean_rss_bytes": 483631104,
+        "rss_change_percent": -6.427122297597155,
+        "a_b_physics_bit_identical": true,
+        "factorizations_after_third_response_before": 7,
+        "factorizations_after_third_response_after": 4,
+        "scratch_bytes": 26886404,
+        "retained_packed_matrix_bytes": 53655624
+      },
+      "xtb": {
+        "before_mean_seconds": 27.69281749999209,
+        "after_mean_seconds": 24.79864089599141,
+        "time_change_percent": -10.451000892204288,
+        "before_mean_rss_bytes": 618782720,
+        "after_mean_rss_bytes": 578732032,
+        "rss_change_percent": -6.472496193817435,
+        "a_b_physics_bit_identical": true
+      },
+      "cpu_vs_pipeline": {
+        "fixed_restart_energy_absolute_hartree": 6.2578274082625285e-06,
+        "roots": {
+          "relative": 8.624843365392408e-05,
+          "absolute": 0.00016377381987386919,
+          "index": 15,
+          "cpu": 1.8988613814254225,
+          "other": 1.8990251552452964
+        },
+        "oscillator_strengths": {
+          "relative": 0.004739802137136202,
+          "absolute": 2.290212422713649e-06,
+          "index": 15,
+          "cpu": 0.00048318734758354283,
+          "other": 0.0004808971351608292
+        },
+        "oscillator_sum_cpu": 0.11007014752024145,
+        "oscillator_sum_pipeline": 0.11007321253469551,
+        "oscillator_sum_relative": 2.7846010231755578e-05,
+        "sos": {
+          "0.0": {
+            "relative": 6.782791210686592e-05,
+            "absolute": 0.0009293258871956311,
+            "index": 1,
+            "cpu": -13.701230928816392,
+            "other": -13.702160254703587
+          },
+          "0.65": {
+            "relative": 3.510712136734177e-05,
+            "absolute": 0.01214800241376679,
+            "index": 4,
+            "cpu": 346.0267302082879,
+            "other": 346.0388782107017
+          },
+          "1.16": {
+            "relative": 0.0010969020936591758,
+            "absolute": 0.010313826977954577,
+            "index": 3,
+            "cpu": 9.40268692855576,
+            "other": 9.413000755533714
+          }
+        },
+        "linear": {
+          "0.0": {
+            "relative": 2.25916614177707e-05,
+            "absolute": 0.0002155303955078125,
+            "index": 1,
+            "cpu": -9.540263175964355,
+            "other": -9.540478706359863
+          },
+          "0.65": {
+            "relative": 5.427524317925636e-05,
+            "absolute": 0.0012264251708984375,
+            "index": 1,
+            "cpu": 22.59640121459961,
+            "other": 22.59517478942871
+          },
+          "1.16": {
+            "relative": 0.005122366167909265,
+            "absolute": 0.591461181640625,
+            "index": 0,
+            "cpu": 115.46640014648438,
+            "other": 114.87493896484375
+          }
+        },
+        "strict_relative_gate": 0.001,
+        "violations": [
+          {
+            "observable": "sos@1.16eV",
+            "relative": 0.0010969020936591758,
+            "absolute": 0.010313826977954577
+          },
+          {
+            "observable": "linear@1.16eV",
+            "relative": 0.005122366167909265,
+            "absolute": 0.591461181640625
+          },
+          {
+            "observable": "oscillator_strengths",
+            "relative": 0.004739802137136202,
+            "absolute": 2.290212422713649e-06
+          }
+        ],
+        "passes_strict_gate": false
+      }
+    },
+    "4": {
+      "cpu": {
+        "before_mean_seconds": 42.02570722949895,
+        "after_mean_seconds": 38.127440395495796,
+        "time_change_percent": -9.275910129757092,
+        "before_mean_rss_bytes": 815521792,
+        "after_mean_rss_bytes": 786112512,
+        "rss_change_percent": -3.6061918011873306,
+        "a_b_physics_bit_identical": true,
+        "factorizations_after_third_response_before": 7,
+        "factorizations_after_third_response_after": 4,
+        "scratch_bytes": 33628160,
+        "retained_packed_matrix_bytes": 67125248
+      },
+      "pipeline": {
+        "before_mean_seconds": 40.7684646459893,
+        "after_mean_seconds": 39.169825958510046,
+        "time_change_percent": -3.9212629206445304,
+        "before_mean_rss_bytes": 883703808,
+        "after_mean_rss_bytes": 832749568,
+        "rss_change_percent": -5.765986243209675,
+        "a_b_physics_bit_identical": true,
+        "factorizations_after_third_response_before": 7,
+        "factorizations_after_third_response_after": 4,
+        "scratch_bytes": 33628160,
+        "retained_packed_matrix_bytes": 67125248
+      },
+      "xtb": {
+        "before_mean_seconds": 46.239046937997045,
+        "after_mean_seconds": 43.446455874502135,
+        "time_change_percent": -6.03946501587621,
+        "before_mean_rss_bytes": 798228480,
+        "after_mean_rss_bytes": 766992384,
+        "rss_change_percent": -3.9131773399014746,
+        "a_b_physics_bit_identical": true
+      },
+      "cpu_vs_pipeline": {
+        "fixed_restart_energy_absolute_hartree": 5.7872384786605835e-06,
+        "roots": {
+          "relative": 9.920585372390089e-06,
+          "absolute": 4.993539210351727e-06,
+          "index": 3,
+          "cpu": 0.5033512663727698,
+          "other": 0.5033462728335595
+        },
+        "oscillator_strengths": {
+          "relative": 0.003155855777205544,
+          "absolute": 2.1440070859860254e-06,
+          "index": 28,
+          "cpu": 0.000679374229162179,
+          "other": 0.000681518236248165
+        },
+        "oscillator_sum_cpu": 0.23632323922741816,
+        "oscillator_sum_pipeline": 0.23632371275541134,
+        "oscillator_sum_relative": 2.003730122885235e-06,
+        "sos": {
+          "0.0": {
+            "relative": 1.669832560282123e-05,
+            "absolute": 0.00030334996507619394,
+            "index": 3,
+            "cpu": -18.166489999748364,
+            "other": -18.16679334971344
+          },
+          "0.65": {
+            "relative": 0.00040805043807968643,
+            "absolute": 0.001998700103543527,
+            "index": 8,
+            "cpu": 4.898169238463627,
+            "other": 4.90016793856717
+          },
+          "1.16": {
+            "relative": 0.0003045340675058832,
+            "absolute": 0.12769650214579542,
+            "index": 3,
+            "cpu": -419.3176257474987,
+            "other": -419.1899292453529
+          }
+        },
+        "linear": {
+          "0.0": {
+            "relative": 1.3681302365085948e-05,
+            "absolute": 0.0003299713134765625,
+            "index": 1,
+            "cpu": -24.1184139251709,
+            "other": -24.118743896484375
+          },
+          "0.65": {
+            "relative": 7.824568796319044e-05,
+            "absolute": 0.016387939453125,
+            "index": 4,
+            "cpu": 209.44207763671875,
+            "other": 209.45846557617188
+          },
+          "1.16": {
+            "relative": 2.0024511083972788e-05,
+            "absolute": 0.0135498046875,
+            "index": 0,
+            "cpu": 676.6609497070312,
+            "other": 676.6473999023438
+          }
+        },
+        "strict_relative_gate": 0.001,
+        "violations": [
+          {
+            "observable": "oscillator_strengths",
+            "relative": 0.003155855777205544,
+            "absolute": 2.1440070859860254e-06
+          }
+        ],
+        "passes_strict_gate": false
+      }
+    },
+    "8": {
+      "cpu": {
+        "before_mean_seconds": 228.52923649999138,
+        "after_mean_seconds": 229.99575643750723,
+        "time_change_percent": 0.641720928129863,
+        "before_mean_rss_bytes": 897581056,
+        "after_mean_rss_bytes": 929775616,
+        "rss_change_percent": 3.586813668224309,
+        "a_b_physics_bit_identical": true,
+        "factorizations_after_third_response_before": 7,
+        "factorizations_after_third_response_after": 4,
+        "scratch_bytes": 33628160,
+        "retained_packed_matrix_bytes": 67125248
+      },
+      "pipeline": {
+        "before_mean_seconds": 225.39566295849363,
+        "after_mean_seconds": 230.91204820849816,
+        "time_change_percent": 2.447422979483127,
+        "before_mean_rss_bytes": 982425600,
+        "after_mean_rss_bytes": 984178688,
+        "rss_change_percent": 0.17844486137168492,
+        "a_b_physics_bit_identical": true,
+        "factorizations_after_third_response_before": 7,
+        "factorizations_after_third_response_after": 4,
+        "scratch_bytes": 33628160,
+        "retained_packed_matrix_bytes": 67125248
+      },
+      "xtb": {
+        "before_mean_seconds": 450.91425910399994,
+        "after_mean_seconds": 446.1986659789982,
+        "time_change_percent": -1.045784875903455,
+        "before_mean_rss_bytes": 973602816,
+        "after_mean_rss_bytes": 963837952,
+        "rss_change_percent": -1.0029617662897117,
+        "a_b_physics_bit_identical": true
+      },
+      "cpu_vs_pipeline": {
+        "fixed_restart_energy_absolute_hartree": 1.3083600606478285e-05,
+        "roots": {
+          "relative": 0.0009428306880943137,
+          "absolute": 0.0019148686364029999,
+          "index": 62,
+          "cpu": 2.0309782663877938,
+          "other": 2.0328931350241968
+        },
+        "oscillator_strengths": {
+          "relative": 0.7230628909816854,
+          "absolute": 0.005337292153705651,
+          "index": 41,
+          "cpu": 0.007381504735306407,
+          "other": 0.0020442125816007555
+        },
+        "oscillator_sum_cpu": 0.4333662498446862,
+        "oscillator_sum_pipeline": 0.43340038886270743,
+        "oscillator_sum_relative": 7.877636533411361e-05,
+        "sos": {
+          "0.0": {
+            "relative": 0.0005116582700614007,
+            "absolute": 0.006580736338866799,
+            "index": 1,
+            "cpu": -12.861585014695628,
+            "other": -12.85500427835676
+          },
+          "0.65": {
+            "relative": 0.0034387929961472554,
+            "absolute": 0.5597933591007518,
+            "index": 2,
+            "cpu": 162.78774550487086,
+            "other": 162.2279521457701
+          },
+          "1.16": {
+            "relative": 0.0028625576198127397,
+            "absolute": 0.012727201874487726,
+            "index": 7,
+            "cpu": 4.446094564664275,
+            "other": 4.458821766538763
+          }
+        },
+        "linear": {
+          "0.0": {
+            "relative": 0.00027486285015231173,
+            "absolute": 0.00968170166015625,
+            "index": 1,
+            "cpu": -35.2237548828125,
+            "other": -35.214073181152344
+          },
+          "0.65": {
+            "relative": 0.0007686449185568888,
+            "absolute": 0.253265380859375,
+            "index": 5,
+            "cpu": 329.4959411621094,
+            "other": 329.24267578125
+          },
+          "1.16": {
+            "relative": 0.0017811719593650974,
+            "absolute": 1.81805419921875,
+            "index": 0,
+            "cpu": 1020.7067260742188,
+            "other": 1018.888671875
+          }
+        },
+        "strict_relative_gate": 0.001,
+        "violations": [
+          {
+            "observable": "sos@0.65eV",
+            "relative": 0.0034387929961472554,
+            "absolute": 0.5597933591007518
+          },
+          {
+            "observable": "sos@1.16eV",
+            "relative": 0.0028625576198127397,
+            "absolute": 0.012727201874487726
+          },
+          {
+            "observable": "linear@1.16eV",
+            "relative": 0.0017811719593650974,
+            "absolute": 1.81805419921875
+          },
+          {
+            "observable": "oscillator_strengths",
+            "relative": 0.7230628909816854,
+            "absolute": 0.005337292153705651
+          }
+        ],
+        "passes_strict_gate": false
+      }
+    }
+  },
+  "precision_diagnosis": {
+    "dimer_default_route_decomposition": {
+      "gpu_h0_cpu_scf_linear_1.16_worst_relative": 0.0034405697426500613,
+      "cpu_h0_gpu_scf_linear_1.16_worst_relative": 0.0011142818102216326,
+      "full_gpu_linear_1.16_worst_relative": 0.005122366167909265,
+      "conclusion": "Both WebGPU-f32 H0 and WebGPU-f32 iterative SCF independently perturb the borrowed response boundary; the effects compose. The STDA response solver is unchanged across these route-isolation runs."
+    },
+    "tight_scf_probe": "CPU-f64 completed the artificial tight probe, while the WebGPU path failed the explicit restored-restart convergence step; production convergence settings were left unchanged.",
+    "eight_copy_state_mixing": {
+      "roots_40_41_cpu_spacing_ev": 0.0019666674466298772,
+      "roots_40_41_oscillator_pair_sum_relative": 0.00014212417683579824,
+      "all_64_oscillator_sum_relative": 7.877636533411361e-05,
+      "interpretation": "The largest per-root oscillator mismatch is dominated by redistribution among very close roots; aggregate oscillator strength is much more stable. This diagnostic does not replace the unchanged per-root 1e-3 gate."
+    },
+    "eight_copy_dynamic_conditioning": {
+      "nearest_cpu_root_distance_at_0.65_ev": 0.004011537597572001,
+      "nearest_cpu_root_distance_at_1.16_ev": 0.04062162714006945,
+      "interpretation": "The 0.65 eV dynamic response is close to an excitation pole and amplifies small ground-state f32 perturbations."
+    },
+    "production_change": "none"
+  },
+  "status": "benchmark_and_diagnosis_complete_with_cross_backend_precision_limitations"
+}
