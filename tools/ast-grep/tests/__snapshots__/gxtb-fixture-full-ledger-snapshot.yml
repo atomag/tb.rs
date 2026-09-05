@@ -1,0 +1,9 @@
+id: gxtb-fixture-full-ledger
+snapshots:
+  let ledger = xtb_gxtb_fixed_density_full_ledger(&structure, &calc, &state, options)?;:
+    fixed: let ledger = calc.fixed_density_full_ledger(&state, &options)?;
+    labels:
+    - source: xtb_gxtb_fixed_density_full_ledger(&structure, &calc, &state, options)
+      style: primary
+      start: 13
+      end: 83

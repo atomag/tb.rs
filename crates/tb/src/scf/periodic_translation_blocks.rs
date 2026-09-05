@@ -51,13 +51,13 @@
 use crate::scf::types::ScfTranslationBlockPolicy;
 use crate::{
     basis::BasisSet,
-    cutoff::periodic_flags,
     error::{Error, Result},
     lapack::{
         GeneralizedEigenAlgorithm, GeneralizedEigenExecutionWorkspace, GeneralizedEigenSolver,
     },
 };
 use mctc::io::{PeriodicBoundary, Structure};
+use mctc::lattice::periodic_flags;
 use ndarray::{Array1, Array2};
 use std::{
     collections::HashMap,

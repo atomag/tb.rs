@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::container::{ContainerCache, InteractionList};
 use crate::context::Context;
 use crate::coulomb::effective::EffectiveCoulomb;
-use crate::disp::d3::{D3Dispersion, D3Parameters};
+use dftd3::{D3Dispersion, D3Parameters};
 use crate::disp::d4::D4Dispersion;
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};

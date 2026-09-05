@@ -10,7 +10,7 @@ use mctc::io::Structure;
 use super::calculation::GxtbCalculation;
 use super::scf::GxtbExecutionPolicy;
 use super::{GxtbSystem, ResponseLevel};
-use crate::disp::d3::D3Parameters;
+use dftd3::D3Parameters;
 use crate::error::Result;
 use crate::solvation::SolvationInput;
 

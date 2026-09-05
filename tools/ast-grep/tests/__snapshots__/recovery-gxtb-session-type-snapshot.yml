@@ -1,0 +1,9 @@
+id: recovery-gxtb-session-type
+snapshots:
+  'fn replay(calculation: &XtbSystemCore) {}':
+    fixed: 'fn replay(calculation: &GxtbCalculation) {}'
+    labels:
+    - source: XtbSystemCore
+      style: primary
+      start: 24
+      end: 37

@@ -333,6 +333,12 @@ impl PreparedSinglepointScfState {
     }
 
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(crate) fn gxtb_webgpu_context(&self) -> Option<&crate::scf::f32_native::WebGpuContext> {
+        self.gxtb_runtime()
+            .and_then(|runtime| runtime.webgpu.as_ref())
+    }
+
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
     pub(crate) fn take_gxtb_webgpu_context(
         &mut self,
     ) -> Option<crate::scf::f32_native::WebGpuContext> {

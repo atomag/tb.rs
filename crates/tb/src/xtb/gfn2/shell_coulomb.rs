@@ -5,7 +5,7 @@ use nalgebra::Matrix3;
 use ndarray::{s, Array1, Array2};
 
 use crate::basis::BasisSet;
-use crate::cutoff::get_lattice_points_cutoff;
+use mctc::lattice::get_lattice_points_cutoff;
 use crate::error::{Error, Result};
 use crate::electronic::ElectronicState;
 use crate::wignerseitz::WignerSeitzCell;

@@ -1,0 +1,9 @@
+id: pbc-audit-replay
+snapshots:
+  let trace = xtb_gxtb_replay_periodic_derivative_ledger(&structure, &calc, &input, options)?;:
+    fixed: let trace = calc.replay_periodic_derivatives(&input, &options)?;
+    labels:
+    - source: xtb_gxtb_replay_periodic_derivative_ledger(&structure, &calc, &input, options)
+      style: primary
+      start: 12
+      end: 90

@@ -1,0 +1,9 @@
+id: benchmark-concrete-session
+snapshots:
+  let calculation = Gxtb::new().prepare(structure.clone())?;:
+    fixed: let calculation = method(pipeline).prepare(structure.clone())?;
+    labels:
+    - source: Gxtb::new().prepare(structure.clone())
+      style: primary
+      start: 18
+      end: 56

@@ -1,0 +1,9 @@
+id: remove-obsolete-resident-helper
+snapshots:
+  'pub(crate) fn begin_resident_fock_channels(input: Input) -> Result<Ticket> { build(input) }':
+    fixed: ''
+    labels:
+    - source: 'pub(crate) fn begin_resident_fock_channels(input: Input) -> Result<Ticket> { build(input) }'
+      style: primary
+      start: 0
+      end: 91

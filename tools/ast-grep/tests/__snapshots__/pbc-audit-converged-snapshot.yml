@@ -1,0 +1,9 @@
+id: pbc-audit-converged
+snapshots:
+  assert!(result.converged, "convergence");:
+    fixed: assert!(result.energy.convergence.converged, "convergence");
+    labels:
+    - source: assert!(result.converged, "convergence")
+      style: primary
+      start: 0
+      end: 40

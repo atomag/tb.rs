@@ -1,0 +1,16 @@
+id: independent-d3-type
+snapshots:
+  let parameters = crate::disp::D3Parameters::PBE_BJ;:
+    fixed: let parameters = dftd3::D3Parameters::PBE_BJ;
+    labels:
+    - source: crate::disp::D3Parameters
+      style: primary
+      start: 17
+      end: 42
+  use tb::disp::D3Dispersion;:
+    fixed: use dftd3::D3Dispersion;
+    labels:
+    - source: tb::disp::D3Dispersion
+      style: primary
+      start: 4
+      end: 26

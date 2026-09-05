@@ -1,19 +1,19 @@
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2};
+use std::borrow::Cow;
 
 use tb::basis::BasisSet;
-use tb::xtb::ConvergenceReport;
 use tb::electronic::ElectronicState;
 use tb::error::{Error, Result};
 use tb::integral::{compute_overlap, dipole::compute_dipole};
 use tb::properties::ExcitationMethod;
+use tb::xtb::ConvergenceReport;
 use tb::xtb::GxtbCalculation;
 
 use crate::basis::StdaBasis;
-use crate::ground::{
-    convert_to_electric_dipole, stda_lattice, StdaGroundState, StdaOrbitals, StdaSpinState,
-};
+use crate::ground::{convert_to_electric_dipole, stda_lattice};
+use crate::input::{ResponseInput as StdaGroundState, StdaOrbitals, StdaSpinState};
 
 /// Import a converged g-xTB SCF boundary into the sTDA response model.
 ///
@@ -26,7 +26,7 @@ use crate::ground::{
 pub(crate) fn ground_state_from_gxtb(
     calculation: &GxtbCalculation,
     convergence: ConvergenceReport,
-) -> Result<StdaGroundState> {
+) -> Result<StdaGroundState<'_>> {
     if !convergence.converged {
         return Err(Error::Convergence(
             "STDA-g-xTB requires a converged g-xTB single point".to_string(),
@@ -40,17 +40,26 @@ pub(crate) fn ground_state_from_gxtb(
     ground_state_from_converged_gxtb_state(calculation.structure(), calculation.basis(), state)
 }
 
-/// Import a caller-verified converged g-xTB state without cloning or
-/// reconstructing its orbitals, energies, occupations, or density.
-pub(crate) fn ground_state_from_converged_gxtb_state(
+/// Borrow a caller-verified converged g-xTB state's orbitals and energies.
+/// Restricted raw alpha/beta occupations are summed once into a logical channel;
+/// unrestricted occupations remain borrowed. No density is copied or reconstructed.
+pub(crate) fn ground_state_from_converged_gxtb_state<'a>(
     structure: &Structure,
     basis: &BasisSet,
-    state: &ElectronicState,
-) -> Result<StdaGroundState> {
+    state: &'a ElectronicState,
+) -> Result<StdaGroundState<'a>> {
+    ground_state_from_converged_state(structure, basis, state, ExcitationMethod::StdaGxtb, false)
+}
+
+pub(crate) fn ground_state_from_converged_state<'a>(
+    structure: &Structure, basis: &BasisSet, state: &'a ElectronicState,
+    method: ExcitationMethod, shared_open_shell: bool,
+) -> Result<StdaGroundState<'a>> {
+    crate::validate_periodic_cell(structure)?;
     validate_structure_basis_boundary(structure, basis)?;
 
     let stda_basis = StdaBasis::from_basis_set(basis)?;
-    let orbitals = orbitals_from_state(structure, stda_basis.nao(), state)?;
+    let orbitals = orbitals_from_state(structure, stda_basis.nao(), state, shared_open_shell)?;
     let lattice = stda_lattice(structure)?;
     let overlap = compute_overlap(&stda_basis, structure, lattice)
         .map_err(|error| Error::Integral(error.to_string()))?;
@@ -59,10 +68,10 @@ pub(crate) fn ground_state_from_converged_gxtb_state(
     convert_to_electric_dipole(&mut dipole, &overlap, &stda_basis, structure);
 
     Ok(StdaGroundState {
-        method: ExcitationMethod::StdaGxtb,
-        basis: stda_basis,
+        method,
+        basis: Cow::Owned(stda_basis),
         orbitals,
-        dipole,
+        dipole: Cow::Owned(dipole),
     })
 }
 
@@ -90,11 +99,12 @@ fn validate_structure_basis_boundary(structure: &Structure, basis: &BasisSet) ->
     Ok(())
 }
 
-fn orbitals_from_state(
+fn orbitals_from_state<'a>(
     structure: &Structure,
     nao: usize,
-    state: &ElectronicState,
-) -> Result<StdaSpinState> {
+    state: &'a ElectronicState,
+    shared_open_shell: bool,
+) -> Result<StdaSpinState<'a>> {
     let rounded_nuhf = state.nuhf.round();
     if !state.nuhf.is_finite() || (state.nuhf - rounded_nuhf).abs() > 1.0e-8 || rounded_nuhf < 0.0 {
         return Err(Error::InvalidInput(format!(
@@ -112,6 +122,13 @@ fn orbitals_from_state(
 
     match state.nspin {
         1 => {
+            if nuhf != 0 && shared_open_shell {
+                let alpha = import_orbitals(nao, state.coeff.first(), state.emo.first(),
+                    state.focc.first().map(Cow::Borrowed), "restricted alpha", 1.0)?;
+                let beta = import_orbitals(nao, state.coeff.first(), state.emo.first(),
+                    state.focc.get(1).map(Cow::Borrowed), "restricted beta", 1.0)?;
+                return Ok(StdaSpinState::Open { alpha, beta, nuhf });
+            }
             if nuhf != 0 {
                 return Err(Error::InvalidInput(
                     "STDA-g-xTB open-shell input requires a two-channel unrestricted state"
@@ -127,7 +144,7 @@ fn orbitals_from_state(
                 nao,
                 state.coeff.first(),
                 state.emo.first(),
-                Some(&occupation),
+                Some(Cow::Owned(occupation)),
                 "restricted",
                 2.0,
             )?))
@@ -143,7 +160,7 @@ fn orbitals_from_state(
                 nao,
                 state.coeff.first(),
                 state.emo.first(),
-                state.focc.first(),
+                state.focc.first().map(Cow::Borrowed),
                 "alpha",
                 1.0,
             )?;
@@ -151,7 +168,7 @@ fn orbitals_from_state(
                 nao,
                 state.coeff.get(1),
                 state.emo.get(1),
-                state.focc.get(1),
+                state.focc.get(1).map(Cow::Borrowed),
                 "beta",
                 1.0,
             )?;
@@ -163,14 +180,14 @@ fn orbitals_from_state(
     }
 }
 
-fn import_orbitals(
+fn import_orbitals<'a>(
     nao: usize,
-    coeff: Option<&Array2<Real>>,
-    energies: Option<&Array1<Real>>,
-    occupation: Option<&Array1<Real>>,
+    coeff: Option<&'a Array2<Real>>,
+    energies: Option<&'a Array1<Real>>,
+    occupation: Option<Cow<'a, Array1<Real>>>,
     label: &str,
     max_occupation: Real,
-) -> Result<StdaOrbitals> {
+) -> Result<StdaOrbitals<'a>> {
     let coeff = coeff.ok_or_else(|| {
         Error::InvalidInput(format!(
             "STDA-g-xTB {label} channel is missing MO coefficients"
@@ -201,9 +218,9 @@ fn import_orbitals(
         )));
     }
     Ok(StdaOrbitals {
-        coeff: coeff.clone(),
-        energies_ha: energies.clone(),
-        occ: occupation.clone(),
+        coeff: Cow::Borrowed(coeff),
+        energies_ha: Cow::Borrowed(energies),
+        occ: occupation,
     })
 }
 
@@ -211,12 +228,12 @@ fn import_orbitals(
 mod tests {
     use mctc::io::{Element, Structure};
     use ndarray::{Array1, Array2};
-    use tb::xtb::ConvergenceReport;
     use tb::electronic::ElectronicState;
+    use tb::xtb::ConvergenceReport;
     use tb::xtb::Gxtb;
 
     use super::{ground_state_from_converged_gxtb_state, ground_state_from_gxtb};
-    use crate::ground::StdaSpinState;
+    use crate::input::StdaSpinState;
 
     fn hydrogen_pair(num_unpaired: usize) -> Structure {
         let mut structure = Structure::new(
@@ -257,6 +274,8 @@ mod tests {
         let StdaSpinState::Closed(orbitals) = imported.orbitals else {
             panic!("expected a closed-shell import");
         };
+        assert_eq!(orbitals.coeff.as_ptr(), state.coeff[0].as_ptr());
+        assert_eq!(orbitals.energies_ha.as_ptr(), state.emo[0].as_ptr());
         assert_eq!(orbitals.occ[0], 2.0);
         assert_eq!(orbitals.occ.sum(), 2.0);
         assert_eq!(imported.basis.nao(), nao);
@@ -285,6 +304,11 @@ mod tests {
             panic!("expected an unrestricted import");
         };
         assert_eq!(nuhf, 2);
+        for (channel, index) in [(&alpha, 0), (&beta, 1)] {
+            assert_eq!(channel.coeff.as_ptr(), state.coeff[index].as_ptr());
+            assert_eq!(channel.energies_ha.as_ptr(), state.emo[index].as_ptr());
+            assert_eq!(channel.occ.as_ptr(), state.focc[index].as_ptr());
+        }
         assert_eq!(alpha.coeff[[0, 0]], 1.0);
         assert_eq!(beta.coeff[[0, 0]], 0.25);
         assert_eq!(alpha.energies_ha[0], -0.6);

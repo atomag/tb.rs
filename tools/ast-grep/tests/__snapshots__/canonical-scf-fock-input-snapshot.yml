@@ -1,0 +1,16 @@
+id: canonical-scf-fock-input
+snapshots:
+  'fn f(input: ScfMethodFockInput) {}':
+    fixed: 'fn f(input: ScfExecutionFockInput) {}'
+    labels:
+    - source: ScfMethodFockInput
+      style: primary
+      start: 12
+      end: 30
+  use crate::scf::execution::ScfMethodFockInput;:
+    fixed: use crate::scf::execution::ScfExecutionFockInput;
+    labels:
+    - source: ScfMethodFockInput
+      style: primary
+      start: 27
+      end: 45

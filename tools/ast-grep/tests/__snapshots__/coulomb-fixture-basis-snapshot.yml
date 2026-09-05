@@ -1,0 +1,9 @@
+id: coulomb-fixture-basis
+snapshots:
+  let basis = mol_calc.basis().clone();:
+    fixed: let basis = mol_calc.0.clone();
+    labels:
+    - source: mol_calc.basis()
+      style: primary
+      start: 12
+      end: 28

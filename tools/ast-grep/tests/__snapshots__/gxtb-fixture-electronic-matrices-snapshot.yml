@@ -1,0 +1,9 @@
+id: gxtb-fixture-electronic-matrices
+snapshots:
+  let matrices = xtb_gxtb_fixed_density_electronic_matrices(&structure, &calculation, &state, options)?;:
+    fixed: let matrices = calculation.fixed_density_electronic_matrices(&state, &options)?;
+    labels:
+    - source: xtb_gxtb_fixed_density_electronic_matrices(&structure, &calculation, &state, options)
+      style: primary
+      start: 15
+      end: 100

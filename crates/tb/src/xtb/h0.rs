@@ -8,7 +8,7 @@
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
 use crate::ceh::diat_trafo::{diat_trafo_grad_tblite_source, diat_trafo_released_gxtb};
-use crate::cutoff::lattice_translations_for_cutoff;
+use mctc::lattice::lattice_translations_for_cutoff;
 use crate::integral::multipole::{
     multipole_cgto_into, shift_operator_values as shift_multipole_operator_values,
     MultipoleCgtoWorkspace,

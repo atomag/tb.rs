@@ -23,7 +23,6 @@ use super::spin::Polarization;
 use crate::basis::BasisSet;
 #[cfg(feature = "gxtb-audit")]
 use crate::container::ContainerCache;
-use crate::cutoff::bounded_lattice_translations_for_cutoff;
 #[cfg(feature = "gxtb-audit")]
 use crate::disp::d4::D4Dispersion;
 use crate::electronic::integrals::{
@@ -71,6 +70,7 @@ use crate::{electronic::ElectronicState, scf::potential::ScfPotentialScratch};
 use mctc::data::{covalent_radius_full, electronegativity};
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
+use mctc::lattice::lattice_translations_for_cutoff;
 #[cfg(feature = "gxtb-audit")]
 use ndarray::ArrayView1;
 use ndarray::{Array1, Array2, Array3, ArrayView2, ArrayView3};
@@ -694,7 +694,7 @@ fn validate_atom_vector(label: &str, values: &[Real], natoms: usize) -> Result<(
 ///
 /// The returned image set always starts with the central cell.  For non-periodic
 /// structures this is the only image.  For periodic structures, the image set is
-/// generated from the supplied lattice and bounded by `cutoff` in bohr.  This is
+/// generated from the supplied lattice repetition box for `cutoff` in bohr. This is
 /// intentionally a shared pre-SCF policy: EEQBC, q-vSZP CN, internal g-xTB CN,
 /// D4S-rev CN, MFX source tables, and repulsion must see the same translation
 /// list to avoid mixing finite and periodic descriptors.
@@ -736,14 +736,28 @@ pub fn gxtb_lattice_translations(structure: &Structure, cutoff: Real) -> Result<
         }
     }
 
-    let rows = bounded_lattice_translations_for_cutoff(structure, cutoff)?;
-    let mut translations = Array2::zeros((rows.len(), 3));
-    for (row, translation) in rows.iter().enumerate() {
-        translations[[row, 0]] = translation[0];
-        translations[[row, 1]] = translation[1];
-        translations[[row, 2]] = translation[2];
-    }
-    Ok(translations)
+    // Source: ref/tblite/src/tblite/cutoff.f90 repetition box and
+    // adjlist.f90::generate: the cutoff applies to R_i - R_j - T, never
+    // to T alone. Long cell vectors can connect atoms on opposite faces.
+    // Individual descriptor/pair producers retain their own radial cutoff.
+    let mut rows = lattice_translations_for_cutoff(structure, cutoff)?;
+    let cutoff2 = cutoff * cutoff;
+    // Hoist the source adjacency predicate over images: an image with no
+    // qualifying atom pair contributes to none of the downstream producers.
+    // `retain` preserves the source ordering and inversion-paired translations.
+    rows.retain(|translation| {
+        structure.positions.iter().any(|left| {
+            structure.positions.iter().any(|right| {
+                let x = left.x - right.x - translation[0];
+                let y = left.y - right.y - translation[1];
+                let z = left.z - right.z - translation[2];
+                x * x + y * y + z * z <= cutoff2
+            })
+        })
+    });
+    Ok(Array2::from_shape_fn((rows.len(), 3), |(row, axis)| {
+        rows[row][axis]
+    }))
 }
 
 /// Convert the structure lattice vectors into the ndarray layout used by

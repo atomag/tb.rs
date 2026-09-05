@@ -1,0 +1,23 @@
+id: independent-d3-path
+snapshots:
+  use crate::disp::d3::D3Parameters;:
+    fixed: use dftd3::D3Parameters;
+    labels:
+    - source: crate::disp::d3
+      style: primary
+      start: 4
+      end: 19
+  use super::d3::D3Dispersion;:
+    fixed: use dftd3::D3Dispersion;
+    labels:
+    - source: super::d3
+      style: primary
+      start: 4
+      end: 13
+  use tb::disp::d3::{D3Dispersion, D3Cutoff};:
+    fixed: use dftd3::{D3Dispersion, D3Cutoff};
+    labels:
+    - source: tb::disp::d3
+      style: primary
+      start: 4
+      end: 16

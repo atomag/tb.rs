@@ -1,0 +1,16 @@
+id: gxtb-fixture-classical
+snapshots:
+  let energy = public.classical_energy_components()?;:
+    fixed: let energy = public.classical_components()?;
+    labels:
+    - source: public.classical_energy_components()
+      style: primary
+      start: 13
+      end: 49
+  let energy = public.compute_gxtb_classical_energy_components(&structure)?;:
+    fixed: let energy = public.classical_components()?;
+    labels:
+    - source: public.compute_gxtb_classical_energy_components(&structure)
+      style: primary
+      start: 13
+      end: 72

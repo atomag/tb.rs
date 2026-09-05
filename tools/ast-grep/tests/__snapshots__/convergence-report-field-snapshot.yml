@@ -1,0 +1,9 @@
+id: convergence-report-field
+snapshots:
+  let converged = result.convergence.converged();:
+    fixed: let converged = result.convergence.converged;
+    labels:
+    - source: result.convergence.converged()
+      style: primary
+      start: 16
+      end: 46

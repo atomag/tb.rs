@@ -1,0 +1,16 @@
+id: canonical-calculation-path
+snapshots:
+  use tb::calculation::{EnergyResult, GradientResult};:
+    fixed: use tb::xtb::{EnergyResult, GradientResult};
+    labels:
+    - source: tb::calculation
+      style: primary
+      start: 4
+      end: 19
+  use tb::method::Gxtb;:
+    fixed: use tb::xtb::Gxtb;
+    labels:
+    - source: tb::method
+      style: primary
+      start: 4
+      end: 14

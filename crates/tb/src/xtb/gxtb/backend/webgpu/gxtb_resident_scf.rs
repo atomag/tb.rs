@@ -788,17 +788,14 @@ impl GxtbResidentCanonicalMacrocycle {
         for _ in 0..max_cycles {
             dispatch_budget.extend_from_slice(&cycle_dispatches);
         }
-        let indirect_dispatches =
-            context
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("resident SCF indirect dispatch budget"),
-                    contents: bytemuck::cast_slice(&dispatch_budget),
-                    usage: wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::INDIRECT
-                        | wgpu::BufferUsages::COPY_DST
-                        | wgpu::BufferUsages::COPY_SRC,
-                });
+        let indirect_dispatches = context.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("resident SCF indirect dispatch budget"),
+            contents: bytemuck::cast_slice(&dispatch_budget),
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+        });
         let control = GxtbResidentScfControl::new(
             context,
             potential,

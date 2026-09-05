@@ -3,7 +3,7 @@
 //! Reference: tblite/src/tblite/integral/multipole.f90 (quadrupole part)
 
 use crate::basis::r#type::{BasisSet, Cgto};
-use crate::cutoff::lattice_translations_for_cutoff;
+use mctc::lattice::lattice_translations_for_cutoff;
 use crate::integral::overlap::{
     form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, MLAO, MSAO,
 };

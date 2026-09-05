@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#![deny(missing_docs)]
+#![allow(clippy::excessive_precision, clippy::too_many_arguments)]
 //! DFT-D3 dispersion correction with rational Becke–Johnson damping.
 //!
 //! The implementation is an exact pure-Rust translation of the model, data,
@@ -6,6 +9,29 @@
 //! `3425201769e7c56e98e3831f9bdb7be71cfaec0d`. The calculator integration
 //! follows `ref/tblite/src/tblite/disp/d3.f90`: D3 is entirely non-SCF, uses
 //! exponential coordination numbers, and contributes no electronic potential.
+
+//! Coordinates and cutoffs are in Bohr; energies are in Hartree. A model owns
+//! topology-dependent reference data and borrows each geometry during evaluation.
+//! Returned gradients use contiguous `(natoms, 3)` Cartesian storage in
+//! Hartree/Bohr. The `(3, 3)` sigma is the unnormalized deformation derivative
+//! in Hartree. Charge and spin do not enter D3 and no electronic SCF is required.
+//!
+//! ```
+//! use dftd3::D3Dispersion;
+//! use mctc::io::{Element, Structure};
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let molecule = Structure::new(
+//!     vec![Element::H, Element::H],
+//!     vec![[0.0, 0.0, 0.0].into(), [1.4, 0.0, 0.0].into()],
+//! )?;
+//! let model = D3Dispersion::pbe_bj(&molecule)?;
+//! let energy = model.energy(&molecule)?;
+//! assert!(energy.is_finite());
+//! # Ok(()) }
+//! ```
+
+mod error;
+pub use error::{Error, Result};
 
 mod atm;
 mod model;
@@ -19,8 +45,7 @@ use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2};
 
-use crate::cutoff::lattice_translations_for_cutoff;
-use crate::error::{Error, Result};
+use mctc::lattice::lattice_translations_for_cutoff;
 
 use model::D3Model;
 
@@ -401,7 +426,11 @@ impl D3Dispersion {
         Ok((two_body, three_body))
     }
 
-    pub(crate) fn validate_structure(&self, structure: &Structure) -> Result<()> {
+    /// Validate topology and periodic geometry without evaluating dispersion.
+    ///
+    /// Finite molecular coordinates are borrowed. Periodic validation constructs
+    /// canonical coordinates and can fail for a missing or singular lattice.
+    pub fn validate_structure(&self, structure: &Structure) -> Result<()> {
         self.validated_structure(structure).map(drop)
     }
 

@@ -1,0 +1,24 @@
+id: borrowed-scf-problem
+snapshots:
+  'fn solve(problem: &ScfGeometryCache) {}':
+    fixed: 'fn solve(problem: ScfProblem<''_>) {}'
+    labels:
+    - source: '&ScfGeometryCache'
+      style: primary
+      start: 18
+      end: 35
+    - source: ScfGeometryCache
+      style: secondary
+      start: 19
+      end: 35
+  'fn solve(problem: Option<&ScfGeometryCache>) {}':
+    fixed: 'fn solve(problem: Option<ScfProblem<''_>>) {}'
+    labels:
+    - source: '&ScfGeometryCache'
+      style: primary
+      start: 25
+      end: 42
+    - source: ScfGeometryCache
+      style: secondary
+      start: 26
+      end: 42

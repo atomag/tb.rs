@@ -1,0 +1,9 @@
+id: pbc-audit-session
+snapshots:
+  let calc = XtbSystemCore::gxtb(&structure).unwrap();:
+    fixed: let mut calc = Gxtb::default().prepare(structure.clone()).unwrap();
+    labels:
+    - source: let calc = XtbSystemCore::gxtb(&structure).unwrap();
+      style: primary
+      start: 0
+      end: 52

@@ -1,0 +1,9 @@
+id: coulomb-fixture-model
+snapshots:
+  let model = screened_model(&mol_calc.coulomb());:
+    fixed: let model = screened_model(&mol_calc.1);
+    labels:
+    - source: mol_calc.coulomb()
+      style: primary
+      start: 28
+      end: 46

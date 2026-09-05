@@ -1,0 +1,16 @@
+id: native-post-processing-dictionary
+snapshots:
+  self.values = crate::api::double_dictionary::DoubleDictionary::new();:
+    fixed: self.values = crate::post_processing::dictionary::DoubleDictionary::new();
+    labels:
+    - source: crate::api::double_dictionary
+      style: primary
+      start: 14
+      end: 43
+  use crate::api::double_dictionary::DoubleDictionary;:
+    fixed: use crate::post_processing::dictionary::DoubleDictionary;
+    labels:
+    - source: crate::api::double_dictionary
+      style: primary
+      start: 4
+      end: 33

@@ -1,5 +1,5 @@
 use super::r#type::NCoordType;
-use crate::cutoff::get_lattice_points_cutoff;
+use mctc::lattice::get_lattice_points_cutoff;
 use mctc::data::covalent_radius_full;
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};

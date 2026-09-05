@@ -1,0 +1,10 @@
+id: independent-d3-type
+language: Rust
+rule:
+  pattern: $ROOT::disp::$TYPE
+constraints:
+  ROOT:
+    regex: '^(crate|tb)$'
+  TYPE:
+    regex: '^D3(Cutoff|Dispersion|Parameters)$'
+fix: dftd3::$TYPE

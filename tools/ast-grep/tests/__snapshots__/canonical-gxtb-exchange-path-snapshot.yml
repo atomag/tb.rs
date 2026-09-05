@@ -1,0 +1,24 @@
+id: canonical-gxtb-exchange-path
+snapshots:
+  let fock = crate::xtb::gxtb_exchange::Fock::new();:
+    fixed: let fock = crate::xtb::gxtb::exchange::Fock::new();
+    labels:
+    - source: gxtb_exchange
+      style: primary
+      start: 23
+      end: 36
+    - source: crate::xtb::gxtb_exchange
+      style: secondary
+      start: 11
+      end: 36
+  use tb::xtb::gxtb_exchange::Fock;:
+    fixed: use tb::xtb::gxtb::exchange::Fock;
+    labels:
+    - source: gxtb_exchange
+      style: primary
+      start: 13
+      end: 26
+    - source: tb::xtb::gxtb_exchange
+      style: secondary
+      start: 4
+      end: 26

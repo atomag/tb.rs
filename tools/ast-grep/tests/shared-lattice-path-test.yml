@@ -1,0 +1,7 @@
+id: shared-lattice-path
+valid:
+  - 'use mctc::lattice::get_translations;'
+  - 'use crate::other::cutoff::Cutoff;'
+invalid:
+  - 'use crate::cutoff::{get_translations, Cutoff};'
+  - 'let list = tb::cutoff::lattice_translations_for_cutoff(mol, radius);'

@@ -1,0 +1,13 @@
+id: canonical-gxtb-spin-path
+snapshots:
+  use tb::xtb::gxtb_spin::Polarization;:
+    fixed: use tb::xtb::gxtb::spin::Polarization;
+    labels:
+    - source: gxtb_spin
+      style: primary
+      start: 13
+      end: 22
+    - source: tb::xtb::gxtb_spin
+      style: secondary
+      start: 4
+      end: 22

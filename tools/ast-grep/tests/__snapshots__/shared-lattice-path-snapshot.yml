@@ -1,0 +1,16 @@
+id: shared-lattice-path
+snapshots:
+  let list = tb::cutoff::lattice_translations_for_cutoff(mol, radius);:
+    fixed: let list = mctc::lattice::lattice_translations_for_cutoff(mol, radius);
+    labels:
+    - source: tb::cutoff
+      style: primary
+      start: 11
+      end: 21
+  use crate::cutoff::{get_translations, Cutoff};:
+    fixed: use mctc::lattice::{get_translations, Cutoff};
+    labels:
+    - source: crate::cutoff
+      style: primary
+      start: 4
+      end: 17

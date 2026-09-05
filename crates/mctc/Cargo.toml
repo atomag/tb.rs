@@ -1,0 +1,23 @@
+[package]
+name = "mctc"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Molecular computation toolkit core library"
+
+[lints]
+workspace = true
+
+[dependencies]
+ndarray.workspace = true
+nalgebra.workspace = true
+serde_json = { workspace = true, optional = true }
+libm.workspace = true
+
+[features]
+default = []
+# Allocation-contract tests in downstream numerical packages.
+test-instrumentation = []
+qcschema = ["dep:serde_json"]

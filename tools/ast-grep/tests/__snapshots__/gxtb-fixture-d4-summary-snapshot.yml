@@ -1,0 +1,9 @@
+id: gxtb-fixture-d4-summary
+snapshots:
+  let d4 = public.compute_gxtb_d4_summary_source_from_wavefunction(&structure, &state)?;:
+    fixed: let d4 = public.d4_summary_source(&state)?;
+    labels:
+    - source: public.compute_gxtb_d4_summary_source_from_wavefunction(&structure, &state)
+      style: primary
+      start: 9
+      end: 84

@@ -9,7 +9,7 @@ use crate::container::ContainerCache;
 use crate::context::Context;
 use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::coulomb::shell::shell_coulomb_gradient_sigma_into_with_cache_and_scratch;
-use crate::cutoff::lattice_points_for_structure_cutoff;
+use mctc::lattice::lattice_points_for_structure_cutoff;
 use crate::disp::d4::D4Dispersion;
 
 use crate::electronic::integrals::{HamiltonianIntegrals, SparseIntegralKernelCache};
@@ -9388,7 +9388,7 @@ mod tests {
         let calculator = crate::xtb::gxtb::GxtbSystem::with_d3(
             &structure,
             crate::xtb::gxtb::ResponseLevel::Gradient,
-            crate::disp::D3Parameters::PBE_BJ,
+            dftd3::D3Parameters::PBE_BJ,
         )
         .unwrap();
         let runtime = build_singlepoint_runtime(

@@ -142,6 +142,61 @@ fn gpu_h0_keeps_the_integral_owner() {
     );
 }
 
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[test]
+fn gpu_telemetry_tracks_one_session_across_state_and_geometry_changes() {
+    use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
+    let molecule = Structure::new(
+        vec![Element::O, Element::H, Element::H],
+        vec![
+            [0.0, 0.0, 0.0].into(),
+            [0.0, 1.432336, 1.107152].into(),
+            [0.0, -1.432336, 1.107152].into(),
+        ],
+    )
+    .unwrap();
+    let method = Gxtb::default().with_execution(GxtbExecutionPolicy {
+        one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
+        scf: ScfGxtbScfPolicy::WebGpuF32GenerationPipelineRequired,
+    });
+    let mut session = method.clone().prepare(molecule.clone()).unwrap();
+    assert!(session.gpu_telemetry().is_none());
+    let options = ScfOptions::default();
+    let first_energy = session.energy(&options).unwrap();
+    assert!(first_energy.convergence.converged);
+    let first = session.gpu_telemetry().unwrap();
+    assert!(
+        first.buffer_allocations > 0 && first.initialization_bytes > 0 && first.readback_bytes > 0
+    );
+    session.reset_state();
+    let repeated = session.energy(&options).unwrap();
+    assert_eq!(first_energy.total, repeated.total);
+    assert_eq!(
+        first_energy.convergence.iterations,
+        repeated.convergence.iterations
+    );
+    let second = session.gpu_telemetry().unwrap();
+    let delta = second.delta_since(first);
+    assert_eq!(delta.device_requests, 0);
+    assert_eq!(delta.pipeline_compilations, 0);
+    assert_eq!(delta.buffer_allocations, 0);
+    assert!(delta.upload_bytes > 0 && delta.readback_bytes > 0);
+    let mut independent = method.prepare(molecule.clone()).unwrap();
+    assert!(independent.energy(&options).unwrap().convergence.converged);
+    assert_eq!(session.gpu_telemetry(), Some(second));
+    let mut moved = molecule;
+    moved.positions[0].x += 0.002;
+    session
+        .replace_structure(moved, StateReuse::Preserve)
+        .unwrap();
+    assert_eq!(session.gpu_telemetry(), Some(second));
+    assert!(session.energy(&options).unwrap().convergence.converged);
+    let geometry = session.gpu_telemetry().unwrap().delta_since(second);
+    assert_eq!(geometry.device_requests, 0);
+    assert_eq!(geometry.pipeline_compilations, 0);
+    assert!(geometry.buffer_allocations > 0 && geometry.initialization_bytes > 0);
+}
+
 #[test]
 fn audit_snapshot_preserves_the_prepared_geometry_cache() {
     let structure = Structure::new(

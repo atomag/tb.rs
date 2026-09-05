@@ -1,0 +1,17 @@
+[package]
+name = "dftd3"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license = "LGPL-3.0-or-later"
+repository.workspace = true
+description = "Charge-independent DFT-D3(BJ) energy and analytical derivatives"
+
+[lints]
+workspace = true
+
+[dependencies]
+mctc.workspace = true
+ndarray.workspace = true
+nalgebra.workspace = true
+libm.workspace = true

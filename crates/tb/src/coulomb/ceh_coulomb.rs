@@ -249,7 +249,7 @@ impl CehCoulomb {
         lattice: &mctc::io::Lattice,
         alpha: Real,
     ) -> Array2<Real> {
-        use crate::cutoff::get_lattice_points_cutoff;
+        use mctc::lattice::get_lattice_points_cutoff;
 
         // Build lattice array
         let mut lat_arr = Array2::zeros((3, 3));
@@ -277,7 +277,7 @@ impl CehCoulomb {
         alpha: Real,
         volume: Real,
     ) -> Array2<Real> {
-        use crate::cutoff::get_lattice_points_cutoff;
+        use mctc::lattice::get_lattice_points_cutoff;
 
         // Build reciprocal lattice array
         let mut rec_lat_arr = Array2::zeros((3, 3));

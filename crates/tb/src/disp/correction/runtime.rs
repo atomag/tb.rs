@@ -24,7 +24,7 @@ impl DispersionCorrection {
     pub fn update(&self, structure: &Structure, cache: &mut ContainerCache) -> Result<()> {
         match self {
             Self::None => Ok(()),
-            Self::D3(model) => model.validate_structure(structure),
+            Self::D3(model) => Ok(model.validate_structure(structure)?),
             Self::D4(model) => model.update(structure, cache),
         }
     }
@@ -84,7 +84,7 @@ impl DispersionCorrection {
     ) -> Result<Real> {
         match self {
             Self::None => Ok(0.0),
-            Self::D3(model) => model.energy(structure),
+            Self::D3(model) => Ok(model.energy(structure)?),
             Self::D4(model) => model.non_scf_energy(structure, cache),
         }
     }
@@ -98,7 +98,7 @@ impl DispersionCorrection {
     ) -> Result<Array1<Real>> {
         match self {
             Self::None => Ok(Array1::zeros(structure.natoms)),
-            Self::D3(model) => model.energy_atomwise(structure),
+            Self::D3(model) => Ok(model.energy_atomwise(structure)?),
             Self::D4(model) => model.non_scf_energies(structure, cache),
         }
     }
@@ -134,7 +134,7 @@ impl DispersionCorrection {
                 Array2::zeros((structure.natoms, 3)),
                 Array2::zeros((3, 3)),
             )),
-            Self::D3(model) => model.energy_atomwise_gradient_sigma(structure),
+            Self::D3(model) => Ok(model.energy_atomwise_gradient_sigma(structure)?),
             Self::D4(model) => model.non_scf_full_atomwise(structure, cache),
         }
     }

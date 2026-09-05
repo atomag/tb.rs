@@ -1,0 +1,16 @@
+id: independent-d3-import
+snapshots:
+  use tb::disp::{D3Dispersion};:
+    fixed: use dftd3::{D3Dispersion};
+    labels:
+    - source: use tb::disp::{D3Dispersion};
+      style: primary
+      start: 0
+      end: 29
+  use tb::disp::{D3Parameters, D3Dispersion};:
+    fixed: use dftd3::{D3Parameters, D3Dispersion};
+    labels:
+    - source: use tb::disp::{D3Parameters, D3Dispersion};
+      style: primary
+      start: 0
+      end: 43

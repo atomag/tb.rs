@@ -1,0 +1,8 @@
+id: shared-lattice-path
+language: Rust
+rule:
+  any:
+    - kind: scoped_identifier
+    - kind: scoped_type_identifier
+  regex: '^(crate|tb)::cutoff$'
+fix: mctc::lattice

@@ -1,0 +1,9 @@
+id: recovery-gxtb-session-constructor
+snapshots:
+  let calculation = XtbSystemCore::gxtb(&structure)?;:
+    fixed: let calculation = Gxtb::default().prepare(structure.clone())?;
+    labels:
+    - source: XtbSystemCore::gxtb(&structure)
+      style: primary
+      start: 18
+      end: 49
