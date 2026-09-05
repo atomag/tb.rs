@@ -1292,15 +1292,14 @@ fn gxtb_qvszp_lagrangian_components_from_effective_charges(
     let scf_integrals = build_integral_bundle_for_structure(&acp_basis, mol)?;
     let h0_integrals = build_integral_bundle_for_structure(&h0_basis, mol)?;
     let overlap = scf_integrals.overlap.clone();
-    let one_electron = model
-        .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
-            mol,
-            &h0_basis,
-            h0_integrals,
-            &acp_basis,
-            &state,
-            state.translations(),
-        )?;
+    let one_electron = model.hamiltonian_with_images(
+        mol,
+        &h0_basis,
+        h0_integrals,
+        &acp_basis,
+        &state,
+        state.translations(),
+    )?;
 
     let density_channels = gxtb_spin_density_channels_from_hamiltonian_inputs(spin_inputs);
     let dim = one_electron.hamiltonian.dim();
@@ -1469,15 +1468,14 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         let h0_basis = table.gxtb_h0_basis_set(mol, state.h0_qvszp_effective_charges())?;
         let scf_integrals = build_integral_bundle_for_structure(&acp_basis, mol)?;
         let h0_integrals = build_integral_bundle_for_structure(&h0_basis, mol)?;
-        let one_electron = model
-            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
-                mol,
-                &h0_basis,
-                h0_integrals,
-                &acp_basis,
-                &state,
-                state.translations(),
-            )?;
+        let one_electron = model.hamiltonian_with_images(
+            mol,
+            &h0_basis,
+            h0_integrals,
+            &acp_basis,
+            &state,
+            state.translations(),
+        )?;
         Some((state, acp_basis, h0_basis, scf_integrals, one_electron))
     };
     let (state, acp_basis, h0_basis, scf_integrals, one_electron) =
@@ -2914,15 +2912,14 @@ pub fn gxtb_h0_acp_fixed_density_component_lagrangian(
     let acp_basis =
         table.gxtb_descriptor_basis_set(source_structure, state.qvszp_effective_charges())?;
     let h0_integrals = build_integral_bundle_for_structure(&h0_basis, source_structure)?;
-    let one_electron = model
-        .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
-            source_structure,
-            &h0_basis,
-            h0_integrals,
-            &acp_basis,
-            &state,
-            state.translations(),
-        )?;
+    let one_electron = model.hamiltonian_with_images(
+        source_structure,
+        &h0_basis,
+        h0_integrals,
+        &acp_basis,
+        &state,
+        state.translations(),
+    )?;
     let energy = one_electron.energy(total_density.view())?;
     Ok(GxtbH0AcpFixedDensityComponentLagrangian {
         eht: energy.e_eht,

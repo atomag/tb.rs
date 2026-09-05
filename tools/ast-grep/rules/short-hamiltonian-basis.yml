@@ -1,0 +1,11 @@
+id: short-hamiltonian-basis
+language: Rust
+message: Document the H0 and ACP basis roles on the Hamiltonian builder.
+severity: error
+rule:
+  all:
+    - any:
+        - kind: identifier
+        - kind: field_identifier
+    - regex: '^one_electron_hamiltonian_from_pre_scf_state_with_acp_basis$'
+fix: hamiltonian_with_basis

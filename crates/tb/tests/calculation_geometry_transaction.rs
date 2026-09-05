@@ -44,6 +44,50 @@ impl InteractionType for GeometryProbe {
     }
 }
 
+struct ConstantEnergy(f64);
+
+impl InteractionType for ConstantEnergy {
+    fn get_engrad_nonsc_energies(
+        &self,
+        _: &tb::Context,
+        structure: &Structure,
+        _: &mut ContainerCache,
+    ) -> tb::Result<ndarray::Array1<f64>> {
+        Ok(ndarray::Array1::from_elem(
+            structure.natoms,
+            self.0 / structure.natoms as f64,
+        ))
+    }
+
+    fn get_engrad_nonsc(
+        &self,
+        _: &tb::Context,
+        _: &Structure,
+        _: &mut ContainerCache,
+        _: Option<&mut ndarray::Array2<f64>>,
+        _: Option<&mut ndarray::Array2<f64>>,
+    ) -> tb::Result<f64> {
+        Ok(self.0)
+    }
+}
+
+#[test]
+fn adding_interaction_invalidates_the_warm_classical_cache() {
+    for mut calculation in calculations() {
+        let original = calculation.energy(&ScfOptions::default()).unwrap();
+        assert!(original.convergence.converged);
+        calculation.reset_state();
+        let cached = calculation.energy(&ScfOptions::default()).unwrap();
+        assert!((cached.total - original.total).abs() <= 1.0e-12);
+        calculation.add_interaction(Box::new(ConstantEnergy(0.75)));
+        calculation.reset_state();
+        let updated = calculation.energy(&ScfOptions::default()).unwrap();
+        assert!(updated.convergence.converged);
+        assert!((updated.total - original.total - 0.75).abs() <= 1.0e-12);
+        assert!((updated.pre_scf - original.pre_scf - 0.75).abs() <= 1.0e-12);
+    }
+}
+
 #[test]
 fn geometry_update_retains_configured_solvation() {
     let input = SolvationInput::new(SolvationReferenceFamily::Gfn2)

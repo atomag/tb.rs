@@ -8,6 +8,7 @@ use crate::adjlist::AdjacencyList;
 use crate::coulomb::shell::shell_coulomb_cache;
 #[cfg(feature = "recovery-tests")]
 use crate::cutoff::lattice_points_for_structure_cutoff;
+use crate::electronic::ElectronicState;
 use crate::multicharge::eeqbc2025::Eeqbc2025PeriodicSolveInput;
 use crate::repulsion::gxtb::{
     repulsion_charge_potential, repulsion_energy_atomwise, update_repulsion_cache,
@@ -15,7 +16,6 @@ use crate::repulsion::gxtb::{
     GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
 use crate::scf::potential::ScfPotentialScratch;
-use crate::electronic::ElectronicState;
 use crate::xtb::acp::GxtbPbcAcpContraction;
 use crate::xtb::gxtb::charge::{
     FirstOrder, FourthOrder, GxtbTb1DiscontinuityMode, SecondOrder, ThirdOrder,
@@ -1407,7 +1407,7 @@ fn model_prepares_finite_prescf_component_bundle_without_gfn_fallbacks() {
     );
 
     let independent_one_electron = model
-        .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
+        .hamiltonian_with_images(
             &structure,
             &prepared.h0_basis,
             prepared.integrals.clone(),
@@ -1548,16 +1548,16 @@ fn model_prepares_periodic_unrestricted_prescf_component_bundle_for_fe3o4() {
         crate::scf::geometry::build_integral_bundle_for_structure(&prepared.h0_basis, &structure)
             .expect("build former periodic H0 input bundle");
     let fallback_one_electron = model
-            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction(
-                &structure,
-                &prepared.h0_basis,
-                fallback_integrals,
-                &prepared.acp_basis,
-                &prepared.state,
-                prepared.state.translations(),
-                GxtbPbcAcpContraction::Binary3dStubZero,
-            )
-            .expect("replay former periodic one-electron fallback");
+        .hamiltonian_with_acp(
+            &structure,
+            &prepared.h0_basis,
+            fallback_integrals,
+            &prepared.acp_basis,
+            &prepared.state,
+            prepared.state.translations(),
+            GxtbPbcAcpContraction::Binary3dStubZero,
+        )
+        .expect("replay former periodic one-electron fallback");
     for (label, actual, expected) in [
         (
             "H_EHT",
@@ -1840,27 +1840,27 @@ fn one_electron_eht_acp_uses_explicit_pbc_images_for_fe3o4() {
         .expect("prepare PBC state and one-electron bundle");
 
     let paper_periodic_one = model
-            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction(
-                &structure,
-                &prepared.h0_basis,
-                prepared.integrals.clone(),
-                &prepared.acp_basis,
-                &prepared.state,
-                translations.view(),
-                GxtbPbcAcpContraction::SumOverlapThenContract,
-            )
-            .expect("build paper-periodic one-electron bundle from same PBC state");
+        .hamiltonian_with_acp(
+            &structure,
+            &prepared.h0_basis,
+            prepared.integrals.clone(),
+            &prepared.acp_basis,
+            &prepared.state,
+            translations.view(),
+            GxtbPbcAcpContraction::SumOverlapThenContract,
+        )
+        .expect("build paper-periodic one-electron bundle from same PBC state");
     let central_one = model
-            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction(
-                &structure,
-                &prepared.h0_basis,
-                prepared.integrals.clone(),
-                &prepared.acp_basis,
-                &prepared.state,
-                central.view(),
-                GxtbPbcAcpContraction::SumOverlapThenContract,
-            )
-            .expect("build paper-central one-electron bundle from same PBC state");
+        .hamiltonian_with_acp(
+            &structure,
+            &prepared.h0_basis,
+            prepared.integrals.clone(),
+            &prepared.acp_basis,
+            &prepared.state,
+            central.view(),
+            GxtbPbcAcpContraction::SumOverlapThenContract,
+        )
+        .expect("build paper-central one-electron bundle from same PBC state");
 
     let acp_central_direct = model
         .acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
@@ -1949,16 +1949,16 @@ fn binary_observed_pbc_acp_stub_zero_for_fe3o4() {
     );
 
     let binary_one = model
-            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_translations_and_acp_contraction(
-                &structure,
-                &prepared.h0_basis,
-                prepared.integrals.clone(),
-                &prepared.acp_basis,
-                &prepared.state,
-                translations.view(),
-                GxtbPbcAcpContraction::Binary3dStubZero,
-            )
-            .expect("build one-electron bundle with binary-stub ACP");
+        .hamiltonian_with_acp(
+            &structure,
+            &prepared.h0_basis,
+            prepared.integrals.clone(),
+            &prepared.acp_basis,
+            &prepared.state,
+            translations.view(),
+            GxtbPbcAcpContraction::Binary3dStubZero,
+        )
+        .expect("build one-electron bundle with binary-stub ACP");
     assert!(
         matrix_frobenius_diff(binary_one.h_acp.view(), binary_acp.view()) < 1.0e-14,
         "one-electron binary-stub ACP must use the explicit zero matrix"

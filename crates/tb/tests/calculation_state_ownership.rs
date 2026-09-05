@@ -109,6 +109,77 @@ fn malformed_channels_are_rejected_without_replacing_the_accepted_state() {
 }
 
 #[test]
+fn in_place_shape_edits_are_rejected_before_scf() {
+    for mut calculation in calculations() {
+        calculation.energy(&ScfOptions::default()).unwrap();
+        let density = calculation.state().unwrap().density[0].as_ptr();
+        calculation.state_mut().unwrap().focc[1] = Array1::zeros(1);
+        let error = calculation.energy(&ScfOptions::default()).unwrap_err();
+        assert!(matches!(error, tb::Error::InvalidInput(_)));
+        assert_eq!(calculation.state().unwrap().density[0].as_ptr(), density);
+        calculation.reset_state();
+        assert!(
+            calculation
+                .energy(&ScfOptions::default())
+                .unwrap()
+                .convergence
+                .converged
+        );
+    }
+}
+
+#[test]
+fn operation_owns_the_iteration_budget() {
+    for mut calculation in calculations() {
+        let options = ScfOptions {
+            max_iterations: 1,
+            ..ScfOptions::default()
+        };
+        let result = calculation.energy(&options).unwrap();
+        assert_eq!(result.convergence.iterations, 1);
+        calculation.reset_state();
+        assert!(
+            calculation
+                .energy(&ScfOptions::default())
+                .unwrap()
+                .convergence
+                .converged
+        );
+    }
+}
+
+#[test]
+fn temperature_has_explicit_units_and_validation() {
+    use tb::xtb::singlepoint::ElectronicTemperature;
+    for calculation in calculations() {
+        assert_eq!(
+            calculation
+                .temperature(ElectronicTemperature::Explicit(0.002))
+                .unwrap(),
+            0.002
+        );
+        assert!(calculation
+            .temperature(ElectronicTemperature::Explicit(f64::NAN))
+            .is_err());
+        assert!(calculation
+            .temperature(ElectronicTemperature::Explicit(-1.0))
+            .is_err());
+    }
+    let gfn2 = Gfn2::default().prepare(h2(1.4)).unwrap();
+    let gxtb = Gxtb::default().prepare(h2(1.4)).unwrap();
+    assert_eq!(
+        gfn2.temperature(ElectronicTemperature::MethodDefault)
+            .unwrap(),
+        300.0 * 3.166_808_578_545_117e-6
+    );
+    assert_eq!(
+        gxtb.temperature(ElectronicTemperature::MethodDefault)
+            .unwrap(),
+        0.0
+    );
+}
+
+#[test]
 fn rejected_geometry_and_reset_have_explicit_state_semantics() {
     for mut calculation in calculations() {
         calculation.energy(&ScfOptions::default()).unwrap();

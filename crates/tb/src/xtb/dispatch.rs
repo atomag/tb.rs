@@ -1,4 +1,10 @@
 //! Closed runtime dispatch for maintained xTB methods.
+//!
+//! These enums select a concrete method at an application boundary. Inner SCF
+//! loops retain the concrete type. Prefer the concrete sessions when method
+//! selection is already known; both interfaces have identical ownership rules.
+
+#![deny(missing_docs)]
 
 use crate::basis::BasisSet;
 use crate::container::InteractionType;
@@ -15,7 +21,8 @@ use crate::xtb::{AtomicEnergyResult, EnergyResult, GradientResult};
 use mctc::env::Real;
 use mctc::io::Structure;
 
-/// Maintained xTB method selected at runtime.
+/// Maintained xTB method selected at runtime, with no prepared matrix storage.
+#[derive(Debug, Clone)]
 pub enum XtbModel {
     /// GFN2-xTB method configuration.
     Gfn2(Gfn2),
@@ -52,18 +59,18 @@ pub enum XtbCalculation {
 }
 
 impl XtbCalculation {
-    /// Resolve a method-default or explicit electronic temperature.
-    pub fn resolve_electronic_temperature(
-        &self,
-        temperature: ElectronicTemperature,
-    ) -> Result<mctc::env::Real> {
+    /// Resolve a method-default or explicit electronic temperature as kT in Hartree.
+    pub fn temperature(&self, temperature: ElectronicTemperature) -> Result<mctc::env::Real> {
         match self {
-            Self::Gfn2(calculation) => calculation.resolve_electronic_temperature(temperature),
-            Self::Gxtb(calculation) => calculation.resolve_electronic_temperature(temperature),
+            Self::Gfn2(calculation) => calculation.temperature(temperature),
+            Self::Gxtb(calculation) => calculation.temperature(temperature),
         }
     }
 
-    /// Evaluate the scalar energy.
+    /// Evaluate scalar energies in Hartree; inspect the returned convergence report.
+    ///
+    /// Matrices remain in the selected concrete session. A numerical error may
+    /// leave partially updated restart data, which can be cleared with `reset_state`.
     pub fn energy(&mut self, options: &ScfOptions) -> Result<EnergyResult> {
         match self {
             Self::Gfn2(calculation) => calculation.energy(options),
@@ -71,7 +78,9 @@ impl XtbCalculation {
         }
     }
 
-    /// Evaluate the analytical nuclear gradient.
+    /// Return an owned row-major `(natoms, 3)` gradient in Hartree/Bohr.
+    ///
+    /// The optional `(3, 3)` stress is an unnormalized strain derivative in Hartree.
     pub fn gradient(&mut self, options: &ScfOptions) -> Result<GradientResult> {
         match self {
             Self::Gfn2(calculation) => calculation.gradient(options),
@@ -107,7 +116,9 @@ impl XtbCalculation {
         }
     }
 
-    /// Replace the prepared geometry.
+    /// Replace Bohr-coordinate geometry transactionally using the selected state policy.
+    ///
+    /// The concrete session validates topology and state before changing ownership.
     pub fn replace_structure(&mut self, structure: Structure, reuse: StateReuse) -> Result<()> {
         match self {
             Self::Gfn2(calculation) => calculation.replace_structure(structure, reuse),

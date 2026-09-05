@@ -1,4 +1,10 @@
 //! Prepared g-xTB calculation session.
+//!
+//! Geometry products and the accepted electronic state have separate ownership.
+//! Normal operations return only requested observables; audit snapshots explicitly
+//! allocate copies. The configured backend policy applies to every session operation.
+
+#![deny(missing_docs)]
 
 #[cfg(all(test, feature = "gxtb-audit"))]
 mod ownership_tests;
@@ -38,13 +44,23 @@ use super::GxtbClassicalEnergyComponents;
 #[cfg(feature = "gxtb-audit")]
 #[derive(Debug)]
 pub struct GxtbAuditResult {
+    /// Scalar energy in Hartree and the SCF convergence report.
     pub energy: EnergyResult,
+    /// Requested Cartesian gradient, shape `(natoms, 3)`, in Hartree/Bohr.
     pub gradient: Option<Array2<Real>>,
+    /// Unnormalized deformation derivative, shape `(3, 3)`, in Hartree.
     pub stress: Option<Array2<Real>>,
+    /// Explicitly requested copies of overlap and optional final Fock matrices.
     pub matrices: Option<ElectronicMatrices>,
 }
 
-/// Prepared g-xTB calculation with one accepted electronic state.
+/// Prepared g-xTB calculation with one restart state and reusable work.
+///
+/// Construct with [`Gxtb::prepare`]. A completed SCF can be unconverged; inspect
+/// [`EnergyResult::convergence`] before consuming its state for physical analysis.
+/// Numerical errors can leave partially updated restart data. Reset the state to
+/// request a fresh guess after an error. Geometry replacement has the stronger
+/// transactional guarantee documented on [`Self::replace_structure`].
 pub struct GxtbCalculation {
     method: Gxtb,
     pub(crate) system: GxtbSystem,
@@ -62,33 +78,45 @@ impl GxtbCalculation {
         }
     }
 
-    pub fn resolve_electronic_temperature(
-        &self,
-        temperature: ElectronicTemperature,
-    ) -> Result<Real> {
+    /// Resolve the final electronic temperature as kT in Hartree.
+    ///
+    /// The native g-xTB default is zero. Explicit kT must be finite and nonnegative.
+    pub fn temperature(&self, temperature: ElectronicTemperature) -> Result<Real> {
         temperature.resolve(&self.system)
     }
 
+    /// Return the stable human-readable method label.
     pub const fn method_name(&self) -> &'static str {
         "g-xTB"
     }
 
+    /// Return the active dispersion family without constructing any cache.
     pub fn dispersion_kind(&self) -> DispersionKind {
         self.system.dispersion_kind()
     }
 
+    /// Return the selected dispersion model's static label.
     pub fn dispersion_model_name(&self) -> &'static str {
         self.system.dispersion_model_name()
     }
 
+    /// Evaluate the geometry/pre-SCF subtotal in Hartree without changing state.
+    ///
+    /// This includes atomic increments, prepared repulsion and charge-independent
+    /// dispersion/interactions. Electronic SCF terms are evaluated by [`Self::energy`].
     pub fn classical_energy(&self) -> Result<Real> {
         self.system.classical_energy(&self.system.structure)
     }
 
+    /// Evaluate named geometry/pre-SCF contributions in Hartree without running SCF.
     pub fn classical_components(&self) -> Result<GxtbClassicalEnergyComponents> {
         self.system.classical_components(&self.system.structure)
     }
 
+    /// Evaluate revD4 pair and ATM energies in Hartree for an explicit electronic state.
+    ///
+    /// The state is borrowed and remains unchanged. Returns an error when D3 is
+    /// selected or the state cannot supply the required atomic charge channel.
     pub fn d4_summary_source(&self, state: &ElectronicState) -> Result<GxtbD4SummarySource> {
         self.system.d4_summary_source(&self.system.structure, state)
     }
@@ -105,6 +133,7 @@ impl GxtbCalculation {
         self.system.h0()
     }
 
+    /// Report optional properties supported by the prepared physical method.
     pub fn capabilities(&self) -> PropertyCapabilities {
         self.system.capabilities()
     }
@@ -115,6 +144,11 @@ impl GxtbCalculation {
         options
     }
 
+    /// Run SCF and return scalar energies in Hartree, leaving matrices in this session.
+    ///
+    /// Reuses the current state as a guess and prepared work where compatible.
+    /// `options` owns numerical convergence controls; the method owns backend choice.
+    /// An `Ok` result can report nonconvergence when the iteration budget is exhausted.
     pub fn energy(&mut self, options: &ScfOptions) -> Result<EnergyResult> {
         let options = self.options(options);
         run_energy(
@@ -126,6 +160,11 @@ impl GxtbCalculation {
         )
     }
 
+    /// Run SCF and evaluate analytical Cartesian energy derivatives.
+    ///
+    /// The row-major gradient has shape `(natoms, 3)` in Hartree/Bohr; forces are
+    /// its negative. The optional `stress` is the unnormalized deformation derivative
+    /// in Hartree. Required response products are prepared according to method capability.
     pub fn gradient(&mut self, options: &ScfOptions) -> Result<GradientResult> {
         let options = self.options(options);
         run_gradient(
@@ -137,6 +176,10 @@ impl GxtbCalculation {
         )
     }
 
+    /// Run SCF and return atom-resolved Hartree energies in input atom order.
+    ///
+    /// This explicitly enables the decomposition pass. Electronic matrices stay in
+    /// the session; no state snapshot accompanies the returned observables.
     pub fn atomic_energies(&mut self, options: &ScfOptions) -> Result<AtomicEnergyResult> {
         let options = self.options(options);
         run_atomic_energies(
@@ -148,13 +191,19 @@ impl GxtbCalculation {
         )
     }
 
+    /// Evaluate a supported response with independent work and the method's backend policy.
+    ///
+    /// The session's restart state is unchanged. Unsupported requests and failed
+    /// finite-field SCF convergence return errors. Excitations use the separate STDA
+    /// package, which can borrow this session's converged ground-state data.
     pub fn property(
         &mut self,
         request: PropertyRequest,
         options: &ScfOptions,
     ) -> Result<PropertyResult> {
+        let options = self.options(options);
         self.system
-            .compute_property_with_options(&self.system.structure, request, Some(options))
+            .compute_property_with_options(&self.system.structure, request, Some(&options))
     }
 
     /// Evaluate the electronic-only fixed-density g-xTB component ledger.
@@ -235,6 +284,7 @@ impl GxtbCalculation {
             .state
             .as_mut()
             .expect("audit state was installed immediately before execution");
+        validate_state(state, self.system.basis(), &self.system.structure)?;
         let (mut raw, matrices) = xtb_singlepoint_with_runtime_impl(
             &self.system.structure,
             &self.system,
@@ -268,21 +318,37 @@ impl GxtbCalculation {
         )
     }
 
+    /// Optimize geometry using the configured backend and install the final structure.
+    ///
+    /// The final restart slot is reset; the returned result owns the last gradient.
+    /// An error leaves the active structure intact. Internal rebuilding rejects
+    /// auxiliary interactions that cannot be reproduced for a trial geometry.
     pub fn optimize(&mut self, settings: &OptimizationSettings) -> Result<OptimizationResult> {
+        let mut settings = settings.clone();
+        settings.accuracy = self.options(&settings.accuracy);
         let mut structure = self.system.structure.clone();
-        let result = xtb_optimize(&self.system, &mut structure, settings)?;
+        let result = xtb_optimize(&self.system, &mut structure, &settings)?;
         self.replace_structure(structure, StateReuse::Reset)?;
         Ok(result)
     }
 
+    /// Whether preparation installed a solvation model.
     pub fn has_solvation(&self) -> bool {
         self.system.has_solvation()
     }
 
+    /// Whether auxiliary interactions are installed, including solvation terms.
     pub fn has_interactions(&self) -> bool {
         self.system.has_interactions()
     }
 
+    /// Replace geometry transactionally while preserving model and backend configuration.
+    ///
+    /// Coordinates are in Bohr. Elements, atom order and periodic topology must
+    /// match. `Preserve` also requires unchanged charge and unpaired-electron count;
+    /// accepted electronic matrix allocations are moved through the update unchanged.
+    /// Preparation failure leaves active geometry/state intact. `Reset` drops state
+    /// after successful replacement. Device resources can be reused for the next run.
     pub fn replace_structure(&mut self, structure: Structure, reuse: StateReuse) -> Result<()> {
         validate_replacement_topology(&self.system.structure, &structure, reuse)?;
         let mut next_system = self.method.prepare_system(structure)?;
@@ -306,10 +372,12 @@ impl GxtbCalculation {
         Ok(())
     }
 
+    /// Borrow the input-order structure without copying coordinate storage.
     pub fn structure(&self) -> &Structure {
         &self.system.structure
     }
 
+    /// Borrow the prepared, geometry-adapted normal AO basis and its mapping.
     pub fn basis(&self) -> &BasisSet {
         self.system.basis()
     }
@@ -319,31 +387,54 @@ impl GxtbCalculation {
         self.system.overlap()
     }
 
+    /// Borrow the last completed SCF state without cloning any matrices.
+    ///
+    /// `None` precedes the first operation and follows export or reset. Convergence
+    /// remains an explicit property of the last operation's result.
     pub fn state(&self) -> Option<&ElectronicState> {
         self.state.as_ref()
     }
 
+    /// Edit the restart state in place without copying matrix storage.
+    ///
+    /// Keep every spin-channel shape and mapping consistent with the prepared basis.
+    /// Structural compatibility is checked before the next SCF operation. For
+    /// transactional import, edit an exported state and use [`Self::replace_state`].
     pub fn state_mut(&mut self) -> Option<&mut ElectronicState> {
         self.state.as_mut()
     }
 
+    /// Validate and move an external restart state into this session.
+    ///
+    /// Atom, shell, AO and spin-channel layouts must match preparation. This call
+    /// clones no electronic matrix; rejection preserves the previous state.
     pub fn replace_state(&mut self, state: ElectronicState) -> Result<()> {
         validate_state(&state, self.system.basis(), &self.system.structure)?;
         self.state = Some(state);
         Ok(())
     }
 
+    /// Move out the restart state, retaining prepared geometry and work buffers.
+    ///
+    /// The next operation starts from a fresh guess unless a state is imported.
+    /// Returns an error when the state slot is empty; this operation allocates nothing.
     pub fn take_state(&mut self) -> Result<ElectronicState> {
         self.state.take().ok_or_else(|| {
             Error::InvalidInput("g-xTB calculation has no accepted electronic state".to_string())
         })
     }
 
+    /// Drop the restart state and retain prepared geometry and reusable work.
     pub fn reset_state(&mut self) {
         self.state = None;
     }
 
+    /// Install an auxiliary interaction and invalidate interaction-dependent caches.
+    ///
+    /// The interaction moves into the session. Its cache is prepared on the next
+    /// operation, while the electronic state remains available as a restart guess.
     pub fn add_interaction(&mut self, interaction: Box<dyn InteractionType>) {
         self.system.add_interaction(interaction);
+        self.work.invalidate_interactions();
     }
 }

@@ -1,5 +1,7 @@
 //! Canonical single-point configuration and electronic-temperature policy.
 
+#![deny(missing_docs)]
+
 use super::*;
 use crate::xtb::gxtb::scf::GxtbExecutionPolicy;
 
@@ -33,7 +35,7 @@ pub const SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD: Real = 1.0e-5;
 
 /// Loose density threshold paired with `SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD`.
 ///
-/// The final stage still uses `AccuracySettings::density_threshold`; this value
+/// The final stage still uses `ScfOptions::density_threshold`; this value
 /// is only for non-final bootstrap stages that are discarded except for their
 /// wavefunction.
 pub const SCF_ANNEAL_BOOTSTRAP_DENSITY_THRESHOLD: Real = 1.0e-3;
@@ -48,7 +50,9 @@ pub const SCF_TEMPERATURE_ANNEAL_SPEC: &str = "auto, fallback, off, START_HA[:ST
 /// methods, including when they happen to equal another method's default.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ElectronicTemperature {
+    /// Use native occupation smearing: 300 K for GFN2 and zero for g-xTB.
     MethodDefault,
+    /// Explicit kT in Hartree; validated as finite and nonnegative before SCF.
     Explicit(Real),
 }
 
@@ -59,6 +63,10 @@ impl Default for ElectronicTemperature {
 }
 
 impl ElectronicTemperature {
+    /// Construct a finite, nonnegative electronic kT in Hartree.
+    ///
+    /// This constructor rejects invalid temperatures immediately. The enum's
+    /// explicit variant is also validated when a calculation resolves it.
     pub fn explicit(value: Real) -> Result<Self> {
         validate_electronic_temperature(value)?;
         Ok(Self::Explicit(value))
@@ -100,7 +108,7 @@ pub enum ScfTemperatureAnnealMode {
 /// target-temperature stage. For example, `stages = 1` yields
 /// `[start_temperature, target_temperature]`, while `stages = 3` yields two
 /// additional geometrically spaced intermediate temperatures before the target.
-/// The final stage always uses `AccuracySettings::max_iterations`; only
+/// The final stage always uses `ScfOptions::max_iterations`; only
 /// non-final stages are limited by `stage_iterations`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScfTemperatureAnneal {
@@ -371,18 +379,23 @@ impl ScfTemperatureAnneal {
     }
 }
 
-/// SCF algorithm and convergence options for one xTB operation.
+/// Numerical SCF controls for one operation.
+///
+/// Iteration budgets, thresholds and smearing are specified here. Concrete
+/// session operations select their own observable mode, so `energy` overrides
+/// `compute_gradient` and `atom_energy_mode`. A g-xTB session retains the backend
+/// choice made on its method configuration, independently of these numerical controls.
 #[derive(Debug, Clone)]
 pub struct ScfOptions {
-    /// SCF energy convergence threshold
+    /// Absolute SCF energy-change convergence threshold in Hartree.
     pub energy_threshold: Real,
-    /// SCF density convergence threshold
+    /// Threshold for the method's density/charge convergence metric.
     pub density_threshold: Real,
-    /// Maximum SCF iterations
+    /// Maximum final-temperature SCF macro-iterations for this operation.
     pub max_iterations: usize,
-    /// Compute gradient
+    /// Low-level derivative request; concrete energy/gradient operations override it.
     pub compute_gradient: bool,
-    /// Integral cutoff
+    /// Dimensionless Gaussian integral screening threshold, independent of distance cutoffs.
     pub integral_cutoff: Real,
     /// Optional explicit SCF initial guess override
     pub initial_guess: Option<InitialGuess>,
@@ -400,9 +413,9 @@ pub struct ScfOptions {
     pub mixer_damping: Option<Real>,
     /// Optional explicit SCF mixer settings. `None` preserves native tblite Broyden defaults.
     pub mixer: Option<MixerSettings>,
-    /// Atomwise energy reporting mode.
+    /// Low-level decomposition request; concrete operation selection overrides it.
     pub atom_energy_mode: AtomEnergyMode,
-    /// Retain integral data requested by compatibility or artifact layers.
+    /// Retain integral data explicitly requested by audit or artifact consumers.
     pub save_integrals: bool,
     /// Optional Cartesian electric field in atomic units.
     pub external_electric_field: Option<[Real; 3]>,
@@ -423,7 +436,7 @@ pub struct ScfOptions {
     pub trah: ScfTrahSettings,
     /// Method-neutral SCF algorithm policy.
     pub execution: ScfExecutionPolicy,
-    /// g-xTB-specific one-electron and iterative backend selection.
+    /// Low-level g-xTB backend choice; a concrete session uses its method's policy.
     pub gxtb_execution: GxtbExecutionPolicy,
     /// Optional per-iteration SCF progress callback.
     pub scf_progress: Option<ScfProgressCallback>,

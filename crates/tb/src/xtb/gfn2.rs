@@ -3,13 +3,15 @@
 //! Reference: tblite/src/tblite/xtb/gfn2.f90
 //!
 //! This module implements the GFN2-xTB method as described in:
-//! Grimme, S.; Bannwarth, C.; Shushkov, P. J. Chem. Theory Comput. 2017, 13, 1989-2009
+//! Bannwarth, C.; Ehlert, S.; Grimme, S. J. Chem. Theory Comput. 2019, 15,
+//! 1652-1671, DOI: 10.1021/acs.jctc.8b01176. Parameters retain the upstream
+//! GFN2-xTB conventions, including self-consistent D4 and multipole electrostatics.
 
 pub(crate) mod adapters;
 mod calculation;
 mod method;
-mod system;
 pub mod shell_coulomb;
+mod system;
 
 pub use adapters::{gfn2_rep_alpha, gfn2_rep_zeff, gfn2_repulsion_parameters};
 pub use calculation::Gfn2Calculation;

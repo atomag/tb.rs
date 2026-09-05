@@ -3,9 +3,9 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use mctc::io::{read_structure, CoordinateUnit};
-use tb::xtb::Gxtb;
 use tb::scf::{InitialGuess, ScfEigensolver};
 use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
+use tb::xtb::Gxtb;
 use tb::ScfOptions;
 
 fn main() {
@@ -37,7 +37,6 @@ fn run() -> Result<()> {
     };
     let mut calculation = Gxtb::default()
         .with_execution(execution)
-        .with_max_iterations(400)
         .prepare(structure)?;
     for repetition in 0..reps {
         let started = Instant::now();

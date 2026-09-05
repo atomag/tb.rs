@@ -108,9 +108,7 @@ impl AppCalculation {
         temperature: ElectronicTemperature,
     ) -> Result<Real> {
         match self {
-            Self::Xtb(calculation) => calculation
-                .resolve_electronic_temperature(temperature)
-                .map_err(Into::into),
+            Self::Xtb(calculation) => calculation.temperature(temperature).map_err(Into::into),
             Self::Ceh(_) => match temperature {
                 ElectronicTemperature::MethodDefault => Ok(0.0),
                 ElectronicTemperature::Explicit(value) => Ok(value),

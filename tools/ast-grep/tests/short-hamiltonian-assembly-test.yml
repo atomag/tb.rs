@@ -1,0 +1,7 @@
+id: short-hamiltonian-assembly
+valid:
+  - 'model.assemble_hamiltonian(input)'
+  - 'const TEXT: &str = "one_electron_hamiltonian_from_pre_scf_state_with_prepared_acp_source";'
+invalid:
+  - 'model.one_electron_hamiltonian_from_pre_scf_state_with_prepared_acp_source(input)'
+  - 'fn one_electron_hamiltonian_from_pre_scf_state_with_prepared_acp_source() {}'

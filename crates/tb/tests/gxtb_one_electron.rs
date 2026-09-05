@@ -311,9 +311,7 @@ fn owner_panel_one_electron_components(
     let integrals = build_integral_bundle_for_structure(&basis, &structure)
         .unwrap_or_else(|err| panic!("{name}: build integral bundle: {err}"));
     model
-        .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
-            &structure, &basis, integrals, &acp_basis, &state,
-        )
+        .hamiltonian_with_basis(&structure, &basis, integrals, &acp_basis, &state)
         .unwrap_or_else(|err| panic!("{name}: assemble one-electron owners: {err}"))
 }
 
@@ -458,7 +456,7 @@ fn gxtb_one_electron_matrix_assembles_eht_h1_anisotropy_plus_acp_from_prescf_sta
         water_prescf_model_state_basis_and_integrals();
 
     let one_electron = model
-        .one_electron_hamiltonian_from_pre_scf_state(&structure, &basis, integrals.clone(), &state)
+        .hamiltonian(&structure, &basis, integrals.clone(), &state)
         .expect("assemble g-xTB one-electron matrix");
 
     let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0 defaults");
@@ -562,9 +560,7 @@ fn gxtb_water_eht_matches_legacy_h0_capture_after_static_h1_subtraction() {
         .expect("lower q-vSZP descriptor basis for ACP");
 
     let one_electron = model
-        .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
-            &structure, &basis, integrals, &acp_basis, &state,
-        )
+        .hamiltonian_with_basis(&structure, &basis, integrals, &acp_basis, &state)
         .expect("assemble g-xTB one-electron matrix");
 
     let binary_final_h0 = matrix_from_rows(
@@ -1054,9 +1050,7 @@ fn gxtb_public_eeqbc_route_rebuilds_distinct_one_electron_boundary() {
         .expect("lower q-vSZP descriptor basis for ACP");
 
     let one_electron = model
-        .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
-            &structure, &basis, integrals, &acp_basis, &state,
-        )
+        .hamiltonian_with_basis(&structure, &basis, integrals, &acp_basis, &state)
         .expect("assemble g-xTB one-electron matrix with public EEQBC route");
 
     let legacy_binary_final_h0 = matrix_from_rows(
@@ -1106,9 +1100,7 @@ fn gxtb_water_acp_matrix_matches_binary_get_acp_fixture() {
     assert_eq!(acp_basis.nao(), fixture.nao);
 
     let one_electron = model
-        .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
-            &structure, &basis, integrals, &acp_basis, &state,
-        )
+        .hamiltonian_with_basis(&structure, &basis, integrals, &acp_basis, &state)
         .expect("assemble g-xTB one-electron matrix");
     let expected_h_acp = matrix_from_rows(&fixture.h_acp, fixture.nao, "binary g-xTB H_ACP");
     let binary_final_h0 = matrix_from_rows(
@@ -1210,9 +1202,7 @@ fn gxtb_water_legacy_eht_subtraction_and_acp_relative_norms_are_matrix_clean() {
         .expect("lower q-vSZP descriptor basis for ACP");
 
     let one_electron = model
-        .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis(
-            &structure, &basis, integrals, &acp_basis, &state,
-        )
+        .hamiltonian_with_basis(&structure, &basis, integrals, &acp_basis, &state)
         .expect("assemble g-xTB one-electron matrix");
 
     let binary_final_h0 = matrix_from_rows(

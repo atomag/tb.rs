@@ -1609,15 +1609,14 @@ fn print_gxtb_h0_shell_polynomial_contract(
     println!("gxtb_h0_shell_polynomial_call_path=prescf_only_no_scf_rebase");
     println!("gxtb_h0_shell_polynomial_runtime=binary_recovered_sqrt_linear_quadratic");
     let reference = &prepared_components.one_electron.h_eht;
-    let replay = model
-        .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
-            structure,
-            &prepared_components.h0_basis,
-            prepared_components.integrals.clone(),
-            &prepared_components.acp_basis,
-            &prepared_components.state,
-            prepared_components.state.translations(),
-        )?;
+    let replay = model.hamiltonian_with_images(
+        structure,
+        &prepared_components.h0_basis,
+        prepared_components.integrals.clone(),
+        &prepared_components.acp_basis,
+        &prepared_components.state,
+        prepared_components.state.translations(),
+    )?;
     print_matrix_stats("gxtb_h0_shpoly_runtime_eht", &replay.h_eht);
     let delta = &replay.h_eht - reference;
     print_matrix_stats("gxtb_h0_shpoly_runtime_eht_minus_prepared", &delta);

@@ -8,9 +8,9 @@
 //!   gxtb_webgpu_lifetime_modes_follow_prediction -- --ignored --nocapture
 //! ```
 
-use crate::xtb::EnergyResult;
 use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbScfPolicy};
 use crate::xtb::gxtb::Gxtb;
+use crate::xtb::EnergyResult;
 use crate::ScfOptions;
 use mctc::io::{read_structure, CoordinateUnit};
 use serde::Serialize;
@@ -121,7 +121,6 @@ fn gxtb_webgpu_lifetime_modes_follow_prediction() {
         let started = Instant::now();
         let mut calculation = Gxtb::default()
             .with_execution(execution_policy())
-            .with_max_iterations(options.max_iterations)
             .prepare(structure.clone())
             .expect("prepare cold g-xTB session");
         let result = calculation.energy(&options).expect("cold-session energy");
@@ -138,7 +137,6 @@ fn gxtb_webgpu_lifetime_modes_follow_prediction() {
 
     let mut fresh_session = Gxtb::default()
         .with_execution(execution_policy())
-        .with_max_iterations(options.max_iterations)
         .prepare(structure.clone())
         .expect("prepare persistent fresh-state session");
     let mut fresh_samples = Vec::with_capacity(repeats);
@@ -161,7 +159,6 @@ fn gxtb_webgpu_lifetime_modes_follow_prediction() {
 
     let mut restart_session = Gxtb::default()
         .with_execution(execution_policy())
-        .with_max_iterations(options.max_iterations)
         .prepare(structure)
         .expect("prepare persistent restart session");
     let mut restart_samples = Vec::with_capacity(repeats);

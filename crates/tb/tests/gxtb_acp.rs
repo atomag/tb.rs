@@ -710,7 +710,7 @@ fn finite_acp_projector_source_reassembles_h0_addition_for_charged_and_oxide_fix
         );
         let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
         let one_electron = model
-            .one_electron_hamiltonian_from_pre_scf_state_with_acp_basis_and_translations(
+            .hamiltonian_with_images(
                 &structure,
                 &basis,
                 integrals,

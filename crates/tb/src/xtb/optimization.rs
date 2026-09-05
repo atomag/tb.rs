@@ -1,5 +1,7 @@
 //! Geometry optimization workflow for xTB calculators.
 
+#![deny(missing_docs)]
+
 use std::cell::RefCell;
 
 use mctc::env::Real;
@@ -7,43 +9,74 @@ use mctc::io::{Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3, Vector3};
 use ndarray::Array2;
 
-use crate::xtb::{gradient_from_raw, GradientResult};
+use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::optimize::lbfgs::{
     minimize, LbfgsEvaluation, LbfgsSettings, LbfgsTraceEntry, LineSearchMode, StepController,
 };
-use crate::electronic::ElectronicState;
 use crate::xtb::common::PreparedXtbSystem;
 use crate::xtb::singlepoint::{
     xtb_singlepoint, xtb_singlepoint_with_runtime, ScfOptions, SinglepointExecutionRuntime,
     SinglepointOutput,
 };
+use crate::xtb::{gradient_from_raw, GradientResult};
 
 /// Settings controlling the geometry-optimization loop.
 #[derive(Debug, Clone)]
 pub struct OptimizationSettings {
+    /// Maximum accepted geometry-optimization cycles.
     pub max_cycles: usize,
+    /// Optimize enabled lattice deformations for periodic structures.
     pub optimize_cell: bool,
+    /// Number of retained displacement/gradient pairs in L-BFGS history.
     pub history_size: usize,
+    /// Line-search acceptance algorithm for the proposed geometry direction.
     pub line_search: LineSearchMode,
+    /// Initial inverse-Hessian scale for the mixed optimization coordinates.
     pub lbfgs_alpha: Real,
+    /// Update the inverse-Hessian scale using accepted displacement/gradient pairs.
     pub lbfgs_adaptive_scaling: bool,
+    /// Multiplicative damping of the proposed optimization step.
     pub damping: Real,
+    /// Maximum trial evaluations in a line search.
     pub max_line_search_steps: usize,
+    /// Smallest line-search multiplier before reporting an unsuccessful search.
     pub min_step: Real,
+    /// Sufficient-decrease coefficient for the Armijo line search.
     pub armijo: Real,
+    /// Sufficient-decrease coefficient for the Wolfe line search.
     pub wolfe_c1: Real,
+    /// Curvature coefficient for the Wolfe line search.
     pub wolfe_c2: Real,
+    /// Maximum Wolfe line-search multiplier along the proposed direction.
     pub wolfe_step_max: Real,
+    /// Maximum Cartesian displacement of one atom in Bohr per proposed step.
     pub max_atom_step: Real,
+    /// Maximum lattice-vector displacement relative to that vector's current length.
     pub max_cell_step_fraction: Real,
+    /// Enabled deformation components in `(xx, yy, zz, yz, xz, xy)` order.
+    ///
+    /// `None` selects the periodicity-dependent mask. An off-diagonal flag enables
+    /// both corresponding matrix entries. Fixed atoms follow the cell deformation.
     pub cell_mask: Option<[bool; 6]>,
+    /// Positive scale applied to dimensionless deformation coordinates.
+    ///
+    /// `None` uses `max(natoms, 1)`. Cell gradients and their convergence thresholds
+    /// are expressed with respect to these scaled coordinates.
     pub cell_factor: Option<Real>,
+    /// RMS Cartesian force-component convergence threshold in Hartree/Bohr.
     pub force_rms_tolerance: Real,
+    /// Maximum Cartesian force-component convergence threshold in Hartree/Bohr.
     pub force_max_tolerance: Real,
+    /// RMS derivative threshold for active, scaled cell coordinates, in Hartree.
     pub cell_rms_tolerance: Real,
+    /// Maximum derivative threshold for active, scaled cell coordinates, in Hartree.
     pub cell_max_tolerance: Real,
+    /// Input-order atom mask: `true` excludes an atom from independent displacement.
+    ///
+    /// Empty enables all atoms. A nonempty mask must contain exactly `natoms` flags.
     pub fixed_atoms: Vec<bool>,
+    /// SCF convergence and numerical controls used for every geometry evaluation.
     pub accuracy: ScfOptions,
 }
 
@@ -84,23 +117,36 @@ impl Default for OptimizationSettings {
 /// Final convergence metrics from the optimization.
 #[derive(Debug, Clone, Default)]
 pub struct OptimizationMetrics {
+    /// RMS active Cartesian force component, in Hartree/Bohr.
     pub force_rms: Real,
+    /// Largest active Cartesian force component magnitude, in Hartree/Bohr.
     pub force_max: Real,
+    /// RMS derivative over active scaled cell coordinates, in Hartree.
     pub cell_gradient_rms: Real,
+    /// Largest derivative magnitude over active scaled cell coordinates, in Hartree.
     pub cell_gradient_max: Real,
 }
 
 /// Result of a geometry optimization run.
 #[derive(Debug)]
 pub struct OptimizationResult {
+    /// Final structure with coordinates and lattice vectors in Bohr.
     pub structure: Structure,
+    /// Energy, derivatives and electronic convergence from the final evaluation.
     pub final_result: GradientResult,
+    /// Whether the geometry force/cell convergence criteria were satisfied.
     pub converged: bool,
+    /// Number of completed optimizer cycles.
     pub cycles: usize,
+    /// Number of energy/gradient evaluations, including rejected line-search trials.
     pub evaluations: usize,
+    /// Accepted-step trace with optimizer diagnostics in iteration order.
     pub trace: Vec<LbfgsTraceEntry>,
+    /// Euclidean norm of all final Cartesian gradient components, in Hartree/Bohr.
     pub final_gradient_norm: Real,
+    /// Euclidean norm of active scaled-cell gradient components, in Hartree.
     pub final_cell_gradient_norm: Real,
+    /// Final force and cell metrics used to assess geometry convergence.
     pub metrics: OptimizationMetrics,
 }
 
