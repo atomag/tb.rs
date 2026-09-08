@@ -292,11 +292,15 @@ dependencies = [
 name = "dftd3"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "libm",
  "mctc",
+ "naga",
  "nalgebra",
  "ndarray",
+ "pollster",
  "rayon",
+ "wgpu",
 ]
 
 [[package]]
